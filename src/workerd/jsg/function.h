@@ -88,8 +88,8 @@ struct FunctorCallback<TypeWrapper, Ret(Args...), kj::_::Indexes<indexes...>> {
       auto& func = extractInternalPointer<WrappableFunction<Ret(Args...)>, false>(
           context, args.Data().As<v8::Object>());
 
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, js, context, args,
-          []<size_t i>() { return TypeErrorContext::callbackArgument(i); });
+      auto unwrapped =
+          _::unwrapArgs<Args...>(wrapper, js, context, args, TypeErrorContext::callbackArgument(0));
 
       if constexpr (isVoid<Ret>()) {
         func(js, kj::mv(unwrapped).template take<indexes>()...);
@@ -117,8 +117,8 @@ struct FunctorCallback<TypeWrapper,
           WrappableFunction<Ret(const v8::FunctionCallbackInfo<v8::Value>&, Args...)>, false>(
           context, args.Data().As<v8::Object>());
 
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, js, context, args,
-          []<size_t i>() { return TypeErrorContext::callbackArgument(i); });
+      auto unwrapped =
+          _::unwrapArgs<Args...>(wrapper, js, context, args, TypeErrorContext::callbackArgument(0));
 
       if constexpr (isVoid<Ret>()) {
         func(js, args, kj::mv(unwrapped).template take<indexes>()...);

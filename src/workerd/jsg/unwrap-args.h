@@ -50,7 +50,7 @@
 // Usage
 // -----
 //     auto unwrapped = _::unwrapArgs<Args...>(wrapper, lock, context, args,
-//         []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
+//         TypeErrorContext::methodArgument(typeid(T), methodName, 0));
 //     (self.*method)(lock, kj::mv(unwrapped).template take<indexes>()...);
 //
 // The second pack expansion (`take<indexes>()...`) is safe: each `take`
@@ -117,41 +117,39 @@ struct UnwrappedArgs<kj::_::Indexes<I...>, Args...>: UnwrappedArg<I, Args>... {
   }
 };
 
-// Convenience factory that constructs an UnwrappedArgs, deducing the
-// index pack internally from sizeof...(Args).  The error-context factory
-// `makeEC` is invoked once per slot with the slot index as a compile-time
-// template parameter, and should return a TypeErrorContext describing that
-// argument position.
+// Convenience factory that constructs an UnwrappedArgs, deducing the index pack internally from
+// sizeof...(Args). The error context is copied for each argument and updated with its slot index.
 //
 // C++17 guaranteed copy elision allows returning the non-movable
 // UnwrappedArgs by prvalue.
 
 // Implementation: needs the indexes as a deduced pack to construct the
 // UnwrappedArgs return type.
-template <typename... Args, size_t... indexes, typename TypeWrapper, typename MakeErrorContext>
+template <typename... Args, size_t... indexes, typename TypeWrapper>
 UnwrappedArgs<kj::_::Indexes<indexes...>, Args...> unwrapArgsImpl(kj::_::Indexes<indexes...>,
     TypeWrapper& wrapper,
     Lock& js,
     v8::Local<v8::Context> context,
     const v8::FunctionCallbackInfo<v8::Value>& args,
-    MakeErrorContext& makeErrorContext) {
+    TypeErrorContext errorContext) {
   auto doUnwrap = [&]<size_t I, typename V>() -> decltype(auto) {
-    return wrapper.template unwrap<V>(
-        js, context, args, I, makeErrorContext.template operator()<I>());
+    auto argumentErrorContext = errorContext;
+    argumentErrorContext.argumentIndex = I;
+    return wrapper.template unwrap<V>(js, context, args, I, argumentErrorContext);
   };
   return UnwrappedArgs<kj::_::Indexes<indexes...>, Args...>(doUnwrap);
 }
 
 // Public entry point — callers only need to supply `Args...`; the index
 // pack is reconstructed from `sizeof...(Args)`.
-template <typename... Args, typename TypeWrapper, typename MakeErrorContext>
-auto unwrapArgs(TypeWrapper& wrapper,
+template <typename... Args, typename TypeWrapper>
+UnwrappedArgs<kj::_::MakeIndexes<sizeof...(Args)>, Args...> unwrapArgs(TypeWrapper& wrapper,
     Lock& js,
     v8::Local<v8::Context> context,
     const v8::FunctionCallbackInfo<v8::Value>& args,
-    MakeErrorContext makeErrorContext) {
+    TypeErrorContext errorContext) {
   return unwrapArgsImpl<Args...>(
-      kj::_::MakeIndexes<sizeof...(Args)>{}, wrapper, js, context, args, makeErrorContext);
+      kj::_::MakeIndexes<sizeof...(Args)>{}, wrapper, js, context, args, errorContext);
 }
 
 }  // namespace workerd::jsg::_

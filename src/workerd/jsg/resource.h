@@ -128,8 +128,8 @@ struct ConstructorCallback<TypeWrapper, T, Ref<T>(Args...), kj::_::Indexes<index
 
       auto& wrapper = TypeWrapper::from(isolate);
 
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, js, context, args,
-          []<size_t i>() { return TypeErrorContext::constructorArgument(typeid(T), i); });
+      auto unwrapped = _::unwrapArgs<Args...>(
+          wrapper, js, context, args, TypeErrorContext::constructorArgument(typeid(T), 0));
 
       Ref<T> ptr = T::constructor(kj::mv(unwrapped).template take<indexes>()...);
       if constexpr (T::jsgHasReflection) {
@@ -156,8 +156,8 @@ struct ConstructorCallback<TypeWrapper, T, Ref<T>(Lock&, Args...), kj::_::Indexe
 
       auto& wrapper = TypeWrapper::from(isolate);
 
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, js, context, args,
-          []<size_t i>() { return TypeErrorContext::constructorArgument(typeid(T), i); });
+      auto unwrapped = _::unwrapArgs<Args...>(
+          wrapper, js, context, args, TypeErrorContext::constructorArgument(typeid(T), 0));
 
       Ref<T> ptr = T::constructor(js, kj::mv(unwrapped).template take<indexes>()...);
       if constexpr (T::jsgHasReflection) {
@@ -188,8 +188,8 @@ struct ConstructorCallback<TypeWrapper,
 
       auto& wrapper = TypeWrapper::from(isolate);
 
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, js, context, args,
-          []<size_t i>() { return TypeErrorContext::constructorArgument(typeid(T), i); });
+      auto unwrapped = _::unwrapArgs<Args...>(
+          wrapper, js, context, args, TypeErrorContext::constructorArgument(typeid(T), 0));
 
       Ref<T> ptr = T::constructor(args, kj::mv(unwrapped).template take<indexes>()...);
       if constexpr (T::jsgHasReflection) {
@@ -244,7 +244,7 @@ struct MethodCallback<TypeWrapper,
       auto& wrapper = TypeWrapper::from(state.isolate);
       auto& self = extractInternalPointer<T, isContext>(state.context, state.receiver);
       auto unwrapped = _::unwrapArgs<Args...>(wrapper, state.js, state.context, args,
-          []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
+          TypeErrorContext::methodArgument(typeid(T), methodName, 0));
       if constexpr (isVoid<Ret>()) {
         (self.*method)(kj::mv(unwrapped).template take<indexes>()...);
       } else {
@@ -305,7 +305,7 @@ struct MethodCallback<TypeWrapper,
       auto& wrapper = TypeWrapper::from(state.isolate);
       auto& self = extractInternalPointer<T, isContext>(state.context, state.receiver);
       auto unwrapped = _::unwrapArgs<Args...>(wrapper, state.js, state.context, args,
-          []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
+          TypeErrorContext::methodArgument(typeid(T), methodName, 0));
       if constexpr (isVoid<Ret>()) {
         (self.*method)(state.js, kj::mv(unwrapped).template take<indexes>()...);
       } else {
@@ -362,7 +362,7 @@ struct MethodCallback<TypeWrapper,
       auto& wrapper = TypeWrapper::from(state.isolate);
       auto& self = extractInternalPointer<T, isContext>(state.context, state.receiver);
       auto unwrapped = _::unwrapArgs<Args...>(wrapper, state.js, state.context, args,
-          []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
+          TypeErrorContext::methodArgument(typeid(T), methodName, 0));
       if constexpr (isVoid<Ret>()) {
         (self.*method)(args, kj::mv(unwrapped).template take<indexes>()...);
       } else {
@@ -433,8 +433,8 @@ struct StaticMethodCallback<TypeWrapper,
       auto context = isolate->GetCurrentContext();
       auto& wrapper = TypeWrapper::from(isolate);
       auto& lock = Lock::from(isolate);
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, lock, context, args,
-          []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
+      auto unwrapped = _::unwrapArgs<Args...>(
+          wrapper, lock, context, args, TypeErrorContext::methodArgument(typeid(T), methodName, 0));
       if constexpr (isVoid<Ret>()) {
         (*method)(kj::mv(unwrapped).template take<indexes>()...);
       } else {
@@ -489,8 +489,8 @@ struct StaticMethodCallback<TypeWrapper,
       auto context = isolate->GetCurrentContext();
       auto& wrapper = TypeWrapper::from(isolate);
       auto& lock = Lock::from(isolate);
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, lock, context, args,
-          []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
+      auto unwrapped = _::unwrapArgs<Args...>(
+          wrapper, lock, context, args, TypeErrorContext::methodArgument(typeid(T), methodName, 0));
       if constexpr (isVoid<Ret>()) {
         (*method)(lock, kj::mv(unwrapped).template take<indexes>()...);
       } else {
@@ -544,8 +544,8 @@ struct StaticMethodCallback<TypeWrapper,
       auto context = isolate->GetCurrentContext();
       auto& lock = Lock::from(isolate);
       auto& wrapper = TypeWrapper::from(isolate);
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, lock, context, args,
-          []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
+      auto unwrapped = _::unwrapArgs<Args...>(
+          wrapper, lock, context, args, TypeErrorContext::methodArgument(typeid(T), methodName, 0));
       if constexpr (isVoid<Ret>()) {
         (*method)(args, kj::mv(unwrapped).template take<indexes>()...);
       } else {
