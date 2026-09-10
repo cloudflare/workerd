@@ -92,6 +92,19 @@ void scheduleUnimplementedPropertyError(
 template <typename TypeWrapper, typename T>
 class ResourceWrapper;
 
+struct ResourceCallbackState {
+  explicit ResourceCallbackState(const v8::FunctionCallbackInfo<v8::Value>& args)
+      : isolate(args.GetIsolate()),
+        context(isolate->GetCurrentContext()),
+        receiver(args.This()),
+        js(Lock::from(isolate)) {}
+
+  v8::Isolate* isolate;
+  v8::Local<v8::Context> context;
+  v8::Local<v8::Object> receiver;
+  Lock& js;
+};
+
 // Implements the V8 callback function for calling the static `constructor()` method of the C++
 // class.
 template <typename TypeWrapper,
@@ -227,19 +240,16 @@ struct MethodCallback<TypeWrapper,
     }
 
     liftKj(args, [&]() {
-      auto isolate = args.GetIsolate();
-      auto context = isolate->GetCurrentContext();
-      auto obj = args.This();
-      auto& wrapper = TypeWrapper::from(isolate);
-      auto& lock = Lock::from(isolate);
-      auto& self = extractInternalPointer<T, isContext>(context, obj);
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, lock, context, args,
+      ResourceCallbackState state(args);
+      auto& wrapper = TypeWrapper::from(state.isolate);
+      auto& self = extractInternalPointer<T, isContext>(state.context, state.receiver);
+      auto unwrapped = _::unwrapArgs<Args...>(wrapper, state.js, state.context, args,
           []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
       if constexpr (isVoid<Ret>()) {
         (self.*method)(kj::mv(unwrapped).template take<indexes>()...);
       } else {
-        return wrapper.wrap(
-            lock, context, obj, (self.*method)(kj::mv(unwrapped).template take<indexes>()...));
+        return wrapper.wrap(state.js, state.context, state.receiver,
+            (self.*method)(kj::mv(unwrapped).template take<indexes>()...));
       }
     });
   }
@@ -291,19 +301,16 @@ struct MethodCallback<TypeWrapper,
       callCounter.slow++;
     }
     liftKj(args, [&]() {
-      auto isolate = args.GetIsolate();
-      auto context = isolate->GetCurrentContext();
-      auto obj = args.This();
-      auto& wrapper = TypeWrapper::from(isolate);
-      auto& self = extractInternalPointer<T, isContext>(context, obj);
-      auto& lock = Lock::from(isolate);
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, lock, context, args,
+      ResourceCallbackState state(args);
+      auto& wrapper = TypeWrapper::from(state.isolate);
+      auto& self = extractInternalPointer<T, isContext>(state.context, state.receiver);
+      auto unwrapped = _::unwrapArgs<Args...>(wrapper, state.js, state.context, args,
           []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
       if constexpr (isVoid<Ret>()) {
-        (self.*method)(lock, kj::mv(unwrapped).template take<indexes>()...);
+        (self.*method)(state.js, kj::mv(unwrapped).template take<indexes>()...);
       } else {
-        return wrapper.wrap(lock, context, obj,
-            (self.*method)(lock, kj::mv(unwrapped).template take<indexes>()...));
+        return wrapper.wrap(state.js, state.context, state.receiver,
+            (self.*method)(state.js, kj::mv(unwrapped).template take<indexes>()...));
       }
     });
   }
@@ -351,18 +358,15 @@ struct MethodCallback<TypeWrapper,
     kj::_::Indexes<indexes...>> {
   static void callback(const v8::FunctionCallbackInfo<v8::Value>& args) {
     liftKj(args, [&]() {
-      auto isolate = args.GetIsolate();
-      auto context = isolate->GetCurrentContext();
-      auto obj = args.This();
-      auto& wrapper = TypeWrapper::from(isolate);
-      auto& lock = Lock::from(isolate);
-      auto& self = extractInternalPointer<T, isContext>(context, obj);
-      auto unwrapped = _::unwrapArgs<Args...>(wrapper, lock, context, args,
+      ResourceCallbackState state(args);
+      auto& wrapper = TypeWrapper::from(state.isolate);
+      auto& self = extractInternalPointer<T, isContext>(state.context, state.receiver);
+      auto unwrapped = _::unwrapArgs<Args...>(wrapper, state.js, state.context, args,
           []<size_t i>() { return TypeErrorContext::methodArgument(typeid(T), methodName, i); });
       if constexpr (isVoid<Ret>()) {
         (self.*method)(args, kj::mv(unwrapped).template take<indexes>()...);
       } else {
-        return wrapper.wrap(lock, context, obj,
+        return wrapper.wrap(state.js, state.context, state.receiver,
             (self.*method)(args, kj::mv(unwrapped).template take<indexes>()...));
       }
     });
