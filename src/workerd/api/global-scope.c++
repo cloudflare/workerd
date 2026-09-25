@@ -274,9 +274,10 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
     // finished sending, not that the reply is over, so the write side stays open until the handler
     // closes it or returns.
     // TODO: Need to have proper domain parameter to support startTls? host is distinct from domain?
-    jsg::Ref<Socket> jsSocket = setupSocket(js, ownConnection.addRef().toOwn(),
-        kj::mv(clientAddress), kj::str(host), SocketOptions{.allowHalfOpen = true},
-        kj::mv(tlsStarter), secureTransport, SocketProtocol::TCP, kj::str(host) /* domain */, false, kj::none);
+    jsg::Ref<Socket> jsSocket =
+        setupSocket(js, ownConnection.addRef().toOwn(), kj::mv(clientAddress), kj::str(host),
+            SocketOptions{.allowHalfOpen = true}, kj::mv(tlsStarter), secureTransport,
+            SocketProtocol::TCP, kj::str(host) /* domain */, false, kj::none);
     // handleProxyStatus() is required to indicate that the socket was opened properly. Since the
     // connection is already open at this point, exception handling is not required.
     jsSocket->handleProxyStatus(js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
