@@ -531,7 +531,8 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
 // being spoken negotiates the upgrade in-band (SMTP's STARTTLS, Postgres' SSLRequest, and so on)
 // and each side hands its stream to a fresh Socket at that point. So each side's startTls()
 // completes only once the other side has called startTls() too -- the same rule that holds when a
-// real handshake is involved -- and fails if the other side's socket goes away first.
+// real handshake is involved -- and fails if the other side can no longer call it: its socket
+// closes, or, on the handler's side, the handler finishes.
 //
 // The handler can also leave the upgrade to a relay: see InternalTlsRendezvous::peerRequests.
 struct InternalTlsRendezvous {
@@ -542,6 +543,10 @@ struct InternalTlsRendezvous {
   // by upgrading the socket it relays to. Settles the same side as `handlerStarter` does, so only
   // one of the two is ever used.
   kj::Own<InboundTlsUpgrade> peerRequests;
+
+  // To be held for as long as the connect() handler runs. Dropping it reports that the handler
+  // has finished, and so will not start TLS, even if its socket outlives it.
+  kj::Own<void> handlerRun;
 };
 InternalTlsRendezvous setupInternalTlsRendezvous(kj::TlsStarterCallback& peerStarter);
 
