@@ -107,7 +107,7 @@ kj::Promise<void> UpgradeForward::run() {
   // transport, so those bytes have already been read by `direction`. The continuations that hand
   // them on to its write run without waiting on I/O, so once the event loop has nothing else to
   // do, the last of them is either written or is the write in flight.
-  co_await kj::evalLast([]() {});
+  co_await kj::yieldUntilQueueEmpty();
 
   KJ_TRY {
     auto& start = KJ_REQUIRE_NONNULL(startTls,

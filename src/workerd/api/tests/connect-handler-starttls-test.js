@@ -3,9 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 //
 // startTls() coverage for the connect() handler, on both transports that can deliver a CONNECT to
-// a handler: a TCP listener configured with a keypair, and a service binding. The tests live apart
-// from connect-handler-test.js because that module is also embedded by tail-worker-test.wd-test,
-// whose config has neither a keypair nor the service bindings these tests need.
+// a handler: a TCP listener configured with a keypair, and a service binding.
 import { connect } from 'cloudflare:sockets';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { ok, rejects, strictEqual } from 'assert';
@@ -25,8 +23,8 @@ async function readLine(reader) {
 }
 
 // Exercises startTls() on the TCP listener path. The listener's socket carries a keypair, so both
-// ends run a real handshake: the handler's startTls() serves it and this side's verifies the
-// certificate against the trusted certificate the `internet` service was given.
+// ends run a real handshake: startTls() on the the handler side serves it and this side's
+// startTls() verifies the certificate.
 export const startTlsViaTcpListener = {
   async test() {
     const socket = connect('localhost:8084', { secureTransport: 'starttls' });
@@ -73,7 +71,7 @@ async function speakStartTlsClient(socket) {
 
   // The service binding's pipe outlives the handler that served it, so nothing reports a
   // write-disconnect here. What ends the upgraded socket is the EOF the server sent by closing
-  // its own writer, and reading it is what settles `closed`, allowHalfOpen being false.
+  // its own writer, and reading it is what settles `closed`.
   strictEqual((await reader.read()).done, true);
   reader.releaseLock();
   await secure.closed;

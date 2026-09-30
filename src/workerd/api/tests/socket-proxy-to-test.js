@@ -51,14 +51,8 @@ export class Silent extends WorkerEntrypoint {
   }
 }
 
-// proxyTo() settles once both directions are done: here the Greeter's hello travels to the Echo
-// and back, and it is the Greeter ending its side that winds both directions down in turn. That the
-// bytes arrive intact is covered where a client can see them: connect-handler-test's
-// connectHandlerProxy, which relays with proxyTo() from a connect() handler.
-//
-// Neither socket allows half-open connections, and that does not matter: the relay takes both
-// connections over, and ends each direction on its own when the stream feeding it ends. The
-// Greeter ends its side right after saying hello, well before the echo has come back to it.
+// proxyTo() settles once both directions are done: the Greeter's hello goes to the Echo worker
+// and back, and it is the Greeter ending its side that winds down both directions afterwards.
 export const proxyToResolvesOnceBothDirectionsFinish = {
   async test(ctrl, env) {
     const echo = env.ECHO.connect('echo.example:1');
