@@ -365,8 +365,13 @@ class Socket: public jsg::Object {
   bool upgraded = false;
   SecureTransportKind secureTransport;
   SocketProtocol protocol;
-  // The domain/ip this socket is connected to. Used for startTls.
+  // The domain/ip this socket is connected to, which a client-side startTls() handshake verifies
+  // the peer against. None for a socket on the server side of its connection, whose starter has no
+  // peer name to verify.
   kj::Maybe<kj::String> domain;
+  // Whether startTls() may still be called. Cleared once it has been, and for a socket transferred
+  // over RPC, which arrives without a starter.
+  bool canStartTls = true;
   // Whether the port this socket connected to is 80/443. Used for nicer errors.
   bool isDefaultFetchPort;
   // This fulfiller is used to resolve the `openedPromise` below.

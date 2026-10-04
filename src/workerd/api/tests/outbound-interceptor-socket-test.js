@@ -127,8 +127,8 @@ export let transferredSocketCannotStartTls = {
     assert.strictEqual(socket.secureTransport, 'starttls');
 
     // But a transferred socket has no real TLS starter (Socket::deserialize installs an empty
-    // TlsStarterCallback and clears `domain`), so startTls() must reject cleanly with a TypeError
-    // rather than crashing. See Socket::startTls in api/sockets.c++.
+    // TlsStarterCallback and clears `canStartTls`), so startTls() must reject cleanly with a
+    // TypeError rather than crashing. See Socket::startTls in api/sockets.c++.
     assert.throws(() => socket.startTls(), {
       name: 'TypeError',
       message:

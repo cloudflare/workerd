@@ -108,6 +108,15 @@ class TransferredSocketStream final: public kj::AsyncIoStream {
   kj::Maybe<kj::Own<capnp::ExplicitEndOutputStream>> output;
 };
 
+// The name to hand a socket's TLS starter: the domain it connected to, or an empty name for a
+// socket on the server side of its connection, whose starter verifies no peer name.
+kj::String copyTlsHostname(const kj::Maybe<kj::String>& domain) {
+  KJ_IF_SOME(d, domain) {
+    return kj::str(d);
+  }
+  return kj::str();
+}
+
 // This function performs some basic length and characters checks, it does not guarantee that
 // the specified host is a valid domain. It should only be used to reject malicious
 // hosts.
@@ -1109,61 +1118,60 @@ RelayEnd Socket::takeRelayEnd(jsg::Lock& js) {
     // startTls() would have answered the same requests, so it goes unused, but it has to stay
     // alive until the relay is done: dropping it reports that no upgrade is coming.
     end.inboundUpgrade = kj::mv(upgrade).attach(kj::mv(connData->tlsStarter));
-  } else if (secureTransport == SecureTransportKind::STARTTLS) {
-    KJ_IF_SOME(d, domain) {
-      // The upgrade is verified against the host this socket connected to, just as its own
-      // startTls() would be. The far side of the other socket names nothing here: it did not
-      // open this connection, so it has no say in what is on the end of it.
-      //
-      // FIXME: Which name a forwarded upgrade is verified against is a security policy, and only
-      // part of it is in place. What holds today:
-      //
-      //   * The request carries no hostname. InboundTlsUpgrade::whenRequested() resolves with
-      //     nothing, and TlsRendezvous::Claim drops the name that the requester's startTls()
-      //     passes, so a name the requester chose never reaches the starter below.
-      //   * The starter below is given `domain`, the host this socket connected to, so in workerd
-      //     the certificate is checked against the host the proxy dialled.
-      //
-      // What is missing:
-      //
-      //   * The policy is not recorded as a decision, and has not been agreed with the owners of
-      //     the transports involved and of OER. It should say that verification is against the
-      //     host the proxy dialled, never against the host the requester believes it is talking
-      //     to, and that the requester cannot name one. It should also say that the legs between
-      //     the requester and the socket upgraded here stay plaintext, so the requester's upgrade
-      //     protects only the hop beyond that socket.
-      //   * A name the requester does give is dropped silently, rather than refused. Socket's
-      //     startTls() refuses expectedServerHostname only while the
-      //     STARTTLS_REJECT_EXPECTED_SERVER_HOSTNAME autogate is on, and otherwise passes it to its
-      //     starter. An ingress can pass any name to ByteStream.startTls over http-over-capnp.
-      //     Either way, the requester is not told that the name it asked to be verified was not
-      //     the one used. Whether a forwarded request that names a host should fail instead is
-      //     undecided.
-      //   * No test gives the requester a name of its own and checks that it is not the one
-      //     verified. The forwarding tests (startTlsForwardedByProxyTo in
-      //     connect-handler-starttls-test.js, and connect-starttls-proxy and
-      //     connect-proxy-to-forwarded-starttls in edgeworker) show verification against the host
-      //     the proxy dialled only because the requester connected to a different host. The
-      //     requester never names a host for verification itself, and the edgeworker ingress calls
-      //     its starter with an empty name.
-      //   * In edgeworker, the starter that ProxyToHostHttpClientAdapter fills in ignores the name
-      //     it is given, and the handshake-init capsule it sends OER carries none. The name OER
-      //     verifies is whatever OER takes from the CONNECT request. That OER verifies the
-      //     certificate at all, against the CONNECT authority rather than something else, and with
-      //     which trust store, is assumed rather than confirmed. The emulated OER in the edgeworker
-      //     tests works that way, which is all that the tests establish.
-      end.startTls = [starter = kj::mv(connData->tlsStarter),
-                         hostname = kj::str(d)]() mutable -> kj::Promise<void> {
-        // As in startTls(), whichever layer handled the CONNECT leaves the slot empty when it has
-        // no way to perform a handshake.
-        KJ_IF_SOME(start, *starter) {
-          return start(hostname);
-        }
-        return KJ_EXCEPTION(FAILED,
-            "jsg.Error: The peer asked to start TLS, but the connection it is proxied to does "
-            "not support startTls().");
-      };
-    }
+  } else if (secureTransport == SecureTransportKind::STARTTLS && canStartTls) {
+    // The upgrade is verified against the host this socket connected to, just as its own
+    // startTls() would be, or against nothing if this socket is the server side of its
+    // connection. The far side of the other socket names nothing here: it did not open this
+    // connection, so it has no say in what is on the end of it.
+    //
+    // FIXME: Which name a forwarded upgrade is verified against is a security policy, and only
+    // part of it is in place. What holds today:
+    //
+    //   * The request carries no hostname. InboundTlsUpgrade::whenRequested() resolves with
+    //     nothing, and TlsRendezvous::Claim drops the name that the requester's startTls()
+    //     passes, so a name the requester chose never reaches the starter below.
+    //   * The starter below is given `domain`, the host this socket connected to, so in workerd
+    //     the certificate is checked against the host the proxy dialled.
+    //
+    // What is missing:
+    //
+    //   * The policy is not recorded as a decision, and has not been agreed with the owners of
+    //     the transports involved and of OER. It should say that verification is against the
+    //     host the proxy dialled, never against the host the requester believes it is talking
+    //     to, and that the requester cannot name one. It should also say that the legs between
+    //     the requester and the socket upgraded here stay plaintext, so the requester's upgrade
+    //     protects only the hop beyond that socket.
+    //   * A name the requester does give is dropped silently, rather than refused. Socket's
+    //     startTls() refuses expectedServerHostname only while the
+    //     STARTTLS_REJECT_EXPECTED_SERVER_HOSTNAME autogate is on, and otherwise passes it to its
+    //     starter. An ingress can pass any name to ByteStream.startTls over http-over-capnp.
+    //     Either way, the requester is not told that the name it asked to be verified was not
+    //     the one used. Whether a forwarded request that names a host should fail instead is
+    //     undecided.
+    //   * No test gives the requester a name of its own and checks that it is not the one
+    //     verified. The forwarding tests (startTlsForwardedByProxyTo in
+    //     connect-handler-starttls-test.js, and connect-starttls-proxy and
+    //     connect-proxy-to-forwarded-starttls in edgeworker) show verification against the host
+    //     the proxy dialled only because the requester connected to a different host. The
+    //     requester never names a host for verification itself, and the edgeworker ingress calls
+    //     its starter with an empty name.
+    //   * In edgeworker, the starter that ProxyToHostHttpClientAdapter fills in ignores the name
+    //     it is given, and the handshake-init capsule it sends OER carries none. The name OER
+    //     verifies is whatever OER takes from the CONNECT request. That OER verifies the
+    //     certificate at all, against the CONNECT authority rather than something else, and with
+    //     which trust store, is assumed rather than confirmed. The emulated OER in the edgeworker
+    //     tests works that way, which is all that the tests establish.
+    end.startTls = [starter = kj::mv(connData->tlsStarter),
+                       hostname = copyTlsHostname(domain)]() mutable -> kj::Promise<void> {
+      // As in startTls(), whichever layer handled the CONNECT leaves the slot empty when it has
+      // no way to perform a handshake.
+      KJ_IF_SOME(start, *starter) {
+        return start(hostname);
+      }
+      return KJ_EXCEPTION(FAILED,
+          "jsg.Error: The peer asked to start TLS, but the connection it is proxied to does "
+          "not support startTls().");
+    };
   }
 
   connectionData = kj::none;
@@ -1185,7 +1193,7 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
   auto invalidOptKindMsg =
       "The `secureTransport` socket option must be set to 'starttls' for startTls to be used.";
   JSG_REQUIRE(secureTransport == SecureTransportKind::STARTTLS, TypeError, invalidOptKindMsg);
-  JSG_REQUIRE(domain != kj::none, TypeError,
+  JSG_REQUIRE(canStartTls, TypeError,
       "startTls has already been called on this socket, or the socket was transferred over RPC.");
 
   KJ_IF_SOME(opts, tlsOptions) {
@@ -1218,11 +1226,11 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
           // flush to complete. While it is unlikely to be GC'd while we are waiting because
           // the user code *likely* is holding a active reference to it at this point, we
           // don't want to take any chances. This prevents a possible UAF.
-          JSG_VISITABLE_LAMBDA((self = JSG_THIS, domain = kj::heapString(KJ_ASSERT_NONNULL(domain)),
-                                   tlsOptions = kj::mv(tlsOptions),
-                                   openedResolver = openedPrPair.resolver.addRef(js),
-                                   remoteAddress = mapCopyString(remoteAddress),
-                                   localAddress = mapCopyString(localAddress)),
+          JSG_VISITABLE_LAMBDA(
+              (self = JSG_THIS, domain = copyTlsHostname(domain), tlsOptions = kj::mv(tlsOptions),
+                  openedResolver = openedPrPair.resolver.addRef(js),
+                  remoteAddress = mapCopyString(remoteAddress),
+                  localAddress = mapCopyString(localAddress)),
               (self, openedResolver), (jsg::Lock & js) mutable {
                 auto& context = IoContext::current();
 
@@ -1294,6 +1302,8 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
 
                 return kj::newPromisedStream(kj::mv(secureStream));
               })));
+
+  canStartTls = false;
 
   // The existing tlsStarter gets consumed and we won't need it again. Pass in an empty tlsStarter
   // to `setupSocket`.
@@ -1675,6 +1685,7 @@ jsg::Ref<Socket> hydrateRpcSocket(jsg::Lock& js,
       kj::mv(localAddr), kj::mv(readable), kj::mv(writable), kj::mv(closedPrPair),
       kj::mv(watchForDisconnectTask), kj::mv(options), kj::mv(tlsStarter), secureTransport,
       SocketProtocol::TCP, kj::none /* domain */, isDefaultFetchPort, kj::mv(openedPrPair));
+  socket->canStartTls = false;
 
   // handleReadableEof() and wireClosedToDisconnect() both attach jsg `.then()` continuations,
   // which invoke V8 -- forbidden when this body runs as Socket::deserialize()'s in-place

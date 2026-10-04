@@ -275,13 +275,12 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
     // The handler is the server side of this connection: the peer half-closing means it has
     // finished sending, not that the reply is over, so the write side stays open until the handler
     // closes it or returns.
-    // The handler is also the server side of any TLS upgrade, so there is no peer name to verify:
-    // both starters set up above ignore the hostname they are given. `host` is passed as the
-    // domain only because startTls() and proxyTo() refuse to upgrade a socket that has none.
+    // The handler is also the server side of any TLS upgrade, so there is no peer name to verify
+    // and the socket gets no domain.
     jsg::Ref<Socket> jsSocket =
         setupSocket(js, ownConnection.addRef().toOwn(), kj::mv(clientAddress), kj::str(host),
             SocketOptions{.allowHalfOpen = true}, kj::mv(tlsStarter), secureTransport,
-            SocketProtocol::TCP, kj::str(host) /* domain */, false, kj::none);
+            SocketProtocol::TCP, kj::none /* domain */, false, kj::none);
     // handleProxyStatus() is required to indicate that the socket was opened properly. Since the
     // connection is already open at this point, exception handling is not required.
     jsSocket->handleProxyStatus(js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
