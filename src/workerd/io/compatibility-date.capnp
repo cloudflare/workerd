@@ -1915,4 +1915,13 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # into a single-use Fetcher that sends HTTP requests over that connection. The API is internal
   # and may change; this flag identifies the Workers that use it. The `experimental` flag also
   # exposes it.
+
+  nodeJsCompatJwkExport @214 :Bool
+      $compatEnableFlag("nodejs_compat_jwk_export")
+      $compatDisableFlag("no_nodejs_compat_jwk_export")
+      $compatEnableDate("2026-12-16");
+  # Node.js KeyObject JWK exports omit key_ops and ext, and include alg only for AKP keys.
+  # Without this flag, native secret keys include ext, native Ed25519 keys include alg, and
+  # KeyObject.from(CryptoKey) exports preserve the CryptoKey's populated JWK metadata.
+  # Absent JWK members are omitted with or without this flag.
 }
