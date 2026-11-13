@@ -1041,7 +1041,10 @@ void LegacyWebSocketAdapter::startReadLoop(
     auto& native = *self->farNative;
     if (native.isDisconnectedForOnHibernate()) return;
     KJ_IF_SOME(e, maybeError) {
-      if (!native.incoming.isClosed() && e.getType() == kj::Exception::Type::DISCONNECTED) {
+      // A close event may already have been dispatched from outside the read loop, for example
+      // when the 'open' listener threw; the incoming side then closes only once.
+      bool alreadyClosed = native.incoming.isClosed();
+      if (!alreadyClosed && e.getType() == kj::Exception::Type::DISCONNECTED) {
         // Report premature disconnect or cancel as a close event.
         dispatchReportOnly(js, self->shell,
             JsEvent::createCloseEvent(
@@ -1052,6 +1055,12 @@ void LegacyWebSocketAdapter::startReadLoop(
       } else {
         native.incoming.markClosed();
         self->reportError(js, e.clone());
+        if (!alreadyClosed && FeatureFlags::get(js).getWebSocketCloseAfterError()) {
+          // The connection failed, so the close steps run after the error event. No Close frame
+          // was received, so the code is 1006 and the close was not clean.
+          dispatchReportOnly(js, self->shell,
+              JsEvent::createCloseEvent(js, 1006, kj::str("WebSocket connection failed."), false));
+        }
       }
     }
   })));
