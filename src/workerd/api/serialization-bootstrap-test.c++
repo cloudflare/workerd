@@ -7,14 +7,13 @@
 
 #include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/jsg/script.h>
+#include <workerd/tests/js-function.h>
 #include <workerd/tests/test-fixture.h>
 
 #include <kj/test.h>
 
 namespace workerd::api {
 namespace {
-
-using Callback = jsg::Function<v8::Local<v8::Value>(const v8::FunctionCallbackInfo<v8::Value>&)>;
 
 // Runs `body` as the body of a function of `helpers` (the exports of the bootstrap's serialization
 // module) and `setTestExports`, returning its result as a string. setTestExports() makes its
@@ -27,16 +26,14 @@ kj::String runScript(kj::StringPtr body) {
   kj::String result;
   fixture.runInIoContext([&](const TestFixture::Environment& env) {
     auto& js = env.js;
-    auto context = js.v8Context();
     auto helpers = KJ_ASSERT_NONNULL(tryGetBootstrapExport(js, "serialization"_kj),
         "the bootstrap did not load the serialization module");
 
-    auto setTestExports = js.wrapReturningFunction(context,
-        Callback([](jsg::Lock& js,
-                     const v8::FunctionCallbackInfo<v8::Value>& info) -> v8::Local<v8::Value> {
+    auto setTestExports = makeLiftedFunction(js,
+        [](jsg::Lock& js, const v8::FunctionCallbackInfo<v8::Value>& info) -> v8::Local<v8::Value> {
       setBootstrapExportForTest(js, "test"_kj, jsg::JsValue(info[0]));
       return js.undefined();
-    }));
+    });
 
     auto code = kj::str("((helpers, setTestExports) => {", body, "})");
     auto fn = KJ_ASSERT_NONNULL(jsg::NonModuleScript::compile(js, code, "serialization-test.js"_kj)
