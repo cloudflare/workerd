@@ -256,9 +256,7 @@ static kj::Maybe<jsg::Ref<T>> parseObjectMetadata(jsg::Lock& js,
     expectedFieldsOwned.data(), expectedFieldsOwned.size()};
 
   capnp::MallocMessageBuilder responseMessage;
-  capnp::JsonCodec json;
-  // Annoyingly our R2GetResponse alias isn't emitted.
-  json.handleByAnnotation<R2HeadResponse>();
+  auto& json = getR2ResponseCodec();
   auto responseBuilder = responseMessage.initRoot<R2HeadResponse>();
   json.decode(KJ_ASSERT_NONNULL(r2Result.metadataPayload), responseBuilder);
 
@@ -542,9 +540,7 @@ jsg::Promise<kj::Maybe<jsg::Ref<R2Bucket::HeadResult>>> R2Bucket::head(jsg::Lock
     auto& context = IoContext::current();
     TraceContext traceContext = makeR2TraceContext("r2_head"_kjc, "HeadObject"_kjc, key.asPtr());
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
-    json.setHasMode(capnp::HasMode::NON_DEFAULT);
+    auto& json = getR2RequestCodec();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
@@ -828,9 +824,7 @@ R2Bucket::get(jsg::Lock& js,
     auto& context = IoContext::current();
     TraceContext traceContext = makeR2TraceContext("r2_get"_kjc, "GetObject"_kjc, key.asPtr());
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
-    json.setHasMode(capnp::HasMode::NON_DEFAULT);
+    auto& json = getR2RequestCodec();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
@@ -907,9 +901,7 @@ jsg::Promise<kj::Maybe<jsg::Ref<R2Bucket::HeadResult>>> R2Bucket::put(jsg::Lock&
     auto& context = IoContext::current();
     TraceContext traceContext = makeR2TraceContext("r2_put"_kjc, "PutObject"_kjc, key.asPtr());
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
-    json.setHasMode(capnp::HasMode::NON_DEFAULT);
+    auto& json = getR2RequestCodec();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
@@ -1167,9 +1159,7 @@ jsg::Promise<jsg::Ref<R2MultipartUpload>> R2Bucket::createMultipartUpload(jsg::L
     TraceContext traceContext = makeR2TraceContext(
         "r2_createMultipartUpload"_kjc, "CreateMultipartUpload"_kjc, key.asPtr());
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
-    json.setHasMode(capnp::HasMode::NON_DEFAULT);
+    auto& json = getR2RequestCodec();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
@@ -1256,8 +1246,7 @@ jsg::Promise<jsg::Ref<R2MultipartUpload>> R2Bucket::createMultipartUpload(jsg::L
       r2Result.throwIfError("createMultipartUpload", errorType);
 
       capnp::MallocMessageBuilder responseMessage;
-      capnp::JsonCodec json;
-      json.handleByAnnotation<R2CreateMultipartUploadResponse>();
+      auto& json = getR2ResponseCodec();
       auto responseBuilder = responseMessage.initRoot<R2CreateMultipartUploadResponse>();
 
       json.decode(KJ_ASSERT_NONNULL(r2Result.metadataPayload), responseBuilder);
@@ -1284,8 +1273,7 @@ jsg::Promise<void> R2Bucket::delete_(jsg::Lock& js,
     auto& context = IoContext::current();
     TraceContext traceContext = makeR2TraceContext("r2_delete"_kjc, "DeleteObject"_kjc);
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
+    auto& json = getR2RequestCodecWithDefaults();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
@@ -1379,9 +1367,7 @@ jsg::Promise<R2Bucket::ListResult> R2Bucket::list(jsg::Lock& js,
     auto& context = IoContext::current();
     TraceContext traceContext = makeR2TraceContext("r2_list"_kjc, "ListObjects"_kjc);
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
-    json.setHasMode(capnp::HasMode::NON_DEFAULT);
+    auto& json = getR2RequestCodec();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
@@ -1484,8 +1470,7 @@ jsg::Promise<R2Bucket::ListResult> R2Bucket::list(jsg::Lock& js,
 
       R2Bucket::ListResult result;
       capnp::MallocMessageBuilder responseMessage;
-      capnp::JsonCodec json;
-      json.handleByAnnotation<R2ListResponse>();
+      auto& json = getR2ResponseCodec();
       auto responseBuilder = responseMessage.initRoot<R2ListResponse>();
 
       json.decode(KJ_ASSERT_NONNULL(r2Result.metadataPayload), responseBuilder);

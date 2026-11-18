@@ -87,12 +87,47 @@ R2PutValue prepareR2RpcBody(jsg::Lock& js, R2PutValue& value) {
   KJ_UNREACHABLE;
 }
 
+namespace {
+
+kj::Own<capnp::JsonCodec> makeR2RequestCodec(capnp::HasMode hasMode) {
+  auto codec = kj::heap<capnp::JsonCodec>();
+  codec->handleByAnnotation<public_beta::R2BindingRequest>();
+  codec->setHasMode(hasMode);
+  return codec;
+}
+
+kj::Own<capnp::JsonCodec> makeR2ResponseCodec() {
+  auto codec = kj::heap<capnp::JsonCodec>();
+  // R2GetResponse is an alias of R2HeadResponse, and aliases aren't emitted.
+  codec->handleByAnnotation<public_beta::R2HeadResponse>();
+  codec->handleByAnnotation<public_beta::R2ListResponse>();
+  codec->handleByAnnotation<public_beta::R2CreateMultipartUploadResponse>();
+  codec->handleByAnnotation<public_beta::R2UploadPartResponse>();
+  codec->handleByAnnotation<public_beta::R2ErrorResponse>();
+  return codec;
+}
+
+}  // namespace
+
+const capnp::JsonCodec& getR2RequestCodec() {
+  static const kj::Own<capnp::JsonCodec> codec = makeR2RequestCodec(capnp::HasMode::NON_DEFAULT);
+  return *codec;
+}
+
+const capnp::JsonCodec& getR2RequestCodecWithDefaults() {
+  static const kj::Own<capnp::JsonCodec> codec = makeR2RequestCodec(capnp::HasMode::NON_NULL);
+  return *codec;
+}
+
+const capnp::JsonCodec& getR2ResponseCodec() {
+  static const kj::Own<capnp::JsonCodec> codec = makeR2ResponseCodec();
+  return *codec;
+}
+
 static kj::Own<R2Error> toError(uint statusCode, kj::StringPtr responseBody) {
-  capnp::JsonCodec json;
-  json.handleByAnnotation<public_beta::R2ErrorResponse>();
   capnp::MallocMessageBuilder errorMessageArena;
   auto errorMessage = errorMessageArena.initRoot<public_beta::R2ErrorResponse>();
-  json.decode(responseBody, errorMessage);
+  getR2ResponseCodec().decode(responseBody, errorMessage);
 
   return kj::refcounted<R2Error>(errorMessage.getV4code(), kj::str(errorMessage.getMessage()));
 }

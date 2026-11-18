@@ -9,6 +9,10 @@
 #include <workerd/api/worker-rpc.h>
 #include <workerd/jsg/jsg.h>
 
+namespace capnp {
+class JsonCodec;
+}
+
 namespace kj {
 class HttpClient;
 }
@@ -151,6 +155,17 @@ struct R2Result {
   kj::Maybe<kj::String> getR2ErrorMessage();
   void throwIfError(kj::StringPtr action, const jsg::TypeHandler<jsg::Ref<R2Error>>& errorType);
 };
+
+// JSON codecs for the R2 HTTP protocol. Registering the annotation handlers walks the whole
+// binding schema, so each codec is configured once per process and shared. JsonCodec's encode()
+// and decode() are const, so concurrent use from multiple threads is safe.
+//
+// Encodes R2BindingRequest, omitting default-valued fields.
+const capnp::JsonCodec& getR2RequestCodec();
+// Encodes R2BindingRequest, including default-valued primitive fields.
+const capnp::JsonCodec& getR2RequestCodecWithDefaults();
+// Decodes every R2 response type, including R2ErrorResponse.
+const capnp::JsonCodec& getR2ResponseCodec();
 
 kj::Promise<R2Result> doR2HTTPGetRequest(kj::Own<kj::HttpClient> client,
     kj::String metadataPayload,

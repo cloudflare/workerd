@@ -45,9 +45,7 @@ jsg::Promise<R2MultipartUpload::UploadedPart> R2MultipartUpload::uploadPart(jsg:
     traceContext.setTag("cloudflare.r2.request.part_number"_kjc, static_cast<int64_t>(partNumber));
     traceContext.setTag("cloudflare.r2.request.key"_kjc, key.asPtr());
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
-    json.setHasMode(capnp::HasMode::NON_DEFAULT);
+    auto& json = getR2RequestCodec();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
@@ -115,8 +113,7 @@ jsg::Promise<R2MultipartUpload::UploadedPart> R2MultipartUpload::uploadPart(jsg:
       r2Result.throwIfError("uploadPart", errorType);
 
       capnp::MallocMessageBuilder responseMessage;
-      capnp::JsonCodec json;
-      json.handleByAnnotation<R2UploadPartResponse>();
+      auto& json = getR2ResponseCodec();
       auto responseBuilder = responseMessage.initRoot<R2UploadPartResponse>();
 
       json.decode(KJ_ASSERT_NONNULL(r2Result.metadataPayload), responseBuilder);
@@ -162,8 +159,7 @@ jsg::Promise<jsg::Ref<R2Bucket::HeadResult>> R2MultipartUpload::complete(jsg::Lo
         kj::strArray(KJ_MAP(part, uploadedParts) { return kj::str(part.partNumber); }, ", ");
     traceContext.setTag("cloudflare.r2.request.uploaded_parts"_kjc, kj::mv(partIds));
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
+    auto& json = getR2RequestCodecWithDefaults();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
@@ -235,8 +231,7 @@ jsg::Promise<void> R2MultipartUpload::abort(
     traceContext.setTag("cloudflare.r2.request.upload_id"_kjc, uploadId.asPtr());
     traceContext.setTag("cloudflare.r2.request.key"_kjc, key.asPtr());
 
-    capnp::JsonCodec json;
-    json.handleByAnnotation<R2BindingRequest>();
+    auto& json = getR2RequestCodecWithDefaults();
     capnp::MallocMessageBuilder requestMessage;
 
     auto requestBuilder = requestMessage.initRoot<R2BindingRequest>();
