@@ -499,4 +499,3 @@ fn a_request_ends_only_itself() {
         assert_eq!((error, retry_at, backoff), (None, None, Duration::ZERO));
     });
 }
-

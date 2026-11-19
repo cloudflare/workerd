@@ -2157,10 +2157,10 @@ fn held_rust_type(ty: &Type, types: &Types) -> Option<TokenStream> {
 /// What the promise holds of a borrow of a value of type `inner`, for `held_rust_type()`. An
 /// opaque C++ type belongs to the event loop; an alias may name a Rust type, so it goes in.
 fn borrowed_rust_type(inner: &Type, mutable: bool, types: &Types) -> Option<TokenStream> {
-    if let Type::Ident(ident) = inner {
-        if is_opaque_cxx_type(&ident.rust, types) {
-            return None;
-        }
+    if let Type::Ident(ident) = inner
+        && is_opaque_cxx_type(&ident.rust, types)
+    {
+        return None;
     }
     Some(static_borrow(held_rust_type(inner, types)?, mutable))
 }

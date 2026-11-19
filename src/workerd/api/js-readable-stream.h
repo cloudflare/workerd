@@ -139,14 +139,16 @@ class JsReadableStream final {
   // function: each call is awaited, and its result is either enqueued as-is
   // or, on kj::none, taken to mean the stream has ended. There is no
   // queue-level chunking or splitting: whatever `pull` produces becomes exactly one chunk.
+  // Canceling the stream calls `cancel`, including while a pull is pending.
   //
   // Like create()/from(), this is a compatibility-flag dispatch point: under
   // typescript_implemented_streams, `pull` is wrapped as a real JS function and the
   // TypeScript stream is constructed over a plain (non-native-marked) underlying source,
   // which resolves to its QUEUED backend; otherwise this builds the legacy C++
   // ReadableStreamJsController directly.
-  static JsReadableStream fromPull(
-      jsg::Lock& js, kj::Function<jsg::Promise<kj::Maybe<jsg::Value>>(jsg::Lock&)> pull);
+  static JsReadableStream fromPull(jsg::Lock& js,
+      jsg::Function<jsg::Promise<kj::Maybe<jsg::Value>>()> pull,
+      jsg::Function<jsg::Promise<void>()> cancel);
 
   // Returns a new JsReadableStream sharing this one's underlying stream (and retransmit
   // buffer, if any). Both instances observe the same underlying stream state (e.g. the stream

@@ -1895,4 +1895,10 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # Accepts redirect: "error" on a Request. Fetch rejects with a TypeError on a redirect status,
   # even without a Location header, and never follows it. Without the flag, constructing the
   # Request throws before a request is sent.
+
+  outboundUdpSockets @212 :Bool
+      $compatEnableFlag("outbound_udp_sockets")
+      $experimental;
+  # Enables connect(address, { protocol: "udp" }). UDP sockets use value-mode streams of
+  # Uint8Array, with one chunk per packet. Also selects this chunk type for UDP ingress.
 }

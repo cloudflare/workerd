@@ -56,6 +56,9 @@ build:ci-linux-debug --config=ci-linux-common --config=ci-limit-storage
 build:ci-linux-debug --config=debug --config=rust-debug
 
 build:ci-linux-arm-debug --config=ci-linux-debug
+# Debug tests link V8 through a solib symlink. Keep its target local too when CI uses
+# minimal remote downloads, so native links can open the shared library.
+build:ci-linux-arm-debug --remote_download_regex=".*libv8_libshared_icu[.]so"
 
 # The sanitizer jobs build on their runners for pull requests from forks, which can't use
 # bazelflare (see _bazel.yml).
@@ -76,6 +79,8 @@ build:ci-macOS-debug --config=debug
 
 # Unfortunately on macOS, we need to be able to invoke sudo to configure the network for sidecar tests
 test:ci-macOS --strategy=TestRunner=local
+# Bound local test processes even while --jobs=64 overlaps cache downloads.
+test:ci-macOS --local_test_jobs=HOST_CPUS
 # The sidecar supervisor gives each sidecar a random loopback address on macOS only in CI, where it
 # can use sudo.
 test:ci-macOS --test_env=CI=true
@@ -83,6 +88,8 @@ test:ci-macOS --test_env=CI=true
 # Windows CI always runs in the release configuration to prevent breaking the release build.
 # build:ci-windows --config=windows_no_dbg
 build:ci-windows --config=release_windows
+# --jobs=64 overlaps cache downloads, but local test processes must fit the runner's cores.
+test:ci-windows --local_test_jobs=HOST_CPUS
 build:ci-windows-debug --config=debug
 
 # Some tests (like Python import tests) take a long time to run, especially when debug is enabled

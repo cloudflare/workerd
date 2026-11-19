@@ -275,6 +275,11 @@ class DrainingReader: public ReadableStreamController::Reader {
 
 class ReadableStream: public kj::PtrTarget, public jsg::Object {
 private:
+  friend class JsReadableStream;
+  // Shared setup for the public constructor and the abstraction's internal value streams.
+  static jsg::Ref<ReadableStream> createJsBacked(jsg::Lock& js,
+      jsg::Optional<UnderlyingSource> underlyingSource,
+      jsg::Optional<StreamQueuingStrategy> queuingStrategy);
 
   struct AsyncIteratorState {
     // Empty once return() has taken the reader.

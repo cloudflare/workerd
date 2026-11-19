@@ -547,7 +547,10 @@ async fn serve(
             }
             Command::Stop => return true,
             #[cfg(test)]
-            Command::Panic => panic!("the lease thread panics"),
+            Command::Panic => {
+                // Exercise unwinding without timing the panic hook's backtrace output.
+                std::panic::resume_unwind(Box::new("the lease thread panics"));
+            }
         }
     }
     false

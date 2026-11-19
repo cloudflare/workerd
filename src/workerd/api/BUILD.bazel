@@ -768,6 +768,8 @@ kj_test(
     src = "streams/termination-injection-test.c++",
     # Each of its 7 cases runs a group of the independent scenarios; shards run them in parallel.
     shard_count = 7,
+    # V8's background work runs concurrently with the test thread.
+    tags = ["cpu:2"],
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:promise-wrapper",
@@ -1012,7 +1014,8 @@ kj_test(
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
-        "//src/workerd/tests:test-fixture",
+        "//src/workerd/tests:test-fixture-expose-gc",
+        "@capnp-cpp//src/capnp:capnp-rpc",
     ],
 )
 

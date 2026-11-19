@@ -249,13 +249,18 @@ jsg::Ref<WritableStream> WritableStream::constructor(jsg::Lock& js,
       "To use the new WritableStream() constructor, enable the "
       "streams_enable_constructors compatibility flag. "
       "Refer to the docs for more information: https://developers.cloudflare.com/workers/platform/compatibility-dates/#compatibility-flags");
+  return createJsBacked(js, kj::mv(underlyingSink), kj::mv(queuingStrategy));
+}
+
+jsg::Ref<WritableStream> WritableStream::createJsBacked(jsg::Lock& js,
+    jsg::Optional<UnderlyingSink> underlyingSink,
+    jsg::Optional<StreamQueuingStrategy> queuingStrategy) {
   auto controller = newWritableStreamJsController();
   // We account for the memory usage of the WritableStream and its controller together because their
   // lifetimes are identical and memory accounting itself has a memory overhead.
   //
-  // This is the legacy WritableStream's own JS constructor, which necessarily produces the legacy
-  // type; under typescript_implemented_streams the global WritableStream is the TypeScript class
-  // and this constructor is not reachable.
+  // Called only by the legacy JS constructor or JsWritableStream's legacy implementation.
+  // Both necessarily produce the legacy type.
   // NOLINTNEXTLINE(workerd-legacy-stream-alloc)
   auto stream = js.allocAccounted<WritableStream>(
       sizeof(WritableStream) + controller->jsgGetMemorySelfSize(), kj::mv(controller));

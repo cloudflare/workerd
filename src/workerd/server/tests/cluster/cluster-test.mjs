@@ -3445,11 +3445,12 @@ test(
         assert.strictEqual(first.body.nodeId, stopping.nodeId);
         assert.strictEqual(await readiness(stopping.clusterPort), 200);
 
+        const clusterPort = stopping.clusterPort;
         const stoppedAt = Date.now();
         const exit = stopping.stop({ signal: 'SIGTERM', timeoutMs: 30_000 });
         // Not ready from the signal on, so what routes by readiness stops
         // sending requests here.
-        assert.strictEqual(await untilNotReady(stopping.clusterPort), 503);
+        assert.strictEqual(await untilNotReady(clusterPort), 503);
 
         // Until the delay ends, the node serves what it still gets, and its
         // DO, which it still owns, runs here whichever node it is asked on.
@@ -3485,7 +3486,7 @@ test(
           await sleep(200);
         }
         assert(served > 0, 'no request was answered within the delay');
-        assert.notStrictEqual(await readiness(stopping.clusterPort), 200);
+        assert.notStrictEqual(await readiness(clusterPort), 200);
 
         // Then it drains as it would at once without the delay: it hands
         // the DO off and leaves.

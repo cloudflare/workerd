@@ -180,9 +180,10 @@ fn a_full_uri_in_the_clear_must_be_local() {
 
 #[test]
 fn an_answer_is_keys_until_their_expiration() {
-    let now = SystemTime::now();
+    let now_ms = 1_800_000_000_000;
+    let now = UNIX_EPOCH + Duration::from_millis(now_ms.try_into().unwrap());
     let instant = Instant::now();
-    let in_an_hour = crate::s3::format_rfc3339_nano(unix_ms() + 3_600_000);
+    let in_an_hour = crate::s3::format_rfc3339_nano(now_ms + 3_600_000);
     let body = format!(
         r#"{{"AccessKeyId": "ASIA", "SecretAccessKey": "s", "Token": "t",
              "Expiration": "{in_an_hour}", "RoleArn": "arn:aws:iam::1:role/r"}}"#
@@ -196,11 +197,7 @@ fn an_answer_is_keys_until_their_expiration() {
             token: Some("t".into()),
         }
     );
-    let lifetime = token.expires_at - instant;
-    assert!(
-        lifetime > Duration::from_mins(59) && lifetime <= Duration::from_hours(1),
-        "{lifetime:?}"
-    );
+    assert_eq!(token.expires_at - instant, Duration::from_hours(1));
     assert_eq!(token.expires_at - token.refresh_at, Duration::from_mins(5));
     // Long-term keys from a test endpoint carry no token.
     let body = format!(

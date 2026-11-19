@@ -6009,6 +6009,39 @@ KJ_TEST("Server: a drain signal sent before the server serves drains it at once"
   run.wait(test.ws);
 }
 
+KJ_TEST("Server: mocked internet refuses outbound UDP") {
+  TestServer test(R"((
+    services = [
+      (name = "worker", worker = (
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["outbound_udp_sockets"],
+        globalOutbound = "network",
+        modules = [(name = "worker.js", esModule =
+          `import { connect } from 'cloudflare:sockets';
+          `export default {
+          `  async fetch() {
+          `    const socket = connect({ hostname: '127.0.0.1', port: 9 }, { protocol: 'udp' });
+          `    const closed = socket.closed.then(() => 'closed', error => error.message);
+          `    const opened = await socket.opened.then(() => 'opened', error => error.message);
+          `    // Release a mistakenly opened socket too, so a failing regression does not leak it.
+          `    await socket.close().catch(() => {});
+          `    return new Response(JSON.stringify([opened, await closed]));
+          `  }
+          `};
+        )]
+      )),
+      (name = "network", network = (allow = ["local"]))
+    ],
+    sockets = [(name = "main", address = "test-addr", service = "worker")]
+  ))"_kj);
+
+  test.server.allowExperimental();
+  test.start();
+  auto conn = test.connect("test-addr");
+  conn.sendHttpGet("/");
+  conn.recvHttp200("[\"connection attempt failed\",\"connection attempt failed\"]");
+}
+
 // =======================================================================================
 // Test alternate service types
 //

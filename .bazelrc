@@ -22,6 +22,9 @@ build:regenerate-snapshots --//build/config:python_snapshots=false
 # Tests that start a wptserve sidecar (wpt_test with start_server = True) are tagged
 # "resources:wptserve:1", so that at most one wptserve runs at a time.
 test --local_resources=wptserve=1
+# Container-client shards share one Docker engine on local and hosted CI runners. Limit startup
+# pressure on that engine; remote tests already get a dedicated engine per shard.
+test --local_resources=container-engine=4
 
 # use lower test timeouts: https://bazel.build/reference/test-encyclopedia#role-test-runner
 # corresponds to small,medium,large,enormous tests (medium is default). No test gets more than 60 s,

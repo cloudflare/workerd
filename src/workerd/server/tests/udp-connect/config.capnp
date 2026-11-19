@@ -40,11 +40,11 @@ const modules :List(Workerd.Worker.Module) = [
 const worker :Workerd.Worker = (
   modules = .modules,
   compatibilityDate = "2024-01-01",
-  compatibilityFlags = [ "udp_ingress" ],
+  compatibilityFlags = [ "udp_ingress", "outbound_udp_sockets" ],
 );
 
 const tsWorker :Workerd.Worker = (
   modules = .modules,
   compatibilityDate = "2024-01-01",
-  compatibilityFlags = [ "udp_ingress", "typescript_implemented_streams" ],
+  compatibilityFlags = [ "udp_ingress", "outbound_udp_sockets", "typescript_implemented_streams" ],
 );

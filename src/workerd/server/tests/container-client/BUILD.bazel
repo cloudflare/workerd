@@ -14,5 +14,6 @@ wd_test(
     tags = [
         "requires-container-engine",
         "requires-network",  # Accesses unix://var/run/docker.sock
+        "resources:container-engine:1",
     ],
 )
