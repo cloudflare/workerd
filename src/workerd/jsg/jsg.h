@@ -1394,10 +1394,8 @@ class Object: private Wrappable {
 
   // Since we explicitly delete the copy and move constructors, we have
   // to explicitly declare the default constructor.
-  Object() = default;
-
-  inline Object* jsgTryGetObject() override {
-    return this;
+  Object() {
+    isJsgObject = true;
   }
 
   inline void jsgVisitForGc(GcVisitor& visitor) override {}
@@ -1529,7 +1527,13 @@ class Object: private Wrappable {
   friend class MemoryTracker;
   template <typename>
   friend class WeakRef;
+  // For the cast through the private base in Wrappable::jsgTryGetObject().
+  friend class Wrappable;
 };
+
+inline Object* Wrappable::jsgTryGetObject() {
+  return isJsgObject ? &static_cast<Object&>(*this) : nullptr;
+}
 
 // Declared in wrappable.h; see there for why this check exists.
 template <typename T>

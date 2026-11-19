@@ -1632,8 +1632,8 @@ class Isolate: public IsolateBase {
         // prototype chain -- an internal invariant violation, which aborts.
         Wrappable* wrappable =
             Wrappable::unwrapFromShimInRangeOrAbort(v8Isolate, instance, info.tagRange);
-        // Even after checking the tags we use the vtable check to confirm the type
-        // matches our expectations, as a second, independent check.
+        // Even after checking the tags we confirm from the Wrappable itself that it is an Object,
+        // as a second, independent check.
         Object* object = wrappable->jsgTryGetObject();
         if (object == nullptr) {
           reportWrapperTypeMismatch(type, typeid(*wrappable));

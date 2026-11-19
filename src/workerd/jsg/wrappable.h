@@ -354,9 +354,12 @@ class Wrappable: public kj::Refcounted {
   // privately, which makes it impossible to `dynamic_cast` from a `Wrappable` to an `Object` (or
   // to any of its subclasses); this hands the caller a pointer it can cast from. Named with the
   // `jsg` prefix because it pollutes the namespace of JSG_RESOURCE types.
-  virtual Object* jsgTryGetObject() {
-    return nullptr;
-  }
+  //
+  // Unwrapping the receiver of every method call goes through this, so it is not virtual: it reads
+  // `isJsgObject`, which `Object`'s constructor sets. Like the vtable pointer, the flag lives in
+  // the C++ object, out of reach of in-sandbox corruption. Defined in jsg.h, where `Object` is
+  // complete.
+  inline Object* jsgTryGetObject();
 
   // Perform GC visitation. This is named with the `jsg` prefix because it pollutes the
   // namespace of JSG_RESOURCE types.
@@ -535,6 +538,10 @@ class Wrappable: public kj::Refcounted {
 
   // Whether `link` is in `HeapTracer::wrappers` rather than `HeapTracer::unwrapped`.
   bool linkedInWrappers = false;
+
+  // Whether this is a `jsg::Object`; see jsgTryGetObject(). Set only by `Object`'s constructor.
+  // Fits in the padding after `linkedInWrappers`.
+  bool isJsgObject = false;
 
   // While bound to an isolate, the Wrappable is a member of one of its HeapTracer's lists:
   // `wrappers` from attachWrapper() to detachWrapper(), and `unwrapped` otherwise, so that

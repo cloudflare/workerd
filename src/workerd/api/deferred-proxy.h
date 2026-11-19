@@ -123,7 +123,8 @@ class DeferredProxyCoroutine: public kj::_::PromiseNode,
   using Handle = kj::_::stdcoro::coroutine_handle<DeferredProxyCoroutine>;
 
   DeferredProxyCoroutine(kj::SourceLocation location = {})
-      : inner(Handle::from_promise(*this), location) {}
+      : kj::_::PromiseNode(WantsSelfPointer()),
+        inner(Handle::from_promise(*this), location) {}
 
   kj::Promise<DeferredProxy<T>> get_return_object() {
     // We need to return a RAII object which will destroy this (as in, `this`) coroutine adapter.
@@ -210,7 +211,7 @@ class DeferredProxyCoroutine: public kj::_::PromiseNode,
 
   // PromiseNode implementation
 
-  void setSelfPointer(kj::_::OwnPromiseNode* selfPtr) noexcept override {
+  void setSelfPointerImpl(kj::_::OwnPromiseNode* selfPtr) noexcept override {
     this->selfPtr = selfPtr;
   }
 
