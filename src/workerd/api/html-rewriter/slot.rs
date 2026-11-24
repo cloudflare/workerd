@@ -18,6 +18,12 @@
 //! the isolate lock passes between threads. What a slot holds lives on the stack of the thread
 //! that filled it, and lol-html's tokens aren't `Send`, so a slot lends what it holds only to
 //! that thread: on any other, it is empty.
+//!
+//! C++ `HTMLRewriter` lets any thread that holds the isolate lock use a token while its handler
+//! waits. Here an async handler's continuation that runs on another thread finds its token
+//! invalid. That takes a promise resolved from another request on another thread, in a Worker
+//! without `handle_cross_request_promise_resolution`, which otherwise runs the continuation in its
+//! own request, on the thread that lent the token.
 
 #![allow(
     unsafe_code,
@@ -255,3 +261,7 @@ impl DispatcherSlot {
         Some(f(unsafe { lent.pointer.as_mut() }))
     }
 }
+
+#[cfg(test)]
+#[path = "slot-test.rs"]
+mod tests;
