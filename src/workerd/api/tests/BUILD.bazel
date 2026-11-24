@@ -1017,6 +1017,20 @@ wd_test(
 
 # Under both HTMLRewriter implementations, as htmlrewriter-esi-test is.
 wd_test(
+    src = "htmlrewriter-stale-token-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-stale-token-test.js"],
+    generate_all_autogates_variant = False,
+)
+
+wd_test(
+    src = "htmlrewriter-stale-token-ts-rewriter-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-stale-token-test.js"],
+)
+
+# Under both HTMLRewriter implementations, as htmlrewriter-esi-test is.
+wd_test(
     src = "htmlrewriter-inspect-test.wd-test",
     args = ["--experimental"],
     data = ["htmlrewriter-inspect-test.js"],

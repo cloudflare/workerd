@@ -357,6 +357,17 @@ class Rewrite {
     return id;
   }
 
+  // Unregisters what addEndTagHandler() or addStream() registered for a
+  // native call that failed, as for a token used after its handler, so that
+  // the rewrite doesn't keep it, as the C++ one registers nothing then.
+  removeEndTagHandler(id: number): void {
+    this.#endTags[id] = undefined;
+  }
+
+  removeStream(id: number): void {
+    this.#streams[id] = undefined;
+  }
+
   // Returns the transformed body, which pump() writes.
   output(): ReadableStream<Uint8Array> {
     const [readable, writable] = newIdentityPipe();
@@ -713,7 +724,13 @@ class Element {
     if (typeof handler !== 'function') {
       throw argumentError('onEndTag', 'Element', 1, 'function');
     }
-    handle.onEndTag(this.#rewrite.addEndTagHandler(handler as Handler));
+    const id = this.#rewrite.addEndTagHandler(handler as Handler);
+    try {
+      handle.onEndTag(id);
+    } catch (error) {
+      this.#rewrite.removeEndTagHandler(id);
+      throw error;
+    }
   }
 }
 
@@ -736,10 +753,13 @@ function rewriteContent(
     (handle[method] as (content: string, html: boolean) => void)(value, html);
   } else if (value !== kNoContent) {
     const streamMethod = `${method}Stream` as const;
-    (handle[streamMethod] as (id: number, html: boolean) => void)(
-      rewrite.addStream(value),
-      html
-    );
+    const id = rewrite.addStream(value);
+    try {
+      (handle[streamMethod] as (id: number, html: boolean) => void)(id, html);
+    } catch (error) {
+      rewrite.removeStream(id);
+      throw error;
+    }
   }
 }
 

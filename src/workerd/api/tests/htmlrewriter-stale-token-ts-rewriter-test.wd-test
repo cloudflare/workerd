@@ -1,0 +1,17 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# htmlrewriter-stale-token-test.js under the TypeScript HTMLRewriter (TS_HTML_REWRITER autogate).
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "htmlrewriter-stale-token",
+      worker = (
+        modules = [(name = "worker", esModule = embed "htmlrewriter-stale-token-test.js")],
+        compatibilityFlags = ["nodejs_compat", "experimental", "enable_weak_ref", "streams_enable_constructors"],
+        bindings = [(name = "USING_TS_REWRITER", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-html-rewriter"],
+  v8Flags = ["--expose-gc"],
+);
