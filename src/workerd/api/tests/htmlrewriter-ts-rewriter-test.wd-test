@@ -1,0 +1,26 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# htmlrewriter-test.js under the TypeScript HTMLRewriter (TS_HTML_REWRITER autogate), under each
+# streams implementation.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "htmlrewriter-ts-rewriter",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "htmlrewriter-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "experimental", "streams_enable_constructors", "transformstream_enable_standard_constructor", "original-transform-stream-backpressure"],
+      )
+    ),
+    ( name = "htmlrewriter-ts-rewriter-ts-streams",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "htmlrewriter-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "experimental", "streams_enable_constructors", "transformstream_enable_standard_constructor", "original-transform-stream-backpressure", "typescript_implemented_streams"],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-html-rewriter"],
+);

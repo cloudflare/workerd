@@ -1000,6 +1000,17 @@ wd_test(
     tags = ["no-asan"],
 )
 
+# htmlrewriter-test.js under the TypeScript HTMLRewriter, under each streams implementation; the
+# @all-autogates variant of htmlrewriter-test covers it only under the oldest compatibility date.
+wd_test(
+    size = "large",
+    src = "htmlrewriter-ts-rewriter-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-test.js"],
+    # TODO(soon): Test is excessively flaky under ASan, re-enable once fixed
+    tags = ["no-asan"],
+)
+
 # Under both HTMLRewriter implementations. The C++ cell disables @all-autogates, which would swap
 # in the TypeScript HTMLRewriter under a cell whose USING_TS_REWRITER binding says C++.
 wd_test(
