@@ -12,7 +12,6 @@ wd_test(
 wd_js_test(
     name = "cron-test",
     size = "large",
-    timeout = "eternal",
     data = ["//src/workerd/server:workerd"],
     entry_point = "cron-test.mjs",
     env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},

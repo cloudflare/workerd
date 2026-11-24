@@ -1,5 +1,4 @@
 #pragma once
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -22,10 +21,6 @@
 
 #if __cplusplus >= 201703L
 #include <string_view>
-#endif
-
-#if __cplusplus >= 202002L
-#include <ranges>
 #endif
 
 #ifndef __WORKERD_CXX__
@@ -370,11 +365,6 @@ class Slice<T>::iterator final {
   void *pos;
   std::size_t stride;
 };
-
-#if __cplusplus >= 202002L
-static_assert(std::ranges::contiguous_range<rust::Slice<const uint8_t>>);
-static_assert(std::contiguous_iterator<rust::Slice<const uint8_t>::iterator>);
-#endif
 
 #endif  // CXXBRIDGE1_RUST_SLICE
 

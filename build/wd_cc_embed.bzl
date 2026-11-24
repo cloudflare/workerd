@@ -83,10 +83,7 @@ extern size_t {embed_name}_size;
         additional_compiler_inputs = [src],
         conlyopts = select({
             "@platforms//os:windows": [
-                # Windows doesn't recognize C23 yet, and complains about C23 extensions even with clatest.
-                "/std:clatest",
-                "-Wno-c23-extensions",
-                "-Wno-unused-command-line-argument",
+                "/clang:-std=c23",
                 "/clang:--embed-dir=" + repo_root + embed_package,
                 "/clang:--embed-dir=$(GENDIR)/" + repo_root + embed_package,
             ],

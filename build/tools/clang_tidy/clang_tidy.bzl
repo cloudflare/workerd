@@ -216,7 +216,7 @@ def _clang_tidy_aspect_impl(target, ctx):
 
         inputs = depset(
             direct = [src],
-            transitive = [headers, cc_toolchain.all_files],
+            transitive = [headers, cc_toolchain._compiler_files],
         )
 
         ctx.actions.run(
