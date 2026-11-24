@@ -1040,6 +1040,19 @@ wd_test(
     data = ["htmlrewriter-stale-token-test.js"],
 )
 
+wd_test(
+    src = "htmlrewriter-abort-between-requests-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-abort-between-requests-test.js"],
+    generate_all_autogates_variant = False,
+)
+
+wd_test(
+    src = "htmlrewriter-abort-between-requests-ts-rewriter-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-abort-between-requests-test.js"],
+)
+
 # Under both HTMLRewriter implementations, as htmlrewriter-esi-test is.
 wd_test(
     src = "htmlrewriter-inspect-test.wd-test",

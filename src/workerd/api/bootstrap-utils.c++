@@ -76,7 +76,9 @@ class CallbackSink final: public WritableStreamSink {
 
   void abort(kj::Exception reason) override {
     // Called with or without the isolate lock, so the call into the isolate is a task, which
-    // takes the sink: nothing writes to it after an abort.
+    // takes the sink: nothing writes to it after an abort. The pump is a task of the IoContext,
+    // which an actor's request waits for, so a request is current unless the IoContext is being
+    // torn down, when nothing is left to read what the sink writes.
     KJ_IF_SOME(s, sink) {
       auto owned = kj::mv(s);
       sink = kj::none;
