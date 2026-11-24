@@ -15464,7 +15464,9 @@ export interface HelloWorldBinding {
 // HTMLRewriter and the tokens its handlers receive, for both implementations:
 // the C++ one and the TypeScript one (src/per_isolate/htmlrewriter/, under
 // the TS_HTML_REWRITER autogate), which has no RTTI to generate them from.
-// The token types keep the names the C++ classes gave them.
+// The token types keep the names the C++ classes gave them. Element, Text,
+// Comment and ContentOptions are generic names, but they were public before
+// this file existed, so renaming them would break code that uses them.
 export interface ContentOptions {
   html?: boolean;
 }
