@@ -56,7 +56,8 @@ exports_files([
     "fiber.h",
 ])
 
-# writeAsync() and endAsync() in the requests of a real worker.
+# The rewriter and token handles, driven by writeAsync() and endAsync() in the requests of a real
+# worker.
 kj_test(
     src = "html-rewriter-test.c++",
     deps = [
