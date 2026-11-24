@@ -279,9 +279,11 @@ export const largeDocumentThroughHandler = {
 export const outputBeforeAWaitingHandler = {
   async test() {
     const { promise: gate, resolve: open } = Promise.withResolvers();
+    const { promise: entered, resolve: enter } = Promise.withResolvers();
     const reader = new HTMLRewriter()
       .on('p', {
         async element(element) {
+          enter();
           await gate;
           element.setAttribute('id', 'x');
         },
@@ -290,11 +292,24 @@ export const outputBeforeAWaitingHandler = {
       .body.pipeThrough(new TextDecoderStream())
       .getReader();
     const first = reader.read();
-    const early = await Promise.race([
-      first.then(({ value }) => value),
-      scheduler.wait(50).then(() => undefined),
-    ]);
-    strictEqual(early, usingTsRewriter ? '<h1>head</h1>' : undefined);
+    if (usingTsRewriter) {
+      // The output before the handler is written as the handler starts, so the first read gets
+      // it while the handler waits. The timeout only turns a hang into a failure.
+      const early = await Promise.race([
+        first.then(({ value }) => value),
+        scheduler.wait(10_000).then(() => 'timed out'),
+      ]);
+      strictEqual(early, '<h1>head</h1>');
+    } else {
+      // The C++ one writes it once the handler is done, so the first read waits for the gate.
+      let settled = false;
+      first.then(() => {
+        settled = true;
+      });
+      await entered;
+      await scheduler.wait(10);
+      strictEqual(settled, false);
+    }
     open();
     let result = (await first).value;
     for (;;) {
