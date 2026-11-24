@@ -2,9 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! The rewriter handle: a `lol_html::HtmlRewriter` that calls one JavaScript function, the
-//! dispatcher, for every handler it runs, on the caller's stack or, for handlers that return
-//! promises, on a fiber (see [`crate::fiber`]).
+//! The rewriter handle: a `lol_html::HtmlRewriter` that runs on a fiber (see [`crate::fiber`]) and
+//! calls one JavaScript function, the dispatcher, for every handler it runs.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -12,10 +11,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
-use std::sync::TryLockError;
 use std::sync::Weak;
 
-use jsg::ToJS;
 use jsg::ToJsTypedArray;
 use jsg::v8;
 use jsg_macros::jsg_method;
@@ -41,7 +38,6 @@ use lol_html::send::Settings;
 use crate::fiber;
 use crate::parser_error;
 use crate::slot::DispatcherSlot;
-use crate::tokens;
 
 /// lol-html's working memory: the buffer it starts with, and the most it may use.
 const PREALLOCATED_PARSING_BUFFER_SIZE: usize = 1024;
@@ -103,7 +99,7 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-/// Runs the handlers of the `write()` or `end()` call that is running.
+/// Runs the handlers of the `writeAsync()` or `endAsync()` call that is running.
 pub trait Dispatcher {
     fn dispatch(&mut self, call: Call<'_, '_, '_>) -> Result<(), Stopped>;
 }
@@ -111,9 +107,8 @@ pub trait Dispatcher {
 /// The lol-html rewriter of a [`HtmlRewriterHandle`].
 pub type Rewriter = lol_html::send::HtmlRewriter<'static, Output>;
 
-/// Locks `mutex`. Nothing panics while holding a rewriter's mutexes but lol-html and handlers,
-/// whose panic fails the rewriter (see `HtmlRewriterHandle::borrow_state()`), so a poisoned
-/// mutex holds nothing that is used again.
+/// Locks `mutex`, poisoned or not: a rewriter's mutexes are held only for updates that neither
+/// call JavaScript nor run lol-html, so what a panic leaves in one is still usable.
 pub fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -182,7 +177,7 @@ impl Shared {
         self.resume();
         match result {
             Some(Ok(())) => Ok(()),
-            // lol-html runs handlers only within `write()` and `end()`, which lend a dispatcher.
+            // lol-html runs handlers only within a call's fiber, which lends a dispatcher.
             Some(Err(Stopped)) | None => Err(Box::new(Stopped)),
         }
     }
@@ -212,7 +207,8 @@ impl StreamingHandler for Replacer {
     }
 }
 
-/// Collects lol-html's output for the dispatcher and for `write()` and `end()` to return.
+/// Collects lol-html's output for the dispatcher and for `writeAsync()` and `endAsync()` to
+/// return.
 pub struct Output(Arc<Shared>);
 
 impl OutputSink for Output {
@@ -282,18 +278,16 @@ pub enum State {
 /// rewriter, where the call returns it, unless the dispatcher takes it with `takeOutput()`, as
 /// it does for a handler that waits.
 ///
-/// The dispatcher runs in the async context frame the rewriter was created in. `write()` and
-/// `end()` run it within the call, and fail if it returns a promise; the token is valid until it
-/// returns. `writeAsync()` and `endAsync()`, which need a request, return promises; the token is
-/// valid until the promise the dispatcher returns, if any, settles.
+/// The calls, `writeAsync()` and `endAsync()`, need a request, and return promises. The dispatcher
+/// runs in the async context frame the rewriter was created in, and the token is valid until it
+/// returns or, if it returns a promise, until the promise settles.
 #[jsg_resource(custom_trace)]
 pub struct HtmlRewriterHandle {
     dispatcher: v8::TracedGlobal<v8::Function>,
     frame: jsg::TracedAsyncContextFrame,
     shared: Arc<Shared>,
-    /// Locked for the whole of `write()` and `end()`, so that a handler can't run them, or
-    /// `abort()`, again. Shared with the fiber of a `writeAsync()` or `endAsync()` call, which
-    /// leaves the rewriter in it.
+    /// Shared with the fiber of a `writeAsync()` or `endAsync()` call, which has the rewriter
+    /// while the state is `Running` and leaves it in the state when it is done.
     state: Arc<Mutex<State>>,
 }
 
@@ -404,48 +398,6 @@ pub fn new_rewriter<'s>(
 
 #[jsg_resource]
 impl HtmlRewriterHandle {
-    /// Rewrites the next chunk of the document, and returns the output that remains after the
-    /// last handler.
-    #[jsg_method]
-    pub fn write<'s>(
-        &self,
-        lock: &mut jsg::Lock<'s>,
-        chunk: v8::Local<'s, v8::Uint8Array>,
-    ) -> jsg::Result<v8::Local<'s, v8::Uint8Array>> {
-        // Copied, since the handlers can detach the chunk's buffer.
-        let chunk = chunk.as_slice(lock).to_vec();
-        let mut state = self.borrow_state()?;
-        let State::Open(rewriter) = &mut *state else {
-            return Err(Self::closed_error(&state));
-        };
-        let result = self.run(lock, || rewriter.write(&chunk));
-        if result.is_err() {
-            *state = State::Failed;
-        }
-        drop(state);
-        result?;
-        Ok(self.shared.take_output().to_js_typed_array(lock))
-    }
-
-    /// Ends the document, and returns the output that remains after the last handler.
-    #[jsg_method]
-    pub fn end<'s>(&self, lock: &mut jsg::Lock<'s>) -> jsg::Result<v8::Local<'s, v8::Uint8Array>> {
-        let mut state = self.borrow_state()?;
-        if !matches!(*state, State::Open(_)) {
-            return Err(Self::closed_error(&state));
-        }
-        let State::Open(rewriter) = std::mem::replace(&mut *state, State::Ended) else {
-            unreachable!("the state was checked to be open");
-        };
-        let result = self.run(lock, || rewriter.end());
-        if result.is_err() {
-            *state = State::Failed;
-        }
-        drop(state);
-        result?;
-        Ok(self.shared.take_output().to_js_typed_array(lock))
-    }
-
     /// Rewrites the next chunk of the document on a fiber, and returns a promise for the output
     /// that remains after the last handler.
     #[jsg_method]
@@ -478,31 +430,15 @@ impl HtmlRewriterHandle {
 
     /// Discards the rewriter: later calls fail.
     #[jsg_method]
-    pub fn abort(&self) -> jsg::Result<()> {
-        *self.borrow_state()? = State::Failed;
-        Ok(())
+    pub fn abort(&self) {
+        *self.borrow_state() = State::Failed;
     }
 }
 
 impl HtmlRewriterHandle {
-    /// Locks the state, or fails if a handler of the running `write()` or `end()` call asks, as
-    /// only the thread with the isolate lock locks it.
-    ///
-    /// A poisoned state means lol-html or a handler panicked within `write()` or `end()`, which
-    /// leaves the rewriter part-way through a chunk, so the rewriter fails.
-    fn borrow_state(&self) -> jsg::Result<MutexGuard<'_, State>> {
-        match self.state.try_lock() {
-            Ok(state) => Ok(state),
-            Err(TryLockError::Poisoned(state)) => {
-                let mut state = state.into_inner();
-                *state = State::Failed;
-                self.state.clear_poison();
-                Ok(state)
-            }
-            Err(TryLockError::WouldBlock) => Err(jsg::Error::new_type_error(
-                "An HTMLRewriter handler can't use the rewriter that is running it.",
-            )),
-        }
+    /// Locks the state. A handler that uses the rewriter running it finds it `Running`.
+    fn borrow_state(&self) -> MutexGuard<'_, State> {
+        lock_mutex(&self.state)
     }
 
     fn closed_error(state: &State) -> jsg::Error {
@@ -520,7 +456,7 @@ impl HtmlRewriterHandle {
         chunk: Option<Vec<u8>>,
     ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
         let context = io_context::IoContext::current(lock)?;
-        let mut state = self.borrow_state()?;
+        let mut state = self.borrow_state();
         if !matches!(*state, State::Open(_)) {
             return Err(Self::closed_error(&state));
         }
@@ -532,63 +468,6 @@ impl HtmlRewriterHandle {
         let frame = self.frame.to_async_context_frame(lock);
         let call = fiber::AsyncCall::new(lock, function, frame, &self.shared);
         fiber::start(lock, &context, call, &self.state, rewriter, chunk)
-    }
-
-    /// Runs `f`, which calls lol-html, with a dispatcher that calls the JavaScript dispatcher
-    /// with `lock`.
-    fn run(
-        &self,
-        lock: &mut jsg::Lock<'_>,
-        f: impl FnOnce() -> Result<(), lol_html::errors::RewritingError>,
-    ) -> jsg::Result<()> {
-        // Handlers run in the async context frame of `transform()`, as with C++ `HTMLRewriter`.
-        self.shared.resume();
-        self.frame.enter(lock, |lock| {
-            let function = self.dispatcher.as_local(lock);
-            let mut dispatcher = SyncDispatcher {
-                lock,
-                function,
-                shared: &self.shared,
-                error: None,
-            };
-            let result = self.shared.dispatcher.lend(&mut dispatcher, f);
-            match (result, dispatcher.error) {
-                (Ok(()), _) => Ok(()),
-                (Err(_), Some(error)) => Err(error),
-                (Err(error), None) => Err(parser_error(error)),
-            }
-        })
-    }
-}
-
-/// Calls the JavaScript dispatcher on the stack of the `write()` or `end()` call.
-struct SyncDispatcher<'a, 's> {
-    lock: &'a mut jsg::Lock<'s>,
-    function: v8::Local<'s, v8::Function>,
-    shared: &'a Arc<Shared>,
-    /// Why the dispatcher stopped lol-html.
-    error: Option<jsg::Error>,
-}
-
-impl Dispatcher for SyncDispatcher<'_, '_> {
-    fn dispatch(&mut self, call: Call<'_, '_, '_>) -> Result<(), Stopped> {
-        let lock = &mut *self.lock;
-        let function = self.function;
-        let result = tokens::lend(lock, self.shared, call.token, |lock, token| {
-            let kind = (call.kind as u8).to_js(lock)?;
-            let id = call.id.to_js(lock)?;
-            let result = function.call(lock, None, &[kind, id, token])?;
-            if result.is_promise() {
-                return Err(jsg::Error::new_type_error(
-                    "HTMLRewriter handlers that return a promise are not supported yet.",
-                ));
-            }
-            Ok(())
-        });
-        result.map_err(|error| {
-            self.error = Some(error);
-            Stopped
-        })
     }
 }
 

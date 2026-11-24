@@ -19,7 +19,6 @@ use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::TryLockError;
 
 use futures::channel::oneshot;
 use jsg::ToJS;
@@ -173,14 +172,8 @@ impl Drop for FiberTask {
         if self.ran {
             return;
         }
-        let state = match self.state.try_lock() {
-            Ok(state) => Some(state),
-            Err(TryLockError::Poisoned(state)) => Some(state.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
-        };
-        if let Some(mut state) = state
-            && matches!(*state, State::Running)
-        {
+        let mut state = lock_mutex(&self.state);
+        if matches!(*state, State::Running) {
             *state = self.rewriter.take().map_or(State::Failed, State::Open);
         }
     }

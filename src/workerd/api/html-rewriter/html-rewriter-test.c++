@@ -561,14 +561,12 @@ KJ_TEST("a handler can't use the rewriter that is running it") {
   runIn(fixture, *request, R"(
     var rw = rewriter([['p', { element() {
       log.push(error(() => rw.writeAsync(enc('x'))));
-      log.push(error(() => rw.write(enc('x'))));
       log.push(error(() => rw.endAsync()));
     } }]]);
     rw.writeAsync(enc('<p>')).then((v) => log.push(dec(v)));
   )");
   fixture.pollEventLoop();
   KJ_EXPECT(evaluate(fixture, "log.join('\\n')") ==
-      "TypeError: An HTMLRewriter handler can't use the rewriter that is running it.\n"
       "TypeError: An HTMLRewriter handler can't use the rewriter that is running it.\n"
       "TypeError: An HTMLRewriter handler can't use the rewriter that is running it.\n"
       "<p>");
@@ -608,8 +606,10 @@ KJ_TEST("handlers run in the async context frame the rewriter was created in") {
   )");
   fixture.pollEventLoop();
   KJ_EXPECT(evaluate(fixture, "log.join()") == "created,created,then called");
-  KJ_EXPECT(evaluate(fixture, "runInFrame('called', () => sync.write(enc('<b>'))); log.at(-1)") ==
-      "sync created");
+  KJ_EXPECT(settle(fixture, R"(
+    await runInFrame('called', () => sync.writeAsync(enc('<b>')));
+    return log.at(-1);
+  )") == "sync created");
   fixture.drainAndDestroy(kj::mv(request));
 }
 
