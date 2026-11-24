@@ -357,10 +357,16 @@ class Rewrite {
     return id;
   }
 
-  // Starts pumping `body` to the rewriter, and returns the transformed body.
-  start(body: ReadableStream): ReadableStream<Uint8Array> {
+  // Returns the transformed body, which pump() writes.
+  output(): ReadableStream<Uint8Array> {
     const [readable, writable] = newIdentityPipe();
     this.#writer = WritableStreamGetWriter(writable);
+    return readable;
+  }
+
+  // Starts pumping `body` to the rewriter, which writes its output to the
+  // transformed body.
+  pump(body: ReadableStream): void {
     markPromiseHandled(
       pumpTo(body, {
         __proto__: kNullProtoObject,
@@ -379,7 +385,6 @@ class Rewrite {
         abort: (reason: unknown): void => this.#fail(reason),
       } as PumpSink)
     );
-    return readable;
   }
 
   // The rewriter's write or end, as a promise however it fails.
@@ -600,7 +605,11 @@ class HTMLRewriter {
       documents[i] = this.#documents[i] as DocumentHandlerSet;
     }
     const rewrite = new Rewrite(elements, documents, encoding);
-    return new ResponseCtor(rewrite.start(body), response);
+    // The Response is made before the pump disturbs the original body, as
+    // the C++ one is, so that nothing throws once the pump has started.
+    const transformed = new ResponseCtor(rewrite.output(), response);
+    rewrite.pump(body);
+    return transformed;
   }
 }
 
