@@ -104,6 +104,9 @@ pub trait Dispatcher {
     fn dispatch(&mut self, call: Call<'_, '_, '_>) -> Result<(), Stopped>;
 }
 
+/// What a call to a rewriter that failed, or that `abort()` discarded, fails with.
+pub const FAILED: &str = "This HTMLRewriter has failed.";
+
 /// The lol-html rewriter of a [`HtmlRewriterHandle`].
 pub type Rewriter = lol_html::send::HtmlRewriter<'static, Output>;
 
@@ -445,7 +448,7 @@ impl HtmlRewriterHandle {
         jsg::Error::new_type_error(match state {
             State::Ended => "This HTMLRewriter has already ended.",
             State::Running => "An HTMLRewriter handler can't use the rewriter that is running it.",
-            State::Open(_) | State::Failed => "This HTMLRewriter has failed.",
+            State::Open(_) | State::Failed => FAILED,
         })
     }
 

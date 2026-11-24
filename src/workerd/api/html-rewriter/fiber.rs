@@ -30,6 +30,7 @@ use crate::ffi::bridge;
 use crate::parser_error;
 use crate::rewriter::Call;
 use crate::rewriter::Dispatcher;
+use crate::rewriter::FAILED;
 use crate::rewriter::HandlerKind;
 use crate::rewriter::Rewriter;
 use crate::rewriter::Shared;
@@ -44,6 +45,8 @@ enum Failure {
     Parser(String),
     /// Waiting for a handler failed, as when the `IoContext` was aborted.
     Wait(jsg::Error),
+    /// `abort()` failed the rewriter during the call.
+    Aborted,
     /// The fiber's Rust code panicked.
     Panicked,
 }
@@ -111,19 +114,26 @@ pub struct FiberTask {
 
 impl FiberTask {
     /// Runs the call, then leaves the rewriter in `state`: open if the call wrote and succeeded,
-    /// ended if it ended and succeeded, failed otherwise, or as `abort()` left it meanwhile.
+    /// ended if it ended and succeeded, failed otherwise. A call that `abort()` failed the
+    /// rewriter during stops before it starts lol-html, or when the handler that is running is
+    /// done, and fails.
     pub fn run(&mut self, wait: Pin<&mut bridge::FiberWait>) {
         self.ran = true;
         let call = Arc::clone(&self.call);
         let mut dispatcher = FiberDispatcher {
             wait,
             call: Arc::clone(&call),
+            state: &self.state,
             stopped: false,
         };
         let mut rewriter = self.rewriter.take();
         let input = std::mem::replace(&mut self.input, Input::End);
         call.shared.resume();
+        let aborted = dispatcher.aborted();
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            if aborted {
+                return Ok(());
+            }
             call.shared
                 .dispatcher
                 .lend(&mut dispatcher, || match input {
@@ -139,9 +149,10 @@ impl FiberTask {
         let succeeded = match result {
             Ok(Ok(())) => !call.failed(),
             Ok(Err(error)) => {
-                // A handler that stopped lol-html kept why, as did C++ if the wait failed.
+                // A handler that stopped lol-html kept why, as did C++ if the wait failed, and
+                // the dispatcher if `abort()` stopped the call.
                 if !call.failed() && !dispatcher.stopped {
-                    *lock_mutex(&call.failure) = Some(Failure::Parser(error.to_string()));
+                    lock_mutex(&call.failure).get_or_insert(Failure::Parser(error.to_string()));
                 }
                 false
             }
@@ -184,8 +195,21 @@ impl Drop for FiberTask {
 struct FiberDispatcher<'a> {
     wait: Pin<&'a mut bridge::FiberWait>,
     call: Arc<AsyncCall>,
+    /// The rewriter's state, `Running` until `abort()` fails it.
+    state: &'a Mutex<State>,
     /// Whether a wait failed or was canceled, which C++ rethrows.
     stopped: bool,
+}
+
+impl FiberDispatcher<'_> {
+    /// Whether `abort()` failed the rewriter, which fails the call too.
+    fn aborted(&self) -> bool {
+        if matches!(*lock_mutex(self.state), State::Running) {
+            return false;
+        }
+        lock_mutex(&self.call.failure).get_or_insert(Failure::Aborted);
+        true
+    }
 }
 
 impl Dispatcher for FiberDispatcher<'_> {
@@ -203,7 +227,7 @@ impl Dispatcher for FiberDispatcher<'_> {
             self.stopped = true;
             return Err(Stopped);
         }
-        if self.call.failed() {
+        if self.call.failed() || self.aborted() {
             return Err(Stopped);
         }
         Ok(())
@@ -342,6 +366,7 @@ pub fn start<'s>(
         match failure {
             Some(Failure::Parser(message)) => return Err(parser_error(message)),
             Some(Failure::Wait(error)) => return Err(error),
+            Some(Failure::Aborted) => return Err(jsg::Error::new_type_error(FAILED)),
             Some(Failure::Panicked) => {
                 return Err(jsg::Error::new_internal_error(
                     "the HTMLRewriter fiber panicked",

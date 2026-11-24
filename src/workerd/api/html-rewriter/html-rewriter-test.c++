@@ -723,5 +723,50 @@ KJ_TEST("a call whose fiber never starts fails the rewriter") {
       "TypeError: This HTMLRewriter has failed.");
 }
 
+KJ_TEST("abort() stops a call that waits for a handler, which then can't resume lol-html") {
+  TestFixture fixture;
+  setUp(fixture);
+  auto request = fixture.newIncomingRequest();
+  runIn(fixture, *request, R"(
+    var out = '';
+    var release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    var rw = rewriter([['p', { async element(el) {
+      log.push('handler');
+      await gate;
+      el.setAttribute('a', '1');
+    } }]], [], (s) => { out += s; });
+    rw.writeAsync(enc('<div><p>x</p><p>y</p>')).then(
+        (v) => log.push(`fulfilled ${dec(v)}`),
+        (e) => log.push(`rejected ${e.name}: ${e.message}`));
+  )");
+  fixture.pollEventLoop();
+  KJ_EXPECT(evaluate(fixture, "log.join()") == "handler");
+  KJ_EXPECT(evaluate(fixture, R"(
+    rw.abort();
+    [error(() => rw.writeAsync(enc('x'))), error(() => rw.endAsync())].join('\n');
+  )") == "TypeError: This HTMLRewriter has failed.\nTypeError: This HTMLRewriter has failed.");
+
+  evaluate(fixture, "release()");
+  fixture.pollEventLoop();
+  KJ_EXPECT(evaluate(fixture, "log.join('\\n')") ==
+      "handler\nrejected TypeError: This HTMLRewriter has failed.");
+  KJ_EXPECT(evaluate(fixture, "out") == "<div>");
+  KJ_EXPECT(evaluate(fixture, "error(() => rw.writeAsync(enc('x')))") ==
+      "TypeError: This HTMLRewriter has failed.");
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("abort() before a call's fiber starts stops the call") {
+  TestFixture fixture;
+  setUp(fixture);
+  KJ_EXPECT(settle(fixture, R"(
+    const rw = rewriter([['p', { element() { log.push('handler'); } }]]);
+    const written = rw.writeAsync(enc('<p>'));
+    rw.abort();
+    return [await rejection(() => written), log.length].join();
+  )") == "TypeError: This HTMLRewriter has failed.,0");
+}
+
 }  // namespace
 }  // namespace workerd::api::html_rewriter::test
