@@ -114,14 +114,9 @@ const {
   readableStreamState,
 } = utils;
 
-const maybeNative = utils.htmlRewriter;
-if (maybeNative === undefined) {
-  throw new TypeError(
-    'The ts-html-rewriter autogate is enabled, but this runtime does not ' +
-      'provide the native HTMLRewriter.'
-  );
-}
-const native: HtmlRewriterUtils = maybeNative;
+// main.ts loads this module only under the autogate, under which every
+// embedder provides it (Worker::Api::newHtmlRewriterUtils() is pure virtual).
+const native = utils.htmlRewriter as HtmlRewriterUtils;
 
 type Writer = WritableStreamDefaultWriter<Uint8Array>;
 const { WritableStreamGetWriter, WriterWrite, WriterClose, WriterAbort } =

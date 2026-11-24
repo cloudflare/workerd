@@ -36,6 +36,20 @@ wd_cc_library(
     ],
 )
 
+# newUtils(), for embedders' Worker::Api::newHtmlRewriterUtils().
+wd_cc_library(
+    name = "utils",
+    srcs = ["utils.c++"],
+    hdrs = ["utils.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":ffi.rs@cxx",
+        ":html-rewriter",
+        "//src/rust/jsg:ffi",
+        "//src/workerd/jsg",
+    ],
+)
+
 # Checked by //src/rust/jsg:cpp-jsg-allowlist-test.
 exports_files([
     "fiber.c++",

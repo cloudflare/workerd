@@ -266,8 +266,8 @@ declare const utils: {
     value: unknown
   ): 'locked' | 'disturbed' | 'readable' | undefined;
   encodeUtf8(str: string): Uint8Array;
-  // The native HTMLRewriter (Worker::Api::newHtmlRewriterUtils()), under the
-  // ts-html-rewriter autogate, if the embedder provides it.
+  // The native HTMLRewriter (Worker::Api::newHtmlRewriterUtils()) under the
+  // ts-html-rewriter autogate, and undefined without it.
   htmlRewriter: HtmlRewriterUtils | undefined;
   // The structured clone of `value` (jsg::structuredClone), transferring the
   // objects in `transfer`, a dense array the caller built. The native

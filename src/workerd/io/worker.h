@@ -674,13 +674,13 @@ class Worker::Api {
   // The native half of the TypeScript HTMLRewriter, which the per-isolate bootstrap reaches as
   // `utils.htmlRewriter` under the TS_HTML_REWRITER autogate: the HtmlRewriterUtils class of the
   // Rust crate in api/html-rewriter/, whose static methods are its entry points. The crate depends
-  // on this layer, so the embedder provides it. Called by runPerIsolateBootstrap(), in a context
-  // bootstrapped from the scripts rather than from a startup snapshot, and only with the autogate
-  // enabled. It is a function made from a template rather than an object with native state, so
-  // that a startup snapshot can carry it.
-  virtual kj::Maybe<jsg::JsObject> newHtmlRewriterUtils(jsg::Lock& js) const {
-    return kj::none;
-  }
+  // on this layer, so the embedder provides it, by returning api::html_rewriter::newUtils()
+  // (api/html-rewriter/utils.h). It is pure virtual, so that no embedder can enable the autogate
+  // without it, which would leave neither HTMLRewriter. Called by runPerIsolateBootstrap(), in a
+  // context bootstrapped from the scripts rather than from a startup snapshot, and only with the
+  // autogate enabled. It is a function made from a template rather than an object with native
+  // state, so that a startup snapshot can carry it.
+  virtual jsg::JsObject newHtmlRewriterUtils(jsg::Lock& js) const = 0;
 
   struct NewContextOptions {
     // If the worker is using the new module registry system, this is the registry to
