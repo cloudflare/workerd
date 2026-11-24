@@ -706,5 +706,22 @@ KJ_TEST("destroying the IoContext cancels a waiting call, and fails the rewriter
       "TypeError: This HTMLRewriter has failed.");
 }
 
+KJ_TEST("a call whose fiber never starts fails the rewriter") {
+  TestFixture fixture;
+  setUp(fixture);
+  auto request = fixture.newIncomingRequest();
+  runIn(fixture, *request, R"(
+    var rw = rewriter([['p', { element() { log.push('handler'); } }]]);
+    rw.writeAsync(enc('<p>')).then(() => log.push('fulfilled'), () => log.push('rejected'));
+  )");
+  // Destroying the request before the event loop runs destroys its IoContext, and with it the
+  // task that would start the fiber, and the chunk that the task held.
+  request = nullptr;
+
+  KJ_EXPECT(evaluate(fixture, "log.join()") == "");
+  KJ_EXPECT(evaluate(fixture, "error(() => rw.writeAsync(enc('x')))") ==
+      "TypeError: This HTMLRewriter has failed.");
+}
+
 }  // namespace
 }  // namespace workerd::api::html_rewriter::test

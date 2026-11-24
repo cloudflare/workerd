@@ -167,14 +167,15 @@ impl FiberTask {
 }
 
 impl Drop for FiberTask {
-    /// A task dropped before it ran gives the rewriter back.
+    /// A task dropped before it ran fails the rewriter: the chunk it would have written, or the
+    /// end, is gone with it, so the document can't be completed.
     fn drop(&mut self) {
         if self.ran {
             return;
         }
         let mut state = lock_mutex(&self.state);
         if matches!(*state, State::Running) {
-            *state = self.rewriter.take().map_or(State::Failed, State::Open);
+            *state = State::Failed;
         }
     }
 }
