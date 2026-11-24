@@ -445,11 +445,7 @@ class Rewrite {
     this.#failed = true;
     this.#error = error;
     this.#streams = [];
-    try {
-      this.handle.abort();
-    } catch {
-      // A write is running; it fails at its next dispatch.
-    }
+    this.handle.abort();
     markPromiseHandled(WriterAbort(this.#writer as Writer, error));
   }
 

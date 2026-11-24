@@ -204,7 +204,7 @@ impl<T: ?Sized> Drop for Restore<'_, T> {
     }
 }
 
-/// The dispatcher of the `write()` or `end()` call that is running, or nothing.
+/// The dispatcher of the `write_async()` or `end_async()` call that is running, or nothing.
 pub struct DispatcherSlot {
     dispatcher: Mutex<Option<Lent<dyn Dispatcher>>>,
 }

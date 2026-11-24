@@ -111,19 +111,6 @@ pub fn handle<'s>(
     }
 }
 
-/// Runs `f` with a new handle of `token`, which reaches the token until `f` returns.
-pub fn lend<'s>(
-    lock: &mut jsg::Lock<'s>,
-    shared: &Arc<Shared>,
-    token: Token<'_, '_, '_>,
-    f: impl FnOnce(&mut jsg::Lock<'s>, v8::Local<'s, v8::Value>) -> jsg::Result<()>,
-) -> jsg::Result<()> {
-    lend_slot(token, |slot| {
-        let handle = handle(lock, shared, slot)?;
-        f(lock, handle)
-    })
-}
-
 /// Implements `jsg::Traced` for handles, which hold no GC references, and `token()`, which runs a
 /// closure with the lent token.
 macro_rules! token_handle {

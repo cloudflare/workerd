@@ -331,7 +331,8 @@ declare interface HtmlRewriterHandle {
   // which the call then doesn't return. During a handler, the output
   // before it.
   takeOutput(): Uint8Array;
-  // Fails the rewriter. Throws while a write is running.
+  // Fails the rewriter. A call that is waiting for a handler rejects when
+  // that handler is done, and lol-html runs no further.
   abort(): void;
 }
 // The insertions common to the tokens that take streamed content.
