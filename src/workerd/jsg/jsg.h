@@ -2210,17 +2210,9 @@ class JsContext {
   Ref<T> object;
 };
 
-constexpr bool hasPublicVisitForGc_(...) {
-  return false;
-}
-template <typename T, typename = decltype(&T::visitForGc)>
-constexpr bool hasPublicVisitForGc_(T*) {
-  return true;
-}
-
 template <typename T>
 consteval bool hasPublicVisitForGc() {
-  return hasPublicVisitForGc_(static_cast<T*>(nullptr));
+  return requires { &T::visitForGc; };
 }
 
 // Opt-out for a type with no public `visitForGc()`, required by templates that would otherwise skip
@@ -2500,17 +2492,9 @@ class TracedOwn {
   v8::Isolate* visitedIn = nullptr;
 };
 
-constexpr bool isGcVisitable_(...) {
-  return false;
-}
-template <typename T, typename = decltype(kj::instance<GcVisitor>().visit(kj::instance<T&>()))>
-constexpr bool isGcVisitable_(T*) {
-  return true;
-}
-
 template <typename T>
 consteval bool isGcVisitable() {
-  return isGcVisitable_(static_cast<T*>(nullptr));
+  return requires { kj::instance<GcVisitor>().visit(kj::instance<T&>()); };
 }
 
 // TypeHandler translates between V8 values and local values for a particular type T.

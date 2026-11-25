@@ -15,7 +15,7 @@
 namespace workerd::rust::worker {
 
 using HttpMethod = kj::HttpMethod::Known;
-using kj::HttpMethod;
+using kj::HttpHeaders;
 using HttpServiceResponse = kj::HttpService::Response;
 using kj::AsyncInputStream;
 using kj::AsyncIoStream;
