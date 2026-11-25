@@ -122,7 +122,7 @@ class WorkerdApi final: public Worker::Api {
       CompatibilityFlags::Reader featureFlags,
       kj::Maybe<Worker::ValidationErrorReporter&> errorReporter = kj::none);
 
-  using ModuleFallbackCallback = Worker::Api::ModuleFallbackCallback;
+  using Worker::Api::ModuleFallbackCallback;
   void setModuleFallbackCallback(kj::Function<ModuleFallbackCallback>&& callback) const override;
 
   // Create the ModuleRegistry instance for the worker.

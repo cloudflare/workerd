@@ -31,10 +31,10 @@
 
 namespace workerd::rust::jsg_cpp {
 
-using Isolate = v8::Isolate;
-using Local = ::workerd::rust::jsg::Local;
-using MaybeLocal = ::workerd::rust::jsg::MaybeLocal;
-using GcVisitor = ::workerd::rust::jsg::GcVisitor;
+using v8::Isolate;
+using ::workerd::rust::jsg::GcVisitor;
+using ::workerd::rust::jsg::Local;
+using ::workerd::rust::jsg::MaybeLocal;
 
 // A reference from Rust to a C++ JSG resource: what a `jsg_cpp::Ref<T>` owns.
 //

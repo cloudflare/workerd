@@ -100,7 +100,7 @@ inline namespace cxxbridge1 {
 
 template <typename Exception>
 void panic [[noreturn]] (const char *msg) {
-#if defined(RUST_CXX_NO_EXCEPTIONS)
+#ifdef RUST_CXX_NO_EXCEPTIONS
   std::fprintf(stderr, "Error: %s. Aborting.\n", msg);
   std::abort();
 #else
@@ -479,37 +479,36 @@ static_assert(alignof(std::size_t) == alignof(std::uintptr_t), "unsupported size
 static_assert(sizeof(rust::isize) == sizeof(std::intptr_t), "unsupported ssize_t size");
 static_assert(alignof(rust::isize) == alignof(std::intptr_t), "unsupported ssize_t alignment");
 
-static_assert(std::is_trivially_copy_constructible<Str>::value, "trivial Str(const Str &)");
-static_assert(std::is_trivially_copy_assignable<Str>::value, "trivial operator=(const Str &)");
-static_assert(std::is_trivially_destructible<Str>::value, "trivial ~Str()");
+static_assert(std::is_trivially_copy_constructible_v<Str>, "trivial Str(const Str &)");
+static_assert(std::is_trivially_copy_assignable_v<Str>, "trivial operator=(const Str &)");
+static_assert(std::is_trivially_destructible_v<Str>, "trivial ~Str()");
 
-static_assert(std::is_trivially_copy_constructible<Slice<const std::uint8_t>>::value,
+static_assert(std::is_trivially_copy_constructible_v<Slice<const std::uint8_t>>,
     "trivial Slice(const Slice &)");
-static_assert(std::is_trivially_move_constructible<Slice<const std::uint8_t>>::value,
-    "trivial Slice(Slice &&)");
-static_assert(std::is_trivially_copy_assignable<Slice<const std::uint8_t>>::value,
+static_assert(
+    std::is_trivially_move_constructible_v<Slice<const std::uint8_t>>, "trivial Slice(Slice &&)");
+static_assert(std::is_trivially_copy_assignable_v<Slice<const std::uint8_t>>,
     "trivial Slice::operator=(const Slice &) for const slices");
-static_assert(std::is_trivially_move_assignable<Slice<const std::uint8_t>>::value,
+static_assert(std::is_trivially_move_assignable_v<Slice<const std::uint8_t>>,
     "trivial Slice::operator=(Slice &&)");
-static_assert(std::is_trivially_destructible<Slice<const std::uint8_t>>::value, "trivial ~Slice()");
+static_assert(std::is_trivially_destructible_v<Slice<const std::uint8_t>>, "trivial ~Slice()");
 
-static_assert(std::is_trivially_copy_constructible<Slice<std::uint8_t>>::value,
-    "trivial Slice(const Slice &)");
 static_assert(
-    std::is_trivially_move_constructible<Slice<std::uint8_t>>::value, "trivial Slice(Slice &&)");
-static_assert(!std::is_copy_assignable<Slice<std::uint8_t>>::value,
+    std::is_trivially_copy_constructible_v<Slice<std::uint8_t>>, "trivial Slice(const Slice &)");
+static_assert(
+    std::is_trivially_move_constructible_v<Slice<std::uint8_t>>, "trivial Slice(Slice &&)");
+static_assert(!std::is_copy_assignable_v<Slice<std::uint8_t>>,
     "delete Slice::operator=(const Slice &) for mut slices");
-static_assert(std::is_trivially_move_assignable<Slice<std::uint8_t>>::value,
-    "trivial Slice::operator=(Slice &&)");
-static_assert(std::is_trivially_destructible<Slice<std::uint8_t>>::value, "trivial ~Slice()");
-
 static_assert(
-    std::is_same<Vec<std::uint8_t>::const_iterator, Vec<const std::uint8_t>::iterator>::value,
+    std::is_trivially_move_assignable_v<Slice<std::uint8_t>>, "trivial Slice::operator=(Slice &&)");
+static_assert(std::is_trivially_destructible_v<Slice<std::uint8_t>>, "trivial ~Slice()");
+
+static_assert(std::is_same_v<Vec<std::uint8_t>::const_iterator, Vec<const std::uint8_t>::iterator>,
     "Vec<T>::const_iterator == Vec<const T>::iterator");
 static_assert(
-    std::is_same<Vec<const std::uint8_t>::const_iterator, Vec<const std::uint8_t>::iterator>::value,
+    std::is_same_v<Vec<const std::uint8_t>::const_iterator, Vec<const std::uint8_t>::iterator>,
     "Vec<const T>::const_iterator == Vec<const T>::iterator");
-static_assert(!std::is_same<Vec<std::uint8_t>::const_iterator, Vec<std::uint8_t>::iterator>::value,
+static_assert(!std::is_same_v<Vec<std::uint8_t>::const_iterator, Vec<std::uint8_t>::iterator>,
     "Vec<T>::const_iterator != Vec<T>::iterator");
 
 static_assert(sizeof(repr::Result) == sizeof(std::size_t));
@@ -631,19 +630,19 @@ namespace detail {
 // types; on others it is a distinct type. Only in the latter case do we need to
 // define a specialized impl of rust::Vec<size_t>, because in the former case it
 // would collide with one of the other specializations.
-using usize_if_unique = typename std::conditional<std::is_same<size_t, uint64_t>::value ||
-        std::is_same<size_t, uint32_t>::value,
-    struct usize_ignore,
-    size_t>::type;
-using isize_if_unique = typename std::conditional<std::is_same<rust::isize, int64_t>::value ||
-        std::is_same<rust::isize, int32_t>::value,
-    struct isize_ignore,
-    rust::isize>::type;
+using usize_if_unique =
+    std::conditional_t<std::is_same_v<size_t, uint64_t> || std::is_same_v<size_t, uint32_t>,
+        struct usize_ignore,
+        size_t>;
+using isize_if_unique =
+    std::conditional_t<std::is_same_v<rust::isize, int64_t> || std::is_same_v<rust::isize, int32_t>,
+        struct isize_ignore,
+        rust::isize>;
 // Similarly, on some platforms char may just be an alias for [u]int8_t.
-using char_if_unique = typename std::conditional<std::is_same<char, uint8_t>::value ||
-        std::is_same<char, int8_t>::value,
-    struct char_ignore,
-    char>::type;
+using char_if_unique =
+    std::conditional_t<std::is_same_v<char, uint8_t> || std::is_same_v<char, int8_t>,
+        struct char_ignore,
+        char>;
 
 }  // namespace detail
 

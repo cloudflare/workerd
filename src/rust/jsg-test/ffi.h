@@ -19,7 +19,7 @@ class TestIsolate;
 
 namespace rust::jsg_test {
 
-using Isolate = v8::Isolate;
+using v8::Isolate;
 
 struct EvalResult;
 

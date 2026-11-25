@@ -55,7 +55,7 @@ static constexpr kj::byte UTF8_BOM[] = {0xEF, 0xBB, 0xBF};
 static constexpr size_t UTF8_BOM_SIZE = sizeof(UTF8_BOM);
 
 inline bool hasUtf8Bom(kj::ArrayPtr<const kj::byte> data) {
-  return data.size() >= UTF8_BOM_SIZE && memcmp(data.begin(), UTF8_BOM, UTF8_BOM_SIZE) == 0;
+  return data.startsWith(kj::arrayPtr(UTF8_BOM));
 }
 
 struct ReadResult {

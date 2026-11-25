@@ -15,14 +15,14 @@
 namespace workerd::rust::worker {
 
 using HttpMethod = kj::HttpMethod::Known;
-using HttpHeaders = kj::HttpHeaders;
+using kj::HttpMethod;
 using HttpServiceResponse = kj::HttpService::Response;
-using AsyncInputStream = kj::AsyncInputStream;
-using AsyncIoStream = kj::AsyncIoStream;
+using kj::AsyncInputStream;
+using kj::AsyncIoStream;
 using ConnectResponse = kj::HttpService::ConnectResponse;
 
 using CustomEvent = workerd::WorkerInterface::CustomEvent;
-using WorkerInterface = workerd::WorkerInterface;
+using workerd::WorkerInterface;
 using WorkerPromise = kj::Promise<kj::Own<WorkerInterface>>;
 
 // Shared result structs, defined in the generated bridge header (which includes this file). Forward

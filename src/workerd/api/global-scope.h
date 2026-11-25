@@ -86,7 +86,7 @@ class URLSearchParams;
 }  // namespace url
 
 // We need access to DOMException within this namespace so JSG_NESTED_TYPE can name it correctly.
-using DOMException = jsg::DOMException;
+using jsg::DOMException;
 
 // A subset of the standard Navigator API.
 class Navigator final: public jsg::Object {

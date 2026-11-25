@@ -177,6 +177,8 @@ struct reprl_context {
     char* last_error;
 };
 
+// C has no parameter packs, so a printf-style function is the idiomatic choice here.
+// NOLINTNEXTLINE(modernize-avoid-variadic-functions)
 static int reprl_error(struct reprl_context* ctx, const char *format, ...)
 {
     va_list args;
@@ -185,6 +187,7 @@ static int reprl_error(struct reprl_context* ctx, const char *format, ...)
     if (vasprintf(&ctx->last_error, format, args) < 0) {
         ctx->last_error = nullptr;
     }
+    va_end(args);
     return -1;
 }
 
