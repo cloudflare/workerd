@@ -2,6 +2,7 @@
 
 #include "tests/ffi/lib.rs.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>

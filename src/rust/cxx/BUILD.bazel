@@ -101,7 +101,7 @@ wd_rust_test(
 
 wd_cc_library(
     name = "core",
-    srcs = ["src/cxx.cc"],
+    srcs = ["src/cxx.c++"],
     hdrs = ["include/cxx.h"],
     include_prefix = "rust",
     linkstatic = True,
