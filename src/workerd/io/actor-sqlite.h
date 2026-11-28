@@ -68,6 +68,29 @@ class ActorSqlite final: public ActorCacheInterface, private kj::TaskSet::ErrorH
     return !currentTxn.is<NoTxn>() || deleteAllCommitScheduled;
   }
 
+  // Schedules a commit without writing to the database, treating the call as a write that requires
+  // confirmation: `commitCallback` is invoked even if nothing else was written, and the output
+  // gate waits for it as it does for such a write. If no transaction is open, an implicit
+  // transaction is started. This is for an embedder whose `commitCallback` also makes durable some
+  // state that it keeps outside the database. The embedder calls this after changing that state.
+  //
+  // `commitCallback` is always invoked after this call returns, even if a commit is already in
+  // flight: only a callback that starts after the embedder's change is sure to cover it.
+  //
+  // The returned promise resolves when the commit completes. In an explicit transaction, it
+  // resolves immediately instead, because the application may be waiting for this promise before
+  // it ends the transaction. The commit then happens when the outermost transaction ends. If that
+  // transaction's commit starts after this call, it is the one. Otherwise a commit is scheduled
+  // when the transaction is destroyed: it rolled back, which doesn't undo the embedder's change, or
+  // failed to commit, or its commit had already started.
+  //
+  // Throws, synchronously, if the actor is broken. No commit is scheduled then and the output gate
+  // is not locked, so an embedder that must not release output for its change has to break the
+  // gate itself. The same holds if the actor breaks before an explicit transaction ends.
+  //
+  // `traceSpan` is the parent of the commit's spans, as for a write.
+  kj::Promise<void> scheduleCommit(SpanParent traceSpan);
+
   // Prevents the current transaction from being committed until `promise` resolves. This is used
   // when storing an external capability that requires performing some async RPC to obtain the
   // token -- the transaction must be held open until the token is obtained and stored.
@@ -261,6 +284,16 @@ class ActorSqlite final: public ActorCacheInterface, private kj::TaskSet::ErrorH
 
   // If true, then a commit is scheduled as a result of deleteAll() having been called.
   bool deleteAllCommitScheduled = false;
+
+  // True if scheduleCommit() was called in an explicit transaction and no commit has covered the
+  // call yet. It is kept here rather than in ExplicitTxn because it must outlive a nested
+  // transaction that rolls back.
+  bool commitScheduledInExplicitTxn = false;
+
+  // Called when the outermost explicit transaction is destroyed. If scheduleCommit() was called
+  // during it and its commit did not cover the call, because it rolled back, failed to commit, or
+  // had already committed, schedules a commit now.
+  void commitIfStillScheduled();
 
   // State for tracking completion of all commits (both confirmed and unconfirmed) for implementing
   // sync() in onNoPendingFlush.

@@ -151,6 +151,9 @@ ActorSqlite::ExplicitTxn::ExplicitTxn(ActorSqlite& actorSqlite): actorSqlite(act
       {.regulator = SqliteDatabase::TRUSTED}, kj::str("SAVEPOINT _cf_savepoint_", depth));
 }
 ActorSqlite::ExplicitTxn::~ExplicitTxn() noexcept(false) {
+  // Declared first so that it runs last, once `currentTxn` no longer refers to this transaction.
+  KJ_DEFER(if (parent == kj::none) { actorSqlite.commitIfStillScheduled(); });
+
   KJ_DEFER([&]() noexcept {
     // We'd better crash if any of this state update fails, otherwise dangling pointers.
 
@@ -238,6 +241,11 @@ void ActorSqlite::ExplicitTxn::commitImpl() {
   } else {
     if (alarmDirty) {
       actorSqlite.haveDeferredDelete = false;
+    }
+    if (actorSqlite.commitScheduledInExplicitTxn) {
+      // This is the commit that scheduleCommit() asked for.
+      actorSqlite.commitScheduledInExplicitTxn = false;
+      someWriteConfirmed = true;
     }
 
     // We committed the root transaction, so it's time to signal any replication layer and lock
@@ -331,6 +339,31 @@ void ActorSqlite::blockTransaction(kj::Promise<void> promise) {
     // go ahead and break the output gate! (Also, `taskFailed()` expects us to have done this.)
     return outputGate.lockWhile(kj::Promise<void>(kj::mv(e)), nullptr);
   }));
+}
+
+kj::Promise<void> ActorSqlite::scheduleCommit(SpanParent traceSpan) {
+  requireNotBroken();
+  // Capture trace span for the output gate lock hold trace.
+  currentCommitSpan = kj::mv(traceSpan);
+  if (currentTxn.is<ExplicitTxn*>()) {
+    commitScheduledInExplicitTxn = true;
+    return kj::READY_NOW;
+  }
+  onWrite(/*allowUnconfirmed=*/false);
+  return lastCommit.addBranch();
+}
+
+void ActorSqlite::commitIfStillScheduled() {
+  if (!commitScheduledInExplicitTxn) return;
+  commitScheduledInExplicitTxn = false;
+  // As when scheduleCommit() itself finds the actor broken, no commit is scheduled.
+  if (broken != kj::none) return;
+
+  // This runs in a destructor, so a failure to start the transaction breaks the output gate
+  // instead of propagating.
+  KJ_IF_SOME(e, kj::runCatchingExceptions([this]() { onWrite(/*allowUnconfirmed=*/false); })) {
+    commitTasks.add(outputGate.lockWhile(kj::Promise<void>(kj::mv(e)), nullptr));
+  }
 }
 
 void ActorSqlite::startImplicitTxn() {
@@ -521,6 +554,10 @@ kj::Promise<void> ActorSqlite::commitImpl(
     // If an earlier commitImpl() invocation is already in the process of updating precommit
     // alarms but has not yet made the commitCallback() call, it should be OK to wait on it to
     // perform the precommit alarm update and db commit for this invocation, too.
+    //
+    // scheduleCommit() depends on that callback not having started yet: it promises a callback
+    // that starts after the call. `pendingCommit` is cleared in the same turn that invokes the
+    // callback, so a commit never merges with one whose callback is already in flight.
     kj::Maybe<kj::Date> alarmBeforeMerge;
     if (debugAlarmSync) {
       alarmBeforeMerge = metadata.getAlarm();
