@@ -4,9 +4,16 @@
 
 #include "worker-interface.h"
 
+#include <workerd/io/frankenvalue.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/stream-utils.h>
 #include <workerd/util/wait-list.h>
 
+#include <capnp/compat/byte-stream.h>
+#include <capnp/compat/http-over-capnp.h>
+#include <capnp/rpc-twoparty.h>
+#include <capnp/schema.h>
+#include <kj/compat/http.h>
 #include <kj/test.h>
 
 namespace workerd {
@@ -198,6 +205,231 @@ KJ_TEST("eager revocation revokes an accepted WebSocket") {
 
   fixture.killed.fulfill();
   fixture.expectRevoked(*fixture.worker->webSockets[0]);
+}
+
+// Answers every request with its method, URL and body, in a body of unknown length that it writes
+// in two parts. Accepts a CONNECT tunnel, greets the caller on it and then echoes what the caller
+// sends.
+class EchoService final: public kj::HttpService {
+ public:
+  explicit EchoService(const kj::HttpHeaderTable& headerTable): headerTable(headerTable) {}
+
+  kj::Promise<void> request(kj::HttpMethod method,
+      kj::StringPtr url,
+      const kj::HttpHeaders& headers,
+      kj::AsyncInputStream& requestBody,
+      Response& response) override {
+    auto text = kj::str(method, " ", url, " [", co_await requestBody.readAllText(), "]");
+    auto body = response.send(200, "OK", kj::HttpHeaders(headerTable));
+    auto bytes = text.asBytes();
+    co_await body->write(bytes.first(bytes.size() / 2));
+    co_await body->write(bytes.slice(bytes.size() / 2));
+  }
+
+  kj::Promise<void> connect(kj::StringPtr host,
+      const kj::HttpHeaders& headers,
+      kj::AsyncIoStream& connection,
+      ConnectResponse& response,
+      kj::HttpConnectSettings settings) override {
+    response.accept(200, "Tunnel Open", kj::HttpHeaders(headerTable));
+    co_await connection.write("hello"_kjb);
+    kj::byte buffer[64]{};
+    for (;;) {
+      auto amount = co_await connection.tryRead(buffer, 1, sizeof(buffer));
+      if (amount == 0) break;
+      co_await connection.write(kj::arrayPtr(buffer, amount));
+    }
+  }
+
+ private:
+  const kj::HttpHeaderTable& headerTable;
+};
+
+// A dispatcher that counts how its HTTP service is reached.
+class CountingDispatcher final: public rpc::EventDispatcher::Server {
+ public:
+  struct Counts {
+    uint getHttpService = 0;
+    uint request = 0;
+    uint connect = 0;
+  };
+
+  // Whether the dispatcher serves HttpService itself. One that does not is what a peer from
+  // before EventDispatcher extended HttpService looks like to its caller.
+  enum class ServesHttp { YES, NO };
+
+  CountingDispatcher(capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
+      const kj::HttpHeaderTable& headerTable,
+      Counts& counts,
+      ServesHttp servesHttp)
+      : httpOverCapnpFactory(httpOverCapnpFactory),
+        headerTable(headerTable),
+        counts(counts),
+        servesHttp(servesHttp) {}
+
+  kj::Promise<void> getHttpService(GetHttpServiceContext context) override {
+    ++counts.getHttpService;
+    context.getResults().setHttp(makeHttpService());
+    return kj::READY_NOW;
+  }
+
+  kj::Promise<void> request(RequestContext context) override {
+    ++counts.request;
+    if (servesHttp == ServesHttp::NO) {
+      return rpc::EventDispatcher::Server::request(context);
+    }
+    return forwardHttpRequest(makeHttpService(), context);
+  }
+
+  kj::Promise<void> connect(ConnectContext context) override {
+    ++counts.connect;
+    if (servesHttp == ServesHttp::NO) {
+      return rpc::EventDispatcher::Server::connect(context);
+    }
+    return forwardHttpConnect(makeHttpService(), context);
+  }
+
+ private:
+  capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
+  const kj::HttpHeaderTable& headerTable;
+  Counts& counts;
+  ServesHttp servesHttp;
+
+  capnp::HttpService::Client makeHttpService() {
+    return httpOverCapnpFactory.kjToCapnp(kj::heap<EchoService>(headerTable));
+  }
+};
+
+// A CountingDispatcher served on one end of a connection, and what a caller on the other end
+// needs to reach it. The dispatcher's calls arrive as they do from another process, so
+// forwardHttpRequest() and forwardHttpConnect() make their tail call from an RPC call.
+struct DispatcherFixture {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope{loop};
+  capnp::ByteStreamFactory byteStreamFactory;
+  kj::HttpHeaderTable::Builder headerTableBuilder;
+  capnp::HttpOverCapnpFactory httpOverCapnpFactory{
+    byteStreamFactory, headerTableBuilder, capnp::HttpOverCapnpFactory::LEVEL_2};
+  kj::Own<kj::HttpHeaderTable> headerTable = headerTableBuilder.build();
+  CountingDispatcher::Counts counts;
+  kj::TwoWayPipe pipe = kj::newTwoWayPipe();
+  capnp::TwoPartyServer server;
+  capnp::TwoPartyClient client{*pipe.ends[1]};
+  rpc::EventDispatcher::Client dispatcher = client.bootstrap().castAs<rpc::EventDispatcher>();
+
+  explicit DispatcherFixture(
+      CountingDispatcher::ServesHttp servesHttp = CountingDispatcher::ServesHttp::YES)
+      : server(
+            kj::heap<CountingDispatcher>(httpOverCapnpFactory, *headerTable, counts, servesHttp)) {
+    server.accept(kj::mv(pipe.ends[0]));
+  }
+
+  RpcWorkerInterface makeWorker() {
+    return RpcWorkerInterface(
+        httpOverCapnpFactory, byteStreamFactory, getUnsupportedFrankenvalueHandler(), dispatcher);
+  }
+
+  // Sends a request with a body through an RpcWorkerInterface and returns the response body.
+  kj::String sendRequest() {
+    auto worker = makeWorker();
+    auto httpClient = kj::newHttpClient(worker);
+    auto request = httpClient->request(kj::HttpMethod::POST, "http://example.com/path",
+        kj::HttpHeaders(*headerTable), static_cast<uint64_t>(4));
+    request.body->write("body"_kjb).wait(waitScope);
+    request.body = nullptr;
+    auto response = request.response.wait(waitScope);
+    KJ_EXPECT(response.statusCode == 200);
+    return response.body->readAllText().wait(waitScope);
+  }
+
+  // Opens a CONNECT tunnel through an RpcWorkerInterface. Expects the service to accept it, and
+  // the tunnel to carry bytes in both directions.
+  void connect() {
+    auto worker = makeWorker();
+    auto httpClient = kj::newHttpClient(worker);
+    auto request = httpClient->connect("example.com:443"_kj, kj::HttpHeaders(*headerTable), {});
+    auto status = request.status.wait(waitScope);
+    KJ_EXPECT(status.statusCode == 200);
+    KJ_EXPECT(status.statusText == "Tunnel Open");
+
+    kj::byte greeting[5]{};
+    request.connection->read(greeting).wait(waitScope);
+    KJ_EXPECT(kj::arrayPtr(greeting) == "hello"_kjb);
+
+    request.connection->write("ping"_kjb).wait(waitScope);
+    kj::byte echoed[4]{};
+    request.connection->read(echoed).wait(waitScope);
+    KJ_EXPECT(kj::arrayPtr(echoed) == "ping"_kjb);
+  }
+};
+
+KJ_TEST("RpcWorkerInterface asks the dispatcher for its HttpService") {
+  util::Autogate::initAutogateNamesForTest(
+      kj::ArrayPtr<const kj::StringPtr>(), util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  {
+    DispatcherFixture fixture;
+    KJ_EXPECT(fixture.sendRequest() == "POST http://example.com/path [body]");
+    KJ_EXPECT(fixture.counts.getHttpService == 1);
+    KJ_EXPECT(fixture.counts.request == 0);
+  }
+  {
+    DispatcherFixture fixture;
+    fixture.connect();
+    KJ_EXPECT(fixture.counts.getHttpService == 1);
+    KJ_EXPECT(fixture.counts.connect == 0);
+  }
+}
+
+KJ_TEST("RpcWorkerInterface calls the dispatcher itself when the autogate is on") {
+  util::Autogate::initAutogateNamesForTest(
+      {"http-request-on-event-dispatcher"_kj}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  {
+    DispatcherFixture fixture;
+    KJ_EXPECT(fixture.sendRequest() == "POST http://example.com/path [body]");
+    KJ_EXPECT(fixture.counts.getHttpService == 0);
+    KJ_EXPECT(fixture.counts.request == 1);
+  }
+  {
+    DispatcherFixture fixture;
+    fixture.connect();
+    KJ_EXPECT(fixture.counts.getHttpService == 0);
+    KJ_EXPECT(fixture.counts.connect == 1);
+  }
+}
+
+KJ_TEST("RpcWorkerInterface fails as unimplemented when the autogate is on and the dispatcher "
+        "does not serve HttpService") {
+  util::Autogate::initAutogateNamesForTest(
+      {"http-request-on-event-dispatcher"_kj}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  // The caller does not fall back to getHttpService().
+  {
+    DispatcherFixture fixture(CountingDispatcher::ServesHttp::NO);
+    auto exception = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { fixture.sendRequest(); }));
+    KJ_EXPECT(exception.getType() == kj::Exception::Type::UNIMPLEMENTED, exception);
+    KJ_EXPECT(fixture.counts.getHttpService == 0);
+    KJ_EXPECT(fixture.counts.request == 1);
+  }
+  {
+    DispatcherFixture fixture(CountingDispatcher::ServesHttp::NO);
+    auto exception = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { fixture.connect(); }));
+    KJ_EXPECT(exception.getType() == kj::Exception::Type::UNIMPLEMENTED, exception);
+    KJ_EXPECT(fixture.counts.getHttpService == 0);
+    KJ_EXPECT(fixture.counts.connect == 1);
+  }
+}
+
+KJ_TEST("forwardHttpRequest() and forwardHttpConnect() copy every parameter") {
+  // The two forwarders in worker-interface.c++ copy the parameters of HttpService.request() and
+  // connect() one by one. If a count here is wrong, a parameter was added or removed: make
+  // forwardHttpRequest() or forwardHttpConnect() copy the new list, then correct the count.
+  KJ_EXPECT(capnp::Schema::from<capnp::HttpService::RequestParams>().getFields().size() == 2);
+  KJ_EXPECT(capnp::Schema::from<capnp::HttpService::ConnectParams>().getFields().size() == 5);
 }
 
 }  // namespace

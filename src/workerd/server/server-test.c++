@@ -9961,6 +9961,9 @@ KJ_TEST("Server: debug port RPC calls") {
                 `export default {
                 `  async fetch(request) {
                 `    return new Response("Hello from hello service");
+                `  },
+                `  async connect(socket) {
+                `    await socket.readable.pipeTo(socket.writable);
                 `  }
                 `}
             )
@@ -10127,11 +10130,9 @@ KJ_TEST("Server: debug port RPC calls") {
     return getDispatcherFromBootstrap(getBootstrap(service, entrypoint, propsBuilder));
   };
 
-  // Helper to make HTTP request from a dispatcher
-  auto makeHttpRequestFromDispatcher = [&](rpc::EventDispatcher::Client dispatcher,
-                                           kj::StringPtr path) -> kj::String {
-    auto capnpHttpService = dispatcher.getHttpServiceRequest().send().wait(test.ws).getHttp();
-
+  // Helper to make HTTP request on a Cap'n Proto HttpService
+  auto makeHttpRequestOn = [&](capnp::HttpService::Client capnpHttpService,
+                               kj::StringPtr path) -> kj::String {
     // Convert to KJ HttpService and make request
     auto kjHttpService = httpOverCapnpFactory.capnpToKj(kj::mv(capnpHttpService));
     auto httpClient = kj::newHttpClient(*kjHttpService);
@@ -10141,6 +10142,13 @@ KJ_TEST("Server: debug port RPC calls") {
 
     KJ_EXPECT(httpResponse.statusCode == 200);
     return httpResponse.body->readAllText().wait(test.ws);
+  };
+
+  // Helper to make HTTP request from a dispatcher
+  auto makeHttpRequestFromDispatcher = [&](rpc::EventDispatcher::Client dispatcher,
+                                           kj::StringPtr path) -> kj::String {
+    return makeHttpRequestOn(
+        dispatcher.getHttpServiceRequest().send().wait(test.ws).getHttp(), path);
   };
 
   // Helper to make HTTP request from a bootstrap client (works for both entrypoints and actors)
@@ -10253,6 +10261,27 @@ KJ_TEST("Server: debug port RPC calls") {
 
     auto jsonResult = deserializeV8ToJson(resultData);
     KJ_EXPECT(jsonResult == "8", jsonResult, "Expected result to be 8");
+  }
+
+  // Test 7: A dispatcher is itself an HttpService, with no getHttpService() call
+  {
+    auto dispatcher = getDispatcher("hello", kj::none, [](auto& props) { props.setEmptyObject(); });
+    KJ_EXPECT(makeHttpRequestOn(kj::mv(dispatcher), "/") == "Hello from hello service");
+  }
+
+  // Test 8: connect() on a dispatcher opens a tunnel to the worker's connect handler
+  {
+    auto dispatcher = getDispatcher("hello", kj::none, [](auto& props) { props.setEmptyObject(); });
+    auto kjHttpService = httpOverCapnpFactory.capnpToKj(kj::mv(dispatcher));
+    auto httpClient = kj::newHttpClient(*kjHttpService);
+    auto tunnel = httpClient->connect("example.com:443"_kj, kj::HttpHeaders(*headerTable), {});
+    KJ_EXPECT(tunnel.status.wait(test.ws).statusCode == 200);
+
+    // The handler echoes what it reads.
+    tunnel.connection->write("ping"_kjb).wait(test.ws);
+    kj::byte echoed[4]{};
+    tunnel.connection->read(echoed).wait(test.ws);
+    KJ_EXPECT(kj::arrayPtr(echoed) == "ping"_kjb);
   }
 }
 
