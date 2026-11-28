@@ -1,113 +1,22 @@
-# libc++, libc++abi and libunwind's sources, which //build/toolchain:libcxx compiles into the
-# library the Linux toolchain links. The lists follow each library's CMakeLists.txt for Linux, with
-# threads, filesystem, localization and the random device enabled, as in LLVM's release builds.
+# libc++, libc++abi and libunwind, which :libcxx compiles into the library that the Linux toolchain
+# links. The source lists and base compiler flags are LLVM's own, from its Bazel build
+# (utils/bazel/llvm-project-overlay), which the repository's patch commands copy into libcxx/,
+# libcxxabi/ and libunwind/ (build/deps/build_deps.jsonc). Like LLVM's release builds, libc++ has
+# threads, filesystem, localization, the random device and the time zone database.
+#
+# The library is defined here rather than in @workerd//build/toolchain, which only has an alias to
+# it, so that only builds that use the Linux toolchain fetch these sources.
+
+load("@workerd//build/toolchain:libcxx.bzl", "libcxx_runtime")
+load("//libcxx:libcxx_library.bzl", "libcxx_and_abi_copts", "libcxxabi_copts")
+load("//libunwind:libunwind_library.bzl", "libunwind_copts")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["BUILD.bazel"])
 
-filegroup(
-    name = "libcxx_srcs",
-    srcs = ["libcxx/src/" + src for src in [
-        "algorithm.cpp",
-        "any.cpp",
-        "atomic.cpp",
-        "barrier.cpp",
-        "bind.cpp",
-        "call_once.cpp",
-        "charconv.cpp",
-        "chrono.cpp",
-        "condition_variable.cpp",
-        "condition_variable_destructor.cpp",
-        "error_category.cpp",
-        "exception.cpp",
-        "expected.cpp",
-        "filesystem/directory_entry.cpp",
-        "filesystem/directory_iterator.cpp",
-        "filesystem/filesystem_clock.cpp",
-        "filesystem/filesystem_error.cpp",
-        "filesystem/operations.cpp",
-        "filesystem/path.cpp",
-        "fstream.cpp",
-        "functional.cpp",
-        "future.cpp",
-        "hash.cpp",
-        "ios.cpp",
-        "ios.instantiations.cpp",
-        "iostream.cpp",
-        "locale.cpp",
-        "memory.cpp",
-        "memory_resource.cpp",
-        "mutex.cpp",
-        "mutex_destructor.cpp",
-        "new_handler.cpp",
-        "new_helpers.cpp",
-        "optional.cpp",
-        "ostream.cpp",
-        "print.cpp",
-        "random.cpp",
-        "random_shuffle.cpp",
-        "regex.cpp",
-        "ryu/d2fixed.cpp",
-        "ryu/d2s.cpp",
-        "ryu/f2s.cpp",
-        "shared_mutex.cpp",
-        "stdexcept.cpp",
-        "string.cpp",
-        "strstream.cpp",
-        "system_error.cpp",
-        "text_encoding.cpp",
-        "thread.cpp",
-        "typeinfo.cpp",
-        "valarray.cpp",
-        "variant.cpp",
-        "vector.cpp",
-        "verbose_abort.cpp",
-    ]],
-)
-
-# libc++abi defines operator new and delete, so libc++'s new.cpp is left out, as by default.
-filegroup(
-    name = "libcxxabi_srcs",
-    srcs = ["libcxxabi/src/" + src for src in [
-        "abort_message.cpp",
-        "cxa_aux_runtime.cpp",
-        "cxa_default_handlers.cpp",
-        "cxa_demangle.cpp",
-        "cxa_exception.cpp",
-        "cxa_exception_storage.cpp",
-        "cxa_guard.cpp",
-        "cxa_handlers.cpp",
-        "cxa_personality.cpp",
-        "cxa_thread_atexit.cpp",
-        "cxa_vector.cpp",
-        "cxa_virtual.cpp",
-        "fallback_malloc.cpp",
-        "private_typeinfo.cpp",
-        "stdlib_exception.cpp",
-        "stdlib_new_delete.cpp",
-        "stdlib_stdexcept.cpp",
-        "stdlib_typeinfo.cpp",
-    ]],
-)
-
-filegroup(
-    name = "libunwind_srcs",
-    srcs = ["libunwind/src/" + src for src in [
-        "Unwind-EHABI.cpp",
-        "Unwind-seh.cpp",
-        "Unwind-sjlj.c",
-        "Unwind-wasm.c",
-        "UnwindLevel1-gcc-ext.c",
-        "UnwindLevel1.c",
-        "UnwindRegistersRestore.S",
-        "UnwindRegistersSave.S",
-        "libunwind.cpp",
-    ]],
-)
-
-# What the sources include from their own trees and from LLVM's libc, whose shared utilities
-# libc++ uses to parse floating-point numbers.
+# What the sources include beyond their own lists: libc++abi's and libunwind's headers, and the
+# shared utilities of LLVM's libc, with which libc++ parses floating-point numbers.
 filegroup(
     name = "hdrs",
     srcs = glob([
@@ -115,10 +24,70 @@ filegroup(
         "libc/include/**",
         "libc/shared/**",
         "libc/src/__support/**",
-        "libcxx/src/**",
-        "libcxxabi/include/**",
-        "libcxxabi/src/**",
-        "libunwind/include/**",
-        "libunwind/src/**",
-    ]),
+    ]) + [
+        "//libcxxabi:libcxxabi_hdrs",
+        "//libcxxabi:libcxxabi_textual_srcs",
+        "//libunwind:libunwind_hdrs",
+    ],
+)
+
+# LLVM's flags give each library its language standard, optimization, visibility and defines;
+# these add the include paths and the configuration that LLVM's CMake build adds for Linux.
+libcxx_runtime(
+    name = "libcxx",
+    hdrs = [":hdrs"],
+    ar = "@chromium_clang//:bin/llvm-ar",
+    c_flags = {"libunwind": [
+        "-std=c99",
+        "-fexceptions",
+    ]},
+    clang = "@chromium_clang//:bin/clang",
+    compiler_files = ["@chromium_clang//:libcxx_compiler_files"],
+    # Each runs on a Linux x86_64 host, like the toolchain.
+    exec_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    flags = {
+        "libcxx": libcxx_and_abi_copts + [
+            "-D_LIBCPP_AVAILABILITY_MINIMUM_HEADER_VERSION=2",
+            "-DLIBC_NAMESPACE=__llvm_libc_common_utils",
+            "-faligned-allocation",
+            "-fsized-deallocation",
+            "-I",
+            "{llvm_project}/libcxx/src",
+            "-isystem",
+            "{llvm_project}/libc",
+        ],
+        "libcxxabi": libcxxabi_copts + [
+            "-D_LIBCXXABI_BUILDING_LIBRARY",
+            "-D_LIBCPP_BUILDING_LIBRARY",
+            "-D_LIBCPP_AVAILABILITY_MINIMUM_HEADER_VERSION=2",
+            "-DHAVE___CXA_THREAD_ATEXIT_IMPL",
+            "-I",
+            "{llvm_project}/libcxxabi/include",
+            "-I",
+            "{llvm_project}/libcxx/src",
+            "-I",
+            "{llvm_project}/libunwind/include",
+        ],
+        "libunwind": libunwind_copts + [
+            "-I",
+            "{llvm_project}/libunwind/include",
+        ],
+    },
+    # libc++abi defines operator new and delete, so LLVM's lists leave out libc++'s new.cpp.
+    libcxx_srcs = ["//libcxx:libcxx_linux_srcs"],
+    libcxxabi_srcs = ["//libcxxabi:libcxxabi_srcs"],
+    libunwind_srcs = ["//libunwind:libunwind_srcs"],
+    sysroot = select({
+        "@platforms//cpu:aarch64": "@sysroot_linux_aarch64//sysroot",
+        "@platforms//cpu:x86_64": "@sysroot_linux_x86_64//sysroot",
+    }),
+    tags = ["manual"],
+    target = select({
+        "@platforms//cpu:aarch64": "aarch64-unknown-linux-gnu",
+        "@platforms//cpu:x86_64": "x86_64-unknown-linux-gnu",
+    }),
+    target_compatible_with = ["@platforms//os:linux"],
 )

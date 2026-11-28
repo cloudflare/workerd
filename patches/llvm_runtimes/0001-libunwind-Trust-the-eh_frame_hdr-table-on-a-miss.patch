@@ -18,7 +18,7 @@ have none.
 diff --git a/libunwind/src/UnwindCursor.hpp b/libunwind/src/UnwindCursor.hpp
 --- a/libunwind/src/UnwindCursor.hpp
 +++ b/libunwind/src/UnwindCursor.hpp
-@@ -1807,6 +1807,7 @@
+@@ -1849,6 +1849,7 @@ bool UnwindCursor<A, R>::getInfoFromDwarfSection(
    typename CFI_Parser<A>::CIE_Info cieInfo;
    bool foundFDE = false;
    bool foundInCache = false;
@@ -26,7 +26,7 @@ diff --git a/libunwind/src/UnwindCursor.hpp b/libunwind/src/UnwindCursor.hpp
    // If compact encoding table gave offset into dwarf section, go directly there
    if (fdeSectionOffsetHint != 0) {
      foundFDE = CFI_Parser<A>::template findFDE<R>(
-@@ -1818,6 +1819,21 @@
+@@ -1860,6 +1861,21 @@ bool UnwindCursor<A, R>::getInfoFromDwarfSection(
      foundFDE = EHHeaderParser<A>::template findFDE<R>(
          _addressSpace, pc, sects.dwarf_index_section,
          (uint32_t)sects.dwarf_index_section_length, &fdeInfo, &cieInfo);
@@ -48,7 +48,7 @@ diff --git a/libunwind/src/UnwindCursor.hpp b/libunwind/src/UnwindCursor.hpp
    }
  #endif
    if (!foundFDE) {
-@@ -1831,7 +1847,7 @@
+@@ -1873,7 +1889,7 @@ bool UnwindCursor<A, R>::getInfoFromDwarfSection(
        foundInCache = foundFDE;
      }
    }

@@ -182,14 +182,22 @@
       "build_file": "@workerd//tools/clang-tidy:BUILD.headers",
       "freeze_version": "clang-tidy-23.1.4"
     },
+    // libc++, libc++abi and libunwind for the Linux toolchain, at the LLVM commit of its clang
+    // (CHROMIUM_CLANG_REVISION in build/deps/llvm.MODULE.bazel), which they change with. The
+    // patch commands put LLVM's own Bazel files for the three libraries in place.
     {
       "name": "llvm_runtimes",
       "type": "git_clone",
       "url": "https://github.com/llvm/llvm-project.git",
-      "tag": "llvmorg-23.1.2",
+      "branch": "main",
+      "freeze_commit": "c3223914b50811fb3be915840f06456acb83d096",
       "build_file": "@workerd//:build/BUILD.llvm-runtimes",
       "patches": [
         "//:patches/llvm_runtimes/0001-libunwind-Trust-the-eh_frame_hdr-table-on-a-miss.patch"
+      ],
+      "patch_cmds": [
+        "for library in libcxx libcxxabi libunwind; do cp utils/bazel/llvm-project-overlay/$library/* $library/; done",
+        "rm -r utils"
       ],
       "sparse_checkout_patterns": [
         "libc/hdr",
@@ -198,7 +206,10 @@
         "libc/src/__support",
         "libcxx",
         "libcxxabi",
-        "libunwind"
+        "libunwind",
+        "utils/bazel/llvm-project-overlay/libcxx",
+        "utils/bazel/llvm-project-overlay/libcxxabi",
+        "utils/bazel/llvm-project-overlay/libunwind"
       ]
     }
   ]

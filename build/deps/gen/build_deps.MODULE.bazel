@@ -67,7 +67,11 @@ use_repo(http, "clang_tidy_linux_arm64")
 git_repository(
     name = "llvm_runtimes",
     build_file = "@workerd//:build/BUILD.llvm-runtimes",
-    commit = "85ac560262434c9ccfc0c183ec22d4138ed647fb",
+    commit = "c3223914b50811fb3be915840f06456acb83d096",
+    patch_cmds = [
+        "for library in libcxx libcxxabi libunwind; do cp utils/bazel/llvm-project-overlay/$library/* $library/; done",
+        "rm -r utils",
+    ],
     patch_strip = 1,
     patches = [
         "//:patches/llvm_runtimes/0001-libunwind-Trust-the-eh_frame_hdr-table-on-a-miss.patch",
@@ -81,6 +85,9 @@ git_repository(
         "libcxx",
         "libcxxabi",
         "libunwind",
+        "utils/bazel/llvm-project-overlay/libcxx",
+        "utils/bazel/llvm-project-overlay/libcxxabi",
+        "utils/bazel/llvm-project-overlay/libunwind",
     ],
 )
 
