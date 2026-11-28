@@ -9955,12 +9955,22 @@ KJ_TEST("Server: debug port RPC calls") {
       ( name = "hello",
         worker = (
           compatibilityDate = "2024-01-01",
+          compatibilityFlags = ["connect_handler_starttls"],
           modules = [
             ( name = "worker.js",
               esModule =
                 `export default {
                 `  async fetch(request) {
                 `    return new Response("Hello from hello service");
+                `  },
+                `  // Writes a line that says what it was given, then echoes.
+                `  async connect(socket) {
+                `    const {localAddress} = await socket.opened;
+                `    const writer = socket.writable.getWriter();
+                `    const given = localAddress + " " + socket.secureTransport + "\n";
+                `    await writer.write(new TextEncoder().encode(given));
+                `    writer.releaseLock();
+                `    await socket.readable.pipeTo(socket.writable);
                 `  }
                 `}
             )
@@ -10099,6 +10109,7 @@ KJ_TEST("Server: debug port RPC calls") {
   kj::HttpHeaderTable::Builder headerTableBuilder;
   capnp::HttpOverCapnpFactory httpOverCapnpFactory(
       byteStreamFactory, headerTableBuilder, capnp::HttpOverCapnpFactory::LEVEL_2);
+  auto tunnelHeader = headerTableBuilder.add("Tunnel-Test");
   auto headerTable = headerTableBuilder.build();
 
   // Helper to get bootstrap from service and entrypoint
@@ -10127,11 +10138,9 @@ KJ_TEST("Server: debug port RPC calls") {
     return getDispatcherFromBootstrap(getBootstrap(service, entrypoint, propsBuilder));
   };
 
-  // Helper to make HTTP request from a dispatcher
-  auto makeHttpRequestFromDispatcher = [&](rpc::EventDispatcher::Client dispatcher,
-                                           kj::StringPtr path) -> kj::String {
-    auto capnpHttpService = dispatcher.getHttpServiceRequest().send().wait(test.ws).getHttp();
-
+  // Helper to make HTTP request on a Cap'n Proto HttpService
+  auto makeHttpRequestOn = [&](capnp::HttpService::Client capnpHttpService,
+                               kj::StringPtr path) -> kj::String {
     // Convert to KJ HttpService and make request
     auto kjHttpService = httpOverCapnpFactory.capnpToKj(kj::mv(capnpHttpService));
     auto httpClient = kj::newHttpClient(*kjHttpService);
@@ -10141,6 +10150,13 @@ KJ_TEST("Server: debug port RPC calls") {
 
     KJ_EXPECT(httpResponse.statusCode == 200);
     return httpResponse.body->readAllText().wait(test.ws);
+  };
+
+  // Helper to make HTTP request from a dispatcher
+  auto makeHttpRequestFromDispatcher = [&](rpc::EventDispatcher::Client dispatcher,
+                                           kj::StringPtr path) -> kj::String {
+    return makeHttpRequestOn(
+        dispatcher.getHttpServiceRequest().send().wait(test.ws).getHttp(), path);
   };
 
   // Helper to make HTTP request from a bootstrap client (works for both entrypoints and actors)
@@ -10253,6 +10269,45 @@ KJ_TEST("Server: debug port RPC calls") {
 
     auto jsonResult = deserializeV8ToJson(resultData);
     KJ_EXPECT(jsonResult == "8", jsonResult, "Expected result to be 8");
+  }
+
+  // Test 7: A dispatcher is itself an HttpService, with no getHttpService() call
+  {
+    auto dispatcher = getDispatcher("hello", kj::none, [](auto& props) { props.setEmptyObject(); });
+    KJ_EXPECT(makeHttpRequestOn(kj::mv(dispatcher), "/") == "Hello from hello service");
+  }
+
+  // Test 8: connect() on a dispatcher opens a tunnel to the worker's connect handler
+  {
+    auto dispatcher = getDispatcher("hello", kj::none, [](auto& props) { props.setEmptyObject(); });
+    auto kjHttpService = httpOverCapnpFactory.capnpToKj(kj::mv(dispatcher));
+    auto httpClient = kj::newHttpClient(*kjHttpService);
+    kj::HttpHeaders headers(*headerTable);
+    headers.setPtr(tunnelHeader, "header-value"_kj);
+    auto tunnel = httpClient->connect("example.com:443"_kj, headers, {.tlsStarter = kj::none});
+    auto status = tunnel.status.wait(test.ws);
+    KJ_EXPECT(status.statusCode == 200);
+    // A tunnel is accepted with the headers that it was opened with.
+    KJ_EXPECT(KJ_ASSERT_NONNULL(status.headers->get(tunnelHeader)) == "header-value");
+
+    // The handler says which host the tunnel is for, and that its socket cannot start TLS. With
+    // connect_handler_starttls the socket of a handler that is offered a tlsStarter can, and a
+    // handler is offered one unless the settings it is given say that the caller passed none.
+    kj::Vector<char> line;
+    for (;;) {
+      char c = 0;
+      KJ_ASSERT(tunnel.connection->tryRead(&c, 1, 1).wait(test.ws) == 1);
+      if (c == '\n') break;
+      line.add(c);
+    }
+    auto given = kj::str(line.asPtr());
+    KJ_EXPECT(given == "example.com:443 off", given);
+
+    // The handler then echoes what it reads.
+    tunnel.connection->write("ping"_kjb).wait(test.ws);
+    kj::byte echoed[4]{};
+    tunnel.connection->read(echoed).wait(test.ws);
+    KJ_EXPECT(kj::arrayPtr(echoed) == "ping"_kjb);
   }
 }
 

@@ -173,7 +173,16 @@ namespace workerd::util {
      C++ implementation is retained for rollback. The gate is read when a ctx is created, so       \
      toggling it at runtime can leave a non-class handler's reused ctx of one class while new      \
      ones are of the other. */                                                                     \
-  V(RUST_EXECUTION_CONTEXT)
+  V(RUST_EXECUTION_CONTEXT)                                                                        \
+  /* RpcWorkerInterface::request() and connect() make their call on the EventDispatcher itself     \
+     instead of on the capability from getHttpService(), which saves a Call and a Finish per       \
+     request. Read on every request. A dispatcher built without HttpService fails the call as      \
+     unimplemented, and the request then fails with an internal error that is not retried. So      \
+     enable only once every peer whose dispatchers can be called serves HttpService on them, and   \
+     turn it off before rolling such a peer back. workerd's own RPC peers are other workerd        \
+     processes of any version, and a caller cannot ask what its peer supports, so this gate        \
+     cannot become the default without a fallback or a way to ask the peer. */                     \
+  V(HTTP_REQUEST_ON_EVENT_DISPATCHER)
 // clang-format on
 // --------------------------------------------------------------------------------------
 
