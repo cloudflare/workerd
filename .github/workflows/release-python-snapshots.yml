@@ -13,7 +13,7 @@ jobs:
   build-linux:
     uses: ./.github/workflows/_bazel.yml
     with:
-      image: ubuntu-22.04
+      image: ubuntu-24.04
       os_name: linux
       arch_name: 'X64'
       suffix: ''
@@ -27,7 +27,7 @@ jobs:
 
   build:
     needs: [build-linux]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     name: Build and upload Python memory snapshots
     steps:
       - uses: actions/checkout@v7
@@ -94,7 +94,7 @@ jobs:
           echo "Found open PR for branch $BRANCH_NAME"
 
           # Commit and push the changes
-          git add build/python_metadata.bzl
+          git add build/python_metadata.bzl build/deps/pyodide.MODULE.bazel MODULE.bazel.lock
           git commit --fixup HEAD -m "Update python_metadata.bzl with new snapshot info
 
           This commit updates the snapshot values in python_metadata.bzl based on the latest

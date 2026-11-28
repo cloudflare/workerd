@@ -202,6 +202,46 @@ KJ_TEST("ReadableStream read all text (byte readable)") {
   });
 }
 
+KJ_TEST("ReadableStream detach of a readable stream hands its data to the new stream") {
+  preamble([](jsg::Lock& js) {
+    for (auto bytes: {false, true}) {
+      uint checked = 0;
+      auto rs = js.alloc<ReadableStream>(newReadableStreamJsController());
+      // clang-format off
+      rs->getController().setup(js, UnderlyingSource{
+        .type = bytes ? kj::Maybe<kj::String>(kj::str("bytes")) : kj::none,
+        .pull = [&](jsg::Lock& js, UnderlyingSource::Controller controller) {
+          checked++;
+          KJ_SWITCH_ONEOF(controller) {
+            KJ_CASE_ONEOF(c, jsg::Ref<ReadableStreamDefaultController>) {
+              c->enqueue(js, toBytes(js, kj::str("Hello, world!")));
+              c->close(js);
+            }
+            KJ_CASE_ONEOF(c, jsg::Ref<ReadableByteStreamController>) {
+              c->enqueue(js, toBufferSource(js, kj::str("Hello, world!")));
+              c->close(js);
+            }
+          }
+          return js.resolvedPromise();
+        }
+      }, StreamQueuingStrategy{.highWaterMark = 0});
+      // clang-format on
+
+      auto detached = js.alloc<ReadableStream>(rs->getController().detach(js, false));
+      KJ_ASSERT(rs->isLocked());
+      KJ_ASSERT(rs->getController().isClosed());
+
+      auto promise = detached->getController().readAllText(js, 20).then(
+          js, [&](jsg::Lock& js, kj::String&& text) {
+        KJ_ASSERT(text == "Hello, world!"_kjc);
+        checked++;
+      });
+      js.runMicrotasks();
+      KJ_ASSERT(checked == 2);
+    }
+  });
+}
+
 KJ_TEST("ReadableStream read all bytes (value readable)") {
   preamble([](jsg::Lock& js) {
     uint checked = 0;
@@ -1923,10 +1963,12 @@ KJ_TEST("ReadableStream handles execution termination during read") {
   preamble([](jsg::Lock& js) {
     // We need to handle termination at this level because the context scope
     // will propagate the termination exception.
+    // NOLINTNEXTLINE(custom-raw-v8-trycatch): test: catches the termination it injects.
     v8::TryCatch outerTryCatch(js.v8Isolate);
     bool testCompleted = false;
 
     try {
+      // NOLINTNEXTLINE(custom-raw-v8-trycatch): test: catches the termination it injects.
       v8::TryCatch tryCatch(js.v8Isolate);
 
       auto rs = js.alloc<ReadableStream>(newReadableStreamJsController());
@@ -1980,6 +2022,7 @@ KJ_TEST("ReadableStream handles execution termination during read") {
 // touch the released source.
 KJ_TEST("WritableStream pipe survives termination in the source's cancel algorithm") {
   preamble([](jsg::Lock& js) {
+    // NOLINTNEXTLINE(custom-raw-v8-trycatch): test: catches the termination it injects.
     v8::TryCatch outerTryCatch(js.v8Isolate);
 
     auto rs = js.alloc<ReadableStream>(newReadableStreamJsController());

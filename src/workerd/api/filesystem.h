@@ -1,6 +1,7 @@
 #pragma once
 
 #include <workerd/api/streams/writable.h>
+#include <workerd/api/url-bridge.h>
 #include <workerd/io/worker-fs.h>
 #include <workerd/jsg/iterator.h>
 #include <workerd/jsg/jsg.h>
@@ -51,7 +52,7 @@ class FileFdHandle final: public jsg::Object {
 
 class FileSystemModule final: public jsg::Object {
  public:
-  using FilePath = kj::OneOf<jsg::Ref<URL>, jsg::Ref<url::URL>>;
+  using FilePath = kj::OneOf<jsg::Ref<URL>, jsg::Ref<url::URL>, JsUrl>;
 
   struct StatOptions {
     jsg::Optional<bool> followSymlinks;
@@ -66,7 +67,8 @@ class FileSystemModule final: public jsg::Object {
   struct ReadLinkOptions {
     // The readLink method is used for both realpath and readlink. The readlink
     // API will throw an error if the path is not a symlink. The realpath API
-    // will return the resolved path either way.
+    // will return the resolved path either way. For a symlink, readlink gets
+    // the target as written and realpath gets the absolute target path.
     bool failIfNotSymlink = false;
     JSG_STRUCT(failIfNotSymlink);
   };
@@ -77,7 +79,12 @@ class FileSystemModule final: public jsg::Object {
     JSG_STRUCT(symbolic);
   };
 
-  void link(jsg::Lock& js, FilePath from, FilePath to, LinkOptions options);
+  // For a symbolic link, rawTarget is the target as written.
+  void link(jsg::Lock& js,
+      FilePath from,
+      FilePath to,
+      LinkOptions options,
+      jsg::Optional<kj::String> rawTarget = kj::none);
 
   void unlink(jsg::Lock& js, FilePath path);
 
@@ -103,6 +110,9 @@ class FileSystemModule final: public jsg::Object {
 
   int open(jsg::Lock& js, FilePath path, OpenOptions options);
   void close(jsg::Lock& js, int fd);
+
+  // The logging prefix for stdout (fd 1) or stderr (fd 2).
+  kj::StringPtr stdioPrefix(jsg::Lock& js, int fd);
 
   struct WriteOptions {
     kj::Maybe<uint64_t> position;
@@ -151,6 +161,7 @@ class FileSystemModule final: public jsg::Object {
   void rm(jsg::Lock& js, FilePath path, RmOptions options);
 
   struct DirEntHandle {
+    // The entry's own name, or in a recursive read its path relative to the directory read.
     kj::String name;
     kj::String parentPath;
     int type;
@@ -164,6 +175,16 @@ class FileSystemModule final: public jsg::Object {
 
   FileSystemModule() = default;
   FileSystemModule(jsg::Lock&, const jsg::Url&) {}
+
+  // The VFS itself is fetched per-call via VirtualFileSystem::current(js), so the only
+  // state to carry over is the temp-name counter. It is copied rather than reset so that
+  // temp names minted after restore can't collide with paths that top-level code saved
+  // into JS state before the snapshot was taken.
+  kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
+    auto clone = kj::refcounted<FileSystemModule>();
+    clone->tmpFileCounter = tmpFileCounter;
+    return ownAsWrappable(kj::mv(clone));
+  }
 
   jsg::Ref<FileFdHandle> getFdHandle(jsg::Lock& js, int fd) {
     return FileFdHandle::constructor(js, fd);
@@ -205,6 +226,7 @@ class FileSystemModule final: public jsg::Object {
     JSG_METHOD(getFdHandle);
     JSG_METHOD(cp);
     JSG_METHOD(openAsBlob);
+    JSG_METHOD(stdioPrefix);
   }
 
  private:
@@ -239,6 +261,12 @@ class FileSystemWritableFileStream;
 // underlying file or directory is checked each time an operation is performed on the handle.
 //
 // Two handles are considered the same if they point to the same location and have the same type.
+//
+// Because a handle is nothing more than a locator and a name, it survives a V8 startup snapshot
+// as exactly that: the clone binds to the VFS of the worker it is restored into, which is built
+// from the same configuration as the zygote's, and re-resolves against it. A handle to a temporary file
+// created during top-level evaluation is stale after restore, but it is equally stale without
+// a snapshot (the top-level TmpDirStoreScope is discarded once evaluation finishes).
 class FileSystemHandle: public jsg::Object {
   // TODO(node-fs): The spec defines FileSystemHandle objects as being
   // serializable, meaning that they should work with structured cloning.
@@ -250,7 +278,18 @@ class FileSystemHandle: public jsg::Object {
   // file handle. It would still likely be useful tho. As a follow up
   // step, we will implement serialization/deserialization of these objects.
  public:
-  FileSystemHandle(const workerd::VirtualFileSystem& vfs, jsg::Url&& locator, jsg::USVString name);
+  // `vfs` is kj::none only for a startup-snapshot clone; see snapshotContextReady().
+  FileSystemHandle(kj::Maybe<const workerd::VirtualFileSystem&> vfs,
+      jsg::Url&& locator,
+      jsg::USVString name);
+
+  // Binds a handle restored from a startup snapshot to the worker's VFS, which
+  // Worker::Script::installVirtualFileSystemOnContext() has just put on the context.
+  void snapshotContextReady(jsg::Lock& js) override {
+    if (vfs == kj::none) {
+      vfs = workerd::VirtualFileSystem::current(js);
+    }
+  }
 
   const jsg::USVString& getName(jsg::Lock& js) {
     return name;
@@ -268,11 +307,10 @@ class FileSystemHandle: public jsg::Object {
     JSG_STRUCT(recursive);
   };
   jsg::Promise<void> remove(jsg::Lock& js,
-      jsg::Optional<RemoveOptions> options,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      jsg::Optional<RemoveOptions> options);
 
   jsg::Promise<kj::StringPtr> getUniqueId(
-      jsg::Lock& js, const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      jsg::Lock& js);
 
   JSG_RESOURCE_TYPE(FileSystemHandle) {
     JSG_READONLY_PROTOTYPE_PROPERTY(kind, getKind);
@@ -287,13 +325,23 @@ class FileSystemHandle: public jsg::Object {
     return locator;
   }
   const workerd::VirtualFileSystem& getVfs() const {
-    return vfs;
+    return KJ_ASSERT_NONNULL(vfs, "file system handle used before its VFS was installed");
   }
 
   bool canBeModifiedCurrently(jsg::Lock&) const;
 
+  // Shared body of the snapshotClone() overrides in the two concrete handle types. Only the
+  // locator and name are copied: the zygote's VFS does not outlive the zygote, and the restore
+  // pass runs before the new worker's context exists. See snapshotContextReady().
+  template <typename T>
+  kj::Own<jsg::Wrappable> snapshotCloneAs() const {
+    return ownAsWrappable(
+        kj::refcounted<T>(kj::none, locator.clone(), jsg::USVString(kj::str(name))));
+  }
+
  private:
-  const workerd::VirtualFileSystem& vfs;
+  // kj::none only for a startup-snapshot clone, until snapshotContextReady() binds it.
+  kj::Maybe<const workerd::VirtualFileSystem&> vfs;
   const jsg::Url locator;
   jsg::USVString name;
 };
@@ -314,10 +362,14 @@ using FileSystemWritableData =
 class FileSystemFileHandle final: public FileSystemHandle {
  public:
   FileSystemFileHandle(
-      const workerd::VirtualFileSystem& vfs, jsg::Url locator, jsg::USVString name);
+      kj::Maybe<const workerd::VirtualFileSystem&> vfs, jsg::Url locator, jsg::USVString name);
 
   kj::StringPtr getKind(jsg::Lock& js) override {
     return "file"_kj;
+  }
+
+  kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
+    return snapshotCloneAs<FileSystemFileHandle>();
   }
 
   struct FileSystemCreateWritableOptions {
@@ -326,11 +378,10 @@ class FileSystemFileHandle final: public FileSystemHandle {
   };
 
   jsg::Promise<jsg::Ref<File>> getFile(
-      jsg::Lock& js, const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      jsg::Lock& js);
 
   jsg::Promise<jsg::Ref<FileSystemWritableFileStream>> createWritable(jsg::Lock& js,
       jsg::Optional<FileSystemCreateWritableOptions> options,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler,
       const jsg::TypeHandler<FileSystemWritableData>& dataHandler);
 
   JSG_RESOURCE_TYPE(FileSystemFileHandle) {
@@ -400,10 +451,14 @@ class FileSystemDirectoryHandle final: public FileSystemHandle {
 
  public:
   FileSystemDirectoryHandle(
-      const workerd::VirtualFileSystem& vfs, jsg::Url locator, jsg::USVString name);
+      kj::Maybe<const workerd::VirtualFileSystem&> vfs, jsg::Url locator, jsg::USVString name);
 
   kj::StringPtr getKind(jsg::Lock& js) override {
     return "directory"_kj;
+  }
+
+  kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
+    return snapshotCloneAs<FileSystemDirectoryHandle>();
   }
 
   struct FileSystemGetFileOptions {
@@ -423,18 +478,15 @@ class FileSystemDirectoryHandle final: public FileSystemHandle {
 
   jsg::Promise<jsg::Ref<FileSystemFileHandle>> getFileHandle(jsg::Lock& js,
       jsg::USVString name,
-      jsg::Optional<FileSystemGetFileOptions> options,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& exception);
+      jsg::Optional<FileSystemGetFileOptions> options);
 
   jsg::Promise<jsg::Ref<FileSystemDirectoryHandle>> getDirectoryHandle(jsg::Lock& js,
       jsg::USVString name,
-      jsg::Optional<FileSystemGetDirectoryOptions> options,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& exception);
+      jsg::Optional<FileSystemGetDirectoryOptions> options);
 
   jsg::Promise<void> removeEntry(jsg::Lock& js,
       jsg::USVString name,
-      jsg::Optional<FileSystemRemoveOptions> options,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& exception);
+      jsg::Optional<FileSystemRemoveOptions> options);
 
   // TODO(node-fs): We are not currently implementing the resolve() method
   // as defined in the spec.
@@ -464,8 +516,7 @@ class FileSystemDirectoryHandle final: public FileSystemHandle {
       jsg::Function<void(
           jsg::USVString, jsg::Ref<FileSystemHandle>, jsg::Ref<FileSystemDirectoryHandle>)>
           callback,
-      jsg::Optional<jsg::Value> thisArg,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& exception);
+      jsg::Optional<jsg::Value> thisArg);
 
   JSG_RESOURCE_TYPE(FileSystemDirectoryHandle) {
     JSG_INHERIT(FileSystemHandle);
@@ -555,22 +606,20 @@ class FileSystemWriteContextHandle final: public jsg::Object {
   // it, because the two callers need it in different forms: the C++
   // createWritable() wraps it in a rejected promise, while the bootstrap factory
   // backing the TypeScript implementation throws it.
-  static kj::OneOf<jsg::Ref<FileSystemWriteContextHandle>, jsg::Ref<jsg::DOMException>> open(
+  static kj::OneOf<jsg::Ref<FileSystemWriteContextHandle>, jsg::JsObject> open(
       jsg::Lock& js, jsg::Ref<FileSystemFileHandle> file, bool keepExistingData);
 
   jsg::Promise<void> write(jsg::Lock& js,
-      FileSystemWritableData data,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      FileSystemWritableData data);
   jsg::Promise<void> seek(jsg::Lock& js,
-      uint32_t newPosition,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      uint32_t newPosition);
   jsg::Promise<void> truncate(
-      jsg::Lock& js, uint32_t size, const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      jsg::Lock& js, uint32_t size);
 
   // The underlying sink's close algorithm: replaces the original file's contents
   // with the temporary's, then releases the state.
   jsg::Promise<void> commit(
-      jsg::Lock& js, const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      jsg::Lock& js);
 
   // The underlying sink's abort algorithm: drops the written data, leaving the
   // original file intact.
@@ -624,13 +673,11 @@ class FileSystemWritableFileStream final: public WritableStream {
   using WriteParams = FileSystemFileWriteParams;
 
   jsg::Promise<void> write(jsg::Lock& js,
-      FileSystemWritableData data,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      FileSystemWritableData data);
   jsg::Promise<void> seek(jsg::Lock& js,
-      uint32_t position,
-      const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      uint32_t position);
   jsg::Promise<void> truncate(
-      jsg::Lock& js, uint32_t size, const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& deHandler);
+      jsg::Lock& js, uint32_t size);
 
   JSG_RESOURCE_TYPE(FileSystemWritableFileStream) {
     JSG_INHERIT(WritableStream);
@@ -649,8 +696,11 @@ class FileSystemWritableFileStream final: public WritableStream {
 
 class StorageManager final: public jsg::Object {
  public:
+  // Stateless object, safe to recreate for a worker started from a snapshot.
+  static constexpr bool jsgSnapshotStateless = true;
+
   jsg::Promise<jsg::Ref<FileSystemDirectoryHandle>> getDirectory(
-      jsg::Lock& js, const jsg::TypeHandler<jsg::Ref<jsg::DOMException>>& exception);
+      jsg::Lock& js);
 
   JSG_RESOURCE_TYPE(StorageManager) {
     JSG_METHOD(getDirectory);

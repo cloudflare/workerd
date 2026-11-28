@@ -363,7 +363,7 @@ KJ_TEST("final request completes cleanup after cancellation throws") {
 KJ_TEST("request on an aborted shared context completes cleanup after cancellation throws") {
   TestFixture fixture;
   auto& waitScope = fixture.getWaitScope();
-  bool callbackCanceled = false;
+  kj::Pin<bool> callbackCanceled;  // Value-initialized to false.
   bool taskCanceled = false;
   bool waitUntilCanceled = false;
   // The fixture's own reference keeps the context shared after the request is destroyed.
@@ -374,9 +374,10 @@ KJ_TEST("request on an aborted shared context completes cleanup after cancellati
   kj::Function<kj::Promise<void>()> throwingCallback;
   context
       ->run([&](Worker::Lock&, IoContext& context) {
-    callback = context.makeReentryCallback([&](Worker::Lock&, IoContext&) {
-      return kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([&]() {
-        callbackCanceled = true;
+    callback = context.makeReentryCallback(
+        [canceled = callbackCanceled.addWeak()](Worker::Lock&, IoContext&) {
+      return kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([canceled]() {
+        KJ_REQUIRE_NONNULL(canceled.tryGet(), "test ended before callback was canceled") = true;
       }));
     });
     throwingCallback = context.makeReentryCallback([](Worker::Lock&, IoContext&) {
@@ -396,7 +397,7 @@ KJ_TEST("request on an aborted shared context completes cleanup after cancellati
   context->abort(KJ_EXCEPTION(FAILED, "test abort reason"));
   request = nullptr;
 
-  KJ_EXPECT(callbackCanceled);
+  KJ_EXPECT(*callbackCanceled);
   KJ_EXPECT(taskCanceled);
   KJ_EXPECT(waitUntilCanceled);
 }
@@ -435,6 +436,66 @@ KJ_TEST("IoContext::IncomingRequest::drain() releases a superseded (non-front) r
 
   // Tidy up the still-live front request so its destructor doesn't warn about undrained tasks.
   fixture.drainAndDestroy(kj::mv(second));
+}
+
+// An IoChannelFactory numbered in the order the fixture's incoming requests were created.
+struct NumberedChannelFactory final: public TestFixture::DummyIoChannelFactory {
+  NumberedChannelFactory(TimerChannel& timer, uint number)
+      : DummyIoChannelFactory(timer),
+        number(number) {}
+  uint number;
+};
+
+uint channelFactoryNumber(IoContext& context) {
+  return kj::downcast<NumberedChannelFactory>(context.getIoChannelFactory()).number;
+}
+
+// Delivers two requests to one actor, the older numbered 0 and the newer 1, and has the newer
+// return while the actor has background work, so that it stays current. Calls `body` with the
+// actor's context and a function that has the older request return too.
+void withReturnedNewerRequest(TestFixture::SetupParams params,
+    kj::FunctionParam<void(IoContext&, kj::FunctionParam<void()> returnOlder)> body) {
+  uint created = 0;
+  params.actorId = Worker::Actor::Id(kj::str("io-channels-test"));
+  params.ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+      [&created](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<NumberedChannelFactory>(timer, created++);
+  });
+  TestFixture fixture(kj::mv(params));
+  auto context = fixture.newIoContext();
+  auto older = fixture.newIncomingRequest(*context);
+  auto newer = fixture.newIncomingRequest(*context);
+  context->addWaitUntil(kj::NEVER_DONE);
+
+  ErrorHandlerImpl errorHandler;
+  kj::TaskSet waitUntilTasks(errorHandler);
+  newer->drain(waitUntilTasks, kj::mv(newer));
+
+  auto returnOlder = [&]() {
+    if (older.get() != nullptr) older->drain(waitUntilTasks, kj::mv(older));
+  };
+  body(*context, returnOlder);
+  returnOlder();
+}
+
+KJ_TEST("an actor's calls use the channels of its newest running request") {
+  withReturnedNewerRequest(
+      {.autogateKeys = kj::arr(util::AutogateKey::IO_CHANNELS_FROM_RUNNING_REQUEST)},
+      [](IoContext& context, kj::FunctionParam<void()> returnOlder) {
+    KJ_EXPECT(channelFactoryNumber(context) == 0);
+
+    // Once every request has returned, the calls use the current request's channels.
+    returnOlder();
+    KJ_EXPECT(channelFactoryNumber(context) == 1);
+  });
+}
+
+KJ_TEST("without IO_CHANNELS_FROM_RUNNING_REQUEST, an actor's calls use its current request's "
+        "channels") {
+  withReturnedNewerRequest(
+      {.ignoreAllAutogatesEnv = true}, [](IoContext& context, kj::FunctionParam<void()>) {
+    KJ_EXPECT(channelFactoryNumber(context) == 1);
+  });
 }
 
 KJ_TEST("cancelPendingWorkForHibernation() cancels pending work but keeps abort watchers armed") {
@@ -494,7 +555,7 @@ KJ_TEST("cancelPendingWorkForHibernation() drops cross-context actions") {
 KJ_TEST("cancelPendingWorkForHibernation() logs a throwing destructor and keeps canceling") {
   TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("hibernate-throw-test"))});
   auto& waitScope = fixture.getWaitScope();
-  bool callbackCanceled = false;
+  kj::Pin<bool> callbackCanceled;  // Value-initialized to false.
   bool waitUntilCanceled = false;
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
@@ -503,9 +564,10 @@ KJ_TEST("cancelPendingWorkForHibernation() logs a throwing destructor and keeps 
   kj::Function<kj::Promise<void>()> throwingCallback;
   context
       ->run([&](Worker::Lock&, IoContext& context) {
-    callback = context.makeReentryCallback([&](Worker::Lock&, IoContext&) {
-      return kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([&]() {
-        callbackCanceled = true;
+    callback = context.makeReentryCallback(
+        [canceled = callbackCanceled.addWeak()](Worker::Lock&, IoContext&) {
+      return kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([canceled]() {
+        KJ_REQUIRE_NONNULL(canceled.tryGet(), "test ended before callback was canceled") = true;
       }));
     });
     throwingCallback = context.makeReentryCallback([](Worker::Lock&, IoContext&) {
@@ -524,27 +586,25 @@ KJ_TEST("cancelPendingWorkForHibernation() logs a throwing destructor and keeps 
   KJ_EXPECT_LOG(ERROR, "test cancellation failure");
   request->cancelPendingWorkForHibernation();
 
-  KJ_EXPECT(callbackCanceled);
+  KJ_EXPECT(*callbackCanceled);
   KJ_EXPECT(waitUntilCanceled);
 }
 
 // Constructs the fixture's actor from `source`, a Durable Object class with an onHibernate
-// handler that appends to `globalThis.events`, then calls `body`.
+// handler that appends to `globalThis.events`, then calls `body`. The fixture is set up with
+// `params`, apart from its feature flags, module and actor, which this sets.
 void withOnHibernateActor(kj::StringPtr source,
     kj::StringPtr actorId,
     kj::FunctionParam<void(TestFixture&, IoContext&, Worker::Actor&)> body,
-    bool flushActorStorage = false) {
+    TestFixture::SetupParams params = {}) {
   capnp::MallocMessageBuilder flagsMessage;
   auto flags = flagsMessage.initRoot<CompatibilityFlags>();
   flags.setWorkerdExperimental(true);
-  TestFixture fixture({
-    .featureFlags = flags.asReader(),
-    .mainModuleSource = source,
-    .actorId = Worker::Actor::Id(kj::str(actorId)),
-    .actorClassName = "default"_kj,
-    .useRealTimers = false,
-    .flushActorStorage = flushActorStorage,
-  });
+  params.featureFlags = flags.asReader();
+  params.mainModuleSource = source;
+  params.actorId = Worker::Actor::Id(kj::str(actorId));
+  params.actorClassName = "default"_kj;
+  TestFixture fixture(kj::mv(params));
   auto& actor = fixture.getActor();
   auto context = fixture.newIoContext();
   actor.setIoContext(kj::addRef(*context));
@@ -570,21 +630,25 @@ kj::String readEvents(TestFixture& fixture) {
   return events;
 }
 
-// Records the outcome that runOnHibernate() reports.
+// Records the outcome that runOnHibernate() reports, and how many times it reports one.
 struct OnHibernateObserver final: public RequestObserver {
   kj::Maybe<EventOutcome> outcome;
+  uint reportCount = 0;
   void reportOnHibernateOutcome(EventOutcome reported) override {
     outcome = reported;
+    ++reportCount;
   }
 };
 
 kj::Promise<void> runOnHibernate(TestFixture& fixture,
     Worker::Actor& actor,
     kj::Own<RequestObserver> observer,
-    kj::Maybe<TimerChannel&> timer = kj::none) {
+    kj::Maybe<TimerChannel&> timer = kj::none,
+    kj::Maybe<kj::Rc<BaseTracer>> tracer = kj::none,
+    kj::Maybe<tracing::InvocationSpanContext> triggerContext = kj::none) {
   return actor.runOnHibernate(Worker::Actor::HibernationReason::INACTIVE,
       kj::rc<TestFixture::DummyIoChannelFactory>(timer.orDefault(fixture.getTimerChannel())),
-      kj::mv(observer), kj::none);
+      kj::mv(observer), kj::mv(tracer), kj::mv(triggerContext), kj::none /* selfTokenFactory */);
 }
 
 // An actor whose onHibernate handler never settles, leaving a timer behind.
@@ -602,17 +666,22 @@ constexpr kj::StringPtr PENDING_ON_HIBERNATE_SOURCE = R"SCRIPT(
 )SCRIPT"_kj;
 
 // Starts the onHibernate handler of an actor running PENDING_ON_HIBERNATE_SOURCE, then calls
-// `body` while the handler is pending.
+// `body` while the handler is pending. Checks that the call reports CANCELED, once, by the time
+// `body` returns.
 void withPendingOnHibernate(kj::StringPtr actorId,
     kj::FunctionParam<void(TestFixture&, IoContext&, Worker::Actor&, kj::Promise<void>&)> body) {
   withOnHibernateActor(PENDING_ON_HIBERNATE_SOURCE, actorId,
       [&](TestFixture& fixture, IoContext& context, Worker::Actor& actor) {
-    auto promise = runOnHibernate(fixture, actor, kj::refcounted<RequestObserver>());
+    auto observer = kj::refcounted<OnHibernateObserver>();
+    auto promise = runOnHibernate(fixture, actor, kj::addRef(*observer));
     KJ_EXPECT(!promise.poll(fixture.getWaitScope()));
     auto events = readEvents(fixture);
     KJ_ASSERT(events == "onHibernate;", events);
 
     body(fixture, context, actor, promise);
+
+    KJ_EXPECT(observer->outcome == EventOutcome::CANCELED);
+    KJ_EXPECT(observer->reportCount == 1, observer->reportCount);
   });
 }
 
@@ -634,6 +703,110 @@ KJ_TEST("runOnHibernate() runs the handler with the reason and resolves when it 
 
     KJ_EXPECT(observer->outcome == EventOutcome::OK);
     KJ_EXPECT(readEvents(fixture) == "onHibernate:inactive:true;");
+  });
+}
+
+// Records, in order, the onset and return events reported to it, and the trace of the invocation
+// whose onset it last saw.
+class RecordingTracer final: public BaseTracer {
+ public:
+  kj::String events;
+  kj::Maybe<tracing::TraceId> traceId;
+
+  void setEventInfo(IoContext::IncomingRequest& request, tracing::EventInfo&& info) override {
+    traceId = request.getInvocationSpanContext().getTraceId();
+    KJ_IF_SOME(onHibernate, info.tryGet<tracing::OnHibernateEventInfo>()) {
+      events = kj::str(events, "onHibernateOnset:", onHibernate.reason, ";");
+    } else {
+      events = kj::str(events, "onset;");
+    }
+  }
+  void setReturn(kj::Maybe<kj::Date>, kj::Maybe<tracing::FetchResponseInfo>) override {
+    events = kj::str(events, "return;");
+  }
+
+  void addLog(const tracing::InvocationSpanContext&,
+      kj::Date,
+      LogLevel,
+      kj::String,
+      tracing::LogErrorInfo) override {}
+  void addSpanOpen(tracing::SpanId, tracing::SpanId, kj::ConstString, kj::Date) override {}
+  void addSpanClose(tracing::SpanEndData&&, kj::Maybe<kj::Date>) override {}
+  void addSpanUpdate(tracing::SpanId, tracing::SpanUpdate&&) override {}
+  void addSpanAttribute(
+      const tracing::InvocationSpanContext&, kj::ConstString, tracing::Attribute::Value) override {}
+  void addException(const tracing::InvocationSpanContext&,
+      kj::Date,
+      kj::String,
+      kj::String,
+      kj::Maybe<kj::String>) override {}
+  void addSpanException(tracing::SpanId,
+      kj::Date,
+      kj::Maybe<tracing::Exception::Code>,
+      kj::String,
+      kj::String,
+      kj::Maybe<kj::String>) override {}
+  void addDiagnosticChannelEvent(
+      const tracing::InvocationSpanContext&, kj::Date, kj::String, kj::Array<kj::byte>) override {}
+  void setOutcome(EventOutcome, kj::Duration, kj::Duration) override {}
+  void recordTimestamp(kj::Date) override {}
+  void setJsRpcInfo(
+      const tracing::InvocationSpanContext&, kj::Date, const kj::ConstString&) override {}
+  void markUnused() override {}
+};
+
+KJ_TEST("runOnHibernate() reports the handler to the tracer as an onHibernate event") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    export default class extends DurableObject {
+      async [onHibernate]() {}
+    }
+  )SCRIPT"_kj;
+  withOnHibernateActor(source, "on-hibernate-trace-test"_kj,
+      [](TestFixture& fixture, IoContext&, Worker::Actor& actor) {
+    auto tracer = kj::rc<RecordingTracer>();
+    runOnHibernate(fixture, actor, kj::refcounted<OnHibernateObserver>(), kj::none,
+        kj::Rc<BaseTracer>(tracer.addRef()))
+        .wait(fixture.getWaitScope());
+
+    KJ_EXPECT(tracer->events == "onHibernateOnset:inactive;return;", tracer->events);
+  });
+}
+
+KJ_TEST("runOnHibernate() runs the handler in the trace it's given") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    export default class extends DurableObject {
+      async [onHibernate]() {}
+    }
+  )SCRIPT"_kj;
+  withOnHibernateActor(source, "on-hibernate-trigger-context-test"_kj,
+      [](TestFixture& fixture, IoContext&, Worker::Actor& actor) {
+    constexpr tracing::TraceId traceId(0x1234, 0x5678);
+    auto tracer = kj::rc<RecordingTracer>();
+    runOnHibernate(fixture, actor, kj::refcounted<OnHibernateObserver>(), kj::none,
+        kj::Rc<BaseTracer>(tracer.addRef()),
+        tracing::InvocationSpanContext(
+            traceId, tracing::TraceId::nullId, tracing::SpanId::nullId, kj::none))
+        .wait(fixture.getWaitScope());
+
+    KJ_EXPECT(KJ_ASSERT_NONNULL(tracer->traceId) == traceId);
+  });
+}
+
+KJ_TEST("canceling runOnHibernate() reports the handler's onset but no return") {
+  withOnHibernateActor(PENDING_ON_HIBERNATE_SOURCE, "on-hibernate-trace-cancel-test"_kj,
+      [](TestFixture& fixture, IoContext&, Worker::Actor& actor) {
+    auto tracer = kj::rc<RecordingTracer>();
+    auto promise = runOnHibernate(fixture, actor, kj::refcounted<OnHibernateObserver>(), kj::none,
+        kj::Rc<BaseTracer>(tracer.addRef()));
+    KJ_EXPECT(!promise.poll(fixture.getWaitScope()));
+
+    promise = nullptr;
+
+    KJ_EXPECT(tracer->events == "onHibernateOnset:inactive;", tracer->events);
   });
 }
 
@@ -708,7 +881,8 @@ KJ_TEST("runOnHibernate() rejects when the handler's writes can't be flushed") {
     KJ_EXPECT_LOG(ERROR, "actorCacheFlush");
     KJ_EXPECT_THROW_MESSAGE("broken.outputGateBroken", promise.wait(fixture.getWaitScope()));
     KJ_EXPECT(observer->outcome == EventOutcome::OK);
-  }, /*flushActorStorage=*/true);
+    KJ_EXPECT(observer->reportCount == 1, observer->reportCount);
+  }, {.flushActorStorage = true});
 }
 
 KJ_TEST("canceling runOnHibernate() cancels pending work but keeps abort watchers armed") {
@@ -765,6 +939,188 @@ KJ_TEST("ambient IoContext is hidden while another V8 isolate is entered") {
     KJ_EXPECT(&KJ_ASSERT_NONNULL(IoContext::tryCurrent()) == &env.context);
     KJ_EXPECT(env.context.isCurrent());
     KJ_EXPECT(env.context.getId().isCurrent());
+  });
+}
+
+// Expects `e` to be run()'s failure for lack of a current request: a JavaScript Error, so
+// JavaScript sees its message rather than "internal error", carrying the detail callers check.
+void expectNoCurrentIncomingRequestFailure(const kj::Exception& e) {
+  KJ_EXPECT(e.getDetail(NO_CURRENT_INCOMING_REQUEST_DETAIL_ID) != kj::none, e);
+  KJ_EXPECT(jsg::isTunneledException(e.getDescription()), e);
+  KJ_EXPECT(e.getDescription().contains("no request in progress"), e);
+}
+
+// Expects the run() in startRun() to throw for lack of a current request, not return a promise.
+template <typename StartRun>
+void expectThrowsForNoCurrentIncomingRequest(StartRun&& startRun) {
+  KJ_IF_SOME(e, kj::runCatchingExceptions([&]() { auto promise = startRun(); })) {
+    expectNoCurrentIncomingRequestFailure(e);
+  } else {
+    KJ_FAIL_EXPECT("run() returned a promise without a current IncomingRequest");
+  }
+}
+
+// Expects a run() whose request ended while it waited for a lock to reject.
+void expectRejectsForNoCurrentIncomingRequest(kj::WaitScope& waitScope, kj::Promise<void> run) {
+  KJ_IF_SOME(e, kj::runCatchingExceptions([&]() { run.wait(waitScope); })) {
+    expectNoCurrentIncomingRequestFailure(e);
+  } else {
+    KJ_FAIL_EXPECT("run() succeeded without a current IncomingRequest");
+  }
+}
+
+KJ_TEST("run() fails without running its callback when there is no current request") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+
+  kj::Pin<bool> ran;  // Value-initialized to false.
+  expectThrowsForNoCurrentIncomingRequest([&]() {
+    return context->run([weakRan = ran.addWeak()](Worker::Lock&) {
+      KJ_REQUIRE_NONNULL(weakRan.tryGet(), "test ended before run() settled") = true;
+    });
+  });
+  KJ_EXPECT(!*ran);
+}
+
+KJ_TEST("run() in a critical section fails when there is no current request") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("run-critical-section-test"))});
+  auto& waitScope = fixture.getWaitScope();
+  auto context = fixture.newIoContext();
+
+  auto inputLock = fixture.getActor().getInputGate().wait(nullptr).wait(waitScope);
+  auto criticalSection = inputLock.startCriticalSection();
+  kj::Maybe<kj::Rc<InputGate::CriticalSection>> runIn = criticalSection->clone();
+  kj::Pin<bool> ran;  // Value-initialized to false.
+  expectThrowsForNoCurrentIncomingRequest([&]() {
+    return context->run([weakRan = ran.addWeak()](Worker::Lock&) {
+      KJ_REQUIRE_NONNULL(weakRan.tryGet(), "test ended before run() settled") = true;
+    }, kj::mv(runIn));
+  });
+  KJ_EXPECT(!*ran);
+}
+
+KJ_TEST("run() fails if the request is gone once the input lock is acquired") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("run-input-lock-test"))});
+  auto& waitScope = fixture.getWaitScope();
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  auto inputLock = fixture.getActor().getInputGate().wait(nullptr).wait(waitScope);
+  kj::Pin<bool> ran;  // Value-initialized to false.
+  auto run = context->run([weakRan = ran.addWeak()](Worker::Lock&) {
+    KJ_REQUIRE_NONNULL(weakRan.tryGet(), "test ended before run() settled") = true;
+  });
+  KJ_EXPECT(!run.poll(waitScope));
+
+  fixture.drainAndDestroy(kj::mv(request));
+  { auto released = kj::mv(inputLock); }
+  expectRejectsForNoCurrentIncomingRequest(waitScope, kj::mv(run));
+  KJ_EXPECT(!*ran);
+}
+
+KJ_TEST("run() fails if the request is gone once the isolate lock is acquired") {
+  auto io = kj::setupAsyncIo();
+  TestFixture fixture({.waitScope = io.waitScope, .useRealTimers = false});
+  TestFixture other({.waitScope = io.waitScope, .useRealTimers = false});
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  // Holding another isolate's lock holds up the run, since a thread takes one at a time.
+  auto asyncLock = other.takeAsyncLock();
+  kj::Pin<bool> ran;  // Value-initialized to false.
+  auto run = context->run([weakRan = ran.addWeak()](Worker::Lock&) {
+    KJ_REQUIRE_NONNULL(weakRan.tryGet(), "test ended before run() settled") = true;
+  });
+  KJ_EXPECT(!run.poll(io.waitScope));
+
+  fixture.drainAndDestroy(kj::mv(request));
+  { auto released = kj::mv(asyncLock); }
+  expectRejectsForNoCurrentIncomingRequest(io.waitScope, kj::mv(run));
+  KJ_EXPECT(!*ran);
+}
+
+KJ_TEST("run() in a critical section fails with the abort reason of an aborted context") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("run-critical-section-abort-test"))});
+  auto& waitScope = fixture.getWaitScope();
+  auto context = fixture.newIoContext();
+  context->abort(KJ_EXCEPTION(FAILED, "test abort"));
+
+  auto inputLock = fixture.getActor().getInputGate().wait(nullptr).wait(waitScope);
+  auto criticalSection = inputLock.startCriticalSection();
+  kj::Maybe<kj::Rc<InputGate::CriticalSection>> runIn = criticalSection->clone();
+  bool ran = false;
+  KJ_EXPECT_THROW_MESSAGE("test abort",
+      auto promise = context->run([&ran](Worker::Lock&) { ran = true; }, kj::mv(runIn)));
+  KJ_EXPECT(!ran);
+}
+
+KJ_TEST("runOnHibernate() drops the cross-context actions queued while the actor was idle") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async [onHibernate]() {
+        globalThis.events += "onHibernate;";
+      }
+    }
+  )SCRIPT"_kj;
+  withOnHibernateActor(source, "on-hibernate-queued-actions-test"_kj,
+      [](TestFixture& fixture, IoContext& context, Worker::Actor& actor) {
+    auto executor = context.getCrossContextExecutor();
+    uint ran = 0;
+    KJ_ASSERT(executor.tryExecute([&ran](jsg::Lock&) { ++ran; }));
+    fixture.pollEventLoop();
+
+    auto observer = kj::refcounted<OnHibernateObserver>();
+    runOnHibernate(fixture, actor, kj::addRef(*observer)).wait(fixture.getWaitScope());
+
+    KJ_EXPECT(observer->outcome == EventOutcome::OK);
+    KJ_EXPECT(readEvents(fixture) == "onHibernate;", readEvents(fixture));
+    KJ_EXPECT(ran == 0, ran);
+    KJ_EXPECT(executor.getQueuedActionCountForTest() == 0, executor.getQueuedActionCountForTest());
+    KJ_EXPECT(context.getAbortReason() == kj::none, context.getAbortReason());
+  });
+}
+
+KJ_TEST("runOnHibernate() runs the cross-context actions queued during the handler, but not those "
+        "queued while the actor was idle") {
+  // The handler waits for the test to call resume() from a cross-context action.
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async [onHibernate]() {
+        globalThis.events += "onHibernate;";
+        await new Promise((resolve) => { globalThis.resume = resolve; });
+        globalThis.events += "resumed;";
+      }
+    }
+  )SCRIPT"_kj;
+  withOnHibernateActor(source, "on-hibernate-handler-actions-test"_kj,
+      [](TestFixture& fixture, IoContext& context, Worker::Actor& actor) {
+    auto& waitScope = fixture.getWaitScope();
+    auto executor = context.getCrossContextExecutor();
+
+    // Queued just before the handler, so the context hasn't woken up for it yet.
+    uint idleRan = 0;
+    KJ_ASSERT(executor.tryExecute([&idleRan](jsg::Lock&) { ++idleRan; }));
+    auto observer = kj::refcounted<OnHibernateObserver>();
+    auto promise = runOnHibernate(fixture, actor, kj::addRef(*observer));
+    KJ_EXPECT(!promise.poll(waitScope));
+    KJ_EXPECT(readEvents(fixture) == "onHibernate;", readEvents(fixture));
+
+    KJ_ASSERT(executor.tryExecute([](jsg::Lock& js) {
+      auto resume = KJ_ASSERT_NONNULL(js.global().get(js, "resume"_kj).tryCast<jsg::JsFunction>());
+      resume.call(js, js.undefined(), js.undefined());
+    }));
+    promise.wait(waitScope);
+
+    KJ_EXPECT(observer->outcome == EventOutcome::OK);
+    KJ_EXPECT(readEvents(fixture) == "onHibernate;resumed;", readEvents(fixture));
+    KJ_EXPECT(idleRan == 0, idleRan);
+    KJ_EXPECT(context.getAbortReason() == kj::none, context.getAbortReason());
   });
 }
 

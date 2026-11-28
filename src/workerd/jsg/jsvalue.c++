@@ -10,13 +10,6 @@
 
 #include <cmath>
 
-#if V8_MAJOR_VERSION >= 15
-#define Utf8LengthV2 Utf8Length
-#define WriteV2 Write
-#define WriteOneByteV2 WriteOneByte
-#define WriteUtf8V2 WriteUtf8
-#endif
-
 namespace workerd::jsg {
 
 JsValue::JsValue(v8::Local<v8::Value> inner): inner(inner) {
@@ -83,9 +76,19 @@ void JsObject::setNonEnumerable(Lock& js, const JsSymbol& name, const JsValue& v
       js.v8Context(), name.inner, value.inner, v8::PropertyAttribute::DontEnum));
 }
 
+void JsObject::setPrivate(Lock& js, const JsString& name, const JsValue& value) {
+  auto p = v8::Private::ForApi(js.v8Isolate, name);
+  check(inner->SetPrivate(js.v8Context(), p, value.inner));
+}
+
 void JsObject::setPrivate(Lock& js, kj::StringPtr name, const JsValue& value) {
   auto p = v8::Private::ForApi(js.v8Isolate, v8StrIntern(js.v8Isolate, name));
   check(inner->SetPrivate(js.v8Context(), p, value.inner));
+}
+
+JsValue JsObject::getPrivate(Lock& js, const jsg::JsString& name) {
+  auto p = v8::Private::ForApi(js.v8Isolate, name);
+  return JsValue(check(inner->GetPrivate(js.v8Context(), p)));
 }
 
 JsValue JsObject::getPrivate(Lock& js, kj::StringPtr name) {
@@ -359,21 +362,21 @@ JsArray::operator JsObject() const {
 }
 
 kj::String JsString::toString(jsg::Lock& js) const {
-  auto buf = kj::heapArray<char>(inner->Utf8LengthV2(js.v8Isolate) + 1);
-  inner->WriteUtf8V2(js.v8Isolate, buf.begin(), buf.size(), v8::String::WriteFlags::kNullTerminate);
+  auto buf = kj::heapArray<char>(inner->Utf8Length(js.v8Isolate) + 1);
+  inner->WriteUtf8(js.v8Isolate, buf.begin(), buf.size(), v8::String::WriteFlags::kNullTerminate);
   return kj::String(kj::mv(buf));
 }
 
 jsg::USVString JsString::toUSVString(Lock& js) const {
-  auto buf = kj::heapArray<char>(inner->Utf8LengthV2(js.v8Isolate) + 1);
-  inner->WriteUtf8V2(js.v8Isolate, buf.begin(), buf.size(),
+  auto buf = kj::heapArray<char>(inner->Utf8Length(js.v8Isolate) + 1);
+  inner->WriteUtf8(js.v8Isolate, buf.begin(), buf.size(),
       v8::String::WriteFlags::kNullTerminate | v8::String::WriteFlags::kReplaceInvalidUtf8);
   return jsg::USVString(kj::mv(buf));
 }
 
 jsg::DOMString JsString::toDOMString(Lock& js) const {
-  auto buf = kj::heapArray<char>(inner->Utf8LengthV2(js.v8Isolate) + 1);
-  inner->WriteUtf8V2(js.v8Isolate, buf.begin(), buf.size(), v8::String::WriteFlags::kNullTerminate);
+  auto buf = kj::heapArray<char>(inner->Utf8Length(js.v8Isolate) + 1);
+  inner->WriteUtf8(js.v8Isolate, buf.begin(), buf.size(), v8::String::WriteFlags::kNullTerminate);
   return jsg::DOMString(kj::mv(buf));
 }
 
@@ -398,32 +401,32 @@ JsString::WriteIntoStatus JsString::writeInto(
   WriteIntoStatus result = {0, 0};
   if (buffer.size() > 0) {
     result.written =
-        inner->WriteUtf8V2(js.v8Isolate, buffer.begin(), buffer.size(), options, &result.read);
+        inner->WriteUtf8(js.v8Isolate, buffer.begin(), buffer.size(), options, &result.read);
   }
   return result;
 }
 
+// The length is read once: in a V8 sandbox build it lives in sandbox memory, so a second read may
+// disagree with the count V8 is asked to copy.
+//
+// Write() and WriteOneByte() put a requested terminator at buffer[count] whatever the buffer's
+// size, so one element is reserved for it. As in WriteUtf8(), the terminator counts as written.
 JsString::WriteIntoStatus JsString::writeInto(
     Lock& js, kj::ArrayPtr<uint16_t> buffer, WriteFlags options) const {
-  WriteIntoStatus result = {0, 0};
-  if (buffer.size() > 0) {
-    result.written = kj::min(buffer.size(), length(js));
-    inner->WriteV2(js.v8Isolate, 0, result.written, buffer.begin(), options);
-    result.read = length(js);
-  }
-  return result;
+  if (buffer.size() == 0) return {};
+  size_t terminator = (options & NULL_TERMINATION) ? 1 : 0;
+  size_t count = kj::min(buffer.size() - terminator, length(js));
+  inner->Write(js.v8Isolate, 0, count, buffer.begin(), options);
+  return {.read = count, .written = count + terminator};
 }
 
 JsString::WriteIntoStatus JsString::writeInto(
     Lock& js, kj::ArrayPtr<kj::byte> buffer, WriteFlags options) const {
-  WriteIntoStatus result = {0, 0};
-  if (buffer.size() > 0) {
-    result.written = kj::min(buffer.size(), length(js));
-    inner->WriteOneByteV2(
-        js.v8Isolate, 0, kj::min(length(js), buffer.size()), buffer.begin(), options);
-    result.read = length(js);
-  }
-  return result;
+  if (buffer.size() == 0) return {};
+  size_t terminator = (options & NULL_TERMINATION) ? 1 : 0;
+  size_t count = kj::min(buffer.size() - terminator, length(js));
+  inner->WriteOneByte(js.v8Isolate, 0, count, buffer.begin(), options);
+  return {.read = count, .written = count + terminator};
 }
 
 bool JsString::isFlat() const {
@@ -435,8 +438,8 @@ bool JsString::containsOnlyOneByte() const {
 }
 
 kj::Maybe<JsArray> JsRegExp::operator()(Lock& js, const JsString& input) const {
-  auto result = check(inner->Exec(js.v8Context(), input));
-  // v8::RegExp::Exec dispatches to the current RegExp.prototype.exec, which
+  auto result = check(inner->ExecV2(js.v8Context(), input));
+  // v8::RegExp::ExecV2 dispatches to the current RegExp.prototype.exec, which
   // user code can override to return anything. Reject non-Array results so a
   // monkey-patched exec cannot feed arbitrary objects into native code.
   if (result->IsNullOrUndefined() || !result->IsArray()) return kj::none;
@@ -444,14 +447,14 @@ kj::Maybe<JsArray> JsRegExp::operator()(Lock& js, const JsString& input) const {
 }
 
 kj::Maybe<JsArray> JsRegExp::operator()(Lock& js, kj::StringPtr input) const {
-  auto result = check(inner->Exec(js.v8Context(), js.str(input)));
+  auto result = check(inner->ExecV2(js.v8Context(), js.str(input)));
   // Same hardening as above: reject non-null, non-Array results.
   if (result->IsNullOrUndefined() || !result->IsArray()) return kj::none;
   return JsArray(result.As<v8::Array>());
 }
 
 bool JsRegExp::match(Lock& js, kj::StringPtr input) {
-  auto result = check(inner->Exec(js.v8Context(), js.str(input)));
+  auto result = check(inner->ExecV2(js.v8Context(), js.str(input)));
   return !result->IsNull();
 }
 
@@ -466,7 +469,7 @@ kj::String JsDate::toISOString(jsg::Lock& js) const {
 }
 
 JsDate::operator kj::Date() const {
-  return kj::UNIX_EPOCH + (int64_t(inner->ValueOf()) * kj::MILLISECONDS);
+  return kj::UNIX_EPOCH + (static_cast<int64_t>(inner->ValueOf()) * kj::MILLISECONDS);
 }
 
 JsRegExp Lock::regexp(kj::StringPtr str, RegExpFlags flags, kj::Maybe<uint32_t> backtrackLimit) {
@@ -651,7 +654,11 @@ size_t JsFunction::length(Lock& js) const {
   JsObject obj = *this;
   auto lengthVal = obj.get(js, "length"_kj);
   KJ_IF_SOME(num, lengthVal.tryCast<jsg::JsNumber>()) {
-    return static_cast<size_t>(num.value(js).orDefault(0));
+    double value = num.value(js).orDefault(0);
+    // `!(value > 0)` also catches NaN. SIZE_MAX is not a double: it rounds up to 2^64.
+    if (!(value > 0)) return 0;
+    if (value >= 0x1p64) return kj::maxValue;
+    return static_cast<size_t>(value);
   }
   return 0;
 }
@@ -743,7 +750,7 @@ kj::ArrayPtr<const kj::byte> JsArrayBuffer::asArrayPtr() const {
 JsArrayBuffer JsArrayBuffer::slice(Lock& js, size_t newLength) const {
   JSG_REQUIRE(newLength <= size(), RangeError, "New length exceeds buffer length");
   auto dest = create(js, newLength);
-  dest.asArrayPtr().copyFrom(asArrayPtr().slice(0, newLength));
+  dest.asArrayPtr().copyFrom(asArrayPtr().first(newLength));
   return dest;
 }
 
@@ -933,7 +940,7 @@ kj::ArrayPtr<const kj::byte> JsSharedArrayBuffer::asArrayPtr() const {
 JsSharedArrayBuffer JsSharedArrayBuffer::slice(Lock& js, size_t newLength) const {
   JSG_REQUIRE(newLength <= size(), RangeError, "New length exceeds buffer length");
   auto dest = create(js, newLength);
-  dest.asArrayPtr().copyFrom(asArrayPtr().slice(0, newLength));
+  dest.asArrayPtr().copyFrom(asArrayPtr().first(newLength));
   return dest;
 }
 
@@ -1127,24 +1134,24 @@ size_t JsArrayBufferView::getElementSize() const {
 
 JsArrayBuffer JsArrayBufferView::getBuffer() const {
   v8::Local<v8::ArrayBufferView> inner = *this;
-  return JsArrayBuffer(inner->Buffer());
+  return JsArrayBuffer(inner->GetBuffer().As<v8::ArrayBuffer>());
 }
 
 bool JsArrayBufferView::isDetachable() const {
   v8::Local<v8::ArrayBufferView> inner = *this;
-  return inner->Buffer()->IsDetachable();
+  return inner->GetBuffer()->IsDetachable();
 }
 
 bool JsArrayBufferView::isDetached() const {
   v8::Local<v8::ArrayBufferView> inner = *this;
-  return inner->Buffer()->WasDetached();
+  return inner->GetBuffer()->WasDetached();
 }
 
 void JsArrayBufferView::detachInPlace(Lock& js) {
   JSG_REQUIRE(!isImmutable(), TypeError, "ArrayBufferView is immutable");
   JSG_REQUIRE(isDetachable(), TypeError, "ArrayBuffer is not detachable");
   v8::Local<v8::ArrayBufferView> inner = *this;
-  check(inner->Buffer()->Detach({}));
+  check(inner->GetBuffer().As<v8::ArrayBuffer>()->Detach({}));
 }
 
 JsArrayBufferView JsArrayBufferView::detachAndTake(Lock& js) {
@@ -1193,7 +1200,7 @@ JsArrayBufferView JsArrayBufferView::slice(Lock& js, size_t offset, size_t lengt
   auto byteOffset = inner->ByteOffset();
   JSG_REQUIRE(offset <= SIZE_MAX - byteOffset, RangeError, "offset overflow");
   offset = byteOffset + offset;
-  auto buffer = inner->Buffer();
+  auto buffer = inner->GetBuffer();
   auto bufSize = buffer->ByteLength();
   JSG_REQUIRE(offset <= bufSize && length <= bufSize - offset, RangeError,
       "Typed array view extends beyond the ArrayBuffer bounds");
@@ -1233,7 +1240,7 @@ JsArrayBufferView JsArrayBufferView::slice(Lock& js, size_t offset, size_t lengt
 
 bool JsArrayBufferView::isResizable() const {
   v8::Local<v8::ArrayBufferView> inner = *this;
-  return inner->Buffer()->IsResizableByUserJavaScript();
+  return inner->GetBuffer()->IsResizableByUserJavaScript();
 }
 
 JsArrayBufferView::operator JsBufferSource() const {
@@ -1247,13 +1254,13 @@ JsArrayBufferView::operator JsUint8Array() const {
     return jsg::JsUint8Array(inner.As<v8::Uint8Array>());
   }
 
-  auto buf = inner->Buffer();
+  auto buf = inner->GetBuffer();
   return jsg::JsUint8Array(v8::Uint8Array::New(buf, inner->ByteOffset(), inner->ByteLength()));
 }
 
 JsArrayBufferView JsArrayBufferView::clone(jsg::Lock& js) {
   v8::Local<v8::ArrayBufferView> inner = *this;
-  auto backing = inner->Buffer()->GetBackingStore();
+  auto backing = inner->GetBuffer()->GetBackingStore();
   auto ab = jsg::JsArrayBuffer::create(js, kj::mv(backing));
 
   auto offset = getOffset();
@@ -1308,7 +1315,7 @@ kj::ArrayPtr<kj::byte> JsBufferSource::asArrayPtr() {
   } else {
     KJ_DASSERT(inner->IsArrayBufferView());
     auto view = inner.As<v8::ArrayBufferView>();
-    auto buf = view->Buffer();
+    auto buf = view->GetBuffer();
     if (buf->WasDetached()) [[unlikely]] {
       return nullptr;
     }
@@ -1338,7 +1345,7 @@ kj::ArrayPtr<const kj::byte> JsBufferSource::asArrayPtr() const {
   } else {
     KJ_DASSERT(inner->IsArrayBufferView());
     auto view = inner.As<v8::ArrayBufferView>();
-    auto buf = view->Buffer();
+    auto buf = view->GetBuffer();
     if (buf->WasDetached()) [[unlikely]] {
       return nullptr;
     }
@@ -1368,7 +1375,7 @@ size_t JsBufferSource::size() const {
   } else {
     KJ_DASSERT(inner->IsArrayBufferView());
     auto view = inner.As<v8::ArrayBufferView>();
-    if (view->Buffer()->WasDetached()) [[unlikely]] {
+    if (view->GetBuffer()->WasDetached()) [[unlikely]] {
       return 0;
     }
     return view->ByteLength();
@@ -1386,6 +1393,20 @@ bool JsBufferSource::isIntegerType() const {
 bool JsBufferSource::isSharedArrayBuffer() const {
   v8::Local<v8::Value> inner = *this;
   return inner->IsSharedArrayBuffer();
+}
+
+bool JsBufferSource::isBackedBySharedArrayBuffer() const {
+  v8::Local<v8::Value> inner = *this;
+  if (inner->IsSharedArrayBuffer()) return true;
+  if (!inner->IsArrayBufferView()) return false;
+  auto view = inner.As<v8::ArrayBufferView>();
+  // A view with no buffer allocated yet keeps its bytes on the V8 heap, so it isn't shared.
+  if (!view->HasBuffer()) return false;
+#if V8_MAJOR_VERSION > 15 || V8_MINOR_VERSION >= 8
+  return view->GetBuffer()->IsSharedArrayBuffer();
+#else
+  return view->Buffer()->IsSharedArrayBuffer();
+#endif
 }
 
 bool JsBufferSource::isArrayBuffer() const {
@@ -1408,7 +1429,7 @@ bool JsBufferSource::isResizable() const {
   if (inner->IsArrayBuffer()) {
     return inner.As<v8::ArrayBuffer>()->IsResizableByUserJavaScript();
   } else if (inner->IsArrayBufferView()) {
-    return inner.As<v8::ArrayBufferView>()->Buffer()->IsResizableByUserJavaScript();
+    return inner.As<v8::ArrayBufferView>()->GetBuffer()->IsResizableByUserJavaScript();
   }
   return false;
 }
@@ -1421,7 +1442,7 @@ bool JsBufferSource::isDetachable() const {
     return false;  // SharedArrayBuffers are never detachable
   } else {
     KJ_DASSERT(inner->IsArrayBufferView());
-    return inner.As<v8::ArrayBufferView>()->Buffer()->IsDetachable();
+    return inner.As<v8::ArrayBufferView>()->GetBuffer()->IsDetachable();
   }
 }
 
@@ -1433,7 +1454,7 @@ bool JsBufferSource::isDetached() const {
     return false;  // SharedArrayBuffers are never detachable
   } else {
     KJ_DASSERT(inner->IsArrayBufferView());
-    return inner.As<v8::ArrayBufferView>()->Buffer()->WasDetached();
+    return inner.As<v8::ArrayBufferView>()->GetBuffer()->WasDetached();
   }
 }
 
@@ -1449,7 +1470,7 @@ void JsBufferSource::detachInPlace(Lock& js) {
   } else {
     KJ_DASSERT(inner->IsArrayBufferView());
     auto view = inner.As<v8::ArrayBufferView>();
-    check(view->Buffer()->Detach({}));
+    check(view->GetBuffer().As<v8::ArrayBuffer>()->Detach({}));
   }
 }
 
@@ -1510,7 +1531,7 @@ size_t JsBufferSource::underlyingArrayBufferSize(Lock& js) const {
   } else {
     KJ_DASSERT(inner->IsArrayBufferView());
     auto view = inner.As<v8::ArrayBufferView>();
-    auto buf = view->Buffer();
+    auto buf = view->GetBuffer();
     if (buf->WasDetached()) [[unlikely]] {
       return 0;
     }
@@ -1527,7 +1548,7 @@ bool JsBufferSource::isImmutable() const {
     return false;  // SharedArrayBuffers are never immutable
   } else if (inner->IsArrayBufferView()) {
     v8::Local<v8::ArrayBufferView> view = inner.As<v8::ArrayBufferView>();
-    return view->Buffer()->IsImmutable();
+    return view->GetBuffer()->IsImmutable();
   }
   KJ_UNREACHABLE;
 }
@@ -1591,25 +1612,23 @@ kj::Array<kj::byte> JsUint8Array::copy() {
 }
 
 JsArrayBuffer JsUint8Array::getBuffer() const {
-  auto buf = inner->Buffer();
-  return JsArrayBuffer(buf);
+  return JsArrayBuffer(inner->GetBuffer().As<v8::ArrayBuffer>());
 }
 
 bool JsUint8Array::isDetachable() const {
-  auto buf = inner->Buffer();
+  auto buf = inner->GetBuffer();
   return buf->IsDetachable();
 }
 
 bool JsUint8Array::isDetached() const {
-  auto buf = inner->Buffer();
+  auto buf = inner->GetBuffer();
   return buf->WasDetached();
 }
 
 void JsUint8Array::detachInPlace(Lock& js) {
   JSG_REQUIRE(!isImmutable(), TypeError, "Uint8Array is immutable");
   JSG_REQUIRE(isDetachable(), TypeError, "Uint8Array is not detachable");
-  auto buf = inner->Buffer();
-  check(buf->Detach({}));
+  check(inner->GetBuffer().As<v8::ArrayBuffer>()->Detach({}));
 }
 
 JsUint8Array JsUint8Array::detachAndTake(Lock& js) {
@@ -1618,12 +1637,12 @@ JsUint8Array JsUint8Array::detachAndTake(Lock& js) {
   v8::Local<v8::Uint8Array> inner = *this;
   auto length = inner->ByteLength();
   auto offset = inner->ByteOffset();
-  auto ab = getBuffer().detachAndTake(js);
+  v8::Local<v8::ArrayBuffer> ab = getBuffer().detachAndTake(js);
   return JsUint8Array(v8::Uint8Array::New(ab, offset, length));
 }
 
 JsUint8Array JsUint8Array::slice(Lock& js, size_t offset, size_t length) const {
-  auto buf = inner->Buffer();
+  auto buf = inner->GetBuffer();
   auto byteOffset = inner->ByteOffset();
   JSG_REQUIRE(offset <= SIZE_MAX - byteOffset, RangeError, "offset overflow");
   checkViewBounds<sizeof(uint8_t)>(byteOffset + offset, length, buf->ByteLength());
@@ -1631,7 +1650,7 @@ JsUint8Array JsUint8Array::slice(Lock& js, size_t offset, size_t length) const {
 }
 
 bool JsUint8Array::isResizable() const {
-  auto buf = inner->Buffer();
+  auto buf = inner->GetBuffer();
   return buf->IsResizableByUserJavaScript();
 }
 
@@ -1649,9 +1668,9 @@ JsUint8Array JsUint8Array::clone(jsg::Lock& js) {
   // Creates a new Uint8Array view over the same underlying backing store. The ArrayBuffer
   // instance is different but the backing store is shared. So "clone" here is really
   // "shallow clone". Intentionally does not copy the data.
-  auto buf = inner->Buffer();
+  auto buf = inner->GetBuffer();
   auto backing = buf->GetBackingStore();
-  auto ab = jsg::JsArrayBuffer::create(js, kj::mv(backing));
+  v8::Local<v8::ArrayBuffer> ab = jsg::JsArrayBuffer::create(js, kj::mv(backing));
   return JsUint8Array(v8::Uint8Array::New(ab, inner->ByteOffset(), inner->ByteLength()));
 }
 

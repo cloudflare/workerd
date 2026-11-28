@@ -310,7 +310,7 @@ kj::String KJ_STRINGIFY(const InvocationSpanContext& context) {
 
 kj::String KJ_STRINGIFY(const TailEvent::Event& event) {
   KJ_SWITCH_ONEOF(event) {
-    KJ_CASE_ONEOF(onset, Onset) {
+    KJ_CASE_ONEOF(onset, kj::Own<Onset>) {
       return kj::str("Onset");
     }
     KJ_CASE_ONEOF(outcome, Outcome) {
@@ -324,6 +324,9 @@ kj::String KJ_STRINGIFY(const TailEvent::Event& event) {
     }
     KJ_CASE_ONEOF(spanUpdate, SpanUpdate) {
       return spanUpdate.toString();
+    }
+    KJ_CASE_ONEOF(links, SpanLinks) {
+      return links.toString();
     }
     KJ_CASE_ONEOF(diagnosticChannelEvent, DiagnosticChannelEvent) {
       return kj::str("diagnosticChannelEvent");
@@ -438,7 +441,7 @@ namespace {
 
 static kj::HttpMethod validateMethod(capnp::HttpMethod method) {
   KJ_REQUIRE(method <= capnp::HttpMethod::BAN, "unknown method", method);
-  return static_cast<kj::HttpMethod>(method);
+  return kj::HttpMethod(static_cast<kj::HttpMethod::Known>(method));
 }
 
 }  // namespace
@@ -474,7 +477,7 @@ FetchEventInfo::FetchEventInfo(rpc::Trace::FetchEventInfo::Reader reader)
 }
 
 void FetchEventInfo::copyTo(rpc::Trace::FetchEventInfo::Builder builder) const {
-  builder.setMethod(static_cast<capnp::HttpMethod>(method));
+  builder.setMethod(static_cast<capnp::HttpMethod>(method.known()));
   builder.setUrl(url);
   builder.setCfJson(cfJson);
 
@@ -575,6 +578,23 @@ AlarmEventInfo AlarmEventInfo::clone() const {
 
 kj::String AlarmEventInfo::toString() const {
   return kj::str("AlarmEventInfo");
+}
+
+OnHibernateEventInfo::OnHibernateEventInfo(Reason reason): reason(reason) {}
+
+OnHibernateEventInfo::OnHibernateEventInfo(rpc::Trace::OnHibernateEventInfo::Reader reader)
+    : reason(reader.getReason()) {}
+
+void OnHibernateEventInfo::copyTo(rpc::Trace::OnHibernateEventInfo::Builder builder) const {
+  builder.setReason(reason);
+}
+
+OnHibernateEventInfo OnHibernateEventInfo::clone() const {
+  return OnHibernateEventInfo(reason);
+}
+
+kj::String OnHibernateEventInfo::toString() const {
+  return kj::str("OnHibernateEventInfo");
 }
 
 QueueEventInfo::QueueEventInfo(kj::String queueName, uint32_t batchSize)
@@ -829,6 +849,34 @@ ErrorInfo::ErrorInfo(kj::String name, kj::String message, kj::Maybe<kj::String> 
     : name(kj::mv(name)),
       message(kj::mv(message)),
       stack(kj::mv(stack)) {}
+
+ErrorInfo ErrorInfo::fromErrorProperties(
+    kj::String name, kj::String message, kj::Maybe<kj::StringPtr> stack) {
+  kj::Maybe<kj::String> strippedStack;
+  KJ_IF_SOME(slice, stack) {
+    // Normally `error.stack` repeats the error type and message first. We don't want send two
+    // copies of that to the trace so we'll strip it off.
+    if (slice.startsWith(name)) {
+      slice = slice.slice(name.size());
+      if (slice.startsWith(": "_kj)) {
+        slice = slice.slice(2);
+      }
+    }
+
+    if (slice.startsWith(message)) {
+      slice = slice.slice(message.size());
+      if (slice.startsWith("\n")) {
+        slice = slice.slice(1);
+      }
+    }
+
+    if (slice.size() > 0) {
+      strippedStack = kj::str(slice);
+    }
+  }
+
+  return ErrorInfo(kj::mv(name), kj::mv(message), kj::mv(strippedStack));
+}
 
 ErrorInfo::ErrorInfo(rpc::Trace::ErrorInfo::Reader reader)
     : name(kj::str(reader.getName())),
@@ -1099,6 +1147,9 @@ void Trace::copyTo(rpc::Trace::Builder builder) const {
         auto alarmBuilder = eventInfoBuilder.initAlarm();
         alarm.copyTo(alarmBuilder);
       }
+      KJ_CASE_ONEOF(onHibernate, tracing::OnHibernateEventInfo) {
+        onHibernate.copyTo(eventInfoBuilder.initOnHibernate());
+      }
       KJ_CASE_ONEOF(queue, tracing::QueueEventInfo) {
         auto queueBuilder = eventInfoBuilder.initQueue();
         queue.copyTo(queueBuilder);
@@ -1213,6 +1264,9 @@ void Trace::mergeFrom(rpc::Trace::Reader reader, PipelineLogLevel pipelineLogLev
         break;
       case rpc::Trace::EventInfo::Which::ALARM:
         eventInfo = tracing::AlarmEventInfo(e.getAlarm());
+        break;
+      case rpc::Trace::EventInfo::Which::ON_HIBERNATE:
+        eventInfo = tracing::OnHibernateEventInfo(e.getOnHibernate());
         break;
       case rpc::Trace::EventInfo::Which::QUEUE:
         eventInfo = tracing::QueueEventInfo(e.getQueue());
@@ -1416,6 +1470,77 @@ kj::String SpanClose::toString() const {
   return kj::str("SpanClose: ", outcome);
 }
 
+SpanLink::SpanLink(SpanContext context, CustomInfo attributes, uint32_t droppedAttributesCount)
+    : context(kj::mv(context)),
+      attributes(kj::mv(attributes)),
+      droppedAttributesCount(droppedAttributesCount) {}
+
+SpanLink::SpanLink(rpc::Trace::SpanLink::Reader reader)
+    : context(SpanContext::fromCapnp(reader.getContext())),
+      attributes(KJ_MAP(attr, reader.getAttributes()) { return Attribute(attr); }),
+      droppedAttributesCount(reader.getDroppedAttributesCount()) {}
+
+kj::Maybe<SpanContext> SpanLink::parseContext(
+    kj::StringPtr traceId, kj::StringPtr spanId, TraceFlags traceFlags) {
+  if (traceId.size() != 32 || spanId.size() != 16) return kj::none;
+  auto high = KJ_UNWRAP_OR_RETURN(hexToUint64(traceId.slice(0, 16)), kj::none);
+  auto low = KJ_UNWRAP_OR_RETURN(hexToUint64(traceId.slice(16)), kj::none);
+  auto id = KJ_UNWRAP_OR_RETURN(hexToUint64(spanId), kj::none);
+  return SpanContext(TraceId(low, high), SpanId(id), traceFlags);
+}
+
+void SpanLink::copyTo(rpc::Trace::SpanLink::Builder builder) const {
+  context.toCapnp(builder.initContext());
+  auto attrs = builder.initAttributes(attributes.size());
+  for (size_t i = 0; i < attributes.size(); ++i) attributes[i].copyTo(attrs[i]);
+  builder.setDroppedAttributesCount(droppedAttributesCount);
+}
+
+SpanLink SpanLink::clone() const {
+  return SpanLink(SpanContext::clone(context), KJ_MAP(attr, attributes) { return attr.clone(); },
+      droppedAttributesCount);
+}
+
+size_t SpanLink::size() const {
+  size_t result = sizeof(SpanLink);
+  for (auto& attr: attributes) {
+    result += sizeof(Attribute) + attr.name.size();
+    for (auto& value: attr.value) {
+      KJ_SWITCH_ONEOF(value) {
+        KJ_CASE_ONEOF(text, kj::ConstString) {
+          result += text.size();
+        }
+        KJ_CASE_ONEOF_DEFAULT {
+          result += sizeof(double);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+SpanLinks::SpanLinks(rpc::Trace::SpanLinks::Reader reader)
+    : links(KJ_MAP(link, reader.getLinks()) { return SpanLink(link); }) {}
+
+void SpanLinks::copyTo(rpc::Trace::SpanLinks::Builder builder) const {
+  auto output = builder.initLinks(links.size());
+  for (size_t i = 0; i < links.size(); ++i) links[i].copyTo(output[i]);
+}
+
+SpanLinks SpanLinks::clone() const {
+  return SpanLinks(KJ_MAP(link, links) { return link.clone(); });
+}
+
+size_t SpanLinks::size() const {
+  size_t result = 0;
+  for (auto& link: links) result += link.size();
+  return result;
+}
+
+kj::String SpanLinks::toString() const {
+  return kj::str("SpanLinks: ", links.size());
+}
+
 SpanUpdate::SpanUpdate(kj::ConstString operationName): info(kj::mv(operationName)) {}
 
 SpanUpdate::SpanUpdate(SpanStatus status): info(kj::mv(status)) {}
@@ -1497,6 +1622,9 @@ Onset::Info readOnsetInfo(const rpc::Trace::Onset::Info::Reader& info) {
     case rpc::Trace::Onset::Info::ALARM: {
       return AlarmEventInfo(info.getAlarm());
     }
+    case rpc::Trace::Onset::Info::ON_HIBERNATE: {
+      return OnHibernateEventInfo(info.getOnHibernate());
+    }
     case rpc::Trace::Onset::Info::QUEUE: {
       return QueueEventInfo(info.getQueue());
     }
@@ -1532,6 +1660,9 @@ void writeOnsetInfo(const Onset::Info& info, rpc::Trace::Onset::Info::Builder& i
     }
     KJ_CASE_ONEOF(alarm, AlarmEventInfo) {
       alarm.copyTo(infoBuilder.initAlarm());
+    }
+    KJ_CASE_ONEOF(onHibernate, OnHibernateEventInfo) {
+      onHibernate.copyTo(infoBuilder.initOnHibernate());
     }
     KJ_CASE_ONEOF(queue, QueueEventInfo) {
       queue.copyTo(infoBuilder.initQueue());
@@ -1708,6 +1839,9 @@ EventInfo cloneEventInfo(const EventInfo& info) {
     KJ_CASE_ONEOF(alarm, AlarmEventInfo) {
       return alarm.clone();
     }
+    KJ_CASE_ONEOF(onHibernate, OnHibernateEventInfo) {
+      return onHibernate.clone();
+    }
     KJ_CASE_ONEOF(queue, QueueEventInfo) {
       return queue.clone();
     }
@@ -1730,6 +1864,113 @@ EventInfo cloneEventInfo(const EventInfo& info) {
 Onset Onset::clone() const {
   return Onset(spanId, cloneEventInfo(info), workerInfo.clone(),
       KJ_MAP(attr, attributes) { return attr.clone(); });
+}
+
+namespace {
+size_t stringSize(const kj::Maybe<kj::String>& string) {
+  return string.map([](const kj::String& value) { return value.size(); }).orDefault(0);
+}
+
+size_t eventInfoSize(const EventInfo& info) {
+  KJ_SWITCH_ONEOF(info) {
+    KJ_CASE_ONEOF(fetch, FetchEventInfo) {
+      size_t size = fetch.url.size() + fetch.cfJson.size();
+      for (auto& header: fetch.headers) {
+        size += sizeof(header) + header.name.size() + header.value.size();
+      }
+      return size;
+    }
+    KJ_CASE_ONEOF(jsrpc, JsRpcEventInfo) {
+      return jsrpc.methodName.size();
+    }
+    KJ_CASE_ONEOF(scheduled, ScheduledEventInfo) {
+      return scheduled.cron.size();
+    }
+    KJ_CASE_ONEOF(queue, QueueEventInfo) {
+      return queue.queueName.size();
+    }
+    KJ_CASE_ONEOF(email, EmailEventInfo) {
+      return email.mailFrom.size() + email.rcptTo.size();
+    }
+    KJ_CASE_ONEOF(trace, TraceEventInfo) {
+      size_t size = 0;
+      for (auto& item: trace.traces) {
+        size += sizeof(item) + stringSize(item.scriptName);
+      }
+      return size;
+    }
+    KJ_CASE_ONEOF_DEFAULT {
+      return 0;
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+size_t workerInfoSize(const Onset::WorkerInfo& info) {
+  size_t size = stringSize(info.scriptName) + stringSize(info.dispatchNamespace) +
+      stringSize(info.scriptId) + stringSize(info.entrypoint) + stringSize(info.durableObjectId);
+  KJ_IF_SOME(version, info.scriptVersion) {
+    size += version->totalSize().wordCount * sizeof(capnp::word);
+  }
+  KJ_IF_SOME(preview, info.preview) {
+    size += preview.id.size() + preview.slug.size() + preview.name.size();
+  }
+  KJ_IF_SOME(tags, info.scriptTags) {
+    for (auto& tag: tags) {
+      size += sizeof(tag) + tag.size();
+    }
+  }
+  return size;
+}
+
+size_t attributeValueSize(const Attribute::Value& value) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(string, kj::ConstString) {
+      return string.size();
+    }
+    KJ_CASE_ONEOF(_, bool) {
+      return 0;
+    }
+    KJ_CASE_ONEOF(_, double) {
+      return 0;
+    }
+    KJ_CASE_ONEOF(_, int64_t) {
+      return 0;
+    }
+    KJ_CASE_ONEOF(array, AttributeStringArray) {
+      size_t size = array.size() * sizeof(array[0]);
+      for (auto& element: array) {
+        KJ_IF_SOME(string, element) {
+          size += string.size();
+        }
+      }
+      return size;
+    }
+    KJ_CASE_ONEOF(array, AttributeBoolArray) {
+      return array.size() * sizeof(array[0]);
+    }
+    KJ_CASE_ONEOF(array, AttributeDoubleArray) {
+      return array.size() * sizeof(array[0]);
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+size_t attributeSize(const Attribute& attribute) {
+  size_t size = sizeof(attribute) + attribute.name.size();
+  for (auto& value: attribute.value) {
+    size += sizeof(value) + attributeValueSize(value);
+  }
+  return size;
+}
+}  // namespace
+
+size_t Onset::size() const {
+  size_t size = eventInfoSize(info) + workerInfoSize(workerInfo);
+  for (auto& attribute: attributes) {
+    size += attributeSize(attribute);
+  }
+  return size;
 }
 
 Outcome::Outcome(EventOutcome outcome, kj::Duration cpuTime, kj::Duration wallTime)
@@ -1778,7 +2019,7 @@ TailEvent::Event readEventFromTailEvent(const rpc::Trace::TailEvent::Reader& rea
   const auto event = reader.getEvent();
   switch (event.which()) {
     case rpc::Trace::TailEvent::Event::ONSET: {
-      return Onset(event.getOnset());
+      return kj::heap<Onset>(event.getOnset());
     }
     case rpc::Trace::TailEvent::Event::OUTCOME: {
       return Outcome(event.getOutcome());
@@ -1791,6 +2032,9 @@ TailEvent::Event readEventFromTailEvent(const rpc::Trace::TailEvent::Reader& rea
     }
     case rpc::Trace::TailEvent::Event::SPAN_UPDATE: {
       return SpanUpdate(event.getSpanUpdate());
+    }
+    case rpc::Trace::TailEvent::Event::SPAN_LINKS: {
+      return SpanLinks(event.getSpanLinks());
     }
     case rpc::Trace::TailEvent::Event::ATTRIBUTE: {
       auto listReader = event.getAttribute();
@@ -1834,8 +2078,8 @@ void TailEvent::copyTo(rpc::Trace::TailEvent::Builder builder) const {
   builder.setSequence(sequence);
   auto eventBuilder = builder.initEvent();
   KJ_SWITCH_ONEOF(event) {
-    KJ_CASE_ONEOF(onset, Onset) {
-      onset.copyTo(eventBuilder.initOnset());
+    KJ_CASE_ONEOF(onset, kj::Own<Onset>) {
+      onset->copyTo(eventBuilder.initOnset());
     }
     KJ_CASE_ONEOF(outcome, Outcome) {
       outcome.copyTo(eventBuilder.initOutcome());
@@ -1848,6 +2092,9 @@ void TailEvent::copyTo(rpc::Trace::TailEvent::Builder builder) const {
     }
     KJ_CASE_ONEOF(update, SpanUpdate) {
       update.copyTo(eventBuilder.initSpanUpdate());
+    }
+    KJ_CASE_ONEOF(links, SpanLinks) {
+      links.copyTo(eventBuilder.initSpanLinks());
     }
     KJ_CASE_ONEOF(diag, DiagnosticChannelEvent) {
       diag.copyTo(eventBuilder.initDiagnosticChannelEvent());
@@ -1877,8 +2124,8 @@ void TailEvent::copyTo(rpc::Trace::TailEvent::Builder builder) const {
 TailEvent TailEvent::clone() const {
   constexpr auto cloneEvent = [](const Event& event) -> Event {
     KJ_SWITCH_ONEOF(event) {
-      KJ_CASE_ONEOF(onset, Onset) {
-        return onset.clone();
+      KJ_CASE_ONEOF(onset, kj::Own<Onset>) {
+        return kj::heap(onset->clone());
       }
       KJ_CASE_ONEOF(outcome, Outcome) {
         return outcome.clone();
@@ -1891,6 +2138,9 @@ TailEvent TailEvent::clone() const {
       }
       KJ_CASE_ONEOF(update, SpanUpdate) {
         return update.clone();
+      }
+      KJ_CASE_ONEOF(links, SpanLinks) {
+        return links.clone();
       }
       KJ_CASE_ONEOF(diag, DiagnosticChannelEvent) {
         return diag.clone();
@@ -1957,6 +2207,43 @@ void SpanEndData::copyTo(rpc::SpanEndData::Builder builder) const {
 
 // ======================================================================================
 
+namespace {
+
+tracing::AttributeStringArray cloneAttributeArray(const tracing::AttributeStringArray& array) {
+  auto result = kj::heapArray<kj::Maybe<kj::ConstString>>(array.size());
+  for (auto i: kj::indices(array)) {
+    KJ_IF_SOME(value, array[i]) {
+      result[i] = value.clone();
+    }
+  }
+  return result;
+}
+
+template <typename T>
+kj::Array<kj::Maybe<T>> cloneAttributeArray(const kj::Array<kj::Maybe<T>>& array) {
+  auto result = kj::heapArray<kj::Maybe<T>>(array.size());
+  for (auto i: kj::indices(array)) {
+    KJ_IF_SOME(value, array[i]) {
+      result[i] = value;
+    }
+  }
+  return result;
+}
+
+// Formats an attribute array for async trace annotations, which only carry text.
+template <typename T>
+kj::String attributeArrayToText(const kj::Array<kj::Maybe<T>>& array) {
+  auto elements = KJ_MAP(element, array) -> kj::String {
+    KJ_IF_SOME(value, element) {
+      return kj::str(value);
+    }
+    return kj::str("null");
+  };
+  return kj::str("[", kj::delimited(kj::mv(elements), ", "), "]");
+}
+
+}  // namespace
+
 SpanBuilder::SpanBuilder(
     kj::Rc<SpanObserver> observer, kj::ConstString operationName, kj::Maybe<kj::Date> startTime) {
   if (observer != nullptr) {
@@ -2010,6 +2297,12 @@ void SpanBuilder::setStatus(tracing::SpanStatus status) {
   }
 }
 
+void SpanBuilder::addLinks(tracing::SpanLinks links) {
+  KJ_IF_SOME(_, span) {
+    if (observer != nullptr) observer->onLinks(kj::mv(links));
+  }
+}
+
 void SpanBuilder::setTag(kj::ConstString key, TagInitValue value, IsCustomTag isCustom) {
   KJ_IF_SOME(s, span) {
     // We allow passing a LiteralStringConst or StringPtr so that we don't have to allocate memory
@@ -2036,6 +2329,15 @@ void SpanBuilder::setTag(kj::ConstString key, TagInitValue value, IsCustomTag is
         }
         KJ_CASE_ONEOF(val, bool) {
           return val;
+        }
+        KJ_CASE_ONEOF(arr, tracing::AttributeStringArray) {
+          return kj::mv(arr);
+        }
+        KJ_CASE_ONEOF(arr, tracing::AttributeBoolArray) {
+          return kj::mv(arr);
+        }
+        KJ_CASE_ONEOF(arr, tracing::AttributeDoubleArray) {
+          return kj::mv(arr);
         }
       }
       KJ_UNREACHABLE;
@@ -2114,6 +2416,15 @@ void TraceContext::setTag(kj::ConstString key, SpanBuilder::TagInitValue value) 
       KJ_CASE_ONEOF(i, int64_t) {
         text = kj::str(i);
       }
+      KJ_CASE_ONEOF(arr, tracing::AttributeStringArray) {
+        text = attributeArrayToText(arr);
+      }
+      KJ_CASE_ONEOF(arr, tracing::AttributeBoolArray) {
+        text = attributeArrayToText(arr);
+      }
+      KJ_CASE_ONEOF(arr, tracing::AttributeDoubleArray) {
+        text = attributeArrayToText(arr);
+      }
     }
     asyncTraceResource.annotate(key, text);
   }
@@ -2161,6 +2472,18 @@ void TraceContext::setTag(kj::ConstString key, SpanBuilder::TagInitValue value) 
       span.setTag(key.clone(), i);
       userSpan.setTag(kj::mv(key), i);
     }
+    KJ_CASE_ONEOF(arr, tracing::AttributeStringArray) {
+      span.setTag(key.clone(), cloneAttributeArray(arr));
+      userSpan.setTag(kj::mv(key), kj::mv(arr));
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeBoolArray) {
+      span.setTag(key.clone(), cloneAttributeArray(arr));
+      userSpan.setTag(kj::mv(key), kj::mv(arr));
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeDoubleArray) {
+      span.setTag(key.clone(), cloneAttributeArray(arr));
+      userSpan.setTag(kj::mv(key), kj::mv(arr));
+    }
   }
 }
 
@@ -2177,6 +2500,15 @@ Span::TagValue spanTagClone(const Span::TagValue& tag) {
     }
     KJ_CASE_ONEOF(val, bool) {
       return val;
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeStringArray) {
+      return cloneAttributeArray(arr);
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeBoolArray) {
+      return cloneAttributeArray(arr);
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeDoubleArray) {
+      return cloneAttributeArray(arr);
     }
   }
   KJ_UNREACHABLE;
@@ -2197,6 +2529,36 @@ void serializeTagValue(RpcValue::Builder builder, const Span::TagValue& value) {
     KJ_CASE_ONEOF(s, kj::ConstString) {
       builder.setString(s.asPtr());
     }
+    KJ_CASE_ONEOF(arr, tracing::AttributeStringArray) {
+      auto list = builder.initStringArray(arr.size());
+      for (auto i: kj::indices(arr)) {
+        KJ_IF_SOME(value, arr[i]) {
+          list[i].setValue(value.asPtr());
+        } else {
+          list[i].setNone();
+        }
+      }
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeBoolArray) {
+      auto list = builder.initBoolArray(arr.size());
+      for (auto i: kj::indices(arr)) {
+        KJ_IF_SOME(value, arr[i]) {
+          list[i].setValue(value);
+        } else {
+          list[i].setNone();
+        }
+      }
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeDoubleArray) {
+      auto list = builder.initFloat64Array(arr.size());
+      for (auto i: kj::indices(arr)) {
+        KJ_IF_SOME(value, arr[i]) {
+          list[i].setValue(value);
+        } else {
+          list[i].setNone();
+        }
+      }
+    }
   }
 }
 
@@ -2210,9 +2572,50 @@ Span::TagValue deserializeTagValue(RpcValue::Reader value) {
       return value.getInt64();
     case RpcValue::STRING:
       return kj::ConstString(kj::heapString(value.getString()));
-    default:
-      KJ_UNREACHABLE;
+    case RpcValue::STRING_ARRAY: {
+      auto list = value.getStringArray();
+      auto arr = kj::heapArray<kj::Maybe<kj::ConstString>>(list.size());
+      for (auto i: kj::indices(arr)) {
+        switch (list[i].which()) {
+          case rpc::OptionalString::VALUE:
+            arr[i] = kj::ConstString(kj::heapString(list[i].getValue()));
+            break;
+          case rpc::OptionalString::NONE:
+            break;
+        }
+      }
+      return kj::mv(arr);
+    }
+    case RpcValue::BOOL_ARRAY: {
+      auto list = value.getBoolArray();
+      auto arr = kj::heapArray<kj::Maybe<bool>>(list.size());
+      for (auto i: kj::indices(arr)) {
+        switch (list[i].which()) {
+          case rpc::OptionalBool::VALUE:
+            arr[i] = list[i].getValue();
+            break;
+          case rpc::OptionalBool::NONE:
+            break;
+        }
+      }
+      return kj::mv(arr);
+    }
+    case RpcValue::FLOAT64_ARRAY: {
+      auto list = value.getFloat64Array();
+      auto arr = kj::heapArray<kj::Maybe<double>>(list.size());
+      for (auto i: kj::indices(arr)) {
+        switch (list[i].which()) {
+          case rpc::OptionalFloat64::VALUE:
+            arr[i] = list[i].getValue();
+            break;
+          case rpc::OptionalFloat64::NONE:
+            break;
+        }
+      }
+      return kj::mv(arr);
+    }
   }
+  KJ_UNREACHABLE;
 }
 
 ScopedDurationTagger::ScopedDurationTagger(

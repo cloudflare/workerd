@@ -183,7 +183,7 @@ KJ_TEST("Uint8Arrays") {
 struct UnwrappingContext: public ContextGlobalObject {
   v8::Local<v8::ArrayBufferView> mutateArrayBufferView(v8::Local<v8::ArrayBufferView> value) {
     if (value->ByteLength() > 0) {
-      auto backing = value->Buffer()->GetBackingStore();
+      auto backing = value->GetBuffer()->GetBackingStore();
       *static_cast<kj::byte*>(backing->Data()) = 123;
     }
     return value;

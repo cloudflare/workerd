@@ -231,8 +231,17 @@ kj::EncodingResult<kj::Array<kj::byte>> decodeBase64Url(kj::String text) {
   return kj::decodeBase64(text);
 }
 
-bool CryptoKey::Impl::equals(const kj::Array<kj::byte>& other) const {
-  KJ_FAIL_REQUIRE("Unable to compare raw key material for this key");
+void CryptoKey::Impl::requireExportable() const {
+  JSG_REQUIRE(supportsExport(), DOMNotSupportedError, "Unrecognized or unsupported export of \"",
+      getAlgorithmName(), "\" requested.");
+  // TODO(someday): Throw a NotSupportedError? The Web Crypto API spec says InvalidAccessError, but
+  //   Web IDL says that's deprecated.
+  JSG_REQUIRE(isExtractable(), DOMInvalidAccessError, "Attempt to export non-extractable ",
+      getAlgorithmName(), " key.");
+}
+
+bool CryptoKey::Impl::equals(const kj::Array<kj::byte>&) const {
+  return false;
 }
 
 kj::Own<CryptoKey::Impl> CryptoKey::Impl::from(jsg::Lock& js, kj::Own<EVP_PKEY> key) {

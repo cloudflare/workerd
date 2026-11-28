@@ -25,6 +25,7 @@
 
 import crypto from 'node:crypto';
 import { type UnknownFunc, type HostInfo, getHostInfo } from './common';
+import { startSingleTest } from './test';
 
 declare global {
   var GLOBAL: {
@@ -54,7 +55,10 @@ declare global {
 
   function get_host_info(): HostInfo;
   function token(): string;
-  function setup(func: UnknownFunc | Record<string, unknown>): void;
+  function setup(
+    funcOrProperties: UnknownFunc | Record<string, unknown>,
+    maybeProperties?: Record<string, unknown>
+  ): void;
   function add_completion_callback(func: UnknownFunc): void;
   // Provided by /common/gc.js
   function garbageCollect(): Promise<void>;
@@ -66,6 +70,7 @@ declare global {
   ): ArrayBuffer | SharedArrayBuffer;
   // Used by idlharness.js to fetch IDL files
   function fetch_spec(spec: string): Promise<{ spec: string; idl: string }>;
+  function fetch_json(resource: string): Promise<unknown>;
 }
 
 globalThis.get_host_info = (): HostInfo => {
@@ -84,7 +89,12 @@ globalThis.GLOBAL = {
   },
 };
 
-globalThis.done = (): undefined => undefined;
+// Completes the test started by setup({single_test: true}). Otherwise, files are complete once all
+// of their subtests are.
+globalThis.done = (): undefined => {
+  globalThis.state.singleTest?.done();
+  return undefined;
+};
 
 globalThis.subsetTestByKey = (
   _key: string,
@@ -105,9 +115,16 @@ globalThis.subsetTest = (
   testFunc: (...args: unknown[]) => void,
   ...args: unknown[]
 ): void => {
-  // This function is designed to allow selecting only certain tests when
-  // running in a browser, by changing the query string. We'll always run
-  // all the tests.
+  // Runs the call only if it is in the range that the test's variant selects (e.g. `?1-10`), as
+  // /common/subset-tests.js does. A test without such a variant runs all of them.
+  const state = globalThis.state;
+  state.subsetTestCount++;
+  if (
+    state.subsetTestCount < state.subsetRange.start ||
+    state.subsetTestCount > state.subsetRange.end
+  ) {
+    return;
+  }
 
   // eslint-disable-next-line @typescript-eslint/no-confusing-void-expression -- We are emulating WPT's existing interface which always passes through the returned value
   return testFunc(...args);
@@ -133,12 +150,17 @@ globalThis.token = (): string => {
   return crypto.randomUUID();
 };
 
-globalThis.setup = (func): void => {
-  if (typeof func === 'object') {
-    return;
+globalThis.setup = (funcOrProperties, maybeProperties): void => {
+  const properties =
+    typeof funcOrProperties === 'object' ? funcOrProperties : maybeProperties;
+
+  if (properties?.single_test) {
+    startSingleTest();
   }
 
-  func();
+  if (typeof funcOrProperties === 'function') {
+    funcOrProperties();
+  }
 };
 
 globalThis.add_completion_callback = (func: UnknownFunc): void => {
@@ -221,13 +243,13 @@ globalThis.format_value = (val): string => formatValue(val, []);
 globalThis.createBuffer = (
   type,
   length,
-  _opts
+  opts
 ): ArrayBuffer | SharedArrayBuffer => {
   switch (type) {
     case 'ArrayBuffer':
-      return new ArrayBuffer(length);
+      return new ArrayBuffer(length, opts);
     case 'SharedArrayBuffer':
-      return new SharedArrayBuffer(length);
+      return new SharedArrayBuffer(length, opts);
     default:
       throw new TypeError(`Unsupported buffer type: ${type}`);
   }
@@ -248,4 +270,9 @@ globalThis.fetch_spec = (
     );
   }
   return Promise.resolve({ spec, idl });
+};
+
+globalThis.fetch_json = async (resource: string): Promise<unknown> => {
+  const response = await fetch(resource);
+  return response.json();
 };

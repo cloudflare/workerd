@@ -10,6 +10,7 @@
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/util/strong-bool.h>
 
+#include <kj/compat/http.h>
 #include <kj/map.h>
 #include <kj/one-of.h>
 #include <kj/refcount.h>
@@ -17,11 +18,9 @@
 #include <kj/time.h>
 #include <kj/vector.h>
 
-#include <concepts>
 #include <initializer_list>
 
 namespace kj {
-enum class HttpMethod;
 class EntropySource;
 }  // namespace kj
 
@@ -210,8 +209,8 @@ constexpr SpanId SpanId::nullId = nullptr;
 // Fixed spanId value to be used for tests
 constexpr uint64_t staticSpanId = 0x2a2a2a2a2a2a2a2aULL;
 
-// W3C trace flags propagated from an upstream traceparent. Wrapped in kj::Maybe
-// at usage sites: kj::none means no upstream decision was made.
+// W3C trace flags propagated from upstream or selected locally. Wrapped in kj::Maybe
+// at usage sites: kj::none means no sampling decision was made.
 class TraceFlags final {
  public:
   explicit constexpr TraceFlags(uint8_t flags): flags(flags) {}
@@ -289,10 +288,15 @@ class InvocationSpanContext final {
     return kj::none;
   }
 
-  // W3C trace flags propagated from an upstream traceparent. kj::none when
-  // no upstream sampling decision exists.
+  // W3C trace flags propagated from upstream or selected locally. kj::none when
+  // no sampling decision exists.
   inline kj::Maybe<TraceFlags> getTraceFlags() const {
     return traceFlags;
+  }
+
+  // Supply a local sampling decision without overriding one propagated from upstream.
+  void setDefaultTraceFlags(TraceFlags flags) {
+    if (traceFlags == kj::none) traceFlags = flags;
   }
 
   // Creates a new child span. If the current context does not have an entropy
@@ -310,8 +314,7 @@ class InvocationSpanContext final {
 
   // Creates a new InvocationSpanContext. If the triggerContext is given, then its
   // traceId is used as the traceId for the newly created context. Otherwise a new
-  // traceId is generated. The invocationId is always generated new and the spanId
-  // will be 0 with no parent span.
+  // traceId is generated. The invocationId and spanId are always generated new.
   static InvocationSpanContext newForInvocation(
       kj::Maybe<const InvocationSpanContext&> triggerContext = kj::none,
       kj::Maybe<kj::EntropySource&> entropySource = kj::none);
@@ -337,8 +340,8 @@ class InvocationSpanContext final {
   // testing is enabled). The isTrigger() should also return true.
   kj::Maybe<kj::Own<InvocationSpanContext>> parentSpanContext;
 
-  // W3C trace flags from an upstream traceparent, propagated through the
-  // invocation chain. kj::none when no upstream sampling decision was made.
+  // W3C trace flags propagated through the invocation chain. kj::none when no
+  // upstream or local sampling decision was made.
   kj::Maybe<TraceFlags> traceFlags;
 };
 
@@ -493,6 +496,23 @@ struct AlarmEventInfo final {
 
   void copyTo(rpc::Trace::AlarmEventInfo::Builder builder) const;
   AlarmEventInfo clone() const;
+  kj::String toString() const;
+};
+
+// Describes a Durable Object onHibernate handler invocation
+struct OnHibernateEventInfo final {
+  using Reason = rpc::Trace::OnHibernateEventInfo::Reason;
+
+  explicit OnHibernateEventInfo(Reason reason);
+  OnHibernateEventInfo(rpc::Trace::OnHibernateEventInfo::Reader reader);
+  OnHibernateEventInfo(OnHibernateEventInfo&&) noexcept = default;
+  OnHibernateEventInfo& operator=(OnHibernateEventInfo&&) = default;
+  KJ_DISALLOW_COPY(OnHibernateEventInfo);
+
+  Reason reason;
+
+  void copyTo(rpc::Trace::OnHibernateEventInfo::Builder builder) const;
+  OnHibernateEventInfo clone() const;
   kj::String toString() const;
 };
 
@@ -663,6 +683,13 @@ struct ErrorInfo final {
   KJ_DISALLOW_COPY(ErrorInfo);
   ~ErrorInfo() noexcept(false) = default;
 
+  // Makes the ErrorInfo for an error whose `name`, `message` and `stack` properties are as given.
+  // This defines how an error is represented in traces, however its properties were obtained. A
+  // `stack` normally begins by repeating the name and the message, which are stored as separate
+  // fields, so that part is stripped off, and a stack that has nothing else to it is dropped.
+  static ErrorInfo fromErrorProperties(
+      kj::String name, kj::String message, kj::Maybe<kj::StringPtr> stack);
+
   kj::String name;
   kj::String message;
   kj::Maybe<kj::String> stack;
@@ -747,6 +774,7 @@ using EventInfo = kj::OneOf<FetchEventInfo,
     TraceEventInfo,
     HibernatableWebSocketEventInfo,
     ConnectEventInfo,
+    OnHibernateEventInfo,
     CustomEventInfo>;
 
 EventInfo cloneEventInfo(const EventInfo& info);
@@ -755,12 +783,26 @@ template <typename T>
 concept AttributeValue = kj::isSameType<kj::ConstString, T>() || kj::isSameType<bool, T>() ||
     kj::isSameType<double, T>() || kj::isSameType<int64_t, T>();
 
+using AttributeStringArray = kj::Array<kj::Maybe<kj::ConstString>>;
+using AttributeBoolArray = kj::Array<kj::Maybe<bool>>;
+using AttributeDoubleArray = kj::Array<kj::Maybe<double>>;
+
 // An Attribute mark is used to add detail to a span over its lifetime.
 // The Attribute struct can also be used to provide arbitrary additional
 // properties for some other structs.
 // Modeled after https://opentelemetry.io/docs/concepts/signals/traces/#attributes
 struct Attribute final {
-  using Value = kj::OneOf<kj::ConstString, bool, double, int64_t>;
+  // A single attribute value. The array alternatives represent OpenTelemetry's homogeneous
+  // primitive arrays as one value, so that a one-element array stays distinct from a scalar all
+  // the way through serialization (`Values` below flattens that distinction for legacy
+  // multi-value attributes).
+  using Value = kj::OneOf<kj::ConstString,
+      bool,
+      double,
+      int64_t,
+      AttributeStringArray,
+      AttributeBoolArray,
+      AttributeDoubleArray>;
   using Values = kj::Array<Value>;
 
   explicit Attribute(kj::ConstString name, Value&& value);
@@ -788,6 +830,41 @@ struct Attribute final {
 };
 using CustomInfo = kj::Array<Attribute>;
 kj::String KJ_STRINGIFY(const CustomInfo& customInfo);
+
+struct SpanLink final {
+  SpanContext context;
+  CustomInfo attributes;
+  uint32_t droppedAttributesCount;
+
+  SpanLink(SpanContext context, CustomInfo attributes, uint32_t droppedAttributesCount = 0);
+  explicit SpanLink(rpc::Trace::SpanLink::Reader reader);
+  SpanLink(SpanLink&&) noexcept = default;
+  SpanLink& operator=(SpanLink&&) = default;
+  KJ_DISALLOW_COPY(SpanLink);
+
+  // Link identities may have zero IDs when attributes carry the relationship.
+  // Hexadecimal IDs are accepted in either case.
+  static kj::Maybe<SpanContext> parseContext(
+      kj::StringPtr traceId, kj::StringPtr spanId, TraceFlags traceFlags);
+  void copyTo(rpc::Trace::SpanLink::Builder builder) const;
+  SpanLink clone() const;
+  size_t size() const;
+};
+
+struct SpanLinks final {
+  kj::Array<SpanLink> links;
+
+  explicit SpanLinks(kj::Array<SpanLink> links): links(kj::mv(links)) {}
+  explicit SpanLinks(rpc::Trace::SpanLinks::Reader reader);
+  SpanLinks(SpanLinks&&) noexcept = default;
+  SpanLinks& operator=(SpanLinks&&) = default;
+  KJ_DISALLOW_COPY(SpanLinks);
+
+  void copyTo(rpc::Trace::SpanLinks::Builder builder) const;
+  SpanLinks clone() const;
+  size_t size() const;
+  kj::String toString() const;
+};
 
 struct SpanOpenData {
   // Represents the data needed for a SpanOpen event
@@ -942,6 +1019,8 @@ struct Onset final {
 
   void copyTo(rpc::Trace::Onset::Builder builder) const;
   Onset clone() const;
+  // Estimates the memory that this onset owns on the heap, not counting itself.
+  size_t size() const;
 };
 
 // Helper functions to copy onset info to/from rpc reader
@@ -972,11 +1051,14 @@ struct Outcome final {
 // SpanClose unless the stream was abruptly terminated.
 // A future version may add support for Link events again.
 struct TailEvent final {
-  using Event = kj::OneOf<Onset,
+  // Onset is boxed because it is several times larger than any other event, and an unboxed OneOf
+  // would make every queued event, mostly logs and spans, that large too.
+  using Event = kj::OneOf<kj::Own<Onset>,
       Outcome,
       SpanOpen,
       SpanClose,
       SpanUpdate,
+      SpanLinks,
       DiagnosticChannelEvent,
       Exception,
       Log,
@@ -1015,6 +1097,22 @@ struct TailEvent final {
 };
 
 kj::String KJ_STRINGIFY(const tracing::TailEvent::Event& event);
+
+// Accounts for the memory that streaming tail sessions hold in events they have queued, or sent
+// but not yet had acknowledged by the tail worker. An embedder implements it to bound that memory
+// across all of the sessions that share one budget. See TailStreamWriter in trace-stream.h.
+class TailStreamBudget: public kj::Refcounted {
+ public:
+  // Returns whether `bytes` more may be held. If not, the event is dropped.
+  virtual bool tryReserve(size_t bytes) = 0;
+
+  // Holds `bytes` more unconditionally, for the events that are never dropped: the onset, return,
+  // and outcome events, and the diagnostics event that reports drops.
+  virtual void reserve(size_t bytes) = 0;
+
+  // Gives back `bytes` that tryReserve() or reserve() took.
+  virtual void release(size_t bytes) = 0;
+};
 
 }  // namespace tracing
 
@@ -1292,6 +1390,8 @@ class SpanBuilder {
 
   void setStatus(tracing::SpanStatus status);
 
+  void addLinks(tracing::SpanLinks links);
+
   using TagValue = Span::TagValue;
   // `key` must point to memory that will remain valid all the way until this span's data is
   // serialized.
@@ -1304,7 +1404,10 @@ class SpanBuilder {
       kj::ConstString,
       bool,
       double,
-      int64_t>;
+      int64_t,
+      tracing::AttributeStringArray,
+      tracing::AttributeBoolArray,
+      tracing::AttributeDoubleArray>;
 
   void setTag(kj::ConstString key, TagInitValue value, IsCustomTag isCustom = IsCustomTag::NO);
 
@@ -1338,6 +1441,11 @@ class SpanBuilder {
 // ends, and update methods are called when mutable properties change between open and close.
 class SpanObserver: public kj::Refcounted {
  public:
+  // Returns a new kj::Rc reference to this observer.
+  [[nodiscard]] kj::Rc<SpanObserver> addRef() {
+    return addRefToThis();
+  }
+
   // Allocate a new child span.
   //
   // Note that children can be created long after a span has completed.
@@ -1379,6 +1487,8 @@ class SpanObserver: public kj::Refcounted {
   virtual void onUpdateName(kj::ConstString operationName) {}
 
   virtual void onUpdateStatus(tracing::SpanStatus&& status) {}
+
+  virtual void onLinks(tracing::SpanLinks links) {}
 
   // The current time to be provided for the span. For user tracing, we will override this to
   // provide I/O time. This *requires* that spans are only created when an IOContext is available
@@ -1488,10 +1598,15 @@ class TraceContextParent {
   // this thread (AsyncTracker::inTurn()). Prefer the overload taking the tracker when the owning
   // context is known.
   [[nodiscard]] TraceContext newChild(kj::ConstString operationName);
+  // Like newChild(), but opens only the internal span: the user span parent passes through, so
+  // work done under the result nests directly under the current user span.
+  [[nodiscard]] TraceContext newChildWithoutUserSpan(kj::ConstString operationName);
 
   // Like newChild(operationName), but the operation is recorded by `asyncTracker`, the tracker of
   // the context that owns the spans (none if that context is not traced).
   [[nodiscard]] TraceContext newChild(
+      kj::ConstString operationName, kj::Maybe<const AsyncTracker&> asyncTracker);
+  [[nodiscard]] TraceContext newChildWithoutUserSpan(
       kj::ConstString operationName, kj::Maybe<const AsyncTracker&> asyncTracker);
 
  private:
@@ -1519,12 +1634,21 @@ class TraceContext {
       : span(kj::mv(span)),
         userSpan(kj::mv(userSpan)),
         asyncTraceResource(kj::mv(asyncTraceResource)) {}
+  TraceContext(kj::Badge<TraceContextParent>,
+      SpanBuilder span,
+      SpanParent userSpanParent,
+      AsyncResource asyncTraceResource)
+      : span(kj::mv(span)),
+        userSpan(nullptr),
+        userSpanParent(kj::mv(userSpanParent)),
+        asyncTraceResource(kj::mv(asyncTraceResource)) {}
   TraceContext(TraceContext&& other) = default;
   TraceContext& operator=(TraceContext&& other) {
     if (this != &other) {
       asyncTraceResource.settle(AsyncOutcome::OK);
       span = kj::mv(other.span);
       userSpan = kj::mv(other.userSpan);
+      userSpanParent = kj::mv(other.userSpanParent);
       asyncTraceResource = kj::mv(other.asyncTraceResource);
     }
     return *this;
@@ -1545,18 +1669,22 @@ class TraceContext {
   // Set a tag on both the internal span and user span.
   void setTag(kj::ConstString key, SpanBuilder::TagInitValue value);
   bool isObserved() {
-    return span.isObserved() || userSpan.isObserved();
+    return span.isObserved() || userSpan.isObserved() ||
+        userSpanParent.map([](SpanParent& p) { return p.isObserved(); }).orDefault(false);
   }
   SpanParent getInternalSpanParent() {
     return SpanParent(span);
   }
 
   SpanParent getUserSpanParent() {
+    KJ_IF_SOME(parent, userSpanParent) {
+      return parent.addRef();
+    }
     return SpanParent(userSpan);
   }
 
   TraceContextParent getSpanParents() {
-    return TraceContextParent(SpanParent(span), SpanParent(userSpan), asyncTraceResource.getId());
+    return TraceContextParent(SpanParent(span), getUserSpanParent(), asyncTraceResource.getId());
   }
 
   // Like getSpanParents(), but returns kj::none when neither span is observed. Use this when the
@@ -1571,6 +1699,8 @@ class TraceContext {
  private:
   SpanBuilder span;
   SpanBuilder userSpan;
+  // Set instead of `userSpan` by TraceContextParent::newChildWithoutUserSpan().
+  kj::Maybe<SpanParent> userSpanParent;
   AsyncResource asyncTraceResource;
 };
 
@@ -1590,6 +1720,20 @@ inline TraceContext TraceContextParent::newChild(
   auto userChild = userSpan.newChild(kj::mv(operationName));
   return TraceContext(kj::Badge<TraceContextParent>(), kj::mv(internalChild), kj::mv(userChild),
       kj::mv(asyncTraceResource));
+}
+
+inline TraceContext TraceContextParent::newChildWithoutUserSpan(kj::ConstString operationName) {
+  return newChildWithoutUserSpan(kj::mv(operationName), AsyncTracker::inTurn());
+}
+
+inline TraceContext TraceContextParent::newChildWithoutUserSpan(
+    kj::ConstString operationName, kj::Maybe<const AsyncTracker&> asyncTracker) {
+  AsyncResource asyncTraceResource;
+  KJ_IF_SOME(tracker, asyncTracker) {
+    asyncTraceResource = tracker.createChild(AsyncKind::OPERATION, operationName, asyncTraceParent);
+  }
+  return TraceContext(kj::Badge<TraceContextParent>(), internalSpan.newChild(kj::mv(operationName)),
+      userSpan.addRef(), kj::mv(asyncTraceResource));
 }
 
 // RAII object that measures the time duration over its lifetime. It tags this duration onto a

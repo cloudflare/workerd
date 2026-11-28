@@ -40,7 +40,8 @@ patch that no longer applies to the new archive reports
 `CONTENT_DOES_NOT_MATCH_TARGET`. Rebase it onto the new upstream file and keep
 its intent. If you add, remove, or rename a patch, update the patch list and
 regenerate `build/deps/gen/shared_deps.MODULE.bazel` with
-`./build/deps/update-deps.py wpt`, which keeps the pinned `freeze_version`.
+`./build/deps/update-deps.py wpt`, which keeps the pinned `freeze_version`
+and refreshes `MODULE.bazel.lock`.
 
 Bazel deletes the extracted repository when a patch fails, but the archive
 remains in the repository cache at
@@ -73,10 +74,12 @@ From the workerd root, run:
 ```
 
 The updater selects the newest published `wpt-*` release from
-`cloudflare/workerd-tools`. A normal update changes only:
+`cloudflare/workerd-tools` and refreshes `MODULE.bazel.lock`. A normal update
+changes only:
 
 * `build/deps/shared_deps.jsonc`
 * `build/deps/gen/shared_deps.MODULE.bazel`
+* `MODULE.bazel.lock`
 
 Verify that the new tag appears consistently in `freeze_version`,
 `strip_prefix`, and the archive URL, and that a new SHA-256 was generated. Do
@@ -174,7 +177,14 @@ case-sensitive path relative to the `wpt_directory` declared in
 `src/wpt/BUILD.bazel`.
 
 Discovery excludes non-JavaScript files and JavaScript files whose paths
-contain `.tentative.` or `/tentative/`.
+contain `.tentative.` or `/tentative/`, unless the `wpt_test` sets
+`include_tentative = True`. In those suites, tentative files have config keys,
+and upstream dropping the `.tentative` label renames the suite.
+
+The harness reports config keys without a discovered file as `Configuration
+was provided for the following tests that have not been found in the WPT
+repo`. This error aborts the whole suite before any test runs, so fix stale
+keys first and then rerun to see the per-suite results.
 
 Config keys MUST remain in ascending order as enforced by ESLint's `sort-keys`
 rule. Compare the complete raw key: punctuation affects ordering, so `-` sorts

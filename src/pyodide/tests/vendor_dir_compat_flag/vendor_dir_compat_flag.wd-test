@@ -1,0 +1,17 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  # Tiering Pyodide up to TurboFan costs these short tests more CPU than it saves.
+  v8Flags = ["--liftoff-only"],
+  services = [
+    ( name = "vendor_dir_compat_flag",
+      worker = (
+        modules = [
+          (name = "worker.py", pythonModule = embed "worker.py"),
+          (name = "vendor/a.py", pythonModule = embed "vendor/a.py"),
+        ],
+        compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "python_workers_force_new_vendor_path", "disable_python_no_global_handlers"],
+      )
+    ),
+  ],
+);

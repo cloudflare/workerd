@@ -827,7 +827,7 @@ KJ_TEST("A worker bundle module can shadow node:process") {
   // Regression test: unlike every other built-in (e.g. node:buffer, which *can* be
   // shadowed by a same-named bundle module -- see "Bundle shadows built-in" above),
   // "node:process" used to be unconditionally redirected to an internal
-  // node-internal:public_process/legacy_process module *before* the worker bundle
+  // node-internal:process_exports/legacy_process module *before* the worker bundle
   // ever had a chance to resolve it. This meant a worker bundle module registered
   // under "node:process" was silently unreachable. Verify that a worker bundle
   // module named "node:process" now takes priority over the internal redirect,
@@ -836,13 +836,13 @@ KJ_TEST("A worker bundle module can shadow node:process") {
     CompilationObserver compilationObserver;
     ModuleRegistry::Builder registryBuilder(BASE);
 
-    // Fake stand-ins for the real node-internal:public_process / legacy_process
+    // Fake stand-ins for the real node-internal:process_exports / legacy_process
     // modules. If the redirect were incorrectly taken instead of the shadowing
     // bundle module below, we'd observe one of these values instead.
     ModuleBundle::BuiltinBuilder internalBuilder(ModuleBundle::BuiltinBuilder::Type::BUILTIN_ONLY);
     auto publicSource = "export default 'internal-public-process';"_kjc;
     auto legacySource = "export default 'internal-legacy-process';"_kjc;
-    internalBuilder.addEsm("node-internal:public_process"_url, publicSource.asArray());
+    internalBuilder.addEsm("node-internal:process_exports"_url, publicSource.asArray());
     internalBuilder.addEsm("node-internal:legacy_process"_url, legacySource.asArray());
     registryBuilder.add(internalBuilder.finish());
 
@@ -866,6 +866,61 @@ KJ_TEST("A worker bundle module can shadow node:process") {
 
 // ======================================================================================
 
+// Records the external string buffers the isolate asks for.
+class RecordingExternalStringAllocator final: public ExternalStringAllocator {
+ public:
+  RecordingExternalStringAllocator(kj::Vector<kj::ArrayPtr<const char>>& allocated)
+      : allocated(allocated) {}
+
+  void* allocate(size_t size) override {
+    void* ptr = operator new(size);
+    allocated.add(kj::arrayPtr(static_cast<const char*>(ptr), size));
+    return ptr;
+  }
+  void deallocate(void* ptr) override {
+    operator delete(ptr);
+  }
+
+ private:
+  kj::Vector<kj::ArrayPtr<const char>>& allocated;
+};
+
+KJ_TEST("A bundle module's source is copied into the isolate's external string allocator") {
+  // The registry's buffer is on the process heap, which the isolate's strings must not refer
+  // to. The isolate compiles from a copy that its external string allocator placed.
+  kj::Vector<kj::ArrayPtr<const char>> allocated;
+  auto source = "export default 'copied source';"_kj;
+  {
+    TestIsolate isolate(v8System, newIsolateGroup(), 123, kj::heap<IsolateObserver>(),
+        kj::heap<RecordingExternalStringAllocator>(allocated));
+    isolate.runInLockScope([&](auto& lock) {
+      IsolateBase::from(lock.v8Isolate).setUsingNewModuleRegistry();
+      JSG_WITHIN_CONTEXT_SCOPE(
+          lock, lock.template newContext<TestContext>().getHandle(lock), [&](jsg::Lock& js) {
+        CompilationObserver compilationObserver;
+        ModuleRegistry::Builder registryBuilder(BASE);
+        ModuleBundle::BundleBuilder bundleBuilder(BASE);
+        bundleBuilder.addEsmModule(
+            "foo", kj::arc<OwnedAscii>(kj::heapArray<const char>(source.asArray())));
+        registryBuilder.add(bundleBuilder.finish());
+        auto registry = registryBuilder.finish();
+        auto attached = registry->attachToIsolate(js, compilationObserver);
+
+        js.tryCatch([&] {
+          auto val = ModuleRegistry::resolve(js, "foo");
+          KJ_ASSERT(kj::str(val) == "copied source"_kj);
+        }, [&](Value exception) { js.throwException(kj::mv(exception)); });
+
+        KJ_ASSERT(allocated.size() == 1);
+        KJ_EXPECT(allocated[0] == source.asArray());
+        KJ_EXPECT(allocated[0].begin() != source.begin());
+      });
+    });
+  }
+}
+
+// ======================================================================================
+
 KJ_TEST("A worker bundle module can shadow node:process via dynamic import") {
   // Companion to "A worker bundle module can shadow node:process", which only
   // exercises the static resolve path (ModuleRegistry::resolve -> resolveCallback).
@@ -880,13 +935,13 @@ KJ_TEST("A worker bundle module can shadow node:process via dynamic import") {
     CompilationObserver compilationObserver;
     ModuleRegistry::Builder registryBuilder(BASE);
 
-    // Fake stand-ins for the real node-internal:public_process / legacy_process
+    // Fake stand-ins for the real node-internal:process_exports / legacy_process
     // modules. If the redirect were incorrectly taken instead of the shadowing
     // bundle module below, we'd observe one of these values instead.
     ModuleBundle::BuiltinBuilder internalBuilder(ModuleBundle::BuiltinBuilder::Type::BUILTIN_ONLY);
     auto publicSource = "export default 'internal-public-process';"_kjc;
     auto legacySource = "export default 'internal-legacy-process';"_kjc;
-    internalBuilder.addEsm("node-internal:public_process"_url, publicSource.asArray());
+    internalBuilder.addEsm("node-internal:process_exports"_url, publicSource.asArray());
     internalBuilder.addEsm("node-internal:legacy_process"_url, legacySource.asArray());
     registryBuilder.add(internalBuilder.finish());
 
@@ -919,7 +974,7 @@ KJ_TEST("A worker bundle module can shadow node:process via dynamic import") {
 KJ_TEST("node:process falls back to the internal module when not shadowed") {
   // Companion to the test above: when no worker bundle module shadows
   // "node:process", resolution must still fall back to the internal
-  // node-internal:public_process / legacy_process module selected by the
+  // node-internal:process_exports / legacy_process module selected by the
   // enable_nodejs_process_v2 compat flag.
   PREAMBLE([&](Lock& js) {
     CompilationObserver compilationObserver;
@@ -928,7 +983,7 @@ KJ_TEST("node:process falls back to the internal module when not shadowed") {
     ModuleBundle::BuiltinBuilder internalBuilder(ModuleBundle::BuiltinBuilder::Type::BUILTIN_ONLY);
     auto publicSource = "export default 'internal-public-process';"_kjc;
     auto legacySource = "export default 'internal-legacy-process';"_kjc;
-    internalBuilder.addEsm("node-internal:public_process"_url, publicSource.asArray());
+    internalBuilder.addEsm("node-internal:process_exports"_url, publicSource.asArray());
     internalBuilder.addEsm("node-internal:legacy_process"_url, legacySource.asArray());
     registryBuilder.add(internalBuilder.finish());
 
@@ -1198,6 +1253,58 @@ KJ_TEST("compileEvalFunction in synthetic module works") {
       auto val = ModuleRegistry::resolve(js, "file:///main");
       KJ_ASSERT(val.isUndefined());
     }, [&](Value exception) { js.throwException(kj::mv(exception)); });
+  });
+}
+
+// ======================================================================================
+
+KJ_TEST("Importing a jsg::Object module throws the error its factory threw") {
+  PREAMBLE([&](Lock& js) {
+    CompilationObserver compilationObserver;
+
+    ModuleBundle::BundleBuilder bundleBuilder(BASE);
+    bundleBuilder.addSyntheticModule("factory",
+        Module::newJsgObjectModuleHandler<TestType, TestIsolate_TypeWrapper>(
+            [](Lock& js) -> Ref<TestType> {
+      js.throwException(js.typeError("the factory failed"));
+    }));
+
+    auto registry = ModuleRegistry::Builder(BASE).add(bundleBuilder.finish()).finish();
+    auto attached = registry->attachToIsolate(js, compilationObserver);
+
+    js.tryCatch([&] {
+      ModuleRegistry::resolve(js, "file:///factory");
+      JSG_FAIL_REQUIRE(Error, "Should have thrown");
+    }, [&](Value exception) {
+      auto thrown = kj::str(JsValue(exception.getHandle(js)));
+      KJ_ASSERT(thrown == "TypeError: the factory failed", thrown);
+    });
+  });
+}
+
+KJ_TEST("A termination in a jsg::Object module's factory stays a termination") {
+  PREAMBLE([&](Lock& js) {
+    CompilationObserver compilationObserver;
+
+    ModuleBundle::BundleBuilder bundleBuilder(BASE);
+    bundleBuilder.addSyntheticModule("factory",
+        Module::newJsgObjectModuleHandler<TestType, TestIsolate_TypeWrapper>(
+            [](Lock& js) -> Ref<TestType> { js.terminateExecutionNow(); }));
+
+    auto registry = ModuleRegistry::Builder(BASE).add(bundleBuilder.finish()).finish();
+    auto attached = registry->attachToIsolate(js, compilationObserver);
+
+    // NOLINTNEXTLINE(custom-raw-v8-trycatch): the test only checks that the termination stays.
+    v8::TryCatch tryCatch(js.v8Isolate);
+    bool threw = false;
+    try {
+      ModuleRegistry::resolve(js, "file:///factory");
+    } catch (JsExceptionThrown&) {
+      threw = true;
+    }
+    KJ_ASSERT(threw);
+    KJ_ASSERT(tryCatch.HasTerminated());
+    js.v8Isolate->CancelTerminateExecution();
   });
 }
 
@@ -1672,6 +1779,69 @@ KJ_TEST("Owned ESM source outlives its release points across encoding tiers") {
 
 // ======================================================================================
 
+// Counts the buffers it frees, so a test can observe when a module releases its source.
+class CountingDisposer final: public kj::ArrayDisposer {
+ public:
+  mutable uint disposed = 0;
+
+  kj::Array<const char> copy(kj::StringPtr text) const {
+    auto buffer = new char[text.size()];
+    memcpy(buffer, text.begin(), text.size());
+    return kj::Array<const char>(buffer, text.size(), *this);
+  }
+
+ private:
+  void disposeImpl(void* firstElement,
+      size_t elementSize,
+      size_t elementCount,
+      size_t capacity,
+      void (*destroyElement)(void*)) const override {
+    delete[] static_cast<char*>(firstElement);
+    ++disposed;
+  }
+};
+
+KJ_TEST("Owned non-ASCII ESM source is released once transcoded") {
+  // Declared before the isolate, whose external strings may hold the ASCII buffer until teardown.
+  CountingDisposer asciiDisposer;
+  CountingDisposer latin1Disposer;
+  CountingDisposer utf16Disposer;
+
+  PREAMBLE([&](Lock& js) {
+    CompilationObserver compilationObserver;
+
+    ModuleBundle::BundleBuilder bundleBuilder(BASE);
+    bundleBuilder.addEsmModule(
+        "ascii-released", kj::arc<OwnedAscii>(asciiDisposer.copy("export default 'plain';"_kj)));
+    bundleBuilder.addEsmModule("latin1-released",
+        kj::arc<OwnedAscii>(latin1Disposer.copy("export default 'caf\xc3\xa9';"_kj)));
+    bundleBuilder.addEsmModule("utf16-released",
+        kj::arc<OwnedAscii>(
+            utf16Disposer.copy("export default '\xe9\x83\xa8\xe5\x93\x81 \xf0\x9f\x8e\x89';"_kj)));
+
+    auto registry = ModuleRegistry::Builder(BASE).add(bundleBuilder.finish()).finish();
+    auto attached = registry->attachToIsolate(js, compilationObserver);
+
+    JSG_TRY(js) {
+      KJ_ASSERT(kj::str(ModuleRegistry::resolve(js, "file:///ascii-released")) == "plain");
+      KJ_ASSERT(kj::str(ModuleRegistry::resolve(js, "file:///latin1-released")) == "caf\xc3\xa9");
+      KJ_ASSERT(kj::str(ModuleRegistry::resolve(js, "file:///utf16-released")) ==
+          "\xe9\x83\xa8\xe5\x93\x81 \xf0\x9f\x8e\x89");
+    }
+    JSG_CATCH(exception) {
+      js.throwException(kj::mv(exception));
+    }
+
+    // With the registry still alive, the non-ASCII UTF-8 originals have been freed in favor of
+    // their transcodes, while the ASCII original backs the module's external string.
+    KJ_EXPECT(latin1Disposer.disposed == 1);
+    KJ_EXPECT(utf16Disposer.disposed == 1);
+    KJ_EXPECT(asciiDisposer.disposed == 0);
+  });
+}
+
+// ======================================================================================
+
 KJ_TEST("Compiled ESM functions outlive owned source across encoding tiers") {
   PREAMBLE([&](Lock& js) {
     CompilationObserver compilationObserver;
@@ -1861,6 +2031,28 @@ KJ_TEST("Recursive import works or fails as expected") {
       auto str = kj::str(exception.getHandle(js));
       KJ_ASSERT(str == "Error: Module cannot be recursively evaluated: file:///bar");
     });
+  });
+}
+
+// ======================================================================================
+
+KJ_TEST("Dynamic import of a module that is still evaluating resolves to its namespace") {
+  PREAMBLE([&](Lock& js) {
+    CompilationObserver compilationObserver;
+
+    ModuleBundle::BundleBuilder bundleBuilder(BASE);
+
+    // foo is still evaluating when bar, which foo imports dynamically from its top-level code,
+    // dynamically imports foo back. V8 aborts the process if asked to evaluate foo again.
+    bundleBuilder.addEsmModule("foo", "export const bar = import('bar'); export default 1;"_kjc);
+    bundleBuilder.addEsmModule("bar", "export const foo = import('foo'); export default 2;"_kjc);
+
+    auto registry = ModuleRegistry::Builder(BASE).add(bundleBuilder.finish()).finish();
+
+    auto attached = registry->attachToIsolate(js, compilationObserver);
+
+    auto val = ModuleRegistry::resolve(js, "file:///foo", "default"_kjc);
+    KJ_ASSERT(val.isNumber());
   });
 }
 
@@ -2103,6 +2295,39 @@ KJ_TEST("A throwing module evaluation does not leak the evaluation depth") {
       auto num = KJ_ASSERT_NONNULL(val.tryCast<JsNumber>());
       KJ_ASSERT(KJ_ASSERT_NONNULL(num.value(js)) == 1.0);
     }, [&](Value exception) { KJ_FAIL_ASSERT("resolve threw", kj::str(exception.getHandle(js))); });
+  });
+}
+
+// ======================================================================================
+
+KJ_TEST("Dynamic imports retry linking after their dependency finishes evaluating") {
+  PREAMBLE([&](Lock& js) {
+    CompilationObserver compilationObserver;
+    ModuleBundle::BundleBuilder bundleBuilder(BASE);
+    bundleBuilder.addEsmModule("entry",
+        "export const a = 1;\n"
+        "export const p = Promise.all([import('chunk'), import('chunk')]).then(([a, b]) => {\n"
+        "  if (a !== b) throw new Error('different module instances');\n"
+        "  return a.b;\n"
+        "});\n"_kjc,
+        Module::Flags::MAIN);
+    bundleBuilder.addEsmModule(
+        "chunk", "import { a } from 'entry';\nawait 0;\nexport const b = a + 1;\n"_kjc);
+
+    auto registry = ModuleRegistry::Builder(BASE).add(bundleBuilder.finish()).finish();
+    auto attached = registry->attachToIsolate(js, compilationObserver);
+
+    JSG_TRY(js) {
+      // The depth-0 drain must finish both the retried link and its top-level await.
+      auto p = ModuleRegistry::resolve(js, "file:///entry", "p"_kjc);
+      auto promise = KJ_ASSERT_NONNULL(p.tryCast<JsPromise>());
+      KJ_ASSERT(promise.state() == PromiseState::FULFILLED, kj::str(promise.result()));
+      auto num = KJ_ASSERT_NONNULL(promise.result().tryCast<JsNumber>());
+      KJ_ASSERT(KJ_ASSERT_NONNULL(num.value(js)) == 2.0);
+    }
+    JSG_CATCH(exception) {
+      KJ_FAIL_ASSERT("resolve threw", kj::str(exception.getHandle(js)));
+    }
   });
 }
 
@@ -2602,31 +2827,30 @@ KJ_TEST("ESM compile cache is reused across isolates") {
   bundleBuilder.addEsmModule("foo", "export default 123;"_kjc);
   auto registry = ModuleRegistry::Builder(BASE).add(bundleBuilder.finish()).finish();
 
-  {
+  auto compileInNewIsolate = [&]() {
     PREAMBLE([&](Lock& js) {
       auto attached = registry->attachToIsolate(js, observer);
       KJ_ASSERT(ModuleRegistry::resolve(js, "foo").isNumber());
     });
-  }
+  };
 
+  // The first isolate does not serialize: no other isolate may ever compile the module.
+  compileInNewIsolate();
   auto first = observer.getCounts();
-  KJ_ASSERT(first.cacheGenerated == 1);
+  KJ_ASSERT(first.cacheGenerated == 0);
   KJ_ASSERT(first.cacheFound == 0);
-  KJ_ASSERT(first.cacheRejected == 0);
-  KJ_ASSERT(first.cacheGenerationFailed == 0);
 
-  {
-    PREAMBLE([&](Lock& js) {
-      auto attached = registry->attachToIsolate(js, observer);
-      KJ_ASSERT(ModuleRegistry::resolve(js, "foo").isNumber());
-    });
-  }
-
+  compileInNewIsolate();
   auto second = observer.getCounts();
   KJ_ASSERT(second.cacheGenerated == 1);
-  KJ_ASSERT(second.cacheFound == 1);
-  KJ_ASSERT(second.cacheRejected == 0);
-  KJ_ASSERT(second.cacheGenerationFailed == 0);
+  KJ_ASSERT(second.cacheFound == 0);
+
+  compileInNewIsolate();
+  auto third = observer.getCounts();
+  KJ_ASSERT(third.cacheGenerated == 1);
+  KJ_ASSERT(third.cacheFound == 1);
+  KJ_ASSERT(third.cacheRejected == 0);
+  KJ_ASSERT(third.cacheGenerationFailed == 0);
 }
 
 // ======================================================================================

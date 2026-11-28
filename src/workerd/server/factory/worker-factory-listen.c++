@@ -4,7 +4,8 @@
 
 // The listeners' shims: the Rust rewriter's edits applied to kj headers, a response whose
 // headers are edited on the way out, the `ConnectResponse` of a raw TCP socket, and a UDP flow as
-// a `DatagramChannel` for `connect()` events.
+// a `DatagramChannel` for `connect()` events. Also the in-process host's: headers rekeyed between
+// the host's header table and the factory's.
 
 #include "worker-factory-impl.h"
 
@@ -71,6 +72,45 @@ class RewritingResponse final: public kj::HttpService::Response {
   }
 };
 
+// The user Worker's answer to a request for a remote image, sent only if
+// `should_block_image_response` lets it through, else replaced by a 403 whose body `finish()`
+// writes.
+class ImageFilterResponse final: public kj::HttpService::Response {
+ public:
+  explicit ImageFilterResponse(kj::HttpService::Response& inner): inner(inner) {}
+
+  kj::Own<kj::AsyncOutputStream> send(uint statusCode,
+      kj::StringPtr statusText,
+      const kj::HttpHeaders& headers,
+      kj::Maybe<uint64_t> expectedBodySize = kj::none) override {
+    auto type = headers.get(kj::HttpHeaderId::CONTENT_TYPE).orDefault(""_kj);
+    if (!should_block_image_response(
+            static_cast<uint16_t>(statusCode), type.asBytes().as<Rust>())) {
+      return inner.send(statusCode, statusText, headers, expectedBodySize);
+    }
+    auto blocked = headers.cloneShallow();
+    blocked.clear();
+    blocked.setPtr(kj::HttpHeaderId::CONTENT_TYPE, "text/plain;charset=UTF-8");
+    body = inner.send(403, "Forbidden", blocked, BLOCKED.size());
+    return newNullOutputStream();
+  }
+
+  kj::Own<kj::WebSocket> acceptWebSocket(const kj::HttpHeaders& headers) override {
+    return inner.acceptWebSocket(headers);
+  }
+
+  kj::Promise<void> finish() {
+    KJ_IF_SOME(out, body) {
+      co_await out->write(BLOCKED.asBytes());
+    }
+  }
+
+ private:
+  static constexpr kj::StringPtr BLOCKED = "Blocked"_kj;
+  kj::HttpService::Response& inner;
+  kj::Maybe<kj::Own<kj::AsyncOutputStream>> body;
+};
+
 // The connect() answer of a raw TCP connection: there is no HTTP response to write.
 class NullConnectResponse final: public kj::HttpService::ConnectResponse {
  public:
@@ -81,6 +121,67 @@ class NullConnectResponse final: public kj::HttpService::ConnectResponse {
       kj::Maybe<uint64_t> expectedBodySize = kj::none) override {
     return newNullOutputStream();
   }
+};
+
+// A copy of `headers` keyed by `table`, which may not be the table `headers` were built with. A
+// `kj::HttpHeaderId` belongs to one table, and code on either side of a host channel may look a
+// header up by its id, which fails on headers keyed by another table.
+kj::HttpHeaders rekey(const kj::HttpHeaderTable& table, const kj::HttpHeaders& headers) {
+  kj::HttpHeaders rekeyed(table);
+  headers.forEach(
+      [&](kj::StringPtr name, kj::StringPtr value) { rekeyed.add(kj::str(name), kj::str(value)); });
+  return rekeyed;
+}
+
+const kj::HttpHeaderTable& hostHeaderTable(const WorkerFactory& factory) {
+  return KJ_REQUIRE_NONNULL(factory.getImpl().options->hostHeaderTable,
+      "the factory has no host header table to rekey headers into");
+}
+
+// A host's response, for a worker of the server: headers are rekeyed on the way out.
+class HostResponse final: public kj::HttpService::Response {
+ public:
+  HostResponse(kj::HttpService::Response& inner, const kj::HttpHeaderTable& table)
+      : inner(inner),
+        table(table) {}
+
+  kj::Own<kj::AsyncOutputStream> send(uint statusCode,
+      kj::StringPtr statusText,
+      const kj::HttpHeaders& headers,
+      kj::Maybe<uint64_t> expectedBodySize = kj::none) override {
+    return inner.send(statusCode, statusText, rekey(table, headers), expectedBodySize);
+  }
+
+  kj::Own<kj::WebSocket> acceptWebSocket(const kj::HttpHeaders& headers) override {
+    return inner.acceptWebSocket(rekey(table, headers));
+  }
+
+ private:
+  kj::HttpService::Response& inner;
+  const kj::HttpHeaderTable& table;
+};
+
+// A host's `connect()` response, for a worker of the server: headers are rekeyed on the way out.
+class HostConnectResponse final: public kj::HttpService::ConnectResponse {
+ public:
+  HostConnectResponse(kj::HttpService::ConnectResponse& inner, const kj::HttpHeaderTable& table)
+      : inner(inner),
+        table(table) {}
+
+  void accept(uint statusCode, kj::StringPtr statusText, const kj::HttpHeaders& headers) override {
+    inner.accept(statusCode, statusText, rekey(table, headers));
+  }
+
+  kj::Own<kj::AsyncOutputStream> reject(uint statusCode,
+      kj::StringPtr statusText,
+      const kj::HttpHeaders& headers,
+      kj::Maybe<uint64_t> expectedBodySize = kj::none) override {
+    return inner.reject(statusCode, statusText, rekey(table, headers), expectedBodySize);
+  }
+
+ private:
+  kj::HttpService::ConnectResponse& inner;
+  const kj::HttpHeaderTable& table;
 };
 
 // A Rust UDP flow as the DatagramChannel of a UdpConnectCustomEvent.
@@ -127,8 +228,31 @@ kj::Own<kj::HttpService::Response> new_rewriting_response(kj::HttpService::Respo
   return kj::heap<RewritingResponse>(inner, resolveEdits(table, edits));
 }
 
+kj::Own<kj::HttpService::Response> new_image_filter_response(kj::HttpService::Response& inner) {
+  return kj::heap<ImageFilterResponse>(inner);
+}
+
+kj::Promise<void> image_filter_finish(kj::HttpService::Response& response) {
+  return kj::downcast<ImageFilterResponse>(response).finish();
+}
+
 kj::Own<kj::HttpService::ConnectResponse> new_null_connect_response() {
   return kj::heap<NullConnectResponse>();
+}
+
+kj::Own<kj::HttpHeaders> host_request_headers(
+    const WorkerFactory& factory, const kj::HttpHeaders& headers) {
+  return kj::heap(rekey(factory_header_table(factory), headers));
+}
+
+kj::Own<kj::HttpService::Response> new_host_response(
+    const WorkerFactory& factory, kj::HttpService::Response& inner) {
+  return kj::heap<HostResponse>(inner, hostHeaderTable(factory));
+}
+
+kj::Own<kj::HttpService::ConnectResponse> new_host_connect_response(
+    const WorkerFactory& factory, kj::HttpService::ConnectResponse& inner) {
+  return kj::heap<HostConnectResponse>(inner, hostHeaderTable(factory));
 }
 
 kj::Own<kj::WebSocketErrorHandler> new_jsgify_websocket_errors() {

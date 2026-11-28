@@ -485,6 +485,37 @@ export const webCryptoModernAlgorithmsRequireCompatFlag = {
   },
 };
 
+export const chachaDerivedKeyRequiresCompatFlag = {
+  async test() {
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(32),
+      'HKDF',
+      false,
+      ['deriveKey']
+    );
+    const algorithm = {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(16),
+    };
+    for (const target of ['ChaCha20-Poly1305', { name: 'chacha20-poly1305' }]) {
+      for (const params of [
+        algorithm,
+        { ...algorithm, info: new Uint8Array() },
+      ]) {
+        await rejects(
+          crypto.subtle.deriveKey(params, baseKey, target, true, ['encrypt']),
+          {
+            name: 'NotSupportedError',
+            message: /Unrecognized derived key type/,
+          }
+        );
+      }
+    }
+  },
+};
+
 export const webCryptoSignAlgorithmIgnoresUnrelatedContext = {
   async test() {
     const keyPair = await crypto.subtle.generateKey(
@@ -557,5 +588,76 @@ export const symmetricKeySizeIgnoresModifiedAlgorithm = {
     strictEqual(key.algorithm.length, 1);
     strictEqual(keyObject.symmetricKeySize, size);
     strictEqual(KeyObject.from(key).symmetricKeySize, size);
+  },
+};
+
+export const ed25519JwkImportAlg = {
+  async test() {
+    const { publicKey, privateKey } = await crypto.subtle.generateKey(
+      'Ed25519',
+      true,
+      ['sign', 'verify']
+    );
+    const publicJwk = await crypto.subtle.exportKey('jwk', publicKey);
+    const privateJwk = await crypto.subtle.exportKey('jwk', privateKey);
+    const data = new TextEncoder().encode('hello');
+
+    for (const alg of ['Ed25519', 'EdDSA']) {
+      const priv = await crypto.subtle.importKey(
+        'jwk',
+        { ...privateJwk, alg },
+        'Ed25519',
+        true,
+        ['sign']
+      );
+      const pub = await crypto.subtle.importKey(
+        'jwk',
+        { ...publicJwk, alg },
+        'Ed25519',
+        true,
+        ['verify']
+      );
+      const signature = await crypto.subtle.sign('Ed25519', priv, data);
+      ok(await crypto.subtle.verify('Ed25519', pub, signature, data));
+    }
+
+    await rejects(
+      crypto.subtle.importKey(
+        'jwk',
+        { ...publicJwk, alg: 'ES256' },
+        'Ed25519',
+        true,
+        ['verify']
+      ),
+      { name: 'DataError' }
+    );
+  },
+};
+
+// Key operations reject an unregistered algorithm name with NotSupportedError.
+export const keyOperationAlgorithmNormalization = {
+  async test() {
+    const data = new Uint8Array([1, 2, 3]);
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(32),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign', 'verify']
+    );
+
+    const signature = await crypto.subtle.sign('hmac', key, data);
+    strictEqual(await crypto.subtle.verify('hMaC', key, signature, data), true);
+    await rejects(crypto.subtle.sign('FOO', key, data), {
+      name: 'NotSupportedError',
+    });
+    await rejects(
+      crypto.subtle.sign(
+        { name: 'AES-GCM', iv: new Uint8Array(12) },
+        key,
+        data
+      ),
+      { name: 'InvalidAccessError' }
+    );
   },
 };

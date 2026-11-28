@@ -28,6 +28,11 @@ interface AlarmEventInfo {
   readonly scheduledTime: Date;
 }
 
+interface OnHibernateEventInfo {
+  readonly type: "onHibernate";
+  readonly reason: "inactive" | "codeUpdated" | "system" | (string & {});
+}
+
 interface QueueEventInfo {
   readonly type: "queue";
   readonly queueName: string;
@@ -109,8 +114,8 @@ interface Onset {
   readonly scriptVersion?: ScriptVersion;
   readonly preview?: TracePreviewInfo;
   readonly info: FetchEventInfo | ConnectEventInfo | JsRpcEventInfo |
-                 ScheduledEventInfo | AlarmEventInfo | QueueEventInfo |
-                 EmailEventInfo | TraceEventInfo |
+                 ScheduledEventInfo | AlarmEventInfo | OnHibernateEventInfo |
+                 QueueEventInfo | EmailEventInfo | TraceEventInfo |
                  HibernatableWebSocketEventInfo | CustomEventInfo;
 }
 
@@ -149,6 +154,24 @@ type SpanUpdateInfo =
 interface SpanUpdate {
   readonly type: "spanUpdate";
   readonly info: SpanUpdateInfo;
+}
+
+/** A causal relationship to a span, including spans in another trace. */
+interface SpanLink {
+  readonly context: {
+    readonly traceId: string;
+    readonly spanId: string;
+    readonly traceFlags: number;
+  };
+  readonly attributes: readonly Attribute[];
+  /** Attributes dropped before this link was recorded. */
+  readonly droppedAttributesCount: number;
+}
+
+/** Links added to the receiver identified by the event's spanContext. */
+interface SpanLinks {
+  readonly type: "spanLinks";
+  readonly links: readonly SpanLink[];
 }
 
 interface DiagnosticChannelEvent {
@@ -202,7 +225,15 @@ interface Return {
 
 interface Attribute {
   readonly name: string;
-  readonly value: string | string[] | boolean | boolean[] | number | number[] | bigint | bigint[];
+  readonly value:
+    | string
+    | (string | null)[]
+    | boolean
+    | (boolean | null)[]
+    | number
+    | (number | null)[]
+    | bigint
+    | bigint[];
 }
 
 interface Attributes {
@@ -216,6 +247,7 @@ type EventType =
   | SpanOpen
   | SpanClose
   | SpanUpdate
+  | SpanLinks
   | DiagnosticChannelEvent
   | Exception
   | Log
@@ -263,9 +295,11 @@ type TailEventHandlerObject = {
   spanOpen?: TailEventHandler<SpanOpen>;
   spanClose?: TailEventHandler<SpanClose>;
   spanUpdate?: TailEventHandler<SpanUpdate>;
+  spanLinks?: TailEventHandler<SpanLinks>;
   diagnosticChannel?: TailEventHandler<DiagnosticChannelEvent>;
   exception?: TailEventHandler<Exception>;
   log?: TailEventHandler<Log>;
+  streamDiagEvent?: TailEventHandler<StreamDiagnostic>;
   return?: TailEventHandler<Return>;
   attributes?: TailEventHandler<Attributes>;
 };

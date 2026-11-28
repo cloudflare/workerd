@@ -5,8 +5,6 @@
 //! `Local<Value>` converts like C++ JSG's `v8::Local<v8::Value>`: any value passes through
 //! unchanged in both directions.
 
-use std::cell::RefCell;
-
 use jsg::FromJS;
 use jsg::ToJS;
 use jsg::v8;
@@ -15,7 +13,7 @@ use jsg_macros::jsg_resource;
 
 #[jsg_resource]
 struct Values {
-    stored: RefCell<Option<v8::TracedGlobal<v8::Value>>>,
+    stored: jsg::RefCell<Option<v8::TracedGlobal<v8::Value>>>,
 }
 
 #[jsg_resource]
@@ -32,7 +30,8 @@ impl Values {
 
     #[jsg_method]
     pub fn store<'s>(&self, lock: &mut jsg::Lock<'s>, value: v8::Local<'s, v8::Value>) {
-        *self.stored.borrow_mut() = Some(value.to_traced_global(lock));
+        let value = value.to_traced_global(lock);
+        *self.stored.borrow_mut(lock) = Some(value);
     }
 
     #[jsg_method]
@@ -49,9 +48,12 @@ impl Values {
 }
 
 fn install(lock: &mut jsg::Lock<'_>, ctx: &crate::EvalContext<'_>) {
-    let values = jsg::Rc::new(Values {
-        stored: RefCell::new(None),
-    })
+    let values = jsg::Rc::new(
+        lock,
+        Values {
+            stored: jsg::RefCell::new(None),
+        },
+    )
     .to_js(lock)
     .unwrap();
     ctx.set_global(lock, "values", values);
@@ -141,6 +143,51 @@ fn stored_value_round_trips_through_traced_global() {
             values.load() === stored
         ";
         assert!(ctx.eval::<bool>(lock, code).unwrap());
+        Ok(())
+    });
+}
+
+#[test]
+fn to_detail_string_describes_a_value_without_running_javascript() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let cases = [
+            ("new TypeError('bad')", "TypeError: bad"),
+            ("'text'", "text"),
+            ("42", "42"),
+            ("undefined", "undefined"),
+            (
+                "({ toString() { throw new Error('ran'); } })",
+                "[object Object]",
+            ),
+        ];
+        for (code, expected) in cases {
+            let value = ctx.eval_raw(lock, code).unwrap();
+            assert_eq!(value.to_detail_string(lock)?, expected, "{code}");
+        }
+        Ok(())
+    });
+}
+
+/// V8's `DOMException`, whose `name` and `message` are accessors, is described by the name and
+/// message it was created with, without calling accessors that shadow them.
+#[test]
+fn to_detail_string_describes_a_dom_exception_by_its_name_and_message() {
+    let _autogates = crate::set_autogates(&["v8-dom-exception"]);
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let cases = [
+            ("new DOMException('boom', 'AbortError')", "AbortError: boom"),
+            ("new DOMException('', 'AbortError')", "AbortError"),
+            ("new DOMException('boom', '')", "boom"),
+            (
+                "Object.defineProperty(new DOMException('boom', 'AbortError'), 'name', \
+                 { get() { throw new Error('ran'); } })",
+                "AbortError: boom",
+            ),
+        ];
+        for (code, expected) in cases {
+            let value = ctx.eval_raw(lock, code).unwrap();
+            assert_eq!(value.to_detail_string(lock)?, expected, "{code}");
+        }
         Ok(())
     });
 }

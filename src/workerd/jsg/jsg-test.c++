@@ -6,6 +6,8 @@
 
 #include <signal.h>
 
+#include <kj/thread.h>
+
 namespace workerd::jsg::test {
 namespace {
 
@@ -173,6 +175,7 @@ KJ_TEST("inheritance") {
 
 KJ_TEST("native dispatch rejects same-type shim substitution") {
   KJ_EXPECT_SIGNAL(SIGABRT, {
+    disableCoreDumps();
     InheritEvaluator e(v8System);
     e.expectEval("let target = new NumberBox(123);"
                  "let source = new NumberBox(456);"
@@ -184,6 +187,7 @@ KJ_TEST("native dispatch rejects same-type shim substitution") {
 
 KJ_TEST("native dispatch rejects inheritance-compatible shim substitution") {
   KJ_EXPECT_SIGNAL(SIGABRT, {
+    disableCoreDumps();
     InheritEvaluator e(v8System);
     e.expectEval("let target = new NumberBox(123);"
                  "let source = new ExtendedNumberBox(456, 'source');"
@@ -195,6 +199,7 @@ KJ_TEST("native dispatch rejects inheritance-compatible shim substitution") {
 
 KJ_TEST("ResetRoot rejects substituted shim ownership") {
   KJ_EXPECT_SIGNAL(SIGABRT, {
+    disableCoreDumps();
     InheritEvaluator e(v8System);
     e.expectEval(R"(
       let target = new NumberBox(123);
@@ -208,6 +213,7 @@ KJ_TEST("ResetRoot rejects substituted shim ownership") {
 
 KJ_TEST("native dispatch rejects stale handle after same-tag shim reuse") {
   KJ_EXPECT_SIGNAL(SIGABRT, {
+    disableCoreDumps();
     InheritEvaluator e(v8System);
     e.expectEval(R"(
       const target = new NumberBox(123);
@@ -623,6 +629,116 @@ KJ_TEST("External memory adjustment - defered") {
   KJ_ASSERT(target->getPendingMemoryUpdateForTest() == 400);
 }
 
+KJ_TEST("External memory adjustment - decrease under the lock of a pending increase") {
+  // An adjustment made on another thread while this one holds the lock is pending until the next
+  // lock. Releasing it under this lock must not make V8's total fall below zero, which V8 checks
+  // and aborts on. 1 GiB is far more than a fresh isolate reports, so V8 would see the fall.
+  constexpr size_t AMOUNT = static_cast<size_t>(1) << 30;
+  IsolateUuidIsolate isolate(v8System, kj::heap<IsolateObserver>());
+  isolate.runInLockScope([&](IsolateUuidIsolate::Lock& lock) {
+    auto target = lock.getExternalMemoryTarget();
+    auto makePending = [&]() {
+      kj::Maybe<ExternalMemoryAdjustment> result;
+      {
+        kj::Thread thread([&]() { result = target->getAdjustment(AMOUNT); });
+      }
+      KJ_ASSERT(target->getPendingMemoryUpdateForTest() == AMOUNT);
+      return KJ_ASSERT_NONNULL(kj::mv(result));
+    };
+
+    // Destroyed.
+    { auto adjustment = makePending(); }
+    KJ_ASSERT(target->getPendingMemoryUpdateForTest() == 0);
+
+    // Lowered with adjust().
+    {
+      auto adjustment = makePending();
+      adjustment.adjust(-static_cast<ssize_t>(AMOUNT));
+      KJ_ASSERT(target->getPendingMemoryUpdateForTest() == 0);
+    }
+
+    // Lowered with adjustNow().
+    {
+      auto adjustment = makePending();
+      adjustment.adjustNow(lock, -static_cast<ssize_t>(AMOUNT));
+      KJ_ASSERT(target->getPendingMemoryUpdateForTest() == 0);
+    }
+
+    // A pending total larger than the decrease stays pending, net of it: V8 gets no rise from a
+    // decrease, which often runs in a destructor or a GC finalizer.
+    {
+      auto big = makePending();
+      kj::Maybe<ExternalMemoryAdjustment> small;
+      {
+        kj::Thread thread([&]() { small = target->getAdjustment(100); });
+      }
+      KJ_ASSERT(target->getPendingMemoryUpdateForTest() == AMOUNT + 100);
+      small = kj::none;
+      KJ_ASSERT(target->getPendingMemoryUpdateForTest() == AMOUNT);
+    }
+    KJ_ASSERT(target->getPendingMemoryUpdateForTest() == 0);
+
+    // A pending decrease stays pending: V8's total stays zero or more without it.
+    {
+      auto lowered = target->getAdjustment(200);
+      kj::Maybe<ExternalMemoryAdjustment> released = target->getAdjustment(300);
+      {
+        kj::Thread thread([&]() { released = kj::none; });
+      }
+      KJ_ASSERT(target->getPendingMemoryUpdateForTest() == -300);
+      lowered.adjust(-200);
+      KJ_ASSERT(target->getPendingMemoryUpdateForTest() == -300);
+    }
+  });
+}
+
+KJ_TEST("External memory adjustment - adjustNow() of a destroyed isolate's adjustment") {
+  // The adjustment counts against an isolate that is gone, so adjustNow() under another
+  // isolate's lock must not report it to that isolate: V8 would see 1 GiB leave a total that
+  // never held it, and abort.
+  constexpr size_t AMOUNT = static_cast<size_t>(1) << 30;
+  kj::Arc<const ExternalMemoryTarget> target;
+  {
+    IsolateUuidIsolate gone(v8System, kj::heap<IsolateObserver>());
+    target = gone.runInLockScope(
+        [&](IsolateUuidIsolate::Lock& lock) { return lock.getExternalMemoryTarget(); });
+  }
+  KJ_ASSERT(!target->isIsolateAlive());
+  auto adjustment = target->getAdjustment(AMOUNT);
+
+  IsolateUuidIsolate isolate(v8System, kj::heap<IsolateObserver>());
+  isolate.runInLockScope([&](IsolateUuidIsolate::Lock& lock) {
+    adjustment.adjustNow(lock, -static_cast<ssize_t>(AMOUNT));
+    KJ_ASSERT(adjustment.getAmount() == 0);
+    KJ_ASSERT(target->getPendingMemoryUpdateForTest() == 0);
+  });
+}
+
+KJ_TEST("External memory adjustment - adjustNow() of a live isolate's adjustment under another's") {
+  // The adjustment counts against `owner`, so adjustNow() under `other`'s lock leaves the change
+  // pending for `owner`'s next lock instead of reporting it to `other`.
+  IsolateUuidIsolate owner(v8System, kj::heap<IsolateObserver>());
+  IsolateUuidIsolate other(v8System, kj::heap<IsolateObserver>());
+  kj::Arc<const ExternalMemoryTarget> target;
+  kj::Maybe<ExternalMemoryAdjustment> maybeAdjustment;
+  owner.runInLockScope([&](IsolateUuidIsolate::Lock& lock) {
+    target = lock.getExternalMemoryTarget();
+    maybeAdjustment = target->getAdjustment(1000);
+    KJ_ASSERT(target->getPendingMemoryUpdateForTest() == 0);
+  });
+  auto& adjustment = KJ_ASSERT_NONNULL(maybeAdjustment);
+
+  other.runInLockScope([&](IsolateUuidIsolate::Lock& lock) {
+    adjustment.adjustNow(lock, -1000);
+    KJ_ASSERT(adjustment.getAmount() == 0);
+    KJ_ASSERT(target->getPendingMemoryUpdateForTest() == -1000);
+  });
+
+  owner.runInLockScope([&](IsolateUuidIsolate::Lock& lock) {
+    KJ_ASSERT(target->getPendingMemoryUpdateForTest() == 0);
+  });
+}
+
 KJ_TEST("strong jsg::Data destroyed after isolate teardown") {
   // A strong jsg::Data (here a JsRef) can outlive its isolate when it is owned by an async task
   // that is torn down after the isolate is gone -- e.g. the WebSocket adapter's `error` JsRef held
@@ -640,6 +756,52 @@ KJ_TEST("strong jsg::Data destroyed after isolate teardown") {
   }
 
   // The isolate is now destroyed. Destroying the JsRef must not touch the dead isolate.
+  stored = kj::none;
+}
+
+// Calls `func` within a context of a ProtoIsolate that is destroyed when it returns.
+void runInShortLivedIsolate(kj::FunctionParam<void(ProtoIsolate::Lock&, Lock&)> func) {
+  ProtoIsolate isolate(v8System, kj::heap<IsolateObserver>());
+  isolate.runInLockScope([&](ProtoIsolate::Lock& lock) {
+    JSG_WITHIN_CONTEXT_SCOPE(lock, lock.newContext<ProtoContext>().getHandle(lock.v8Isolate),
+        [&](Lock& js) { func(lock, js); });
+  });
+}
+
+// Like a jsg::Data, a Ref<T> can outlive its isolate, and so can the Wrappable it points to. Once
+// the isolate is gone, destroying them must not touch it, whether or not the Wrappable ever had
+// a wrapper.
+
+KJ_TEST("Ref<T> to a child without a wrapper destroyed after isolate teardown") {
+  kj::Maybe<Ref<NumberBox>> stored;
+  runInShortLivedIsolate([&](ProtoIsolate::Lock& lock, Lock& js) {
+    auto parent = js.alloc<BoxBox>(js.alloc<NumberBox>(1));
+    // Wrapping the parent visits the child, which has no wrapper of its own.
+    lock.getTypeHandler<Ref<BoxBox>>().wrap(js, parent.addRef());
+    stored = parent->inner.addRef();
+  });
+  stored = kj::none;
+}
+
+KJ_TEST("Ref<T> to a wrapped parent destroyed after isolate teardown") {
+  kj::Maybe<Ref<BoxBox>> stored;
+  runInShortLivedIsolate([&](ProtoIsolate::Lock& lock, Lock& js) {
+    auto parent = js.alloc<BoxBox>(js.alloc<NumberBox>(1));
+    lock.getTypeHandler<Ref<BoxBox>>().wrap(js, parent.addRef());
+    stored = kj::mv(parent);
+  });
+  // Destroys the child too.
+  stored = kj::none;
+}
+
+KJ_TEST("Ref<T> whose wrapper was detached destroyed after isolate teardown") {
+  kj::Maybe<Ref<NumberBox>> stored;
+  runInShortLivedIsolate([&](ProtoIsolate::Lock& lock, Lock& js) {
+    auto box = js.alloc<NumberBox>(1);
+    auto wrapper = lock.getTypeHandler<Ref<NumberBox>>().wrap(js, box.addRef());
+    detachWrapperForTest(js.v8Isolate, wrapper.As<v8::Object>());
+    stored = kj::mv(box);
+  });
   stored = kj::none;
 }
 

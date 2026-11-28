@@ -21,9 +21,7 @@
 #include <workerd/io/trace.h>
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/jsg.h>
-#include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/ser.h>
-#include <workerd/jsg/url.h>
 
 #include <capnp/message.h>
 
@@ -128,6 +126,25 @@ class RpcSerializerExternalHandler final: public jsg::Serializer::ExternalHandle
     return kj::mv(stubDisposers);
   }
 
+  // Returns a capability to write into an external whose channel token isn't available yet. When
+  // `token` resolves, the token is pushed to the recipient's ExternalPusher and the capability
+  // resolves to the result. If `token` rejects, for example because the channel's owner refused
+  // to let the channel be transferred, the capability breaks with the same error, so the
+  // recipient sees the owner's error rather than a generic one. The capability owns the push, so
+  // it continues for as long as the recipient holds the capability, even if the sending request
+  // ends first. The push is also tracked as a pending external, see releasePendingExternals().
+  rpc::JsValue::ExternalPusher::DelayedChannelToken::Client pushDelayedChannelToken(
+      kj::Promise<kj::Array<byte>> token);
+
+  // Each promise resolves once an external that is completed after the message is sent, such as a
+  // delayed channel token, has been delivered, and rejects with the reason it could not be. The
+  // caller must keep them running until they settle, and should report their failure to whoever
+  // sent the value, because the recipient can't use the external. Dropping them cancels the
+  // deliveries.
+  kj::Array<kj::Promise<void>> releasePendingExternals() {
+    return pendingExternals.releaseAsArray();
+  }
+
   // We serialize functions by turning them into RPC stubs.
   void serializeFunction(
       jsg::Lock& js, jsg::Serializer& serializer, v8::Local<v8::Function> func) override;
@@ -151,6 +168,7 @@ class RpcSerializerExternalHandler final: public jsg::Serializer::ExternalHandle
 
   kj::Vector<BuilderCallback> externals;
   kj::Vector<kj::Own<void>> stubDisposers;
+  kj::Vector<kj::Promise<void>> pendingExternals;
   Replayability replayability = Replayability::REPLAYABLE;
 };
 
@@ -223,25 +241,19 @@ class RpcDeserializerExternalHandler final: public jsg::Deserializer::ExternalHa
   // functions claim them (JS-free) via the claimPrebuilt*() methods below as the graph read
   // reaches them.
   //
-  // Must be called before the value is deserialized, at most once. Gated on the
-  // rpc-externals-hydration autogate: when the gate is off, the claims all return kj::none
-  // and deserialization constructs legacy streams in place exactly as it did before the gate
-  // existed. The typescript_implemented_streams flag REQUIRES the gate (TypeScript stream
-  // construction cannot happen during the graph read), so with the gate off, stream-bearing
-  // values arriving at a TypeScript-streams isolate are rejected here with a configuration
-  // error rather than half-supported.
+  // Must be called before the value is deserialized, at most once, whenever the value has any
+  // externals.
   void prepare(jsg::Lock& js, IoContext& ioctx);
 
   // Claim the prebuilt object for the next external, advancing past it (and, for sockets, past
-  // the stream externals the socket subsumes). Returns kj::none if prepare() did not run (the
-  // autogate is off); the caller then falls back to constructing in place. If prepare() ran but
-  // the next external is not of the claimed type, the message is malformed (the V8 tag stream
-  // disagrees with the external table) and this throws. The socket slot holds the WRAPPED
-  // socket (Socket is incomplete here); Socket::deserialize() unwraps it through its
-  // TypeHandler, which reads internal fields only -- no JS.
-  kj::Maybe<JsReadableStream> claimPrebuiltReadable();
-  kj::Maybe<JsWritableStream> claimPrebuiltWritable();
-  kj::Maybe<jsg::JsRef<jsg::JsObject>> claimPrebuiltSocket();
+  // the stream externals the socket subsumes). If prepare() did not run or the next external is
+  // not of the claimed type, the message is malformed (the V8 tag stream disagrees with the
+  // external table) and this throws. The socket slot holds the WRAPPED socket (Socket is
+  // incomplete here); Socket::deserialize() unwraps it through its TypeHandler, which reads
+  // internal fields only -- no JS.
+  JsReadableStream claimPrebuiltReadable();
+  JsWritableStream claimPrebuiltWritable();
+  jsg::JsRef<jsg::JsObject> claimPrebuiltSocket();
 
   // All stubs deserialized as part of a particular parameter or result set are placed in a
   // common disposal group so that they can be disposed together.
@@ -269,7 +281,7 @@ class RpcDeserializerExternalHandler final: public jsg::Deserializer::ExternalHa
   bool prepared = false;
 
   template <typename T>
-  kj::Maybe<T> claimPrebuilt();
+  T claimPrebuilt();
 
   RpcStubDisposalGroup& disposalGroup;
   kj::Maybe<TraceContextParent> originatingCall;
@@ -397,7 +409,8 @@ class JsRpcPromise: public JsRpcClientProvider {
       kj::Maybe<TraceContextParent> originatingCall,
       kj::Maybe<ActorCallTargetRetryable> actorTargetRetryability,
       kj::Maybe<IoOwn<JsRpcReplayMemoryTracker>> replayMemoryTracker,
-      kj::Maybe<IoOwn<JsRpcCallAttemptObserver>> attemptObserver);
+      kj::Maybe<IoOwn<JsRpcCallAttemptObserver>> attemptObserver,
+      kj::Maybe<IoOwn<kj::Canceler>> callCanceler);
   ~JsRpcPromise() noexcept(false);
 
   void resolve(jsg::Lock& js, jsg::JsValue result);
@@ -460,6 +473,11 @@ class JsRpcPromise: public JsRpcClientProvider {
 
   struct Pending {
     PendingPipeline pipeline;
+
+    // Cancels the call when the promise is disposed. Present only with the
+    // `rpc_dispose_cancels_call` compatibility flag. The call holds its own reference, so
+    // collecting this promise doesn't cancel the call.
+    kj::Maybe<IoOwn<kj::Canceler>> callCanceler;
   };
   struct Resolved {
     jsg::Value result;

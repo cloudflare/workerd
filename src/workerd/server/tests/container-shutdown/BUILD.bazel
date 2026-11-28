@@ -1,6 +1,13 @@
-load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("//:build/wd_js_test.bzl", "wd_js_test")
+load("//images/container-client-test:images.bzl", "CONTAINER_TEST_IMAGES")
 
-js_test(
+_TAGS = [
+    "js-test",
+    "requires-container-engine",
+    "requires-network",  # Accesses unix:///var/run/docker.sock
+]
+
+wd_js_test(
     name = "container-shutdown-test",
     size = "enormous",
     data = [
@@ -8,16 +15,11 @@ js_test(
         ":worker.mjs",
         "//src/workerd/server:workerd",
         "//src/workerd/server/tests:server-harness_js_lib",
-    ],
+    ] + CONTAINER_TEST_IMAGES,
     entry_point = "test.mjs",
     env = {
         "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
         "WORKERD_CONFIG": "$(rootpath :config.capnp)",
     },
-    tags = [
-        "js-test",
-        "no-remote-exec",
-        "requires-container-engine",
-        "requires-network",  # Accesses unix:///var/run/docker.sock
-    ],
+    tags = _TAGS,
 )

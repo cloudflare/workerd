@@ -24,6 +24,8 @@
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 import * as fssync from 'node-internal:internal_fs_sync';
 import { default as cffs } from 'cloudflare-internal:filesystem';
+import { getPathFromURLPosix } from 'node-internal:internal_url';
+import { isStdioFd, writeStdio } from 'node-internal:internal_fs_stdio';
 import type {
   FStatOptions,
   MkdirTempSyncOptions,
@@ -75,6 +77,10 @@ import {
 } from 'node-internal:internal_errors';
 import { type Dir, Dirent } from 'node-internal:internal_fs';
 import { Buffer } from 'node-internal:internal_buffer';
+import {
+  setCustomPromisified,
+  setCustomPromisifyArgs,
+} from 'node-internal:internal_utils';
 import { isArrayBufferView } from 'node-internal:internal_types';
 import {
   parseFileMode,
@@ -181,6 +187,15 @@ export function exists(path: FilePath, callback: ExistsCallback): void {
   });
 }
 
+setCustomPromisified(exists, function exists(path: FilePath): Promise<boolean> {
+  return Promise.resolve().then(() => fssync.existsSync(path));
+});
+
+setCustomPromisifyArgs(read, ['bytesRead', 'buffer']);
+setCustomPromisifyArgs(readv, ['bytesRead', 'buffers']);
+setCustomPromisifyArgs(write, ['bytesWritten', 'buffer']);
+setCustomPromisifyArgs(writev, ['bytesWritten', 'buffer']);
+
 export function appendFile(
   path: number | FilePath,
   data: string | ArrayBufferView,
@@ -210,7 +225,9 @@ export function chmod(
   const { pathOrFd } = validateChmodArgs(path, mode);
   callWithErrorOnlyCallback(() => {
     if (cffs.stat(pathOrFd as URL, { followSymlinks: true }) == null) {
-      throw new ERR_ENOENT((pathOrFd as URL).pathname, { syscall: 'chmod' });
+      throw new ERR_ENOENT(getPathFromURLPosix(pathOrFd as URL), {
+        syscall: 'chmod',
+      });
     }
   }, callback);
 }
@@ -224,7 +241,9 @@ export function chown(
   const { pathOrFd } = validateChownArgs(path, uid, gid);
   callWithErrorOnlyCallback(() => {
     if (cffs.stat(pathOrFd as URL, { followSymlinks: true }) == null) {
-      throw new ERR_ENOENT((path as URL).pathname, { syscall: 'chown' });
+      throw new ERR_ENOENT(getPathFromURLPosix(pathOrFd as URL), {
+        syscall: 'chown',
+      });
     }
   }, callback);
 }
@@ -267,7 +286,8 @@ export function copyFile(
   if (mode & COPYFILE_EXCL && fssync.existsSync(dest)) {
     throw new ERR_EEXIST({
       syscall: 'copyFile',
-      path: normalizedDest.pathname,
+      path: getPathFromURLPosix(normalizedSrc),
+      dest: getPathFromURLPosix(normalizedDest),
     });
   }
 
@@ -339,11 +359,10 @@ export function cp(
   // it here just to use it so the compiler doesn't complain.
   validateBoolean(exclusive, '');
 
-  // We're not current implementing verbatimSymlinks in any meaningful way.
-  // Our symlinks are always fully qualfied. That is, they always point to
-  // an absolute path and never to a relative path, so there is no distinction
-  // between verbatimSymlinks and non-verbatimSymlinks. We validate the option
-  // value above but otherwise we ignore it.
+  // We're not currently implementing verbatimSymlinks. A copied symlink
+  // always points at the source link's absolute target, as Node.js does
+  // without verbatimSymlinks. We validate the option value above but
+  // otherwise we ignore it.
 
   src = normalizePath(src);
   dest = normalizePath(dest);
@@ -458,7 +477,9 @@ export function lchmod(
   const { pathOrFd } = validateChmodArgs(path, mode);
   callWithErrorOnlyCallback(() => {
     if (cffs.stat(pathOrFd as URL, { followSymlinks: false }) == null) {
-      throw new ERR_ENOENT((pathOrFd as URL).pathname, { syscall: 'lchmod' });
+      throw new ERR_ENOENT(getPathFromURLPosix(pathOrFd as URL), {
+        syscall: 'lchmod',
+      });
     }
   }, callback);
 }
@@ -472,7 +493,9 @@ export function lchown(
   const { pathOrFd } = validateChownArgs(path, uid, gid);
   callWithErrorOnlyCallback(() => {
     if (cffs.stat(pathOrFd as URL, { followSymlinks: false }) == null) {
-      throw new ERR_ENOENT((path as URL).pathname, { syscall: 'lchown' });
+      throw new ERR_ENOENT(getPathFromURLPosix(pathOrFd as URL), {
+        syscall: 'lchown',
+      });
     }
   }, callback);
 }
@@ -1196,13 +1219,14 @@ export function symlink(
   } else {
     type = typeOrCallback;
   }
-  const normalizedTarget = normalizePath(target);
-  const normalizedPath = normalizePath(path);
+  // Validate synchronously, but hand symlinkSync the target as written.
+  normalizePath(target);
+  normalizePath(path);
   if (type != null) {
     validateOneOf(type, 'type', ['dir', 'file', 'junction', null]);
   }
   callWithErrorOnlyCallback(() => {
-    fssync.symlinkSync(normalizedTarget, normalizedPath, type);
+    fssync.symlinkSync(target, path, type);
   }, callback);
 }
 
@@ -1347,7 +1371,10 @@ export function writeFile(
   } = validateWriteFileArgs(path, data, options);
 
   callWithSingleArgCallback<number>(
-    () => cffs.writeAll(validatedPath, validatedData, { append, exclusive }),
+    () =>
+      isStdioFd(validatedPath)
+        ? writeStdio(validatedPath, [validatedData])
+        : cffs.writeAll(validatedPath, validatedData, { append, exclusive }),
     callback
   );
 }

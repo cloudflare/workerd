@@ -338,7 +338,7 @@ class CryptoKey: public jsg::Object {
   bool verifyX509Private(const X509* x509) const;
 
  private:
-  kj::Own<Impl> impl;
+  jsg::TracedOwn<Impl> impl;
   kj::Maybe<jsg::MemoizedIdentity<AlgorithmVariant>> algorithmProperty;
   kj::Maybe<jsg::JsRef<jsg::JsValue>> usagesProperty;
 
@@ -357,8 +357,11 @@ struct CryptoKeyPair {
   JSG_STRUCT(publicKey, privateKey);
 };
 
-class SubtleCrypto: public jsg::Object {
+class SubtleCrypto final: public jsg::Object {
  public:
+  // Stateless object, safe to recreate for a worker started from a snapshot.
+  static constexpr bool jsgSnapshotStateless = true;
+
   // Algorithm dictionaries
   //
   // Every method of SubtleCrypto except `exportKey()` takes an `algorithm` parameter, usually as the
@@ -375,6 +378,21 @@ class SubtleCrypto: public jsg::Object {
     JSG_STRUCT(name);
   };
 
+  struct CShakeParams {
+    jsg::Optional<jsg::JsRef<jsg::JsBufferSource>> customization;
+    jsg::Optional<jsg::JsRef<jsg::JsBufferSource>> functionName;
+    double outputLength;
+
+    JSG_STRUCT(customization, functionName, outputLength);
+  };
+
+  struct TurboShakeParams {
+    jsg::Optional<double> domainSeparation;
+    double outputLength;
+
+    JSG_STRUCT(domainSeparation, outputLength);
+  };
+
   // Type of the `algorithm` parameter passed to `encrypt()` and `decrypt()`. Different
   // algorithms call for different fields.
   struct EncryptAlgorithm {
@@ -387,17 +405,14 @@ class SubtleCrypto: public jsg::Object {
     // The additional authentication data to include.
     jsg::Optional<jsg::JsRef<jsg::JsBufferSource>> additionalData;
 
-    // The desired length of the authentication tag. May be 0 - 128.
-    // Note: the spec specifies this as a Web IDL byte (== signed char in C++), not an int, but JS
-    //   has no such 8-bit integer animal.
-    jsg::Optional<int> tagLength;
+    // The desired length of the authentication tag, validated by the selected algorithm.
+    jsg::Optional<double> tagLength;
 
     // The initial value of the counter block for AES-CTR.
     // https://www.w3.org/TR/WebCryptoAPI/#aes-ctr-params
     jsg::Optional<jsg::JsRef<jsg::JsBufferSource>> counter;
 
     // The length, in bits, of the rightmost part of the counter block that is incremented.
-    // See above why we use int instead of int8_t.
     // https://www.w3.org/TR/WebCryptoAPI/#aes-ctr-params
     jsg::Optional<int> length;
 
@@ -576,7 +591,11 @@ class SubtleCrypto: public jsg::Object {
       jsg::JsBufferSource data);
 
   jsg::Promise<jsg::JsRef<jsg::JsArrayBuffer>> digest(
-      jsg::Lock& js, kj::OneOf<kj::String, HashAlgorithm> algorithm, jsg::JsBufferSource data);
+      const v8::FunctionCallbackInfo<v8::Value>& args,
+      kj::OneOf<kj::String, HashAlgorithm> algorithm,
+      jsg::JsBufferSource data,
+      const jsg::TypeHandler<CShakeParams>& cshakeParamsHandler,
+      const jsg::TypeHandler<TurboShakeParams>& turboShakeParamsHandler);
 
   jsg::Promise<kj::OneOf<jsg::Ref<CryptoKey>, CryptoKeyPair>> generateKey(jsg::Lock& js,
       kj::OneOf<kj::String, GenerateKeyAlgorithm> algorithm,
@@ -593,11 +612,12 @@ class SubtleCrypto: public jsg::Object {
       kj::OneOf<kj::String, DeriveKeyAlgorithm> algorithm,
       const CryptoKey& baseKey,
       // The operation needs to be able to take both undefined and null
-      // and handle them equivalently... if we just used jsg::Optional<int>
-      // here, null would be coerced to 0. If we just used kj::Maybe<int>
+      // and handle them equivalently... if we just used jsg::Optional<uint32_t>
+      // here, null would be coerced to 0. If we just used kj::Maybe<uint32_t>
       // here, undefined would be an error. So we need to use an optional
-      // maybe int in order to treat undefined and null as being equivalent.
-      jsg::Optional<kj::Maybe<int>> length);
+      // maybe uint32_t in order to treat undefined and null as being equivalent.
+      // uint32_t unwraps with [EnforceRange], as the spec's unsigned long length requires.
+      jsg::Optional<kj::Maybe<uint32_t>> length);
 
   jsg::Promise<jsg::Ref<CryptoKey>> importKey(jsg::Lock& js,
       kj::String format,
@@ -662,7 +682,7 @@ class SubtleCrypto: public jsg::Object {
   jsg::Promise<jsg::Ref<CryptoKey>> decapsulateKey(jsg::Lock& js,
       kj::OneOf<kj::String, ImportKeyAlgorithm> decapsulationAlgorithm,
       const CryptoKey& decapsulationKey,
-      kj::Array<const kj::byte> ciphertext,
+      jsg::JsBufferSource ciphertext,
       kj::OneOf<kj::String, ImportKeyAlgorithm> sharedKeyAlgorithm,
       bool extractable,
       kj::Array<kj::String> keyUsages);
@@ -670,7 +690,7 @@ class SubtleCrypto: public jsg::Object {
   jsg::Promise<jsg::JsRef<jsg::JsArrayBuffer>> decapsulateBits(jsg::Lock& js,
       kj::OneOf<kj::String, ImportKeyAlgorithm> decapsulationAlgorithm,
       const CryptoKey& decapsulationKey,
-      kj::Array<const kj::byte> ciphertext);
+      jsg::JsBufferSource ciphertext);
 
   jsg::Promise<jsg::Ref<CryptoKey>> getPublicKey(
       jsg::Lock& js, const CryptoKey& key, kj::Array<kj::String> keyUsages);
@@ -682,6 +702,8 @@ class SubtleCrypto: public jsg::Object {
       const jsg::TypeHandler<kj::OneOf<kj::String, EncryptAlgorithm>>& encryptAlgorithmHandler,
       const jsg::TypeHandler<kj::OneOf<kj::String, SignAlgorithm>>& signAlgorithmHandler,
       const jsg::TypeHandler<kj::OneOf<kj::String, HashAlgorithm>>& digestAlgorithmHandler,
+      const jsg::TypeHandler<CShakeParams>& cshakeParamsHandler,
+      const jsg::TypeHandler<TurboShakeParams>& turboShakeParamsHandler,
       const jsg::TypeHandler<kj::OneOf<kj::String, GenerateKeyAlgorithm>>&
           generateKeyAlgorithmHandler,
       const jsg::TypeHandler<kj::OneOf<kj::String, DeriveKeyAlgorithm>>& deriveKeyAlgorithmHandler,
@@ -714,12 +736,23 @@ class SubtleCrypto: public jsg::Object {
     JSG_METHOD(timingSafeEqual);
 
     if (flags.getWebCryptoModernAlgorithms()) {
+      JSG_TS_DEFINE(
+        interface SubtleCryptoCShakeParams extends SubtleCryptoHashAlgorithm {
+          outputLength: number;
+          functionName?: ArrayBuffer | ArrayBufferView;
+          customization?: ArrayBuffer | ArrayBufferView;
+        }
+        interface SubtleCryptoTurboShakeParams extends SubtleCryptoHashAlgorithm {
+          outputLength: number;
+          domainSeparation?: number;
+        }
+      );
       JSG_TS_OVERRIDE({
         static supports(operation: string,
-                        algorithm: string | SubtleCryptoGenerateKeyAlgorithm | SubtleCryptoImportKeyAlgorithm | SubtleCryptoDeriveKeyAlgorithm | SubtleCryptoHashAlgorithm | SubtleCryptoEncryptAlgorithm | SubtleCryptoSignAlgorithm,
+                        algorithm: string | SubtleCryptoGenerateKeyAlgorithm | SubtleCryptoImportKeyAlgorithm | SubtleCryptoDeriveKeyAlgorithm | SubtleCryptoHashAlgorithm | SubtleCryptoCShakeParams | SubtleCryptoTurboShakeParams | SubtleCryptoEncryptAlgorithm | SubtleCryptoSignAlgorithm,
                         length?: number | null): boolean;
         static supports(operation: string,
-                        algorithm: string | SubtleCryptoGenerateKeyAlgorithm | SubtleCryptoImportKeyAlgorithm | SubtleCryptoDeriveKeyAlgorithm | SubtleCryptoHashAlgorithm | SubtleCryptoEncryptAlgorithm | SubtleCryptoSignAlgorithm,
+                        algorithm: string | SubtleCryptoGenerateKeyAlgorithm | SubtleCryptoImportKeyAlgorithm | SubtleCryptoDeriveKeyAlgorithm | SubtleCryptoHashAlgorithm | SubtleCryptoCShakeParams | SubtleCryptoTurboShakeParams | SubtleCryptoEncryptAlgorithm | SubtleCryptoSignAlgorithm,
                         additionalAlgorithm: string | SubtleCryptoImportKeyAlgorithm): boolean;
         wrapKey(format: string,
                 key: CryptoKey,
@@ -730,7 +763,7 @@ class SubtleCrypto: public jsg::Object {
                    baseKey : CryptoKey,
                    length? : number | null)
                    : Promise<ArrayBuffer>;
-        digest(algorithm: string | SubtleCryptoHashAlgorithm,
+        digest(algorithm: string | SubtleCryptoHashAlgorithm | SubtleCryptoCShakeParams | SubtleCryptoTurboShakeParams,
                data: ArrayBuffer | ArrayBufferView)
             : Promise<ArrayBuffer>;
         sign(algorithm: string | SubtleCryptoSignAlgorithm,
@@ -1000,9 +1033,25 @@ class DigestStream: public WritableStream {
 
 // Implements the Crypto interface as prescribed by:
 // https://www.w3.org/TR/WebCryptoAPI/#crypto-interface
-class Crypto: public jsg::Object {
+class Crypto final: public jsg::Object {
  public:
   Crypto(jsg::Lock& js): subtle(js.alloc<SubtleCrypto>()) {}
+
+  // Both Crypto and SubtleCrypto are stateless, so a worker started from a snapshot gets a fresh
+  // pair from the constructor above. If the zygote's `subtle` had a wrapper, the restored Crypto
+  // then takes the restored SubtleCrypto behind it (snapshotRelink()), so that `crypto.subtle` is
+  // still the object the top level saw.
+  static constexpr bool jsgSnapshotStateless = true;
+
+  kj::Array<const jsg::Wrappable*> snapshotReferences() const override {
+    return kj::arr(snapshotReferenceTo(*subtle));
+  }
+
+  void snapshotRelink(kj::ArrayPtr<jsg::Wrappable* const> restored) override {
+    KJ_IF_SOME(restoredSubtle, snapshotRelinkedRef<SubtleCrypto>(restored[0])) {
+      subtle = kj::mv(restoredSubtle);
+    }
+  }
 
   jsg::JsArrayBufferView getRandomValues(jsg::JsArrayBufferView buffer);
 
@@ -1056,6 +1105,7 @@ class Crypto: public jsg::Object {
       api::SubtleCrypto::EncapsulatedBits, api::SubtleCrypto::EncapsulatedKey,                     \
       api::SubtleCrypto::DeriveKeyAlgorithm, api::SubtleCrypto::EncryptAlgorithm,                  \
       api::SubtleCrypto::GenerateKeyAlgorithm, api::SubtleCrypto::HashAlgorithm,                   \
+      api::SubtleCrypto::CShakeParams, api::SubtleCrypto::TurboShakeParams,                        \
       api::SubtleCrypto::ImportKeyAlgorithm, api::SubtleCrypto::SignAlgorithm,                     \
       api::CryptoKey::KeyAlgorithm, api::CryptoKey::AesKeyAlgorithm,                               \
       api::CryptoKey::HmacKeyAlgorithm, api::CryptoKey::RsaKeyAlgorithm,                           \

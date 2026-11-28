@@ -6,6 +6,7 @@
 
 #include "jsvalue.h"
 #include "ser.h"
+#include "setup.h"
 
 #include <workerd/jsg/memory.h>
 
@@ -14,6 +15,18 @@
 #include <map>
 
 namespace workerd::jsg {
+
+namespace {
+// The own property `name` of `object`, which the deserializer made, or undefined. A deserializer
+// can't get() it: that would look a missing property up the prototype chain, which can run
+// JavaScript, and none can run while V8 reads a value.
+JsValue getOwnWhileReading(Lock& js, JsObject object, kj::StringPtr name) {
+  v8::Local<v8::Object> handle = object;
+  v8::Local<v8::String> key = js.strIntern(name);
+  if (!check(handle->HasRealNamedProperty(js.v8Context(), key))) return js.undefined();
+  return JsValue(check(handle->GetRealNamedProperty(js.v8Context(), key)));
+}
+}  // namespace
 
 Ref<DOMException> DOMException::constructor(const v8::FunctionCallbackInfo<v8::Value>& args,
     Optional<kj::String> message,
@@ -80,14 +93,18 @@ void DOMException::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
   }
 }
 
-jsg::Ref<DOMException> DOMException::deserialize(
-    jsg::Lock& js, uint tag, jsg::Deserializer& deserializer) {
+JsObject DOMException::deserialize(jsg::Lock& js, uint tag, jsg::Deserializer& deserializer) {
+  // Without preserveStackInErrors, the received stack is dropped and the local stack is used.
+  auto keptStack = [&](kj::String stack) -> kj::Maybe<kj::String> {
+    if (!deserializer.getPreserveStackInErrors()) return kj::none;
+    return kj::mv(stack);
+  };
   switch (tag) {
     case SERIALIZATION_TAG_V2: {
       kj::String name = deserializer.readLengthDelimitedString();
       kj::String message = deserializer.readLengthDelimitedString();
       kj::String stack = deserializer.readLengthDelimitedString();
-      return js.domException(kj::mv(name), kj::mv(message), kj::mv(stack));
+      return js.domException(kj::mv(name), kj::mv(message), keptStack(kj::mv(stack)));
     }
     case SERIALIZATION_TAG: {
       // This is the original serialization of DOMException. It was only
@@ -99,21 +116,61 @@ jsg::Ref<DOMException> DOMException::deserialize(
         JSG_FAIL_REQUIRE(
             DOMDataCloneError, "Deserialization failed: DOMException payload is not an object");
       });
-      auto messageJs = KJ_UNWRAP_OR(errorForStack.get(js, "message"_kj).tryCast<JsString>(), {
-        JSG_FAIL_REQUIRE(
-            DOMDataCloneError, "Deserialization failed: DOMException message is not a string");
-      });
-      auto stackJs = KJ_UNWRAP_OR(errorForStack.get(js, "stack").tryCast<JsString>(), {
-        JSG_FAIL_REQUIRE(
-            DOMDataCloneError, "Deserialization failed: DOMException stack is not a string");
-      });
+      auto messageJs =
+          KJ_UNWRAP_OR(getOwnWhileReading(js, errorForStack, "message"_kj).tryCast<JsString>(), {
+            JSG_FAIL_REQUIRE(
+                DOMDataCloneError, "Deserialization failed: DOMException message is not a string");
+          });
+      auto stackJs =
+          KJ_UNWRAP_OR(getOwnWhileReading(js, errorForStack, "stack"_kj).tryCast<JsString>(), {
+            JSG_FAIL_REQUIRE(
+                DOMDataCloneError, "Deserialization failed: DOMException stack is not a string");
+          });
       kj::String message = messageJs.toString(js);
       kj::String stack = stackJs.toString(js);
-      return js.domException(kj::mv(message), kj::mv(name), kj::mv(stack));
+      return js.domException(kj::mv(name), kj::mv(message), keptStack(kj::mv(stack)));
     }
     default:
       KJ_UNREACHABLE;
   }
+}
+
+v8::MaybeLocal<v8::Object> newDOMException(
+    v8::Isolate* isolate, kj::ArrayPtr<const char> name, v8::Local<v8::String> message) {
+  // A missing context is a bug in the caller: fail loudly in debug builds, and in release builds
+  // throw an internal error rather than crash.
+  KJ_DASSERT(isolate->InContext(), "creating a DOMException requires an entered context");
+  // Creating a DOMException enters V8 with the context (DefineProperty, CaptureStackTrace), which
+  // would clear a pending termination and let the script run on.
+  if (isolate->IsExecutionTerminating() || isolate->HasPendingException()) return {};
+  try {
+    KJ_REQUIRE(isolate->InContext(), "creating a DOMException requires an entered context");
+    auto& js = Lock::from(isolate);
+    // JsString::toString() copies the whole message, where kj::str() of a handle would stop at
+    // its first NUL.
+    v8::Local<v8::Object> exception =
+        js.domException(kj::str(name), JsString(message).toString(js));
+    return exception;
+  } catch (JsExceptionThrown&) {
+    // Creating the DOMException threw, for instance because the stack is exhausted; that
+    // exception stays pending.
+    return {};
+  } catch (...) {
+    throwInternalError(isolate, kj::getCaughtExceptionAsKj());
+    return {};
+  }
+}
+
+kj::Maybe<DOMExceptionNameAndMessage> tryGetDOMExceptionNameAndMessage(
+    v8::Isolate* isolate, v8::Local<v8::Value> value) {
+  KJ_REQUIRE(isolate->InContext(), "unwrapping a DOMException requires an entered context");
+  auto& js = Lock::from(isolate);
+  return js.tryGetDomExceptionInfo(JsValue(value)).map([](Lock::DomExceptionInfo&& info) {
+    return DOMExceptionNameAndMessage{
+      .name = kj::mv(info.name),
+      .message = kj::mv(info.message),
+    };
+  });
 }
 
 }  // namespace workerd::jsg

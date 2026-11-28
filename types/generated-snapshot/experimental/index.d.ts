@@ -15,60 +15,6 @@ and limitations under the License.
 /* eslint-disable */
 // noinspection JSUnusedGlobalSymbols
 declare var onmessage: never;
-/**
- * The **`DOMException`** interface represents an abnormal event (called an exception) that occurs as a result of calling a method or accessing a property of a web API. This is how error conditions are described in web APIs.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException)
- */
-declare class DOMException extends Error {
-  constructor(message?: string, name?: string);
-  /**
-   * The **`message`** read-only property of the DOMException interface returns a string representing a message or description associated with the given error name.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/message)
-   */
-  readonly message: string;
-  /**
-   * The **`name`** read-only property of the DOMException interface returns a string that contains one of the strings associated with an error name.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/name)
-   */
-  readonly name: string;
-  /**
-   * The **`code`** read-only property of the DOMException interface returns one of the legacy error code constants, or 0 if none match.
-   * @deprecated
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/code)
-   */
-  readonly code: number;
-  static readonly INDEX_SIZE_ERR: number;
-  static readonly DOMSTRING_SIZE_ERR: number;
-  static readonly HIERARCHY_REQUEST_ERR: number;
-  static readonly WRONG_DOCUMENT_ERR: number;
-  static readonly INVALID_CHARACTER_ERR: number;
-  static readonly NO_DATA_ALLOWED_ERR: number;
-  static readonly NO_MODIFICATION_ALLOWED_ERR: number;
-  static readonly NOT_FOUND_ERR: number;
-  static readonly NOT_SUPPORTED_ERR: number;
-  static readonly INUSE_ATTRIBUTE_ERR: number;
-  static readonly INVALID_STATE_ERR: number;
-  static readonly SYNTAX_ERR: number;
-  static readonly INVALID_MODIFICATION_ERR: number;
-  static readonly NAMESPACE_ERR: number;
-  static readonly INVALID_ACCESS_ERR: number;
-  static readonly VALIDATION_ERR: number;
-  static readonly TYPE_MISMATCH_ERR: number;
-  static readonly SECURITY_ERR: number;
-  static readonly NETWORK_ERR: number;
-  static readonly ABORT_ERR: number;
-  static readonly URL_MISMATCH_ERR: number;
-  static readonly QUOTA_EXCEEDED_ERR: number;
-  static readonly TIMEOUT_ERR: number;
-  static readonly INVALID_NODE_TYPE_ERR: number;
-  static readonly DATA_CLONE_ERR: number;
-  get stack(): any;
-  set stack(value: any);
-}
 type WorkerGlobalScopeEventMap = {
   fetch: FetchEvent;
   scheduled: ScheduledEvent;
@@ -306,7 +252,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   ): number;
   clearInterval(timeoutId: number | null): void;
   queueMicrotask(task: Function): void;
-  structuredClone<T>(value: T, options?: StructuredSerializeOptions): T;
   reportError(error: any): void;
   fetch(
     input: RequestInfo | URL,
@@ -338,14 +283,11 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   ByteLengthQueuingStrategy: typeof ByteLengthQueuingStrategy;
   CountQueuingStrategy: typeof CountQueuingStrategy;
   ErrorEvent: typeof ErrorEvent;
-  MessageChannel: typeof MessageChannel;
-  MessagePort: typeof MessagePort;
   FileSystemHandle: typeof FileSystemHandle;
   FileSystemFileHandle: typeof FileSystemFileHandle;
   FileSystemDirectoryHandle: typeof FileSystemDirectoryHandle;
   FileSystemWritableFileStream: typeof FileSystemWritableFileStream;
   StorageManager: typeof StorageManager;
-  EventSource: typeof EventSource;
   ReadableStreamBYOBRequest: typeof ReadableStreamBYOBRequest;
   ReadableStreamDefaultController: typeof ReadableStreamDefaultController;
   ReadableByteStreamController: typeof ReadableByteStreamController;
@@ -390,6 +332,9 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   PerformanceResourceTiming: typeof PerformanceResourceTiming;
   PerformanceObserver: typeof PerformanceObserver;
   PerformanceObserverEntryList: typeof PerformanceObserverEntryList;
+  MessageChannel: typeof MessageChannel;
+  MessagePort: typeof MessagePort;
+  EventSource: typeof EventSource;
 }
 declare function addEventListener<Type extends keyof WorkerGlobalScopeEventMap>(
   type: Type,
@@ -443,11 +388,6 @@ declare function setInterval<Args extends any[]>(
 declare function clearInterval(timeoutId: number | null): void;
 /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/queueMicrotask) */
 declare function queueMicrotask(task: Function): void;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/structuredClone) */
-declare function structuredClone<T>(
-  value: T,
-  options?: StructuredSerializeOptions,
-): T;
 /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/reportError) */
 declare function reportError(error: any): void;
 /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/fetch) */
@@ -571,9 +511,6 @@ interface ExportedHandler<
   email?: EmailExportedHandler<Env, Props>;
   queue?: ExportedHandlerQueueHandler<Env, QueueHandlerMessage, Props>;
 }
-interface StructuredSerializeOptions {
-  transfer?: any[];
-}
 declare abstract class Navigator {
   sendBeacon(url: string, body?: BodyInit): boolean;
   readonly userAgent: string;
@@ -674,12 +611,6 @@ type DurableObjectJurisdiction = "eu" | "fedramp" | "fedramp-high" | "us";
 interface DurableObjectNamespaceNewUniqueIdOptions {
   jurisdiction?: DurableObjectJurisdiction;
 }
-interface DurableObjectClass<
-  _T extends Rpc.DurableObjectBranded | undefined = undefined,
-> {}
-interface DurableObjectNamespaceGetDurableObjectOptionsVersionOptions {
-  cohort?: string;
-}
 type DurableObjectLocationHint =
   | "wnam"
   | "enam"
@@ -700,6 +631,12 @@ interface DurableObjectNamespaceGetDurableObjectOptions {
     cohort?: string;
   };
   retry?: DurableObjectRetryOptions;
+}
+interface DurableObjectClass<
+  _T extends Rpc.DurableObjectBranded | undefined = undefined,
+> {}
+interface DurableObjectNamespaceGetDurableObjectOptionsVersionOptions {
+  cohort?: string;
 }
 interface DurableObjectRetryOptions {
   maxRetries?: number;
@@ -813,7 +750,10 @@ interface DurableObjectStorage {
   snapshot(
     options?: DurableObjectSnapshotOptions,
   ): Promise<DurableObjectSnapshot>;
-  onNextSessionRestore(target: DurableObjectSnapshot | string): Promise<string>;
+  onNextSessionRestore(
+    target: DurableObjectSnapshot | string,
+    options?: DurableObjectRestoreOptions,
+  ): Promise<string>;
   /** @deprecated Use `ctx.configureReadReplication()` instead. */
   ensureReplicas(): void;
   /** @deprecated Use `ctx.configureReadReplication()` instead. */
@@ -827,6 +767,9 @@ interface DurableObjectReadReplicationOptions {
 }
 interface DurableObjectSnapshotOptions {
   bookmark?: string;
+}
+interface DurableObjectRestoreOptions {
+  kvData?: Record<string, any>;
 }
 interface DurableObjectListOptions {
   start?: string;
@@ -1157,39 +1100,6 @@ interface SchedulerWaitOptions {
   signal?: AbortSignal;
 }
 /**
- * The **`ExtendableEvent`** interface extends the lifetime of the install and activate events dispatched on the global scope as part of the service worker lifecycle. This ensures that any functional events (like FetchEvent) are not dispatched until it upgrades database schemas and deletes the outdated cache entries.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ExtendableEvent)
- */
-declare abstract class ExtendableEvent extends Event {
-  /**
-   * The **`ExtendableEvent.waitUntil()`** method tells the event dispatcher that work is ongoing. It can also be used to detect whether that work was successful. In service workers, waitUntil() tells the browser that work is ongoing until the promise settles, and it shouldn't terminate the service worker if it wants that work to complete.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ExtendableEvent/waitUntil)
-   */
-  waitUntil(promise: Promise<any>): void;
-}
-/**
- * The **`CustomEvent`** interface can be used to attach custom data to an event generated by an application.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent)
- */
-declare class CustomEvent<T = any> extends Event {
-  constructor(type: string, init?: CustomEventCustomEventInit);
-  /**
-   * The read-only **`detail`** property of the CustomEvent interface returns any data passed when initializing the event.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent/detail)
-   */
-  get detail(): T;
-}
-interface CustomEventCustomEventInit {
-  bubbles?: boolean;
-  cancelable?: boolean;
-  composed?: boolean;
-  detail?: any;
-}
-/**
  * The **`Blob`** interface represents a blob, which is a file-like object of immutable, raw data; they can be read as text or binary data, or converted into a ReadableStream so its methods can be used for processing the data.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob)
@@ -1244,6 +1154,7 @@ declare class Blob {
 }
 interface BlobOptions {
   type?: string;
+  endings?: "transparent" | "native";
 }
 /**
  * The **`File`** interface provides information about files and allows JavaScript in a web page to access their content.
@@ -1272,6 +1183,7 @@ declare class File extends Blob {
 interface FileOptions {
   type?: string;
   lastModified?: number;
+  endings?: "transparent" | "native";
 }
 /**
  * The Cache API allows fine grained control of reading and writing from the Cloudflare global network cache.
@@ -1350,6 +1262,15 @@ declare abstract class Crypto {
   randomUUID(): string;
   DigestStream: typeof DigestStream;
 }
+interface SubtleCryptoCShakeParams extends SubtleCryptoHashAlgorithm {
+  outputLength: number;
+  functionName?: ArrayBuffer | ArrayBufferView;
+  customization?: ArrayBuffer | ArrayBufferView;
+}
+interface SubtleCryptoTurboShakeParams extends SubtleCryptoHashAlgorithm {
+  outputLength: number;
+  domainSeparation?: number;
+}
 /**
  * The **`SubtleCrypto`** interface of the Web Crypto API provides a number of low-level cryptographic functions.
  * Available only in secure contexts.
@@ -1404,7 +1325,11 @@ declare abstract class SubtleCrypto {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/digest)
    */
   digest(
-    algorithm: string | SubtleCryptoHashAlgorithm,
+    algorithm:
+      | string
+      | SubtleCryptoHashAlgorithm
+      | SubtleCryptoCShakeParams
+      | SubtleCryptoTurboShakeParams,
     data: ArrayBuffer | ArrayBufferView,
   ): Promise<ArrayBuffer>;
   /**
@@ -1490,6 +1415,8 @@ declare abstract class SubtleCrypto {
       | SubtleCryptoImportKeyAlgorithm
       | SubtleCryptoDeriveKeyAlgorithm
       | SubtleCryptoHashAlgorithm
+      | SubtleCryptoCShakeParams
+      | SubtleCryptoTurboShakeParams
       | SubtleCryptoEncryptAlgorithm
       | SubtleCryptoSignAlgorithm,
     length?: number | null,
@@ -1502,6 +1429,8 @@ declare abstract class SubtleCrypto {
       | SubtleCryptoImportKeyAlgorithm
       | SubtleCryptoDeriveKeyAlgorithm
       | SubtleCryptoHashAlgorithm
+      | SubtleCryptoCShakeParams
+      | SubtleCryptoTurboShakeParams
       | SubtleCryptoEncryptAlgorithm
       | SubtleCryptoSignAlgorithm,
     additionalAlgorithm: string | SubtleCryptoImportKeyAlgorithm,
@@ -1749,6 +1678,39 @@ interface TextEncoderEncodeIntoResult {
   written: number;
 }
 /**
+ * The **`ExtendableEvent`** interface extends the lifetime of the install and activate events dispatched on the global scope as part of the service worker lifecycle. This ensures that any functional events (like FetchEvent) are not dispatched until it upgrades database schemas and deletes the outdated cache entries.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ExtendableEvent)
+ */
+declare abstract class ExtendableEvent extends Event {
+  /**
+   * The **`ExtendableEvent.waitUntil()`** method tells the event dispatcher that work is ongoing. It can also be used to detect whether that work was successful. In service workers, waitUntil() tells the browser that work is ongoing until the promise settles, and it shouldn't terminate the service worker if it wants that work to complete.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ExtendableEvent/waitUntil)
+   */
+  waitUntil(promise: Promise<any>): void;
+}
+/**
+ * The **`CustomEvent`** interface can be used to attach custom data to an event generated by an application.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent)
+ */
+declare class CustomEvent<T = any> extends Event {
+  constructor(type: string, init?: CustomEventCustomEventInit);
+  /**
+   * The read-only **`detail`** property of the CustomEvent interface returns any data passed when initializing the event.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent/detail)
+   */
+  get detail(): T;
+}
+interface CustomEventCustomEventInit {
+  bubbles?: boolean;
+  cancelable?: boolean;
+  composed?: boolean;
+  detail?: any;
+}
+/**
  * The **`ErrorEvent`** interface represents events providing information related to errors in scripts or in files.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent)
@@ -1862,6 +1824,40 @@ declare abstract class PromiseRejectionEvent extends Event {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent/reason)
    */
   readonly reason: any;
+}
+/**
+ * A **`CloseEvent`** is sent to clients using WebSockets when the connection is closed. This is delivered to the listener indicated by the WebSocket object's onclose attribute.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent)
+ */
+declare class CloseEvent extends Event {
+  constructor(type: string, initializer?: CloseEventInit);
+  /**
+   * The **`code`** read-only property of the CloseEvent interface returns a WebSocket connection close code indicating the reason the connection was closed.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/code)
+   */
+  readonly code: number;
+  /**
+   * The **`reason`** read-only property of the CloseEvent interface returns the WebSocket connection close reason the server gave for closing the connection; that is, a concise human-readable prose explanation for the closure.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/reason)
+   */
+  readonly reason: string;
+  /**
+   * The **`wasClean`** read-only property of the CloseEvent interface returns true if the connection closed cleanly.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/wasClean)
+   */
+  readonly wasClean: boolean;
+}
+interface CloseEventInit {
+  bubbles?: boolean;
+  cancelable?: boolean;
+  composed?: boolean;
+  code?: number;
+  reason?: string;
+  wasClean?: boolean;
 }
 /**
  * The **`FormData`** interface provides a way to construct a set of key/value pairs representing form fields and their values, which can be sent using the fetch(), XMLHttpRequest.send() or navigator.sendBeacon() methods. It uses the same format a form would use if the encoding type were set to "multipart/form-data".
@@ -2153,11 +2149,6 @@ declare abstract class Body {
   /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/blob) */
   blob(): Promise<Blob>;
 }
-/**
- * The **`Response`** interface of the Fetch API represents the response to a request.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response)
- */
 declare var Response: {
   prototype: Response;
   new (body?: BodyInit | null, init?: ResponseInit): Response;
@@ -2232,11 +2223,6 @@ interface ResponseInit {
 }
 type RequestInfo<CfHostMetadata = unknown, Cf = CfProperties<CfHostMetadata>> =
   Request<CfHostMetadata, Cf> | string;
-/**
- * The **`Request`** interface of the Fetch API represents a resource request.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request)
- */
 declare var Request: {
   prototype: Request;
   new <CfHostMetadata = unknown, Cf = CfProperties<CfHostMetadata>>(
@@ -2950,11 +2936,6 @@ interface ReadableStream<R = any> {
     options?: ReadableStreamValuesOptions,
   ): AsyncIterableIterator<R>;
 }
-/**
- * The **`ReadableStream`** interface of the Streams API represents a readable stream of byte data. The Fetch API offers a concrete instance of a ReadableStream through the body property of a Response object.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream)
- */
 declare const ReadableStream: {
   prototype: ReadableStream;
   new (
@@ -3316,7 +3297,7 @@ declare class CompressionStream extends TransformStream<
   ArrayBuffer | ArrayBufferView,
   Uint8Array
 > {
-  constructor(format: "gzip" | "deflate" | "deflate-raw");
+  constructor(format: "gzip" | "deflate" | "deflate-raw" | "brotli");
 }
 /**
  * The **`DecompressionStream`** interface of the Compression Streams API decompresses a stream of data. It implements the same shape as a TransformStream, allowing it to be used in ReadableStream.pipeThrough() and similar methods.
@@ -3327,7 +3308,7 @@ declare class DecompressionStream extends TransformStream<
   ArrayBuffer | ArrayBufferView,
   Uint8Array
 > {
-  constructor(format: "gzip" | "deflate" | "deflate-raw");
+  constructor(format: "gzip" | "deflate" | "deflate-raw" | "brotli");
 }
 /**
  * The **`TextEncoderStream`** interface of the Encoding API converts a stream of strings into bytes in the UTF-8 encoding. It is the streaming equivalent of TextEncoder. It implements the same shape as a TransformStream, allowing it to be used in ReadableStream.pipeThrough() and similar methods.
@@ -3418,6 +3399,7 @@ interface TraceItem {
         | TraceItemConnectEventInfo
         | TraceItemScheduledEventInfo
         | TraceItemAlarmEventInfo
+        | TraceItemOnHibernateEventInfo
         | TraceItemQueueEventInfo
         | TraceItemEmailEventInfo
         | TraceItemTailEventInfo
@@ -3484,6 +3466,9 @@ interface TraceItemFetchEventInfoResponse {
 interface TraceItemJsRpcEventInfo {
   readonly rpcMethod: string;
 }
+interface TraceItemOnHibernateEventInfo {
+  readonly reason: "inactive" | "codeUpdated" | "system" | (string & {});
+}
 interface TraceItemHibernatableWebSocketEventInfo {
   readonly getWebSocketEvent:
     | TraceItemHibernatableWebSocketEventInfoMessage
@@ -3530,406 +3515,12 @@ interface TraceMetrics {
 interface UnsafeTraceMetrics {
   fromTrace(item: TraceItem): TraceMetrics;
 }
-/**
- * The **`URL`** interface is used to parse, construct, normalize, and encode URLs. It works by providing properties which allow you to easily read and modify the components of a URL.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL)
- */
-declare class URL {
-  constructor(url: string | URL, base?: string | URL);
-  /**
-   * The **`origin`** read-only property of the URL interface returns a string containing the Unicode serialization of the origin of the represented URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/origin)
-   */
-  get origin(): string;
-  /**
-   * The **`href`** property of the URL interface is a string containing the whole URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/href)
-   */
-  get href(): string;
-  /**
-   * The **`href`** property of the URL interface is a string containing the whole URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/href)
-   */
-  set href(value: string);
-  /**
-   * The **`protocol`** property of the URL interface is a string containing the protocol or scheme of the URL, including the final ":".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/protocol)
-   */
-  get protocol(): string;
-  /**
-   * The **`protocol`** property of the URL interface is a string containing the protocol or scheme of the URL, including the final ":".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/protocol)
-   */
-  set protocol(value: string);
-  /**
-   * The **`username`** property of the URL interface is a string containing the username component of the URL. If the URL does not have a username, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/username)
-   */
-  get username(): string;
-  /**
-   * The **`username`** property of the URL interface is a string containing the username component of the URL. If the URL does not have a username, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/username)
-   */
-  set username(value: string);
-  /**
-   * The **`password`** property of the URL interface is a string containing the password component of the URL. If the URL does not have a password, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/password)
-   */
-  get password(): string;
-  /**
-   * The **`password`** property of the URL interface is a string containing the password component of the URL. If the URL does not have a password, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/password)
-   */
-  set password(value: string);
-  /**
-   * The **`host`** property of the URL interface is a string containing the host, which is the hostname, and then, if the port of the URL is nonempty, a ":", followed by the port of the URL. If the URL does not have a hostname, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/host)
-   */
-  get host(): string;
-  /**
-   * The **`host`** property of the URL interface is a string containing the host, which is the hostname, and then, if the port of the URL is nonempty, a ":", followed by the port of the URL. If the URL does not have a hostname, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/host)
-   */
-  set host(value: string);
-  /**
-   * The **`hostname`** property of the URL interface is a string containing either the domain name or IP address of the URL. If the URL does not have a hostname, this property contains an empty string, "". IPv4 and IPv6 addresses are normalized, such as stripping leading zeros, and domain names are converted to IDN.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hostname)
-   */
-  get hostname(): string;
-  /**
-   * The **`hostname`** property of the URL interface is a string containing either the domain name or IP address of the URL. If the URL does not have a hostname, this property contains an empty string, "". IPv4 and IPv6 addresses are normalized, such as stripping leading zeros, and domain names are converted to IDN.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hostname)
-   */
-  set hostname(value: string);
-  /**
-   * The **`port`** property of the URL interface is a string containing the port number of the URL. If the port is the default for the protocol (80 for ws: and http:, 443 for wss: and https:, and 21 for ftp:), this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/port)
-   */
-  get port(): string;
-  /**
-   * The **`port`** property of the URL interface is a string containing the port number of the URL. If the port is the default for the protocol (80 for ws: and http:, 443 for wss: and https:, and 21 for ftp:), this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/port)
-   */
-  set port(value: string);
-  /**
-   * The **`pathname`** property of the URL interface represents a location in a hierarchical structure. It is a string constructed from a list of path segments, each of which is prefixed by a / character.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/pathname)
-   */
-  get pathname(): string;
-  /**
-   * The **`pathname`** property of the URL interface represents a location in a hierarchical structure. It is a string constructed from a list of path segments, each of which is prefixed by a / character.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/pathname)
-   */
-  set pathname(value: string);
-  /**
-   * The **`search`** property of the URL interface is a search string, also called a query string, that is a string containing a "?" followed by the parameters of the URL. If the URL does not have a search query, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/search)
-   */
-  get search(): string;
-  /**
-   * The **`search`** property of the URL interface is a search string, also called a query string, that is a string containing a "?" followed by the parameters of the URL. If the URL does not have a search query, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/search)
-   */
-  set search(value: string);
-  /**
-   * The **`hash`** property of the URL interface is a string containing a "#" followed by the fragment identifier of the URL. If the URL does not have a fragment identifier, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hash)
-   */
-  get hash(): string;
-  /**
-   * The **`hash`** property of the URL interface is a string containing a "#" followed by the fragment identifier of the URL. If the URL does not have a fragment identifier, this property contains an empty string, "".
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hash)
-   */
-  set hash(value: string);
-  /**
-   * The **`searchParams`** read-only property of the URL interface returns a URLSearchParams object allowing access to the GET decoded query arguments contained in the URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/searchParams)
-   */
-  get searchParams(): URLSearchParams;
-  /**
-   * The **`toJSON()`** method of the URL interface returns a string containing a serialized version of the URL, although in practice it seems to have the same effect as URL.toString().
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/toJSON)
-   */
-  toJSON(): string;
-  /*function toString() { [native code] }*/
-  toString(): string;
-  /**
-   * The **`URL.canParse()`** static method of the URL interface returns a boolean indicating whether or not an absolute URL, or a relative URL combined with a base URL, are parsable and valid.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/canParse_static)
-   */
-  static canParse(url: string, base?: string): boolean;
-  /**
-   * The **`URL.parse()`** static method of the URL interface returns a newly created URL object representing the URL defined by the parameters.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/parse_static)
-   */
-  static parse(url: string, base?: string): URL | null;
-  /**
-   * The **`createObjectURL()`** static method of the URL interface creates a string containing a blob URL pointing to the object given in the parameter.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/createObjectURL_static)
-   */
-  static createObjectURL(object: File | Blob): string;
-  /**
-   * The **`revokeObjectURL()`** static method of the URL interface releases an existing object URL which was previously created by calling URL.createObjectURL().
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/revokeObjectURL_static)
-   */
-  static revokeObjectURL(object_url: string): void;
-}
-/**
- * The **`URLSearchParams`** interface defines utility methods to work with the query string of a URL.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams)
- */
-declare class URLSearchParams {
-  constructor(
-    init?: Iterable<Iterable<string>> | Record<string, string> | string,
-  );
-  /**
-   * The **`size`** read-only property of the URLSearchParams interface indicates the total number of search parameter entries.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/size)
-   */
-  get size(): number;
-  /**
-   * The **`append()`** method of the URLSearchParams interface appends a specified key/value pair as a new search parameter.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/append)
-   */
-  append(name: string, value: string): void;
-  /**
-   * The **`delete()`** method of the URLSearchParams interface deletes specified parameters and their associated value(s) from the list of all search parameters.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/delete)
-   */
-  delete(name: string, value?: string): void;
-  /**
-   * The **`get()`** method of the URLSearchParams interface returns the first value associated to the given search parameter.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/get)
-   */
-  get(name: string): string | null;
-  /**
-   * The **`getAll()`** method of the URLSearchParams interface returns all the values associated with a given search parameter as an array.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/getAll)
-   */
-  getAll(name: string): string[];
-  /**
-   * The **`has()`** method of the URLSearchParams interface returns a boolean value that indicates whether the specified parameter is in the search parameters.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/has)
-   */
-  has(name: string, value?: string): boolean;
-  /**
-   * The **`set()`** method of the URLSearchParams interface sets the value associated with a given search parameter to the given value. If there were several matching values, this method deletes the others. If the search parameter doesn't exist, this method creates it.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/set)
-   */
-  set(name: string, value: string): void;
-  /**
-   * The **`URLSearchParams.sort()`** method sorts all key/value pairs contained in this object in place and returns undefined. Key/value pairs are sorted by the values of the UTF-16 code units of the keys. This method uses a stable sorting algorithm (i.e., the relative order between key/value pairs with equal keys will be preserved).
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/sort)
-   */
-  sort(): void;
-  entries(): IterableIterator<[key: string, value: string]>;
-  keys(): IterableIterator<string>;
-  values(): IterableIterator<string>;
-  forEach<This = unknown>(
-    callback: (
-      this: This,
-      value: string,
-      key: string,
-      parent: URLSearchParams,
-    ) => void,
-    thisArg?: This,
-  ): void;
-  /*function toString() { [native code] }*/
-  toString(): string;
-  [Symbol.iterator](): IterableIterator<[key: string, value: string]>;
-}
-/**
- * The **`URLPattern`** interface of the URL Pattern API matches URLs or parts of URLs against a pattern. The pattern can contain capturing groups that extract parts of the matched URL.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern)
- */
-declare class URLPattern {
-  constructor(
-    input?: string | URLPatternInit,
-    baseURL?: string | URLPatternOptions,
-    patternOptions?: URLPatternOptions,
-  );
-  /**
-   * The **`protocol`** read-only property of the URLPattern interface is a string containing the pattern used to match the protocol part of a URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/protocol)
-   */
-  get protocol(): string;
-  /**
-   * The **`username`** read-only property of the URLPattern interface is a string containing the pattern used to match the username part of a URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/username)
-   */
-  get username(): string;
-  /**
-   * The **`password`** read-only property of the URLPattern interface is a string containing the pattern used to match the password part of a URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/password)
-   */
-  get password(): string;
-  /**
-   * The **`hostname`** read-only property of the URLPattern interface is a string containing the pattern used to match the hostname part of a URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hostname)
-   */
-  get hostname(): string;
-  /**
-   * The **`port`** read-only property of the URLPattern interface is a string containing the pattern used to match the port part of a URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/port)
-   */
-  get port(): string;
-  /**
-   * The **`pathname`** read-only property of the URLPattern interface is a string containing the pattern used to match the pathname part of a URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/pathname)
-   */
-  get pathname(): string;
-  /**
-   * The **`search`** read-only property of the URLPattern interface is a string containing the pattern used to match the search part of a URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/search)
-   */
-  get search(): string;
-  /**
-   * The **`hash`** read-only property of the URLPattern interface is a string containing the pattern used to match the fragment part of a URL.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hash)
-   */
-  get hash(): string;
-  /**
-   * The **`hasRegExpGroups`** read-only property of the URLPattern interface is a boolean indicating whether or not any of the URLPattern components contain regular expression capturing groups.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hasRegExpGroups)
-   */
-  get hasRegExpGroups(): boolean;
-  /**
-   * The **`test()`** method of the URLPattern interface takes a URL string or object of URL parts, and returns a boolean indicating if the given input matches the current pattern.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/test)
-   */
-  test(input?: string | URLPatternInit, baseURL?: string): boolean;
-  /**
-   * The **`exec()`** method of the URLPattern interface takes a URL or object of URL parts, and returns either an object containing the results of matching the URL to the pattern, or null if the URL does not match the pattern.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/exec)
-   */
-  exec(
-    input?: string | URLPatternInit,
-    baseURL?: string,
-  ): URLPatternResult | null;
-}
-interface URLPatternInit {
-  protocol?: string;
-  username?: string;
-  password?: string;
-  hostname?: string;
-  port?: string;
-  pathname?: string;
-  search?: string;
-  hash?: string;
-  baseURL?: string;
-}
-interface URLPatternComponentResult {
-  input: string;
-  groups: Record<string, string>;
-}
-interface URLPatternResult {
-  inputs: (string | URLPatternInit)[];
-  protocol: URLPatternComponentResult;
-  username: URLPatternComponentResult;
-  password: URLPatternComponentResult;
-  hostname: URLPatternComponentResult;
-  port: URLPatternComponentResult;
-  pathname: URLPatternComponentResult;
-  search: URLPatternComponentResult;
-  hash: URLPatternComponentResult;
-}
-interface URLPatternOptions {
-  ignoreCase?: boolean;
-}
-/**
- * A **`CloseEvent`** is sent to clients using WebSockets when the connection is closed. This is delivered to the listener indicated by the WebSocket object's onclose attribute.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent)
- */
-declare class CloseEvent extends Event {
-  constructor(type: string, initializer?: CloseEventInit);
-  /**
-   * The **`code`** read-only property of the CloseEvent interface returns a WebSocket connection close code indicating the reason the connection was closed.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/code)
-   */
-  readonly code: number;
-  /**
-   * The **`reason`** read-only property of the CloseEvent interface returns the WebSocket connection close reason the server gave for closing the connection; that is, a concise human-readable prose explanation for the closure.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/reason)
-   */
-  readonly reason: string;
-  /**
-   * The **`wasClean`** read-only property of the CloseEvent interface returns true if the connection closed cleanly.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/wasClean)
-   */
-  readonly wasClean: boolean;
-}
-interface CloseEventInit {
-  bubbles?: boolean;
-  cancelable?: boolean;
-  composed?: boolean;
-  code?: number;
-  reason?: string;
-  wasClean?: boolean;
-}
 type WebSocketEventMap = {
   close: CloseEvent;
   message: MessageEvent;
   open: Event;
   error: ErrorEvent;
 };
-/**
- * The **`WebSocket`** object provides the API for creating and managing a WebSocket connection to a server, as well as for sending and receiving data on the connection.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket)
- */
 declare var WebSocket: {
   prototype: WebSocket;
   new (url: string, protocols?: string[] | string): WebSocket;
@@ -3954,7 +3545,7 @@ interface WebSocket extends EventTarget<WebSocketEventMap> {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/send)
    */
-  send(message: (ArrayBuffer | ArrayBufferView) | string): void;
+  send(message: (ArrayBuffer | ArrayBufferView) | Blob | string): void;
   /**
    * The **`WebSocket.close()`** method closes the WebSocket connection or connection attempt, if any. If the connection is already CLOSED, this method does nothing.
    *
@@ -3969,6 +3560,12 @@ interface WebSocket extends EventTarget<WebSocketEventMap> {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/readyState)
    */
   readyState: number;
+  /**
+   * The **`WebSocket.bufferedAmount`** read-only property returns the number of bytes of data that have been queued using calls to send() but not yet transmitted to the network. This value resets to zero once all queued data has been sent. This value does not reset to zero when the connection is closed; if you keep calling send(), this will continue to climb.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/bufferedAmount)
+   */
+  bufferedAmount: number;
   /**
    * The **`WebSocket.url`** read-only property returns the absolute URL of the WebSocket as resolved by the constructor.
    *
@@ -3993,6 +3590,14 @@ interface WebSocket extends EventTarget<WebSocketEventMap> {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/binaryType)
    */
   binaryType: "blob" | "arraybuffer";
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/open_event) */
+  onopen: ((ev: Event) => any) | null;
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/message_event) */
+  onmessage: ((ev: MessageEvent) => any) | null;
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/close_event) */
+  onclose: ((ev: CloseEvent) => any) | null;
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/error_event) */
+  onerror: ((ev: ErrorEvent) => any) | null;
 }
 interface WebSocketAcceptOptions {
   /**
@@ -4024,12 +3629,16 @@ interface SqlStorage {
 }
 declare abstract class SqlStorageStatement {}
 type SqlStorageValue = ArrayBuffer | string | number | null;
+interface SqlStorageCursor<
+  T extends Record<string, SqlStorageValue>,
+> extends Disposable {}
 declare abstract class SqlStorageCursor<
   T extends Record<string, SqlStorageValue>,
 > {
   next(): IteratorResult<T, undefined>;
   toArray(): T[];
   one(): T;
+  close(): void;
   raw<U extends SqlStorageValue[]>(): IterableIterator<U>;
   columnNames: string[];
   get rowsRead(): number;
@@ -4054,6 +3663,7 @@ interface Socket {
   close(): Promise<void>;
   startTls(options?: TlsOptions): Socket;
   proxyTo(sock: Socket, options?: StreamPipeOptions): Promise<void>;
+  accept(): void;
 }
 interface SocketOptions {
   secureTransport?: string;
@@ -4074,58 +3684,6 @@ interface SocketInfo {
 declare class Datagram {
   constructor(data: Uint8Array);
   get data(): Uint8Array;
-}
-/**
- * The **`EventSource`** interface is web content's interface to server-sent events.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource)
- */
-declare class EventSource extends EventTarget {
-  constructor(url: string, init?: EventSourceEventSourceInit);
-  /**
-   * The **`close()`** method of the EventSource interface closes the connection, if one is made, and sets the EventSource.readyState attribute to 2 (closed).
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/close)
-   */
-  close(): void;
-  /**
-   * The **`url`** read-only property of the EventSource interface returns a string representing the URL of the source.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/url)
-   */
-  get url(): string;
-  /**
-   * The **`withCredentials`** read-only property of the EventSource interface returns a boolean value indicating whether the EventSource object was instantiated with CORS credentials set.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/withCredentials)
-   */
-  get withCredentials(): boolean;
-  /**
-   * The **`readyState`** read-only property of the EventSource interface returns a number representing the state of the connection.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/readyState)
-   */
-  get readyState(): number;
-  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/open_event) */
-  get onopen(): any | null;
-  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/open_event) */
-  set onopen(value: any | null);
-  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/message_event) */
-  get onmessage(): any | null;
-  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/message_event) */
-  set onmessage(value: any | null);
-  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/error_event) */
-  get onerror(): any | null;
-  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/error_event) */
-  set onerror(value: any | null);
-  static readonly CONNECTING: number;
-  static readonly OPEN: number;
-  static readonly CLOSED: number;
-  static from(stream: ReadableStream): EventSource;
-}
-interface EventSourceEventSourceInit {
-  withCredentials?: boolean;
-  fetcher?: Fetcher;
 }
 interface ExecOutput {
   readonly stdout: ArrayBuffer;
@@ -4212,7 +3770,7 @@ interface ContainerSnapshotOptions {
 }
 type ContainerStartupOptions = {
   entrypoint?: string[];
-  enableInternet: boolean;
+  enableInternet?: boolean;
   env?: Record<string, string>;
   hardTimeout?: number | bigint;
   instance?:
@@ -4413,59 +3971,6 @@ interface FileSystemFileWriteParams {
 }
 interface FileSystemHandleRemoveOptions {
   recursive?: boolean;
-}
-/**
- * The **`MessagePort`** interface of the Channel Messaging API represents one of the two ports of a MessageChannel, allowing messages to be sent from one port and listening out for them arriving at the other.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort)
- */
-declare abstract class MessagePort extends EventTarget {
-  /**
-   * The **`postMessage()`** method of the MessagePort interface sends a message from the port, and optionally, transfers ownership of objects to other browsing contexts.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort/postMessage)
-   */
-  postMessage(
-    data?: any,
-    options?: any[] | MessagePortPostMessageOptions,
-  ): void;
-  /**
-   * The **`close()`** method of the MessagePort interface disconnects the port, so it is no longer active. This stops the flow of messages to that port.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort/close)
-   */
-  close(): void;
-  /**
-   * The **`start()`** method of the MessagePort interface starts the sending of messages queued on the port. This method is only needed when using EventTarget.addEventListener; it is implied when using onmessage.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort/start)
-   */
-  start(): void;
-  get onmessage(): any | null;
-  set onmessage(value: any | null);
-}
-/**
- * The **`MessageChannel`** interface of the Channel Messaging API allows us to create a new message channel and send data through it via its two MessagePort properties.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel)
- */
-declare class MessageChannel {
-  constructor();
-  /**
-   * The **`port1`** read-only property of the MessageChannel interface returns the first port of the message channel — the port attached to the context that originated the channel.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port1)
-   */
-  readonly port1: MessagePort;
-  /**
-   * The **`port2`** read-only property of the MessageChannel interface returns the second port of the message channel — the port attached to the context at the other end of the channel, which the message is initially sent to.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port2)
-   */
-  readonly port2: MessagePort;
-}
-interface MessagePortPostMessageOptions {
-  transfer?: any[];
 }
 type LoopbackForExport<
   T extends
@@ -4944,14 +4449,42 @@ interface Tracing {
   ): T;
   startSpan(name: string): Span;
   getActiveSpan(): Span | undefined;
+  withActiveSpan<T, A extends unknown[]>(
+    span: Span,
+    callback: (...args: A) => T,
+    ...args: A
+  ): T;
   Span: typeof Span;
+}
+interface TracingSpanLink {
+  context: TracingSpanContext;
+  attributes?: Record<string, boolean | number | string | undefined>;
+  droppedAttributesCount?: number;
 }
 declare abstract class Span {
   get isTraced(): boolean;
   spanContext(): TracingSpanContext;
-  setAttribute(key: string, value: boolean | number | string): this;
+  setAttribute(
+    key: string,
+    value:
+      | boolean
+      | number
+      | string
+      | Array<boolean | null | undefined>
+      | Array<number | null | undefined>
+      | Array<string | null | undefined>,
+  ): this;
   setAttributes(
-    attributes: Record<string, boolean | number | string | undefined>,
+    attributes: Record<
+      string,
+      | boolean
+      | number
+      | string
+      | Array<boolean | null | undefined>
+      | Array<number | null | undefined>
+      | Array<string | null | undefined>
+      | undefined
+    >,
   ): this;
   recordException(
     exception:
@@ -4978,6 +4511,8 @@ declare abstract class Span {
   updateName(name: string): this;
   setStatus(status: TracingSpanStatus): this;
   end(): void;
+  addLink(link: TracingSpanLink): this;
+  addLinks(links: readonly TracingSpanLink[]): this;
 }
 type TracingSpanStatusCode = "unset" | "ok" | "error";
 interface TracingSpanStatus {
@@ -4988,6 +4523,544 @@ interface TracingSpanContext {
   traceId: string;
   spanId: string;
   traceFlags: number;
+}
+/**
+ * The **`DOMException`** interface represents an abnormal event (called an exception) that occurs as a result of calling a method or accessing a property of a web API. This is how error conditions are described in web APIs.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException)
+ */
+interface DOMException extends Error {
+  /**
+   * The **`name`** read-only property of the DOMException interface returns a string that contains one of the strings associated with an error name.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/name)
+   */
+  readonly name: string;
+  /**
+   * The **`message`** read-only property of the DOMException interface returns a string representing a message or description associated with the given error name.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/message)
+   */
+  readonly message: string;
+  /**
+   * The **`code`** read-only property of the DOMException interface returns one of the legacy error code constants, or 0 if none match.
+   * @deprecated
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/code)
+   */
+  readonly code: number;
+  readonly INDEX_SIZE_ERR: 1;
+  readonly DOMSTRING_SIZE_ERR: 2;
+  readonly HIERARCHY_REQUEST_ERR: 3;
+  readonly WRONG_DOCUMENT_ERR: 4;
+  readonly INVALID_CHARACTER_ERR: 5;
+  readonly NO_DATA_ALLOWED_ERR: 6;
+  readonly NO_MODIFICATION_ALLOWED_ERR: 7;
+  readonly NOT_FOUND_ERR: 8;
+  readonly NOT_SUPPORTED_ERR: 9;
+  readonly INUSE_ATTRIBUTE_ERR: 10;
+  readonly INVALID_STATE_ERR: 11;
+  readonly SYNTAX_ERR: 12;
+  readonly INVALID_MODIFICATION_ERR: 13;
+  readonly NAMESPACE_ERR: 14;
+  readonly INVALID_ACCESS_ERR: 15;
+  readonly VALIDATION_ERR: 16;
+  readonly TYPE_MISMATCH_ERR: 17;
+  readonly SECURITY_ERR: 18;
+  readonly NETWORK_ERR: 19;
+  readonly ABORT_ERR: 20;
+  readonly URL_MISMATCH_ERR: 21;
+  readonly QUOTA_EXCEEDED_ERR: 22;
+  readonly TIMEOUT_ERR: 23;
+  readonly INVALID_NODE_TYPE_ERR: 24;
+  readonly DATA_CLONE_ERR: 25;
+}
+declare var DOMException: {
+  prototype: DOMException;
+  new (message?: string, name?: string): DOMException;
+  readonly INDEX_SIZE_ERR: 1;
+  readonly DOMSTRING_SIZE_ERR: 2;
+  readonly HIERARCHY_REQUEST_ERR: 3;
+  readonly WRONG_DOCUMENT_ERR: 4;
+  readonly INVALID_CHARACTER_ERR: 5;
+  readonly NO_DATA_ALLOWED_ERR: 6;
+  readonly NO_MODIFICATION_ALLOWED_ERR: 7;
+  readonly NOT_FOUND_ERR: 8;
+  readonly NOT_SUPPORTED_ERR: 9;
+  readonly INUSE_ATTRIBUTE_ERR: 10;
+  readonly INVALID_STATE_ERR: 11;
+  readonly SYNTAX_ERR: 12;
+  readonly INVALID_MODIFICATION_ERR: 13;
+  readonly NAMESPACE_ERR: 14;
+  readonly INVALID_ACCESS_ERR: 15;
+  readonly VALIDATION_ERR: 16;
+  readonly TYPE_MISMATCH_ERR: 17;
+  readonly SECURITY_ERR: 18;
+  readonly NETWORK_ERR: 19;
+  readonly ABORT_ERR: 20;
+  readonly URL_MISMATCH_ERR: 21;
+  readonly QUOTA_EXCEEDED_ERR: 22;
+  readonly TIMEOUT_ERR: 23;
+  readonly INVALID_NODE_TYPE_ERR: 24;
+  readonly DATA_CLONE_ERR: 25;
+};
+/**
+ * The **`URL`** interface is used to parse, construct, normalize, and encode URLs. It works by providing properties which allow you to easily read and modify the components of a URL.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL)
+ */
+declare class URL {
+  constructor(url: string | URL, base?: string | URL);
+  /**
+   * The **`href`** property of the URL interface is a string containing the whole URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/href)
+   */
+  get href(): string;
+  /**
+   * The **`href`** property of the URL interface is a string containing the whole URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/href)
+   */
+  set href(value: string);
+  /**
+   * The **`origin`** read-only property of the URL interface returns a string containing the Unicode serialization of the origin of the represented URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/origin)
+   */
+  get origin(): string;
+  /**
+   * The **`protocol`** property of the URL interface is a string containing the protocol or scheme of the URL, including the final ":".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/protocol)
+   */
+  get protocol(): string;
+  /**
+   * The **`protocol`** property of the URL interface is a string containing the protocol or scheme of the URL, including the final ":".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/protocol)
+   */
+  set protocol(value: string);
+  /**
+   * The **`username`** property of the URL interface is a string containing the username component of the URL. If the URL does not have a username, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/username)
+   */
+  get username(): string;
+  /**
+   * The **`username`** property of the URL interface is a string containing the username component of the URL. If the URL does not have a username, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/username)
+   */
+  set username(value: string);
+  /**
+   * The **`password`** property of the URL interface is a string containing the password component of the URL. If the URL does not have a password, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/password)
+   */
+  get password(): string;
+  /**
+   * The **`password`** property of the URL interface is a string containing the password component of the URL. If the URL does not have a password, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/password)
+   */
+  set password(value: string);
+  /**
+   * The **`host`** property of the URL interface is a string containing the host, which is the hostname, and then, if the port of the URL is nonempty, a ":", followed by the port of the URL. If the URL does not have a hostname, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/host)
+   */
+  get host(): string;
+  /**
+   * The **`host`** property of the URL interface is a string containing the host, which is the hostname, and then, if the port of the URL is nonempty, a ":", followed by the port of the URL. If the URL does not have a hostname, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/host)
+   */
+  set host(value: string);
+  /**
+   * The **`hostname`** property of the URL interface is a string containing either the domain name or IP address of the URL. If the URL does not have a hostname, this property contains an empty string, "". IPv4 and IPv6 addresses are normalized, such as stripping leading zeros, and domain names are converted to IDN.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hostname)
+   */
+  get hostname(): string;
+  /**
+   * The **`hostname`** property of the URL interface is a string containing either the domain name or IP address of the URL. If the URL does not have a hostname, this property contains an empty string, "". IPv4 and IPv6 addresses are normalized, such as stripping leading zeros, and domain names are converted to IDN.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hostname)
+   */
+  set hostname(value: string);
+  /**
+   * The **`port`** property of the URL interface is a string containing the port number of the URL. If the port is the default for the protocol (80 for ws: and http:, 443 for wss: and https:, and 21 for ftp:), this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/port)
+   */
+  get port(): string;
+  /**
+   * The **`port`** property of the URL interface is a string containing the port number of the URL. If the port is the default for the protocol (80 for ws: and http:, 443 for wss: and https:, and 21 for ftp:), this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/port)
+   */
+  set port(value: string);
+  /**
+   * The **`pathname`** property of the URL interface represents a location in a hierarchical structure. It is a string constructed from a list of path segments, each of which is prefixed by a / character.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/pathname)
+   */
+  get pathname(): string;
+  /**
+   * The **`pathname`** property of the URL interface represents a location in a hierarchical structure. It is a string constructed from a list of path segments, each of which is prefixed by a / character.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/pathname)
+   */
+  set pathname(value: string);
+  /**
+   * The **`search`** property of the URL interface is a search string, also called a query string, that is a string containing a "?" followed by the parameters of the URL. If the URL does not have a search query, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/search)
+   */
+  get search(): string;
+  /**
+   * The **`search`** property of the URL interface is a search string, also called a query string, that is a string containing a "?" followed by the parameters of the URL. If the URL does not have a search query, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/search)
+   */
+  set search(value: string);
+  /**
+   * The **`searchParams`** read-only property of the URL interface returns a URLSearchParams object allowing access to the GET decoded query arguments contained in the URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/searchParams)
+   */
+  get searchParams(): URLSearchParams;
+  /**
+   * The **`hash`** property of the URL interface is a string containing a "#" followed by the fragment identifier of the URL. If the URL does not have a fragment identifier, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hash)
+   */
+  get hash(): string;
+  /**
+   * The **`hash`** property of the URL interface is a string containing a "#" followed by the fragment identifier of the URL. If the URL does not have a fragment identifier, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hash)
+   */
+  set hash(value: string);
+  /**
+   * The **`toJSON()`** method of the URL interface returns a string containing a serialized version of the URL, although in practice it seems to have the same effect as URL.toString().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/toJSON)
+   */
+  toJSON(): string;
+  toString(): string;
+  /**
+   * The **`URL.canParse()`** static method of the URL interface returns a boolean indicating whether or not an absolute URL, or a relative URL combined with a base URL, are parsable and valid.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/canParse_static)
+   */
+  static canParse(url: string | URL, base?: string | URL): boolean;
+  /**
+   * The **`URL.parse()`** static method of the URL interface returns a newly created URL object representing the URL defined by the parameters.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/parse_static)
+   */
+  static parse(url: string | URL, base?: string | URL): URL | null;
+  /**
+   * The **`createObjectURL()`** static method of the URL interface creates a string containing a blob URL pointing to the object given in the parameter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/createObjectURL_static)
+   */
+  static createObjectURL(object: File | Blob): string;
+  /**
+   * The **`revokeObjectURL()`** static method of the URL interface releases an existing object URL which was previously created by calling URL.createObjectURL().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/revokeObjectURL_static)
+   */
+  static revokeObjectURL(object_url: string): void;
+}
+/**
+ * The **`URLSearchParams`** interface defines utility methods to work with the query string of a URL.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams)
+ */
+declare class URLSearchParams {
+  constructor(
+    init?: Iterable<Iterable<string>> | Record<string, string> | string,
+  );
+  /**
+   * The **`size`** read-only property of the URLSearchParams interface indicates the total number of search parameter entries.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/size)
+   */
+  get size(): number;
+  /**
+   * The **`append()`** method of the URLSearchParams interface appends a specified key/value pair as a new search parameter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/append)
+   */
+  append(name: string, value: string): void;
+  /**
+   * The **`delete()`** method of the URLSearchParams interface deletes specified parameters and their associated value(s) from the list of all search parameters.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/delete)
+   */
+  delete(name: string, value?: string): void;
+  /**
+   * The **`get()`** method of the URLSearchParams interface returns the first value associated to the given search parameter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/get)
+   */
+  get(name: string): string | null;
+  /**
+   * The **`getAll()`** method of the URLSearchParams interface returns all the values associated with a given search parameter as an array.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/getAll)
+   */
+  getAll(name: string): string[];
+  /**
+   * The **`has()`** method of the URLSearchParams interface returns a boolean value that indicates whether the specified parameter is in the search parameters.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/has)
+   */
+  has(name: string, value?: string): boolean;
+  /**
+   * The **`set()`** method of the URLSearchParams interface sets the value associated with a given search parameter to the given value. If there were several matching values, this method deletes the others. If the search parameter doesn't exist, this method creates it.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/set)
+   */
+  set(name: string, value: string): void;
+  /**
+   * The **`URLSearchParams.sort()`** method sorts all key/value pairs contained in this object in place and returns undefined. Key/value pairs are sorted by the values of the UTF-16 code units of the keys. This method uses a stable sorting algorithm (i.e., the relative order between key/value pairs with equal keys will be preserved).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/sort)
+   */
+  sort(): void;
+  entries(): IterableIterator<[key: string, value: string]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  forEach<This = unknown>(
+    callback: (
+      this: This,
+      value: string,
+      key: string,
+      parent: URLSearchParams,
+    ) => void,
+    thisArg?: This,
+  ): void;
+  toString(): string;
+  [Symbol.iterator](): IterableIterator<[key: string, value: string]>;
+}
+/**
+ * The **`URLPattern`** interface of the URL Pattern API matches URLs or parts of URLs against a pattern. The pattern can contain capturing groups that extract parts of the matched URL.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern)
+ */
+declare class URLPattern {
+  constructor(
+    input?: string | URLPatternInit,
+    baseURL?: string | URLPatternOptions,
+    patternOptions?: URLPatternOptions,
+  );
+  /**
+   * The **`protocol`** read-only property of the URLPattern interface is a string containing the pattern used to match the protocol part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/protocol)
+   */
+  get protocol(): string;
+  /**
+   * The **`username`** read-only property of the URLPattern interface is a string containing the pattern used to match the username part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/username)
+   */
+  get username(): string;
+  /**
+   * The **`password`** read-only property of the URLPattern interface is a string containing the pattern used to match the password part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/password)
+   */
+  get password(): string;
+  /**
+   * The **`hostname`** read-only property of the URLPattern interface is a string containing the pattern used to match the hostname part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hostname)
+   */
+  get hostname(): string;
+  /**
+   * The **`port`** read-only property of the URLPattern interface is a string containing the pattern used to match the port part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/port)
+   */
+  get port(): string;
+  /**
+   * The **`pathname`** read-only property of the URLPattern interface is a string containing the pattern used to match the pathname part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/pathname)
+   */
+  get pathname(): string;
+  /**
+   * The **`search`** read-only property of the URLPattern interface is a string containing the pattern used to match the search part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/search)
+   */
+  get search(): string;
+  /**
+   * The **`hash`** read-only property of the URLPattern interface is a string containing the pattern used to match the fragment part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hash)
+   */
+  get hash(): string;
+  /**
+   * The **`hasRegExpGroups`** read-only property of the URLPattern interface is a boolean indicating whether or not any of the URLPattern components contain regular expression capturing groups.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hasRegExpGroups)
+   */
+  get hasRegExpGroups(): boolean;
+  /**
+   * The **`test()`** method of the URLPattern interface takes a URL string or object of URL parts, and returns a boolean indicating if the given input matches the current pattern.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/test)
+   */
+  test(input?: string | URLPatternInit, baseURL?: string): boolean;
+  /**
+   * The **`exec()`** method of the URLPattern interface takes a URL or object of URL parts, and returns either an object containing the results of matching the URL to the pattern, or null if the URL does not match the pattern.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/exec)
+   */
+  exec(
+    input?: string | URLPatternInit,
+    baseURL?: string,
+  ): URLPatternResult | null;
+}
+interface URLPatternInit {
+  protocol?: string;
+  username?: string;
+  password?: string;
+  hostname?: string;
+  port?: string;
+  pathname?: string;
+  search?: string;
+  hash?: string;
+  baseURL?: string;
+}
+interface URLPatternComponentResult {
+  input: string;
+  groups: Record<string, string | undefined>;
+}
+interface URLPatternResult {
+  inputs: (string | URLPatternInit)[];
+  protocol: URLPatternComponentResult;
+  username: URLPatternComponentResult;
+  password: URLPatternComponentResult;
+  hostname: URLPatternComponentResult;
+  port: URLPatternComponentResult;
+  pathname: URLPatternComponentResult;
+  search: URLPatternComponentResult;
+  hash: URLPatternComponentResult;
+}
+interface URLPatternOptions {
+  ignoreCase?: boolean;
+}
+/**
+ * The **`EventSource`** interface is web content's interface to server-sent events.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource)
+ */
+declare class EventSource extends EventTarget {
+  constructor(url: string, init?: EventSourceEventSourceInit);
+  /**
+   * The **`close()`** method of the EventSource interface closes the connection, if one is made, and sets the EventSource.readyState attribute to 2 (closed).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/close)
+   */
+  close(): void;
+  /**
+   * The **`url`** read-only property of the EventSource interface returns a string representing the URL of the source.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/url)
+   */
+  get url(): string;
+  /**
+   * The **`withCredentials`** read-only property of the EventSource interface returns a boolean value indicating whether the EventSource object was instantiated with CORS credentials set.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/withCredentials)
+   */
+  get withCredentials(): boolean;
+  /**
+   * The **`readyState`** read-only property of the EventSource interface returns a number representing the state of the connection.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/readyState)
+   */
+  get readyState(): number;
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/open_event) */
+  get onopen(): any | null;
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/open_event) */
+  set onopen(value: any | null);
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/message_event) */
+  get onmessage(): any | null;
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/message_event) */
+  set onmessage(value: any | null);
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/error_event) */
+  get onerror(): any | null;
+  /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/error_event) */
+  set onerror(value: any | null);
+  static readonly CONNECTING: number;
+  static readonly OPEN: number;
+  static readonly CLOSED: number;
+  static from(stream: ReadableStream): EventSource;
+}
+interface EventSourceEventSourceInit {
+  withCredentials?: boolean;
+  fetcher?: Fetcher;
+}
+/**
+ * The **`MessagePort`** interface of the Channel Messaging API represents one of the two ports of a MessageChannel, allowing messages to be sent from one port and listening out for them arriving at the other.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort)
+ */
+declare abstract class MessagePort extends EventTarget {
+  /**
+   * The **`postMessage()`** method of the MessagePort interface sends a message from the port, and optionally, transfers ownership of objects to other browsing contexts.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort/postMessage)
+   */
+  postMessage(
+    data?: any,
+    options?: any[] | MessagePortPostMessageOptions,
+  ): void;
+  /**
+   * The **`close()`** method of the MessagePort interface disconnects the port, so it is no longer active. This stops the flow of messages to that port.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort/close)
+   */
+  close(): void;
+  /**
+   * The **`start()`** method of the MessagePort interface starts the sending of messages queued on the port. This method is only needed when using EventTarget.addEventListener; it is implied when using onmessage.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort/start)
+   */
+  start(): void;
+  get onmessage(): any | null;
+  set onmessage(value: any | null);
+}
+/**
+ * The **`MessageChannel`** interface of the Channel Messaging API allows us to create a new message channel and send data through it via its two MessagePort properties.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel)
+ */
+declare class MessageChannel {
+  constructor();
+  /**
+   * The **`port1`** read-only property of the MessageChannel interface returns the first port of the message channel — the port attached to the context that originated the channel.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port1)
+   */
+  readonly port1: MessagePort;
+  /**
+   * The **`port2`** read-only property of the MessageChannel interface returns the second port of the message channel — the port attached to the context at the other end of the channel, which the message is initially sent to.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port2)
+   */
+  readonly port2: MessagePort;
+}
+interface MessagePortPostMessageOptions {
+  transfer?: any[];
 }
 /**
  * Represents the identity of a user authenticated via Cloudflare Access.
@@ -13510,16 +13583,49 @@ type BrowserRunLinksOptions = BrowserRunCommonOptions & {
   excludeExternalLinks?: boolean;
 };
 type BrowserRunSnapshotFormat =
-  "content" | "screenshot" | "markdown" | "accessibilityTree";
-type BrowserRunSnapshotOptions = BrowserRunCommonOptions & {
-  /** Which representations of the page to return. At least two distinct formats
-   * are required; request a single format from its dedicated action instead.
-   * @default ["content","screenshot"]
-   */
-  formats?: BrowserRunSnapshotFormat[];
-  /** @see https://pptr.dev/api/puppeteer.screenshotoptions */
-  screenshotOptions?: Omit<BrowserRunPuppeteerScreenshotOptions, "encoding">;
-};
+  | "content"
+  | "screenshot"
+  | "markdown"
+  | "accessibilityTree"
+  | "pdf"
+  | "links"
+  | "scrape"
+  | "json";
+type BrowserRunSnapshotOptions = BrowserRunCommonOptions &
+  BrowserRunJsonBaseOptions & {
+    /** Which representations of the page to return. At least two distinct formats
+     * are required; request a single format from its dedicated action instead.
+     * @default ["content","screenshot"]
+     */
+    formats?: BrowserRunSnapshotFormat[];
+    /** @see https://pptr.dev/api/puppeteer.screenshotoptions */
+    screenshotOptions?: Omit<BrowserRunPuppeteerScreenshotOptions, "encoding">;
+    /** CSS selectors to scrape. Required when `formats` includes `scrape`. */
+    elements?: BrowserRunScrapeOptions["elements"];
+    /** @see https://pptr.dev/api/puppeteer.pdfoptions */
+    pdfOptions?: BrowserRunPDFOptions["pdfOptions"];
+    /** When true, only return links that are visible on the page. @default false */
+    visibleLinksOnly?: BrowserRunLinksOptions["visibleLinksOnly"];
+    /** When true, exclude links pointing to external domains. @default false */
+    excludeExternalLinks?: BrowserRunLinksOptions["excludeExternalLinks"];
+    /** When true, prune accessibility nodes that carry no semantic meaning.
+     * @default true
+     */
+    interestingOnly?: BrowserRunAccessibilityTreeOptions["interestingOnly"];
+    /** CSS selector limiting the accessibility tree to the matching element's
+     * subtree.
+     */
+    root?: BrowserRunAccessibilityTreeOptions["root"];
+    /** Natural-language prompt describing what data to extract. Required when
+     * `formats` includes `json`, unless `response_format` is set.
+     */
+    prompt?: string;
+    /** Structured output schema for the AI model. Required when `formats`
+     * includes `json`, unless `prompt` is set.
+     * @see https://developers.cloudflare.com/workers-ai/json-mode/
+     */
+    response_format?: AiTextGenerationResponseFormat;
+  };
 /** Options for the `accessibilityTree` quick action. */
 type BrowserRunAccessibilityTreeOptions = BrowserRunCommonOptions & {
   /** When true, prune nodes that carry no semantic meaning, such as generic
@@ -13697,6 +13803,14 @@ type BrowserRunSnapshotSuccessResponse = {
     markdown?: string;
     /** Root of the page's accessibility tree. */
     accessibilityTree?: BrowserRunSerializedAXNode;
+    /** Base64-encoded PDF. */
+    pdf?: string;
+    /** Links found on the page. */
+    links?: string[];
+    /** Elements matched by the requested selectors. */
+    scrape?: BrowserRunScrapeSuccessResponse["result"];
+    /** JSON data extracted from the page using an AI model. */
+    json?: Record<string, unknown> | unknown[] | null;
   };
   meta: BrowserRunResponseMeta;
 };
@@ -13910,6 +14024,59 @@ type BrowserRunDevtools = {
 type BrowserRunCloseSessionResult = {
   status: "closing" | "closed";
 };
+/** Library the script runs against. Omit it to receive a raw CDP client. */
+type BrowserRunScriptLibrary = "playwright" | "puppeteer";
+/** Options for `script()`. */
+type BrowserRunScriptOptions = {
+  /** Library whose objects are passed to the script. Omit it for raw CDP. */
+  library?: BrowserRunScriptLibrary;
+  /** Maximum run time of the script in milliseconds, not counting browser
+   * acquisition. Between 1 and 120000.
+   * @default 60000
+   */
+  timeout?: number;
+  /** How long the session stays open without activity after the run, in
+   * milliseconds. Between 10000 and 1200000.
+   * @default 60000
+   */
+  keepAlive?: number;
+  /** Use the experimental pool, whose browsers enable Chrome features before
+   * they reach stable Chrome.
+   * @default false
+   */
+  lab?: boolean;
+  /** Record the browser session. @default false */
+  recording?: boolean;
+  /** Run the script on an alternate browser backend. Only the raw CDP client is
+   * supported, and no session is kept open afterwards. Setting `library`,
+   * `keepAlive`, `lab` or `recording` with it returns an HTTP 400 error
+   * response.
+   */
+  browser?: "kitesurf";
+};
+/** Options for `script()` in an existing browser session. */
+type BrowserRunScriptSessionOptions = {
+  /** Session to run in, such as the `cf-browser-session-id` header returned by
+   * `script()`. The session keeps the launch options it was acquired with.
+   */
+  sessionId: string;
+  /** Page target the script attaches to, such as the `cf-browser-target-id`
+   * header returned by `script()`. Defaults to the session's first page.
+   */
+  targetId?: string;
+  /** Library whose objects are passed to the script. Omit it for raw CDP. */
+  library?: BrowserRunScriptLibrary;
+  /** Maximum run time of the script in milliseconds. Between 1 and 120000.
+   * @default 60000
+   */
+  timeout?: number;
+};
+/** JSON success body of `script()`. */
+type BrowserRunScriptSuccessResponse = {
+  success: true;
+  /** The script's return value, or `null` when it returned nothing. */
+  result: unknown;
+};
 /**
  * Browser Run API binding for automating headless browsers.
  * @see https://developers.cloudflare.com/browser-run/
@@ -14017,8 +14184,9 @@ declare abstract class BrowserRun {
   /**
    * Get several representations of a web page in one request.
    * @param action - Must be `'snapshot'`.
-   * @param options - Snapshot options including the `formats` to return and
-   * screenshot settings (encoding is always base64).
+   * @param options - Snapshot options: the `formats` to return, plus the
+   * per-format options for screenshots, PDFs, scraped elements, links, the
+   * accessibility tree, and JSON extraction.
    * @returns A `Response` containing one of:
    *
    * **Success (HTTP 200):**
@@ -14124,6 +14292,58 @@ declare abstract class BrowserRun {
   getSession(sessionId: string): Promise<BrowserRunSession | null>;
   /** Close a browser session. */
   closeSession(sessionId: string): Promise<BrowserRunCloseSessionResult>;
+  /**
+   * Run a script against a new browser session.
+   * @param code - Source of an async function. It receives the selected
+   * library's objects (Playwright `{ page, context, browser }`, Puppeteer
+   * `{ page, browser }`) or, without `library`, a CDP client.
+   * @param options - Library, timeout, session launch and backend options.
+   * @returns A `Response` containing one of:
+   *
+   * **Success (HTTP 200):**
+   * - `BrowserRunScriptSuccessResponse` JSON with `Content-Type: application/json`
+   * when the script returns a JSON-serializable value or nothing
+   * - The raw body and content type when the script returns binary or other
+   * non-JSON output
+   *
+   * **Error:**
+   * - JSON error body with an HTTP status code (400, 404, 408, 422, 429, 500, 502, 503)
+   * - HTTP 408 when the script exceeds `timeout`
+   * - HTTP 422 when the script fails to compile or throws
+   * - HTTP 502 when the script fails on the `browser: 'kitesurf'` backend
+   * - HTTP errors are returned as a `Response`, not thrown. Invalid `options`
+   * throw before any request is made.
+   *
+   * **Headers** (not returned with `browser: 'kitesurf'`):
+   * - `cf-browser-session-id`: Session kept open for a later `script()` call
+   * with `sessionId`
+   * - `cf-browser-target-id`: Page target the script ran on
+   * - `X-Browser-Ms-Used`: Browser time consumed in milliseconds
+   */
+  script(code: string, options?: BrowserRunScriptOptions): Promise<Response>;
+  /**
+   * Run a script against an existing browser session, such as one kept open by
+   * an earlier `script()` call.
+   * @param code - Source of an async function, as for a new session.
+   * @param options - The session to run in, plus page target, library and
+   * timeout options. Launch options such as `keepAlive` cannot be set, because
+   * the session keeps the ones it was acquired with.
+   * @returns A `Response` with the same success bodies as a new-session run.
+   *
+   * **Error:**
+   * - JSON error body with an HTTP status code (400, 401, 404, 408, 410, 422, 500)
+   * - HTTP 404 when the session or `targetId` does not exist
+   * - HTTP 410 when the session is already closed
+   * - HTTP errors are returned as a `Response`, not thrown. Invalid `options`
+   * throw before any request is made.
+   *
+   * **Headers:**
+   * - `X-Browser-Ms-Used`: Browser time consumed in milliseconds
+   */
+  script(
+    code: string,
+    options: BrowserRunScriptSessionOptions,
+  ): Promise<Response>;
   /** DevTools JSON methods exposed through one nested binding target. */
   get devtools(): BrowserRunDevtools;
 }
@@ -15490,15 +15710,15 @@ interface EmailMessage {
    * Envelope To attribute of the email message.
    */
   readonly to: string;
+  /**
+   * Stream of the email message content.
+   */
+  readonly raw: ReadableStream<Uint8Array>;
 }
 /**
  * An email message that is sent to a consumer Worker and can be rejected/forwarded.
  */
 interface ForwardableEmailMessage extends EmailMessage {
-  /**
-   * Stream of the email message content.
-   */
-  readonly raw: ReadableStream<Uint8Array>;
   /**
    * An [Headers object](https://developer.mozilla.org/en-US/docs/Web/API/Headers).
    */
@@ -15507,6 +15727,10 @@ interface ForwardableEmailMessage extends EmailMessage {
    * Size of the email message content.
    */
   readonly rawSize: number;
+  /**
+   * Whether this email message can be forwarded with `forward()`.
+   */
+  readonly canBeForwarded: boolean;
   /**
    * Reject this email message by returning a permanent SMTP error back to the connecting client including the given reason.
    * @param reason The reject reason.
@@ -16435,6 +16659,19 @@ declare module "cloudflare:node" {
     ctx?: ExecutionContext,
   ): Promise<void>;
 }
+/**
+ * An `oidc_token` binding: issues OpenID Connect tokens for the Worker's own
+ * identity, to exchange for cloud credentials or send to an API as a bearer
+ * token. Each binding has one audience, set in its config.
+ */
+interface OidcTokenBinding {
+  /**
+   * Returns a newly signed JWT for the configured audience, valid for 5
+   * minutes. Each call gets a new `jti`. Call it when you need a token; don't
+   * store the token across requests.
+   */
+  getToken(): Promise<string>;
+}
 type Params<P extends string = any> = Record<P, string | string[]>;
 type EventContext<Env, P extends string, Data> = {
   request: Request<unknown, IncomingRequestCfProperties<unknown>>;
@@ -16552,6 +16789,12 @@ interface JsonWebKeyWithKid extends JsonWebKey {
 }
 interface RateLimitOptions {
   key: string;
+  /**
+   * Amount to add to the counter for this call. Must be a positive integer;
+   * defaults to `1`. The call is allowed while the counter is below the limit,
+   * even if `delta` takes it past the limit.
+   */
+  delta?: number;
 }
 interface RateLimitOutcome {
   success: boolean;
@@ -16563,6 +16806,381 @@ interface RateLimit {
    * @returns A promise that resolves with the outcome of the rate limit.
    */
   limit(options: RateLimitOptions): Promise<RateLimitOutcome>;
+}
+/** Main interface for creating meetings in the app configured for your binding. */
+interface RealtimeKitBinding {
+  /**
+   * Creates a meeting and returns its details along with a method for adding
+   * participants.
+   */
+  createMeeting(
+    options?: RealtimeKitCreateMeetingOptions,
+  ): Promise<RealtimeKitMeeting>;
+}
+/** Settings for creating a meeting. */
+interface RealtimeKitCreateMeetingOptions {
+  /** Human-readable meeting title. */
+  title?: string | null;
+  /**
+   * Start recording when a participant joins.
+   * @default false
+   */
+  record_on_start?: boolean | null;
+  /**
+   * Start livestreaming when the meeting starts.
+   * @default false
+   */
+  live_stream_on_start?: boolean | null;
+  /** Meeting recording settings, which take precedence over app settings. */
+  recording_config?: RealtimeKitRecordingConfig;
+  /** Transcription and summarization settings. */
+  ai_config?: RealtimeKitAIConfig;
+  /**
+   * Retain meeting chat for a week.
+   * @default false
+   */
+  persist_chat?: boolean;
+  /**
+   * Generate a meeting summary; requires transcription.
+   * @default false
+   */
+  summarize_on_end?: boolean;
+  /**
+   * Generate a transcript when the meeting ends.
+   * @default false
+   */
+  transcribe_on_end?: boolean;
+  /**
+   * Seconds a session stays active after its last participant leaves.
+   * Between 60 and 600.
+   * @default 60
+   */
+  session_keep_alive_time_in_secs?: number;
+}
+/** Details of the participant to add to a meeting. */
+interface RealtimeKitAddParticipantOptions {
+  /** Your unique identifier for the participant, such as a user ID or email. */
+  custom_participant_id: string;
+  /** Name of an existing preset to apply, such as group_call_host. */
+  preset_name: string;
+  /** Participant display name. */
+  name?: string | null;
+  /** URL of the participant's profile picture. */
+  picture?: string | null;
+  /** Validity window for the participant authentication token. */
+  token?: RealtimeKitParticipantTokenValidity;
+}
+/**
+ * Controls when a participant's join token can be used.
+ * The token is valid from not_before up to, but not including, expires_on.
+ * The validity period cannot exceed 100 days and defaults to 100 days from now.
+ */
+interface RealtimeKitParticipantTokenValidity {
+  /** RFC 3339 timestamp with a timezone; defaults to now and may be in the past. */
+  not_before?: string;
+  /**
+   * RFC 3339 timestamp with a timezone; must be in the future when issued.
+   * Defaults to not_before plus 100 days.
+   */
+  expires_on?: string;
+}
+/** Participant details and the authentication token needed to join the meeting. */
+interface RealtimeKitParticipant {
+  /** Participant UUID. */
+  id: string;
+  /** The unique participant identifier you provided when adding the participant. */
+  custom_participant_id: string;
+  /** Preset applied to the participant. */
+  preset_name: string;
+  /** Supplied participant display name. */
+  name?: string | null;
+  /** URL of the participant's profile picture. */
+  picture?: string | null;
+  /** When the participant was created, as an ISO date-time string. */
+  created_at: string;
+  /** When the participant was last updated, as an ISO date-time string. */
+  updated_at: string;
+  /** Sensitive authentication token used to join the meeting. Do not log it. */
+  token: string;
+  /** Time from which the token is valid, as a UTC date-time string. */
+  not_before?: string;
+  /** Time at which the token expires, as a UTC date-time string. */
+  expires_on?: string;
+}
+/**
+ * Meeting details captured when the meeting was created.
+ * Use addParticipant() to add participants to this meeting.
+ * Use `using` to release the meeting handle when finished.
+ */
+interface RealtimeKitMeeting extends Disposable {
+  /** Unique identifier of the meeting. */
+  readonly id: string;
+  /** Human-readable meeting title. */
+  title?: string;
+  /** When the meeting was created, as an ISO date-time string. */
+  readonly created_at: string;
+  /** When the meeting was last updated, as an ISO date-time string. */
+  readonly updated_at: string;
+  /** Whether recording starts when a participant joins. */
+  record_on_start?: boolean;
+  /** Whether livestreaming starts when the meeting starts. */
+  live_stream_on_start?: boolean;
+  /** Whether meeting chat persists for a week. */
+  persist_chat?: boolean;
+  /** Whether a meeting summary is generated using transcripts. */
+  summarize_on_end?: boolean;
+  /** Whether a transcript is generated when the meeting ends. */
+  transcribe_on_end?: boolean;
+  /** Recording settings for the meeting. Storage credentials are not included. */
+  recording_config?: RealtimeKitRecordingConfigResponse;
+  /** Transcription and summarization settings. */
+  ai_config?: RealtimeKitAIConfig;
+  /** Participants cannot join an INACTIVE meeting. */
+  status?: "ACTIVE" | "INACTIVE";
+  /**
+   * Session keep-alive duration, 60 to 600 seconds.
+   * @default 60
+   */
+  session_keep_alive_time_in_secs?: number;
+  /**
+   * Adds a participant to this meeting and returns their details and join token.
+   */
+  addParticipant(
+    options: RealtimeKitAddParticipantOptions,
+  ): Promise<RealtimeKitParticipant>;
+}
+/** Meeting-level recording settings, overriding the app's recording settings. */
+interface RealtimeKitRecordingConfig {
+  /** Maximum recording duration in seconds, between 60 and 86400. */
+  max_seconds?: number;
+  /** Prefix added to the recording file name. */
+  file_name_prefix?: string;
+  /** Recorded video encoding, dimensions, and watermark settings. */
+  video_config?: RealtimeKitVideoConfig;
+  /** Recorded audio encoding and channel settings. */
+  audio_config?: RealtimeKitAudioConfig;
+  /** Storage destination and credentials for uploading recordings. */
+  storage_config?: RealtimeKitStorageConfig;
+  /** Whether recordings are uploaded to RealtimeKit's bucket. */
+  realtimekit_bucket_config?: RealtimeKitBucketConfig;
+  /** Destination for live-streaming the recording. */
+  live_streaming_config?: RealtimeKitLivestreamingConfig;
+}
+/** Recording settings for a meeting, with storage credentials omitted. */
+interface RealtimeKitRecordingConfigResponse extends Omit<
+  RealtimeKitRecordingConfig,
+  "storage_config"
+> {
+  /** Destination storage with access keys, secrets, passwords, and keys omitted. */
+  storage_config?: RealtimeKitStorageConfigResponse;
+}
+/** Video settings for meeting recordings. */
+interface RealtimeKitVideoConfig {
+  /**
+   * Video codec.
+   * @default 'H264'
+   */
+  codec?: "H264" | "VP8" | "VP9";
+  /**
+   * Video width in pixels, between 1 and 1920.
+   * @default 1280
+   */
+  width?: number;
+  /**
+   * Video height in pixels, between 1 and 1920.
+   * @default 720
+   */
+  height?: number;
+  /** Watermark image, dimensions, and placement. */
+  watermark?: {
+    /** URL of the watermark image. */
+    url?: string;
+    /** Watermark dimensions in pixels. */
+    size?: {
+      /** Watermark width; minimum 1 pixel. */
+      width?: number;
+      /** Watermark height; minimum 1 pixel. */
+      height?: number;
+    };
+    /**
+     * Watermark placement.
+     * @default 'left top'
+     */
+    position?: "left top" | "right top" | "left bottom" | "right bottom";
+  };
+  /**
+   * Export a separate video file.
+   * @default true
+   */
+  export_file?: boolean;
+}
+/** Audio settings for meeting recordings. */
+interface RealtimeKitAudioConfig {
+  /**
+   * Audio codec. VP8/VP9 video automatically uses Vorbis audio, and the audio
+   * codec cannot be changed.
+   * @default 'AAC'
+   */
+  codec?: "MP3" | "AAC";
+  /**
+   * Audio channel layout.
+   * @default 'stereo'
+   */
+  channel?: "mono" | "stereo";
+  /**
+   * Export a separate audio file.
+   * @default true
+   */
+  export_file?: boolean;
+}
+/** Destination and authentication settings for external recording storage. */
+interface RealtimeKitStorageConfigBase {
+  /** Destination bucket name. */
+  bucket: string;
+  /**
+   * Storage access key; required and nonempty except for Google Cloud Storage.
+   * Not included in returned storage details.
+   */
+  access_key?: string;
+  /** Secret key for the storage provider. Not included in returned details. */
+  secret?: string;
+  /** Storage region; required and nonempty except for Google Cloud Storage. */
+  region?: string;
+  /** Recording path relative to the bucket root. */
+  path?: string;
+  /** Authentication method for SFTP storage. */
+  auth_method?: "KEY" | "PASSWORD";
+  /** Destination SSH username for SFTP. */
+  username?: string;
+  /**
+   * SFTP login password, or SSH private-key passphrase when using KEY.
+   * Not included in returned storage details.
+   */
+  password?: string;
+  /** Destination SSH hostname for SFTP. */
+  host?: string;
+  /** Destination SSH port for SFTP. */
+  port?: number;
+  /** SSH private key for SFTP key authentication. Not included in returned details. */
+  private_key?: string;
+}
+/** Recording destination in Google Cloud Storage, AWS, Azure, DigitalOcean, or SFTP. */
+type RealtimeKitStorageConfig =
+  | (RealtimeKitStorageConfigBase &
+      (
+        | {
+            type: "gcs";
+          }
+        | {
+            type: "aws" | "azure" | "digitalocean";
+            access_key: string;
+            region: string;
+          }
+        | ({
+            type: "sftp";
+            access_key: string;
+            region: string;
+            username: string;
+            host: string;
+            port: number;
+          } & (
+            | {
+                auth_method: "KEY";
+                private_key: string;
+              }
+            | {
+                auth_method: "PASSWORD";
+                password: string;
+              }
+          ))
+      ))
+  | null;
+/** Recording destination details, without access keys, secrets, passwords, or private keys. */
+type RealtimeKitStorageConfigResponse =
+  | (Omit<
+      RealtimeKitStorageConfigBase,
+      "access_key" | "secret" | "password" | "private_key"
+    > &
+      (
+        | {
+            type: "gcs";
+          }
+        | {
+            type: "aws" | "azure" | "digitalocean";
+            region: string;
+          }
+        | {
+            type: "sftp";
+            region: string;
+            auth_method: "KEY" | "PASSWORD";
+            username: string;
+            host: string;
+            port: number;
+          }
+      ))
+  | null;
+/** Controls uploading recordings to RealtimeKit's managed bucket. */
+interface RealtimeKitBucketConfig {
+  /**
+   * Enable managed-bucket uploads. If false, recording download URLs and
+   * their expiry are not generated.
+   */
+  enabled: boolean;
+}
+/** Live-streaming destination for a recording. */
+interface RealtimeKitLivestreamingConfig {
+  /** RTMP destination URL. */
+  rtmp_url?: string;
+}
+/** Transcription and summary customization for a meeting. */
+interface RealtimeKitAIConfig {
+  /** Transcription options. */
+  transcription?: RealtimeKitTranscriptionConfig;
+  /** Summary options. */
+  summarization?: RealtimeKitSummarizationConfig;
+}
+/** Meeting transcription settings. */
+interface RealtimeKitTranscriptionConfig {
+  /** Terms to recognize more accurately during transcription. */
+  keywords?: string[];
+  /**
+   * Language used for transcription. If omitted, post-meeting transcription
+   * detects the language automatically.
+   */
+  language?:
+    "en-US" | "en-IN" | "de" | "hi" | "sv" | "ru" | "pl" | "el" | "fr" | "nl";
+  /**
+   * Filter offensive language in transcripts.
+   * @default false
+   */
+  profanity_filter?: boolean;
+}
+/** Meeting summarization settings. */
+interface RealtimeKitSummarizationConfig {
+  /**
+   * Maximum words in the summary, between 150 and 1000.
+   * @default 500
+   */
+  word_limit?: number;
+  /**
+   * Summary text format.
+   * @default 'markdown'
+   */
+  text_format?: "plain_text" | "markdown";
+  /**
+   * Summary style.
+   * @default 'general'
+   */
+  summary_type?:
+    | "general"
+    | "team_meeting"
+    | "sales_call"
+    | "client_check_in"
+    | "interview"
+    | "daily_standup"
+    | "one_on_one_meeting"
+    | "lecture"
+    | "code_review";
 }
 // Namespace for RPC utility types. Unfortunately, we can't use a `module` here as these types need
 // to be referenced by `Fetcher`. This is included in the "importable" version of the types which
@@ -17072,6 +17690,7 @@ declare module "cloudflare:sockets" {
  * - Binding-level operations:
  *   `await env.STREAM.videos.upload`
  *   `await env.STREAM.videos.createDirectUpload`
+ *   `await env.STREAM.clip`
  *   `await env.STREAM.videos.*`
  *   `await env.STREAM.watermarks.*`
  * - Per-video operations:
@@ -17118,6 +17737,19 @@ interface StreamBinding {
   createDirectUpload(
     params: StreamDirectUploadCreateParams,
   ): Promise<StreamDirectUpload>;
+  /**
+   * Creates a new video by clipping a time range from an existing video.
+   * @param videoId The unique identifier of the source video to clip from.
+   * @param params The time range to clip from the source video.
+   * @returns The details of the newly created clip.
+   * @throws {NotFoundError} if the source video is not found
+   * @throws {BadRequestError} if the time range is invalid or extends past the end of the source video
+   * @throws {BadRequestError} if the source video is a live stream recording
+   * @throws {QuotaReachedError} if the account storage capacity is exceeded
+   * @throws {RateLimitedError} if the account has too many videos processing at once
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  clip(videoId: string, params: StreamClipParams): Promise<StreamVideo>;
   videos: StreamVideos;
   watermarks: StreamWatermarks;
 }
@@ -17154,10 +17786,13 @@ interface StreamVideoHandle {
   delete(): Promise<void>;
   /**
    * Creates a signed URL token for a video.
+   * @param options Optional settings for the token.
    * @returns The signed token that was created.
+   * @throws {NotFoundError} if the video is not found
+   * @throws {BadRequestError} if the options are invalid, e.g. `expiresAt` is in the past or more than 24 hours away, `notBefore` is not before `expiresAt`, or the signing key is not found or does not belong to the account
    * @throws {InternalError} if the signing key cannot be retrieved or the token cannot be signed
    */
-  generateToken(): Promise<string>;
+  generateToken(options?: StreamSignedTokenOptions): Promise<string>;
   downloads: StreamScopedDownloads;
   captions: StreamScopedCaptions;
 }
@@ -17267,6 +17902,13 @@ interface StreamVideo {
    * Public details associated with the video.
    */
   publicDetails: StreamPublicDetails | null;
+  /**
+   * The unique customer code associated with the video.
+   *
+   * Use this to construct URLs that require a customer code, such as player URLs using signed tokens.
+   * `https://customer-{customerCode}.cloudflarestream.com/{token}/iframe`
+   */
+  customerCode: string;
 }
 type StreamVideoStatus = {
   /**
@@ -17425,6 +18067,98 @@ type StreamUrlUploadParams = {
    */
   watermarkId?: string;
 };
+type StreamClipParams = {
+  /**
+   * The point in the source video, in whole seconds, where the clip starts.
+   */
+  startTimeSeconds: number;
+  /**
+   * The point in the source video, in whole seconds, where the clip ends.
+   * Must be greater than `startTimeSeconds` and no later than the end of the
+   * source video.
+   */
+  endTimeSeconds: number;
+};
+type StreamSignedTokenOptions = {
+  /**
+   * The signing key to sign the token with. When omitted, the token is signed
+   * with a key Stream manages for the account.
+   */
+  signingKey?: StreamSigningKey;
+  /**
+   * When the token stops being accepted, as a `Date` or a Unix timestamp in
+   * seconds. Must be in the future and no more than 24 hours from now.
+   * Defaults to one hour from now.
+   */
+  expiresAt?: Date | number;
+  /**
+   * When the token starts being accepted, as a `Date` or a Unix timestamp in
+   * seconds. Must be earlier than `expiresAt`. Defaults to one hour ago.
+   */
+  notBefore?: Date | number;
+  /**
+   * Whether the token can also be used to access the video's MP4 downloads.
+   * @default false
+   */
+  downloadable?: boolean;
+  /**
+   * Rules that allow or block viewers by IP address or country. Rules are
+   * evaluated in order, and the first rule that matches is applied.
+   */
+  accessRules?: StreamAccessRule[];
+  /**
+   * Additional flags for the token.
+   */
+  flags?: StreamSignedTokenFlags;
+};
+type StreamSigningKey = {
+  /**
+   * The ID of a Stream signing key.
+   */
+  id: string;
+  /**
+   * The base64-encoded private key, in PEM format, for the signing key.
+   */
+  pem: string;
+};
+type StreamSignedTokenFlags = {
+  /**
+   * Whether the token serves the original video without transformations.
+   * @default false
+   */
+  original?: boolean;
+};
+type StreamAccessRuleAction = "allow" | "block";
+type StreamAccessRule =
+  | {
+      /**
+       * Matches every request. Use as the last rule to set a default action.
+       */
+      type: "any";
+      action: StreamAccessRuleAction;
+    }
+  | {
+      /**
+       * Matches requests from the listed IP addresses or CIDR ranges.
+       */
+      type: "ip.src";
+      action: StreamAccessRuleAction;
+      /**
+       * IPv4 or IPv6 addresses or CIDR ranges.
+       */
+      ip: string[];
+    }
+  | {
+      /**
+       * Matches requests from the listed countries.
+       */
+      type: "ip.geoip.country";
+      action: StreamAccessRuleAction;
+      /**
+       * Two-letter ISO 3166-1 alpha-2 country codes.
+       */
+      country: string[];
+    };
 interface StreamScopedCaptions {
   /**
    * Uploads the caption or subtitle file to the endpoint for a specific BCP47 language.
@@ -17459,6 +18193,15 @@ interface StreamScopedCaptions {
    * @throws {InternalError} if an unexpected error occurs
    */
   list(language?: string): Promise<StreamCaption[]>;
+  /**
+   * Gets the WebVTT file for a caption or subtitle track.
+   * @param language The BCP 47 language tag of the track.
+   * @returns The track's WebVTT file as a stream.
+   * @throws {NotFoundError} if the video is not found, it has no caption for this language, or a generated caption has not finished
+   * @throws {BadRequestError} if the language is not a valid BCP 47 tag
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  get(language: string): Promise<ReadableStream>;
   /**
    * Removes the captions or subtitles from a video.
    * @param language The BCP 47 language tag to remove.
@@ -17808,6 +18551,17 @@ interface AlreadyUploadedError extends StreamError {
 interface TooManyWatermarksError extends StreamError {
   name: "TooManyWatermarksError";
 }
+interface StructuredSerializeOptions {
+  transfer?: any[];
+}
+interface ServiceWorkerGlobalScope {
+  structuredClone<T>(value: T, options?: StructuredSerializeOptions): T;
+}
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/structuredClone) */
+declare function structuredClone<T>(
+  value: T,
+  options?: StructuredSerializeOptions,
+): T;
 type MarkdownDocument = {
   name: string;
   blob: Blob;
@@ -17901,6 +18655,10 @@ declare namespace TailStream {
     readonly type: "alarm";
     readonly scheduledTime: Date;
   }
+  interface OnHibernateEventInfo {
+    readonly type: "onHibernate";
+    readonly reason: "inactive" | "codeUpdated" | "system" | (string & {});
+  }
   interface QueueEventInfo {
     readonly type: "queue";
     readonly queueName: string;
@@ -17988,6 +18746,7 @@ declare namespace TailStream {
       | JsRpcEventInfo
       | ScheduledEventInfo
       | AlarmEventInfo
+      | OnHibernateEventInfo
       | QueueEventInfo
       | EmailEventInfo
       | TraceEventInfo
@@ -18029,6 +18788,22 @@ declare namespace TailStream {
   interface SpanUpdate {
     readonly type: "spanUpdate";
     readonly info: SpanUpdateInfo;
+  }
+  /** A causal relationship to a span, including spans in another trace. */
+  interface SpanLink {
+    readonly context: {
+      readonly traceId: string;
+      readonly spanId: string;
+      readonly traceFlags: number;
+    };
+    readonly attributes: readonly Attribute[];
+    /** Attributes dropped before this link was recorded. */
+    readonly droppedAttributesCount: number;
+  }
+  /** Links added to the receiver identified by the event's spanContext. */
+  interface SpanLinks {
+    readonly type: "spanLinks";
+    readonly links: readonly SpanLink[];
   }
   interface DiagnosticChannelEvent {
     readonly type: "diagnosticChannel";
@@ -18082,11 +18857,11 @@ declare namespace TailStream {
     readonly name: string;
     readonly value:
       | string
-      | string[]
+      | (string | null)[]
       | boolean
-      | boolean[]
+      | (boolean | null)[]
       | number
-      | number[]
+      | (number | null)[]
       | bigint
       | bigint[];
   }
@@ -18100,6 +18875,7 @@ declare namespace TailStream {
     | SpanOpen
     | SpanClose
     | SpanUpdate
+    | SpanLinks
     | DiagnosticChannelEvent
     | Exception
     | Log
@@ -18143,9 +18919,11 @@ declare namespace TailStream {
     spanOpen?: TailEventHandler<SpanOpen>;
     spanClose?: TailEventHandler<SpanClose>;
     spanUpdate?: TailEventHandler<SpanUpdate>;
+    spanLinks?: TailEventHandler<SpanLinks>;
     diagnosticChannel?: TailEventHandler<DiagnosticChannelEvent>;
     exception?: TailEventHandler<Exception>;
     log?: TailEventHandler<Log>;
+    streamDiagEvent?: TailEventHandler<StreamDiagnostic>;
     return?: TailEventHandler<Return>;
     attributes?: TailEventHandler<Attributes>;
   };

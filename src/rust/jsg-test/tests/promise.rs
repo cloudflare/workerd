@@ -16,7 +16,10 @@ use jsg::ToJS;
 use jsg::v8;
 use jsg::v8::PromiseState;
 use jsg_macros::jsg_method;
+use jsg_macros::jsg_property;
 use jsg_macros::jsg_resource;
+
+use crate::DropCounter;
 
 /// Evaluates `code`, which records what happens in the global array `log`, runs the microtasks,
 /// and returns the log joined with `|`.
@@ -44,7 +47,7 @@ fn resolver_settles_its_promise_once() {
         assert_eq!(promise.state(), PromiseState::Pending);
         assert!(promise.result(lock).is_none());
 
-        let value = jsg::Number::new(42.0).to_js(lock)?;
+        let value = 42_u32.to_js(lock)?;
         resolver.resolve(lock, value)?;
         let other = "ignored".to_js(lock)?;
         // Settling a settled promise does nothing.
@@ -52,10 +55,7 @@ fn resolver_settles_its_promise_once() {
 
         assert_eq!(promise.state(), PromiseState::Fulfilled);
         let result = promise.result(lock).unwrap();
-        #[expect(clippy::float_cmp, reason = "42 is exactly representable")]
-        {
-            assert_eq!(jsg::Number::from_js(lock, result)?.value(), 42.0);
-        }
+        assert_eq!(u32::from_js(lock, result)?, 42);
         Ok(())
     });
 }
@@ -68,6 +68,21 @@ fn rejected_promise_holds_its_reason() {
         promise.mark_as_handled();
         assert_eq!(promise.state(), PromiseState::Rejected);
         assert_eq!(promise.result(lock).unwrap(), reason.into());
+        Ok(())
+    });
+}
+
+#[test]
+fn has_handler_reports_reactions_and_marks() {
+    crate::Harness::new().run_in_context(|lock, _ctx| {
+        let reacted = v8::PromiseResolver::new(lock)?.promise();
+        assert!(!reacted.has_handler());
+        reacted.then(lock, (), |_lock, (), value| Ok(value))?;
+        assert!(reacted.has_handler());
+
+        let marked = v8::PromiseResolver::new(lock)?.promise();
+        marked.mark_as_handled();
+        assert!(marked.has_handler());
         Ok(())
     });
 }
@@ -127,6 +142,180 @@ fn promise_argument_accepts_any_value() {
         assert_eq!(
             log_after_microtasks(lock, ctx, &format!("{RECORD} record(p)")),
             "fulfilled: plain"
+        );
+        Ok(())
+    });
+}
+
+/// A harness whose `unwrap_custom_thenables` flag is `unwrap_custom_thenables`.
+fn thenables_harness(unwrap_custom_thenables: bool) -> crate::Harness {
+    crate::Harness::with_flags(|mut f| f.set_unwrap_custom_thenables(unwrap_custom_thenables))
+}
+
+/// What `VoidPromise` makes of the value `code` evaluates to: how the promise settles,
+/// as `RECORD` logs it, after anything else `code` logs.
+fn void_promise_outcome(lock: &mut jsg::Lock, ctx: &crate::EvalContext<'_>, code: &str) -> String {
+    ctx.eval_raw(lock, &format!("globalThis.log = []; {RECORD}"))
+        .unwrap();
+    let value = ctx.eval_raw(lock, code).unwrap();
+    let promise: v8::Local<v8::Promise> = v8::VoidPromise::from_js(lock, value).unwrap().into();
+    ctx.set_global(lock, "p", promise);
+    ctx.eval_raw(lock, "record(p)").unwrap();
+    crate::Harness::run_microtasks(lock);
+    ctx.eval(lock, "log.join('|')").unwrap()
+}
+
+#[test]
+fn void_promise_returns_promises_unchanged() {
+    for unwrap_custom_thenables in [false, true] {
+        thenables_harness(unwrap_custom_thenables).run_in_context(|lock, ctx| {
+            let existing = ctx
+                .eval_raw(
+                    lock,
+                    "class PromiseSubclass extends Promise {}; new PromiseSubclass(() => {})",
+                )
+                .unwrap();
+            let same: v8::Local<v8::Promise> =
+                v8::VoidPromise::from_js(lock, existing).unwrap().into();
+            assert_eq!(v8::Local::<v8::Value>::from(same), existing);
+            Ok(())
+        });
+    }
+}
+
+/// As C++ JSG treats any value as an immediately resolved `jsg::Promise<void>`, the value itself
+/// is dropped.
+#[test]
+fn void_promise_resolves_other_values_with_undefined() {
+    for unwrap_custom_thenables in [false, true] {
+        thenables_harness(unwrap_custom_thenables).run_in_context(|lock, ctx| {
+            for code in [
+                "42",
+                "'plain'",
+                "null",
+                "undefined",
+                "({ value: 1 })",
+                "() => 1",
+            ] {
+                assert_eq!(
+                    void_promise_outcome(lock, ctx, code),
+                    "fulfilled: undefined",
+                    "{code}"
+                );
+            }
+            Ok(())
+        });
+    }
+}
+
+const THENABLE: &str = "({ then(resolve) { log.push('then called'); resolve('from thenable'); } })";
+
+#[test]
+fn void_promise_follows_thenables_only_with_the_flag() {
+    thenables_harness(false).run_in_context(|lock, ctx| {
+        assert_eq!(
+            void_promise_outcome(lock, ctx, THENABLE),
+            "fulfilled: undefined"
+        );
+        Ok(())
+    });
+    thenables_harness(true).run_in_context(|lock, ctx| {
+        assert_eq!(
+            void_promise_outcome(lock, ctx, THENABLE),
+            "then called|fulfilled: from thenable"
+        );
+        Ok(())
+    });
+}
+
+/// C++ JSG checks for `then` with `in`, before resolving reads it, so a Proxy sees `has` and then
+/// `get`; with the flag off, it sees neither.
+#[test]
+fn void_promise_checks_for_then_as_cpp_jsg_does() {
+    const PROXY: &str = "new Proxy({ then(resolve) { resolve('proxied'); } }, {
+        has(target, key) { log.push(`has ${String(key)}`); return key in target; },
+        get(target, key) { log.push(`get ${String(key)}`); return target[key]; },
+    })";
+    thenables_harness(false).run_in_context(|lock, ctx| {
+        assert_eq!(
+            void_promise_outcome(lock, ctx, PROXY),
+            "fulfilled: undefined"
+        );
+        Ok(())
+    });
+    thenables_harness(true).run_in_context(|lock, ctx| {
+        assert_eq!(
+            void_promise_outcome(lock, ctx, PROXY),
+            "has then|get then|fulfilled: proxied"
+        );
+        Ok(())
+    });
+}
+
+/// A `has` trap that throws leaves its exception pending, for the caller to propagate, and a
+/// `then` getter that throws rejects the promise.
+#[test]
+fn void_promise_passes_on_what_a_thenable_throws() {
+    thenables_harness(true).run_in_context(|lock, ctx| {
+        let value = ctx
+            .eval_raw(
+                lock,
+                "new Proxy({}, { has() { throw new RangeError('from has'); } })",
+            )
+            .unwrap();
+        let caught = lock.try_catch(|lock| {
+            v8::VoidPromise::from_js(lock, value).map(v8::Local::<v8::Promise>::from)
+        })?;
+        let Err(exception) = caught else {
+            panic!("the has trap's exception should have been pending");
+        };
+        let exception = jsg::Error::from_js(lock, exception)?;
+        assert_eq!(exception.name, jsg::ExceptionType::RangeError);
+        assert_eq!(exception.message, "from has");
+
+        assert_eq!(
+            void_promise_outcome(
+                lock,
+                ctx,
+                "({ get then() { throw new TypeError('from then'); } })"
+            ),
+            "rejected: TypeError: from then"
+        );
+        Ok(())
+    });
+}
+
+#[jsg_resource]
+struct VoidPromiseTaker;
+
+#[jsg_resource]
+impl VoidPromiseTaker {
+    #[jsg_method]
+    fn take<'s>(&self, promise: v8::VoidPromise<'s>) -> v8::Local<'s, v8::Promise> {
+        promise.into()
+    }
+}
+
+/// As a C++ JSG `jsg::Promise<void>` argument, a `VoidPromise` argument may be `undefined` but
+/// not omitted, and is a `Promise` in the error.
+#[test]
+fn void_promise_argument_is_required() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let taker = jsg::Rc::new(lock, VoidPromiseTaker);
+        ctx.set_global(lock, "taker", taker);
+        assert_eq!(
+            log_after_microtasks(
+                lock,
+                ctx,
+                &format!("{RECORD} record(taker.take(undefined))")
+            ),
+            "fulfilled: undefined"
+        );
+        assert_eq!(
+            ctx.eval::<String>(lock, "try { taker.take(); } catch (e) { String(e) }")
+                .unwrap(),
+            "TypeError: Failed to execute 'take' on 'VoidPromiseTaker': parameter 1 is not of \
+             type 'Promise'."
         );
         Ok(())
     });
@@ -233,8 +422,8 @@ fn then_rejects_with_callback_error_and_handles_rejections() {
     });
 }
 
-/// `then` passes a rejection through and `catch` a fulfillment, natively: the value arrives
-/// unchanged, and no intermediate promise is rejected without a handler.
+/// `then` passes a rejection through and `catch` a fulfillment, each through a reaction of its
+/// own: the value arrives unchanged.
 #[test]
 fn then_and_catch_pass_the_other_outcome_through() {
     crate::Harness::new().run_in_context(|lock, ctx| {
@@ -271,6 +460,92 @@ fn then_and_catch_pass_the_other_outcome_through() {
                 )
             ),
             "same error: true|fulfilled: kept"
+        );
+        Ok(())
+    });
+}
+
+/// `pass_through` settles with what the promise settles with, the same value or reason, one
+/// microtask after it, as C++ JSG follows a promise that a method returns: a reaction that the
+/// promise had before it runs first, and its own reactions run in the tick after.
+#[test]
+fn pass_through_settles_as_the_promise_does_one_microtask_later() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        for (source, settled) in [
+            ("Promise.resolve(globalThis.value = {})", "passed: true"),
+            (
+                "Promise.reject(globalThis.value = new TypeError('nope'))",
+                "caught: true",
+            ),
+        ] {
+            let promise = ctx.eval_raw(lock, source).unwrap();
+            ctx.set_global(lock, "promise", promise);
+            ctx.eval_raw(
+                lock,
+                "globalThis.log = [];
+                 globalThis.tick = (n) => () => log.push(`tick ${n}`);
+                 promise.then(tick(1), tick(1)).then(tick(2)).then(tick(3));",
+            )
+            .unwrap();
+            let promise = v8::Local::<v8::Promise>::try_from(promise).unwrap();
+            let passed = promise.pass_through(lock).unwrap();
+            assert_eq!(passed.state(), PromiseState::Pending);
+            ctx.set_global(lock, "passed", passed);
+            ctx.eval_raw(
+                lock,
+                "passed.then(
+                   (v) => log.push(`passed: ${v === value}`),
+                   (e) => log.push(`caught: ${e === value}`));",
+            )
+            .unwrap();
+            crate::Harness::run_microtasks(lock);
+            let log: String = ctx.eval(lock, "log.join('|')").unwrap();
+            assert_eq!(log, format!("tick 1|tick 2|{settled}|tick 3"));
+        }
+        Ok(())
+    });
+}
+
+/// As with C++ JSG's `catch_()`, and unlike a native `promise.catch()`, the fulfillment that
+/// `catch` passes through resolves the returned promise: an object's `then` is read then, once,
+/// and a thenable is followed.
+#[test]
+fn catch_resolves_with_the_fulfillment_it_passes_through() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let fulfilled = ctx
+            .eval_raw(
+                lock,
+                // The getter is added once the promise is fulfilled with the object, since
+                // resolving it with a thenable would follow the thenable.
+                "globalThis.thenReads = 0;
+                 const value = {};
+                 const p = Promise.resolve(value);
+                 Object.defineProperty(value, 'then', {
+                   get() {
+                     thenReads++;
+                     return (resolve) => resolve('from thenable');
+                   },
+                 });
+                 p",
+            )
+            .unwrap();
+        let fulfilled = v8::Local::<v8::Promise>::try_from(fulfilled).unwrap();
+        let caught = fulfilled
+            .catch(lock, (), |_lock, (), _reason| {
+                Err(jsg::Error::new_type_error("on_rejected ran"))
+            })
+            .unwrap();
+        // Registering reads nothing.
+        let reads = ctx.eval_raw(lock, "thenReads").unwrap();
+        assert_eq!(u32::from_js(lock, reads)?, 0);
+        ctx.set_global(lock, "caught", caught);
+        assert_eq!(
+            log_after_microtasks(
+                lock,
+                ctx,
+                &format!("{RECORD} record(caught).then(() => log.push(`reads: ${{thenReads}}`))")
+            ),
+            "fulfilled: from thenable|reads: 1"
         );
         Ok(())
     });
@@ -341,30 +616,25 @@ fn panic_in_then_callback_is_an_internal_error() {
     });
 }
 
-/// Counts its drops in the counter it points to.
-struct DropCounter(&'static AtomicUsize);
-
-impl Drop for DropCounter {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-impl jsg::Traced for DropCounter {}
-
 static SETTLED_DATA_DROPS: AtomicUsize = AtomicUsize::new(0);
 
+/// As in C++ JSG, reaction data is dropped once a reaction has run, without waiting for the
+/// garbage collector. It is kept while the callback runs.
 #[test]
 fn then_data_is_dropped_once_the_promise_settles() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
         let resolver = v8::PromiseResolver::new(lock).unwrap();
-        resolver
+        let settled = resolver
             .promise()
             .then_or_catch(
                 lock,
                 DropCounter(&SETTLED_DATA_DROPS),
-                |lock, _, _| Ok(lock.undefined()),
+                |lock, _, _| {
+                    // A failed assertion here would reject `settled` with an internal error.
+                    assert_eq!(SETTLED_DATA_DROPS.load(Ordering::SeqCst), 0);
+                    Ok(lock.undefined())
+                },
                 |lock, _, _| Ok(lock.undefined()),
             )
             .unwrap();
@@ -375,11 +645,102 @@ fn then_data_is_dropped_once_the_promise_settles() {
         let value = lock.undefined();
         resolver.resolve(lock, value)?;
         crate::Harness::run_microtasks(lock);
+        assert_eq!(settled.state(), PromiseState::Fulfilled);
+        assert_eq!(SETTLED_DATA_DROPS.load(Ordering::SeqCst), 1);
         Ok(())
     });
     harness.run_in_context(|lock, _ctx| {
         crate::Harness::request_gc(lock);
         assert_eq!(SETTLED_DATA_DROPS.load(Ordering::SeqCst), 1);
+        Ok(())
+    });
+}
+
+static PASSED_THROUGH_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+/// The data of `then` is dropped when a rejection passes through, that of `catch` when a
+/// fulfillment does, that of `then_or_catch` once its rejection callback has returned, and that
+/// of a callback that fails once it has returned.
+#[test]
+fn reaction_data_is_dropped_whichever_way_the_promise_settles() {
+    crate::Harness::new().run_in_context(|lock, _ctx| {
+        let reason = lock.undefined();
+        let rejected = v8::Promise::rejected(lock, reason)?;
+        let passed = rejected.then(lock, DropCounter(&PASSED_THROUGH_DROPS), |lock, _, _| {
+            Ok(lock.undefined())
+        })?;
+        passed.mark_as_handled();
+        rejected.then_or_catch(
+            lock,
+            DropCounter(&PASSED_THROUGH_DROPS),
+            |lock, _, _| Ok(lock.undefined()),
+            |lock, _, _| Ok(lock.undefined()),
+        )?;
+        let value = lock.undefined();
+        let fulfilled = v8::Promise::resolved(lock, value)?;
+        fulfilled.catch(lock, DropCounter(&PASSED_THROUGH_DROPS), |lock, _, _| {
+            Ok(lock.undefined())
+        })?;
+        let failed = fulfilled.then(lock, DropCounter(&PASSED_THROUGH_DROPS), |_, _, _| {
+            Err(jsg::Error::new_type_error("failed"))
+        })?;
+        failed.mark_as_handled();
+        // No garbage collection runs before the assertion, so only the reactions can have
+        // dropped the data.
+        crate::Harness::run_microtasks(lock);
+        assert_eq!(PASSED_THROUGH_DROPS.load(Ordering::SeqCst), 4);
+        Ok(())
+    });
+}
+
+static IN_CALLBACK_GC_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reaction data that holds the only reference to an object.
+struct ObjectData {
+    _drops: DropCounter,
+    object: v8::TracedGlobal<v8::Object>,
+}
+
+impl jsg::Traced for ObjectData {
+    fn trace(&self, visitor: &mut jsg::GcVisitor) {
+        self.object.trace(visitor);
+    }
+}
+
+/// The garbage collector traces reaction data while the callback runs, so what the data holds
+/// survives a collection that the callback triggers.
+#[test]
+fn reaction_data_is_traced_while_the_callback_runs() {
+    crate::Harness::new().run_in_context(|lock, _ctx| {
+        let value = lock.undefined();
+        let outer = v8::Promise::resolved(lock, value)?;
+        // The object is created in a reaction, whose handles go once it returns, so that only
+        // the inner reaction's data refers to it after that.
+        let read = outer.then(lock, (), |lock, (), _| {
+            let object = lock.new_object();
+            let alive = "alive".to_js(lock)?;
+            object.set(lock, "state", alive)?;
+            let data = ObjectData {
+                _drops: DropCounter(&IN_CALLBACK_GC_DROPS),
+                object: object.to_traced_global(lock),
+            };
+            let value = lock.undefined();
+            let inner = v8::Promise::resolved(lock, value)?.then(lock, data, |lock, data, _| {
+                crate::Harness::request_gc(lock);
+                assert_eq!(IN_CALLBACK_GC_DROPS.load(Ordering::SeqCst), 0);
+                let object = data.object.as_local(lock);
+                object.get(lock, "state")
+            })?;
+            // A collection while the inner reaction is pending traces the data, which makes its
+            // handle weak; from then on only tracing keeps the object alive.
+            crate::Harness::request_gc(lock);
+            Ok(inner.into())
+        })?;
+        crate::Harness::run_microtasks(lock);
+        assert_eq!(read.state(), PromiseState::Fulfilled);
+        let result = read.result(lock).unwrap();
+        assert_eq!(String::from_js(lock, result)?, "alive");
+        assert_eq!(IN_CALLBACK_GC_DROPS.load(Ordering::SeqCst), 1);
         Ok(())
     });
 }
@@ -401,16 +762,19 @@ impl Leaf {}
 fn then_or_catch_data_holds_a_resource() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let leaf = jsg::Rc::new(Leaf {
-            _drops: DropCounter(&SHARED_LEAF_DROPS),
-        });
+        let leaf = jsg::Rc::new(
+            lock,
+            Leaf {
+                _drops: DropCounter(&SHARED_LEAF_DROPS),
+            },
+        );
         let resolver = v8::PromiseResolver::new(lock).unwrap();
         let settled = resolver
             .promise()
             .then_or_catch(
                 lock,
                 leaf,
-                |lock, leaf, _| leaf.clone().to_js(lock),
+                |lock, leaf, _| leaf.clone(lock).to_js(lock),
                 |lock, _, _| Ok(lock.undefined()),
             )
             .unwrap();
@@ -459,9 +823,12 @@ fn reaction_data_of_pending_promise_is_dropped_with_its_isolate() {
         let promise = resolver.promise();
         let data = TeardownData {
             _drops: DropCounter(&TEARDOWN_DATA_DROPS),
-            leaf: jsg::Rc::new(Leaf {
-                _drops: DropCounter(&TEARDOWN_LEAF_DROPS),
-            }),
+            leaf: jsg::Rc::new(
+                lock,
+                Leaf {
+                    _drops: DropCounter(&TEARDOWN_LEAF_DROPS),
+                },
+            ),
             promise: promise.to_traced_global(lock),
         };
         promise
@@ -524,32 +891,34 @@ impl Watcher {
         let callback = v8::Local::<v8::Function>::try_from(callback)
             .map_err(|_| jsg::Error::new_type_error("callback must be a function"))?;
         let watch = Watch {
-            state: self.state.clone(),
+            state: self.state.clone(lock),
             callback: callback.to_traced_global(lock),
         };
         promise.then(lock, watch, |lock, watch, value| {
             let seen = String::from_js(lock, value)?;
-            watch.state.seen.borrow_mut().push(seen);
+            watch.state.get(lock).seen.borrow_mut().push(seen);
             // No borrow is held across the call, whose JavaScript calls back into the watcher.
             let callback = watch.callback.as_local(lock);
-            callback.call::<v8::Local<v8::Value>>(lock, None, &[value])
+            callback.call(lock, None, &[value])
         })
     }
 
     #[jsg_method]
-    fn seen(&self) -> String {
-        self.state.seen.borrow().join(",")
+    fn seen(&self, lock: &mut jsg::Lock<'_>) -> String {
+        self.state.get(lock).seen.borrow().join(",")
     }
 }
 
 #[test]
 fn reaction_calls_back_into_the_resource_that_registered_it() {
     crate::Harness::new().run_in_context(|lock, ctx| {
-        let watcher = jsg::Rc::new(Watcher {
-            state: jsg::Rc::new(WatcherState {
+        let state = jsg::Rc::new(
+            lock,
+            WatcherState {
                 seen: RefCell::new(Vec::new()),
-            }),
-        });
+            },
+        );
+        let watcher = jsg::Rc::new(lock, Watcher { state });
         ctx.set_global(lock, "watcher", watcher);
         let code = format!(
             "{RECORD}
@@ -591,9 +960,7 @@ impl TerminatingPromises {
         let promise = resolver.promise();
         lock.terminate_execution();
         let spin = v8::Local::<v8::Function>::try_from(spin).unwrap();
-        let err = spin
-            .call::<v8::Local<v8::Value>>(lock, None, &[])
-            .unwrap_err();
+        let err = spin.call(lock, None, &[]).unwrap_err();
         assert!(err.is_pending());
 
         let mut pending = Vec::new();
@@ -632,8 +999,8 @@ impl TerminatingPromises {
         record("resolve", resolver.resolve(lock, value));
         record("reject", resolver.reject(lock, value));
         record("reject_with_error", resolver.reject_with_error(lock, &err));
-        // An error that isn't pending: creating its exception while execution is terminating
-        // fails a V8 debug check, so none of these creates it.
+        // An error that isn't pending: nothing could be rejected with its exception while
+        // execution is terminating, so none of these creates it.
         let type_error = jsg::Error::new_type_error("rejected while terminating");
         record(
             "exception(TypeError)",
@@ -661,11 +1028,14 @@ impl TerminatingPromises {
 #[test]
 fn promise_operations_while_terminating_keep_the_termination() {
     crate::Harness::new().run_in_context(|lock, ctx| {
-        let promises = jsg::Rc::new(TerminatingPromises {
-            pending: RefCell::new(Vec::new()),
-            still_pending: Cell::new(false),
-        });
-        ctx.set_global(lock, "promises", promises.clone());
+        let promises = jsg::Rc::new(
+            lock,
+            TerminatingPromises {
+                pending: RefCell::new(Vec::new()),
+                still_pending: Cell::new(false),
+            },
+        );
+        ctx.set_global(lock, "promises", promises.clone(lock));
         let result = ctx.eval_raw(
             lock,
             "globalThis.caught = false; globalThis.after = false;
@@ -675,7 +1045,7 @@ fn promise_operations_while_terminating_keep_the_termination() {
         );
         assert!(result.is_err(), "the script was not terminated");
         assert_eq!(
-            *promises.pending.borrow(),
+            *promises.get(lock).pending.borrow(),
             [
                 "PromiseResolver::new: true",
                 "then: true",
@@ -689,7 +1059,7 @@ fn promise_operations_while_terminating_keep_the_termination() {
                 "Promise::rejected_with_error(TypeError): true",
             ]
         );
-        assert!(promises.still_pending.get());
+        assert!(promises.get(lock).still_pending.get());
         assert!(!ctx.eval::<bool>(lock, "globalThis.caught").unwrap());
         assert!(!ctx.eval::<bool>(lock, "globalThis.after").unwrap());
         Ok(())
@@ -704,7 +1074,7 @@ fn promise_operations_while_terminating_keep_the_termination() {
 /// the resolver in between, as an API waiting on an event would.
 #[jsg_resource]
 struct Deferred {
-    resolver: RefCell<Option<v8::TracedGlobal<v8::PromiseResolver>>>,
+    resolver: jsg::RefCell<Option<v8::TracedGlobal<v8::PromiseResolver>>>,
 }
 
 #[jsg_resource]
@@ -712,7 +1082,7 @@ impl Deferred {
     #[jsg_method]
     fn wait<'s>(&self, lock: &mut jsg::Lock<'s>) -> Result<v8::Local<'s, v8::Promise>, jsg::Error> {
         let resolver = v8::PromiseResolver::new(lock)?;
-        *self.resolver.borrow_mut() = Some(resolver.to_traced_global(lock));
+        *self.resolver.borrow_mut(lock) = Some(resolver.to_traced_global(lock));
         Ok(resolver.promise())
     }
 
@@ -738,7 +1108,7 @@ impl Deferred {
         &self,
         lock: &mut jsg::Lock<'s>,
     ) -> Result<v8::Local<'s, v8::PromiseResolver>, jsg::Error> {
-        let resolver = self.resolver.borrow_mut().take();
+        let resolver = self.resolver.borrow_mut(lock).take();
         resolver
             .map(|resolver| resolver.as_local(lock))
             .ok_or_else(|| jsg::Error::new_type_error("nothing is waiting"))
@@ -748,9 +1118,12 @@ impl Deferred {
 #[test]
 fn resource_settles_promise_from_later_call() {
     crate::Harness::new().run_in_context(|lock, ctx| {
-        let deferred = jsg::Rc::new(Deferred {
-            resolver: RefCell::new(None),
-        });
+        let deferred = jsg::Rc::new(
+            lock,
+            Deferred {
+                resolver: jsg::RefCell::new(None),
+            },
+        );
         ctx.set_global(lock, "deferred", deferred);
         let code = format!(
             "{RECORD}
@@ -775,7 +1148,7 @@ static DEFERRED_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct DroppedDeferred {
     _drops: DropCounter,
-    resolver: RefCell<Option<v8::TracedGlobal<v8::PromiseResolver>>>,
+    resolver: jsg::RefCell<Option<v8::TracedGlobal<v8::PromiseResolver>>>,
 }
 
 #[jsg_resource]
@@ -783,7 +1156,7 @@ impl DroppedDeferred {
     #[jsg_method]
     fn wait<'s>(&self, lock: &mut jsg::Lock<'s>) -> Result<v8::Local<'s, v8::Promise>, jsg::Error> {
         let resolver = v8::PromiseResolver::new(lock)?;
-        *self.resolver.borrow_mut() = Some(resolver.to_traced_global(lock));
+        *self.resolver.borrow_mut(lock) = Some(resolver.to_traced_global(lock));
         Ok(resolver.promise())
     }
 }
@@ -792,10 +1165,13 @@ impl DroppedDeferred {
 fn cycle_through_held_resolver_is_collected() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let deferred = jsg::Rc::new(DroppedDeferred {
-            _drops: DropCounter(&DEFERRED_DROPS),
-            resolver: RefCell::new(None),
-        });
+        let deferred = jsg::Rc::new(
+            lock,
+            DroppedDeferred {
+                _drops: DropCounter(&DEFERRED_DROPS),
+                resolver: jsg::RefCell::new(None),
+            },
+        );
         ctx.set_global(lock, "deferred", deferred);
         // The promise's reaction holds the resource, which holds the resolver of the promise.
         ctx.eval_raw(
@@ -821,8 +1197,8 @@ fn cycle_through_held_resolver_is_collected() {
 /// its handles once, through it.
 #[jsg_resource]
 struct CacheStore {
-    entries: RefCell<HashMap<String, v8::TracedGlobal<v8::Value>>>,
-    in_flight: RefCell<HashMap<String, v8::TracedGlobal<v8::Promise>>>,
+    entries: jsg::RefCell<HashMap<String, v8::TracedGlobal<v8::Value>>>,
+    in_flight: jsg::RefCell<HashMap<String, v8::TracedGlobal<v8::Promise>>>,
 }
 
 #[jsg_resource]
@@ -860,6 +1236,7 @@ impl ReadThroughCache {
     ) -> Result<v8::Local<'s, v8::Promise>, jsg::Error> {
         let cached = self
             .store
+            .get(lock)
             .entries
             .borrow()
             .get(&key)
@@ -869,6 +1246,7 @@ impl ReadThroughCache {
         }
         let in_flight = self
             .store
+            .get(lock)
             .in_flight
             .borrow()
             .get(&key)
@@ -889,15 +1267,20 @@ impl ReadThroughCache {
         let filled = produced.then(
             lock,
             Fill {
-                store: self.store.clone(),
+                store: self.store.clone(lock),
                 key: key.clone(),
             },
             |lock, fill, value| {
                 let entry = value.to_traced_global(lock);
-                fill.store.in_flight.borrow_mut().remove(&fill.key);
                 fill.store
+                    .get(lock)
+                    .in_flight
+                    .borrow_mut(lock)
+                    .remove(&fill.key);
+                fill.store
+                    .get(lock)
                     .entries
-                    .borrow_mut()
+                    .borrow_mut(lock)
                     .insert(fill.key.clone(), entry);
                 Ok(value)
             },
@@ -905,31 +1288,35 @@ impl ReadThroughCache {
         produced.catch(
             lock,
             Fill {
-                store: self.store.clone(),
+                store: self.store.clone(lock),
                 key: key.clone(),
             },
             |lock, fill, _reason| {
-                fill.store.in_flight.borrow_mut().remove(&fill.key);
+                fill.store
+                    .get(lock)
+                    .in_flight
+                    .borrow_mut(lock)
+                    .remove(&fill.key);
                 Ok(lock.undefined())
             },
         )?;
         let in_flight = filled.to_traced_global(lock);
         self.store
+            .get(lock)
             .in_flight
-            .borrow_mut()
+            .borrow_mut(lock)
             .insert(key.clone(), in_flight);
 
         let key_js = key.as_str().to_js(lock)?;
         // No RefCell borrow is held here: the fallback is JavaScript and may call `read` again.
-        let called =
-            lock.try_catch(|lock| fallback.call::<v8::Local<v8::Value>>(lock, None, &[key_js]));
+        let called = lock.try_catch(|lock| fallback.call(lock, None, &[key_js]));
         match called {
             // Resolving with a promise follows it, and with any other value fulfills.
             Ok(Ok(produced)) => resolver.resolve(lock, produced)?,
             Ok(Err(exception)) => resolver.reject(lock, exception)?,
             Err(err) => {
                 // Execution is terminating, so nothing will settle the fill.
-                self.store.in_flight.borrow_mut().remove(&key);
+                self.store.get(lock).in_flight.borrow_mut(lock).remove(&key);
                 return Err(err);
             }
         }
@@ -938,12 +1325,14 @@ impl ReadThroughCache {
 }
 
 fn install_cache(lock: &mut jsg::Lock<'_>, ctx: &crate::EvalContext<'_>) {
-    let cache = jsg::Rc::new(ReadThroughCache {
-        store: jsg::Rc::new(CacheStore {
-            entries: RefCell::new(HashMap::new()),
-            in_flight: RefCell::new(HashMap::new()),
-        }),
-    });
+    let store = jsg::Rc::new(
+        lock,
+        CacheStore {
+            entries: jsg::RefCell::new(HashMap::new()),
+            in_flight: jsg::RefCell::new(HashMap::new()),
+        },
+    );
+    let cache = jsg::Rc::new(lock, ReadThroughCache { store });
     ctx.set_global(lock, "cache", cache);
 }
 
@@ -1085,10 +1474,13 @@ fn cache_fallback_that_throws_rejects_the_read() {
 fn cache_removes_in_flight_fill_when_fallback_terminates() {
     crate::Harness::new().run_in_context(|lock, ctx| {
         install_cache(lock, ctx);
-        let promises = jsg::Rc::new(TerminatingPromises {
-            pending: RefCell::new(Vec::new()),
-            still_pending: Cell::new(false),
-        });
+        let promises = jsg::Rc::new(
+            lock,
+            TerminatingPromises {
+                pending: RefCell::new(Vec::new()),
+                still_pending: Cell::new(false),
+            },
+        );
         ctx.set_global(lock, "promises", promises);
         let result = ctx.eval_raw(
             lock,
@@ -1119,4 +1511,160 @@ fn cache_rejects_non_function_fallback() {
         );
         Ok(())
     });
+}
+
+// =============================================================================
+// capture_async_api_throws
+// =============================================================================
+
+/// Methods and a property that return a promise, and fail in each way a callback can: in
+/// argument conversion, with an error, with what JavaScript threw, and by terminating.
+#[jsg_resource]
+struct AsyncThrows;
+
+#[jsg_resource]
+impl AsyncThrows {
+    #[jsg_method]
+    fn keys<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        object: v8::Local<'s, v8::Object>,
+    ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
+        v8::Promise::resolved(lock, object.into())
+    }
+
+    #[jsg_method]
+    fn fail<'s>(&self, _lock: &mut jsg::Lock<'s>) -> jsg::Result<v8::Local<'s, v8::Promise>> {
+        Err(jsg::Error::new_range_error("failed"))
+    }
+
+    #[jsg_method]
+    fn call<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        f: v8::Local<'s, v8::Function>,
+    ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
+        let value = f.call(lock, None, &[])?;
+        v8::Promise::resolved(lock, value)
+    }
+
+    #[jsg_method]
+    fn typed<'s>(&self, _lock: &mut jsg::Lock<'s>) -> jsg::Result<jsg::Promise<'s, String>> {
+        Err(jsg::Error::new_type_error("typed failed"))
+    }
+
+    #[jsg_method]
+    fn terminate<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        spin: v8::Local<'s, v8::Function>,
+    ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
+        lock.terminate_execution();
+        spin.call(lock, None, &[])?;
+        unreachable!("the termination was not delivered")
+    }
+
+    /// Doesn't return a promise, so it throws whatever the flag.
+    #[jsg_method]
+    fn sync_fail(&self) -> jsg::Result<()> {
+        Err(jsg::Error::new_range_error("sync failed"))
+    }
+
+    #[jsg_property(prototype, readonly)]
+    fn get_failing<'s>(
+        &self,
+        _lock: &mut jsg::Lock<'s>,
+    ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
+        Err(jsg::Error::new_range_error("getter failed"))
+    }
+}
+
+/// What each call does: `rejected: ...` or `fulfilled: ...` for a returned promise, `threw: ...`
+/// for a synchronous throw.
+const ASYNC_THROWS_CALLS: &str = "
+    const attempt = (label, f) => {
+      let p;
+      try { p = f(); } catch (e) { log.push(`${label} threw: ${e.name}: ${e.message}`); return; }
+      p.then((v) => log.push(`${label} fulfilled`),
+             (e) => log.push(`${label} rejected: ${e.name}: ${e.message}`));
+    };
+    attempt('keys(42)', () => t.keys(42));
+    attempt('keys({})', () => t.keys({}));
+    attempt('fail', () => t.fail());
+    attempt('call', () => t.call(() => { throw new SyntaxError('from js'); }));
+    attempt('typed', () => t.typed());
+    attempt('failing', () => t.failing);
+    attempt('sync_fail', () => t.syncFail());
+";
+
+/// Under `capture_async_api_throws`, as with C++ JSG's `LiftKj_<v8::Local<v8::Promise>>`, a
+/// callback that returns a promise rejects it with whatever it throws, argument conversion errors
+/// included; a callback that returns no promise still throws.
+#[test]
+fn capture_async_api_throws_rejects_the_returned_promise() {
+    crate::Harness::with_flags(|mut flags| flags.set_capture_throws_as_rejections(true))
+        .run_in_context(|lock, ctx| {
+            let t = jsg::Rc::new(lock, AsyncThrows);
+            ctx.set_global(lock, "t", t);
+            assert_eq!(
+                log_after_microtasks(lock, ctx, ASYNC_THROWS_CALLS),
+                [
+                    "sync_fail threw: RangeError: sync failed",
+                    "keys(42) rejected: TypeError: Failed to execute 'keys' on 'AsyncThrows': \
+                     parameter 1 is not of type 'Object'.",
+                    "keys({}) fulfilled",
+                    "fail rejected: RangeError: failed",
+                    "call rejected: SyntaxError: from js",
+                    "typed rejected: TypeError: typed failed",
+                    "failing rejected: RangeError: getter failed",
+                ]
+                .join("|")
+            );
+            Ok(())
+        });
+}
+
+/// Without the flag, the same callbacks throw synchronously.
+#[test]
+fn without_capture_async_api_throws_promise_callbacks_throw() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let t = jsg::Rc::new(lock, AsyncThrows);
+        ctx.set_global(lock, "t", t);
+        assert_eq!(
+            log_after_microtasks(lock, ctx, ASYNC_THROWS_CALLS),
+            [
+                "keys(42) threw: TypeError: Failed to execute 'keys' on 'AsyncThrows': \
+                 parameter 1 is not of type 'Object'.",
+                "fail threw: RangeError: failed",
+                "call threw: SyntaxError: from js",
+                "typed threw: TypeError: typed failed",
+                "failing threw: RangeError: getter failed",
+                "sync_fail threw: RangeError: sync failed",
+                "keys({}) fulfilled",
+            ]
+            .join("|")
+        );
+        Ok(())
+    });
+}
+
+/// A termination is not captured: it keeps propagating, so the script stops.
+#[test]
+fn capture_async_api_throws_keeps_a_termination() {
+    crate::Harness::with_flags(|mut flags| flags.set_capture_throws_as_rejections(true))
+        .run_in_context(|lock, ctx| {
+            let t = jsg::Rc::new(lock, AsyncThrows);
+            ctx.set_global(lock, "t", t);
+            let result = ctx.eval_raw(
+                lock,
+                "globalThis.caught = false; globalThis.after = false;
+                 try { t.terminate(() => { while (true) {} }); }
+                 catch (e) { globalThis.caught = true; }
+                 globalThis.after = true;",
+            );
+            assert!(result.is_err(), "the script was not terminated");
+            assert!(!ctx.eval::<bool>(lock, "globalThis.caught").unwrap());
+            assert!(!ctx.eval::<bool>(lock, "globalThis.after").unwrap());
+            Ok(())
+        });
 }

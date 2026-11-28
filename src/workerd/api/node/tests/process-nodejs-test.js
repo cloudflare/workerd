@@ -895,8 +895,9 @@ export const processLoadEnvFile = {
         assert.fail();
       } catch (e) {
         assert.strictEqual(e.code, 'ENOENT');
-        // TODO(soon): Enable once `path` is supported on ENOENT
-        // assert.strictEqual(e.path, '/bundle/.env');
+        // TODO(soon): Node.js reports the relative path as passed, '.env',
+        // where node:fs reports the absolute '/bundle/.env'.
+        // assert.strictEqual(e.path, '.env');
       }
     }
 
@@ -904,10 +905,10 @@ export const processLoadEnvFile = {
     {
       try {
         process.loadEnvFile(missingEnvFilePath);
+        assert.fail();
       } catch (e) {
         assert.strictEqual(e.code, 'ENOENT');
-        // TODO(soon): Enable once `path` is supported on ENOENT errors
-        // assert.strictEqual(e.path, missingEnvFile);
+        assert.strictEqual(e.path, missingEnvFilePath);
       }
     }
 
@@ -1147,6 +1148,36 @@ export const processStdio = {
     assert.strictEqual(process.stdin.fd, 0, 'process.stdin.fd should be 0');
     assert.strictEqual(process.stdout.fd, 1, 'process.stdout.fd should be 1');
     assert.strictEqual(process.stderr.fd, 2, 'process.stderr.fd should be 2');
+  },
+};
+
+// The stdio streams are built on first access, through accessors on the process
+// object as in Node.js, and every route to them yields the same object.
+export const processStdioAccessors = {
+  test() {
+    for (const name of ['stdin', 'stdout', 'stderr']) {
+      const desc = Object.getOwnPropertyDescriptor(process, name);
+      assert.strictEqual(typeof desc.get, 'function', `${name} is an accessor`);
+      assert.ok(desc.enumerable && desc.configurable);
+      assert.strictEqual(process[name], process[name]);
+      assert.strictEqual(processMod[name], process[name]);
+      assert.strictEqual(processMod.default[name], process[name]);
+      assert.strictEqual(processBuiltin[name], process[name]);
+      assert.strictEqual(processBuiltinScheme[name], process[name]);
+    }
+    assert.strictEqual(process.openStdin(), process.stdin);
+
+    // Assignment replaces the stream, as it does for a data property.
+    const desc = Object.getOwnPropertyDescriptor(process, 'stdout');
+    const fake = { write() {} };
+    try {
+      process.stdout = fake;
+      assert.strictEqual(process.stdout, fake);
+      assert.strictEqual(processMod.default.stdout, fake);
+    } finally {
+      Object.defineProperty(process, 'stdout', desc);
+    }
+    assert.strictEqual(process.stdout, processMod.stdout);
   },
 };
 

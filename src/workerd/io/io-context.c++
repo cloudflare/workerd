@@ -215,7 +215,7 @@ kj::Maybe<kj::Arc<AsyncTracker>> makeAsyncTracker(
       }
       KJ_UNREACHABLE;
     });
-    auto actorIdPtr = actorId.map([](kj::String& id) -> kj::StringPtr { return id; });
+    kj::Maybe<kj::StringPtr> actorIdPtr = actorId;
     AsyncTraceSinks sinks;
     isolate.getMetrics().addAsyncTraceSinks(sinks, isolate.getId(), actorIdPtr);
     if (isAsyncTracePerfettoEnabled()) {
@@ -243,7 +243,6 @@ IoContext::IoContext(ThreadContext& thread,
       id(nextId()),
       threadId(getThreadId()),
       deleteQueue(kj::arc<DeleteQueue>()),
-      reverseIoOwnValidity(kj::arc<ReverseIoOwnValidity>()),
       timeoutManager(kj::heap<TimeoutManagerImpl>()),
       waitUntilTasks(*this),
       tasks(*this),
@@ -302,8 +301,10 @@ IoContext::IncomingRequest::IoContext_IncomingRequest(kj::Own<IoContext> context
     kj::Maybe<kj::Rc<BaseTracer>> workerTracer,
     kj::Maybe<tracing::InvocationSpanContext> maybeTriggerInvocationSpan,
     kj::Maybe<kj::Own<AccessInfo>> accessInfo,
-    kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory)
-    : context(kj::mv(contextParam)),
+    kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
+    kj::Maybe<kj::String> clientAddress)
+    : clientAddress(kj::mv(clientAddress)),
+      context(kj::mv(contextParam)),
       metrics(kj::mv(metricsParam)),
       workerTracer(kj::mv(workerTracer)),
       ioChannelFactory(kj::mv(ioChannelFactoryParam)),
@@ -320,9 +321,7 @@ tracing::InvocationSpanContext& IoContext::IncomingRequest::getInvocationSpanCon
   }
 
   invocationSpanContext = tracing::InvocationSpanContext::newForInvocation(
-      maybeTriggerInvocationSpan.map(
-          [](auto& trigger) -> tracing::InvocationSpanContext& { return trigger; }),
-      context->getEntropySource());
+      maybeTriggerInvocationSpan, context->getEntropySource());
   return KJ_ASSERT_NONNULL(invocationSpanContext);
 }
 
@@ -341,12 +340,15 @@ tracing::InvocationSpanContext IoContext::IncomingRequest::getInvocationSpanCont
 // that sets waitedForWaitUntil). So, we can now safely add the request to
 // context->incomingRequests, which implies taking responsibility for draining on the way out.
 void IoContext::IncomingRequest::delivered(kj::SourceLocation location) {
-  delivered(location.function, location);
+  delivered(location.function, DropQueuedCrossContextActions::NO, location);
 }
 
-void IoContext::IncomingRequest::delivered(kj::StringPtr eventType, kj::SourceLocation location) {
+void IoContext::IncomingRequest::delivered(kj::StringPtr eventType,
+    DropQueuedCrossContextActions dropQueuedActions,
+    kj::SourceLocation location) {
   KJ_REQUIRE(!wasDelivered, "delivered() can only be called once");
-  if (!context->incomingRequests.empty()) {
+  bool hadRequest = !context->incomingRequests.empty();
+  if (hadRequest) {
     // There is already an IncomingRequest running in this context, and we're going to make it no
     // longer current. Make sure to attribute accumulated CPU time to it.
     auto& oldFront = context->incomingRequests.front();
@@ -361,6 +363,7 @@ void IoContext::IncomingRequest::delivered(kj::StringPtr eventType, kj::SourceLo
 
   context->incomingRequests.addFront(*this);
   wasDelivered = true;
+  context->worker->getIsolate().startedRequest();
   deliveredLocation = location;
   metrics->delivered();
 
@@ -394,6 +397,11 @@ void IoContext::IncomingRequest::delivered(kj::StringPtr eventType, kj::SourceLo
 
     // Record a new incoming request to actor metrics.
     a.getMetrics().startRequest();
+  }
+
+  // A stateless context has a single request, before which nothing could reach its queue.
+  if (!hadRequest && context->actor != kj::none) {
+    context->handleActionsQueuedWhileIdle(eventType, dropQueuedActions);
   }
 }
 
@@ -456,7 +464,9 @@ IoContext::IncomingRequest::~IoContext_IncomingRequest() noexcept(false) {
   KJ_IF_SOME(a, context->actor) {
     a.getMetrics().endRequest();
   }
-  context->worker->getIsolate().completedRequest();
+  KJ_IF_SOME(task, context->worker->getIsolate().completedRequest()) {
+    context->thread.addTask(kj::mv(task));
+  }
   metrics->jsDone();
 
   if (context->isShared()) {
@@ -585,6 +595,25 @@ void IoContext::logWarningOnce(kj::StringPtr description) {
   KJ_REQUIRE_NONNULL(currentLock).logWarningOnce(description);
 }
 
+void IoContext::logWarningLater(kj::String description) {
+  logWarningLaterImpl(kj::mv(description), WarnOnce::NO);
+}
+
+void IoContext::logWarningOnceLater(kj::String description) {
+  logWarningLaterImpl(kj::mv(description), WarnOnce::YES);
+}
+
+void IoContext::logWarningLaterImpl(kj::String description, WarnOnce once) {
+  if (!hasCurrentIncomingRequest()) return;
+  addTask(run([description = kj::mv(description), once](Worker::Lock& lock) {
+    if (once) {
+      lock.logWarningOnce(description);
+    } else {
+      lock.logWarning(description);
+    }
+  }));
+}
+
 void IoContext::logErrorOnce(kj::StringPtr description) {
   KJ_REQUIRE_NONNULL(currentLock).logErrorOnce(description);
 }
@@ -601,18 +630,22 @@ void IoContext::logUncaughtException(
 void IoContext::logUncaughtExceptionAsync(UncaughtExceptionSource source,
     kj::Exception&& exception,
     kj::Maybe<IncomingRequest&> incomingRequest) {
+  // The request whose trace the exception goes in.
+  kj::Maybe<IncomingRequest&> traceRequest = incomingRequest;
+  if (traceRequest == kj::none && !incomingRequests.empty()) {
+    traceRequest = getCurrentIncomingRequest();
+  }
+
   kj::Maybe<BaseTracer&> tracer;
   kj::Maybe<RequestObserver&> metrics;
-  KJ_IF_SOME(request, incomingRequest) {
+  KJ_IF_SOME(request, traceRequest) {
     KJ_DASSERT(&request.getContext() == this);
     tracer = request.getWorkerTracer();
     metrics = request.getMetrics();
-  } else if (!incomingRequests.empty()) {
-    tracer = getWorkerTracer();
-    metrics = getMetrics();
   }
+  bool inspectorEnabled = worker->getIsolate().isInspectorEnabled();
 
-  if (tracer == kj::none && !worker->getIsolate().isInspectorEnabled()) {
+  if (tracer == kj::none && !inspectorEnabled) {
     // We don't need to take the isolate lock as neither inspecting nor tracing is enabled. We
     // do still want to syslog if relevant, but we can do that without a lock.
     if (!jsg::isTunneledException(exception.getDescription()) &&
@@ -627,33 +660,104 @@ void IoContext::logUncaughtExceptionAsync(UncaughtExceptionSource source,
     return;
   }
 
+  // Make sure this is logged even if another exception occurs trying to log it to the trace or
+  // the devtools inspector, e.g. if `runImpl` throws before calling logUncaughtExceptionToConsole.
+  // This is useful for tests (and in fact only affects tests, since it's logged at an INFO level).
+  KJ_ON_SCOPE_FAILURE({ KJ_LOG(INFO, "uncaught exception", source, exception); });
+
+  // The exception as JavaScript would see it, which takes neither JavaScript nor the isolate lock
+  // to find out. An internal exception is logged and reported to the isolate's observer in the
+  // process, as it is when it is converted to JavaScript.
+  auto error = jsg::describeAsJsError(exception, worker->getIsolate().getApi().getObserver());
+
+  // The request's observer is told as well. An isolate observer that passes the report on to the
+  // current request by looking up IoContext::tryCurrent() finds no current IoContext here, as the
+  // isolate lock is not held.
+  KJ_IF_SOME(detail, error.internalException) {
+    KJ_IF_SOME(m, metrics) {
+      m.reportInternalException(exception, detail);
+    }
+  }
+
+  KJ_IF_SOME(t, tracer) {
+    // An intermediate report of an exception that passes from JavaScript to C++ is redundant in
+    // the trace; see addExceptionToTrace() in worker.c++.
+    if (source != UncaughtExceptionSource::INTERNAL &&
+        source != UncaughtExceptionSource::INTERNAL_ASYNC) {
+      auto& request = KJ_ASSERT_NONNULL(traceRequest);
+
+      // A request's clock moves only when it is synced, which is otherwise done on entering the
+      // isolate. Sync it to get the time the exception is logged at rather than the time
+      // JavaScript last ran, as IncomingRequest::nowForTraceOnset() does for the onset.
+      request.ioChannelFactory->getTimer().syncTime();
+      auto timestamp = now(request);
+
+      // The exception belongs to the request as a whole, and no JavaScript is running whose async
+      // context could name a more specific user span, so report it under the request's root user
+      // span.
+      auto userSpan = request.getRootUserTraceSpan();
+      auto spanContext = request.getInvocationSpanContextForUserSpan(userSpan);
+
+      auto errorInfo = tracing::ErrorInfo::fromErrorProperties(
+          kj::str(error.name), kj::str(error.message), error.stack);
+      t.addException(spanContext, timestamp, kj::mv(errorInfo.name), kj::mv(errorInfo.message),
+          kj::mv(errorInfo.stack));
+    }
+  }
+
+  if (!inspectorEnabled) {
+    // Run with --verbose to log JS exceptions to stderr. Useful when running tests.
+    if (kj::_::Debug::shouldLog(kj::LogSeverity::INFO)) {
+      KJ_IF_SOME(stack, error.stack) {
+        KJ_LOG(INFO, "uncaught exception", source, stack);
+      } else {
+        // An error without a stack trace has a stack that is just its name and message.
+        auto stack = kj::str(error.name, ": ", error.message);
+        KJ_LOG(INFO, "uncaught exception", source, stack);
+      }
+    }
+    return;
+  }
+
   struct RunnableImpl: public Runnable {
     UncaughtExceptionSource source;
     kj::Exception exception;
-    kj::Maybe<IncomingRequest&> incomingRequest;
+    const jsg::JsErrorDescription& error;
 
     RunnableImpl(UncaughtExceptionSource source,
         kj::Exception&& exception,
-        kj::Maybe<IncomingRequest&> incomingRequest)
+        const jsg::JsErrorDescription& error)
         : source(source),
           exception(kj::mv(exception)),
-          incomingRequest(incomingRequest) {}
+          error(error) {}
     void run(Worker::Lock& lock) override {
       // TODO(soon): Add logUncaughtException to jsg::Lock.
-      lock.logUncaughtException(source, kj::mv(exception), incomingRequest);
+      lock.logUncaughtExceptionToConsole(source, kj::mv(exception), error);
     }
   };
 
-  // Make sure this is logged even if another exception occurs trying to log it to the devtools inspector,
-  // e.g. if `runImpl` throws before calling logUncaughtException.
-  // This is useful for tests (and in fact only affects tests, since it's logged at an INFO level).
-  KJ_ON_SCOPE_FAILURE({ KJ_LOG(INFO, "uncaught exception", source, exception); });
-  RunnableImpl runnable(source, kj::mv(exception), incomingRequest);
-  // TODO(perf): Is it worth using an async lock here? The only case where it really matters is
-  //   when a trace worker is active, but maybe they'll be more common in the future. To take an
-  //   async lock here, we'll probably have to update all the call sites of this method... ick.
+  RunnableImpl runnable(source, kj::mv(exception), error);
   runImpl(
       runnable, Worker::Lock::TakeSynchronously(metrics), kj::none, Runnable::Exceptional(true));
+}
+
+void IoContext::requireCurrentIncomingRequestForRun(ReportRunWithoutRequest report) {
+  if (incomingRequests.empty()) {
+    // As in runSingle(), the abort explains the failure better.
+    KJ_IF_SOME(ex, abortException) {
+      kj::throwException(ex.clone());
+    }
+    // Not necessarily a bug (e.g. an idle actor), so throw a JS error, but report it in case it is
+    // one.
+    if (report) {
+      LOG_PERIODICALLY(WARNING, "IoContext::run() without a current IncomingRequest",
+          lastDeliveredLocation, kj::getStackTrace());
+    }
+    auto e = JSG_KJ_EXCEPTION(FAILED, Error,
+        "Couldn't complete operation because the execution context has no request in progress.");
+    e.setDetail(NO_CURRENT_INCOMING_REQUEST_DETAIL_ID, kj::heapArray<kj::byte>(0));
+    kj::throwException(kj::mv(e));
+  }
 }
 
 void IoContext::abort(kj::Exception&& e) {
@@ -667,6 +771,21 @@ void IoContext::abort(kj::Exception&& e) {
     a.shutdownActorCache(e.clone());
   }
   abortFlag.reject(kj::mv(e));
+}
+
+kj::Exception IoContext::abortWithoutReasonException() {
+  return JSG_KJ_EXCEPTION(
+      FAILED, Error, "Worker execution was aborted due to call to ctx.abort().");
+}
+
+kj::Exception IoContext::neverSettledException() {
+  return JSG_KJ_EXCEPTION(FAILED, Error, "Promise will never complete.");
+}
+
+kj::Exception IoContext::memoryLimitException() {
+  auto e = JSG_KJ_EXCEPTION(OVERLOADED, Error, MEMORY_LIMIT_MESSAGE);
+  e.setDetail(MEMORY_LIMIT_DETAIL_ID, kj::heapArray<kj::byte>(0));
+  return e;
 }
 
 void IoContext::abortIsolate(kj::StringPtr reason) {
@@ -907,7 +1026,7 @@ IoContext::~IoContext() noexcept(false) {
   }
 
   // Invalidate ReverseIoOwn instances before destroying their backing OwnedObjects.
-  reverseIoOwnValidity->invalidate();
+  deleteQueue.queue->reverseIoOwnValidity->invalidate();
 
   // Kill the sentinel so that no weak references can refer to this IoContext anymore.
   selfRef->invalidate();
@@ -942,6 +1061,7 @@ IoContext::PendingEvent::~PendingEvent() noexcept(false) {
         ? ctx.worker->takeAsyncLockWithoutRequest(nullptr)
         : ctx.worker->takeAsyncLock(ctx.getMetrics());
     return lockPromise.then([weakContext = kj::mv(weakContext)](Worker::AsyncLock asyncLock) {
+      // NOLINTNEXTLINE(custom-dtor-throw-during-unwind): a continuation, not run by the destructor.
       KJ_REQUIRE_NONNULL(weakContext->tryGet(), "IoContext destroyed before hang abort")
           .abortFromHang(asyncLock);
     });
@@ -1465,12 +1585,28 @@ jsg::AsyncContextFrame::StorageScope IoContext::makeUserAsyncTraceScope(
       makeUserTraceScopeValue(lock, kj::mv(userSpanOverride)));
 }
 
-jsg::AsyncContextFrame::StorageScope IoContext::makeRequestTraceScope(Worker::Lock& lock) {
+IoContext::RequestTraceScope::RequestTraceScope(Worker::Lock& lock, IoContext& context) {
+  jsg::Lock& js = lock;
+  if (context.actor == kj::none && !context.getMetrics().getSpan().isObserved() &&
+      !context.getRootUserTraceSpan().isObserved() &&
+      jsg::AsyncContextFrame::current(js) == kj::none) {
+    return;
+  }
   jsg::AsyncContextFrame::StorageEntry entries[] = {
-    {lock.getTraceAsyncContextKey(), makeTraceScopeValue(lock, kj::none)},
-    {lock.getUserTraceAsyncContextKey(), makeUserTraceScopeValue(lock, kj::none)},
+    {lock.getTraceAsyncContextKey(), context.makeTraceScopeValue(lock, kj::none)},
+    {lock.getUserTraceAsyncContextKey(),
+      KJ_ASSERT_NONNULL(context.getRootUserTraceScope(lock)).addRef(js)},
   };
-  return jsg::AsyncContextFrame::StorageScope(lock, entries);
+  scope.emplace(js, entries);
+}
+
+kj::Maybe<jsg::Value&> IoContext::getRootUserTraceScope(Worker::Lock& lock) {
+  if (incomingRequests.empty()) return kj::none;
+  auto& request = getCurrentIncomingRequest();
+  KJ_IF_SOME(value, request.rootUserTraceScope) {
+    return value;
+  }
+  return request.rootUserTraceScope.emplace(makeUserTraceScopeValue(lock, kj::none));
 }
 
 jsg::Value IoContext::makeTraceScopeValue(
@@ -1524,6 +1660,19 @@ jsg::Value IoContext::makeUserTraceScopeValue(
   return js.v8Ref(contextHandle);
 }
 
+IoContext::IncomingRequest& IoContext::getIncomingRequestForIoChannels() {
+  auto& current = getCurrentIncomingRequest();
+  if (!util::Autogate::isEnabled(util::AutogateKey::IO_CHANNELS_FROM_RUNNING_REQUEST)) {
+    return current;
+  }
+  for (auto& request: incomingRequests) {
+    if (!request.waitedForWaitUntil) {
+      return request;
+    }
+  }
+  return current;
+}
+
 SpanParent IoContext::getCurrentTraceSpan() {
   // If called while lock is held, try to use the trace info stored in the async context.
   KJ_IF_SOME(lock, currentLock) {
@@ -1550,6 +1699,9 @@ SpanParent IoContext::getCurrentTraceSpan() {
 
   // If async context is unavailable (unset, from another request, or JS lock is not held), fall
   // back to heuristic of using the trace info from the most recent active request.
+  if (incomingRequests.empty()) {
+    return SpanParent(nullptr);
+  }
   return getMetrics().getSpan();
 }
 
@@ -1590,6 +1742,11 @@ SpanBuilder IoContext::makeTraceSpan(kj::ConstString operationName) {
 TraceContext IoContext::makeUserTraceSpan(kj::ConstString operationName) {
   TraceContextParent parents(getCurrentTraceSpan(), getCurrentUserTraceSpan());
   return parents.newChild(kj::mv(operationName), tryGetAsyncTracker());
+}
+
+TraceContext IoContext::makeTraceSpanWithoutUserSpan(kj::ConstString operationName) {
+  TraceContextParent parents(getCurrentTraceSpan(), getCurrentUserTraceSpan());
+  return parents.newChildWithoutUserSpan(kj::mv(operationName), tryGetAsyncTracker());
 }
 
 void IoContext::taskFailed(kj::Exception&& exception) {
@@ -1727,6 +1884,7 @@ void IoContext::runImpl(Runnable& runnable,
       // Run microtask checkpoint with an active IoContext
       {
         // Running the microtask queue can itself trigger a pending exception in the isolate.
+        // NOLINTNEXTLINE(custom-raw-v8-trycatch): catches only a termination, and resets it.
         v8::TryCatch tryCatch(workerLock.getIsolate());
 
         js.runMicrotasks();
@@ -1766,6 +1924,7 @@ void IoContext::runImpl(Runnable& runnable,
           // It is possible that a microtask got enqueued during pumpMsgLoop execution
           // Microtasks enqueued by FinalizationRegistry cleanup tasks should also run
           // without an active IoContext
+          // NOLINTNEXTLINE(custom-raw-v8-trycatch): catches only a termination, and resets it.
           v8::TryCatch tryCatch(workerLock.getIsolate());
 
           js.runMicrotasks();
@@ -1794,6 +1953,7 @@ void IoContext::runImpl(Runnable& runnable,
           v8::Isolate::kFullGarbageCollection);
     }
 
+    // NOLINTNEXTLINE(custom-raw-v8-trycatch): reset before the exception is used.
     v8::TryCatch tryCatch(workerLock.getIsolate());
     try {
       runnable.run(workerLock);
@@ -1821,6 +1981,11 @@ void IoContext::runImpl(Runnable& runnable,
           JSG_FAIL_REQUIRE(Error, "(JavaScript exception with no message)");
         } else {
           auto jsException = tryCatch.Exception();
+          auto jsMessage = tryCatch.Message();
+          // Reset, so that the exception isn't pending while it is logged and tunneled: that reads
+          // its properties, whose getters may call into Rust JSG, which fails while an exception
+          // is pending.
+          tryCatch.Reset();
 
           // TODO(someday): We log "uncaught exception" here whenever throwing from JS to C++.
           //   However, the C++ code calling us may still catch the exception and do its own logging,
@@ -1831,7 +1996,7 @@ void IoContext::runImpl(Runnable& runnable,
           //   useful. We should improve the tunneling to include stack traces and ensure that all
           //   consumers do in fact log exceptions, then we can remove this.
           workerLock.logUncaughtException(UncaughtExceptionSource::INTERNAL,
-              jsg::JsValue(jsException), jsg::JsMessage(tryCatch.Message()));
+              jsg::JsValue(jsException), jsg::JsMessage(jsMessage));
 
           jsg::throwTunneledException(workerLock.getIsolate(), jsException);
         }
@@ -1840,18 +2005,11 @@ void IoContext::runImpl(Runnable& runnable,
   });
 }
 
-static constexpr auto kAsyncIoErrorMessage =
-    "Disallowed operation called within global scope. Asynchronous I/O "
-    "(ex: fetch() or connect()), setting a timeout, and generating random "
-    "values are not allowed within global scope. To fix this error, perform this "
-    "operation within a handler. "
-    "https://developers.cloudflare.com/workers/runtime-apis/handlers/";
-
 IoContext& IoContext::current() {
   if (!hasCurrent()) {
     v8::Isolate* isolate = v8::Isolate::TryGetCurrent();
     KJ_REQUIRE(isolate != nullptr, "there is no current request on this thread");
-    isolate->ThrowError(jsg::v8StrIntern(isolate, kAsyncIoErrorMessage));
+    isolate->ThrowError(jsg::v8StrIntern(isolate, NO_REQUEST_MESSAGE));
     throw jsg::JsExceptionThrown();
   } else {
     return *threadLocalRequest;
@@ -2002,25 +2160,74 @@ jsg::JsObject IoContext::getPromiseContextTag(jsg::Lock& js) {
 kj::Promise<void> IoContext::startDeleteQueueSignalTask(IoContext* context) {
   // The promise that is returned is held by the IoContext itself, so when the
   // IoContext is destroyed, the promise will be canceled and the loop will
-  // end. On each iteration of the loop we want to reset the cross thread
-  // signal in the delete queue, then wait on the promise. Once the promise
-  // is fulfilled, we will run an empty task to prompt the IoContext to drain
-  // the DeleteQueue.
+  // end. On each iteration of the loop we wait for the delete queue's cross
+  // thread signal, then run the queued actions.
   try {
+    auto& queue = *context->deleteQueue.queue;
+    auto signal = queue.resetCrossThreadSignal();
     for (;;) {
-      co_await context->deleteQueue.queue->resetCrossThreadSignal();
-      co_await context->run([](auto& lock) {
-        auto& context = IoContext::current();
-        auto l = context.deleteQueue.queue->crossThreadDeleteQueue.lockExclusive();
-        auto& state = KJ_ASSERT_NONNULL(*l);
-        for (auto& action: state.actions) {
-          action(lock);
-        }
-        state.actions.clear();
-      });
+      co_await signal;
+
+      // Re-arm first, so that an action scheduled during the run wakes us again.
+      signal = queue.resetCrossThreadSignal();
+
+      // Without a request, the actions wait for an actor's next one, whose delivered() runs them.
+      // A stateless context gets no other request, so they wait until it is destroyed. An earlier
+      // run may also have taken them already.
+      if (context->incomingRequests.empty() || !queue.hasQueuedActions()) {
+        continue;
+      }
+
+      kj::Promise<void> actionsRun = context->runQueuedActions();
+      if (context->actor != kj::none) {
+        // As in delivered(), keep the request draining until the run is done, so the actions
+        // aren't stranded until the actor's next request. Other contexts end with their request.
+        auto forked = actionsRun.fork();
+        context->addWaitUntil(forked.addBranch());
+        actionsRun = forked.addBranch();
+      }
+      co_await actionsRun;
+      if (context->abortException != kj::none) {
+        co_return;
+      }
     }
   } catch (...) {
     context->abort(kj::getCaughtExceptionAsKj());
+  }
+}
+
+kj::Promise<void> IoContext::runQueuedActions() {
+  bool tookActions = false;
+  try {
+    co_await runSingle([&tookActions](Worker::Lock& lock) {
+      // Take all the actions out first, since one may schedule another.
+      tookActions = true;
+      for (auto& action: IoContext::current().deleteQueue.queue->takeActions()) {
+        action(lock);
+      }
+    });
+  } catch (...) {
+    auto e = kj::getCaughtExceptionAsKj();
+    // Only losing the request before the actions were taken leaves them queued for the next one.
+    // Anything else aborts, including an action's own failure, whatever its exception's details.
+    if (tookActions || e.getDetail(NO_CURRENT_INCOMING_REQUEST_DETAIL_ID) == kj::none) {
+      abort(kj::mv(e));
+    }
+  }
+}
+
+void IoContext::handleActionsQueuedWhileIdle(
+    kj::StringPtr eventType, DropQueuedCrossContextActions drop) {
+  if (drop) {
+    // Destroyed at the end of this scope, without the queue's lock held.
+    auto dropped = deleteQueue.queue->takeActions();
+    if (dropped.size() > 0) {
+      LOG_PERIODICALLY(WARNING, "NOSENTRY IoContext dropped queued cross-context actions",
+          eventType, dropped.size());
+    }
+  } else if (deleteQueue.queue->hasQueuedActions()) {
+    // Run them as a waitUntil task, so that the request can't finish draining before they have run.
+    addWaitUntil(runQueuedActions());
   }
 }
 }  // namespace workerd
