@@ -117,6 +117,7 @@ wpt_test(
     size = "large",
     compat_flags = [
         "fetch_invalid_response_type_error",
+        "fetch_redirect_error",
         "strip_bom_in_read_all_text",
     ],
     config = "fetch/api-test.ts",
@@ -144,6 +145,7 @@ wpt_test(
     size = "large",
     compat_flags = [
         "fetch_invalid_response_type_error",
+        "fetch_redirect_error",
         "strip_bom_in_read_all_text",
         "typescript_implemented_streams",
     ],
