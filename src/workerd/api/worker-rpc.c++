@@ -411,11 +411,6 @@ kj::Maybe<IoOwn<TraceContextParent>> ownOriginatingCall(
 
 }  // namespace
 
-enum class JsRpcOperation {
-  CALL,
-  GET_PROPERTY,
-};
-
 // Whether a disconnect before pipeline commitment waits for a retry decision before it is
 // classified, since pipeline use can still commit the call until then.
 WD_STRONG_BOOL(DeferActorRpcFailure);
@@ -473,7 +468,8 @@ class JsRpcCallRetryState final: public kj::Refcounted {
       rpc::JsRpcTarget::CallResults::Pipeline pipeline,
       kj::Maybe<kj::Rc<JsRpcCallAttemptObserver>> attemptObserver,
       kj::Maybe<TraceContextParent> callSpanParents,
-      kj::Maybe<kj::Rc<kj::Canceler>> callCanceler)
+      kj::Maybe<kj::Rc<kj::Canceler>> callCanceler,
+      kj::Maybe<rpc::JsRpcTarget::Client> sentOn)
       : parent(kj::mv(parent)),
         name(kj::mv(name)),
         operation(operation),
@@ -483,7 +479,8 @@ class JsRpcCallRetryState final: public kj::Refcounted {
         pipeline(nullptr),
         attemptObserver(kj::mv(attemptObserver)),
         callSpanParents(kj::mv(callSpanParents)),
-        callCanceler(kj::mv(callCanceler)) {
+        callCanceler(kj::mv(callCanceler)),
+        sentOn(kj::mv(sentOn)) {
     setPipeline(kj::mv(pipeline));
   }
 
@@ -515,6 +512,12 @@ class JsRpcCallRetryState final: public kj::Refcounted {
 
   bool isCommitted() const {
     return committed;
+  }
+
+  // The capability that the current attempt was sent on, if it was sent with
+  // `callPipelineOptional`.
+  kj::Maybe<rpc::JsRpcTarget::Client> getSentOn() {
+    return sentOn;
   }
 
   kj::Promise<void> beginBackoff() {
@@ -635,6 +638,7 @@ class JsRpcCallRetryState final: public kj::Refcounted {
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> backoffCommitFulfiller;
   kj::Maybe<kj::Rc<kj::Canceler>> callCanceler;
   kj::Maybe<kj::Exception> canceledWith;
+  kj::Maybe<rpc::JsRpcTarget::Client> sentOn;
   bool committed = false;
 };
 
@@ -645,14 +649,17 @@ JsRpcPromise::JsRpcPromise(jsg::JsRef<jsg::JsPromise> inner,
     kj::Maybe<ActorCallTargetRetryable> actorTargetRetryability,
     kj::Maybe<IoOwn<JsRpcReplayMemoryTracker>> replayMemoryTracker,
     kj::Maybe<IoOwn<JsRpcCallAttemptObserver>> attemptObserver,
-    kj::Maybe<IoOwn<kj::Canceler>> callCanceler)
+    kj::Maybe<IoOwn<kj::Canceler>> callCanceler,
+    kj::Maybe<IoOwn<JsRpcPipelinedCall>> pipelinedCall,
+    kj::Maybe<IoOwn<rpc::JsRpcTarget::Client>> sentOn)
     : inner(kj::mv(inner)),
       weakRef(kj::mv(weakRefParam)),
       originatingCall(ownOriginatingCall(kj::mv(originatingCall))),
       actorTargetRetryability(actorTargetRetryability),
       replayMemoryTracker(kj::mv(replayMemoryTracker)),
       attemptObserver(kj::mv(attemptObserver)),
-      state(Pending{kj::mv(pipeline), kj::mv(callCanceler)}) {
+      state(
+          Pending{kj::mv(pipeline), kj::mv(callCanceler), kj::mv(pipelinedCall), kj::mv(sentOn)}) {
   KJ_REQUIRE(weakRef->ref == kj::none);
   weakRef->ref = *this;
 }
@@ -729,6 +736,11 @@ void JsRpcPromise::dispose(jsg::Lock& js) {
 static rpc::JsRpcTarget::Client makeJsRpcTargetForSingleLoopbackCall(
     jsg::Lock& js, jsg::JsObject obj);
 
+// Returns a target that wraps an empty object, so that every call on it fails the way a call for
+// a property that an object lacks does. What a call made on a result that cannot be pipelined on
+// is delivered to.
+static rpc::JsRpcTarget::Client makeEmptyObjectJsRpcTarget(jsg::Lock& js);
+
 JsRpcClientProvider::ClientForOneCall JsRpcPromise::getClientForOneCall(
     jsg::Lock& js, kj::Maybe<ActorCallRetryState::Attempt> actorCallAttempt) {
   KJ_REQUIRE(actorCallAttempt == kj::none, "actor call attempt supplied to a transient RPC target");
@@ -744,13 +756,30 @@ JsRpcClientProvider::ClientForOneCall JsRpcPromise::getClientForOneCall(
           KJ_IF_SOME(observer, attemptObserver) {
             observer->markPipelineCommitted();
           }
-          return {
+          ClientForOneCall result{
             .client = pipeline->getCallPipeline(),
             .callSpanParents = kj::mv(callSpanParents),
           };
+          KJ_IF_SOME(sentOn, pending.sentOn) {
+            result.pipelineOf = JsRpcPipelinedCall::Target{
+              .returnedPipeline = whenPipelineReturned(pending),
+              .sentOn = *sentOn,
+              .pipelinedCall = pending.pipelinedCall.map(
+                  [](IoOwn<JsRpcPipelinedCall>& call) { return call->addRef(); }),
+            };
+          }
+          return result;
         }
         KJ_CASE_ONEOF(retryState, IoOwn<JsRpcCallRetryState>) {
-          return retryState->commitToCurrentAttempt();
+          auto result = retryState->commitToCurrentAttempt();
+          KJ_IF_SOME(sentOn, retryState->getSentOn()) {
+            // A call that is retried was not itself pipelined.
+            result.pipelineOf = JsRpcPipelinedCall::Target{
+              .returnedPipeline = whenPipelineReturned(pending),
+              .sentOn = kj::mv(sentOn),
+            };
+          }
+          return result;
         }
       }
       KJ_UNREACHABLE;
@@ -813,6 +842,22 @@ JsRpcClientProvider::ClientForOneCall JsRpcPromise::getClientForOneCall(
   KJ_UNREACHABLE;
 }
 
+kj::Promise<bool> JsRpcPromise::whenPipelineReturned(Pending& pending) {
+  if (!weakRef->callInFlight) {
+    // The call failed before it was sent. Its pipeline is broken, and calls made on it fail with
+    // the reason.
+    return true;
+  }
+  KJ_IF_SOME(promise, pending.pipelineReturned) {
+    return promise->addBranch();
+  }
+  auto paf = kj::newPromiseAndFulfiller<bool>();
+  auto& ioContext = IoContext::current();
+  weakRef->pipelineReturned = ioContext.addObject(kj::mv(paf.fulfiller));
+  return pending.pipelineReturned.emplace(ioContext.addObject(kj::heap(paf.promise.fork())))
+      ->addBranch();
+}
+
 kj::Maybe<ActorCallTargetRetryable> JsRpcPromise::getActorTargetRetryability() {
   return actorTargetRetryability;
 }
@@ -842,6 +887,13 @@ struct JsRpcPromiseAndPipeline {
   kj::Maybe<kj::Rc<JsRpcCallAttemptObserver>> attemptObserver;
   kj::Maybe<kj::Rc<kj::Canceler>> callCanceler;
 
+  // Set if the call was made on the result of a call that had not returned yet.
+  kj::Maybe<kj::Rc<JsRpcPipelinedCall>> pipelinedCall;
+
+  // The capability that the call was sent on, if the call was sent with `callPipelineOptional`
+  // and is not retried.
+  kj::Maybe<rpc::JsRpcTarget::Client> sentOn;
+
   jsg::Ref<JsRpcPromise> asJsRpcPromise(jsg::Lock& js) && {
     auto makePromise = [&](JsRpcPromise::PendingPipeline pendingPipeline) {
       auto ownAttemptObserver = attemptObserver.map([](kj::Rc<JsRpcCallAttemptObserver>& observer) {
@@ -850,9 +902,16 @@ struct JsRpcPromiseAndPipeline {
       auto ownCallCanceler = callCanceler.map([](kj::Rc<kj::Canceler>& canceler) {
         return IoContext::current().addObject(canceler.addRef().toOwn());
       });
+      auto ownPipelinedCall = pipelinedCall.map([](kj::Rc<JsRpcPipelinedCall>& call) {
+        return IoContext::current().addObject(call.addRef());
+      });
+      auto ownSentOn = sentOn.map([](rpc::JsRpcTarget::Client& client) {
+        return IoContext::current().addObject(kj::heap(kj::mv(client)));
+      });
       return js.alloc<JsRpcPromise>(jsg::JsRef<jsg::JsPromise>(js, promise), kj::mv(weakRef),
           kj::mv(pendingPipeline), kj::mv(originatingCall), actorTargetRetryability,
-          kj::mv(replayMemoryTracker), kj::mv(ownAttemptObserver), kj::mv(ownCallCanceler));
+          kj::mv(replayMemoryTracker), kj::mv(ownAttemptObserver), kj::mv(ownCallCanceler),
+          kj::mv(ownPipelinedCall), kj::mv(ownSentOn));
     };
     KJ_SWITCH_ONEOF(pipeline) {
       KJ_CASE_ONEOF(pipeline, rpc::JsRpcTarget::CallResults::Pipeline) {
@@ -939,6 +998,10 @@ struct JsRpcCallDispatch {
   kj::Promise<capnp::Response<rpc::JsRpcTarget::CallResults>> promise;
   rpc::JsRpcTarget::CallResults::Pipeline pipeline;
   kj::Maybe<kj::Rc<JsRpcCallAttemptObserver>> attemptObserver;
+
+  // The capability that the call was sent on, if it was sent with `callPipelineOptional`. A call
+  // pipelined on a result that came back without a pipeline is sent to it again, to be failed.
+  kj::Maybe<rpc::JsRpcTarget::Client> sentOn;
 };
 
 JsRpcCallDispatch dispatchJsRpcCall(IoContext& ioContext,
@@ -946,15 +1009,24 @@ JsRpcCallDispatch dispatchJsRpcCall(IoContext& ioContext,
     JsRpcCallPlan& callPlan,
     TraceContext& callSpan,
     kj::Maybe<ActorCallTargetRetryable> targetRetryability,
-    DeferActorRpcFailure deferFailure) {
+    DeferActorRpcFailure deferFailure,
+    kj::Maybe<kj::Rc<JsRpcPipelinedCall>> pipelinedCall = kj::none) {
   auto builder = client.callRequest();
   callPlan.copyTo(builder);
   KJ_IF_SOME(callerSpanContext, callSpan.getUserSpanParent().toSpanContext()) {
     callerSpanContext.toCapnp(builder.initCallerSpanContext());
   }
   builder.getResultsStreamHandler().setExternalPusher(ioContext.getExternalPusher());
+  kj::Maybe<rpc::JsRpcTarget::Client> sentOn;
+  if (util::Autogate::isEnabled(util::AutogateKey::JSRPC_OPTIONAL_CALL_PIPELINE)) {
+    builder.setCallPipelineOptional(true);
+    sentOn = client;
+  }
 
   auto parts = builder.send().releaseParts();
+  KJ_IF_SOME(call, pipelinedCall) {
+    parts.promise = JsRpcPipelinedCall::orFailAsOnEmptyObject(kj::mv(call), kj::mv(parts.promise));
+  }
   KJ_IF_SOME(targetRetryable, targetRetryability) {
     KJ_IF_SOME(observer,
         ioContext.getMetrics().observeOutgoingActorRpcCall(
@@ -964,10 +1036,12 @@ JsRpcCallDispatch dispatchJsRpcCall(IoContext& ioContext,
           kj::mv(observer), attemptObserver.addRef(), kj::mv(parts.promise));
       return {.promise = kj::mv(parts.promise),
         .pipeline = kj::mv(parts.pipeline),
-        .attemptObserver = kj::mv(attemptObserver)};
+        .attemptObserver = kj::mv(attemptObserver),
+        .sentOn = kj::mv(sentOn)};
     }
   }
-  return {.promise = kj::mv(parts.promise), .pipeline = kj::mv(parts.pipeline)};
+  return {
+    .promise = kj::mv(parts.promise), .pipeline = kj::mv(parts.pipeline), .sentOn = kj::mv(sentOn)};
 }
 
 struct JsRpcRetrySetup {
@@ -1046,6 +1120,7 @@ JsRpcCallRetryState::StartedAttempt JsRpcCallRetryState::startAttempt(
       callSpan, parent->getActorTargetRetryability(), DeferActorRpcFailure::YES);
   callSpanParents = callSpan.getSpanParentsIfObserved();
   setPipeline(kj::mv(dispatch.pipeline));
+  sentOn = kj::mv(dispatch.sentOn);
   attemptObserver = kj::mv(dispatch.attemptObserver);
   return {
     .promise = kj::mv(dispatch.promise),
@@ -1205,10 +1280,19 @@ kj::Promise<capnp::Response<rpc::JsRpcTarget::CallResults>> observeActorRpcCallA
 // not be delivered, such as a stub whose channel's owner refused to issue a token for it, is
 // unusable on the other side, so the caller gets the reason instead of the call's result. The
 // call is canceled in that case.
+//
+// `pipelinedCall` is set if the call was made on the result of a call that had not returned yet.
+// Externals that could not be delivered because that result has no pipeline do not count: the
+// call settles with the error to report.
 kj::Promise<capnp::Response<rpc::JsRpcTarget::CallResults>> awaitCallAndPendingExternals(
     kj::Promise<capnp::Response<rpc::JsRpcTarget::CallResults>> call,
-    kj::Array<kj::Promise<void>> pendingExternals) {
-  auto delivered = kj::joinPromisesFailFast(kj::mv(pendingExternals)).fork();
+    kj::Array<kj::Promise<void>> pendingExternals,
+    kj::Maybe<kj::Rc<JsRpcPipelinedCall>> pipelinedCall) {
+  auto pushed = kj::joinPromisesFailFast(kj::mv(pendingExternals));
+  KJ_IF_SOME(c, pipelinedCall) {
+    pushed = JsRpcPipelinedCall::unlessCallFailsOnEmptyObject(kj::mv(c), kj::mv(pushed));
+  }
+  auto delivered = pushed.fork();
   auto response = co_await call.exclusiveJoin(delivered.addBranch().then(
       []() -> kj::Promise<capnp::Response<rpc::JsRpcTarget::CallResults>> {
     return kj::NEVER_DONE;
@@ -1351,14 +1435,28 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
       KJ_IF_SOME(state, retrySetup.state) {
         retriesEnabled = state->isRetryEnabled();
       }
+      kj::Maybe<kj::Rc<JsRpcPipelinedCall>> pipelinedCall;
+      KJ_IF_SOME(pipelineOf, resolveOneCall().pipelineOf) {
+        auto methodPath = kj::heapArrayBuilder<kj::String>(path.size() + (name != kj::none));
+        for (auto& element: path) {
+          methodPath.add(kj::str(element));
+        }
+        KJ_IF_SOME(n, name) {
+          methodPath.add(kj::str(n));
+        }
+        pipelinedCall = kj::rc<JsRpcPipelinedCall>(kj::mv(pipelineOf), methodPath.finish(),
+            operation, jsRpcCallSpan.getUserSpanParent().toSpanContext());
+      }
       auto dispatch = dispatchJsRpcCall(ioContext, kj::mv(resolveOneCall().client), callPlan,
-          jsRpcCallSpan, actorTargetRetryability, DeferActorRpcFailure(retriesEnabled));
+          jsRpcCallSpan, actorTargetRetryability, DeferActorRpcFailure(retriesEnabled),
+          pipelinedCall.map([](kj::Rc<JsRpcPipelinedCall>& call) { return call.addRef(); }));
       auto resultPromise = kj::mv(dispatch.promise);
       if (pendingExternals.size() > 0) {
         // Pending externals make the call ineligible for replay (see JsRpcCallPlan), so this
         // wraps the only attempt.
         resultPromise =
-            awaitCallAndPendingExternals(kj::mv(resultPromise), kj::mv(pendingExternals));
+            awaitCallAndPendingExternals(kj::mv(resultPromise), kj::mv(pendingExternals),
+                pipelinedCall.map([](kj::Rc<JsRpcPipelinedCall>& call) { return call.addRef(); }));
       }
 
       // A follow-up call through this result's pending pipeline still targets the actor, but cannot
@@ -1394,7 +1492,8 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
               dispatch.attemptObserver.map(
                   [](kj::Rc<JsRpcCallAttemptObserver>& observer) { return observer.addRef(); }),
               originatingCall.map([](TraceContextParent& value) { return value.addRef(); }),
-              callCanceler.map([](kj::Rc<kj::Canceler>& canceler) { return canceler.addRef(); }));
+              callCanceler.map([](kj::Rc<kj::Canceler>& canceler) { return canceler.addRef(); }),
+              kj::mv(dispatch.sentOn));
           // As with fetch, the retry timeout excludes the output-gate wait. The first attempt
           // cannot settle before its gate clears, so the restart precedes any retry decision. If
           // the gate breaks, the attempt fails through its client instead.
@@ -1426,9 +1525,13 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
         }
       }
 
+      weakRef->callInFlight = true;
+
       auto resolveResult = [weakRef = kj::atomicAddRef(*weakRef)](jsg::Lock& js,
                                rpc::JsRpcTarget::CallResults::Reader response,
                                TraceContext& jsRpcCallSpan) mutable -> jsg::Value {
+        weakRef->callEnded(response.hasCallPipeline());
+
         // Stubs in the response record this call as their originating call so that
         // follow-up calls on those stubs nest under it (only when traced).
         auto originatingCall = jsRpcCallSpan.getSpanParentsIfObserved();
@@ -1450,7 +1553,9 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
       };
 
       auto rejectResult = [weakRef = kj::atomicAddRef(*weakRef)](
-                              jsg::Lock& js, jsg::Value error) -> jsg::Value {
+                              jsg::Lock& js, jsg::Value error) mutable -> jsg::Value {
+        // A failed call's pipeline is broken, not missing.
+        weakRef->callEnded(true);
         if (weakRef->ref != kj::none) {
           // exceptionToKj() can run application code, such as getters on Error.prototype. That
           // code can throw, or let GC destroy the promise, so look the promise up again after.
@@ -1518,6 +1623,8 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
         .replayMemoryTracker = kj::mv(promiseReplayMemoryTracker),
         .attemptObserver = kj::mv(pendingAttemptObserver),
         .callCanceler = kj::mv(callCanceler),
+        .pipelinedCall = kj::mv(pipelinedCall),
+        .sentOn = kj::mv(dispatch.sentOn),
       };
     }, [&](jsg::Value error) -> JsRpcPromiseAndPipeline {
       // Probably a serialization error. Need to convert to an async error since we never throw
@@ -2048,10 +2155,7 @@ struct SingleStub {};
 
 // The value is not a type that supports pipelining. It may still be serializable, and it could
 // even contain stubs (e.g. in a Map).
-struct NonPipelinable {
-  // callPipeline to return just for error-handling purposes.
-  rpc::JsRpcTarget::Client errorPipeline;
-};
+struct NonPipelinable {};
 
 using Result = kj::OneOf<Object, SingleStub, NonPipelinable>;
 };  // namespace MakeCallPipeline
@@ -2069,6 +2173,9 @@ struct JsRpcCallResultTarget {
   capnp::CallContext<rpc::JsRpcTarget::CallParams, rpc::JsRpcTarget::CallResults> callContext;
   kj::Own<capnp::CallContextHook> ownCallContext;
   rpc::JsValue::ExternalPusher::Client externalPusher;
+
+  // Whether a result that cannot be pipelined on is returned without a `callPipeline`.
+  bool omitUnusablePipeline;
 };
 
 // Serializes `value` into the results of `target`'s call, setting the call's pipeline.
@@ -2098,8 +2205,15 @@ void writeJsRpcCallResult(jsg::Lock& js, jsg::JsValue value, JsRpcCallResultTarg
       KJ_ASSERT(external.isRpcTarget());
       results.setCallPipeline(external.getRpcTarget().getCap());
     }
-    KJ_CASE_ONEOF(nonPipelinable, MakeCallPipeline::NonPipelinable) {
-      results.setCallPipeline(kj::mv(nonPipelinable.errorPipeline));
+    KJ_CASE_ONEOF(_, MakeCallPipeline::NonPipelinable) {
+      if (!target.omitUnusablePipeline) {
+        // The caller did not ask to go without a pipeline, so return a fake one, just so that it
+        // gets nice errors if it pipelines on the result. (With null it gets "called null
+        // capability" out of Cap'n Proto, which is treated as an internal error. A caller that
+        // sets `callPipelineOptional` turns that back into the nice error itself, see
+        // JsRpcPipelinedCall.)
+        results.setCallPipeline(makeEmptyObjectJsRpcTarget(js));
+      }
       // leave hasDisposer false
     }
   }
@@ -2267,9 +2381,34 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
   virtual kj::LiteralStringConst getTargetKind() = 0;
   virtual kj::Maybe<TraceContextParent&> tryGetOriginatingCall() = 0;
 
+  // Makes a call that is marked `onResultWithoutPipeline` on an empty object, where it fails the
+  // way a call for a property that an object lacks does.
+  static kj::Promise<void> callOnEmptyObject(jsg::Lock& js, CallContext callContext) {
+    auto params = callContext.getParams();
+    auto request = makeEmptyObjectJsRpcTarget(js).callRequest();
+    switch (params.which()) {
+      case rpc::JsRpcTarget::CallParams::METHOD_NAME:
+        request.setMethodName(params.getMethodName());
+        break;
+      case rpc::JsRpcTarget::CallParams::METHOD_PATH:
+        request.setMethodPath(params.getMethodPath());
+        break;
+    }
+    if (params.getOperation().isGetProperty()) {
+      request.getOperation().setGetProperty();
+    }
+    if (params.hasCallerSpanContext()) {
+      request.setCallerSpanContext(params.getCallerSpanContext());
+    }
+    return callContext.tailCall(kj::mv(request));
+  }
+
   kj::Promise<void> callImpl(Worker::Lock& lock, IoContext& ctx, CallContext callContext) {
     jsg::Lock& js = lock;
     auto params = callContext.getParams();
+    if (params.getOnResultWithoutPipeline()) {
+      return callOnEmptyObject(js, callContext);
+    }
     // Method name suitable for use in trace and error messages. May be a pointer into the RPC
     // params reader.
     kj::ConstString methodNameForTrace;
@@ -2359,6 +2498,29 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
         .callContext = callContext,
         .ownCallContext = capnp::CallContextHook::from(callContext).addRef(),
         .externalPusher = kj::mv(externalPusher),
+        // Only for a Durable Object. While the caller holds the fake pipeline, the pipeline keeps
+        // this IoContext from being canceled as hung, and the caller holds it until it is done
+        // with the call, which can be after the method returns: it may still be delivering an
+        // argument, such as a stub whose channel token was not ready. A stateless Worker that
+        // returns no pipeline has nothing pending in that time, and is canceled. A Durable
+        // Object's IoContext is never canceled for that.
+        //
+        // And only where jsrpc-session-ends-after-call is on. The caller holds `session` until
+        // no capability of the session is left on its side, counting the ExternalPusher that it
+        // sent in the call's params. With a capability in the results, the RPC system keeps the
+        // params until the caller's Finish arrives, so the caller releases `session` a round trip
+        // after it has released `topLevel` and the pipeline. With none, the params are released
+        // when the call returns, and the caller releases `topLevel` and `session` back to back.
+        // The hops between do not deliver the two releases in order: `session`'s can take effect
+        // here first, and without that gate it cancels a session whose call returned its result,
+        // which is then reported as canceled.
+        //
+        // The gate is read for the process, not for the session that the call arrived in. It
+        // covers the sessions that JsRpcSessionCustomEvent::receiveRpc() receives. A call on a
+        // stub that RestoreRpcStubCustomEvent::receiveRpc() returned leaves the pipeline out too,
+        // and there the release of `session` cancels the event with the gate on or off.
+        .omitUnusablePipeline = params.getCallPipelineOptional() && ctx.getActor() != kj::none &&
+            util::Autogate::isEnabled(util::AutogateKey::JSRPC_SESSION_ENDS_AFTER_CALL),
       });
       auto weakResultTarget = resultTarget->addWeak();
       auto paramStubs =
@@ -2928,6 +3090,10 @@ static rpc::JsRpcTarget::Client makeJsRpcTargetForSingleLoopbackCall(
       kj::none, kj::Vector<kj::Own<void>>(), AllowInstanceProperties::YES));
 }
 
+static rpc::JsRpcTarget::Client makeEmptyObjectJsRpcTarget(jsg::Lock& js) {
+  return js.withinHandleScope([&]() { return makeJsRpcTargetForSingleLoopbackCall(js, js.obj()); });
+}
+
 template <typename Func>
 MakeCallPipeline::Result serializeJsValueWithPipeline(jsg::Lock& js,
     jsg::JsValue value,
@@ -2972,13 +3138,8 @@ MakeCallPipeline::Result serializeJsValueWithPipeline(jsg::Lock& js,
 
   return js.withinHandleScope([&]() -> MakeCallPipeline::Result {
     jsg::JsObject obj = KJ_UNWRAP_OR(value.tryCast<jsg::JsObject>(), {
-      // Primitive value. Return a fake pipeline just so that we get nice errors if someone tries
-      // to pipeline on it. (If we return null, we'll get "called null capability" out of
-      // Cap'n Proto, which will be treated as an internal error.)
-      return MakeCallPipeline::NonPipelinable{
-        .errorPipeline =
-            rpc::JsRpcTarget::Client(kj::heap<TransientJsRpcTarget>(js, IoContext::current(),
-                js.obj(), kj::none, kj::Vector<kj::Own<void>>(), AllowInstanceProperties::YES))};
+      // Primitive value.
+      return MakeCallPipeline::NonPipelinable{};
     });
 
     if (obj.getPrototype(js) == js.obj().getPrototype(js)) {
@@ -3009,13 +3170,10 @@ MakeCallPipeline::Result serializeJsValueWithPipeline(jsg::Lock& js,
         .cap = rpc::JsRpcTarget::Client(kj::mv(pipeline)), .hasDispose = hasDispose};
     } else {
       // Not an RPC object. Could be a String or other serializable types that derive from Object.
-      // Similar to primitive types, we return a fake pipeline for error-handling reasons.
+      // As with primitive types, there is nothing to pipeline on.
       // TODO(soon): What if someone returns e.g. a Map with a disposer on it? Should we honor that
       //   disposer?
-      return MakeCallPipeline::NonPipelinable{
-        .errorPipeline =
-            rpc::JsRpcTarget::Client(kj::heap<TransientJsRpcTarget>(js, IoContext::current(),
-                js.obj(), kj::none, kj::Vector<kj::Own<void>>(), AllowInstanceProperties::YES))};
+      return MakeCallPipeline::NonPipelinable{};
     }
   });
 }
@@ -3393,6 +3551,10 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
   // The Return event marks when the handler returned a value, NOT when all data has been streamed
   // or all capabilities released.
   kj::Promise<void> call(CallContext callContext) override {
+    if (callContext.getParams().getOnResultWithoutPipeline()) {
+      // Not the top-level call, but a call on its result.
+      co_return co_await JsRpcTargetBase::call(kj::mv(callContext));
+    }
     topLevelCallStarted = true;
     auto weakThis = addWeakToThis();
     KJ_TRY {

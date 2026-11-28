@@ -8,12 +8,16 @@
 
 #include <workerd/tests/test-fixture.h>
 #include <workerd/util/autogate.h>
+#include <workerd/util/strong-bool.h>
 
 #include <capnp/capability.h>
 #include <kj/async-io.h>
 #include <kj/test.h>
 
 namespace workerd::api {
+
+WD_STRONG_BOOL(CallPipelineOptional);
+
 namespace {
 
 using Replayability = RpcSerializerExternalHandler::Replayability;
@@ -845,6 +849,115 @@ KJ_TEST("calls on a stub returned by the top-level JSRPC call do not claim") {
   session.wait(fixture.getWaitScope());
 }
 
+// Makes the session's top-level call to `method`, and returns whether the results have a
+// `callPipeline`.
+bool returnsCallPipeline(
+    TestFixture& fixture, kj::StringPtr method, CallPipelineOptional callPipelineOptional) {
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  auto [cap, session] = startSession(*entrypoint);
+
+  auto request = cap.callRequest();
+  request.setMethodName(method);
+  request.setCallPipelineOptional(callPipelineOptional.toBool());
+  auto response = request.send().wait(fixture.getWaitScope());
+  auto result = response.hasCallPipeline();
+
+  { auto drop = kj::mv(response); }
+  cap = nullptr;
+  session.wait(fixture.getWaitScope());
+  return result;
+}
+
+KJ_TEST("a Durable Object returns no callPipeline for a primitive if the caller allows that") {
+  auto observer = kj::refcounted<RetryClaimObserver>();
+  TestFixture fixture(retryClaimActorParams(*observer));
+  util::Autogate::initAutogateNamesForTest(
+      {"jsrpc-session-ends-after-call"_kj}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  KJ_EXPECT(returnsCallPipeline(fixture, "method"_kj, CallPipelineOptional::NO));
+  KJ_EXPECT(!returnsCallPipeline(fixture, "method"_kj, CallPipelineOptional::YES));
+
+  // A result that can be pipelined on always comes with its pipeline.
+  KJ_EXPECT(returnsCallPipeline(fixture, "getCounter"_kj, CallPipelineOptional::YES));
+}
+
+KJ_TEST("a Durable Object returns a callPipeline where a dropped session is canceled") {
+  // Without jsrpc-session-ends-after-call, releasing the pipeline is what keeps the caller's last
+  // messages in the order that ends the session.
+  auto observer = kj::refcounted<RetryClaimObserver>();
+  TestFixture fixture(retryClaimActorParams(*observer));
+  util::Autogate::initAutogateNamesForTest({}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  KJ_EXPECT(returnsCallPipeline(fixture, "method"_kj, CallPipelineOptional::YES));
+}
+
+KJ_TEST("a call marked onResultWithoutPipeline fails as on an empty object and runs nothing") {
+  auto observer = kj::refcounted<RetryClaimObserver>();
+  TestFixture fixture(retryClaimActorParams(*observer));
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  auto [cap, session] = startSession(*entrypoint);
+
+  auto expectFailure = [&](auto request, kj::StringPtr message) {
+    request.setOnResultWithoutPipeline(true);
+    auto exception = KJ_ASSERT_NONNULL(
+        kj::runCatchingExceptions([&]() { request.send().wait(fixture.getWaitScope()); }),
+        "call unexpectedly succeeded");
+    KJ_EXPECT(exception.getDescription().contains(message), exception);
+  };
+
+  {
+    // The object has a method of this name. The result of an earlier call does not.
+    auto request = cap.callRequest();
+    request.setMethodName("method"_kj);
+    expectFailure(kj::mv(request),
+        "jsg.TypeError: The RPC receiver does not implement the method \"method\"."_kj);
+  }
+  {
+    auto request = cap.callRequest();
+    auto path = request.initMethodPath(2);
+    path.set(0, "foo");
+    path.set(1, "bar");
+    request.getOperation().setGetProperty();
+    expectFailure(kj::mv(request),
+        "jsg.TypeError: The RPC receiver does not implement the method \"foo\"."_kj);
+  }
+  {
+    auto request = cap.callRequest();
+    request.initMethodPath(0);
+    expectFailure(kj::mv(request), "jsg.TypeError: \"(this)\" is not a function."_kj);
+  }
+
+  // Neither the session's claim nor the object's method ran: the session's one top-level call is
+  // still to come.
+  KJ_EXPECT(observer->claimCount == 0);
+  call(cap, "method", fixture.getWaitScope());
+  KJ_EXPECT(observer->claimCount == 1);
+  KJ_EXPECT(getJsEvents(fixture) == "constructor;method;", getJsEvents(fixture));
+
+  cap = nullptr;
+  session.wait(fixture.getWaitScope());
+}
+
+constexpr kj::StringPtr STATELESS_RECEIVER_SOURCE = R"JS(
+  import { WorkerEntrypoint } from "cloudflare:workers";
+
+  export default class extends WorkerEntrypoint {
+    method() {}
+  }
+)JS"_kj;
+
+KJ_TEST(
+    "a stateless Worker returns a callPipeline for a primitive even if the caller allows none") {
+  // Until the caller drops the pipeline, the pipeline is what keeps the Worker from being
+  // canceled as hung.
+  TestFixture fixture(TestFixture::SetupParams{.mainModuleSource = STATELESS_RECEIVER_SOURCE});
+
+  KJ_EXPECT(returnsCallPipeline(fixture, "method"_kj, CallPipelineOptional::NO));
+  KJ_EXPECT(returnsCallPipeline(fixture, "method"_kj, CallPipelineOptional::YES));
+}
+
 KJ_TEST("a rejected JSRPC claim runs neither getter nor method, and stays rejected") {
   auto observer = kj::refcounted<RetryClaimObserver>();
   auto rejection = KJ_EXCEPTION(FAILED, "retry claim rejected");
@@ -1443,12 +1556,14 @@ constexpr kj::StringPtr DELAYED_TOKEN_RECEIVER_SOURCE = R"JS(
 )JS"_kj;
 
 // Calls `method` with a service stub whose token is `token`, followed by `extraArgs`, and returns
-// the settled result: the returned string, or "rejected: <name>: <message>".
+// the settled result: the returned string, or "rejected: <name>: <message>". If `pipelinedOn` is
+// given, the call is made on the result of a call to that method, before the result arrives.
 kj::Promise<kj::String> callWithDelayedTokenStub(const TestFixture::Environment& env,
     TestFixture& receiver,
     kj::StringPtr method,
     kj::Promise<kj::Array<byte>> token,
-    kj::ArrayPtr<v8::Local<v8::Value>> extraArgs = nullptr) {
+    kj::ArrayPtr<v8::Local<v8::Value>> extraArgs = nullptr,
+    kj::Maybe<kj::StringPtr> pipelinedOn = kj::none) {
   auto& js = env.js;
   auto fetcher = js.alloc<Fetcher>(
       env.context.addObject<Fetcher::OutgoingFactory>(kj::heap<ReceiverOutgoingFactory>(receiver)),
@@ -1457,7 +1572,16 @@ kj::Promise<kj::String> callWithDelayedTokenStub(const TestFixture::Environment&
       kj::rc<DelayedTokenChannel>(kj::mv(token)).toOwn()));
   auto& fetcherHandler = KJ_REQUIRE_NONNULL(js.tryGetTypeHandler<jsg::Ref<Fetcher>>());
 
-  auto function = wrapMethod(js, *fetcher, method);
+  auto function = [&]() {
+    KJ_IF_SOME(first, pipelinedOn) {
+      auto pending =
+          jsg::JsFunction(wrapMethod(js, *fetcher, first).getHandle(js)).call(js, js.undefined());
+      auto& promiseHandler = KJ_REQUIRE_NONNULL(js.tryGetTypeHandler<jsg::Ref<JsRpcPromise>>());
+      auto promise = KJ_REQUIRE_NONNULL(promiseHandler.tryUnwrap(js, pending));
+      return wrapMethod(js, KJ_REQUIRE_NONNULL(promise->getProperty(js, kj::str(method))));
+    }
+    return wrapMethod(js, *fetcher, method);
+  }();
   v8::LocalVector<v8::Value> args(js.v8Isolate);
   args.push_back(fetcherHandler.wrap(js, kj::mv(stub)));
   for (auto arg: extraArgs) {
@@ -1495,6 +1619,92 @@ KJ_TEST("an RPC argument with a delayed channel token is delivered once the toke
     co_await kj::yieldUntilWouldSleep();
     token.fulfiller->fulfill(kj::heapArray<byte>({1, 2, 3}));
     KJ_EXPECT(co_await result == "function");
+  });
+}
+
+constexpr kj::StringPtr DELAYED_TOKEN_ACTOR_SOURCE = R"JS(
+  import { DurableObject } from "cloudflare:workers";
+
+  export default class extends DurableObject {
+    describe(value) { return typeof value.fetch; }
+    number() { return 5; }
+  }
+)JS"_kj;
+
+KJ_TEST("a Durable Object that has returned a primitive still receives a delayed channel token") {
+  // The object's method returns, with a result that needs no pipeline, before the caller has the
+  // token to deliver. The session has to stay usable until the caller has delivered it.
+  auto io = kj::setupAsyncIo();
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setFetcherRpc(true);
+  TestFixture receiver(TestFixture::SetupParams{
+    .waitScope = io.waitScope,
+    .mainModuleSource = DELAYED_TOKEN_ACTOR_SOURCE,
+    .actorId = Worker::Actor::Id(kj::str("delayed-token-receiver")),
+    .actorClassName = "default"_kj,
+    .useRealTimers = false,
+  });
+  TestFixture sender(TestFixture::SetupParams{
+    .waitScope = io.waitScope,
+    .featureFlags = flags.asReader(),
+    .useRealTimers = false,
+  });
+
+  util::Autogate::initAutogateNamesForTest(
+      {"jsrpc-optional-call-pipeline"_kj, "jsrpc-session-ends-after-call"_kj},
+      util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  sender.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto token = kj::newPromiseAndFulfiller<kj::Array<byte>>();
+    auto result = callWithDelayedTokenStub(env, receiver, "describe"_kj, kj::mv(token.promise));
+    co_await kj::yieldUntilWouldSleep();
+    token.fulfiller->fulfill(kj::heapArray<byte>({1, 2, 3}));
+    KJ_EXPECT(co_await result == "function");
+  });
+}
+
+KJ_TEST("a call pipelined on a primitive fails as on an empty object even if a delayed channel "
+        "token was pushed for it") {
+  // The token is pushed to the pipeline of the result, ahead of the call. A result without a
+  // pipeline has nothing to push to, so the push fails in the RPC system, as the call does. The
+  // error to report is the one that the call is failed with when it is sent again.
+  auto io = kj::setupAsyncIo();
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setFetcherRpc(true);
+  TestFixture receiver(TestFixture::SetupParams{
+    .waitScope = io.waitScope,
+    .mainModuleSource = DELAYED_TOKEN_ACTOR_SOURCE,
+    .actorId = Worker::Actor::Id(kj::str("delayed-token-receiver")),
+    .actorClassName = "default"_kj,
+    .useRealTimers = false,
+  });
+  TestFixture sender(TestFixture::SetupParams{
+    .waitScope = io.waitScope,
+    .featureFlags = flags.asReader(),
+    .useRealTimers = false,
+  });
+  util::Autogate::initAutogateNamesForTest(
+      {"jsrpc-optional-call-pipeline"_kj, "jsrpc-session-ends-after-call"_kj},
+      util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  constexpr auto EXPECTED =
+      "rejected: TypeError: The RPC receiver does not implement the method \"describe\"."_kj;
+  sender.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    // One token is pushed before the receiver's result arrives, and one is still to come when it
+    // does.
+    auto early = callWithDelayedTokenStub(env, receiver, "describe"_kj,
+        kj::Promise<kj::Array<byte>>(kj::heapArray<byte>({1, 2, 3})), nullptr, "number"_kj);
+    auto token = kj::newPromiseAndFulfiller<kj::Array<byte>>();
+    auto late = callWithDelayedTokenStub(
+        env, receiver, "describe"_kj, kj::mv(token.promise), nullptr, "number"_kj);
+    auto earlyResult = co_await early;
+    KJ_EXPECT(earlyResult == EXPECTED, earlyResult);
+    auto lateResult = co_await late;
+    KJ_EXPECT(lateResult == EXPECTED, lateResult);
   });
 }
 

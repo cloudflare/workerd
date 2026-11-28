@@ -932,6 +932,26 @@ interface JsRpcTarget extends(JsValue.ExternalPusher) $Cxx.allowCancellation {
     # opened identifies only the first call.
     #
     # Absent when the caller is not being traced.
+
+    callPipelineOptional @7 :Bool;
+    # If true, the callee may leave `callPipeline` null when the result is not something that can
+    # be pipelined on, such as a primitive. Otherwise the callee returns a `callPipeline` wrapping
+    # an empty object for such a result, so that calls pipelined on it fail with a useful error.
+    #
+    # A capability in the results costs every hop a `Finish` and a `Release` message that results
+    # without one do not need. A call pipelined on such a result fails in the RPC system, since
+    # there is nothing to deliver it to. A caller that sets this gets the useful error by sending
+    # the failed call again with `onResultWithoutPipeline`.
+    #
+    # Only a Durable Object takes this up. A stateless Worker relies on the caller holding the
+    # `callPipeline` to stay alive until the caller is done with the call.
+
+    onResultWithoutPipeline @8 :Bool;
+    # If true, the call is not for this target. It was made, by promise pipelining, on the result
+    # of an earlier call to this target, and that result came back without a `callPipeline` (see
+    # `callPipelineOptional`), so it could not be delivered. The target fails it the way a call
+    # delivered to such a result's `callPipeline` fails: as a call on an empty object. Arguments
+    # are not sent, since the call fails before it would read them.
   }
 
   struct CallResults {
@@ -943,6 +963,8 @@ interface JsRpcTarget extends(JsValue.ExternalPusher) $Cxx.allowCancellation {
     # result of the call, even if the result itself is a serializable object that would not
     # normally be treated as an RPC target. The caller may use this to initiate speculative calls
     # on this result without waiting for the initial call to complete (using promise pipelining).
+    #
+    # Null if the caller set `callPipelineOptional` and the result cannot be pipelined on.
 
     hasDisposer @2 :Bool;
     # If `hasDisposer` is true, the server side returned a serializable object (not a stub) with a

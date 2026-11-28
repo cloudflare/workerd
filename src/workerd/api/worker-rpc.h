@@ -17,6 +17,7 @@
 #include <workerd/api/actor-call-retry.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
+#include <workerd/api/worker-rpc-pipelined-call.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/trace.h>
 #include <workerd/io/worker-interface.capnp.h>
@@ -325,6 +326,11 @@ class JsRpcClientProvider: public jsg::Object {
     // Present for retry attempts whose underlying JSRPC session must be canceled at the retry
     // timeout, even if capabilities derived from its result pipeline remain reachable.
     kj::Maybe<kj::Rc<kj::Canceler>> attemptCanceler;
+
+    // Set if `client` is the result pipeline of a call that has not returned yet, so that a call
+    // made on it is promise-pipelined, and that call was sent with `callPipelineOptional`, so
+    // that its result may have no pipeline: that call.
+    kj::Maybe<JsRpcPipelinedCall::Target> pipelineOf;
   };
 
   // Append this provider's property path, if any, without resolving the destination client.
@@ -402,6 +408,24 @@ class JsRpcPromise: public JsRpcClientProvider {
     // This is set true if the JsRpcPromise's dispose() method was explicitly called, in which
     // case the final result should be considered pre-disposed.
     bool disposed = false;
+
+    // True from when the call is sent until its result has been delivered. False throughout for
+    // a promise whose call failed before it could be sent.
+    bool callInFlight = false;
+
+    // Set by the first call that is pipelined on the promise while `callInFlight`, if the
+    // promise's call was sent with `callPipelineOptional`. Fulfilled when the call's result is
+    // delivered: with whether the call returned a `callPipeline`, or with true if the call
+    // failed.
+    kj::Maybe<IoOwn<kj::PromiseFulfiller<bool>>> pipelineReturned;
+
+    // Records that the result of the call has been delivered.
+    void callEnded(bool returnedPipeline) {
+      callInFlight = false;
+      KJ_IF_SOME(fulfiller, pipelineReturned) {
+        fulfiller->fulfill(kj::cp(returnedPipeline));
+      }
+    }
   };
 
   JsRpcPromise(jsg::JsRef<jsg::JsPromise> inner,
@@ -411,7 +435,9 @@ class JsRpcPromise: public JsRpcClientProvider {
       kj::Maybe<ActorCallTargetRetryable> actorTargetRetryability,
       kj::Maybe<IoOwn<JsRpcReplayMemoryTracker>> replayMemoryTracker,
       kj::Maybe<IoOwn<JsRpcCallAttemptObserver>> attemptObserver,
-      kj::Maybe<IoOwn<kj::Canceler>> callCanceler);
+      kj::Maybe<IoOwn<kj::Canceler>> callCanceler,
+      kj::Maybe<IoOwn<JsRpcPipelinedCall>> pipelinedCall,
+      kj::Maybe<IoOwn<rpc::JsRpcTarget::Client>> sentOn);
   ~JsRpcPromise() noexcept(false);
 
   void resolve(jsg::Lock& js, jsg::JsValue result);
@@ -479,7 +505,22 @@ class JsRpcPromise: public JsRpcClientProvider {
     // `rpc_dispose_cancels_call` compatibility flag. The call holds its own reference, so
     // collecting this promise doesn't cancel the call.
     kj::Maybe<IoOwn<kj::Canceler>> callCanceler;
+
+    // Set if the call was itself made on the result of a call that had not returned yet. Calls
+    // pipelined on this one need it to tell why they failed.
+    kj::Maybe<IoOwn<JsRpcPipelinedCall>> pipelinedCall;
+
+    // The capability that the call was sent on, kept if the call was sent with
+    // `callPipelineOptional` and is not retried. (A call that is retried keeps the capability of
+    // its current attempt in its JsRpcCallRetryState.)
+    kj::Maybe<IoOwn<rpc::JsRpcTarget::Client>> sentOn;
+
+    // Resolves as WeakRef::pipelineReturned is fulfilled. Set along with it.
+    kj::Maybe<IoOwn<kj::ForkedPromise<bool>>> pipelineReturned;
   };
+
+  // For JsRpcPipelinedCall::Target::returnedPipeline.
+  kj::Promise<bool> whenPipelineReturned(Pending& pending);
   struct Resolved {
     jsg::Value result;
 

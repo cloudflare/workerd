@@ -51,6 +51,7 @@ filegroup(
         "url-standard.c++",
         "web-socket.c++",
         "worker-rpc.c++",
+        "worker-rpc-pipelined-call.c++",
     ] + glob(
         [
             "crypto/*.c++",
@@ -115,6 +116,7 @@ filegroup(
         "url-standard.h",
         "web-socket.h",
         "worker-rpc.h",
+        "worker-rpc-pipelined-call.h",
     ] + glob(
         [
             "crypto/*.h",
@@ -1110,6 +1112,14 @@ kj_test(
 )
 
 kj_test(
+    src = "worker-rpc-pipelined-call-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
+    ],
+)
+
+kj_test(
     src = "jsrpc-session-end-test.c++",
     # Every test case sets the autogates that it runs with.
     generate_all_autogates_variant = False,
@@ -1137,6 +1147,7 @@ kj_test(
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
         "//src/workerd/tests:test-fixture",
+        "//src/workerd/util:autogate",
     ],
 )
 

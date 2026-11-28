@@ -184,7 +184,13 @@ namespace workerd::util {
      capabilities the caller still held. Without this the session is canceled, and reported as     \
      canceled, if the drop of `session` reaches the callee before the drop of `topLevel`. See      \
      sessionThatEndsAfterCall(). */                                                                \
-  V(JSRPC_SESSION_ENDS_AFTER_CALL)
+  V(JSRPC_SESSION_ENDS_AFTER_CALL)                                                                 \
+  /* JS RPC calls tell the callee that it may leave `callPipeline` null in its results when the    \
+     result cannot be pipelined on, which a Durable Object then does where                         \
+     jsrpc-session-ends-after-call is on. That saves a Finish and a Release on every hop of a call \
+     that returns such a value. A call pipelined on such a result is sent again, for the callee to \
+     fail as a call on an empty object. See JsRpcPipelinedCall. */                                 \
+  V(JSRPC_OPTIONAL_CALL_PIPELINE)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

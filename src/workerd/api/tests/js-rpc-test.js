@@ -1214,6 +1214,112 @@ export let promisePipelining = {
   },
 };
 
+// A result that is not an object cannot be pipelined on. Calls made on it anyway fail as calls
+// on an empty object do, whether the callee returned a pipeline for them to fail on, as a
+// stateless Worker does, or returned none and is sent them again to fail, as a Durable Object
+// may (`callPipelineOptional`). Calls pipelined on those fail with the same error.
+export let pipeliningOnNonObject = {
+  async test(controller, env, ctx) {
+    const notImplemented = (name) => ({
+      name: 'TypeError',
+      message: `The RPC receiver does not implement the method "${name}".`,
+    });
+
+    const id = env.MyActor.idFromName('pipelining-on-non-object');
+    const actor = env.MyActor.get(id);
+    await assert.rejects(() => actor.increment(1).foo(), notImplemented('foo'));
+    // The error is the object's own, however it was produced.
+    await assert.rejects(
+      () => actor.increment(1).foo(),
+      (e) => e.remote === true && e.durableObjectId === id.toString()
+    );
+    // A method of the object is not a method of the number that it returned.
+    await assert.rejects(
+      () => actor.increment(1).increment(100),
+      notImplemented('increment')
+    );
+    await assert.rejects(() => actor.increment(1).foo, notImplemented('foo'));
+    await assert.rejects(
+      () => actor.increment(1).foo.bar(),
+      notImplemented('foo')
+    );
+    await assert.rejects(
+      () => actor.increment(1).foo().bar(),
+      notImplemented('foo')
+    );
+    await assert.rejects(
+      () => actor.increment(1).foo().bar.baz(1, 2),
+      notImplemented('foo')
+    );
+    await assert.rejects(() => actor.increment(1)(), {
+      name: 'TypeError',
+      message: '"(this)" is not a function.',
+    });
+    {
+      const promise = actor.increment(1);
+      const first = promise.foo();
+      const second = promise.bar();
+      assert.strictEqual(await promise, 9);
+      await assert.rejects(() => first, notImplemented('foo'));
+      await assert.rejects(() => second, notImplemented('bar'));
+    }
+    // A call that fails does not have a result to be without a pipeline. Calls pipelined on it
+    // fail with its error.
+    await assert.rejects(() => actor.throwingMethod().foo(), {
+      name: 'Error',
+      message: 'ACTOR METHOD THREW',
+    });
+    // Through a stub that a stateless Worker returned, the call is still made on the object.
+    const stub = env.MyService.getMyActor('pipelining-on-non-object');
+    await assert.rejects(() => stub.increment(1).foo(), notImplemented('foo'));
+
+    await assert.rejects(
+      () => env.MyService.oneArgMethod(5).foo(),
+      notImplemented('foo')
+    );
+    await assert.rejects(
+      () => env.MyService.getMap().foo(),
+      notImplemented('foo')
+    );
+    await assert.rejects(
+      () => env.MyService.oneArgMethod(5).foo,
+      notImplemented('foo')
+    );
+    await assert.rejects(
+      () => env.MyService.oneArgMethod(5).foo.bar(),
+      notImplemented('foo')
+    );
+    await assert.rejects(
+      () => env.MyService.oneArgMethod(5).foo().bar(),
+      notImplemented('foo')
+    );
+    await assert.rejects(
+      () => env.MyService.oneArgMethod(5).foo().bar.baz(1, 2),
+      notImplemented('foo')
+    );
+    await assert.rejects(() => env.MyService.oneArgMethod(5)(), {
+      name: 'TypeError',
+      message: '"(this)" is not a function.',
+    });
+
+    // The call that was pipelined on still returns its result.
+    const promise = env.MyService.oneArgMethod(5);
+    const pipelined = promise.foo();
+    assert.strictEqual(await promise, 60);
+    await assert.rejects(() => pipelined, notImplemented('foo'));
+
+    // A call pipelined on a property that an object lacks fails at the callee.
+    await assert.rejects(
+      () => env.MyService.getAnObject(5).nonexistent(),
+      notImplemented('nonexistent')
+    );
+    assert.strictEqual(
+      await env.MyService.getAnObject(5).counter.increment(7),
+      12
+    );
+  },
+};
+
 // Test promise pipelining through a proxy.
 export let promisePipeliningProxy = {
   async test(controller, env, ctx) {

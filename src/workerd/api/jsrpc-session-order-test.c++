@@ -4,7 +4,7 @@
 
 // Tests that the first call of a JS RPC session reaches an RPC peer in order with the requests
 // made before and after it, with every combination of the autogates that change how a session is
-// received or forwarded.
+// received or forwarded, or how its calls are made.
 
 #include "worker-rpc.h"
 
@@ -220,10 +220,11 @@ capnp::RemotePromise<rpc::JsRpcTarget::CallResults> callMethod(rpc::JsRpcTarget:
   return request.send();
 }
 
-// The autogates that change how a session is received or forwarded.
+// The autogates that change how a session is received or forwarded, or how its calls are made.
 constexpr util::AutogateKey SESSION_AUTOGATES[] = {
   util::AutogateKey::JSRPC_SETTLED_TOP_LEVEL,
   util::AutogateKey::JSRPC_SESSION_ENDS_AFTER_CALL,
+  util::AutogateKey::JSRPC_OPTIONAL_CALL_PIPELINE,
 };
 
 // Runs `test` with every combination of SESSION_AUTOGATES on and off. (The @all-autogates

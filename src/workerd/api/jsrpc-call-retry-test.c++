@@ -8,6 +8,7 @@
 
 #include <workerd/jsg/script.h>
 #include <workerd/tests/test-fixture.h>
+#include <workerd/util/autogate.h>
 
 #include <kj/async-io.h>
 #include <kj/test.h>
@@ -70,6 +71,10 @@ constexpr kj::StringPtr RECEIVER_SOURCE = R"JS(
       await scheduler.wait(1);
       throw new Error("boom");
     }
+  }
+
+  export class PrimitiveReceiver extends DurableObject {
+    number() { return 42; }
   }
 )JS"_kj;
 
@@ -678,6 +683,111 @@ KJ_TEST("successful actor RPC keeps its first-attempt result pipeline alive") {
 
   KJ_EXPECT(state.acceptedRetries == 0);
   KJ_EXPECT(state.observedRetries == 0);
+  KJ_EXPECT(state.replayMemoryBytes == 0);
+}
+
+// A Durable Object that returns a number, which with jsrpc-optional-call-pipeline and
+// jsrpc-session-ends-after-call on comes back without a `callPipeline`.
+TestFixture::SetupParams makePrimitiveReceiverParams(kj::WaitScope& waitScope) {
+  auto params = makeReceiverParams(waitScope);
+  params.actorId = Worker::Actor::Id(kj::str("primitive-receiver"));
+  params.actorClassName = "PrimitiveReceiver"_kj;
+  return params;
+}
+
+void enableOptionalCallPipeline() {
+  util::Autogate::initAutogateNamesForTest(
+      {"jsrpc-optional-call-pipeline"_kj, "jsrpc-session-ends-after-call"_kj},
+      util::IgnoreAllAutogatesEnv::YES);
+}
+
+// Resolves once `value` rejects as a call to child() on an empty object does.
+jsg::Promise<void> expectFailedAsOnEmptyObject(jsg::Lock& js, jsg::JsValue value) {
+  return js.toPromise(value).then(js, [](jsg::Lock& js, jsg::Value) {
+    KJ_FAIL_ASSERT("call on a number unexpectedly succeeded");
+  }, [](jsg::Lock& js, jsg::Value error) {
+    auto message = jsg::JsValue(error.getHandle(js)).toString(js);
+    KJ_EXPECT(message == "TypeError: The RPC receiver does not implement the method \"child\"."_kj,
+        message);
+  });
+}
+
+KJ_TEST("a call pipelined on a retryable actor RPC that returns a primitive fails as on an "
+        "empty object") {
+  auto io = kj::setupAsyncIo();
+  capnp::MallocMessageBuilder flagsMessage;
+  RetryTestState state;
+  PausingTimerChannel timer;
+  TestFixture receiver(makePrimitiveReceiverParams(io.waitScope));
+  TestFixture sender(makeSenderParams(io.waitScope, makeRetryFlags(flagsMessage), timer, state));
+  enableOptionalCallPipeline();
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  sender.runInIoContext([&](const TestFixture::Environment& env) {
+    auto fetcher = makeRetryFetcher(env, receiver, state, FailurePattern::AMBIGUOUS, 0);
+    auto parentValue =
+        getRpcFunction(env.js, *fetcher, "number"_kj).call(env.js, env.js.undefined());
+    auto parent = unwrapJsRpcPromise(env.js, parentValue);
+    auto childValue = callChild(env.js, *parent);
+
+    auto parentSettled = env.context.awaitJs(
+        env.js, env.js.toPromise(parentValue).then(env.js, [](jsg::Lock& js, jsg::Value value) {
+      KJ_EXPECT(jsg::JsValue(value.getHandle(js)).strictEquals(js.num(42)));
+    }));
+    auto childSettled =
+        env.context.awaitJs(env.js, expectFailedAsOnEmptyObject(env.js, childValue));
+    return kj::joinPromises(kj::arr(kj::mv(parentSettled), kj::mv(childSettled)))
+        .attach(kj::mv(parent), kj::mv(fetcher));
+  });
+
+  // The call that was pipelined on is one actor call attempt, and nothing was retried.
+  KJ_EXPECT(state.metadata.size() == 1);
+  KJ_EXPECT(state.committedAttempts == 1);
+  KJ_EXPECT(state.acceptedRetries == 0);
+  KJ_EXPECT(state.replayMemoryBytes == 0);
+}
+
+KJ_TEST("a call pipelined on a retried actor RPC that returns a primitive is failed by the "
+        "retry's session") {
+  auto io = kj::setupAsyncIo();
+  capnp::MallocMessageBuilder flagsMessage;
+  RetryTestState state;
+  PausingTimerChannel timer;
+  TestFixture receiver(makePrimitiveReceiverParams(io.waitScope));
+  TestFixture sender(makeSenderParams(io.waitScope, makeRetryFlags(flagsMessage), timer, state));
+  enableOptionalCallPipeline();
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  auto replacementStarted = kj::newPromiseAndFulfiller<void>();
+  state.replacementStarted = kj::mv(replacementStarted.fulfiller);
+
+  sender.runInIoContext([&](const TestFixture::Environment& env) {
+    // The first attempt's session fails. The call is pipelined on once the retry has been sent,
+    // so it has to be sent again to the retry's session, not to the one that failed.
+    auto fetcher =
+        makeRetryFetcher(env, receiver, state, FailurePattern::AMBIGUOUS, 1, Replacement::DEFERRED);
+    auto parentValue =
+        getRpcFunction(env.js, *fetcher, "number"_kj).call(env.js, env.js.undefined());
+    auto parent = unwrapJsRpcPromise(env.js, parentValue);
+
+    auto parentSettled = env.context.awaitJs(
+        env.js, env.js.toPromise(parentValue).then(env.js, [](jsg::Lock& js, jsg::Value value) {
+      KJ_EXPECT(jsg::JsValue(value.getHandle(js)).strictEquals(js.num(42)));
+    }));
+    auto pipelineOnRetry = env.context.awaitIo(env.js, kj::mv(replacementStarted.promise),
+        [parent = parent.addRef(), &receiver, &state](jsg::Lock& js) mutable {
+      auto childValue = callChild(js, *parent);
+      KJ_ASSERT_NONNULL(state.replacementFulfiller)->fulfill(receiver.makeWorkerEntrypoint());
+      state.replacementFulfiller = kj::none;
+      return expectFailedAsOnEmptyObject(js, childValue);
+    });
+    auto childSettled = env.context.awaitJs(env.js, kj::mv(pipelineOnRetry));
+    return kj::joinPromises(kj::arr(kj::mv(parentSettled), kj::mv(childSettled)))
+        .attach(kj::mv(parent), kj::mv(fetcher));
+  });
+
+  KJ_EXPECT(state.metadata.size() == 2);
+  KJ_EXPECT(state.acceptedRetries == 1);
   KJ_EXPECT(state.replayMemoryBytes == 0);
 }
 
