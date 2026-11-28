@@ -12,7 +12,7 @@
 -Iexternal/perfetto+/include/perfetto/base/build_configs/bazel/
 -Iexternal/boringssl+/include
 -Iexternal/+http+ncrypto/include
--isystembazel-bin/external/sqlite3+
+-isystembazel-bin/external/+http+sqlite3
 -Isrc
 -Isrc/rust/cxx
 -isystembazel-bin/_virtual_includes/icudata-embed
@@ -27,7 +27,6 @@
 -isystembazel-bin/external/+http+capnp-cpp/src/kj/compat/_virtual_includes/kj-brotli
 -isystembazel-bin/external/+http+capnp-cpp/src/kj/compat/_virtual_includes/kj-gzip
 -isystembazel-bin/external/+http+capnp-cpp/src/kj/compat/_virtual_includes/kj-http
--isystembazel-bin/external/+http+capnp-cpp/src/kj/compat/_virtual_includes/kj-tls
 -isystembazel-bin/src/rust/cxx/_virtual_includes/core/
 -isystembazel-bin/src/rust/cxx/kj-rs/_virtual_includes/kj-rs-lib/
 -isystemexternal/+http_archive+v8/include
@@ -39,6 +38,7 @@
 -isystembazel-bin/external/+git_repository+com_googlesource_chromium_icu/_virtual_includes/icu/third_party/icu/source/common
 -isystemexternal/zlib+
 -isystembazel-bin/src/rust/api/_virtual_includes/lib.rs@cxx
+-isystembazel-bin/src/rust/capnp-serde-json/tests/_virtual_includes/test_serde_json_ffi.rs@cxx
 -isystembazel-bin/src/rust/cxx-integration-test/_virtual_includes/lib.rs@cxx
 -isystembazel-bin/src/rust/cxx-integration/_virtual_includes/lib.rs@cxx
 -isystembazel-bin/src/rust/dns/_virtual_includes/lib.rs@cxx
@@ -136,4 +136,4 @@
 -Wunused-lambda-capture
 -Wunused-variable
 -no-canonical-prefixes
--fbracket-depth=512
+-fbracket-depth=1024

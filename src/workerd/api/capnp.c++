@@ -1,10 +1,5 @@
 #include "capnp.h"
 
-#if V8_MAJOR_VERSION >= 15
-#define Utf8LengthV2 Utf8Length
-#define WriteUtf8V2 WriteUtf8
-#endif
-
 namespace workerd::api {
 
 // =======================================================================================
@@ -20,14 +15,14 @@ namespace workerd::api {
   {                                                                                                \
     v8::Local<v8::String> v8str = jsg::check(handle->ToString(js.v8Context()));                    \
     char* ptr;                                                                                     \
-    size_t len = v8str->Utf8LengthV2(js.v8Isolate);                                                \
+    size_t len = v8str->Utf8Length(js.v8Isolate);                                                  \
     if (len < sizeHint) {                                                                          \
       ptr = name##_buf;                                                                            \
     } else {                                                                                       \
       name##_heap = kj::heapArray<char>(len + 1);                                                  \
       ptr = name##_heap.begin();                                                                   \
     }                                                                                              \
-    v8str->WriteUtf8V2(js.v8Isolate, ptr, len);                                                    \
+    v8str->WriteUtf8(js.v8Isolate, ptr, len);                                                      \
     name = kj::StringPtr(ptr, len);                                                                \
   }
 
@@ -109,8 +104,8 @@ struct JsCapnpConverter {
         case capnp::schema::Type::TEXT: {
           auto str = jsg::check(jsValue->ToString(js.v8Context()));
           capnp::Orphan<capnp::Text> orphan =
-              orphanage.newOrphan<capnp::Text>(str->Utf8LengthV2(js.v8Isolate));
-          str->WriteUtf8V2(js.v8Isolate, orphan.get().begin(), orphan.get().size());
+              orphanage.newOrphan<capnp::Text>(str->Utf8Length(js.v8Isolate));
+          str->WriteUtf8(js.v8Isolate, orphan.get().begin(), orphan.get().size());
           return kj::mv(orphan);
         }
         case capnp::schema::Type::DATA:
@@ -120,7 +115,7 @@ struct JsCapnpConverter {
                 reinterpret_cast<const kj::byte*>(backing->Data()), backing->ByteLength())));
           } else if (jsValue->IsArrayBufferView()) {
             auto arrayBufferView = jsValue.As<v8::ArrayBufferView>();
-            auto backing = arrayBufferView->Buffer()->GetBackingStore();
+            auto backing = arrayBufferView->GetBuffer()->GetBackingStore();
             kj::ArrayPtr buffer(static_cast<kj::byte*>(backing->Data()), backing->ByteLength());
             auto sliceStart = arrayBufferView->ByteOffset();
             auto sliceEnd = sliceStart + arrayBufferView->ByteLength();
@@ -568,10 +563,12 @@ kj::Promise<void> CapnpServer::call(capnp::InterfaceSchema::Method method,
   kj::Promise<void> result = nullptr;
 
   bool live = ioContext->runIfAlive([&](IoContext& rc) {
-    result = rc.run(
-        [this, method, rpcContext](Worker::Lock& lock, IoContext& rc) mutable -> kj::Promise<void> {
+    result = rc.run([weakThis = addWeakToThis(), method, rpcContext](
+                        Worker::Lock& lock, IoContext& rc) mutable -> kj::Promise<void> {
+      auto& self =
+          KJ_REQUIRE_NONNULL(weakThis.tryGet(), "CapnpServer destroyed before RPC call ran");
       jsg::Lock& js = lock;
-      auto handle = object.getHandle(js);
+      auto handle = self.object.getHandle(js);
       auto methodName = method.getProto().getName();
       auto methodHandle =
           jsg::check(handle->Get(lock.getContext(), jsg::v8StrIntern(js.v8Isolate, methodName)));
@@ -580,18 +577,21 @@ kj::Promise<void> CapnpServer::call(capnp::InterfaceSchema::Method method,
         KJ_UNIMPLEMENTED(kj::str("jsg.Error: RPC method not implemented: ", methodName));
       }
 
-      JsCapnpConverter converter{wrapper};
+      JsCapnpConverter converter{self.wrapper};
       auto params = rpcContext.getParams();
       auto jsParams = converter.valueToJs(js, params, params.getSchema(), kj::none);
       rpcContext.releaseParams();
 
       auto result = jsg::check(
           methodHandle.As<v8::Function>()->Call(lock.getContext(), handle, 1, &jsParams));
-      KJ_IF_SOME(promise, wrapper.tryUnwrapPromise(lock, lock.getContext(), result)) {
+      KJ_IF_SOME(promise, self.wrapper.tryUnwrapPromise(lock, lock.getContext(), result)) {
         return rc.awaitJs(js,
-            promise.then(
-                js, rc.addFunctor([this, rpcContext](jsg::Lock& js, jsg::Value result) mutable {
-          JsCapnpConverter converter{wrapper};
+            promise.then(js,
+                rc.addFunctor([weakThis = self.addWeakToThis(), rpcContext](
+                                  jsg::Lock& js, jsg::Value result) mutable {
+          JsCapnpConverter converter{
+            KJ_REQUIRE_NONNULL(weakThis.tryGet(), "CapnpServer destroyed before RPC returned")
+                .wrapper};
           converter.rpcResultsFromJs(js, rpcContext, result.getHandle(js));
         })));
 
@@ -632,7 +632,8 @@ CapnpCapability::~CapnpCapability() noexcept(false) {
     // To solve #2, we defer destruction of the object until the end of the IoContext.
     kj::mv(c).deferGcToContext();
 
-    // In preview, let's try to warn the developer about the problem.
+    // In preview, let's try to warn the developer about the problem. Logged later: this destructor
+    // runs inside a GC callback, where logging is not allowed to touch V8.
     //
     // TODO(cleanup): Instead of logging this warning at GC time, it would be better if we logged
     //   it at the time that the client is destroyed, i.e. when the IoContext is torn down,
@@ -640,7 +641,7 @@ CapnpCapability::~CapnpCapability() noexcept(false) {
     //   IoContext tear-down is problematic since logWarningOnce() is a method on
     //   IoContext...
     KJ_IF_SOME(ioContext, IoContext::tryCurrent()) {
-      ioContext.logWarningOnce(
+      ioContext.logWarningOnceLater(
           kj::str("A Cap'n Proto capability of type ", schema.getShortDisplayName(),
               " was not closed properly. You must call close() on all capabilities in order to "
               "let the other side know that you are no longer using them. You cannot rely on "

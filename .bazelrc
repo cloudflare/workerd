@@ -1,23 +1,34 @@
 common --enable_platform_specific_config
 build --verbose_failures
-build --build_tag_filters=-off-by-default,-requires-container-engine
+# A common option, rather than a build one, so that a config enabled by default with
+# `common --config=...` in .local/bazelrc, such as bazelflare, can replace it: rc files give all
+# common options before all build options.
+common --build_tag_filters=-off-by-default,-requires-container-engine
+build --//build/config:container_test_images
 # block network access by default
 build --nosandbox_default_allow_network
-test --test_tag_filters=-off-by-default,-requires-fuzzilli,-requires-container-engine
+# Tests tagged requires-container-engine are incompatible where there is no container engine (see
+# build/test_attrs.bzl), so that bazelflare, whose executors have one, needs no test tag filter of
+# its own, which would replace the sanitizer and coverage configs'. Those configs, of which a build
+# uses at most one, still skip the container tests.
+test --test_tag_filters=-off-by-default,-requires-fuzzilli
 test:asan --test_tag_filters=-off-by-default,-no-asan,-requires-fuzzilli,-requires-container-engine
+test:tsan-common --test_tag_filters=-off-by-default,-no-tsan,-requires-fuzzilli,-requires-container-engine
 # exclude enormous tests by default
 build --test_size_filters=-enormous
 # Run Python tests without snapshots while snapshot artifacts are being regenerated.
 build:regenerate-snapshots --test_size_filters=small,medium,large,enormous
 build:regenerate-snapshots --//build/config:python_snapshots=false
-# Don't run tests that set up TCP sockets in parallel since they may try to use the same ports. This
-# is less restrictive than marking such tests as "exclusive" since we can still run unrelated tests
-# at the same time.
-test --local_resources=socket=1
+# Tests that start a wptserve sidecar (wpt_test with start_server = True) are tagged
+# "resources:wptserve:1", so that at most one wptserve runs at a time.
+test --local_resources=wptserve=1
 
 # use lower test timeouts: https://bazel.build/reference/test-encyclopedia#role-test-runner
-# corresponds to small,medium,large,enormous tests (medium is default)
-build --test_timeout=3,15,60,240
+# corresponds to small,medium,large,enormous tests (medium is default). No test gets more than 60 s,
+# in any config: every test should finish within 40 s, sanitizers included, so a test that reaches
+# 60 s has hung or regressed. Make a slow test faster or shard it; don't raise its size. Only PGO
+# training (pgo-instrument) allows longer.
+build --test_timeout=3,15,60,60
 
 # TODO(cleanup): Bazel 9 sets this by default, which breaks the macOS-cross build. Fix and re-enable.
 common --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False
@@ -34,11 +45,25 @@ import %workspace%/build/ci.bazelrc
 import %workspace%/build/rust_lint.bazelrc
 import %workspace%/build/tools/clang_tidy/clang_tidy.bazelrc
 
+# Build a runfiles tree only for a target that bazel runs locally, with `bazel run` or `bazel test`,
+# rather than for every target built. Writing the trees' symlinks is slow on macOS and on slow
+# disks, and with remote execution and --remote_download_minimal they point at outputs that were
+# never downloaded. A binary built with `bazel build` and started from bazel-bin finds no runfiles
+# tree; start it with `bazel run`, or build it with --build_runfile_links.
+build --nobuild_runfile_links
+
 # Continue building locally when remote cache entries fail to materialize
 build --incompatible_remote_local_fallback_for_remote_cache
 
 # Require custom module extensions to return metadata
 common --incompatible_require_repo_extension_metadata=root
+
+# Fail instead of rewriting MODULE.bazel.lock when it is out of date or lacks an extension a
+# command needs, so that a change to a MODULE.bazel file or to a module extension's inputs has to
+# commit the refreshed lockfile with it. build/deps/update-deps.py refreshes it; after editing such
+# files by hand, run `just update-lockfile`, not the `bazel mod deps` that Bazel's error suggests:
+# that evaluates every extension in the module graph, and protobuf's crate_universe one fails.
+common --lockfile_mode=error
 
 # Use -isystem for cc_library includes attribute – this prevents warnings for misbehaving external
 # code. Applies to both Linux and macOS via the shared `:unix` config (see the
@@ -92,6 +117,14 @@ build:perfetto --@v8//:v8_use_perfetto=True
 build:no-perfetto --//src/workerd/util:use_perfetto=False
 build:no-perfetto --@v8//:v8_use_perfetto=False
 build:unix --config=perfetto
+
+# Build V8's Temporal implementation on the temporal_capi crate from crates_vendor.
+# NOTE: Temporal is still disabled at runtime for now
+build --@v8//:v8_enable_temporal_support=True
+build --@v8//:v8_temporal_capi=//deps/rust:temporal_capi
+
+# Room for every jsg::ContextDataSlot; V8 does not grow a context's embedder-data array.
+build --@v8//:v8_embedder_data_array_size=10
 
 # Increasing the optimization level of V8 significantly speeds up tests using V8 a lot, especially
 # python tests. This is useful for both CI and local development and enabled by default, but still
@@ -159,11 +192,11 @@ build:unix --cxxopt=-D_LIBCPP_NO_ABI_TAG --host_cxxopt=-D_LIBCPP_NO_ABI_TAG
 # downstream, this reduces the include overhead for <algorithm>.
 build:unix --cxxopt=-D_LIBCPP_HAS_NO_INCOMPLETE_PSTL --host_cxxopt=-D_LIBCPP_HAS_NO_INCOMPLETE_PSTL
 
-# V8 redefines the _WIN32_WINNT set by bazel, disable warnings for redefined macros. Since V8 uses
-# a global define for this, we need to apply it for everything.
-# TODO(cleanup): Patch upstream V8 to use local_defines for this instead.
-build:windows --copt='-Wno-macro-redefined'
-build:windows --host_copt='-Wno-macro-redefined'
+# Set _WIN32_WINNT to request Windows 10-level features. The Windows SDK only declares APIs such
+# as htonll when it is at least 0x0602, Bazel defaults to 0x0601 (Windows 7). V8 already defines
+# this value itself, but we want to have the same value used consistently including for code that
+# doesn't depend on V8, and we want to avoid warnings about redefining _WIN32_WINNT.
+build:windows --repo_env=BAZEL_WIN32_WINNT=/D_WIN32_WINNT=0x0A00
 
 # typescript configuration
 # do more correct type checking
@@ -212,7 +245,7 @@ build --@capnp-cpp//src/capnp:gen_rust=True
 build --@capnp-cpp//src/kj:kj_enable_irequire=True
 # overriden in config=opt
 build --@capnp-cpp//src/kj:debug_memory=True
-build --cxxopt="-fbracket-depth=512" --host_cxxopt="-fbracket-depth=512"
+build --cxxopt="-fbracket-depth=1024" --host_cxxopt="-fbracket-depth=1024"
 
 # Additional Rust flags (see https://doc.rust-lang.org/rustc/codegen-options/index.html)
 # Need to disable debug-assertions for fastbuild, should be off automatically for opt.
@@ -220,6 +253,12 @@ build --cxxopt="-fbracket-depth=512" --host_cxxopt="-fbracket-depth=512"
 build --@rules_rust//:extra_rustc_flag=-Cdebug-assertions=n
 build --@rules_rust//:extra_exec_rustc_flags=-Cdebug-assertions=n
 build --@rules_rust//:rustfmt.toml=//:rustfmt.toml
+
+# Enable Rust pipelining so dependent crates can start building without needing to fully compile a
+# crate resulting in a shorter critical path. This should be a bit faster and reliable once
+# https://github.com/bazelbuild/rules_rust/issues/3977 is implemented. Appears to be unstable on
+# Windows, perhaps due to missing sandbox support.
+build:unix --@rules_rust//rust/settings:pipelined_compilation=True
 
 # We default to not enabling debug assertions and unwinding for Rust. For debug builds this is not
 # the right setting, but unfortunately we can't set that directly.
@@ -229,21 +268,34 @@ build:rust-debug --@rules_rust//:extra_rustc_flag=-Cdebug-assertions=y
 build:rust-debug --@rules_rust//:extra_rustc_flag=-Cdebuginfo=1
 build:rust-debug --@rules_rust//:extra_rustc_flag=-Cstrip=none
 
-# Adding -C lto=thin here would improve binary size significantly – disable it for now due to
-# compile errors and wrong code generation when bazel and rust use different LLVM versions.
 build:thin-lto --@rules_rust//:extra_rustc_flag=-Ccodegen-units=1
 
+# Cross-language LTO, thin-lto extended to Rust: Rust crates emit LLVM bitcode instead of machine
+# code, so lld's ThinLTO optimizes Rust and C++ together. Linux only, as it needs lld to link and
+# to read rustc's bitcode: rustc's LLVM (`rustc -vV`) must share lld's major version and not be
+# newer. macOS and Windows link with the host's linker, which does not track rustc's LLVM.
+build:cross-lto --config=thin-lto
+build:cross-lto --@rules_rust//:extra_rustc_flag=-Clinker-plugin-lto
+
 # common sanitizers options
-build:sanitizer-common --@workerd//src/workerd/server:use_tcmalloc=False
+build:sanitizer-common --//src/workerd/server:use_tcmalloc=False
 build:sanitizer-common --copt="-fsanitize-link-c++-runtime" --linkopt="-fsanitize-link-c++-runtime"
 build:sanitizer-common --copt="-Og"
-build:sanitizer-common --copt="-g" --strip=never
+# Sanitizer reports need only line tables, and full debug info makes each statically linked TSan
+# test 1.5 GB to stage on a remote executor. Add --copt=-g to debug with locals.
+build:sanitizer-common --copt="-g1" --strip=never
 build:sanitizer-common --copt="-fno-optimize-sibling-calls"
 build:sanitizer-common --copt="-fno-omit-frame-pointer" --copt="-mno-omit-leaf-frame-pointer"
 # Rust's sanitizer support requires nightly
 build:sanitizer-common --@rules_rust//rust/toolchain/channel:channel=nightly
 # Rust and C++ share Clang's sanitizer runtime, linked by the C++ driver.
 build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Zexternal-clangrt
+# Optimize Rust like the C++ above. --copt does not reach rustc, which otherwise compiles at
+# opt-level 0: every local lives in memory, so the sanitizer checks every access to it, and under
+# TSan every call, however trivial, also calls into the runtime on entry and exit. rustc enables
+# debug assertions and overflow checks by default only at opt-level 0, so keep them on.
+build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Copt-level=1
+build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Cdebug-assertions=on
 
 # address sanitizer (https://github.com/google/sanitizers/wiki/AddressSanitizer)
 #
@@ -263,8 +315,13 @@ build:asan --test_env=KJ_CLEAN_SHUTDOWN=1
 # Enable ASan, LSan support in V8
 build:asan --copt="-DV8_USE_ADDRESS_SANITIZER"
 build:asan --per_file_copt='external/.*v8@-DADDRESS_SANITIZER,-DLEAK_SANITIZER'
-# One toolchain per host; resolution picks the one matching the (host-parented) asan platform.
+# Keep kj's stack traces on backtrace(). Under ASan kj defaults to _Unwind_Backtrace(), which with
+# our statically linked LLVM libunwind is much slower; exception-heavy tests time out.
+build:asan --per_file_copt='external/.*capnp-cpp/src/kj/exception\.c\+\+@-DKJ_BACKTRACE_WITH_UNWINDER=0'
+# One toolchain per host, plus its cargo toolchain; resolution picks the one matching the
+# (host-parented) asan platform.
 build:asan --extra_toolchains=//build/rust:asan_toolchain_linux_x86_64,//build/rust:asan_toolchain_linux_aarch64,//build/rust:asan_toolchain_macos_aarch64
+build:asan --extra_toolchains=//build/rust:asan_toolchain_linux_x86_64_cargo,//build/rust:asan_toolchain_linux_aarch64_cargo,//build/rust:asan_toolchain_macos_aarch64_cargo
 build:asan --@rules_rust//:extra_rustc_flag=-Zsanitizer=address
 
 # thread sanitizer (https://github.com/google/sanitizers/wiki/ThreadSanitizerCppManual)
@@ -285,18 +342,23 @@ build:tsan-common --platforms=//build/platforms:sanitizer_thread_platform
 # makes detection robust to scheduling. Costs ~2.5MB of trace memory per live thread.
 build:tsan-common --action_env=TSAN_OPTIONS=halt_on_error=true:handle_sigabrt=0:history_size=7
 build:tsan-common --test_env=TSAN_OPTIONS=halt_on_error=true:handle_sigabrt=0:history_size=7
+# Run runtime destructors before TSan checks for thread leaks at process exit.
+build:tsan-common --test_env=KJ_CLEAN_SHUTDOWN=1
 # Clang-tidy loads this shared object into an unsanitized process, which cannot resolve TSan hooks.
 build:tsan-common --per_file_copt='tools/clang-tidy@-fno-sanitize=thread'
-# TSan significantly increases test runtime.
-build:tsan-common --test_timeout=30,150,600,2400
-# Enable V8's TSan-specific generated code and synchronization annotations. V8's Bazel build does
-# not currently derive these defines from the compiler's sanitizer flags.
-build:tsan-common --copt="-DV8_IS_TSAN"
+# TSan significantly increases test runtime, so the smaller sizes get more time, up to the 60 s cap.
+build:tsan-common --test_timeout=30,60,60,60
+# Enable V8's TSan synchronization annotations. V8's Bazel build does not currently derive this
+# define from the compiler's sanitizer flags. V8_IS_TSAN, which would also make V8's generated code
+# call into TSan on every load and store, is left off: that costs V8-heavy tests about 20x the time
+# they take under ASan, to check races with V8's background compilers and marker.
 build:tsan-common --per_file_copt='external/.*v8@-DTHREAD_SANITIZER'
 # Perfetto also requires this define to enable its shared-memory scraping annotations.
 build:tsan-common --per_file_copt='external/.*perfetto@-DTHREAD_SANITIZER'
-# One toolchain per host; resolution picks the one matching the (host-parented) tsan platform.
+# One toolchain per host, plus its cargo toolchain; resolution picks the one matching the
+# (host-parented) tsan platform.
 build:tsan-common --extra_toolchains=//build/rust:tsan_toolchain_linux_x86_64,//build/rust:tsan_toolchain_macos_aarch64
+build:tsan-common --extra_toolchains=//build/rust:tsan_toolchain_linux_x86_64_cargo,//build/rust:tsan_toolchain_macos_aarch64_cargo
 build:tsan-common --@rules_rust//:extra_rustc_flag=-Zsanitizer=thread
 
 # Linux x86_64.
@@ -375,17 +437,15 @@ build:macos --copt='-femit-dwarf-unwind=no-compact-unwind'
 build:macos-cross-x86_64 --cpu=darwin_x86_64 --host_cpu=darwin_arm64 --platforms //:macOS_x86
 # Some cross-compiled tests are slower when run over Rosetta, increase the medium test size timeout.
 # Test performance is still very much satisfactory considering that emulation is being used here.
-build:macos-cross-x86_64 --test_timeout=1,30,60,240
+build:macos-cross-x86_64 --test_timeout=1,30,60,60
 
-# On Linux, always link libc++ statically to avoid compatibility issues with different OS versions.
-# macOS links with dynamic libc++ by default, which has good backwards compatibility.
-# Drop default link flags, which include libstdc++ for Linux
-build:linux --features=-default_link_libs --host_features=-default_link_libs
-build:linux --cxxopt='-stdlib=libc++' --host_cxxopt='-stdlib=libc++'
-build:linux --linkopt='-stdlib=libc++' --host_linkopt='-stdlib=libc++'
-build:linux --linkopt='-l:libc++.a' --linkopt='-lm' --linkopt='-static-libgcc'
-# We don't expect to distribute host tools, no need to statically link libgcc or libc++
-build:linux --host_linkopt='-lc++' --host_linkopt='-lm'
+# On Linux, the toolchain is LLVM's own, over a pinned sysroot (build/deps/llvm.MODULE.bazel), and
+# nothing is taken from the host. It links libc++, libc++abi and libunwind statically, so binaries
+# depend only on glibc; macOS links with dynamic libc++, which has good backwards compatibility.
+build:linux --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+# rules_python's default launcher runs on the host's python3; this one runs on the hermetic
+# interpreter.
+build:linux --@rules_python//python/config_settings:bootstrap_impl=script
 
 # On Linux, enable PIC. In macos pic is the default, and the objc_library rule does not work
 # correctly if we use this flag since it will not find the object files to include
@@ -398,8 +458,6 @@ build:linux --linkopt="-Wl,--gc-sections"
 build:linux --copt="-ffunction-sections" --host_copt="-ffunction-sections"
 build:linux --copt="-fdata-sections" --host_copt="-fdata-sections"
 
-# On Linux, use clang lld.
-build:linux --linkopt="-fuse-ld=lld"
 # Improve link performance by limiting the link stage to 8 threads – LLD link times see little if
 # any improvement beyond 8 threads (see https://reviews.llvm.org/D147493).
 build:linux --linkopt="-Wl,--threads=8"
@@ -464,13 +522,72 @@ build:opt --@capnp-cpp//src/kj:debug_memory=False
 build:release --config=opt
 build:release --@rules_rust//:extra_rustc_flag=-Ccodegen-units=1
 
+# Enable architecture-specific flags for building with advanced ISA extensions. Not enabled by
+# default since bazel offers no good way to tell the architecture from within .bazelrc. Intended for
+# release builds, but also safe to enable elsewhere as long as we know which architecture we're on.
+# This also allows us to enable the CRC32 hash for capnproto.
+build:arm64-release --@capnp-cpp//src/kj:kj_crc32_hash=True
+build:arm64-release --copt=-mcrc --host_copt=-mcrc
+build:x64-release --@capnp-cpp//src/kj:kj_crc32_hash=True
+# msse4.2 already includes CRC32C and SSSE3 extensions
+build:x64-release --copt=-msse4.2 --host_copt=-msse4.2
+build:x64-cross-release --@capnp-cpp//src/kj:kj_crc32_hash=True
+build:x64-cross-release --copt=-msse4.2 --host_copt=-mcrc
+
 # enable -O3 for the release configuration. Based on benchmarking there is little difference in
 # performance, but -O3 should generally be expected to be faster for at least parts of the workerd API.
 build:release_unix --copt='-O3'
 build:release_unix --config=release
 
-build:release_linux --config=release_unix
-build:release_linux --linkopt="-Wl,-O2"
+# The Linux release build is optimized with ThinLTO and Clang's instrumentation-based PGO, with a
+# profile that Bazel downloads (build/pgo/README.md). release_linux-without-pgo is the same build
+# without either, for comparisons.
+build:release_linux-without-pgo --config=release_unix
+build:release_linux-without-pgo --linkopt="-Wl,-O2"
+build:release_linux --config=release_linux-without-pgo --config=thin-lto --config=rust-lto
+build:release_linux --config=pgo-use
+build:release_linux_arm64 --config=release_linux --config=arm64-release
+build:release_linux_x64 --config=release_linux --config=x64-release
+
+# pgo-instrument builds the binary that build/pgo/train.sh runs to train the profile. V8 is
+# compiled in this build, so the same profile covers it.
+build:pgo-instrument --config=release_linux-without-pgo --config=thin-lto --config=rust-lto
+build:pgo-instrument --copt=-fprofile-generate --linkopt=-fprofile-generate
+# The instrumented tests run slower and also merge their profiles (build/pgo/profile-env.sh). In
+# training, the serving workload takes about a minute against its 15 s limit, and the eventsource
+# tests 10-12 s. A test that times out loses its profile. Training collects profiles rather than
+# checking changes, so it keeps longer timeouts than the 60 s cap on every other config.
+build:pgo-instrument --test_timeout=30,240,600,1200
+# Instrument the Rust code too. Its counters go into the same profile, written by the profile
+# runtime that clang links; rustc's own copy of that runtime would clash with it, and stable rustc
+# only accepts -Zno-profiler-runtime with RUSTC_BOOTSTRAP. extra_rustc_env and extra_rustc_flag
+# apply to target-config rustc actions only, so build scripts and proc macros aren't instrumented.
+build:pgo-instrument --@rules_rust//rust/settings:extra_rustc_env=RUSTC_BOOTSTRAP=1
+build:pgo-instrument --@rules_rust//:extra_rustc_flag=-Cprofile-generate
+build:pgo-instrument --@rules_rust//:extra_rustc_flag=-Zno-profiler-runtime
+
+# rules_cc's fdo_optimize feature adds -fprofile-use and silences Clang's warnings about files the
+# profile doesn't cover.
+build:pgo-use --fdo_optimize=//build/pgo:profile
+# Functions changed since the profile was trained compile without profile data. Don't warn about
+# each of them.
+build:pgo-use --copt=-mllvm=-no-pgo-warn-mismatch
+# Under PGO, LoopIdiomRecognize can take the address of a coroutine frame variable before
+# coro.begin, which CoroSplit doesn't rewrite (https://github.com/llvm/llvm-project/pull/240036).
+# A ThinLTO compile leaves coroutines unsplit, so the linker's LTO backends need it too.
+build:pgo-use --copt=-mllvm=-disable-loop-idiom-all --linkopt=-Wl,-mllvm,-disable-loop-idiom-all
+# The Rust code is optimized with the same profile. extra_rustc_inputs makes it an input of every
+# Rustc action, and ${extra_rustc_inputs} stands for its path.
+build:pgo-use --@rules_rust//rust/settings:extra_rustc_inputs=//build/pgo:profdata
+build:pgo-use --@rules_rust//:extra_rustc_flag=-Cprofile-use=${extra_rustc_inputs}
+build:pgo-use --@rules_rust//:extra_rustc_flag=-Cllvm-args=-no-pgo-warn-mismatch
+
+# Compile the Rust code to bitcode only (-Clinker-plugin-lto), so the ThinLTO link optimizes the
+# Rust and C++ code together, inlining across the cxx bridge. rustc and lld must share an LLVM
+# major version (build/deps/rust.MODULE.bazel). rules_rust's lto setting isn't used: it also passes
+# -Clto to binaries, which then don't emit the object file that rules_rust's cc_common link
+# expects.
+build:rust-lto --@rules_rust//:extra_rustc_flag=-Clinker-plugin-lto
 
 build:release_macos --config=release_unix
 # Disable generating LC_DATA_IN_CODE and LC_FUNCTION_STARTS binary sections, two rarely used types
@@ -479,9 +596,11 @@ build:release_macos --config=release_unix
 # data in releases.
 build:release_macos --linkopt="-Wl,-no_data_in_code_info"
 build:release_macos --linkopt="-Wl,-no_function_starts"
+build:release_macos_arm64 --config=release_macos --config=arm64-release
+build:release_macos_x64 --config=release_macos --config=x64-release
 
 # Cross-compiled release build for x86_64.
-build:release_macos_cross_x86_64 --config=release_macos
+build:release_macos_cross_x86_64 --config=release_macos --config=x64-cross-release
 build:release_macos_cross_x86_64 --config=macos-cross-x86_64
 
 # On macOS, optionally compile using LLD (19 or higher is compatible with the default flags added by
@@ -512,6 +631,10 @@ build:release_windows --per_file_copt="src/workerd/server/server"@/clang:-fno-in
 build:release_windows --per_file_copt="src/workerd/server/container-client"@/clang:-fno-inline
 # Work around Windows test failures in rpc-related tests
 build:release_windows --per_file_copt=src/workerd/io/worker-interface@/clang:-fno-inline
+# Work around clang-cl crashes with LLVM 22
+build:windows --per_file_copt=src/workerd/io/worker@/clang:-fno-inline
+# We assume that all Windows builds are for x64.
+build:release_windows --config=x64-release
 
 build:windows --cxxopt='/std:c++23preview' --host_cxxopt='/std:c++23preview'
 build:windows --copt='/D_CRT_USE_BUILTIN_OFFSETOF' --host_copt='/D_CRT_USE_BUILTIN_OFFSETOF'
@@ -539,14 +662,15 @@ build:coverage --experimental_use_llvm_covmap
 # experimental_generate_llvm_lcov tells collect_cc_coverage to use llvm-cov export to generate LCOV
 # format instead of just outputting raw profdata. LLVM_COV specifies the llvm-cov binary to use.
 build:coverage --experimental_generate_llvm_lcov
-# C++ tests get these from the C++ toolchain. A test that only runs an instrumented binary (every
-# wd_test runs workerd) does not, and without them the collector skips the binary's profile.
+# kj_test and wd_test override these with the C++ toolchain's tools (build/tools/llvm), as cc_test
+# gets them; Xcode's toolchain has no llvm-cov, so on macOS they come from PATH. Without them the
+# collector skips the binary's profile.
 build:coverage --test_env=GENERATE_LLVM_LCOV=1
 build:coverage --test_env=LLVM_COV=llvm-cov
 build:coverage --test_env=LLVM_PROFDATA=llvm-profdata
-# Ensure that we fetch coverage data from remote cache
-build:coverage --experimental_fetch_all_coverage_outputs
-build:coverage --experimental_split_coverage_postprocessing
+# Each test post-processes its coverage in its own spawn, without
+# --experimental_split_coverage_postprocessing, whose second spawn per test would stage the test's
+# inputs again on a remote executor.
 # Allow coverage outputs to be writable for post-processing
 build:coverage --experimental_writable_outputs
 build:coverage --collect_code_coverage
@@ -567,16 +691,99 @@ build:coverage --copt=-g1
 # Use limited coverage mode for smaller binaries and faster execution (used by Chromium)
 build:coverage --copt=-mllvm --copt=-limited-coverage-experimental=true
 coverage --test_tag_filters=-off-by-default,-requires-fuzzilli,-requires-container-engine,-lint,-benchmark,-workerd-benchmark,-no-coverage
-# Coverage instrumentation slows down test execution, so extend timeouts
+# Coverage instrumentation slows down test execution, so every size gets the full 60 s cap. The
+# slowest test takes about 25 s under coverage on bazelflare.
 # We disable enormous tests due to the slowdown (CI jobs have a 6h max duration)
 coverage --test_size_filters=-enormous
-coverage --test_timeout=240,240,240,240
+coverage --test_timeout=60,60,60,60
 coverage --build_tests_only
 
 # These configs are defined internally and enabled on many machines.
 # Defining them as empty just so these machines can run build commands from the workerd repo
 build:rosetta-arm64 --define=rosetta_arm64_no_op=1
 build:native-arm64 --define=native_arm64_no_op=1
+
+# Warnings that fail the build, in CI (build/ci.bazelrc) and on bazelflare.
+build:werror --copt='-Werror'
+build:werror --copt='-Wno-error=#warnings'
+build:werror --copt='-Wno-error=deprecated-declarations'
+
+#
+# Remote execution on bazelflare (Cloudflare Containers), from a macOS or Linux client. Every
+# action, host tools included, runs on Linux x86_64 executors (build/bazelflare). The credential
+# helper sends your Cloudflare Access token, opening the login in a browser the first time, or in
+# CI the job's GitHub OIDC token.
+# Only main's CI writes the cache that every client reads (bazelflare's "trusted" instance),
+# and no client can upload results of its own.
+#
+# The next line keeps external repositories (toolchains, V8, ...) in the remote cache, so a client
+# fetches only the files Bazel reads itself instead of every action input. Startup options can't be
+# scoped to a config, so it applies to every invocation, not only bazelflare's.
+startup --experimental_remote_repo_contents_cache
+#
+# The Linux build flags apply regardless of the client's OS: platform-specific configs follow the
+# client, so this config turns them off and selects :linux itself.
+#
+# CI runs these configs as they are, adding only ci-bazelflare (build/ci.bazelrc) and flags that
+# can't change an action, so a workstation's builds and CI's have the same action keys and share the
+# cache; build/check_ci_flags.sh holds CI to that. Warnings are errors, as in CI.
+#
+# The config is common, so that every command takes it, query included; each ignores the options it
+# doesn't have. The lines that expand the linux and werror configs, which only building commands
+# define, are build's. Bazel expands a config's common lines before its build lines, which none of
+# them override.
+# TODO(soon): move with the deployment to a production account.
+common:bazelflare --remote_executor=grpcs://remote.workers-runtime-playground.cloudflareworkers.com:8980
+common:bazelflare --credential_helper=remote.workers-runtime-playground.cloudflareworkers.com=%workspace%/build/bazelflare/credential-helper
+# Long enough to approve a login in the browser, which the helper opens without a saved token.
+common:bazelflare --credential_helper_timeout=2m
+common:bazelflare --noremote_upload_local_results
+common:bazelflare --noenable_platform_specific_config
+build:bazelflare --config=linux
+build:bazelflare --config=werror
+common:bazelflare --cpu=k8 --host_cpu=k8
+# The host platform is also the target platform of builds that select none. Configs that select
+# one, such as asan and tsan, select a child of @base_target_platform//:platform, which this makes
+# bazelflare's (see build/bazelflare/base_target_platform.bzl), so that they combine with this
+# config in either order.
+common:bazelflare --host_platform=//build/bazelflare:linux_x86_64
+common:bazelflare --extra_execution_platforms=//build/bazelflare:linux_x86_64
+common:bazelflare --repo_env=WORKERD_BAZELFLARE=1
+# Assign full runner for linking select binaries to avoid slowdown due to size/linker optimizations
+build:bazelflare --//build/config:link_executor=bazelflare
+# Host tools are Linux binaries, so actions don't fall back to the client, where most of them
+# couldn't run. One that could, such as a shell script's, can be allowed to run on the client with
+# --strategy=<Mnemonic>=remote,sandboxed.
+common:bazelflare --spawn_strategy=remote --remote_local_fallback=false
+# V8 marks its inspector code generator `local = 1`; it runs fine remotely.
+common:bazelflare --modify_execution_info=Genrule=-local
+# Targets that must run on the client are skipped; unlike the default filter, this keeps the
+# container tests, which the executors can run (see build/test_attrs.bzl). There is no test
+# tag filter, which would replace the sanitizer and coverage configs'. Filters don't change action
+# keys.
+common:bazelflare --build_tag_filters=-off-by-default,-no-remote-exec,-requires-fuzzilli
+common:bazelflare --remote_download_minimal
+common:bazelflare --remote_cache_compression --remote_timeout=600
+# bazelflare sends nothing while an action runs, so only pings notice a connection that died
+# without closing; Bazel then retries on a new one instead of waiting forever.
+common:bazelflare --grpc_keepalive_time=30s --grpc_keepalive_timeout=20s
+# A remote call that still fails UNAVAILABLE after its retries aborts the whole build, even with
+# --keep_going. Bazel's default 5 retries, from 100 ms doubling, give up after about 3 s, less than a
+# busy bazelflare shard can take to recover. 10 retries of up to 10 s each ride out about 40 s; only
+# UNAVAILABLE and similar transient errors are retried, so other failures still surface at once.
+common:bazelflare --remote_retries=10 --remote_retry_max_delay=10s
+common:bazelflare --jobs=200
+# Bazel otherwise prepares only as many remote actions at once as the client has CPUs, and packs 100
+# streams onto each connection, each served by one bazelflare Worker invocation.
+common:bazelflare --noexperimental_throttle_remote_action_building --remote_max_concurrency_per_connection=8
+# The release build of the Linux x64 binary and the types, on bazelflare.
+build:bazelflare-release --config=release_linux_x64 --config=bazelflare --strip=always
+# Generated headers and Rust sources that editors read from bazel-bin, which
+# --remote_download_minimal otherwise leaves remote. The aspect (build/generated_srcs.bzl) generates
+# those of the built C++ and Rust targets and their dependencies, and the regex downloads them.
+build:bazelflare-generated --aspects=//:build/generated_srcs.bzl%generated_srcs_aspect
+build:bazelflare-generated --output_groups=+generated_srcs
+common:bazelflare-generated --remote_download_regex=bazel-out/(?![^/]*-exec)[^/]+/bin/(?!node_modules/).*[.](h|hh|hpp|hxx|h[+][+]|inc|rs)
 
 # Local workstation overrides. /.local/ is gitgnored.
 try-import %workspace%/.local/bazelrc

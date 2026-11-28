@@ -240,12 +240,19 @@ export function exportKey(
 export function equals(key: CryptoKey, otherKey: CryptoKey): boolean;
 export function getAsymmetricKeyDetail(key: CryptoKey): AsymmetricKeyDetails;
 export function getAsymmetricKeyType(key: CryptoKey): AsymmetricKeyType;
+export function getSymmetricKeySize(key: CryptoKey): number;
 export function createSecretKey(key: ArrayBuffer | ArrayBufferView): CryptoKey;
 export function createPrivateKey(
   key: InnerCreateAsymmetricKeyOptions
 ): CryptoKey;
 export function createPublicKey(
   key: InnerCreateAsymmetricKeyOptions
+): CryptoKey;
+export function toCryptoKey(
+  key: CryptoKey,
+  algorithm: string | Record<string, unknown>,
+  extractable: boolean,
+  keyUsages: string[]
 ): CryptoKey;
 
 export interface RsaKeyPairOptions {

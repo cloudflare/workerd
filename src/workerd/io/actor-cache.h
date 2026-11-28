@@ -29,6 +29,7 @@ class SqliteDatabase;
 class SqliteKv;
 
 WD_STRONG_BOOL(ReadReplicationIsEnabled);
+WD_STRONG_BOOL(FlushingBeforeDeleteAll);
 
 struct ActorCacheReadOptions {
   // If the entry is not already in cache and has to be read from disk, don't store the result in
@@ -185,8 +186,12 @@ class ActorCacheOps {
 //
 // This extends ActorCacheOps and adds some methods that don't make sense as part of
 // ActorCache::Transaction.
-class ActorCacheInterface: public ActorCacheOps {
+class ActorCacheInterface: public ActorCacheOps, public kj::PtrTarget {
  public:
+  kj::Weak<ActorCacheInterface> addWeak() {
+    return addWeakToThis();
+  }
+
   // If the actor's storage is backed by SQLite, return the underlying database.
   virtual kj::Maybe<SqliteDatabase&> getSqliteDatabase() = 0;
 
@@ -320,9 +325,17 @@ class ActorCacheInterface: public ActorCacheOps {
     JSG_FAIL_REQUIRE(Error, "This Durable Object's storage back-end does not implement snapshots.");
   }
 
-  // Schedule restoration from an opaque snapshot capability on the next session. Back-ends must
-  // validate the capability before using it.
-  virtual kj::Promise<kj::String> onNextSessionRestore(capnp::Capability::Client bookmarkSnapshot) {
+  // A key-value pair to write into the KV table after a restore, before the application sees the
+  // database. `value` is serialized like values written through `ctx.storage.kv`.
+  struct RestoreKvEntry {
+    kj::String key;
+    kj::Array<kj::byte> value;
+  };
+
+  // Schedule restoration from an opaque snapshot capability on the next session, then write
+  // `kvData` into the restored database. Back-ends must validate the capability before using it.
+  virtual kj::Promise<kj::String> onNextSessionRestore(
+      capnp::Capability::Client bookmarkSnapshot, kj::Array<RestoreKvEntry> kvData) {
     JSG_FAIL_REQUIRE(Error, "This Durable Object's storage back-end does not implement snapshots.");
   }
 
@@ -920,6 +933,10 @@ class ActorCache final: public ActorCacheInterface {
 
   kj::Promise<void> flushImpl(uint retryCount = 0);
   kj::Promise<void> flushImplDeleteAll(uint retryCount = 0);
+  // Continuations of flushImpl() and flushImplDeleteAll() once their storage RPC succeeds.
+  kj::Promise<void> finishFlush(FlushingBeforeDeleteAll flushingBeforeDeleteAll);
+  kj::Promise<void> finishFlushDeleteAll(
+      capnp::Response<rpc::ActorStorage::Operations::DeleteAllResults> results);
 
   struct FlushBatch {
     size_t pairCount = 0;
@@ -1070,8 +1087,8 @@ struct ActorCacheSharedLruOptions {
   // If true, assume `noCache` for all operations.
   bool noCache = false;
 
-  // If true, don't actually flush anything. This is used in preview sessions, since they keep
-  // state strictly in memory.
+  // If true, don't actually flush anything. This is used for actors whose state is kept strictly
+  // in memory.
   bool neverFlush = false;
 };
 

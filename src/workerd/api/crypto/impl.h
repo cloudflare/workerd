@@ -9,6 +9,8 @@
 
 #include "crypto.h"
 
+// For fastEncodeBase64Url, widely used in crypto implementation
+// NOLINTNEXTLINE(misc-include-cleaner)
 #include <workerd/api/util.h>
 #include <workerd/jsg/jsvalue.h>
 
@@ -18,6 +20,8 @@
 #include <openssl/err.h>
 
 #include <kj/encoding.h>
+
+#include <cmath>
 
 using BIGNUM = struct bignum_st;
 
@@ -78,6 +82,14 @@ std::pair<kj::StringPtr, const EVP_MD*> lookupDigestAlgorithm(kj::StringPtr algo
 // kj::decodeBase64 can do this in-situ for both cases.
 kj::EncodingResult<kj::Array<kj::byte>> decodeBase64Url(kj::String text);
 
+inline int normalizeAesGcmTagLength(double tagLength) {
+  if (!jsg::isFinite(tagLength)) return 0;
+  JSG_REQUIRE(
+      tagLength <= static_cast<int>(kj::maxValue) && tagLength >= static_cast<int>(kj::minValue),
+      TypeError, "AES-GCM tagLength is outside the integer range.");
+  return static_cast<int>(tagLength);
+}
+
 inline void validateAesGcmTagLength(int tagLength) {
   switch (tagLength) {
     case 32:
@@ -91,6 +103,15 @@ inline void validateAesGcmTagLength(int tagLength) {
     default:
       JSG_FAIL_REQUIRE(DOMOperationError, "Invalid AES-GCM tag length ", tagLength, ".");
   }
+}
+
+inline void validateChacha20Poly1305TagLength(double tagLength) {
+  JSG_REQUIRE(jsg::isFinite(tagLength), TypeError, "ChaCha20-Poly1305 tagLength must be finite.");
+  tagLength = std::trunc(tagLength);
+  JSG_REQUIRE(tagLength >= 0 && tagLength <= 255, TypeError,
+      "ChaCha20-Poly1305 tagLength must be an octet.");
+  JSG_REQUIRE(
+      tagLength == 128, DOMOperationError, "ChaCha20-Poly1305 tag length must be 128 bits.");
 }
 
 // WebCrypto likes to allow algorithms to be specified as a simple string name, or as a struct
@@ -129,6 +150,7 @@ class CryptoKey::Impl {
       kj::ArrayPtr<const kj::String> keyUsages);
 
   static ImportFunc importAes;
+  static ImportFunc importChacha20Poly1305;
   static ImportFunc importHmac;
   static ImportFunc importPbkdf2;
   static ImportFunc importHkdf;
@@ -139,6 +161,7 @@ class CryptoKey::Impl {
   static ImportFunc importRsaRaw;
   static ImportFunc importMlDsa;
   static ImportFunc importMlKem;
+  static ImportFunc importHybridKem;
 
   using GenerateFunc = kj::OneOf<jsg::Ref<CryptoKey>, CryptoKeyPair>(jsg::Lock& js,
       kj::StringPtr normalizedName,
@@ -147,6 +170,7 @@ class CryptoKey::Impl {
       kj::ArrayPtr<const kj::String> keyUsages);
 
   static GenerateFunc generateAes;
+  static GenerateFunc generateChacha20Poly1305;
   static GenerateFunc generateHmac;
   static GenerateFunc generateRsa;
   static GenerateFunc generateEcdsa;
@@ -154,6 +178,7 @@ class CryptoKey::Impl {
   static GenerateFunc generateEddsa;
   static GenerateFunc generateMlDsa;
   static GenerateFunc generateMlKem;
+  static GenerateFunc generateHybridKem;
 
   Impl(bool extractable, CryptoKeyUsageSet usages): extractable(extractable), usages(usages) {}
 
@@ -162,6 +187,11 @@ class CryptoKey::Impl {
   bool isExtractable() const {
     return extractable;
   }
+
+  // Throws the errors exportKey() and wrapKey() raise for a key they can't export, in the order
+  // the spec checks them: NotSupportedError, then InvalidAccessError.
+  void requireExportable() const;
+
   CryptoKeyUsageSet getUsages() const {
     return usages;
   }
@@ -234,6 +264,12 @@ class CryptoKey::Impl {
     return decrypt(js, kj::mv(algorithm), wrappedKey);
   }
 
+  // Whether the algorithm supports the Web Crypto export key operation. Override it to return
+  // false in any Impl that doesn't override exportKey().
+  virtual bool supportsExport() const {
+    return true;
+  }
+
   virtual SubtleCrypto::ExportKeyData exportKey(jsg::Lock& js, kj::StringPtr format) const {
     JSG_FAIL_REQUIRE(DOMNotSupportedError, "Unrecognized or unsupported export of \"",
         getAlgorithmName(), "\" requested.");
@@ -257,6 +293,11 @@ class CryptoKey::Impl {
   }
 
   virtual kj::StringPtr getAlgorithmName() const = 0;
+
+  // The size in bytes of the key material for Node.js secret keys.
+  virtual size_t getSymmetricKeySize() const {
+    return 0;
+  }
 
   virtual CryptoKey::AsymmetricKeyDetails getAsymmetricKeyDetail(jsg::Lock& js) const {
     JSG_FAIL_REQUIRE(DOMNotSupportedError,

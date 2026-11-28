@@ -10,21 +10,37 @@
 use std::any::TypeId;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::ffi::CStr;
 use std::fmt;
-use std::ops::Deref;
+use std::hash::BuildHasherDefault;
+use std::hash::Hasher;
+use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use kj_rs::KjMaybe;
 
 use crate::ConstantValue;
 use crate::Error;
+use crate::FeatureFlags;
 use crate::FromJS;
 use crate::GarbageCollected;
+use crate::Intrinsic;
 use crate::Lock;
 use crate::Member;
+use crate::MemoryInfo;
+use crate::MemoryTracker;
 use crate::ToJS;
 use crate::Traced;
 use crate::Type;
+use crate::UnionMember;
+use crate::UnionTypes;
+use crate::fast_api::FastCallback;
+use crate::feature_flags::compatibility_flags;
+use crate::isolate_state::IsolateState;
+use crate::isolate_state::Releasable;
+use crate::isolate_state::ReleaseContext;
+use crate::rtti;
 use crate::v8;
 use crate::v8::ffi::Wrappable;
 
@@ -36,20 +52,45 @@ use crate::v8::ffi::Wrappable;
 /// Like `std::rc::Rc`, cloning is cheap (increments a refcount). Unlike `std::rc::Rc`,
 /// the destructor also notifies the GC so JavaScript wrappers can be collected.
 ///
-/// Each `Rc<R>` holds:
-/// - An `std::rc::Rc<R>` for Rust-side shared ownership (enables `Weak`)
-/// - A [`v8::WrappableRc`] for `kj::Rc` refcounting and GC integration
+/// **The isolate lock:** the resource's state and both reference counts are guarded only by the
+/// lock of the isolate the resource was created in. So [`get`](Self::get),
+/// [`clone`](Self::clone) and [`downgrade`](Self::downgrade) take a [`Lock`] of that isolate,
+/// and panic for another isolate's, or once the isolate's `Realm` is dropped. Dropping needs
+/// none (see below), and neither do equality, ordering, hashing and `Debug`, which use only the
+/// address or the type.
+/// An `Rc` may be held where no lock is, such as in a future that `IoContext` polls, which can
+/// then do nothing with it but drop it.
+///
+/// Each `Rc<R>` holds a [`v8::WrappableRc`] for `kj::Rc` refcounting and GC integration. The
+/// resource lives in the C++ `Wrappable`'s allocation and is dropped when the `Wrappable` is
+/// destroyed.
 ///
 /// **GC integration:**
-/// - On `Clone`, calls `wrappable_add_strong_ref` (C++ `addStrongRef`).
-/// - On `Drop`, calls `wrappable_remove_strong_ref` with the ref's current
-///   `strong` flag (C++ `maybeDeferDestruction`), then fields drop in
-///   declaration order.
+/// - On [`clone`](Self::clone), calls `wrappable_add_strong_ref` (C++ `addStrongRef`).
+/// - On `Drop`, hands its `WrappableRc`, with its current `strong` flag, to the
+///   [`IsolateState`] of the isolate the resource was created in. Under that isolate's lock it
+///   is released at once: `wrappable_remove_strong_ref` (C++ `removeStrongRef`) if the ref is
+///   strong, then the `WrappableRc` drops. Without the lock it is queued untouched until the
+///   next lock, like C++ `jsg::Ref`'s deferred destruction, since none of its reference counts
+///   is atomic.
+///
+/// **Moving out of a traced field:** once GC has visited an `Rc` in a traced field, the `Rc`
+/// gives up its strong reference and relies on the field's owner to trace it. An `Rc` moved
+/// out of the field by a bitwise move is then neither strong nor traced, unlike a moved C++
+/// `jsg::Ref`, whose move constructor makes it strong again. So a field that an `Rc` is moved
+/// out of is a [`crate::Cell`] or [`crate::RefCell`], which make it strong before it leaves
+/// the cell, as [`v8::GcVisitor::is_detaching`] describes; `std::cell::Cell` and
+/// `std::cell::RefCell` are not `Traced` for types that hold an `Rc`. A resource that holds an
+/// `Rc` can't implement `Drop`, which could move it out of a plain field. See `README.md`
+/// §Safety rules, rule 2, and <https://github.com/cloudflare/workerd/issues/7976>.
 pub struct Rc<R: Resource> {
-    /// Shared ownership of the Rust resource.
-    handle: std::rc::Rc<R>,
-    /// Owned, reference-counted handle to the C++ Wrappable.
-    wrappable: v8::WrappableRc,
+    /// Owned, reference-counted handle to the C++ Wrappable. Taken by `Drop`.
+    wrappable: ManuallyDrop<v8::WrappableRc>,
+    /// The resource, in the Wrappable's allocation.
+    object: NonNull<R>,
+    /// The state of the isolate the resource was created in, which releases this reference
+    /// under that isolate's lock.
+    state: Arc<IsolateState>,
     /// Per-Rc GC state: pointer to the parent `Wrappable`.
     /// `None` until first visited. Set by `visitRef` during GC tracing.
     parent: Cell<Option<NonNull<Wrappable>>>,
@@ -70,20 +111,25 @@ impl<R: Resource> Rc<R> {
     /// JavaScript wrapper object is reachable from the JS heap. When all Rust
     /// `Rc`s are dropped and the JS wrapper becomes unreachable, V8's garbage
     /// collector will destroy the resource.
-    pub fn new(resource: R) -> Self {
-        let handle = std::rc::Rc::new(resource);
+    ///
+    /// The resource belongs to `lock`'s isolate, whose lock its `Rc`s and [`Weak`]s are
+    /// released under, wherever they are dropped. Mirrors C++ `js.alloc<T>()`.
+    pub fn new(lock: &mut Lock<'_>, resource: R) -> Self {
+        let (wrappable, object) = v8::WrappableRc::new(resource);
+        Self::from_parts(wrappable, object, Arc::clone(lock.isolate_state()))
+    }
 
-        // Leak an Rc clone as a fat pointer to dyn GarbageCollected and hand
-        // ownership to a new Wrappable on the KJ heap. Since R: GarbageCollected,
-        // the vtable dispatches trace/get_name directly to R's implementations.
-        let raw: *const R = std::rc::Rc::into_raw(std::rc::Rc::clone(&handle));
-        let fat: *mut dyn GarbageCollected = raw as *const dyn GarbageCollected as *mut _;
-        let trait_object = v8::ffi::TraitObjectPtr::from_raw(fat, std::any::TypeId::of::<R>());
-        let wrappable: v8::WrappableRc = trait_object.into();
-
+    /// Makes an `Rc` of a resource and its Wrappable, for which a strong reference has been
+    /// added.
+    fn from_parts(
+        wrappable: v8::WrappableRc,
+        object: NonNull<R>,
+        state: Arc<IsolateState>,
+    ) -> Self {
         Self {
-            handle,
-            wrappable,
+            wrappable: ManuallyDrop::new(wrappable),
+            object,
+            state,
             parent: Cell::new(None),
             strong: Cell::new(true),
         }
@@ -108,15 +154,98 @@ impl<R: Resource> Rc<R> {
         );
     }
 
+    /// The C++ `Wrappable` of the resource.
+    pub(crate) fn wrappable_ptr(&self) -> *const v8::ffi::Wrappable {
+        self.wrappable.as_ptr().as_ptr()
+    }
+
+    /// A strong reference to the resource that `wrappable` owns, if it is an `R`.
+    ///
+    /// # Safety
+    /// `wrappable` is alive, and belongs to the lock's isolate.
+    pub(crate) unsafe fn from_restored_wrappable(
+        lock: &mut Lock<'_>,
+        wrappable: *const v8::ffi::Wrappable,
+    ) -> Option<Self> {
+        // SAFETY: forwarded from the caller.
+        let wrappable = unsafe { v8::WrappableRc::from_raw_wrappable(wrappable) };
+        Self::from_wrappable(lock, wrappable)
+    }
+
+    /// A strong reference to the resource that `wrappable` owns, if it is an `R`.
+    fn from_wrappable(lock: &mut Lock<'_>, wrappable: v8::WrappableRc) -> Option<Self> {
+        let object = wrappable.resolve_resource::<R>()?;
+        wrappable.add_strong_ref();
+        Some(Self::from_parts(
+            wrappable,
+            object,
+            Arc::clone(lock.isolate_state()),
+        ))
+    }
+
+    /// The state of the resource's isolate.
+    pub(crate) fn isolate_state(&self) -> &IsolateState {
+        &self.state
+    }
+
+    /// Makes this `Rc` strong again and forgets its parent, as moving a C++ `jsg::Ref` does; see
+    /// [`v8::GcVisitor::is_detaching`].
+    pub(crate) fn detach(&self) {
+        if !self.strong.get() {
+            self.wrappable.add_strong_ref();
+            self.strong.set(true);
+        }
+        self.parent.set(None);
+    }
+
+    /// Borrows the resource, for no longer than `lock`'s scope.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the resource's.
+    #[inline]
+    pub fn get<'a, 's: 'a>(&'a self, lock: &Lock<'s>) -> &'a R {
+        self.assert_in_isolate_of(lock);
+        // SAFETY: `wrappable` keeps the Wrappable, and with it the resource, alive.
+        unsafe { self.object.as_ref() }
+    }
+
+    /// Makes another strong reference to the resource.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the resource's.
+    #[must_use]
+    pub fn clone(&self, lock: &Lock<'_>) -> Self {
+        self.assert_in_isolate_of(lock);
+        let wrappable = v8::WrappableRc::clone(&self.wrappable);
+        wrappable.add_strong_ref();
+        Self::from_parts(wrappable, self.object, Arc::clone(&self.state))
+    }
+
     /// Creates a [`Weak`] reference to this resource.
     ///
     /// The weak reference does not prevent GC collection. Use
     /// [`Weak::upgrade`] to obtain a strong `Rc<R>` if the resource is
     /// still alive.
     ///
-    /// Mirrors [`std::rc::Rc::downgrade`](std::rc::std::rc::Rc::downgrade).
-    pub fn downgrade(&self) -> Weak<R> {
-        Weak::from(self)
+    /// Mirrors [`std::rc::Rc::downgrade`].
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the resource's.
+    #[must_use]
+    pub fn downgrade(&self, lock: &Lock<'_>) -> Weak<R> {
+        self.assert_in_isolate_of(lock);
+        Weak {
+            target: Some((self.wrappable.downgrade(), self.object)),
+            state: Some(Arc::clone(&self.state)),
+        }
+    }
+
+    #[inline]
+    fn assert_in_isolate_of(&self, lock: &Lock<'_>) {
+        assert!(
+            is_isolate_of(&self.state, lock),
+            "attempt to use a jsg::Rc in an isolate other than the one it was created in"
+        );
     }
 
     /// Attaches this resource to the `this` object in a V8 constructor callback.
@@ -125,88 +254,101 @@ impl<R: Resource> Rc<R> {
     /// the `this` object from the `FunctionTemplate`'s `InstanceTemplate`;
     /// this method attaches the `Wrappable` to it so that instance methods
     /// can resolve the resource via `resolve_resource`.
-    pub fn attach_to_this(&self, info: &mut v8::FunctionCallbackInfo) {
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the resource's, if `info` is not a
+    /// construct call of a resource type's constructor, or if its `this` already wraps a
+    /// resource: an object keeps the resource it wraps, which its methods borrow while they run.
+    pub fn attach_to_this(&self, lock: &Lock<'_>, info: &mut v8::FunctionCallbackInfo<'_>) {
+        self.assert_in_isolate_of(lock);
         self.wrappable.attach_to_this(info);
     }
 
     /// Returns the C++ Wrappable's strong reference count.
     #[cfg(debug_assertions)]
-    pub fn strong_refcount(&self) -> u32 {
+    pub fn strong_refcount(&self, lock: &Lock<'_>) -> u32 {
+        self.assert_in_isolate_of(lock);
         self.wrappable.strong_refcount()
-    }
-}
-
-impl<R: Resource> Deref for Rc<R> {
-    type Target = R;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.handle
-    }
-}
-
-impl<R: Resource> Clone for Rc<R> {
-    fn clone(&self) -> Self {
-        let mut wrappable = self.wrappable.clone();
-        wrappable.add_strong_ref();
-        Self {
-            handle: std::rc::Rc::clone(&self.handle),
-            wrappable,
-            parent: Cell::new(None),
-            strong: Cell::new(true),
-        }
     }
 }
 
 impl<R: Resource> Drop for Rc<R> {
     fn drop(&mut self) {
-        self.wrappable.remove_strong_ref(self.strong.get());
+        // SAFETY: `drop` runs once, and `wrappable` is not used after it is taken.
+        let wrappable = unsafe { ManuallyDrop::take(&mut self.wrappable) };
+        self.state.release(ReleasedRc {
+            strong: self.strong.get(),
+            wrappable,
+        });
     }
 }
 
-impl<R: Resource + 'static> ToJS for Rc<R> {
-    fn to_js<'a, 'b>(self, lock: &'a mut Lock) -> v8::Local<'b, v8::Value>
-    where
-        'b: 'a,
-    {
+/// The parts of a dropped [`Rc`], which its isolate's state releases (see [`IsolateState`]).
+struct ReleasedRc {
+    /// Whether the `Rc` was counted in the Wrappable's strong refcount.
+    strong: bool,
+    wrappable: v8::WrappableRc,
+}
+
+impl Releasable for ReleasedRc {
+    fn release(mut self, context: ReleaseContext) {
+        // A ref that GC tracing has made weak no longer counts as strong; removing it again
+        // would release another ref's strong reference. Once the isolate is disposed there is
+        // no wrapper left to update.
+        if self.strong && context == ReleaseContext::Locked {
+            self.wrappable.remove_strong_ref();
+        }
+        // Then `wrappable` drops, which may destroy the Wrappable and the resource.
+    }
+}
+
+/// The weak reference of a dropped [`Weak`] only has its count to give back, which its drop does.
+impl Releasable for v8::WrappableWeak {
+    fn release(self, _context: ReleaseContext) {}
+}
+
+impl<'s, R: Resource + 'static> ToJS<'s> for Rc<R> {
+    fn to_js(self, lock: &mut Lock<'s>) -> Result<v8::Local<'s, v8::Value>, Error> {
         wrap(lock, self)
     }
 }
 
-impl<R: Resource + 'static> FromJS for Rc<R> {
+impl<R: Resource> Type for Rc<R> {
+    // A Web IDL non-callback interface type.
+    const UNION_TYPES: UnionTypes = UnionTypes::INTERFACE_LIKE;
+    // The resource's, which `#[jsg_resource]` makes its module path and name.
+    const UNION_NAMES: &'static [&'static str] = R::UNION_NAMES;
+
+    fn class_name() -> &'static str {
+        R::class_name()
+    }
+}
+
+impl<'s, R: Resource + 'static> FromJS<'s> for Rc<R> {
     type ResultType = Self;
 
-    fn from_js(lock: &mut Lock, value: v8::Local<v8::Value>) -> Result<Self, Error> {
-        let type_name = value.type_of();
+    const UNION_MEMBER: UnionMember = UnionMember::Resource;
+    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = false;
+
+    fn type_name() -> String {
+        R::class_name().to_owned()
+    }
+
+    fn from_js(lock: &mut Lock<'s>, value: v8::Local<'s, v8::Value>) -> Result<Self, Error> {
+        let type_name = value.type_of(lock);
         Self::try_from_js(lock, value)?.ok_or_else(|| {
             Error::new_type_error(format!("expected {}, got {type_name}", R::class_name()))
         })
     }
 
-    fn try_from_js(lock: &mut Lock, value: v8::Local<v8::Value>) -> Result<Option<Self>, Error> {
-        let Some(mut wrappable) = v8::WrappableRc::from_js(lock.isolate(), value) else {
+    fn try_from_js(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+    ) -> Result<Option<Self>, Error> {
+        let Some(wrappable) = v8::WrappableRc::from_js(lock, value) else {
             return Ok(None);
         };
-        let Some(resource_ptr) = wrappable.resolve_resource::<R>() else {
-            return Ok(None);
-        };
-
-        // SAFETY: The pointer came from std::rc::Rc::into_raw in Rc::new(), and the
-        // Wrappable being alive guarantees the Rc allocation is still valid.
-        // increment_strong_count bumps the count so from_raw can safely create
-        // a second Rc handle without double-freeing.
-        let handle = unsafe {
-            std::rc::Rc::increment_strong_count(resource_ptr.as_ptr());
-            std::rc::Rc::from_raw(resource_ptr.as_ptr())
-        };
-
-        wrappable.add_strong_ref();
-        Ok(Some(Self {
-            handle,
-            wrappable,
-            parent: Cell::new(None),
-            strong: Cell::new(true),
-        }))
+        Ok(Self::from_wrappable(lock, wrappable))
     }
 }
 
@@ -214,7 +356,7 @@ impl<R: Resource + 'static> FromJS for Rc<R> {
 /// same allocation, matching the behaviour of [`std::rc::Rc`].
 impl<R: Resource> PartialEq for Rc<R> {
     fn eq(&self, other: &Self) -> bool {
-        std::rc::Rc::ptr_eq(&self.handle, &other.handle)
+        self.object == other.object
     }
 }
 
@@ -230,7 +372,7 @@ impl<R: Resource> PartialOrd for Rc<R> {
 
 impl<R: Resource> Ord for Rc<R> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        std::rc::Rc::as_ptr(&self.handle).cmp(&std::rc::Rc::as_ptr(&other.handle))
+        self.object.cmp(&other.object)
     }
 }
 
@@ -238,82 +380,135 @@ impl<R: Resource> Ord for Rc<R> {
 /// `Rc<T>` to be used as a `HashSet`/`HashMap` key.
 impl<R: Resource> std::hash::Hash for Rc<R> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::rc::Rc::as_ptr(&self.handle).hash(state);
+        self.object.hash(state);
     }
 }
 
+/// Shows only the resource's type: its reference counts can't be read without the lock.
 impl<R: Resource> fmt::Debug for Rc<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Rc")
             .field("type", &std::any::type_name::<R>())
-            .field("rc_strong", &std::rc::Rc::strong_count(&self.handle))
             .finish_non_exhaustive()
     }
 }
 
 /// A weak reference to a resource that doesn't prevent resource destruction.
 ///
-/// Uses `Weak<R>` for liveness detection: when all `Rc`s drop and
-/// `~Wrappable` drops the `Rc` (via `std::rc::Rc::from_raw`), the `std::rc::Rc<R>` reaches
-/// 0 and all `Weak`s expire.
+/// Expires when the C++ `Wrappable` starts dropping the resource, before the resource's own
+/// `Drop` runs.
 ///
-/// Does NOT hold a `WrappableRc` — does not keep the `kj::std::rc::Rc<Wrappable>` alive.
-/// Stores a non-owning pointer to the Wrappable so that `upgrade()` can
-/// reconstruct a `WrappableRc` via `wrappable_to_rc`. The pointer is only
-/// dereferenced after `Weak::upgrade` confirms the resource (and thus the
-/// Wrappable) is still alive.
+/// Holds a `kj::WeakRc<Wrappable>`, which expires when the last `kj::Rc` reference to the
+/// Wrappable is dropped, and keeps only the Wrappable's small weak cell, not the Wrappable or the
+/// resource. `upgrade()` turns it into a `kj::Rc` while it has not expired.
+///
+/// The count of the weak cell is not atomic either, so, as for an [`Rc`], every operation but
+/// `Drop` takes a [`Lock`] of the resource's isolate, and a drop hands the weak reference to the
+/// state of that isolate, which releases it under the isolate's lock. The Wrappable may be gone
+/// by then, so the `Weak` keeps the state itself.
 pub struct Weak<R: Resource> {
-    weak: std::rc::Weak<R>,
-    /// Non-owning pointer to the C++ Wrappable. `None` for default-constructed
-    /// `Weak`s (which can never be upgraded). Valid as long as the resource
-    /// is alive (verified by `Weak::upgrade` before use).
-    wrappable: Option<NonNull<Wrappable>>,
+    /// The weak reference to the C++ Wrappable, and the resource in its allocation, which is
+    /// used only while the Wrappable is alive. `None` for default-constructed `Weak`s (which can
+    /// never be upgraded).
+    target: Option<(v8::WrappableWeak, NonNull<R>)>,
+    /// The state of the isolate the resource was created in. `None` for default-constructed
+    /// `Weak`s.
+    state: Option<Arc<IsolateState>>,
 }
 
 impl<R: Resource> Weak<R> {
-    /// Returns `true` if the resource is still alive.
+    /// Returns `true` if the resource is still alive, i.e. if [`upgrade`](Self::upgrade) would
+    /// return `Some`.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the resource's.
     #[inline]
-    pub fn is_alive(&self) -> bool {
-        self.weak.strong_count() > 0
+    pub fn is_alive(&self, lock: &Lock<'_>) -> bool {
+        self.assert_in_isolate_of(lock);
+        self.target
+            .as_ref()
+            .is_some_and(|(weak, _)| weak.is_alive())
     }
 
     /// Upgrades to a strong `Rc<R>` if the resource is still alive.
-    pub fn upgrade(&self) -> Option<Rc<R>> {
-        let handle = self.weak.upgrade()?;
-        let wrappable_ptr = self.wrappable?;
-        // Reconstruct a WrappableRc from the stored wrappable pointer.
-        // SAFETY: The resource is alive (Weak::upgrade succeeded), so the Wrappable
-        // is alive too (the Wrappable's Rc clone keeps the resource alive, which
-        // means the Wrappable must still exist — its destruction via std::rc::Rc::from_raw
-        // would have released the Rc and thus the resource).
-        let mut wrappable = unsafe { v8::WrappableRc::from_raw_wrappable(wrappable_ptr.as_ptr()) };
+    ///
+    /// Returns `None` for a resource that a collection found unreachable and is sweeping, as
+    /// C++ `WeakRef::tryAddRef` does: its wrapper and the handles it traces are already dead,
+    /// though it is not dropped yet. Only code that runs during the sweep, such as the `Drop` of
+    /// another resource swept with it, can see one.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the resource's.
+    pub fn upgrade(&self, lock: &Lock<'_>) -> Option<Rc<R>> {
+        self.assert_in_isolate_of(lock);
+        let (weak, object) = self.target.as_ref()?;
+        let state = Arc::clone(self.state.as_ref()?);
+        let wrappable = weak.upgrade()?;
+        if wrappable.try_condemn() {
+            // The sweep still owns the Wrappable, so this drops only the reference just taken.
+            return None;
+        }
         wrappable.add_strong_ref();
-        Some(Rc {
-            handle,
-            wrappable,
-            parent: Cell::new(None),
-            strong: Cell::new(true),
-        })
+        Some(Rc::from_parts(wrappable, *object, state))
     }
-}
 
-impl<R: Resource> From<&Rc<R>> for Weak<R> {
-    fn from(r: &Rc<R>) -> Self {
+    /// Makes another weak reference to the resource.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the resource's.
+    #[must_use]
+    pub fn clone(&self, lock: &Lock<'_>) -> Self {
+        self.assert_in_isolate_of(lock);
         Self {
-            weak: std::rc::Rc::downgrade(&r.handle),
-            wrappable: Some(r.wrappable.as_ptr()),
+            target: self
+                .target
+                .as_ref()
+                .map(|(weak, object)| (weak.clone(), *object)),
+            state: self.state.clone(),
+        }
+    }
+
+    /// A default-constructed `Weak` belongs to no isolate, and has no count to guard.
+    #[inline]
+    fn assert_in_isolate_of(&self, lock: &Lock<'_>) {
+        if let Some(state) = &self.state {
+            assert!(
+                is_isolate_of(state, lock),
+                "attempt to use a jsg::Weak in an isolate other than the one it was created in"
+            );
         }
     }
 }
 
-impl<R: Resource> Clone for Weak<R> {
-    fn clone(&self) -> Self {
-        Self {
-            weak: std::rc::Weak::clone(&self.weak),
-            wrappable: self.wrappable,
+/// Whether `lock` locks the isolate of `state`. A closed state's isolate has no `Realm` left, so
+/// no lock of it exists, though a new isolate may have its address.
+#[inline]
+fn is_isolate_of(state: &IsolateState, lock: &Lock<'_>) -> bool {
+    !state.is_closed() && state.belongs_to(lock.isolate().as_ffi())
+}
+
+impl<R: Resource> Drop for Weak<R> {
+    fn drop(&mut self) {
+        if let (Some((weak, _)), Some(state)) = (self.target.take(), &self.state) {
+            state.release(weak);
         }
     }
 }
+
+// SAFETY: the resource, its Wrappable and the counts of both are shared by every `Rc` and `Weak`
+// of the resource, and guarded only by the isolate lock. What touches them takes a `&Lock` of the
+// isolate, and panics for another's (`get`, `clone`, `downgrade`, `to_js`, `attach_to_this`,
+// `strong_refcount`); is a GC or detaching visit, which `GcVisitor::visit_rc` lets change the
+// counts only under the lock of the resource's isolate; or is `Drop`, which releases the parts
+// under that lock and otherwise queues them without touching a count. `Lock` is neither `Send`
+// nor `Sync`. Equality, ordering and hashing use only the address, and `Debug` only the
+// type. `R: Send`, so the resource may be dropped by whichever thread releases it.
+unsafe impl<R: Resource + Send> Send for Rc<R> {}
+
+// SAFETY: as for `Rc`: `is_alive`, `upgrade` and `clone` take a `&Lock`, and `Drop` releases or
+// queues the weak reference as an `Rc`'s drop does. The resource pointer is used only by
+// `upgrade`, once it has a strong reference.
+unsafe impl<R: Resource + Send> Send for Weak<R> {}
 
 /// `Rc<R>` is a strong GC edge — visited via `GcVisitor::visit_rc`.
 impl<R: Resource> Traced for Rc<R> {
@@ -322,23 +517,34 @@ impl<R: Resource> Traced for Rc<R> {
     }
 }
 
-/// Weak references don't keep the target alive and have no GC edges to trace.
-impl<R: Resource> Traced for Weak<R> {}
+// Weak references don't keep the target alive and have no GC edges to trace.
+impl<R: Resource + Send> Traced for Weak<R> {
+    fn trace(&self, _visitor: &mut v8::GcVisitor) {}
+}
 
-impl<R: Resource> GarbageCollected for Weak<R> {
-    fn memory_name(&self) -> &'static std::ffi::CStr {
-        // jsgGetMemoryName is only called on live Wrappables, never on Weak<R>.
-        // Delegate to the concrete R via a live upgrade. In the (unreachable)
-        // case where the referent is already gone, return an empty string.
-        self.weak.upgrade().as_deref().map_or(c"", R::memory_name)
+impl<R: Resource + Send> crate::HoldsNoGcReferences for Weak<R> {}
+
+/// The resource's node, as C++ reports a `jsg::Ref`; nothing for a resource of another isolate,
+/// whose wrapper the snapshot cannot read.
+impl<R: Resource> MemoryInfo for Rc<R> {
+    fn track_as_field(&self, tracker: &mut MemoryTracker<'_>, edge_name: Option<&'static CStr>) {
+        if !tracker.can_track_object_of(&self.state) {
+            return;
+        }
+        self.wrappable.track(tracker, edge_name);
     }
+}
+
+/// A weak reference retains nothing.
+impl<R: Resource> MemoryInfo for Weak<R> {
+    fn track_as_field(&self, _: &mut MemoryTracker<'_>, _: Option<&'static CStr>) {}
 }
 
 impl<R: Resource> Default for Weak<R> {
     fn default() -> Self {
         Self {
-            weak: std::rc::Weak::new(),
-            wrappable: None,
+            target: None,
+            state: None,
         }
     }
 }
@@ -350,56 +556,146 @@ impl<R: Resource> Default for Weak<R> {
 /// wrapper on the `Wrappable` via `CppgcShim`. This means:
 ///
 /// ```text
-/// let a = resource.clone().to_js(lock);
-/// let b = resource.to_js(lock);
+/// let a = resource.clone(lock).to_js(lock)?;
+/// let b = resource.to_js(lock)?;
 /// // a === b in JavaScript (same object identity)
 /// ```
 ///
 /// **Prototype**: The returned object's prototype is set up from the resource's
 /// [`FunctionTemplate`], which includes all `#[jsg_method]` instance methods and
-/// `#[jsg_static_constant]` values registered via [`Resource::members()`].
+/// `#[jsg_static_constant]` values registered via [`Resource::members`].
 ///
 /// **Ownership**: The `Rc` is consumed. The JS wrapper keeps the `Wrappable`
 /// alive via `CppgcShim`. When the JS object is garbage collected and all Rust
 /// `Rc`s are dropped, the resource is destroyed.
+///
+/// # Errors
+///
+/// If V8 fails to create the wrapper, or an exception or a termination is already pending, the
+/// exception stays pending and the error is one for which [`Error::is_pending`] is true.
+///
+/// # Panics
+/// Panics if the resource was created in another isolate (see [`Rc::new`]), or already has a
+/// JavaScript wrapper in one. The `Rc` is leaked in that case.
 #[expect(
-    clippy::needless_pass_by_value,
-    reason = "the `Rc` is consumed: the JS wrapper takes over the reference"
+    clippy::panic,
+    reason = "using a wrapper in another isolate would mix the isolates' heaps"
 )]
-pub fn wrap<'a, R: Resource + 'static>(
-    lock: &mut Lock,
+pub fn wrap<'s, R: Resource + 'static>(
+    lock: &mut Lock<'s>,
     resource: Rc<R>,
-) -> v8::Local<'a, v8::Value> {
-    let isolate = lock.isolate();
-    let constructor = lock.realm().resources.get_constructor::<R>(isolate);
-
-    resource.wrappable.to_js(isolate, constructor)
+) -> Result<v8::Local<'s, v8::Value>, Error> {
+    if Arc::ptr_eq(&resource.state, lock.isolate_state())
+        && let Some(wrapper) = resource.wrappable.to_js::<R>(lock)?
+    {
+        return Ok(wrapper);
+    }
+    // Dropping `resource` here could release its strong reference on a wrapper of another
+    // isolate, which needs that isolate's lock. It is leaked in a box instead, which keeps
+    // pointers to the resource and its Wrappable for LeakSanitizer to follow.
+    let leaked = Box::leak(Box::new(resource));
+    // SAFETY: `leaked` is a live heap allocation.
+    unsafe { v8::ffi::ignore_leak(std::ptr::from_mut(leaked).expose_provenance()) };
+    panic!("attempt to wrap a resource in an isolate other than the one it was created in");
 }
 
 /// Returns the constructor function for a resource type as a `Local<Function>`.
 ///
 /// Lazily creates and caches the `FunctionTemplate` in the `Realm` on first call.
 /// The returned function can be exposed as a global (e.g., `ctx.set_global("MyClass", func)`).
-pub fn function_template_of<'a, R: Resource + 'static>(
-    lock: &mut Lock,
-) -> v8::Local<'a, v8::Function> {
-    let isolate = lock.isolate();
-    let constructor = lock.realm().resources.get_constructor::<R>(isolate);
-    // SAFETY: `isolate` is valid and locked (Lock invariant). `constructor` is a valid
-    // Global<FunctionTemplate> cached in the Realm. Inlined from `as_local_function` to
-    // avoid re-borrowing `self` while `constructor` holds an immutable borrow through `realm()`.
-    unsafe {
-        v8::Local::from_ffi(
-            isolate,
-            v8::ffi::function_template_get_function(isolate.as_ffi(), constructor.as_ffi_ref()),
-        )
+///
+/// # Errors
+///
+/// If an exception or a termination is pending, fails with an error for which
+/// [`Error::is_pending`] is true, as [`v8::Global::<v8::FunctionTemplate>::as_local_function`]
+/// does.
+pub fn function_template_of<'s, R: Resource + 'static>(
+    lock: &mut Lock<'s>,
+) -> Result<v8::Local<'s, v8::Function>, Error> {
+    let constructor = lock.realm().get_constructor::<R>().as_ffi();
+    // SAFETY: the constructor is a function template of the lock's isolate, which the Realm's
+    // template cache keeps alive.
+    unsafe { v8::function_template_get_function(lock, &constructor) }
+}
+
+/// Returns whether `value` is the JavaScript wrapper of a resource of type `R`.
+///
+/// Unlike converting `value` with [`FromJS`], this creates no [`Rc<R>`](Rc), so it is the check
+/// to use when only the type matters: for example, in a function that C++ calls to check a value
+/// it holds (`README.md` §Creating resources from C++).
+pub fn is<R: Resource + 'static>(lock: &mut Lock<'_>, value: v8::Local<'_, v8::Value>) -> bool {
+    v8::WrappableRc::from_js(lock, value)
+        .is_some_and(|wrappable| wrappable.resolve_resource::<R>().is_some())
+}
+
+/// [`is`] for a function that C++ calls, as [`v8::run_ffi_callback`] is for one that returns a
+/// handle: opens the caller's scope and runs [`is`] through [`catch_panic`](crate::catch_panic).
+///
+/// Like `v8::Maybe<bool>`, the result is none when an exception is pending: here, when the check
+/// panicked, which leaves an internal error pending and execution terminating. C++ propagates it
+/// as `jsg::JsExceptionThrown` rather than treating it as a mismatch, since throwing another
+/// exception would replace the termination.
+///
+/// # Safety
+///
+/// `isolate` must point to a live V8 isolate locked by the current thread with a context entered
+/// and a `HandleScope` open, and `value` must be a handle in that scope.
+pub unsafe fn ffi_is<R: Resource + 'static>(
+    isolate: *mut v8::ffi::Isolate,
+    value: v8::ffi::Local,
+) -> KjMaybe<bool> {
+    // SAFETY: forwarded from this function's safety contract.
+    let scope = std::pin::pin!(unsafe { crate::CallbackScope::new(isolate) });
+    crate::catch_panic(scope, |lock| {
+        // SAFETY: `value` is a handle in the scope that `lock` stands for, per this function's
+        // safety contract.
+        let value = unsafe { v8::Local::from_ffi(value) };
+        is::<R>(lock, value)
+    })
+    .into()
+}
+
+/// The registry through which template creation collects the members of a resource type.
+struct TemplateMembers {
+    /// The type's class name, for the panics of template creation.
+    class_name: &'static str,
+    members: Vec<Member>,
+    inherit_intrinsic: Option<Intrinsic>,
+}
+
+impl MemberRegistry for TemplateMembers {
+    fn add(&mut self, member: impl MemberDefinition) {
+        self.members.push(member.into_member());
+    }
+
+    fn ts_override(&mut self, _ts_override: &'static str) {}
+
+    fn ts_define(&mut self, _ts_define: &'static str) {}
+
+    fn inherit_intrinsic(&mut self, intrinsic: Intrinsic) {
+        assert!(
+            self.inherit_intrinsic.is_none(),
+            "{} inherits from more than one intrinsic",
+            self.class_name
+        );
+        self.inherit_intrinsic = Some(intrinsic);
     }
 }
 
-/// Builds a [`ResourceDescriptor`] from `R`'s [`Resource::members()`] list.
+/// Builds a [`ResourceDescriptor`] from the members that `R`'s
+/// [`Resource::members`] registers under `flags`.
 /// The descriptor is passed to C++ `create_resource_template` to set up the
 /// V8 `FunctionTemplate` with the correct methods, constants, and constructor.
-fn get_resource_descriptor<R: Resource>() -> v8::ffi::ResourceDescriptor {
+/// Nested types are returned separately, since their templates are installed
+/// once the template for `R` exists.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match arm per Member variant, each a field-by-field conversion"
+)]
+fn get_resource_descriptor<R: Resource>(
+    flags: compatibility_flags::Reader<'_>,
+) -> (v8::ffi::ResourceDescriptor, NestedTypes) {
+    let mut nested_types = Vec::new();
     let mut descriptor = v8::ffi::ResourceDescriptor {
         name: R::class_name().to_owned(),
         constructor: KjMaybe::None,
@@ -407,19 +703,40 @@ fn get_resource_descriptor<R: Resource>() -> v8::ffi::ResourceDescriptor {
         properties: Vec::new(),
         static_methods: Vec::new(),
         static_constants: Vec::new(),
+        wildcard_property: KjMaybe::None,
+        dispose: KjMaybe::None,
+        async_dispose: KjMaybe::None,
+        callable: KjMaybe::None,
+        iterable: KjMaybe::None,
+        inherit_intrinsic: KjMaybe::None,
     };
 
-    for m in R::members() {
+    let mut members = TemplateMembers {
+        class_name: R::class_name(),
+        members: Vec::new(),
+        inherit_intrinsic: None,
+    };
+    R::members(&mut members, flags);
+    descriptor.inherit_intrinsic = members.inherit_intrinsic.into();
+    for m in members.members {
         match m {
-            Member::Constructor { callback } => {
+            Member::Constructor { callback, length } => {
                 descriptor.constructor = KjMaybe::Some(v8::ffi::ConstructorDescriptor {
                     callback: callback as usize,
+                    length,
                 });
             }
-            Member::Method { name, callback } => {
+            Member::Method {
+                name,
+                callback,
+                fast,
+                length,
+            } => {
                 descriptor.methods.push(v8::ffi::MethodDescriptor {
                     name,
                     callback: callback as usize,
+                    fast: fast.map(FastCallback::into_ffi).into(),
+                    length,
                 });
             }
             Member::Property {
@@ -428,6 +745,16 @@ fn get_resource_descriptor<R: Resource>() -> v8::ffi::ResourceDescriptor {
                 getter_callback,
                 setter_callback,
             } => {
+                // Instance properties take PropertyCallbackInfo-style callbacks.
+                assert!(
+                    kind != v8::ffi::PropertyKind::Instance,
+                    "use Member::InstanceProperty"
+                );
+                assert!(
+                    kind != v8::ffi::PropertyKind::LazyInstance
+                        && kind != v8::ffi::PropertyKind::LazyReadonlyInstance,
+                    "use Member::LazyInstanceProperty; a lazy instance property has no setter"
+                );
                 descriptor.properties.push(v8::ffi::PropertyDescriptor {
                     name,
                     kind,
@@ -435,10 +762,40 @@ fn get_resource_descriptor<R: Resource>() -> v8::ffi::ResourceDescriptor {
                     setter_callback: setter_callback.map(|f| f as usize).into(),
                 });
             }
-            Member::StaticMethod { name, callback } => {
+            Member::InstanceProperty {
+                name,
+                getter_callback,
+                setter_callback,
+            } => {
+                descriptor.properties.push(v8::ffi::PropertyDescriptor {
+                    name,
+                    kind: v8::ffi::PropertyKind::Instance,
+                    getter_callback: getter_callback as usize,
+                    setter_callback: setter_callback.map(|f| f as usize).into(),
+                });
+            }
+            Member::LazyInstanceProperty {
+                name,
+                getter_callback,
+                read_only,
+            } => descriptor
+                .properties
+                .push(lazy_instance_property_descriptor(
+                    name,
+                    getter_callback,
+                    read_only,
+                )),
+            Member::StaticMethod {
+                name,
+                callback,
+                fast,
+                length,
+            } => {
                 descriptor.static_methods.push(v8::ffi::MethodDescriptor {
                     name,
                     callback: callback as usize,
+                    fast: fast.map(FastCallback::into_ffi).into(),
+                    length,
                 });
             }
             Member::StaticConstant { name, value } => {
@@ -450,49 +807,407 @@ fn get_resource_descriptor<R: Resource>() -> v8::ffi::ResourceDescriptor {
                         value: number_value,
                     });
             }
+            Member::WildcardProperty {
+                getter_callback,
+                query_callback,
+            } => {
+                assert!(
+                    descriptor.wildcard_property.is_none(),
+                    "{} has more than one wildcard property",
+                    R::class_name()
+                );
+                descriptor.wildcard_property = KjMaybe::Some(v8::ffi::WildcardPropertyDescriptor {
+                    getter_callback: getter_callback as usize,
+                    query_callback: query_callback as usize,
+                });
+            }
+            Member::Dispose { callback } => {
+                assert!(
+                    descriptor.dispose.is_none(),
+                    "{} has more than one dispose method",
+                    R::class_name()
+                );
+                descriptor.dispose = KjMaybe::Some(callback as usize);
+            }
+            Member::AsyncDispose { callback } => {
+                assert!(
+                    descriptor.async_dispose.is_none(),
+                    "{} has more than one async dispose method",
+                    R::class_name()
+                );
+                descriptor.async_dispose = KjMaybe::Some(callback as usize);
+            }
+            Member::Callable { callback } => {
+                assert!(
+                    descriptor.callable.is_none(),
+                    "{} is callable more than one way",
+                    R::class_name()
+                );
+                descriptor.callable = KjMaybe::Some(callback as usize);
+            }
+            Member::Iterable { callback } => {
+                assert!(
+                    descriptor.iterable.is_none(),
+                    "{} has more than one iterator method",
+                    R::class_name()
+                );
+                descriptor.iterable = KjMaybe::Some(callback as usize);
+            }
+            Member::NestedType { name, nested_type } => nested_types.push((name, nested_type)),
         }
     }
 
-    descriptor
+    check_static_names(R::class_name(), &descriptor);
+    (descriptor, nested_types)
+}
+
+/// Own properties that every JavaScript function already has. `jsg-macros` keeps the same list
+/// for its compile-time check, since a proc-macro crate cannot depend on this one; change both
+/// together.
+const RESERVED_STATIC_NAMES: [&str; 3] = ["length", "name", "prototype"];
+
+/// Panics if a static method or static constant of `class_name` is named after a property that
+/// every function already has, or shares its name with another one. V8 adds the constructor's
+/// properties without checking for an existing one, so either would otherwise abort the process
+/// without a message when the template is first instantiated. `#[jsg_resource]` rejects both at
+/// compile time with automatic registration; this catches members registered by hand.
+fn check_static_names(class_name: &str, descriptor: &v8::ffi::ResourceDescriptor) {
+    let names = descriptor
+        .static_methods
+        .iter()
+        .map(|method| method.name.as_str())
+        .chain(
+            descriptor
+                .static_constants
+                .iter()
+                .map(|constant| constant.name.as_str()),
+        );
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        assert!(
+            !RESERVED_STATIC_NAMES.contains(&name),
+            "{class_name} has a static member named \"{name}\", which every JavaScript function \
+             already has"
+        );
+        assert!(
+            seen.insert(name),
+            "{class_name} has more than one static member named \"{name}\""
+        );
+    }
+}
+
+/// The descriptor of a [`Member::LazyInstanceProperty`].
+fn lazy_instance_property_descriptor(
+    name: String,
+    getter_callback: crate::RawGetterCallback,
+    read_only: bool,
+) -> v8::ffi::PropertyDescriptor {
+    v8::ffi::PropertyDescriptor {
+        name,
+        kind: if read_only {
+            v8::ffi::PropertyKind::LazyReadonlyInstance
+        } else {
+            v8::ffi::PropertyKind::LazyInstance
+        },
+        getter_callback: getter_callback as usize,
+        setter_callback: KjMaybe::None,
+    }
+}
+
+/// The nested types of a resource type, with their names.
+type NestedTypes = Vec<(String, NestedType)>;
+
+/// The resource types whose templates are being created, each nesting the next,
+/// with their Rust type names.
+type Nesting = Vec<(TypeId, &'static str)>;
+
+/// A resource type that another resource type exposes as a nested type
+/// ([`Member::NestedType`]).
+///
+/// A resource type must not nest itself, directly or through other nested
+/// types; creating its template panics.
+pub struct NestedType {
+    template: for<'a> fn(
+        &'a mut Resources,
+        v8::IsolatePtr,
+        &Arc<IsolateState>,
+        &FeatureFlags,
+        &mut Nesting,
+    ) -> &'a v8::Global<v8::FunctionTemplate>,
+    describe: fn(&mut rtti::Context) -> &'static str,
+}
+
+impl NestedType {
+    /// The nested type `R`.
+    #[must_use]
+    pub fn of<R: Resource + rtti::TypeInfo>() -> Self {
+        Self {
+            template: Resources::get_nested_constructor::<R>,
+            describe: rtti::Context::describe_structure::<R>,
+        }
+    }
+}
+
+/// Hashes a [`TypeId`], whose `Hash` implementation writes a single `u64` that is already a
+/// high-quality hash, so this passes it through rather than hashing it again.
+#[derive(Default)]
+pub(crate) struct TypeIdHasher(u64);
+
+impl Hasher for TypeIdHasher {
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value;
+    }
+
+    // `TypeId` only calls `write_u64`; this keeps any other input correct.
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Default)]
 pub struct Resources {
-    /// Cached V8 `FunctionTemplate`s keyed by resource `TypeId`.
-    templates: HashMap<TypeId, v8::Global<v8::FunctionTemplate>>,
+    /// The index in `templates` of each resource type's template.
+    slots: HashMap<TypeId, usize, BuildHasherDefault<TypeIdHasher>>,
+    /// Cached V8 `FunctionTemplate`s, which GC never visits.
+    templates: Vec<v8::Global<v8::FunctionTemplate>>,
 }
 
 impl Resources {
     /// Gets or creates the cached `FunctionTemplate` for a resource type.
-    pub fn get_constructor<R: Resource + 'static>(
+    ///
+    /// `flags` are only read when the template is first created.
+    pub(crate) fn get_constructor<R: Resource + 'static>(
         &mut self,
         isolate: v8::IsolatePtr,
+        state: &Arc<IsolateState>,
+        flags: &FeatureFlags,
     ) -> &v8::Global<v8::FunctionTemplate> {
-        self.templates
-            .entry(TypeId::of::<R>())
-            .or_insert_with(|| Self::create_resource_constructor::<R>(isolate))
+        self.get_nested_constructor::<R>(isolate, state, flags, &mut Vec::new())
     }
 
-    /// Creates a new V8 `FunctionTemplate` for resource type `R` via the C++ FFI.
-    fn create_resource_constructor<R: Resource>(
+    /// Gets or creates the cached `FunctionTemplate` for a resource type, while the
+    /// templates of the types in `nesting` are being created, each nesting the next.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `R`'s template is being created already, meaning that `R`
+    /// directly or indirectly nests itself.
+    #[expect(
+        clippy::panic,
+        reason = "a resource type nesting itself is a programming error"
+    )]
+    fn get_nested_constructor<'a, R: Resource + 'static>(
+        &'a mut self,
         isolate: v8::IsolatePtr,
+        state: &Arc<IsolateState>,
+        flags: &FeatureFlags,
+        nesting: &mut Nesting,
+    ) -> &'a v8::Global<v8::FunctionTemplate> {
+        let type_id = TypeId::of::<R>();
+        if let Some(&slot) = self.slots.get(&type_id) {
+            return &self.templates[slot];
+        }
+        let name = std::any::type_name::<R>();
+        if nesting.iter().any(|&(id, _)| id == type_id) {
+            let path: Vec<_> = nesting.iter().map(|&(_, name)| name).collect();
+            panic!(
+                "resource type nests itself: {} -> {name}",
+                path.join(" -> ")
+            );
+        }
+        nesting.push((type_id, name));
+        let template = self.create_resource_constructor::<R>(isolate, state, flags, nesting);
+        nesting.pop();
+        let slot = self.templates.len();
+        self.templates.push(template);
+        self.slots.insert(type_id, slot);
+        &self.templates[slot]
+    }
+
+    /// Creates a new V8 `FunctionTemplate` for resource type `R` via the C++ FFI,
+    /// creating the templates of its nested types as needed.
+    fn create_resource_constructor<R: Resource>(
+        &mut self,
+        isolate: v8::IsolatePtr,
+        state: &Arc<IsolateState>,
+        flags: &FeatureFlags,
+        nesting: &mut Nesting,
     ) -> v8::Global<v8::FunctionTemplate> {
+        let (descriptor, nested_types) = get_resource_descriptor::<R>(flags.reader());
         // SAFETY: Caller guarantees the isolate is valid and locked.
-        unsafe {
-            v8::ffi::create_resource_template(isolate.as_ffi(), &get_resource_descriptor::<R>())
-                .into()
+        let handle = unsafe { v8::ffi::create_resource_template(isolate.as_ffi(), &descriptor) };
+        let template = v8::Global::from_ffi_in(handle, Arc::clone(state));
+        for (name, nested_type) in nested_types {
+            let nested = (nested_type.template)(self, isolate, state, flags, nesting);
+            // SAFETY: The caller guarantees the isolate is valid and locked, and both
+            // templates are live `Global<FunctionTemplate>`s of this isolate. The template
+            // for `R` has not been instantiated yet, so it can still be modified.
+            unsafe {
+                v8::ffi::function_template_set_nested_type(
+                    isolate.as_ffi(),
+                    &template.as_ffi(),
+                    &name,
+                    &nested.as_ffi(),
+                );
+            }
+        }
+        template
+    }
+
+    /// Drains every cached template, with its resource type, for the `PREPARE_SNAPSHOT`
+    /// pipeline, which pins each one into the snapshot and disposes its handle before
+    /// `CreateBlob`. The cache is left empty.
+    pub fn take_templates(&mut self) -> Vec<(TypeId, v8::ffi::Global)> {
+        let mut type_ids = vec![None; self.templates.len()];
+        for (type_id, slot) in self.slots.drain() {
+            type_ids[slot] = Some(type_id);
+        }
+        type_ids
+            .into_iter()
+            .zip(self.templates.drain(..))
+            .filter_map(|(type_id, template)| Some((type_id?, template.into_ffi_for_snapshot())))
+            .collect()
+    }
+
+    /// Fills the empty cache with the templates a snapshot carried.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache is not empty, which would leave a resource type with two templates.
+    pub fn restore_templates(
+        &mut self,
+        templates: impl IntoIterator<Item = (TypeId, v8::Global<v8::FunctionTemplate>)>,
+    ) {
+        assert!(
+            self.templates.is_empty(),
+            "resource templates restored into a non-empty cache"
+        );
+        for (type_id, template) in templates {
+            self.slots.insert(type_id, self.templates.len());
+            self.templates.push(template);
+        }
+    }
+}
+
+/// Receives the members that [`Resource::members`] registers.
+///
+/// Template creation collects each member's callbacks, while RTTI export collects its
+/// JavaScript type description, so both follow the same registration code, like the
+/// `Registry` parameter of C++ `registerMembers`.
+pub trait MemberRegistry {
+    fn add(&mut self, member: impl MemberDefinition);
+
+    /// Customizes the resource's generated TypeScript declaration, like C++
+    /// `JSG_TS_OVERRIDE`. Replaces any override registered earlier or given by
+    /// `#[jsg_resource(ts_override = "...")]`. Template creation ignores it.
+    fn ts_override(&mut self, ts_override: &'static str);
+
+    /// Emits TypeScript declarations next to the resource's declaration, like C++
+    /// `JSG_TS_DEFINE`. Replaces any definitions registered earlier or given by
+    /// `#[jsg_resource(ts_define = "...")]`. Template creation ignores it.
+    fn ts_define(&mut self, ts_define: &'static str);
+
+    /// Makes `intrinsic` the [[Prototype]] of the resource's prototype, like C++
+    /// `JSG_INHERIT_INTRINSIC`, so that instances inherit its methods; RTTI writes it as the
+    /// structure's `extends`. `#[jsg_resource(inherit_intrinsic = ...)]` calls it with automatic
+    /// registration. A type inherits from at most one: template creation panics if it is called
+    /// twice.
+    fn inherit_intrinsic(&mut self, intrinsic: Intrinsic);
+}
+
+/// A member that [`Resource::members`] can register: the result of a generated member factory,
+/// a [`nested_type`], or an [`undescribed`] member built by hand.
+pub trait MemberDefinition {
+    /// Builds the member for template creation.
+    fn into_member(self) -> Member;
+
+    /// Describes the member for RTTI, or returns `None` if the member has no TypeScript
+    /// declaration.
+    fn describe(self, cx: &mut rtti::Context) -> Option<rtti::Member>;
+}
+
+/// A member that RTTI omits from the TypeScript declarations; see [`undescribed`].
+pub struct Undescribed(Member);
+
+/// Registers `member`, which is built by hand, without a TypeScript declaration.
+pub fn undescribed(member: Member) -> Undescribed {
+    Undescribed(member)
+}
+
+impl MemberDefinition for Undescribed {
+    fn into_member(self) -> Member {
+        self.0
+    }
+
+    fn describe(self, _cx: &mut rtti::Context) -> Option<rtti::Member> {
+        None
+    }
+}
+
+/// A nested resource type, which describes itself; see [`nested_type`].
+pub struct NestedTypeMember {
+    name: String,
+    nested_type: NestedType,
+}
+
+/// Registers the resource type `R` as a nested type, exposed as a constructor property named
+/// `name`.
+pub fn nested_type<R: Resource + rtti::TypeInfo>(name: impl Into<String>) -> NestedTypeMember {
+    NestedTypeMember {
+        name: name.into(),
+        nested_type: NestedType::of::<R>(),
+    }
+}
+
+impl MemberDefinition for NestedTypeMember {
+    fn into_member(self) -> Member {
+        Member::NestedType {
+            name: self.name,
+            nested_type: self.nested_type,
         }
     }
 
-    /// Drains every cached resource-template handle, transferring ownership of each
-    /// `v8::Global<v8::FunctionTemplate>` to the caller. Used by the `PREPARE_SNAPSHOT`
-    /// pipeline, which disposes each handle before `CreateBlob`; the cache is left empty and
-    /// templates are recreated lazily on demand.
-    pub fn take_template_handles(&mut self) -> Vec<v8::ffi::Global> {
-        self.templates
-            .drain()
-            .map(|(_, global)| global.into_ffi_for_snapshot())
-            .collect()
+    fn describe(self, cx: &mut rtti::Context) -> Option<rtti::Member> {
+        Some(rtti::Member::Nested {
+            name: self.name,
+            identity: (self.nested_type.describe)(cx),
+        })
+    }
+}
+
+/// A member definition that builds the member and describes its type on demand. Template
+/// creation never runs the description, and RTTI export never builds the member.
+pub struct DescribedMember<M, D> {
+    member: M,
+    describe: D,
+}
+
+/// Returns a member definition built by `member` and described by `describe`.
+pub fn described_member<M, D>(member: M, describe: D) -> DescribedMember<M, D>
+where
+    M: FnOnce() -> Member,
+    D: FnOnce(&mut rtti::Context) -> rtti::Member,
+{
+    DescribedMember { member, describe }
+}
+
+impl<M, D> MemberDefinition for DescribedMember<M, D>
+where
+    M: FnOnce() -> Member,
+    D: FnOnce(&mut rtti::Context) -> rtti::Member,
+{
+    fn into_member(self) -> Member {
+        (self.member)()
+    }
+
+    fn describe(self, cx: &mut rtti::Context) -> Option<rtti::Member> {
+        Some((self.describe)(cx))
     }
 }
 
@@ -502,8 +1217,16 @@ impl Resources {
 /// their members. This is analogous to `JSG_RESOURCE_TYPE` in C++ JSG. Resources must provide
 /// member declarations, a cleanup function for GC, and access to their V8 wrapper state.
 pub trait Resource: Type + GarbageCollected + Sized + 'static {
-    /// Returns the list of methods, properties, and constructors exposed to JavaScript.
-    fn members() -> Vec<Member>
-    where
-        Self: Sized;
+    /// Registers the methods, properties, and constructors exposed to JavaScript.
+    ///
+    /// `flags` are the compatibility flags of the isolate the template is built for, or of the
+    /// RTTI export, so the members can vary with them, as with the
+    /// `CompatibilityFlags::Reader flags` parameter of C++ `JSG_RESOURCE_TYPE`. Templates are
+    /// cached per resource type in the realm. Use `#[jsg_resource(custom_members)]` to generate
+    /// member factories while supplying this implementation yourself.
+    fn members(registry: &mut impl MemberRegistry, flags: compatibility_flags::Reader<'_>);
 }
+
+#[cfg(test)]
+#[path = "resource-test.rs"]
+mod tests;

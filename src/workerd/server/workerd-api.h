@@ -5,8 +5,8 @@
 #pragma once
 
 #include <workerd/api/pyodide/pyodide.h>
-#include <workerd/io/worker-fs.h>
 #include <workerd/io/worker.h>
+#include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/snapshot.h>
 #include <workerd/server/compiled-bindings.capnp.h>
 #include <workerd/server/workerd.capnp.h>
@@ -35,6 +35,8 @@ namespace workerd::server {
 
 using api::pyodide::PythonConfig;
 
+class ReplControl;
+
 // A Worker::Api implementation with support for all the APIs supported by the OSS runtime.
 class WorkerdApi final: public Worker::Api {
  public:
@@ -47,7 +49,8 @@ class WorkerdApi final: public Worker::Api {
       api::MemoryCacheProvider& memoryCacheProvider,
       const PythonConfig& pythonConfig,
       kj::Array<Worker::Api::InboundListener> inboundListeners = nullptr,
-      kj::Maybe<jsg::SnapshotConfig> snapshotConfig = kj::none);
+      kj::Maybe<jsg::SnapshotConfig> snapshotConfig = kj::none,
+      kj::Maybe<const EmbedderBootstrap&> embedderBootstrap = kj::none);
   ~WorkerdApi() noexcept(false);
 
   static const WorkerdApi& from(const Worker::Api&);
@@ -55,6 +58,7 @@ class WorkerdApi final: public Worker::Api {
   kj::Own<jsg::Lock> lock(jsg::V8StackScope& stackScope) const override;
   CompatibilityFlags::Reader getFeatureFlags() const override;
   kj::ArrayPtr<const Worker::Api::InboundListener> getInboundListeners() const override;
+  kj::Maybe<const EmbedderBootstrap&> getEmbedderBootstrap() const override;
   jsg::JsContext<api::ServiceWorkerGlobalScope> newContext(
       jsg::Lock& lock, Worker::Api::NewContextOptions options = {}) const override;
   jsg::Dict<NamedExport> unwrapExports(
@@ -65,10 +69,20 @@ class WorkerdApi final: public Worker::Api {
       jsg::Lock& lock) const override;
   const jsg::TypeHandler<api::QueueExportedHandler>& getQueueTypeHandler(
       jsg::Lock& lock) const override;
-  const jsg::TypeHandler<api::BenchExportedHandler>& getBenchTypeHandler(
+  v8::Local<v8::Promise> runBench(jsg::Lock& lock,
+      v8::Local<v8::Value> handler,
+      v8::Local<v8::Value> env,
+      v8::Local<v8::Value> ctx,
+      kj::ArrayPtr<const capnp::word> params) const override;
+  kj::Maybe<const jsg::TypeHandler<EventListenerCallback>&> tryGetEventListenerCallbackTypeHandler(
       jsg::Lock& lock) const override;
-  jsg::JsObject wrapExecutionContext(
-      jsg::Lock& lock, jsg::Ref<api::ExecutionContext> ref) const override;
+  api::exportedhandler::ExecutionContext newExecutionContext(jsg::Lock& js,
+      jsg::JsValue exports,
+      jsg::JsValue props,
+      kj::Maybe<Worker::VersionInfo> versionInfo) const override;
+  bool isRustExecutionContext(jsg::Lock& js, v8::Local<v8::Value> value) const override;
+  // The `workerd` global of `workerd repl` (server/repl/), which only the REPL's isolate has.
+  jsg::JsObject wrapReplControl(jsg::Lock& lock, jsg::Ref<ReplControl> ref) const;
   const jsg::IsolateObserver& getObserver() const override;
   void setIsolateObserver(IsolateObserver&) override;
 
@@ -90,6 +104,11 @@ class WorkerdApi final: public Worker::Api {
   // Sets each of `globals`, a worker's bindings as the server interpreted them, on `target`.
   void compileGlobals(
       jsg::Lock& lock, capnp::List<Global>::Reader globals, v8::Local<v8::Object> target) const;
+
+  // Whether a binding of this kind can be created in the startup-snapshot zygote and transferred
+  // to the Worker started from the snapshot. A Worker with a binding of any other kind starts
+  // without a snapshot. See the definition for the kinds and why.
+  static bool isBindingTransferableThroughSnapshot(Global::Reader global);
 
   // Part of the original module registry API.
   static kj::Maybe<jsg::ModuleRegistry::ModuleInfo> tryCompileModule(jsg::Lock& js,
@@ -114,12 +133,15 @@ class WorkerdApi final: public Worker::Api {
       const jsg::Url& bundleBase,
       capnp::List<config::Extension>::Reader extensions,
       kj::Maybe<kj::String> fallbackService = kj::none,
-      kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts = kj::none);
+      kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts = kj::none,
+      jsg::modules::ModuleRegistry::Builder::Options options =
+          jsg::modules::ModuleRegistry::Builder::Options::NONE);
 
  private:
   struct Impl;
   kj::Own<Impl> impl;
   kj::Array<Worker::Api::InboundListener> inboundListeners;
+  kj::Maybe<const EmbedderBootstrap&> embedderBootstrap;
 };
 
 // An ActorStorage implementation which will always respond to reads as if the state is empty,

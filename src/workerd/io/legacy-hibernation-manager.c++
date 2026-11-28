@@ -150,11 +150,7 @@ LegacyHibernationManagerImpl::~LegacyHibernationManagerImpl() noexcept(false) {
   // Note that the HibernatableWebSocket destructor handles removing any references to itself in
   // `tagToWs`, and even removes the hashmap entry if there are no more entries in the bucket.
   allWs.clear();
-  KJ_ASSERT(tagToWs.size() == 0, "tagToWs hashmap wasn't cleared.");
-}
-
-kj::Own<Worker::Actor::HibernationManager> LegacyHibernationManagerImpl::addRef() {
-  return kj::addRef(*this);
+  KJ_DTOR_ASSERT(tagToWs.size() == 0, "tagToWs hashmap wasn't cleared.");
 }
 
 void LegacyHibernationManagerImpl::acceptWebSocket(
@@ -310,7 +306,7 @@ void LegacyHibernationManagerImpl::setLoopback(kj::Own<Worker::Actor::Loopback> 
 // between actor generations, so the end of the handoff reaches it wherever it ended up.
 class LoopbackHandoff {
  public:
-  LoopbackHandoff(kj::Own<LegacyHibernationManagerImpl> manager, uint64_t generation)
+  LoopbackHandoff(kj::Rc<LegacyHibernationManagerImpl> manager, uint64_t generation)
       : manager(kj::mv(manager)),
         generation(generation) {}
   ~LoopbackHandoff() noexcept(false) {
@@ -319,7 +315,7 @@ class LoopbackHandoff {
   KJ_DISALLOW_COPY_AND_MOVE(LoopbackHandoff);
 
  private:
-  kj::Own<LegacyHibernationManagerImpl> manager;
+  kj::Rc<LegacyHibernationManagerImpl> manager;
   uint64_t generation;
 };
 
@@ -327,7 +323,7 @@ kj::Own<void> LegacyHibernationManagerImpl::beginLoopbackHandoff() {
   KJ_REQUIRE(loopbackHandoffGeneration == 0, "a loopback handoff is already in progress");
   loopbackHandoffGeneration = nextLoopbackHandoffGeneration++;
   handoffLoopback = kj::mv(loopback);
-  return kj::heap<LoopbackHandoff>(kj::addRef(*this), loopbackHandoffGeneration);
+  return kj::heap<LoopbackHandoff>(addRefToThis(), loopbackHandoffGeneration);
 }
 
 void LegacyHibernationManagerImpl::cancelLoopbackHandoff(uint64_t generation) {
@@ -399,10 +395,10 @@ kj::Maybe<uint32_t> LegacyHibernationManagerImpl::getEventTimeout() {
   return eventTimeoutMs;
 }
 
-kj::Maybe<Worker::Actor::HibernationManager&> LegacyHibernationManagerImpl::findManagerForEvent(
-    kj::StringPtr websocketId) {
+kj::Maybe<kj::Rc<Worker::Actor::HibernationManager>> LegacyHibernationManagerImpl::
+    findManagerForEvent(kj::StringPtr websocketId) {
   KJ_IF_SOME(registered, getEventRegistry().find(websocketId)) {
-    return *registered.manager;
+    return registered.manager->addRefToThis();
   }
   return kj::none;
 }
@@ -587,10 +583,11 @@ kj::Promise<void> LegacyHibernationManagerImpl::readLoop(HibernatableWebSocket& 
                 // Since we had a request set, we must have and response that's sent back using the
                 // same websocket here. The sending of response is managed in web-socket to avoid
                 // possible racing problems with regular websocket messages.
-                hib.maybeWriteBarrier = hib.writeCanceler
-                                            .wrap(apiWs->sendAutoResponse(
-                                                kj::mv(responseCopy), ws, hib.branchWriteBarrier()))
-                                            .fork();
+                hib.maybeWriteBarrier =
+                    hib.writeCanceler
+                        .wrap(apiWs->sendAutoResponse(kj::mv(responseCopy),
+                            KJ_REQUIRE_NONNULL(hib.ws).downgrade(), hib.branchWriteBarrier()))
+                        .fork();
                 auto& promise = KJ_ASSERT_NONNULL(hib.maybeWriteBarrier);
                 apiWs->setAutoResponseStatus(hib.autoResponseTimestamp, promise.addBranch());
                 co_await promise;
@@ -602,8 +599,12 @@ kj::Promise<void> LegacyHibernationManagerImpl::readLoop(HibernatableWebSocket& 
                   // happen if we have a websocket hibernating, that unhibernates and sends a
                   // message while ws.send() for auto-response is also sending.
                   auto response = hib.branchWriteBarrier().then(
-                      [&ws, responseCopy = kj::mv(responseCopy)]() mutable {
-                    return ws.send(responseCopy.asArray()).attach(kj::mv(responseCopy));
+                      [weakWs = KJ_REQUIRE_NONNULL(hib.ws).downgrade(),
+                          responseCopy = kj::mv(responseCopy)]() mutable {
+                    return KJ_REQUIRE_NONNULL(
+                        weakWs.tryGet(), "WebSocket destroyed before auto-response")
+                        .send(responseCopy.asArray())
+                        .attach(kj::mv(responseCopy));
                   });
                   hib.maybeWriteBarrier = hib.writeCanceler.wrap(kj::mv(response)).fork();
                   co_await KJ_ASSERT_NONNULL(hib.maybeWriteBarrier);

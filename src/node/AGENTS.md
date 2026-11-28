@@ -55,8 +55,10 @@ any registration macro are required.
 - **`internal/*.js`** (not `.ts`) = upstream Node.js ports (streams_readable.js, streams_writable.js, etc.); paired with `.d.ts` type declarations
 - **`internal/*.d.ts`** without matching `.ts` = declares C++ JSG module shape (crypto.d.ts → `node-internal:crypto`)
 - **`internal/*.d.ts`** with matching `.js` = types for ported JS (streams_readable.d.ts → streams_readable.js)
-- Top-level files are thin: import from `node-internal:*`, re-export with `export { ... }` / `export * from`
+- Top-level files are thin: import from `node-internal:*`, re-export with `export { ... }` / `export * from`. Exception: `diagnostics_channel.ts` holds the whole implementation; its C++ module only forwards messages to tail workers
 - Feature-gated exports use `if (!flag) { throw ... }` or conditional class assignment patterns
 - Shared validators in `internal/validators.ts`; shared errors in `internal/internal_errors.ts`
 - `_` prefix files (e.g., `_http_agent.ts`, `_stream_readable.ts`) = Node.js legacy internal module aliases
 - Some Node.js compat APIs are non-functional stubs that are either non-ops or throw when called
+- Object literals that must not inherit from `Object.prototype` use `__proto__: kNullProtoObject` (from `node-internal:internal_utils`), not `__proto__: null`, which makes V8 create the object in slow dictionary mode. The object's prototype is then the frozen `kNullProtoObject`, not `null`, so `Object.getPrototypeOf()` and `util.inspect()` (`Object <[Object: null prototype] {}> {...}`) differ from Node for objects users can reach
+- New exports from `node:*` modules are additive and need no compatibility flag; say so in the commit message. Replacing a throwing stub with a working implementation needs none either, but the shipped behaviour is then fixed: changing it later, including finishing a partial or no-op implementation, usually needs a flag. Unimplemented APIs throw rather than silently succeed (`README.md`)

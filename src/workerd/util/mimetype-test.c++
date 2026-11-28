@@ -464,6 +464,23 @@ KJ_TEST("Quoted-string escape handling") {
   }
 }
 
+KJ_TEST("AWS JSON MIME types are classified as text") {
+  static constexpr kj::StringPtr supportedTypes[] = {
+    "application/x-amz-json-1.0"_kj,
+    "application/x-amz-json-1.1"_kj,
+  };
+
+  for (const auto& input: supportedTypes) {
+    auto mimeType = KJ_ASSERT_NONNULL(MimeType::tryParse(input));
+    KJ_ASSERT(MimeType::isText(mimeType));
+    KJ_ASSERT(!MimeType::isJson(mimeType));
+  }
+
+  auto unsupportedType = KJ_ASSERT_NONNULL(MimeType::tryParse("application/x-amz-json-1.2"_kj));
+  KJ_ASSERT(!MimeType::isText(unsupportedType));
+  KJ_ASSERT(!MimeType::isJson(unsupportedType));
+}
+
 KJ_TEST("Backslash escaping in serialization round-trips") {
   // A value containing both backslash and non-token chars must be quoted
   // with the backslash escaped, and the result must round-trip.
@@ -476,6 +493,24 @@ KJ_TEST("Backslash escaping in serialization round-trips") {
   auto reparsed = KJ_ASSERT_NONNULL(MimeType::tryParse(serialized));
   auto& val = KJ_ASSERT_NONNULL(reparsed.params().find("x"_kj));
   KJ_ASSERT(val == "a\\;b");
+}
+
+KJ_TEST("MimeType validates tokens and parameter values") {
+  KJ_EXPECT(MimeType::isToken("text"_kj));
+  KJ_EXPECT(MimeType::isToken("vnd.a+b-c_d!#$%&'*^`|~\\"_kj));
+  KJ_EXPECT(!MimeType::isToken(""_kj));
+  KJ_EXPECT(!MimeType::isToken("a b"_kj));
+  KJ_EXPECT(!MimeType::isToken("a/b"_kj));
+  KJ_EXPECT(!MimeType::isToken("\xc3\xa9"_kj));
+  KJ_EXPECT(!MimeType::isToken(kj::StringPtr("a\0b", 3)));
+
+  KJ_EXPECT(MimeType::isParamValue(""_kj));
+  KJ_EXPECT(MimeType::isParamValue("a b\t\"\\;=~"_kj));
+  KJ_EXPECT(MimeType::isParamValue("\xc3\xa9"_kj));
+  KJ_EXPECT(!MimeType::isParamValue("a\nb"_kj));
+  KJ_EXPECT(!MimeType::isParamValue("\x7f"_kj));
+  KJ_EXPECT(!MimeType::isParamValue("\xff"_kj));
+  KJ_EXPECT(!MimeType::isParamValue(kj::StringPtr("a\0b", 3)));
 }
 
 KJ_TEST("Extract Mime Type") {

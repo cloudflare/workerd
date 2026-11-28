@@ -59,6 +59,7 @@ export {
 export {
   writableStreamCloseThrowRejectsPromises,
   writerDoubleClose,
+  closeWhileQueuedCloseAwaitsAbort,
 } from 'close-semantics';
 
 export {
@@ -90,6 +91,7 @@ export {
   abortThenControllerErrorInFlightRejects,
   controllerErrorThenAbortInFlight,
   abortSignalReason,
+  abortSignalReadAfterAbort,
   concurrentAbortPromiseIdentity,
 } from 'abort-matrix';
 
@@ -136,3 +138,7 @@ export {
   pollutedResolversDoNotReachWriterPromises,
   omittedDictionariesReadNothing,
 } from 'pollution';
+
+export { writerPromisesAreMarkedHandled } from 'unhandled-rejection';
+
+export { releasedWriterMembers } from 'released-writer';

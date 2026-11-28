@@ -130,7 +130,8 @@ def wd_ts_script_bundle(
         scripts,
         tsconfig_json,
         deps = [],
-        gen_compile_cache = True):
+        gen_compile_cache = True,
+        embedder_prefix = None):
     """Build a per-isolate script bundle from TypeScript sources.
 
     Compiles TypeScript to JavaScript, optionally generates V8 compile caches,
@@ -147,6 +148,11 @@ def wd_ts_script_bundle(
       tsconfig_json: Path to tsconfig.json.
       deps: Additional TypeScript dependencies.
       gen_compile_cache: Generate V8 compile caches (default True).
+      embedder_prefix: Set for a bundle an embedder contributes to workerd's
+        per-isolate bootstrap (see EmbedderBootstrap in
+        src/workerd/api/per-isolate-bootstrap.h). Every script is named under
+        this prefix, which must end with "/" (e.g., "embedder/main"), and the
+        sources are type-checked against workerd's bootstrap pseudo-globals.
     """
 
     # 1. TypeScript compilation (type-stripping only)
@@ -158,6 +164,21 @@ def wd_ts_script_bundle(
 
     ts_srcs = [s for s in scripts if s.endswith(".ts")]
     non_dts = [s for s in ts_srcs if not s.endswith(".d.ts")]
+
+    script_prefix = ""
+    if embedder_prefix != None:
+        if not embedder_prefix.endswith("/") or len(embedder_prefix) < 2:
+            fail("embedder_prefix must be a non-empty path ending with '/': " + embedder_prefix)
+        script_prefix = embedder_prefix
+
+        # The ambient declarations of the pseudo-globals (require, primordials, ...), copied
+        # into this package so that the tsconfig's includes find them.
+        copy_file(
+            name = name + "@per_isolate-env",
+            src = "@workerd//src/per_isolate:per_isolate-env.d.ts",
+            out = "per_isolate-env.d.ts",
+        )
+        ts_srcs = ts_srcs + [":per_isolate-env.d.ts"]
 
     ts_project(
         name = name + "@tsproject",
@@ -174,14 +195,28 @@ def wd_ts_script_bundle(
     #    capnp compiler cannot embed files outside the rule's directory subtree,
     #    so we copy JS outputs into the current package with flattened names.
     #    e.g., main.js -> main, utils/helpers.js -> utils_helpers
+    #
+    #    The copy drops the `__esModule` marker TypeScript emits at the top of a CommonJS
+    #    module. The bootstrap's require() has no use for it, and a script that loads on
+    #    first use runs after user code, which can have replaced Object.defineProperty() or
+    #    given Object.prototype a `get`, which makes the marker's descriptor invalid.
     js_files = [_to_js(s) for s in non_dts]
 
     scripts_dict = {}
     for js in js_files:
         sname = _script_name(js)
         flat = _flat_name(sname)
-        copy_file(name = flat + "@copy", src = js, out = flat)
-        scripts_dict[flat] = sname
+        native.genrule(
+            name = flat + "@copy",
+            srcs = [js],
+            outs = [flat],
+            cmd = (
+                "sed '/^Object\\.defineProperty(exports, \"__esModule\", { value: true });/d' $< > $@" +
+                " && if grep -n '__esModule' $@ >&2; then" +
+                " echo \"error: unexpected __esModule marker remaining in $<\" >&2; exit 1; fi"
+            ),
+        )
+        scripts_dict[flat] = script_prefix + sname
 
     # 3. Optional: generate V8 compile caches
     data = list(scripts_dict.keys())

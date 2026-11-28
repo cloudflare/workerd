@@ -85,12 +85,14 @@ import {
   COPYFILE_FICLONE,
   COPYFILE_FICLONE_FORCE,
 } from 'node-internal:internal_fs_constants';
-import { Dir, Dirent } from 'node-internal:internal_fs';
+import { Dir, Dirent, direntName } from 'node-internal:internal_fs';
 import { default as cffs } from 'cloudflare-internal:filesystem';
+import { getPathFromURLPosix } from 'node-internal:internal_url';
+import { isStdioFd, writeStdio } from 'node-internal:internal_fs_stdio';
 
 import { Buffer } from 'node-internal:internal_buffer';
+import { expandBraces } from 'node-internal:internal_glob_pattern';
 import {
-  expandBraces,
   normalizePattern,
   walkGlob,
   compileExcludePatterns,
@@ -124,7 +126,7 @@ export function accessSyncImpl(
   // If the X_OK flag is set we will always throw because we don't
   // support executable files.
   if (mode & X_OK) {
-    throw new ERR_ENOENT(path.pathname, { syscall: 'access' });
+    throw new ERR_ENOENT(getPathFromURLPosix(path), { syscall: 'access' });
   }
 
   const stat = cffs.stat(path, { followSymlinks });
@@ -133,7 +135,7 @@ export function accessSyncImpl(
   // not existing and the file existing but not being accessible.
   if (stat == null || (mode & W_OK && !stat.writable)) {
     // Not found... or not writable
-    throw new ERR_ENOENT(path.pathname, { syscall: 'access' });
+    throw new ERR_ENOENT(getPathFromURLPosix(path), { syscall: 'access' });
   }
 
   // We always assume that files are readable, so if we get here the
@@ -166,7 +168,9 @@ export function appendFileSync(
 export function chmodSync(path: FilePath, mode: string | number): void {
   const { pathOrFd } = validateChmodArgs(path, mode);
   if (cffs.stat(pathOrFd as URL, { followSymlinks: true }) == null) {
-    throw new ERR_ENOENT((pathOrFd as URL).pathname, { syscall: 'chmod' });
+    throw new ERR_ENOENT(getPathFromURLPosix(pathOrFd as URL), {
+      syscall: 'chmod',
+    });
   }
   // We do not implement chmod in any meaningful way as our filesystem
   // has no concept of user-defined permissions. Once we validate the inputs
@@ -178,7 +182,9 @@ export function chmodSync(path: FilePath, mode: string | number): void {
 export function chownSync(path: FilePath, uid: number, gid: number): void {
   const { pathOrFd } = validateChownArgs(path, uid, gid);
   if (cffs.stat(pathOrFd as URL, { followSymlinks: true }) == null) {
-    throw new ERR_ENOENT((pathOrFd as URL).pathname, { syscall: 'chown' });
+    throw new ERR_ENOENT(getPathFromURLPosix(pathOrFd as URL), {
+      syscall: 'chown',
+    });
   }
   // We do not implement chown in any meaningful way as our filesystem
   // has no concept of ownership. Once we validate the inputs we just
@@ -208,7 +214,8 @@ export function copyFileSync(
   if (mode & COPYFILE_EXCL && existsSync(dest)) {
     throw new ERR_EEXIST({
       syscall: 'copyFile',
-      path: normalizePath(dest).pathname,
+      path: getPathFromURLPosix(normalizePath(src)),
+      dest: getPathFromURLPosix(normalizePath(dest)),
     });
   }
   cffs.renameOrCopy(normalizePath(src), normalizePath(dest), { copy: true });
@@ -268,11 +275,10 @@ export function cpSync(
   // it here just to use it so the compiler doesn't complain.
   validateBoolean(exclusive, '');
 
-  // We're not currently implementing verbatimSymlinks in any meaningful way.
-  // Our symlinks are always fully qualfied. That is, they always point to
-  // an absolute path and never to a relative path, so there is no distinction
-  // between verbatimSymlinks and non-verbatimSymlinks. We validate the option
-  // value above but otherwise we ignore it.
+  // We're not currently implementing verbatimSymlinks. A copied symlink
+  // always points at the source link's absolute target, as Node.js does
+  // without verbatimSymlinks. We validate the option value above but
+  // otherwise we ignore it.
 
   // We're also not currently implementing the preserveTimestamps option.
   // Timestamps in our virtual filesystem aren't super meaningful given
@@ -384,7 +390,9 @@ export function futimesSync(
 export function lchmodSync(path: FilePath, mode: string | number): void {
   const { pathOrFd } = validateChmodArgs(path, mode);
   if (cffs.stat(pathOrFd as URL, { followSymlinks: false }) == null) {
-    throw new ERR_ENOENT((pathOrFd as URL).pathname, { syscall: 'lchmod' });
+    throw new ERR_ENOENT(getPathFromURLPosix(pathOrFd as URL), {
+      syscall: 'lchmod',
+    });
   }
   // We do not implement chmod in any meaningful way as our filesystem
   // has no concept of user-defined permissions. Once we validate the inputs
@@ -396,7 +404,9 @@ export function lchmodSync(path: FilePath, mode: string | number): void {
 export function lchownSync(path: FilePath, uid: number, gid: number): void {
   const { pathOrFd } = validateChownArgs(path, uid, gid);
   if (cffs.stat(pathOrFd as URL, { followSymlinks: false }) == null) {
-    throw new ERR_ENOENT((path as URL).pathname, { syscall: 'lchown' });
+    throw new ERR_ENOENT(getPathFromURLPosix(pathOrFd as URL), {
+      syscall: 'lchown',
+    });
   }
   // We do not implement chown in any meaningful way as our filesystem
   // has no concept of user-defined permissions. Once we validate the inputs
@@ -442,7 +452,7 @@ export function lstatSync(
   const stat = cffs.stat(validatedPath as URL, { followSymlinks: false });
   if (stat == null) {
     if (throwIfNoEntry) {
-      throw new ERR_ENOENT((validatedPath as URL).pathname, {
+      throw new ERR_ENOENT(getPathFromURLPosix(validatedPath as URL), {
         syscall: 'lstat',
       });
     }
@@ -551,14 +561,14 @@ export function readdirSync(
     if ((encoding as string) === 'buffer') {
       return handles.map((handle) => {
         return new Dirent(
-          Buffer.from(handle.name),
+          Buffer.from(direntName(handle)),
           handle.type,
           handle.parentPath
         );
       });
     }
     return handles.map((handle) => {
-      return new Dirent(handle.name, handle.type, handle.parentPath);
+      return new Dirent(direntName(handle), handle.type, handle.parentPath);
     });
   }
 
@@ -734,7 +744,7 @@ export function statSync(
   const stat = cffs.stat(validatedPath as URL, { followSymlinks: true });
   if (stat == null) {
     if (throwIfNoEntry) {
-      throw new ERR_ENOENT((validatedPath as URL).pathname, {
+      throw new ERR_ENOENT(getPathFromURLPosix(validatedPath as URL), {
         syscall: 'stat',
       });
     }
@@ -783,7 +793,15 @@ export function symlinkSync(
 ): void {
   // We don't implement type in any meaningful way but we do validate it.
   validateOneOf(type, 'type', ['dir', 'file', 'junction', null]);
-  cffs.link(normalizePath(path), normalizePath(target), { symbolic: true });
+  // A relative target resolves from the directory that holds the link.
+  const raw = Buffer.isBuffer(target) ? target.toString() : target;
+  const linkUrl = normalizePath(path);
+  cffs.link(
+    linkUrl,
+    normalizePath(raw, 'utf8', linkUrl),
+    { symbolic: true },
+    raw instanceof URL ? undefined : raw
+  );
 }
 
 export function truncateSync(path: FilePath, len: number = 0): void {
@@ -819,6 +837,7 @@ export function writeFileSync(
     exclusive,
   } = validateWriteFileArgs(path, data, options);
 
+  if (isStdioFd(validatedPath)) return writeStdio(validatedPath, [actualData]);
   return cffs.writeAll(validatedPath, actualData, { append, exclusive });
 }
 
@@ -851,6 +870,7 @@ export function writevSync(
     return 0;
   }
 
+  if (isStdioFd(fd)) return writeStdio(fd, buffers);
   return cffs.write(fd, buffers, { position });
 }
 
@@ -873,7 +893,7 @@ export function globSync(
   const cwdOption = (options as GlobOptions).cwd;
   const cwd: string =
     cwdOption instanceof URL
-      ? cwdOption.pathname
+      ? getPathFromURLPosix(cwdOption)
       : ((cwdOption as string | undefined) ?? processImpl.getCwd());
   validateString(cwd, 'options.cwd');
 

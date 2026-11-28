@@ -50,17 +50,28 @@ class JsReadableStream final {
   // Holds the in-memory data backing a buffer-backed (rewindable) JsReadableStream.  `owned`
   // is always kj-heap memory: the streams built from it are read on the kj event loop without
   // the isolate lock, so the bytes must not sit in the V8 sandbox.
+  //
+  // A Buffer is shared through kj::Arc, not kj::Rc: the native source a stream is built from
+  // holds a reference that is dropped on the request's thread without the isolate lock, while
+  // the JsReadableStreams holding the others belong to the isolate, which another thread may
+  // hold at the same time.
   struct Buffer {
     kj::Array<const kj::byte> owned;
     kj::ArrayPtr<const kj::byte> view;
 
-    explicit Buffer(kj::Array<const kj::byte> data);
+    // Reports `owned` to the isolate as external memory. V8 sees only a small wrapper for each
+    // Request or Response, so without this, bodies held by objects awaiting collection don't
+    // prompt a GC and aren't counted against the isolate's memory limit. Reports nothing unless
+    // the BODY_BUFFER_EXTERNAL_MEMORY autogate is enabled.
+    jsg::ExternalMemoryAdjustment externalMemoryAdjustment;
+
+    Buffer(jsg::Lock& js, kj::Array<const kj::byte> data);
     Buffer(jsg::Lock& js, jsg::Ref<Blob> data);
   };
 
   struct Impl {
     StreamImpl stream;
-    kj::Maybe<kj::Rc<Buffer>> maybeOwnedBuffer;
+    kj::Maybe<kj::Arc<Buffer>> maybeOwnedBuffer;
   };
 
   // The result of tee(): two independent branches that each read the same data.
@@ -200,6 +211,11 @@ class JsReadableStream final {
   // value. Rejects if the stream has already been disturbed or would exceed `limit`; the stream is
   // left locked/consumed. A null stream yields an empty result.
   //
+  // text() does not decode: it returns the stream's bytes less a leading UTF-8 BOM (which the
+  // legacy implementation strips only under the strip_bom_in_read_all_text compatibility flag).
+  // Invalid UTF-8 is replaced only when the result becomes a JavaScript string, so callers such as
+  // Body::formData() can parse binary content out of it.
+  //
   // bytes()/json()/blob() are provided directly (rather than being layered on arrayBuffer()/text()
   // by the caller) to avoid an extra jsg::Promise allocation and microtask hop per call. blob()
   // takes the desired Content-Type (derived by the caller, e.g. from headers) because
@@ -328,7 +344,7 @@ class JsReadableStream final {
   // source is constructed through the same compatibility-flag dispatch as create(), so under the
   // typescript_implemented_streams flag buffer-backed streams are TypeScript-backed like every
   // other stream.
-  static Impl bufferBackedImpl(jsg::Lock& js, kj::Rc<Buffer> buffer);
+  static Impl bufferBackedImpl(jsg::Lock& js, kj::Arc<Buffer> buffer);
 
   kj::Maybe<Impl> impl;
   // Cache the result of isDisturbed() so that repeated calls don't dispatch to the JS
@@ -358,9 +374,9 @@ struct NativeSourceInFlightRead {
 // translates them into tryRead()/cancel() calls on the underlying source.
 //
 // Instances are created only from C++ (there is no JavaScript constructor) and are handed
-// to the TypeScript ReadableStream constructor carrying the native-source marker symbol.
-// The object is never exposed to user code, and it is suppressed from the generated TypeScript
-// types.
+// to the TypeScript ReadableStream constructor carrying a V8-private native-source marker.
+// Private extraction slots keep the handle internal. Methods independently guard callback
+// reentrancy. The type is suppressed from generated TypeScript types.
 class ReadableStreamNativeSource final: public jsg::Object {
  public:
   ReadableStreamNativeSource(IoContext& ioContext, kj::Own<ReadableStreamSource> source);
@@ -417,6 +433,18 @@ class ReadableStreamNativeSource final: public jsg::Object {
   // to preserve encoding passthrough over RPC transfer.
   StreamEncoding getPreferredEncoding();
 
+  // Releases the underlying source for a C++-driven pump or body collection. Any bytes
+  // already consumed from the source but never delivered (the stash -- only reachable when a
+  // tee-seeded branch is extracted before being read) are folded in ahead of it as a prefix,
+  // so the returned source produces exactly the stream's remaining content. Called by
+  // JsReadableStream::pumpTo()'s TypeScript arm, WritableStreamNativeSink::pipeFrom() and the
+  // TypeScript arm's body consumption after the TypeScript side (the kExtractNativeSource
+  // extractor, or extractNativeSourceForCollection) has already detached the stream,
+  // validated it unlocked/undisturbed, and returned this object. If the source already
+  // completed (EOF or cancel released it), returns an always-EOF source: extraction of closed
+  // streams is legal per the contract, and the pump simply finishes.
+  kj::Own<ReadableStreamSource> releaseForPump(jsg::Lock& js);
+
   JSG_RESOURCE_TYPE(ReadableStreamNativeSource) {
     JSG_PRIVATE_SYMBOL(kNativeSource);
     JSG_METHOD(pull);
@@ -449,12 +477,11 @@ class ReadableStreamNativeSource final: public jsg::Object {
   void failTeeHandoff(jsg::Lock& js, jsg::Value& exception);
 
   jsg::Promise<void> pullDefault(
-      jsg::Lock& js, jsg::JsObject controller, jsg::Ref<AbortSignal> signal, Active& active);
+      jsg::Lock& js, jsg::JsObject controller, jsg::Ref<AbortSignal> signal);
   jsg::Promise<void> pullByob(jsg::Lock& js,
       jsg::JsObject controller,
       jsg::JsObject byobRequest,
-      jsg::Ref<AbortSignal> signal,
-      Active& active);
+      jsg::Ref<AbortSignal> signal);
 
   // Completes a BYOB pull whose read produced `data` (following the stash): writes the
   // whole elements into `dest` and responds, keeping a trailing partial element in the
@@ -468,17 +495,6 @@ class ReadableStreamNativeSource final: public jsg::Object {
       Eof eof,
       size_t elementSize);
 
-  // Releases the underlying source for a C++-driven pump. Any bytes already consumed from
-  // the source but never delivered (the stash -- only reachable when a tee-seeded branch is
-  // extracted before being read) are folded in ahead of it as a prefix, so the returned
-  // source produces exactly the stream's remaining content. Called by
-  // JsReadableStream::pumpTo()'s TypeScript arm and WritableStreamNativeSink::pipeFrom()
-  // after the TypeScript-side extractor (kExtractNativeSource) has already detached the
-  // stream, validated it unlocked/undisturbed, and returned this object. If the source
-  // already completed (EOF or cancel released it), returns an always-EOF source: extraction
-  // of closed streams is legal per the contract, and the pump simply finishes.
-  kj::Own<ReadableStreamSource> releaseForPump(jsg::Lock& js);
-
   // Ensure the scratch buffer can hold at least `capacity` bytes. Only called at the start
   // of a pull, when the scratch buffer holds no live data, so growing may discard previous
   // contents.
@@ -491,10 +507,9 @@ class ReadableStreamNativeSource final: public jsg::Object {
   // failed.
   kj::Maybe<Active> state;
 
-  // Reusable read target, lazily allocated. KJ reads always land here -- never directly in
-  // V8-visible memory -- and delivery copies out under the isolate lock. Sized
-  // kScratchSize, growing when a BYOB read's minimum exceeds that (the conduit never
-  // re-pulls an unsatisfied minimum, so a single read must be able to satisfy it).
+  // Idle reusable read target. An asynchronous read takes ownership until delivery finishes,
+  // then returns the allocation here. KJ reads never target V8-visible memory; delivery
+  // copies out under the isolate lock. Grows when a BYOB minimum exceeds kScratchSize.
   kj::Array<kj::byte> scratch;
 
   // Bytes read but not delivered: those of a pull whose consumer abandoned it (per-pull
@@ -503,8 +518,12 @@ class ReadableStreamNativeSource final: public jsg::Object {
   // across a reader release. Multiple abandoned pulls may accumulate.
   kj::Vector<kj::byte> stash;
 
-  // Defensive only: the TypeScript conduit guarantees at most one pull in flight (standard
-  // pulling/pullAgain serialization).
+  // Covers metadata getters, synchronous delivery, and asynchronous delivery/error cleanup.
+  // Unlike pullInFlight, this does not imply that a native read has started.
+  bool pulling = false;
+
+  // A native read has started and its settlement has not been processed. Cancellation and
+  // tee use this to keep the underlying source alive until the read finishes.
   bool pullInFlight = false;
 
   // The underlying source's IDENTITY length as of the moment the in-flight read was

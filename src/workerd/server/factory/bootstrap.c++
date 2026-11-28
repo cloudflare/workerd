@@ -26,6 +26,7 @@
 
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <kj/encoding.h>
 #include <kj/filesystem.h>
 #include <kj/io.h>
 #include <kj/miniposix.h>
@@ -33,8 +34,11 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <thread>
 
 #if !_WIN32
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -46,6 +50,11 @@
 #endif
 
 #include <workerd/util/use-perfetto-categories.h>
+
+#ifdef WORKERD_USE_TCMALLOC
+#include <pthread.h>
+#include <tcmalloc/malloc_extension.h>
+#endif
 
 // since kj installs their global signal handlers
 // and exits with 1 Fuzzilli doesn't realize that an application crashed due to the signo.
@@ -86,11 +95,19 @@ namespace {
 // TODO(someday): Suppression is needed to get several python tests to pass under LSan. Investigate
 // if this is an actual leak (perhaps a bug in V8 itself since it is suppressed there?) at a later
 // time.
+//
+// glibc's resolver keeps per-thread state, including a 28-byte `sockaddr_in6` per name server
+// that `__res_context_send` allocates, and frees it as the thread exits, after the thread's
+// pthread key destructors. DNS lookups run on the blocking pool of a loop thread's tokio runtime,
+// which kj-rs-tokio shuts down without joining (see `EnteredRuntime`). So the process can exit
+// while a pool thread is exiting: ASan's key destructor has already removed it from the threads
+// LSan scans, but glibc has not yet freed its resolver state, and LSan reports that as a leak.
 #if __has_feature(address_sanitizer)
 extern "C" __attribute__((no_sanitize("address"))) __attribute__((visibility("default")))
 __attribute__((used)) const char*
 __lsan_default_suppressions() {
-  return "leak:<unknown module>\n";
+  return "leak:<unknown module>\n"
+         "leak:__res_context_send\n";
 }
 #endif
 
@@ -102,6 +119,39 @@ class EntropySourceImpl: public kj::EntropySource {
     getEntropy(buffer);
   }
 };
+
+// =======================================================================================
+
+// tcmalloc sizes its per-CPU slabs and transfer caches at startup, and only
+// ProcessBackgroundActions() grows them toward the size classes that miss. Without that thread,
+// the caches keep their startup sizes, and a server's allocation-heavy request loop keeps falling
+// through to the central free lists and the page heap. edgeworker runs the same thread
+// (setupBackgroundTcmalloc()). ProcessBackgroundActions() never returns, so the thread is detached
+// and lives as long as the process.
+void startTcmallocBackgroundThread() {
+#ifdef WORKERD_USE_TCMALLOC
+  static std::once_flag once;
+  std::call_once(once, []() {
+    if (!tcmalloc::MallocExtension::NeedsProcessBackgroundActions()) return;
+    std::thread([]() {
+      pthread_setname_np(pthread_self(), "tcmalloc-bg");
+      tcmalloc::MallocExtension::ProcessBackgroundActions();
+    }).detach();
+  });
+#endif
+}
+
+// tcmalloc samples an allocation about every 2 MiB by default and records its stack for heap
+// profiles, but nothing in workerd ever reads those profiles. On x86-64, the stack is walked by
+// following frame pointers, and release builds omit them, in Rust as well as C++. A sampled
+// allocation on a path that does not keep the frame chain, such as hyper's HTTP parsing, can then
+// walk off the end of the stack and crash with SIGSEGV (cloudflare/workerd#8801). Turning sampling
+// off removes both the crash and the cost of sampling.
+void disableTcmallocHeapSampling() {
+#ifdef WORKERD_USE_TCMALLOC
+  tcmalloc::MallocExtension::SetProfileSamplingInterval(0);
+#endif
+}
 
 // =======================================================================================
 
@@ -153,6 +203,8 @@ class Bootstrap {
       asyncTraceWriter = AsyncTraceWriter::open(kj::str(path), RELEASE_VERSION);
     }
     TRACE_EVENT("workerd", "Bootstrap()");
+    startTcmallocBackgroundThread();
+    disableTcmallocHeapSampling();
 
     // The process is set up for this config and these options: autogates, the test and bench
     // modes, and V8 with its flags (V8 reads the test modes as it starts).
@@ -236,13 +288,14 @@ class Bootstrap {
     options.asyncTracePromises = serveOrTest.async_trace_promises;
     options.experimental = serveOrTest.experimental;
     auto& python = options.pythonConfig;
-    KJ_IF_SOME(path, serveOrTest.pyodide_package_disk_cache_dir) {
-      // The command line checked that the directory exists.
-      python.packageDiskCacheRoot = KJ_REQUIRE_NONNULL(
-          openWritableDirectory(kj::str(path)), "package disk cache dir must exist");
-    }
     KJ_IF_SOME(path, serveOrTest.pyodide_bundle_disk_cache_dir) {
-      python.pyodideDiskCacheRoot = openWritableDirectory(kj::str(path));
+      // Resolved as kj resolves paths, so `..` is taken lexically (`file/..` names the file's
+      // directory).
+      auto dir = fs->getCurrentPath().eval(kj::str(path)).toNativeString(true);
+      // The server takes the directory as UTF-8, which the working directory need not be.
+      KJ_REQUIRE(!kj::encodeUtf16(dir).hadErrors,
+          "--pyodide-bundle-disk-cache-dir does not resolve to a UTF-8 path", dir);
+      options.pyodideBundleDiskCacheDir = kj::mv(dir);
     }
     python.createSnapshot = serveOrTest.python_save_snapshot;
     python.createBaselineSnapshot = serveOrTest.python_save_baseline_snapshot;
@@ -277,6 +330,7 @@ class Bootstrap {
     KJ_IF_SOME(compatDate, testOptions.compat_date) {
       options.testCompatibilityDateOverride = kj::str(compatDate);
     }
+    options.syncStorage = false;
   }
 
   // The `bench` options that apply to the process. Bench mode is on before any worker compiles.
@@ -323,16 +377,6 @@ bool fuzzilli_supported() {
 #else
   return false;
 #endif
-}
-
-::rust::String pyodide_lock() {
-  capnp::MallocMessageBuilder message;
-  // TODO(EW-8977): Implement option to specify python worker flags.
-  auto features = message.getRoot<CompatibilityFlags>();
-  features.setPythonWorkers(true);
-  auto pythonRelease = KJ_REQUIRE_NONNULL(getPythonSnapshotRelease(features));
-  auto lock = KJ_REQUIRE_NONNULL(api::pyodide::getPyodideLock(pythonRelease));
-  return lock.as<RustCopyUncheckedUtf8>();
 }
 
 int32_t with_process_context(
@@ -386,10 +430,29 @@ void kj_log(uint8_t severity, ::rust::Str file, uint32_t line, ::rust::Str messa
   kj::_::Debug::log(fileStr.cStr(), static_cast<int>(line), kjSeverity, "", kj::str(message));
 }
 
+kj::Own<ThreadLogger> thread_logger() {
+  return kj::heap<ThreadLogger>(kj::getExceptionCallback().getThreadInitializer());
+}
+
+void run_with_logger(kj::Own<ThreadLogger> logger, ::rust::Box<ThreadBody> body) {
+  logger->initializer([&body]() { thread_body_run(kj::mv(body)); });
+}
+
 void json_log_to_stderr(uint8_t severity, ::rust::Str file, uint32_t line, ::rust::Str message) {
   auto json = buildJsonLogMessage(static_cast<kj::LogSeverity>(severity), kj::str(file).cStr(),
       static_cast<int>(line), 0, kj::str(message));
   kj::FdOutputStream(STDERR_FILENO).write({json.asBytes(), "\n"_kj.asBytes()});
+}
+
+void write_stderr_nonblocking(::rust::Str text) {
+#if !_WIN32
+  int flags = fcntl(STDERR_FILENO, F_GETFL);
+  if (flags < 0 || fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) < 0) return;
+  [[maybe_unused]] auto written = write(STDERR_FILENO, text.data(), text.size());
+  // The open file description may be shared with other processes, such as the supervisor's
+  // terminal or pipe, which expect it to block.
+  fcntl(STDERR_FILENO, F_SETFL, flags);
+#endif
 }
 
 }  // namespace workerd::server::cli

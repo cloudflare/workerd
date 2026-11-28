@@ -42,10 +42,10 @@ bool ecdsa_verify(Ecdsa algorithm,
     ::rust::Slice<const uint8_t> message,
     ::rust::Slice<const uint8_t> signature);
 
-inline bool parse_method(::rust::Slice<const uint8_t> name, kj::HttpMethod& method) {
+inline bool parse_method(::rust::Slice<const uint8_t> name, kj::HttpMethod::Known& method) {
   auto text = kj::str(kj::arrayPtr(name.data(), name.size()).asChars());
   KJ_IF_SOME(parsed, kj::tryParseHttpMethod(text)) {
-    method = parsed;
+    method = parsed.known();
     return true;
   }
   return false;
@@ -56,7 +56,7 @@ inline bool parse_method(::rust::Slice<const uint8_t> name, kj::HttpMethod& meth
 kj::Own<kj::AsyncIoStream> new_rust_io_stream(::rust::Box<RustIo> io);
 kj::Own<kj::AsyncInputStream> new_body_stream(::rust::Box<RustBody> body);
 kj::Own<kj::HttpService::Response> new_server_response(::rust::Box<ServerResponse> response,
-    kj::HttpMethod method,
+    kj::HttpMethod::Known method,
     const kj::HttpHeaders& headers,
     WebSocketCompression compression,
     kj::Maybe<const kj::WebSocketErrorHandler&> errors);
@@ -71,6 +71,7 @@ kj::Own<kj::WebSocket> new_client_websocket(kj::Own<kj::AsyncIoStream> stream,
 kj::Promise<void> pump_websockets(kj::Own<kj::WebSocket> a, kj::Own<kj::WebSocket> b);
 kj::Promise<void> pump_tunnel(kj::AsyncIoStream& connection, kj::Own<kj::AsyncIoStream> tunnel);
 void tls_starter_set(kj::TlsStarterCallback& starter, ::rust::Box<TlsStarter> start);
+kj::Own<kj::TlsStarterCallback> new_tls_starter(::rust::Box<TlsStarter> start);
 WsOffer websocket_offer(const kj::HttpHeaders& headers, WebSocketCompression mode);
 WsCompression websocket_agreement(
     const WsOffer& offer, const kj::HttpHeaders& response, WebSocketCompression mode);

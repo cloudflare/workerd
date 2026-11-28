@@ -3,11 +3,10 @@
 //     https://opensource.org/licenses/Apache-2.0
 // Copyright Joyent and Node contributors. All rights reserved. MIT license.
 
-/* eslint-disable @typescript-eslint/no-unsafe-member-access */
-
 import { ERR_METHOD_NOT_IMPLEMENTED } from 'node-internal:internal_errors';
 import processImpl from 'node-internal:public_process';
-import type { Console as _Console, ConsoleOptions } from 'node:console';
+import { Console } from 'node-internal:internal_console';
+import { kNullProtoObject } from 'node-internal:internal_utils';
 
 const noop: VoidFunction = () => {};
 
@@ -29,13 +28,26 @@ globalConsole._ignoreErrors = true;
 globalConsole._stderrErrorHandler = noop;
 globalConsole._stdoutErrorHandler = noop;
 
-// We have this assertion because node-internal:public_process has undefined as the type
-globalConsole._stderr = processImpl.stderr as unknown as NodeJS.WritableStream;
-globalConsole._stdout = processImpl.stdout as unknown as NodeJS.WritableStream;
-
-export function Console(_options: ConsoleOptions): Console {
-  throw new ERR_METHOD_NOT_IMPLEMENTED('Console');
+// process.stdout and process.stderr load the fs streams on first access, so they are bound
+// lazily, as Node.js does for its global console. The stream is read once and then kept.
+for (const name of ['stdout', 'stderr'] as const) {
+  let stream: NodeJS.WritableStream | undefined;
+  Object.defineProperty(globalConsole, `_${name}`, {
+    // @ts-expect-error TS2353 Required for __proto__
+    __proto__: kNullProtoObject,
+    configurable: true,
+    enumerable: true,
+    get(): NodeJS.WritableStream {
+      // public_process types the stdio streams as undefined, hence the cast.
+      return (stream ??= processImpl[name] as unknown as NodeJS.WritableStream);
+    },
+    set(value: NodeJS.WritableStream): void {
+      stream = value;
+    },
+  });
 }
+
+export { Console };
 // We want to make sure the following works:
 // ```js
 // import mod from 'node:console`;
@@ -45,63 +57,39 @@ export function Console(_options: ConsoleOptions): Console {
 globalConsole.Console = Console;
 
 export const log = console.log.bind(console);
-Console.prototype.log = log;
 export const info = console.info.bind(console);
-Console.prototype.info = info;
 export const debug = console.debug.bind(console);
-Console.prototype.debug = debug;
 export const warn = console.warn.bind(console);
-Console.prototype.warn = warn;
 export const error = console.error.bind(console);
-Console.prototype.error = error;
 export const dir = console.dir.bind(console);
-Console.prototype.dir = dir;
 export const time = console.time.bind(console);
-Console.prototype.time = time;
 export const timeEnd = console.timeEnd.bind(console);
-Console.prototype.timeEnd = timeEnd;
 export const timeLog = console.timeLog.bind(console);
-Console.prototype.timeLog = timeLog;
 export const trace = console.trace.bind(console);
-Console.prototype.trace = trace;
 export const assert = console.assert.bind(console);
-Console.prototype.assert = assert;
 export const clear = console.clear.bind(console);
-Console.prototype.clear = clear;
 export const count = console.count.bind(console);
-Console.prototype.count = count;
 export const countReset = console.countReset.bind(console);
-Console.prototype.countReset = countReset;
 export const group = console.group.bind(console);
-Console.prototype.group = group;
 export const groupEnd = console.groupEnd.bind(console);
-Console.prototype.groupEnd = groupEnd;
 export const table = console.table.bind(console);
-Console.prototype.table = table;
 
 export const dirxml = console.dirxml.bind(console);
-Console.prototype.dirxml = dirxml;
 export const groupCollapsed = console.groupCollapsed.bind(console);
-Console.prototype.groupCollapsed = groupCollapsed;
 export const profile = console.profile.bind(console);
-Console.prototype.profile = profile;
 export const profileEnd = console.profileEnd.bind(console);
-Console.prototype.profileEnd = profileEnd;
 export const timeStamp = console.timeStamp.bind(console);
-Console.prototype.timeStamp = timeStamp;
 
 export function context(): void {
   throw new ERR_METHOD_NOT_IMPLEMENTED('Console.context');
 }
 // @ts-expect-error TS2339 This is intentional.
 globalConsole.context = context;
-Console.prototype.context = context;
 
 export function createTask(): void {
   throw new ERR_METHOD_NOT_IMPLEMENTED('Console.createTask');
 }
 // @ts-expect-error TS2339 This is intentional.
 globalConsole.createTask = createTask;
-Console.prototype.createTask = createTask;
 
 export default globalConsole;

@@ -1,13 +1,13 @@
 'use strict';
 
 // WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController
-// (WHATWG Streams §5). Unlike the readable side, the writable side has a
-// single consumer (the sink), so there is no shared-queue/cursor machinery —
+// (WHATWG Streams section 5). Unlike the readable side, the writable side has a
+// single consumer (the sink), so there is no shared-queue/cursor machinery -
 // the controller keeps a simple spec-shaped FIFO of {chunk, size} plus a
 // running total for backpressure.
 //
-// The state machine follows the spec closely: states are 'writable' →
-// ('erroring' →) 'errored', or 'writable' → 'closed'; write/close requests
+// The state machine follows the spec closely: states are 'writable' ->
+// ('erroring' ->) 'errored', or 'writable' -> 'closed'; write/close requests
 // are promise pairs; at most one sink operation (write or close) is in
 // flight at a time.
 
@@ -30,7 +30,6 @@ const {
   ArrayBufferPrototypeByteLengthGet,
   NumberIsNaN,
   ObjectDefineProperties,
-  ObjectDefineProperty,
   ObjectFreeze,
   PromiseResolve,
   PromiseReject,
@@ -41,16 +40,10 @@ const {
   SymbolFor,
   SymbolToStringTag,
   TypeError,
-  uncurryThis,
+  FunctionPrototypeCall,
 } = primordials;
 
-const {
-  isArrayBuffer,
-  isArrayBufferView,
-  isPromise,
-  markPromiseHandled,
-  utf8Length,
-} = utils;
+const { isArrayBuffer, isArrayBufferView, utf8Length } = utils;
 
 // The native backend (see the fence conventions in native.ts). The cast
 // restores the real shape.
@@ -60,19 +53,27 @@ const { nativeStreamInternals } = require('webstreams/native') as {
 };
 const { kExtractNativeSink, isNativeUnderlyingSink } = nativeStreamInternals;
 
-import type { CommonHelpers, UnderlyingSinkDict } from './common';
+import type { CommonHelpers, PromiseSlot, UnderlyingSinkDict } from './common';
+import type { SerializationHelpers } from '../serialization';
 const {
   isActualObject,
   kNullProtoObject,
   kEnumerable,
   toStringTagProperty,
   promiseResolvedWith,
+  newHandledPending,
+  newHandledRejected,
+  slotPromise,
+  slotResolved,
+  slotRejected,
   requireObject,
   convertQueuingStrategy,
   extractHighWaterMark,
   extractSizeAlgorithm,
   convertUnderlyingSink,
 } = require('webstreams/common') as CommonHelpers;
+
+const { markUncloneable } = require('serialization') as SerializationHelpers;
 
 import type { ViewExtentHelpers } from './view-extent';
 const { viewByteLength } =
@@ -90,11 +91,15 @@ const kCloseMarker: symbol = Symbol('close');
 // workerd extension consumed only by the C++ bridge (cppExports below); it
 // resolves once every write queued ahead of it has completed, mirroring the
 // legacy WritableStreamInternalController's Flush write-event. Never
-// user-visible.
+// user-visible. When the marker reaches the head of the queue, a native
+// sink's flush hook (WritableStreamNativeSink::flush) may return a promise:
+// in a Durable Object, the output gate's wait. The marker stays at the head
+// until it settles, holding back everything queued behind it, as the legacy
+// Flush event does when it waits for its output lock.
 const kFlushMarker: symbol = Symbol('flush');
 
 // A sink write() rejection wrapped in this marker rejects the WRITE
-// REQUEST but leaves the stream writable — the workerd-internal contract
+// REQUEST but leaves the stream writable - the workerd-internal contract
 // for the identity transforms (IdentityTransformStream, FixedLengthStream;
 // matching the C++ internal controllers), where an invalid chunk is a
 // per-write error, not a stream error. The standard CompressionStream pair
@@ -165,9 +170,21 @@ let setWritableStreamWriter: <W>(
   stream: WritableStream<W>,
   writer: WritableStreamDefaultWriter<W> | undefined
 ) => void;
+let getWritableStreamWriter: <W>(
+  stream: WritableStream<W>
+) => WritableStreamDefaultWriter<W> | undefined;
 let writableStreamAbort: StreamOp<[reason?: unknown], Promise<void>>;
 let writableStreamCloseInternal: StreamOp<[], Promise<void>>;
-let writableStreamAddWriteRequest: StreamOp<[], Promise<void>>;
+// What a write settles: the promise writer.write() returns, or a pipe's
+// own request (see internalsForPipe.writerWriteWithRequest).
+interface WriteRequest {
+  resolve(): void;
+  reject(reason: unknown): void;
+}
+let writableStreamAddWriteRequest: StreamOp<
+  [request: WriteRequest | undefined],
+  Promise<void> | undefined
+>;
 let writableStreamDealWithRejection: StreamOp<[error: unknown], void>;
 let writableStreamStartErroring: StreamOp<[reason: unknown], void>;
 let writableStreamFinishErroringIfNeeded: StreamOp<[], void>;
@@ -198,14 +215,14 @@ let getWritableStreamController: <W>(
 // (assertIsWritableStream) throws; this one answers.
 let isWritableStream: (value: unknown) => boolean;
 
-// C++-recognition brand (JsWritableStream::tryUnwrapTs): an own,
-// non-enumerable marker stamped on every instance by the constructor, so
-// the C++ bridge can recognize TypeScript streams via an own-property
-// probe, without executing JavaScript. That constraint is load-bearing:
+// C++-recognition brand (JsWritableStream::tryUnwrapTs): a V8-private
+// marker stamped on every instance by the constructor, so the C++ bridge
+// can recognize TypeScript streams without executing JavaScript.
+// That constraint is load-bearing:
 // unwrap runs during RPC deserialization, inside V8's no-JS-execution
 // scope. Proxies deliberately do not convey it (the C++ check rejects
 // proxies up front), matching the #-brand's no-tunneling behavior.
-const kWritableStreamBrand: symbol = utils.getApiSymbol('kWritableStreamBrand');
+const kWritableStreamBrand = utils.getPrivateSymbol('kWritableStreamBrand');
 
 // The Node.js stream-interop hooks (see readable.ts for the full note):
 // node:stream observes completion through `stream[kIsClosedPromise].promise`
@@ -215,6 +232,9 @@ const kIsClosedPromise: symbol = SymbolFor('nodejs.webstream.isClosedPromise');
 const kControllerErrorFunction: symbol = SymbolFor(
   'nodejs.webstream.controllerErrorFunction'
 );
+// Settles the interop closed-promise, if one was requested, once the
+// stream's state is terminal.
+let settleWritableStreamClosedPromise: StreamOp<[], void>;
 let setWritableStreamPendingClosure: StreamOp<[], void>;
 let isWritableStreamPendingClosure: StreamOp<[], boolean>;
 // Permanently neutralizes a stream on behalf of the C++ bridge (e.g. a
@@ -270,22 +290,27 @@ let setWritableStreamInteropErrorHook: StreamOp<
 // Internal writer operations: the pipe implementation must never dispatch
 // through the public prototype methods (user-interceptable once the classes
 // are installed on the global).
+// With a `request`, the write settles it rather than a promise, and the
+// call returns undefined.
 let writerWriteInternal: <W>(
   writer: WritableStreamDefaultWriter<W>,
-  chunk: W
-) => Promise<void>;
+  chunk: W,
+  request?: WriteRequest
+) => Promise<void> | undefined;
 let writerCloseInternal: WriterOp<[], Promise<void>>;
 let writerAbortInternal: WriterOp<[reason: unknown], Promise<void>>;
-let writerReleaseInternal: WriterOp<[], void>;
+// `releaseError` defaults to releasedWriterError(); a pipe's writer
+// passes kInternalReleaseError.
+let writerReleaseInternal: WriterOp<[releaseError?: TypeError], void>;
 let getWriterReadyPromiseInternal: WriterOp<[], Promise<void>>;
 let getWriterClosedPromiseInternal: WriterOp<[], Promise<void>>;
 
 // ---------------------------------------------------------------------------
 // WritableStream
 
-// The shared extractor function installed as kExtractNativeSink on
+// The shared extractor function installed in the kExtractNativeSink private slot on
 // native-backed WritableStream instances. Assigned in the static block.
-// THIS-BOUND (called as stream[kExtractNativeSink]()), mirroring the
+// THIS-BOUND, mirroring the
 // readable side's kExtractNativeSource calling convention so the C++
 // TypeWrapper uses one uniform protocol for both directions.
 let extractNativeSink: <W>(this: WritableStream<W>) => object;
@@ -296,9 +321,8 @@ class WritableStream<W = unknown> {
   #writer?: WritableStreamDefaultWriter<W> | undefined;
   #state: WritableState = 'writable';
   #storedError: unknown = undefined;
-  #writeRequests: RingBufferType<PromiseWithResolversType<void>> =
-    new RingBuffer();
-  #inFlightWriteRequest: PromiseWithResolversType<void> | undefined;
+  readonly #writeRequests: RingBufferType<WriteRequest> = new RingBuffer();
+  #inFlightWriteRequest: WriteRequest | undefined;
   #closeRequest: PromiseWithResolversType<void> | undefined;
   #inFlightCloseRequest: PromiseWithResolversType<void> | undefined;
   #pendingAbortRequest: PendingAbortRequest | undefined;
@@ -317,7 +341,7 @@ class WritableStream<W = unknown> {
   // 'errored'.
   #closedPromise?: PromiseWithResolversType<void> | undefined;
   // Back-reference to the native underlying sink (undefined for
-  // JS-backed streams). Kept for extraction — C++ unwraps the backing
+  // JS-backed streams). Kept for extraction - C++ unwraps the backing
   // class from the returned object.
   #nativeSink?: object | undefined;
   // The pending-closure gate (JsWritableStream::setPendingClosure): set by
@@ -339,9 +363,7 @@ class WritableStream<W = unknown> {
       return isActualObject(value) && #state in value;
     };
 
-    // Settles the interop closed-promise (if one was requested) to match the
-    // terminal state just entered.
-    const settleClosedPromise = <W>(stream: WritableStream<W>): void => {
+    settleWritableStreamClosedPromise = (stream) => {
       const closed = stream.#closedPromise;
       if (closed === undefined) return;
       if (stream.#state === 'closed') {
@@ -349,6 +371,17 @@ class WritableStream<W = unknown> {
       } else if (stream.#state === 'errored') {
         closed.reject(stream.#storedError);
       }
+    };
+
+    // Enters 'closed' or 'errored', settling the interop closed-promise and
+    // dropping the interop error hook (see the fields).
+    const enterTerminalState = <W>(
+      stream: WritableStream<W>,
+      state: 'closed' | 'errored'
+    ): void => {
+      stream.#state = state;
+      settleWritableStreamClosedPromise(stream);
+      stream.#interopErrorHook = undefined;
     };
 
     setWritableStreamPendingClosure = <W>(stream: WritableStream<W>) => {
@@ -378,11 +411,12 @@ class WritableStream<W = unknown> {
     setWritableStreamWriter = (stream, writer) => {
       stream.#writer = writer;
     };
+    getWritableStreamWriter = (stream) => stream.#writer;
     getWritableStreamController = (stream) => stream.#controller;
 
     // JS-to-C++ extraction for native-backed writable streams.
     // Mirrors extractNativeSource on the readable side: atomic
-    // validate → extract → lock. No "disturbed" concept on writable.
+    // validate -> extract -> lock. No "disturbed" concept on writable.
     extractNativeSink = function <W>(this: WritableStream<W>): object {
       assertIsWritableStream(this);
       if (isWritableStreamLocked(this)) {
@@ -394,8 +428,9 @@ class WritableStream<W = unknown> {
       if (sink === undefined) {
         throw new TypeError('This stream is not backed by a native sink');
       }
-      // Permanently lock via an internal writer (never exposed, never
-      // released) — same pattern as readable-side extraction.
+      // Lock via an internal writer, never exposed. The native+native pipe,
+      // which extracts the sink, closes or aborts the stream through it and
+      // releases it once the pipe settles (readableStreamPipeTo).
       new WritableStreamDefaultWriter<W>(this);
       return sink;
     };
@@ -404,7 +439,7 @@ class WritableStream<W = unknown> {
     // neutralize the stream because its underlying connection is being
     // taken over (e.g. Socket startTls / takeConnectionStream). The
     // precondition errors match the legacy C++ arm EXACTLY
-    // (WritableStreamInternalController::detach, internal.c++) — they are
+    // (WritableStreamInternalController::detach, internal.c++) - they are
     // user-visible through the sockets API:
     //   locked            -> TypeError, text below (with trailing period)
     //   closed or closing -> TypeError "This WritableStream is closed."
@@ -444,7 +479,7 @@ class WritableStream<W = unknown> {
       if (nativeSink !== undefined) {
         const detachFn = (nativeSink as { detach: (this: object) => unknown })
           .detach;
-        reason = uncurryThis(detachFn)(nativeSink);
+        reason = FunctionPrototypeCall(detachFn, nativeSink);
         stream.#nativeSink = undefined;
       } else {
         reason = new TypeError('This WritableStream has been detached.');
@@ -458,14 +493,8 @@ class WritableStream<W = unknown> {
         stream.#inFlightWriteRequest = undefined;
         inFlight.reject(reason);
       }
-      const writeRequests = stream.#writeRequests;
-      stream.#writeRequests = new RingBuffer();
-      for (let i = 0; i < writeRequests.length; i++) {
-        (writeRequests.get(i) as PromiseWithResolversType<void>).reject(reason);
-      }
-      stream.#state = 'closed';
-      settleClosedPromise(stream);
-      stream.#interopErrorHook = undefined;
+      stream.#writeRequests.drain((request) => request.reject(reason));
+      enterTerminalState(stream, 'closed');
       // Permanently lock via an internal writer (never exposed, never
       // released), leaving the stream unusable for further writes.
       new WritableStreamDefaultWriter<W>(stream);
@@ -478,9 +507,9 @@ class WritableStream<W = unknown> {
       );
     };
 
-    // Includes writes queued before the controller has started. A flush
-    // marker is only ever queued behind a write, so when this is false no
-    // flush is pending either.
+    // Includes writes queued before the controller has started. Ignores
+    // flush markers, which do no sink I/O; a native sink's flush can be
+    // pending with no write ahead of it (see kFlushMarker).
     writableStreamWriteQueuedOrInFlight = (stream) => {
       return (
         stream.#writeRequests.length > 0 ||
@@ -495,11 +524,15 @@ class WritableStream<W = unknown> {
       );
     };
 
-    writableStreamAddWriteRequest = (stream) => {
+    writableStreamAddWriteRequest = (stream, request) => {
       // Caller guarantees: locked and state 'writable'.
-      const request = PromiseWithResolvers() as PromiseWithResolversType<void>;
-      stream.#writeRequests.push(request);
-      return request.promise;
+      if (request !== undefined) {
+        stream.#writeRequests.push(request);
+        return undefined;
+      }
+      const pending = PromiseWithResolvers() as PromiseWithResolversType<void>;
+      stream.#writeRequests.push(pending);
+      return pending.promise;
     };
 
     writableStreamAbort = <W>(stream: WritableStream<W>, reason?: unknown) => {
@@ -521,7 +554,7 @@ class WritableStream<W = unknown> {
         stream.#abortHook = undefined;
         abortHook();
       }
-      // signalAbort dispatches 'abort' events SYNCHRONOUSLY — the sink may
+      // signalAbort dispatches 'abort' events SYNCHRONOUSLY - the sink may
       // have registered listeners on controller.signal, and that user code
       // can re-enter (write/error/close). Re-read the state, per spec.
       const stateNow = stream.#state;
@@ -548,17 +581,19 @@ class WritableStream<W = unknown> {
       return promise;
     };
 
+    // Both close() methods' closing check, then WritableStreamClose. The
+    // closing check comes first: a close queued ahead of an abort stays
+    // queued after the stream has become 'errored', until the sink's
+    // abort() settles.
     writableStreamCloseInternal = <W>(stream: WritableStream<W>) => {
+      if (writableStreamCloseQueuedOrInFlight(stream)) {
+        return PromiseReject(new TypeError('Stream is already closing'));
+      }
       const state = stream.#state;
       if (state === 'closed' || state === 'errored') {
         return PromiseReject(
           new TypeError('Cannot close a stream that is closed or errored')
         );
-      }
-      // Caller (writer.close / stream.close) has rejected the
-      // close-queued-or-in-flight case already; assert-not anyway.
-      if (writableStreamCloseQueuedOrInFlight(stream)) {
-        return PromiseReject(new TypeError('Stream is already closing'));
       }
       const request = PromiseWithResolvers() as PromiseWithResolversType<void>;
       stream.#closeRequest = request;
@@ -623,20 +658,13 @@ class WritableStream<W = unknown> {
 
     const writableStreamFinishErroring = <W>(stream: WritableStream<W>) => {
       // assert: state 'erroring', no operations in flight
-      stream.#state = 'errored';
-      settleClosedPromise(stream);
-      stream.#interopErrorHook = undefined;
+      enterTerminalState(stream, 'errored');
       const storedError = stream.#storedError;
       const controller = stream.#controller;
       if (controller !== undefined) {
         controllerErrorSteps(controller, storedError); // reset the controller queue
       }
-      const writeRequests = stream.#writeRequests;
-      stream.#writeRequests = new RingBuffer();
-      for (let i = 0; i < writeRequests.length; i++) {
-        const request = writeRequests.get(i) as PromiseWithResolversType<void>;
-        request.reject(storedError);
-      }
+      stream.#writeRequests.drain((request) => request.reject(storedError));
       const abortRequest = stream.#pendingAbortRequest;
       if (abortRequest === undefined) {
         writableStreamRejectCloseAndClosedPromiseIfNeeded(stream);
@@ -685,21 +713,19 @@ class WritableStream<W = unknown> {
     writableStreamMarkFirstWriteRequestInFlight = (stream) => {
       // assert: no in-flight write; writeRequests non-empty
       stream.#inFlightWriteRequest =
-        stream.#writeRequests.shift() as PromiseWithResolversType<void>;
+        stream.#writeRequests.shift() as WriteRequest;
     };
 
     writableStreamFinishInFlightWrite = (stream) => {
       // assert: in-flight write request is set (caller guarantee)
-      const request = stream
-        .#inFlightWriteRequest as PromiseWithResolversType<void>;
+      const request = stream.#inFlightWriteRequest as WriteRequest;
       stream.#inFlightWriteRequest = undefined;
       request.resolve();
     };
 
     writableStreamFinishInFlightWriteWithError = (stream, error) => {
       // assert: in-flight write request is set (caller guarantee)
-      const request = stream
-        .#inFlightWriteRequest as PromiseWithResolversType<void>;
+      const request = stream.#inFlightWriteRequest as WriteRequest;
       stream.#inFlightWriteRequest = undefined;
       request.reject(error);
       writableStreamDealWithRejection(stream, error);
@@ -707,11 +733,10 @@ class WritableStream<W = unknown> {
 
     // The non-fatal variant (see NonFatalWriteRejection): rejects the
     // in-flight write's request WITHOUT the deal-with-rejection state
-    // transition — the stream stays writable and the queue keeps going.
+    // transition - the stream stays writable and the queue keeps going.
     writableStreamFinishInFlightWriteWithNonFatalError = (stream, error) => {
       // assert: in-flight write request is set (caller guarantee)
-      const request = stream
-        .#inFlightWriteRequest as PromiseWithResolversType<void>;
+      const request = stream.#inFlightWriteRequest as WriteRequest;
       stream.#inFlightWriteRequest = undefined;
       request.reject(error);
     };
@@ -730,7 +755,7 @@ class WritableStream<W = unknown> {
       request.resolve();
       // assert: state 'writable' or 'erroring'
       if (stream.#state === 'erroring') {
-        // The close succeeded — the abort (if any) is moot.
+        // The close succeeded - the abort (if any) is moot.
         stream.#storedError = undefined;
         const abortRequest = stream.#pendingAbortRequest;
         if (abortRequest !== undefined) {
@@ -738,9 +763,7 @@ class WritableStream<W = unknown> {
           stream.#pendingAbortRequest = undefined;
         }
       }
-      stream.#state = 'closed';
-      settleClosedPromise(stream);
-      stream.#interopErrorHook = undefined;
+      enterTerminalState(stream, 'closed');
       const writer = stream.#writer;
       if (writer !== undefined) {
         writerResolveClosedPromise(writer);
@@ -782,10 +805,8 @@ class WritableStream<W = unknown> {
   ) {
     // The C++-recognition brand (see kWritableStreamBrand). Stamped first
     // so every instance carries it regardless of construction path.
-    ObjectDefineProperty(this, kWritableStreamBrand, {
-      __proto__: null,
-      value: true,
-    } as PropertyDescriptor);
+    (this as unknown as Record<symbol, unknown>)[kWritableStreamBrand] = true;
+    markUncloneable(this);
 
     // WebIDL converts the arguments at the IDL layer, before the constructor
     // body runs: the sink is typed `object` (null and every other primitive
@@ -807,13 +828,8 @@ class WritableStream<W = unknown> {
     // exists for pipe dispatch and extraction only.
     if (isNativeUnderlyingSink(underlyingSink)) {
       this.#nativeSink = underlyingSink;
-      // Install the extraction marker (same descriptor shape as the
-      // readable side: own, non-enumerable, non-writable,
-      // non-configurable).
-      ObjectDefineProperty(this, kExtractNativeSink, {
-        __proto__: null,
-        value: extractNativeSink,
-      } as PropertyDescriptor);
+      (this as unknown as Record<symbol, unknown>)[kExtractNativeSink] =
+        extractNativeSink;
     }
 
     this.#controller = new WritableStreamDefaultController<W>(
@@ -849,9 +865,6 @@ class WritableStream<W = unknown> {
       if (isWritableStreamLocked(this)) {
         throw new TypeError('Cannot close a stream that is locked');
       }
-      if (writableStreamCloseQueuedOrInFlight(this)) {
-        throw new TypeError('Stream is already closing');
-      }
       return writableStreamCloseInternal(this);
     } catch (e) {
       return PromiseReject(e);
@@ -864,20 +877,15 @@ class WritableStream<W = unknown> {
   }
 
   // Node.js interop (see kIsClosedPromise): an object whose promise settles
-  // with the stream — fulfilled on close, rejected with the stored error.
+  // with the stream - fulfilled on close, rejected with the stored error.
   // Nothing may ever look at the rejection, so it is marked handled.
   get [kIsClosedPromise](): { promise: Promise<void> } {
     assertIsWritableStream(this);
     let closed = this.#closedPromise;
     if (closed === undefined) {
-      closed = PromiseWithResolvers() as PromiseWithResolversType<void>;
-      markPromiseHandled(closed.promise);
+      closed = newHandledPending();
       this.#closedPromise = closed;
-      if (this.#state === 'closed') {
-        closed.resolve();
-      } else if (this.#state === 'errored') {
-        closed.reject(this.#storedError);
-      }
+      settleWritableStreamClosedPromise(this);
     }
     return { promise: closed.promise };
   }
@@ -888,8 +896,8 @@ class WritableStream<W = unknown> {
   // interop error hook, once this half is erroring: the entry half always
   // goes first, so the pair's rejections land writable-then-readable here
   // (TransformStreamError's land readable-then-writable; nothing depends on
-  // the order). The 'writable' check is what gates the hook — the
-  // controller's errorIfNeeded is already a no-op past 'writable' — so that
+  // the order). The 'writable' check is what gates the hook - the
+  // controller's errorIfNeeded is already a no-op past 'writable' - so that
   // an 'erroring' writable, whose pair is already being torn down, does not
   // fire it again with a second reason.
   [kControllerErrorFunction](reason: unknown): void {
@@ -908,65 +916,11 @@ class WritableStream<W = unknown> {
 // Started-flag peek used by the stream's erroring machinery; assigned in
 // the controller's static block.
 let controllerStartedOf: ControllerOp<[], boolean>;
+// Whether the controller's queue holds nothing, writes or markers.
+let controllerQueueIsEmpty: ControllerOp<[], boolean>;
 
 // ---------------------------------------------------------------------------
 // WritableStreamDefaultController
-
-interface SinkAlgorithms<W> {
-  write: ((chunk: W) => Promise<void>) | undefined;
-  close: (() => Promise<void>) | undefined;
-  abort: ((reason: unknown) => Promise<void>) | undefined;
-}
-
-// The controller's write, close and abort algorithms, calling the hooks
-// through captured uncurryThis wrappers with the sink as `this` (spec
-// SetUpWritableStreamDefaultControllerFromUnderlyingSink). Built outside
-// the controller constructor so that `underlyingSink` is captured only by
-// these closures, not by the constructor's shared context (which start()'s
-// reactions keep alive until it settles): once ClearAlgorithms drops them,
-// the sink is collectable.
-function makeSinkAlgorithms<W>(
-  underlyingSink: UnderlyingSink<W>,
-  controller: WritableStreamDefaultController<W>,
-  writeFn: UnderlyingSink<W>['write'],
-  closeFn: UnderlyingSink<W>['close'],
-  abortFn: UnderlyingSink<W>['abort']
-): SinkAlgorithms<W> {
-  let write: SinkAlgorithms<W>['write'];
-  if (writeFn !== undefined) {
-    const callWrite = uncurryThis(writeFn);
-    write = (chunk: W) => {
-      try {
-        return PromiseResolve(callWrite(underlyingSink, chunk, controller));
-      } catch (e) {
-        return PromiseReject(e);
-      }
-    };
-  }
-  let close: SinkAlgorithms<W>['close'];
-  if (closeFn !== undefined) {
-    const callClose = uncurryThis(closeFn);
-    close = () => {
-      try {
-        return PromiseResolve(callClose(underlyingSink));
-      } catch (e) {
-        return PromiseReject(e);
-      }
-    };
-  }
-  let abort: SinkAlgorithms<W>['abort'];
-  if (abortFn !== undefined) {
-    const callAbort = uncurryThis(abortFn);
-    abort = (reason: unknown) => {
-      try {
-        return PromiseResolve(callAbort(underlyingSink, reason));
-      } catch (e) {
-        return PromiseReject(e);
-      }
-    };
-  }
-  return { write, close, abort };
-}
 
 interface QueuedWrite<W> {
   value: W | typeof kCloseMarker | typeof kFlushMarker;
@@ -984,15 +938,37 @@ class WritableStreamDefaultController<
   W = unknown,
 > implements WritableStreamDefaultControllerType {
   #stream: WritableStream<W>;
-  #queue: RingBufferType<QueuedWrite<W>> = new RingBuffer();
+  readonly #queue: RingBufferType<QueuedWrite<W>> = new RingBuffer();
   #queueTotalSize: number = 0;
   #started: boolean = false;
   #strategyHWM: number;
   #sizeAlgorithm: ((chunk: W) => number) | undefined;
-  #writeAlgorithm: ((chunk: W) => Promise<void>) | undefined;
-  #closeAlgorithm: (() => Promise<void>) | undefined;
-  #abortAlgorithm: ((reason: unknown) => Promise<void>) | undefined;
-  #abortController = new AbortController();
+  // The write, close and abort algorithms are these hooks, uncurried, called
+  // with the sink as `this` by #callWrite, #callClose and #callAbort. The
+  // sink lives in a field ClearAlgorithms clears, never in a closure: a
+  // closure's context can stay reachable after the closure is dropped (from
+  // JIT-compiled code), and the sink with it.
+  #underlyingSink: UnderlyingSink<W> | undefined;
+  // The sink's write, close and abort members, called on the sink.
+  #writeHook: Function | undefined;
+  #closeHook: Function | undefined;
+  #abortHook: Function | undefined;
+  // A native sink's flush member (see kFlushMarker), called on the sink by
+  // #callFlush. Never read from a user sink: flush is not an UnderlyingSink
+  // member.
+  #flushHook: Function | undefined;
+  // Set while the flush marker at the head of the queue waits on the flush
+  // hook's promise. Nothing queued behind the marker reaches the sink until
+  // the wait ends.
+  #flushPending = false;
+  // The controller behind `signal`, created when `signal` is first read:
+  // until then no code can hold the signal, listen to it, or read its
+  // reason, so an abort only records that it happened. An AbortController
+  // costs an allocation per stream, and aborting one with no reason
+  // builds an AbortError, with its stack trace, and dispatches an event.
+  #abortController: AbortController | undefined = undefined;
+  #signalAborted = false;
+  #signalAbortReason: unknown = undefined;
 
   static {
     assertIsWritableStreamDefaultController = function <W>(
@@ -1003,12 +979,21 @@ class WritableStreamDefaultController<
     };
     controllerStartedOf = (controller) => controller.#started;
 
+    controllerQueueIsEmpty = (controller) => controller.#queue.length === 0;
+
     controllerGetDesiredSize = (controller) => {
       return controller.#strategyHWM - controller.#queueTotalSize;
     };
 
     controllerSignalAbort = (controller, reason) => {
-      AbortControllerAbort(controller.#abortController, reason);
+      const ac = controller.#abortController;
+      if (ac !== undefined) {
+        AbortControllerAbort(ac, reason);
+      } else if (!controller.#signalAborted) {
+        // Signaling abort a second time is a no-op, as for the signal.
+        controller.#signalAborted = true;
+        controller.#signalAbortReason = reason;
+      }
     };
 
     // Drops the queue, rejecting any queued flush requests with `reason`:
@@ -1017,15 +1002,12 @@ class WritableStreamDefaultController<
       controller: WritableStreamDefaultController<W>,
       reason: unknown
     ) => {
-      const queue = controller.#queue;
-      controller.#queue = new RingBuffer();
       controller.#queueTotalSize = 0;
-      for (let i = 0; i < queue.length; i++) {
-        const entry = queue.get(i) as QueuedWrite<W>;
+      controller.#queue.drain((entry) => {
         if (entry.value === kFlushMarker) {
           (entry.flushRequest as PromiseWithResolversType<void>).reject(reason);
         }
-      }
+      });
     };
 
     // detachWritableStream's controller half: nothing reaches the sink
@@ -1047,11 +1029,7 @@ class WritableStreamDefaultController<
     // returns, so a write made from inside sink.abort() still consults
     // size() (WritableStreamDefaultWriterWrite step 4) before it rejects.
     controllerAbortSteps = (controller, reason) => {
-      const abortAlgorithm = controller.#abortAlgorithm;
-      const result =
-        abortAlgorithm === undefined
-          ? PromiseResolve()
-          : abortAlgorithm(reason);
+      const result = controller.#callAbort(reason);
       controller.#clearAlgorithms();
       return result;
     };
@@ -1065,15 +1043,19 @@ class WritableStreamDefaultController<
     // The flush extension (C++ bridge only; see kFlushMarker). Positional
     // semantics, mirroring the legacy controller's Flush write-event: the
     // returned promise settles once every write queued AHEAD of the marker
-    // has completed. Writes enqueued after the flush do not delay it.
+    // has completed and the sink's flush hook, if any, has finished waiting.
+    // Writes enqueued after the flush do not delay it.
     controllerFlush = <W>(
       controller: WritableStreamDefaultController<W>
     ): Promise<void> => {
       // An empty queue means nothing is in flight either: a write stays at
       // the queue head until it settles, and the caller
       // (writableStreamFlush) has already rejected the queued/in-flight
-      // close cases.
-      if (controller.#queue.length === 0) {
+      // close cases. A flush hook still runs, from the head of the queue.
+      if (
+        controller.#queue.length === 0 &&
+        controller.#flushHook === undefined
+      ) {
         return PromiseResolve();
       }
       const request = PromiseWithResolvers() as PromiseWithResolversType<void>;
@@ -1086,7 +1068,7 @@ class WritableStreamDefaultController<
       return request.promise;
     };
 
-    // WritableStreamDefaultControllerGetChunkSize (spec §5.5.4)
+    // WritableStreamDefaultControllerGetChunkSize (spec section 5.5.4)
     // Runs the strategy size algorithm; if it throws, errors the stream and
     // returns 1 (spec step 3).  Called BEFORE state checks / write-request
     // enqueue per WritableStreamDefaultWriterWrite step 4. The result is
@@ -1106,7 +1088,7 @@ class WritableStreamDefaultController<
       }
     };
 
-    // WritableStreamDefaultControllerWrite (spec §5.5.4)
+    // WritableStreamDefaultControllerWrite (spec section 5.5.4)
     // Enqueues chunk with pre-computed chunkSize (from controllerGetChunkSize),
     // updates backpressure, and advances the queue.
     controllerWrite = <W>(
@@ -1146,6 +1128,7 @@ class WritableStreamDefaultController<
     sizeAlgorithm: (chunk: W) => number,
     highWaterMark: number
   ) {
+    markUncloneable(this);
     assertPrivateSymbol(privateSymbol);
     this.#stream = stream;
 
@@ -1155,16 +1138,13 @@ class WritableStreamDefaultController<
       start: startFn,
       write: writeFn,
     } = sinkDict;
-    const algorithms = makeSinkAlgorithms(
-      underlyingSink,
-      this,
-      writeFn,
-      closeFn,
-      abortFn
-    );
-    this.#writeAlgorithm = algorithms.write;
-    this.#closeAlgorithm = algorithms.close;
-    this.#abortAlgorithm = algorithms.abort;
+    this.#underlyingSink = underlyingSink;
+    this.#writeHook = writeFn;
+    this.#closeHook = closeFn;
+    this.#abortHook = abortFn;
+    if (isNativeUnderlyingSink(underlyingSink)) {
+      this.#flushHook = (underlyingSink as { flush?: Function }).flush;
+    }
 
     // Strategy already extracted by caller (WebIDL conversion order).
     this.#sizeAlgorithm = sizeAlgorithm;
@@ -1180,7 +1160,7 @@ class WritableStreamDefaultController<
     const startResult: unknown =
       startFn === undefined
         ? undefined
-        : uncurryThis(startFn)(underlyingSink, this);
+        : FunctionPrototypeCall(startFn, underlyingSink, this);
     PromisePrototypeThen(
       promiseResolvedWith(startResult),
       () => {
@@ -1196,34 +1176,91 @@ class WritableStreamDefaultController<
 
   get signal(): AbortSignal {
     assertIsWritableStreamDefaultController(this);
-    return AbortControllerSignalGet(this.#abortController);
+    let ac = this.#abortController;
+    if (ac === undefined) {
+      ac = new AbortController();
+      this.#abortController = ac;
+      if (this.#signalAborted) {
+        AbortControllerAbort(ac, this.#signalAbortReason);
+        this.#signalAbortReason = undefined;
+      }
+    }
+    return AbortControllerSignalGet(ac);
   }
 
   error(reason: unknown = undefined): void {
     assertIsWritableStreamDefaultController(this);
-    if (getWritableStreamState(this.#stream) !== 'writable') return;
-    this.#errorStream(reason);
+    this.#errorIfNeeded(reason);
   }
 
   #errorIfNeeded(error: unknown): void {
-    if (getWritableStreamState(this.#stream) === 'writable') {
-      this.#errorStream(error);
-    }
-  }
-
-  #errorStream(error: unknown): void {
+    if (getWritableStreamState(this.#stream) !== 'writable') return;
     // WritableStreamDefaultControllerError: clear algorithms, start erroring.
-    // Note: the queue is NOT cleared here — it is cleared later during
+    // Note: the queue is NOT cleared here - it is cleared later during
     // WritableStreamFinishErroring (via controllerErrorSteps).
     this.#clearAlgorithms();
     writableStreamStartErroring(this.#stream, error);
   }
 
   #clearAlgorithms(): void {
-    this.#writeAlgorithm = undefined;
-    this.#closeAlgorithm = undefined;
-    this.#abortAlgorithm = undefined;
+    this.#underlyingSink = undefined;
+    this.#writeHook = undefined;
+    this.#closeHook = undefined;
+    this.#abortHook = undefined;
+    this.#flushHook = undefined;
     this.#sizeAlgorithm = undefined;
+  }
+
+  // The sink algorithms: each calls its hook, if the sink has one and the
+  // algorithms are not cleared, as a promise, a sync throw becoming a
+  // rejection.
+  #callWrite(chunk: W): Promise<void> {
+    const hook = this.#writeHook;
+    if (hook === undefined) return PromiseResolve();
+    try {
+      return PromiseResolve(
+        FunctionPrototypeCall(hook, this.#underlyingSink, chunk, this)
+      ) as Promise<void>;
+    } catch (e) {
+      return PromiseReject(e);
+    }
+  }
+
+  #callClose(): Promise<void> {
+    const hook = this.#closeHook;
+    if (hook === undefined) return PromiseResolve();
+    try {
+      return PromiseResolve(
+        FunctionPrototypeCall(hook, this.#underlyingSink)
+      ) as Promise<void>;
+    } catch (e) {
+      return PromiseReject(e);
+    }
+  }
+
+  #callAbort(reason: unknown): Promise<void> {
+    const hook = this.#abortHook;
+    if (hook === undefined) return PromiseResolve();
+    try {
+      return PromiseResolve(
+        FunctionPrototypeCall(hook, this.#underlyingSink, reason)
+      ) as Promise<void>;
+    } catch (e) {
+      return PromiseReject(e);
+    }
+  }
+
+  // Unlike the others, returns undefined when there is nothing to wait for,
+  // so that such a flush completes in the same turn.
+  #callFlush(): Promise<void> | undefined {
+    const hook = this.#flushHook;
+    if (hook === undefined) return undefined;
+    try {
+      return FunctionPrototypeCall(hook, this.#underlyingSink) as
+        Promise<void> | undefined;
+    } catch (e) {
+      return PromiseReject(e);
+    }
   }
 
   #advanceQueueIfNeeded(): void {
@@ -1236,6 +1273,7 @@ class WritableStreamDefaultController<
       writableStreamFinishErroringIfNeeded(stream);
       return;
     }
+    if (this.#flushPending) return;
     const head = this.#queue.peek();
     if (head === undefined) return;
     if (head.value === kCloseMarker) {
@@ -1249,9 +1287,42 @@ class WritableStreamDefaultController<
 
   #processFlush(): void {
     // Every write ahead of the marker has completed (queue processing is
-    // strictly serial); the marker itself involves no sink operation.
-    const entry = this.#queue.shift() as QueuedWrite<W>;
-    (entry.flushRequest as PromiseWithResolversType<void>).resolve();
+    // strictly serial).
+    const entry = this.#queue.peek() as QueuedWrite<W>;
+    const request = entry.flushRequest as PromiseWithResolversType<void>;
+    const wait = this.#callFlush();
+    if (wait === undefined) {
+      this.#completeFlush(request.resolve);
+      return;
+    }
+    // The marker stays at the head while the hook waits. An error, abort or
+    // detach meanwhile drops it with the queue, rejecting the request, and
+    // the wait's settlement is then ignored.
+    this.#flushPending = true;
+    PromisePrototypeThen(
+      wait,
+      () => {
+        this.#flushPending = false;
+        if (this.#queue.peek() === entry) {
+          this.#completeFlush(request.resolve);
+        }
+      },
+      (e: unknown) => {
+        this.#flushPending = false;
+        if (this.#queue.peek() === entry) {
+          this.#completeFlush(() => {
+            request.reject(e);
+          });
+        }
+      }
+    );
+  }
+
+  // Dequeues the flush marker at the head and settles its request before
+  // anything queued behind it can reach the sink.
+  #completeFlush(settle: () => void): void {
+    this.#queue.shift();
+    settle();
     // Consecutive markers (or a close queued behind the flush) continue
     // processing in the same turn.
     this.#advanceQueueIfNeeded();
@@ -1266,9 +1337,7 @@ class WritableStreamDefaultController<
     // As in [[AbortSteps]], the algorithms are cleared after the close
     // algorithm returns: a write made from inside sink.close() consults
     // size() before it rejects.
-    const closeAlgorithm = this.#closeAlgorithm;
-    const promise =
-      closeAlgorithm === undefined ? PromiseResolve() : closeAlgorithm();
+    const promise = this.#callClose();
     this.#clearAlgorithms();
     PromisePrototypeThen(
       promise,
@@ -1284,9 +1353,7 @@ class WritableStreamDefaultController<
   #processWrite(chunk: W): void {
     const stream = this.#stream;
     writableStreamMarkFirstWriteRequestInFlight(stream);
-    const writeAlgorithm = this.#writeAlgorithm;
-    const promise =
-      writeAlgorithm === undefined ? PromiseResolve() : writeAlgorithm(chunk);
+    const promise = this.#callWrite(chunk);
     // A detach (detachWritableStream) closes the stream with this write in
     // flight, and has already rejected its request and dropped the queue:
     // the sink's settlement is then ignored. Nothing else closes a stream
@@ -1307,7 +1374,7 @@ class WritableStreamDefaultController<
         if (getWritableStreamState(stream) === 'closed') return;
         // Workerd-internal non-fatal rejection (identity-stream invalid
         // chunks): reject THIS write's request but keep the stream
-        // writable and continue with the queue — the fulfillment
+        // writable and continue with the queue - the fulfillment
         // bookkeeping with the request rejected instead of resolved.
         if (isNonFatalWriteRejection(e)) {
           this.#completeInFlightWrite(() => {
@@ -1346,6 +1413,24 @@ class WritableStreamDefaultController<
 
 // ---------------------------------------------------------------------------
 // WritableStreamDefaultWriter
+
+// A write that fails before it is queued: rejects its promise, or its
+// request.
+function writeFailed(
+  request: WriteRequest | undefined,
+  reason: unknown
+): Promise<void> | undefined {
+  if (request === undefined) return PromiseReject(reason);
+  request.reject(reason);
+  return undefined;
+}
+
+// What a released writer's operations reject or throw with, and what
+// releaseLock() rejects the writer's ready and closed promises with.
+function releasedWriterError(): TypeError {
+  return new TypeError('This writer has been released');
+}
+
 let assertIsWritableStreamDefaultWriter: <W>(
   self: WritableStreamDefaultWriter<W>
 ) => void;
@@ -1354,8 +1439,8 @@ class WritableStreamDefaultWriter<
   W = unknown,
 > implements WritableStreamDefaultWriterType<W> {
   #stream: WritableStream<W> | undefined;
-  #readyPromise!: Promise<void> | PromiseWithResolversType<void>;
-  #closedPromise!: Promise<void> | PromiseWithResolversType<void>;
+  #readyPromise!: PromiseSlot;
+  #closedPromise!: PromiseSlot;
 
   static {
     getWriterStream = (writer) => writer.#stream;
@@ -1367,35 +1452,31 @@ class WritableStreamDefaultWriter<
         throw new TypeError('Illegal invocation');
     };
 
-    getWriterReadyPromiseInternal = (writer) => {
-      const promise = writer.#readyPromise;
-      if (isPromise(promise)) return promise as Promise<void>;
-      return (promise as PromiseWithResolversType<void>).promise;
-    };
+    getWriterReadyPromiseInternal = (writer) =>
+      slotPromise(writer.#readyPromise);
 
-    getWriterClosedPromiseInternal = (writer) => {
-      const promise = writer.#closedPromise;
-      if (isPromise(promise)) return promise as Promise<void>;
-      return (promise as PromiseWithResolversType<void>).promise;
-    };
+    getWriterClosedPromiseInternal = (writer) =>
+      slotPromise(writer.#closedPromise);
 
-    // WritableStreamDefaultWriterWrite (spec §5.3.4)
+    // WritableStreamDefaultWriterWrite (spec section 5.3.4)
     // Step order is critical: size algorithm runs BEFORE state re-checks,
     // because size() can re-entrantly call close()/releaseLock()/error().
     writerWriteInternal = <W>(
       writer: WritableStreamDefaultWriter<W>,
-      chunk: W
+      chunk: W,
+      request?: WriteRequest
     ) => {
       const stream = writer.#stream;
       if (stream === undefined) {
-        return PromiseReject(new TypeError('This writer has been released'));
+        return writeFailed(request, releasedWriterError());
       }
       // The pending-closure gate (see #pendingClosure): checked before the
       // size algorithm runs, so no user code executes for a write against a
       // closing socket. The text matches the legacy internal controller's
       // exactly.
       if (isWritableStreamPendingClosure(stream)) {
-        return PromiseReject(
+        return writeFailed(
+          request,
           new TypeError(
             'This WritableStream belongs to an object that is closing.'
           )
@@ -1403,38 +1484,39 @@ class WritableStreamDefaultWriter<
       }
       const controller = getWritableStreamController(stream);
 
-      // Step 4: GetChunkSize — runs size() which may re-entrantly mutate
+      // Step 4: GetChunkSize - runs size() which may re-entrantly mutate
       // stream state (e.g. writer.close() called from size()).
       const chunkSize =
         controller !== undefined
           ? controllerGetChunkSize(controller, chunk)
           : 1;
 
-      // Step 5: Re-check writer.[[stream]] — size() may have called
+      // Step 5: Re-check writer.[[stream]] - size() may have called
       // releaseLock().
       if (writer.#stream !== stream) {
-        return PromiseReject(new TypeError('This writer has been released'));
+        return writeFailed(request, releasedWriterError());
       }
 
-      // Steps 6–9: State checks (AFTER size ran).
+      // Steps 6-9: State checks (AFTER size ran).
       const state = getWritableStreamState(stream);
       if (state === 'errored') {
-        return PromiseReject(getWritableStreamStoredError(stream));
+        return writeFailed(request, getWritableStreamStoredError(stream));
       }
       if (writableStreamCloseQueuedOrInFlight(stream) || state === 'closed') {
-        return PromiseReject(
+        return writeFailed(
+          request,
           new TypeError('Cannot write to a stream that is closing or closed')
         );
       }
       if (state === 'erroring') {
-        return PromiseReject(getWritableStreamStoredError(stream));
+        return writeFailed(request, getWritableStreamStoredError(stream));
       }
 
       // Step 11: Add write request.
-      const promise = writableStreamAddWriteRequest(stream);
+      const promise = writableStreamAddWriteRequest(stream, request);
 
       // Step 12: ControllerWrite (with pre-computed chunkSize, no size()
-      // call — that already happened in step 4).
+      // call - that already happened in step 4).
       if (controller !== undefined) {
         controllerWrite(controller, chunk, chunkSize);
       }
@@ -1447,7 +1529,7 @@ class WritableStreamDefaultWriter<
     ) => {
       const stream = writer.#stream;
       if (stream === undefined) {
-        return PromiseReject(new TypeError('This writer has been released'));
+        return PromiseReject(releasedWriterError());
       }
       return writableStreamAbort(stream, reason);
     };
@@ -1455,81 +1537,46 @@ class WritableStreamDefaultWriter<
     writerCloseInternal = <W>(writer: WritableStreamDefaultWriter<W>) => {
       const stream = writer.#stream;
       if (stream === undefined) {
-        return PromiseReject(new TypeError('This writer has been released'));
-      }
-      if (writableStreamCloseQueuedOrInFlight(stream)) {
-        return PromiseReject(new TypeError('Stream is already closing'));
+        return PromiseReject(releasedWriterError());
       }
       return writableStreamCloseInternal(stream);
     };
 
-    writerReleaseInternal = <W>(writer: WritableStreamDefaultWriter<W>) => {
+    writerReleaseInternal = <W>(
+      writer: WritableStreamDefaultWriter<W>,
+      releaseError = releasedWriterError()
+    ) => {
       const stream = writer.#stream;
       if (stream === undefined) return;
-      const releaseError = new TypeError('This writer has been released');
       writerEnsureReadyPromiseRejected(writer, releaseError);
       writerEnsureClosedPromiseRejected(writer, releaseError);
       setWritableStreamWriter(stream, undefined);
       writer.#stream = undefined;
     };
 
-    // #readyPromise and #closedPromise hold either a settled Promise or a
-    // still-pending resolvers record, told apart with the native isPromise:
-    // a duck-typed `typeof x.resolve` would read Object.prototype on the
-    // Promise.
     writerResolveReadyPromise = (writer) => {
-      const ready = writer.#readyPromise;
-      if (!isPromise(ready)) {
-        ready.resolve();
-        writer.#readyPromise = ready.promise;
-      }
+      writer.#readyPromise = slotResolved(writer.#readyPromise);
     };
 
     writerResetReadyPromise = (writer) => {
-      const replacement =
-        PromiseWithResolvers() as PromiseWithResolversType<void>;
-      markPromiseHandled(replacement.promise);
-      writer.#readyPromise = replacement;
+      writer.#readyPromise = newHandledPending();
     };
 
     writerEnsureReadyPromiseRejected = (writer, error) => {
-      const ready = writer.#readyPromise;
-      if (!isPromise(ready)) {
-        ready.reject(error);
-        writer.#readyPromise = ready.promise;
-      } else {
-        const replacement =
-          PromiseWithResolvers() as PromiseWithResolversType<void>;
-        markPromiseHandled(replacement.promise);
-        replacement.reject(error);
-        writer.#readyPromise = replacement.promise;
-      }
+      writer.#readyPromise = slotRejected(writer.#readyPromise, error);
     };
 
     writerResolveClosedPromise = (writer) => {
-      const closed = writer.#closedPromise;
-      if (!isPromise(closed)) {
-        closed.resolve();
-        writer.#closedPromise = closed.promise;
-      }
+      writer.#closedPromise = slotResolved(writer.#closedPromise);
     };
 
     writerEnsureClosedPromiseRejected = (writer, error) => {
-      const closed = writer.#closedPromise;
-      if (!isPromise(closed)) {
-        closed.reject(error);
-        writer.#closedPromise = closed.promise;
-      } else {
-        const replacement =
-          PromiseWithResolvers() as PromiseWithResolversType<void>;
-        markPromiseHandled(replacement.promise);
-        replacement.reject(error);
-        writer.#closedPromise = replacement.promise;
-      }
+      writer.#closedPromise = slotRejected(writer.#closedPromise, error);
     };
   }
 
   constructor(stream: WritableStream<W>) {
+    markUncloneable(this);
     if (!isActualObject(stream)) {
       throw new TypeError('stream must be a WritableStream');
     }
@@ -1545,31 +1592,22 @@ class WritableStreamDefaultWriter<
     const state = getWritableStreamState(stream);
     switch (state) {
       case 'writable': {
-        const closed = PromiseWithResolvers() as PromiseWithResolversType<void>;
-        markPromiseHandled(closed.promise);
-        this.#closedPromise = closed;
+        this.#closedPromise = newHandledPending();
         if (
           !writableStreamCloseQueuedOrInFlight(stream) &&
           writableStreamBackpressureOf(stream)
         ) {
-          const ready =
-            PromiseWithResolvers() as PromiseWithResolversType<void>;
-          markPromiseHandled(ready.promise);
-          this.#readyPromise = ready;
+          this.#readyPromise = newHandledPending();
         } else {
           this.#readyPromise = PromiseResolve();
         }
         break;
       }
       case 'erroring': {
-        const storedError = getWritableStreamStoredError(stream);
-        const ready = PromiseWithResolvers() as PromiseWithResolversType<void>;
-        markPromiseHandled(ready.promise);
-        ready.reject(storedError);
-        this.#readyPromise = ready.promise;
-        const closed = PromiseWithResolvers() as PromiseWithResolversType<void>;
-        markPromiseHandled(closed.promise);
-        this.#closedPromise = closed;
+        this.#readyPromise = newHandledRejected(
+          getWritableStreamStoredError(stream)
+        );
+        this.#closedPromise = newHandledPending();
         break;
       }
       case 'closed': {
@@ -1580,14 +1618,8 @@ class WritableStreamDefaultWriter<
       default: {
         // 'errored'
         const storedError = getWritableStreamStoredError(stream);
-        const ready = PromiseWithResolvers() as PromiseWithResolversType<void>;
-        markPromiseHandled(ready.promise);
-        ready.reject(storedError);
-        this.#readyPromise = ready.promise;
-        const closed = PromiseWithResolvers() as PromiseWithResolversType<void>;
-        markPromiseHandled(closed.promise);
-        closed.reject(storedError);
-        this.#closedPromise = closed.promise;
+        this.#readyPromise = newHandledRejected(storedError);
+        this.#closedPromise = newHandledRejected(storedError);
         break;
       }
     }
@@ -1596,9 +1628,7 @@ class WritableStreamDefaultWriter<
   get closed(): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
-      const promise = this.#closedPromise;
-      if (isPromise(promise)) return promise as Promise<void>;
-      return (promise as PromiseWithResolversType<void>).promise;
+      return slotPromise(this.#closedPromise);
     } catch (e) {
       return PromiseReject(e);
     }
@@ -1607,9 +1637,7 @@ class WritableStreamDefaultWriter<
   get ready(): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
-      const promise = this.#readyPromise;
-      if (isPromise(promise)) return promise as Promise<void>;
-      return (promise as PromiseWithResolversType<void>).promise;
+      return slotPromise(this.#readyPromise);
     } catch (e) {
       return PromiseReject(e);
     }
@@ -1619,7 +1647,7 @@ class WritableStreamDefaultWriter<
     assertIsWritableStreamDefaultWriter(this);
     const stream = this.#stream;
     if (stream === undefined) {
-      throw new TypeError('This writer has been released');
+      throw releasedWriterError();
     }
     const state = getWritableStreamState(stream);
     if (state === 'errored' || state === 'erroring') return null;
@@ -1631,11 +1659,7 @@ class WritableStreamDefaultWriter<
   abort(reason: unknown = undefined): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
-      const stream = this.#stream;
-      if (stream === undefined) {
-        throw new TypeError('This writer has been released');
-      }
-      return writableStreamAbort(stream, reason);
+      return writerAbortInternal(this, reason);
     } catch (e) {
       return PromiseReject(e);
     }
@@ -1644,9 +1668,6 @@ class WritableStreamDefaultWriter<
   close(): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
-      if (this.#stream === undefined) {
-        throw new TypeError('This writer has been released');
-      }
       return writerCloseInternal(this);
     } catch (e) {
       return PromiseReject(e);
@@ -1656,7 +1677,7 @@ class WritableStreamDefaultWriter<
   write(chunk: W = undefined as W): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
-      return writerWriteInternal(this, chunk);
+      return writerWriteInternal(this, chunk) as Promise<void>;
     } catch (e) {
       return PromiseReject(e);
     }
@@ -1668,7 +1689,7 @@ class WritableStreamDefaultWriter<
   }
 }
 
-// Spec WritableStreamDefaultWriterCloseWithErrorPropagation — the pipe's
+// Spec WritableStreamDefaultWriterCloseWithErrorPropagation - the pipe's
 // close path: an already-closing/closed destination is success, an errored
 // one propagates its stored error.
 function writerCloseWithErrorPropagation<W>(
@@ -1676,7 +1697,7 @@ function writerCloseWithErrorPropagation<W>(
 ): Promise<void> {
   const stream = getWriterStream(writer);
   if (stream === undefined) {
-    return PromiseReject(new TypeError('This writer has been released'));
+    return PromiseReject(releasedWriterError());
   }
   const state = getWritableStreamState(stream);
   if (writableStreamCloseQueuedOrInFlight(stream) || state === 'closed') {
@@ -1689,15 +1710,15 @@ function writerCloseWithErrorPropagation<W>(
 }
 
 ObjectDefineProperties(WritableStream, {
-  __proto__: null,
-  length: { __proto__: null, value: 0 },
+  __proto__: kNullProtoObject,
+  length: { __proto__: kNullProtoObject, value: 0 },
 });
 ObjectDefineProperties(WritableStreamDefaultController, {
-  __proto__: null,
-  length: { __proto__: null, value: 0 },
+  __proto__: kNullProtoObject,
+  length: { __proto__: kNullProtoObject, value: 0 },
 });
 ObjectDefineProperties(WritableStream.prototype, {
-  __proto__: null,
+  __proto__: kNullProtoObject,
   locked: kEnumerable,
   abort: kEnumerable,
   close: kEnumerable,
@@ -1705,7 +1726,7 @@ ObjectDefineProperties(WritableStream.prototype, {
   [SymbolToStringTag]: toStringTagProperty('WritableStream'),
 });
 ObjectDefineProperties(WritableStreamDefaultWriter.prototype, {
-  __proto__: null,
+  __proto__: kNullProtoObject,
   closed: kEnumerable,
   ready: kEnumerable,
   desiredSize: kEnumerable,
@@ -1716,7 +1737,7 @@ ObjectDefineProperties(WritableStreamDefaultWriter.prototype, {
   [SymbolToStringTag]: toStringTagProperty('WritableStreamDefaultWriter'),
 });
 ObjectDefineProperties(WritableStreamDefaultController.prototype, {
-  __proto__: null,
+  __proto__: kNullProtoObject,
   signal: kEnumerable,
   error: kEnumerable,
   [SymbolToStringTag]: toStringTagProperty('WritableStreamDefaultController'),
@@ -1730,10 +1751,10 @@ ObjectDefineProperties(WritableStreamDefaultController.prototype, {
 // WritableStreamInternalController::isClosedOrClosing(): closed, or a close
 // is queued / in flight. Deliberate deltas from the legacy heuristic, both
 // confined to the flag-guarded TS path:
-//   - errored / erroring answer false (both C++ controllers agree);
-//   - a PENDING FLUSH does not count (the legacy internal controller's
+//  - errored / erroring answer false (both C++ controllers agree);
+//  - a PENDING FLUSH does not count (the legacy internal controller's
 //     queue.back().isCloseOrFlush() quirk treats it as "closing");
-//   - #pendingClosure does not enter the query (matches C++, where the
+//  - #pendingClosure does not enter the query (matches C++, where the
 //     pending-closure flag is separate state).
 function isWritableStreamClosedOrClosing<W>(
   stream: WritableStream<W>
@@ -1768,8 +1789,9 @@ function writableStreamClose<W>(stream: WritableStream<W>): Promise<void> {
 //   closed or closing -> reject TypeError "This WritableStream has been
 //     closed." (exact text);
 //   errored / erroring -> reject with the stored error;
-//   otherwise resolve once every write queued at call time has completed,
-//   rejecting if the stream errors first.
+//   otherwise resolve once every write queued at call time has completed
+//   and, for a native sink, the Durable Object output gate has opened (see
+//   kFlushMarker), rejecting if the stream errors or is aborted first.
 // Delta from legacy (flag-guarded): no "currently being piped to" rejection
 // -- the TS pipe holds an ordinary writer lock rather than a queue-level
 // pipe event, so a mid-pipe forceFlush simply parks behind the pipe's
@@ -1857,7 +1879,7 @@ const cppExports = ObjectFreeze({
   // The RPC-transfer writer operations (JsWritableStream::serialize's
   // TsWriterSink): acquisition and per-operation dispatch go through these
   // internal algorithms rather than the public prototype methods, which are
-  // user-patchable — a replaced getWriter/write/close/abort must not be able
+  // user-patchable - a replaced getWriter/write/close/abort must not be able
   // to intercept or fake a stream's RPC transfer. Acquisition has the public
   // getWriter's exact semantics (the locked TypeError comes from the same
   // constructor path).
@@ -1869,7 +1891,7 @@ const cppExports = ObjectFreeze({
   writableStreamWriterWrite: <W>(
     writer: WritableStreamDefaultWriter<W>,
     chunk: W
-  ): Promise<void> => writerWriteInternal(writer, chunk),
+  ): Promise<void> => writerWriteInternal(writer, chunk) as Promise<void>,
   writableStreamWriterClose: <W>(
     writer: WritableStreamDefaultWriter<W>
   ): Promise<void> => writerCloseInternal(writer),
@@ -1886,7 +1908,7 @@ module.exports = {
   // Internal operations consumed by the pipe implementation in readable.ts.
   // Unreachable from user code: the bootstrap require() is not exposed, and
   // streams.ts deliberately does not re-export this.
-  // Sink-side symbols for the pipe dispatch in readable.ts.
+  // Private-slot label for the pipe dispatch in readable.ts.
   kExtractNativeSink,
   internalsForPipe: {
     isWritableStream,
@@ -1896,11 +1918,23 @@ module.exports = {
     ): WritableStreamDefaultWriter<W> {
       return new WritableStreamDefaultWriter<W>(stream);
     },
-    writerWrite: <W>(writer: WritableStreamDefaultWriter<W>, chunk: W) =>
-      writerWriteInternal(writer, chunk),
+    // A pipe's write: settles `request`, synchronously from the writable's
+    // steps, rather than a promise. A request may serve every write.
+    writerWriteWithRequest: <W>(
+      writer: WritableStreamDefaultWriter<W>,
+      chunk: W,
+      request: WriteRequest
+    ): void => {
+      writerWriteInternal(writer, chunk, request);
+    },
     writerCloseWithErrorPropagation,
-    writerRelease: <W>(writer: WritableStreamDefaultWriter<W>) =>
-      writerReleaseInternal(writer),
+    writerRelease: <W>(
+      writer: WritableStreamDefaultWriter<W>,
+      releaseError?: TypeError
+    ) => writerReleaseInternal(writer, releaseError),
+    // The writer holding the stream's lock, if any.
+    getWriter: <W>(stream: WritableStream<W>) =>
+      getWritableStreamWriter(stream),
     writableStreamAbort: <W>(stream: WritableStream<W>, reason: unknown) =>
       writableStreamAbort(stream, reason),
     getState: <W>(stream: WritableStream<W>) => getWritableStreamState(stream),
@@ -1943,15 +1977,28 @@ module.exports = {
     // sink step) rather than rejected by the state checks. The writer
     // machinery runs the strategy size() callback BEFORE those checks, so
     // sinks that snapshot chunks in size() (identity, compression) consult
-    // this to skip copying for doomed writes — the FIFO stays aligned
+    // this to skip copying for doomed writes - the FIFO stays aligned
     // because everything between size() and the checks is synchronous, so
     // the answer cannot change before the machinery re-asks.
     willAcceptWrite: <W>(stream: WritableStream<W>): boolean =>
       getWritableStreamState(stream) === 'writable' &&
       !writableStreamCloseQueuedOrInFlight(stream),
+    // Whether a writer.write() issued NOW, if accepted, reaches the sink's
+    // write() before it returns: the sink has started, and nothing is in
+    // flight or queued ahead of it. Like willAcceptWrite, for size()
+    // callbacks; the answer cannot change before the write is enqueued.
+    sinkTakesWriteNow: <W>(stream: WritableStream<W>): boolean => {
+      const controller = getWritableStreamController(stream);
+      return (
+        controller !== undefined &&
+        controllerStartedOf(controller) &&
+        controllerQueueIsEmpty(controller) &&
+        !writableStreamHasOperationMarkedInFlight(stream)
+      );
+    },
     // Wraps a sink write() rejection so it rejects only ITS write request,
     // leaving the stream writable (the identity streams' invalid-chunk
-    // contract — see NonFatalWriteRejection). The sink throws (or rejects
+    // contract - see NonFatalWriteRejection). The sink throws (or rejects
     // with) the wrapper; the write request rejects with `error`.
     nonFatalWriteRejection: (error: unknown): NonFatalWriteRejection =>
       new NonFatalWriteRejection(error),

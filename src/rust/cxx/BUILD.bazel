@@ -1,5 +1,6 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_proc_macro")
 load("//:build/wd_cc_library.bzl", "wd_cc_library")
+load("//:build/wd_rust_proc_macro.bzl", "PROC_MACRO_TARGET_COMPATIBLE_WITH")
 load("//:build/wd_rust_test.bzl", "wd_rust_test")
 
 # The crates derived from upstream cxx (the runtime, the bridge parser and generators, and their
@@ -20,13 +21,9 @@ rust_library(
     proc_macro_deps = [
         ":cxxbridge-macro",
     ],
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     visibility = ["//visibility:public"],
     deps = [
-        "@crates_vendor//:foldhash",
+        "@crates_vendor//foldhash",
     ],
 )
 
@@ -47,14 +44,10 @@ rust_library(
     srcs = glob(["syntax/*.rs"]),
     crate_root = "syntax/mod.rs",
     edition = "2024",
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
-        "@crates_vendor//:proc-macro2",
-        "@crates_vendor//:quote",
-        "@crates_vendor//:syn",
+        "@crates_vendor//proc-macro2",
+        "@crates_vendor//quote",
+        "@crates_vendor//syn",
     ],
 )
 
@@ -67,16 +60,12 @@ rust_library(
     compile_data = ["include/cxx.h"],
     crate_root = "gen/src/mod.rs",
     edition = "2024",
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
         ":syntax",
-        "@crates_vendor//:codespan-reporting",
-        "@crates_vendor//:proc-macro2",
-        "@crates_vendor//:quote",
-        "@crates_vendor//:syn",
+        "@crates_vendor//codespan-reporting",
+        "@crates_vendor//proc-macro2",
+        "@crates_vendor//quote",
+        "@crates_vendor//syn",
     ],
 )
 
@@ -96,18 +85,11 @@ rust_binary(
     edition = "2024",
     experimental_use_cc_common_link = 1,
     link_deps = ["@@//deps:rust_runtime"],
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
         ":gen",
         ":syntax",
-        "@crates_vendor//:clap",
-        "@crates_vendor//:codespan-reporting",
-        "@crates_vendor//:proc-macro2",
-        "@crates_vendor//:quote",
-        "@crates_vendor//:syn",
+        "@crates_vendor//clap",
+        "@crates_vendor//syn",
     ],
 )
 
@@ -127,6 +109,7 @@ wd_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "@capnp-cpp//src/kj:kj",
+        "@simdutf",
     ],
 )
 
@@ -135,19 +118,14 @@ rust_proc_macro(
     srcs = glob(["macro/src/*.rs"]),
     edition = "2024",
     proc_macro_deps = [
-        "@crates_vendor//:rustversion",
+        "@crates_vendor//rustversion",
     ],
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
-    visibility = ["//src/rust/cxx/tests:__pkg__"],
+    target_compatible_with = PROC_MACRO_TARGET_COMPATIBLE_WITH,
     deps = [
-        ":gen",
         ":syntax",
-        "@crates_vendor//:proc-macro2",
-        "@crates_vendor//:quote",
-        "@crates_vendor//:syn",
+        "@crates_vendor//proc-macro2",
+        "@crates_vendor//quote",
+        "@crates_vendor//syn",
     ],
 )
 
@@ -161,18 +139,10 @@ rust_library(
         "include/cxx.h",
     ],
     edition = "2024",
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
         ":gen",
         ":syntax",
-        "@crates_vendor//:cc",
-        "@crates_vendor//:codespan-reporting",
-        "@crates_vendor//:proc-macro2",
-        "@crates_vendor//:quote",
-        "@crates_vendor//:syn",
+        "@crates_vendor//cc",
     ],
 )
 
@@ -187,18 +157,12 @@ rust_library(
     srcs = glob(["gen/lib/src/*.rs"]),
     compile_data = ["include/cxx.h"],
     edition = "2024",
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     visibility = ["//visibility:public"],
     deps = [
         ":gen",
         ":syntax",
-        "@crates_vendor//:cc",
-        "@crates_vendor//:proc-macro2",
-        "@crates_vendor//:quote",
-        "@crates_vendor//:syn",
+        "@crates_vendor//proc-macro2",
+        "@crates_vendor//syn",
     ],
 )
 

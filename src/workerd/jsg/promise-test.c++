@@ -69,19 +69,21 @@ struct PromiseContext: public jsg::Object, public jsg::ContextGlobal {
   void whenResolved(jsg::Lock& js, jsg::Promise<int> promise) {
     // The returned promise should resolve to undefined.
 
-    uint resolved = 0;
+    // Value-initialized to 0.
+    kj::Pin<uint> resolved;
 
-    auto handle = promise.whenResolved(js).then(js, [&resolved](jsg::Lock&) {
-      resolved++;
+    auto handle = promise.whenResolved(js)
+                      .then(js, [weakResolved = resolved.addWeak()](jsg::Lock&) {
+      KJ_REQUIRE_NONNULL(weakResolved.tryGet(), "test returned before promise resolved")++;
     }).consumeHandle(js);
 
     promise.then(js, [&resolved](jsg::Lock&, int v) {
       KJ_ASSERT(v == 1);
-      resolved++;
+      (*resolved)++;
     });
 
     js.runMicrotasks();
-    KJ_ASSERT(resolved == 2);
+    KJ_ASSERT(*resolved == 2);
 
     {
       KJ_ASSERT(handle->State() == v8::Promise::PromiseState::kFulfilled);
@@ -102,6 +104,16 @@ struct PromiseContext: public jsg::Object, public jsg::ContextGlobal {
     js.resolvedPromise(js.num(1));
   }
 
+  // Resolves promises with C++ values, which V8 sees as opaque wrappers: through a resolver, as
+  // an already resolved promise, and as the result of a C++ continuation.
+  void resolveWithCppValues(jsg::Lock& js) {
+    auto [promise, resolver] = js.newPromiseAndResolver<kj::String>();
+    resolver.resolve(js, kj::str("resolver"));
+    promise.then(js, [](jsg::Lock&, kj::String value) { return kj::mv(value); });
+    js.resolvedPromise(kj::str("resolved"));
+    js.runMicrotasks();
+  }
+
   JSG_RESOURCE_TYPE(PromiseContext) {
     JSG_READONLY_PROTOTYPE_PROPERTY(promise, makePromise);
     JSG_METHOD(resolvePromise);
@@ -116,6 +128,7 @@ struct PromiseContext: public jsg::Object, public jsg::ContextGlobal {
 
     JSG_METHOD(thenable);
     JSG_METHOD(prototypePolution);
+    JSG_METHOD(resolveWithCppValues);
   }
 
   kj::Maybe<Promise<int>::Resolver> resolver;
@@ -211,6 +224,26 @@ KJ_TEST("prototype polution") {
     });
     prototypePolution();
     m;
+  )A",
+      "boolean", "false");
+}
+
+KJ_TEST("a then on Object.prototype isn't called for a promise resolved with a C++ value") {
+  Evaluator<PromiseContext, PromiseIsolate> e(v8System);
+
+  // Resolving a promise with an object looks up its `then`, so the opaque wrapper that carries a
+  // C++ value must not inherit Object.prototype's.
+  e.expectEval(R"A(
+    let called = false;
+    Object.defineProperty(Object.prototype, 'then', {
+      configurable: true,
+      get() {
+        called = true;
+        return undefined;
+      },
+    });
+    resolveWithCppValues();
+    called;
   )A",
       "boolean", "false");
 }

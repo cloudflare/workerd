@@ -170,11 +170,7 @@ void promiseContinuation(const v8::FunctionCallbackInfo<v8::Value>& args) {
     // so it's likely to be caught in debug, and we'd like to avoid the extra overhead in releases.
     DISALLOW_KJ_IO_DESTRUCTORS_SCOPE;
 #endif
-#if V8_MINOR_VERSION >= 6
     auto funcPair = unwrapOpaque<FuncPairType>(isolate, args.DataV2().As<v8::Value>());
-#else
-    auto funcPair = unwrapOpaque<FuncPairType>(isolate, args.Data());
-#endif
 #ifdef KJ_DEBUG
     kj::AllowAsyncDestructorsScope allowAsyncDestructors;
 #endif
@@ -215,11 +211,7 @@ void promiseContinuation(const v8::FunctionCallbackInfo<v8::Value>& args) {
 template <typename FuncPairType, bool isCatch>
 void identityPromiseContinuation(const v8::FunctionCallbackInfo<v8::Value>& args) {
   auto isolate = args.GetIsolate();
-#if V8_MINOR_VERSION >= 6
   dropOpaque<FuncPairType>(isolate, args.DataV2().As<v8::Value>());
-#else
-  dropOpaque<FuncPairType>(isolate, args.Data());
-#endif
   if constexpr (isCatch) {
     isolate->ThrowException(args[0]);
   } else {
@@ -243,17 +235,24 @@ class Promise {
   Promise(decltype(nullptr)): v8Promise(kj::none) {}
   // For use when you're declaring a local variable that will be initialized later.
 
-  void markAsHandled(Lock& js) {
+  JSG_NO_JS void markAsHandled(Lock& js) {
     auto promise = getInner(js);
     promise->MarkAsHandled();
     markedAsHandled = true;
+  }
+
+  // Gives the JavaScript promise this becomes, when it is returned to JavaScript, `dispose` as its
+  // `[Symbol.dispose]()` method. Returning a `jsg::Promise` to JavaScript returns a promise derived
+  // from it, so a method can't set the property itself.
+  void setDispose(Lock& js, v8::Local<v8::Function> dispose) {
+    this->dispose = V8Ref<v8::Function>(js.v8Isolate, dispose);
   }
 
   // Attach a continuation function and error handler to be called when this promise
   // is fulfilled. It is important to remember that then(...) can synchronously throw
   // a JavaScript exception (and jsg::JsExceptionThrown) in certain cases.
   template <typename Func, typename ErrorFunc>
-  PromiseForResult<Func, T, true> then(Lock& js, Func&& func, ErrorFunc&& errorFunc) {
+  JSG_NO_JS PromiseForResult<Func, T, true> then(Lock& js, Func&& func, ErrorFunc&& errorFunc) {
     using Output = ReturnType<Func, T, true>;
     static_assert(kj::isSameType<Output, ReturnType<ErrorFunc, Value, true>>(),
         "functions passed to .then() must return exactly the same type");
@@ -268,7 +267,7 @@ class Promise {
   // It is important to remember that then(...) can synchronously throw
   // a JavaScript exception (and jsg::JsExceptionThrown) in certain cases.
   template <typename Func>
-  PromiseForResult<Func, T, true> then(Lock& js, Func&& func) {
+  JSG_NO_JS PromiseForResult<Func, T, true> then(Lock& js, Func&& func) {
     using Output = ReturnType<Func, T, true>;
 
     // HACK: The error function is never called, so it need not actually be a functor.
@@ -279,7 +278,7 @@ class Promise {
   }
 
   template <typename ErrorFunc>
-  Promise<T> catch_(Lock& js, ErrorFunc&& errorFunc) {
+  JSG_NO_JS Promise<T> catch_(Lock& js, ErrorFunc&& errorFunc) {
     static_assert(kj::isSameType<T, ReturnType<ErrorFunc, Value, true>>(),
         "function passed to .catch_() must return exactly the promise's type");
 
@@ -296,7 +295,7 @@ class Promise {
   // with each call creating a new branch off the original promise. Another key difference
   // with whenResolved() is that the markAsHandled status will propagate to the new Promise<void>
   // returned by whenResolved().
-  Promise<void> whenResolved(Lock& js) {
+  JSG_NO_JS Promise<void> whenResolved(Lock& js) {
     auto promise = Promise<void>(js.v8Isolate, getInner(js));
     if (markedAsHandled) {
       promise.markAsHandled(js);
@@ -367,7 +366,7 @@ class Promise {
       reject(js, exceptionToJs(js.v8Isolate, kj::mv(exception), options));
     }
 
-    Resolver addRef(Lock& js) {
+    JSG_NO_JS Resolver addRef(Lock& js) {
       return {js.v8Isolate, v8Resolver.getHandle(js)};
     }
     void visitForGc(GcVisitor& visitor) {
@@ -385,11 +384,15 @@ class Promise {
 
   void visitForGc(GcVisitor& visitor) {
     visitor.visit(v8Promise);
+    visitor.visit(dispose);
   }
 
   JSG_MEMORY_INFO(Promise) {
     KJ_IF_SOME(promise, v8Promise) {
       tracker.trackField("promise", promise);
+    }
+    KJ_IF_SOME(d, dispose) {
+      tracker.trackField("dispose", d);
     }
   }
 
@@ -411,6 +414,7 @@ class Promise {
  private:
   kj::Maybe<V8Ref<v8::Promise>> v8Promise;
   bool markedAsHandled = false;
+  kj::Maybe<V8Ref<v8::Function>> dispose;
 
   v8::Local<v8::Promise> getInner(Lock& js) {
     return KJ_REQUIRE_NONNULL(v8Promise, "jsg::Promise can only be used once").getHandle(js);
@@ -449,6 +453,19 @@ class Promise {
       v8::FunctionCallback errCallback) {
     return js.withinHandleScope([&] {
       auto context = js.v8Context();
+
+      if (js.isPreparingSnapshot()) {
+        // The continuation functions are API functions whose callbacks are template
+        // instantiations, one pair per continuation type, so the zygote's external reference
+        // table cannot list them up front. A continuation still pending when top-level
+        // evaluation ends (a C++ stream whose pull() returned a pending promise, say) stays
+        // reachable from the context; with its callbacks registered, CreateBlob() serializes
+        // the function and reaches `funcPairHandle`, an opaque wrapper with no snapshot
+        // transfer, which the serializer callback reports and the zygote fails on. Without the
+        // registration V8 aborts the process on the unknown address instead.
+        isolateRegisterExternalReference(js.v8Isolate, reinterpret_cast<intptr_t>(thenCallback));
+        isolateRegisterExternalReference(js.v8Isolate, reinterpret_cast<intptr_t>(errCallback));
+      }
 
       auto funcPairHandle = wrapOpaque(context, kj::mv(funcPair));
 
@@ -528,6 +545,7 @@ Promise<T> Lock::rejectedPromise(kj::Exception&& exception, ExceptionToJsOptions
 template <class Func>
 PromiseForResult<Func, void, false> Lock::evalNow(Func&& func) {
   using Result = RemovePromise<ReturnType<Func, void>>;
+  // NOLINTNEXTLINE(custom-raw-v8-trycatch): only rejects the promise with what it caught.
   v8::TryCatch tryCatch(v8Isolate);
   try {
     if constexpr (isPromise<ReturnType<Func, void>>()) {
@@ -618,6 +636,13 @@ class PromiseWrapper {
     // the object whose method returned the promise will not be destroyed while the promise is
     // still executing.
     auto markedAsHandled = promise.markedAsHandled;
+    if (js.isPreparingSnapshot()) {
+      // A template instantiation per T, which the zygote's external reference table cannot list
+      // up front; see Promise::thenImpl(). The function stays reachable while `promise` is
+      // pending, and `creator` is an ordinary object the serializer transfers or reports.
+      isolateRegisterExternalReference(
+          js.v8Isolate, reinterpret_cast<intptr_t>(&thenWrap<TypeWrapper, T>));
+    }
     auto then = check(v8::Function::New(context, &thenWrap<TypeWrapper, T>, creator.orDefault({}),
         1, v8::ConstructorBehavior::kThrow));
     auto ret = check(promise.consumeHandle(js)->Then(context, then));
@@ -627,6 +652,12 @@ class PromiseWrapper {
     // ought to be marked as handled as well.
     if (markedAsHandled) {
       ret->MarkAsHandled();
+    }
+    // Likewise, the method the C++ code gave the Promise for `[Symbol.dispose]` belongs on the
+    // derived promise.
+    KJ_IF_SOME(dispose, promise.dispose) {
+      check(ret->DefineOwnProperty(context, v8::Symbol::GetDispose(js.v8Isolate),
+          dispose.getHandle(js), v8::PropertyAttribute::DontEnum));
     }
 
     return ret;
@@ -649,6 +680,11 @@ class PromiseWrapper {
         // TODO(perf): We could in theory check if promise->State() is kFulfilled and, in that
         //   case, pull out promise->Result(), unwrap it, and make a new immediate promise.
         //   Similarly in `wrap()`. Not clear if the added complexity is worth it, though.
+        if (js.isPreparingSnapshot()) {
+          // As in wrap() above: reachable from `promise` while it is pending.
+          isolateRegisterExternalReference(
+              js.v8Isolate, reinterpret_cast<intptr_t>(&thenUnwrap<TypeWrapper, T>));
+        }
         auto then = check(v8::Function::New(
             context, &thenUnwrap<TypeWrapper, T>, {}, 1, v8::ConstructorBehavior::kThrow));
         promise = check(promise->Then(context, then));

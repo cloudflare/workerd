@@ -21,7 +21,7 @@ void fillCapnpFieldFromJs(capnp::DynamicStruct::Builder builder,
 capnp::Orphan<capnp::DynamicValue> capnpValueFromJs(
     jsg::Lock& js, capnp::Orphanage orphanage, capnp::Type type, v8::Local<v8::Value> jsValue);
 
-class CapnpServer final: public capnp::DynamicCapability::Server {
+class CapnpServer final: public capnp::DynamicCapability::Server, public kj::PtrTarget {
  public:
   CapnpServer(jsg::Lock& js,
       capnp::InterfaceSchema schema,
@@ -330,11 +330,7 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
 
   static void constructorCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
     jsg::liftKj(args, [&]() {
-#if V8_MINOR_VERSION >= 6
       auto data = args.DataV2().As<v8::Value>();
-#else
-      auto data = args.Data();
-#endif
       KJ_ASSERT(data->IsExternal());
       void* schemaAsPtr = data.As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault);
       capnp::Schema schema;
@@ -367,11 +363,7 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
 
   static void methodCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
     jsg::liftKj(args, [&]() {
-#if V8_MINOR_VERSION >= 6
       auto data = args.DataV2().As<v8::Value>();
-#else
-      auto data = args.Data();
-#endif
       KJ_ASSERT(data->IsExternal());
       auto& method = *reinterpret_cast<capnp::InterfaceSchema::Method*>(
           data.As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));

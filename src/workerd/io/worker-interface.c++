@@ -4,7 +4,9 @@
 
 #include "worker-interface.h"
 
-#include <workerd/util/http-util.h>
+#include <workerd/rust/worker/bridge.h>
+#include <workerd/rust/worker/failure.rs.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/stream-utils.h>
 
 #include <kj/debug.h>
@@ -98,7 +100,7 @@ class PromisedWorkerInterface final: public WorkerInterface {
         // particular, as it needs to resolve the RPC client to the correct error.
         auto exception = kj::getCaughtExceptionAsKj();
         event->failed(exception);
-        kj::throwFatalException(kj::mv(exception));
+        kj::throwException(kj::mv(exception));
       }
       co_return co_await KJ_ASSERT_NONNULL(worker)->customEvent(kj::mv(event));
     }
@@ -196,7 +198,7 @@ class RevocableWebSocket final: public kj::WebSocket {
   kj::WebSocket& getInner() {
     KJ_SWITCH_ONEOF(ws) {
       KJ_CASE_ONEOF(e, kj::Exception) {
-        kj::throwFatalException(e.clone());
+        kj::throwException(e.clone());
       }
       KJ_CASE_ONEOF(ws, kj::Own<kj::WebSocket>) {
         return *ws.get();
@@ -210,13 +212,33 @@ class RevocableWebSocket final: public kj::WebSocket {
   kj::Canceler canceler;
 };
 
+// The revocation promise shared by everything a RevocableWebSocketWorkerInterface opens. When
+// built from a factory, the promise is only created once something needs it.
+class RevokePromiseSource {
+ public:
+  explicit RevokePromiseSource(kj::Promise<void> revokeProm): state(revokeProm.fork()) {}
+  explicit RevokePromiseSource(kj::Function<kj::Promise<void>()> makeRevokeProm)
+      : state(kj::mv(makeRevokeProm)) {}
+
+  kj::Promise<void> addBranch() {
+    KJ_IF_SOME(makeRevokeProm, state.tryGet<kj::Function<kj::Promise<void>()>>()) {
+      auto forked = makeRevokeProm().fork();
+      state = kj::mv(forked);
+    }
+    return state.get<kj::ForkedPromise<void>>().addBranch();
+  }
+
+ private:
+  kj::OneOf<kj::Function<kj::Promise<void>()>, kj::ForkedPromise<void>> state;
+};
+
 // A HttpResponse that can revoke long-running websocket connections started as part of the
 // response. Ordinary HTTP requests are not revoked.
 class RevocableWebSocketHttpResponse final: public kj::HttpService::Response {
  public:
-  RevocableWebSocketHttpResponse(kj::HttpService::Response& inner, kj::Promise<void> revokeProm)
+  RevocableWebSocketHttpResponse(kj::HttpService::Response& inner, RevokePromiseSource& revokeProm)
       : inner(inner),
-        revokeProm(revokeProm.fork()) {}
+        revokeProm(revokeProm) {}
 
   kj::Own<kj::AsyncOutputStream> send(uint statusCode,
       kj::StringPtr statusText,
@@ -231,14 +253,14 @@ class RevocableWebSocketHttpResponse final: public kj::HttpService::Response {
 
  private:
   kj::HttpService::Response& inner;
-  kj::ForkedPromise<void> revokeProm;
+  RevokePromiseSource& revokeProm;
 };
 
 // A WorkerInterface that cancels WebSockets when revokeProm is rejected.
 // Currently only supports cancelling for upgrades.
 class RevocableWebSocketWorkerInterface final: public WorkerInterface {
  public:
-  RevocableWebSocketWorkerInterface(WorkerInterface& worker, kj::Promise<void> revokeProm);
+  RevocableWebSocketWorkerInterface(WorkerInterface& worker, RevokePromiseSource revokeProm);
   kj::Promise<void> request(kj::HttpMethod method,
       kj::StringPtr url,
       const kj::HttpHeaders& headers,
@@ -252,11 +274,12 @@ class RevocableWebSocketWorkerInterface final: public WorkerInterface {
   kj::Promise<void> prewarm(kj::StringPtr url) override;
   kj::Promise<ScheduledResult> runScheduled(kj::Date scheduledTime, kj::StringPtr cron) override;
   kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override;
+  kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) override;
   kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override;
 
  private:
   WorkerInterface& worker;
-  kj::ForkedPromise<void> revokeProm;
+  RevokePromiseSource revokeProm;
 };
 
 kj::Promise<void> RevocableWebSocketWorkerInterface::request(kj::HttpMethod method,
@@ -264,7 +287,7 @@ kj::Promise<void> RevocableWebSocketWorkerInterface::request(kj::HttpMethod meth
     const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody,
     kj::HttpService::Response& response) {
-  auto wrappedResponse = kj::heap<RevocableWebSocketHttpResponse>(response, revokeProm.addBranch());
+  auto wrappedResponse = kj::heap<RevocableWebSocketHttpResponse>(response, revokeProm);
   return worker.request(method, url, headers, requestBody, *wrappedResponse)
       .attach(kj::mv(wrappedResponse));
 }
@@ -278,11 +301,13 @@ kj::Promise<void> RevocableWebSocketWorkerInterface::connect(kj::StringPtr host,
   // disconnect long-running connections, e.g. on a code update for a Durable Object, and that
   // applies equally to TCP sockets.
   auto wrappedConnection = newNeuterableIoStream(connection);
-  auto* wrappedConnectionPtr = wrappedConnection.get();
   auto revokeTask =
       revokeProm.addBranch()
-          .catch_([&connection, wrappedConnectionPtr](kj::Exception&& e) -> kj::Promise<void> {
-    wrappedConnectionPtr->neuter(e.clone());
+          .catch_([&connection, weakWrappedConnection = wrappedConnection.downgrade()](
+                      kj::Exception&& e) -> kj::Promise<void> {
+    KJ_REQUIRE_NONNULL(
+        weakWrappedConnection.tryGet(), "connection wrapper destroyed before revocation")
+        .neuter(e.clone());
     connection.abortWrite(kj::mv(e));
     connection.abortRead();
     return kj::READY_NOW;
@@ -293,9 +318,9 @@ kj::Promise<void> RevocableWebSocketWorkerInterface::connect(kj::StringPtr host,
 }
 
 RevocableWebSocketWorkerInterface::RevocableWebSocketWorkerInterface(
-    WorkerInterface& worker, kj::Promise<void> revokeProm)
+    WorkerInterface& worker, RevokePromiseSource revokeProm)
     : worker(worker),
-      revokeProm(revokeProm.fork()) {}
+      revokeProm(kj::mv(revokeProm)) {}
 
 kj::Promise<void> RevocableWebSocketWorkerInterface::prewarm(kj::StringPtr url) {
   return worker.prewarm(url);
@@ -311,6 +336,11 @@ kj::Promise<WorkerInterface::AlarmResult> RevocableWebSocketWorkerInterface::run
   return worker.runAlarm(scheduledTime, retryCount);
 }
 
+kj::Promise<kj::Maybe<kj::Date>> RevocableWebSocketWorkerInterface::abandonAlarm(
+    kj::Date scheduledTime) {
+  return worker.abandonAlarm(scheduledTime);
+}
+
 kj::Promise<WorkerInterface::CustomEvent::Result> RevocableWebSocketWorkerInterface::customEvent(
     kj::Own<CustomEvent> event) {
   return worker.customEvent(kj::mv(event));
@@ -320,7 +350,15 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RevocableWebSocketWorkerInterf
 
 kj::Own<WorkerInterface> newRevocableWebSocketWorkerInterface(
     kj::Own<WorkerInterface> worker, kj::Promise<void> revokeProm) {
-  return kj::heap<RevocableWebSocketWorkerInterface>(*worker, kj::mv(revokeProm))
+  return kj::heap<RevocableWebSocketWorkerInterface>(
+      *worker, RevokePromiseSource(kj::mv(revokeProm)))
+      .attach(kj::mv(worker));
+}
+
+kj::Own<WorkerInterface> newRevocableWebSocketWorkerInterface(
+    kj::Own<WorkerInterface> worker, kj::Function<kj::Promise<void>()> makeRevokeProm) {
+  return kj::heap<RevocableWebSocketWorkerInterface>(
+      *worker, RevokePromiseSource(kj::mv(makeRevokeProm)))
       .attach(kj::mv(worker));
 }
 
@@ -337,7 +375,7 @@ class ErrorWorkerInterface final: public WorkerInterface {
       const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody,
       Response& response) override {
-    kj::throwFatalException(kj::mv(exception));
+    kj::throwException(kj::mv(exception));
   }
 
   kj::Promise<void> connect(kj::StringPtr host,
@@ -345,7 +383,7 @@ class ErrorWorkerInterface final: public WorkerInterface {
       kj::AsyncIoStream& connection,
       ConnectResponse& response,
       kj::HttpConnectSettings settings) override {
-    kj::throwFatalException(kj::mv(exception));
+    kj::throwException(kj::mv(exception));
   }
 
   kj::Promise<void> prewarm(kj::StringPtr url) override {
@@ -354,16 +392,20 @@ class ErrorWorkerInterface final: public WorkerInterface {
   }
 
   kj::Promise<ScheduledResult> runScheduled(kj::Date scheduledTime, kj::StringPtr cron) override {
-    kj::throwFatalException(kj::mv(exception));
+    kj::throwException(kj::mv(exception));
   }
 
   kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override {
-    kj::throwFatalException(kj::mv(exception));
+    kj::throwException(kj::mv(exception));
+  }
+
+  kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) override {
+    kj::throwException(kj::mv(exception));
   }
 
   kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
     event->failed(exception);
-    kj::throwFatalException(kj::mv(exception));
+    kj::throwException(kj::mv(exception));
   }
 
  private:
@@ -373,6 +415,9 @@ class ErrorWorkerInterface final: public WorkerInterface {
 }  // namespace
 
 kj::Own<WorkerInterface> WorkerInterface::fromException(kj::Exception&& e) {
+  if (util::Autogate::isEnabled(util::AutogateKey::RUST_FAILURE_WORKER_INTERFACE)) {
+    return kj::from<kj_rs::Rust>(rust::worker::new_failure_worker(kj::mv(e)));
+  }
   return kj::heap<ErrorWorkerInterface>(kj::mv(e));
 }
 
@@ -392,7 +437,10 @@ kj::Promise<void> RpcWorkerInterface::request(kj::HttpMethod method,
     const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody,
     Response& response) {
-  auto inner = httpOverCapnpFactory.capnpToKj(dispatcher.getHttpServiceRequest().send().getHttp());
+  // The HttpService is used for this one request and then dropped, so the call that fetches it
+  // is sent for pipelining only: the dispatcher need not send its result back.
+  auto inner = httpOverCapnpFactory.capnpToKj(
+      dispatcher.getHttpServiceRequest().sendForPipeline().getHttp());
   auto promise = inner->request(method, url, headers, requestBody, response);
   return promise.attach(kj::mv(inner));
 }
@@ -402,7 +450,8 @@ kj::Promise<void> RpcWorkerInterface::connect(kj::StringPtr host,
     kj::AsyncIoStream& connection,
     ConnectResponse& tunnel,
     kj::HttpConnectSettings settings) {
-  auto inner = httpOverCapnpFactory.capnpToKj(dispatcher.getHttpServiceRequest().send().getHttp());
+  auto inner = httpOverCapnpFactory.capnpToKj(
+      dispatcher.getHttpServiceRequest().sendForPipeline().getHttp());
   auto promise = inner->connect(host, headers, connection, tunnel, kj::mv(settings));
   return promise.attach(kj::mv(inner));
 }

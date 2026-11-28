@@ -18,10 +18,13 @@
 #include <workerd/jsg/exception.h>
 #include <workerd/jsg/url.h>
 #include <workerd/util/autogate.h>
+#include <workerd/util/strings.h>
 #include <workerd/util/uncaught-exception-source.h>
 
 #include <capnp/compat/byte-stream.h>
 #include <kj/async-queue.h>
+
+#include <cerrno>
 
 namespace workerd::api {
 
@@ -106,6 +109,116 @@ class TransferredSocketStream final: public kj::AsyncIoStream {
   kj::Own<kj::AsyncInputStream> input;
   // Nulled by shutdownWrite(), which moves the stream out to drive a clean async end().
   kj::Maybe<kj::Own<capnp::ExplicitEndOutputStream>> output;
+};
+
+// Forwards to the connection, recording the errno name of the first recognized read and write
+// failure so that node:net can report it the way Node.js does.
+class ErrnoRecordingStream final: public kj::AsyncIoStream {
+ public:
+  ErrnoRecordingStream(kj::Rc<kj::AsyncIoStream> inner, kj::Rc<SocketStreamErrnos> errnos)
+      : inner(kj::mv(inner)),
+        errnos(kj::mv(errnos)) {}
+
+  kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
+    return inner->tryRead(buffer, minBytes, maxBytes)
+        .catch_([errnos = errnos.addRef()](kj::Exception&& e) mutable -> kj::Promise<size_t> {
+      record(errnos->read, e);
+      return kj::mv(e);
+    });
+  }
+  kj::Maybe<size_t> tryReadSync(kj::ArrayPtr<kj::byte> buffer, size_t minBytes) override {
+    try {
+      return inner->tryReadSync(buffer, minBytes);
+    } catch (...) {
+      auto e = kj::getCaughtExceptionAsKj();
+      record(errnos->read, e);
+      kj::throwFatalException(kj::mv(e));
+    }
+  }
+  kj::Maybe<uint64_t> tryGetLength() override {
+    return inner->tryGetLength();
+  }
+  kj::Promise<uint64_t> pumpTo(kj::AsyncOutputStream& output, uint64_t amount) override {
+    return inner->pumpTo(output, amount);
+  }
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
+    return recordWrite(inner->write(buffer));
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override {
+    return recordWrite(inner->write(pieces));
+  }
+  bool tryWriteSync(kj::ArrayPtr<const kj::byte> buffer) override {
+    try {
+      return inner->tryWriteSync(buffer);
+    } catch (...) {
+      auto e = kj::getCaughtExceptionAsKj();
+      record(errnos->write, e);
+      kj::throwFatalException(kj::mv(e));
+    }
+  }
+  bool tryWriteSync(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override {
+    try {
+      return inner->tryWriteSync(pieces);
+    } catch (...) {
+      auto e = kj::getCaughtExceptionAsKj();
+      record(errnos->write, e);
+      kj::throwFatalException(kj::mv(e));
+    }
+  }
+  kj::Maybe<kj::Promise<uint64_t>> tryPumpFrom(
+      kj::AsyncInputStream& input, uint64_t amount) override {
+    return inner->tryPumpFrom(input, amount);
+  }
+  kj::Promise<void> whenWriteDisconnected() override {
+    return inner->whenWriteDisconnected();
+  }
+  void abortWrite(kj::Exception&& exception) override {
+    inner->abortWrite(kj::mv(exception));
+  }
+
+  void shutdownWrite() override {
+    inner->shutdownWrite();
+  }
+  void abortRead() override {
+    inner->abortRead();
+  }
+  void getsockopt(int level, int option, void* value, uint* length) override {
+    inner->getsockopt(level, option, value, length);
+  }
+  void setsockopt(int level, int option, const void* value, uint length) override {
+    inner->setsockopt(level, option, value, length);
+  }
+  void getsockname(struct sockaddr* addr, uint* length) override {
+    inner->getsockname(addr, length);
+  }
+  void getpeername(struct sockaddr* addr, uint* length) override {
+    inner->getpeername(addr, length);
+  }
+  kj::Maybe<int> getFd() const override {
+    return inner->getFd();
+  }
+  kj::Maybe<void*> getWin32Handle() const override {
+    return inner->getWin32Handle();
+  }
+
+ private:
+  kj::Rc<kj::AsyncIoStream> inner;
+  kj::Rc<SocketStreamErrnos> errnos;
+
+  static void record(kj::Maybe<kj::StringPtr>& slot, const kj::Exception& e) {
+    if (slot == kj::none) {
+      slot = connectErrnoName(e);
+    }
+  }
+
+  kj::Promise<void> recordWrite(kj::Promise<void> promise) {
+    return promise.catch_(
+        [errnos = errnos.addRef()](kj::Exception&& e) mutable -> kj::Promise<void> {
+      record(errnos->write, e);
+      return kj::mv(e);
+    });
+  }
 };
 
 // This function performs some basic length and characters checks, it does not guarantee that
@@ -503,6 +616,117 @@ kj::Promise<void> pumpDatagramsToRpc(
   }
 }
 
+// Joins up the two ends of a startTls() upgrade on a tunnel where neither end can perform a TLS
+// handshake because the tunnel is one of our internal transports. See
+// setupInternalTlsRendezvous(), which is the only thing that creates one of these.
+class TlsRendezvous {
+ public:
+  enum class Side {
+    // The socket held by the worker that opened the tunnel by calling connect().
+    PEER,
+    // The socket handed to the connect() handler on the receiving end of that call.
+    HANDLER,
+  };
+
+  // One side's participation in the rendezvous, shaped the way kj::TlsStarterCallback wants it.
+  // Calling it is that side's startTls(); destroying it without having called it reports that the
+  // side is gone and no upgrade is coming.
+  class Claim {
+   public:
+    Claim(kj::Rc<TlsRendezvous> rendezvous, Side side)
+        : rendezvous(kj::mv(rendezvous)),
+          side(side) {}
+    KJ_DISALLOW_COPY(Claim);
+    Claim(Claim&& other) = default;
+    Claim& operator=(Claim&& other) = default;
+    ~Claim() noexcept(false) {
+      // A moved-from Claim holds a null Own and no longer speaks for its side.
+      if (rendezvous.get() != nullptr) {
+        rendezvous->abandon(side);
+      }
+    }
+
+    kj::Promise<void> operator()(kj::StringPtr expectedServerHostname) {
+      // There is no handshake here to point at a hostname: the certificate check that the name
+      // exists for belongs to whatever real connection lies beyond the worker at either end.
+      return rendezvous->upgrade(side);
+    }
+
+   private:
+    kj::Rc<TlsRendezvous> rendezvous;
+    Side side;
+  };
+
+  // Records that `side` called startTls(). The result resolves once the other side has called it
+  // too, and rejects if the other side is abandoned first.
+  kj::Promise<void> upgrade(Side side) {
+    halfFor(side).arrived->fulfill();
+    return halfFor(otherSide(side)).arrivedPromise.addBranch();
+  }
+
+  // Records that `side`'s socket went away without ever calling startTls(), so that the other side
+  // stops waiting for it. Harmless if that side already upgraded, since fulfillers ignore a second
+  // resolution.
+  void abandon(Side side) {
+    halfFor(side).arrived->reject(KJ_EXCEPTION(
+        DISCONNECTED, "jsg.Error: The peer disconnected before agreeing to start TLS."));
+  }
+
+ private:
+  struct Half {
+    kj::Own<kj::PromiseFulfiller<void>> arrived;
+    kj::ForkedPromise<void> arrivedPromise;
+  };
+
+  Half peer = makeHalf();
+  Half handler = makeHalf();
+
+  static Half makeHalf() {
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    return Half{.arrived = kj::mv(paf.fulfiller), .arrivedPromise = kj::mv(paf.promise).fork()};
+  }
+
+  static Side otherSide(Side side) {
+    return side == Side::PEER ? Side::HANDLER : Side::PEER;
+  }
+
+  Half& halfFor(Side side) {
+    return side == Side::PEER ? peer : handler;
+  }
+};
+
+// Behaves like Promise.all([first, second]): resolves once both have resolved, and rejects with
+// the first rejection as soon as it happens, without waiting for the other promise to settle.
+jsg::Promise<void> whenBothResolved(
+    jsg::Lock& js, jsg::Promise<void> first, jsg::Promise<void> second) {
+  struct Countdown {
+    uint pending = 2;
+  };
+  auto countdown = kj::rc<Countdown>();
+  auto paf = js.newPromiseAndResolver<void>();
+
+  auto settle = [&](jsg::Promise<void>& promise) {
+    promise.then(js,
+        JSG_VISITABLE_LAMBDA((resolver = paf.resolver.addRef(js), countdown = countdown.addRef()),
+            (resolver),
+            (jsg::Lock& js) {
+              if (--countdown->pending == 0) {
+              resolver.resolve(js);
+              }
+            }),
+        JSG_VISITABLE_LAMBDA(
+            (resolver = paf.resolver.addRef(js)), (resolver), (jsg::Lock& js, jsg::Value error) {
+              // Rejecting an already-settled promise is a no-op, so only the first rejection
+              // counts.
+              resolver.reject(js, error.getHandle(js));
+            }));
+  };
+  settle(first);
+  settle(second);
+
+  return kj::mv(paf.promise);
+}
+
 }  // namespace
 
 // Forward declarations
@@ -530,8 +754,11 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
   closedPrPair.promise.markAsHandled(js);
 
   kj::Rc<kj::AsyncIoStream> refcountedConnection(kj::mv(connection));
+  auto streamErrnos = kj::rc<SocketStreamErrnos>();
   // Initialize the readable/writable streams with the readable/writable sides of an AsyncIoStream.
-  auto sysStreams = newSystemMultiStream(refcountedConnection.addRef(), ioContext);
+  auto sysStreams = newSystemMultiStream(
+      kj::rc<ErrnoRecordingStream>(refcountedConnection.addRef(), streamErrnos.addRef()),
+      ioContext);
   auto readable = JsReadableStream::create(js, ioContext, kj::mv(sysStreams.readable));
   auto allowHalfOpen = getAllowHalfOpen(options);
   kj::Maybe<jsg::Promise<void>> eofPromise;
@@ -551,6 +778,7 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
       kj::mv(watchForDisconnectTask), kj::mv(options), kj::mv(tlsStarter), secureTransport,
       protocol, kj::mv(domain), isDefaultFetchPort, kj::mv(openedPrPair));
 
+  result->setStreamErrnos(kj::mv(streamErrnos));
   result->wireClosedToDisconnect(js, kj::mv(disconnected));
   KJ_IF_SOME(p, eofPromise) {
     result->handleReadableEof(js, kj::mv(p));
@@ -624,13 +852,14 @@ kj::Promise<WorkerInterface::CustomEvent::Result> UdpConnectCustomEvent::run(
 
   auto outcome = EventOutcome::OK;
   KJ_TRY {
-    co_await context.run([this, entrypointName, versionInfo = kj::mv(versionInfo),
-                             props = kj::mv(props), isDynamicDispatch](
-                             Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
+    co_await context.run(
+        [this, entrypointName, clientAddress = kj::mv(incomingRequest->clientAddress),
+            versionInfo = kj::mv(versionInfo), props = kj::mv(props), isDynamicDispatch](
+            Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
       jsg::AsyncContextFrame::StorageScope traceScope = context.makeAsyncTraceScope(lock);
       jsg::AsyncContextFrame::StorageScope userTraceScope = context.makeUserAsyncTraceScope(lock);
 
-      return lock.getGlobalScope().connectUdp(kj::mv(host), channel, lock,
+      return lock.getGlobalScope().connectUdp(kj::mv(host), kj::mv(clientAddress), channel, lock,
           lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
               context.getActor(), isDynamicDispatch));
     });
@@ -694,6 +923,20 @@ tracing::EventInfo UdpConnectCustomEvent::getEventInfo() const {
   return tracing::ConnectEventInfo();
 }
 
+kj::Rc<kj::TlsStarterCallback> setupInternalTlsRendezvous(kj::TlsStarterCallback& peerStarter) {
+  auto rendezvous = kj::rc<TlsRendezvous>();
+
+  kj::Function<kj::Promise<void>(kj::StringPtr)> peerClaim =
+      TlsRendezvous::Claim(rendezvous.addRef(), TlsRendezvous::Side::PEER);
+  peerStarter = kj::mv(peerClaim);
+
+  kj::Function<kj::Promise<void>(kj::StringPtr)> handlerClaim =
+      TlsRendezvous::Claim(kj::mv(rendezvous), TlsRendezvous::Side::HANDLER);
+  auto handlerStarter = kj::heap<kj::TlsStarterCallback>();
+  *handlerStarter = kj::mv(handlerClaim);
+  return handlerStarter;
+}
+
 jsg::Ref<Socket> connectImpl(jsg::Lock& js,
     kj::Maybe<jsg::Ref<Fetcher>> fetcher,
     AnySocketAddress address,
@@ -710,6 +953,8 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
   // matches the mapped spelling.
   kj::Maybe<kj::String> mappedOverrideKey;
 
+  // node:net reports every TypeError below whose message starts with "Specified address" as
+  // ENOTFOUND, so such a message must only mean that the address can't be used.
   KJ_SWITCH_ONEOF(address) {
     KJ_CASE_ONEOF(str, kj::String) {
       // We need just the hostname part of the address, i.e. we want to strip out the port.
@@ -782,8 +1027,17 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
     secureTransport = parseSecureTransport(opts);
     httpConnectSettings.useTls = secureTransport == SecureTransportKind::ON;
   }
-  kj::Own<kj::TlsStarterCallback> tlsStarter = kj::heap<kj::TlsStarterCallback>();
-  httpConnectSettings.tlsStarter = tlsStarter;
+  // Whoever serves the CONNECT can fill the slot in for as long as its call is pending. The
+  // connection owns that call, so the connection keeps the slot alive along with the Socket: a
+  // request can end, taking its Socket with it, while the connection is still in use, by a
+  // response body for instance.
+  auto tlsStarter = kj::rc<kj::TlsStarterCallback>();
+  if (secureTransport == SecureTransportKind::STARTTLS) {
+    // Offer the slot only on a socket that can actually act on it: startTls() insists on
+    // 'starttls'. Whoever serves the CONNECT reads the slot's presence as a promise that this
+    // socket is prepared to upgrade, and may wait to be told that it has.
+    httpConnectSettings.tlsStarter = *tlsStarter;
+  }
 
   KJ_IF_SOME(promise, ioContext.waitForOutputLocksIfNecessary()) {
     // Wrap the real WorkerInterface in a promised interface that defers connect
@@ -794,9 +1048,9 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
 
   auto httpClient = asHttpClient(kj::mv(client));
   auto request = httpClient->connect(addressStr, *headers, httpConnectSettings);
-  request.connection = request.connection.attach(kj::mv(httpClient));
+  request.connection = request.connection.attach(kj::mv(httpClient), tlsStarter.addRef());
   auto result = setupSocket(js, kj::mv(request.connection), kj::mv(addressStr),
-      kj::none /* localAddress */, kj::mv(options), kj::mv(tlsStarter), secureTransport,
+      kj::none /* localAddress */, kj::mv(options), tlsStarter.toOwn(), secureTransport,
       SocketProtocol::TCP, kj::mv(domain), isDefaultFetchPort, kj::none /* maybeOpenedPrPair */);
   // `handleProxyStatus` needs an initialized refcount to use `JSG_THIS`, hence it cannot be
   // called in Socket's constructor. Also it's only necessary when creating a Socket as a result of
@@ -811,6 +1065,9 @@ jsg::Promise<void> Socket::close(jsg::Lock& js) {
   }
 
   isClosing = true;
+  KJ_IF_SOME(a, acceptance) {
+    a->fail("The connect() handler's socket closed before it accepted the connection."_kj);
+  }
   writable.setPendingClosure(js);
   readable.setPendingClosure(js);
 
@@ -852,11 +1109,80 @@ jsg::Promise<void> Socket::close(jsg::Lock& js) {
   });
 }
 
+void ConnectAcceptance::accept() {
+  KJ_IF_SOME(failed, state.tryGet<Failed>()) {
+    JSG_FAIL_REQUIRE(Error, failed.reason);
+  }
+  KJ_IF_SOME(pending, state.tryGet<Pending>()) {
+    // Settle the state before answering, so that nothing the answer sets off can answer again.
+    auto& response = pending.response;
+    state = Accepted{};
+    response.accept(200, "OK", headers);
+    accepted.signal();
+  }
+}
+
+void ConnectAcceptance::setFailed(kj::StringPtr reason) {
+  state = Failed{kj::str(reason)};
+  accepted.reject(JSG_KJ_EXCEPTION(DISCONNECTED, Error, reason));
+}
+
+void ConnectAcceptance::fail(kj::StringPtr reason) {
+  KJ_IF_SOME(pending, state.tryGet<Pending>()) {
+    auto& response = pending.response;
+    setFailed(reason);
+    // The peer learns only that the connection failed: Socket::handleProxyStatus() reports every
+    // unsuccessful status the same way.
+    response.reject(502, "Bad Gateway", headers, static_cast<uint64_t>(0));
+  }
+}
+
+bool ConnectAcceptance::abandon(kj::StringPtr reason) {
+  if (isPending()) {
+    setFailed(reason);
+    return true;
+  }
+  return false;
+}
+
+void Socket::setAcceptance(IoOwn<ConnectAcceptance> pendingAcceptance) {
+  acceptance = kj::mv(pendingAcceptance);
+}
+
+void Socket::accept() {
+  auto& a = JSG_REQUIRE_NONNULL(acceptance, TypeError,
+      "accept() can only be called on the socket passed to a connect() handler whose peer "
+      "requested secureTransport 'on'.");
+  a->accept();
+}
+
+jsg::Promise<void> Socket::proxyTo(
+    jsg::Lock& js, jsg::Ref<Socket> sock, jsg::Optional<PipeToOptions> options) {
+  jsg::Optional<PipeToOptions> optionsCopy = kj::none;
+  KJ_IF_SOME(o, options) {
+    optionsCopy = PipeToOptions{
+      .preventAbort = o.preventAbort,
+      .preventCancel = o.preventCancel,
+      .preventClose = o.preventClose,
+      .signal = kj::none,
+    };
+    KJ_IF_SOME(s, o.signal) {
+      KJ_ASSERT_NONNULL(optionsCopy).signal = s.addRef();
+    }
+  }
+  auto fromThem = sock->readable.pipeTo(js, writable, kj::mv(options).orDefault({}));
+  auto toThem = readable.pipeTo(js, sock->writable, kj::mv(optionsCopy).orDefault({}));
+  return whenBothResolved(js, kj::mv(fromThem), kj::mv(toThem));
+}
+
 jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOptions) {
   JSG_REQUIRE(
       secureTransport != SecureTransportKind::ON, TypeError, "Cannot startTls on a TLS socket.");
   JSG_REQUIRE(connectionData != kj::none, TypeError,
       "The connection was closed before startTls could be started.");
+  // TODO(cleanup): Error message is misleading when startTls() is used in the connect handler as
+  // its socket is passed in and no starttls option can be set there - provide more descriptive
+  // error message.
   auto invalidOptKindMsg =
       "The `secureTransport` socket option must be set to 'starttls' for startTls to be used.";
   JSG_REQUIRE(secureTransport == SecureTransportKind::STARTTLS, TypeError, invalidOptKindMsg);
@@ -901,8 +1227,7 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
               (self, openedResolver), (jsg::Lock & js) mutable {
                 auto& context = IoContext::current();
 
-                self->writable.detach(js);
-                self->readable.detach(js, IgnoreDisturbed::YES);
+                self->detachStreams(js);
 
                 // We should set this before closedResolver.resolve() in order to give the user
                 // the option to check if the closed promise is resolved due to upgrade or not.
@@ -982,10 +1307,169 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
       protocol, kj::mv(domain), isDefaultFetchPort, kj::mv(openedPrPair));
 }
 
+namespace {
+
+kj::Maybe<kj::StringPtr> proxyErrorTypeErrno(kj::ArrayPtr<const char> type) {
+  if (type == "connection_refused"_kj.asArray()) return "ECONNREFUSED"_kj;
+  if (type == "connection_timeout"_kj.asArray()) return "ETIMEDOUT"_kj;
+  if (type == "dns_error"_kj.asArray() || type == "dns_timeout"_kj.asArray()) {
+    return "ENOTFOUND"_kj;
+  }
+  if (type == "destination_unavailable"_kj.asArray() ||
+      type == "destination_ip_unroutable"_kj.asArray()) {
+    return "EHOSTUNREACH"_kj;
+  }
+  return kj::none;
+}
+
+kj::Maybe<kj::StringPtr> proxyStatusErrno(kj::StringPtr proxyStatus) {
+  // Proxy-Status is a structured-field list of proxies, each with parameters, e.g.
+  // `Cloudflare-Proxy;error=connection_refused`. Only a top-level `error` parameter counts, so
+  // quoted strings (such as a `details` value) are skipped rather than searched.
+  size_t start = 0;
+  bool quoted = false;
+  for (size_t i = 0; i <= proxyStatus.size(); i++) {
+    if (i < proxyStatus.size()) {
+      char c = proxyStatus[i];
+      if (quoted) {
+        if (c == '\\') {
+          i++;
+        } else if (c == '"') {
+          quoted = false;
+        }
+        continue;
+      }
+      if (c == '"') {
+        quoted = true;
+        continue;
+      }
+      if (c != ';' && c != ',') continue;
+    }
+    auto item = proxyStatus.slice(start, i);
+    start = i + 1;
+    while (item.size() > 0 && (item.front() == ' ' || item.front() == '\t')) {
+      item = item.slice(1);
+    }
+    while (item.size() > 0 && (item.back() == ' ' || item.back() == '\t')) {
+      item = item.first(item.size() - 1);
+    }
+    if (!item.startsWith("error="_kj.asArray())) continue;
+    auto value = item.slice("error="_kj.size());
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+      value = value.slice(1, value.size() - 1);
+    }
+    return proxyErrorTypeErrno(value);
+  }
+  return kj::none;
+}
+
+}  // namespace
+
+namespace {
+
+// The errno name for an OS error code of the platform this process runs on, which is the one
+// that produced the failure.
+kj::Maybe<kj::StringPtr> osErrorErrnoName(int code) {
+#if _WIN32
+  switch (code) {
+    case 10061:  // WSAECONNREFUSED
+      return "ECONNREFUSED"_kj;
+    case 10054:  // WSAECONNRESET
+      return "ECONNRESET"_kj;
+    case 10060:  // WSAETIMEDOUT
+      return "ETIMEDOUT"_kj;
+    case 10065:  // WSAEHOSTUNREACH
+      return "EHOSTUNREACH"_kj;
+    case 10051:  // WSAENETUNREACH
+      return "ENETUNREACH"_kj;
+    case 11001:  // WSAHOST_NOT_FOUND
+    case 11004:  // WSANO_DATA
+      return "ENOTFOUND"_kj;
+    case 11002:  // WSATRY_AGAIN
+      return "EAI_AGAIN"_kj;
+  }
+#else
+  switch (code) {
+    case ECONNREFUSED:
+      return "ECONNREFUSED"_kj;
+    case ECONNRESET:
+      return "ECONNRESET"_kj;
+    case EPIPE:
+      return "EPIPE"_kj;
+    case ETIMEDOUT:
+      return "ETIMEDOUT"_kj;
+    case EHOSTUNREACH:
+      return "EHOSTUNREACH"_kj;
+    case ENETUNREACH:
+      return "ENETUNREACH"_kj;
+  }
+#endif
+  return kj::none;
+}
+
+}  // namespace
+
+kj::Maybe<kj::StringPtr> connectErrnoName(const kj::Exception& exception) {
+  auto description = exception.getDescription();
+  // A failure raised through Rust's std::io::Error ends in "(os error N)" with the platform's
+  // error code, which is classified by number. Otherwise the description carries the
+  // strerror()/gai_strerror() text, from KJ ("connect(): ...", "DNS lookup failed.") or from
+  // Rust's resolver ("failed to lookup address information: ...").
+  KJ_IF_SOME(pos, description.find("(os error "_kj)) {
+    auto digits = description.slice(pos + "(os error "_kj.size());
+    size_t i = 0;
+    while (i < digits.size() && digits[i] >= '0' && digits[i] <= '9') {
+      i++;
+    }
+    if (i > 0 && i < digits.size() && digits[i] == ')') {
+      KJ_IF_SOME(code, kj::str(digits.first(i)).tryParseAs<int>()) {
+        KJ_IF_SOME(name, osErrorErrnoName(code)) return name;
+      }
+    }
+  }
+  if (description.contains("Connection refused"_kj)) return "ECONNREFUSED"_kj;
+  if (description.contains("Connection reset by peer"_kj)) return "ECONNRESET"_kj;
+  if (description.contains("Broken pipe"_kj)) return "EPIPE"_kj;
+  // Linux and macOS spellings of strerror(ETIMEDOUT).
+  if (description.contains("Connection timed out"_kj) ||
+      description.contains("Operation timed out"_kj)) {
+    return "ETIMEDOUT"_kj;
+  }
+  if (description.contains("No route to host"_kj)) return "EHOSTUNREACH"_kj;
+  if (description.contains("Network is unreachable"_kj)) return "ENETUNREACH"_kj;
+  if (description.contains("DNS lookup failed"_kj) || description.contains("getaddrinfo"_kj) ||
+      description.contains("failed to lookup address information"_kj)) {
+    // gai_strerror(EAI_AGAIN) on glibc and musl respectively.
+    if (description.contains("Temporary failure in name resolution"_kj) ||
+        description.contains("Try again"_kj)) {
+      return "EAI_AGAIN"_kj;
+    }
+    return "ENOTFOUND"_kj;
+  }
+  return kj::none;
+}
+
+kj::Maybe<kj::StringPtr> connectErrnoName(const kj::HttpHeaders& responseHeaders) {
+  kj::Maybe<kj::StringPtr> result;
+  responseHeaders.forEach([&](kj::StringPtr name, kj::StringPtr value) {
+    if (result == kj::none && strcaseeq(name, "proxy-status"_kj)) {
+      result = proxyStatusErrno(value);
+    }
+  });
+  return result;
+}
+
 void Socket::handleProxyStatus(
     jsg::Lock& js, kj::Promise<kj::HttpClient::ConnectRequest::Status> status) {
   auto& context = IoContext::current();
-  auto errorHandler = [](kj::Exception&& e) {
+  using Status = kj::HttpClient::ConnectRequest::Status;
+  // A rejected status becomes a synthetic 500; only the errno name of its cause is kept.
+  struct Outcome {
+    Status status;
+    kj::Maybe<kj::StringPtr> errnoName;
+  };
+  auto outcome = status.then(
+      [](Status&& status) { return Outcome{kj::mv(status), kj::none}; }, [](kj::Exception&& e) {
     // Let's not log errors when we have a disconnected exception.
     // If we don't filter this out, whenever connect() fails, we'll
     // have noisy errors even though the user catches the error on JS side.
@@ -993,10 +1477,10 @@ void Socket::handleProxyStatus(
         e.getDetail(jsg::EXCEPTION_IS_USER_ERROR) == kj::none) {
       LOG_ERROR_PERIODICALLY("Socket proxy disconnected abruptly", e);
     }
-    return kj::HttpClient::ConnectRequest::Status(500, nullptr, kj::Own<kj::HttpHeaders>());
-  };
-  auto func = [self = JSG_THIS](
-                  jsg::Lock& js, kj::HttpClient::ConnectRequest::Status&& status) mutable -> void {
+    return Outcome{Status(500, nullptr, kj::Own<kj::HttpHeaders>()), connectErrnoName(e)};
+  });
+  auto func = [self = JSG_THIS](jsg::Lock& js, Outcome&& outcome) mutable -> void {
+    auto& status = outcome.status;
     if (status.statusCode < 200 || status.statusCode >= 300) {
       // If the status indicates an unsuccessful connection we need to reject the `closeFulfiller`
       // with an exception. This will reject the socket's `closed` promise.
@@ -1019,6 +1503,10 @@ void Socket::handleProxyStatus(
             "attempt to use connectionStringOverride failed to trigger connectOverride",
             self->remoteAddress, status.statusCode, status.statusText);
       }
+      self->connectErrno = outcome.errnoName;
+      if (self->connectErrno == kj::none && status.headers.get() != nullptr) {
+        self->connectErrno = connectErrnoName(*status.headers);
+      }
       self->handleProxyError(js, JSG_KJ_EXCEPTION(FAILED, Error, msg));
     } else {
       // For outbound sockets we have no useful local address to expose. Inbound sockets (produced
@@ -1032,7 +1520,7 @@ void Socket::handleProxyStatus(
     }
   };
   IoContext::AwaitIoOperation traceOperation(context, "socket_connect"_kj);
-  auto result = context.awaitIo(js, status.catch_(kj::mv(errorHandler)), kj::mv(func));
+  auto result = context.awaitIo(js, kj::mv(outcome), kj::mv(func));
   result.markAsHandled(js);
 }
 
@@ -1048,10 +1536,11 @@ void Socket::handleProxyStatus(jsg::Lock& js, kj::Promise<kj::Maybe<kj::Exceptio
         e.getDetail(jsg::EXCEPTION_IS_USER_ERROR) == kj::none) {
       LOG_ERROR_PERIODICALLY("Socket proxy disconnected abruptly", e);
     }
-    return KJ_EXCEPTION(FAILED, "connectResult raised an error");
+    return kj::mv(e);
   };
   auto func = [self = JSG_THIS](jsg::Lock& js, kj::Maybe<kj::Exception> result) mutable -> void {
-    if (result != kj::none) {
+    KJ_IF_SOME(e, result) {
+      self->connectErrno = connectErrnoName(e);
       self->handleProxyError(js, JSG_KJ_EXCEPTION(FAILED, Error, "connection attempt failed"));
     } else {
       // For outbound sockets we have no useful local address to expose. Inbound sockets (produced
@@ -1182,6 +1671,12 @@ void Socket::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
     case OpenedState::OPENED:
       break;
   }
+  // Only the handler that received the connection can answer its peer.
+  KJ_IF_SOME(a, acceptance) {
+    JSG_REQUIRE(!a->isPending(), DOMDataCloneError,
+        "A Socket can only be serialized after its connection has been accepted. Call "
+        "`socket.accept()` before transferring the socket over RPC.");
+  }
 
   // Serialize the socket metadata, referencing the stream externals
   // The call to write is synchronous, so capturing this is safe.
@@ -1216,23 +1711,11 @@ jsg::Ref<Socket> Socket::deserialize(jsg::Lock& js,
   JSG_REQUIRE(
       externalHandler != nullptr, DOMDataCloneError, "Socket can only be deserialized from RPC.");
 
-  KJ_IF_SOME(prebuilt, externalHandler->claimPrebuiltSocket()) {
-    // Hydrated before the graph read; unwrapping reads internal fields only, so no JS
-    // executes here (forbidden under the deserializer's no-JS scope).
-    return KJ_ASSERT_NONNULL(socketHandler.tryUnwrap(js, prebuilt.getHandle(js)),
-        "hydrated socket slot did not hold a Socket");
-  }
-
-  // Not hydrated: only reachable for legacy-streams isolates (the
-  // typescript_implemented_streams flag requires the hydration gate; see
-  // RpcDeserializerExternalHandler::prepare()), for which this in-place construction is
-  // scope-safe. The explicit sequencing matters -- the externals must be consumed in
-  // Socket::serialize()'s order.
-  auto socketExternal = externalHandler->read();
-  auto readableExternal = externalHandler->read();
-  auto writableExternal = externalHandler->read();
-  return hydrateRpcSocket(
-      js, IoContext::current(), socketExternal, readableExternal, writableExternal);
+  // Hydrated before the graph read; unwrapping reads internal fields only, so no JS executes
+  // here (forbidden under the deserializer's no-JS scope).
+  auto prebuilt = externalHandler->claimPrebuiltSocket();
+  return KJ_ASSERT_NONNULL(socketHandler.tryUnwrap(js, prebuilt.getHandle(js)),
+      "hydrated socket slot did not hold a Socket");
 }
 
 jsg::Ref<Socket> hydrateRpcSocket(jsg::Lock& js,
@@ -1408,6 +1891,35 @@ jsg::Optional<kj::StringPtr> SocketsModule::getCallerDnsOverride(
   return ioContext.getCurrentLock().getGlobalScope().getDnsOverride(hostname);
 }
 
+jsg::Optional<kj::StringPtr> SocketsModule::getConnectFailureCode(
+    jsg::Lock& js, jsg::Ref<Socket> socket) {
+  return socket->getConnectErrno();
+}
+
+namespace {
+kj::Maybe<jsg::Ref<Socket>> tryUnwrapSocket(jsg::Lock& js, jsg::JsValue value) {
+  KJ_IF_SOME(object, value.tryCast<jsg::JsObject>()) {
+    return object.tryUnwrapAs<Socket>(js);
+  }
+  return kj::none;
+}
+}  // namespace
+
+jsg::Optional<kj::StringPtr> SocketsModule::getReadFailureCode(jsg::Lock& js, jsg::JsValue socket) {
+  KJ_IF_SOME(s, tryUnwrapSocket(js, socket)) {
+    return s->getReadErrno();
+  }
+  return kj::none;
+}
+
+jsg::Optional<kj::StringPtr> SocketsModule::getWriteFailureCode(
+    jsg::Lock& js, jsg::JsValue socket) {
+  KJ_IF_SOME(s, tryUnwrapSocket(js, socket)) {
+    return s->getWriteErrno();
+  }
+  return kj::none;
+}
+
 kj::Array<SocketsModule::InboundListener> SocketsModule::getInboundListeners(jsg::Lock& js) {
   auto listeners = Worker::Api::current().getInboundListeners();
   return KJ_MAP(l, listeners) {
@@ -1419,6 +1931,18 @@ kj::Array<SocketsModule::InboundListener> SocketsModule::getInboundListeners(jsg
   };
 }
 
+void Socket::detachStreams(jsg::Lock& js) {
+  writable.detach(js);
+
+  // Detaching leaves this socket's readable neutralized, which is all we want: nothing reads the
+  // detached copy. Cancel it rather than just dropping it. Under the TypeScript streams
+  // implementation the copy is a JavaScript object, and until it is garbage-collected its native
+  // source would hold a reference to the connection, so the connection would stay open after its
+  // new owner closes it. Canceling the source only abandons this socket's own reads; it does not
+  // touch the connection.
+  readable.detach(js, IgnoreDisturbed::YES).forceCancel(js, kj::none).markAsHandled(js);
+}
+
 kj::Own<kj::AsyncIoStream> Socket::takeConnectionStream(jsg::Lock& js) {
   // Set this so that if `close` is called after this, that no closure steps are taken and instead
   // the `close` is a no-op.
@@ -1426,8 +1950,7 @@ kj::Own<kj::AsyncIoStream> Socket::takeConnectionStream(jsg::Lock& js) {
 
   // We do not care if the socket was disturbed, we require the user to ensure the socket is not
   // being used.
-  writable.detach(js);
-  readable.detach(js, IgnoreDisturbed::YES);
+  detachStreams(js);
 
   // Move the stream out of the socket, to ensure the stream is properly destroyed when the
   // caller is done with it.
@@ -1509,6 +2032,10 @@ class StreamWorkerInterface final: public WorkerInterface {
 
   kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override {
     KJ_UNIMPLEMENTED("runAlarm() not supported on StreamWorkerInterface");
+  }
+
+  kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) override {
+    KJ_UNIMPLEMENTED("abandonAlarm() not supported on StreamWorkerInterface");
   }
 
   kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
@@ -1595,7 +2122,7 @@ class NeuterableDatagramChannelImpl final: public NeuterableDatagramChannel {
         return *channel;
       }
       KJ_CASE_ONEOF(exception, kj::Exception) {
-        kj::throwFatalException(exception.clone());
+        kj::throwException(exception.clone());
       }
     }
     KJ_UNREACHABLE;

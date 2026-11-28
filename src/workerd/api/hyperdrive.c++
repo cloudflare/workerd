@@ -7,7 +7,9 @@
 #include "sockets.h"
 
 #include <workerd/api/global-scope.h>
+#include <workerd/io/worker-interface.h>
 #include <workerd/util/entropy.h>
+#include <workerd/util/weak-refs.h>
 
 #include <kj/compat/http.h>
 #include <kj/encoding.h>
@@ -30,16 +32,20 @@ jsg::Ref<Socket> Hyperdrive::connect(jsg::Lock& js) {
   auto connPromise = connectToDb();
 
   auto paf = kj::newPromiseAndFulfiller<kj::Maybe<kj::Exception>>();
-  auto conn =
-      kj::newPromisedStream(connPromise
-                                .then([&f = *paf.fulfiller](kj::Own<kj::AsyncIoStream> stream) {
-    f.fulfill(kj::none);
+  using Fulfiller = kj::PromiseFulfiller<kj::Maybe<kj::Exception>>;
+  auto holder = kj::heap<WeakOwner<kj::Own<Fulfiller>>>(kj::mv(paf.fulfiller));
+  auto conn = kj::newPromisedStream(
+      connPromise
+          .then([weakHolder = holder->addWeak()](kj::Own<kj::AsyncIoStream> stream) {
+    KJ_REQUIRE_NONNULL(weakHolder.tryGet(), "connect fulfiller destroyed").get()->fulfill(kj::none);
     return kj::mv(stream);
-  }, [&f = *paf.fulfiller](kj::Exception e) {
+  }, [weakHolder = holder->addWeak()](kj::Exception e) {
     KJ_LOG(WARNING, "failed to connect to local database", e);
-    f.fulfill(e.clone());
+    KJ_REQUIRE_NONNULL(weakHolder.tryGet(), "connect fulfiller destroyed")
+        .get()
+        ->fulfill(e.clone());
     return kj::mv(e);
-  }).attach(kj::mv(paf.fulfiller)));
+  }).attach(kj::mv(holder)));
 
   // TODO(someday): Support TLS? It's not at all necessary since we're connecting locally, but
   // some users may want it anyway.
@@ -135,29 +141,34 @@ kj::Promise<kj::Own<kj::AsyncIoStream>> Hyperdrive::connectToDb() {
   kj::HttpHeaderTable headerTable;
   kj::HttpHeaders headers(headerTable);
 
-  auto connectReq = kj::newHttpClient(*service)->connect(
-      kj::str(getHost(), ":", getPort()), headers, kj::HttpConnectSettings{});
+  auto client = asHttpClient(kj::mv(service));
+  auto connectReq =
+      client->connect(kj::str(getHost(), ":", getPort()), headers, kj::HttpConnectSettings{});
 
   auto status = co_await connectReq.status;
 
   if (status.statusCode >= 200 && status.statusCode < 300) {
-    co_return kj::mv(connectReq.connection);
+    co_return kj::mv(connectReq.connection).attach(kj::mv(client));
   }
 
   KJ_IF_SOME(e, status.errorBody) {
     try {
       auto errorBody = co_await e->readAllText();
-      kj::throwFatalException(
+      kj::throwException(
           KJ_EXCEPTION(FAILED, kj::str("unexpected error connecting to database: ", errorBody)));
     } catch (const kj::Exception& e) {
-      kj::throwFatalException(KJ_EXCEPTION(FAILED,
+      kj::throwException(KJ_EXCEPTION(FAILED,
           kj::str("unexpected error connecting to database "
                   "and couldn't read error details: ",
               e)));
     }
   } else {
-    kj::throwFatalException(KJ_EXCEPTION(
+    kj::throwException(KJ_EXCEPTION(
         FAILED, kj::str("unexpected error connecting to database: ", status.statusText)));
   }
 }
+kj::Maybe<kj::Own<jsg::Wrappable>> Hyperdrive::snapshotClone() const {
+  return ownAsWrappable(kj::refcounted<Hyperdrive>(SnapshotCloneTag{}, *this));
+}
+
 }  // namespace workerd::api

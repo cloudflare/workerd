@@ -49,7 +49,7 @@ function relativizeRequest(
   input: RequestInfo | URL,
   init?: RequestInit
 ): Request {
-  if (input instanceof Request) {
+  if (input instanceof realRequest) {
     return new realRequest(
       relativizeRequest(input.url),
       new realRequest(input, init)
@@ -77,21 +77,47 @@ globalThis.fetch = async (
   input: RequestInfo | URL,
   init?: RequestInit
 ): Promise<Response> => {
-  if (typeof input === 'string' && input.endsWith('.json')) {
-    const relativePath = getBindingPath(
-      path.dirname(globalThis.state.testFileName),
-      input
-    );
-    // WPT sometimes uses fetch to load a resource file, we "serve" this from the bindings
-    const exports: unknown = globalThis.state.env[relativePath];
-    if (exports === undefined) {
-      throw new Error(`Unable to load resources file ${input} from bindings`);
+  // Without a wptserve sidecar, .json and .wasm resource files are served from the bindings. With
+  // one, the request goes to the sidecar so the test sees a real fetch() response.
+  if (globalThis.state.env.HTTP_PORT == null && typeof input === 'string') {
+    if (input.endsWith('.json')) {
+      return new Response(JSON.stringify(loadResourceBinding(input)));
     }
-
-    return new Response(JSON.stringify(exports));
+    if (input.endsWith('.wasm')) {
+      return new Response(loadResourceBinding(input) as ArrayBuffer, {
+        headers: { 'Content-Type': 'application/wasm' },
+      });
+    }
   }
   return realFetch(relativizeRequest(input, init));
 };
+
+// workerd's EventSource has no base URL to resolve against, so tests that pass a path such as
+// "resources/message.py" would fail to construct. Resolve it against the test URL first. A URL
+// that doesn't parse is passed through so the constructor still throws its own SyntaxError.
+globalThis.EventSource = class _EventSource extends EventSource {
+  constructor(url: string | URL, init?: EventSourceInit) {
+    super(URL.parse(url, globalThis.state.testUrl)?.href ?? String(url), init);
+    // A test that fails before calling close() would leave the source reconnecting while later
+    // files run, so close every source once its file is done.
+    add_completion_callback(() => {
+      this.close();
+    });
+  }
+};
+
+function loadResourceBinding(input: string): unknown {
+  const relativePath = getBindingPath(
+    path.dirname(globalThis.state.testFileName),
+    input,
+    globalThis.state.wptPath
+  );
+  const exports: unknown = globalThis.state.env[relativePath];
+  if (exports === undefined) {
+    throw new Error(`Unable to load resources file ${input} from bindings`);
+  }
+  return exports;
+}
 
 class _Location {
   get ancestorOrigins(): DOMStringList {

@@ -28,7 +28,7 @@ static void checkForErrorStatus(kj::StringPtr method, const kj::HttpClient::Resp
   if (response.statusCode < 200 || response.statusCode >= 300) {
     // Manually construct exception so that we can incorporate method and status into the text
     // that JavaScript sees.
-    kj::throwFatalException(kj::Exception(kj::Exception::Type::FAILED, __FILE__, __LINE__,
+    kj::throwException(kj::Exception(kj::Exception::Type::FAILED, __FILE__, __LINE__,
         kj::str(JSG_EXCEPTION(Error) ": KV ", method, " failed: ", response.statusCode, ' ',
             response.statusText)));
   }
@@ -432,8 +432,7 @@ jsg::Promise<KvNamespace::GetWithMetadataResult> KvNamespace::getWithMetadataImp
       maybeMeta = kj::str(m);
     }
 
-    auto typeName =
-        type.map([](const kj::String& s) -> kj::StringPtr { return s; }).orDefault("text");
+    auto typeName = kj::Maybe<kj::StringPtr>(type).orDefault("text");
 
     auto& context = IoContext::current();
     auto stream = newSystemStream(response.body.attach(kj::mv(client)),
@@ -669,8 +668,9 @@ jsg::Promise<void> KvNamespace::put(jsg::Lock& js,
         getHttpClient(context, headers, LimitEnforcer::KvOpType::PUT, urlStr, traceContext);
 
     auto promise = context.waitForOutputLocks().then(
-        [&context, client = kj::mv(client), urlStr = kj::mv(urlStr), headers = kj::mv(headers),
-            expectedBodySize, supportedBody = kj::mv(supportedBody)]() mutable {
+        [weakContext = context.getWeakRef(), client = kj::mv(client), urlStr = kj::mv(urlStr),
+            headers = kj::mv(headers), expectedBodySize,
+            supportedBody = kj::mv(supportedBody)]() mutable {
       auto innerReq = client->request(kj::HttpMethod::PUT, urlStr, headers, expectedBodySize);
       auto req = attachToRequest(kj::mv(innerReq), kj::Rc<kj::HttpClient>(kj::mv(client)));
 
@@ -683,6 +683,8 @@ jsg::Promise<void> KvNamespace::put(jsg::Lock& js,
           writePromise = req.body->write(data).attach(kj::mv(data));
         }
         KJ_CASE_ONEOF(stream, JsReadableStream) {
+          auto& context = KJ_REQUIRE_NONNULL(
+              weakContext->tryGet(), "IoContext destroyed before KV put body was written");
           writePromise = context.run(
               [dest = newSystemStream(kj::mv(req.body), StreamEncoding::IDENTITY, context),
                   stream = kj::mv(stream)](jsg::Lock& js) mutable {
@@ -728,7 +730,7 @@ jsg::Promise<void> KvNamespace::delete_(jsg::Lock& js, kj::String name) {
         getHttpClient(context, headers, LimitEnforcer::KvOpType::DELETE, urlStr, traceContext);
 
     auto promise = context.waitForOutputLocks().then(
-        [headers = kj::mv(headers), client = kj::mv(client), urlStr = kj::mv(urlStr)]() mutable {
+        [client = kj::mv(client), urlStr = kj::mv(urlStr), headers = kj::mv(headers)]() mutable {
       return client->request(kj::HttpMethod::DELETE, urlStr, headers, static_cast<uint64_t>(0))
           .response
           .then([](kj::HttpClient::Response&& response) mutable {
@@ -757,6 +759,17 @@ jsg::Ref<JsRpcPromise> KvNamespace::deleteBulk(const v8::FunctionCallbackInfo<v8
   auto method = JSG_REQUIRE_NONNULL(
       fetcher->getRpcMethodInternal(js, kj::str("delete"_kj)), Error, "missing delete method");
   return method->call(args);
+}
+
+kj::Maybe<kj::Own<jsg::Wrappable>> KvNamespace::snapshotClone() const {
+  KJ_IF_SOME(channel, subrequestChannel.tryGet<uint>()) {
+    auto headers = KJ_MAP(header, additionalHeaders) {
+      return AdditionalHeader{.name = kj::str(header.name), .value = kj::str(header.value)};
+    };
+    return ownAsWrappable(
+        kj::refcounted<KvNamespace>(kj::str(bindingName), kj::mv(headers), channel));
+  }
+  return kj::none;
 }
 
 }  // namespace workerd::api

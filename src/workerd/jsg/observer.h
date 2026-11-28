@@ -143,6 +143,13 @@ struct CompilationObserver {
   virtual void onCompileCacheRejected(v8::Isolate* isolate) const {}
   virtual void onCompileCacheGenerated(v8::Isolate* isolate) const {}
   virtual void onCompileCacheGenerationFailed(v8::Isolate* isolate) const {}
+
+  // Called after a bundle module was compiled with compile hints. `hintCount` is the number of
+  // hinted function positions supplied; `eagerFunctionCount` is the number of functions that V8
+  // would otherwise have compiled lazily and instead compiled with the module because they were
+  // hinted.
+  virtual void onCompileHintsConsumed(
+      v8::Isolate* isolate, size_t hintCount, size_t eagerFunctionCount) const {}
 };
 
 struct InternalExceptionObserver {
@@ -156,9 +163,12 @@ struct InternalExceptionObserver {
     kj::Maybe<InternalErrorId> internalErrorId;
   };
 
-  // Called when an internal exception is created (see exceptionToJs).
-  // Used to collect metrics on various internal error conditions.
-  virtual void reportInternalException(const kj::Exception&, Detail detail) {}
+  // Called when an internal exception is created (see exceptionToJs) or described (see
+  // describeAsJsError). Used to collect metrics on various internal error conditions.
+  //
+  // This can be called without the isolate lock, while another thread runs JavaScript in the
+  // isolate, so implementations must be thread-safe.
+  virtual void reportInternalException(const kj::Exception&, Detail detail) const {}
 };
 
 WD_STRONG_BOOL(IsCodeLike);

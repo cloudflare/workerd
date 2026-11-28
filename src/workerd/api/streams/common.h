@@ -107,11 +107,6 @@ struct UnderlyingSource {
   // this default.
   static constexpr int DEFAULT_AUTO_ALLOCATE_CHUNK_SIZE = 4096;
 
-  // We want to increase the default auto allocate chunk size but we need to do
-  // so carefully to avoid introducing memory regressions and causing workers to
-  // hit OOM errors. We'll use an autogate to roll out the new default.
-  static constexpr int DEFAULT_AUTO_ALLOCATE_CHUNK_SIZE_2 = 16 * 1024;
-
   // Per the spec, the type property for the UnderlyingSource should be either
   // undefined, the empty string, or "bytes". When undefined, the empty string is
   // used as the default. When type is the empty string, the stream is considered
@@ -236,6 +231,12 @@ class WritableStreamSink: public kj::PtrTarget {
     return addPtrToThis();
   }
 
+  kj::Weak<WritableStreamSink> addWeak() {
+    return addWeakToThis();
+  }
+
+  // As with kj::AsyncOutputStream, the caller keeps `buffer` / `pieces` alive until the returned
+  // promise resolves.
   virtual kj::Promise<void> write(kj::ArrayPtr<const byte> buffer) KJ_WARN_UNUSED_RESULT = 0;
   virtual kj::Promise<void> write(
       kj::ArrayPtr<const kj::ArrayPtr<const byte>> pieces) KJ_WARN_UNUSED_RESULT = 0;
@@ -380,8 +381,8 @@ kj::Promise<DeferredProxy<void>> pumpOwnedSourceToSink(
 template <typename T>
 kj::Promise<T> rejectWhenWriteDisconnected(WritableStreamSink& sink) {
   return sink.whenWriteDisconnected().then([](kj::Exception&& exception) -> T {
-    kj::throwFatalException(kj::mv(exception));
-  }, [](kj::Exception&& exception) -> T { kj::throwFatalException(kj::mv(exception)); });
+    kj::throwException(kj::mv(exception));
+  }, [](kj::Exception&& exception) -> T { kj::throwException(kj::mv(exception)); });
 }
 
 // A cancellation exception may carry, as this detail, the v8-serialized JavaScript value that the
@@ -783,7 +784,7 @@ class WritableStreamController {
 
     // The ready promise can be replaced whenever backpressure is signaled by the underlying
     // controller.
-    virtual void replaceReadyPromise(jsg::Lock& js, jsg::Promise<void> readyPromise) = 0;
+    JSG_NO_JS virtual void replaceReadyPromise(jsg::Lock& js, jsg::Promise<void> readyPromise) = 0;
   };
 
   // PendingAbort is a GC traced struct. Do not hold it with a kj::Own or
@@ -1097,7 +1098,9 @@ inline kj::Maybe<IoContext::Id> tryGetIoContextId() {
 // lifetime is tied to the IoContext.
 //
 // The `backing` parameter keeps the underlying memory alive for the lifetime of the stream.
-// If not provided, the bytes are copied.
+// If not provided, the bytes are copied. The stream is destroyed on the kj event loop, without
+// the isolate lock, so dropping `backing` there must be safe: a reference counted object it
+// shares with JavaScript-reachable objects needs an atomic count (kj::Arc, not kj::Rc).
 //
 // Reads and pumps run on the kj event loop without the isolate lock, so `bytes` MUST be
 // readable there.  When MPK protects isolate memory, that rules out anything inside the V8
@@ -1110,7 +1113,7 @@ inline kj::Maybe<IoContext::Id> tryGetIoContextId() {
 // or not, but in this case, that may be entirely opaque behind the details of the backing memory
 // as is the case with kj::Array<kj::byte> instances that come from the type wrapper system.
 kj::Own<ReadableStreamSource> newMemorySource(
-    kj::ArrayPtr<const kj::byte> bytes, kj::Maybe<kj::Own<void>> backing = kj::none);
+    kj::ArrayPtr<const kj::byte> bytes, kj::Maybe<kj::Own<const void>> backing = kj::none);
 
 // Wraps a kj::AsyncInputStream returned from a tee() call to ensure that it translates
 // errors into equivalent JS exceptions. Typically this is used when customizing tee() on

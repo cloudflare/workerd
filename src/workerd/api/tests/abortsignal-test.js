@@ -20,12 +20,12 @@ class WrappedAbortSignal extends RpcTarget {
     this.ac = new AbortController();
   }
 
-  forget() {
-    this.ac.signal.skipReleaseForTest();
-  }
-
   getSignal() {
     return this.ac.signal;
+  }
+
+  dropTriggers() {
+    this.ac.signal.dropRpcTriggersForTest();
   }
 }
 
@@ -626,6 +626,73 @@ export const rpcAbortSignalAbort = {
   },
 };
 
+// The receiver of an already-aborted signal derives its abort exception from the reason, which
+// reads properties of the reason, and so can run getters it inherits. It does that once the whole
+// value has been read: while V8 reads a value, no JavaScript can run.
+export const rpcAbortedSignalReasonReachesPrototypeGetters = {
+  async test(ctrl, env, ctx) {
+    let calls = 0;
+    const getter = {
+      get() {
+        calls++;
+        return undefined;
+      },
+      configurable: true,
+    };
+    const nameDescriptor = Object.getOwnPropertyDescriptor(
+      Error.prototype,
+      'name'
+    );
+    const results = [];
+    Object.defineProperty(Object.prototype, 'retryable', getter);
+    Object.defineProperty(Object.prototype, 'overloaded', getter);
+    Object.defineProperty(Error.prototype, 'name', {
+      get() {
+        calls++;
+        return 'Error';
+      },
+      configurable: true,
+    });
+    try {
+      for (const reason of [
+        { code: 1 },
+        new Error('error reason'),
+        new RangeError('range reason'),
+        new DOMException('dom reason', 'AbortError'),
+      ]) {
+        calls = 0;
+        // Read by the receiver, and again, when it is returned, by the sender.
+        const signal = await env.RpcRemoteEnd.echo(AbortSignal.abort(reason));
+        results.push({ signal, calls });
+      }
+    } finally {
+      delete Object.prototype.retryable;
+      delete Object.prototype.overloaded;
+      Object.defineProperty(Error.prototype, 'name', nameDescriptor);
+    }
+
+    const [plain, error, rangeError, domException] = results;
+    for (const { signal } of results) {
+      ok(signal.aborted);
+      throws(
+        () => signal.throwIfAborted(),
+        (e) => e === signal.reason
+      );
+    }
+    deepStrictEqual(plain.signal.reason, { code: 1 });
+    // Serializing a plain object reads none of its prototype's properties, so only the readers
+    // ran the getters.
+    ok(plain.calls > 0);
+    ok(error.signal.reason instanceof Error);
+    strictEqual(error.signal.reason.message, 'error reason');
+    ok(rangeError.signal.reason instanceof RangeError);
+    strictEqual(rangeError.signal.reason.message, 'range reason');
+    ok(domException.signal.reason instanceof DOMException);
+    strictEqual(domException.signal.reason.name, 'AbortError');
+    strictEqual(domException.signal.reason.message, 'dom reason');
+  },
+};
+
 export const rpcAbortControllerSignal = {
   async test(ctrl, env, ctx) {
     const ac = new AbortController();
@@ -1059,44 +1126,29 @@ export const rpcRemoteCanIgnoreSignal = {
   },
 };
 
-export const rpcDestroySignalUnclean = {
+export const rpcDroppedTriggerDoesNotAbort = {
   async test(ctrl, env, ctx) {
     // wrapper is a RPCTarget that just holds an AbortSignal
     const wrapper = await env.RpcRemoteEnd.getWrappedSignal();
 
-    // Get our clone of the signal
+    // Get our clone of the signal, and arm its RPC subscription with a listener
     const signal = await wrapper.getSignal();
+    let abortFired = false;
+    signal.addEventListener('abort', () => {
+      abortFired = true;
+    });
 
-    // Tell the AbortSignal not to send a release message on disposal
-    await wrapper.forget();
+    // Have the original signal drop its trigger capability. The capability is released before
+    // this call returns, so the clone's end of it has been destroyed once the await completes.
+    await wrapper.dropTriggers();
 
-    // Destroy the wrapper
-    wrapper[Symbol.dispose]();
+    // Let the armed subscription observe the dropped trigger
+    await scheduler.wait(0);
 
-    // No release message was sent, our clone will provide a message explaining the other side is
-    // gone.
-    ok(signal.aborted);
-    strictEqual(
-      signal.reason.message,
-      'An AbortSignal received over RPC was implicitly aborted because the connection back to its ' +
-        'trigger was lost.'
-    );
-  },
-};
-
-export const rpcDestroySignalClean = {
-  async test(ctrl, env, ctx) {
-    // wrapper is a RPCTarget that just holds an AbortSignal
-    const wrapper = await env.RpcRemoteEnd.getWrappedSignal();
-
-    // Get our clone of the signal
-    const signal = await wrapper.getSignal();
-
-    // Destroy the wrapper
-    wrapper[Symbol.dispose]();
-
-    // A release message was sent, the signal will remain in an unaborted state
     ok(!signal.aborted);
     strictEqual(signal.reason, undefined);
+    strictEqual(abortFired, false);
+
+    wrapper[Symbol.dispose]();
   },
 };

@@ -13,6 +13,7 @@ import {
   ServiceStub,
 } from 'cloudflare:workers';
 import { connect } from 'cloudflare:sockets';
+import { inspect } from 'node:util';
 
 try {
   waitUntil(null);
@@ -133,13 +134,15 @@ export let nonClass = {
       return new Response(stream);
     } else if (req.url.endsWith('/gzip-body-from-rpc')) {
       let resp = await env.MyService.returnResponse();
-      // Waiting on a timer gives the received body time to finish connecting, so that its length
-      // is known by the time the runtime pumps it into the gzip encoder.
-      await scheduler.wait(0);
       return new Response(resp.body, {
         headers: {
           'Content-Encoding': 'gzip',
         },
+      });
+    } else if (req.url.endsWith('/stream-length')) {
+      return Response.json({
+        length: req.headers.get('Content-Length'),
+        text: await req.text(),
       });
     } else {
       throw new Error('unknown route');
@@ -154,9 +157,14 @@ let globalRpcPromise;
 // Promise initialized by testWaitUntil() and then resolved shortly later, in a waitUntil task.
 let globalWaitUntilPromise;
 
+// How many MyService entrypoints this isolate has constructed: one per call through
+// MyServiceLocal.
+let myServiceConstructions = 0;
+
 export class MyService extends WorkerEntrypoint {
   constructor(ctx, env) {
     super(ctx, env);
+    ++myServiceConstructions;
 
     assert.strictEqual(this.ctx, ctx);
     assert.strictEqual(this.env, env);
@@ -318,6 +326,17 @@ export class MyService extends WorkerEntrypoint {
   getRpcPromise(callback) {
     return callback();
   }
+  async callTwice(callback) {
+    await callback();
+    // Bounded so that a second call that can't enter the caller's critical section fails the
+    // test instead of hanging it.
+    return await Promise.race([
+      callback(),
+      scheduler.wait(1000).then(() => {
+        throw new Error('second callback call did not complete');
+      }),
+    ]);
+  }
   getNestedRpcPromise(callback) {
     return { value: callback() };
   }
@@ -443,6 +462,14 @@ export class MyService extends WorkerEntrypoint {
 
   async readFromStream(stream) {
     return await new Response(stream).text();
+  }
+
+  async inspectStreamLength(stream) {
+    const response = await this.env.self.fetch('http://foo/stream-length', {
+      method: 'POST',
+      body: stream,
+    });
+    return response.json();
   }
 
   async returnReadableStream() {
@@ -632,6 +659,14 @@ export class MyActor extends DurableObject {
         return 12345;
       };
       return await this.env.MyService.getRpcPromise(func);
+    });
+  }
+
+  async doCallbackTwiceBlockingConcurrency() {
+    // Like doCallbackBlockingConcurrency(), but the callback is invoked more than once, and every
+    // call must run in the critical section.
+    return this.ctx.blockConcurrencyWhile(async () => {
+      return await this.env.MyService.callTwice(() => 12345);
     });
   }
 
@@ -1009,6 +1044,7 @@ export let namedActorBinding = {
     assert.strictEqual(await stub.increment(8), 15);
 
     assert.strictEqual(await stub.doCallbackBlockingConcurrency(), 12345);
+    assert.strictEqual(await stub.doCallbackTwiceBlockingConcurrency(), 12345);
   },
 };
 
@@ -1334,8 +1370,8 @@ export let disposal = {
       await env.MyService.leakButReturnPlainObject(counter);
 
       // Give a chance for disposal to happen. When running with a real socket, this involves
-      // non-deterministic scheduling, and it can be relatively slower when running under ASAN,
-      // QEMU, etc. so we'll try to dynamically adjust how much time we wait, up to 10s.
+      // non-deterministic scheduling, and it can be relatively slower when running under ASAN etc.
+      // so we'll try to dynamically adjust how much time we wait, up to 10s.
       for (let i = 0; i < 1000; i++) {
         if (counter.disposed) break;
         await scheduler.wait(10);
@@ -1845,6 +1881,26 @@ export let streams = {
   },
 };
 
+export const rpcStreamLength = {
+  async test(controller, env) {
+    for (const text of ['', 'known remaining bytes']) {
+      assert.deepStrictEqual(
+        await env.MyService.inspectStreamLength(new Response(text).body),
+        { length: String(text.length), text }
+      );
+      const returned = await env.MyService.roundTrip(new Response(text).body);
+      const response = await env.self.fetch('http://foo/stream-length', {
+        method: 'POST',
+        body: returned,
+      });
+      assert.deepStrictEqual(await response.json(), {
+        length: String(text.length),
+        text,
+      });
+    }
+  },
+};
+
 export let serializeHttpTypes = {
   async test(controller, env, ctx) {
     {
@@ -1900,12 +1956,44 @@ export let serializeHttpTypes = {
       let req = await env.MyService.returnResponse();
 
       assert.strictEqual(req.status, 404);
-      assert.strictEqual(req.statusText, 'Not Found');
+      assert.strictEqual(req.statusText, '');
       assert.strictEqual(req.headers.get('Content-Type'), 'abc');
       assert.deepEqual(req.cf, { foo: 123, bar: 'def' });
 
       assert.strictEqual(await req.text(), 'Response body!');
     }
+  },
+};
+
+// A received Request or Response clones its `cf` with JSON.stringify(), which calls a `toJSON()`
+// that `cf` inherits. It does that once the whole value has been read: while V8 reads a value, no
+// JavaScript can run.
+export let serializeRequestAndResponseCfWithToJson = {
+  async test(controller, env, ctx) {
+    // Made first, so that only the readers call toJSON().
+    const request = new Request('http://foo', { cf: { abc: 123 } });
+    const response = new Response('body', { cf: { foo: 'bar' } });
+    let calls = 0;
+    Object.defineProperty(Object.prototype, 'toJSON', {
+      value() {
+        calls++;
+        return this;
+      },
+      writable: true,
+      configurable: true,
+    });
+    let req;
+    let res;
+    try {
+      req = await env.MyService.roundTrip(request);
+      res = await env.MyService.roundTrip(response);
+    } finally {
+      delete Object.prototype.toJSON;
+    }
+    assert.deepEqual(req.cf, { abc: 123 });
+    assert.deepEqual(res.cf, { foo: 'bar' });
+    assert.strictEqual(await res.text(), 'body');
+    assert.ok(calls > 0);
   },
 };
 
@@ -2001,6 +2089,13 @@ export let logging = {
     assert.strictEqual(await stub.increment(1), 2);
     console.log(stub);
     assert.strictEqual(await stub.increment(1), 3);
+
+    // A ServiceStub's RPC wildcard makes every property look like a method, `entries` included.
+    // Inspecting the stub must not call it.
+    const constructions = myServiceConstructions;
+    inspect(env.MyServiceLocal);
+    assert.strictEqual(await env.MyServiceLocal.oneArgMethod(1), 12);
+    assert.strictEqual(myServiceConstructions, constructions + 1);
   },
 };
 

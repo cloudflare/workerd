@@ -9,7 +9,6 @@
 
 use jsg::Lock;
 use jsg::v8;
-use jsg::v8::ToLocalValue;
 use kj_rs::KjMaybe;
 
 #[cxx::bridge(namespace = "workerd::rust::node_exceptions")]
@@ -51,9 +50,11 @@ mod ffi {
 
     extern "Rust" {
         /// Creates a Node.js-style exception: a JS error with a string "code"
-        /// property. Returns a `v8::Local` handle (the reused `jsg::v8::ffi::Local`
-        /// shared struct), which the C++ caller reconstitutes into a
-        /// `jsg::JsValue` via `local_from_ffi`.
+        /// property. Returns a `v8::MaybeLocal` handle (the reused
+        /// `jsg::v8::ffi::MaybeLocal` shared struct), which the C++ caller
+        /// reconstitutes via `maybe_local_from_ffi`. It is empty if the Rust code
+        /// panicked or a setter that a script put on the error's prototype chain
+        /// threw; either leaves an exception pending.
         ///
         /// An absent `message` (`kj::none`) means the default message for the
         /// given `code` is used. `message` is passed as raw bytes because
@@ -64,11 +65,11 @@ mod ffi {
             code: NodeExceptionCode,
             error_type: JsErrorType,
             message: KjMaybe<&[u8]>,
-        ) -> Local;
+        ) -> MaybeLocal;
 
         /// Creates a Node.js-style "UVException": an ordinary Error object with
         /// additional `code`, `syscall`, `path`, and `dest` properties. Returns
-        /// a `v8::Local` handle, as for `create_node_exception`.
+        /// a `v8::MaybeLocal` handle, as for `create_node_exception`.
         ///
         /// The `message`, `path`, and `dest` values map to nullable
         /// `kj::StringPtr` arguments on the C++ side; an absent value is
@@ -83,7 +84,7 @@ mod ffi {
             message: KjMaybe<&[u8]>,
             path: KjMaybe<&[u8]>,
             dest: KjMaybe<&[u8]>,
-        ) -> Local;
+        ) -> MaybeLocal;
     }
 
     #[namespace = "workerd::rust::jsg"]
@@ -93,11 +94,11 @@ mod ffi {
 
         type Isolate = jsg::v8::ffi::Isolate;
 
-        // Reuse the `Local` shared struct defined by the jsg crate's `v8.rs`
+        // Reuse the `MaybeLocal` shared struct defined by the jsg crate's `v8.rs`
         // bridge instead of round-tripping the handle through a bare `usize`.
-        // The alias makes this the same Rust/C++ type as `jsg::v8::ffi::Local`,
+        // The alias makes this the same Rust/C++ type as `jsg::v8::ffi::MaybeLocal`,
         // so the handle can be returned by value across the bridge.
-        type Local = jsg::v8::ffi::Local;
+        type MaybeLocal = jsg::v8::ffi::MaybeLocal;
     }
 }
 
@@ -109,11 +110,11 @@ mod ffi {
 /// `message` is raw UTF-8 bytes: exception messages may embed arbitrary,
 /// potentially non-UTF-8 byte strings (e.g. filesystem paths), which V8
 /// renders lossily (U+FFFD) rather than rejecting.
-fn create_js_error<'a>(
-    lock: &mut Lock,
+fn create_js_error<'s>(
+    lock: &mut Lock<'s>,
     error_type: ffi::JsErrorType,
     message: &[u8],
-) -> v8::Local<'a, v8::Object> {
+) -> v8::Local<'s, v8::Object> {
     match error_type {
         ffi::JsErrorType::TypeError => lock.type_error_from_bytes(message),
         ffi::JsErrorType::RangeError => lock.range_error_from_bytes(message),
@@ -122,11 +123,18 @@ fn create_js_error<'a>(
     }
 }
 
-/// Creates a V8 string value from raw UTF-8 bytes, used for exception
-/// properties (`path`, `dest`) that may hold arbitrary, potentially non-UTF-8
-/// byte strings. Invalid sequences are replaced with U+FFFD by V8.
-fn bytes_to_value<'a>(lock: &mut Lock, data: &[u8]) -> v8::Local<'a, v8::Value> {
-    v8::String::new_from_utf8(lock, data).unwrap(lock).into()
+/// Creates a V8 string value from raw UTF-8 bytes, used for the exception
+/// properties: `path` and `dest` may hold arbitrary, potentially non-UTF-8
+/// byte strings, and the others are fixed ASCII names. Invalid sequences
+/// are replaced with U+FFFD by V8.
+#[expect(
+    clippy::expect_used,
+    reason = "V8 fails only for strings longer than its maximum string length"
+)]
+fn bytes_to_value<'s>(lock: &mut Lock<'s>, data: &[u8]) -> v8::Local<'s, v8::Value> {
+    v8::String::new_from_utf8(lock, data)
+        .expect("exception property is too long for a V8 string")
+        .into()
 }
 
 /// Returns the default message for a Node.js exception code.
@@ -155,18 +163,17 @@ fn node_code_name(code: ffi::NodeExceptionCode) -> &'static str {
 }
 
 /// Implements C++ `createNodeException`.
-fn create_node_exception_impl<'a>(
-    lock: &mut Lock,
+fn create_node_exception_impl<'s>(
+    lock: &mut Lock<'s>,
     code: ffi::NodeExceptionCode,
     error_type: ffi::JsErrorType,
     message: Option<&[u8]>,
-) -> v8::Local<'a, v8::Object> {
+) -> jsg::Result<v8::Local<'s, v8::Object>> {
     let message = message.unwrap_or_else(|| node_default_message(code).as_bytes());
-    let mut err = create_js_error(lock, error_type, message);
-    // The "code" value is always a fixed ASCII enumerator name.
-    let code_value = node_code_name(code).to_local(lock);
-    err.set(lock, "code", code_value);
-    err
+    let err = create_js_error(lock, error_type, message);
+    let code_value = bytes_to_value(lock, node_code_name(code).as_bytes());
+    err.set(lock, "code", code_value)?;
+    Ok(err)
 }
 
 // ======================================================================================
@@ -232,18 +239,19 @@ fn uv_default_message(errorno: i32) -> String {
 }
 
 /// Implements C++ `createUVException`.
-fn create_uv_exception_impl<'a>(
-    lock: &mut Lock,
+fn create_uv_exception_impl<'s>(
+    lock: &mut Lock<'s>,
     errorno: i32,
     syscall: &str,
     message: Option<&[u8]>,
     path: Option<&[u8]>,
     dest: Option<&[u8]>,
-) -> v8::Local<'a, v8::Object> {
+) -> jsg::Result<v8::Local<'s, v8::Object>> {
     debug_assert!(!syscall.is_empty(), "syscall must not be null");
 
-    // Format the message to match Node.js format:
-    // "ENOENT: no such file or directory, open 'path'"
+    // Format the message like Node.js, minus its leading "ENOENT: " code prefix:
+    // "no such file or directory, open 'path'"
+    // with " -> 'dest'" appended when both path and dest are present.
     //
     // `path` may be arbitrary bytes, so the message is assembled as bytes and
     // handed to V8 (which renders invalid UTF-8 lossily) rather than forced
@@ -258,62 +266,73 @@ fn create_uv_exception_impl<'a>(
             msg.extend_from_slice(b" '");
             msg.extend_from_slice(path);
             msg.push(b'\'');
+            if let Some(dest) = dest {
+                msg.extend_from_slice(b" -> '");
+                msg.extend_from_slice(dest);
+                msg.push(b'\'');
+            }
         }
         msg
     };
 
-    let mut obj = lock.error_from_bytes(&formatted_message);
+    let obj = lock.error_from_bytes(&formatted_message);
 
-    // `syscall` and the `code` name are always fixed ASCII strings.
-    let syscall_value = syscall.to_local(lock);
-    obj.set(lock, "syscall", syscall_value);
-    let code_value = uv_err_name(errorno).to_local(lock);
-    obj.set(lock, "code", code_value);
+    let errno_value = v8::Number::new(lock, f64::from(errorno)).into();
+    obj.set(lock, "errno", errno_value)?;
+    let syscall_value = bytes_to_value(lock, syscall.as_bytes());
+    obj.set(lock, "syscall", syscall_value)?;
+    let code_value = bytes_to_value(lock, uv_err_name(errorno).as_bytes());
+    obj.set(lock, "code", code_value)?;
 
     if let Some(path) = path {
         let path_value = bytes_to_value(lock, path);
-        obj.set(lock, "path", path_value);
+        obj.set(lock, "path", path_value)?;
     }
     if let Some(dest) = dest {
         let dest_value = bytes_to_value(lock, dest);
-        obj.set(lock, "dest", dest_value);
+        obj.set(lock, "dest", dest_value)?;
     }
 
-    obj
+    Ok(obj)
 }
 
 // ======================================================================================
 // FFI wrappers
 //
-// These are thin adapters over the `*_impl` functions: they build a `Lock` from
-// the raw isolate pointer, convert the nullable `KjMaybe` arguments to
-// `Option`, and return the `v8::Local` handle for the C++ caller.
+// These are thin adapters over the `*_impl` functions: they convert the nullable
+// `KjMaybe` arguments to `Option` and run the function through
+// `v8::run_ffi_callback`, which enters the caller's current scope and returns the
+// handle for the C++ caller, or an empty one, with an exception pending, if it failed or
+// panicked.
 
 /// # Safety
-/// `isolate` must be a valid pointer to a locked `v8::Isolate`.
+/// `isolate` must be a valid pointer to a locked `v8::Isolate` with an entered context,
+/// and the caller must have a `v8::HandleScope` open.
 #[expect(
     unsafe_code,
-    reason = "builds a `Lock` from the isolate pointer C++ passes in"
+    reason = "enters the current scope of the isolate pointer C++ passes in"
 )]
 unsafe fn create_node_exception(
     isolate: *mut ffi::Isolate,
     code: ffi::NodeExceptionCode,
     error_type: ffi::JsErrorType,
     message: KjMaybe<&[u8]>,
-) -> ffi::Local {
-    // SAFETY: isolate is valid and locked — called from C++ exception helpers.
-    let mut lock = unsafe { Lock::from_isolate_ptr(isolate) };
-    let err = create_node_exception_impl(&mut lock, code, error_type, message.into());
-    // SAFETY: the handle is returned synchronously and stays within the caller's
-    // HandleScope; C++ immediately reconstitutes it via local_from_ffi.
-    unsafe { err.into_ffi() }
+) -> ffi::MaybeLocal {
+    // SAFETY: forwarded from the caller (C++ exception helpers).
+    unsafe {
+        v8::run_ffi_callback(isolate, |lock| {
+            create_node_exception_impl(lock, code, error_type, message.into())
+                .map(v8::Local::<v8::Value>::from)
+        })
+    }
 }
 
 /// # Safety
-/// `isolate` must be a valid pointer to a locked `v8::Isolate`.
+/// `isolate` must be a valid pointer to a locked `v8::Isolate` with an entered context,
+/// and the caller must have a `v8::HandleScope` open.
 #[expect(
     unsafe_code,
-    reason = "builds a `Lock` from the isolate pointer C++ passes in"
+    reason = "enters the current scope of the isolate pointer C++ passes in"
 )]
 unsafe fn create_uv_exception(
     isolate: *mut ffi::Isolate,
@@ -322,20 +341,21 @@ unsafe fn create_uv_exception(
     message: KjMaybe<&[u8]>,
     path: KjMaybe<&[u8]>,
     dest: KjMaybe<&[u8]>,
-) -> ffi::Local {
-    // SAFETY: isolate is valid and locked — called from C++ exception helpers.
-    let mut lock = unsafe { Lock::from_isolate_ptr(isolate) };
-    let obj = create_uv_exception_impl(
-        &mut lock,
-        errorno,
-        syscall,
-        message.into(),
-        path.into(),
-        dest.into(),
-    );
-    // SAFETY: the handle is returned synchronously and stays within the caller's
-    // HandleScope; C++ immediately reconstitutes it via local_from_ffi.
-    unsafe { obj.into_ffi() }
+) -> ffi::MaybeLocal {
+    // SAFETY: forwarded from the caller (C++ exception helpers).
+    unsafe {
+        v8::run_ffi_callback(isolate, |lock| {
+            create_uv_exception_impl(
+                lock,
+                errorno,
+                syscall,
+                message.into(),
+                path.into(),
+                dest.into(),
+            )
+            .map(v8::Local::<v8::Value>::from)
+        })
+    }
 }
 
 #[cfg(test)]

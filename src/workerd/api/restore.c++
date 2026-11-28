@@ -8,6 +8,7 @@
 #include "http.h"
 #include "worker-rpc.h"
 
+#include <workerd/io/features.h>
 #include <workerd/io/tracer.h>
 #include <workerd/util/completion-membrane.h>
 
@@ -329,10 +330,11 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreServiceCustomEvent::run
 
       return ioctx.awaitJs(lock,
           invokeRestoreAndCoerce(lock, target, params)
-              .then(lock, [&ioctx](jsg::Lock& js, RestoreResult result) {
+              .then(lock, [weakIoctx = ioctx.getWeakRef()](jsg::Lock& js, RestoreResult result) {
         KJ_SWITCH_ONEOF(result) {
           KJ_CASE_ONEOF(fetcher, jsg::Ref<Fetcher>) {
-            return fetcher->getSubrequestChannel(ioctx);
+            return fetcher->getSubrequestChannel(KJ_REQUIRE_NONNULL(
+                weakIoctx->tryGet(), "IoContext destroyed before [restore]() returned"));
           }
           KJ_CASE_ONEOF(stub, jsg::Ref<JsRpcStub>) {
             // TODO(someday): Arguably we could allow this case and let people "upgrade" an RpcStub
@@ -533,7 +535,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::sen
     if (revokePaf.fulfiller->isWaiting()) {
       revokePaf.fulfiller->reject(e.clone());
     }
-    kj::throwFatalException(kj::mv(e));
+    kj::throwException(kj::mv(e));
   }
 
   co_return WorkerInterface::CustomEvent::Result{.outcome = EventOutcome::OK};

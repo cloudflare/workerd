@@ -2,50 +2,51 @@
 
 // Single-queue / multi-cursor model backing the TypeScript Streams
 // implementation: the QUEUED consumer backend. See the queue/cursor design
-// doc for the full rationale, and native-stream-integration.md §10 for the
-// fence conventions separating this backend from the native one.
+// doc for the full rationale, and webstreams/AGENTS.md for the fence
+// conventions separating this backend from the native one.
 //
 // One StreamQueue per controller holds each chunk exactly once. Every
-// consumer (the stream itself, and each tee branch) owns a QueueCursor — a
+// consumer (the stream itself, and each tee branch) owns a QueueCursor - a
 // logical position into the shared queue. Entries are reclaimed once every
 // live cursor has advanced past them; the slowest cursor drives
 // backpressure (desiredSize = highWaterMark - max(cursor remaining size)).
 //
 // QUEUED-BACKEND INVARIANTS (binding on changes to this file; the native
-// backend in native.ts has a DIFFERENT set — do not port logic across the
+// backend in native.ts has a DIFFERENT set - do not port logic across the
 // fence without checking both):
-//   - The CLOSE_SENTINEL is always the LAST slot; it is the ONLY close-
+//  - The CLOSE_SENTINEL is always the LAST slot; it is the ONLY close-
 //     propagation mechanism (drain-then-close per cursor). BYOB
 //     descriptors facing the sentinel settle via a DEFERRED end-of-data
 //     settlement (one microtask): a same-turn respond(0) first claims the
 //     spec's RespondInClosedState fold (done: true with the partial bytes);
-//     otherwise the read settles with the C++-parity tail shape —
+//     otherwise the read settles with the C++-parity tail shape -
 //     element-aligned partial fills resolve { done: false, value: partial }
 //     and unfilled descriptors resolve { done: true, value: empty view }.
 //     The result owns the descriptor's buffer (transferred once, no copy);
 //     the descriptor remains listed, flagged settledAtEndOfData, so a later
 //     respond(0) is still legal and knows not to transfer again. (The spec
-//     leaves the read itself pending until that response — a footgun we
+//     leaves the read itself pending until that response - a footgun we
 //     deliberately do not reproduce.)
-//   - read() takes the fast path ONLY when no reads are pending (per-reader
+//  - read() takes the fast path ONLY when no reads are pending (per-reader
 //     FIFO; entries and pending reads coexist under batched notification).
-//   - Byte entries are {buffer, byteOffset, byteLength} triples; queue
+//  - Byte entries are {buffer, byteOffset, byteLength} triples; queue
 //     internals never read view metadata through patchable getters.
-//   - Copy-on-read for shared byte entries: copy iff any OTHER live cursor
-//     still needs the entry (exact last-consumer test) — REQUIRED for
+//  - Copy-on-read for shared byte entries: copy iff any OTHER live cursor
+//     still needs the entry (exact last-consumer test) - REQUIRED for
 //     soundness, not just spec parity.
-//   - Cursors hold weak owner refs; orphan pruning happens on every cursor
-//     walk (the controller's own cursor excepted: the controller pins its
-//     owner), with the FinalizationRegistry as the idle-queue backstop
-//     (the native backend needs NEITHER — JSG owns its source lifetime).
-//   - A queue whose last cursor has left or been collected has no consumer
+//  - Cursors hold weak owner refs; orphan pruning happens on cursor walks
+//     (the controller's own cursor excepted: it holds its owner strongly,
+//     as the controller does; a per-read walk checks only the cursors that
+//     decide it), with the FinalizationRegistry as the idle-queue backstop
+//     (the native backend needs NEITHER - JSG owns its source lifetime).
+//  - A queue whose last cursor has left or been collected has no consumer
 //     for good: it drops what it holds and what is enqueued later, and
 //     desiredSize reads as the high-water mark. The controller releases the
-//     source (no more pulls; cancel never runs — GC timing runs no user
+//     source (no more pulls; cancel never runs - GC timing runs no user
 //     callback) but keeps its own state machine.
-//   - desiredSize reflects the SLOWEST live cursor; a pending read on any
+//  - desiredSize reflects the SLOWEST live cursor; a pending read on any
 //     cursor overrides backpressure at the controller.
-//   - A released reader's filled bytes precede later data. respond() on the
+//  - A released reader's filled bytes precede later data. respond() on the
 //     released head re-queues them; enqueue() keeps them in the byte
 //     cursor's own prefix, ahead of the chunk, before any read is served,
 //     so a pending read(view) takes both (spec steps 8.5 and 10). Forks
@@ -80,7 +81,6 @@ const {
   PromisePrototypeThen,
   PromiseResolve,
   PromiseWithResolvers,
-  ReflectConstruct,
   Symbol,
   TypeError,
   TypedArrayPrototypeSet,
@@ -115,15 +115,12 @@ ObjectSetPrototypeOf(ReadResult.prototype, null);
 delete (ReadResult.prototype as { constructor?: unknown }).constructor;
 ObjectFreeze(ReadResult.prototype);
 
-export function createReadResult<T>(
-  value: T,
-  done: false
-): { value: T; done: false };
-export function createReadResult<T>(
+function createReadResult<T>(value: T, done: false): { value: T; done: false };
+function createReadResult<T>(
   value: T | undefined,
   done: true
 ): { value: T | undefined; done: true };
-export function createReadResult<T>(
+function createReadResult<T>(
   value: T | undefined,
   done: boolean
 ): { value: T | undefined; done: boolean } {
@@ -215,32 +212,34 @@ type ArrayBufferViewCtor = new (
 // read(view) time (and re-transferred on every respond()), so the result
 // view is reconstructed from these primitives only at fulfillment.
 export interface PullIntoDescriptor {
-  // CURRENT backing buffer — re-pointed by the controller after each
+  // CURRENT backing buffer - re-pointed by the controller after each
   // transfer (read(view), respond(), respondWithNewView()).
   buffer: ArrayBuffer;
   // Spec "buffer byte length": the buffer's byteLength at creation time.
-  // Persists even when `buffer` has been transferred (detached → byteLength 0).
+  // Persists even when `buffer` has been transferred (detached -> byteLength 0).
   // Used by respondWithNewView() to validate the replacement buffer matches.
   bufferByteLength: number;
   byteOffset: number; // start of the caller's view within buffer
   byteLength: number; // caller's view length in bytes
   bytesFilled: number; // accumulates across enqueues/responds
-  minimumFill: number; // min × elementSize, in BYTES
+  minimumFill: number; // min x elementSize, in BYTES
   elementSize: number; // BYTES_PER_ELEMENT (1 for DataView)
-  // Captured via safe view-type detection — NEVER view.constructor, which
+  // Captured via safe view-type detection - NEVER view.constructor, which
   // is user-controllable via an own property.
   viewCtor: ArrayBufferViewCtor;
   // 'default' = synthetic descriptor for a default read on a byte stream
   // with autoAllocateChunkSize set.
-  // 'none' = descriptor whose reader was released (releaseLock), or whose
-  // read was settled at end-of-data. In readable state, respond() enqueues
-  // the data rather than resolving a read promise.
+  // 'none' = descriptor whose read has been answered: its reader was
+  // released (releaseLock), or the end of the data settled it (or is
+  // settling it; see AnsweredRead). The paths that reject reads skip it.
+  // In readable state, respond() enqueues the data rather than resolving a
+  // read promise.
   readerType: 'byob' | 'default' | 'none';
   // Set when the deferred end-of-data settlement resolved this read: the
   // result view was built over `buffer` (transferred once, at settlement),
   // so the reader owns those bytes. The descriptor stays listed so a later
   // closed-state respond(0)/respondWithNewView(empty) remains legal, but
-  // those paths MUST NOT re-transfer `buffer` — it would detach the
+  // those paths MUST NOT re-transfer `buffer` - it would detach the
   // delivered result. Independent of readerType: a releaseLock after
   // settlement rewrites readerType to 'none' and must not lose this.
   settledAtEndOfData: boolean;
@@ -250,6 +249,45 @@ export interface PullIntoDescriptor {
   reader: object;
 }
 
+// Whether a pull-into's fill ends partway through an element. Once the
+// source closes, no bytes can complete the element, and the close errors
+// the stream with fractionalFillError() instead (spec
+// ReadableByteStreamControllerClose step 4).
+function hasFractionalFill(desc: PullIntoDescriptor): boolean {
+  return desc.bytesFilled % desc.elementSize !== 0;
+}
+
+// The text matches ReadableStreamNativeSource's, for a partial element
+// left at the end of a native body.
+function fractionalFillError(): TypeError {
+  return new TypeError('Insufficient bytes to fill elements in the given view');
+}
+
+// A pull-into's filled bytes as a view of the read's own type, which its
+// read resolves with. The length is in ELEMENTS (bytesFilled /
+// elementSize): passing bytes happens to work for Uint8Array and is wrong
+// for every other view type. For DataView, elementSize is 1 and its length
+// parameter is in bytes, so the same expression holds.
+function filledView(desc: PullIntoDescriptor): ArrayBufferView {
+  // assert: desc.bytesFilled % desc.elementSize === 0
+  // assert: desc.bytesFilled <= desc.byteLength
+  return new desc.viewCtor(
+    desc.buffer,
+    desc.byteOffset,
+    desc.bytesFilled / desc.elementSize
+  );
+}
+
+// The rest of a pull-into's buffer, still to be filled: the view a
+// byobRequest exposes to the source.
+function unfilledView(desc: PullIntoDescriptor): Uint8Array {
+  return new Uint8Array(
+    desc.buffer,
+    desc.byteOffset + desc.bytesFilled,
+    desc.byteLength - desc.bytesFilled
+  );
+}
+
 // ---------------------------------------------------------------------------
 // The consumer interface (the FENCE between backends)
 //
@@ -257,8 +295,7 @@ export interface PullIntoDescriptor {
 // remain backend-blind: it never knows whether it is talking to the queued
 // cursor machinery in this file or the native pull conduit (native.ts).
 // All backend divergence lives behind this interface or at the five
-// enumerated BACKEND-DISPATCH points (see native-stream-integration.md
-// §10 "Fences and signposts").
+// enumerated BACKEND-DISPATCH points (see webstreams/AGENTS.md).
 
 export interface StreamConsumer<V> {
   // Submit a default read. Per-reader FIFO; reader identity enables
@@ -283,14 +320,6 @@ export interface StreamConsumer<V> {
   drain(maxSize?: number): { chunks: V[]; done: boolean };
   // Reject pending reads submitted by a specific reader (lock release).
   cancelReadsForReader(reader: object, reason: unknown): void;
-  // Reject all pending reads (stream ERROR path only).
-  errorAllReads(reason: unknown): void;
-  // Resolve all pending reads as done (stream CANCEL path).
-  resolveAllReadsAsDone(): void;
-  readonly hasPendingRead: boolean;
-  // Fulfill the first pending read directly with a value, skipping the queue.
-  // Spec ReadableStreamFulfillReadRequest: shift + chunk steps.
-  fulfillFirstPendingRead(value: V): void;
   // Stream-cancel teardown. The STREAM layer owns the source-cancel policy
   // (tee composite hooks vs direct controller cancel) and passes it as
   // `decideSourceCancel`, invoked with whether this consumer is the last
@@ -310,22 +339,14 @@ export interface ByteStreamConsumer extends StreamConsumer<Uint8Array> {
   readBYOB(
     desc: PullIntoDescriptor
   ): Promise<ReadableStreamReadResult<ArrayBufferView>>;
-  readonly headPullInto: PullIntoDescriptor | undefined;
-  readonly pendingPullIntoView: Uint8Array | undefined;
-  respondBYOB(bytesWritten: number): void;
-  commitPullIntosOnClose(): void;
-  // Spec step 9.3: if the head descriptor is an auto-allocate
-  // (readerType 'default'), shift it out and return it so the controller
-  // can fulfill the read directly from the enqueued chunk.
-  shiftAutoAllocateDescriptor(): PullIntoDescriptor | undefined;
 }
 
 // ---------------------------------------------------------------------------
 // Orphan-detection backstop
 //
 // Lazy WeakRef pruning (see StreamQueue#prune) only runs inside queue
-// operations. An idle queue whose consumers were all GC'd — but which is
-// pinned from the C++ side via the controller — would otherwise never
+// operations. An idle queue whose consumers were all GC'd - but which is
+// pinned from the C++ side via the controller - would otherwise never
 // observe "all cursors gone" and never cancel the underlying source. The
 // registry provides the active signal; cleanup scheduling is controlled by
 // workerd and deliberately coarse.
@@ -352,8 +373,8 @@ class StreamQueue<T, V = T> {
   // Live cursors in join order, walked by index; almost always exactly one.
   #cursors: QueueCursor<T, V>[] = [];
   // The controller's own cursor. Its owner is the controller's stream,
-  // which the controller holds, so it cannot be orphaned while anything
-  // can reach this queue; #prune skips its deref. Tee and detach remove it,
+  // which the controller holds, so the cursor holds it strongly too and is
+  // never orphaned (see QueueCursor.#anchorOwner). Tee and detach remove it,
   // and every cursor they create can be orphaned: a detached shell adopts
   // the controller, but the controller's stream stays the husk, so nothing
   // strong holds the shell. Its cursor therefore keeps the per-walk deref
@@ -363,7 +384,7 @@ class StreamQueue<T, V = T> {
   #state: 'readable' | 'closed' | 'errored' = 'readable';
   // Idempotent hook, wired to the controller: releases the underlying source
   // when the last consumer goes away. "cursorCount === 0" is a state, not an
-  // event — every path that can remove the last cursor funnels here.
+  // event - every path that can remove the last cursor funnels here.
   #onAllCursorsGone: () => void;
   #hadCursors: boolean = false;
   // An internal source's notification that consumption progressed: called
@@ -383,16 +404,18 @@ class StreamQueue<T, V = T> {
 
   // Drop cursors whose owning stream has been collected. Every walk starts
   // here, so a stale position never blocks reclamation or holds
-  // backpressure. #cursors is stable for the rest of a walk whose callbacks
-  // run no user code (all but notify(), see #notifyAll): they never add or
-  // remove a cursor synchronously, and a re-entrant prune (notify → #gc)
-  // finds nothing new, since a deref'd owner stays alive to the end of the
-  // job.
+  // backpressure, except the per-read ones (#gc and
+  // hasOtherLiveCursorAtOrBefore), which check only the cursors that
+  // decide their answer. #cursors is stable for the rest of a walk whose
+  // callbacks run no user code (all but notify(), see #notifyAll): they
+  // never add or remove a cursor synchronously, and a re-entrant prune
+  // (notify -> #gc) finds nothing new, since a deref'd owner stays alive to
+  // the end of the job.
   #prune(): void {
     const cursors = this.#cursors;
     for (let i = cursors.length - 1; i >= 0; i--) {
       const cursor = cursors[i] as QueueCursor<T, V>;
-      if (cursor !== this.#anchor && cursor.isOrphaned()) {
+      if (cursor.isOrphaned()) {
         this.#removeAt(i);
         unregisterCursorCleanup(cursor);
       }
@@ -478,11 +501,18 @@ class StreamQueue<T, V = T> {
     cursor: QueueCursor<T, V>,
     logicalIndex: number
   ): boolean {
-    this.#prune();
+    // Liveness is checked only for the cursors that still need the entry;
+    // an orphan is skipped here and pruned by the next walk.
     const cursors = this.#cursors;
     for (let i = 0; i < cursors.length; i++) {
       const other = cursors[i] as QueueCursor<T, V>;
-      if (other !== cursor && other.position <= logicalIndex) return true;
+      if (
+        other !== cursor &&
+        other.position <= logicalIndex &&
+        !other.isOrphaned()
+      ) {
+        return true;
+      }
     }
     return false;
   }
@@ -508,7 +538,7 @@ class StreamQueue<T, V = T> {
   }
 
   // Snapshot of the live owner streams (one per live cursor). Used for
-  // error propagation across tee branches — the queue itself stays
+  // error propagation across tee branches - the queue itself stays
   // policy-free; the controller decides what to do with the owners.
   getLiveOwners(): object[] {
     this.#prune();
@@ -521,7 +551,7 @@ class StreamQueue<T, V = T> {
     return owners;
   }
 
-  // Access a slot by logical position. May return the CLOSE_SENTINEL —
+  // Access a slot by logical position. May return the CLOSE_SENTINEL -
   // callers must check (isQueueEntry) before touching value/size.
   getEntry(logicalIndex: number): QueueSlot<T> | undefined {
     return this.#entries.get(logicalIndex - this.#headOffset);
@@ -537,12 +567,12 @@ class StreamQueue<T, V = T> {
       // Reentrant close() from inside size() already pushed the sentinel.
       // The chunk is readable by every consumer or by none, so tee
       // branches always see the same chunks:
-      //   - A cursor at the sentinel has drained, and its stream closed
+      //  - A cursor at the sentinel has drained, and its stream closed
       //     with the close() (spec: a close() on an empty queue closes the
       //     stream, and the chunk is never read; with a tee, a drained
       //     branch means the tee has read the source's queue empty). The
       //     chunk is dropped.
-      //   - Otherwise every cursor is behind the sentinel. The spec's
+      //  - Otherwise every cursor is behind the sentinel. The spec's
       //     close() only requested the close and the chunk is still
       //     readable: insert it BEFORE the sentinel, so each cursor drains
       //     through it before reaching the close marker.
@@ -625,7 +655,7 @@ class StreamQueue<T, V = T> {
   }
 
   // Stream error: reject all pending reads on every cursor (byte cursors
-  // also reject pending pull-intos — partial fills are lost) and drop all
+  // also reject pending pull-intos - partial fills are lost) and drop all
   // buffered data. Cursors remain attached; reads submitted after the error
   // are rejected at the reader/stream layer via the stored error.
   error(reason: unknown): void {
@@ -642,11 +672,13 @@ class StreamQueue<T, V = T> {
     }
   }
 
-  // Called by the QueueCursor constructor (cursors self-register). `owner`
-  // is the stream object — registered as the FinalizationRegistry's weak
-  // target and also held weakly by the cursor. When forking (tee), the new
-  // cursor's constructor receives the source cursor's position AND byteOffset
-  // so the branch resumes exactly where the original left off.
+  // Called by the QueueCursor constructor (cursors self-register): a
+  // forked cursor (tee, detach) joins through addCursor, and the
+  // controller's own cursor through addAnchorCursor. A forked cursor's
+  // `owner` is the stream object - registered as the FinalizationRegistry's
+  // weak target and also held weakly by the cursor - and the cursor resumes
+  // at the source cursor's position AND byteOffset, exactly where the
+  // original left off.
   //
   // A cursor joins a queue that already has one only through tee or detach,
   // which then remove the parent's. The controllers rely on that: while the
@@ -660,8 +692,11 @@ class StreamQueue<T, V = T> {
     registerCursorCleanup(owner, cursor);
   }
 
-  // Marks the controller's own cursor (see #anchor).
-  anchorCursor(cursor: QueueCursor<T, V>): void {
+  // Adds the controller's own cursor (see #anchor). It cannot be orphaned,
+  // so it is not registered for cleanup.
+  addAnchorCursor(cursor: QueueCursor<T, V>): void {
+    this.#hadCursors = true;
+    ArrayPrototypePush(this.#cursors, cursor);
     this.#anchor = cursor;
   }
 
@@ -673,8 +708,11 @@ class StreamQueue<T, V = T> {
         break;
       }
     }
-    if (cursor === this.#anchor) this.#anchor = undefined;
-    unregisterCursorCleanup(cursor);
+    if (cursor === this.#anchor) {
+      this.#anchor = undefined;
+    } else {
+      unregisterCursorCleanup(cursor);
+    }
     this.#gc();
   }
 
@@ -691,14 +729,31 @@ class StreamQueue<T, V = T> {
     this.#onConsumption = hook;
   }
 
+  // Only an orphan at the reclamation point holds entries back, so only
+  // the slowest cursor's liveness is checked, until a live one is the
+  // slowest; orphans ahead of it are pruned by a later walk. With every
+  // cursor orphaned, every one is pruned.
   #gc(): void {
-    this.#prune();
     const cursors = this.#cursors;
-    if (cursors.length === 0) return;
-    let minPos = (cursors[0] as QueueCursor<T, V>).position;
-    for (let i = 1; i < cursors.length; i++) {
-      const position = (cursors[i] as QueueCursor<T, V>).position;
-      if (position < minPos) minPos = position;
+    let minPos = 0;
+    while (true) {
+      if (cursors.length === 0) {
+        this.#checkAllCursorsGone();
+        return;
+      }
+      let slowest = 0;
+      minPos = (cursors[0] as QueueCursor<T, V>).position;
+      for (let i = 1; i < cursors.length; i++) {
+        const position = (cursors[i] as QueueCursor<T, V>).position;
+        if (position < minPos) {
+          minPos = position;
+          slowest = i;
+        }
+      }
+      const cursor = cursors[slowest] as QueueCursor<T, V>;
+      if (!cursor.isOrphaned()) break;
+      this.#removeAt(slowest);
+      unregisterCursorCleanup(cursor);
     }
     const freedCount = minPos - this.#headOffset;
     if (freedCount > 0) {
@@ -730,33 +785,48 @@ function unregisterCursorCleanup(cursor: object): void {
 
 class QueueCursor<T, V = T> implements StreamConsumer<V> {
   #queue: StreamQueue<T, V>;
-  // Weak back-reference to the owning ReadableStream. A cursor whose owner
-  // has been GC'd is an orphan and gets pruned by the queue. Note pending
-  // reads pin the owner (pending.reader → reader → stream), so orphaned
-  // implies no pending reads from any live reader.
-  #owner: unknown;
+  // Weak back-reference to the owning ReadableStream of a forked cursor. A
+  // cursor whose owner has been GC'd is an orphan and gets pruned by the
+  // queue. Note pending reads pin the owner (pending.reader -> reader ->
+  // stream), so orphaned implies no pending reads from any live reader.
+  #owner: WeakRef<object> | undefined;
+  // The owner of the controller's own cursor (the queue's anchor): the
+  // controller's stream, which the controller holds anyway, so holding it
+  // weakly would cost a WeakRef and a cleanup registration per stream for
+  // nothing.
+  #anchorOwner: object | undefined;
   #position: number;
   #byteOffset: number; // partial consumption of the entry at #position
-  #pendingReads: RingBufferType<PendingRead<V>> = new RingBuffer();
+  readonly #pendingReads: RingBufferType<PendingRead<V>> = new RingBuffer();
   // Running total mirroring the spec's [[queueTotalSize]]. Incremented on
   // enqueue, decremented on consume. Must use +=/-= (not recomputation):
   // the spec's double arithmetic leaves residues that WPTs verify. A
   // whole-entry consume clamps a negative total to 0 (advancePastEntry).
   #queueTotalSize: number = 0;
 
+  // Without `from`, the controller's own cursor, starting at the end of
+  // the queue; with it, a cursor forked from `from` (tee, detach), resuming
+  // where it is.
   constructor(
     queue: StreamQueue<T, V>,
     owner: object,
-    startPosition: number = queue.length,
-    byteOffset: number = 0,
-    initialTotalSize: number = 0
+    from?: QueueCursor<T, V>
   ) {
     this.#queue = queue;
-    this.#owner = new WeakRef(owner);
-    this.#position = startPosition;
-    this.#byteOffset = byteOffset;
-    this.#queueTotalSize = initialTotalSize;
-    queue.addCursor(this, owner);
+    if (from === undefined) {
+      this.#owner = undefined;
+      this.#anchorOwner = owner;
+      this.#position = queue.length;
+      this.#byteOffset = 0;
+      queue.addAnchorCursor(this);
+    } else {
+      this.#owner = new WeakRef(owner);
+      this.#anchorOwner = undefined;
+      this.#position = from.#position;
+      this.#byteOffset = from.#byteOffset;
+      this.#queueTotalSize = from.#queueTotalSize;
+      queue.addCursor(this, owner);
+    }
   }
 
   get queue(): StreamQueue<T, V> {
@@ -781,20 +851,24 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
     return false;
   }
 
+  // Fulfill the first pending read directly with a value, skipping the queue.
+  // Spec ReadableStreamFulfillReadRequest: shift + chunk steps.
   fulfillFirstPendingRead(value: V): void {
     const pending = this.#pendingReads.shift() as PendingRead<V>;
     pending.resolve(createReadResult(value, false));
   }
 
   isOrphaned(): boolean {
-    return WeakRefPrototypeDeref(this.#owner) === undefined;
+    return this.ownerDeref() === undefined;
   }
 
   // The owning stream, if it is still alive. Used by the controller to
   // propagate error transitions to every consumer stream (tee branches)
   // without holding strong references to them.
   ownerDeref(): object | undefined {
-    return WeakRefPrototypeDeref(this.#owner) as object | undefined;
+    const owner = this.#owner;
+    if (owner === undefined) return this.#anchorOwner;
+    return WeakRefPrototypeDeref(owner) as object | undefined;
   }
 
   // Spec [[queueTotalSize]]: running total of unconsumed entry sizes.
@@ -819,7 +893,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
     const slot = this.#queue.getEntry(this.#position);
     if (isQueueEntry(slot)) {
       // Only the REMAINING portion of this entry contributes to the
-      // running total — bytes before #byteOffset were already debited
+      // running total - bytes before #byteOffset were already debited
       // (by setConsumed or via initialTotalSize at cursor construction).
       this.#queueTotalSize -= slot.size - this.#byteOffset;
       // Spec DequeueValue: a total that rounding has taken below 0 becomes
@@ -838,7 +912,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
     }
     // Adjust running total for consumed entries and byte offset changes.
     // The entry at the CURRENT position may be partially consumed
-    // (#byteOffset > 0) — those bytes were already debited, so only
+    // (#byteOffset > 0) - those bytes were already debited, so only
     // the remainder counts. Subsequent entries are fully outstanding.
     for (let i = this.#position; i < position; i++) {
       const slot = this.#queue.getEntry(i);
@@ -866,8 +940,8 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
   // read must never jump ahead of older ones.
   //
   // Ordering: spec PullSteps dequeues, then calls CallPullIfNeeded, then
-  // fulfills the read request. We preserve that order (advance →
-  // onCursorAdvanced, which may trigger a pull → resolve) so the relative
+  // fulfills the read request. We preserve that order (advance ->
+  // onCursorAdvanced, which may trigger a pull -> resolve) so the relative
   // microtask ordering of pull side-effects vs. read fulfillment matches
   // ordering-sensitive WPT tests.
   // Attempt a synchronous read. Returns the result directly when data (or
@@ -895,7 +969,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
     // promise when data is already buffered.
     const sync = this.tryReadSync(reader);
     if (sync !== undefined) return PromiseResolve(sync);
-    // No data available (or reads already queued) — defer.
+    // No data available (or reads already queued) - defer.
     const { promise, resolve, reject } =
       PromiseWithResolvers() as PromiseWithResolversType<
         ReadableStreamReadResult<V>
@@ -918,7 +992,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
       if (slot === undefined) break;
       if (slot === CLOSE_SENTINEL) {
         // End of stream: every remaining pending read resolves done. This
-        // deliberately uses the non-virtual helper — the byte cursor's
+        // deliberately uses the non-virtual helper - the byte cursor's
         // pending pull-intos must NOT be auto-committed at the sentinel
         // (see "Close semantics for byte cursors" in the design doc).
         this.#resolvePendingReadsAsDone();
@@ -936,32 +1010,24 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
 
   // Reject pending reads submitted by a specific reader (lock release).
   cancelReadsForReader(reader: object, reason: unknown): void {
-    const remaining: RingBufferType<PendingRead<V>> = new RingBuffer();
     const pending = this.#pendingReads;
-    this.#pendingReads = remaining;
-    for (let i = 0; i < pending.length; i++) {
-      const read = pending.get(i) as PendingRead<V>;
+    pending.drain((read) => {
       if (read.reader === reader) {
         read.reject(reason);
       } else {
-        remaining.push(read);
+        pending.push(read);
       }
-    }
+    });
   }
 
   // Reject all pending reads (stream ERROR path only).
   errorAllReads(reason: unknown): void {
     this.#queueTotalSize = 0;
-    const pending = this.#pendingReads;
-    this.#pendingReads = new RingBuffer();
-    for (let i = 0; i < pending.length; i++) {
-      const read = pending.get(i) as PendingRead<V>;
-      read.reject(reason);
-    }
+    this.#pendingReads.drain((read) => read.reject(reason));
   }
 
   // Resolve all pending reads as done (stream CANCEL path). Per spec,
-  // cancel() RESOLVES pending reads with { done: true, value: undefined } —
+  // cancel() RESOLVES pending reads with { done: true, value: undefined } -
   // including BYOB reads, whose partial data is dropped. Rejection is
   // reserved for error() and releaseLock().
   resolveAllReadsAsDone(): void {
@@ -974,7 +1040,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
   // cursor first would fire the all-cursors-gone hook, which releases the
   // cancel algorithm before the decision could run it. The stream layer
   // owns the policy (tee composite hooks vs direct controller cancel) via
-  // `decideSourceCancel` — including binding the reason — while the
+  // `decideSourceCancel` - including binding the reason - while the
   // last-consumer determination is queue knowledge, supplied to it here.
   cancelStream(
     _reason: unknown,
@@ -987,17 +1053,14 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
   }
 
   #resolvePendingReadsAsDone(): void {
-    const pending = this.#pendingReads;
-    this.#pendingReads = new RingBuffer();
-    for (let i = 0; i < pending.length; i++) {
-      const read = pending.get(i) as PendingRead<V>;
-      read.resolve(createReadResult(undefined, true));
-    }
+    this.#pendingReads.drain((read) =>
+      read.resolve(createReadResult(undefined, true))
+    );
   }
 
   // Bulk read for the draining reader (and pipeTo): consume all buffered
   // entries from the current position, up to the soft limit `maxSize`
-  // (in strategy size units — bytes for byte streams). Returns
+  // (in strategy size units - bytes for byte streams). Returns
   // synchronously; the draining reader wraps in a promise at its API
   // boundary. Always takes at least one available entry so callers make
   // progress even when maxSize is smaller than the next entry. Done
@@ -1026,6 +1089,26 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
 // ---------------------------------------------------------------------------
 // ByteStreamCursor
 
+// A read answered by a loop that answers several at once, with its
+// result. Such a loop answers every read before it resolves any
+// (resolveAnswered): resolving a user's read looks up `then` on its
+// result, which a patched Object.prototype.then getter turns into user
+// code, and that code can release the reader or error the stream. Neither
+// reaches a read already answered: the loop has taken its descriptor out
+// of the list, or marked it 'none', which the paths that reject reads
+// skip.
+interface AnsweredRead {
+  desc: PullIntoDescriptor;
+  result: ReadableStreamReadResult<ArrayBufferView>;
+}
+
+function resolveAnswered(answered: AnsweredRead[]): void {
+  for (let i = 0; i < answered.length; i++) {
+    const read = answered[i] as AnsweredRead;
+    read.desc.resolve(read.result);
+  }
+}
+
 // Byte cursors add sub-entry granularity (partial entry consumption) and
 // BYOB support via spec-shaped pull-into descriptors. Entry values are
 // {buffer, byteOffset, byteLength} triples; read results are Uint8Array
@@ -1034,9 +1117,10 @@ class ByteStreamCursor
   extends QueueCursor<ByteQueueEntry, Uint8Array>
   implements ByteStreamConsumer
 {
-  // Spec [[pendingPullIntos]] — a LIST. Multiple reads can be queued, and
+  // Spec [[pendingPullIntos]] - a LIST. Multiple reads can be queued, and
   // autoAllocateChunkSize creates synthetic descriptors for default reads.
-  #pendingPullIntos: RingBufferType<PullIntoDescriptor> = new RingBuffer();
+  readonly #pendingPullIntos: RingBufferType<PullIntoDescriptor> =
+    new RingBuffer();
 
   // A released head's filled bytes (see flushReleasedHead), cursor-local
   // since the queue may be shared. Read before the data at the cursor's
@@ -1049,7 +1133,7 @@ class ByteStreamCursor
   #endOfDataSettlementScheduled: boolean = false;
 
   // Callback invoked when the cursor detects a fractional-element fill at
-  // the close sentinel — the cursor's stream must be errored with a
+  // the close sentinel - the cursor's stream must be errored with a
   // TypeError. Set by the stream layer (the cursor layer cannot error a
   // stream directly); it receives the cursor's owner, held weakly here.
   #errorStreamCallback: ErrorStreamCallback | undefined;
@@ -1071,8 +1155,7 @@ class ByteStreamCursor
   override get hasFractionalFill(): boolean {
     const pending = this.#pendingPullIntos;
     for (let i = 0; i < pending.length; i++) {
-      const desc = pending.get(i) as PullIntoDescriptor;
-      if (desc.bytesFilled % desc.elementSize !== 0) return true;
+      if (hasFractionalFill(pending.get(i) as PullIntoDescriptor)) return true;
     }
     return false;
   }
@@ -1084,16 +1167,12 @@ class ByteStreamCursor
     return this.#pendingPullIntos.peek();
   }
 
-  // View over the unfilled remainder of the head descriptor — what
+  // View over the unfilled remainder of the head descriptor - what
   // byobRequest.view exposes to the underlying source.
   get pendingPullIntoView(): Uint8Array | undefined {
     const head = this.#pendingPullIntos.peek();
     if (head === undefined) return undefined;
-    return new Uint8Array(
-      head.buffer,
-      head.byteOffset + head.bytesFilled,
-      head.byteLength - head.bytesFilled
-    );
+    return unfilledView(head);
   }
 
   // The callback through which the stream layer receives fractional-
@@ -1112,7 +1191,7 @@ class ByteStreamCursor
   // starting at the current byteOffset (whole entry when byteOffset is 0).
   //
   // COPY-ON-READ for shared entries: if any OTHER live cursor still needs
-  // this entry, hand out a copy — aliased mutable views across tee branches
+  // this entry, hand out a copy - aliased mutable views across tee branches
   // would let one consumer corrupt its sibling's data. The last consumer
   // (and the single-cursor common case) takes the view zero-copy. This is
   // the exact last-consumer test from the design doc; readEntryValue is
@@ -1124,7 +1203,14 @@ class ByteStreamCursor
     const byteOffset = v.byteOffset + this.byteOffset;
     const byteLength = v.byteLength - this.byteOffset;
     if (this.queue.hasOtherLiveCursorAtOrBefore(this, this.position)) {
-      return new Uint8Array(cloneArrayBuffer(v.buffer, byteOffset, byteLength));
+      // Copied into a new Uint8Array rather than a new ArrayBuffer: V8
+      // keeps a small one's bytes on its heap, a far cheaper allocation.
+      const copy = new Uint8Array(byteLength);
+      TypedArrayPrototypeSet(
+        copy,
+        new Uint8Array(v.buffer, byteOffset, byteLength)
+      );
+      return copy;
     }
     return new Uint8Array(v.buffer, byteOffset, byteLength);
   }
@@ -1281,7 +1367,7 @@ class ByteStreamCursor
   // { done: true, value: zero-length view over the transferred buffer }
   // before ever reaching here, and errored streams reject at the reader
   // layer. The stream can still be readable while the QUEUE is already
-  // closed (buffered data not yet drained — e.g. a tee branch that has
+  // closed (buffered data not yet drained - e.g. a tee branch that has
   // not read); a below-minimum fill that lands at the sentinel then
   // settles via the deferred end-of-data settlement.
   readBYOB(
@@ -1290,22 +1376,16 @@ class ByteStreamCursor
     if (this.#pendingPullIntos.length === 0) {
       this.#fillFromQueue(desc);
       if (desc.bytesFilled >= desc.minimumFill) {
-        desc.resolve(createReadResult(this.#convert(desc), false));
+        desc.resolve(createReadResult(filledView(desc), false));
         return desc.promise;
       }
       if (this.queue.getEntry(this.position) === CLOSE_SENTINEL) {
         // The cursor faces the sentinel: no more data can ever arrive
         // for this descriptor.
-        if (desc.bytesFilled > 0 && desc.bytesFilled % desc.elementSize !== 0) {
-          // Fractional element fill — the remaining bytes can never
-          // complete an element; error the stream immediately.
-          const e = new TypeError(
-            'Insufficient bytes to fill elements in the given view'
-          );
-          if (this.#errorStreamCallback !== undefined) {
-            this.#errorStreamCallback(e, this.ownerDeref());
-          }
-          desc.reject(e);
+        if (hasFractionalFill(desc)) {
+          // The read is not listed yet, so the stream's error does not
+          // reach it.
+          desc.reject(this.#errorStreamForFractionalFill());
           return desc.promise;
         }
         // Element-aligned (possibly empty) fill: settle via the deferred
@@ -1332,11 +1412,17 @@ class ByteStreamCursor
     // ReadableByteStreamControllerProcessPullIntoDescriptorsUsingQueue:
     // fill ALL ready descriptors first, THEN resolve them. This ensures
     // byobRequest is null by the time any resolve fires (which may trigger
-    // user-observable code via Object.prototype.then interception).
-    let filledPullIntos:
-      Array<{ desc: PullIntoDescriptor; view: ArrayBufferView }> | undefined;
+    // user-observable code via Object.prototype.then interception). The
+    // reads answered done at the close sentinel join the same batch, so
+    // every read resolves in list order.
+    let answered: AnsweredRead[] | undefined;
     if (committed !== undefined) {
-      filledPullIntos = [{ desc: committed, view: this.#convert(committed) }];
+      answered = [
+        {
+          desc: committed,
+          result: createReadResult(filledView(committed), false),
+        },
+      ];
     }
     let errored = false;
     while (this.#pendingPullIntos.length > 0) {
@@ -1347,16 +1433,18 @@ class ByteStreamCursor
         // End of DATA. Check for fractional-element fill: if any BYOB
         // descriptor has partially filled bytes that don't align to the
         // element size, the remaining bytes can never complete an element
-        // — the stream must be errored with a TypeError (spec
+        // - the stream must be errored with a TypeError (spec
         // ReadableByteStreamControllerClose step 4).
-        if (this.#checkFractionalFillAtClose()) {
+        if (this.hasFractionalFill) {
+          this.#errorStreamForFractionalFill();
           errored = true;
           break;
         }
         // Synthetic descriptors for DEFAULT reads (autoAllocateChunkSize)
         // follow default-read close semantics: ReadableStreamClose drains
-        // read requests with done, so they resolve { done: true } now.
-        this.#resolveDefaultPullIntosAsDone();
+        // read requests with done, so they are answered { done: true } now.
+        if (answered === undefined) answered = [];
+        this.#answerDefaultPullIntosAsDone(answered);
         // TRUE BYOB reads settle via the deferred end-of-data settlement:
         // the source may still call respond(0) in this same turn
         // (RespondInClosedState reaches commitPullIntosOnClose() via the
@@ -1379,27 +1467,24 @@ class ByteStreamCursor
       }
       const prefixView = this.#takePrefixForDefaultPullInto();
       if (prefixView !== undefined) {
-        if (filledPullIntos === undefined) filledPullIntos = [];
-        ArrayPrototypePush(filledPullIntos, { desc: head, view: prefixView });
+        if (answered === undefined) answered = [];
+        ArrayPrototypePush(answered, {
+          desc: head,
+          result: createReadResult(prefixView, false),
+        });
         continue;
       }
       this.#fillFromQueue(head);
       if (head.bytesFilled < head.minimumFill) break; // need more data
       this.#pendingPullIntos.shift();
-      const view = this.#convert(head);
-      if (filledPullIntos === undefined) filledPullIntos = [];
-      ArrayPrototypePush(filledPullIntos, { desc: head, view });
+      if (answered === undefined) answered = [];
+      ArrayPrototypePush(answered, {
+        desc: head,
+        result: createReadResult(filledView(head), false),
+      });
     }
-    // Phase 2: resolve all filled descriptors after the fill loop.
-    if (filledPullIntos !== undefined) {
-      for (let i = 0; i < filledPullIntos.length; i++) {
-        const filled = filledPullIntos[i] as {
-          desc: PullIntoDescriptor;
-          view: ArrayBufferView;
-        };
-        filled.desc.resolve(createReadResult(filled.view, false));
-      }
-    }
+    // Phase 2: resolve every answered read, after the fill loop.
+    if (answered !== undefined) resolveAnswered(answered);
     if (errored) return;
     if (this.#prefix !== undefined && super.hasPendingRead) {
       this.fulfillFirstPendingRead(this.#takePrefix());
@@ -1407,26 +1492,20 @@ class ByteStreamCursor
     super.notify();
   }
 
-  // Spec ReadableByteStreamControllerClose step 4: if any pending BYOB
-  // descriptor has a fractional element fill (bytesFilled > 0 but not
-  // element-aligned), the remaining bytes can never form a complete element
-  // — error the stream with TypeError and reject all pending reads. Returns
-  // true if the stream was errored (caller should bail out of notify).
-  #checkFractionalFillAtClose(): boolean {
-    if (!this.hasFractionalFill) return false;
-    const e = new TypeError(
-      'Insufficient bytes to fill elements in the given view'
-    );
+  // Errors the cursor's stream with fractionalFillError(), through the
+  // stream layer's callback, and returns the error. The callback's error
+  // path (the controller's error() or readableStreamErrorBranch) rejects
+  // the listed reads.
+  #errorStreamForFractionalFill(): TypeError {
+    const e = fractionalFillError();
     if (this.#errorStreamCallback !== undefined) {
       this.#errorStreamCallback(e, this.ownerDeref());
     }
-    // errorAllReads is called by the callback's error path (the
-    // controller's error() or readableStreamErrorBranch), not here.
-    return true;
+    return e;
   }
 
   // The deferred end-of-data settlement. Scheduled (once per turn) whenever
-  // BYOB descriptors face the close sentinel — from notify() when close()
+  // BYOB descriptors face the close sentinel - from notify() when close()
   // lands with reads parked, and from readBYOB() when a read submitted
   // against a closed-but-undrained queue fills below its minimum. The
   // one-microtask deferral lets a source that calls
@@ -1436,7 +1515,7 @@ class ByteStreamCursor
   // WPT read-min pinned behavior). Otherwise the read falls through to the
   // C++-parity tail shape, without invalidating the descriptor.
   //
-  // CONSEQUENCE — the result shape depends on microtask timing. With a
+  // CONSEQUENCE - the result shape depends on microtask timing. With a
   // partially filled read parked, `close(); respond(0)` in one turn yields
   // { done: true, value: partial }, while `close(); await x; respond(0)`
   // yields { done: false, value: partial } followed by { done: true,
@@ -1454,10 +1533,10 @@ class ByteStreamCursor
 
   // Settle every still-pending read with the tail shape: element-aligned
   // partial fills resolve { done: false, value: partial } (a subsequent
-  // read observes the closed stream and resolves done with an empty view —
+  // read observes the closed stream and resolves done with an empty view -
   // the C++ readAtLeast tail contract); unfilled descriptors resolve
   // { done: true, value: empty view }. Either way the reader gets its own
-  // buffer back: it is transferred once (O(1), no copy — the point of
+  // buffer back: it is transferred once (O(1), no copy - the point of
   // BYOB) so any view the source still holds over the old buffer
   // (byobRequest.view) detaches, as the spec's commit-time transfer would.
   // The descriptor stays listed, pointing at the transferred buffer, so a
@@ -1465,61 +1544,68 @@ class ByteStreamCursor
   // those paths not to transfer again. (A byobRequest minted after
   // settlement therefore aliases the delivered buffer's unfilled tail;
   // writing into it after close() is a source bug with no spec meaning.)
+  // Every read is answered before any resolves (see AnsweredRead).
   // Bails when the cursor no longer faces the sentinel: error() dropped
   // the entries (getEntry returns undefined), and cancel()/respond(0)
   // paths emptied the descriptor list.
   #settlePullIntosAtEndOfData(): void {
     if (this.queue.getEntry(this.position) !== CLOSE_SENTINEL) return;
+    const answered: AnsweredRead[] = [];
     const pending = this.#pendingPullIntos;
     for (let i = 0; i < pending.length; i++) {
       const desc = pending.get(i) as PullIntoDescriptor;
       // 'none': released reader (or an auto-allocate read already
-      // resolved by #resolveDefaultPullIntosAsDone, or a BYOB read settled
-      // by an earlier invocation) — nothing to settle.
+      // answered by #answerDefaultPullIntosAsDone, or a BYOB read settled
+      // by an earlier invocation) - nothing to settle.
       if (desc.readerType === 'none') continue;
+      let result: ReadableStreamReadResult<ArrayBufferView>;
       if (desc.readerType === 'default') {
-        // Defensive: auto-allocate default reads normally resolve in
-        // #resolveDefaultPullIntosAsDone before this runs. Default-read
+        // Defensive: auto-allocate default reads are normally answered by
+        // #answerDefaultPullIntosAsDone before this runs. Default-read
         // close semantics: done with value undefined, never a view.
-        desc.readerType = 'none';
-        desc.resolve(createReadResult(undefined, true));
+        result = createReadResult(undefined, true);
       } else {
         // assert: desc.bytesFilled % desc.elementSize === 0 (fractional
         // fills errored the stream before settlement could be scheduled)
         desc.buffer = ArrayBufferPrototypeTransferToFixedLength(desc.buffer);
-        const view = this.#convert(desc);
-        desc.readerType = 'none';
+        const view = filledView(desc);
         desc.settledAtEndOfData = true;
-        if (desc.bytesFilled > 0) {
-          desc.resolve(createReadResult(view, false));
-        } else {
-          desc.resolve(createReadResult(view, true));
-        }
+        result =
+          desc.bytesFilled > 0
+            ? createReadResult(view, false)
+            : createReadResult(view, true);
       }
+      desc.readerType = 'none';
+      ArrayPrototypePush(answered, { desc, result });
     }
+    resolveAnswered(answered);
   }
 
-  // Resolve synthetic default-read descriptors (autoAllocateChunkSize) as
-  // done at end-of-stream; true BYOB reads are left for the deferred
-  // end-of-data settlement (or a same-turn respond(0)). In practice the list
-  // is homogeneous (single reader type at a time), so the filtering is
-  // defensive.
+  // Answer synthetic default-read descriptors (autoAllocateChunkSize) done
+  // at end-of-stream, adding them to `answered`, which #processPullIntos
+  // resolves after the reads it filled ahead of them (see AnsweredRead);
+  // true BYOB reads are left for the deferred end-of-data settlement (or a
+  // same-turn respond(0)). In practice the list is homogeneous (single
+  // reader type at a time), so the filtering is defensive.
   //
   // The descriptor is KEPT in the list (not shifted) so that a subsequent
-  // respond(0) finds it and doesn't throw. commitPullIntosOnClose skips
-  // already-resolved descriptors.
-  #resolveDefaultPullIntosAsDone(): void {
+  // respond(0) finds it and doesn't throw; it is marked 'none', which
+  // commitPullIntosOnClose skips.
+  #answerDefaultPullIntosAsDone(answered: AnsweredRead[]): void {
     const pending = this.#pendingPullIntos;
     for (let i = 0; i < pending.length; i++) {
       const desc = pending.get(i) as PullIntoDescriptor;
       if (desc.readerType === 'default') {
-        desc.resolve(createReadResult(undefined, true));
-        desc.readerType = 'none'; // mark as consumed
+        desc.readerType = 'none';
+        ArrayPrototypePush(answered, {
+          desc,
+          result: createReadResult(undefined, true),
+        });
       }
     }
   }
 
-  // byobRequest.respond(bytesWritten) — zero-copy path. The controller has
+  // byobRequest.respond(bytesWritten) - zero-copy path. The controller has
   // already validated bytesWritten, re-transferred the buffer, and
   // re-pointed head.buffer at the transferred copy.
   respondBYOB(bytesWritten: number): void {
@@ -1556,7 +1642,7 @@ class ByteStreamCursor
     }
 
     if (head.bytesFilled < head.minimumFill) {
-      // Not enough yet — stays pending. byobRequest now exposes a view
+      // Not enough yet - stays pending. byobRequest now exposes a view
       // over the unfilled remainder of the (new) buffer; the source can
       // keep writing or fall back to enqueue().
       return;
@@ -1593,8 +1679,8 @@ class ByteStreamCursor
   }
 
   // Commit all pending pull-into descriptors at end-of-stream: resolve with
-  // the filled-so-far view (possibly zero-length — the buffer is handed
-  // back) and done: true in a SINGLE result — the spec's
+  // the filled-so-far view (possibly zero-length - the buffer is handed
+  // back) and done: true in a SINGLE result - the spec's
   // RespondInClosedState fold shape. Called by the controller from the
   // respond(0)-while-closed path ONLY; descriptors the source never
   // responds to settle through #settlePullIntosAtEndOfData instead, with
@@ -1602,16 +1688,13 @@ class ByteStreamCursor
   // remains legal. A fractional-element fill never reaches this point:
   // controller.close() throws for it.
   commitPullIntosOnClose(): void {
-    const pending = this.#pendingPullIntos;
-    this.#pendingPullIntos = new RingBuffer();
-    for (let i = 0; i < pending.length; i++) {
-      const desc = pending.get(i) as PullIntoDescriptor;
+    this.#pendingPullIntos.drain((desc) => {
       // Skip already-resolved descriptors (auto-allocate close and deferred
       // end-of-data paths set readerType to 'none').
-      if (desc.readerType === 'none') continue;
+      if (desc.readerType === 'none') return;
       // assert: desc.bytesFilled % desc.elementSize === 0
-      desc.resolve(createReadResult(this.#convert(desc), true));
-    }
+      desc.resolve(createReadResult(filledView(desc), true));
+    });
   }
 
   // Spec ReadableByteStreamControllerEnqueue step 9.3: if the head
@@ -1625,29 +1708,24 @@ class ByteStreamCursor
     return head;
   }
 
-  // Stream error: partial fills are lost.
+  // Stream error: partial fills are lost. A read already answered keeps
+  // its answer ('none').
   override errorAllReads(reason: unknown): void {
     this.#prefix = undefined;
-    const pending = this.#pendingPullIntos;
-    this.#pendingPullIntos = new RingBuffer();
-    for (let i = 0; i < pending.length; i++) {
-      const desc = pending.get(i) as PullIntoDescriptor;
-      desc.reject(reason);
-    }
+    this.#pendingPullIntos.drain((desc) => {
+      if (desc.readerType !== 'none') desc.reject(reason);
+    });
     super.errorAllReads(reason);
   }
 
   // Stream cancel: pending BYOB reads resolve { done: true, value:
-  // undefined } — partial data and buffers are dropped (spec,
+  // undefined } - partial data and buffers are dropped (spec,
   // WPT-verified).
   override resolveAllReadsAsDone(): void {
     this.#prefix = undefined;
-    const pending = this.#pendingPullIntos;
-    this.#pendingPullIntos = new RingBuffer();
-    for (let i = 0; i < pending.length; i++) {
-      const desc = pending.get(i) as PullIntoDescriptor;
-      desc.resolve(createReadResult(undefined, true));
-    }
+    this.#pendingPullIntos.drain((desc) =>
+      desc.resolve(createReadResult(undefined, true))
+    );
     super.resolveAllReadsAsDone();
   }
 
@@ -1656,48 +1734,29 @@ class ByteStreamCursor
     // Spec ReleaseSteps: the reader's reads reject and pendingPullIntos
     // shrinks to its head, marked 'none'; respond()/enqueue() then move the
     // head's filled bytes ahead of new data. The byobRequest (over the head)
-    // is NOT invalidated.
+    // is NOT invalidated. A read already answered keeps its answer ('none').
     const pending = this.#pendingPullIntos;
     for (let i = 0; i < pending.length; i++) {
       const desc = pending.get(i) as PullIntoDescriptor;
-      if (desc.reader === reader) {
+      if (desc.reader === reader && desc.readerType !== 'none') {
         desc.reject(reason);
       }
     }
     const head = pending.peek();
     if (head !== undefined) {
       head.readerType = 'none';
-      const kept: RingBufferType<PullIntoDescriptor> = new RingBuffer();
-      kept.push(head);
-      this.#pendingPullIntos = kept;
+      pending.clear();
+      pending.push(head);
     }
     super.cancelReadsForReader(reader, reason);
   }
 
-  // The ONLY place result views are built. Construction count is in
-  // ELEMENTS (bytesFilled / elementSize) — passing bytes happens to work
-  // for Uint8Array and is wrong for every other view type. For DataView,
-  // elementSize is 1 and its length parameter is in bytes, so the same
-  // expression holds.
-  #convert(
-    desc: PullIntoDescriptor,
-    buffer: ArrayBuffer = desc.buffer
-  ): ArrayBufferView {
-    // assert: desc.bytesFilled % desc.elementSize === 0
-    // assert: desc.bytesFilled <= desc.byteLength
-    return ReflectConstruct(desc.viewCtor, [
-      buffer,
-      desc.byteOffset,
-      desc.bytesFilled / desc.elementSize,
-    ]);
-  }
-
   // Fill `desc` from the queue starting at (position, byteOffset). Mirrors
   // ReadableByteStreamControllerFillPullIntoDescriptorFromQueue:
-  //   - if queued data reaches an element-aligned boundary >= minimumFill,
+  //  - if queued data reaches an element-aligned boundary >= minimumFill,
   //     copy only up to that aligned boundary (remainder bytes stay queued
-  //     for the next read) — descriptor is then ready;
-  //   - otherwise copy everything available (the descriptor may temporarily
+  //     for the next read) - descriptor is then ready;
+  //  - otherwise copy everything available (the descriptor may temporarily
   //     end mid-element) and stay pending.
   // Takes the prefix first. Stops at the CLOSE_SENTINEL. Advances
   // position/byteOffset for consumed bytes (which triggers GC + backpressure
@@ -1767,14 +1826,25 @@ class ByteStreamCursor
   }
 }
 
-// Type-only exports (fully erased at runtime — the loader sees only the
+// Type-only exports (fully erased at runtime - the loader sees only the
 // module.exports assignment below, matching the readable.ts pattern).
-export type { StreamQueue, QueueCursor, ByteStreamCursor };
+export type {
+  StreamQueue,
+  QueueCursor,
+  ByteStreamCursor,
+  createReadResult,
+  filledView,
+  unfilledView,
+};
 
 module.exports = {
   CLOSE_SENTINEL,
   cloneArrayBuffer,
   createReadResult,
+  filledView,
+  fractionalFillError,
+  hasFractionalFill,
+  unfilledView,
   StreamQueue,
   QueueCursor,
   ByteStreamCursor,

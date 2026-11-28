@@ -152,7 +152,7 @@ class SyncThrowingSink final: public WritableStreamSink {
   }
 
   bool tryWriteSync(kj::ArrayPtr<const kj::byte> buffer) override {
-    kj::throwFatalException(KJ_EXCEPTION(FAILED, "jsg.Error: sync write failed"));
+    kj::throwException(KJ_EXCEPTION(FAILED, "jsg.Error: sync write failed"));
   }
 
   kj::Promise<void> end() override {
@@ -625,16 +625,13 @@ KJ_TEST("JsWritableStream create honors the closure waitable") {
 // =======================================================================================
 // TypeScript-backed streams
 
-// Builds a TestFixture in which the TypeScript streams implementation is active: the
-// typescript_implemented_streams compat flag plus the per-isolate bootstrap autogate.
+// Builds a TestFixture with the typescript_implemented_streams compat flag enabled, so the
+// TypeScript streams implementation is active.
 TestFixture makeTsStreamsFixture() {
   capnp::MallocMessageBuilder message;
   auto flags = message.initRoot<CompatibilityFlags>();
   flags.setTypeScriptImplementedStreams(true);
-  return TestFixture({
-    .featureFlags = flags.asReader(),
-    .autogates = kj::arr("per-isolate-javascript-bootstrap"_kj),
-  });
+  return TestFixture({.featureFlags = flags.asReader()});
 }
 
 // Like makeTsStreamsFixture(), but with an actor, so the Durable Object output gate is in
@@ -646,7 +643,6 @@ TestFixture makeTsStreamsActorFixture(kj::StringPtr actorName) {
   Worker::Actor::Id actorId = kj::str(actorName);
   return TestFixture({
     .featureFlags = flags.asReader(),
-    .autogates = kj::arr("per-isolate-javascript-bootstrap"_kj),
     .actorId = kj::mv(actorId),
   });
 }
@@ -803,10 +799,7 @@ KJ_TEST("WritableStreamNativeSink instances carry the kNativeSink marker") {
   testFixture.runInIoContext([&](const TestFixture::Environment& env) {
     auto& js = env.js;
 
-    // Wrap an instance via the Lock-acquired TypeHandler -- the same path create()'s
-    // TypeScript arm uses -- then verify the contract's detection shape: an own data
-    // property keyed by the kNativeSink API-registry symbol whose value is the symbol
-    // itself.
+    // Template-created instances carry a private marker, not an ordinary API symbol.
     auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<WritableStreamNativeSink>>());
     auto handle = handler.wrap(
         js, js.alloc<WritableStreamNativeSink>(env.context, state.makeSink(), kj::none, kj::none));
@@ -814,16 +807,14 @@ KJ_TEST("WritableStreamNativeSink instances carry the kNativeSink marker") {
 
     auto symbol = jsg::JsValue(
         v8::Symbol::ForApi(js.v8Isolate, jsg::v8StrIntern(js.v8Isolate, "kNativeSink")));
-    KJ_EXPECT(obj.has(js, symbol, jsg::JsObject::HasOption::OWN));
-    KJ_EXPECT(obj.get(js, symbol) == symbol);
+    KJ_EXPECT(obj.getPrivate(js, "kNativeSink"_kj).isTrue());
+    KJ_EXPECT(!obj.has(js, symbol, jsg::JsObject::HasOption::OWN));
   });
 }
 
 KJ_TEST("WritableStreamNativeSink write fast path completes synchronously when gated on") {
   TestFixture testFixture;
   SyncCollectingSink::State state;
-  const bool gateOn =
-      util::Autogate::isEnabled(util::AutogateKey::STREAM_CONTROLLER_SYNC_FAST_PATHS);
   testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
@@ -831,15 +822,10 @@ KJ_TEST("WritableStreamNativeSink write fast path completes synchronously when g
         env.context, kj::heap<SyncCollectingSink>(state), kj::none, kj::none);
 
     auto writePromise = sink->write(js, jsg::JsValue(jsg::JsUint8Array::create(js, "hi"_kjb)));
-    if (gateOn) {
-      // The write completed synchronously, before write() returned.
-      KJ_EXPECT(state.syncWrites == 1);
-      KJ_EXPECT(state.asyncWrites == 0);
-    } else {
-      // Ungated, the write must take the asynchronous path.
-      KJ_EXPECT(state.syncWrites == 0);
-      KJ_EXPECT(state.asyncWrites == 1);
-    }
+    // The write completed synchronously, before write() returned.
+    KJ_EXPECT(state.syncWrites == 1);
+    KJ_EXPECT(state.asyncWrites == 0);
+
     auto promise = writePromise.then(
         js, [&state](jsg::Lock& js) { KJ_EXPECT(state.data.asPtr() == "hi"_kjb); });
     return env.context.awaitJs(js, kj::mv(promise));
@@ -849,20 +835,11 @@ KJ_TEST("WritableStreamNativeSink write fast path completes synchronously when g
 KJ_TEST("WritableStreamNativeSink write fast path failure rejects and releases the sink") {
   TestFixture testFixture;
   SyncThrowingSink::State state;
-  const bool gateOn =
-      util::Autogate::isEnabled(util::AutogateKey::STREAM_CONTROLLER_SYNC_FAST_PATHS);
   testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
     auto sink = js.alloc<WritableStreamNativeSink>(
         env.context, kj::heap<SyncThrowingSink>(state), kj::none, kj::none);
-
-    if (!gateOn) {
-      // Ungated, the synchronous path never runs; the write succeeds asynchronously.
-      auto promise = sink->write(js, jsg::JsValue(jsg::JsUint8Array::create(js, "hi"_kjb)))
-                         .then(js, [&state](jsg::Lock& js) { KJ_EXPECT(state.asyncWrites == 1); });
-      return env.context.awaitJs(js, kj::mv(promise));
-    }
 
     auto promise = sink->write(js, jsg::JsValue(jsg::JsUint8Array::create(js, "hi"_kjb)))
                        .then(js, [](jsg::Lock& js) -> jsg::Promise<void> {
@@ -1024,7 +1001,7 @@ KJ_TEST("JsWritableStream flush TS arm parks behind an in-flight write") {
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> gate;
   // Observed by continuations that run after the runInIoContext body has returned, so it
   // must live at test scope (the body's stack frame is gone by then).
-  bool flushed = false;
+  kj::Pin<bool> flushed{};  // Value-initialized to false.
   fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
@@ -1039,7 +1016,9 @@ KJ_TEST("JsWritableStream flush TS arm parks behind an in-flight write") {
 
     // The flush is positional: its marker is queued behind the (gated) write.
     auto flushPromise =
-        stream.forceFlush(js).then(js, [&flushed](jsg::Lock& js) { flushed = true; });
+        stream.forceFlush(js).then(js, [flushed = flushed.addWeak()](jsg::Lock& js) {
+      KJ_REQUIRE_NONNULL(flushed.tryGet(), "test state destroyed") = true;
+    });
 
     // A KJ roundtrip drains the microtask queue, so by the continuation the write has
     // reached the (gated) sink while the flush is still parked.
@@ -1047,14 +1026,14 @@ KJ_TEST("JsWritableStream flush TS arm parks behind an in-flight write") {
                         .awaitIo(js, kj::Promise<void>(kj::READY_NOW),
                             [&written, &gate, &flushed](jsg::Lock& js) {
       KJ_EXPECT(written.asPtr() == kData.asBytes());
-      KJ_EXPECT(!flushed);
+      KJ_EXPECT(!*flushed);
       KJ_ASSERT_NONNULL(gate)->fulfill();
     })
                         .then(js,
                             [flushPromise = kj::mv(flushPromise), writer = writer.addRef(js),
                                 stream = kj::mv(stream)](
                                 jsg::Lock& js) mutable { return kj::mv(flushPromise); });
-    auto done = sequence.then(js, [&flushed](jsg::Lock& js) { KJ_EXPECT(flushed); });
+    auto done = sequence.then(js, [&flushed](jsg::Lock& js) { KJ_EXPECT(*flushed); });
     return env.context.awaitJs(js, kj::mv(done));
   });
   KJ_EXPECT(written.asPtr() == kData.asBytes());
@@ -1333,6 +1312,165 @@ KJ_TEST("WritableStreamNativeSink close waits for the actor output gate") {
       kActorErrorsToIgnore);
 }
 
+KJ_TEST("JsWritableStream flush TS arm waits for the actor output gate") {
+  auto fixture = makeTsStreamsActorFixture("test-actor-ts-flush-gate");
+  SinkState state;
+  // Observed by continuations that run after the runInIoContext body has returned, so it
+  // must live at test scope.
+  kj::Pin<bool> flushed{};  // Value-initialized to false.
+  fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
+                             [&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& actor = env.context.getActorOrThrow();
+
+    // Nothing is queued on the stream, so only the gate can hold the flush back.
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    auto blocker = actor.getOutputGate().lockWhile(kj::mv(paf.promise), nullptr);
+    auto stream = JsWritableStream::create(env.js, env.context, state.makeSink(), kj::none);
+    stream.forceFlush(env.js)
+        .then(env.js, [flushed = flushed.addWeak()](jsg::Lock& js) {
+      KJ_REQUIRE_NONNULL(flushed.tryGet(), "test state destroyed") = true;
+    }).markAsHandled(env.js);
+
+    co_await settleTurns(20);
+    KJ_EXPECT(!*flushed, "flush must not resolve while gated");
+
+    paf.fulfiller->fulfill();
+    co_await settleTurns(20);
+    KJ_EXPECT(*flushed);
+  }),
+      kActorErrorsToIgnore);
+}
+
+KJ_TEST("JsWritableStream flush TS arm waits for an output lock taken after a write started") {
+  auto fixture = makeTsStreamsActorFixture("test-actor-ts-flush-gate-in-flight");
+  kj::Vector<kj::byte> written;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> sinkGate;
+  kj::Pin<bool> flushed{};  // Value-initialized to false.
+  fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
+                             [&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    // `env` refers to the caller's frame, which is gone once the body first suspends.
+    auto& context = env.context;
+    auto& actor = context.getActorOrThrow();
+
+    auto stream =
+        JsWritableStream::create(env.js, context, kj::heap<GatedSink>(written, sinkGate), kj::none);
+    stream.writeForTest(env.js, jsg::JsValue(jsg::JsUint8Array::create(env.js, "hi"_kjb)))
+        .markAsHandled(env.js);
+    // The write passes the open gate and parks in the sink.
+    co_await settleTurns(20);
+    KJ_ASSERT(written.asPtr() == "hi"_kjb);
+
+    // The write consulted the gate before this lock was taken, so completing it must not
+    // release the flush queued behind it: the flush waits on the lock itself.
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    auto blocker = actor.getOutputGate().lockWhile(kj::mv(paf.promise), nullptr);
+    // The isolate lock is not held across the co_await above; re-enter the isolate.
+    co_await context.run([&stream, flushed = flushed.addWeak()](Worker::Lock& lock) mutable {
+      jsg::Lock& js = lock;
+      stream.forceFlush(js)
+          .then(js, [flushed = kj::mv(flushed)](jsg::Lock& js) {
+        KJ_REQUIRE_NONNULL(flushed.tryGet(), "test state destroyed") = true;
+      }).markAsHandled(js);
+    });
+    KJ_ASSERT_NONNULL(sinkGate)->fulfill();
+
+    co_await settleTurns(20);
+    KJ_EXPECT(!*flushed, "flush must not resolve while gated");
+
+    paf.fulfiller->fulfill();
+    co_await settleTurns(20);
+    KJ_EXPECT(*flushed);
+  }),
+      kActorErrorsToIgnore);
+}
+
+// What the output-gate flush tests below observe from continuations that run after the
+// runInIoContext body has returned.
+struct FlushObservations {
+  kj::Maybe<kj::String> flushOutcome;
+  kj::Maybe<kj::String> writeOutcome;
+};
+
+// Records how `promise` settles into `outcome`, through a weak reference to the test state.
+void recordOutcome(jsg::Lock& js,
+    jsg::Promise<void> promise,
+    kj::Weak<FlushObservations> observations,
+    kj::Maybe<kj::String> FlushObservations::*outcome) {
+  promise
+      .then(js, [observations, outcome](jsg::Lock& js) {
+    KJ_REQUIRE_NONNULL(observations.tryGet(), "test state destroyed").*outcome =
+        kj::str("fulfilled");
+  }, [observations, outcome](jsg::Lock& js, jsg::Value error) {
+    KJ_REQUIRE_NONNULL(observations.tryGet(), "test state destroyed").*outcome =
+        kj::str(jsg::JsValue(error.getHandle(js)));
+  }).markAsHandled(js);
+}
+
+KJ_TEST("JsWritableStream flush TS arm holds back writes queued behind it until it resolves") {
+  auto fixture = makeTsStreamsActorFixture("test-actor-ts-flush-gate-holds-writes");
+  SinkState state;
+  kj::Pin<FlushObservations> observations;
+  fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
+                             [&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+    auto& actor = env.context.getActorOrThrow();
+
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    auto blocker = actor.getOutputGate().lockWhile(kj::mv(paf.promise), nullptr);
+    auto stream = JsWritableStream::create(js, env.context, state.makeSink(), kj::none);
+    auto flushPromise = stream.forceFlush(js);
+    // A write queued behind the flush, as when a Socket is written to after startTls().
+    recordOutcome(js,
+        stream.writeForTest(js, jsg::JsValue(jsg::JsUint8Array::create(js, "late"_kjb))),
+        observations.addWeak(), &FlushObservations::writeOutcome);
+    // Like startTls(), detach once the flush resolves, which must cancel the later write
+    // before it reaches the sink.
+    recordOutcome(js, flushPromise.then(js,
+            JSG_VISITABLE_LAMBDA(
+                (stream = kj::mv(stream)), (stream), (jsg::Lock & js) mutable { stream.detach(js); })),
+        observations.addWeak(), &FlushObservations::flushOutcome);
+
+    co_await settleTurns(20);
+    KJ_EXPECT(observations->flushOutcome == kj::none, "flush must not resolve while gated");
+
+    paf.fulfiller->fulfill();
+    co_await settleTurns(20);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(observations->flushOutcome) == "fulfilled");
+    KJ_EXPECT(KJ_ASSERT_NONNULL(observations->writeOutcome) == "Error: Network connection lost.");
+    KJ_EXPECT(state.written.size() == 0, "the write behind the flush must not reach the sink");
+  }),
+      kActorErrorsToIgnore);
+}
+
+KJ_TEST("JsWritableStream flush TS arm rejects with the reason of an abort during the gate wait") {
+  auto fixture = makeTsStreamsActorFixture("test-actor-ts-flush-gate-abort");
+  SinkState state;
+  kj::Pin<FlushObservations> observations;
+  fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
+                             [&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+    auto& actor = env.context.getActorOrThrow();
+
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    auto blocker = actor.getOutputGate().lockWhile(kj::mv(paf.promise), nullptr);
+    auto stream = JsWritableStream::create(js, env.context, state.makeSink(), kj::none);
+    recordOutcome(
+        js, stream.forceFlush(js), observations.addWeak(), &FlushObservations::flushOutcome);
+    stream.forceAbort(js, js.error("boom")).markAsHandled(js);
+
+    // The abort rejects the flush at once, without waiting for the gate.
+    co_await settleTurns(20);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(observations->flushOutcome) == "Error: boom");
+
+    // The gate wait's settlement is then ignored.
+    paf.fulfiller->fulfill();
+    co_await settleTurns(20);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(observations->flushOutcome) == "Error: boom");
+    KJ_EXPECT(state.aborted);
+  }),
+      kActorErrorsToIgnore);
+}
+
 KJ_TEST("JsReadableStream pipeTo native+native rejects a close-queued destination") {
   auto fixture = makeTsStreamsFixture();
   SinkState state;
@@ -1451,7 +1589,7 @@ KJ_TEST("JsReadableStream pipeTo native+native queues behind an in-flight write"
 
 KJ_TEST("WritableStreamNativeSink pipeFrom rejects while a close is in flight") {
   auto fixture = makeTsStreamsActorFixture("test-actor-ts-pipefrom-close");
-  SinkState state;
+  kj::Pin<SinkState> state;
   // Owned at test scope: continuations observe these after the body returns.
   kj::Maybe<kj::Promise<void>> blocker;
   fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
@@ -1462,7 +1600,7 @@ KJ_TEST("WritableStreamNativeSink pipeFrom rejects while a close is in flight") 
     // Park the close's end() on the output gate.
     auto paf = kj::newPromiseAndFulfiller<void>();
     blocker = actor.getOutputGate().lockWhile(kj::mv(paf.promise), nullptr);
-    auto destination = JsWritableStream::create(js, env.context, state.makeSink(), kj::none);
+    auto destination = JsWritableStream::create(js, env.context, state->makeSink(), kj::none);
     auto handle = KJ_ASSERT_NONNULL(destination.tryGetTs(js));
     auto writer = KJ_ASSERT_NONNULL(
         webstreams::invokeMethod(js, handle, "getWriter"_kj).tryCast<jsg::JsObject>());
@@ -1472,7 +1610,10 @@ KJ_TEST("WritableStreamNativeSink pipeFrom rejects while a close is in flight") 
     auto sequence =
         env.context
             .awaitIo(js, settleTurns(10),
-                [&state](jsg::Lock& js) { KJ_EXPECT(!state.ended, "close must be parked"); })
+                [state = state.addWeak()](jsg::Lock& js) {
+      KJ_EXPECT(!KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed").ended,
+          "close must be parked");
+    })
             .then(js,
                 JSG_VISITABLE_LAMBDA((destination = kj::mv(destination),
                                          fulfiller = kj::mv(paf.fulfiller), &context = env.context),
@@ -1486,7 +1627,7 @@ KJ_TEST("WritableStreamNativeSink pipeFrom rejects while a close is in flight") 
                       // use-after-free.
                       auto handle = KJ_ASSERT_NONNULL(destination.tryGetTs(js));
                       auto extractor =
-                          KJ_ASSERT_NONNULL(handle.get(js, js.symbolInternal("kExtractNativeSink"))
+                          KJ_ASSERT_NONNULL(handle.getPrivate(js, "kExtractNativeSink"_kj)
                                                 .tryCast<jsg::JsFunction>());
                       auto sinkObj =
                           KJ_ASSERT_NONNULL(extractor.call(js, handle).tryCast<jsg::JsObject>());
@@ -1518,9 +1659,12 @@ KJ_TEST("WritableStreamNativeSink pipeFrom rejects while a close is in flight") 
                       // sink.
                       fulfiller->fulfill();
                     }))
-            .then(js, [&context = env.context](jsg::Lock& js) {
-      return context.awaitIo(js, settleTurns(10), [](jsg::Lock& js) {});
-    }).then(js, [&state](jsg::Lock& js) { KJ_EXPECT(state.ended); });
+            .then(js, [weakContext = env.context.getWeakRef()](jsg::Lock& js) {
+      return KJ_REQUIRE_NONNULL(weakContext->tryGet(), "IoContext destroyed")
+          .awaitIo(js, settleTurns(10), [](jsg::Lock& js) {});
+    }).then(js, [state = state.addWeak()](jsg::Lock& js) {
+      KJ_EXPECT(KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed").ended);
+    });
     return env.context.awaitJs(js, kj::mv(sequence));
   }),
       kActorErrorsToIgnore);
@@ -1716,21 +1860,16 @@ KJ_TEST("JsWritableStream::tryUnwrapTs adopts TypeScript streams and rejects imp
         js, js.alloc<WritableStreamNativeSink>(env.context, state.makeSink(), kj::none, kj::none)));
     KJ_EXPECT(JsWritableStream::tryUnwrapTs(js, sinkObj) == kj::none);
 
-    // The brand is recognition, not authentication: an api symbol stays reflection-visible,
-    // so an object carrying a copy of it unwraps. Recognition grants nothing on its own --
-    // the TypeScript internal algorithms re-check the real #-brand, so the first operation
-    // on the adopted impostor throws.
+    // An ordinary API symbol cannot forge the constructor's private brand.
     auto impostorObj = js.obj();
     impostorObj.setNonEnumerable(js, js.symbolInternal("kWritableStreamBrand"), js.boolean(true));
-    auto impostor = KJ_ASSERT_NONNULL(JsWritableStream::tryUnwrapTs(js, jsg::JsValue(impostorObj)));
-    bool threw = false;
-    js.tryCatch(
-        [&]() { auto locked KJ_UNUSED = impostor.isLocked(js); }, [&](jsg::Value exception) {
-      threw = true;
-      auto e = js.exceptionToKj(kj::mv(exception));
-      KJ_EXPECT(e.getDescription().contains("TypeError"), e.getDescription());
-    });
-    KJ_EXPECT(threw, "expected the impostor to fail the TypeScript #-brand check");
+    KJ_EXPECT(JsWritableStream::tryUnwrapTs(js, jsg::JsValue(impostorObj)) == kj::none);
+    {
+      v8::Isolate::DisallowJavascriptExecutionScope noJs(
+          js.v8Isolate, v8::Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+      KJ_EXPECT(JsWritableStream::tryUnwrapTs(js, jsg::JsValue(streamObj)) != kj::none);
+      KJ_EXPECT(JsWritableStream::tryUnwrapTs(js, jsg::JsValue(impostorObj)) == kj::none);
+    }
   });
 }
 
@@ -1922,24 +2061,24 @@ KJ_TEST("JsReadableStream pipeTo into an errored destination rejects with the st
 KJ_TEST("WritableStreamNativeSink abort during an in-flight write defers the release") {
   auto fixture = makeTsStreamsFixture();
   kj::Vector<kj::byte> written;
-  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> gate;
+  kj::Pin<kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>>> gate;
   fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
     // Drive the sink hooks directly: the TS machinery serializes write/abort, so the
     // overlap is only reachable at the hook level (the pendingAbort path is defensive).
     auto sink = js.alloc<WritableStreamNativeSink>(
-        env.context, kj::heap<GatedSink>(written, gate), kj::none, kj::none);
+        env.context, kj::heap<GatedSink>(written, *gate), kj::none, kj::none);
 
     // The sink's write() is invoked synchronously inside the hook, so the gate is armed
     // before the hook returns; the I/O is parked on it.
     auto writePromise = sink->write(js, jsg::JsValue(jsg::JsUint8Array::create(js, "hi"_kjb)));
-    KJ_EXPECT(gate != kj::none);
+    KJ_EXPECT(*gate != kj::none);
 
     // Abort with the write in flight: the release is deferred to the write's settlement.
     auto abortPromise = sink->abort(js, jsg::JsValue(js.str("stop"_kj)));
-    KJ_ASSERT_NONNULL(gate)->fulfill();
-    gate = kj::none;
+    KJ_ASSERT_NONNULL(*gate)->fulfill();
+    *gate = kj::none;
 
     auto promise =
         writePromise
@@ -1949,7 +2088,9 @@ KJ_TEST("WritableStreamNativeSink abort during an in-flight write defers the rel
               // The deferred release completed at the write's settlement: a subsequent write
               // resolves as a tolerated no-op without reaching the (released) sink.
               return sink->write(js, jsg::JsValue(jsg::JsUint8Array::create(js, "xx"_kjb)))
-                  .then(js, [&gate](jsg::Lock& js) { KJ_EXPECT(gate == kj::none); });
+                  .then(js, [gate = gate.addWeak()](jsg::Lock& js) {
+                KJ_EXPECT(KJ_REQUIRE_NONNULL(gate.tryGet(), "test state destroyed") == kj::none);
+              });
             }));
     return env.context.awaitJs(js, kj::mv(promise));
   });

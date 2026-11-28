@@ -97,11 +97,12 @@ class NeuterableInputStreamImpl final: public NeuterableInputStream {
 
   void neuter(kj::Exception exception) override {
     if (inner.is<kj::AsyncInputStream*>()) {
-      inner = exception.clone();
-      if (!canceler.isEmpty()) {
-        canceler.cancel(kj::mv(exception));
-      }
+      canceler.cancel(inner.init<kj::Exception>(kj::mv(exception)));
     }
+  }
+
+  bool isNeutered() const override {
+    return inner.is<kj::Exception>();
   }
 
   kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
@@ -131,7 +132,7 @@ class NeuterableInputStreamImpl final: public NeuterableInputStream {
         return *stream;
       }
       KJ_CASE_ONEOF(exception, kj::Exception) {
-        kj::throwFatalException(exception.clone());
+        kj::throwException(exception.clone());
       }
     }
     KJ_UNREACHABLE;
@@ -144,10 +145,7 @@ class NeuterableIoStreamImpl final: public NeuterableIoStream {
 
   void neuter(kj::Exception reason) override {
     if (inner.is<kj::AsyncIoStream*>()) {
-      inner = reason.clone();
-      if (!canceler.isEmpty()) {
-        canceler.cancel(kj::mv(reason));
-      }
+      canceler.cancel(inner.init<kj::Exception>(kj::mv(reason)));
     }
   }
 
@@ -234,13 +232,13 @@ class NeuterableIoStreamImpl final: public NeuterableIoStream {
     KJ_IF_SOME(stream, inner.tryGet<kj::AsyncIoStream*>()) {
       return *stream;
     }
-    kj::throwFatalException(inner.get<kj::Exception>().clone());
+    kj::throwException(inner.get<kj::Exception>().clone());
   }
   kj::AsyncIoStream& getStream() const {
     KJ_IF_SOME(stream, inner.tryGet<kj::AsyncIoStream*>()) {
       return *stream;
     }
-    kj::throwFatalException(inner.get<kj::Exception>().clone());
+    kj::throwException(inner.get<kj::Exception>().clone());
   }
 };
 

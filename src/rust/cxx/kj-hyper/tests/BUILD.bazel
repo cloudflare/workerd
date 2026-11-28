@@ -16,12 +16,8 @@ rust_library(
         ":bridge",
     ],
     proc_macro_deps = [
-        "@crates_vendor//:async-trait",
+        "@crates_vendor//async-trait",
     ],
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
         "//src/rust/cxx",
         "//src/rust/cxx/kj-hyper",
@@ -29,8 +25,8 @@ rust_library(
         "//src/rust/cxx/kj-rs-io",
         "//src/rust/cxx/kj-rs-tokio",
         "//src/rust/kj",
-        "@crates_vendor//:futures",
-        "@crates_vendor//:tokio",
+        "@crates_vendor//futures",
+        "@crates_vendor//tokio",
     ],
 )
 

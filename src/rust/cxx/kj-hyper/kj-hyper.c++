@@ -106,6 +106,10 @@ class BodySinkStream final: public kj::AsyncOutputStream {
   kj::Promise<void> whenWriteDisconnected() override {
     return hot(sink->when_write_disconnected());
   }
+  // A body aborted before it is dropped fails rather than ends (BodySink::abort()).
+  void abortWrite(kj::Exception&& exception) override {
+    sink->abort();
+  }
 
  private:
   ::rust::Box<BodySink> sink;
@@ -215,7 +219,7 @@ class ServerResponseImpl final: public kj::HttpService::Response {
       // the client had gone away, since the fault is the client's.
       impl->send_error(
           refused.status, bytes(refused.statusText), bytes(kj::str("ERROR: ", refused.message)));
-      kj::throwFatalException(
+      kj::throwException(
           KJ_EXCEPTION(DISCONNECTED, "received bad WebSocket handshake", refused.message));
     }
     // permessage-deflate, negotiated as kj's HttpServer does in each compression mode.
@@ -314,14 +318,14 @@ kj::Own<kj::AsyncInputStream> new_body_stream(::rust::Box<RustBody> body) {
 }
 
 kj::Own<kj::HttpService::Response> new_server_response(::rust::Box<ServerResponse> response,
-    kj::HttpMethod method,
+    kj::HttpMethod::Known method,
     const kj::HttpHeaders& headers,
     WebSocketCompression compression,
     kj::Maybe<const kj::WebSocketErrorHandler&> errors) {
   kj::Maybe<WebSocketRequest> webSocketRequest;
   if (headers.isWebSocket()) {
     webSocketRequest = WebSocketRequest{
-      .refusal = websocketRefusal(method, headers),
+      .refusal = websocketRefusal(kj::HttpMethod(method), headers),
       .offers =
           headers.get(kj::HttpHeaderId::SEC_WEBSOCKET_EXTENSIONS).map([](kj::StringPtr offers) {
       return kj::str(offers);
@@ -351,24 +355,41 @@ kj::Promise<void> pump_websockets(kj::Own<kj::WebSocket> a, kj::Own<kj::WebSocke
   return kj::joinPromisesFailFast(promises.finish()).attach(kj::mv(a), kj::mv(b));
 }
 
-kj::Promise<void> pump_tunnel(kj::AsyncIoStream& connection, kj::Own<kj::AsyncIoStream> tunnel) {
-  auto promises = kj::heapArrayBuilder<kj::Promise<void>>(2);
-  promises.add(
-      connection.pumpTo(*tunnel).then([&tunnel = *tunnel](uint64_t) { tunnel.shutdownWrite(); }));
-  promises.add(
-      tunnel->pumpTo(connection).then([&connection](uint64_t) { connection.shutdownWrite(); }));
-  return kj::joinPromisesFailFast(promises.finish()).attach(kj::mv(tunnel));
+namespace {
+
+kj::Promise<void> pumpThenShutdownWrite(kj::AsyncIoStream& from, kj::AsyncIoStream& to) {
+  co_await from.pumpTo(to);
+  to.shutdownWrite();
 }
 
-void tls_starter_set(kj::TlsStarterCallback& starter, ::rust::Box<TlsStarter> start) {
-  kj::Function<kj::Promise<void>(kj::StringPtr)> callback =
+}  // namespace
+
+kj::Promise<void> pump_tunnel(kj::AsyncIoStream& connection, kj::Own<kj::AsyncIoStream> tunnel) {
+  // The coroutine frame owns `tunnel` until both directions finish.
+  co_await kj::joinPromisesFailFast(kj::arr(
+      pumpThenShutdownWrite(connection, *tunnel), pumpThenShutdownWrite(*tunnel, connection)));
+}
+
+namespace {
+
+kj::Function<kj::Promise<void>(kj::StringPtr)> tlsStarterCallback(::rust::Box<TlsStarter> start) {
+  return
       [start = kj::mv(start)](kj::StringPtr expectedServerHostname) mutable -> kj::Promise<void> {
     // The name may be dropped once this returns (kj's contract), so the future gets a copy.
     auto host = kj::str(expectedServerHostname);
     auto promise = start->start(bytes(host.asPtr()));
     return hot(kj::mv(promise)).attach(kj::mv(host));
   };
-  starter = kj::mv(callback);
+}
+
+}  // namespace
+
+void tls_starter_set(kj::TlsStarterCallback& starter, ::rust::Box<TlsStarter> start) {
+  starter = tlsStarterCallback(kj::mv(start));
+}
+
+kj::Own<kj::TlsStarterCallback> new_tls_starter(::rust::Box<TlsStarter> start) {
+  return kj::heap<kj::TlsStarterCallback>(tlsStarterCallback(kj::mv(start)));
 }
 
 // permessage-deflate, offered as kj's HttpClient offers it in each compression mode.
@@ -403,7 +424,7 @@ WsCompression websocket_agreement(
     if (offer.has_offer) clientOffer = fromRust(offer.offer);
     KJ_SWITCH_ONEOF(kj::_::tryParseExtensionAgreement(clientOffer, agreement)) {
       KJ_CASE_ONEOF(exception, kj::Exception) {
-        kj::throwFatalException(kj::mv(exception));
+        kj::throwException(kj::mv(exception));
       }
       KJ_CASE_ONEOF(parameters, kj::CompressionParameters) {
         return toRust(parameters);
@@ -452,7 +473,7 @@ bool ecdsa_verify(Ecdsa algorithm,
       !EC_KEY_set_public_key(key.get(), point.get())) {
     return false;
   }
-  uint8_t hash[EVP_MAX_MD_SIZE];
+  uint8_t hash[EVP_MAX_MD_SIZE]{};
   unsigned int hashSize = 0;
   if (!EVP_Digest(message.data(), message.size(), hash, &hashSize, digest, nullptr)) {
     return false;

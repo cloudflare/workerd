@@ -57,6 +57,11 @@ namespace workerd::jsg {
 // "some message 5" (or JSG_REQUIRE(false, "some message; x = ", x) if you wanted identical output,
 // but then why not use KJ_REQUIRE).
 
+#define JSG_DTOR_REQUIRE(cond, jsErrorType, ...)                                                   \
+  KJ_DTOR_REQUIRE(cond, kj::str(JSG_EXCEPTION(jsErrorType) ": ", ##__VA_ARGS__))
+// JSG_REQUIRE + KJ_DTOR_REQUIRE: for destructors (and code called from destructors). If the stack
+// is already unwinding, a failure is logged instead of thrown. See KJ_DTOR_* in kj/debug.h.
+
 #define JSG_REQUIRE_NONNULL(value, jsErrorType, ...)                                               \
   KJ_REQUIRE_NONNULL(value, kj::str(JSG_EXCEPTION(jsErrorType) ": ", ##__VA_ARGS__))
 // JSG_REQUIRE + KJ_REQUIRE_NONNULL.
@@ -181,6 +186,14 @@ inline bool isRetryable(const kj::Exception& exception) {
       exception.getDetail(EXCEPTION_IS_TRANSIENT) != kj::none;
 }
 
+// Set by kj-hyper (src/rust/cxx/kj-hyper/client.rs) on a request's failure when the response head
+// didn't parse. The payload is the reason, as UTF-8.
+constexpr kj::Exception::DetailTypeId INVALID_RESPONSE_DETAIL_ID = 0xb1fc133636df86e3ull;
+
+// Set by kj-hyper on a request's failure when the connection for it couldn't be made, for example
+// because its host didn't resolve or its TLS handshake failed. The payload is the cause, as UTF-8.
+constexpr kj::Exception::DetailTypeId CONNECT_FAILED_DETAIL_ID = 0x4356f6737342b412ull;
+
 // Set when a Durable Object execution was terminated by a call to state.abort().
 constexpr kj::Exception::DetailTypeId EXCEPTION_DURABLE_OBJECT_ABORT = 0x2900166d61b404a7ull;
 
@@ -224,6 +237,8 @@ inline bool isActorPredecessorRejection(const kj::Exception& exception) {
       exception.getDetail(REQUEST_NOT_DELIVERED_TO_ACTOR_DETAIL_ID) != kj::none;
 }
 
+struct JsErrorDescription;
+
 struct ExceptionToJsOptions {
   // When ignoreDetail is true, tells kjExceptionToJs() to ignore any serialized
   // exception detail in the kj::Exception.
@@ -239,6 +254,11 @@ struct ExceptionToJsOptions {
   // to preserve existing behavior, but setting this to false may be useful in some
   // cases. When false, the kjExceptionToJs() might return a non-object value.
   bool allowNonObjects = false;
+
+  // Set to how describeAsJsError() described the exception, if it did. An internal exception was
+  // logged then, under the internal error id that the description's message refers to, so the
+  // error's message refers to the same id and the exception is not logged or reported again.
+  kj::Maybe<const JsErrorDescription&> alreadyDescribed;
 };
 
 }  // namespace workerd::jsg

@@ -7,6 +7,7 @@
 #include "jsg.h"
 #include "setup.h"
 
+#include <workerd/util/autogate.h>
 #include <workerd/util/thread-scopes.h>
 
 #include <cppgc/allocation.h>
@@ -41,51 +42,119 @@ void HeapTracer::clearWrappers() {
   inCppgcShimDestructor = true;
   KJ_DEFER(inCppgcShimDestructor = false);
 
+  // Each Wrappable is unbound, i.e. its isolate pointer cleared, so that any code that later
+  // tries to use it (e.g., maybeDeferDestruction() or GcVisitor) will see that the isolate is gone
+  // and skip V8 operations. Without this, objects that outlive their isolate (like WebSockets
+  // stored in a HibernationManager), and the objects they or other C++ code hold Ref<T>s to,
+  // would have a dangling isolate pointer and crash when trying to check v8::Locker::IsLocked()
+  // or create V8 handles.
   while (!wrappers.empty()) {
     // Don't freelist the shim because we're shutting down anyway.
     auto& wrappable = wrappers.front();
+    // Detaching moves the Wrappable to `unwrapped`, and binds the children it visits.
     auto ownWrappable = wrappable.detachWrapper(false);
-    // Clear the isolate pointer so that any code that later tries to use it (e.g.,
-    // maybeDeferDestruction() or GcVisitor) will see that the isolate is gone and skip
-    // V8 operations. Without this, objects that outlive their isolate (like WebSockets
-    // stored in a HibernationManager) would have a dangling isolate pointer and crash
-    // when trying to check v8::Locker::IsLocked() or create V8 handles.
     if (ownWrappable.get() == nullptr) {
       // cppgc has cleared the weak shim but has not run its deferred destructor yet. The shim
       // will release the Wrappable later, after isolate teardown has unlinked it here.
       KJ_DASSERT(wrappable.isCondemned());
-      wrappers.remove(wrappable);
-      wrappable.isolate = nullptr;
-    } else {
-      ownWrappable->isolate = nullptr;
     }
+    // Unbound before `ownWrappable` may destroy it, as it is once the isolate is gone.
+    unbind(wrappable);
+  }
+  while (!unwrapped.empty()) {
+    unbind(unwrapped.front());
   }
   clearFreelistedShims();
+}
+
+void HeapTracer::addWrapper(kj::Badge<Wrappable>, Wrappable& wrappable) {
+  if (wrappable.link.isLinked()) {
+    KJ_DASSERT(!wrappable.linkedInWrappers);
+    unwrapped.remove(wrappable);
+  }
+  wrappers.add(wrappable);
+  wrappable.linkedInWrappers = true;
+}
+
+void HeapTracer::removeWrapper(kj::Badge<Wrappable>, Wrappable& wrappable) {
+  moveToUnwrapped(wrappable);
+}
+
+void HeapTracer::addUnwrapped(kj::Badge<Wrappable>, Wrappable& wrappable) {
+  unwrapped.add(wrappable);
+}
+
+void HeapTracer::moveToUnwrapped(Wrappable& wrappable) {
+  KJ_DASSERT(wrappable.linkedInWrappers);
+  wrappers.remove(wrappable);
+  wrappable.linkedInWrappers = false;
+  unwrapped.add(wrappable);
+}
+
+void HeapTracer::unbind(Wrappable& wrappable) {
+  if (wrappable.link.isLinked()) {
+    (wrappable.linkedInWrappers ? wrappers : unwrapped).remove(wrappable);
+    wrappable.linkedInWrappers = false;
+    // Its charge goes with this isolate, so a later isolate does not release it.
+    wrappable.accountedBytes = 0;
+  }
+  wrappable.isolate = nullptr;
+}
+
+void Wrappable::unlinkFromTracer() {
+  // Linked implies bound, and a bound Wrappable is destroyed under the lock of a live isolate.
+  // Ref<T> defers its destruction to that lock (maybeDeferDestruction()); a raw kj::Own to a
+  // Wrappable does not, so it must not be dropped without the lock. Unlinking without the lock
+  // would race the list, and throwing would leave this freed Wrappable linked, so abort.
+  if (!v8::Locker::IsLocked(isolate)) {
+    KJ_LOG(FATAL, "bound Wrappable destroyed without its isolate's lock");
+    abort();
+  }
+  auto& tracer = HeapTracer::getTracer(isolate);
+  tracer.releaseWrappable(*this);
+  (linkedInWrappers ? tracer.wrappers : tracer.unwrapped).remove(*this);
+}
+
+void HeapTracer::chargeWrappable(Wrappable& wrappable) {
+  if (wrappable.accountedBytes != 0) return;
+  size_t size = wrappable.jsgGetMemorySelfSize();
+  wrappable.accountedBytes = static_cast<uint16_t>(kj::min(size, size_t{UINT16_MAX}));
+  unreportedWrappableBytes += wrappable.accountedBytes;
+}
+
+void HeapTracer::releaseWrappable(Wrappable& wrappable) {
+  unreportedWrappableBytes -= wrappable.accountedBytes;
+  wrappable.accountedBytes = 0;
+}
+
+void HeapTracer::flushExternalMemory() {
+  if (isolate == nullptr ||
+      !util::Autogate::isEnabled(util::AutogateKey::WRAPPABLE_EXTERNAL_MEMORY)) {
+    return;
+  }
+  if (unreportedWrappableBytes < kExternalMemoryFlushBytes &&
+      unreportedWrappableBytes > -kExternalMemoryFlushBytes) {
+    return;
+  }
+  // Taken before the call: V8 may run a GC inside it, and what that GC charges or releases must
+  // stay pending for the next flush.
+  int64_t delta = unreportedWrappableBytes;
+  unreportedWrappableBytes = 0;
+  reportedWrappableBytes += delta;
+  isolate->AdjustAmountOfExternalAllocatedMemoryImpl(delta);
 }
 
 void HeapTracer::destroyLiveWrappableInstances() {
   v8::HandleScope scope(isolate);
   while (!wrappers.empty()) {
     auto& wrappable = wrappers.front();
-    // Empty Local if the wrapper is already detached.
-    auto handle = wrappable.tryGetHandle(isolate).orDefault({});
-    bool isContextGlobal = Wrappable::tryUnwrapGlobalReceiver(isolate, handle) != kj::none;
-    auto own = wrappable.detachWrapper(true);
+    // Retire the shim rather than freelist it; see the declaration.
+    auto own = wrappable.detachWrapper(false);
     if (own.get() == nullptr) {
       KJ_DASSERT(wrappable.isCondemned());
-      wrappers.remove(wrappable);
-      continue;
+      moveToUnwrapped(wrappable);
     }
-    // Detach the JS object from its CppgcShim: the serialized object must not point at C++. A
-    // context global's hidden JSGlobalObject points at the shim too, so clear both.
-    if (!handle.IsEmpty()) {
-      if (isContextGlobal) {
-        v8::Object::WrapGlobal(isolate, handle, nullptr,
-            static_cast<v8::CppHeapPointerTag>(kContextGlobalWrappableTag));
-      } else {
-        v8::Object::Wrap<Wrappable::WRAPPABLE_TAG>(isolate, handle, nullptr);
-      }
-    }
+    // Otherwise `own` drops here, destroying the Wrappable if the wrapper was its last owner.
   }
 }
 
@@ -126,6 +195,13 @@ class Wrappable::CppgcShim final: public v8::Object::Wrappable {
     wrappable.weakShim = this;
   }
 
+  // Startup-snapshot load: the shim exists before the wrapper it will back. See Restoring.
+  CppgcShim(kj::Own<JSGWrappable> clone, v8::CppHeapPointerTag tag)
+      : tag(tag),
+        state(Restoring{kj::mv(clone)}) {
+    KJ_DASSERT(!state.get<Restoring>().wrappable->hasWrapper());
+  }
+
   ~CppgcShim() {
     // (Unlike most KJ destructors, we don't mark this noexcept(false) because it's called from
     // V8 which doesn't support exceptions.)
@@ -140,8 +216,15 @@ class Wrappable::CppgcShim final: public v8::Object::Wrappable {
         // what makes it safe for cppgc to clear `weakShim` without a GC visitation; see the
         // comment on Wrappable::strongRefcount.
         KJ_DASSERT(active.wrappable->strongWrapper.IsEmpty());
-        // Can't go through detachWrapper(): on the major-GC path cppgc already cleared the
-        // Wrappable's `weakShim`, so it can no longer find us. Hand it the shim directly.
+        // cppgc cleared the Wrappable's `weakShim` when it found this shim dead, in the same
+        // GC that is now finalizing it. Anything else there is a pointer cppgc will not clear
+        // for us, and detachFromShim() would follow it to its heap page. Stop here instead and
+        // report the state, with this finalizer on the stack.
+        if (auto* stale = active.wrappable->weakShim.Get(); stale != nullptr) {
+          reportStaleWeakShim(*active.wrappable, *this, stale);
+        }
+        // Can't go through detachWrapper(): cppgc already cleared the Wrappable's `weakShim`, so
+        // it can no longer find us. Hand it the shim directly.
         active.wrappable->detachFromShim(*this, false);
       }
       KJ_CASE_ONEOF(freelisted, Freelisted) {
@@ -153,6 +236,10 @@ class Wrappable::CppgcShim final: public v8::Object::Wrappable {
         }
       }
       KJ_CASE_ONEOF(d, Dead) {}
+      KJ_CASE_ONEOF(restoring, Restoring) {
+        // Only reachable when a snapshot restore was abandoned before linkRestoredWrapper(): the
+        // instance was never attached to anything, so dropping it is all there is to do.
+      }
     }
   }
 
@@ -169,6 +256,10 @@ class Wrappable::CppgcShim final: public v8::Object::Wrappable {
         // collected on this pass but hopefully it can be on the next pass.
       }
       KJ_CASE_ONEOF(d, Dead) {}
+      KJ_CASE_ONEOF(restoring, Restoring) {
+        // Not linked yet, and the instance holds no V8 handles (allocateShimForSnapshotRestore()
+        // contract): nothing to trace.
+      }
     }
   }
 
@@ -191,6 +282,15 @@ class Wrappable::CppgcShim final: public v8::Object::Wrappable {
   };
   struct Dead {};
 
+  // Allocated ahead of a startup-snapshot context deserialization (see
+  // HeapTracer::allocateShimForSnapshotRestore()), owning the instance that the API-wrapper
+  // deserializer will link to its restored wrapper. Until linkRestoredWrapper() moves the shim to
+  // Active, a cppgc::Persistent held by the restore state is its only root, and the instance has
+  // no wrapper, no isolate and no handles.
+  struct Restoring {
+    kj::Own<JSGWrappable> wrappable;
+  };
+
   kj::StringPtr jsgGetMemoryName() const {
     return "CppgcShim"_kjc;
   }
@@ -200,6 +300,9 @@ class Wrappable::CppgcShim final: public v8::Object::Wrappable {
   void jsgGetMemoryInfo(MemoryTracker& tracker) const {
     KJ_IF_SOME(active, state.tryGet<Active>()) {
       tracker.trackField("wrappable", active.wrappable);
+    }
+    KJ_IF_SOME(restoring, state.tryGet<Restoring>()) {
+      tracker.trackField("wrappable", restoring.wrappable);
     }
   }
   bool jsgGetMemoryInfoIsRootNode() const {
@@ -232,10 +335,25 @@ class Wrappable::CppgcShim final: public v8::Object::Wrappable {
   // minor-GC path is the exception and must Reset() explicitly; see HeapTracer::ResetRoot().
   kj::Maybe<v8::TracedReference<v8::Object>> wrapper;
 
-  mutable kj::OneOf<Active, Freelisted, Dead> state;
+  mutable kj::OneOf<Active, Freelisted, Dead, Restoring> state;
   // This is `mutable` because `Trace()` is const. We configure V8 to perform traces atomically in
   // the main thread so concurrency is not a concern.
+
+ private:
+  [[noreturn]] static void reportStaleWeakShim(
+      JSGWrappable& wrappable, CppgcShim& shim, void* stale);
 };
+
+void Wrappable::CppgcShim::reportStaleWeakShim(
+    JSGWrappable& wrappable, CppgcShim& shim, void* stale) {
+  // Logged in two lines, plain facts first: if the Wrappable is itself freed memory, its fields
+  // read as the allocator's fill pattern and the virtual call in the second line may not return.
+  KJ_LOG(FATAL, "Wrappable still has a weak shim while its shim is being finalized", stale, &shim,
+      stale == &shim, wrappable.isolate, v8::Isolate::TryGetCurrent(), wrappable.strongRefcount,
+      wrappable.link.isLinked(), wrappable.linkedInWrappers, wrappable.isShared());
+  KJ_LOG(FATAL, "Wrappable type", wrappable.jsgGetMemoryName());
+  abort();
+}
 
 kj::Maybe<JSGWrappable::CppgcShim&>& HeapTracer::freelistHeadFor(v8::CppHeapPointerTag tag) {
   auto index = wrappableTagBucketIndex(static_cast<uint16_t>(tag));
@@ -285,6 +403,52 @@ JSGWrappable::CppgcShim* HeapTracer::allocateShim(
   return shim;
 }
 
+cppgc::Persistent<v8::Object::Wrappable> HeapTracer::allocateShimForSnapshotRestore(
+    kj::Own<JSGWrappable> instance, v8::CppHeapPointerTag tag) {
+  KJ_REQUIRE(
+      !instance->hasWrapper() && instance->isolate == nullptr && instance->getStrongRefcount() == 0,
+      "an instance restored from a snapshot must be a fresh, never-wrapped object that no "
+      "jsg::Ref holds");
+  KJ_REQUIRE(static_cast<uint16_t>(tag) != kContextGlobalWrappableTag,
+      "the context global is rebuilt by newContext(), never restored from the artifact");
+  // Always a fresh allocation rather than a freelisted shim: the freelist hands out shims that
+  // become Active around a live Wrappable, whereas this one starts in Restoring.
+  auto& cppgcAllocHandle = isolate->GetCppHeap()->GetAllocationHandle();
+  auto* shim =
+      cppgc::MakeGarbageCollected<JSGWrappable::CppgcShim>(cppgcAllocHandle, kj::mv(instance), tag);
+  return cppgc::Persistent<v8::Object::Wrappable>(shim);
+}
+
+void HeapTracer::linkRestoredWrapper(
+    v8::Object::Wrappable& shimBase, v8::Local<v8::Object> object) {
+  auto& shim = static_cast<JSGWrappable::CppgcShim&>(shimBase);
+  KJ_DASSERT(shim.state.is<JSGWrappable::CppgcShim::Restoring>());
+  KJ_DASSERT(object->InternalFieldCount() == JSGWrappable::INTERNAL_FIELD_COUNT);
+
+  auto own = kj::mv(shim.state.get<JSGWrappable::CppgcShim::Restoring>().wrappable);
+  JSGWrappable& wrappable = *own;
+  KJ_DASSERT(!wrappable.hasWrapper());
+  KJ_DASSERT(wrappable.isolate == nullptr);
+  KJ_DASSERT(wrappable.strongRefcount == 0);
+  shim.state = JSGWrappable::CppgcShim::Active{kj::mv(own)};
+  wrappable.isolate = isolate;
+  wrappable.weakShim = &shim;
+  chargeWrappable(wrappable);
+
+  {
+    // Same invariant as in attachWrapper.
+    cppgc::subtle::NoGarbageCollectionScope noGcScope(isolate->GetCppHeap()->GetHeapHandle());
+    shim.wrapper.emplace(isolate, object, v8::TracedReference<v8::Object>::IsDroppable());
+    v8::Object::Wrap(isolate, object, &shim, shim.tag);
+  }
+
+  // Linked last, so the Wrappable is never briefly linked-but-wrapperless (see isCondemned()). A
+  // restored instance is fresh, so it is in neither list yet.
+  KJ_DASSERT(!wrappable.link.isLinked());
+  wrappers.add(wrappable);
+  wrappable.linkedInWrappers = true;
+}
+
 void HeapTracer::clearFreelistedShims() {
   for (auto& head: freelistedShimsByTag) {
     for (;;) {
@@ -294,6 +458,16 @@ void HeapTracer::clearFreelistedShims() {
       } else {
         break;
       }
+    }
+  }
+}
+
+void HeapTracer::forEachLiveWrapper(
+    kj::FunctionParam<void(Wrappable&, v8::Object::Wrappable& shim, v8::CppHeapPointerTag tag)>
+        fn) {
+  for (auto& wrappable: wrappers) {
+    KJ_IF_SOME(shim, wrappable.getShim()) {
+      fn(wrappable, shim, shim.tag);
     }
   }
 }
@@ -365,12 +539,17 @@ bool sharesCppgcShimForTest(
 
 Wrappable* Wrappable::unwrapFromShim(
     v8::Isolate* isolate, v8::Local<v8::Object> object, v8::CppHeapPointerTagRange tagRange) {
-  // Read the CppgcShim out of V8's CppHeap pointer table, requiring the stored tag to fall within
-  // `tagRange`. If the object was never wrapped, or its tag is outside the range (a handle of
-  // another type), Unwrap returns nullptr.
-  auto* shim =
-      static_cast<CppgcShim*>(v8::Object::Unwrap<v8::Object::Wrappable>(isolate, object, tagRange));
+  // Unwrap with the full JSG range so Object::Unwrap never faults, then range-check the shim's own
+  // tag ourselves: a checked V8 build turns a narrow-range miss in Object::Unwrap into a fatal
+  // DCHECK. If the object was never wrapped, or its tag is outside the range (a handle of another
+  // type), this returns nullptr.
+  auto* shim = static_cast<CppgcShim*>(
+      v8::Object::Unwrap<v8::Object::Wrappable>(isolate, object, kJsgWrappableTagRange));
   if (shim == nullptr) {
+    return nullptr;
+  }
+  auto tag = static_cast<uint16_t>(shim->tag);
+  if (tag < static_cast<uint16_t>(tagRange.first) || tag > static_cast<uint16_t>(tagRange.last)) {
     return nullptr;
   }
 
@@ -383,17 +562,10 @@ Wrappable* Wrappable::unwrapFromShimAnyType(v8::Isolate* isolate, v8::Local<v8::
 
 Wrappable* Wrappable::unwrapFromShimInRangeOrAbort(
     v8::Isolate* isolate, v8::Local<v8::Object> object, v8::CppHeapPointerTagRange tagRange) {
-  // Unwrap with the full JSG range so Object::Unwrap never faults, then range-check the shim's own
-  // tag ourselves. See the header for why the check can't be delegated to Object::Unwrap, and why
-  // an out-of-range tag here must abort.
-  auto* shim = static_cast<CppgcShim*>(
-      v8::Object::Unwrap<v8::Object::Wrappable>(isolate, object, kJsgWrappableTagRange));
-  if (shim != nullptr) {
-    auto tag = static_cast<uint16_t>(shim->tag);
-    if (tag >= static_cast<uint16_t>(tagRange.first) &&
-        tag <= static_cast<uint16_t>(tagRange.last)) {
-      return &shim->resolve(object);
-    }
+  // See the header for why an out-of-range tag here must abort.
+  auto* wrappable = unwrapFromShim(isolate, object, tagRange);
+  if (wrappable != nullptr) {
+    return wrappable;
   }
 
   KJ_LOG(FATAL, "wrapper type mismatch: object's tag is outside the expected range");
@@ -537,12 +709,28 @@ void Wrappable::attachWrapper(v8::Isolate* isolate,
 
   KJ_REQUIRE(!hasWrapper());
   KJ_REQUIRE(strongWrapper.IsEmpty());
+  if (isCondemned()) {
+    // The GC has collected this Wrappable's wrapper, and a shim that will release it is waiting
+    // to be finalized. Giving it a second shim now would leave that finalizer to detach the wrong
+    // wrapper, and re-adding it to HeapTracer::wrappers would corrupt the HeapTracer's lists.
+    // Abort with the caller on the stack, since whoever holds this Wrappable obtained it after
+    // the GC had already decided it was dead.
+    KJ_LOG(FATAL, "wrapper attached to a condemned Wrappable", jsgGetMemoryName(), this->isolate,
+        isolate, strongRefcount);
+    abort();
+  }
+  // A bound Wrappable is in its isolate's HeapTracer lists, so it can't be wrapped in another.
+  KJ_ASSERT(this->isolate == nullptr || this->isolate == isolate);
 
   // Set up internal fields for a newly-allocated object.
   KJ_REQUIRE(object->InternalFieldCount() == Wrappable::INTERNAL_FIELD_COUNT);
-  // Internal field 0 holds a marker identifying this as a workerd API object; see
-  // isWorkerdApiObject(). The marker's address is a small integer type-tagged by slot index.
-  auto tagAddress = const_cast<uint16_t*>(&WORKERD_WRAPPABLE_TAG);
+  // Internal field 0 holds a marker identifying this as a workerd API object (see
+  // isWorkerdApiObject()), or as a Rust resource. The marker's address is a small integer
+  // type-tagged by slot index. The field is stored only once, as V8 allocates a new cppgc object
+  // for every store of a non-null pointer.
+  auto tagAddress = const_cast<uint16_t*>(static_cast<uint16_t>(tag) == kRustResourceWrappableTag
+          ? &WORKERD_RUST_WRAPPABLE_TAG
+          : &WORKERD_WRAPPABLE_TAG);
   object->SetAlignedPointerInInternalField(WRAPPABLE_TAG_FIELD_INDEX, tagAddress,
       static_cast<v8::EmbedderDataTypeTag>(WRAPPABLE_TAG_FIELD_INDEX));
 
@@ -551,6 +739,10 @@ void Wrappable::attachWrapper(v8::Isolate* isolate,
   // field: a single tagged handle means dispatch and GC lifetime are always driven by the same
   // pointer. The shim carries the same tag so it lands in the matching freelist bucket.
   auto* shim = tracer.allocateShim(*this, tag);
+
+  // Nothing below throws, so `this` is always linked, and therefore released, by the end of this
+  // function.
+  tracer.chargeWrappable(*this);
 
   // No garbage collection may run from here to the end of this function. Between creating the
   // TracedReference below and linking `object` to its CppgcShim, the traced node exists but
@@ -636,9 +828,11 @@ v8::Local<v8::Object> Wrappable::attachOpaqueWrapper(
   auto isolate = v8::Isolate::GetCurrent();
   auto object =
       jsg::check(IsolateBase::getOpaqueTemplate(isolate)->InstanceTemplate()->NewInstance(context));
-  // Null prototype: opaque wrappers flow through v8::Promise::Resolver::Resolve(), whose thenable
-  // check does Get(value, "then"). A null prototype keeps that lookup off Object.prototype.
-  jsg::check(object->SetPrototype(context, v8::Null(isolate)));
+  // Don't change the object's prototype or add properties here. Either would give it a map other
+  // than the constructor's initial map, and V8 never drops such a wrapper in a scavenge (see
+  // JSObject::IsUnmodifiedApiObject()). Every opaque wrapper would then be a scavenge root until
+  // the next full GC, along with everything its C++ value keeps alive. The template's prototype
+  // shadows `then` instead; see IsolateBase::IsolateBase().
   attachWrapper(isolate, object, needsGcTracing,
       static_cast<v8::CppHeapPointerTag>(kNonResourceWrappableTag));
   return object;
@@ -702,18 +896,33 @@ void Wrappable::jsgVisitForGc(GcVisitor& visitor) {
 }
 
 void Wrappable::visitRef(GcVisitor& visitor, kj::Maybe<Wrappable&>& refParent, bool& refStrong) {
+  if (visitor.isMakingStrong()) {
+    // The Ref has left the object that visited it, so it has no parent until another visits it.
+    refParent = kj::none;
+    if (!refStrong) {
+      addStrongRef();
+      refStrong = true;
+    }
+    return;
+  }
+  auto& parent = *visitor.parent;
+
   KJ_IF_SOME(p, refParent) {
-    KJ_ASSERT(&p == &visitor.parent);
+    KJ_ASSERT(&p == &parent);
   } else {
-    refParent = visitor.parent;
+    refParent = parent;
   }
 
-  if (isolate == nullptr) {
-    isolate = visitor.parent.isolate;
+  if (isolate == nullptr && parent.isolate != nullptr) {
+    // A Ref<T> to an unbound Wrappable implies it has no wrapper.
+    isolate = parent.isolate;
+    auto& tracer = HeapTracer::getTracer(isolate);
+    tracer.addUnwrapped({}, *this);
+    tracer.chargeWrappable(*this);
   }
 
   // Make ref strength match the parent.
-  if (visitor.parent.strongRefcount > 0 && !visitor.parent.hasWrapper()) {
+  if (parent.strongRefcount > 0 && !parent.hasWrapper()) {
     // This reference should be strong, because the parent has strong refs and does not have its
     // own wrapper that will be traced.
 
@@ -761,8 +970,10 @@ void Wrappable::visitRef(GcVisitor& visitor, kj::Maybe<Wrappable&>& refParent, b
 void GcVisitor::visit(Data& value) {
   if (!value.handle.IsEmpty()) {
     // Make ref strength match the parent.
-    if (parent.strongRefcount > 0 && !parent.hasWrapper()) {
-      // This is directly reachable by a strong ref, so mark the handle strong.
+    if (keepsHandlesStrong()) {
+      // This is directly reachable by a strong ref, or is being made strong, so mark the handle
+      // strong.
+      KJ_DASSERT(!isMakingStrong() || v8::Locker::IsLocked(strengtheningIsolate));
       if (value.tracedHandle != kj::none) {
         // Convert the handle back to strong and discard the traced reference.
         value.handle.ClearWeak<void>();
@@ -773,9 +984,9 @@ void GcVisitor::visit(Data& value) {
       // hold a TracedReference alongside it.
       if (value.tracedHandle == kj::none) {
         // Create the TracedReference.
-        v8::HandleScope scope(parent.isolate);
+        v8::HandleScope scope(parent->isolate);
         value.tracedHandle =
-            v8::TracedReference<v8::Data>(parent.isolate, value.handle.Get(parent.isolate));
+            v8::TracedReference<v8::Data>(parent->isolate, value.handle.Get(parent->isolate));
 
         // Set the handle weak.
         value.handle.SetWeak();
@@ -794,7 +1005,6 @@ void GcVisitor::visit(v8::Global<v8::Value>& strong, v8::TracedReference<v8::Dat
   if (strong.IsEmpty()) {
     return;
   }
-
   // Mirror visit(Data&): make handle strength match the parent.
   //
   // The `parent.wrapper == kj::none` check mirrors the same condition in
@@ -802,9 +1012,10 @@ void GcVisitor::visit(v8::Global<v8::Value>& strong, v8::TracedReference<v8::Dat
   // exists we must keep the handle in traced mode so cppgc can follow edges
   // from it.  Only when there is no wrapper yet (object not yet exported to JS)
   // does a positive strongRefcount alone justify keeping the handle strong.
-  if (parent.strongRefcount > 0 && !parent.hasWrapper()) {
-    // Parent has strong Rust refs and no JS wrapper — keep handle strong,
-    // discard any traced ref.
+  if (keepsHandlesStrong()) {
+    // Parent has strong Rust refs and no JS wrapper, or the handle is being made strong — keep
+    // handle strong, discard any traced ref.
+    KJ_DASSERT(!isMakingStrong() || v8::Locker::IsLocked(strengtheningIsolate));
     if (!traced.IsEmpty()) {
       strong.ClearWeak<void>();
       traced.Reset();
@@ -812,8 +1023,8 @@ void GcVisitor::visit(v8::Global<v8::Value>& strong, v8::TracedReference<v8::Dat
   } else {
     // Parent is only reachable via GC tracing — downgrade to a TracedReference.
     if (traced.IsEmpty()) {
-      v8::HandleScope scope(parent.isolate);
-      traced.Reset(parent.isolate, strong.Get(parent.isolate));
+      v8::HandleScope scope(parent->isolate);
+      traced.Reset(parent->isolate, strong.Get(parent->isolate));
       strong.SetWeak();
     }
   }

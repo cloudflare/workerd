@@ -9,7 +9,6 @@
 #include <v8-isolate.h>
 
 #include <kj/async.h>   // For Promise
-#include <kj/debug.h>   // For KJ_REQUIRE
 #include <kj/memory.h>  // for Own
 #include <kj/one-of.h>  // for OneOf
 #include <kj/time.h>    // for Duration
@@ -109,6 +108,16 @@ class IsolateLimitEnforcer: public kj::Refcounted {
     return 128 * 1024 * 1024;  // 128 MB
   }
 
+  // How long a Durable Object storage operation may hold the output gate before the gate breaks
+  // and the object is reset. This only protects against total hangs. Lowering it much in
+  // production is risky, since a low timeout can fire spuriously under heavy CPU load and fail
+  // requests that would otherwise succeed; tests lower it to exercise the timeout quickly.
+  virtual kj::Duration getOutputGateTimeout() const {
+    return 30 * kj::SECONDS;
+  }
+
+  // IoContext::awaitJs() calls this when the promise it waits for is never settled, which can be
+  // in a GC finalizer or without the isolate lock, so it must neither enter V8 nor need the lock.
   virtual bool hasExcessivelyExceededHeapLimit() const = 0;
 
   // Returns the TrackedWasmInstanceList for this isolate. Subclasses own the list and provide
@@ -174,6 +183,18 @@ class LimitEnforcer {
   // Like limitDrain() and limitScheduled() but applies a time limit to alarm event processing.
   virtual kj::Duration getAlarmLimit() = 0;
 
+  // Wall-clock budget for a Durable Object's onHibernate handler. The budget is enforced by a
+  // timer, which only fires when the isolate yields, so it doesn't bound a handler that spins the
+  // CPU; see limitOnHibernateCpu().
+  virtual kj::Duration getOnHibernateLimit() {
+    return 10 * kj::SECONDS;
+  }
+
+  // Called after the onHibernate handler's request is delivered, before the handler runs. Embedders
+  // that enforce CPU time can cap the handler's CPU time here; otherwise it gets the CPU
+  // allowance of any other actor event. workerd's local server doesn't enforce CPU time.
+  virtual void limitOnHibernateCpu() {}
+
   // Gets a byte size limit to apply to operations that will buffer a possibly large amount of
   // data in C++ memory, such as reading an entire HTTP response into an `ArrayBuffer`.
   virtual size_t getBufferingLimit() = 0;
@@ -195,7 +216,7 @@ class LimitEnforcer {
   virtual kj::Promise<void> onLimitsExceeded() = 0;
   // Sets a callback to call when the cpu limit is nearly exceeded. The callback must be signal safe
   // and cannot take the isolate lock.
-  virtual void setCpuLimitNearlyExceededCallback(kj::Function<void(void)>) = 0;
+  virtual void setCpuLimitNearlyExceededCallback(kj::Function<void()>) = 0;
 
   // Throws an exception if a limit has already been exceeded which prevents further JavaScript
   // execution, such as the CPU or memory limit.

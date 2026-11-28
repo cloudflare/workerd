@@ -9,6 +9,8 @@
 #include <kj/compat/http.h>
 #include <kj/test.h>
 
+#include <algorithm>
+
 namespace workerd::tracing {
 namespace {
 
@@ -159,6 +161,37 @@ KJ_TEST("InvocationSpanContext propagates traceFlags from trigger") {
 
   auto child2 = sc2.newChild();
   KJ_EXPECT(child2.getTraceFlags() == kj::none);
+}
+
+KJ_TEST(
+    "InvocationSpanContext default trace flags propagate without replacing upstream decisions") {
+  setPredictableModeForTest();
+  FakeEntropySource fakeEntropySource;
+
+  auto root = InvocationSpanContext::newForInvocation(kj::none, fakeEntropySource);
+  root.setDefaultTraceFlags(TraceFlags(0x01));
+  KJ_EXPECT(root.getParent() == kj::none);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(root.getTraceFlags()) == TraceFlags(0x01));
+  KJ_EXPECT(KJ_ASSERT_NONNULL(root.clone().getTraceFlags()) == TraceFlags(0x01));
+  auto child = root.newChild();
+  KJ_EXPECT(child.getTraceId() == root.getTraceId());
+  KJ_EXPECT(KJ_ASSERT_NONNULL(child.getTraceFlags()) == TraceFlags(0x01));
+
+  for (auto flags: {0x00, 0x03}) {
+    auto trigger =
+        InvocationSpanContext(TraceId(1, 2), TraceId(3, 4), SpanId(5), TraceFlags(flags));
+    auto invocation = InvocationSpanContext::newForInvocation(trigger, fakeEntropySource);
+    invocation.setDefaultTraceFlags(TraceFlags(0x01));
+    KJ_EXPECT(KJ_ASSERT_NONNULL(invocation.getTraceFlags()) == TraceFlags(flags));
+    KJ_EXPECT(KJ_ASSERT_NONNULL(invocation.getParent()).getSpanId() == trigger.getSpanId());
+
+    capnp::MallocMessageBuilder builder;
+    invocation.toCapnp(builder.initRoot<rpc::InvocationSpanContext>());
+    auto restored = KJ_ASSERT_NONNULL(
+        InvocationSpanContext::fromCapnp(builder.getRoot<rpc::InvocationSpanContext>()));
+    auto next = InvocationSpanContext::newForInvocation(restored, fakeEntropySource);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(next.newChild().getTraceFlags()) == TraceFlags(flags));
+  }
 }
 
 KJ_TEST("InvocationSpanContext traceFlags capnp round-trip and newChild propagation") {
@@ -322,6 +355,23 @@ KJ_TEST("Read/Write AlarmEventInfo works") {
 
   AlarmEventInfo info3 = info.clone();
   KJ_ASSERT(info.scheduledTime == info3.scheduledTime);
+}
+
+KJ_TEST("Read/Write OnHibernateEventInfo works") {
+  capnp::MallocMessageBuilder builder;
+  auto infoBuilder = builder.initRoot<rpc::Trace::Onset::Info>();
+
+  // A reason other than the first enumerant, which a missing field would also read as.
+  writeOnsetInfo(OnHibernateEventInfo(OnHibernateEventInfo::Reason::CODE_UPDATED), infoBuilder);
+
+  auto info = readOnsetInfo(infoBuilder.asReader());
+  auto& onHibernate = KJ_ASSERT_NONNULL(info.tryGet<OnHibernateEventInfo>());
+  KJ_ASSERT(onHibernate.reason == OnHibernateEventInfo::Reason::CODE_UPDATED);
+  KJ_ASSERT(kj::str(onHibernate.reason) == "codeUpdated"_kj);
+
+  auto clone = cloneEventInfo(info);
+  KJ_ASSERT(KJ_ASSERT_NONNULL(clone.tryGet<OnHibernateEventInfo>()).reason ==
+      OnHibernateEventInfo::Reason::CODE_UPDATED);
 }
 
 KJ_TEST("Read/Write QueueEventInfo works") {
@@ -525,6 +575,93 @@ KJ_TEST("Read/Write Attribute works") {
   KJ_ASSERT(KJ_ASSERT_NONNULL(info2.value[1].tryGet<double>()) == 321.2);
 }
 
+KJ_TEST("Read/Write array TagValue works") {
+  // Array values round-trip through rpc::TagValue as a single value, so a one-element or empty
+  // array is not confused with a scalar or a missing value.
+  {
+    capnp::MallocMessageBuilder builder;
+    auto valueBuilder = builder.initRoot<rpc::TagValue>();
+    Attribute::Value value = kj::arr<kj::Maybe<kj::ConstString>>(kj::ConstString("stop"_kjc));
+    serializeTagValue(valueBuilder, value);
+    KJ_ASSERT(valueBuilder.asReader().which() == rpc::TagValue::STRING_ARRAY);
+
+    auto deserialized = deserializeTagValue(valueBuilder.asReader());
+    auto& roundTripped = KJ_ASSERT_NONNULL(deserialized.tryGet<AttributeStringArray>());
+    KJ_ASSERT(roundTripped.size() == 1);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(roundTripped[0]) == "stop"_kj);
+  }
+  {
+    capnp::MallocMessageBuilder builder;
+    auto valueBuilder = builder.initRoot<rpc::TagValue>();
+    Attribute::Value value = AttributeStringArray();
+    serializeTagValue(valueBuilder, value);
+    KJ_ASSERT(valueBuilder.asReader().which() == rpc::TagValue::STRING_ARRAY);
+
+    auto deserialized = deserializeTagValue(valueBuilder.asReader());
+    auto& roundTripped = KJ_ASSERT_NONNULL(deserialized.tryGet<AttributeStringArray>());
+    KJ_ASSERT(roundTripped.size() == 0);
+  }
+  {
+    capnp::MallocMessageBuilder builder;
+    auto valueBuilder = builder.initRoot<rpc::TagValue>();
+    Attribute::Value value =
+        kj::arr<kj::Maybe<bool>>(kj::Maybe<bool>(true), kj::none, kj::Maybe<bool>(false));
+    serializeTagValue(valueBuilder, value);
+    KJ_ASSERT(valueBuilder.asReader().which() == rpc::TagValue::BOOL_ARRAY);
+
+    auto deserialized = deserializeTagValue(valueBuilder.asReader());
+    auto& roundTripped = KJ_ASSERT_NONNULL(deserialized.tryGet<AttributeBoolArray>());
+    KJ_ASSERT(roundTripped.size() == 3);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(roundTripped[0]) == true);
+    KJ_ASSERT(roundTripped[1] == kj::none);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(roundTripped[2]) == false);
+  }
+  {
+    capnp::MallocMessageBuilder builder;
+    auto valueBuilder = builder.initRoot<rpc::TagValue>();
+    Attribute::Value value =
+        kj::arr<kj::Maybe<double>>(kj::Maybe<double>(1.5), kj::none, kj::Maybe<double>(-2.0));
+    serializeTagValue(valueBuilder, value);
+    KJ_ASSERT(valueBuilder.asReader().which() == rpc::TagValue::FLOAT64_ARRAY);
+
+    auto deserialized = deserializeTagValue(valueBuilder.asReader());
+    auto& roundTripped = KJ_ASSERT_NONNULL(deserialized.tryGet<AttributeDoubleArray>());
+    KJ_ASSERT(roundTripped.size() == 3);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(roundTripped[0]) == 1.5);
+    KJ_ASSERT(roundTripped[1] == kj::none);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(roundTripped[2]) == -2.0);
+  }
+
+  // spanTagClone() deep-copies array values.
+  {
+    Attribute::Value value = kj::arr<kj::Maybe<kj::ConstString>>(
+        kj::ConstString("a"_kjc), kj::none, kj::ConstString("b"_kjc));
+    auto cloned = spanTagClone(value);
+    auto& clonedArray = KJ_ASSERT_NONNULL(cloned.tryGet<AttributeStringArray>());
+    KJ_ASSERT(clonedArray.size() == 3);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(clonedArray[0]) == "a"_kj);
+    KJ_ASSERT(clonedArray[1] == kj::none);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(clonedArray[2]) == "b"_kj);
+    KJ_ASSERT(clonedArray.begin() != value.get<AttributeStringArray>().begin());
+  }
+
+  // An Attribute holding one array value keeps its array identity through capnp, unlike the
+  // legacy multi-value encoding where a single element collapses to a scalar.
+  {
+    capnp::MallocMessageBuilder builder;
+    auto attrBuilder = builder.initRoot<rpc::Trace::Attribute>();
+    Attribute attr("finish_reasons"_kjc,
+        Attribute::Value(kj::arr<kj::Maybe<kj::ConstString>>(kj::ConstString("stop"_kjc))));
+    attr.copyTo(attrBuilder);
+
+    Attribute attr2(attrBuilder.asReader());
+    KJ_ASSERT(attr2.value.size() == 1);
+    auto& arr = KJ_ASSERT_NONNULL(attr2.value[0].tryGet<AttributeStringArray>());
+    KJ_ASSERT(arr.size() == 1);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(arr[0]) == "stop"_kj);
+  }
+}
+
 KJ_TEST("Read/Write Return works") {
   capnp::MallocMessageBuilder builder;
   auto infoBuilder = builder.initRoot<rpc::Trace::Return>();
@@ -606,6 +743,58 @@ KJ_TEST("Read/Write SpanUpdate status works") {
   KJ_ASSERT(KJ_ASSERT_NONNULL(status3.getMessage()) == "failed");
 }
 
+KJ_TEST("SpanLink context parsing preserves all ID bits and permits zero IDs") {
+  constexpr auto traceId = "fedcba98765432100123456789abcdef"_kj;
+  constexpr auto spanId = "f123456789abcdef"_kj;
+  auto context = KJ_ASSERT_NONNULL(SpanLink::parseContext(traceId, spanId, TraceFlags(0xfe)));
+  KJ_EXPECT(context.getTraceId().toW3C() == traceId);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(context.getSpanId()).toGoString() == spanId);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(context.getTraceFlags()) == 0xfe);
+  KJ_EXPECT(SpanLink::parseContext(
+                "00000000000000000000000000000000", "0000000000000000", TraceFlags(0)) != kj::none);
+  auto mixedCase = KJ_ASSERT_NONNULL(SpanLink::parseContext(
+      "FEDCBA98765432100123456789abcDEF"_kj, "F123456789ABCdef"_kj, TraceFlags(0)));
+  KJ_EXPECT(mixedCase.getTraceId().toW3C() == traceId);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(mixedCase.getSpanId()).toGoString() == spanId);
+  for (const auto& invalid:
+      {"fedcba98765432100123456789abcde"_kj, "gedcba98765432100123456789abcdef"_kj}) {
+    KJ_EXPECT(SpanLink::parseContext(invalid, spanId, TraceFlags(0)) == kj::none);
+  }
+  for (const auto& invalid: {"123456789abcdef"_kj, "z123456789abcdef"_kj}) {
+    KJ_EXPECT(SpanLink::parseContext(traceId, invalid, TraceFlags(0)) == kj::none);
+  }
+}
+
+KJ_TEST("SpanLinks tail events round-trip and clone metadata, order, and duplicates") {
+  auto target = KJ_ASSERT_NONNULL(SpanLink::parseContext(
+      "fedcba98765432100123456789abcdef", "f123456789abcdef", TraceFlags(0xfe)));
+  SpanLink first(SpanContext::clone(target),
+      kj::arr(Attribute("message"_kjc, kj::ConstString("original"_kjc))), 7);
+  auto duplicate = first.clone();
+  SpanLink plain(SpanContext::clone(target), {});
+  SpanLinks links(kj::arr(kj::mv(first), kj::mv(plain), kj::mv(duplicate)));
+  auto size = links.size();
+  auto receiver = SpanContext(TraceId(1, 2), SpanId(3), TraceFlags(1));
+  TailEvent event(SpanContext::clone(receiver), TraceId(4, 5), kj::UNIX_EPOCH, 6, kj::mv(links));
+  capnp::MallocMessageBuilder builder;
+  auto root = builder.initRoot<rpc::Trace::TailEvent>();
+  event.copyTo(root);
+  for (auto& copy: kj::arr(TailEvent(root.asReader()), event.clone())) {
+    KJ_EXPECT(copy.spanContext == receiver);
+    KJ_EXPECT(copy.sequence == 6);
+    auto& result = copy.event.get<SpanLinks>();
+    KJ_ASSERT(result.links.size() == 3);
+    KJ_EXPECT(result.size() == size);
+    KJ_EXPECT(result.links[0].context == target);
+    KJ_EXPECT(result.links[1].context == target);
+    KJ_EXPECT(result.links[1].attributes.size() == 0);
+    KJ_EXPECT(result.links[1].droppedAttributesCount == 0);
+    KJ_EXPECT(result.links[2].context == target);
+    KJ_EXPECT(result.links[2].droppedAttributesCount == 7);
+    KJ_EXPECT(result.links[2].attributes[0].value[0].get<kj::ConstString>() == "original");
+  }
+}
+
 KJ_TEST("SpanStatus ignores messages for non-error status codes") {
   SpanStatus unsetStatus(SpanStatusCode::UNSET, kj::ConstString("ignored"_kjc));
   KJ_ASSERT(unsetStatus.getMessage() == kj::none);
@@ -659,6 +848,57 @@ KJ_TEST("Read/Write Onset works") {
   KJ_ASSERT(preview3.id == "63bafce9179948688866bb22268eb1c6"_kj);
   KJ_ASSERT(preview3.slug == "feature-my-branch"_kj);
   KJ_ASSERT(preview3.name == "feature/my-branch"_kj);
+}
+
+KJ_TEST("Onset size counts what it owns") {
+  auto filled = [](size_t size) {
+    auto result = kj::heapString(size);
+    std::fill(result.begin(), result.end(), 'x');
+    return result;
+  };
+  auto url = filled(1000);
+  auto cfJson = filled(2000);
+  auto headerValue = filled(3000);
+  auto scriptName = filled(400);
+  auto attributeValue = filled(500);
+  size_t ownedStrings =
+      url.size() + cfJson.size() + headerValue.size() + scriptName.size() + attributeValue.size();
+
+  Onset onset(staticSpanId,
+      Onset::Info(FetchEventInfo(kj::HttpMethod::GET, kj::mv(url), kj::mv(cfJson),
+          kj::arr(FetchEventInfo::Header(kj::str("x"), kj::mv(headerValue))))),
+      {.scriptName = kj::mv(scriptName)},
+      kj::arr(Attribute("attr"_kjc, kj::ConstString(kj::mv(attributeValue)))));
+
+  KJ_EXPECT(onset.size() >= ownedStrings);
+  // Only the headers' and attributes' names and fixed-size parts add to the strings.
+  KJ_EXPECT(onset.size() < ownedStrings + 256);
+
+  Onset empty(staticSpanId, Onset::Info(CustomEventInfo()), {}, nullptr);
+  KJ_EXPECT(empty.size() == 0);
+}
+
+KJ_TEST("Onset size counts array attribute contents") {
+  auto filled = [](size_t size) {
+    auto result = kj::heapString(size);
+    std::fill(result.begin(), result.end(), 'x');
+    return result;
+  };
+  auto strings = kj::heapArray<kj::Maybe<kj::ConstString>>(3);
+  strings[0] = kj::ConstString(filled(1000));
+  strings[2] = kj::ConstString(filled(2000));
+  auto doubles = kj::heapArray<kj::Maybe<double>>(100);
+
+  auto onsetSize = [](kj::Array<Attribute> attributes) {
+    return Onset(staticSpanId, Onset::Info(CustomEventInfo()), {}, kj::mv(attributes)).size();
+  };
+  size_t emptyArrays = onsetSize(kj::arr(
+      Attribute("s"_kjc, AttributeStringArray()), Attribute("d"_kjc, AttributeDoubleArray())));
+  size_t filledArrays =
+      onsetSize(kj::arr(Attribute("s"_kjc, kj::mv(strings)), Attribute("d"_kjc, kj::mv(doubles))));
+
+  // Both string elements and every element slot are owned by the onset.
+  KJ_EXPECT(filledArrays >= emptyArrays + 3000 + 100 * sizeof(kj::Maybe<double>));
 }
 
 KJ_TEST("Read/Write Outcome works") {

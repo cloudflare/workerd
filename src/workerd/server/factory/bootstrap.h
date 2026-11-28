@@ -5,7 +5,7 @@
 #pragma once
 
 // The C++ half of workerd's command line: the functions the Rust entry point (cli/lib.rs) calls
-// through the cxx bridges in cli/bridge.rs (the build's capabilities, the Pyodide lock) and
+// through the cxx bridges in cli/bridge.rs (the build's capabilities) and
 // server/bridge.rs (the process's logging, the bootstrap, the exit). Rust parses the command
 // line, produces the encoded config (config-compiler.h compiles schema files), owns the event loop
 // (kj_rs_tokio::Runtime) and runs the server (server/entry.rs); the bootstrap sets up the process
@@ -15,6 +15,7 @@
 
 #include <rust/cxx.h>
 
+#include <kj/function.h>
 #include <kj/memory.h>
 
 namespace kj_rs_tokio {
@@ -24,6 +25,7 @@ struct TokioAsyncIoContext;
 namespace workerd::server {
 class WorkerFactory;
 struct PendingCommand;
+struct ThreadBody;
 }  // namespace workerd::server
 
 namespace workerd::server::cli {
@@ -36,7 +38,6 @@ struct BuildInfo;
 ::rust::Slice<const uint8_t> release_version();
 bool perfetto_supported();
 bool fuzzilli_supported();
-::rust::String pyodide_lock();
 
 // See the bridge (server/bridge.rs).
 int32_t with_process_context(
@@ -51,5 +52,12 @@ BuildInfo build_info();
 [[noreturn]] void cli_exit(int32_t code);
 void kj_log(uint8_t severity, ::rust::Str file, uint32_t line, ::rust::Str message);
 void json_log_to_stderr(uint8_t severity, ::rust::Str file, uint32_t line, ::rust::Str message);
+void write_stderr_nonblocking(::rust::Str text);
+
+struct ThreadLogger {
+  kj::Function<void(kj::Function<void()>)> initializer;
+};
+kj::Own<ThreadLogger> thread_logger();
+void run_with_logger(kj::Own<ThreadLogger> logger, ::rust::Box<ThreadBody> body);
 
 }  // namespace workerd::server::cli

@@ -16,13 +16,21 @@ wd_rust_test(
 )
 
 wd_rust_test(
+    name = "cxx_string_test",
+    size = "small",
+    srcs = ["cxx_string.rs"],
+    edition = "2024",
+    deps = [
+        "//src/rust/cxx",
+    ],
+)
+
+wd_rust_test(
     name = "cxx_gen_test",
     size = "small",
     srcs = ["cxx_gen.rs"],
     edition = "2024",
     deps = [
-        ":cxx_test_suite",
-        "//src/rust/cxx",
         "//src/rust/cxx:cxx-gen",
     ],
 )
@@ -39,13 +47,6 @@ rust_library(
     link_deps = [
         ":impl",
     ],
-    proc_macro_deps = [
-        "//src/rust/cxx:cxxbridge-macro",
-    ],
-    target_compatible_with = select({
-        "@//build/config:no_build": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
         "//src/rust/cxx",
         "//src/rust/cxx/kj-rs",

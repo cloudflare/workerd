@@ -50,6 +50,7 @@ class HibernatableWebSocketAdapter final: public WebSocketAdapter {
   void serializeAttachment(jsg::Lock& js, jsg::JsValue attachment) override;
   kj::Maybe<jsg::JsValue> deserializeAttachment(jsg::Lock& js) override;
   int getReadyState() override;
+  double getBufferedAmount() override;
   kj::Maybe<kj::StringPtr> getUrl() override;
   kj::Maybe<kj::StringPtr> getProtocol() override;
   kj::Maybe<kj::StringPtr> getExtensions() override;
@@ -66,6 +67,7 @@ class HibernatableWebSocketAdapter final: public WebSocketAdapter {
   bool isAwaitingCoupling() override;
   bool isHibernatable() override;
   void setObserver(kj::Own<WebSocketObserver> observer) override;
+  kj::Ptr<bool> getDispatchFailed() override;
 
   kj::Rc<kj::WebSocket> acceptAsHibernatable(kj::Array<kj::String> tags) override;
   void initiateHibernatableRelease(jsg::Lock& js,
@@ -82,7 +84,7 @@ class HibernatableWebSocketAdapter final: public WebSocketAdapter {
       kj::Maybe<kj::Date> time, kj::Promise<void> autoResponsePromise) override;
   kj::Maybe<kj::Date> getAutoResponseTimestamp() override;
   kj::Promise<void> sendAutoResponse(
-      kj::String message, kj::WebSocket& ws, kj::Promise<void> writeBarrier) override;
+      kj::String message, kj::WeakRc<kj::WebSocket> ws, kj::Promise<void> writeBarrier) override;
 
   void setPeer(jsg::WeakRef<WebSocket> peer) override;
   bool peerIsAwaitingCoupling(jsg::Lock& js) override;

@@ -1,0 +1,353 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Live API objects across a startup snapshot; see startup-snapshot-wrappables-test.js. The
+# runner's test() fetches every case service and asserts its report. The @all-autogates variant
+# turns the startup-snapshot autogate on, so every service here goes through the zygote; the @
+# variant runs them as plain Workers.
+
+const compatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "global_navigator",
+  "typescript_implemented_streams",
+  "experimental",
+  "unsafe_module",
+];
+
+# The performance cases record entries: performance.mark() needs the full Performance interface.
+const performanceCompatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "global_navigator",
+  "typescript_implemented_streams",
+  "experimental",
+  "unsafe_module",
+  "enable_global_performance_classes",
+];
+
+# The webfs cases use navigator.storage.
+const webfsCompatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "global_navigator",
+  "typescript_implemented_streams",
+  "experimental",
+  "unsafe_module",
+  "enable_web_file_system",
+];
+
+const modules :List(Workerd.Worker.Module) = [
+  (name = "worker.js", esModule = embed "startup-snapshot-wrappables-test.js"),
+];
+
+# Every case gets the same TEXT/JSON/DATA bindings, so that one set of checks covers them all.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "runner",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"runner\""),
+          (name = "control", service = "control"),
+          (name = "state", service = "state"),
+          (name = "state-url-standard", service = "state-url-standard"),
+          (name = "fs", service = "fs"),
+          (name = "abort", service = "abort"),
+          (name = "gc", service = "gc"),
+          (name = "finalization", service = "finalization"),
+          (name = "bindings", service = "bindings"),
+          (name = "unclonable", service = "unclonable"),
+          (name = "searchparams", service = "searchparams"),
+          (name = "midstream-decoder", service = "midstream-decoder"),
+          (name = "cpp-streams", service = "cpp-streams"),
+          (name = "cpp-streams-pending-pull", service = "cpp-streams-pending-pull"),
+          (name = "cpp-streams-pending-cancel", service = "cpp-streams-pending-cancel"),
+          (name = "performance", service = "performance"),
+          (name = "performance-entries", service = "performance-entries"),
+          (name = "span", service = "span"),
+          (name = "webfs-tmp", service = "webfs-tmp"),
+          (name = "webfs-bundle", service = "webfs-bundle"),
+        ],
+      )
+    ),
+    ( name = "control",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"control\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "state",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"state\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # The spec-compliant URL implementation has its own URL::snapshotClone().
+    ( name = "state-url-standard",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "global_navigator",
+          "typescript_implemented_streams",
+          "experimental",
+          "unsafe_module",
+          "url_standard",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"state-url-standard\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "fs",
+      worker = (
+        modules = [
+          (name = "fs.js", esModule = embed "startup-snapshot-wrappables-fs-test.js"),
+          (name = "worker.js", esModule = embed "startup-snapshot-wrappables-test.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "global_navigator",
+          "typescript_implemented_streams",
+          "experimental",
+          "unsafe_module",
+          "enable_nodejs_fs_module",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"fs\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # An AbortController and its signal kept at the top level.
+    ( name = "abort",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"abort\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "gc",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"gc\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # A FinalizationRegistry cleanup left due by the top level. enable_weak_ref keeps the
+    # FinalizationRegistry global in place under the default compatibility date.
+    ( name = "finalization",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "global_navigator",
+          "typescript_implemented_streams",
+          "experimental",
+          "unsafe_module",
+          "enable_weak_ref",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"finalization\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # Capability bindings interleaved with value bindings.
+    ( name = "bindings",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        durableObjectNamespaces = [
+          (className = "Counter", uniqueKey = "5f1c4b8e0d2a4b6c9e7f1a3c5d7e9b1f"),
+        ],
+        durableObjectStorage = (inMemory = void),
+        bindings = [
+          (name = "MODE", json = "\"bindings\""),
+          (name = "TEXT", text = "hello"),
+          (name = "RPC", service = (name = "bindings", entrypoint = "Rpc")),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "NS", durableObjectNamespace = "Counter"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "unclonable",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"unclonable\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "searchparams",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"searchparams\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "midstream-decoder",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"midstream-decoder\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # C++ streams (no typescript_implemented_streams): the Worker goes through the pipeline like
+    # the others.
+    ( name = "cpp-streams",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = ["nodejs_compat", "global_navigator", "experimental", "unsafe_module"],
+        bindings = [
+          (name = "MODE", json = "\"cpp-streams\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # C++ streams the top level leaves awaiting a promise: the zygote fails on the C++ continuation.
+    ( name = "cpp-streams-pending-pull",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = ["nodejs_compat", "global_navigator", "experimental", "unsafe_module", "streams_enable_constructors"],
+        bindings = [
+          (name = "MODE", json = "\"cpp-streams-pending-pull\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "cpp-streams-pending-cancel",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = ["nodejs_compat", "global_navigator", "experimental", "unsafe_module", "streams_enable_constructors"],
+        bindings = [
+          (name = "MODE", json = "\"cpp-streams-pending-cancel\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # The performance global, touched at the top level; with an entry recorded there it falls back.
+    ( name = "performance",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .performanceCompatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"performance\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "performance-entries",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .performanceCompatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"performance-entries\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # Tracing spans the top level starts, outside any request.
+    ( name = "span",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"span\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # File system handles kept by the top level: to a file it creates under /tmp, and to
+    # config.txt, which the VFS serves under /bundle.
+    ( name = "webfs-tmp",
+      worker = (
+        modules = [
+          (name = "webfs.js", esModule = embed "startup-snapshot-wrappables-webfs-test.js"),
+          (name = "worker.js", esModule = embed "startup-snapshot-wrappables-test.js"),
+        ],
+        compatibilityFlags = .webfsCompatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"webfs-tmp\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "webfs-bundle",
+      worker = (
+        modules = [
+          (name = "webfs.js", esModule = embed "startup-snapshot-wrappables-webfs-test.js"),
+          (name = "worker.js", esModule = embed "startup-snapshot-wrappables-test.js"),
+          (name = "config.txt", text = "hello from the config"),
+        ],
+        compatibilityFlags = .webfsCompatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"webfs-bundle\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+  ],
+  # typescript_implemented_streams needs the per-isolate bootstrap in every variant.
+  autogates = ["workerd-autogate-per-isolate-javascript-bootstrap"],
+  # The gc case calls gc() at the top level and at request time.
+  v8Flags = ["--expose-gc"],
+);

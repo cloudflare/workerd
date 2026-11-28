@@ -35,6 +35,7 @@ use kj_hyper::server::Handler;
 use kj_hyper::server::ServerSettings;
 use kj_hyper::server::Shutdown;
 use kj_rs::KjMaybe;
+use kj_rs::KjOwn;
 use kj_rs_io::Socket;
 use kj_rs_io::TokioAddress;
 use tokio::net::UdpSocket;
@@ -53,7 +54,6 @@ use workerd_capnp::socket;
 use crate::Result;
 use crate::bridge;
 use crate::bridge::ffi;
-use crate::channels::AbortReason;
 use crate::channels::Channel;
 use crate::channels::SubrequestChannel;
 use crate::config::Factory;
@@ -84,6 +84,27 @@ pub fn host_of_address(address: &str) -> String {
         return address[..colon].to_owned();
     }
     address.to_owned()
+}
+
+/// The URL `serve` prints for an HTTP(S) `sock` listening at `address` on `port`, with a wildcard
+/// host as localhost.
+#[must_use]
+pub fn url(sock: socket::Reader<'_>, address: &str, port: u16) -> Option<String> {
+    let scheme = match sock.which() {
+        Ok(socket::Which::Http(_)) => "http",
+        Ok(socket::Which::Https(_)) => "https",
+        _ => return None,
+    };
+    url_of(scheme, address, port)
+}
+
+fn url_of(scheme: &str, address: &str, port: u16) -> Option<String> {
+    let host = match host_of_address(address).as_str() {
+        h if h.is_empty() || h == "loopback" || h.starts_with("unix:") => return None,
+        "*" | "0.0.0.0" => "localhost".to_owned(),
+        h => h.to_owned(),
+    };
+    Some(format!("{scheme}://{host}:{port}"))
 }
 
 fn default_port_for(sock: socket::Reader<'_>) -> u16 {
@@ -368,7 +389,7 @@ fn log_connection_error(what: &str, error: &crate::Error) {
 /// prints an exception; the client gets kj-hyper's bare 500.
 fn log_uncaught(error: &crate::Error) {
     if error.exception_type() != KjExceptionType::Disconnected {
-        let error = ffi::exception_text(&AbortReason(Some(error.clone())));
+        let error = ffi::exception_text(cxx::KjException::from(error.clone()));
         tracing::error!("Uncaught exception: {error}");
     }
 }
@@ -506,6 +527,7 @@ impl Handler for HttpConnection {
         body: Pin<&'a mut worker::AsyncInputStream>,
         response: ServiceResponse<'a>,
     ) -> Result<()> {
+        perfetto::trace_event_async!("HttpConnection::request()");
         async {
             let table = header_table(&self.context.factory);
             let rewriter = &self.socket.rewriter;
@@ -536,7 +558,8 @@ impl Handler for HttpConnection {
                     body,
                     ServiceResponse::from(response.as_mut()),
                 )
-                .await
+                .await?;
+            Ok(())
         }
         .await
         .inspect_err(log_uncaught)
@@ -548,6 +571,7 @@ impl Handler for HttpConnection {
         headers: HeadersRef<'a>,
         connect: Connect,
     ) -> Result<()> {
+        perfetto::trace_event_async!("HttpConnection::connect()");
         async {
             let table = header_table(&self.context.factory);
             if let Some(capnp_host) = self.socket.rewriter.capnp_connect_host()
@@ -574,7 +598,8 @@ impl Handler for HttpConnection {
                         tls_starter: KjMaybe::None,
                     },
                 )
-                .await
+                .await?;
+            Ok(())
         }
         .await
         .inspect_err(log_uncaught)
@@ -584,13 +609,25 @@ impl Handler for HttpConnection {
 // =====================================================================================
 // TCP
 
+/// How a TCP socket applies its TLS options to the connections it accepts.
+#[derive(Clone)]
+pub enum TcpTls {
+    /// The TLS handshake is performed as soon as a connection is accepted; the `connect()`
+    /// handler sees only the decrypted stream.
+    Implicit(Arc<rustls::ServerConfig>),
+    /// The connection is served in plaintext, and the `connect()` handler may upgrade it with
+    /// `startTls()`, performing the handshake as the server at the point in its protocol where
+    /// the upgrade belongs.
+    StartTls(Arc<rustls::ServerConfig>),
+}
+
 /// Serves raw TCP on `listener`: each connection is a `connect()` event on the socket's service,
 /// addressed to `authority` (the socket as bound), until the server drains.
 pub async fn listen_tcp(
     context: Rc<ListenContext>,
     listener: StreamListener,
     channel: Rc<dyn Channel>,
-    tls: Option<Arc<rustls::ServerConfig>>,
+    tls: Option<TcpTls>,
     authority: String,
 ) -> Result<()> {
     let authority = Rc::new(authority);
@@ -606,9 +643,22 @@ pub async fn listen_tcp(
             };
             let metadata = ffi::new_request_metadata(KjMaybe::None, peer.as_deref().into());
             let mut worker = CxxWorkerInterface::new(channel.start_request(metadata)?);
-            let hangup = hangup(&accepted);
-            let io = transport(accepted, tls.as_ref(), &context).await?;
-            let mut stream = kj_hyper::into_kj_stream_with(io, Some(hangup.shared()));
+            let hangup = Some(hangup(&accepted).shared());
+            let implicit = match &tls {
+                Some(TcpTls::Implicit(config)) => Some(config),
+                _ => None,
+            };
+            let io = transport(accepted, implicit, &context).await?;
+            // Without a STARTTLS config the settings carry no starter slot at all: an empty slot
+            // would tell the service that its peer is waiting to be told about an upgrade, which
+            // a raw TCP client is not.
+            let (mut stream, mut starter) = match &tls {
+                Some(TcpTls::StartTls(config)) => {
+                    let (io, starter) = kj_hyper::StartTlsIo::server(io, Arc::clone(config));
+                    (kj_hyper::into_kj_stream_with(io, hangup), Some(starter))
+                }
+                _ => (kj_hyper::into_kj_stream_with(io, hangup), None),
+            };
             let mut response = ffi::new_null_connect_response();
             let headers = Headers::new(header_table(&context.factory));
             worker
@@ -619,10 +669,11 @@ pub async fn listen_tcp(
                     ConnectResponse::from(response.as_mut()),
                     ConnectSettings {
                         use_tls: false,
-                        tls_starter: KjMaybe::None,
+                        tls_starter: starter.as_mut().map(KjOwn::as_mut).into(),
                     },
                 )
-                .await
+                .await?;
+            Ok(())
         }
     };
     accept_loop(

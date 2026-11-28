@@ -228,6 +228,10 @@ private:
 // draining reads. It locks the stream like standard readers but uses drainingRead()
 // instead of regular read() to drain all synchronously available data at once.
 // This is intended for optimized pipe operations.
+//
+// Destroying a DrainingReader releases its lock on the stream, which updates state that the
+// garbage collector traces, so it must be destroyed under the isolate lock. An owner that may
+// drop it without the lock, as pumpTo() does, defers it with jsg::IsolateBase::destroyUnderLock().
 class DrainingReader: public ReadableStreamController::Reader {
  public:
   explicit DrainingReader();
@@ -260,9 +264,6 @@ class DrainingReader: public ReadableStreamController::Reader {
 
   kj::Ptr<ReadableStreamController::Reader> getPtr() { return addPtrToThis(); }
 
-  // A pointer for holders that may outlive the reader and must notice when they have.
-  kj::Weak<DrainingReader> getWeak() { return addWeakToThis(); }
-
  private:
   struct Initial {};
   using Attached = jsg::Ref<ReadableStream>;
@@ -276,8 +277,13 @@ class ReadableStream: public kj::PtrTarget, public jsg::Object {
 private:
 
   struct AsyncIteratorState {
-    jsg::Ref<ReadableStreamDefaultReader> reader;
+    // Empty once return() has taken the reader.
+    kj::Maybe<jsg::Ref<ReadableStreamDefaultReader>> reader;
     bool preventCancel;
+
+    void visitForGc(jsg::GcVisitor& visitor) {
+      visitor.visit(reader);
+    }
   };
 
   static jsg::Promise<kj::Maybe<jsg::V8Ref<v8::Value>>> nextFunction(
@@ -583,15 +589,23 @@ kj::Own<ReadableStreamSource> newNoDeferredProxyReadableStream(
 RpcSerializerExternalHandler& requireReadableStreamRpcSerializer(jsg::Serializer& serializer);
 
 // Builds the wire plumbing for transferring a readable stream over RPC: pushes a ByteStream to
-// the peer, writes the external-table entry describing it (encoding plus expected length, when
+// the peer, writes the external-table entry describing it (encoding plus identity length, when
 // known), and returns the local sink the stream's remaining content must be pumped into (ending
 // the sink when the stream ends). Shared by ReadableStream::serialize() and JsReadableStream's
 // TypeScript arm, which differ only in how the encoding/length are obtained and how the pump is
 // driven.
+//
+// `encodedLength` is the exact remaining byte count in `encoding`, used to size the RPC transport.
+// `identityLength` is the remaining decoded byte count advertised to consumers. Pass kj::none for
+// either unknown count, not an estimate. Both may be supplied; they must agree for IDENTITY.
+// Omitting `identityLength` can leave the decoded length unknown even when `encodedLength` is
+// known, so consumers requiring a known length may reject the stream. Incorrect lengths can cause
+// stream errors or truncation; this helper does not validate `identityLength` against the content.
 kj::Own<WritableStreamSink> newReadableStreamSerializeSink(
     RpcSerializerExternalHandler& externalHandler,
     StreamEncoding encoding,
-    kj::Maybe<uint64_t> expectedLength);
+    kj::Maybe<uint64_t> encodedLength,
+    kj::Maybe<uint64_t> identityLength);
 
 // Materializes a readable stream received over RPC from its external-table entry: adopts the
 // pushed ByteStream, wraps it as a system stream of the peer's declared encoding (with deferred

@@ -89,7 +89,7 @@ void throwOpensslError(const char* file, int line, kj::StringPtr code) {
 #define MAP_ERROR(CODE, TEXT)                                                                      \
   case CODE: {                                                                                     \
     ClearErrorOnReturn clearErrorOnReturn;                                                         \
-    kj::throwFatalException(kj::Exception(kj::Exception::Type::FAILED, file, line,                 \
+    kj::throwException(kj::Exception(kj::Exception::Type::FAILED, file, line,                      \
         kj::str(JSG_EXCEPTION(DOMOperationError) ": ", TEXT)));                                    \
   }
 
@@ -133,7 +133,7 @@ void throwOpensslError(const char* file, int line, kj::StringPtr code) {
     ERR_error_string_n(error, message, sizeof(message));
     lines.add(kj::heapString(message));
   }
-  kj::throwFatalException(kj::Exception(kj::Exception::Type::FAILED, file, line,
+  kj::throwException(kj::Exception(kj::Exception::Type::FAILED, file, line,
       kj::str("OpenSSL call failed: ", code, "; ",
           lines.empty() ? "but ERR_get_error() returned 0"_kj : kj::strArray(lines, "; "))));
 }
@@ -231,8 +231,17 @@ kj::EncodingResult<kj::Array<kj::byte>> decodeBase64Url(kj::String text) {
   return kj::decodeBase64(text);
 }
 
-bool CryptoKey::Impl::equals(const kj::Array<kj::byte>& other) const {
-  KJ_FAIL_REQUIRE("Unable to compare raw key material for this key");
+void CryptoKey::Impl::requireExportable() const {
+  JSG_REQUIRE(supportsExport(), DOMNotSupportedError, "Unrecognized or unsupported export of \"",
+      getAlgorithmName(), "\" requested.");
+  // TODO(someday): Throw a NotSupportedError? The Web Crypto API spec says InvalidAccessError, but
+  //   Web IDL says that's deprecated.
+  JSG_REQUIRE(isExtractable(), DOMInvalidAccessError, "Attempt to export non-extractable ",
+      getAlgorithmName(), " key.");
+}
+
+bool CryptoKey::Impl::equals(const kj::Array<kj::byte>&) const {
+  return false;
 }
 
 kj::Own<CryptoKey::Impl> CryptoKey::Impl::from(jsg::Lock& js, kj::Own<EVP_PKEY> key) {
@@ -335,6 +344,8 @@ kj::Own<BIGNUM> newBignum() {
 
 void CryptoKey::visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
   tracker.trackField("impl", impl);
+  tracker.trackField("algorithmProperty", algorithmProperty);
+  tracker.trackField("usagesProperty", usagesProperty);
 }
 
 bool CSPRNG(kj::ArrayPtr<kj::byte> buffer) {
