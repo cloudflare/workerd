@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James M Snell <jasnell@gmail.com>
+Date: Fri, 5 Jun 2026 20:44:30 +0000
+Subject: Implement cross-request context promise resolve handling
+
+Signed-off-by: James M Snell <jsnell@cloudflare.com>
+
+diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
+index e290419f2311481124e09ecaef985f1208faffb6..202e16623c845021e59c90bec82cc37b294eab50 100644
+--- a/include/v8-callbacks.h
++++ b/include/v8-callbacks.h
+@@ -570,6 +570,25 @@ using FilterETWSessionByURL2Callback = FilterETWSessionByURLResult (*)(
+ using PromiseCrossContextCallback = MaybeLocal<Promise> (*)(
+     Local<Context> context, Local<Promise> promise, Local<Object> tag);
+ 
++/**
++ * PromiseCrossContextResolveCallback is called when resolving or rejecting a
++ * pending promise whose context tag is not strictly equal to the isolate's
++ * current promise context tag. The callback is called with the promise to be
++ * resolved, its context tag, and a function that when called, causes the
++ * reactions to the resolved promise to be enqueued. The idea is that the
++ * embedder sets this callback in the case it needs to defer the actual
++ * scheduling of the reactions to the given promise to a later time.
++ * Importantly, when this callback is invoked, the promise is still in
++ * the pending state. The entire settlement (status update, result storage,
++ * and reaction triggering) is deferred to the owning IoContext.
++ */
++using PromiseCrossContextResolveCallback = Maybe<void> (*)(
++    v8::Isolate* isolate, Local<Value> tag, Local<Data> reactions,
++    Local<Value> argument,
++    std::function<void(v8::Isolate* isolate, Local<Data> reactions,
++                       Local<Value> argument)>
++        callback);
++
+ }  // namespace v8
+ 
+ #endif  // INCLUDE_V8_ISOLATE_CALLBACKS_H_
+diff --git a/include/v8-isolate.h b/include/v8-isolate.h
+index 7e9b4e60bdfae4c7593d120cd802b764d27ebc70..7e40f94e9ee8a63cdb8ad8a1089a6bb9a0ea5b8b 100644
+--- a/include/v8-isolate.h
++++ b/include/v8-isolate.h
+@@ -1942,6 +1942,8 @@ class V8_EXPORT Isolate {
+ 
+   class PromiseContextScope;
+   void SetPromiseCrossContextCallback(PromiseCrossContextCallback callback);
++  void SetPromiseCrossContextResolveCallback(
++      PromiseCrossContextResolveCallback callback);
+ 
+   Isolate() = delete;
+   ~Isolate() = delete;
+diff --git a/src/api/api.cc b/src/api/api.cc
+index 3b4b3e5c3091dc36992193035ece71812567d682..3e4625eee03185190d7cf51fc113f9e48aebc638 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -12833,6 +12833,12 @@ void Isolate::SetPromiseCrossContextCallback(
+   isolate->set_promise_cross_context_callback(callback);
+ }
+ 
++void Isolate::SetPromiseCrossContextResolveCallback(
++    PromiseCrossContextResolveCallback callback) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(this);
++  isolate->set_promise_cross_context_resolve_callback(callback);
++}
++
+ Isolate::PromiseContextScope::PromiseContextScope(Isolate* isolate,
+                                                   v8::Local<v8::Object> tag)
+     : isolate_(reinterpret_cast<i::Isolate*>(isolate)) {
+diff --git a/src/builtins/promise-abstract-operations.tq b/src/builtins/promise-abstract-operations.tq
+index 9ed4d50ea71f2ece86520793e6b597c0167d5457..d468ed21eedd3d7ff278041f3389134e79db92af 100644
+--- a/src/builtins/promise-abstract-operations.tq
++++ b/src/builtins/promise-abstract-operations.tq
+@@ -244,13 +244,16 @@ extern macro PromiseBuiltinsAssembler::
+ transitioning builtin RejectPromise(
+     implicit context: Context)(promise: JSPromise, reason: JSAny,
+     debugEvent: Boolean): JSAny {
++  // Assert: The value of promise.[[PromiseState]] is "pending".
++  dcheck(promise.Status() == PromisePromiseState::kPending);
+   const promiseHookFlags = PromiseHookFlags();
+ 
+   // If promise hook is enabled or the debugger is active, let
+   // the runtime handle this operation, which greatly reduces
+   // the complexity here and also avoids a couple of back and
+   // forth between JavaScript and C++ land.
+-  if (IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate(
++  if (NeedsPromiseContextSwitch(promise) ||
++      IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate(
+           promiseHookFlags) ||
+       !promise.HasHandler()) {
+     // 7. If promise.[[PromiseIsHandled]] is false, perform
+diff --git a/src/builtins/promise-resolve.tq b/src/builtins/promise-resolve.tq
+index 93c61471d28aba8c2ae81ecbe13bed3eb998ce98..b51a87f36a22920e26365ac170da7be06b552232 100644
+--- a/src/builtins/promise-resolve.tq
++++ b/src/builtins/promise-resolve.tq
+@@ -95,7 +95,8 @@ transitioning builtin ResolvePromise(
+   // We also let the runtime handle it if promise == resolution.
+   // We can use pointer comparison here, since the {promise} is guaranteed
+   // to be a JSPromise inside this function and thus is reference comparable.
+-  if (IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate() ||
++  if (NeedsPromiseContextSwitch(promise) ||
++      IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate() ||
+       TaggedEqual(promise, resolution)) deferred {
+     return runtime::ResolvePromise(promise, resolution);
+   }
+diff --git a/src/execution/isolate-inl.h b/src/execution/isolate-inl.h
+index 38bbd3f3ea4031d7620541fed83c9bd05636a760..823b8bfde06eca234e6b96b7a73b1f7a21af4de4 100644
+--- a/src/execution/isolate-inl.h
++++ b/src/execution/isolate-inl.h
+@@ -156,6 +156,15 @@ void Isolate::set_promise_cross_context_callback(
+   if (callback != nullptr) UpdatePromiseHookProtector();
+ }
+ 
++void Isolate::set_promise_cross_context_resolve_callback(
++    PromiseCrossContextResolveCallback callback) {
++  promise_cross_context_resolve_callback_ = callback;
++}
++
++bool Isolate::has_promise_context_resolve_callback() {
++  return promise_cross_context_resolve_callback_ != nullptr;
++}
++
+ #ifdef DEBUG
+ Tagged<Object> Isolate::VerifyBuiltinsResult(Tagged<Object> result) {
+   if (is_execution_terminating() && !v8_flags.strict_termination_checks) {
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 285f55fa802afb6aec2144e96039e498aa81c860..97c0eb0227dcbda506e65fc1fc0b84b8de3024d9 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -8799,5 +8799,23 @@ MaybeHandle<JSPromise> Isolate::RunPromiseCrossContextCallback(
+   return v8::Utils::OpenHandle(*result);
+ }
+ 
++Maybe<void> Isolate::RunPromiseCrossContextResolveCallback(
++    v8::Isolate* isolate, Handle<JSObject> tag, DirectHandle<Object> promise_or_data,
++    DirectHandle<Object> argument, PromiseReaction::Type type) {
++  CHECK(promise_cross_context_resolve_callback_ != nullptr);
++  return promise_cross_context_resolve_callback_(
++      isolate, v8::Utils::ToLocal(tag), v8::Utils::ToLocal(promise_or_data),
++      v8::Utils::ToLocal(argument),
++      [type](v8::Isolate* isolate, v8::Local<v8::Data> promise_data,
++             v8::Local<v8::Value> argument) {
++        // The deferred action runs in the owning IoContext. Settle the promise
++        // and trigger its reactions here, where the context tag matches.
++        JSPromise::ContinueSettleAndTriggerReactions(
++            reinterpret_cast<Isolate*>(isolate),
++            Cast<JSPromise>(Utils::OpenHandle(*promise_data)),
++            Utils::OpenHandle(*argument), type);
++      });
++}
++
+ }  // namespace internal
+ }  // namespace v8
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index 902ad80aa1d373402c874f66fb3ed7125948c181..2d98fe5f98a8d2793cd07f90eabb4573f16b6708 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -48,6 +48,7 @@
+ #include "src/objects/contexts.h"
+ #include "src/objects/debug-objects.h"
+ #include "src/objects/js-objects.h"
++#include "src/objects/promise.h"
+ #include "src/objects/tagged.h"
+ #include "src/runtime/runtime.h"
+ #include "src/sandbox/external-pointer-table.h"
+@@ -2518,9 +2519,18 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+   inline void set_promise_context_tag(Handle<Object> tag);
+   inline void set_promise_cross_context_callback(
+       PromiseCrossContextCallback callback);
++  inline void set_promise_cross_context_resolve_callback(
++      PromiseCrossContextResolveCallback callback);
+   MaybeHandle<JSPromise> RunPromiseCrossContextCallback(
+       Handle<NativeContext> context, Handle<JSPromise> promise);
+ 
++  Maybe<void> RunPromiseCrossContextResolveCallback(
++      v8::Isolate* isolate, Handle<JSObject> tag,
++      DirectHandle<Object> promise_or_data, DirectHandle<Object> argument,
++      PromiseReaction::Type type);
++
++  inline bool has_promise_context_resolve_callback();
++
+ #ifdef V8_ENABLE_WASM_SIMD256_REVEC
+   void set_wasm_revec_verifier_for_test(
+       compiler::turboshaft::WasmRevecVerifier* verifier) {
+@@ -3058,7 +3068,10 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+ 
+   friend class HandleScopeImplementer;
+   PromiseCrossContextCallback promise_cross_context_callback_ = nullptr;
++  PromiseCrossContextResolveCallback promise_cross_context_resolve_callback_ =
++      nullptr;
+   bool in_promise_cross_context_callback_ = false;
++  bool in_promise_cross_context_resolve_callback_ = false;
+ 
+   class PromiseCrossContextCallbackScope;
+ 
+diff --git a/src/objects/js-promise.h b/src/objects/js-promise.h
+index 5c7d9e94e27c39b511aa7ba4161ecfea2a3eec1c..76d91a3f26c4bb5311ba28f5ffb5829a1a172d1e 100644
+--- a/src/objects/js-promise.h
++++ b/src/objects/js-promise.h
+@@ -124,6 +124,13 @@ V8_OBJECT class JSPromise : public JSObjectWithEmbedderSlots {
+   DECL_PRINTER(JSPromise)
+   DECL_VERIFIER(JSPromise)
+ 
++  // Used by the cross-context settlement deferral: the entire settlement is
++  // deferred to the owning IoContext so that the promise context tag matches
++  // and reactions run in the correct request scope.
++  static void ContinueSettleAndTriggerReactions(
++      Isolate* isolate, DirectHandle<JSPromise> promise,
++      DirectHandle<Object> argument, PromiseReaction::Type type);
++
+  public:
+   // Smi 0 terminated list of PromiseReaction objects in case the JSPromise
+   // was not settled yet, otherwise the result.
+diff --git a/src/objects/objects.cc b/src/objects/objects.cc
+index a1a47dc74db8a5741c99f55f3c97d1740ddd85ba..4799dc47d2aa64a25061bd0879d0d1339e38665d 100644
+--- a/src/objects/objects.cc
++++ b/src/objects/objects.cc
+@@ -4735,6 +4735,27 @@ Handle<Object> JSPromise::Fulfill(DirectHandle<JSPromise> promise,
+   }
+ #endif
+ 
++  // Cross-context check: if the promise belongs to a different request
++  // context, defer the ENTIRE settlement (status update + reaction
++  // triggering) to the owning IoContext. This ensures the promise stays
++  // kPending until settlement runs in the correct context, avoiding the
++  // CHECK(kPending) crash when a cross-context promise is settled while
++  // another request's microtask checkpoint is active.
++  Handle<Object> obj(promise->context_tag(), isolate);
++  bool needs_promise_context_switch = !(
++      IsTheHole(*obj) || obj.is_identical_to(isolate->promise_context_tag()) ||
++      !isolate->has_promise_context_resolve_callback());
++  if (needs_promise_context_switch) {
++    if (isolate
++            ->RunPromiseCrossContextResolveCallback(
++                reinterpret_cast<v8::Isolate*>(isolate), Cast<JSObject>(obj),
++                promise, value, PromiseReaction::kFulfill)
++            .IsNothing()) {
++      return {};
++    }
++    return isolate->factory()->undefined_value();
++  }
++
+   // 1. Assert: The value of promise.[[PromiseState]] is "pending".
+   CHECK_EQ(Promise::kPending, promise->status());
+ 
+@@ -4791,6 +4812,24 @@ MaybeHandle<Object> JSPromise::Reject(DirectHandle<JSPromise> promise,
+                               isolate->factory()->undefined_value());
+   if (isolate->CheckTerminationAfterCallback()) return kNullMaybeHandle;
+ 
++  // Cross-context check: if the promise belongs to a different request
++  // context, defer the ENTIRE settlement (status update + reaction
++  // triggering) to the owning IoContext. See JSPromise::Fulfill for details.
++  Handle<Object> obj(promise->context_tag(), isolate);
++  bool needs_promise_context_switch = !(
++      IsTheHole(*obj) || obj.is_identical_to(isolate->promise_context_tag()) ||
++      !isolate->has_promise_context_resolve_callback());
++  if (needs_promise_context_switch) {
++    if (isolate
++            ->RunPromiseCrossContextResolveCallback(
++                reinterpret_cast<v8::Isolate*>(isolate), Cast<JSObject>(obj),
++                promise, reason, PromiseReaction::kReject)
++            .IsNothing()) {
++      return {};
++    }
++    return isolate->factory()->undefined_value();
++  }
++
+   // 1. Assert: The value of promise.[[PromiseState]] is "pending".
+   CHECK_EQ(Promise::kPending, promise->status());
+ 
+@@ -4921,6 +4960,33 @@ MaybeHandle<Object> JSPromise::Resolve(DirectHandle<JSPromise> promise,
+ }
+ 
+ // static
++void JSPromise::ContinueSettleAndTriggerReactions(
++    Isolate* isolate, DirectHandle<JSPromise> promise,
++    DirectHandle<Object> argument, PromiseReaction::Type type) {
++  // This runs in the owning IoContext after cross-context settlement deferral.
++  // The promise should still be pending — no other path should have settled it
++  // because the deferral kept it in kPending state.
++  CHECK_EQ(Promise::kPending, promise->status());
++
++  // Extract reactions before overwriting reactions_or_result.
++  DirectHandle<Object> reactions(promise->reactions(), isolate);
++
++  // Set the result.
++  promise->set_reactions_or_result(Cast<JSAny>(*argument));
++
++  if (type == PromiseReaction::kReject) {
++    promise->set_status(Promise::kRejected);
++    if (!promise->has_handler()) {
++      isolate->ReportPromiseReject(Cast<JSPromise>(promise), argument,
++                                   kPromiseRejectWithNoHandler);
++    }
++  } else {
++    promise->set_status(Promise::kFulfilled);
++  }
++
++  TriggerPromiseReactions(isolate, reactions, argument, type);
++}
++
+ Handle<Object> JSPromise::TriggerPromiseReactions(
+     Isolate* isolate, DirectHandle<Object> reactions,
+     DirectHandle<Object> argument, PromiseReaction::Type type) {

@@ -4,28 +4,52 @@
 
 mod argument_errors;
 mod arrays;
+mod async_context;
+mod boolean;
 mod buffer_types;
+mod builtin_module;
+mod callable;
+mod cell;
 mod coercion_safety;
 mod collections_gc;
+mod cpp_interop;
 mod date_bigint;
+mod dict;
+mod dispose;
+mod dom_exception;
 mod eval;
+mod exception_to_kj;
+mod external_memory;
 mod fast_api;
 mod function;
 mod function_new;
 mod gc;
 mod global;
+mod handle_scope;
 mod harness;
 mod integer;
+mod internal_error;
 mod isolates;
+mod iterator;
+mod js_string;
 mod jsg_oneof;
+mod jsg_oneof_variants;
 mod jsg_struct;
+mod json;
 mod local_cast;
 mod local_handle;
 mod local_value;
+mod lock_errors;
+mod memory_info;
 mod name;
 mod nested_type;
 mod non_coercible;
+mod null_or_undefined;
+mod nullable;
+mod number;
 mod option;
+mod pending_exception;
+mod promise;
 mod resource_callback;
 mod resource_conversion;
 mod resource_from_cpp;
@@ -33,10 +57,31 @@ mod resource_lazy_properties;
 mod resource_properties;
 mod resource_template;
 mod resource_this;
+mod rest_arguments;
+mod serialization;
+mod set_prototype;
+mod signature_callback;
+mod startup_snapshot;
 mod string;
+mod struct_field_errors;
 mod symbol;
 mod termination;
+mod to_js_creator;
+mod to_js_errors;
 mod traceable_gc;
 mod traced_global_lifetime;
+mod tunneled_exception;
+mod typed_promise;
 mod unwrap;
+mod wasm_module_object;
+mod weak_condemned;
 mod wildcard_property;
+
+/// The message of a panic caught with `std::panic::catch_unwind`.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("<non-string panic payload>")
+}

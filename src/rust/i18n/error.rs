@@ -9,12 +9,12 @@ use thiserror::Error;
 
 /// A failed transcode.
 ///
-/// The messages and JavaScript error types of the variants that have a C++
-/// counterpart match the corresponding `JSG_REQUIRE` / `JSG_FAIL_REQUIRE` in
-/// `workerd::api::node::i18n::transcode` (`src/workerd/api/node/i18n.c++`), or
-/// in `jsg::JsUint8Array::create` for [`TranscodeError::AllocationFailed`],
-/// verbatim, so gate-on and gate-off are indistinguishable to JavaScript.
-/// Do not reword them.
+/// The messages and JavaScript error types are what `node:buffer`'s
+/// `transcode()` exposes to JavaScript, so do not reword them.
+/// [`TranscodeError::InvalidEncoding`] shares its message with the
+/// `JSG_FAIL_REQUIRE` in `fromImpl` (`src/workerd/api/node/i18n.c++`), and
+/// [`TranscodeError::AllocationFailed`] with the one in
+/// `jsg::JsUint8Array::create`.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TranscodeError {
     #[error("Source buffer is too large to transcode")]
@@ -25,25 +25,23 @@ pub enum TranscodeError {
     ExpectedUtf16LengthTooLarge,
     #[error("Expected UTF-8 length is too large to transcode")]
     ExpectedUtf8LengthTooLarge,
-    #[error("UTF-16le input size should be multiple of 2")]
-    OddUtf16leInput,
     #[error("Expected UTF16 length mismatch")]
     Utf16LengthMismatch,
     #[error("Expected UTF8 length mismatch")]
     Utf8LengthMismatch,
     #[error("Unable to transcode buffer")]
     UnableToTranscode,
-    // These two match `i18n::Converter` in `i18n.c++`.
-    #[error("Failed to initialize converter")]
-    ConverterOpenFailed,
-    #[error("Setting ICU substitute characters failed")]
-    SetSubstituteCharsFailed,
+    /// Malformed UTF-8 or UTF-16LE input to the UTF-8/UTF-16LE pairs, which
+    /// Node reports with ICU's `U_INVALID_CHAR_FOUND`. `transcode()` in
+    /// `src/node/internal/internal_buffer.ts` matches this message to add
+    /// Node's `code` and `errno`.
+    #[error("Unable to transcode Buffer [U_INVALID_CHAR_FOUND]")]
+    InvalidChar,
     #[error("Invalid encoding passed to transcode")]
     InvalidEncoding,
     #[error("Failed to allocate memory for Uint8Array")]
     AllocationFailed,
-    // Reports a broken internal invariant rather than bad input, and so has no
-    // C++ counterpart to match.
+    // Reports a broken internal invariant rather than bad input.
     #[error("Destination buffer size does not match the prepared transcode")]
     DestinationSizeMismatch,
 }
@@ -51,11 +49,9 @@ pub enum TranscodeError {
 impl From<TranscodeError> for jsg::Error {
     fn from(value: TranscodeError) -> Self {
         match value {
-            // A `RangeError`, matching `JSG_REQUIRE(..., RangeError, ...)` in
-            // `jsg::JsUint8Array::create`.
+            // A `RangeError`, like any other failed `Uint8Array` allocation
+            // in `jsg::JsUint8Array::create`.
             TranscodeError::AllocationFailed => Self::new_range_error(value.to_string()),
-            // Plain JS `Error`s, matching the `JSG_REQUIRE(..., Error, ...)`
-            // calls in `i18n.c++`.
             _ => Self::new_error(value.to_string()),
         }
     }

@@ -4,10 +4,11 @@
 
 use jsg::Error;
 use jsg::ExceptionType;
+use jsg::FromJS;
 use jsg::ToJS;
 use jsg::v8;
-use jsg::v8::ToLocalValue;
 use jsg_macros::jsg_struct;
+use jsg_macros::jsg_traced;
 
 #[jsg_struct]
 struct TestStruct {
@@ -21,9 +22,33 @@ struct MultiPropertyStruct {
     pub active: String,
 }
 
+/// Has a field with the name of the local that holds the struct's shape in generated code.
+#[jsg_struct]
+struct ShapeFieldStruct {
+    pub shape: String,
+    pub other: u32,
+}
+
 #[jsg_struct]
 struct NestedStruct {
     pub inner: String,
+}
+
+/// Every field is optional, as C++ `jsg::LenientOptional<T>` fields of a `JSG_STRUCT` are.
+#[jsg_struct]
+#[derive(Debug, PartialEq)]
+struct LenientStruct {
+    pub label: jsg::LenientOption<jsg::NonCoercible<String>>,
+    pub count: jsg::LenientOption<u32>,
+}
+
+/// Field types shaped like those of C++ `R2ListOptions::include` and an Analytics Engine data
+/// point's `indexes`.
+#[jsg_struct]
+#[derive(Debug, PartialEq)]
+struct SequenceOfWrappersStruct {
+    pub include: Option<Vec<jsg::NonCoercible<String>>>,
+    pub indexes: Option<Vec<jsg::Nullable<String>>>,
 }
 
 #[jsg_struct]
@@ -33,10 +58,82 @@ struct OptionalStruct {
     pub count: Option<u32>,
 }
 
+type AliasedLenient = jsg::LenientOption<String>;
+type AliasedOption = Option<u32>;
+type AliasedNullOrUndefined = jsg::NullOrUndefined<String>;
+type AliasedRequired = u32;
+
+/// Optional fields declared through type aliases, which are optional because their types'
+/// conversions say so, not because of how the types are spelled.
+#[jsg_struct]
+#[derive(Debug, PartialEq)]
+struct AliasedOptionalStruct {
+    pub label: AliasedLenient,
+    pub count: AliasedOption,
+    pub note: AliasedNullOrUndefined,
+}
+
+#[jsg_struct]
+#[derive(Debug)]
+struct AliasedRequiredStruct {
+    pub count: AliasedRequired,
+    pub label: AliasedOption,
+}
+
 #[jsg_struct]
 #[derive(Debug)]
 struct RequiredStruct {
     pub count: u32,
+}
+
+/// A field type whose conversion to JavaScript fails.
+#[jsg_traced]
+struct Unconvertible;
+
+impl<'s> ToJS<'s> for Unconvertible {
+    fn to_js(self, _lock: &mut jsg::Lock<'s>) -> Result<v8::Local<'s, v8::Value>, Error> {
+        Err(Error::new_type_error("field does not convert"))
+    }
+}
+
+impl jsg::TypeInfo for Unconvertible {
+    fn describe(_cx: &mut jsg::rtti::Context) -> jsg::rtti::Type {
+        jsg::rtti::Type::Unknown
+    }
+}
+
+impl<'s> jsg::FromJS<'s> for Unconvertible {
+    type ResultType = Self;
+
+    fn from_js(
+        _lock: &mut jsg::Lock<'s>,
+        _value: v8::Local<'s, v8::Value>,
+    ) -> Result<Self::ResultType, Error> {
+        Ok(Self)
+    }
+}
+
+#[jsg_struct]
+struct BytesStruct {
+    pub bytes: Vec<u8>,
+}
+
+#[jsg_struct]
+struct FailingFieldStruct {
+    pub name: String,
+    pub bad: Unconvertible,
+}
+
+#[jsg_struct]
+struct FailingNullishFieldStruct {
+    pub bad: jsg::NullOrUndefined<Unconvertible>,
+}
+
+/// A struct with fields that hold JavaScript values, as C++ `jsg::JsRef<T>` fields do.
+#[jsg_struct]
+struct JsValueStruct {
+    pub value: v8::TracedGlobal<v8::Value>,
+    pub object: Option<v8::TracedGlobal<v8::Object>>,
 }
 
 #[test]
@@ -46,15 +143,15 @@ fn objects_can_be_wrapped_and_unwrapped() {
         let instance = TestStruct {
             str: "test".to_owned(),
         };
-        let wrapped = instance.to_js(lock);
+        let wrapped = instance.to_js(lock)?;
         let obj: v8::Local<'_, v8::Object> = wrapped.try_into().unwrap();
         assert!(obj.has(lock, "str").unwrap());
         let str_value = obj.get(lock, "str");
         assert!(str_value.unwrap().is_string());
         assert!(!obj.has(lock, "test").unwrap());
-        let value = "value".to_local(lock);
+        let value = "value".to_js(lock)?;
         assert!(value.is_string());
-        obj.set(lock, "test", value);
+        obj.set(lock, "test", value)?;
         assert!(obj.has(lock, "test").unwrap());
         Ok(())
     });
@@ -69,7 +166,7 @@ fn struct_with_multiple_properties() {
             age: 30,
             active: "true".to_owned(),
         };
-        let wrapped = instance.to_js(lock);
+        let wrapped = instance.to_js(lock)?;
         let obj: v8::Local<'_, v8::Object> = wrapped.try_into().unwrap();
 
         assert!(obj.has(lock, "name").unwrap());
@@ -82,6 +179,7 @@ fn struct_with_multiple_properties() {
 
         let age_value = obj.get(lock, "age");
         assert!(age_value.is_ok());
+        assert!(age_value.unwrap().is_number());
 
         let active_value = obj.get(lock, "active");
         assert!(active_value.is_ok());
@@ -95,11 +193,11 @@ fn number_type_conversions() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, _ctx| {
         let byte_val: u8 = 42;
-        let byte_local = byte_val.to_local(lock);
+        let byte_local = byte_val.to_js(lock)?;
         assert!(byte_local.is_number());
 
         let int_val: u32 = 12345;
-        let int_local = int_val.to_local(lock);
+        let int_local = int_val.to_js(lock)?;
         assert!(int_local.is_number());
         Ok(())
     });
@@ -114,12 +212,12 @@ fn empty_object_and_property_setting() {
         assert!(!obj.has(lock, "nonexistent").unwrap());
         assert!(obj.get(lock, "nonexistent").unwrap().is_undefined());
 
-        let str_value = "hello".to_local(lock);
-        obj.set(lock, "key1", str_value);
+        let str_value = "hello".to_js(lock)?;
+        obj.set(lock, "key1", str_value)?;
         assert!(obj.has(lock, "key1").unwrap());
 
-        let num_value = 100u32.to_local(lock);
-        obj.set(lock, "key2", num_value);
+        let num_value = 100u32.to_js(lock)?;
+        obj.set(lock, "key2", num_value)?;
         assert!(obj.has(lock, "key2").unwrap());
 
         let val1 = obj.get(lock, "key1");
@@ -136,7 +234,7 @@ fn empty_object_and_property_setting() {
 fn global_handle_conversion() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, _ctx| {
-        let local_str = "global test".to_local(lock);
+        let local_str = "global test".to_js(lock)?;
         assert!(local_str.is_string());
 
         let global_str = local_str.to_traced_global(lock);
@@ -155,8 +253,8 @@ fn nested_object_properties() {
         let inner_instance = NestedStruct {
             inner: "nested value".to_owned(),
         };
-        let inner_wrapped = inner_instance.to_js(lock);
-        outer.set(lock, "nested", inner_wrapped);
+        let inner_wrapped = inner_instance.to_js(lock)?;
+        outer.set(lock, "nested", inner_wrapped)?;
 
         assert!(outer.has(lock, "nested").unwrap());
         let nested_val = outer.get(lock, "nested");
@@ -199,17 +297,17 @@ fn error_from_parse_int_error() {
 fn type_of_returns_correct_js_types() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, _ctx| {
-        let str_val = "hello".to_local(lock);
+        let str_val = "hello".to_js(lock)?;
         assert_eq!(str_val.type_of(lock), "string");
         assert!(str_val.is_string());
         assert!(!str_val.is_null_or_undefined());
 
-        let num_val = 42u32.to_local(lock);
+        let num_val = 42u32.to_js(lock)?;
         assert_eq!(num_val.type_of(lock), "number");
         assert!(num_val.is_number());
         assert!(!num_val.is_null_or_undefined());
 
-        let bool_val = true.to_local(lock);
+        let bool_val = true.to_js(lock)?;
         assert_eq!(bool_val.type_of(lock), "boolean");
         assert!(bool_val.is_boolean());
         assert!(!bool_val.is_null_or_undefined());
@@ -302,19 +400,461 @@ fn struct_from_throwing_getter_propagates_error() {
     });
 }
 
-/// Like C++ JSG, an absent optional field is omitted from the JS object.
+/// Without `fast_jsg_struct`, an absent optional field is omitted from the JS object, as C++
+/// JSG's `Set()` path omits it.
 #[test]
-fn struct_omits_absent_optional_fields() {
+fn struct_without_fast_jsg_struct_omits_absent_optional_fields() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, _ctx| {
         let value = OptionalStruct {
             label: None,
             count: Some(1),
         }
-        .to_js(lock);
+        .to_js(lock)?;
         let obj: v8::Local<'_, v8::Object> = value.try_into().unwrap();
         assert!(!obj.has(lock, "label")?);
         assert!(obj.has(lock, "count")?);
+        Ok(())
+    });
+}
+
+/// With `fast_jsg_struct`, an absent optional field is an own property whose value is undefined,
+/// as C++ JSG's `DictionaryTemplate` gives every field a value.
+#[test]
+fn struct_with_fast_jsg_struct_has_absent_optional_fields_as_undefined() {
+    let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(true));
+    harness.run_in_context(|lock, ctx| {
+        let value = OptionalStruct {
+            label: None,
+            count: Some(1),
+        }
+        .to_js(lock)?;
+        ctx.set_global(lock, "value", value);
+        let ok: bool = ctx
+            .eval(
+                lock,
+                "Object.keys(value).join() === 'label,count' && value.label === undefined &&
+                 value.count === 1",
+            )
+            .unwrap();
+        assert!(ok);
+        Ok(())
+    });
+}
+
+/// A field whose conversion fails fails the struct's conversion with that error, with and without
+/// `fast_jsg_struct`.
+#[test]
+fn struct_to_js_fails_with_a_fields_error() {
+    for fast in [false, true] {
+        let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(fast));
+        harness.run_in_context(|lock, _ctx| {
+            let instance = FailingFieldStruct {
+                name: "ok".to_owned(),
+                bad: Unconvertible,
+            };
+            let err = instance.to_js(lock).unwrap_err();
+            assert_eq!(err.name, ExceptionType::TypeError);
+            assert_eq!(err.message, "field does not convert");
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn nullish_struct_fields_use_consuming_fallible_conversion() {
+    for fast in [false, true] {
+        let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(fast));
+        harness.run_in_context(|lock, _ctx| {
+            let err = FailingNullishFieldStruct {
+                bad: jsg::NullOrUndefined::Some(Unconvertible),
+            }
+            .to_js(lock)
+            .unwrap_err();
+            assert_eq!(err.name, ExceptionType::TypeError);
+            assert_eq!(err.message, "field does not convert");
+
+            for bad in [jsg::NullOrUndefined::Null, jsg::NullOrUndefined::Undefined] {
+                let is_null = bad.is_null();
+                let value = FailingNullishFieldStruct { bad }.to_js(lock)?;
+                let obj: v8::Local<'_, v8::Object> = value.try_into().unwrap();
+                assert_eq!(obj.has(lock, "bad")?, fast || is_null);
+                assert_eq!(obj.get(lock, "bad")?.is_null(), is_null);
+            }
+            Ok(())
+        });
+    }
+}
+
+/// A `TracedGlobal` field holds the value itself, which converts back to JavaScript unchanged,
+/// with and without `fast_jsg_struct`.
+#[test]
+fn struct_js_value_fields_keep_identity() {
+    for fast in [false, true] {
+        let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(fast));
+        harness.run_in_context(|lock, ctx| {
+            let result = convert::<JsValueStruct>(
+                lock,
+                ctx,
+                "globalThis.v = { a: 1 }; ({ value: v, object: v })",
+            )?;
+            assert!(result.object.is_some());
+            let back = result.to_js(lock)?;
+            ctx.set_global(lock, "back", back);
+            assert!(
+                ctx.eval::<bool>(lock, "back.value === v && back.object === v")
+                    .unwrap()
+            );
+            Ok(())
+        });
+    }
+}
+
+/// Like C++ JSG's `jsg::JsRef<jsg::JsValue>`, a `TracedGlobal<Value>` field takes any value, an
+/// absent property as `undefined`; an optional field is absent then.
+#[test]
+fn struct_js_value_field_takes_any_value() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let result = convert::<JsValueStruct>(lock, ctx, "({})")?;
+        assert!(result.value.as_local(lock).is_undefined());
+        assert!(result.object.is_none());
+
+        let result = convert::<JsValueStruct>(lock, ctx, "({ value: 42 })")?;
+        let value = result.value.as_local(lock);
+        assert_eq!(u32::from_js(lock, value)?, 42);
+
+        let Err(err) = convert::<JsValueStruct>(lock, ctx, "null") else {
+            panic!("null has no value");
+        };
+        assert_eq!(err.name, ExceptionType::TypeError);
+        assert_eq!(
+            err.message,
+            "Cannot initialize JsValueStruct with required members from an undefined or null value."
+        );
+        Ok(())
+    });
+}
+
+/// A `TracedGlobal<Object>` field takes only an object, as a `Local<Object>` does.
+#[test]
+fn struct_js_object_field_rejects_other_values() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let Err(err) = convert::<JsValueStruct>(lock, ctx, "({ value: 1, object: 2 })") else {
+            panic!("2 is not an object");
+        };
+        assert_eq!(err.name, ExceptionType::TypeError);
+        assert_eq!(
+            err.message,
+            "Incorrect type for the 'object' field on 'JsValueStruct': the provided value is not \
+             of type 'Object'."
+        );
+        Ok(())
+    });
+}
+
+/// A struct with `TracedGlobal` fields outlives the scope it was converted in, and keeps its
+/// values through a GC: outside a resource, nothing has made its handles weak.
+#[test]
+fn struct_js_value_field_outlives_its_scope() {
+    let harness = crate::Harness::new();
+    let kept = std::cell::RefCell::new(None);
+    harness.run_in_context(|lock, ctx| {
+        *kept.borrow_mut() = Some(convert::<JsValueStruct>(
+            lock,
+            ctx,
+            "({ value: { a: 1 }, object: { b: 2 } })",
+        )?);
+        Ok(())
+    });
+    harness.run_in_context(|lock, ctx| {
+        crate::Harness::request_gc(lock);
+        let back = kept.borrow_mut().take().unwrap().to_js(lock)?;
+        ctx.set_global(lock, "back", back);
+        assert!(
+            ctx.eval::<bool>(lock, "back.value.a === 1 && back.object.b === 2")
+                .unwrap()
+        );
+        Ok(())
+    });
+}
+
+/// A `Vec<u8>` field converts to an `Array` of numbers, like any other `Vec`, with and without
+/// `fast_jsg_struct`.
+#[test]
+fn struct_vec_of_bytes_field_is_an_array() {
+    for fast in [false, true] {
+        let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(fast));
+        harness.run_in_context(|lock, ctx| {
+            let value = BytesStruct {
+                bytes: vec![1, 2, 255],
+            }
+            .to_js(lock)?;
+            ctx.set_global(lock, "value", value);
+            let ok: bool = ctx
+                .eval(
+                    lock,
+                    "Array.isArray(value.bytes) && value.bytes.length === 3 && \
+                     value.bytes[0] === 1 && value.bytes[1] === 2 && value.bytes[2] === 255",
+                )
+                .unwrap();
+            assert!(ok);
+            Ok(())
+        });
+    }
+}
+
+/// A struct type's handles are cached in the realm on its first conversion and reused, with and
+/// without `fast_jsg_struct`: each conversion still makes a new object with the struct's fields
+/// in order, and each struct type has handles of its own.
+#[test]
+fn struct_conversions_reuse_the_realms_cached_handles() {
+    for fast in [false, true] {
+        let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(fast));
+        harness.run_in_context(|lock, ctx| {
+            assert_eq!(lock.struct_shapes_cached(), 0);
+            let first = MultiPropertyStruct {
+                name: "Alice".to_owned(),
+                age: 25,
+                active: "yes".to_owned(),
+            }
+            .to_js(lock)?;
+            let second = MultiPropertyStruct {
+                name: "Bob".to_owned(),
+                age: 30,
+                active: "no".to_owned(),
+            }
+            .to_js(lock)?;
+            assert_eq!(lock.struct_shapes_cached(), 1);
+            ctx.set_global(lock, "first", first);
+            ctx.set_global(lock, "second", second);
+            let ok: bool = ctx
+                .eval(
+                    lock,
+                    "first !== second && Object.keys(first).join() === 'name,age,active' &&
+                     Object.keys(second).join() === 'name,age,active' &&
+                     first.name === 'Alice' && first.age === 25 && first.active === 'yes' &&
+                     second.name === 'Bob' && second.age === 30 && second.active === 'no'",
+                )
+                .unwrap();
+            assert!(ok, "fast_jsg_struct = {fast}");
+
+            let back = MultiPropertyStruct::from_js(lock, second)?;
+            assert_eq!((back.name.as_str(), back.age), ("Bob", 30));
+            assert_eq!(lock.struct_shapes_cached(), 1);
+
+            let label = OptionalStruct {
+                label: Some("x".to_owned()),
+                count: None,
+            }
+            .to_js(lock)?;
+            assert_eq!(lock.struct_shapes_cached(), 2);
+            ctx.set_global(lock, "label", label);
+            let ok: bool = ctx
+                .eval(
+                    lock,
+                    if fast {
+                        "Object.keys(label).join() === 'label,count' && label.label === 'x'"
+                    } else {
+                        "Object.keys(label).join() === 'label' && label.label === 'x'"
+                    },
+                )
+                .unwrap();
+            assert!(ok, "fast_jsg_struct = {fast}");
+            Ok(())
+        });
+    }
+}
+
+/// The startup snapshot pipeline resets the handles the realm caches before it creates the
+/// snapshot, which fails on a handle left behind. A later conversion caches them again.
+#[test]
+fn taking_the_realms_templates_resets_the_cached_struct_handles() {
+    let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(true));
+    harness.run_in_context(|lock, _ctx| {
+        let value = OptionalStruct {
+            label: None,
+            count: Some(1),
+        }
+        .to_js(lock)?;
+        assert_eq!(OptionalStruct::from_js(lock, value)?.count, Some(1));
+        assert_eq!(lock.struct_shapes_cached(), 1);
+        Ok(())
+    });
+    harness.take_realm_templates();
+    harness.run_in_context(|lock, ctx| {
+        assert_eq!(lock.struct_shapes_cached(), 0);
+        let value = OptionalStruct {
+            label: Some("again".to_owned()),
+            count: None,
+        }
+        .to_js(lock)?;
+        assert_eq!(lock.struct_shapes_cached(), 1);
+        ctx.set_global(lock, "value", value);
+        let ok: bool = ctx
+            .eval(
+                lock,
+                "Object.keys(value).join() === 'label,count' && value.label === 'again' &&
+                 value.count === undefined",
+            )
+            .unwrap();
+        assert!(ok);
+        Ok(())
+    });
+}
+
+/// A field may have any name, including those of the locals in the generated conversions.
+#[test]
+fn struct_fields_can_have_the_names_of_generated_locals() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, _ctx| {
+        let value = ShapeFieldStruct {
+            shape: "round".to_owned(),
+            other: 7,
+        }
+        .to_js(lock)?;
+        let back = ShapeFieldStruct::from_js(lock, value)?;
+        assert_eq!((back.shape.as_str(), back.other), ("round", 7));
+        Ok(())
+    });
+}
+
+/// Like C++ JSG, a `LenientOption` field is optional: an all-lenient struct converts from null or
+/// undefined, an absent property is `None`, and so is a value of the wrong type.
+#[test]
+fn lenient_struct_fields_are_optional() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let empty = LenientStruct {
+            label: jsg::LenientOption(None),
+            count: jsg::LenientOption(None),
+        };
+        assert_eq!(convert::<LenientStruct>(lock, ctx, "null")?, empty);
+        assert_eq!(convert::<LenientStruct>(lock, ctx, "undefined")?, empty);
+        assert_eq!(convert::<LenientStruct>(lock, ctx, "({})")?, empty);
+        assert_eq!(
+            convert::<LenientStruct>(lock, ctx, "({ label: 1, count: 3 })")?,
+            LenientStruct {
+                label: jsg::LenientOption(None),
+                count: jsg::LenientOption(Some(3)),
+            }
+        );
+        assert_eq!(
+            convert::<LenientStruct>(lock, ctx, "({ label: 'x' })")?,
+            LenientStruct {
+                label: jsg::LenientOption(Some(jsg::NonCoercible::new("x".to_owned()))),
+                count: jsg::LenientOption(None),
+            }
+        );
+        Ok(())
+    });
+}
+
+/// An absent `LenientOption` field is left out of the JS object, as an absent `Option` field is.
+#[test]
+fn lenient_struct_omits_absent_fields() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, _ctx| {
+        let value = LenientStruct {
+            label: jsg::LenientOption(None),
+            count: jsg::LenientOption(Some(1)),
+        }
+        .to_js(lock)?;
+        let obj: v8::Local<'_, v8::Object> = value.try_into().unwrap();
+        assert!(!obj.has(lock, "label")?);
+        assert!(obj.has(lock, "count")?);
+        Ok(())
+    });
+}
+
+/// A field whose type is an alias of an optional type is optional: a struct of them converts from
+/// null or undefined, and an absent field is left out of the JS object without
+/// `fast_jsg_struct`.
+#[test]
+fn aliased_optional_struct_fields_are_optional() {
+    for fast in [false, true] {
+        let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(fast));
+        harness.run_in_context(|lock, ctx| {
+            let empty = AliasedOptionalStruct {
+                label: jsg::LenientOption(None),
+                count: None,
+                note: jsg::NullOrUndefined::Undefined,
+            };
+            assert_eq!(convert::<AliasedOptionalStruct>(lock, ctx, "null")?, empty);
+            assert_eq!(
+                convert::<AliasedOptionalStruct>(lock, ctx, "undefined")?,
+                empty
+            );
+            assert_eq!(convert::<AliasedOptionalStruct>(lock, ctx, "({})")?, empty);
+            assert_eq!(
+                convert::<AliasedOptionalStruct>(lock, ctx, "({ count: 3, note: null })")?,
+                AliasedOptionalStruct {
+                    label: jsg::LenientOption(None),
+                    count: Some(3),
+                    note: jsg::NullOrUndefined::Null,
+                }
+            );
+
+            let value = AliasedOptionalStruct {
+                label: jsg::LenientOption(None),
+                count: Some(1),
+                note: jsg::NullOrUndefined::Undefined,
+            }
+            .to_js(lock)?;
+            ctx.set_global(lock, "value", value);
+            let keys = if fast { "label,count,note" } else { "count" };
+            let ok: bool = ctx
+                .eval(
+                    lock,
+                    &format!("Object.keys(value).join() === '{keys}' && value.count === 1"),
+                )
+                .unwrap();
+            assert!(ok, "fast_jsg_struct = {fast}");
+            Ok(())
+        });
+    }
+}
+
+/// A field whose type is an alias of a required type is still required.
+#[test]
+fn aliased_required_struct_field_is_required() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let err = convert::<AliasedRequiredStruct>(lock, ctx, "null").unwrap_err();
+        assert_eq!(err.name, ExceptionType::TypeError);
+        assert_eq!(
+            err.message,
+            "Cannot initialize AliasedRequiredStruct with required members from an undefined or null value."
+        );
+        let value = convert::<AliasedRequiredStruct>(lock, ctx, "({ count: 2 })")?;
+        assert_eq!((value.count, value.label), (2, None));
+        Ok(())
+    });
+}
+
+/// A sequence of `NonCoercible<T>` or `Nullable<T>` converts as C++ JSG's `kj::Array` of them does.
+#[test]
+fn struct_sequence_of_wrappers_fields() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let value = convert::<SequenceOfWrappersStruct>(
+            lock,
+            ctx,
+            "({ include: ['httpMetadata'], indexes: ['a', null] })",
+        )?;
+        assert_eq!(
+            value,
+            SequenceOfWrappersStruct {
+                include: Some(vec![jsg::NonCoercible::new("httpMetadata".to_owned())]),
+                indexes: Some(vec![
+                    jsg::Nullable::Some("a".to_owned()),
+                    jsg::Nullable::Null,
+                ]),
+            }
+        );
+        let err = convert::<SequenceOfWrappersStruct>(lock, ctx, "({ include: [1] })").unwrap_err();
+        assert_eq!(err.name, ExceptionType::TypeError);
         Ok(())
     });
 }

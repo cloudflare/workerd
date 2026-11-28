@@ -2,8 +2,24 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// A value acceptable as an attribute on a span.
-type SpanValue = string | number | boolean;
+// A value acceptable as an attribute on a span. Mirrors OpenTelemetry's AttributeValue:
+// a primitive, or a homogeneous array of one primitive type.
+//
+// Array semantics:
+//   - A one-element array stays an array (it is not collapsed to its element).
+//   - An empty array is recorded as an empty array.
+//   - null and undefined elements preserve their position as empty values. Both are represented
+//     as null in downstream tracing output.
+//   - Arrays mixing primitive types, or containing objects or nested arrays, are ignored.
+//
+// Keep in sync with the JSG_TS_OVERRIDE in src/workerd/api/tracing.h.
+type SpanValue =
+  | string
+  | number
+  | boolean
+  | Array<string | null | undefined>
+  | Array<number | null | undefined>
+  | Array<boolean | null | undefined>;
 
 interface SpanAttributes {
   [key: string]: SpanValue | undefined;
@@ -49,6 +65,13 @@ interface TracingSpanContext {
   traceFlags: number;
 }
 
+interface TracingSpanLink {
+  context: TracingSpanContext;
+  attributes?: SpanAttributes;
+  // OTel Link compatibility; recording computes this from sanitized attributes.
+  droppedAttributesCount?: number;
+}
+
 declare class Span {
   // Returns true if this span will be recorded to the tracing system. False when the
   // current async context is not being traced, or when the span has already been submitted.
@@ -74,6 +97,11 @@ declare class Span {
   // Sets the span status. Calls after the span has ended are ignored. Messages are retained only
   // for errors.
   setStatus(status: TracingSpanStatus): this;
+
+  // Links are snapshots and do not change the span's parent, active context, or sampling decision.
+  addLink(link: TracingSpanLink): this;
+  // Arrays longer than 512 elements are ignored with a warning before reading any entries.
+  addLinks(links: readonly TracingSpanLink[]): this;
 
   // Ends the span and submits its attributes to the tracing system. Idempotent.
   end(): void;
@@ -109,9 +137,23 @@ declare const tracing: {
   // Callers must invoke `span.end()` explicitly.
   startSpan(name: string): Span;
 
-  // Returns the span associated with the current async context. Returns undefined
-  // outside an invocation or when execution is detached into the root async context.
+  // Returns the span associated with the current async context, or the invocation span when no
+  // user-created span is active. Returns undefined outside an invocation.
   getActiveSpan(): Span | undefined;
+
+  // Makes `span` the active span while invoking `callback(...args)`, then restores the previous
+  // active span. Returns the callback result as-is and does not end the span. User spans and
+  // built-in instrumentation created inside the callback, including after `await`, are children
+  // of `span`. That includes ended spans, which can still parent new spans as in OpenTelemetry.
+  // The exception is a no-op span (created at module scope or in an untraced request): it has
+  // nothing to parent new spans under, so they stay under the enclosing span. Throws if `span` was
+  // created by a different request, except that requests to the same Durable Object can share
+  // spans.
+  withActiveSpan<T, A extends unknown[]>(
+    span: Span,
+    callback: (...args: A) => T,
+    ...args: A
+  ): T;
 
   // The `Span` class is exposed as a nested type so callers can reference the type via
   // `InstanceType<typeof tracing.Span>` (see `tracing-helpers.ts`).
@@ -122,4 +164,4 @@ export default tracing;
 // Re-export `Span` as a named type export for callers that prefer `import type { Span }`
 // over `InstanceType<typeof tracing.Span>`. The runtime module does not have a named
 // `Span` export - this is purely a type-level convenience.
-export type { Exception, Span, TracingSpanContext };
+export type { Exception, Span, TracingSpanContext, TracingSpanLink };

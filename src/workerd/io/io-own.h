@@ -16,7 +16,8 @@ class Lock;
 
 class IoContext;
 
-// Tracks whether ReverseIoOwn instances can access their objects.
+// Tracks whether objects owned by an IoContext can still be accessed outside it, through
+// ReverseIoOwn or IoOwn::tryGetWithoutCurrentContext().
 class ReverseIoOwnValidity final: public kj::AtomicRefcounted {
  public:
   bool isValid() const {
@@ -88,14 +89,29 @@ class OwnedObjectList {
 // Object which receives possibly-cross-thread deletions of owned objects.
 class DeleteQueue: public kj::AtomicRefcounted {
  public:
-  DeleteQueue(): crossThreadDeleteQueue(State{kj::Vector<OwnedObject*>()}) {}
+  // Must be constructed on the thread of the IoContext that owns it.
+  DeleteQueue()
+      : crossThreadDeleteQueue(State{kj::Vector<OwnedObject*>()}),
+        reverseIoOwnValidity(kj::arc<ReverseIoOwnValidity>()),
+        ownerExecutor(kj::getCurrentThreadExecutor().addRef()) {}
 
   void scheduleDeletion(OwnedObject* object) const;
 
-  // Schedules the given action to run in the IoContext that owns this queue, the next time
-  // that context drains its queue (in its own thread, under the isolate lock). If the owning
-  // IoContext has already been destroyed, the action is dropped and a warning about
-  // cross-request promise resolution is logged to the current context, if any.
+  // Schedules the given action to run in the IoContext that owns this queue like one of its
+  // events: on its thread, under the isolate lock, an actor's input lock and the current
+  // IncomingRequest, whose limits it counts toward.
+  //
+  // An action queued while there is no request (an actor between events), or whose run loses its
+  // request while waiting for a lock, waits for the next one. A stateless context gets no next
+  // request, so its actions wait until it is destroyed. An actor's onHibernate event drops the
+  // actions queued before it (see Worker::Actor::runOnHibernate()).
+  //
+  // Only the isolate's memory limit bounds the queue, and only through what the actions keep
+  // alive on its heap, so coalesce actions holding just a weak reference, and count native copies
+  // of JS data as external memory.
+  //
+  // If the context is destroyed first, the action is dropped; if it already was, a cross-request
+  // promise resolution warning is logged to the current context, if any.
   void scheduleAction(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& action) const;
 
   // Like scheduleAction(), but for callers where a destroyed target context is an expected,
@@ -110,19 +126,33 @@ class DeleteQueue: public kj::AtomicRefcounted {
   // and deletions are dropped. Useful for reclaiming registrations that target this queue.
   bool isDefunct() const;
 
+  // Resolves once the IoContext that owns this queue has been destroyed, or right away if it
+  // already has been. Callable from any thread; the promise belongs to the calling thread.
+  kj::Promise<void> whenDefunct() const;
+
+  // The number of actions queued. For tests.
+  size_t getQueuedActionCountForTest() const;
+
+  // True if objects owned by this queue's IoContext may be accessed without that IoContext being
+  // current: no other IoContext is current, and the owning one has not begun to be destroyed.
+  // Must be called on the owning IoContext's thread.
+  bool canAccessWithoutCurrentContext() const;
+
   struct State {
     kj::Vector<OwnedObject*> queue;
     // Actions that some other IoContext has requested be executed in this IoContext. When
     // adding an action to this list, crossThreadFulfiller should be fulfilled, signaling the
-    // target IoContext to wake up and run actions. After draining the actions queue, the target
-    // IoContext should replace crossThreadFulfiller with a new one which will wake it up again.
+    // target IoContext to wake up and run actions. See scheduleAction() for when they run.
     //
     // In particular, these actions are used to implement cross-context promise resolution.
-    //
-    // Keep in mind the IoContext could be destroyed before the cross-thread signal runs, in
-    // which case the actions will never run.
     kj::Vector<kj::Function<void(jsg::Lock&)>> actions;
     kj::Maybe<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> crossThreadFulfiller;
+    // Fulfilled when the owning IoContext is destroyed. See whenDefunct().
+    kj::Vector<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> defunctFulfillers;
+    static constexpr size_t MIN_PRUNE_DEFUNCT_FULFILLERS_AT = 16;
+    // Size of defunctFulfillers at which whenDefunct() next drops the fulfillers whose promises
+    // have been canceled, so that a long-lived context doesn't accumulate them.
+    size_t pruneDefunctFulfillersAt = MIN_PRUNE_DEFUNCT_FULFILLERS_AT;
   };
 
   // Pointers from IoOwns that were dropped in other threads, and therefore should be deleted
@@ -131,13 +161,16 @@ class DeleteQueue: public kj::AtomicRefcounted {
   // cross-thread deletions can just be ignored.
   kj::MutexGuarded<kj::Maybe<State>> crossThreadDeleteQueue;
 
+  // Invalidated by the owning IoContext's destructor before it destroys any owned objects, so
+  // unlike `crossThreadDeleteQueue` it is accurate while those objects are being destroyed.
+  kj::Arc<ReverseIoOwnValidity> reverseIoOwnValidity;
+
   // Implements the corresponding methods of IoContext and ActorContext.
   template <typename T>
   IoOwn<T> addObject(kj::Own<T> obj, OwnedObjectList& ownedObjects) const;
 
   template <typename T>
-  ReverseIoOwn<T> addObjectReverse(
-      kj::Arc<ReverseIoOwnValidity> validity, kj::Own<T> obj, OwnedObjectList& ownedObjects) const;
+  ReverseIoOwn<T> addObjectReverse(kj::Own<T> obj, OwnedObjectList& ownedObjects) const;
 
   static void checkFarGet(const DeleteQueue& deleteQueue, const std::type_info& type);
 
@@ -145,7 +178,19 @@ class DeleteQueue: public kj::AtomicRefcounted {
   template <typename T>
   SpecificOwnedObject<T>* addObjectImpl(kj::Own<T> obj, OwnedObjectList& ownedObjects) const;
 
+  // Installs a fresh cross-thread signal and returns a promise that resolves once an action is
+  // scheduled, or never once the queue is defunct. Scheduling requires an installed signal, so the
+  // owner arms one up front and re-arms after each wake; the previous one must have fired.
   kj::Promise<void> resetCrossThreadSignal() const;
+
+  // Moves the queued actions out of the queue, so they can run without its lock held.
+  kj::Array<kj::Function<void(jsg::Lock&)>> takeActions() const;
+
+  // True if any actions are queued.
+  bool hasQueuedActions() const;
+
+  // Identifies the owning IoContext's thread.
+  kj::Own<const kj::Executor> ownerExecutor;
 
   friend class IoContext;
 };
@@ -158,8 +203,8 @@ class IoCrossContextExecutor {
  public:
   IoCrossContextExecutor(kj::Arc<DeleteQueue> deleteQueue): deleteQueue(kj::mv(deleteQueue)) {}
 
-  // Tries to execute the specified action to the owning IoContext.
-  // The target IoContext will be signaled to run the action as soon as it is able.
+  // Schedules the specified action to run in the target IoContext. See
+  // DeleteQueue::scheduleAction() for when it runs.
   void execute(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& action);
 
   // True if the IoContext this executor targets is the calling thread's current IoContext —
@@ -174,6 +219,12 @@ class IoCrossContextExecutor {
 
   // True if the target IoContext has been destroyed, i.e. tryExecute() would drop the action.
   bool isTargetDestroyed() const;
+
+  // Resolves once the target IoContext has been destroyed. See DeleteQueue::whenDefunct().
+  kj::Promise<void> whenTargetDestroyed() const;
+
+  // The number of actions queued for the target IoContext. For tests.
+  size_t getQueuedActionCountForTest() const;
 
  private:
   friend class IoContext;
@@ -209,8 +260,8 @@ inline IoOwn<T> DeleteQueue::addObject(kj::Own<T> obj, OwnedObjectList& ownedObj
 
 template <typename T>
 inline ReverseIoOwn<T> DeleteQueue::addObjectReverse(
-    kj::Arc<ReverseIoOwnValidity> validity, kj::Own<T> obj, OwnedObjectList& ownedObjects) const {
-  return ReverseIoOwn<T>(kj::mv(validity), addObjectImpl(kj::mv(obj), ownedObjects));
+    kj::Own<T> obj, OwnedObjectList& ownedObjects) const {
+  return ReverseIoOwn<T>(reverseIoOwnValidity.addRef(), addObjectImpl(kj::mv(obj), ownedObjects));
 }
 
 // When the IoContext is destroyed, we need to null out the DeleteQueue. Complicating
@@ -221,21 +272,7 @@ class DeleteQueuePtr {
  public:
   DeleteQueuePtr(kj::Arc<DeleteQueue> queue): queue(kj::mv(queue)) {}
   KJ_DISALLOW_COPY_AND_MOVE(DeleteQueuePtr);
-  ~DeleteQueuePtr() noexcept(false) {
-    auto ptr = queue.get();
-    if (ptr != nullptr) {
-      auto lock = ptr->crossThreadDeleteQueue.lockExclusive();
-      KJ_IF_SOME(state, *lock) {
-        // The delete queue state may include a kj::CrossThreadPromiseFulfiller that
-        // needs to be destroyed. To do so, we need to allow async destructors here.
-        // We only want to destroy the crossThreadFulfiller in this scope tho, not
-        // everything that may be in the queue.
-        kj::AllowAsyncDestructorsScope scope;
-        state.crossThreadFulfiller = kj::none;
-      }
-      *lock = kj::none;
-    }
-  }
+  ~DeleteQueuePtr() noexcept(false);
   kj::Arc<DeleteQueue> queue;
 };
 
@@ -258,6 +295,11 @@ class IoOwn {
   // example, when it was created by a different request). A non-throwing alternative to
   // operator->() for callers that have something else to fall back to.
   kj::Maybe<T&> tryGet();
+  // Like tryGet(), but also returns the object when no IoContext is current, for code on the
+  // owning IoContext's thread that runs outside it. Returns kj::none if this IoOwn is null, if
+  // some other IoContext is current, or once the owning IoContext has begun to be destroyed.
+  // Throws if called from any other thread.
+  kj::Maybe<T&> tryGetWithoutCurrentContext();
   operator kj::Own<T>() &&;
   IoOwn& operator=(IoOwn&& other);
   IoOwn& operator=(decltype(nullptr));
@@ -418,6 +460,14 @@ inline T* IoOwn<T>::operator->() {
 template <typename T>
 inline kj::Maybe<T&> IoOwn<T>::tryGet() {
   if (item != nullptr && deleteQueue->isCurrentIoContext()) {
+    return *item->ptr;
+  }
+  return kj::none;
+}
+
+template <typename T>
+inline kj::Maybe<T&> IoOwn<T>::tryGetWithoutCurrentContext() {
+  if (item != nullptr && deleteQueue->canAccessWithoutCurrentContext()) {
     return *item->ptr;
   }
   return kj::none;

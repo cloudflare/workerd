@@ -144,13 +144,17 @@ class ZlibContext final {
         maxOutputLength);
   };
 
+  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
+    tracker.trackFieldWithSize("dictionary", dictionary.size());
+  }
+
  private:
   bool initializeZlib();
   kj::Maybe<CompressionError> setDictionary();
 
   CompressionError constructError(kj::StringPtr message) const {
     auto streamMsg = core.msg();
-    if (streamMsg != nullptr) message = streamMsg;
+    if (streamMsg != nullptr) message = kj::mv(streamMsg);
 
     return {kj::str(message), kj::str(ZlibStream::errorCodeName(err)), err};
   };
@@ -183,6 +187,9 @@ class ZlibUtil final: public jsg::Object {
  public:
   ZlibUtil() = default;
   ZlibUtil(jsg::Lock&, const jsg::Url&) {}
+
+  // Stateless module object, safe to recreate for a worker started from a snapshot.
+  static constexpr bool jsgSnapshotStateless = true;
 
   template <class CompressionContext>
   class CompressionStream: public jsg::Object {
@@ -232,6 +239,14 @@ class ZlibUtil final: public jsg::Object {
     // collect with this tracing.
     void visitForGc(jsg::GcVisitor& visitor) {
       visitor.visit(writeCallback, writeResult, errorHandler);
+    }
+
+    void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
+      allocator.visitForMemoryInfo(tracker);
+      context_.visitForMemoryInfo(tracker);
+      tracker.trackField("writeCallback", writeCallback);
+      tracker.trackField("writeResult", writeResult);
+      tracker.trackField("errorHandler", errorHandler);
     }
 
    protected:

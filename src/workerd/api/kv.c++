@@ -432,8 +432,7 @@ jsg::Promise<KvNamespace::GetWithMetadataResult> KvNamespace::getWithMetadataImp
       maybeMeta = kj::str(m);
     }
 
-    auto typeName =
-        type.map([](const kj::String& s) -> kj::StringPtr { return s; }).orDefault("text");
+    auto typeName = kj::Maybe<kj::StringPtr>(type).orDefault("text");
 
     auto& context = IoContext::current();
     auto stream = newSystemStream(response.body.attach(kj::mv(client)),
@@ -731,7 +730,7 @@ jsg::Promise<void> KvNamespace::delete_(jsg::Lock& js, kj::String name) {
         getHttpClient(context, headers, LimitEnforcer::KvOpType::DELETE, urlStr, traceContext);
 
     auto promise = context.waitForOutputLocks().then(
-        [headers = kj::mv(headers), client = kj::mv(client), urlStr = kj::mv(urlStr)]() mutable {
+        [client = kj::mv(client), urlStr = kj::mv(urlStr), headers = kj::mv(headers)]() mutable {
       return client->request(kj::HttpMethod::DELETE, urlStr, headers, static_cast<uint64_t>(0))
           .response
           .then([](kj::HttpClient::Response&& response) mutable {
@@ -760,6 +759,17 @@ jsg::Ref<JsRpcPromise> KvNamespace::deleteBulk(const v8::FunctionCallbackInfo<v8
   auto method = JSG_REQUIRE_NONNULL(
       fetcher->getRpcMethodInternal(js, kj::str("delete"_kj)), Error, "missing delete method");
   return method->call(args);
+}
+
+kj::Maybe<kj::Own<jsg::Wrappable>> KvNamespace::snapshotClone() const {
+  KJ_IF_SOME(channel, subrequestChannel.tryGet<uint>()) {
+    auto headers = KJ_MAP(header, additionalHeaders) {
+      return AdditionalHeader{.name = kj::str(header.name), .value = kj::str(header.value)};
+    };
+    return ownAsWrappable(
+        kj::refcounted<KvNamespace>(kj::str(bindingName), kj::mv(headers), channel));
+  }
+  return kj::none;
 }
 
 }  // namespace workerd::api

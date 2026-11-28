@@ -4,7 +4,10 @@
 
 #pragma once
 
+// r2.h is used to allow including several R2 headers at once, even if they are not used directly
+// NOLINTNEXTLINE(misc-include-cleaner)
 #include "r2-bucket.h"
+// NOLINTNEXTLINE(misc-include-cleaner)
 #include "r2-multipart.h"
 
 namespace workerd::api::public_beta {
@@ -17,6 +20,10 @@ namespace workerd::api::public_beta {
       api::public_beta::R2Bucket::Checksums, api::public_beta::R2Bucket::StringChecksums,          \
       api::public_beta::R2Bucket::HttpMetadata, api::public_beta::R2Bucket::ListOptions,           \
       api::public_beta::R2Bucket::ListResult,                                                      \
-      api::public_beta::R2MultipartUpload::UploadPartOptions
+      api::public_beta::R2Bucket::CreateMultipartUploadBackendResult,                              \
+      api::public_beta::R2MultipartUpload::UploadPartOptions,                                      \
+      api::public_beta::R2Bucket::SerializableChecksums,                                           \
+      api::public_beta::R2Bucket::SerializableHeadResult,                                          \
+      api::public_beta::R2Bucket::SerializableGetResult
 // The list of r2 types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 }  // namespace workerd::api::public_beta

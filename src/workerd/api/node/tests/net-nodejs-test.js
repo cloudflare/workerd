@@ -91,32 +91,172 @@ export const testNetAccessBytesWritten = {
   },
 };
 
+// Tests are taken from:
+// https://github.com/nodejs/node/blob/52d95f53e466016120048fb43b3732ff9089ecd7/test/parallel/test-net-buffersize.js
+// extended to check writableLength, bytesWritten and pending at the same
+// points. bufferSize is undefined once the socket's handle is gone.
+export const testNetBufferSize = {
+  async test(ctrl, env) {
+    function state(socket) {
+      return [
+        socket.bufferSize,
+        socket.writableLength,
+        socket.bytesWritten,
+        socket.pending,
+      ];
+    }
+
+    // An assertion that fails in a listener rejects the test's promise.
+    function checkWith(reject) {
+      return (fn) => () => {
+        try {
+          fn();
+        } catch (err) {
+          reject(err);
+        }
+      };
+    }
+
+    {
+      const { promise, resolve, reject } = Promise.withResolvers();
+      const check = checkWith(reject);
+      const client = net.connect(env.ECHO_SERVER_PORT, env.SIDECAR_HOSTNAME);
+      deepStrictEqual(state(client), [0, 0, 0, true]);
+      for (let i = 1; i < 4; i++) {
+        client.write('a');
+        deepStrictEqual(state(client), [i, i, i, true]);
+      }
+      client.on(
+        'connect',
+        check(() => {
+          // Node flushes the queued writes before 'connect'; here they are
+          // still in flight.
+          strictEqual(client.bufferSize, client.writableLength);
+          strictEqual(client.bytesWritten, 3);
+          strictEqual(client.pending, false);
+        })
+      );
+      client.on(
+        'finish',
+        check(() => {
+          deepStrictEqual(state(client), [0, 0, 3, false]);
+        })
+      );
+      client.on(
+        'close',
+        check(() => {
+          deepStrictEqual(state(client), [undefined, 0, 3, true]);
+          resolve();
+        })
+      );
+      client.resume();
+      client.end();
+      await promise;
+    }
+
+    {
+      const { promise, resolve, reject } = Promise.withResolvers();
+      const client = net.connect(env.ECHO_SERVER_PORT, env.SIDECAR_HOSTNAME);
+      client.write('abc');
+      deepStrictEqual(state(client), [3, 3, 3, true]);
+      client.destroy();
+      deepStrictEqual(state(client), [undefined, 3, 3, true]);
+      client.on(
+        'close',
+        checkWith(reject)(() => {
+          deepStrictEqual(state(client), [undefined, 0, 3, true]);
+          resolve();
+        })
+      );
+      await promise;
+    }
+  },
+};
+
 // test/parallel/test-net-better-error-messages-port-hostname.js
+async function assertHostNotFound(host, message) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const c = net.connect(0, host);
+  c.on('connect', () => {
+    reject(new Error('should not connect'));
+  });
+  const lookupFn = mock.fn();
+  c.on('lookup', lookupFn);
+  c.on('error', resolve);
+  const error = await promise;
+  // Node reports a host that does not resolve as a getaddrinfo ENOTFOUND.
+  // connect() rejects these hosts before any lookup, so its message is kept.
+  strictEqual(error.code, 'ENOTFOUND');
+  strictEqual(error.errno, -3008);
+  strictEqual(error.syscall, 'getaddrinfo');
+  strictEqual(error.hostname, host);
+  strictEqual(error.message, message);
+  strictEqual(lookupFn.mock.callCount(), 1);
+  deepStrictEqual(lookupFn.mock.calls[0].arguments, [
+    error,
+    undefined,
+    undefined,
+    host,
+  ]);
+}
+
 export const testNetBetterErrorMessagesPortHostname = {
   async test() {
     // This is intentionally not a completely faithful reproduction of the
     // original test, as we don't have the ability to mock DNS lookups.
+    await assertHostNotFound(
+      'invalid address',
+      'Specified address could not be parsed.'
+    );
+    await assertHostNotFound(
+      'invalid~address',
+      'Specified address is empty string, contains unsupported characters or is too long.'
+    );
+  },
+};
+
+// An IP literal is never looked up, so one connect() rejects keeps its error.
+export const testNetRejectedIpLiteralIsNotLookup = {
+  async test() {
     const { promise, resolve, reject } = Promise.withResolvers();
-    const c = net.connect(0, 'invalid address');
+    const c = net.connect(80, 'fe80::1%eth0');
     c.on('connect', () => {
       reject(new Error('should not connect'));
     });
-    const errorFn = mock.fn((error) => {
-      // TODO(review): Currently our errors do not match the errors that
-      // Node.js produces. Do we need them to? Specifically, in a case like
-      // this, Node.js' error would have a meaningful `code` property along
-      // with `hostname` and `syscall` properties. We, instead, are passing
-      // along the underlying error returned from the internal Socket API.
-      try {
-        strictEqual(error.message, 'Specified address could not be parsed.');
-      } catch (err) {
-        console.log(err.message);
-      }
-      resolve();
-    });
-    c.on('error', errorFn);
+    const lookupFn = mock.fn();
+    c.on('lookup', lookupFn);
+    c.on('error', resolve);
+    const error = await promise;
+    strictEqual(error.name, 'TypeError');
+    strictEqual(error.message, 'Specified address could not be parsed.');
+    strictEqual(error.code, undefined);
+    strictEqual(lookupFn.mock.callCount(), 0);
+  },
+};
+
+// Node converts a host name to ASCII (punycode) before resolving it. The
+// sidecar listens on a loopback IPv4 address, so its full-width form is a
+// non-ASCII name that converts back to that address.
+export const testNetConnectIdnHost = {
+  async test(ctrl, env) {
+    const host = env.SIDECAR_HOSTNAME.replace(/[0-9.]/g, (c) =>
+      String.fromCharCode(c.charCodeAt(0) + 0xfee0)
+    );
+    ok(/[\u0080-\uffff]/.test(host));
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const c = net.connect(env.SERVER_PORT, host);
+    c.on('connect', resolve);
+    c.on('error', reject);
     await promise;
-    strictEqual(errorFn.mock.callCount(), 1);
+    strictEqual(c.remoteAddress, host);
+    strictEqual(c._host, host);
+    c.destroy();
+
+    // A name that does not convert keeps the error connect() reports.
+    await assertHostNotFound(
+      '\u00e9xample\u3000test',
+      'Specified address is empty string, contains unsupported characters or is too long.'
+    );
   },
 };
 
@@ -415,8 +555,6 @@ export const testNetDnsCustomLookup = {
 };
 
 // test/parallel/test-net-dns-error.js
-// This test differs from original Node.js test since our error code for isValidHost
-// is different from Node.js.
 export const testNetDnsError = {
   async test() {
     const p1 = Promise.withResolvers();
@@ -426,24 +564,17 @@ export const testNetDnsError = {
       p1.reject(new Error('Should not have called'))
     );
     socket.on('error', function (err) {
-      strictEqual(err.name, 'TypeError');
-      strictEqual(
-        err.message,
-        'Specified address is empty string, contains unsupported characters or is too long.'
-      );
+      strictEqual(err.code, 'ENOTFOUND');
       p1.resolve();
     });
     socket.on('lookup', function (err, ip, type) {
-      strictEqual(err.name, 'TypeError');
-      strictEqual(
-        err.message,
-        'Specified address is empty string, contains unsupported characters or is too long.'
-      );
+      ok(err instanceof Error);
+      strictEqual(err.code, 'ENOTFOUND');
       strictEqual(ip, undefined);
       strictEqual(type, undefined);
       p2.resolve();
     });
-    await Promise.all([p1, p2]);
+    await Promise.all([p1.promise, p2.promise]);
   },
 };
 
@@ -1631,6 +1762,66 @@ export const testNetConnectRefusedHostname = {
   },
 };
 
+// A connection the peer resets is reported as Node's read ECONNRESET rather
+// than a generic failure or a clean end.
+export const testNetConnectionReset = {
+  async test(_, env) {
+    const socket = net.connect({
+      host: env.SIDECAR_HOSTNAME,
+      port: env.RESET_SERVER_PORT,
+    });
+    await once(socket, 'connect');
+    const events = [];
+    const { promise, resolve } = Promise.withResolvers();
+    socket.on('end', () => events.push(['end']));
+    socket.on('error', (err) => events.push(['error', err]));
+    socket.on('close', (hadError) => {
+      events.push(['close', hadError]);
+      resolve();
+    });
+    socket.resume();
+    socket.write('x');
+    await promise;
+    deepStrictEqual(
+      events.map((e) => e[0]),
+      ['error', 'close']
+    );
+    const err = events[0][1];
+    ok(err instanceof Error);
+    strictEqual(String(err), 'Error: read ECONNRESET');
+    strictEqual(err.code, 'ECONNRESET');
+    strictEqual(err.errno, -104);
+    strictEqual(err.syscall, 'read');
+    deepStrictEqual(events[1], ['close', true]);
+  },
+};
+
+// A write to a connection the peer has reset fails as Node's write error.
+export const testNetConnectionResetWrite = {
+  async test(_, env) {
+    const socket = net.connect({
+      host: env.SIDECAR_HOSTNAME,
+      port: env.RESET_SERVER_PORT,
+      allowHalfOpen: true,
+    });
+    // Paused before it connects, the socket never starts reading, so only the
+    // write can observe the reset.
+    socket.pause();
+    await once(socket, 'connect');
+    let err;
+    socket.on('error', (e) => (err ??= e));
+    // Keep writing until one observes the reset, however long it takes to
+    // arrive.
+    while (err === undefined) {
+      socket.write('x');
+      await scheduler.wait(10);
+    }
+    ok(['ECONNRESET', 'EPIPE'].includes(err.code), String(err));
+    strictEqual(String(err), `Error: write ${err.code}`);
+    strictEqual(err.syscall, 'write');
+  },
+};
+
 // A host that does not resolve is reported as Node's getaddrinfo error:
 // ENOTFOUND from a resolver, EAI_AGAIN where the sandbox has no resolver.
 export const testNetConnectNotFound = {
@@ -2234,5 +2425,105 @@ export const testBlockList = {
 
     bl.addSubnet('192.168.12.0', 24);
     ok(bl.check('::ffff:192.168.12.100', 'ipv6'));
+  },
+};
+
+// Addresses are compared by value, not by spelling.
+export const testBlockListAddressComparison = {
+  test() {
+    // IPv4 addresses at or above 128.0.0.0 order correctly.
+    const v4 = new net.BlockList();
+    v4.addRange('10.0.0.0', '200.0.0.0');
+    ok(v4.check('10.0.0.0'));
+    ok(v4.check('150.0.0.0'));
+    ok(v4.check('200.0.0.0'));
+    ok(!v4.check('9.255.255.255'));
+    ok(!v4.check('200.0.0.1'));
+    ok(!v4.check('255.255.255.255'));
+    throws(() => v4.addRange('200.0.0.0', '10.0.0.0'), {
+      code: 'ERR_INVALID_ARG_VALUE',
+    });
+    v4.addSubnet('224.0.0.0', 4);
+    ok(v4.check('239.255.255.255'));
+    ok(!v4.check('240.0.0.0'));
+
+    // A /0 covers everything, a /32 or /128 exactly one address.
+    const all = new net.BlockList();
+    all.addSubnet('0.0.0.0', 0);
+    all.addSubnet('::', 0, 'ipv6');
+    ok(all.check('255.255.255.255'));
+    ok(all.check('ffff::', 'ipv6'));
+    const one = new net.BlockList();
+    one.addSubnet('10.0.0.1', 32);
+    one.addSubnet('2001:db8::1', 128, 'ipv6');
+    ok(one.check('10.0.0.1'));
+    ok(!one.check('10.0.0.0'));
+    ok(one.check('2001:db8::1', 'ipv6'));
+    ok(!one.check('2001:db8::2', 'ipv6'));
+
+    // Equivalent IPv6 spellings match, while the rule keeps its spelling.
+    const v6 = new net.BlockList();
+    v6.addAddress('2001:DB8::1', 'ipv6');
+    ok(v6.check('2001:db8:0:0:0:0:0:1', 'ipv6'));
+    ok(v6.check('2001:0db8::0001', 'ipv6'));
+    ok(!v6.check('2001:db8::2', 'ipv6'));
+    deepStrictEqual(v6.rules, ['Address: IPv6 2001:DB8::1']);
+
+    // IPv4 rules match an IPv4-mapped IPv6 address however it is written.
+    const mapped = new net.BlockList();
+    mapped.addAddress('192.168.10.1');
+    mapped.addRange('192.168.11.1', '192.168.11.10');
+    mapped.addSubnet('192.168.12.0', 24);
+    ok(mapped.check('::FFFF:192.168.10.1', 'ipv6'));
+    ok(mapped.check('::ffff:c0a8:a01', 'ipv6'));
+    ok(mapped.check('0:0:0:0:0:ffff:192.168.11.5', 'ipv6'));
+    ok(mapped.check('::ffff:c0a8:c64', 'ipv6'));
+    ok(!mapped.check('::ffff:192.168.10.2', 'ipv6'));
+    // An embedded IPv4 address that is not IPv4-mapped is not an IPv4 address.
+    ok(!mapped.check('64:ff9b::192.168.10.1', 'ipv6'));
+    ok(!mapped.check('::192.168.10.1', 'ipv6'));
+
+    // IPv6 rules accept and match embedded dotted-quad notation.
+    const embedded = new net.BlockList();
+    embedded.addAddress('64:ff9b::192.168.10.1', 'ipv6');
+    embedded.addSubnet('::ffff:10.0.0.0', 104, 'ipv6');
+    ok(embedded.check('64:ff9b::c0a8:a01', 'ipv6'));
+    ok(embedded.check('::ffff:10.1.2.3', 'ipv6'));
+    ok(embedded.check('::ffff:a01:203', 'ipv6'));
+    ok(!embedded.check('::ffff:11.0.0.0', 'ipv6'));
+    deepStrictEqual(embedded.rules, [
+      'Address: IPv6 64:ff9b::192.168.10.1',
+      'Subnet: IPv6 ::ffff:10.0.0.0/104',
+    ]);
+
+    // Rules survive a round trip through toJSON/fromJSON.
+    const copy = new net.BlockList();
+    copy.fromJSON(embedded.toJSON());
+    deepStrictEqual(copy.rules, embedded.rules);
+    const copy2 = new net.BlockList();
+    copy2.fromJSON([
+      'Range: IPv6 ::ffff:10.0.0.1-::ffff:10.0.0.9',
+      'Address: IPv6 ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255',
+    ]);
+    ok(copy2.check('::ffff:10.0.0.5', 'ipv6'));
+    ok(!copy2.check('::ffff:10.0.0.10', 'ipv6'));
+    ok(copy2.check('ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'ipv6'));
+
+    // A zone takes no part in matching, so appending one cannot evade a rule.
+    const zoned = new net.BlockList();
+    zoned.addAddress('fe80::1', 'ipv6');
+    zoned.addSubnet('fe80:1::', 32, 'ipv6');
+    zoned.addRange('fe80:2::1', 'fe80:2::9', 'ipv6');
+    zoned.addAddress('10.0.0.1');
+    ok(zoned.check('fe80::1%eth0', 'ipv6'));
+    ok(!zoned.check('fe80::%eth0', 'ipv6'));
+    ok(zoned.check('fe80:1::5%eth0', 'ipv6'));
+    ok(zoned.check('fe80:2::5%eth0', 'ipv6'));
+    ok(zoned.check('::ffff:10.0.0.1%eth0.1', 'ipv6'));
+    ok(!zoned.check('::ffff:10.0.0.2%10.0.0.1', 'ipv6'));
+    zoned.addAddress('fe80::2%eth0', 'ipv6');
+    ok(zoned.check('fe80::2', 'ipv6'));
+    ok(zoned.check('fe80::2%eth1', 'ipv6'));
+    deepStrictEqual(zoned.rules.at(-1), 'Address: IPv6 fe80::2%eth0');
   },
 };

@@ -73,9 +73,19 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             jsg::wildcard_getter_callback(|lock, name, args| {
                 let this = args.this();
                 #lookup
-                match result {
+                // An error from converting the value is thrown as one the method returns.
+                let converted = match result {
+                    // Like a property getter, passes the receiver as the value's creator.
                     Ok(Some(value)) => {
-                        args.set_return_value(jsg::ToJS::to_js(value, lock));
+                        let creator = jsg::v8::Local::<jsg::v8::Object>::try_from(args.this()).ok();
+                        jsg::ToJS::to_js_with_creator(value, lock, creator).map(Some)
+                    }
+                    Ok(None) => Ok(None),
+                    Err(err) => Err(err),
+                };
+                match converted {
+                    Ok(Some(value)) => {
+                        args.set_return_value(value);
                         jsg::Intercepted::Yes
                     }
                     Ok(None) => jsg::Intercepted::No,
@@ -196,12 +206,9 @@ impl Signature {
             // V8 calls an interceptor only on objects made from the resource's instance
             // template, so this is the resource's own wrapper; a mismatch is still a
             // TypeError rather than a panic.
-            let Some(wrappable) = jsg::v8::WrappableRc::from_js(lock, this) else {
-                lock.throw_exception(&jsg::Error::new_type_error("Illegal invocation"));
-                return jsg::Intercepted::Yes;
-            };
-            let Some(resource) = wrappable.resolve_resource::<Self>() else {
-                lock.throw_exception(&jsg::Error::new_type_error("Illegal invocation"));
+            let resource = jsg::v8::resolve_receiver::<Self>(lock, this);
+            let Some(resource) = resource else {
+                lock.throw_exception(&jsg::Error::new_illegal_invocation());
                 return jsg::Intercepted::Yes;
             };
             // V8 calls the interceptor only for string names (`kOnlyInterceptStrings`), whose
@@ -214,8 +221,9 @@ impl Signature {
                 }
             };
             // SAFETY: `resource` points at the `Self` of `this`, whose wrapper keeps it alive
-            // during the call. Resources are only ever borrowed shared.
-            let self_: &Self = unsafe { resource.as_ref() };
+            // during the call, and the borrow lasts no longer than that of the local `this`.
+            // Resources are only ever borrowed shared.
+            let self_: &Self = unsafe { jsg::v8::borrow_receiver(resource, &this) };
             let result = self_.#fn_name(#lock_arg #name_arg);
             let result: Result<_, jsg::Error> = #to_result;
         }

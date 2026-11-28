@@ -1380,13 +1380,29 @@ export const zlibNotStringOrBuffer = {
       [1, 2, 3],
       { foo: 'bar' },
     ]) {
-      assert.throws(
-        () => zlib.deflateSync(input),
-        // TODO(soon): Use same error code as NodeJS
-        {
+      assert.throws(() => zlib.deflateSync(input), {
+        code: 'ERR_INVALID_ARG_TYPE',
+        name: 'TypeError',
+        message:
+          /^The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer\. Received /,
+      });
+      for (const fn of [
+        zlib.deflate,
+        zlib.gzip,
+        zlib.brotliCompress,
+        zlib.zstdCompress,
+      ]) {
+        assert.throws(() => fn(input, () => {}), {
+          code: 'ERR_INVALID_ARG_TYPE',
           name: 'TypeError',
-        }
-      );
+        });
+      }
+      for (const fn of [zlib.brotliCompressSync, zlib.zstdCompressSync]) {
+        assert.throws(() => fn(input), {
+          code: 'ERR_INVALID_ARG_TYPE',
+          name: 'TypeError',
+        });
+      }
     }
   },
 };
@@ -1429,18 +1445,20 @@ export const zlibFromGzipWithTrailingGarbage = {
       Buffer.alloc(10),
     ]);
 
-    assert.throws(
-      () => zlib.gunzipSync(data),
-      /^Error: unknown compression method$/
-    );
+    assert.throws(() => zlib.gunzipSync(data), {
+      name: 'Error',
+      code: 'Z_DATA_ERROR',
+      errno: -3,
+      message: 'unknown compression method',
+    });
 
     {
       const { promise, resolve } = Promise.withResolvers();
       zlib.gunzip(data, (err, result) => {
-        // TODO(soon): use same error code as NodeJS
-        // TODO(soon): Do our messages have a redundant "Error: " word?
         assert.strictEqual(err.name, 'Error');
-        assert.match(err.message, /unknown compression method/);
+        assert.strictEqual(err.code, 'Z_DATA_ERROR');
+        assert.strictEqual(err.errno, -3);
+        assert.strictEqual(err.message, 'unknown compression method');
         assert.strictEqual(result, undefined);
         resolve();
       });
@@ -1456,18 +1474,20 @@ export const zlibFromGzipWithTrailingGarbage = {
       Buffer.from([0x1f, 0x8b, 0xff, 0xff]),
     ]);
 
-    assert.throws(
-      () => zlib.gunzipSync(data),
-      /^Error: unknown compression method$/
-    );
+    assert.throws(() => zlib.gunzipSync(data), {
+      name: 'Error',
+      code: 'Z_DATA_ERROR',
+      errno: -3,
+      message: 'unknown compression method',
+    });
 
     {
       const { promise, resolve } = Promise.withResolvers();
       zlib.gunzip(data, (err, result) => {
-        // TODO(soon): Use same error code as NodeJS
-        // TODO(soon): Do our messages have a redundant "Error: " word?
         assert.strictEqual(err.name, 'Error');
-        assert.match(err.message, /unknown compression method/);
+        assert.strictEqual(err.code, 'Z_DATA_ERROR');
+        assert.strictEqual(err.errno, -3);
+        assert.strictEqual(err.message, 'unknown compression method');
         assert.strictEqual(result, undefined);
         resolve();
       });
@@ -1855,10 +1875,11 @@ export const zipBombTest = {
     const zlib_bomb_1 = zlib.inflateSync(zlib_bomb_2);
 
     // Would be 1 GB, if we let it
-    assert.throws(
-      () => zlib.inflateSync(zlib_bomb_1),
-      new RangeError('Memory limit exceeded')
-    );
+    assert.throws(() => zlib.inflateSync(zlib_bomb_1), {
+      name: 'RangeError',
+      code: 'ERR_BUFFER_TOO_LARGE',
+      message: 'Cannot create a Buffer larger than 134217728 bytes',
+    });
   },
 };
 
@@ -2218,17 +2239,24 @@ export const maxOutputLength = {
     {
       const { promise, resolve } = Promise.withResolvers();
       zlib.brotliDecompress(encoded, { maxOutputLength: 64 }, (err) => {
-        // TODO(soon): Make error the same as NodeJS
-        assert.match(err.message, /Memory limit exceeded/);
+        assert.strictEqual(err.name, 'RangeError');
+        assert.strictEqual(err.code, 'ERR_BUFFER_TOO_LARGE');
+        assert.match(
+          err.message,
+          /^Cannot create a Buffer larger than 64 bytes$/
+        );
         resolve();
       });
       await promise;
     }
 
     // Sync
-    assert.throws(function () {
-      zlib.brotliDecompressSync(encoded, { maxOutputLength: 64 });
-    }, RangeError);
+    assert.throws(
+      function () {
+        zlib.brotliDecompressSync(encoded, { maxOutputLength: 64 });
+      },
+      { name: 'RangeError', code: 'ERR_BUFFER_TOO_LARGE' }
+    );
 
     // Async
     {
@@ -2432,13 +2460,12 @@ export const brotli = {
 
       {
         // Test options.flush range
-        // TODO(soon): Use the same code and message as NodeJS
         assert.throws(
           () => {
             zlib.brotliCompressSync('', { flush: zlib.constants.Z_FINISH });
           },
           {
-            //code: 'ERR_OUT_OF_RANGE',
+            code: 'ERR_OUT_OF_RANGE',
             name: 'RangeError',
             message:
               'The value of "options.flush" is out of range. It must be >= 0 ' +
@@ -2453,7 +2480,7 @@ export const brotli = {
             });
           },
           {
-            //code: 'ERR_OUT_OF_RANGE',
+            code: 'ERR_OUT_OF_RANGE',
             name: 'RangeError',
             message:
               'The value of "options.finishFlush" is out of range. It must be ' +
@@ -3016,6 +3043,84 @@ export const zlibParamsAfterFailedWriteNoStalePointers = {
       } catch (_e) {
         // May throw due to stream state; that's fine — the point is no UAF.
       }
+    }
+  },
+};
+
+// One-shot APIs attach Node's error codes on the fast path into C++.
+export const oneShotErrorCodes = {
+  test() {
+    // Inputs accepted by the C++ fast path stay accepted.
+    const raw = zlib.deflateSync('abc');
+    for (const input of [
+      raw,
+      new Uint8Array(raw),
+      new DataView(raw.buffer, raw.byteOffset, raw.byteLength),
+      new Uint8Array(raw).buffer,
+    ]) {
+      assert.strictEqual(zlib.inflateSync(input).toString(), 'abc');
+    }
+
+    for (const [fn, name] of [
+      [zlib.deflateSync, 'flush'],
+      [zlib.deflateSync, 'finishFlush'],
+      [zlib.zstdCompressSync, 'flush'],
+      [zlib.zstdCompressSync, 'finishFlush'],
+    ]) {
+      assert.throws(() => fn('', { [name]: 99 }), {
+        name: 'RangeError',
+        code: 'ERR_OUT_OF_RANGE',
+        message: new RegExp(`^The value of "options.${name}" .* Received 99$`),
+      });
+    }
+    assert.throws(() => zlib.deflateSync('', { chunkSize: 1 }), {
+      name: 'RangeError',
+      code: 'ERR_OUT_OF_RANGE',
+    });
+  },
+};
+
+// The sync functions write into a buffer that grows 40 KiB at a time up to maxOutputLength. A
+// maxOutputLength the output fits in, but that leaves less than that much room after a full
+// buffer, used to fail with "Memory limit exceeded". adm-zip passes an entry's exact size.
+export const maxOutputLengthAfterBufferGrowth = {
+  test() {
+    for (const size of [40961, 50000, 100000, 200000]) {
+      const original = Buffer.alloc(size);
+      for (let i = 0; i < size; i++) original[i] = (i * 7 + (i >> 9)) & 0xff;
+      for (const [compress, decompress, options] of [
+        [zlib.deflateRawSync, zlib.inflateRawSync, { level: 1 }],
+        [zlib.deflateSync, zlib.inflateSync, { level: 1 }],
+        [zlib.gzipSync, zlib.gunzipSync, { level: 1 }],
+        [
+          zlib.brotliCompressSync,
+          zlib.brotliDecompressSync,
+          { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 1 } },
+        ],
+      ]) {
+        const compressed = compress(original, options);
+        for (const maxOutputLength of [size, size + 1, size + 20000]) {
+          assert.deepStrictEqual(
+            decompress(compressed, { maxOutputLength }),
+            original,
+            `${decompress.name}, ${size} bytes, maxOutputLength ${maxOutputLength}`
+          );
+        }
+        assert.throws(
+          () => decompress(compressed, { maxOutputLength: size - 1 }),
+          { name: 'RangeError', code: 'ERR_BUFFER_TOO_LARGE' },
+          `${decompress.name}, ${size} bytes, maxOutputLength ${size - 1}`
+        );
+      }
+      // Compression output is bounded the same way.
+      const compressed = zlib.deflateSync(original, { level: 0 });
+      assert.strictEqual(
+        zlib.deflateSync(original, {
+          level: 0,
+          maxOutputLength: compressed.length,
+        }).length,
+        compressed.length
+      );
     }
   },
 };

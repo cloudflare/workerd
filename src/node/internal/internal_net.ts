@@ -56,6 +56,7 @@ import {
   ENOBUFS,
   ConnectException,
   GetAddrInfoException,
+  SocketErrnoException,
 } from 'node-internal:internal_errors';
 
 import {
@@ -95,9 +96,13 @@ import type {
 import type { InspectOptions } from 'node:util';
 import type { Writable } from 'node:stream';
 import { JSStreamSocket } from 'node-internal:internal_tls_jsstream';
+import { default as urlUtil } from 'node-internal:url';
 
 import { inspect } from 'node-internal:internal_inspect';
+import { isIP, isIPv4, isIPv6 } from 'node-internal:internal_net_ip';
 import type { FixedLengthArray } from 'node-internal:internal_utils';
+
+export { isIP, isIPv4, isIPv6 };
 
 const kInspect = inspect.custom;
 
@@ -171,26 +176,6 @@ function releaseBoundSource(socket: Socket): void {
   }
   socket[kBoundSource] = null;
 }
-
-// IPv4 Segment
-const v4Seg = '(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])';
-const v4Str = `(?:${v4Seg}\\.){3}${v4Seg}`;
-const IPv4Reg = new RegExp(`^${v4Str}$`);
-
-// IPv6 Segment
-const v6Seg = '(?:[0-9a-fA-F]{1,4})';
-const IPv6Reg = new RegExp(
-  '^(?:' +
-    `(?:${v6Seg}:){7}(?:${v6Seg}|:)|` +
-    `(?:${v6Seg}:){6}(?:${v4Str}|:${v6Seg}|:)|` +
-    `(?:${v6Seg}:){5}(?::${v4Str}|(?::${v6Seg}){1,2}|:)|` +
-    `(?:${v6Seg}:){4}(?:(?::${v6Seg}){0,1}:${v4Str}|(?::${v6Seg}){1,3}|:)|` +
-    `(?:${v6Seg}:){3}(?:(?::${v6Seg}){0,2}:${v4Str}|(?::${v6Seg}){1,4}|:)|` +
-    `(?:${v6Seg}:){2}(?:(?::${v6Seg}){0,3}:${v4Str}|(?::${v6Seg}){1,5}|:)|` +
-    `(?:${v6Seg}:){1}(?:(?::${v6Seg}){0,4}:${v4Str}|(?::${v6Seg}){1,6}|:)|` +
-    `(?::(?:(?::${v6Seg}){0,5}:${v4Str}|(?::${v6Seg}){1,7}|:))` +
-    ')(?:%[0-9a-zA-Z-.:]{1,})?$'
-);
 
 const TIMEOUT_MAX = 2 ** 31 - 1;
 
@@ -330,6 +315,14 @@ export class BoundSocket {
 export type LocalAddressInfo = Omit<AddressInfo, 'family'> & {
   family?: string;
 };
+
+// Node's lookup converts a host name to ASCII (punycode); connect() accepts
+// only ASCII. A name with URL delimiters or '%', which the URL host parser
+// would cut or decode, or one that fails to convert, is left for connect().
+function toASCIIHost(host: string): string {
+  if (!/[\u0080-\uffff]/.test(host) || /[/?#\\:%]/.test(host)) return host;
+  return urlUtil.domainToASCII(host) || host;
+}
 
 function familyOf(address: string): string | undefined {
   switch (isIP(address)) {
@@ -670,7 +663,14 @@ export class Server extends EventEmitter {
       socket.pause();
     }
     this.emit('connection', socket);
-    if (!socket.isPaused() && !socket._handle.reading) {
+    // A 'connection' listener may have destroyed the socket, dropping its
+    // handle.
+    if (
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+      socket._handle != null &&
+      !socket.isPaused() &&
+      !socket._handle.reading
+    ) {
       tryReadStart(socket);
     }
 
@@ -734,10 +734,11 @@ export declare class Socket extends _Socket {
     // upgrade) never run two loops - and thus two BYOB reads - against the
     // same reader at once.
     readLoopActive?: boolean;
-    // Set by a TLS upgrade before it releases this handle's reader and
-    // writer and carries the connection over to a new handle: the read
-    // loop's pending read then rejects, which is not a failure.
-    handedOver?: boolean;
+    // Set when the read loop's pending read is about to reject and that is
+    // not a failure: a TLS upgrade releases this handle's reader and carries
+    // the connection over to a new handle, or a JSStreamSocket's Duplex
+    // closes before its end, which errors the handle's readable.
+    readRejectionExpected?: boolean;
     bytesRead: number;
     bytesWritten: number;
     socket: ReturnType<typeof inner.connect>;
@@ -1101,6 +1102,7 @@ Socket.prototype._writeGeneric = function (
       cb(new ERR_SOCKET_CLOSED());
       return false;
     }
+    const handle = this._handle;
 
     this._unrefTimer();
 
@@ -1137,7 +1139,7 @@ Socket.prototype._writeGeneric = function (
       }
       this._unrefTimer();
 
-      this._handle.writer.write(Buffer.concat(buffers)).then(
+      handle.writer.write(Buffer.concat(buffers)).then(
         () => {
           if (this._handle != null) {
             this._handle.bytesWritten += this[kLastWriteQueueSize] ?? 0;
@@ -1151,7 +1153,7 @@ Socket.prototype._writeGeneric = function (
         (err: unknown): void => {
           this[kLastWriteQueueSize] = 0;
           this._unrefTimer();
-          cb(err as Error);
+          cb(streamFailureError(handle.socket, 'write', err as Error));
         }
       );
     } else {
@@ -1161,7 +1163,7 @@ Socket.prototype._writeGeneric = function (
       } else {
         bufferData = data as unknown as Buffer;
       }
-      this._handle.writer.write(bufferData).then(
+      handle.writer.write(bufferData).then(
         () => {
           if (this._handle != null) {
             this._handle.bytesWritten += this[kLastWriteQueueSize] ?? 0;
@@ -1175,7 +1177,7 @@ Socket.prototype._writeGeneric = function (
         (err: unknown): void => {
           this[kLastWriteQueueSize] = 0;
           this._unrefTimer();
-          cb(err as Error);
+          cb(streamFailureError(handle.socket, 'write', err as Error));
         }
       );
       lastWriteSize = bufferData.byteLength;
@@ -1352,8 +1354,15 @@ Socket.prototype._destroy = function (
 
   releaseBoundSource(this);
 
-  if (this._handle != null) {
-    this._handle.socket.close().then(
+  const handle = this._handle;
+  if (handle != null) {
+    // The socket has no handle from here on, as in Node: bufferSize reads
+    // undefined and the byte counters read the totals kept below.
+    this[kBytesRead] = handle.bytesRead;
+    this[kBytesWritten] = handle.bytesWritten;
+    this.resetAndClosing = false;
+    this._handle = null;
+    handle.socket.close().then(
       () => {
         cleanupAfterDestroy(this, cb, exception);
       },
@@ -1580,6 +1589,10 @@ Object.defineProperties(Socket.prototype, {
 
       if (!writableBuffer) return undefined;
 
+      if (!data) {
+        return this.writableLength + bytes;
+      }
+
       if (Array.isArray(data)) {
         // Was a writev, iterate over chunks to get total length
         for (let i = 0; i < data.length; i++) {
@@ -1600,19 +1613,23 @@ Object.defineProperties(Socket.prototype, {
             );
           }
         }
-      } else if (data) {
+      } else if (typeof data !== 'string') {
         // Writes are either a string or a Buffer.
-        if (typeof data !== 'string') {
-          bytes += data.length;
-        } else {
-          bytes += Buffer.byteLength(data, encoding);
-        }
+        bytes += data.length;
       } else {
-        const flushed =
-          this._handle != null
-            ? this._handle.bytesWritten
-            : this[kBytesWritten];
-        return this.writableLength + flushed;
+        bytes += Buffer.byteLength(data, encoding);
+      }
+
+      // Writes queued behind the pending one.
+      const queued = writableBuffer as unknown as {
+        chunk: Buffer | string;
+        encoding: NodeJS.BufferEncoding;
+      }[];
+      for (const el of queued) {
+        bytes +=
+          el.chunk instanceof Buffer
+            ? el.chunk.length
+            : Buffer.byteLength(el.chunk, el.encoding);
       }
 
       return bytes;
@@ -1683,11 +1700,6 @@ function cleanupAfterDestroy(
   error?: Error
 ): void {
   const isException = error != null;
-  if (socket._handle != null) {
-    socket[kBytesRead] = socket._handle.bytesRead;
-    socket[kBytesWritten] = socket._handle.bytesWritten;
-    socket.resetAndClosing = false;
-  }
   socket[kLastWriteQueueSize] = 0;
   socket[kSocketInfo] = null;
 
@@ -1724,6 +1736,20 @@ function connectFailureError(
     return new GetAddrInfoException(code, address);
   }
   return new ConnectException(code, address, port);
+}
+
+// A failed read or write whose cause the platform recognized is reported the
+// way Node does; any other failure keeps the platform's error.
+function streamFailureError(
+  handle: ReturnType<typeof inner.connect>,
+  syscall: 'read' | 'write',
+  err: Error
+): Error {
+  const code =
+    syscall === 'read'
+      ? inner.getReadFailureCode(handle)
+      : inner.getWriteFailureCode(handle);
+  return code === undefined ? err : new SocketErrnoException(code, syscall);
 }
 
 function initializeConnection(
@@ -1850,7 +1876,7 @@ function initializeConnection(
       // would replace the synthetic host address here, from handle.opened.
       socket[kBoundSource] = concreteLocal(socket[kBoundSource]);
 
-      const handle = inner.connect(`${host}:${port}`, {
+      const handle = inner.connect(`${toASCIIHost(`${host}`)}:${port}`, {
         // The Duplex owns the half-open policy: with allowHalfOpen false,
         // Readable's endReadableNT schedules endWritableNT, which calls end()
         // a tick after 'end' and so flushes whatever was queued (the socket's
@@ -1930,6 +1956,25 @@ function initializeConnection(
         }
       );
     } catch (err) {
+      if (
+        isIP(address) === 0 &&
+        err instanceof TypeError &&
+        err.message.startsWith('Specified address')
+      ) {
+        // connect() rejects a host name that is not a valid address before
+        // any lookup, where Node's getaddrinfo fails with ENOTFOUND. Node
+        // never looks up an IP literal, so those keep the platform's error. The
+        // platform's error keeps its message and gains the properties Node
+        // gives a failed lookup, which Node reports through 'lookup' first.
+        const { code, errno, syscall, hostname } = new GetAddrInfoException(
+          'ENOTFOUND',
+          address
+        );
+        Object.assign(err, { code, errno, syscall, hostname });
+        nextTick(() =>
+          socket.emit('lookup', err, undefined, undefined, address)
+        );
+      }
       socket.destroy(err as Error);
     }
   };
@@ -2013,9 +2058,10 @@ export function onConnectionClosed(this: Socket): void {
   // Nobody is reading (the socket is paused or stopped on backpressure), so
   // no read will observe the connection's end: end the readable here.
   // push(null) is a no-op if it already has; read(0) lets 'end' fire on a
-  // socket nobody is reading, as in Node.
+  // socket nobody is reading, as in Node. As in startRead(), it is the
+  // Readable's own read(0): the socket's read() override would start reading.
   this.push(null);
-  this.read(0);
+  Duplex.prototype.read.call(this, 0);
 }
 
 async function startRead(socket: Socket): Promise<void> {
@@ -2126,13 +2172,17 @@ async function startRead(socket: Socket): Promise<void> {
     }
   } catch (err) {
     // A pending read rejects when the socket is destroyed (its stream is
-    // closing) or when a TLS upgrade releases this loop's reader (the
-    // handle is handed over; the parent socket keeps pointing at it):
-    // neither is news. Anything else - a failing generator or buffer
-    // (above), a read the runtime refuses - destroys the socket with the
-    // error rather than leaving it open and silent.
-    if (socket._handle === handle && !handle.handedOver && !socket.destroyed) {
-      socket.destroy(err as Error);
+    // closing) or when the handle expects it (a TLS upgrade released this
+    // loop's reader, or a JSStreamSocket's Duplex closed): neither is news.
+    // Anything else - a failing generator or buffer (above), a read the
+    // runtime refuses - destroys the socket with the error rather than
+    // leaving it open and silent.
+    if (
+      socket._handle === handle &&
+      !handle.readRejectionExpected &&
+      !socket.destroyed
+    ) {
+      socket.destroy(streamFailureError(handle.socket, 'read', err as Error));
     }
   } finally {
     handle.readLoopActive = false;
@@ -2348,22 +2398,6 @@ export function setDefaultAutoSelectFamilyAttemptTimeout(val: unknown): void {
   autoSelectFamilyAttemptTimeout = val as number;
 }
 
-export function isIP(input: unknown): number {
-  if (isIPv4(input)) return 4;
-  if (isIPv6(input)) return 6;
-  return 0;
-}
-
-export function isIPv4(input: unknown): boolean {
-  input = typeof input !== 'string' ? `${input}` : input;
-  return IPv4Reg.test(input as string);
-}
-
-export function isIPv6(input: unknown): boolean {
-  input = typeof input !== 'string' ? `${input}` : input;
-  return IPv6Reg.test(input as string);
-}
-
 // ======================================================================================
 
 export class SocketAddress implements _SocketAddress {
@@ -2491,11 +2525,11 @@ export class SocketAddress implements _SocketAddress {
 // Here we do the entire implementation as TypeScript simply because
 // we don't need the C++ parts at all.
 
-const kIpv6Regex = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i;
+// An IPv6 address may end in a dotted-quad IPv4 address, so it is at most 45 characters.
 const kIpv6RangeRegex =
-  /Range: IPv6 ([0-9a-fA-F:]{1,39})-([0-9a-fA-F:]{1,39})/i;
-const kIpv6AddressRegex = /Address: IPv6 ([0-9a-fA-F:]{1,39})/i;
-const kIpv6SubnetRegex = /Subnet: IPv6 ([0-9a-fA-F:]{1,39})\/(\d{1,3})/i;
+  /Range: IPv6 ([0-9a-fA-F:.]{1,45})-([0-9a-fA-F:.]{1,45})/i;
+const kIpv6AddressRegex = /Address: IPv6 ([0-9a-fA-F:.]{1,45})/i;
+const kIpv6SubnetRegex = /Subnet: IPv6 ([0-9a-fA-F:.]{1,45})\/(\d{1,3})/i;
 const kIpv4RangeRegex =
   /Range: IPv4 (\d{1,3}(?:\.\d{1,3}){3})-(\d{1,3}(?:\.\d{1,3}){3})/;
 const kIpv4AddressRegex = /Address: IPv4 (\d{1,3}(?:\.\d{1,3}){3})/;
@@ -2521,24 +2555,18 @@ function parseIPv4(ip: string): FixedLengthArray<number, 4> | undefined {
 }
 
 function parseIPv6(ip: string): FixedLengthArray<number, 8> | undefined {
-  // Handle IPv4-mapped IPv6 addresses
-  if (ip.includes('.')) {
-    const match = ip.match(kIpv6Regex);
-    if (match != null && match[1]) {
-      const ipv4Parts = parseIPv4(match[1]);
-      if (ipv4Parts !== undefined) {
-        return [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0xffff,
-          (ipv4Parts[0] << 8) | ipv4Parts[1],
-          (ipv4Parts[2] << 8) | ipv4Parts[3],
-        ];
-      }
-    }
+  // A zone (fe80::1%eth0) does not take part in matching.
+  const percent = ip.indexOf('%');
+  if (percent !== -1) ip = ip.slice(0, percent);
+
+  // A trailing dotted-quad IPv4 address, as in ::ffff:1.2.3.4, stands for the last two groups.
+  const lastColon = ip.lastIndexOf(':');
+  if (ip.includes('.', lastColon)) {
+    const ipv4 = parseIPv4(ip.slice(lastColon + 1));
+    if (ipv4 === undefined) return undefined;
+    const high = ((ipv4[0] << 8) | ipv4[1]).toString(16);
+    const low = ((ipv4[2] << 8) | ipv4[3]).toString(16);
+    ip = `${ip.slice(0, lastColon + 1)}${high}:${low}`;
   }
 
   // Expand :: notation
@@ -2565,11 +2593,16 @@ function parseIPv6(ip: string): FixedLengthArray<number, 8> | undefined {
   return nums.includes(-1) ? undefined : nums;
 }
 
-function ipv4ToNumber(ip: string): number {
+// Rules hold their addresses as integers (an IPv4 address as a 32-bit value, an IPv6 address as
+// a 128-bit value) and are parsed once, when added. check() then parses only the address it is
+// given and compares integers.
+function ipv4ToBigInt(ip: string): bigint {
   const parts = parseIPv4(ip);
   if (parts === undefined)
     throw new ERR_INVALID_IP_ADDRESS('Invalid IPv4 address');
-  return (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+  return BigInt(
+    ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0
+  );
 }
 
 function ipv6ToBigInt(ip: string): bigint {
@@ -2585,48 +2618,32 @@ function ipv6ToBigInt(ip: string): bigint {
   return result;
 }
 
-function isInIPv4Subnet(ip: string, network: string, prefix: number): boolean {
-  if (prefix < 0 || prefix > 32) return false;
-  if (prefix === 0) return true;
-
-  const ipNum = ipv4ToNumber(ip);
-  const netNum = ipv4ToNumber(network);
-  // Create a subnet mask by shifting all 1s left by (32 - prefix) bits
-  // This creates a mask with 'prefix' number of leading 1s followed by 0s
-  // For example, prefix=24 creates mask 0xffffff00 (255.255.255.0)
-  const mask = (0xffffffff << (32 - prefix)) >>> 0;
-
-  return (ipNum & mask) === (netNum & mask);
+function ipToBigInt(ip: string, family: 'ipv4' | 'ipv6'): bigint {
+  return family === 'ipv4' ? ipv4ToBigInt(ip) : ipv6ToBigInt(ip);
 }
 
-function isInIPv6Subnet(ip: string, network: string, prefix: number): boolean {
-  if (prefix < 0 || prefix > 128) return false;
-  if (prefix === 0) return true;
-
-  const ipBig = ipv6ToBigInt(ip);
-  const netBig = ipv6ToBigInt(network);
-
-  // Create a 128-bit subnet mask for IPv6 by shifting all 1s left by (128 - prefix) bits
-  // This creates a mask with 'prefix' number of leading 1s followed by 0s
-  // The AND with 0xfff...f ensures we stay within 128 bits
-  // For example, prefix=64 creates a mask with 64 leading 1s and 64 trailing 0s
-  const mask =
-    (0xffffffffffffffffffffffffffffffffn << BigInt(128 - prefix)) &
-    0xffffffffffffffffffffffffffffffffn;
-
-  return (ipBig & mask) === (netBig & mask);
+// A mask of `prefix` leading one bits in a `bits`-bit address.
+function subnetMask(prefix: number, bits: number): bigint {
+  return ((1n << BigInt(bits)) - 1n) ^ ((1n << BigInt(bits - prefix)) - 1n);
 }
 
-function compareIPv4(a: string, b: string): number {
-  const aNum = ipv4ToNumber(a);
-  const bNum = ipv4ToNumber(b);
-  return aNum - bNum;
+const kIPv4MappedPrefix = 0xffffn;
+const kIPv4Mask = 0xffffffffn;
+
+// A checked address, in the form each family of rule compares against. An IPv4-mapped IPv6
+// address (::ffff:a.b.c.d) also has an ipv4 value so that IPv4 rules match it, as in Node.js.
+interface ParsedAddress {
+  ipv4: bigint | undefined;
+  ipv6: bigint | undefined;
 }
 
-function compareIPv6(a: string, b: string): number {
-  const aBig = ipv6ToBigInt(a);
-  const bBig = ipv6ToBigInt(b);
-  return aBig < bBig ? -1 : aBig > bBig ? 1 : 0;
+function parseAddress(address: string, family: 'ipv4' | 'ipv6'): ParsedAddress {
+  if (family === 'ipv4') {
+    return { ipv4: ipv4ToBigInt(address), ipv6: undefined };
+  }
+  const ipv6 = ipv6ToBigInt(address);
+  const ipv4 = ipv6 >> 32n === kIPv4MappedPrefix ? ipv6 & kIPv4Mask : undefined;
+  return { ipv4, ipv6 };
 }
 
 function formatIPFamily(family: 'ipv4' | 'ipv6'): 'IPv4' | 'IPv6' {
@@ -2634,122 +2651,80 @@ function formatIPFamily(family: 'ipv4' | 'ipv6'): 'IPv4' | 'IPv6' {
 }
 
 interface BlockListRule {
-  type: 'address' | 'range' | 'subnet';
   family: 'ipv4' | 'ipv6';
   toString(): string;
-  check(address: string, family: 'ipv4' | 'ipv6'): boolean;
+  // Whether the rule covers ip, an address in the rule's family.
+  covers(ip: bigint): boolean;
 }
 
 class AddressRule implements BlockListRule {
-  type = 'address' as const;
   address: string;
   family: 'ipv4' | 'ipv6';
+  #address: bigint;
 
   constructor(address: string, family: 'ipv4' | 'ipv6') {
     this.address = address;
     this.family = family;
+    this.#address = ipToBigInt(address, family);
   }
 
   toString(): string {
     return `Address: ${formatIPFamily(this.family)} ${this.address}`;
   }
 
-  check(address: string, family: 'ipv4' | 'ipv6'): boolean {
-    if (this.family !== family) {
-      // Handle IPv4-mapped IPv6 addresses
-      if (
-        this.family === 'ipv4' &&
-        family === 'ipv6' &&
-        address.startsWith('::ffff:')
-      ) {
-        const ipv4Part = address.substring(7);
-        return this.address === ipv4Part;
-      }
-      return false;
-    }
-    return this.address === address;
+  covers(ip: bigint): boolean {
+    return ip === this.#address;
   }
 }
 
 class RangeRule implements BlockListRule {
-  type = 'range' as const;
   start: string;
   end: string;
   family: 'ipv4' | 'ipv6';
+  #start: bigint;
+  #end: bigint;
 
   constructor(start: string, end: string, family: 'ipv4' | 'ipv6') {
     this.start = start;
     this.end = end;
     this.family = family;
+    this.#start = ipToBigInt(start, family);
+    this.#end = ipToBigInt(end, family);
+    if (this.#start > this.#end) {
+      throw new ERR_INVALID_ARG_VALUE('start', start, 'must come before end');
+    }
   }
 
   toString(): string {
     return `Range: ${formatIPFamily(this.family)} ${this.start}-${this.end}`;
   }
 
-  check(address: string, family: 'ipv4' | 'ipv6'): boolean {
-    if (this.family !== family) {
-      // Handle IPv4-mapped IPv6 for IPv4 ranges
-      if (
-        this.family === 'ipv4' &&
-        family === 'ipv6' &&
-        address.startsWith('::ffff:')
-      ) {
-        const ipv4Part = address.substring(7);
-        const cmpStart = compareIPv4(ipv4Part, this.start);
-        const cmpEnd = compareIPv4(ipv4Part, this.end);
-        return cmpStart >= 0 && cmpEnd <= 0;
-      }
-      return false;
-    }
-
-    if (family === 'ipv4') {
-      const cmpStart = compareIPv4(address, this.start);
-      const cmpEnd = compareIPv4(address, this.end);
-      return cmpStart >= 0 && cmpEnd <= 0;
-    } else {
-      const cmpStart = compareIPv6(address, this.start);
-      const cmpEnd = compareIPv6(address, this.end);
-      return cmpStart >= 0 && cmpEnd <= 0;
-    }
+  covers(ip: bigint): boolean {
+    return this.#start <= ip && ip <= this.#end;
   }
 }
 
 class SubnetRule implements BlockListRule {
-  type = 'subnet' as const;
   network: string;
   prefix: number;
   family: 'ipv4' | 'ipv6';
+  #network: bigint;
+  #mask: bigint;
 
   constructor(network: string, prefix: number, family: 'ipv4' | 'ipv6') {
     this.network = network;
     this.prefix = prefix;
     this.family = family;
+    this.#mask = subnetMask(prefix, family === 'ipv4' ? 32 : 128);
+    this.#network = ipToBigInt(network, family) & this.#mask;
   }
 
   toString(): string {
     return `Subnet: ${formatIPFamily(this.family)} ${this.network}/${this.prefix}`;
   }
 
-  check(address: string, family: 'ipv4' | 'ipv6'): boolean {
-    if (this.family !== family) {
-      // Handle IPv4-mapped IPv6 for IPv4 subnets
-      if (
-        this.family === 'ipv4' &&
-        family === 'ipv6' &&
-        address.startsWith('::ffff:')
-      ) {
-        const ipv4Part = address.substring(7);
-        return isInIPv4Subnet(ipv4Part, this.network, this.prefix);
-      }
-      return false;
-    }
-
-    if (family === 'ipv4') {
-      return isInIPv4Subnet(address, this.network, this.prefix);
-    } else {
-      return isInIPv6Subnet(address, this.network, this.prefix);
-    }
+  covers(ip: bigint): boolean {
+    return (ip & this.#mask) === this.#network;
   }
 }
 
@@ -2820,23 +2795,9 @@ export class BlockList {
       if (!isIPv4(startAddr) || !isIPv4(endAddr)) {
         throw new ERR_INVALID_IP_ADDRESS('Invalid IPv4 address');
       }
-      if (compareIPv4(startAddr, endAddr) > 0) {
-        throw new ERR_INVALID_ARG_VALUE(
-          'start',
-          startAddr,
-          'must come before end'
-        );
-      }
     } else {
       if (!isIPv6(startAddr) || !isIPv6(endAddr)) {
         throw new ERR_INVALID_IP_ADDRESS('Invalid IPv6 address');
-      }
-      if (compareIPv6(startAddr, endAddr) > 0) {
-        throw new ERR_INVALID_ARG_VALUE(
-          'start',
-          startAddr,
-          'must come before end'
-        );
       }
     }
 
@@ -2900,7 +2861,8 @@ export class BlockList {
       checkFamily = family.toLowerCase() as 'ipv4' | 'ipv6';
     }
 
-    // Validate address format
+    // An address that isn't valid for its family matches nothing.
+    let parsed: ParsedAddress;
     try {
       if (checkFamily === 'ipv4' && !isIPv4(checkAddr)) {
         return false;
@@ -2908,13 +2870,14 @@ export class BlockList {
       if (checkFamily === 'ipv6' && !isIPv6(checkAddr)) {
         return false;
       }
+      parsed = parseAddress(checkAddr, checkFamily);
     } catch {
       return false;
     }
 
-    // Check against all rules
     for (const rule of this.#rules) {
-      if (rule.check(checkAddr, checkFamily)) {
+      const ip = parsed[rule.family];
+      if (ip !== undefined && rule.covers(ip)) {
         return true;
       }
     }

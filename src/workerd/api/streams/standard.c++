@@ -9,6 +9,7 @@
 
 #include <workerd/io/features.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/jsg/setup.h>
 #include <workerd/util/autogate.h>
 #include <workerd/util/state-machine.h>
 #include <workerd/util/weak-refs.h>
@@ -339,10 +340,10 @@ void ReadableLockImpl<Controller>::releaseReader(
         KJ_CASE_ONEOF(initial, typename Controller::Initial) {}
         KJ_CASE_ONEOF(closed, StreamStates::Closed) {}
         KJ_CASE_ONEOF(errored, StreamStates::Errored) {}
-        KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
+        KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
           consumer->cancelPendingReads(js, reason);
         }
-        KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
+        KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
           consumer->cancelPendingReads(js, reason);
         }
       }
@@ -955,8 +956,8 @@ class ReadableStreamJsController final: public ReadableStreamController, public 
       Initial,
       StreamStates::Closed,
       StreamStates::Errored,
-      kj::Own<ValueReadable>,
-      kj::Own<ByteReadable>>;
+      jsg::TracedOwn<ValueReadable>,
+      jsg::TracedOwn<ByteReadable>>;
   State state = State::create<Initial>();
 
   kj::Maybe<uint64_t> expectedLength = kj::none;
@@ -1211,6 +1212,9 @@ bool ReadableImpl<Self>::canCloseOrEnqueue() {
 // and trigger the cancel algorithm.
 template <typename Self>
 void ReadableImpl<Self>::doCancel(jsg::Lock& js, jsg::Ref<Self> self, jsg::JsValue reason) {
+  // Dropping the queue leaves any reads it didn't settle unvisited, and the cancel algorithm can
+  // run a GC.
+  state.whenActive([](Queue& queue) { queue.makePendingReadsStrong(); });
   state.template transitionTo<StreamStates::Closed>();
 
   auto onSuccess =
@@ -1408,9 +1412,8 @@ jsg::Promise<void> WritableImpl<Self>::abort(
   // when no reason is provided, but the stored error should remain as the original reason.
   auto signalReason = [&]() -> jsg::JsValue {
     if (reason.isUndefined() && FeatureFlags::get(js).getPedanticWpt()) {
-      auto ex = js.domException(
+      return js.domException(
           kj::str("AbortError"), kj::str("This writable stream has been aborted."), kj::none);
-      return jsg::JsValue(KJ_ASSERT_NONNULL(ex.tryGetHandle(js)));
     }
     return reason;
   }();
@@ -1911,7 +1914,7 @@ namespace {
 template <typename Controller, typename Queue>
 struct ReadableState {
   Controller controller;
-  kj::Own<typename Queue::Consumer> consumer;
+  jsg::TracedOwn<typename Queue::Consumer> consumer;
   // The ReadableStreamJsController that owns the ValueReadable/ByteReadable holding
   // this state, so the pointer is always valid while this state exists.
   kj::Ptr<ReadableStreamJsController> owner;
@@ -1952,7 +1955,7 @@ struct ValueReadable final: public kj::PtrTarget,
 
   void visitForGc(jsg::GcVisitor& visitor) {
     KJ_IF_SOME(s, state) {
-      visitor.visit(s.controller, *s.consumer);
+      visitor.visit(s.controller, s.consumer);
     }
   }
 
@@ -2150,7 +2153,7 @@ struct ByteReadable final: public kj::PtrTarget,
 
   void visitForGc(jsg::GcVisitor& visitor) {
     KJ_IF_SOME(s, state) {
-      visitor.visit(s.controller, *s.consumer);
+      visitor.visit(s.controller, s.consumer);
     }
   }
 
@@ -2844,11 +2847,11 @@ ReadableStreamJsController::ReadableStreamJsController(StreamStates::Errored err
 }
 
 ReadableStreamJsController::ReadableStreamJsController(jsg::Lock& js, ValueReadable& consumer) {
-  state.transitionTo<kj::Own<ValueReadable>>(consumer.clone(js, addPtrToThis()));
+  state.transitionTo<jsg::TracedOwn<ValueReadable>>(consumer.clone(js, addPtrToThis()));
 }
 
 ReadableStreamJsController::ReadableStreamJsController(jsg::Lock& js, ByteReadable& consumer) {
-  state.transitionTo<kj::Own<ByteReadable>>(consumer.clone(js, addPtrToThis()));
+  state.transitionTo<jsg::TracedOwn<ByteReadable>>(consumer.clone(js, addPtrToThis()));
 }
 
 jsg::Ref<ReadableStream> ReadableStreamJsController::addRef() {
@@ -2910,12 +2913,12 @@ jsg::Promise<void> ReadableStreamJsController::cancel(
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       return js.rejectedPromise<void>(errored.getHandle(js));
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
       if (canceling) return js.resolvedPromise();
       canceling = true;
       return doCancel(consumer);
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
       if (canceling) return js.resolvedPromise();
       canceling = true;
       return doCancel(consumer);
@@ -2964,7 +2967,7 @@ void ReadableStreamJsController::doError(jsg::Lock& js, jsg::JsValue reason) {
 }
 
 bool ReadableStreamJsController::isByteOriented() const {
-  return state.is<kj::Own<ByteReadable>>();
+  return state.is<jsg::TracedOwn<ByteReadable>>();
 }
 
 bool ReadableStreamJsController::isClosedOrErrored() const {
@@ -3062,13 +3065,13 @@ kj::Maybe<jsg::Promise<ReadResult>> ReadableStreamJsController::read(
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       return js.rejectedPromise<ReadResult>(errored.getHandle(js));
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
       // The ReadableStreamDefaultController does not support ByobOptions.
       // It should never happen, but let's make sure.
       KJ_ASSERT(maybeByobOptions == kj::none);
       return deferControllerStateChange(js, *this, [&]() mutable { return consumer->read(js); });
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
       return deferControllerStateChange(
           js, *this, [&]() mutable { return consumer->read(js, kj::mv(maybeByobOptions)); });
     }
@@ -3153,7 +3156,7 @@ kj::Maybe<jsg::Promise<DrainingReadResult>> ReadableStreamJsController::draining
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       return js.rejectedPromise<DrainingReadResult>(errored.getHandle(js));
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
       // beginOperation MUST be before consumer->drainingRead() — see comment above.
       state.beginOperation();
       JSG_TRY(js) {
@@ -3167,7 +3170,7 @@ kj::Maybe<jsg::Promise<DrainingReadResult>> ReadableStreamJsController::draining
         return js.rejectedPromise<DrainingReadResult>(error);
       };
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
       // beginOperation MUST be before consumer->drainingRead() — see comment above.
       state.beginOperation();
       JSG_TRY(js) {
@@ -3246,7 +3249,7 @@ ReadableStreamController::Tee ReadableStreamJsController::tee(jsg::Lock& js) {
             js.alloc<ReadableStream>(kj::heap<ReadableStreamJsController>(errored.addRef(js))),
       };
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
       // Closing this stream destroys the consumer. tee() is reachable re-entrantly from a user
       // pull() callback invoked while a read is in progress, and that consumer is then still on
       // the stack in onConsumerWantsData(). deferTransitionTo() queues the transition until the
@@ -3259,7 +3262,7 @@ ReadableStreamController::Tee ReadableStreamJsController::tee(jsg::Lock& js) {
         .branch2 = js.alloc<ReadableStream>(kj::heap<ReadableStreamJsController>(js, *consumer)),
       };
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
       // Same rationale as the ValueReadable case above.
       KJ_DEFER((void)state.deferTransitionTo<StreamStates::Closed>());
       // We create two additional streams that clone this stream's consumer state,
@@ -3284,8 +3287,7 @@ void ReadableStreamJsController::setup(jsg::Lock& js,
     jsg::Optional<StreamQueuingStrategy> maybeQueuingStrategy) {
   auto underlyingSource = kj::mv(maybeUnderlyingSource).orDefault({});
   auto queuingStrategy = kj::mv(maybeQueuingStrategy).orDefault({});
-  auto type =
-      kj::str(underlyingSource.type.map([](kj::StringPtr s) { return s; }).orDefault(""_kj));
+  auto type = kj::str(kj::Maybe<kj::StringPtr>(underlyingSource.type).orDefault(""_kj));
 
   expectedLength = underlyingSource.expectedLength;
 
@@ -3304,8 +3306,7 @@ void ReadableStreamJsController::setup(jsg::Lock& js,
     kj::Maybe<int> autoAllocateChunkSize;
     if (useSpecCompliantBehavior) {
       // Spec-compliant: only set if user explicitly provides it
-      autoAllocateChunkSize =
-          underlyingSource.autoAllocateChunkSize.map([](int size) { return size; });
+      autoAllocateChunkSize = underlyingSource.autoAllocateChunkSize;
     } else {
       // Legacy behavior: apply a default autoAllocateChunkSize if not provided.
       auto defaultChunkSize = UnderlyingSource::DEFAULT_AUTO_ALLOCATE_CHUNK_SIZE;
@@ -3322,7 +3323,7 @@ void ReadableStreamJsController::setup(jsg::Lock& js,
     // We account for the memory usage of the ByteReadable and its controller together because
     // their lifetimes are identical (in practice) and memory accounting itself has a memory
     // overhead. The same applies to ValueReadable below.
-    state.transitionTo<kj::Own<ByteReadable>>(
+    state.transitionTo<jsg::TracedOwn<ByteReadable>>(
         kj::heap<ByteReadable>(controller.addRef(), addPtrToThis(), autoAllocateChunkSize)
             .attach(js.getExternalMemoryAdjustment(
                 sizeof(ByteReadable) + sizeof(ReadableByteStreamController))));
@@ -3332,7 +3333,7 @@ void ReadableStreamJsController::setup(jsg::Lock& js,
         type == "", TypeError, kj::str("\"", type, "\" is not a valid type of ReadableStream."));
     auto controller = js.alloc<ReadableStreamDefaultController>(
         kj::mv(underlyingSource), kj::mv(queuingStrategy));
-    state.transitionTo<kj::Own<ValueReadable>>(
+    state.transitionTo<jsg::TracedOwn<ValueReadable>>(
         kj::heap<ValueReadable>(controller.addRef(), addPtrToThis())
             .attach(js.getExternalMemoryAdjustment(
                 sizeof(ValueReadable) + sizeof(ReadableStreamDefaultController))));
@@ -3356,20 +3357,17 @@ void ReadableStreamJsController::visitForGc(jsg::GcVisitor& visitor) {
     visitor.visit(pendingError);
   }
 
-  // Note: We cannot use state.visitForGc(visitor) here because the state machine's
-  // visitForGc passes kj::Own<T>& to visitor.visit(), but GcVisitor expects T& for
-  // types with visitForGc methods. We must dereference kj::Own manually.
   KJ_SWITCH_ONEOF(state) {
     KJ_CASE_ONEOF(initial, Initial) {}
     KJ_CASE_ONEOF(closed, StreamStates::Closed) {}
     KJ_CASE_ONEOF(error, StreamStates::Errored) {
       visitor.visit(error);
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
-      visitor.visit(*consumer);
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
+      visitor.visit(consumer);
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
-      visitor.visit(*consumer);
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
+      visitor.visit(consumer);
     }
   }
   visitor.visit(lock);
@@ -3391,10 +3389,10 @@ kj::Maybe<int> ReadableStreamJsController::getDesiredSize() {
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       return kj::none;
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
       return consumer->getDesiredSize();
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
       return consumer->getDesiredSize();
     }
   }
@@ -3427,10 +3425,10 @@ bool ReadableStreamJsController::canCloseOrEnqueue() {
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       return false;
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
       return consumer->canCloseOrEnqueue();
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
       return consumer->canCloseOrEnqueue();
     }
   }
@@ -3460,10 +3458,10 @@ kj::Maybe<kj::OneOf<DefaultController, ByobController>> ReadableStreamJsControll
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       return kj::none;
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ValueReadable>) {
       return consumer->getControllerRef();
     }
-    KJ_CASE_ONEOF(consumer, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(consumer, jsg::TracedOwn<ByteReadable>) {
       return consumer->getControllerRef();
     }
   }
@@ -3674,6 +3672,56 @@ kj::Promise<void> forwardToFulfiller(
   }
 }
 
+// Owns the pump's DrainingReader, which must be destroyed under the isolate lock (see
+// DrainingReader). pumpToImpl's frame can be torn down without the lock, on the request's thread,
+// while another thread holds it. So can the task cancelSourceOfDroppedPump() hands to the
+// IoContext, if it never runs. Without the lock, the reader goes to the isolate's deferred
+// destruction queue, which jsg::Ref uses for the same reason. If the isolate is gone, nothing
+// traces the stream anymore, so the reader is destroyed here.
+class PumpReader final {
+ public:
+  PumpReader(jsg::Lock& js, kj::Own<DrainingReader> reader)
+      : reader(kj::mv(reader)),
+        isolateLiveness(jsg::IsolateBase::from(js.v8Isolate).getIsolateLiveness()) {}
+  PumpReader(PumpReader&&) = default;
+  PumpReader& operator=(PumpReader&&) = delete;
+  KJ_DISALLOW_COPY(PumpReader);
+
+  ~PumpReader() noexcept(false) {
+    if (reader.get() == nullptr) return;
+    v8::Isolate* isolate = isolateLiveness->tryGetIsolate();
+    if (isolate != nullptr && !v8::Locker::IsLocked(isolate)) {
+      jsg::IsolateBase::from(isolate).destroyUnderLock(kj::mv(reader));
+    }
+  }
+
+  DrainingReader& operator*() {
+    return *reader;
+  }
+  DrainingReader* operator->() {
+    return reader.get();
+  }
+
+ private:
+  kj::Own<DrainingReader> reader;
+  kj::Arc<const jsg::IsolateLiveness> isolateLiveness;
+};
+
+// Lives in pumpToImpl's frame, so that the tasks the pump hands to the IoContext, which outlive the
+// frame, can reach its reader through weak pointers to this. Weak pointers to the reader itself
+// would not do: the reader may be destroyed on another thread (see PumpReader), and kj::Weak is not
+// thread-safe.
+class ReaderRef final: public kj::PtrTarget {
+ public:
+  explicit ReaderRef(DrainingReader& reader): reader(reader) {}
+
+  kj::Weak<ReaderRef> getWeak() {
+    return addWeakToThis();
+  }
+
+  DrainingReader& reader;
+};
+
 // Called from pumpToImpl's frame teardown when the pump is dropped before settling. The
 // isolate lock is not held there, so the cancel runs in a waitUntil task that takes ownership
 // of the reader (and through it, the stream). Using waitUntil rather than a plain task keeps
@@ -3686,7 +3734,7 @@ kj::Promise<void> forwardToFulfiller(
 //
 // Cancellation here is best-effort cleanup. It rejects if the source errored the stream before
 // the drop, and that must not surface as a failed waitUntil task.
-void cancelSourceOfDroppedPump(IoContext::WeakRef& contextWeakRef, kj::Own<DrainingReader> reader) {
+void cancelSourceOfDroppedPump(IoContext::WeakRef& contextWeakRef, PumpReader reader) {
   if (!reader->isAttached()) return;
   contextWeakRef.runIfAlive([&](IoContext& context) {
     if (!context.hasCurrentIncomingRequest()) return;
@@ -3706,8 +3754,8 @@ void cancelSourceOfDroppedPump(IoContext::WeakRef& contextWeakRef, kj::Own<Drain
 // pumped synchronously as many times as possible.
 //
 // The pump loop is a kj coroutine. Dropping the returned kj::Promise drops the
-// coroutine frame, which destroys the DrainingReader (releasing the stream lock)
-// and the sink.
+// coroutine frame, which destroys the DrainingReader (releasing the stream lock,
+// under the isolate lock; see PumpReader) and the sink.
 // The coroutine that implements the pump loop takes ownership of the DrainingReader
 // and sink. The jsg::Ref<ReadableStream> is not passed into the coroutine because
 // jsg::Ref is disallowed in coroutine parameters; instead, the DrainingReader holds
@@ -3722,18 +3770,21 @@ void cancelSourceOfDroppedPump(IoContext::WeakRef& contextWeakRef, kj::Own<Drain
 // event stays owned by the task set, which unwinds it once it is safe to.
 //
 // The consequence is that those tasks outlive the coroutine frame, so they must not
-// name anything the frame owns. The DrainingReader is reached through a kj::Weak,
-// which reports the frame's destruction rather than dangling into it.
+// name anything the frame owns. They reach the DrainingReader through a kj::Weak
+// to the frame's ReaderRef, which reports the frame's destruction rather than
+// dangling into it.
 //
 // Dropping the pump before it settles (for example, because the client disconnected and
 // the HTTP layer dropped the response body) cancels the source with an undefined reason,
 // so that its cancel algorithm runs and it stops producing data. See
 // cancelSourceOfDroppedPump().
 kj::Promise<void> pumpToImpl(IoContext& ioContext,
-    kj::Own<DrainingReader> reader,
+    PumpReader reader,
     kj::Own<WritableStreamSink> sink,
     bool end,
     kj::CoUnwindAware = {}) {
+
+  ReaderRef readerRef(*reader);
 
   auto pumpInvocation = KJ_CO_MAGIC kj::CURRENT_INVOCATION;
   auto contextWeakRef = ioContext.getWeakRef();
@@ -3748,14 +3799,14 @@ kj::Promise<void> pumpToImpl(IoContext& ioContext,
       // Perform a draining read to get all synchronously available data if possible
       // or fall back to a regular read if not.
       auto prp = kj::newPromiseAndFulfiller<DrainingReadResult>();
-      auto promise = ioContext.run([weakReader = reader->getWeak()](
+      auto promise = ioContext.run([weakReader = readerRef.getWeak()](
                                        jsg::Lock& js) mutable -> kj::Promise<DrainingReadResult> {
         auto& ioContext = IoContext::current();
-        KJ_IF_SOME(reader, weakReader.tryGet()) {
+        KJ_IF_SOME(ref, weakReader.tryGet()) {
           // Use a 256KB limit to allow periodic yielding to the event loop,
           // preventing a fast producer from monopolizing the thread.
           constexpr size_t kMaxReadPerCycle = 256 * 1024;
-          return ioContext.awaitJs(js, reader.read(js, kMaxReadPerCycle));
+          return ioContext.awaitJs(js, ref.reader.read(js, kMaxReadPerCycle));
         } else {
           return KJ_EXCEPTION(DISCONNECTED, "The pump was canceled.");
         }
@@ -3800,7 +3851,7 @@ kj::Promise<void> pumpToImpl(IoContext& ioContext,
     }
 
     auto prp = kj::newPromiseAndFulfiller<void>();
-    auto promise = ioContext.run([weakReader = reader->getWeak(), ex = exception.clone()](
+    auto promise = ioContext.run([weakReader = readerRef.getWeak(), ex = exception.clone()](
                                      jsg::Lock& js) mutable -> kj::Promise<void> {
       auto& ioContext = IoContext::current();
       if (weakReader.tryGet() == kj::none) {
@@ -3808,8 +3859,8 @@ kj::Promise<void> pumpToImpl(IoContext& ioContext,
       }
       // Reason conversion can run JavaScript that drops the pump. Borrow only afterwards.
       auto reason = exceptionToCancelReason(js, kj::mv(ex));
-      KJ_IF_SOME(reader, weakReader.tryGet()) {
-        return ioContext.awaitJs(js, reader.cancel(js, reason));
+      KJ_IF_SOME(ref, weakReader.tryGet()) {
+        return ioContext.awaitJs(js, ref.reader.cancel(js, reason));
       } else {
         return KJ_EXCEPTION(DISCONNECTED, "The pump was canceled.");
       }
@@ -3876,10 +3927,10 @@ jsg::Promise<T> ReadableStreamJsController::readAll(jsg::Lock& js, uint64_t limi
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       return js.rejectedPromise<T>(errored.getHandle(js));
     }
-    KJ_CASE_ONEOF(valueReadable, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(valueReadable, jsg::TracedOwn<ValueReadable>) {
       return readAll(js);
     }
-    KJ_CASE_ONEOF(byteReadable, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(byteReadable, jsg::TracedOwn<ByteReadable>) {
       return readAll(js);
     }
   }
@@ -3919,16 +3970,16 @@ kj::Own<ReadableStreamController> ReadableStreamJsController::detach(
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       controller->state.transitionTo<StreamStates::Errored>(errored.addRef(js));
     }
-    KJ_CASE_ONEOF(readable, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(readable, jsg::TracedOwn<ValueReadable>) {
       KJ_ASSERT(lock.lock());
-      controller->state.transitionTo<kj::Own<ValueReadable>>(
+      controller->state.transitionTo<jsg::TracedOwn<ValueReadable>>(
           readable->clone(js, controller->addPtrToThis()));
       state.transitionTo<StreamStates::Closed>();
       lock.onClose(js);
     }
-    KJ_CASE_ONEOF(readable, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(readable, jsg::TracedOwn<ByteReadable>) {
       KJ_ASSERT(lock.lock());
-      controller->state.transitionTo<kj::Own<ByteReadable>>(
+      controller->state.transitionTo<jsg::TracedOwn<ByteReadable>>(
           readable->clone(js, controller->addPtrToThis()));
       state.transitionTo<StreamStates::Closed>();
       lock.onClose(js);
@@ -3955,7 +4006,8 @@ kj::Promise<DeferredProxy<void>> ReadableStreamJsController::pumpTo(
     auto reader = KJ_ASSERT_NONNULL(DrainingReader::create(js, *this->addRef()),
         "Failed to create DrainingReader — stream should not be locked");
     auto& ioContext = IoContext::current();
-    return addNoopDeferredProxy(pumpToImpl(ioContext, kj::mv(reader), kj::mv(sink), end));
+    return addNoopDeferredProxy(
+        pumpToImpl(ioContext, PumpReader(js, kj::mv(reader)), kj::mv(sink), end));
   };
 
   KJ_SWITCH_ONEOF(state) {
@@ -3969,10 +4021,10 @@ kj::Promise<DeferredProxy<void>> ReadableStreamJsController::pumpTo(
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
       return js.exceptionToKj(errored.addRef(js));
     }
-    KJ_CASE_ONEOF(readable, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(readable, jsg::TracedOwn<ValueReadable>) {
       return handlePump();
     }
-    KJ_CASE_ONEOF(readable, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(readable, jsg::TracedOwn<ByteReadable>) {
       return handlePump();
     }
   }
@@ -4205,7 +4257,7 @@ kj::Maybe<int> WritableStreamJsController::getDesiredSize() {
       return kj::none;
     }
     KJ_CASE_ONEOF(controller, Controller) {
-      return controller->getDesiredSize().map([](ssize_t size) -> int { return size; });
+      return controller->getDesiredSize();
     }
   }
   KJ_UNREACHABLE;
@@ -5016,10 +5068,10 @@ void ReadableStreamJsController::jsgGetMemoryInfo(jsg::MemoryTracker& tracker) c
     KJ_CASE_ONEOF(error, StreamStates::Errored) {
       tracker.trackField("error", error);
     }
-    KJ_CASE_ONEOF(readable, kj::Own<ValueReadable>) {
+    KJ_CASE_ONEOF(readable, jsg::TracedOwn<ValueReadable>) {
       tracker.trackField("readable", readable);
     }
-    KJ_CASE_ONEOF(readable, kj::Own<ByteReadable>) {
+    KJ_CASE_ONEOF(readable, jsg::TracedOwn<ByteReadable>) {
       tracker.trackField("readable", readable);
     }
   }

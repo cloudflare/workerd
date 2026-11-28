@@ -30,6 +30,8 @@ namespace {
   V(CPUTIME, "cpuTime")                                                                            \
   V(CRON, "cron")                                                                                  \
   V(CUSTOM, "custom")                                                                              \
+  V(CONTEXT, "context")                                                                            \
+  V(DROPPEDATTRIBUTESCOUNT, "droppedAttributesCount")                                              \
   V(DAEMONDOWN, "daemonDown")                                                                      \
   V(DEBUG, "debug")                                                                                \
   V(DIAGNOSTICCHANNEL, "diagnosticChannel")                                                        \
@@ -60,11 +62,13 @@ namespace {
   V(LEVEL, "level")                                                                                \
   V(LOADSHED, "loadShed")                                                                          \
   V(LOG, "log")                                                                                    \
+  V(LINKS, "links")                                                                                \
   V(MAILFROM, "mailFrom")                                                                          \
   V(MESSAGE, "message")                                                                            \
   V(METHOD, "method")                                                                              \
   V(NAME, "name")                                                                                  \
   V(OK, "ok")                                                                                      \
+  V(ONHIBERNATE, "onHibernate")                                                                    \
   V(ONSET, "onset")                                                                                \
   V(OUTCOME, "outcome")                                                                            \
   V(PREVIEW, "preview")                                                                            \
@@ -72,6 +76,7 @@ namespace {
   V(QUEUENAME, "queueName")                                                                        \
   V(RAWSIZE, "rawSize")                                                                            \
   V(RCPTTO, "rcptTo")                                                                              \
+  V(REASON, "reason")                                                                              \
   V(RESPONSESTREAMDISCONNECTED, "responseStreamDisconnected")                                      \
   V(RETURN, "return")                                                                              \
   V(SCHEDULED, "scheduled")                                                                        \
@@ -87,6 +92,7 @@ namespace {
   V(TRACEFLAGS, "traceFlags")                                                                      \
   V(SPANOPEN, "spanOpen")                                                                          \
   V(SPANUPDATE, "spanUpdate")                                                                      \
+  V(SPANLINKS, "spanLinks")                                                                        \
   V(STACK, "stack")                                                                                \
   V(STATUS, "status")                                                                              \
   V(STATUSCODE, "statusCode")                                                                      \
@@ -162,6 +168,30 @@ jsg::JsValue ToJs(jsg::Lock& js, const Attribute::Value& value) {
     }
     KJ_CASE_ONEOF(i, int64_t) {
       return js.bigInt(i);
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeStringArray) {
+      return js.arr(arr.asPtr(), [](jsg::Lock& js, const auto& str) -> jsg::JsValue {
+        KJ_IF_SOME(value, str) {
+          return js.str(value);
+        }
+        return js.null();
+      });
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeBoolArray) {
+      return js.arr(arr.asPtr(), [](jsg::Lock& js, const auto& b) -> jsg::JsValue {
+        KJ_IF_SOME(value, b) {
+          return js.boolean(value);
+        }
+        return js.null();
+      });
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeDoubleArray) {
+      return js.arr(arr.asPtr(), [](jsg::Lock& js, const auto& d) -> jsg::JsValue {
+        KJ_IF_SOME(value, d) {
+          return js.num(value);
+        }
+        return js.null();
+      });
     }
   }
   KJ_UNREACHABLE;
@@ -249,6 +279,13 @@ jsg::JsValue ToJs(jsg::Lock& js, const AlarmEventInfo& info, StringCache& cache)
   } else {
     obj.set(js, SCHEDULEDTIME_STR, js.date(info.scheduledTime));
   }
+  return obj;
+}
+
+jsg::JsValue ToJs(jsg::Lock& js, const OnHibernateEventInfo& info, StringCache& cache) {
+  auto obj = js.obj();
+  obj.set(js, TYPE_STR, cache.get(js, ONHIBERNATE_STR));
+  obj.set(js, REASON_STR, cache.get(js, kj::str(info.reason)));
   return obj;
 }
 
@@ -412,6 +449,9 @@ jsg::JsValue ToJs(jsg::Lock& js, const Onset& onset, StringCache& cache) {
     KJ_CASE_ONEOF(alarm, AlarmEventInfo) {
       obj.set(js, INFO_STR, ToJs(js, alarm, cache));
     }
+    KJ_CASE_ONEOF(onHibernate, OnHibernateEventInfo) {
+      obj.set(js, INFO_STR, ToJs(js, onHibernate, cache));
+    }
     KJ_CASE_ONEOF(queue, QueueEventInfo) {
       obj.set(js, INFO_STR, ToJs(js, queue, cache));
     }
@@ -519,6 +559,30 @@ jsg::JsValue ToJs(jsg::Lock& js, const SpanUpdate& spanUpdate, StringCache& cach
     }
   }
   obj.set(js, INFO_STR, kj::mv(info));
+  return obj;
+}
+
+jsg::JsValue ToJs(jsg::Lock& js, const SpanLinks& links, StringCache& cache) {
+  auto obj = js.obj();
+  obj.set(js, TYPE_STR, cache.get(js, SPANLINKS_STR));
+  obj.set(js, LINKS_STR,
+      js.arr(links.links.asPtr(), [&cache](jsg::Lock& js, const SpanLink& link) -> jsg::JsValue {
+    auto value = js.obj();
+    auto context = js.obj();
+    context.set(js, TRACEID_STR, js.str(link.context.getTraceId().toW3C()));
+    KJ_IF_SOME(spanId, link.context.getSpanId()) {
+      context.set(js, SPANID_STR, js.str(spanId.toGoString()));
+    }
+    KJ_IF_SOME(flags, link.context.getTraceFlags()) {
+      context.set(js, TRACEFLAGS_STR, js.num(flags));
+    }
+    value.set(js, CONTEXT_STR, kj::mv(context));
+    value.set(js, ATTRIBUTES_STR,
+        js.arr(link.attributes.asPtr(),
+            [&cache](jsg::Lock& js, const Attribute& attr) { return ToJs(js, attr, cache); }));
+    value.set(js, DROPPEDATTRIBUTESCOUNT_STR, js.num(link.droppedAttributesCount));
+    return value;
+  }));
   return obj;
 }
 
@@ -648,8 +712,8 @@ jsg::JsValue ToJs(jsg::Lock& js, const TailEvent& event, StringCache& cache) {
   obj.set(js, SEQUENCE_STR, js.num(event.sequence));
 
   KJ_SWITCH_ONEOF(event.event) {
-    KJ_CASE_ONEOF(onset, Onset) {
-      obj.set(js, EVENT_STR, ToJs(js, onset, cache));
+    KJ_CASE_ONEOF(onset, kj::Own<Onset>) {
+      obj.set(js, EVENT_STR, ToJs(js, *onset, cache));
     }
     KJ_CASE_ONEOF(outcome, Outcome) {
       obj.set(js, EVENT_STR, ToJs(js, outcome, cache));
@@ -662,6 +726,9 @@ jsg::JsValue ToJs(jsg::Lock& js, const TailEvent& event, StringCache& cache) {
     }
     KJ_CASE_ONEOF(spanUpdate, SpanUpdate) {
       obj.set(js, EVENT_STR, ToJs(js, spanUpdate, cache));
+    }
+    KJ_CASE_ONEOF(links, SpanLinks) {
+      obj.set(js, EVENT_STR, ToJs(js, links, cache));
     }
     KJ_CASE_ONEOF(de, DiagnosticChannelEvent) {
       obj.set(js, EVENT_STR, ToJs(js, de, cache));
@@ -689,7 +756,7 @@ jsg::JsValue ToJs(jsg::Lock& js, const TailEvent& event, StringCache& cache) {
 // Returns the name of the handler function for this type of event.
 kj::Maybe<kj::StringPtr> getHandlerName(const TailEvent& event) {
   KJ_SWITCH_ONEOF(event.event) {
-    KJ_CASE_ONEOF(_, Onset) {
+    KJ_CASE_ONEOF(_, kj::Own<Onset>) {
       KJ_FAIL_ASSERT("Onset event should only be provided to tailStream(), not returned handler");
       // return ONSET_STR;
     }
@@ -704,6 +771,9 @@ kj::Maybe<kj::StringPtr> getHandlerName(const TailEvent& event) {
     }
     KJ_CASE_ONEOF(_, SpanUpdate) {
       return SPANUPDATE_STR;
+    }
+    KJ_CASE_ONEOF(_, SpanLinks) {
+      return SPANLINKS_STR;
     }
     KJ_CASE_ONEOF(_, DiagnosticChannelEvent) {
       return DIAGNOSTICCHANNEL_STR;
@@ -767,8 +837,9 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
 
     auto ownReportContext = capnp::CallContextHook::from(reportContext).addRef();
     // We need to be able to access the results builder from both the promise below and its
-    // exception handler.
-    auto sharedResults = kj::rc<SharedResults>(reportContext.initResults());
+    // exception handler. The results message lives until the handler finishes, so size it to
+    // fit rather than taking the default 8 KiB first segment.
+    auto sharedResults = kj::rc<SharedResults>(reportContext.initResults(capnp::MessageSize{4, 0}));
 
     auto promise =
         ioContext.run([self = addRefToThis(), sharedResults = sharedResults.addRef(), reportContext,
@@ -808,8 +879,11 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
     });
 
     auto paf = kj::newPromiseAndFulfiller<void>();
-    promise = promise.then([&fulfiller = *paf.fulfiller]() { fulfiller.fulfill(); },
-        [self = addRefToThis(), &fulfiller = *paf.fulfiller,
+    // Shared by both continuations and the cancellation check below.
+    auto fulfiller = kj::refcountedWrapper(kj::mv(paf.fulfiller));
+    promise = promise.then(
+        [fulfiller = kj::addRef(*fulfiller)]() mutable { fulfiller->getWrapped().fulfill(); },
+        [self = addRefToThis(), fulfiller = kj::addRef(*fulfiller),
             ownReportContext = kj::mv(ownReportContext),
             results = kj::mv(sharedResults)](kj::Exception&& e) mutable {
       // This is the top level exception catcher for tail events being delivered. We do not want to
@@ -824,19 +898,19 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
         }
       }
       // We still fulfill this fulfiller to disarm the cancellation check below
-      fulfiller.fulfill();
+      fulfiller->getWrapped().fulfill();
       results->setStop(true);
       self->doneReceiving = true;
       self->doneFulfiller->reject(kj::mv(e));
     });
-    promise = promise.attach(kj::defer([fulfiller = kj::mv(paf.fulfiller)]() mutable {
-      if (fulfiller->isWaiting()) {
+    promise = promise.attach(kj::defer([fulfiller = kj::mv(fulfiller)]() mutable {
+      if (fulfiller->getWrapped().isWaiting()) {
         // The promise above was canceled before completing, which happens when the destination
         // IoContext is destroyed (e.g. the tail worker's isolate was evicted/terminated) while
         // we're still delivering tail events. This is a benign disconnection race, so reject with
         // a DISCONNECTED exception to keep it out of Sentry (see isInterestingException()) rather
         // than treating it as an internal failure.
-        fulfiller->reject(JSG_KJ_EXCEPTION(DISCONNECTED, Error,
+        fulfiller->getWrapped().reject(JSG_KJ_EXCEPTION(DISCONNECTED, Error,
             "The destination execution context for this tail session was canceled while the "
             "call was still running."));
       }
@@ -864,8 +938,8 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
       kj::Array<TailEvent> events,
       kj::Rc<SharedResults> results) {
     // There should be only a single onset event in this batch.
-    KJ_ASSERT(
-        events.size() == 1 && events[0].event.is<Onset>(), "Expected only a single onset event");
+    KJ_ASSERT(events.size() == 1 && events[0].event.is<kj::Own<Onset>>(),
+        "Expected only a single onset event");
     auto& event = events[0];
 
     auto handler =
@@ -893,9 +967,8 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
     // Invoke the tailStream handler function.
     v8::Local<v8::Function> fn = maybeFn.As<v8::Function>();
     kj::Maybe<v8::Local<v8::Object>> maybeCtx;
-    KJ_IF_SOME(hCtx, handler->getCtx()) {
-      maybeCtx = v8::Local<v8::Object>(
-          lock.getWorker().getIsolate().getApi().wrapExecutionContext(js, kj::mv(hCtx)));
+    KJ_IF_SOME(hCtx, handler->ctx) {
+      maybeCtx = v8::Local<v8::Object>(hCtx.getHandle(js));
     }
     v8::LocalVector<v8::Value> handlerArgs(js.v8Isolate, maybeCtx != kj::none ? 3 : 2);
     handlerArgs[0] = ToJs(js, event, stringCache);
@@ -1087,6 +1160,15 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
 };
 }  // namespace
 
+kj::Own<TailStreamCustomEvent> TailStreamCustomEvent::fromRpc(
+    rpc::EventDispatcher::TailStreamSessionParams::Reader params) {
+  kj::Maybe<rpc::TraceCompletion::Client> completion;
+  if (params.hasCompletion()) {
+    completion = params.getCompletion();
+  }
+  return kj::heap<TailStreamCustomEvent>(kj::mv(completion));
+}
+
 EventInfo TailStreamCustomEvent::getEventInfo() const {
   return TraceEventInfo(kj::Array<TraceEventInfo::TraceItem>(nullptr));
 }
@@ -1106,6 +1188,12 @@ kj::Promise<WorkerInterface::CustomEvent::Result> TailStreamCustomEvent::run(
       kj::mv(versionInfo), kj::mv(props), kj::mv(doneFulfiller), isDynamicDispatch));
 
   donePromise = donePromise.attach(ioContext.registerPendingEvent());
+
+  // The request is kept until it has drained (below): until its background work finishes, times
+  // out, or aborts. The completion goes with it.
+  KJ_IF_SOME(c, kj::mv(completion)) {
+    incomingRequest = kj::mv(incomingRequest).attach(kj::mv(c));
+  }
 
   KJ_DEFER({
     // waitUntil() should allow extending execution on the server side even when the client
@@ -1144,7 +1232,10 @@ kj::Promise<WorkerInterface::CustomEvent::Result> TailStreamCustomEvent::sendRpc
     }
   });
 
-  auto req = dispatcher.tailStreamSessionRequest(capnp::MessageSize{0, 0});
+  auto req = dispatcher.tailStreamSessionRequest(capnp::MessageSize{4, 1});
+  KJ_IF_SOME(c, kj::mv(completion)) {
+    req.setCompletion(kj::mv(c));
+  }
   auto sent = req.send();
 
   rpc::TailStreamTarget::Client cap = sent.getTopLevel();
@@ -1181,9 +1272,59 @@ kj::Promise<WorkerInterface::CustomEvent::Result> TailStreamCustomEvent::sendRpc
   }
 }
 
-TailStreamWriter::TailStreamWriter(Pending pending, kj::TaskSet& waitUntilTasks)
+TailStreamWriter::TailStreamWriter(
+    Pending pending, kj::TaskSet& waitUntilTasks, kj::Maybe<kj::Rc<TailStreamBudget>> budget)
     : inner(kj::mv(pending)),
-      waitUntilTasks(waitUntilTasks) {}
+      waitUntilTasks(waitUntilTasks),
+      budget(kj::mv(budget)) {}
+
+TailStreamWriter::Active::~Active() noexcept(false) {
+  stop();
+}
+
+bool TailStreamWriter::Active::tryHold(size_t bytes) {
+  if (queuedBytes + sentBytes + bytes > MAX_SESSION_BYTES) {
+    return false;
+  }
+  KJ_IF_SOME(b, budget) {
+    if (!b->tryReserve(bytes)) {
+      return false;
+    }
+  }
+  queuedBytes += bytes;
+  return true;
+}
+
+void TailStreamWriter::Active::hold(size_t bytes) {
+  KJ_IF_SOME(b, budget) {
+    b->reserve(bytes);
+  }
+  queuedBytes += bytes;
+}
+
+void TailStreamWriter::Active::markSent(size_t bytes) {
+  KJ_ASSERT(bytes <= queuedBytes);
+  queuedBytes -= bytes;
+  sentBytes += bytes;
+}
+
+void TailStreamWriter::Active::releaseSent(size_t bytes) {
+  KJ_ASSERT(bytes <= sentBytes);
+  sentBytes -= bytes;
+  KJ_IF_SOME(b, budget) {
+    b->release(bytes);
+  }
+}
+
+void TailStreamWriter::Active::stop() {
+  queue.clear();
+  capability = kj::none;
+  KJ_IF_SOME(b, budget) {
+    b->release(queuedBytes + sentBytes);
+  }
+  queuedBytes = 0;
+  sentBytes = 0;
+}
 
 bool TailStreamWriter::reportImpl(TailEvent&& event, size_t sizeHint) {
   // In reportImpl, our inner state must be active.
@@ -1209,11 +1350,23 @@ bool TailStreamWriter::reportImpl(TailEvent&& event, size_t sizeHint) {
 
   // We do not expect any events after the outcome.
   bool isClosing = event.event.is<Outcome>();
+  // The onset, return and outcome events are each provided once and are never dropped.
+  bool isRequired =
+      event.event.is<kj::Own<Onset>>() || event.event.is<Outcome>() || event.event.is<Return>();
+  size_t bytes = queuedEventSize(sizeHint);
   // Deliver the event to the queue and make sure we are processing.
   for (auto& active: actives) {
-    // Only queue the event if we don't have an excessive queue size yet. Return and Outcome
-    // events are only provided once and thus won't be dropped.
-    if (active->queueSize < maxQueueSize || event.event.is<Outcome>() || event.event.is<Return>()) {
+    bool held = true;
+    if (isRequired) {
+      active->hold(bytes);
+    } else {
+      held = active->tryHold(bytes);
+    }
+    if (held) {
+      if (event.event.is<kj::Own<Onset>>()) {  // NOLINT(workerd-use-after-move)
+        active->onsetBytes = bytes;
+      }
+
       // When we get to the outcome, no more events will be dropped. Inject an internal diagnostics
       // event indicating how many events were dropped if applicable.
       //
@@ -1224,6 +1377,7 @@ bool TailStreamWriter::reportImpl(TailEvent&& event, size_t sizeHint) {
         StreamDiagnosticsEvent diag(active->droppedEvents);
         TailEvent diagTailEvent(SpanContext::clone(event.spanContext), event.invocationId,
             event.timestamp, event.sequence, kj::mv(diag));
+        active->hold(queuedEventSize(0));
         active->queue.push(kj::mv(diagTailEvent));
         // Increment the outcome sequence number to keep things consistent.
         event.sequence++;
@@ -1236,10 +1390,6 @@ bool TailStreamWriter::reportImpl(TailEvent&& event, size_t sizeHint) {
       } else {
         active->queue.push(event.clone());
       }
-      // Adjust estimated queue size based on size hint and an arbitrary amount for serialization
-      // overhead. As long as this estimate is reasonably accurate, we won't need to check the
-      // size again when serializing the message.
-      active->queueSize += tailSerializationOverhead + sizeHint;
     } else {
       active->droppedEvents++;
     }
@@ -1251,6 +1401,18 @@ bool TailStreamWriter::reportImpl(TailEvent&& event, size_t sizeHint) {
 
   return isClosing;
 }
+
+namespace {
+// Sizes a report() request for events whose estimated size is `bytes`, so that it doesn't take
+// the default 8 KiB first segment. The request is held until the tail worker returns.
+capnp::MessageSize reportSizeHint(size_t bytes) {
+  return {
+    .wordCount = capnp::sizeInWords<rpc::TailStreamTarget::TailStreamParams>() +
+        (bytes + sizeof(capnp::word) - 1) / sizeof(capnp::word),
+    .capCount = 0,
+  };
+}
+}  // namespace
 
 // Delivers the queued tail events to a streaming tail worker.
 //
@@ -1272,19 +1434,22 @@ kj::Promise<void> TailStreamWriter::pump(kj::Own<Active> current) {
       // events should be made for this stream.
       current->onsetSeen = true;
       auto onsetEvent = KJ_ASSERT_NONNULL(current->queue.pop());
-      auto builder = KJ_ASSERT_NONNULL(current->capability).reportRequest();
+      auto builder =
+          KJ_ASSERT_NONNULL(current->capability).reportRequest(reportSizeHint(current->onsetBytes));
       auto eventsBuilder = builder.initEvents(1);
       // When sending the onset event to the tail worker, the receiving end
       // requires that the onset event be delivered separately, without any
       // other events in the bundle. So here we'll separate it out and deliver
       // just the one event...
       onsetEvent.copyTo(eventsBuilder[0]);
+      auto onsetBytes = current->onsetBytes;
+      current->markSent(onsetBytes);
       auto result = co_await builder.send();
+      current->releaseSent(onsetBytes);
       if (result.getStop()) {
         // If our call to send returns a stop signal, then we'll clear
         // the capability and be done.
-        current->queue.clear();
-        current->capability = kj::none;
+        current->stop();
         co_return;
       }
     }
@@ -1292,15 +1457,19 @@ kj::Promise<void> TailStreamWriter::pump(kj::Own<Active> current) {
     // If we got this far then we have a handler for all of our events.
     // Deliver remaining streaming tail events in batches if possible.
     while (!current->queue.empty()) {
-      auto builder = KJ_ASSERT_NONNULL(current->capability).reportRequest();
+      auto builder = KJ_ASSERT_NONNULL(current->capability)
+                         .reportRequest(reportSizeHint(current->queuedBytes));
       auto eventsBuilder = builder.initEvents(current->queue.size());
       size_t n = 0;
 
-      // We're synchronously draining the queue – reset its size.
-      current->queueSize = 0;
+      // We're synchronously draining the queue. The batch holds its memory until it is
+      // acknowledged.
+      auto batchBytes = current->queuedBytes;
+      current->markSent(batchBytes);
       current->queue.drainTo([&](TailEvent&& event) { event.copyTo(eventsBuilder[n++]); });
 
       auto result = co_await builder.send();
+      current->releaseSent(batchBytes);
 
       // Note that although we cleared the current.queue above, it is
       // possible/likely that additional events were added to the queue
@@ -1312,8 +1481,7 @@ kj::Promise<void> TailStreamWriter::pump(kj::Own<Active> current) {
       // been added to the queue or exit this loop if there are no additional
       // events waiting to be sent.
       if (result.getStop()) {
-        current->queue.clear();
-        current->capability = kj::none;
+        current->stop();
         co_return;
       }
     }
@@ -1321,8 +1489,7 @@ kj::Promise<void> TailStreamWriter::pump(kj::Own<Active> current) {
     // If any RPC throws an exception, we should treat it as a stop signal, as this suggests
     // the connection to the STW itself has been lost. (An excpetion thrown within the STW
     // itself would have resulted in a `stop` return value instead of an exception over RPC.)
-    current->queue.clear();
-    current->capability = kj::none;
+    current->stop();
     throw;
   }
 }
@@ -1330,12 +1497,14 @@ kj::Promise<void> TailStreamWriter::pump(kj::Own<Active> current) {
 // If we are using streaming tail workers, initialize the mechanism that will deliver events
 // to that collection of tail workers.
 kj::Maybe<kj::Own<TailStreamWriter>> initializeTailStreamWriter(
-    kj::Array<kj::Own<WorkerInterface>> streamingTailWorkers, kj::TaskSet& waitUntilTasks) {
+    kj::Array<kj::Own<WorkerInterface>> streamingTailWorkers,
+    kj::TaskSet& waitUntilTasks,
+    kj::Maybe<kj::Rc<TailStreamBudget>> budget) {
   if (streamingTailWorkers.size() == 0) {
     return kj::none;
   }
 
-  return kj::heap<TailStreamWriter>(kj::mv(streamingTailWorkers), waitUntilTasks);
+  return kj::heap<TailStreamWriter>(kj::mv(streamingTailWorkers), waitUntilTasks, kj::mv(budget));
 }
 
 void TailStreamWriter::report(const InvocationSpanContext& context,
@@ -1355,7 +1524,7 @@ void TailStreamWriter::report(const InvocationSpanContext& context,
     return;
   }
   // The onset event must be first and must only happen once.
-  if (event.is<Onset>()) {
+  if (event.is<kj::Own<Onset>>()) {
     KJ_ASSERT(!onsetSeen, "Tail stream onset already provided");
     onsetSeen = true;
   } else {
@@ -1386,7 +1555,8 @@ void TailStreamWriter::report(const InvocationSpanContext& context,
       inner = kj::Vector<kj::Own<Active>>( KJ_MAP(wi, pending) {
         auto customEvent = kj::heap<TailStreamCustomEvent>();
         auto result = customEvent->getCap();
-        auto active = kj::refcounted<Active>(kj::mv(result));
+        auto active = kj::refcounted<Active>(
+            kj::mv(result), budget.map([](kj::Rc<TailStreamBudget>& b) { return b.addRef(); }));
 
         // Attach the workerInterface and customEvent to the waitUntil tasks so that they stay alive
         // until tail worker operations including JS execution are complete, including returning the

@@ -42,12 +42,18 @@ The new module registry was designed to address several limitations of the legac
    worker bundle ESM modules at startup.
 
 4. **Cross-isolate compile cache.** ESM modules cache their V8 compiled bytecode
-   in a `kj::MutexGuarded` field on the `Module` object itself. When a second
-   isolate imports the same module, the cached bytecode is consumed, skipping
-   recompilation. If the embedder gives isolates a code cache store
-   (`jsg::CodeCacheStore`, see `jsg/code-cache.h`), bundle modules use the
-   store instead, which both registries share; see
-   [Code cache store](#code-cache-store).
+   in a `kj::MutexGuarded` field on the `Module` object itself. The second
+   isolate to compile a module generates the bytecode, and later isolates
+   consume it, skipping recompilation. The first isolate does not serialize, so
+   a module compiled by only one isolate never pays for it. If the embedder
+   gives isolates a code cache store
+   (`jsg::CodeCacheStore`, see `jsg/code-cache.h`), bundle, builtin and fallback
+   modules use the store when a cache key is available. Both registries share
+   the store. Embedded builtin bytecode takes precedence. Otherwise, compilation
+   uses the per-module slot if the store or cache key is unavailable; see
+   [Code cache store](#code-cache-store). Bundle ES modules in an isolate with
+   compile hint collection enabled bypass bytecode caches; see
+   [Compile hint production](#compile-hint-production).
 
 5. **Separation of definition from instantiation.** `Module` objects are
    isolate-independent definitions. `IsolateModuleRegistry` holds the per-isolate
@@ -133,13 +139,13 @@ map to multiple rows, so a unique URL index would collide.
 
 ### `Module::Flags` bitmask
 
-| Flag   | Bit  | Meaning                                                            |
-| ------ | ---- | ------------------------------------------------------------------ |
-| `NONE` | 0x00 | No flags                                                           |
-| `MAIN` | 0x01 | `import.meta.main = true` (worker entrypoint)                      |
-| `ESM`  | 0x02 | ECMAScript module (vs synthetic)                                   |
-| `EVAL` | 0x04 | Requires evaluation outside IoContext (deferred to `EvalCallback`) |
-| `WASM` | 0x08 | WebAssembly module                                                 |
+| Flag                    | Bit  | Meaning                                                            |
+| ----------------------- | ---- | ------------------------------------------------------------------ |
+| `NONE`                  | 0x00 | No flags                                                           |
+| `MAIN`                  | 0x01 | `import.meta.main = true` (worker entrypoint)                      |
+| `ESM`                   | 0x02 | ECMAScript module (vs synthetic)                                   |
+| `EVAL`                  | 0x04 | Requires evaluation outside IoContext (deferred to `EvalCallback`) |
+| `WASM`                  | 0x08 | WebAssembly module                                                 |
 
 ### `Module::ContentType` enum
 
@@ -163,19 +169,57 @@ module construction time.
 
 ```
 EsModule extends Module {
-  source:        kj::OneOf<kj::ArrayPtr<const char>, kj::Arc<OwnedAscii>> // UTF-8
+  source:        UnencodedSource                               // UTF-8 or pre-encoded static source
   encodedSource: kj::Lazy<EncodedSource>                         // V8-compatible encoding (shared)
-  codeCacheKey:  Maybe<CodeCacheKey>                             // Key in the code cache store
-  cachedData:    MutexGuarded<Maybe<Own<CachedData>>>            // Cross-isolate compile cache
+  codeCacheKey:  Maybe<CodeCacheKey>                             // Worker bundle key
+  builtinCodeCacheKey: Lazy<CodeCacheKey>                        // Encoded builtin/fallback key
+  staticCompileCache: ArrayPtr<const byte>                      // Embedded builtin bytecode
+  compileHints: Array<int>                                     // Owned bundle function positions
+  sharedCompileCache: SharedModuleCompilationCache             // Cross-isolate fallback cache
 }
 ```
 
-- `getDescriptor()`: Encodes the source (see below), then compiles it via
-  `v8::ScriptCompiler::CompileModule`. A module with a `codeCacheKey`, in an
-  isolate with a code cache store, compiles through the store (see
-  [Code cache store](#code-cache-store)). Otherwise it checks the `cachedData`
-  shared cache first (shared lock for reading, exclusive lock for writing). On
-  cache miss, generates and stores bytecode after compilation.
+- `getDescriptor()`: Encodes the source (see below), constructs the origin, and
+  delegates to `jsg::compileModule` in `compilation.c++`. Both registries use this
+  compilation boundary. It handles hint production, embedded bytecode, the
+  process-wide store and the definition-local fallback slot; the registry does
+  not select or deserialize caches itself.
+
+#### Compile hint production
+
+`IsolateBase::enableCompileHints()` enables collection before a Worker's modules
+are compiled. Both registries pass each bundle ES module's original name to the
+common compilation boundary, which selects V8's `kProduceCompileHints` and records
+successful compilations in the isolate's `IsolateCompileHints` session. Producing
+hints bypasses embedded bytecode, the process-wide store, compile hints to consume,
+and the definition-local shared cache. Builtins, fallback modules, and synthetic
+modules do not participate.
+
+`jsg::getProducedCompileHints(js)` snapshots the session. It returns one entry per
+compiled bundle ES module name, merging and deduplicating positions across
+query/fragment instances. Names preserve the spelling supplied to the bundle
+builder, including dot segments. The shared registry does not retain hint state
+or production policy between isolates. An enabled isolate hosts one Worker bundle.
+Positions accumulate as functions compile during evaluation and subsequent
+requests; taking a snapshot does not end collection. The session retains module
+handles and releases them under the isolate lock before disposal.
+
+#### Compile hint consumption
+
+Bundle ES modules retain their supplied `WorkerSource::EsModule::compileHints`
+in the shared definition. The bundle builder copies the function positions before
+the source bundle is released, so they remain valid through lazy resolution and
+across isolate replicas. Both registries pass hints to `jsg::compileModule`, which
+uses one sorted-position callback for V8's `kConsumeCompileHints` and reports actual
+consumption through `CompilationObserver::onCompileHintsConsumed`.
+
+Embedded bytecode takes precedence. For bundle modules with a `codeCacheKey`, an
+installed isolate code cache takes precedence on both misses and hits. Modules
+without an applicable store use the definition-local shared slot: existing bytecode
+takes precedence, while an empty slot compiles with hints and, from the second
+compile on, caches the result for subsequent isolates. Hint production bypasses
+caches and supplied hints. Missing hints preserve ordinary source compilation, and
+builtins do not consume bundle hints.
 
 #### Source Encoding (`EncodedSource`)
 
@@ -204,32 +248,54 @@ and the shared compile cache stays consistent.
 
 ```
 First isolate compiles module:
-  1. lockShared(cachedData) -> empty -> no cached data
-  2. CompileModule(source) -> v8::Module
-  3. lockExclusive(cachedData) -> still empty?
-     -> CreateCodeCache(module) -> store Own<CachedData>
+  1. lockShared(sharedCompileCache) -> empty -> no cached data
+  2. CompileModule(source, supplied hints if present) -> v8::Module
+  3. lockExclusive(sharedCompileCache) -> still empty, not yet compiled?
+     -> mark compiled, no serialization
 
 Second isolate compiles same module:
-  1. lockShared(cachedData) -> has data -> copy bytes
+  1. lockShared(sharedCompileCache) -> empty -> no cached data
+  2. CompileModule(source, supplied hints if present) -> v8::Module
+  3. lockExclusive(sharedCompileCache) -> still empty, already compiled?
+     -> CreateCodeCache(module) -> store Own<CachedData>
+
+Later isolates compile same module:
+  1. lockShared(sharedCompileCache) -> has data -> borrow bytes under lock
      -> kConsumeCodeCache -> CompileModule(source, cache)
   2. No exclusive lock needed (cache already populated)
 ```
 
+Rejected bytecode is cleared under the exclusive lock only if the slot's
+generation has not changed, preserving replacements made by another replica.
+Snapshot preparation can consume existing bytecode but never marks, generates
+or regenerates an entry.
+
 #### Code cache store
 
-The `cachedData` slot is per `Module`, so it is shared only by isolates that
+The `sharedCompileCache` slot is per `Module`, so it is shared only by isolates that
 share the registry. An embedder can instead give each isolate a process-wide
 `jsg::CodeCacheStore` (`IsolateBase::setCodeCacheStore()`), keyed by a SHA-256
-of the module's UTF-8 source and its compilation unit. The legacy registry and
-service-worker scripts use the same store, through `jsg::IsolateCodeCache`.
+of the module's source representation and its compilation unit. The legacy
+registry, service-worker scripts and CommonJS evaluation functions use the same
+store through the compilation boundary. It supplies the V8 operation as a
+synchronous callback when entering `jsg::IsolateCodeCache`; that cache invokes
+the callback on both hits and misses, selecting bytecode consumption or source
+compilation. Source
+encodings and function compilation shapes have distinct units, so identical bytes
+cannot alias different JavaScript.
 
 - A registry built with `ModuleRegistry::Builder::Options::CODE_CACHE_KEYS`
   computes each bundle module's key while it is built
   (`Builder::newCodeCacheKey()`) and lists the keys
   (`getBundleCodeCacheKeys()`). `Worker::Script` looks them all up before the
   startup CPU limit applies, so the limit does not cover hashing or lookups.
-- Builtins, and bundle modules in isolates without a store, keep using
-  `cachedData`.
+- Builtins consume embedded compile caches if supplied, including caches loaded
+  from Cap'n Proto bundles. Otherwise builtins and fallback modules compute their
+  keys automatically from the Latin-1 or UTF-16 source handed to V8, once per
+  shared module definition. Their store lookups and CommonJS hashing happen at
+  compilation time, inside the startup CPU limit when compiled during startup.
+- Modules in isolates without a store, and bundle modules without prepared keys,
+  keep using `sharedCompileCache`.
 - Caches are produced only for modules compiled while `Worker::Script` and
   `Worker` start the worker, after the top level has run. A module first
   imported during a request consumes a cache if the store has one, and is
@@ -414,12 +480,30 @@ User code: const mod = await import('./bar.js')
       bundle module.
    b. Build ResolveContext { type from referrer's module, source=DYNAMIC_IMPORT, ... }
    c. findResolved or resolveWithCaching (same as static)
-   d. Call module.evaluate(js, v8Module, observer, maybeEvaluate) -> Promise
-   e. Chain: .then(namespace -> resolve Promise with module namespace)
+   d. Reject an already-errored target with its stored exception.
+   e. When nested in module evaluation, try linking an uninstantiated target.
+      If linking fails, defer linking and evaluation to a microtask instead.
+      Graphs that link successfully still evaluate inline.
+   f. If the target is kEvaluating, resolve to its namespace without evaluating
+      it again, matching the legacy registry.
+   g. Otherwise, call module.evaluate(js, v8Module, observer, maybeEvaluate) -> Promise
+   h. Chain: .then(namespace -> resolve Promise with module namespace)
 
 6. Return Promise to V8
 
-Note: a dynamically imported module whose top-level await never settles leaves
+Nested evaluation does not drain microtasks, so deferred links run after the
+current synchronous evaluation stack unwinds. This lets a new graph link when
+it statically imports an evaluating module. Deferred work captures a persistent
+module handle, not a borrowed registry entry, and retries only once: permanent
+link errors and evaluation failures reject the import. Synchronous `require()`
+cannot wait and continues to reject such ESM cycles.
+
+An import that resolves directly to an already-evaluating target's namespace
+does not wait for its evaluation promise or reject if that evaluation later
+fails. Its continuations run after the synchronous stack unwinds, but may run
+before the target's top-level await finishes.
+
+Otherwise, a dynamically imported module whose top-level await never settles leaves
 the import() promise pending indefinitely (standard ESM semantics, subject to
 normal request hang detection). The legacy registry instead throws an eager
 "Top-level await in module is unsettled." error, a deviation tied to its
@@ -602,7 +686,7 @@ pathname is the module identifier.
 When Node.js compat is enabled (`isNodeJsCompatEnabled(js)`):
 
 - Bare specifiers like `"buffer"` are prefixed to `"node:buffer"` via `checkNodeSpecifier`.
-- `"node:process"` is redirected to either `"node-internal:public_process"` or
+- `"node:process"` is redirected to either `"node-internal:process_exports"` or
   `"node-internal:legacy_process"` based on the `enable_nodejs_process_v2` flag.
 
 ## IsolateModuleRegistry — Per-Isolate Cache
@@ -743,8 +827,8 @@ if (isolate.isUsingNewModuleRegistry()) {
 The isolate-level bit is set at isolate construction from
 `isNewModuleRegistryEnabled(flags)` (`io/features.h`), which returns false for
 Python workers regardless of the `new_module_registry` flag. All other
-flag-check sites (`worker-factory.c++` registry creation, `worker.c++` compile paths and
-the nodejs_compat_v2 process/buffer warm-up, and the api-level require paths)
+flag-check sites (`worker-factory.c++` registry creation, `worker.c++` compile paths,
+the lazy `process` and `Buffer` getters in `global-scope.c++`, and the api-level require paths)
 route through the same function, so a worker can never be split across the two
 registries. Note that `Cloudflare.compatibilityFlags.new_module_registry` as
 observed by user code still reflects the configured flag value; the function
@@ -836,13 +920,21 @@ returning a rejected promise with the cached exception.
    O(n) reverse scan is eliminated.
 
 4. **Cross-isolate caching.** ESM compile cache and Wasm compiled modules are
-   shared across isolate replicas, reducing startup time for subsequent replicas.
-   With a code cache store, bundle module caches are shared across registries.
+   shared across isolate replicas, reducing startup time for later replicas.
+   With a code cache store, bundle, builtin and fallback module caches are shared
+   across registries. Builtin bundles consume embedded build-time caches first.
+   Runtime cache production is deferred until startup evaluation completes;
+   modules first compiled during a request can consume entries but do not produce
+   them. CommonJS evaluation functions use the same store, with distinct keys for
+   their compilation shape. Bundle ES modules compiled in a hint-producing
+   isolate bypass all ESM caches.
 
-5. **Compile cache is transparent.** V8 bytecode caching is handled entirely
-   within `EsModule::getDescriptor()`. Callers never see compile cache details,
-   except that an embedder with a code cache store builds the registry with
-   `CODE_CACHE_KEYS`.
+5. **Compile cache is transparent.** `EsModule::getDescriptor()` delegates
+   V8 bytecode caching to the common `jsg::compileModule` compilation layer.
+   Callers never see compile cache details, except that an embedder with a code
+   cache store builds the registry with `CODE_CACHE_KEYS` for Worker bundle
+   modules. Builtin and fallback module keys are computed automatically from
+   their encoded source.
 
 6. **Evaluation callbacks are idempotent.** Synthetic module `EvaluateCallback`
    functions can be called multiple times from multiple isolates. They create

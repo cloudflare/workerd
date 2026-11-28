@@ -64,11 +64,19 @@ class HkdfKey final: public CryptoKey::Impl {
         DOMOperationError, "HKDF deriveBits failed.");
   }
 
+  bool supportsExport() const override {
+    return false;
+  }
+
   kj::StringPtr getAlgorithmName() const override {
     return "HKDF";
   }
   CryptoKey::AlgorithmVariant getAlgorithm(jsg::Lock& js) const override {
     return keyAlgorithm;
+  }
+
+  size_t getSymmetricKeySize() const override {
+    return keyData.size();
   }
 
   bool equals(const CryptoKey::Impl& other) const override final {

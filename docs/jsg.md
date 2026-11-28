@@ -803,11 +803,6 @@ public:
 };
 ```
 
-### Symbols with `jsg::Name`
-
-`jsg::Name` wraps values that can be used as property names in JavaScript (strings and
-symbols). It is used when an API needs to accept either and treat them the same.
-
 ### Reference Types (`jsg::V8Ref<T>`, `jsg::Value`, `jsg::Ref<T>`)
 
 #### `jsg::V8Ref<T>` (and `jsg::Value`, and `jsg::HashableV8Ref<T>`)
@@ -1310,6 +1305,38 @@ JSG_DECLARE_ISOLATE_TYPE(JsgServeIsolate,
 Each `EW_*_ISOLATE_TYPES` macro is defined in its respective header file as a shortcut.
 `JSG_DECLARE_ISOLATE_TYPE` should only be defined once in your application.
 
+### Splitting an isolate type across translation units
+
+Most of an isolate type's code is its resource types' template builders: the code that binds each
+type's methods, properties and nested types to JavaScript. With `JSG_DECLARE_ISOLATE_TYPE`, all of
+it is compiled, and optimized at link time, as part of the translation unit that creates the
+isolate. An application with many types can spread that code over several translation units
+instead, which compile, and are optimized at link time, in parallel.
+
+Declare the isolate type with `JSG_DECLARE_SPLIT_ISOLATE_TYPE`, giving the number of shards, in a
+header that each of those translation units includes. Each translation unit defines one shard with
+`JSG_DEFINE_ISOLATE_TEMPLATE_SHARD`:
+
+```cpp
+// my-isolate.h
+JSG_DECLARE_SPLIT_ISOLATE_TYPE(MyIsolate, 2, MyGlobalObject, api::Foo, api::Bar, ...);
+
+// my-isolate-templates-0.c++
+JSG_DEFINE_ISOLATE_TEMPLATE_SHARD(MyIsolate, 0);
+
+// my-isolate-templates-1.c++
+JSG_DEFINE_ISOLATE_TEMPLATE_SHARD(MyIsolate, 1);
+```
+
+Shard `i` of `N` compiles the builders of the resource types at positions `i`, `i + N`, `i + 2N`,
+... of the declaration, so the shards together cover every type, including ones added later. A
+shard also compiles the builders of the context templates of its types that inherit
+`jsg::ContextGlobal`, and of their superclasses. The isolate type registers every shard's builders
+when the first isolate of the type is created, so leaving a shard out fails to link.
+
+Define the shards in translation units that don't create isolates of the type: one that does
+compiles every shard whose definition it can see.
+
 ---
 
 ## 7. Memory Management
@@ -1656,6 +1683,210 @@ private:
 - Tag enum values must never change once data has been serialized
 - `deserialize()` receives the tag so it can handle multiple versions
 
+### Running No JavaScript While Reading
+
+`deserialize()` runs while V8 reads the value, and no JavaScript may run then.
+
+`deserialize()` may read raw data and nested values, check their types, create
+objects, define properties on them, and unwrap a `JSG_STRUCT`, which reads only
+own properties during a read.
+
+It must not get a property that may be inherited, assign one, convert an object
+to a primitive or JSON, call a function, or serialize a value. Nor may it call
+C++ that does any of these, such as `jsg::Lock::exceptionToKj()` on a value it
+read. Such work goes in a callback given to `deserializer.afterRead()`:
+
+```cpp
+static jsg::Ref<MyType> deserialize(
+    jsg::Lock& js, SerializationTag tag, jsg::Deserializer& deserializer) {
+  auto reason = deserializer.readValue(js);
+  auto result = js.alloc<MyType>();
+  deserializer.afterRead(
+      [result = result.addRef(), reason = jsg::JsRef(js, reason)](jsg::Lock& js) {
+    // May run JavaScript: reads properties of `reason`.
+    result->setReason(js, reason.getHandle(js));
+  });
+  return result;
+}
+```
+
+The callbacks run once the top-level `readValue()` has read the whole value
+and initialized the instances of classes implemented in JavaScript that it
+holds. JavaScript is allowed when they run. A callback must not call
+`afterRead()`; the top-level `readValue()` fails if one does.
+
+They run in the order they were given. So when a type gives its callback after
+reading its nested values, the callbacks of the objects in those values run
+first. Even so, JavaScript that an earlier callback runs can reach any object
+in the value, including one whose own callback has not run yet. So the object
+that `deserialize()` returns must be in a consistent state from the start.
+
+If a callback throws, the read fails and the remaining callbacks are not
+called. If the read itself fails, none is called. Where the caller has
+disallowed JavaScript execution, the read throws `DataCloneError`. A Rust
+deserializer calls the callbacks at the same point, through the
+`AfterReadCallbacks` that `readApiObject()` takes.
+
+If a `deserialize()` tries to run JavaScript anyway, the read fails with
+`DataCloneError`, and the attempt is logged. That check is a safety net, not
+permission to look up properties during a read: a `deserialize()` still reads
+only own properties, and leaves anything that may run JavaScript to
+`afterRead()`.
+
+### Classes Implemented in JavaScript
+
+Classes that the runtime implements in JavaScript, in the per-isolate bootstrap
+(`src/per_isolate/`), have no C++ type to declare `JSG_SERIALIZABLE`. They take
+part through a protocol modelled on Node.js's js_transferable, which
+`src/per_isolate/serialization.ts` sets up:
+
+- `markUncloneable(instance)`: serializing the instance throws `DataCloneError`
+  (unless the `ExternalHandler`, such as RPC's, serializes it as an external).
+- `makeCloneable(ctor, 'module:Export', clone, deserialize)` once per class
+  returns the class's `Cloneable`, and `markCloneable(instance, cloneable)` in
+  the constructor marks each instance with it. The instance is written as
+  `SERIALIZATION_TAG_JS_SERIALIZABLE` and its `deserializeInfo`
+  (`'module:Export'`), and `clone(instance)`'s data follows the top-level
+  value.
+- `getOwnDataProperty(data, key)` reads a property of the data that
+  `deserialize()` is given, without reading its prototype chain.
+
+Neither mark has any effect on an instance of a built-in that V8 serializes
+itself, such as a `Map`, even of a subclass, so `makeCloneable()` rejects a
+class that inherits from one. It also rejects a class that inherits from
+`Error`: the deserializer makes an ordinary object, never an error.
+
+For example, a bootstrap module `example/range` that defines a cloneable
+`Range`:
+
+```ts
+'use strict';
+
+import type { SerializationHelpers } from '../serialization';
+
+const { NumberIsFinite, TypeError } = primordials;
+const { getPrivateSymbol } = utils;
+const { getOwnDataProperty, makeCloneable, markCloneable } = require(
+  'serialization'
+) as SerializationHelpers;
+
+// The state lives under V8-private properties, not #private fields: the
+// deserializer makes instances without calling the constructor, and an
+// instance made that way has no #private fields.
+const kStart = getPrivateSymbol('example:Range:start');
+const kEnd = getPrivateSymbol('example:Range:end');
+
+type Slots = Record<symbol, unknown>;
+
+function isBound(value: unknown): value is number {
+  return typeof value === 'number' && NumberIsFinite(value);
+}
+
+// Shared by the constructor and deserialize(), so that a deserialized
+// instance is checked exactly as a constructed one is.
+function initRange(range: Range, start: unknown, end: unknown): void {
+  if (!isBound(start) || !isBound(end) || start > end) {
+    throw new TypeError('Invalid range');
+  }
+  (range as unknown as Slots)[kStart] = start;
+  (range as unknown as Slots)[kEnd] = end;
+}
+
+// The brand check, by the private state rather than `#field in` or
+// `instanceof`. Reading a V8-private property never reaches a Proxy's traps
+// or the prototype chain.
+function slotsOf(value: unknown): Slots {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    (value as Slots)[kStart] === undefined
+  ) {
+    throw new TypeError('Illegal invocation');
+  }
+  return value as Slots;
+}
+
+class Range {
+  constructor(start: number, end: number) {
+    initRange(this, start, end);
+    markCloneable(this, rangeCloneable);
+  }
+
+  get start(): number {
+    return slotsOf(this)[kStart] as number;
+  }
+
+  get end(): number {
+    return slotsOf(this)[kEnd] as number;
+  }
+}
+
+// After the class: the constructor reads rangeCloneable only when it runs.
+const rangeCloneable = makeCloneable(
+  Range,
+  // Stored in serialized data, Durable Object storage included: never change
+  // it. A renamed class keeps its old export as an alias.
+  'example/range:Range',
+  // The data: any serializable value. The class's own state only; the
+  // instance's prototype and own properties may have been changed by user
+  // code.
+  (range) => {
+    const slots = slotsOf(range);
+    return { start: slots[kStart], end: slots[kEnd] };
+  },
+  // `data` may come from an untrusted peer and need not be anything clone()
+  // returned, so check everything about it, with primordials only. Read its
+  // properties with getOwnDataProperty(): `data.start` or destructuring
+  // would look a property the data lacks up on Object.prototype, where user
+  // code may have installed a getter. Don't use the other instances in the
+  // data: their own deserialize() may not have run yet.
+  (range, data) => {
+    if (typeof data !== 'object' || data === null) {
+      throw new TypeError('Invalid Range data');
+    }
+    initRange(
+      range,
+      getOwnDataProperty(data, 'start'),
+      getOwnDataProperty(data, 'end')
+    );
+  }
+);
+
+module.exports = { Range };
+```
+
+The module must be `require()`d by `main.ts` (directly or through another
+module) while the bootstrap runs: a reader can find only classes whose modules
+are loaded. It finds any such class, whatever the compatibility flags expose, so
+data from an untrusted peer can make an instance of any class whose module is
+loaded. A reader may have different flags from the writer. If every reader must
+read `Range`, as when it replaces a C++ class under a flag, require its module
+whatever the flags. If only some flags expose `Range`, as for an experimental
+class, require its module only under those flags.
+
+The export must be a data property of an ordinary object, as
+`module.exports = { ... }` makes it: the deserializer can't call a getter, so
+data naming an accessor export is a `DataCloneError`, as is data naming a
+property of a workerd API object. The `per_isolate@eslint` test rejects value
+exports (`export class`, `export function`), which TypeScript compiles to
+getters.
+
+The deserializer finds the class by resolving `'module:Export'` among the
+bootstrap's loaded modules (`jsg::BootstrapModules`), so there is no registry.
+V8 runs no JavaScript while it reads a value, so the deserializer creates each
+instance from `Export.prototype` without calling the constructor, marks it with
+the class's `Cloneable`, then calls `deserialize(instance, data)` once the whole
+value has been read. The class that marked an instance decides how it is
+written, so an instance of a subclass is written as one of `Range`, and
+changing an instance's prototype does not change which `clone()` runs. A
+`deserializeInfo` is part of the format: like a tag, it must never change.
+`src/workerd/jsg/ser.h` describes the protocol in full.
+
+`src/per_isolate/testing/cloneable-test-box.ts` follows the same pattern. Its
+class is exposed as `CloneableTestBox` under the experimental
+`expose_serialization_test_class` flag, for tests such as
+`src/tests/serialization/`, which sends instances over RPC.
+
 ### Versioning Serializable Types
 
 List the current tag first, then old tags:
@@ -1797,9 +2028,23 @@ Unwraps V8's `MaybeLocal` and `Maybe` types, throwing `JsExceptionThrown` if emp
 v8::Local<v8::String> str = check(maybeStr);
 ```
 
-### `jsg::DOMException`
+### DOMException
 
-Implements the standard Web IDL [DOMException][] interface. To throw from C++:
+The global [DOMException][] is one of two implementations, chosen per process by the
+`V8_DOM_EXCEPTION` autogate:
+
+- Without it, `jsg::DOMException` (`dom-exception.h`), a resource type.
+- With it, V8's, along with WebIDL's `QuotaExceededError` subclass. **These are not part of
+  upstream V8.** workerd adds them, and their C++ API, with
+  `patches/v8/2026-11-23-Implement-DOMException-and-QuotaExceededError.patch`:
+  `v8::Exception::DOMException()` and `v8::Exception::QuotaExceededError()` (in
+  `v8-exception.h`) create instances, `v8::Value::IsDOMException()` and
+  `IsQuotaExceededError()` recognize them, and `v8::DOMException` and `v8::QuotaExceededError`
+  read their name, message and amounts. Look for them in the patch, not in V8's documentation,
+  and change them by changing the patch (see `docs/v8-updates.md`).
+
+Create a DOMException with `js.domException(name, message)` and recognize one with
+`js.tryGetDomExceptionInfo(value)`, which work with either implementation. To throw from C++:
 
 ```cpp
 JSG_REQUIRE(isValid, DOMInvalidStateError, "The object is in an invalid state");
@@ -2366,10 +2611,13 @@ kj::Own<ResolveStatus> onResolveModule(kj::StringPtr specifier, Context context,
 ### `InternalExceptionObserver`
 
 ```cpp
-void reportInternalException(const kj::Exception& exception, Detail detail) override {
+void reportInternalException(const kj::Exception& exception, Detail detail) const override {
   // detail.isInternal, detail.isFromRemote, detail.isDurableObjectReset, detail.internalErrorId
 }
 ```
+
+`reportInternalException` can be called without the isolate lock, so implementations must be
+thread-safe.
 
 ---
 

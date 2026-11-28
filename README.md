@@ -54,16 +54,10 @@ To build `workerd`, you need:
 
 * Bazel
   * If you use [Bazelisk](https://github.com/bazelbuild/bazelisk) (recommended), it will automatically download and use the right version of Bazel for building workerd.
-* On Linux:
-  * We use the clang/LLVM toolchain to build workerd and support version 22 and higher. Earlier versions of clang may still work, but are not officially supported.
-  * Clang 22+ (e.g. package `clang-22` on Debian Trixie). If clang is installed as `clang-<version>` please create a symlink to it in your PATH named `clang`, or use `--repo_env=CC=clang-<version>` on `bazel` command lines to specify the compiler name.
-
-  * libc++ 22+ (e.g. package `libc++-22-dev`)
-  * LLD 22+ (e.g. package `lld-22`).
-  * `python3`, `python3-distutils`, and `tcl8.6`
+* On Linux, nothing else: the build downloads its own LLVM toolchain (clang, lld and libc++) and a
+  Debian sysroot (see `build/deps/llvm.MODULE.bazel`), and uses no compiler or libraries from the host.
 * On macOS:
   * Xcode 26.6 installation (available on macOS 26 and higher). Building with just the Xcode Command Line Tools is not being tested, but should work too.
-  * Homebrew installed `tcl-tk` package (provides Tcl 8.6)
 * On Windows:
   * Install [App Installer](https://learn.microsoft.com/en-us/windows/package-manager/winget/#install-winget)
     from the Microsoft Store for the `winget` package manager and then run
@@ -89,7 +83,7 @@ You can also build from within Visual Studio Code using the instructions in [doc
 
 The compiled binary will be located at `bazel-bin/src/workerd/server/workerd`.
 
-If you run a Bazel build before you've installed some dependencies (like clang or libc++), and then you install the dependencies, you must resync locally cached toolchains, or clean Bazel's cache, otherwise you might get strange errors:
+If you run a Bazel build before you've installed some dependencies (like Xcode), and then you install the dependencies, you must resync locally cached toolchains, or clean Bazel's cache, otherwise you might get strange errors:
 
 ```sh
 bazel fetch --configure --force
@@ -113,6 +107,31 @@ bazel build --config=thin-lto //src/workerd/server:workerd
 ### Configuring `workerd`
 
 `workerd` is configured using a config file written in Cap'n Proto text format.
+
+For simple projects, `workerd serve wrangler.jsonc` also accepts a Wrangler
+config. Given a project directory, as in `workerd serve .`, it serves the
+directory's `wrangler.json`, else its `wrangler.jsonc`. `main` is bundled
+with esbuild, as Wrangler does, unless `no_bundle` is set. The supported fields
+are `name`, `main`, `compatibility_date`, `compatibility_flags`, `vars`,
+`durable_objects`, `exports`, `migrations`, `no_bundle`, `$schema` and, with
+`--experimental`, `kv_namespaces`, `r2_buckets`, `triggers.crons`, `queues`,
+`workflows`, `d1_databases`, `secrets_store_secrets`, `ratelimits` and
+`assets`; any other field is an error. With `assets`, `main` may be left out to
+serve files only, and then fields that need a Worker are an error. Each KV
+namespace and each D1 database is one Durable Object, so its throughput is that
+of one object; each R2 object is an object in the store. A cluster's bucket
+should have a lifecycle rule that aborts incomplete multipart uploads, or the
+parts of R2 uploads that never finish stay forever. A Secrets Store secret's
+value is the environment variable `WORKERD_SECRET_` plus its `secret_name`,
+upper-cased, with other characters than letters and digits as `_` (`api-key` is
+`WORKERD_SECRET_API_KEY`), read when the server starts and never written to
+disk, so a name has one value in every store. A Worker can only `get()` it, as
+on Cloudflare; wrangler's local `secrets-store secret` commands write
+Miniflare's state and do not set it. Secrets Store secrets and rate limits are
+called over JS RPC, so the Worker needs a compatibility date of 2024-04-03 or
+later, or the `rpc` flag, and for secrets before 2024-03-26 also
+`fetcher_no_get_put_delete`. Rate limits count in the server's memory, and a
+restart forgets the counts.
 
 A simple "Hello World!" config file might look like:
 

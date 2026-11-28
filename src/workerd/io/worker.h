@@ -5,6 +5,8 @@
 #pragma once
 // Classes to manage lifetime of workers, scripts, and isolates.
 
+#include <workerd/api/cache-context-ref.h>
+#include <workerd/api/exported-handler-ctx.h>
 #include <workerd/io/actor-cache.h>  // because we can't forward-declare ActorCache::SharedLru.
 #include <workerd/io/actor-id.h>
 #include <workerd/io/async-lock-scheduler.h>
@@ -29,6 +31,8 @@
 #include <kj/compat/http.h>
 #include <kj/mutex.h>
 
+#include <atomic>
+
 namespace v8 {
 class BackingStore;
 class Isolate;
@@ -44,13 +48,13 @@ WD_STRONG_BOOL(StructuredLogging);
 WD_STRONG_BOOL(ProcessStdioPrefixed);
 
 namespace api {
+class Event;
 class DurableObjectState;
 class DurableObjectStorage;
 class ServiceWorkerGlobalScope;
 struct ExportedHandler;
 struct CryptoAlgorithm;
 struct QueueExportedHandler;
-struct BenchExportedHandler;
 class WebSocket;
 class WebSocketRequestResponsePair;
 class CacheContext;
@@ -61,6 +65,8 @@ KJ_DECLARE_NON_POLYMORPHIC(ArtifactBundler_State);
 }  // namespace pyodide
 }  // namespace api
 
+class BaseTracer;
+class EmbedderBootstrap;
 class IsolateLimitEnforcer;
 enum class UncaughtExceptionSource;
 class VirtualFileSystem;
@@ -76,9 +82,16 @@ class OutputGate;
 
 class StoredExternalHandler;
 
+// The number of non-hibernatable WebSockets a Durable Object instance has accepted and not yet
+// released. Refcounted because each WebSocket gives back its count from its own destructor, which
+// can run after the actor is destroyed.
+struct NonHibernatableWebSocketCount: public kj::Refcounted {
+  uint32_t count = 0;
+};
+
 // Type signature of an entrypoint implementation class (Durable Object or stateless service).
 using ExecutionContextOrState =
-    kj::OneOf<jsg::Ref<api::ExecutionContext>, jsg::Ref<api::DurableObjectState>>;
+    kj::OneOf<api::exportedhandler::ExecutionContext, jsg::Ref<api::DurableObjectState>>;
 using EntrypointClass =
     jsg::Constructor<api::ExportedHandler(ExecutionContextOrState ctx, jsg::Value env)>;
 
@@ -300,6 +313,9 @@ class Worker::Script: public kj::AtomicRefcounted {
 
   kj::Maybe<kj::Arc<DynamicEnvBuilder>> dynamicEnvBuilder;
 
+  // Creates a context for this script's code, with its module registry and schema loader.
+  jsg::JsContext<api::ServiceWorkerGlobalScope> newContext(jsg::Lock& lock) const;
+
   friend class Worker;
 
  public:  // pretend this is private (needs to be public because allocated through template)
@@ -307,7 +323,6 @@ class Worker::Script: public kj::AtomicRefcounted {
       kj::StringPtr id,
       const Source& source,
       IsolateObserver::StartType startType,
-      bool logNewScript,
       kj::Maybe<ValidationErrorReporter&> errorReporter,
       kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts,
       SpanParent parentSpan,
@@ -333,14 +348,11 @@ class Worker::Isolate: public kj::AtomicRefcounted {
   // Determines whether a devtools inspector client can be attached.
   enum class InspectorPolicy {
     DISALLOW,
-    ALLOW_UNTRUSTED,
     ALLOW_FULLY_TRUSTED,
   };
 
   // Creates an isolate with the given ID. The ID only matters for metrics-reporting purposes.
-  // Usually it matches the script ID. An exception is preview isolates: there, each preview
-  // session has one isolate which may load many iterations of the script (this allows the
-  // inspector session to stay open across them).
+  // Usually it matches the script ID.
   // The Isolate object owns the Api object and outlives it in order to report teardown timing.
   // The Api object is created before the Isolate object and does not strictly require
   // request-specific information.
@@ -356,6 +368,8 @@ class Worker::Isolate: public kj::AtomicRefcounted {
 
   // Get the current Worker::Isolate from the current jsg::Lock
   static const Isolate& from(jsg::Lock& js);
+  // Get the Worker::Isolate of a V8 isolate that a Worker::Isolate created.
+  static const Isolate& from(v8::Isolate* isolate);
 
   // This callback gets executed when the CPU limiter is nearly out of time. It has to be signal
   // safe since we call it in a signal handler.
@@ -363,9 +377,9 @@ class Worker::Isolate: public kj::AtomicRefcounted {
   // We give a reference to the callback to the limit enforcer, so it has to outlive the limit
   // enforcer. The Isolate outlives the limit enforcer. If this function is called a second time, we
   // throw to avoid invalidating references.
-  void setCpuLimitNearlyExceededCallback(kj::Function<void(void)> cb) const;
+  void setCpuLimitNearlyExceededCallback(kj::Function<void()> cb) const;
   // Returns a reference to cpuLimitNearlyExceededCallback. Can't outlive the Isolate.
-  kj::Maybe<kj::Function<void(void)>> getCpuLimitNearlyExceededCallback() const;
+  kj::Maybe<kj::Function<void()>> getCpuLimitNearlyExceededCallback() const;
 
   // Registers a WASM module's linear memory and offsets for receiving the "shut down" signal.
   // At least one of signalOffset or terminatedOffset must be provided. The instance handle is
@@ -412,7 +426,6 @@ class Worker::Isolate: public kj::AtomicRefcounted {
       IsolateObserver::StartType startType,
       SpanParent parentSpan,
       kj::Own<workerd::VirtualFileSystem> vfs,
-      bool logNewScript = false,
       kj::Maybe<ValidationErrorReporter&> errorReporter = kj::none,
       kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts = kj::none,
       // Must be provided if and only if the worker's compatibility flags
@@ -445,26 +458,8 @@ class Worker::Isolate: public kj::AtomicRefcounted {
   uint getLockSuccessCount() const;
 
   // Accepts a connection to the V8 inspector and handles requests until the client disconnects.
-  // Also adds a special JSON value to the header identified by `controlHeaderId`, for compatibility
-  // with internal Cloudflare systems.
   //
-  // This overload will dispatch all inspector messages on the _calling thread's_ `kj::Executor`.
-  // When linked against vanilla V8, this means that CPU profiling will only profile JavaScript
-  // running on the _calling thread_, which will most likely only be inspector console commands, and
-  // is not typically desired.
-  //
-  // For the above reason , this overload is currently only suitable for use by the internal Workers
-  // Runtime codebase, which patches V8 to profile whichever thread currently holds the `v8::Locker`
-  // for this Isolate.
-  kj::Promise<void> attachInspector(kj::Timer& timer,
-      kj::Duration timerOffset,
-      kj::HttpService::Response& response,
-      const kj::HttpHeaderTable& headerTable,
-      kj::HttpHeaderId controlHeaderId) const;
-
-  // Accepts a connection to the V8 inspector and handles requests until the client disconnects.
-  //
-  // This overload will dispatch all inspector messages on the `kj::Executor` passed in via
+  // All inspector messages are dispatched on the `kj::Executor` passed in via
   // `isolateThreadExecutor`. For CPU profiling to work as expected, this `kj::Executor` must be
   // associated with the same thread which executes the Worker's JavaScript.
   kj::Promise<void> attachInspector(kj::Own<const kj::Executor> isolateThreadExecutor,
@@ -479,6 +474,20 @@ class Worker::Isolate: public kj::AtomicRefcounted {
   // worker instance.
   void logWarningOnce(kj::StringPtr description, Worker::Lock& lock);
 
+  // A line that a PREPARE_SNAPSHOT zygote's top-level code wrote to the console. Whether the
+  // zygote's run counts is known only once its snapshot is accepted, so under ConsoleMode::STDOUT
+  // the zygote's lines wait here instead of going to stdout/stderr: the owner flushes them when
+  // the snapshot is used, and drops them with the isolate when the Worker starts without one and
+  // evaluates the top level itself.
+  struct DeferredConsoleLine {
+    kj::String text;
+    bool toStderr;
+  };
+  void deferConsoleLine(DeferredConsoleLine line) const;
+
+  // Writes the deferred lines to stdout/stderr in order and clears them.
+  void flushDeferredConsoleOutput();
+
   // Log an ERROR severity message, if it has not already been logged for this worker instance.
   void logErrorOnce(kj::StringPtr description);
 
@@ -491,8 +500,22 @@ class Worker::Isolate: public kj::AtomicRefcounted {
     return featureFlagsForFl;
   }
 
+  // Called when a request is delivered to a Worker in this isolate. Does not require a lock.
+  void startedRequest() const;
+
   // Called after each completed request. Does not require a lock.
-  void completedRequest() const;
+  //
+  // May return a task if the request was the isolate's last one in flight. The caller must run
+  // the task on the current thread, where it may outlive the request's IoContext.
+  //
+  // The task waits for the thread to go idle and then, if the isolate still has no request in
+  // flight and its lock is free, calls v8::Isolate::SetIsLoading(false) under the lock. That
+  // tells V8 that a GC pause now delays no request, and V8 runs a full GC before returning if the
+  // heap is due for one.
+  //
+  // The NO_LOADING_MODE autogate keeps the isolate from being created in V8's loading mode, which
+  // the first notification ends, and NO_IDLE_GC stops the notifications after that one.
+  kj::Maybe<kj::Promise<void>> completedRequest() const;
 
   // See Worker::takeAsyncLock().
   kj::Promise<AsyncLock> takeAsyncLockWithoutRequest(SpanParent parentSpan) const;
@@ -568,7 +591,8 @@ class Worker::Isolate: public kj::AtomicRefcounted {
   kj::Maybe<kj::Own<AsyncTraceIsolate>> asyncTraceIsolate;
   kj::Maybe<kj::Own<AsyncTracePromiseHook>> asyncTracePromiseHook;
   kj::Own<IsolateLimitEnforcer> limitEnforcer;
-  kj::MutexGuarded<kj::Maybe<kj::Function<void(void)>>> cpuLimitNearlyExceededCallback;
+  kj::MutexGuarded<kj::Maybe<kj::Function<void()>>> cpuLimitNearlyExceededCallback;
+  kj::MutexGuarded<kj::Vector<DeferredConsoleLine>> deferredConsoleLines;
   kj::Own<Api> api;
   LoggingOptions loggingOptions;
 
@@ -593,6 +617,18 @@ class Worker::Isolate: public kj::AtomicRefcounted {
   AsyncLockQueue<Isolate> asyncLockQueue;
 
   friend class Worker::AsyncLock;
+
+  // Number of requests delivered to this isolate's Workers and not yet completed, on any thread.
+  mutable std::atomic<uint> inFlightRequests = 0;
+
+  // True from when the isolate is created in V8's loading mode until notifyV8WhenIdle() ends it.
+  mutable std::atomic<bool> v8Loading = false;
+
+  // True while some thread has a notifyV8WhenIdle() task waiting for that thread to go idle.
+  mutable std::atomic<bool> idleNotificationPending = false;
+
+  // The task that completedRequest() returns.
+  static kj::Promise<void> notifyV8WhenIdle(kj::Own<const WeakIsolateRef> weakIsolate);
 
   void disconnectInspector();
 
@@ -650,6 +686,21 @@ class Worker::Api {
     return nullptr;
   }
 
+  // Bootstrap scripts the embedder contributes to the per-isolate bootstrap, run after workerd's
+  // own in every context the bootstrap runs in. The result must outlive every such context. See
+  // EmbedderBootstrap in api/per-isolate-bootstrap.h.
+  virtual kj::Maybe<const EmbedderBootstrap&> getEmbedderBootstrap() const {
+    return kj::none;
+  }
+
+  // Where V8 reads the source of the per-isolate bootstrap scripts from, if the embedder keeps
+  // it somewhere other than the compiled-in bundles; see jsg/module-source.h. The result must
+  // outlive every isolate. The embedder passes the same object when it registers its module
+  // bundles, so that every compiled-in source is served the same way.
+  virtual const jsg::ModuleSource* getModuleSource() const {
+    return nullptr;
+  }
+
   struct NewContextOptions {
     // If the worker is using the new module registry system, this is the registry to
     // install on the newly created context. If null, the old system is assumed.
@@ -694,9 +745,27 @@ class Worker::Api {
       jsg::Lock& lock) const = 0;
   virtual const jsg::TypeHandler<api::QueueExportedHandler>& getQueueTypeHandler(
       jsg::Lock& lock) const = 0;
-  // Only `workerd bench` delivers the bench event, so the default implementation throws.
-  virtual const jsg::TypeHandler<api::BenchExportedHandler>& getBenchTypeHandler(
-      jsg::Lock& lock) const;
+  // Runs the `bench()` handler of `handler`, an exported handler object, with `env` and `ctx`
+  // (undefined if it has none), then the cases it registers: see `bench_run()` in
+  // api/bench-api/ffi.rs. `params` is an encoded `BenchParams` message. Returns a promise for an
+  // ArrayBuffer that holds the group's `BenchReport.Group`, without its name, as an encoded
+  // message. Only `workerd bench` delivers the bench event, so the default implementation throws.
+  virtual v8::Local<v8::Promise> runBench(jsg::Lock& lock,
+      v8::Local<v8::Value> handler,
+      v8::Local<v8::Value> env,
+      v8::Local<v8::Value> ctx,
+      kj::ArrayPtr<const capnp::word> params) const;
+
+  // An event listener's callback (api::EventTarget::HandlerFunction).
+  using EventListenerCallback = jsg::Function<jsg::Optional<jsg::Value>(jsg::Ref<api::Event>)>;
+
+  // Unwraps the callbacks of the top-level event listeners a Worker started from a startup
+  // snapshot re-registers. An Api without it (the default) keeps a zygote whose top level
+  // registered a global listener from producing a snapshot.
+  virtual kj::Maybe<const jsg::TypeHandler<EventListenerCallback>&>
+  tryGetEventListenerCallbackTypeHandler(jsg::Lock& lock) const {
+    return kj::none;
+  }
 
   // Look up crypto algorithms by case-insensitive name. This can be used to extend the set of
   // WebCrypto algorithms supported.
@@ -704,15 +773,32 @@ class Worker::Api {
     return kj::none;
   }
 
-  // Apply JSG wrapping to the given ExecutionContext. This is needed in particular by the RPC
-  // server-side implementation, when invoking a top-level RPC method that takes env and ctx as
-  // params.
-  virtual jsg::JsObject wrapExecutionContext(
-      jsg::Lock& lock, jsg::Ref<api::ExecutionContext> ref) const = 0;
+  // Creates the `ctx` passed to a stateless entrypoint's handlers, or to its class constructor.
+  // `versionInfo` is the version of the Worker handling the request, if known. The default
+  // implementation creates a C++ api::ExecutionContext.
+  virtual api::exportedhandler::ExecutionContext newExecutionContext(jsg::Lock& js,
+      jsg::JsValue exports,
+      jsg::JsValue props,
+      kj::Maybe<VersionInfo> versionInfo) const;
+
+  // Whether `value` is a Rust ExecutionContext, which a handler may be passed as its `ctx`; see
+  // newExecutionContext(). An implementation that creates them overrides this. The default
+  // returns false.
+  virtual bool isRustExecutionContext(jsg::Lock& js, v8::Local<v8::Value> value) const {
+    return false;
+  }
 
   // Hook for the embedding application to provide a CacheContext for the ctx.cache property.
   // The default implementation returns kj::none (undefined).
   virtual jsg::Optional<jsg::Ref<api::CacheContext>> getCtxCacheProperty(jsg::Lock& js) const;
+
+  // A typed Rust JSG implementation of the same property. The legacy hook is used when this
+  // returns none; both return none in standalone workerd.
+  virtual jsg::Optional<api::RustCacheContext> getCtxCacheRustProperty(jsg::Lock& js) const;
+  // Whether `value` is the wrapper of the resource getCtxCacheRustProperty() returns, or none if
+  // the check left an exception pending.
+  virtual kj::Maybe<bool> isCtxCacheRustInstance(
+      v8::Isolate* isolate, v8::Local<v8::Value> value) const;
 
   virtual const jsg::IsolateObserver& getObserver() const = 0;
   virtual void setIsolateObserver(IsolateObserver&) = 0;
@@ -794,11 +880,13 @@ class Worker::Lock {
       const jsg::JsMessage& message = jsg::JsMessage(),
       kj::Maybe<IoContext_IncomingRequest&> incomingRequest = kj::none);
 
-  // Version that takes a kj::Exception. If it has a serialized JS error attached as a detail, that
+  // Logs a kj::Exception to the debug console only, leaving the trace to the caller, which can
+  // add the exception to it without holding the lock. `error` is how jsg::describeAsJsError()
+  // described the exception. If the exception has a serialized JS error attached as a detail, that
   // error may be extracted and used.
-  void logUncaughtException(UncaughtExceptionSource source,
+  void logUncaughtExceptionToConsole(UncaughtExceptionSource source,
       kj::Exception&& exception,
-      kj::Maybe<IoContext_IncomingRequest&> incomingRequest);
+      const jsg::JsErrorDescription& error);
 
   void reportPromiseRejectEvent(v8::PromiseRejectMessage& message);
 
@@ -842,6 +930,10 @@ class Worker::Lock {
  private:
   explicit Lock(const Worker& worker, LockType lockType, jsg::V8StackScope&);
   struct Impl;
+
+  // The part of logUncaughtException() that reports to the debug console.
+  void logUncaughtExceptionToConsole(
+      UncaughtExceptionSource source, const jsg::JsValue& exception, const jsg::JsMessage& message);
 
   Worker& worker;
   kj::Own<Impl> impl;
@@ -917,6 +1009,8 @@ class Worker::Actor final: public kj::Refcounted {
   using Id = kj::OneOf<kj::Own<ActorIdFactory::ActorId>, kj::String>;
   static bool idsEqual(const Id& a, const Id& b);
 
+  using HibernationReason = rpc::Trace::OnHibernateEventInfo::Reason;
+
   // Class that allows sending requests to this actor, recreating it as needed. It is safe to hold
   // onto this for longer than a Worker::Actor is alive.
   class Loopback {
@@ -927,6 +1021,18 @@ class Worker::Actor final: public kj::Refcounted {
     virtual kj::Own<WorkerInterface> getWorker(IoChannelFactory::SubrequestMetadata metadata) = 0;
 
     virtual kj::Own<Loopback> addRef() = 0;
+
+    // Runs `actor`'s onHibernate handler by calling Worker::Actor::runOnHibernate() with the
+    // embedder's per-request objects. It lives here because, like hibernatable WebSocket events,
+    // the hook runs without an inbound request. `actor` is explicit because a Loopback can outlive
+    // its actor.
+    //
+    // Returns kj::none if the actor has no handler, or if the embedder doesn't deliver the hook
+    // through the Loopback.
+    virtual kj::Maybe<kj::Promise<void>> runOnHibernate(
+        Worker::Actor& actor, HibernationReason reason) {
+      return kj::none;
+    }
   };
 
   // The HibernationManager class manages HibernatableWebSockets created by an actor.
@@ -972,7 +1078,7 @@ class Worker::Actor final: public kj::Refcounted {
     // the manager leaves its holder for a holder that cannot be named yet, which is what handing it
     // to a replacement generation in another cart does. The adopting actor sets a new token.
     virtual void forgetOwningHolder() = 0;
-    virtual kj::Own<HibernationManager> addRef() = 0;
+
     virtual void setEventTimeout(kj::Maybe<uint32_t> timeoutMs) = 0;
     virtual kj::Maybe<uint32_t> getEventTimeout() = 0;
   };
@@ -1042,7 +1148,7 @@ class Worker::Actor final: public kj::Refcounted {
       kj::Own<Loopback> loopback,
       TimerChannel& timerChannel,
       kj::Own<ActorObserver> metrics,
-      kj::Maybe<kj::Own<HibernationManager>> manager,
+      kj::Maybe<kj::Rc<HibernationManager>> manager,
       kj::Maybe<uint16_t> hibernationEventType,
       kj::Maybe<rpc::Container::Client> container = kj::none,
       jsg::Dict<kj::String> containerImages = jsg::Dict<kj::String>{},
@@ -1062,6 +1168,35 @@ class Worker::Actor final: public kj::Refcounted {
   // This is used only for modules-syntax actors (which most are, since that's the only format we
   // support publicly).
   void ensureConstructed(IoContext&);
+
+  // Whether the actor's class instance has an onHibernate handler. Always false without the
+  // experimental compatibility flag. Reads state that requests modify, so only call it while the
+  // actor is idle.
+  bool hasOnHibernateHandler();
+
+  // Runs the actor's onHibernate handler, then waits for the storage writes it made to be flushed.
+  // Call it before a planned shutdown(), and only if hasOnHibernateHandler() returns
+  // true; skipping the call keeps the shutdown timing of actors without a handler unchanged.
+  //
+  // The handler runs on a lightweight IncomingRequest built from the given objects. This doesn't
+  // call addRef(), whose request tracking would cancel the shutdown that called it. When the
+  // handler finishes, or this call is canceled while it runs, any work it left behind is
+  // canceled, so no more JavaScript runs in the actor.
+  //
+  // abort() cancels this call. The outcome is reported to `observer` and to the ActorObserver,
+  // unless this call is canceled before the handler finishes. Failures of the handler itself don't
+  // reject the promise. It rejects if and only if the actor is broken afterwards: it was already
+  // shut down, its IoContext was aborted, its output gate is broken, or the final flush failed.
+  //
+  // `triggerContext` is the user trace that the handler runs in. Without one, the handler starts a
+  // trace of its own. `selfTokenFactory` lets the handler call ctx.restore(), as for the actor's
+  // requests.
+  kj::Promise<void> runOnHibernate(HibernationReason reason,
+      kj::Rc<IoChannelFactory> ioChannelFactory,
+      kj::Own<RequestObserver> observer,
+      kj::Maybe<kj::Rc<BaseTracer>> workerTracer,
+      kj::Maybe<tracing::InvocationSpanContext> triggerContext,
+      kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory);
 
   // Forces cancellation of all "background work" this actor is executing, i.e. work that is not
   // happening on behalf of an active request. Note that this is not a part of the dtor because
@@ -1116,6 +1251,9 @@ class Worker::Actor final: public kj::Refcounted {
 
   ActorObserver& getMetrics();
 
+  // Counts the non-hibernatable WebSockets this actor has accepted, to enforce a limit on them.
+  kj::Rc<NonHibernatableWebSocketCount> getNonHibernatableWebSocketCount();
+
   InputGate& getInputGate();
   OutputGate& getOutputGate();
 
@@ -1139,7 +1277,7 @@ class Worker::Actor final: public kj::Refcounted {
 
   // Get the HibernationManager which should be used for all activity in this Actor. Returns null if
   // setHibernationManager() hasn't been called yet.
-  kj::Maybe<HibernationManager&> getHibernationManager();
+  kj::Maybe<kj::Rc<HibernationManager>> getHibernationManager();
 
   // Names the holder this actor belongs to, or null if the embedder supplies no such name.
   kj::Maybe<uint64_t> getHolderToken();
@@ -1151,7 +1289,7 @@ class Worker::Actor final: public kj::Refcounted {
 
   // Set the HibernationManager for this actor. This is called once, on the first call to
   // `acceptWebSocket`.
-  void setHibernationManager(kj::Own<HibernationManager> manager);
+  void setHibernationManager(kj::Rc<HibernationManager> manager);
 
   // Gets the event type ID of the hibernation event, which is defined outside of workerd.
   // Only needs to be called when allocating a HibernationManager!
@@ -1161,11 +1299,17 @@ class Worker::Actor final: public kj::Refcounted {
     return *worker;
   }
 
+  // True if this actor is a facet rather than a root Durable Object.
+  bool isFacet();
+
   void assertCanSetAlarm();
 
   // If there is a scheduled or running alarm with the given `scheduledTime`, return a promise to
   // its result. This allows use to de-dupe multiple requests to a single `IoContext::run()`.
   kj::Maybe<kj::Promise<WorkerInterface::AlarmOutcome>> getAlarm(kj::Date scheduledTime);
+
+  // If an alarm is running, return the time it was scheduled for.
+  kj::Maybe<kj::Date> getRunningAlarmTime();
 
   // Wait for `Date.now()` to be greater than or equal to `scheduledTime`. If the promise resolves
   // to an `AlarmFulfiller`, then the caller is responsible for invoking `fulfill()`, `reject()`, or
@@ -1202,6 +1346,13 @@ class Worker::Actor final: public kj::Refcounted {
   friend class Worker;
 
   kj::Promise<void> ensureConstructedImpl(IoContext&, ActorClassInfo& info);
+
+  kj::Promise<void> runOnHibernateImpl(HibernationReason reason,
+      kj::Rc<IoChannelFactory> ioChannelFactory,
+      kj::Own<RequestObserver> observer,
+      kj::Maybe<kj::Rc<BaseTracer>> workerTracer,
+      kj::Maybe<tracing::InvocationSpanContext> triggerContext,
+      kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory);
 };
 
 WD_STRONG_BOOL(PopulateVersionInfoMetadata);

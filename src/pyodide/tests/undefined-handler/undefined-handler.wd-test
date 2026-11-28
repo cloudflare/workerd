@@ -1,0 +1,37 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const undefinedHandler :Workerd.Worker = (
+  modules = [
+    (name = "undefined_handler.py", pythonModule = embed "undefined_handler.py")
+  ],
+  compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "disable_python_no_global_handlers"],
+);
+
+const server :Workerd.Worker = (
+  modules = [
+    (name = "server.js", esModule = embed "server.mjs")
+  ],
+  bindings = [
+    ( name = "pythonWorker", service = "undefinedHandler" ),
+  ],
+  compatibilityFlags = ["nodejs_compat"],
+);
+
+
+const unitTests :Workerd.Config = (
+  # Tiering Pyodide up to TurboFan costs these short tests more CPU than it saves.
+  v8Flags = ["--liftoff-only"],
+  services = [
+    ( name = "external",
+      network = (
+        tlsOptions = (trustBrowserCas = true)
+      )
+    ),
+    ( name = "server",
+      worker = .server
+    ),
+    ( name = "undefinedHandler",
+      worker = .undefinedHandler
+    ),
+  ],
+);
