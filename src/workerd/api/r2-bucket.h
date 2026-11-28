@@ -633,8 +633,8 @@ class R2Bucket: public jsg::Object {
       kj::String key,
       jsg::Optional<GetOptions> options,
       const jsg::TypeHandler<jsg::Ref<JsRpcProperty>>& rpcPropHandler,
-      const jsg::TypeHandler<jsg::Function<jsg::Value(kj::String, jsg::Optional<GetOptions>)>>&
-          getFnHandler,
+      const jsg::TypeHandler<GetOptions>& getOptionsHandler,
+      const jsg::TypeHandler<jsg::Function<jsg::Value(kj::String, jsg::JsValue)>>& getFnHandler,
       const jsg::TypeHandler<jsg::Promise<kj::Maybe<GetBackendResult>>>& getResultHandler);
   jsg::Promise<void> deleteRpc(jsg::Lock& js,
       kj::OneOf<kj::String, kj::Array<kj::String>> keys,

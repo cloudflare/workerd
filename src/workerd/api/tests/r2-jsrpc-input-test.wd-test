@@ -12,7 +12,8 @@ const unitTests :Workerd.Config = (
       ],
       compatibilityFlags = ["experimental", "nodejs_compat", "service_binding_extra_handlers",
                             "streams_enable_constructors", "r2_list_honor_include",
-                            "r2_binding_jsrpc", "rpc", "fetcher_no_get_put_delete"],
+                            "r2_binding_jsrpc", "rpc", "fetcher_no_get_put_delete",
+                            "enable_fast_jsg_struct"],
     )),
     (name = "legacy-list", worker = (
       modules = .testModules,
@@ -22,7 +23,7 @@ const unitTests :Workerd.Config = (
       ],
       compatibilityFlags = ["experimental", "nodejs_compat", "service_binding_extra_handlers",
                             "streams_enable_constructors", "r2_binding_jsrpc", "rpc",
-                            "fetcher_no_get_put_delete"],
+                            "fetcher_no_get_put_delete", "disable_fast_jsg_struct"],
     )),
     (name = "backend", worker = (
       modules = [
@@ -38,6 +39,6 @@ const unitTests :Workerd.Config = (
 );
 
 const testModules :List(Workerd.Worker.Module) = [
-  (name = "worker", esModule = "export { inputForwardingTests } from './test.js';"),
+  (name = "worker", esModule = "export { getRangeForwardingTests, inputForwardingTests } from './test.js';"),
   (name = "test.js", esModule = embed "r2-jsrpc-input-test.js"),
 ];

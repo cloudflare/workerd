@@ -699,12 +699,37 @@ R2Bucket::getRpc(jsg::Lock& js,
     kj::String key,
     jsg::Optional<GetOptions> options,
     const jsg::TypeHandler<jsg::Ref<JsRpcProperty>>& rpcPropHandler,
-    const jsg::TypeHandler<jsg::Function<jsg::Value(kj::String, jsg::Optional<GetOptions>)>>&
-        getFnHandler,
+    const jsg::TypeHandler<GetOptions>& getOptionsHandler,
+    const jsg::TypeHandler<jsg::Function<jsg::Value(kj::String, jsg::JsValue)>>& getFnHandler,
     const jsg::TypeHandler<jsg::Promise<kj::Maybe<GetBackendResult>>>& getResultHandler) {
   return js.evalNow([&] {
+    auto rpcOptions = js.undefined();
+    KJ_IF_SOME(getOptions, options) {
+      kj::Maybe<jsg::JsObject> objectRange;
+      KJ_IF_SOME(range, getOptions.range) {
+        KJ_IF_SOME(fields, range.tryGet<Range>()) {
+          auto sparseRange = js.obj();
+          KJ_IF_SOME(offset, fields.offset) {
+            sparseRange.createDataProperty(js, js.strIntern("offset"_kj), js.num(offset));
+          }
+          KJ_IF_SOME(length, fields.length) {
+            sparseRange.createDataProperty(js, js.strIntern("length"_kj), js.num(length));
+          }
+          KJ_IF_SOME(suffix, fields.suffix) {
+            sparseRange.createDataProperty(js, js.strIntern("suffix"_kj), js.num(suffix));
+          }
+          objectRange = sparseRange;
+        }
+      }
+      if (objectRange != kj::none) getOptions.range = kj::none;
+      rpcOptions = jsg::JsValue(getOptionsHandler.wrap(js, kj::mv(getOptions)));
+      KJ_IF_SOME(range, objectRange) {
+        KJ_ASSERT_NONNULL(rpcOptions.tryCast<jsg::JsObject>())
+            .createDataProperty(js, js.strIntern("range"_kj), range);
+      }
+    }
     return callR2RpcMethod<kj::Maybe<GetBackendResult>>(js, getRpcMethod(js, "get"_kj),
-        rpcPropHandler, getFnHandler, getResultHandler, kj::mv(key), kj::mv(options))
+        rpcPropHandler, getFnHandler, getResultHandler, kj::mv(key), rpcOptions)
         .then(js,
             [](jsg::Lock& js, kj::Maybe<GetBackendResult> parsed)
                 -> kj::OneOf<kj::Maybe<jsg::Ref<GetResult>>, jsg::Ref<HeadResult>> {

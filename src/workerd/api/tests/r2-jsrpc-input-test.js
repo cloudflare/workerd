@@ -8,6 +8,13 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 const REMOTE_RELEASED_MESSAGE =
   'ReadableStream sent over RPC was canceled or released by the remote execution context.';
 const STREAM_CANCEL_MESSAGE = 'server canceled put body';
+const GET_RANGES = {
+  'offset-and-length': { offset: 0, length: 3 },
+  'offset-only': { offset: 0 },
+  'length-only': { length: 3 },
+  'suffix-only': { suffix: 3 },
+  'offset-and-suffix': { offset: 0, suffix: 3 },
+};
 
 function makeObservedStream(chunk) {
   const canceled = Promise.withResolvers();
@@ -49,9 +56,18 @@ async function awaitCancellation(observed) {
 // checking its arguments.
 export class InputObservingR2Binding extends WorkerEntrypoint {
   get(key, options) {
-    assert.strictEqual(key, 'invalid-get');
-    assert.strictEqual(options.range.offset, -1);
-    throw new Error('server observed get');
+    if (key === 'invalid-get') {
+      assert.strictEqual(options.range.offset, -1);
+      throw new Error('server observed get');
+    }
+    if (key === 'range-headers') {
+      assert(options.range instanceof Headers);
+      assert.strictEqual(options.range.get('range'), 'bytes=0-2');
+    } else {
+      assert(Object.hasOwn(GET_RANGES, key));
+      assert.deepStrictEqual(options.range, GET_RANGES[key]);
+    }
+    return null;
   }
 
   async put(key, value, options) {
@@ -193,6 +209,26 @@ export const inputForwardingTests = {
     assert.strictEqual(
       duringConsumptionReason.message,
       REMOTE_RELEASED_MESSAGE
+    );
+  },
+};
+
+export const getRangeForwardingTests = {
+  async test(_controller, env) {
+    for (const [key, range] of Object.entries(GET_RANGES)) {
+      assert.strictEqual(await env.BUCKET.get(key, { range }), null);
+    }
+    assert.strictEqual(
+      await env.BUCKET.get('offset-only', {
+        range: { offset: 0, suffix: undefined },
+      }),
+      null
+    );
+    assert.strictEqual(
+      await env.BUCKET.get('range-headers', {
+        range: new Headers({ range: 'bytes=0-2' }),
+      }),
+      null
     );
   },
 };
