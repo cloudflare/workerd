@@ -212,7 +212,9 @@ kj::Maybe<NativeCollection> tryExtractNativeSourceForCollection(
 template <typename Func>
 auto consumeReadableStreamArrayBuffer(jsg::Lock& js, jsg::JsObject obj, uint64_t limit, Func func) {
   KJ_IF_SOME(collection, tryExtractNativeSourceForCollection(js, obj, limit)) {
-    return IoContext::current().awaitIo(js, collection.collect(),
+    // The source may be fed by JavaScript in this isolate, so collecting it holds no pending
+    // event; see awaitIoWithoutPendingEvent(). The legacy readAllBytes() waits the same way.
+    return IoContext::current().awaitIoWithoutPendingEvent(js, collection.collect(),
         [func = kj::mv(func), onEof = kj::mv(collection.onEof)](
             jsg::Lock& js, CollectedNativeBytes collected) mutable {
       NativeCollection::signalEof(js, onEof);
@@ -254,7 +256,8 @@ jsg::Promise<kj::String> getReadableStreamText(jsg::Lock& js, jsg::JsObject obj,
   // Collects bytes rather than decoded text, matching the legacy readAllText(): see
   // JsReadableStream::text(). Bytes collected in C++ never become an ArrayBuffer.
   KJ_IF_SOME(collection, tryExtractNativeSourceForCollection(js, obj, limit)) {
-    return IoContext::current().awaitIo(js, collection.collect(),
+    // As in consumeReadableStreamArrayBuffer(), collecting holds no pending event.
+    return IoContext::current().awaitIoWithoutPendingEvent(js, collection.collect(),
         [onEof = kj::mv(collection.onEof)](jsg::Lock& js, CollectedNativeBytes collected) mutable {
       NativeCollection::signalEof(js, onEof);
       if (collected.parts.size() == 1) {
@@ -693,7 +696,10 @@ jsg::Promise<void> queuedPumpStep(jsg::Lock& js, kj::Rc<QueuedPumpState> state, 
 
     auto writeStep = state->writeCanceler.wrap(queuedWriteStep(
         state->sink->getPtr(), pieces.releaseAsArray(), done ? end : EndStream::NO));
-    return context.awaitIo(js, kj::mv(writeStep),
+    // The sink may be consumed by JavaScript in this isolate, such as HTMLRewriter's handlers, so
+    // the write holds no pending event; see awaitIoWithoutPendingEvent(). The legacy pump writes
+    // the same way.
+    return context.awaitIoWithoutPendingEvent(js, kj::mv(writeStep),
         context.addFunctor([state = kj::mv(state), end, done](jsg::Lock& js, IoContext&) mutable {
       return done || state->dropped ? js.resolvedPromise() : queuedPumpStep(js, kj::mv(state), end);
     }));
@@ -796,7 +802,7 @@ JsReadableStream::StreamImpl newBackingStream(
 
 }  // namespace
 
-JsReadableStream::Impl JsReadableStream::bufferBackedImpl(jsg::Lock& js, kj::Rc<Buffer> buffer) {
+JsReadableStream::Impl JsReadableStream::bufferBackedImpl(jsg::Lock& js, kj::Arc<Buffer> buffer) {
   // Use newMemorySource() rather than newSystemStream() wrapping a memory input stream:
   // it reads the Buffer's bytes in place, so every stream derived from this Buffer -- rewinds
   // and tee branches alike -- shares the one allocation.
@@ -820,7 +826,7 @@ JsReadableStream::JsReadableStream(jsg::Lock&, jsg::JsRef<jsg::JsObject> obj)
       }) {}
 
 JsReadableStream::JsReadableStream(jsg::Lock& js, kj::Array<const kj::byte> data)
-    : impl(bufferBackedImpl(js, kj::rc<Buffer>(js, kj::mv(data)))) {}
+    : impl(bufferBackedImpl(js, kj::arc<Buffer>(js, kj::mv(data)))) {}
 
 JsReadableStream::JsReadableStream(jsg::Lock& js, kj::String data)
     : JsReadableStream(js, webstreams::stringToBytes(kj::mv(data))) {}
@@ -829,7 +835,7 @@ JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::JsRef<jsg::JsBufferSource
     : JsReadableStream(js, view.getHandle(js).copy()) {}
 
 JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::Ref<Blob> blob)
-    : impl(bufferBackedImpl(js, kj::rc<Buffer>(js, kj::mv(blob)))) {}
+    : impl(bufferBackedImpl(js, kj::arc<Buffer>(js, kj::mv(blob)))) {}
 
 JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::Ref<api::URLSearchParams> urlSearchParams)
     : JsReadableStream(js, urlSearchParams->toString()) {}
@@ -990,13 +996,13 @@ JsReadableStream JsReadableStream::addRef(jsg::Lock& js) {
       KJ_CASE_ONEOF(stream, jsg::Ref<ReadableStream>) {
         return JsReadableStream(Impl{
           .stream = StreamImpl(stream.addRef()),
-          .maybeOwnedBuffer = i.maybeOwnedBuffer.map([](kj::Rc<Buffer>& b) { return b.addRef(); }),
+          .maybeOwnedBuffer = i.maybeOwnedBuffer.map([](kj::Arc<Buffer>& b) { return b.addRef(); }),
         });
       }
       KJ_CASE_ONEOF(obj, jsg::JsRef<jsg::JsObject>) {
         return JsReadableStream(Impl{
           .stream = StreamImpl(obj.addRef(js)),
-          .maybeOwnedBuffer = i.maybeOwnedBuffer.map([](kj::Rc<Buffer>& b) { return b.addRef(); }),
+          .maybeOwnedBuffer = i.maybeOwnedBuffer.map([](kj::Arc<Buffer>& b) { return b.addRef(); }),
         });
       }
     }
@@ -1440,8 +1446,8 @@ JsReadableStream::Tee JsReadableStream::tee(jsg::Lock& js) {
     KJ_CASE_ONEOF(stream, jsg::Ref<ReadableStream>) {
       auto branches = stream->tee(js);
       // Both branches share the retransmit buffer (if any) so they remain independently rewindable.
-      auto buffer1 = i.maybeOwnedBuffer.map([](kj::Rc<Buffer>& b) { return b.addRef(); });
-      auto buffer2 = i.maybeOwnedBuffer.map([](kj::Rc<Buffer>& b) { return b.addRef(); });
+      auto buffer1 = i.maybeOwnedBuffer.map([](kj::Arc<Buffer>& b) { return b.addRef(); });
+      auto buffer2 = i.maybeOwnedBuffer.map([](kj::Arc<Buffer>& b) { return b.addRef(); });
 
       // tee() consumes `this`: the original stream is now locked/disturbed and unusable, so
       // represent that by nullifying. Everything needed for the result has already been extracted
@@ -1474,8 +1480,8 @@ JsReadableStream::Tee JsReadableStream::tee(jsg::Lock& js) {
       // TS-backed streams cannot currently be buffer-backed (bufferBackedImpl always
       // constructs the legacy arm; design-doc open question F), but carry the buffer
       // through anyway so this arm stays correct if F ever changes that.
-      auto buffer1 = i.maybeOwnedBuffer.map([](kj::Rc<Buffer>& b) { return b.addRef(); });
-      auto buffer2 = i.maybeOwnedBuffer.map([](kj::Rc<Buffer>& b) { return b.addRef(); });
+      auto buffer1 = i.maybeOwnedBuffer.map([](kj::Arc<Buffer>& b) { return b.addRef(); });
+      auto buffer2 = i.maybeOwnedBuffer.map([](kj::Arc<Buffer>& b) { return b.addRef(); });
 
       // Same consumption contract as the legacy arm: the original JS stream object is
       // left locked by the tee (spec behavior); this wrapper drops its handle.
@@ -1517,7 +1523,7 @@ JsReadableStream JsReadableStream::detach(jsg::Lock& js, IgnoreDisturbed ignoreD
       auto detached = stream->detach(js, ignoreDisturbed == IgnoreDisturbed::YES);
       return JsReadableStream(Impl{
         .stream = StreamImpl(kj::mv(detached)),
-        .maybeOwnedBuffer = i.maybeOwnedBuffer.map([](kj::Rc<Buffer>& b) { return b.addRef(); }),
+        .maybeOwnedBuffer = i.maybeOwnedBuffer.map([](kj::Arc<Buffer>& b) { return b.addRef(); }),
       });
     }
     KJ_CASE_ONEOF(obj, jsg::JsRef<jsg::JsObject>) {
@@ -1530,7 +1536,7 @@ JsReadableStream JsReadableStream::detach(jsg::Lock& js, IgnoreDisturbed ignoreD
           JSG_TRY_CAST_OBJECT(detached), "detachReadableStream did not return a stream");
       return JsReadableStream(Impl{
         .stream = StreamImpl(detachedObj.addRef(js)),
-        .maybeOwnedBuffer = i.maybeOwnedBuffer.map([](kj::Rc<Buffer>& b) { return b.addRef(); }),
+        .maybeOwnedBuffer = i.maybeOwnedBuffer.map([](kj::Arc<Buffer>& b) { return b.addRef(); }),
       });
     }
   }
@@ -1696,8 +1702,10 @@ jsg::Promise<void> ReadableStreamNativeSource::pullDefault(
   auto read = source.tryRead(buffer.begin(), 1, buffer.size());
   pullInFlight = true;
   inFlightReadStartLength = kj::mv(startLength);
+  // The source may be fed by JavaScript in this isolate, such as an HTMLRewriter's output, so the
+  // read holds no pending event; see awaitIoWithoutPendingEvent(). Legacy reads wait the same way.
   return ioContext
-      .awaitIo(js, kj::mv(read),
+      .awaitIoWithoutPendingEvent(js, kj::mv(read),
           [self = JSG_THIS, controller = controller.addRef(js), signal = kj::mv(signal),
               buffer = kj::mv(buffer)](jsg::Lock& js, size_t amount) mutable {
     // If delivery throws, the catch below retains the guard until teardown finishes.
@@ -1836,8 +1844,9 @@ jsg::Promise<void> ReadableStreamNativeSource::pullByob(jsg::Lock& js,
   auto read = source.tryRead(buffer.begin(), minBytes, maxBytes);
   pullInFlight = true;
   inFlightReadStartLength = kj::mv(startLength);
+  // As in pullDefault, the read holds no pending event.
   return ioContext
-      .awaitIo(js, kj::mv(read),
+      .awaitIoWithoutPendingEvent(js, kj::mv(read),
           [self = JSG_THIS, controller = controller.addRef(js),
               byobRequest = byobRequest.addRef(js), view = view.addRef(js), signal = kj::mv(signal),
               buffer = kj::mv(buffer), minBytes,

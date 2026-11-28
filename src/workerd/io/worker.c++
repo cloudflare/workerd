@@ -538,6 +538,14 @@ kj::Maybe<bool> Worker::Api::isCtxCacheRustInstance(
   return false;
 }
 
+api::exportedhandler::ExecutionContext Worker::Api::newExecutionContext(jsg::Lock& js,
+    jsg::JsValue exports,
+    jsg::JsValue props,
+    kj::Maybe<VersionInfo> versionInfo) const {
+  return api::exportedhandler::ExecutionContext(
+      js.alloc<api::ExecutionContext>(js, exports, props, kj::mv(versionInfo)));
+}
+
 v8::Local<v8::Promise> Worker::Api::runBench(jsg::Lock& lock,
     v8::Local<v8::Value> handler,
     v8::Local<v8::Value> env,
@@ -1171,7 +1179,7 @@ void messageCallback(v8::Local<v8::Message> msg, v8::Local<v8::Value>) {
   KJ_LOG(ERROR, "NOSENTRY V8 message callback", message, scriptLocation, kj::getStackTrace());
 }
 
-// The console methods wrapped by setupContext (debug, error, info, log, warn).
+// The console methods setupContext routes through handleLog (debug, error, info, log, warn).
 struct ConsoleMethod {
   const char* name;
   v8::FunctionCallback callback;
@@ -1198,6 +1206,37 @@ static_assert(static_cast<int>(jsg::ContextDataSlot::CONSOLE_ORIGINAL_WARN) -
             static_cast<int>(jsg::ContextDataSlot::CONSOLE_ORIGINAL_DEBUG) + 1 ==
         static_cast<int>(kConsoleMethodsCount),
     "kConsoleMethods must have one entry per CONSOLE_ORIGINAL_* embedder-data slot, in slot order");
+
+// The console methods that take a label, which setupContext wraps with consoleLabelDecorator.
+constexpr const char* kConsoleLabelMethods[] = {
+  "count", "countReset", "time", "timeLog", "timeEnd"};
+
+// V8's builtins for kConsoleLabelMethods read the label only through the inspector's console
+// delegate, and drop any error converting it. The Console spec converts the label to a string
+// first and rethrows. The original builtin is the function's data.
+void consoleLabelDecorator(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  auto isolate = info.GetIsolate();
+  auto context = isolate->GetCurrentContext();
+  v8::LocalVector<v8::Value> args(isolate, info.Length());
+  for (int i = 0; i < info.Length(); ++i) {
+    args[i] = info[i];
+  }
+  if (info.Length() > 0 && !info[0]->IsUndefined()) {
+    v8::Local<v8::String> label;
+    if (!info[0]->ToString(context).ToLocal(&label)) {
+      return;
+    }
+    args[0] = label;
+  }
+  v8::Local<v8::Value> result;
+  if (info.DataV2()
+          .As<v8::Value>()
+          .As<v8::Function>()
+          ->Call(context, info.This(), args.size(), args.data())
+          .ToLocal(&result)) {
+    info.GetReturnValue().Set(result);
+  }
+}
 
 }  // namespace
 
@@ -1268,6 +1307,8 @@ Worker::Isolate::Isolate(kj::Own<Api> apiParam,
       jsg::isolateRegisterExternalReference(
           lock->v8Isolate, reinterpret_cast<intptr_t>(m.callback));
     }
+    jsg::isolateRegisterExternalReference(
+        lock->v8Isolate, reinterpret_cast<intptr_t>(&consoleLabelDecorator));
     jsg::isolateRegisterExternalReference(lock->v8Isolate, jsg::getSyntheticModuleEvalRef());
     jsg::isolateRegisterExternalReference(
         lock->v8Isolate, jsg::modules::getSyntheticModuleEvaluationStepsRef());
@@ -1998,11 +2039,7 @@ void shimWebAssemblyInstantiate(jsg::Lock& lock, v8::Local<v8::Context> context)
       if (terminatedRaw >= 0) {
         terminatedOffset = static_cast<uint32_t>(terminatedRaw);
       }
-#if V8_MAJOR_VERSION > 15 || V8_MINOR_VERSION >= 8
       auto backingStore = memory->GetBuffer()->GetBackingStore();
-#else
-      auto backingStore = memory->Buffer()->GetBackingStore();
-#endif
       auto wasmMemory =
           kj::arrayPtr(static_cast<kj::byte*>(backingStore->Data()), backingStore->ByteLength())
               .attach(kj::mv(backingStore));
@@ -2282,6 +2319,14 @@ void Worker::setupContext(jsg::Lock& lock, v8::Local<v8::Context> context) {
     auto original = jsg::check(console->Get(context, methodStr)).As<v8::Function>();
     jsg::setContextDataSlot(context, jsg::consoleOriginalSlot(i), original);
     auto decorator = jsg::check(v8::Function::New(context, kConsoleMethods[i].callback));
+    jsg::check(console->Set(context, methodStr, decorator));
+  }
+
+  for (auto name: kConsoleLabelMethods) {
+    auto methodStr = lock.strIntern(name);
+    auto original = jsg::check(console->Get(context, methodStr)).As<v8::Function>();
+    auto decorator = jsg::check(v8::Function::New(context, &consoleLabelDecorator, original));
+    decorator->SetName(methodStr);
     jsg::check(console->Set(context, methodStr, decorator));
   }
 }
@@ -2590,7 +2635,8 @@ Worker::Worker(kj::Own<const Script> scriptParam,
                         // Historically, non-class-based handlers reused the same ctx object for all requests.
                         // This was an accident, but some Workers depend on it.
                         // Newer worker with the unique_ctx_per_invocation will allocate a new ctx for every request.
-                        obj.ctx = js.alloc<api::ExecutionContext>(lock, jsg::JsValue(ctxExports));
+                        obj.ctx = api.newExecutionContext(
+                            lock, jsg::JsValue(ctxExports), js.obj(), kj::none);
 
                         // Python Workers append all durable objects, worker entrypoint and workflow
                         // entrypoint classes in the pythonEntrypoints named export.
@@ -2903,7 +2949,7 @@ kj::Maybe<kj::Own<api::ExportedHandler>> Worker::Lock::getExportedHandler(
       [&](EntrypointClass& cls) -> kj::Maybe<kj::Own<api::ExportedHandler>> {
     jsg::Lock& js = *this;
     auto handler = kj::heap(cls(js,
-        js.alloc<api::ExecutionContext>(js,
+        worker.getIsolate().getApi().newExecutionContext(js,
             jsg::JsValue(KJ_ASSERT_NONNULL(worker.impl->ctxExports).getHandle(js)), props.toJs(js),
             kj::mv(versionInfo)),
         KJ_ASSERT_NONNULL(worker.impl->env).addRef(js)));
@@ -2923,7 +2969,7 @@ kj::Maybe<kj::Own<api::ExportedHandler>> Worker::Lock::getExportedHandler(
     jsg::Lock& js = *this;
     if (!FeatureFlags::get(js).getReuseCtxAcrossNonclassEvents()) {
       api::ExportedHandler constructedHandler = h.clone(js);
-      constructedHandler.ctx = js.alloc<api::ExecutionContext>(js,
+      constructedHandler.ctx = worker.getIsolate().getApi().newExecutionContext(js,
           jsg::JsValue(KJ_ASSERT_NONNULL(worker.impl->ctxExports).getHandle(js)), props.toJs(js),
           kj::mv(versionInfo));
       ioctx.setEntrypointHandler(js, jsg::JsObject(constructedHandler.self.getHandle(js)));

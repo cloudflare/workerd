@@ -89,10 +89,6 @@ namespace workerd::util {
   /* Enables the V8 startup-snapshot pipeline: a throwaway zygote Worker is built to produce a     \
      startup snapshot, and the real Worker's isolate is then created from it. */                   \
   V(STARTUP_SNAPSHOT)                                                                              \
-  /* Writes to the stdio file descriptors (0, 1, 2) through node:fs are line-buffered and          \
-     logged by the TypeScript implementation (src/node/internal/internal_fs_stdio.ts) rather       \
-     than by StdioFile in io/worker-fs.c++. The C++ implementation is retained for rollback. */    \
-  V(TS_STDIO)                                                                                      \
   /* URL and URLSearchParams are the TypeScript implementations from the per-isolate bootstrap     \
      (src/per_isolate/url/) rather than the C++ classes in api/url.h and api/url-standard.h. */    \
   V(TS_URL)                                                                                        \
@@ -127,6 +123,9 @@ namespace workerd::util {
   /* When enabled, memory cache bindings are the Rust MemoryCache                                  \
      (src/workerd/api/memory-cache-api) instead of the C++ one (api/memory-cache.c++). */          \
   V(RUST_MEMORY_CACHE)                                                                             \
+  /* When enabled, Analytics Engine bindings are the Rust AnalyticsEngine                         \
+     (src/workerd/api/analytics-engine-api) instead of the C++ one (api/analytics-engine.c++). */ \
+  V(RUST_ANALYTICS_ENGINE)                                                                         \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default a new isolate is created in V8's loading mode (v8::Isolate::SetIsLoading()),       \
      which defers full GCs for up to 7 seconds, and V8 is told that loading has ended the first    \
@@ -160,7 +159,21 @@ namespace workerd::util {
   V(BODY_BUFFER_EXTERNAL_MEMORY)                                                                   \
   /* Compatibility dates and flags are compiled by the Rust compiler (io/compat-date/) rather      \
      than the C++ one (io/compatibility-date-legacy.c++). See io/compatibility-date.c++. */        \
-  V(RUST_COMPAT_DATE)
+  V(RUST_COMPAT_DATE)                                                                              \
+  /* WorkerEntrypoint::runScheduled() hands the scheduled event to Rust (io/entrypoint), which     \
+     reports it to the tracer, delivers it, starts the handler in a waitUntil task and waits for   \
+     the request to finish, rather than doing all of that in C++. The handler is still started by  \
+     C++ ServiceWorkerGlobalScope::startScheduled(). */                                            \
+  V(RUST_ENTRYPOINT_SCHEDULED)                                                                     \
+  /* MIME types are parsed and serialized by the Rust crate in util/mimetype/ rather than the      \
+     C++ code in util/mimetype-legacy.c++. See util/mimetype.c++. */                               \
+  V(RUST_MIMETYPE)                                                                                 \
+  /* The `ctx` of a stateless entrypoint is the Rust ExecutionContext                              \
+     (src/workerd/api/execution-context/) rather than the C++ class in api/global-scope.h. The     \
+     C++ implementation is retained for rollback. The gate is read when a ctx is created, so       \
+     toggling it at runtime can leave a non-class handler's reused ctx of one class while new      \
+     ones are of the other. */                                                                     \
+  V(RUST_EXECUTION_CONTEXT)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

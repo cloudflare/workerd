@@ -299,6 +299,12 @@ wd_test(
     data = ["connect-handler-starttls-lifetime-test.js"],
 )
 
+wd_test(
+    src = "connect-handler-starttls-close-test.wd-test",
+    args = ["--experimental"],
+    data = ["connect-handler-starttls-close-test.js"],
+)
+
 # Regression test for AUTOVULN-CLOUDFLARE-WORKERD-334: connect() handler must neuter the
 # NeuterableIoStream when the handler promise resolves, preventing use-after-free.
 wd_test(
@@ -333,6 +339,16 @@ wd_test(
 )
 
 wd_test(
+    src = "test-controller-test.wd-test",
+    data = ["test-controller-test.js"],
+)
+
+wd_test(
+    src = "test-controller-immutable-prototypes-test.wd-test",
+    data = ["test-controller-test.js"],
+)
+
+wd_test(
     src = "actor-alarms-test.wd-test",
     args = ["--experimental"],
     data = ["actor-alarms-test.js"],
@@ -355,6 +371,19 @@ wd_test(
 wd_test(
     src = "temporal-test.wd-test",
     data = ["temporal-test.js"],
+)
+
+wd_test(
+    src = "scheduled-test.wd-test",
+    # service_binding_extra_handlers, for the scheduled() of a service binding, is experimental.
+    args = ["--experimental"],
+    data = [
+        "scheduled-test.js",
+        "scheduled-test-handler.js",
+        "scheduled-test-listener.js",
+        "scheduled-test-no-listener.js",
+        "scheduled-test-tail.js",
+    ],
 )
 
 wd_test(
@@ -465,6 +494,12 @@ wd_test(
     data = ["console-format-throw-test.js"],
 )
 
+# console.count/countReset/time/timeLog/timeEnd label conversion.
+wd_test(
+    src = "console-label-conversion-test.wd-test",
+    data = ["console-label-conversion-test.js"],
+)
+
 # Tests for WO-1390: structured errorInfo on TraceLog entries from console.*(Error, ...).
 # Covers both batched tail (`tail(events)`) and streaming tail (`tailStream`) surfaces.
 wd_test(
@@ -504,6 +539,15 @@ wd_test(
 )
 
 wd_test(
+    src = "analytics-engine-rust-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "analytics-engine-test.js",
+        "analytics-engine-test.wd-test",
+    ],
+)
+
+wd_test(
     src = "http-standard-test.wd-test",
     args = [
         "--experimental",
@@ -531,6 +575,16 @@ wd_test(
 wd_test(
     src = "ctx-access-test.wd-test",
     data = ["ctx-access-test.js"],
+)
+
+wd_test(
+    src = "ctx-shape-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "ctx-shape.js",
+        "ctx-shape-flagged.js",
+        "ctx-shape-test.js",
+    ],
 )
 
 wd_test(
@@ -882,6 +936,14 @@ wd_test(
 )
 
 wd_test(
+    src = "crypto-shared-buffer-test.wd-test",
+    data = [
+        "crypto-shared-buffer-non-pedantic-test.js",
+        "crypto-shared-buffer-test.js",
+    ],
+)
+
+wd_test(
     src = "crypto-sha3-test.wd-test",
     data = ["crypto-sha3-test.js"],
 )
@@ -1010,6 +1072,18 @@ wd_test(
     data = ["htmlrewriter-test.js"],
     # TODO(soon): Test is excessively flaky under ASan, re-enable once fixed
     tags = ["no-asan"],
+)
+
+wd_test(
+    src = "htmlrewriter-security-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-security-test.js"],
+)
+
+wd_test(
+    src = "htmlrewriter-security-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-security-test.js"],
 )
 
 wd_test(
@@ -2077,6 +2151,12 @@ wd_test(
 wd_test(
     src = "htmlrewriter-transform-cancel-test.wd-test",
     data = ["htmlrewriter-transform-cancel-test.js"],
+)
+
+wd_test(
+    src = "htmlrewriter-deadlock-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-deadlock-test.js"],
 )
 
 wd_test(
