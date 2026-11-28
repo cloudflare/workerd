@@ -42,6 +42,7 @@ Request::Redirect parseRedirect(jsg::Lock& js, kj::StringPtr value) {
     return redirect;
   }
   if (FeatureFlags::get(js).getFetchRedirectError()) {
+    // Only "follow" and "manual" ignore case for compatibility; "error" follows the Fetch spec.
     if (value == "error"_kj) return Request::Redirect::ERROR;
     JSG_FAIL_REQUIRE(
         TypeError, "Invalid redirect value, must be one of \"follow\", \"manual\", or \"error\".");
