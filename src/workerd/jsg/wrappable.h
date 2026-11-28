@@ -18,6 +18,7 @@
 
 #include <kj/common.h>
 #include <kj/debug.h>
+#include <kj/function.h>
 #include <kj/list.h>
 #include <kj/refcount.h>
 #include <kj/vector.h>
@@ -47,6 +48,10 @@ class Visitor;
 
 namespace workerd::jsg {
 
+// Records a C++ callback address that V8 can find in the heap, so that a startup snapshot can
+// serialize it; a no-op unless the isolate is preparing one (IsolateBase in setup.h).
+void isolateRegisterExternalReference(v8::Isolate* isolate, intptr_t addr);
+
 WD_STRONG_BOOL(IsContextGlobal);
 
 // The ContextPointerSlot enum defines the embedder slots we use in v8::Context for
@@ -67,8 +72,8 @@ enum class ContextPointerSlot : int {
   MAX_POINTER_SLOT = BOOTSTRAP_STATE,
 };
 
-// V2 (Local<Data>) embedder data slots. Read/written via
-// SetEmbedderDataV2/GetEmbedderDataV2 — distinct API from the slots above.
+// Local<Data> embedder data slots, read and written by getContextDataSlot() and
+// setContextDataSlot() below — a distinct API from the slots above.
 // Indices start past MAX_POINTER_SLOT so the two slot kinds never
 // collide in the underlying embedder-data array.
 // Unlike ContextPointerSlot, these slots hold V8 objects rather than external
@@ -77,11 +82,18 @@ enum class ContextDataSlot : int {
   // One slot per decorated console method, holding that method's original v8 function directly.
   // MUST stay consecutive and ordered to match the kConsoleMethods table in worker.c++.
   CONSOLE_ORIGINAL_DEBUG = static_cast<int>(ContextPointerSlot::MAX_POINTER_SLOT) + 1,
-  CONSOLE_ORIGINAL_ERROR,
-  CONSOLE_ORIGINAL_INFO,
-  CONSOLE_ORIGINAL_LOG,
-  CONSOLE_ORIGINAL_WARN,
+  CONSOLE_ORIGINAL_ERROR = CONSOLE_ORIGINAL_DEBUG + 1,
+  CONSOLE_ORIGINAL_INFO = CONSOLE_ORIGINAL_DEBUG + 2,
+  CONSOLE_ORIGINAL_LOG = CONSOLE_ORIGINAL_DEBUG + 3,
+  CONSOLE_ORIGINAL_WARN = CONSOLE_ORIGINAL_DEBUG + 4,
+
+  // The highest ContextDataSlot; update it when adding a slot.
+  MAX_DATA_SLOT = CONSOLE_ORIGINAL_WARN,
 };
+
+// V8 does not grow a context's embedder-data array, so the V8 build must size it
+// (v8_embedder_data_array_size) to hold every slot.
+static_assert(static_cast<int>(ContextDataSlot::MAX_DATA_SLOT) < V8_EMBEDDER_DATA_ARRAY_SIZE);
 
 // Returns the slot holding the saved original of the i'th decorated console method, counting
 // in kConsoleMethods order from CONSOLE_ORIGINAL_DEBUG.
@@ -92,7 +104,7 @@ constexpr ContextDataSlot consoleOriginalSlot(size_t i) {
 
 inline void setContextDataSlot(
     v8::Local<v8::Context> context, ContextDataSlot slot, v8::Local<v8::Data> value) {
-  context->SetEmbedderDataV2(static_cast<int>(slot), value);
+  context->SetEmbedderDataV3(static_cast<int>(slot), value);
 }
 
 inline v8::Local<v8::Data> getContextDataSlot(
@@ -106,7 +118,7 @@ inline void setAlignedPointerInEmbedderData(
   // type to avoid type confusion attacks.  We just use the slot index for now,
   // since we have a different pointer type for each slot.
   KJ_DASSERT(slot != ContextPointerSlot::RESERVED, "Attempt to use reserved embedder data slot.");
-  context->SetAlignedPointerInEmbedderData(
+  context->SetAlignedPointerInEmbedderDataV2(
       static_cast<int>(slot), ptr, static_cast<v8::EmbedderDataTypeTag>(slot));
 }
 
@@ -126,6 +138,7 @@ using kj::uint;
 
 class GcVisitor;
 class HeapTracer;
+class Lock;
 class Object;
 class Wrappable;  // Forward declaration for WeakRefAnchor.
 
@@ -182,11 +195,15 @@ class Wrappable: public kj::Refcounted {
     KJ_IF_SOME(a, weakRefAnchor) {
       a->invalidate();
     }
+    if (link.isLinked()) {
+      unlinkFromTracer();
+    }
   }
 
   enum InternalFields : int {
-    // Field must contain a pointer to `WORKERD_WRAPPABLE_TAG`. This is a workerd-specific
-    // tag that helps us to identify a v8 API object as one of our own.
+    // Field must contain a pointer to `WORKERD_WRAPPABLE_TAG`, or to `WORKERD_RUST_WRAPPABLE_TAG`
+    // for the wrapper of a Rust JSG resource. This is a workerd-specific tag that helps us to
+    // identify a v8 API object as one of our own.
     WRAPPABLE_TAG_FIELD_INDEX,
 
     // Number of internal fields in a wrapper object.
@@ -230,13 +247,13 @@ class Wrappable: public kj::Refcounted {
   // reference to it, and the shim's destructor is only deferred, not cancelled.
   //
   // A Wrappable is a member of HeapTracer::wrappers exactly between attachWrapper() and
-  // detachWrapper(), so being linked while having no wrapper isolates precisely the case where
-  // cppgc nulled `weakShim` behind our back. That link test is load-bearing, because a null
-  // `weakShim` has two producers: cppgc on major GC (this case), and detachWrapper() itself --
-  // including the minor-GC path, where V8 drops a droppable wrapper while the Wrappable lives
+  // detachWrapper(), so being in that list while having no wrapper isolates precisely the case
+  // where cppgc nulled `weakShim` behind our back. That membership test is load-bearing, because
+  // a null `weakShim` has two producers: cppgc on major GC (this case), and detachWrapper() itself
+  // -- including the minor-GC path, where V8 drops a droppable wrapper while the Wrappable lives
   // on.
   bool isCondemned() const {
-    return link.isLinked() && !hasWrapper();
+    return linkedInWrappers && !hasWrapper();
   }
 
   // Invalidate all outstanding jsg::WeakRef<T>s pointing at this Wrappable. Called lazily from
@@ -258,6 +275,15 @@ class Wrappable: public kj::Refcounted {
 
   void addStrongRef();
   void removeStrongRef();
+
+ protected:
+  // addStrongRef() for a Wrappable that was just made. It has no wrapper and has never been
+  // traced, so everything it references is strong already and there is nothing to visit.
+  void addFirstStrongRef() {
+    strongRefcount = 1;
+  }
+
+ public:
   uint getStrongRefcount() const {
     return strongRefcount;
   }
@@ -274,7 +300,7 @@ class Wrappable: public kj::Refcounted {
   // zapped handle.
   kj::Maybe<v8::Local<v8::Object>> tryGetHandle(v8::Isolate* isolate);
 
-  // The isolate a wrapper was last attached in, or null if none ever was or that isolate is gone.
+  // The isolate this Wrappable is bound to (see `isolate`), or null if it is unbound.
   v8::Isolate* getIsolate() const {
     return isolate;
   }
@@ -288,8 +314,9 @@ class Wrappable: public kj::Refcounted {
   // is garbage-collected (or unlink() is called).
   //
   // The object MUST have exactly INTERNAL_FIELD_COUNT internal field slots. Internal field 0 holds
-  // the workerd-API marker (see isWorkerdApiObject); the C++ object pointer itself is stored in
-  // V8's CppHeap pointer table rather than an internal field.
+  // the workerd-API marker (see isWorkerdApiObject), or WORKERD_RUST_WRAPPABLE_TAG if `tag` is
+  // kRustResourceWrappableTag; the C++ object pointer itself is stored in V8's CppHeap pointer
+  // table rather than an internal field.
   //
   // If `needsGcTracing` is true, then the virtual method jsgVisitForGc() will be called to
   // perform GC tracing. If false, the method is never called (may be more efficient, if the
@@ -366,7 +393,8 @@ class Wrappable: public kj::Refcounted {
   // (stored in V8's CppHeap pointer table by attachWrapper) lies within `tagRange`. Returns
   // nullptr if the object was never wrapped or its tag is outside the range (i.e. a handle of
   // another type). Dispatch goes through the CppgcShim's owning reference, so the pointer
-  // returned is always the lifetime-correct one.
+  // returned is always the lifetime-correct one. `object` must be an API wrapper
+  // (`IsApiWrapper()`): Object::Unwrap reads its CppHeap pointer slot without checking.
   static Wrappable* unwrapFromShim(
       v8::Isolate* isolate, v8::Local<v8::Object> object, v8::CppHeapPointerTagRange tagRange);
 
@@ -393,6 +421,50 @@ class Wrappable: public kj::Refcounted {
   // its own fatal DCHECK before returning, producing a different crash than the abort here.
   static Wrappable* unwrapFromShimInRangeOrAbort(
       v8::Isolate* isolate, v8::Local<v8::Object> object, v8::CppHeapPointerTagRange tagRange);
+
+  // Override in subclasses with state that must survive a V8 startup snapshot. Must return a deep,
+  // isolate-independent copy: no V8 handles, no IoContext/IO refs, and no jsg::Ref<T> members
+  // except to a fresh object the copy owns, which has never been wrapped and so belongs to no
+  // isolate (a WrappedBinding's copy of its Fetcher, for example). A
+  // kj::none result marks the type as not transferable; a snapshot whose context reaches such a
+  // wrapper is rejected (see IsolateBase::createSnapshotBlob()). Stateless types do not override
+  // this: they set Object::jsgSnapshotStateless instead, and the snapshot records only their tag.
+  //
+  // Called twice per transferred object: once in the zygote, on the live original (under the
+  // isolate lock, with its wrapper still attached), to produce the copy stored in the
+  // SnapshotArtifact; then once per worker started from that snapshot, on the stored copy, to
+  // produce the object attached to the restored wrapper.
+  //
+  // Must not throw. In the zygote an exception only fails the snapshot, and the Worker starts
+  // without one. In a worker started from the snapshot the second call runs inside
+  // jsg::Isolate::newContext(), outside the Worker constructor's error handling, so an exception
+  // fails the Worker's startup instead.
+  virtual kj::Maybe<kj::Own<Wrappable>> snapshotClone() const {
+    return kj::none;
+  }
+
+  // The other JSG objects this one holds a jsg::Ref to whose identity JavaScript can observe, such
+  // as Crypto's `subtle`. Called in the zygote on the live original, with every wrapper still
+  // attached. A restored instance is built afresh (by its type's constructor or snapshotClone()),
+  // so on its own it would refer to new objects rather than to the ones behind the restored
+  // wrappers; a Worker started from the snapshot passes snapshotRelink() those instead. Must not
+  // throw or allocate on the V8 or cppgc heap.
+  virtual kj::Array<const Wrappable*> snapshotReferences() const {
+    return nullptr;
+  }
+
+  // In a Worker started from a snapshot, once every restored wrapper is linked: one entry per
+  // entry snapshotReferences() returned in the zygote, the restored instance behind that object's
+  // wrapper, or nullptr when the snapshot carried no wrapper for it (keep what this instance has).
+  // Runs under the isolate lock with the new context entered. Must not throw.
+  virtual void snapshotRelink(kj::ArrayPtr<Wrappable* const> restored) {}
+
+  // In a Worker started from a snapshot, once the embedder has populated the restored context's
+  // embedder-data slots (IsolateBase::notifySnapshotContextReady()): lets a restored instance
+  // bind state that lives on the context and so was not available to snapshotClone(), which runs
+  // before the context exists. Called with the context entered, on every object with a live
+  // wrapper. Must not throw, attach or detach wrappers, or allocate on the V8 or cppgc heap.
+  virtual void snapshotContextReady(Lock& js) {}
 
   // Called by HeapTracer when V8 tells us that it found a reference to this object.
   void traceFromV8(cppgc::Visitor& cppgcVisitor);
@@ -437,7 +509,9 @@ class Wrappable: public kj::Refcounted {
   // handle, to force the wrapper to stay alive. Otherwise, `strongWrapper` is empty.
   v8::Global<v8::Object> strongWrapper;
 
-  // Will be non-null if a wrapper has ever been attached.
+  // The isolate this Wrappable is bound to: set when a wrapper is first attached, or when a
+  // parent bound to an isolate first visits a Ref<T> to it, and cleared by isolate teardown. A
+  // bound Wrappable must be destroyed under the isolate lock (see maybeDeferDestruction()).
   v8::Isolate* isolate = nullptr;
 
   // How many strong Ref<T>s point at this Wrappable, forcing its wrapper to stay alive even if
@@ -446,6 +520,8 @@ class Wrappable: public kj::Refcounted {
   // Whenever the value of the boolean expression (strongRefcount > 0 && !hasWrapper()) changes, a
   // GC visitation is needed to update all outgoing refs. The four places that can change it --
   // attachWrapper(), detachWrapper(), addStrongRef() and removeStrongRef() -- each run one.
+  // addFirstStrongRef() changes it too, but only for a Wrappable that was just made, whose refs
+  // are all strong already.
   //
   // cppgc clearing `weakShim` behind our back does not count, and needs no visitation: clearing
   // requires the wrapper to have been collected, which requires `strongWrapper` to be empty (see
@@ -453,8 +529,22 @@ class Wrappable: public kj::Refcounted {
   // before and after. In other words, a wrapper can only be condemned while strongRefcount == 0.
   uint strongRefcount = 0;
 
-  // While a wrapper is attached, the Wrappable is a member of the list `HeapTracer::wrappers`.
+  // The bytes HeapTracer::chargeWrappable() charged to this isolate's external memory, or 0 if
+  // none. Stored because ~Wrappable() runs after the subclass destructors, when
+  // jsgGetMemorySelfSize() no longer reports the subclass's size. 16 bits, so that it fits in the
+  // padding after `strongRefcount`; shallow sizes are far smaller.
+  uint16_t accountedBytes = 0;
+
+  // Whether `link` is in `HeapTracer::wrappers` rather than `HeapTracer::unwrapped`.
+  bool linkedInWrappers = false;
+
+  // While bound to an isolate, the Wrappable is a member of one of its HeapTracer's lists:
+  // `wrappers` from attachWrapper() to detachWrapper(), and `unwrapped` otherwise, so that
+  // isolate teardown can unbind every Wrappable that outlives it.
   kj::ListLink<Wrappable> link;
+
+  // Removes this Wrappable from its HeapTracer's list. Called by the destructor.
+  void unlinkFromTracer();
 
   // Lazy-allocated shared state for jsg::WeakRef<T>. Zero overhead for Wrappables that never
   // have weak references taken. Created on first call to getOrCreateWeakRefAnchor().
@@ -479,6 +569,12 @@ class Wrappable: public kj::Refcounted {
   friend class Ref;
 };
 
+// Builds the instance a restored wrapper of a stateless type is attached to when a worker starts
+// from a V8 startup snapshot: the type's `Lock&` constructor when it has one, otherwise its default
+// constructor. Runs under the isolate lock before the context exists; see
+// Object::jsgSnapshotStateless and TypeWrapper::snapshotRecreateFnFor().
+using SnapshotRecreateFn = kj::Own<Wrappable> (*)(Lock&);
+
 // For historical reasons, this is actually implemented in setup.c++.
 class HeapTracer: public v8::EmbedderRootsHandler {
  public:
@@ -499,13 +595,32 @@ class HeapTracer: public v8::EmbedderRootsHandler {
   // object, which implies that we are collecting unreachable objects.
   static bool isInCppgcDestructor();
 
-  void addWrapper(kj::Badge<Wrappable>, Wrappable& wrappable) {
-    wrappers.add(wrappable);
-  }
-  void removeWrapper(kj::Badge<Wrappable>, Wrappable& wrappable) {
-    wrappers.remove(wrappable);
-  }
+  // Move `wrappable`, which is bound to this tracer's isolate, between `wrappers` and
+  // `unwrapped`. addWrapper() also takes a Wrappable that is in neither list yet.
+  void addWrapper(kj::Badge<Wrappable>, Wrappable& wrappable);
+  void removeWrapper(kj::Badge<Wrappable>, Wrappable& wrappable);
+  // Adds a Wrappable that a GC visit has just bound to this tracer's isolate to `unwrapped`.
+  void addUnwrapped(kj::Badge<Wrappable>, Wrappable& wrappable);
+
+  // Detaches every wrapper, and unbinds every Wrappable from the isolate, so that one that
+  // outlives the isolate does not use it. Call under the isolate lock when shutting it down.
   void clearWrappers();
+
+  // Calls `fn` for every Wrappable in `wrappers`, i.e. every one that currently has a V8 wrapper
+  // in this isolate, with its CppgcShim and the shim's CppHeapPointerTag. Startup-snapshot
+  // preparation only: the one caller is WrappablesSerializeMetadata::recordLiveWrappables().
+  //
+  // The caller holds the isolate lock. The references are valid only for the duration of the
+  // call: `fn` must not attach or detach wrappers (the list is being iterated) and must not
+  // allocate on the V8 or cppgc heap, since a GC drops collected wrappers from the list. What
+  // `fn` may keep past the call is the shim's address, the key under which V8 later reports the
+  // wrapper to the API-wrapper serializer, provided `fn` also roots the shim (a
+  // cppgc::Persistent): destroyLiveWrappableInstances() retires shims instead of freelisting
+  // them, so a retired shim is never handed out again, but one that no wrapper reaches any more
+  // is swept by the next major GC, and a shim allocated afterwards can take its address.
+  void forEachLiveWrapper(
+      kj::FunctionParam<void(Wrappable&, v8::Object::Wrappable& shim, v8::CppHeapPointerTag tag)>
+          fn);
 
   // Detach the V8 wrapper from every live Wrappable and release the wrapper's ownership share,
   // destroying each Wrappable whose last owner that was. Startup-snapshot preparation only: the
@@ -516,8 +631,61 @@ class HeapTracer: public v8::EmbedderRootsHandler {
   void addToFreelist(Wrappable::CppgcShim& shim);
   Wrappable::CppgcShim* allocateShim(Wrappable& wrappable, v8::CppHeapPointerTag tag);
   void clearFreelistedShims();
+
+  // Startup-snapshot load. Allocates the CppgcShim that will back `instance`'s restored wrapper
+  // ahead of Context::New(): the deserializer callback that links wrapper and shim runs under V8's
+  // DisallowGarbageCollection and must not allocate. `instance` is a fresh, never-wrapped object
+  // built from the SnapshotArtifact (a stateless type's default construction or a stateful type's
+  // snapshotClone()). The shim owns it from here on, and the returned Persistent is the only root
+  // keeping it alive until linkRestoredWrapper().
+  cppgc::Persistent<v8::Object::Wrappable> allocateShimForSnapshotRestore(
+      kj::Own<Wrappable> instance, v8::CppHeapPointerTag tag);
+
+  // Links a deserialized wrapper object to a shim from allocateShimForSnapshotRestore(): writes the
+  // CppHeap pointer, creates the traced handle and completes the Wrappable's attach bookkeeping.
+  // Allocates nothing on either GC heap, so it is callable from a DeserializeAPIWrapperCallback.
+  // Does not throw; callers validate the slot first.
+  void linkRestoredWrapper(v8::Object::Wrappable& shim, v8::Local<v8::Object> wrapper);
+
   static void substituteCppgcShimForTest(
       v8::Isolate* isolate, v8::Local<v8::Object> target, v8::Local<v8::Object> source);
+
+  // External memory accounting for Wrappables.
+  //
+  // V8 sees a Wrappable only as its small CppgcShim, so garbage made of API objects gives it no
+  // reason to run a major GC. Each Wrappable is charged its shallow size (jsgGetMemorySelfSize())
+  // when first bound to this isolate and released when destroyed, both under the isolate lock, so
+  // the total is a plain integer. The total is always kept, so getChargedWrappableBytes() can be
+  // observed before anything depends on it; only with the WRAPPABLE_EXTERNAL_MEMORY autogate is it
+  // reported to V8.
+  //
+  // Neither charging nor releasing calls into V8: both can happen during a GC, and reporting
+  // external memory can run a full GC synchronously, which must not happen in the middle of
+  // attaching a wrapper. IsolateBase::applyDeferredActions() calls flushExternalMemory() each time
+  // the isolate lock is taken, and it reports the total once it has moved by
+  // kExternalMemoryFlushBytes.
+  void chargeWrappable(Wrappable& wrappable);
+  void releaseWrappable(Wrappable& wrappable);
+  void flushExternalMemory();
+
+  static constexpr int64_t kExternalMemoryFlushBytes = 64 * 1024;
+
+  // The shallow size of every Wrappable currently bound to this isolate, whether or not it has
+  // been reported to V8.
+  int64_t getChargedWrappableBytes() const {
+    return reportedWrappableBytes + unreportedWrappableBytes;
+  }
+
+  // The Wrappable bytes this isolate has reported to V8 as external memory, and so included in
+  // v8::Isolate::GetExternalMemory(). An embedder that enforces a memory limit from
+  // GetExternalMemory() can subtract these to leave them out of the limit.
+  int64_t getReportedWrappableBytes() const {
+    return reportedWrappableBytes;
+  }
+
+  int64_t getUnreportedWrappableBytesForTest() const {
+    return unreportedWrappableBytes;
+  }
 
  private:
   // Returns the head slot of the intrusive freelist for `tag`. The slot has a stable address (it
@@ -562,11 +730,24 @@ class HeapTracer: public v8::EmbedderRootsHandler {
   v8::Isolate* isolate;
   kj::Vector<Wrappable*> wrappersToTrace;
 
+  // Charged minus released bytes not yet reported to V8.
+  int64_t unreportedWrappableBytes = 0;
+  // Bytes reported to V8 so far, net. See getReportedWrappableBytes().
+  int64_t reportedWrappableBytes = 0;
+
   // Wrappables on which detachWrapper() should be called at the end of this GC pass.
   kj::Vector<Wrappable*> detachLater;
 
   // List of all Wrappables for which a JavaScript wrapper exists.
   kj::List<Wrappable, &Wrappable::link> wrappers;
+
+  // List of all other Wrappables bound to this isolate: those whose wrapper was detached, and
+  // those that a GC visit bound without a wrapper.
+  kj::List<Wrappable, &Wrappable::link> unwrapped;
+
+  // Removes `wrappable` from whichever list it is in, and clears its `isolate`.
+  void unbind(Wrappable& wrappable);
+  void moveToUnwrapped(Wrappable& wrappable);
 
   // Freelists of shim objects for wrappers that were collected during a minor GC. The shim
   // objects can be reused for future allocations before the next major GC.
@@ -594,7 +775,7 @@ class HeapTracer: public v8::EmbedderRootsHandler {
 
 inline void Wrappable::condemn() {
   // Only reachable from isCondemned() returning true, which implies this Wrappable is still
-  // linked into HeapTracer::wrappers, which implies attachWrapper() set `isolate`.
+  // linked into HeapTracer::wrappers, which implies it is bound.
   KJ_DASSERT(isolate != nullptr);
   ++HeapTracer::getTracer(isolate).condemnedWrapperCount;
   invalidateWeakRefs();

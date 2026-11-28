@@ -37,9 +37,40 @@ just prepare-ubuntu
 Cloudflare employees can build and test on bazelflare, which runs every action on Linux x86_64
 executors and shares its cache with CI. Log in once with
 `cloudflared access login https://bazelflare-workerd.runtime-playground.workers.dev`, then add
-`--config=bazelflare` (or `bazelflare-asan`, `bazelflare-tsan`) to a `bazel build` or `bazel test`
-command, from macOS or Linux. Tests that need the network or a container engine run on executors
-that have them; the container tests are `enormous`, which Bazel skips without `--test_size_filters=`.
+`--config=bazelflare` to a `bazel build`, `bazel test` or `bazel coverage` command, from macOS or
+Linux. It combines, in either order, with the configs that pick a build, such as `asan`, `tsan`,
+`coverage` or `release_linux`. CI gives `--config=bazelflare` first, and a build shares CI's cache
+only with the same flags in the same order, since the order of compiler flags is part of each
+action's key:
+
+```sh
+bazel test --config=bazelflare --config=asan //src/...
+```
+
+Tests that need the network or a container engine run on executors that have them; the container
+tests are `enormous`, which Bazel skips without `--test_size_filters=`. Elsewhere, tests tagged
+`requires-container-engine` are incompatible unless `--//build/config:has_container_engine` says
+the machine has one (see `build/test_attrs.bzl`).
+
+A bazelflare build downloads only the outputs it needs locally, so the generated headers and Rust
+sources that clangd and rust-analyzer read from `bazel-bin` (Cap'n Proto and cxx bridge code, the
+`_virtual_includes` trees) stay remote. `just fetch-generated [targets]` downloads them, by default
+for `//src/...`, without compiling or downloading anything else. A later build that regenerates one
+of them removes the local copy; rerun the command to download it again.
+
+To download them on every build instead, add `--config=bazelflare-generated` to a bazelflare build,
+or enable it for all of them by adding this line to `.local/bazelrc`, which `.bazelrc` imports and
+git ignores:
+
+```
+common:bazelflare --config=bazelflare-generated
+```
+
+The config adds the output group of `just fetch-generated` to the build and downloads each generated
+header and Rust source that it produces or finds missing locally, so the files of the targets you
+build stay up to date. It doesn't change action keys, so builds still share the cache with CI. With
+the line above, `just fetch-generated` isn't needed, and it and `--config=bazelflare-generated` fail:
+Bazel rejects the config's aspect when it is added twice.
 
 ## Formatting and Linting
 

@@ -656,9 +656,13 @@ void SqliteDatabase::init(kj::Maybe<kj::WriteMode> maybeMode) {
 
     KJ_IF_SOME(rootedPath, vfs.tryAppend(path)) {
       // If we can get the path rooted in the VFS's directory, use the system's default VFS instead
-      // TODO(bug): This doesn't honor vfs.options. (This branch is only used on Windows.)
+      // TODO(bug): This honors only `sync` of vfs.options. (This branch is only used on Windows.)
       SQLITE_CALL_NODB(
           sqlite3_open_v2(rootedPath.toNativeString(true).cStr(), &db, flags, nullptr));
+      if (!vfs.options.sync) {
+        // The system's VFS syncs whenever SQLite asks it to, so ask it never to.
+        SQLITE_CALL_NODB(sqlite3_exec(db, "PRAGMA synchronous=OFF;", nullptr, nullptr, nullptr));
+      }
     } else {
       SQLITE_CALL_NODB(sqlite3_open_v2(path.toString().cStr(), &db, flags, vfs.getName().cStr()));
     }
@@ -2063,7 +2067,14 @@ const sqlite3_io_methods SqliteDatabase::Vfs::WrappedNativeFileImpl::METHOD_TABL
   WRAP(xRead),
   WRAP(xWrite),
   WRAP(xTruncate),
-  WRAP(xSync),
+  .xSync = [](sqlite3_file* file, int flags) noexcept -> int {
+    // Also skips the directory sync that the native xSync does after creating a journal or WAL.
+    if (!static_cast<WrappedNativeFileImpl*>(file)->vfs->options.sync) {
+      return SQLITE_OK;
+    }
+    return MethodWrapperHack<decltype(&sqlite3_io_methods::xSync),
+        &sqlite3_io_methods::xSync>::wrapper(file, flags);
+  },
   WRAP(xFileSize),
   WRAP(xLock),
   WRAP(xUnlock),
@@ -2298,6 +2309,9 @@ const sqlite3_io_methods SqliteDatabase::Vfs::FileImpl::FILE_METHOD_TABLE = {
 
   .xSync = [](sqlite3_file* file, int flags) noexcept -> int {
     WRAP_METHOD(SQLITE_IOERR_FSYNC, {
+      if (!self.vfs.options.sync) {
+        return SQLITE_OK;
+      }
       if (flags & SQLITE_SYNC_DATAONLY) {
         self.file->datasync();
       } else {

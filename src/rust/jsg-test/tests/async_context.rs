@@ -39,7 +39,7 @@ fn frame_storing(lock: &mut jsg::Lock, value: &str) -> AsyncContextFrame {
 /// Lets JavaScript read the current frame, and holds a frame for later calls.
 #[jsg_resource]
 struct Probe {
-    frame: Cell<Option<TracedAsyncContextFrame>>,
+    frame: jsg::Cell<Option<TracedAsyncContextFrame>>,
     /// Whether the frame current before `run_in_frame` entered its frame was current again
     /// after it.
     restored: Cell<bool>,
@@ -51,7 +51,7 @@ impl Probe {
     /// A strong handle to the captured frame. The traced frame goes back into its field before
     /// anything can run JavaScript, which the caller may do with the handle it gets.
     fn frame(&self, lock: &mut jsg::Lock) -> AsyncContextFrame {
-        let traced = self.frame.take().unwrap();
+        let traced = self.frame.take(lock).unwrap();
         let frame = traced.to_async_context_frame(lock);
         self.frame.set(Some(traced));
         frame
@@ -108,12 +108,15 @@ impl Probe {
 }
 
 fn install_probe(lock: &mut jsg::Lock, ctx: &crate::EvalContext<'_>) -> jsg::Rc<Probe> {
-    let probe = jsg::Rc::new(Probe {
-        frame: Cell::new(None),
-        restored: Cell::new(false),
-        saw_pending: Cell::new(false),
-    });
-    ctx.set_global(lock, "probe", probe.clone());
+    let probe = jsg::Rc::new(
+        lock,
+        Probe {
+            frame: jsg::Cell::new(None),
+            restored: Cell::new(false),
+            saw_pending: Cell::new(false),
+        },
+    );
+    ctx.set_global(lock, "probe", probe.clone(lock));
     probe
 }
 
@@ -263,7 +266,7 @@ fn enter_restores_while_terminating() {
     Harness::new().run_in_context(|lock, ctx| {
         let probe = install_probe(lock, ctx);
         let value = "a".to_js(lock)?;
-        probe.capture_in(lock, value);
+        probe.get(lock).capture_in(lock, value);
         let value = "outer".to_js(lock)?;
         let result = Harness::run_in_async_context(lock, value, |lock| {
             let result = ctx.eval_raw(
@@ -274,8 +277,8 @@ fn enter_restores_while_terminating() {
             result.is_err()
         });
         assert!(result, "the script was not terminated");
-        assert!(probe.saw_pending.get());
-        assert!(probe.restored.get());
+        assert!(probe.get(lock).saw_pending.get());
+        assert!(probe.get(lock).restored.get());
         assert_eq!(current(lock), None);
         Ok(())
     });
@@ -345,13 +348,8 @@ static STORED_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct Stored {
     /// The probe whose frame stores this value, which closes a cycle through the frame.
-    owner: Cell<Option<jsg::Rc<Probe>>>,
-}
-
-impl Drop for Stored {
-    fn drop(&mut self) {
-        STORED_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    owner: jsg::Cell<Option<jsg::Rc<Probe>>>,
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -369,20 +367,27 @@ fn frame_in_resource_is_traced() {
     let harness = Harness::new();
     let mut kept = None;
     harness.run_in_context(|lock, _ctx| {
-        let probe = jsg::Rc::new(Probe {
-            frame: Cell::new(None),
-            restored: Cell::new(false),
-            saw_pending: Cell::new(false),
-        });
+        let probe = jsg::Rc::new(
+            lock,
+            Probe {
+                frame: jsg::Cell::new(None),
+                restored: Cell::new(false),
+                saw_pending: Cell::new(false),
+            },
+        );
         // The probe's wrapper is reachable, but the probe has no strong reference from Rust, so
         // GC traces its frame through the wrapper.
-        let wrapper = probe.clone().to_js(lock)?;
-        let stored = jsg::Rc::new(Stored {
-            owner: Cell::new(Some(probe.clone())),
-        })
+        let wrapper = probe.clone(lock).to_js(lock)?;
+        let stored = jsg::Rc::new(
+            lock,
+            Stored {
+                drops: crate::DropCounter(&STORED_DROPS),
+                owner: jsg::Cell::new(Some(probe.clone(lock))),
+            },
+        )
         .to_js(lock)?;
-        probe.capture_in(lock, stored);
-        kept = Some((wrapper.to_global(lock), probe.downgrade()));
+        probe.get(lock).capture_in(lock, stored);
+        kept = Some((wrapper.to_global(lock), probe.downgrade(lock)));
         Ok(())
     });
     let (wrapper, probe) = kept.unwrap();
@@ -397,8 +402,8 @@ fn frame_in_resource_is_traced() {
             0,
             "the stored value was collected while the frame was held"
         );
-        let probe = probe.upgrade().unwrap();
-        let stored = probe.value_in_frame(lock);
+        let probe = probe.upgrade(lock).unwrap();
+        let stored = probe.get(lock).value_in_frame(lock);
         assert!(jsg::Rc::<Stored>::from_js(lock, stored).is_ok());
         Ok(())
     });
@@ -443,7 +448,7 @@ fn frame_in_function_data_lives_as_long_as_function() {
     let harness = Harness::new();
     let mut kept = None;
     harness.run_in_context(|lock, _ctx| {
-        let marker = jsg::Rc::new(Marker).to_js(lock)?;
+        let marker = jsg::Rc::new(lock, Marker).to_js(lock)?;
         let frame = Harness::run_in_async_context(lock, marker, TracedAsyncContextFrame::current);
         let run_in_frame = v8::Function::new(lock, frame, |lock, frame, args| {
             let callback = v8::Local::<v8::Function>::try_from(args.get(0)).unwrap();
@@ -515,7 +520,7 @@ fn frames_dropped_at_or_after_teardown() {
     harness.run_in_context(|lock, ctx| {
         let probe = install_probe(lock, ctx);
         let value = "held by the probe".to_js(lock)?;
-        probe.capture_in(lock, value);
+        probe.get(lock).capture_in(lock, value);
         kept = Some(frame_storing(lock, "held by Rust"));
         Ok(())
     });

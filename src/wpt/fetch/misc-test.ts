@@ -7,6 +7,12 @@ import { type TestRunnerConfig } from 'harness/harness';
 export default {
   'compression-dictionary/resources/static/dictionary-hashes.js': {},
   'compression-dictionary/resources/static/script-001.js': {},
+  'content-disposition/multiple-content-disposition.tentative.any.js': {},
+  'content-disposition/multiple-content-disposition.tentative.h2.window.js': {
+    comment:
+      'Needs a window, and HTTP/2, which the wptserve sidecar runs without (--no-h2)',
+    omittedTests: true,
+  },
   'content-encoding/br/bad-br-body.https.any.js': {},
   'content-encoding/br/big-br-body.https.any.js': {},
   'content-encoding/br/br-body.https.any.js': {},
@@ -30,6 +36,13 @@ export default {
       'Consuming the body of a resource with bad zstd content with bytes() should reject',
       'Consuming the body of a resource with bad zstd content with json() should reject',
       'Consuming the body of a resource with bad zstd content with text() should reject',
+    ],
+  },
+  'content-encoding/zstd/big-window-zstd-body.tentative.https.any.js': {
+    comment:
+      'fetch() does not decode zstd Content-Encoding (system-streams.c++ handles gzip and br only)',
+    expectedFailures: [
+      'Consuming the body of a resource with too large of a zstd window size should reject',
     ],
   },
   'content-encoding/zstd/big-zstd-body.https.any.js': {
@@ -270,16 +283,37 @@ export default {
     omittedTests: true,
   },
   'h1-parsing/lone-cr.window.js': {
-    comment: 'Needs a window or worker global',
-    omittedTests: true,
+    comment:
+      'The HTTP client accepts a head that mixes LF and CRLF line endings, and a head cut off by ' +
+      'EOF after a lone CR rejects with Error("Network connection lost."), not TypeError',
+    expectedFailures: [
+      'Parsing response with a lone CR before message-body (HTTP/1.1 200 OK\nHeader: Value\r\n\nBody)',
+      'Parsing response with a lone CR before message-body (HTTP/1.1 200 OK\nHeader: Value\n\r)',
+    ],
   },
   'h1-parsing/resources-with-0x00-in-header.window.js': {
-    comment: 'Needs a window or worker global',
-    omittedTests: true,
+    comment:
+      'Loads a script, an iframe and an image through document, which workerd has no DOM for',
+    omittedTests: [
+      'Expect network error for script with 0x00 in a header',
+      'Expect network error for frame navigation to resource with 0x00 in a header',
+      'Expect network error for image with 0x00 in a header',
+    ],
   },
   'h1-parsing/status-code.window.js': {
-    comment: 'Needs a window or worker global',
-    omittedTests: true,
+    comment:
+      'status-code.py ends the response head at EOF without a blank line, which the HTTP client ' +
+      'rejects with Error("Network connection lost."); it also rejects status codes below 100 ' +
+      'with TypeError, where the spec accepts any three-digit code',
+    expectedFailures: [
+      'HTTP/1.1 0 OK ',
+      'HTTP/1.1 1 OK ',
+      'HTTP/1.1 99 NOT OK ',
+      'HTTP/1.1 077 77 ',
+      'HTTP/1.1 099 HELLO ',
+      'HTTP/1.1 200 ',
+      'HTTP/1.1 999 DOES IT MATTER ',
+    ],
   },
   'http-cache/304-update.any.js': {
     comment: 'fetch() has no HTTP cache',
@@ -303,6 +337,13 @@ export default {
       'HTTP cache does use aged stale response when request contains Cache-Control: max-stale that permits its use',
       'HTTP cache does reuse stale response with Age header when request contains Cache-Control: max-stale that permits its use',
       'HTTP cache generates 504 status code when nothing is in cache and request contains Cache-Control: only-if-cached',
+    ],
+  },
+  'http-cache/credentials.tentative.any.js': {
+    comment: 'fetch() has no HTTP cache',
+    expectedFailures: [
+      'same-origin: 2xAnonymous, 2xCredentialled, 1xAnonymous',
+      'same-origin: 2xCredentialled, 2xAnonymous, 1xCredentialled',
     ],
   },
   'http-cache/freshness.any.js': {
@@ -341,6 +382,17 @@ export default {
       'HTTP cache invalidates Location URL after a successful response from an unknown method',
       'HTTP cache does not invalidate Content-Location URL after a failed response from an unsafe request',
       'HTTP cache invalidates Content-Location URL after a successful response from an unknown method',
+    ],
+  },
+  'http-cache/no-vary-search.tentative.any.js': {
+    comment: 'fetch() has no HTTP cache',
+    expectedFailures: [
+      'When params is set to true, URL differs only by their parameters (other than `dispatch` and `uuid`) should not be cached as different entries.',
+      'When key-order is set , URLs should be compared in an order-insensitive way. Matched cases:',
+      'When params names a specific parameter, URLs differing only in that parameter should be cached as the same entry.',
+      'When params names multiple parameters, URLs differing only in those parameters should be cached as the same entry.',
+      'When params=?1 is set explicitly (equivalent to bare params), URLs differing only in their parameters (other than `dispatch` and `uuid`) should be cached as the same entry.',
+      'When params names a parameter and key-order is set, URLs differing only in that parameter and parameter order should be cached as the same entry.',
     ],
   },
   'http-cache/partial.any.js': {
@@ -392,6 +444,18 @@ export default {
       'HTTP cache reuses three-way Vary response when request matches',
       'HTTP cache uses three-way Vary response when both request and the original request omited a variant header',
     ],
+  },
+  'local-network-access/iframe.tentative.https.window.js': {
+    comment: 'Needs a window or worker global',
+    omittedTests: true,
+  },
+  'local-network-access/navigate.tentative.https.window.js': {
+    comment: 'Needs a window or worker global',
+    omittedTests: true,
+  },
+  'local-network-access/navigate.tentative.window.js': {
+    comment: 'Needs a window or worker global',
+    omittedTests: true,
   },
   'metadata/fetch-preflight.https.sub.any.js': {
     comment:
@@ -503,14 +567,7 @@ export default {
     comment: 'Needs a window or worker global',
     omittedTests: true,
   },
-  'security/1xx-response.any.js': {
-    comment: 'A 1xx final response rejects with Error instead of TypeError',
-    expectedFailures: [
-      'Status(100) should be ignored.',
-      'Status(103) should be ignored.',
-      'Status(199) should be ignored.',
-    ],
-  },
+  'security/1xx-response.any.js': {},
   'security/dangling-markup/service-worker.js': {},
   'security/passthrough-serviceworker.js': {},
   'stale-while-revalidate/fetch.any.js': {

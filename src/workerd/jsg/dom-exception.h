@@ -77,10 +77,8 @@ class DOMException: public Object {
     // Declare static JS constants for every INDEX_SIZE_ERR, DOMSTRING_SIZE_ERR, etc.
     JSG_DOM_EXCEPTION_FOR_EACH_ERROR_NAME(JSG_DOM_EXCEPTION_CONSTANT_JS)
 
-    JSG_TS_OVERRIDE({
-      get stack(): any;
-      set stack(value: any);
-    });
+    // Declared in src/per_isolate/dom-exception.public.d.ts, for both implementations.
+    JSG_TS_OVERRIDE(type DOMException = never);
   }
   JSG_REFLECTION(stack);
 
@@ -101,13 +99,38 @@ class DOMException: public Object {
   JSG_SERIALIZABLE(SERIALIZATION_TAG_V2, SERIALIZATION_TAG);
 
   void serialize(jsg::Lock& js, jsg::Serializer& serializer);
-  static jsg::Ref<DOMException> deserialize(
-      jsg::Lock& js, uint tag, jsg::Deserializer& deserializer);
+  static JsObject deserialize(jsg::Lock& js, uint tag, jsg::Deserializer& deserializer);
 
  private:
   kj::String message;
   kj::String name;
   PropertyReflection<kj::String> stack;
 };
+
+// Creates a DOMException with `name` and `message`, as Lock::domException() does, for native code
+// that holds no jsg::Lock, such as Rust JSG's shims. Requires an entered context. Returns nothing,
+// creating nothing, while an exception or a termination is pending: creating a DOMException
+// enters V8 with the context, which would clear it. Also returns nothing if creating it threw,
+// leaving that exception pending: one from V8 stays as it is, and a C++ exception becomes a
+// pending internal error.
+//
+// Callers depend only on this signature, not on how DOMException is implemented.
+v8::MaybeLocal<v8::Object> newDOMException(
+    v8::Isolate* isolate, kj::ArrayPtr<const char> name, v8::Local<v8::String> message);
+
+// The name and message of a DOMException.
+struct DOMExceptionNameAndMessage {
+  kj::String name;
+  kj::String message;
+};
+
+// If `value` is a DOMException, the name and message it was created with, as
+// Lock::tryGetDomExceptionInfo() returns them, for native code that holds no jsg::Lock, such as
+// Rust JSG's shims. Requires an entered context, and no exception or termination pending, since
+// recognizing the C++ class's DOMException passes the context to V8. Runs no JavaScript.
+//
+// Callers depend only on this signature, not on how DOMException is implemented.
+kj::Maybe<DOMExceptionNameAndMessage> tryGetDOMExceptionNameAndMessage(
+    v8::Isolate* isolate, v8::Local<v8::Value> value);
 
 }  // namespace workerd::jsg

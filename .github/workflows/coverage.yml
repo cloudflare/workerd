@@ -23,12 +23,12 @@ jobs:
   coverage-linux:
     uses: ./.github/workflows/_bazel.yml
     with:
-      image: ubuntu-22.04-16core
+      image: ubuntu-24.04-16core
       os_name: linux
       arch_name: 'X64'
       suffix: 'coverage'
       bazelflare: true
-      developer_flags: '--config=bazelflare-coverage'
+      developer_flags: '--config=bazelflare --config=coverage'
       extra_bazel_args: '--config=ci-bazelflare-coverage'
       runner_developer_flags: '--config=coverage'
       runner_extra_bazel_args: '--config=ci-linux-common'
@@ -37,7 +37,12 @@ jobs:
       build_container_images: false
       run_coverage: true
       run_tests: false
-      test_target: "//src/workerd/..."
+      build_target: >-
+        //src/workerd/...
+        //src/cloudflare/internal/test/tracing/...
+      test_target: >-
+        //src/workerd/...
+        //src/cloudflare/internal/test/tracing/...
     secrets:
       BAZEL_CACHE_KEY: ${{ secrets.BAZEL_CACHE_KEY }}
       WORKERS_MIRROR_URL: ${{ secrets.WORKERS_MIRROR_URL }}

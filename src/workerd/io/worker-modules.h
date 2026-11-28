@@ -2,11 +2,13 @@
 
 #include <workerd/api/commonjs.h>
 #include <workerd/api/modules.h>
+#include <workerd/api/pyodide/pyodide.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/worker.h>
 #include <workerd/jsg/modules-new.h>
 #include <workerd/util/strong-bool.h>
 
+#include <pyodide/pyodide_static.capnp.h>
 #include <pyodide/python-entrypoint.embed.h>
 
 #include <capnp/blob.h>
@@ -111,7 +113,7 @@ kj::Arc<jsg::modules::ModuleRegistry> newWorkerModuleRegistry(
     auto setupForApi,
     jsg::modules::ModuleRegistry::Builder::Options options =
         jsg::modules::ModuleRegistry::Builder::Options::NONE,
-    const api::node::ModuleSource* nodeModuleSource = nullptr) {
+    const jsg::ModuleSource* moduleSource = nullptr) {
   jsg::modules::ModuleRegistry::Builder builder(bundleBase, options);
 
   // This callback is used when a module is being loaded to arrange evaluating the
@@ -133,7 +135,7 @@ kj::Arc<jsg::modules::ModuleRegistry> newWorkerModuleRegistry(
   });
 
   // Add the module bundles that are built into the runtime.
-  api::registerBuiltinModules<TypeWrapper>(builder, featureFlags, nodeModuleSource);
+  api::registerBuiltinModules<TypeWrapper>(builder, featureFlags, moduleSource);
 
   bool hasPythonModules = false;
 
@@ -167,8 +169,8 @@ kj::Arc<jsg::modules::ModuleRegistry> newWorkerModuleRegistry(
           // can be backed by a temporary rust::String, and edgeworker source is
           // backed by a script-fetcher response. Copy it once into shared storage
           // so V8 external strings can safely outlive the registry.
-          bundleBuilder.addEsmModule(
-              def.name, jsg::copyToArc(content.body), flags, builder.newCodeCacheKey(content.body));
+          bundleBuilder.addEsmModule(def.name, jsg::copyToArc(content.body), flags,
+              builder.newCodeCacheKey(content.body), content.compileHints);
           break;
         }
         KJ_CASE_ONEOF(content, Worker::Script::TextModule) {
@@ -341,14 +343,12 @@ v8::Local<v8::Value> compileJsonGlobal(
 
 // Compiles a module for the legacy module registry, returning kj::none if the module
 // is a Python module or Python requirement, which are handled elsewhere.
-// `produceCompileHints` applies to ES modules; see jsg::ProduceCompileHints.
 template <typename JsgIsolate>
 kj::Maybe<jsg::ModuleRegistry::ModuleInfo> tryCompileLegacyModule(jsg::Lock& js,
     kj::StringPtr name,
     const Worker::Script::ModuleContent& moduleContent,
     const jsg::CompilationObserver& observer,
-    CompatibilityFlags::Reader featureFlags,
-    jsg::ProduceCompileHints produceCompileHints = jsg::ProduceCompileHints::NO) {
+    CompatibilityFlags::Reader featureFlags) {
   auto& lock = kj::downcast<typename JsgIsolate::Lock>(js);
   KJ_SWITCH_ONEOF(moduleContent) {
     KJ_CASE_ONEOF(content, Worker::Script::TextModule) {
@@ -384,7 +384,7 @@ kj::Maybe<jsg::ModuleRegistry::ModuleInfo> tryCompileLegacyModule(jsg::Lock& js,
     }
     KJ_CASE_ONEOF(content, Worker::Script::EsModule) {
       return jsg::ModuleRegistry::ModuleInfo(
-          js, name, content.body, observer, content.compileHints, produceCompileHints);
+          js, name, content.body, observer, content.compileHints);
     }
     KJ_CASE_ONEOF(content, Worker::Script::CommonJsModule) {
       return jsg::ModuleRegistry::ModuleInfo(js, name, content.namedExports,
@@ -480,7 +480,7 @@ kj::Own<api::pyodide::PyodideMetadataReader::State> createPyodideMetadataState(
     api::pyodide::SnapshotToDisk snapshotToDisk,
     api::pyodide::CreateBaselineSnapshot createBaselineSnapshot,
     PythonSnapshotRelease::Reader pythonRelease,
-    kj::Maybe<kj::Array<kj::byte>> maybeSnapshot,
+    kj::Maybe<kj::Own<api::pyodide::MemorySnapshotSource>> maybeSnapshot,
     CompatibilityFlags::Reader featureFlags);
 
 jsg::Bundle::Reader retrievePyodideBundle(
@@ -496,13 +496,16 @@ jsg::Bundle::Reader retrievePyodideBundle(
 // `pyodideWasmModuleHolder`, if given, must outlive the registry. Pyodide's pyodide.asm.wasm is
 // then instantiated from it: once a Python isolate has stored a compilation there, later Python
 // isolates with the same Wasm compile setting reuse it instead of compiling again.
+//
+// `moduleSource`, if given, provides the storage V8 reads the compiled-in PYODIDE_BUNDLE sources
+// from; see jsg/module-source.h. The `pyodideBundle` sources are read where they are.
 template <typename TracerApi, class Registry>
 void registerPythonCommonModules(jsg::Lock& lock,
     Registry& modules,
     CompatibilityFlags::Reader featureFlags,
     jsg::Bundle::Reader pyodideBundle,
     const workerd::WorkerSource::ModulesSource& source,
-    kj::Maybe<kj::Array<kj::byte>> maybeSnapshot,
+    kj::Maybe<kj::Own<api::pyodide::MemorySnapshotSource>> maybeSnapshot,
     api::pyodide::IsWorkerd isWorkerd,
     api::pyodide::IsTracing isTracing,
     api::pyodide::SnapshotToDisk snapshotToDisk,
@@ -511,12 +514,13 @@ void registerPythonCommonModules(jsg::Lock& lock,
     kj::Maybe<jsg::Ref<api::pyodide::DiskCache>> diskCache,
     kj::Maybe<jsg::Ref<TracerApi>> internalJaeger,
     kj::Maybe<jsg::ModuleRegistry::ModuleCallback> maybeLimiter,
-    kj::Maybe<const jsg::CompiledWasmModuleHolder&> pyodideWasmModuleHolder = kj::none) {
+    kj::Maybe<const jsg::CompiledWasmModuleHolder&> pyodideWasmModuleHolder = kj::none,
+    const jsg::ModuleSource* moduleSource = nullptr) {
   KJ_REQUIRE(featureFlags.getPythonWorkers(),
       "The python_workers compatibility flag is required to use Python.");
 
   // We add `pyodide:` packages here including python-entrypoint-helper.js.
-  modules.addBuiltinBundle(PYODIDE_BUNDLE, kj::none);
+  modules.addBuiltinBundle(PYODIDE_BUNDLE, kj::none, moduleSource);
 
   using namespace workerd::api::pyodide;
   auto pythonRelease = KJ_REQUIRE_NONNULL(getPythonSnapshotRelease(featureFlags));
@@ -615,7 +619,7 @@ void registerPythonWorkerdModules(jsg::Lock& lockParam,
   api::pyodide::CreateBaselineSnapshot createBaselineSnapshot(pythonConfig.createBaselineSnapshot);
   api::pyodide::SnapshotToDisk snapshotToDisk(
       pythonConfig.createSnapshot || createBaselineSnapshot);
-  kj::Maybe<kj::Array<kj::byte>> snapshot = kj::none;
+  kj::Maybe<kj::Own<api::pyodide::MemorySnapshotSource>> snapshot = kj::none;
   KJ_IF_SOME(snapshotName, pythonConfig.loadSnapshotFromDisk) {
     auto& root = KJ_REQUIRE_NONNULL(pythonConfig.snapshotDirectory);
     kj::Path path(snapshotName);
@@ -623,12 +627,12 @@ void registerPythonWorkerdModules(jsg::Lock& lockParam,
     if (maybeFile == kj::none) {
       KJ_FAIL_REQUIRE("Expected to find", snapshotName, "in the package cache directory");
     }
-    snapshot = KJ_REQUIRE_NONNULL(maybeFile)->readAllBytes();
+    snapshot = api::pyodide::MemorySnapshotSource::fromBytes(
+        KJ_REQUIRE_NONNULL(maybeFile)->readAllBytes());
   }
 
   // Create disk cache module
-  auto diskCache = lockParam.alloc<api::pyodide::DiskCache>(
-      pythonConfig.packageDiskCacheRoot, pythonConfig.snapshotDirectory);
+  auto diskCache = lockParam.alloc<api::pyodide::DiskCache>(pythonConfig.snapshotDirectory);
 
   modules::python::registerPythonCommonModules<api::pyodide::DisabledInternalJaeger>(lockParam,
       modules, featureFlags, bundle, source, kj::mv(snapshot), api::pyodide::IsWorkerd::YES,

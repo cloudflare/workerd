@@ -10,6 +10,8 @@ namespace workerd::cpp_interop_test {
 
 namespace {
 uint32_t holdersDestroyed = 0;
+thread_local uint32_t holdersDestroyedOnThisThread = 0;
+thread_local uint32_t holdersDestroyedOnThisThreadInAnIsolate = 0;
 }  // namespace
 
 kj::Maybe<bool> HostTag::isInstance(v8::Isolate* isolate, jsg_cpp::Local value) {
@@ -24,12 +26,24 @@ void TestCppGreeter::failWithTypeError() {
   JSG_FAIL_REQUIRE(TypeError, "thrown by C++ as a kj::Exception");
 }
 
+void TestCppGreeter::failWithQuotaExceededError() {
+  JSG_FAIL_REQUIRE(DOMQuotaExceededError, "thrown by C++ as a kj::Exception");
+}
+
+void TestCppGreeter::failWithDomSyntaxError() {
+  JSG_FAIL_REQUIRE(DOMSyntaxError, "thrown by C++ as a kj::Exception");
+}
+
 void TestCppGreeter::failWithJsError(::workerd::jsg::Lock& js) {
   js.throwException(js.rangeError("thrown by C++ as a JavaScript exception"));
 }
 
 TestCppHolder::~TestCppHolder() noexcept(false) {
   ++holdersDestroyed;
+  ++holdersDestroyedOnThisThread;
+  if (v8::Isolate::TryGetCurrent() != nullptr) {
+    ++holdersDestroyedOnThisThreadInAnIsolate;
+  }
 }
 
 ::workerd::jsg::Optional<HostRef> TestCppHolder::getHeld(::workerd::jsg::Lock& js) {
@@ -59,8 +73,42 @@ kj::StringPtr TestCppHolder::which(kj::OneOf<HostRef, ::workerd::jsg::Ref<TestCp
   KJ_UNREACHABLE;
 }
 
+void TestCppFinisher::serialize(::workerd::jsg::Lock& js, ::workerd::jsg::Serializer& serializer) {
+  serializer.write(js, value.getHandle(js));
+}
+
+::workerd::jsg::Ref<TestCppFinisher> TestCppFinisher::deserialize(
+    ::workerd::jsg::Lock& js, SerializationTag tag, ::workerd::jsg::Deserializer& deserializer) {
+  auto value = deserializer.readValue(js);
+  deserializer.afterRead([value = ::workerd::jsg::JsRef<::workerd::jsg::JsValue>(js, value)](
+                             ::workerd::jsg::Lock& js) {
+    auto afterRead = js.global().get(js, "afterRead"_kj);
+    KJ_ASSERT_NONNULL(afterRead.tryCast<::workerd::jsg::JsFunction>())
+        .callNoReceiver(js, value.getHandle(js));
+  });
+  return js.alloc<TestCppFinisher>(::workerd::jsg::JsRef<::workerd::jsg::JsValue>(js, value));
+}
+
+::workerd::jsg::JsObject TestCppGetter::deserialize(
+    ::workerd::jsg::Lock& js, SerializationTag tag, ::workerd::jsg::Deserializer& deserializer) {
+  v8::Local<v8::Object> object = js.obj();
+  v8::Local<v8::Function> getter = KJ_ASSERT_NONNULL(
+      js.global().get(js, "probeGetter"_kj).tryCast<::workerd::jsg::JsFunction>());
+  v8::Local<v8::String> name = js.strIntern("probe"_kj);
+  object->SetAccessorProperty(name, getter);
+  return ::workerd::jsg::JsObject(object);
+}
+
 uint32_t holdersDestroyedForTest() {
   return holdersDestroyed;
+}
+
+uint32_t holdersDestroyedOnThisThreadForTest() {
+  return holdersDestroyedOnThisThread;
+}
+
+uint32_t holdersDestroyedOnThisThreadInAnIsolateForTest() {
+  return holdersDestroyedOnThisThreadInAnIsolate;
 }
 
 }  // namespace workerd::cpp_interop_test
@@ -125,6 +173,20 @@ bool test_cpp_greeter_fail_with_js_error(v8::Isolate* isolate, const TestCppGree
       [&](::workerd::jsg::Lock& js) { const_cast<TestCppGreeter&>(greeter).failWithJsError(js); });
 }
 
+bool test_cpp_greeter_fail_with_quota_exceeded_error(
+    v8::Isolate* isolate, const TestCppGreeter& greeter) {
+  return jsg_cpp::callCpp(isolate, [&](::workerd::jsg::Lock&) {
+    const_cast<TestCppGreeter&>(greeter).failWithQuotaExceededError();
+  });
+}
+
+bool test_cpp_greeter_fail_with_dom_syntax_error(
+    v8::Isolate* isolate, const TestCppGreeter& greeter) {
+  return jsg_cpp::callCpp(isolate, [&](::workerd::jsg::Lock&) {
+    const_cast<TestCppGreeter&>(greeter).failWithDomSyntaxError();
+  });
+}
+
 bool test_cpp_base_kind(v8::Isolate* isolate, const TestCppBase& base, ::rust::String& result) {
   return jsg_cpp::callCpp(isolate, [&](::workerd::jsg::Lock&) {
     auto kind = const_cast<TestCppBase&>(base).kind();
@@ -140,12 +202,28 @@ bool test_cpp_current_base(v8::Isolate* isolate, kj::Maybe<kj::Own<jsg_cpp::CppR
   });
 }
 
+bool test_cpp_holder_new_unwrapped(
+    v8::Isolate* isolate, kj::Maybe<kj::Own<jsg_cpp::CppRef>>& result) {
+  return jsg_cpp::callCppForRef<TestCppHolder>(isolate, result,
+      [](::workerd::jsg::Lock& js) -> ::workerd::jsg::Optional<::workerd::jsg::Ref<TestCppHolder>> {
+    return js.alloc<TestCppHolder>();
+  });
+}
+
 void test_cpp_set_in_request(bool value) {
   inRequest = value;
 }
 
 uint32_t test_cpp_holders_destroyed() {
   return ::workerd::cpp_interop_test::holdersDestroyedForTest();
+}
+
+uint32_t test_cpp_holders_destroyed_on_this_thread() {
+  return ::workerd::cpp_interop_test::holdersDestroyedOnThisThreadForTest();
+}
+
+uint32_t test_cpp_holders_destroyed_on_this_thread_in_an_isolate() {
+  return ::workerd::cpp_interop_test::holdersDestroyedOnThisThreadInAnIsolateForTest();
 }
 
 jsg_cpp::MaybeLocal test_cpp_greeter_new(v8::Isolate* isolate, ::rust::Str greeting) {
@@ -161,6 +239,14 @@ jsg_cpp::MaybeLocal test_cpp_derived_new(v8::Isolate* isolate) {
 jsg_cpp::MaybeLocal test_cpp_holder_new(v8::Isolate* isolate) {
   auto& js = ::workerd::jsg::Lock::from(isolate);
   return wrapNew(isolate, js.alloc<TestCppHolder>());
+}
+
+jsg_cpp::MaybeLocal test_cpp_finisher_new(v8::Isolate* isolate, jsg_cpp::Local value) {
+  auto& js = ::workerd::jsg::Lock::from(isolate);
+  auto handle =
+      ::workerd::jsg::JsValue(::workerd::rust::jsg::local_from_ffi<v8::Value>(kj::mv(value)));
+  return wrapNew(isolate,
+      js.alloc<TestCppFinisher>(::workerd::jsg::JsRef<::workerd::jsg::JsValue>(js, handle)));
 }
 
 jsg_cpp::MaybeLocal test_cpp_holder_new_holding_host(v8::Isolate* isolate, ::rust::Str label) {

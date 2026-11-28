@@ -3,51 +3,206 @@
 #     https://opensource.org/licenses/Apache-2.0
 
 # Each instance keeps its SQLite files on its own disk ("local", one directory per instance), and
-# membership and Durable Object ownership live in a bucket: a fake S3 (fake-s3.wd-test) that the
-# test starts, whose address it passes in AWS_ENDPOINT_URL.
+# membership and Durable Object ownership live in a bucket: a fake S3 (fake-s3.mjs) that the test
+# serves, whose address it passes in AWS_ENDPOINT_URL.
 
 using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
-  services = [
-    ( name = "local",
-      disk = (
-        writable = true,
-        allowDotfiles = true,
-      )
-    ),
+  services = .services,
+  sockets = .sockets,
+  cluster = .cluster,
+);
 
+# As `config`, with the cluster's state in a Cloud Storage bucket: a fake (fake-s3.mjs in its GCS
+# dialect) whose address the test passes in STORAGE_EMULATOR_HOST, as it passes where tokens come
+# from.
+const gcs :Workerd.Config = (
+  services = .services,
+  sockets = .sockets,
+  cluster = (
+    bucket = "gs://wdtest/cluster",
+    address = "127.0.0.1:0",
+    key = "test-cluster-shared-secret-of-32-bytes",
+    stopTimeoutMs = 10000,
+    unsafeTimeDivisor = 4,
+  ),
+);
+
+# As `config`, its log JSON on stdout.
+const structuredLogging :Workerd.Config = (
+  services = .services,
+  sockets = .sockets,
+  cluster = .cluster,
+  structuredLogging = true,
+);
+
+# As `config`, with a stop timeout short enough for a test to wait out.
+const shortStop :Workerd.Config = (
+  services = .services,
+  sockets = .sockets,
+  cluster = (
+    bucket = "s3://wdtest/cluster",
+    bucketOptions = .bucketOptions,
+    address = "127.0.0.1:0",
+    key = "test-cluster-shared-secret-of-32-bytes",
+    stopTimeoutMs = 4000,
+    unsafeTimeDivisor = 4,
+  ),
+);
+
+# As `config`, with a Worker whose Cache API is `cache`, whose entries the nodes share
+# (services/cache-cluster.rs), each spooling them to a directory of its own.
+const cache :Workerd.Config = (
+  services = [
     ( name = "main",
       worker = (
         modules = [
-          ( name = "cluster-worker.js", esModule = embed "cluster-worker.js" ),
+          ( name = "cluster-cache-worker.js", esModule = embed "cluster-cache-worker.js" ),
         ],
         compatibilityDate = "2026-01-01",
-        compatibilityFlags = ["nodejs_compat", "allow_irrevocable_stub_storage"],
-        bindings = [
-          ( name = "COUNTER", durableObjectNamespace = "Counter" ),
-          ( name = "NODE_ID", fromEnvironment = "NODE_ID" ),
-        ],
-        durableObjectNamespaces = [
-          ( className = "Counter", uniqueKey = "counter-test-namespace" ),
-        ],
-        durableObjectStorage = ( localDisk = "local" ),
+        cacheApiOutbound = "cache",
       )
     ),
+    ( name = "cache", cache = () ),
   ],
+  sockets = .sockets,
+  cluster = .cluster,
+);
 
-  sockets = [
-    ( name = "http", address = "*:0", http = (), service = "main" ),
-  ],
-
+# As `config`, with a tenth of the default lease rather than a quarter: a node whose event loop
+# makes no progress fences within seconds, and a turn of the loop that outlasts the lease is short.
+const shortLease :Workerd.Config = (
+  services = .services,
+  sockets = .sockets,
   cluster = (
     bucket = "s3://wdtest/cluster",
-    bucketOptions = [
-      "aws_region=us-east-1",
-      "aws_access_key_id=wdtest",
-      "aws_secret_access_key=wdtest-secret",
-    ],
+    bucketOptions = .bucketOptions,
     address = "127.0.0.1:0",
     key = "test-cluster-shared-secret-of-32-bytes",
+    stopTimeoutMs = 10000,
+    unsafeTimeDivisor = 10,
   ),
+);
+
+# As `config`, with the key and bucket left to WORKERD_CLUSTER_KEY (or WORKERD_CLUSTER_KEY_FILE) and
+# WORKERD_CLUSTER_BUCKET.
+const fromEnvironment :Workerd.Config = (
+  services = .services,
+  sockets = .sockets,
+  cluster = (
+    bucketOptions = .bucketOptions,
+    address = "127.0.0.1:0",
+    stopTimeoutMs = 10000,
+    unsafeTimeDivisor = 4,
+  ),
+);
+
+const services :List(Workerd.Service) = [
+  ( name = "local",
+    disk = (
+      writable = true,
+      allowDotfiles = true,
+    )
+  ),
+
+  ( name = "main",
+    worker = (
+      modules = [
+        ( name = "cluster-worker.js", esModule = embed "cluster-worker.js" ),
+      ],
+      compatibilityDate = "2026-01-01",
+      compatibilityFlags = ["nodejs_compat", "allow_irrevocable_stub_storage"],
+      bindings = [
+        ( name = "COUNTER", durableObjectNamespace = "Counter" ),
+        ( name = "NODE_ID", fromEnvironment = "NODE_ID" ),
+        ( name = "ON_HIBERNATE", service = "on-hibernate" ),
+        ( name = "KV",
+          kvNamespace = (
+            name = "kv", props = ( json = "{\"namespace\": \"cluster-kv\"}" ) ) ),
+        ( name = "KV_WORKER",
+          service = (
+            name = "kv", props = ( json = "{\"namespace\": \"cluster-kv\"}" ) ) ),
+        ( name = "R2",
+          r2Bucket = ( name = "r2", props = ( json = "{\"bucket\": \"cluster-r2\"}" ) ) ),
+      ],
+      durableObjectNamespaces = [
+        ( className = "Counter", uniqueKey = "counter-test-namespace" ),
+      ],
+      durableObjectStorage = ( localDisk = "local" ),
+    )
+  ),
+
+  # KV, whose large values are in the bucket at `services/kv/`, cached on
+  # each instance's disk.
+  ( name = "kv",
+    worker = (
+      modules = [ ( name = "kv.js", bundled = "/workerd/kv.js" ) ],
+      compatibilityDate = "2026-01-01",
+      bindings = [
+        ( name = "SHARD", durableObjectNamespace = "KVNamespace" ),
+        ( name = "BLOBS", service = "kv-blobs" ),
+        ( name = "BLOB_CACHE", service = "local" ),
+        ( name = "CLUSTERED", json = "true" ),
+        ( name = "TEST_CLOCK", json = "true" ),
+      ],
+      durableObjectNamespaces = [
+        ( className = "KVNamespace", uniqueKey = "kv", enableSql = true ),
+      ],
+      durableObjectStorage = ( localDisk = "local" ),
+    )
+  ),
+  ( name = "kv-blobs", bucket = ( path = "kv" ) ),
+
+  # R2, each object an object in the bucket at `services/r2/<bucket>/<key>`.
+  ( name = "r2",
+    worker = (
+      modules = [ ( name = "r2.js", bundled = "/workerd/r2.js" ) ],
+      compatibilityDate = "2026-01-01",
+      bindings = [
+        ( name = "BLOBS", service = "r2-blobs" ),
+      ],
+    )
+  ),
+  ( name = "r2-blobs", bucket = ( path = "r2" ) ),
+
+  ( name = "on-hibernate",
+    worker = (
+      modules = [
+        ( name = "cluster-on-hibernate-worker.js",
+          esModule = embed "cluster-on-hibernate-worker.js" ),
+      ],
+      compatibilityDate = "2026-01-01",
+      compatibilityFlags = ["experimental", "unsafe_module"],
+      bindings = [
+        ( name = "SLEEPER", durableObjectNamespace = "Sleeper" ),
+      ],
+      durableObjectNamespaces = [
+        ( className = "Sleeper", uniqueKey = "on-hibernate-test-namespace" ),
+      ],
+      durableObjectStorage = ( localDisk = "local" ),
+    )
+  ),
+];
+
+const sockets :List(Workerd.Socket) = [
+  ( name = "http", address = "*:0", http = (), service = "main" ),
+];
+
+const bucketOptions :List(Text) = [
+  "aws_region=us-east-1",
+  "aws_access_key_id=wdtest",
+  "aws_secret_access_key=wdtest-secret",
+];
+
+# The drain tests hold requests in flight for up to 4 s, within half of this stop timeout. The
+# lease and the time a stopping instance accepts requests are a quarter of their defaults, for the
+# tests that wait them out (`TIME_DIVISOR` in cluster-test.mjs).
+const cluster :Workerd.ClusterConfig = (
+  bucket = "s3://wdtest/cluster",
+  bucketOptions = .bucketOptions,
+  address = "127.0.0.1:0",
+  key = "test-cluster-shared-secret-of-32-bytes",
+  stopTimeoutMs = 10000,
+  unsafeTimeDivisor = 4,
 );

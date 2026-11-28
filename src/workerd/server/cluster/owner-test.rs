@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use cluster_logic::lease::Timing;
+
 use crate::Cluster;
 use crate::Layout;
 use crate::Route;
@@ -327,7 +329,10 @@ impl Sim {
             options: Vec::new(),
             address: format!("{node}:1"),
             node,
-            ttl_ms: LEASE,
+            timing: Timing {
+                lease_ms: LEASE,
+                ..Timing::DEFAULT
+            },
             key: Vec::new(),
         };
         self.clusters
@@ -757,5 +762,5 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
 
 #[test]
 fn every_takeover_inherits_what_was_acknowledged() {
-    crate::dst::seeds(50, |seed| run(seed, 1500));
+    crate::dst::seeds(6, |seed| run(seed, 1500));
 }

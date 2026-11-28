@@ -111,6 +111,14 @@ pub trait ActorClass {
         actor: &ffi::ActorHandle,
     ) -> Result<KjOwn<WorkerInterface>>;
 
+    /// Runs the captured onHibernate handler with this class's I/O channels and tails, and the
+    /// self token in `metadata`.
+    fn run_on_hibernate<'a>(
+        &'a self,
+        metadata: KjOwn<RequestMetadata>,
+        actor: &'a ffi::ActorHandle,
+    ) -> LocalBoxFuture<'a, Result<()>>;
+
     fn require_allows_transfer(&self) -> Result<()> {
         Ok(())
     }
@@ -175,18 +183,6 @@ pub struct ActorNamespaceHandle(pub Weak<ActorNamespace>);
 /// as much as the actor's pending `waitUntil()` work, and no longer: the interface the request
 /// was started through may live on with an open WebSocket.
 pub struct ActorHooks(pub Weak<ActorContainer>);
-
-/// The reason an actor is aborted for (`actor_abort`); none when it is only shut down.
-///
-/// `raise` returns the reason as the `Err`, which the bridge throws as the equivalent
-/// `kj::Exception`.
-pub struct AbortReason(pub Option<crate::Error>);
-
-impl AbortReason {
-    pub(crate) fn raise(&self) -> Result<()> {
-        self.0.clone().map_or(Ok(()), Err)
-    }
-}
 
 /// What a request keeps alive until its interface is dropped.
 pub struct KeepAlive {

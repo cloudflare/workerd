@@ -96,7 +96,39 @@ struct Config {
   # Console and Stdio logging configuration options.
 
   cluster @7 :ClusterConfig;
-  # Set when this instance should join a cluster. Requires `--experimental`.
+  # Set when this instance should join a cluster. Requires `--experimental`. `workerd serve
+  # --cluster-addr=<addr>` joins a config without it, such as a wrangler config, to a cluster as if
+  # it were `(address = "<addr>")`: every other field at its default, so `key` and `bucket` come
+  # from the environment. A config compiled into a binary by `workerd compile` cannot join this
+  # way; compile one that sets `cluster`. Nor can a config without the writable disk service
+  # `do-storage`, which holds the Durable Objects of the cluster's deployments on each instance.
+  #
+  # A wrangler config joined this way defines the disk service `do-storage`, which holds its
+  # Durable Objects and those of the cluster's deployments, even if it has none of its own (see
+  # `ClusterConfig`), in `do/` of its state directory: `.wrangler/state/workerd` next to it, or
+  # the one that `--data-dir` names.
+
+  tracing @8 :TracingOptions;
+  # Where the spans of Worker invocations are exported.
+
+  shutdownDelayMs @9 :UInt32 = 0;
+  # How long `workerd serve` keeps serving after SIGTERM (Ctrl-Break on Windows) before it drains.
+  # Load balancers can go on sending new connections for a while after they learn a server is
+  # stopping: a cloud load balancer in front of Kubernetes, for up to about 20 seconds. Until the
+  # delay ends, the listeners accept and serve connections as before; then the server drains as it
+  # does at once with the default of 0. A second SIGTERM starts the drain at once. So does a SIGTERM
+  # that arrives before the server serves: it was never ready, so nothing sends it traffic.
+  #
+  # `serve`, and a binary that `workerd compile` builds, take it from the environment variable
+  # `WORKERD_SHUTDOWN_DELAY_MS` instead when that is set; a blank variable counts as unset. The
+  # variable holds a whole number of milliseconds in digits, and trailing whitespace is ignored;
+  # any other value ends the process at startup. So does a delay above 3600000 (an hour), from the
+  # variable or, when that is unset, from here.
+  #
+  # A cluster instance keeps its lease, its membership and its Durable Objects through the delay,
+  # while `GET /ready` on its cluster port answers 503. `ClusterConfig.stopTimeoutMs` runs from the
+  # end of the delay, so the supervisor's grace period (Kubernetes' `terminationGracePeriodSeconds`)
+  # must cover the delay plus the stop timeout.
 }
 
 struct ClusterConfig {
@@ -104,29 +136,143 @@ struct ClusterConfig {
   # Each Durable Object runs on one instance at a time, its owner; any instance routes requests
   # for it there.
   #
-  # The cluster's shared state lives in an S3-compatible bucket: each instance renews a lease
-  # record naming its address, and each Durable Object's owner is a record claimed by a conditional
-  # write. Taking an object over from an owner whose lease expired bumps its ownership epoch.
-  # Instances need no shared filesystem: `durableObjectStorage.localDisk` is each instance's own
-  # disk. Durable Objects stored in memory stay local to each instance. The bucket's copy of an
-  # object replaces the instance's, so a `localDisk` already holding Durable Objects from before
-  # cluster mode is refused at startup; they are not imported.
+  # The cluster's shared state lives in a bucket, S3-compatible or Google Cloud Storage (`bucket`):
+  # each instance renews a lease record naming its address, and each Durable Object's owner is a
+  # record claimed by a conditional write. Taking an object over from an owner whose lease expired
+  # bumps its ownership epoch. Instances need no shared filesystem: `durableObjectStorage.localDisk`
+  # is each instance's own disk. Durable Objects stored in memory stay local to each instance. The
+  # bucket's copy of an object replaces the instance's, so a `localDisk` already holding Durable
+  # Objects from before cluster mode is refused at startup; they are not imported.
   #
   # All instances in the cluster MUST have identical configuration: any instance may forward any
   # request to any other and it must produce the same result. During a rolling upgrade, instances
   # may differ in backwards-compatible ways.
+  #
+  # The bucket can also hold named deployments. Each deployment is an encoded `Config` that contains
+  # only services. A catalog record in the bucket selects the current version of every deployment.
+  #
+  # Each workerd process is one cluster instance. Each instance reads the catalog at startup and
+  # serves accepted deployments beside the services in its own config. It considers deployments
+  # in catalog order and skips a deployment as a whole when it breaks any of these rules, alone
+  # or against the instance's config or a deployment accepted before it. Instances with the same
+  # config and catalog skip the same deployments:
+  #
+  # - Service names must be unique across the instance's config and every deployment.
+  # - Actor namespace keys must also be unique. These keys are Durable Object `uniqueKey` values
+  #   and Workflow namespace keys. Each Durable Object `uniqueKey` must be one path component.
+  # - Every `Text` value must be valid UTF-8.
+  # - A deployment cannot define a `disk` service or a service named `internet`. It can refer to a
+  #   disk service in the instance's config by name.
+  # - A deployment cannot have `fromEnvironment` bindings, so it cannot read the instance's
+  #   environment variables.
+  #
+  # An instance also skips a deployment whose objects are missing, invalid, or larger than its
+  # bucket client can read. A catalog entry whose name is not a valid deployment name is unreadable
+  # and skipped in the same way.
+  #
+  # An error in a deployment's service, such as a worker that throws while loading, is logged with
+  # the deployment's name and does not stop the instance. The broken service fails requests and
+  # actor construction. Warnings from deployment services are also attributed to their
+  # deployments.
+  #
+  # A reference in the instance's own config to a service that neither that config nor a
+  # deployment that was read defines is treated as a deployment reference. It is logged,
+  # naming any unreadable deployments, and fails its requests without stopping the instance.
+  # A reference to a skipped deployment's service fails in the same way. When a deployment's
+  # service cannot satisfy a reference, the deployment's error names the referring service or
+  # socket.
+  #
+  # A tail whose service is missing or cannot handle requests is not started; the request it would
+  # tail proceeds. A broken deployment service's Durable Object namespace fails requests before
+  # the instance claims an object in the bucket and does not adopt dead peers' alarms.
+  #
+  # `--external-addr` and `--directory-path` overrides apply only to services in the instance's
+  # own config. An override that names only a deployment's service is unmatched and is an error in
+  # the instance's config.
+  #
+  # Only a failure to open the bucket or to reach or read its catalog ends the process. Run each
+  # instance under a supervisor that restarts it.
+  #
+  # `src/workerd/server/cluster/deploy.rs` documents the bucket layout for tools that write
+  # deployments.
+  #
+  # `workerd deploy` publishes a wrangler project or a Cap'n Proto config:
+  #
+  #     workerd deploy --experimental [<project>] --bucket s3://bucket/prefix
+  #
+  # See `workerd deploy --help` for details. A wrangler project's worker becomes a service named
+  # after the deployment. Its Durable Objects use the disk service named `do-storage`. Every
+  # instance that serves the project with Durable Objects must define this service in its own
+  # config.
+  #
+  # For a wrangler project, each Durable Object class gets the `uniqueKey` `<name>-<key>`. Here,
+  # `<name>` is the deployment name. `<key>` is the class's storage key from the project's
+  # migrations. The storage key defaults to the class name and stays the same after a rename.
+  # Deploying the project under another name creates separate Durable Objects. They start empty.
+  # A Cap'n Proto deployment's Durable Object `uniqueKey`s and every Workflow namespace key are
+  # used as written.
+  #
+  # An instance reads the catalog only at startup. Restart it to serve a published catalog
+  # revision. `workerd deploy` checks a deployment against the catalog's other deployments. It
+  # does not read any instance config.
+  #
+  # A deployment has the authority granted by each instance's config. Its services can reach the
+  # instance's network, container engine, and named services. Anyone who can publish deployments
+  # can run code with that authority on every instance. Restricting a writer to the deployment area
+  # of the bucket does not reduce that authority.
 
   bucket @0 :Text;
-  # The bucket that holds the cluster's shared state: `s3://bucket/prefix`.
+  # The bucket that holds the cluster's shared state: `s3://bucket/prefix` for S3 or an
+  # S3-compatible store (R2, MinIO), or `gs://bucket/prefix` for Google Cloud Storage. Give the
+  # bucket a lifecycle rule that aborts incomplete multipart uploads: a `bucket` service's upload
+  # that is never completed or aborted, such as an R2 put cut off mid-stream, otherwise keeps its
+  # parts, and their storage, forever.
+  #
+  # `serve` takes it from the environment variable `WORKERD_CLUSTER_BUCKET` instead when that is
+  # set, ignoring trailing whitespace; a blank variable counts as unset. A bucket set nowhere is an
+  # error.
+  #
+  # A `gs://` bucket is reached through Cloud Storage's XML API, whose writes are conditional on
+  # object generations. Its access tokens come from the service account key that
+  # `GOOGLE_APPLICATION_CREDENTIALS` names (a credentials file of another type is an error); else
+  # from the metadata server of the Compute Engine VM or GKE pod the instance runs on, which under
+  # GKE Workload Identity answers the token of the pod's Kubernetes service account.
+  # `GCE_METADATA_HOST` names another metadata server; an IPv6-only VM, which cannot reach
+  # 169.254.169.254, needs it set to `[fd20:ce::254]`.
+  # A first token, from any source, is retried, as a new GKE pod's metadata server may refuse
+  # requests at first: attempts start for up to 30 s and each has 10 s, so the wait can reach
+  # about 40 s. But when nothing suggests the instance runs on Google Cloud (none of
+  # `GCE_METADATA_HOST`, `KUBERNETES_SERVICE_HOST`, Cloud Run's `K_SERVICE` and `CLOUD_RUN_JOB`,
+  # Cloud Run functions' `FUNCTION_TARGET` and `FUNCTION_NAME`, or App Engine's `GAE_ENV` and
+  # `GAE_SERVICE` is set, and the machine's DMI product name is not Google's), a metadata server
+  # that refuses the connection, or does not connect within a second, fails it at once, with an
+  # error that says how to provide credentials. On a Kubernetes cluster outside Google Cloud
+  # whose network drops packets to 169.254.169.254, that error comes only after the 40 s. At the
+  # default address, an answer without the `Metadata-Flavor: Google` header of Google's metadata
+  # server, on Google Cloud or off it, fails it at once too, unless its status is 429 or 5xx; a
+  # metadata server `GCE_METADATA_HOST` names, such as a proxy or an emulator, need not send the
+  # header. The identity needs to read, write, list and delete the bucket's objects, as
+  # `roles/storage.objectUser` grants: replacing an object requires permission to delete it.
+  # Without Workload Identity, a GCE VM or GKE node's default access scopes are often read-only
+  # for storage, which shows up as a 403 when the instance starts.
+  # For tests, `STORAGE_EMULATOR_HOST` (`host:port` or a URL) sends the requests to an emulator
+  # instead, without a token unless `GOOGLE_APPLICATION_CREDENTIALS` or `GCE_METADATA_HOST` is
+  # set.
 
   bucketOptions @1 :List(Text);
-  # `key=value` settings for `bucket`: `aws_endpoint=https://...`, `aws_region=auto`,
+  # `key=value` settings for an `s3://` bucket: `aws_endpoint=https://...`, `aws_region=auto`,
   # `aws_access_key_id=...`, `aws_secret_access_key=...`, and `aws_token=...`. In place of the
   # last three, `aws_credentials_file=<path>` names a file of `AWS_ACCESS_KEY_ID=`,
   # `AWS_SECRET_ACCESS_KEY=` and `AWS_SESSION_TOKEN=` lines, reread whenever it changes, so
   # short-lived credentials rotate without a restart. Replace it by rename, not in place. Each
   # setting not given falls back to an environment variable: `AWS_ENDPOINT_URL`, `AWS_REGION`,
   # `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_CREDENTIALS_FILE`.
+  #
+  # A `gs://` bucket takes no settings: any setting is an error that stops the instance, as
+  # `workerd deploy --endpoint` or `--region` is for the command. The `AWS_*` environment
+  # variables do not apply to it.
+  #
+  # For either scheme, an entry without `=` is ignored.
 
   address @2 :Text;
   # Where this instance listens for other instances: `host:port`, a port of 0 for an ephemeral
@@ -139,16 +285,24 @@ struct ClusterConfig {
   advertise @4 :Text;
   # The address other instances reach this one at, which goes in its lease record in the bucket.
   # Optional: by default, the address bound, with the port it got. Required when that is a
-  # wildcard (`0.0.0.0:7000`) or not what peers can reach (NAT, a container). Overridden by
-  # `--cluster-advertise`. A public IP is refused unless `unsafePublicAddress` is set.
+  # wildcard (`0.0.0.0:7000`) or not what peers can reach (NAT, a container). A port of 0 is the
+  # port bound. Overridden by `--cluster-advertise`. A public IP is refused unless
+  # `unsafePublicAddress` is set.
 
   key @3 :Text;
   # A secret known only to members of the cluster, at least 32 bytes: random, such as the output
-  # of `openssl rand -hex 32`. Each connection between instances opens with
-  # a MAC keyed by it, over the target, a timestamp and a nonce, so a header seen on the wire
-  # cannot be replayed; the instances' clocks must agree within 30 seconds. It also keys channel
-  # tokens, which pass service and Durable Object stubs over RPC. Traffic is not encrypted: run
-  # the cluster on a private network (a VPC, WireGuard, Tailscale).
+  # of `openssl rand -hex 32`. Each connection between instances opens with a MAC keyed by it,
+  # over the instance it is for, the target address, a timestamp and a nonce: a header seen on
+  # the wire cannot be replayed, and no other instance accepts it, such as one that took the
+  # address since or shares it. The instances' clocks must agree within 30 seconds. It also keys
+  # channel tokens, which pass service and Durable Object stubs over RPC. Traffic is not
+  # encrypted: run the cluster on a private network (a VPC, WireGuard, Tailscale).
+  #
+  # `serve` takes the key from the environment variable `WORKERD_CLUSTER_KEY` instead when that is
+  # set, or reads it at startup from the file that `WORKERD_CLUSTER_KEY_FILE` names, such as a
+  # mounted secret, ignoring trailing whitespace; a blank variable or file counts as unset. Set
+  # only one of the two. The key is text, so the file must be UTF-8. A config, or a binary that
+  # `workerd compile` builds, can then hold no key. A key set nowhere is an error.
   #
   # TODO(someday): Support some way to gradually roll out a rotated key.
 
@@ -156,6 +310,104 @@ struct ClusterConfig {
   # Allow a public IP as `address` or `advertise`. Refused by default, since traffic between
   # instances is not encrypted. Private, loopback, link-local and shared (100.64.0.0/10, as
   # Tailscale uses) addresses, wildcards and hostnames are allowed.
+
+  stopTimeoutMs @6 :UInt32 = 8000;
+  # How long an instance takes to stop, from SIGTERM, or from the end of its shutdown delay
+  # (`Config.shutdownDelayMs`), to exit. Rather than leave its Durable Objects to wait for its lease
+  # to expire, a stopping instance hands them to its peers, busiest first, while it keeps serving
+  # the rest: each object takes no new requests but those that the work of an object being handed
+  # off makes, here or on a peer, directly or through other Durable Objects, its requests in flight
+  # finish, and it is released for the next request anywhere to claim. Requests that arrive
+  # meanwhile, other Durable Objects' calls included, wait for the object and then go where it runs
+  # next. While a Durable Object serves a call of a handoff's work, all the calls it makes count as
+  # that work. Then the instance leaves the cluster, keeps accepting requests until at least five
+  # seconds after SIGTERM or the end of the shutdown delay (or until the handoff deadline, if that
+  # comes sooner), as load balancers take a while to stop sending them, lets its connections finish,
+  # its peers' last, and then stops its containers' Docker containers. Once its other connections
+  # have finished, it starts none of its peers' requests, and closes each peer's connection once the
+  # requests it started on that connection have ended, so that the peer sends those it did not start
+  # where their Durable Objects run next.
+  #
+  # The time is spent in order: until half of it, requests in flight on an object being handed off
+  # may finish, and are then cancelled, failing as requests that may have run, which are not sent
+  # again; at three quarters, the handoff ends, and an object not yet released is stopped if it
+  # still runs, and taken over by a peer once the instance has left; at nine tenths, the instance
+  # stops waiting for its connections, whose requests end as it exits; the rest is for the
+  # containers. A call that reaches an object being handed off through a stateless worker, rather
+  # than from a Durable Object, waits like any other request, so a call from the object back to
+  # itself that way ends only with the requests in flight. Stopping an object's Docker container
+  # takes one of the few handoffs that run at once.
+  #
+  # A request to a Durable Object stays in flight until the body of its response is read, so a
+  # caller that checks `res.ok` and drops the response keeps the object busy, and its handoff waits
+  # for half of this timeout before it cancels the request. Read or cancel a body you don't use
+  # (`await res.body?.cancel()`).
+  #
+  # The default fits within the 10 seconds that `docker stop` and Docker Compose give a container,
+  # and the 30 seconds that Kubernetes gives a pod (`terminationGracePeriodSeconds`). Raising this,
+  # raise the supervisor's grace period too (`docker stop -t`, `stop_grace_period`,
+  # `terminationGracePeriodSeconds`); below about 6700 the five seconds of accepting are cut
+  # short. An instance with very many objects may not stop them all by 33/40 of the timeout: it
+  # then stays a member, and its peers take over every object it did not hand off once its lease
+  # expires, after it exited, as they do when the supervisor kills it first.
+  #
+  # A `fetch()` to an object that moves is sent on transparently. A JS RPC call that a peer sent
+  # through a stub to the stopping instance may fail once, as retryable; the stub's next call finds
+  # the object. WebSockets an object here accepted close as it is handed off. An alarm that comes
+  # due on a stopping instance runs where its object goes: when a request claims the object there,
+  # or else once a peer adopts the alarms of the instance that left, within five seconds of its
+  # leaving, so up to one stop and five seconds late; for an instance that stays a member with
+  # objects still running, once its lease expires, up to 20 seconds later still.
+  #
+  # `GET /ready` on the cluster port answers 200 while the instance serves, holds its lease and is
+  # not stopping, and 503 otherwise: a readiness probe for a rolling restart.
+  #
+  # `Config.shutdownDelayMs` puts a delay between SIGTERM and all of this, during which the instance
+  # serves as before and keeps its objects, but `GET /ready` answers 503: for load balancers that go
+  # on sending requests for a while, as a cloud load balancer in front of Kubernetes does. The
+  # supervisor's grace period must then cover the delay plus this timeout.
+  #
+  # `serve`, and a binary that `workerd compile` builds, take this from the environment variable
+  # `WORKERD_CLUSTER_STOP_TIMEOUT_MS` instead when that is set, as they take
+  # `Config.shutdownDelayMs` from `WORKERD_SHUTDOWN_DELAY_MS`, so the two timings that the grace
+  # period must cover are set in one place. A blank variable counts as unset. It holds a whole
+  # number of milliseconds in digits, and trailing whitespace is ignored; any other value, or one
+  # above 3600000 (an hour), ends the process at startup.
+
+  unsafeTimeDivisor @7 :UInt32 = 1;
+  # For tests: divides by this the times that a takeover and a stop wait out, which tests would
+  # otherwise spend most of their time on. These are the 20-second lease, with the rounds that
+  # renew it and the bounds on them, the five seconds between rounds that adopt dead instances'
+  # alarms, and the five seconds a stopping instance accepts requests for at least.
+  # `stopTimeoutMs` is not divided. A divisor of 0, or one that rounds a time down to 0 (above
+  # 1000), fails the config. Bucket requests that stall past the shortened bounds fence the
+  # instance, so leave this at 1 outside tests.
+}
+
+struct TracingOptions {
+  otlp @0 :ServiceDesignator;
+  # Export spans to an OpenTelemetry collector. Every Worker invocation produces a trace: a span
+  # for the invocation itself, one for each subrequest and binding operation it performs, and any
+  # the Worker opens with `ctx.tracing.enterSpan()`. They are POSTed to `/v1/traces` on this
+  # service in the OTLP/HTTP protobuf encoding, so the service is typically an `ExternalServer`
+  # pointing at a collector's OTLP/HTTP port. For example, to see traces in a local Jaeger:
+  #
+  #     services = [
+  #       ...,
+  #       (name = "jaeger", external = (address = "localhost:4318", http = ())),
+  #     ],
+  #     tracing = (otlp = "jaeger"),
+  #
+  # Use `HttpOptions.injectRequestHeaders` to send credentials along. The `service.name` resource
+  # attribute is the name of the Worker's service. A request arriving on a socket starts its trace
+  # with the Worker's invocation span. Traces without an upstream sampling decision are sampled.
+  # Invocations of the designated service itself are not traced. While this is set, user spans are
+  # exported over OTLP instead of being delivered to streaming tail workers.
+  #
+  # The server allows 16 concurrent export POSTs and queues up to 4096 encoded requests. Queued
+  # requests are combined until a batch reaches 1 MiB. Each POST, including its response body, has
+  # a 10-second timeout. Requests are dropped when the queue is full or delivery fails; there are
+  # no retries.
 }
 
 struct LoggingOptions {
@@ -287,12 +539,102 @@ struct Service {
     # An HTTP service backed by a directory on disk, supporting a basic HTTP GET/PUT. Generally
     # not intended to be exposed directly to the internet; typically you want to bind this into
     # a Worker that adds logic for setting Content-Type and the like.
+
+    bucket @6 :ClusterBucket;
+    # A directory of objects, served over HTTP: in the cluster's bucket, or without a cluster
+    # in a `disk` service's directory.
+
+    assets @7 :AssetsService;
+    # A directory of static assets, served as Cloudflare serves a Worker's `assets`.
+    cache @8 :CacheDirectory;
+    # The Cache API's backend, which a Worker's `cacheApiOutbound` names, its entries in a
+    # directory on disk.
   }
 
   # TODO(someday): Allow defining a list of middlewares to stack on top of the service. This would
   #   be a list of Worker names, where each Worker must have a binding called `next`. This
   #   implicitly creates an inherited worker that wraps this service, with the `next` binding
   #   pointing to the service itself (or to the next middleware in the stack).
+}
+
+struct ClusterBucket {
+  # A directory of objects served over a small HTTP API (the one workerd's R2 Worker
+  # uses): `/<key>` is the object `<key>`, the path percent-decoded whole, so keys may hold `/`
+  # and empty segments, but not a `.` or `..` segment, which is refused. HEAD, GET (with one
+  # `Range`), PUT (content headers, `x-meta-<name>` user metadata, `If-Match: <x-version>`,
+  # `If-None-Match: *`) and DELETE;
+  # `GET /?list&prefix=&start-after=&delimiter=&max=&token=`; multipart uploads with
+  # `POST /<key>?uploads`, `PUT /<key>?part=<n>&upload=<id>`, and `GET` (parts), `POST`
+  # (complete) and `DELETE` (abort) on `/<key>?upload=<id>`. Errors answer `{code, message}`
+  # JSON with the object store's error code, such as `NoSuchKey`.
+  #
+  # In a cluster (`Config.cluster`) the objects are `<cluster prefix>services/<path>/<key>` in
+  # the cluster's bucket, so that every instance sees the same ones. The cluster keeps its own
+  # state outside `services/`, where this service cannot reach it. Without a cluster they are
+  # in `localDisk`. A binding to this service grants only its directory, as a writable `disk`
+  # does. Experimental: requires `--experimental`.
+
+  path @0 :Text;
+  # The directory below `services/`: one or more `/`-separated names, none `.` or `..`.
+
+  localDisk @1 :Text;
+  # Without `Config.cluster`, the name of a writable `disk` service whose directory
+  # `<disk>/<path>/` holds the objects: a JSON file per object under `objects/`, and its bytes
+  # under `blobs/`. Processes may share it, as `wrangler dev` and `wrangler r2 object put
+  # --local` do. Ignored in a cluster.
+
+  minPartSize @2 :UInt64 = 5242880;
+  # The least size of a multipart upload's part but the last, checked at completion by the
+  # `localDisk` store; for tests, which use small parts. Ignored in a cluster, whose store has
+  # its own rule.
+}
+
+struct AssetsService {
+  # Static assets, as Cloudflare serves a Worker's `assets` (wrangler's `assets` config): each
+  # request goes to the user Worker or to a file of the directory, as `run_worker_first` and the
+  # files ask. Files are looked up as each request arrives, so a change to the directory is seen
+  # at once. A directory is never an asset, nor is a file `.assetsignore` ignores, which by
+  # default are `_headers`, `_redirects` and `.assetsignore` themselves. Experimental: requires
+  # `--experimental`.
+  #
+  # A designator with no entrypoint names the router; one with the entrypoint `AssetWorker`
+  # serves files only, and is what a Worker's assets binding names.
+
+  path @0 :Text;
+  # The directory. Relative paths are interpreted relative to the current directory, as a
+  # `disk` service's are.
+
+  config @1 :Text;
+  # JSON, every field optional: `html_handling`, `not_found_handling`, `base_path` and
+  # `run_worker_first`, as in wrangler's `assets`; `headers`, `redirects` and `ignore`, the text
+  # of the directory's `_headers`, `_redirects` and `.assetsignore`; `debug`, for Miniflare, which
+  # logs and removes the header it adds to a navigation that `not_found_handling` answered.
+
+  userWorker @2 :ServiceDesignator;
+  # The user Worker, if any. Events other than HTTP requests go to it, and its compatibility flags
+  # select assets behavior, as they do on Cloudflare.
+
+  compatibilityDate @3 :Text;
+  compatibilityFlags @4 :List(Text);
+  # Without a user Worker, the compatibility date and flags that select assets behavior, compiled
+  # as a Worker's are.
+}
+
+struct CacheDirectory {
+  # Serves `caches.default` and `caches.open()` for the Workers whose `cacheApiOutbound` names
+  # it: a response is stored for as long as its `Cache-Control`, `Expires` or `Last-Modified`
+  # allows, and a match answers `Range`, `If-None-Match` and `If-Modified-Since`. Each entry is a
+  # file, so entries survive a restart, in a directory per cache: `default/` for `caches.default`,
+  # and for `caches.open(name)` the SHA-256 of `name` in lowercase hex, so that one cache can be
+  # removed by itself. With `Config.cluster`, the instances share one cache instead, which every
+  # instance must name the same: an entry lives on one instance, and the directory holds this
+  # instance's in `cluster-<instance>/`, emptied as it starts. While an instance drains, the keys
+  # it is home to, about 1/N, miss, and puts to them are not stored. Experimental: requires
+  # `--experimental`.
+
+  path @0 :Text;
+  # The directory, as in `DiskDirectory`: relative to the current directory, and if not
+  # specified, given on the command line with `--directory-path <service-name>=<path>`.
 }
 
 struct ServiceDesignator {
@@ -437,6 +779,15 @@ struct Worker {
 
       obsoletePythonRequirement @9 :Text;
       # This position used to be the pythonRequirement type that has now been deprecated.
+
+      bundled @11 :Text;
+      # An ES module whose source is bundled with workerd, by name: `/workerd/kv.js`, the KV
+      # Worker, `/workerd/cron.js`, cron triggers, `/workerd/queues.js`, the Queues Worker,
+      # `/workerd/r2.js`, the R2 Worker, `/workerd/workflows.js`, a Workflows engine,
+      # `/workerd/d1.js`, D1 databases, `/workerd/ratelimit.js`, rate limiting, or
+      # `/workerd/secrets-store.js`, Secrets Store secrets (see each one's header for the config
+      # it takes). Unlike built-in modules such as `node:` ones, user code cannot import it; it is
+      # a Worker's source. Experimental.
     }
 
     namedExports @10 :List(Text);
@@ -544,7 +895,7 @@ struct Worker {
       # Takes the value of an environment variable from the system. The value specified here is
       # the name of a system environment variable. The value of the binding is obtained by invoking
       # `getenv()` with that name. If the environment variable isn't set, the binding value is
-      # `null`.
+      # `null`. A deployment in a cluster's bucket cannot have this binding. See `ClusterConfig`.
 
       analyticsEngine @17 :ServiceDesignator;
       # A binding for Analytics Engine. Allows workers to store information through Analytics Engine Events.

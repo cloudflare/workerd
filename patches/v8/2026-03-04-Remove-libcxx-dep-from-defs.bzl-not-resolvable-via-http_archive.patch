@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mike Aizatsky <maizatskyi@cloudflare.com>
+Date: Wed, 4 Mar 2026 13:19:20 -0800
+Subject: Remove @libcxx dep from defs.bzl: not resolvable via http_archive
+
+When V8 is loaded as an http_archive (not a bzlmod module), V8's own
+MODULE.bazel is not processed by Bazel, so @libcxx cannot be created
+via use_repo_rule. Remove the dependency since workerd provides its
+own toolchain that includes libc++.
+
+Author: Workerd Maintainers <workers-dev@cloudflare.com>
+
+diff --git a/bazel/defs.bzl b/bazel/defs.bzl
+index 2f820f0a8f0edd9c25495d90492f9b8e98d40f76..e974823053d9ca3bca947de582929af6936f252a 100644
+--- a/bazel/defs.bzl
++++ b/bazel/defs.bzl
+@@ -110,7 +110,7 @@ v8_config = rule(
+ 
+ def _default_args():
+     return struct(
+-        deps = [":define_flags", "@libcxx//:libc++"],
++        deps = [":define_flags"],
+         defines = select({
+             "@v8//bazel/config:is_windows": [
+                 "UNICODE",

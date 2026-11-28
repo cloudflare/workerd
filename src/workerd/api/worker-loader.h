@@ -5,7 +5,6 @@
 #include <workerd/io/io-channels.h>
 #include <workerd/io/io-own.h>
 #include <workerd/io/worker.h>
-#include <workerd/jsg/setup.h>
 
 namespace workerd::api {
 
@@ -140,6 +139,9 @@ class WorkerLoader: public jsg::Object {
 
   // Shortcut for `get(null, () => code)`.
   jsg::Ref<WorkerStub> load(jsg::Lock& js, WorkerCode code);
+
+  // A binding transfers through a startup snapshot as its channel number.
+  kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override;
 
   JSG_RESOURCE_TYPE(WorkerLoader) {
     JSG_METHOD(get);

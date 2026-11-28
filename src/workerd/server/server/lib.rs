@@ -11,17 +11,20 @@
 //! workers, drain and the test and bench runners.
 
 pub mod actor;
+pub mod alarm_elsewhere;
 pub mod bench;
 pub mod bindings;
 pub mod bridge;
 pub mod channels;
 pub mod cluster;
 pub mod config;
+pub mod cron;
 pub mod entry;
 pub mod in_process;
 pub mod listen;
 pub mod loader;
 pub mod log;
+pub mod pyodide;
 pub mod run;
 pub mod services;
 pub mod tasks;

@@ -147,7 +147,7 @@ impl ArrayResource {
 fn resource_accepts_array_parameter() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -168,7 +168,7 @@ fn resource_accepts_array_parameter() {
 fn resource_accepts_slice_parameter() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -190,7 +190,7 @@ fn resource_accepts_slice_parameter() {
 fn resource_returns_array() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -212,7 +212,7 @@ fn resource_returns_array() {
 fn resource_accepts_typed_array_parameter() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -238,7 +238,7 @@ fn resource_accepts_typed_array_parameter() {
 fn resource_returns_typed_array() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -259,7 +259,7 @@ fn resource_returns_typed_array() {
 fn typed_array_parameter_rejects_wrong_type() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -291,7 +291,7 @@ fn typed_array_parameter_rejects_wrong_type() {
 fn resource_accepts_and_returns_struct_array() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -361,7 +361,7 @@ fn vec_of_bool_and_number_converts_to_an_array() {
             .unwrap();
         assert!(ok);
 
-        let wrapped = jsg::Rc::new(ArrayResource).to_js(lock)?;
+        let wrapped = jsg::Rc::new(lock, ArrayResource).to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
         let ok: bool = ctx
             .eval(
@@ -413,7 +413,7 @@ fn vec_of_numbers_converts_to_an_array() {
             .unwrap();
         assert!(ok);
 
-        let wrapped = jsg::Rc::new(ArrayResource).to_js(lock)?;
+        let wrapped = jsg::Rc::new(lock, ArrayResource).to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
         let ok: bool = ctx
             .eval(
@@ -432,7 +432,10 @@ fn vec_of_numbers_converts_to_an_array() {
 fn vec_of_resource_references_converts_to_an_array() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resources = vec![jsg::Rc::new(ArrayResource), jsg::Rc::new(ArrayResource)];
+        let resources = vec![
+            jsg::Rc::new(lock, ArrayResource),
+            jsg::Rc::new(lock, ArrayResource),
+        ];
         let js_val = resources.to_js(lock)?;
         ctx.set_global(lock, "resources", js_val);
 
@@ -496,6 +499,141 @@ fn vec_from_js_parses_array() {
 
         let numbers: Vec<u32> = ctx.eval(lock, "[1, 2, 3]").unwrap();
         assert_eq!(numbers, vec![1, 2, 3]);
+        Ok(())
+    });
+}
+
+/// Converting to a `Vec` reads elements through getters, holes and the prototype chain, and reads
+/// the elements that a getter appends. No conversion here runs script, so the results hold whether
+/// each element is read before or after the previous one is converted.
+#[test]
+fn vec_from_js_reads_getters_holes_and_inherited_elements() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let numbers: Vec<f64> = ctx
+            .eval(
+                lock,
+                "(() => {
+                     const arr = [0, , 2.5];
+                     Object.defineProperty(arr, 1, { get() { arr.push(3); return 1; } });
+                     return arr;
+                 })()",
+            )
+            .unwrap();
+        assert_eq!(numbers, vec![0.0, 1.0, 2.5, 3.0]);
+
+        let strings: Vec<String> = ctx.eval(lock, "[1, , 3]").unwrap();
+        assert_eq!(strings, vec!["1", "undefined", "3"]);
+        let strings: Vec<String> = ctx
+            .eval(lock, "Array.prototype[1] = 'inherited'; [1, , 3]")
+            .unwrap();
+        assert_eq!(strings, vec!["1", "inherited", "3"]);
+        Ok(())
+    });
+}
+
+/// Each element converts before the next is read, as in C++ JSG and Web IDL, when a conversion
+/// runs script.
+#[test]
+fn vec_from_js_converts_each_element_before_reading_the_next() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        ctx.eval_raw(
+            lock,
+            "globalThis.log = [];
+             globalThis.element = (i) => ({ valueOf() { log.push(`convert ${i}`); return i; } });",
+        )
+        .unwrap();
+        let numbers: Vec<f64> = ctx
+            .eval(
+                lock,
+                "(() => {
+                     const arr = [element(0), , element(2)];
+                     Object.defineProperty(arr, 1, {
+                         get() { log.push('get 1'); return element(1); },
+                     });
+                     return arr;
+                 })()",
+            )
+            .unwrap();
+        assert_eq!(numbers, vec![0.0, 1.0, 2.0]);
+        assert_eq!(
+            ctx.eval::<String>(lock, "log.join()").unwrap(),
+            "convert 0,get 1,convert 1,convert 2"
+        );
+
+        // A conversion that changes the array changes the elements read after it.
+        let numbers: Vec<f64> = ctx
+            .eval(
+                lock,
+                "(() => {
+                     const arr = [{ valueOf() { arr[1] = 10; arr.push(20); return 0; } }, 1];
+                     return arr;
+                 })()",
+            )
+            .unwrap();
+        assert_eq!(numbers, vec![0.0, 10.0, 20.0]);
+
+        // A conversion that throws stops the reads.
+        let arr = ctx
+            .eval_raw(
+                lock,
+                "log = [];
+                 (() => {
+                     const arr = [{ valueOf() { throw new Error('stop'); } }, 1];
+                     Object.defineProperty(arr, 1, { get() { log.push('get 1'); return 1; } });
+                     return arr;
+                 })()",
+            )
+            .unwrap();
+        let caught = lock.try_catch(|lock| <Vec<f64> as jsg::FromJS>::from_js(lock, arr))?;
+        assert!(caught.is_err());
+        assert_eq!(ctx.eval::<String>(lock, "log.join()").unwrap(), "");
+        Ok(())
+    });
+}
+
+/// Holes convert as `undefined` for an array in dictionary mode too, for which V8's
+/// `Array::Iterate()` passes only the elements that exist.
+#[test]
+fn vec_from_js_reads_holes_of_a_dictionary_array() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let strings: Vec<String> = ctx
+            .eval(
+                lock,
+                "const a = [1, , 3];
+                 Object.defineProperty(a, 0, { value: 1, enumerable: false });
+                 a",
+            )
+            .unwrap();
+        assert_eq!(strings, vec!["1", "undefined", "3"]);
+
+        let strings: Vec<String> = ctx.eval(lock, "const b = []; b[3000] = 1; b").unwrap();
+        assert_eq!(strings.len(), 3001);
+        assert!(strings[..3000].iter().all(|s| s == "undefined"));
+        assert_eq!(strings[3000], "1");
+
+        let strings: Vec<String> = ctx
+            .eval(lock, "const c = []; c[3000] = 1; c.length = 3005; c")
+            .unwrap();
+        assert_eq!(strings.len(), 3005);
+        assert_eq!(strings[3000], "1");
+        assert!(strings[3001..].iter().all(|s| s == "undefined"));
+
+        // Elements read before a getter shortened the array still convert.
+        let strings: Vec<String> = ctx
+            .eval(
+                lock,
+                "const d = [0, 1, 2, 3];
+                 Object.defineProperty(d, 1, {
+                     get() { d.length = 1; return 1; },
+                     configurable: true,
+                 });
+                 d",
+            )
+            .unwrap();
+        assert_eq!(strings, vec!["0", "1"]);
         Ok(())
     });
 }
@@ -629,7 +767,7 @@ fn to_js_array_buffer_creates_array_buffer() {
 fn resource_returns_array_buffer() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -855,7 +993,7 @@ fn typed_array_empty() {
 fn float32_array_parameter_and_return() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -893,7 +1031,7 @@ fn float32_array_parameter_and_return() {
 fn float64_array_parameter_and_return() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -926,7 +1064,7 @@ fn float64_array_parameter_and_return() {
 fn bigint64_array_parameter_and_return() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -959,7 +1097,7 @@ fn bigint64_array_parameter_and_return() {
 fn biguint64_array_parameter_and_return() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
 
@@ -1046,7 +1184,7 @@ impl SliceResource {
 fn typed_array_as_slice_zero_copy_sum() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let res = jsg::Rc::new(SliceResource);
+        let res = jsg::Rc::new(lock, SliceResource);
         ctx.set_global(lock, "r", res);
 
         // Uint8Array
@@ -1086,7 +1224,7 @@ fn typed_array_as_slice_empty() {
 fn typed_array_as_mut_slice_mutations_visible_in_js() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let res = jsg::Rc::new(SliceResource);
+        let res = jsg::Rc::new(lock, SliceResource);
         ctx.set_global(lock, "r", res);
 
         // fill_ff writes 0xFF into every element in-place.
@@ -1198,7 +1336,7 @@ fn typed_array_data_pointer_and_byte_offset() {
 fn typed_array_from_js_local_rejects_wrong_type() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let res = jsg::Rc::new(SliceResource);
+        let res = jsg::Rc::new(lock, SliceResource);
         ctx.set_global(lock, "r", res);
 
         // sumU8Local expects Uint8Array — Int8Array must be rejected.
@@ -1312,7 +1450,7 @@ fn is_float16_array_check() {
 fn to_js_with_fast_jsg_struct_calls_no_prototype_setters() {
     let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(true));
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
         ctx.eval_raw(
@@ -1430,7 +1568,7 @@ fn struct_to_js_without_fast_jsg_struct_runs_object_prototype_setters() {
 fn struct_to_js_without_fast_jsg_struct_passes_on_what_a_setter_throws() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let resource = jsg::Rc::new(ArrayResource);
+        let resource = jsg::Rc::new(lock, ArrayResource);
         let wrapped = resource.to_js(lock)?;
         ctx.set_global(lock, "arr", wrapped);
         ctx.eval_raw(

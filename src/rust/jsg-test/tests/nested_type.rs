@@ -11,6 +11,7 @@ use jsg_macros::jsg_constructor;
 use jsg_macros::jsg_method;
 use jsg_macros::jsg_resource;
 
+use super::panic_message;
 use crate::EvalContext;
 
 #[jsg_resource]
@@ -49,13 +50,13 @@ struct Outer {}
 #[jsg_resource(nested_types(Inner, Alias = Renamed, Renamed, Constructible))]
 impl Outer {
     #[jsg_method]
-    fn make_inner(&self) -> jsg::Rc<Inner> {
-        jsg::Rc::new(Inner {})
+    fn make_inner(&self, lock: &mut jsg::Lock<'_>) -> jsg::Rc<Inner> {
+        jsg::Rc::new(lock, Inner {})
     }
 }
 
 fn set_outer(lock: &mut jsg::Lock, ctx: &EvalContext) {
-    let outer = jsg::Rc::new(Outer {}).to_js(lock).unwrap();
+    let outer = jsg::Rc::new(lock, Outer {}).to_js(lock).unwrap();
     ctx.set_global(lock, "outer", outer);
     let constructor = jsg::resource::function_template_of::<Outer>(lock).unwrap();
     ctx.set_global(lock, "Outer", constructor);
@@ -218,14 +219,6 @@ struct CycleB {}
 
 #[jsg_resource(nested_types(CycleA))]
 impl CycleB {}
-
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(ToString::to_string)
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_default()
-}
 
 /// Creating the template of a resource type that nests itself panics, every
 /// time.

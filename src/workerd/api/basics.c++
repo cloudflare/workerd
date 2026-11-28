@@ -5,12 +5,10 @@
 #include "basics.h"
 
 #include "abort-bootstrap.h"
-#include "actor-state.h"
 #include "global-scope.h"
 
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
-#include <workerd/util/autogate.h>
 
 #include <capnp/message.h>
 #include <kj/async.h>
@@ -37,12 +35,12 @@ constexpr bool isSpecialEventType(kj::StringPtr type) {
 }  // namespace
 
 const jsg::HashableV8Ref<v8::Object>& EventTarget::EventHandlerHashCallbacks::keyForRow(
-    const kj::Own<EventHandler>& row) const {
+    const jsg::TracedOwn<EventHandler>& row) const {
   return row->identity;
 }
 
 bool EventTarget::EventHandlerHashCallbacks::matches(
-    const kj::Own<EventHandler>& a, const jsg::HashableV8Ref<v8::Object>& b) const {
+    const jsg::TracedOwn<EventHandler>& a, const jsg::HashableV8Ref<v8::Object>& b) const {
   return a->identity == b;
 }
 
@@ -101,6 +99,69 @@ size_t EventTarget::getHandlerCount(kj::StringPtr type) const {
 
 kj::Array<kj::StringPtr> EventTarget::getHandlerNames() const {
   return KJ_MAP(entry, typeMap) { return entry.key.asPtr(); };
+}
+
+bool EventTarget::hasEventListeners() const {
+  for (auto& entry: typeMap) {
+    if (getHandlerCount(entry.key) > 0) return true;
+  }
+  return false;
+}
+
+void EventTarget::forEachSnapshotListener(
+    jsg::Lock& js, kj::FunctionParam<void(const SnapshotListener& listener)> cb) {
+  for (auto& entry: typeMap) {
+    // The on<type> attribute trampoline (if activated for this type) occupies a regular
+    // listener slot under a synthesized identity. It is owned by the C++ attribute state and
+    // cannot be replayed through addEventListener(), so it is not transferred.
+    kj::Maybe<v8::Local<v8::Object>> trampolineIdentity;
+    KJ_IF_SOME(attribute, eventHandlerAttributes.find(entry.key)) {
+      KJ_IF_SOME(identity, attribute.listenerIdentity) {
+        trampolineIdentity = identity.getHandle(js);
+      }
+    }
+
+    for (auto& handler: entry.value.handlers.ordered<kj::InsertionOrderIndex>()) {
+      auto identity = handler->identity.getHandle(js);
+      KJ_IF_SOME(trampoline, trampolineIdentity) {
+        if (identity == trampoline) continue;
+      }
+      KJ_REQUIRE(handler->abortHandler == kj::none,
+          "startup snapshot: top-level addEventListener with a `signal` option is not supported",
+          entry.key);
+      auto callback = KJ_REQUIRE_NONNULL(handler->callback.tryGetHandle(js.v8Isolate),
+          "startup snapshot: a listener backed by a native function cannot be transferred",
+          entry.key);
+      auto receiver = KJ_ASSERT_NONNULL(handler->callback.tryGetReceiver(js.v8Isolate));
+      cb(SnapshotListener{
+        .type = entry.key,
+        .identity = identity,
+        .callback = callback,
+        .receiver = receiver,
+        .once = handler->once,
+        .passive = handler->passive,
+      });
+    }
+  }
+}
+
+void EventTarget::restoreSnapshotListener(jsg::Lock& js,
+    kj::StringPtr type,
+    v8::Local<v8::Object> identity,
+    HandlerFunction callback,
+    SnapshotListenerOptions options) {
+  auto& handlerSet = getOrCreate(type);
+  auto sizeBefore = handlerSet.handlers.size();
+  handlerSet.handlers.upsert(kj::heap<EventHandler>(EventHandler{
+                               .identity = jsg::HashableV8Ref<v8::Object>(js.v8Isolate, identity),
+                               .callback = kj::mv(callback),
+                               .once = options.once,
+                               .passive = options.passive,
+                             }),
+      [&](auto&&...) {});
+  if (handlerSet.handlers.size() != sizeBefore) {
+    notifyListenerCountChanged(js, type, handlerSet.handlers.size());
+  }
 }
 
 void EventTarget::addEventListener(jsg::Lock& js,
@@ -196,7 +257,7 @@ void EventTarget::addEventListener(jsg::Lock& js,
       auto sizeBefore = handlerSet.handlers.size();
       handlerSet.handlers.upsert(kj::mv(eventHandler), [&](auto&&...) {});
       if (handlerSet.handlers.size() != sizeBefore) {
-        listenerCountChanged(js, type, handlerSet.handlers.size());
+        notifyListenerCountChanged(js, type, handlerSet.handlers.size());
       }
     });
   }
@@ -222,10 +283,23 @@ void EventTarget::removeEventListener(jsg::Lock& js,
     js.withinHandleScope([&] {
       KJ_IF_SOME(handlerSet, typeMap.find(type)) {
         if (handlerSet.handlers.eraseMatch(handler)) {
-          listenerCountChanged(js, type, handlerSet.handlers.size());
+          notifyListenerCountChanged(js, type, handlerSet.handlers.size());
         }
       }
     });
+  }
+}
+
+void EventTarget::notifyListenerCountChanged(jsg::Lock& js, kj::StringPtr type, size_t count) {
+  listenerCountChanged(js, type, count);
+  for (auto& entry: listenerCountHooks) {
+    if (entry.type == type) {
+      // The hook may replace itself, reallocating listenerCountHooks, so nothing here touches
+      // `entry` once the call has started.
+      auto hook = entry.hook.getHandle(js);
+      hook.call(js, js.undefined(), js.str(type), js.num(static_cast<double>(count)));
+      return;
+    }
   }
 }
 
@@ -245,7 +319,7 @@ void EventTarget::addEventHandlerListener(jsg::Lock& js,
   auto sizeBefore = handlerSet.handlers.size();
   handlerSet.handlers.upsert(kj::mv(eventHandler), [&](auto&&...) {});
   if (handlerSet.handlers.size() != sizeBefore) {
-    listenerCountChanged(js, type, handlerSet.handlers.size());
+    notifyListenerCountChanged(js, type, handlerSet.handlers.size());
   }
 }
 
@@ -258,9 +332,8 @@ kj::Maybe<jsg::JsValue> EventTarget::getEventHandlerAttribute(jsg::Lock& js, kj:
   return kj::none;
 }
 
-EventTarget::EventHandlerAssignment EventTarget::setEventHandlerAttribute(jsg::Lock& js,
-    kj::StringPtr type,
-    jsg::Optional<kj::OneOf<HandlerFunction, jsg::JsValue>> handler) {
+EventTarget::EventHandlerAssignment EventTarget::setEventHandlerAttribute(
+    jsg::Lock& js, kj::StringPtr type, EventHandlerValue handler) {
   const auto getOrCreateAttribute = [&]() -> EventHandlerAttribute& {
     return eventHandlerAttributes.findOrCreate(
         type, [&] { return decltype(eventHandlerAttributes)::Entry{kj::str(type), {}}; });
@@ -576,22 +649,20 @@ size_t getOwnedBytes(const kj::Exception& exception) {
   return size;
 }
 
-// One copy of an abort's payload, shared by its deliveries. With the DEFER_CROSS_CONTEXT_ACTIONS
-// autogate, deliveries to an idle actor wait in its queue for its next request (see
-// DeleteQueue::scheduleAction()), so the copy counts as external memory.
+// One copy of an abort's payload, shared by its deliveries. Deliveries to an idle actor wait in its
+// queue for its next request (see DeleteQueue::scheduleAction()), so the copy counts as external
+// memory.
 template <typename T>
 class SharedAbortPayload final: public kj::AtomicRefcounted {
  public:
-  SharedAbortPayload(jsg::Lock& js, T value): value(kj::mv(value)) {
-    if (util::Autogate::isEnabled(util::AutogateKey::DEFER_CROSS_CONTEXT_ACTIONS)) {
-      externalMemory = js.getExternalMemoryAdjustment(getOwnedBytes(this->value));
-    }
-  }
+  SharedAbortPayload(jsg::Lock& js, T value)
+      : value(kj::mv(value)),
+        externalMemory(js.getExternalMemoryAdjustment(getOwnedBytes(this->value))) {}
 
   const T value;
 
  private:
-  kj::Maybe<jsg::ExternalMemoryAdjustment> externalMemory;
+  jsg::ExternalMemoryAdjustment externalMemory;
 };
 
 using SerializedAbortReason = SharedAbortPayload<SerializedBytes>;
@@ -624,12 +695,22 @@ AbortSignal::AbortSignal(kj::Maybe<kj::Exception> exception,
       maybeAbortException(kj::mv(exception)),
       reason(kj::mv(maybeReason)) {}
 
+kj::Maybe<kj::Own<jsg::Wrappable>> AbortSignal::snapshotClone() const {
+  if (aborting || maybeAbortException != kj::none || reason != kj::none || hasEventListeners() ||
+      !nativeRegistrations.empty() || !abortAlgorithms.empty() || dependent ||
+      !dependentSignals.empty() || !sourceSignals.empty() || !rpcRegistrations.empty() ||
+      rpcReceiverContext != kj::none || rpcSubscriptionRequested || rpcAbortPromise != kj::none ||
+      pendingReason != kj::none) {
+    return kj::none;
+  }
+  return ownAsWrappable(kj::refcounted<AbortSignal>(kj::none, kj::none, flag));
+}
+
 kj::Maybe<jsg::JsValue> AbortSignal::getOnAbort(jsg::Lock& js) {
   return getEventHandlerAttribute(js, kAbortEvent);
 }
 
-void AbortSignal::setOnAbort(
-    jsg::Lock& js, jsg::Optional<kj::OneOf<EventTarget::HandlerFunction, jsg::JsValue>> handler) {
+void AbortSignal::setOnAbort(jsg::Lock& js, EventHandlerValue handler) {
   // The trampoline's activation registers a regular 'abort' listener, which arms the RPC
   // abort subscription through listenerCountChanged().
   setEventHandlerAttribute(js, kAbortEvent, kj::mv(handler));
@@ -1228,7 +1309,14 @@ jsg::Ref<AbortSignal> AbortSignal::deserialize(
 
   if (isCanceled) {
     // The signal is already aborted and cannot be triggered again. We don't need to set up RPC.
-    return abort(js, reason);
+    // Its exception is derived from the reason, which can run JavaScript, so that waits until the
+    // value has been read; until then it is the exception of a signal aborted without a reason.
+    auto signal = js.alloc<AbortSignal>(abortException(js, kj::none), reason.addRef(js));
+    deserializer.afterRead(
+        [signal = signal.addRef(), reason = reason.addRef(js)](jsg::Lock& js) mutable {
+      signal->maybeAbortException = abortException(js, reason.getHandle(js));
+    });
+    return signal;
   }
 
   if (flag == Flag::NEVER_ABORTS) {
@@ -1336,13 +1424,12 @@ void AbortSignal::subscribeToRpcAbort(jsg::Lock& js) {
     // through the pending-reason box (see docs/reference/detail/abort-signal.md).
     if (!rpcSubscriptionRequested) {
       KJ_IF_SOME(executor, rpcReceiverContext) {
-        bool queued = executor.tryExecute([weakSelf = JSG_THIS_WEAK(js)](jsg::Lock& js) {
+        rpcSubscriptionRequested =
+            executor.tryExecute([weakSelf = JSG_THIS_WEAK(js)](jsg::Lock& js) {
           KJ_IF_SOME(self, weakSelf.tryAddRef(js)) {
             self->subscribeToRpcAbort(js);
           }
         });
-        rpcSubscriptionRequested =
-            queued && util::Autogate::isEnabled(util::AutogateKey::DEFER_CROSS_CONTEXT_ACTIONS);
       }
     }
     return;
@@ -1375,9 +1462,7 @@ void AbortController::abort(jsg::Lock& js, jsg::Optional<jsg::JsValue> maybeReas
 
 void EventTarget::visitForGc(jsg::GcVisitor& visitor) {
   for (auto& entry: typeMap) {
-    for (auto& handler: entry.value.handlers) {
-      visitor.visit(*handler);
-    }
+    visitor.visitAll(entry.value.handlers);
   }
   for (auto& entry: eventHandlerAttributes) {
     KJ_IF_SOME(handler, entry.value.handler) {
@@ -1389,6 +1474,9 @@ void EventTarget::visitForGc(jsg::GcVisitor& visitor) {
     KJ_IF_SOME(identity, entry.value.listenerIdentity) {
       visitor.visit(identity);
     }
+  }
+  for (auto& entry: listenerCountHooks) {
+    visitor.visit(entry.hook);
   }
 }
 
@@ -1432,42 +1520,6 @@ kj::Promise<void> Scheduler::wait(
   return kj::mv(promise);
 }
 
-void ExtendableEvent::waitUntil(kj::Promise<void> promise) {
-  JSG_REQUIRE(
-      getIsTrusted(), DOMInvalidStateError, "waitUntil() can only be called on trusted event.");
-  IoContext::current().addWaitUntil(kj::mv(promise));
-}
-
-jsg::Optional<jsg::Ref<ActorState>> ExtendableEvent::getActorState(jsg::Lock& js) {
-  IoContext& context = IoContext::current();
-  return context.getActor().map([&](Worker::Actor& actor) {
-    auto& lock = context.getCurrentLock();
-    auto persistent = actor.makeStorageForSwSyntax(lock);
-    return js.alloc<api::ActorState>(actor.cloneId(), actor.getTransient(lock), kj::mv(persistent));
-  });
-}
-
-CustomEvent::CustomEvent(kj::String ownType, CustomEventInit init)
-    : Event(kj::mv(ownType), Event::Init(init)),
-      detail(kj::mv(init.detail)) {}
-
-jsg::Ref<CustomEvent> CustomEvent::constructor(
-    jsg::Lock& js, kj::String type, jsg::Optional<CustomEventInit> init) {
-  return js.alloc<CustomEvent>(kj::mv(type), kj::mv(init).orDefault({}));
-}
-
-jsg::Optional<jsg::JsValue> CustomEvent::getDetail(jsg::Lock& js) {
-  return detail.map([&](jsg::JsRef<jsg::JsValue>& val) { return val.getHandle(js); });
-}
-
-CustomEvent::CustomEventInit::operator Event::Init() {
-  return {
-    .bubbles = this->bubbles.map([](auto& val) { return val; }),
-    .cancelable = this->cancelable.map([](auto& val) { return val; }),
-    .composed = this->composed.map([](auto& val) { return val; }),
-  };
-}
-
 size_t EventTarget::EventHandler::jsgGetMemorySelfSize() const {
   return sizeof(EventHandler);
 }
@@ -1494,6 +1546,9 @@ void EventTarget::visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
   tracker.trackField("typeMap", typeMap);
   tracker.trackFieldWithSize("eventHandlerAttributes",
       eventHandlerAttributes.size() * sizeof(decltype(eventHandlerAttributes)::Entry));
+  for (const auto& entry: listenerCountHooks) {
+    tracker.trackField("listenerCountHook", entry.hook);
+  }
 }
 
 }  // namespace workerd::api

@@ -25,10 +25,9 @@
 #include <workerd/rust/jsg/ffi-inl.h>
 #include <workerd/rust/jsg/ffi.h>
 
-#include <kj-rs/kj-rs.h>
-#include <rust/cxx.h>
-
 #include <kj/memory.h>
+
+#include <type_traits>
 
 namespace workerd::rust::jsg_cpp {
 
@@ -42,7 +41,9 @@ using GcVisitor = ::workerd::rust::jsg::GcVisitor;
 // It is a `jsg::Ref` at a stable address, so that GC tracing can record its parent and strength
 // as for a `jsg::Ref` field of a C++ resource. `object` is the `T*` the reference was made for,
 // which Rust dereferences as its opaque `T`; it is kept beside the type-erased `jsg::Ref<Object>`
-// so that neither Rust nor this class needs to know `T`.
+// so that neither Rust nor this class needs to know `T`. It must be made from a `jsg::Ref` of
+// exactly the class that Rust's `T` stands for, since a base class may be at an offset in a
+// subclass.
 class CppRef final {
  public:
   template <typename T>
@@ -68,6 +69,19 @@ class CppRef final {
     visitor.visit(ref);
   }
 
+  void trackField(::workerd::jsg::MemoryTracker& tracker, kj::StringPtr edgeName) const {
+    tracker.trackField(edgeName, ref);
+  }
+
+  // Makes the reference strong again and forgets its parent, as moving a `jsg::Ref` out of its
+  // field does: for a value that its GC owner, which may have made the reference weak, no longer
+  // holds. A moved `jsg::Ref` keeps the parent of its old location, so it is rebuilt in place.
+  void detach() const {
+    auto fresh = ref.addRef();
+    kj::dtor(ref);
+    kj::ctor(ref, kj::mv(fresh));
+  }
+
   // For clone(): only CppRef can make the badge, so no one else can pair an object with a
   // reference to a different one. Public only so that kj::heap can call it.
   CppRef(kj::Badge<CppRef>, void* object, ::workerd::jsg::Ref<::workerd::jsg::Object> ref)
@@ -85,6 +99,10 @@ class CppRef final {
 kj::Own<CppRef> cpp_ref_clone(const CppRef& ref);
 size_t cpp_ref_object(const CppRef& ref);
 void cpp_ref_visit(GcVisitor* visitor, const CppRef& ref);
+// A null `edge_name` is the empty name C++ gives the elements of a container.
+void cpp_ref_track(
+    ::workerd::rust::jsg::MemoryTracker& tracker, const char* edge_name, const CppRef& ref);
+void cpp_ref_detach(const CppRef& ref);
 
 // Runs `func(jsg::Lock&)` the way a JSG method callback runs C++ API code (jsg::liftKj()), and
 // returns whether it completed. A `jsg::JsExceptionThrown` leaves its exception pending. A
@@ -130,7 +148,8 @@ bool callCpp(Isolate* isolate, Func&& func) noexcept {
 
 // callCpp() for a shim that returns a C++ resource to Rust: `func(jsg::Lock&)` returns a
 // `jsg::Ref<T>` or a `kj::Maybe<jsg::Ref<T>>` (`jsg::Optional`), which is stored in `out` for
-// `jsg_cpp::call_cpp_for_ref::<T>()`.
+// `jsg_cpp::call_cpp_for_ref::<T>()`. `T` is exactly the class that Rust's `T` stands for (see
+// CppRef); `func` may return a `jsg::Ref` of a subclass, which is converted to a `jsg::Ref<T>`.
 template <typename T, typename Func>
 bool callCppForRef(Isolate* isolate, kj::Maybe<kj::Own<CppRef>>& out, Func&& func) noexcept {
   return callCpp(isolate, [&](::workerd::jsg::Lock& js) {
@@ -172,6 +191,16 @@ MaybeLocal cppRefWrap(Isolate* isolate, const CppRef& ref) {
   return ::workerd::rust::jsg::maybe_local_to_ffi(result);
 }
 
+// The base of RustRef<Tag>: forwards `Tag::JsgRttiDelegate` when the tag declares one, and is
+// empty otherwise.
+template <typename Tag, typename = void>
+struct RustRefRtti {};
+
+template <typename Tag>
+struct RustRefRtti<Tag, std::void_t<typename Tag::JsgRttiDelegate>> {
+  using JsgRttiDelegate = Tag::JsgRttiDelegate;
+};
+
 // A reference from C++ to a Rust JSG resource, typed by `Tag`. `Tag` is a C++ struct that
 // stands for the Rust resource type:
 //
@@ -180,6 +209,9 @@ MaybeLocal cppRefWrap(Isolate* isolate, const CppRef& ref) {
 //       static constexpr const char* NAME = "MyResource";
 //       // An `extern "Rust"` function returning `jsg::resource::ffi_is::<MyResource>()`.
 //       static kj::Maybe<bool> isInstance(v8::Isolate* isolate, Local value);
+//       // Optional: describes `RustRef<MyResourceTag>` to RTTI, and so to TypeScript
+//       // generation, as an existing C++ API type.
+//       using JsgRttiDelegate = jsg::Ref<SomeApiType>;
 //     };
 //
 // It holds the resource's JavaScript wrapper, which owns the resource, so it keeps both alive,
@@ -187,7 +219,7 @@ MaybeLocal cppRefWrap(Isolate* isolate, const CppRef& ref) {
 // example back from the Rust resource through a `jsg_cpp::Ref`, is collected. C++ calls the
 // resource's methods through `extern "Rust"` functions given `toFfi()`.
 template <typename Tag>
-class RustRef {
+class RustRef: public RustRefRtti<Tag> {
  public:
   // `value` if it is the wrapper of a `Tag` resource, kj::none for any other value. Throws
   // JsExceptionThrown if the check left an exception pending.
@@ -226,6 +258,12 @@ class RustRef {
 
   void visitForGc(::workerd::jsg::GcVisitor& visitor) {
     visitor.visit(wrapper);
+  }
+
+  // Reports the reference to a heap snapshot as an edge to the wrapper, whose
+  // `javascript_to_native` edge leads to the Rust resource's node.
+  void trackField(::workerd::jsg::MemoryTracker& tracker, kj::StringPtr edgeName) const {
+    tracker.trackField(edgeName, wrapper);
   }
 
  private:

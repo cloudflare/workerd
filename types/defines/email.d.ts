@@ -20,16 +20,16 @@ interface EmailMessage {
    * Envelope To attribute of the email message.
    */
   readonly to: string;
+  /**
+   * Stream of the email message content.
+   */
+  readonly raw: ReadableStream<Uint8Array>;
 }
 
 /**
  * An email message that is sent to a consumer Worker and can be rejected/forwarded.
  */
 interface ForwardableEmailMessage extends EmailMessage {
-  /**
-   * Stream of the email message content.
-   */
-  readonly raw: ReadableStream<Uint8Array>;
   /**
    * An [Headers object](https://developer.mozilla.org/en-US/docs/Web/API/Headers).
    */
@@ -38,6 +38,10 @@ interface ForwardableEmailMessage extends EmailMessage {
    * Size of the email message content.
    */
   readonly rawSize: number;
+  /**
+   * Whether this email message can be forwarded with `forward()`.
+   */
+  readonly canBeForwarded: boolean;
   /**
    * Reject this email message by returning a permanent SMTP error back to the connecting client including the given reason.
    * @param reason The reject reason.

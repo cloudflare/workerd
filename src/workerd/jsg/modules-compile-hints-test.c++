@@ -4,10 +4,13 @@
 
 #include "jsg-test.h"
 
+#include <workerd/jsg/modules-new.h>
+
 namespace workerd::jsg::test {
 namespace {
 
 V8System v8System;
+WD_STRONG_BOOL(CollectCompileHints);
 
 struct HintsContext: public Object, public ContextGlobal {
   JSG_RESOURCE_TYPE(HintsContext) {}
@@ -63,6 +66,15 @@ class HintsObserver final: public CompilationObserver {
   mutable size_t lastHintCount = 0;
   mutable size_t lastEagerFunctionCount = 0;
   mutable size_t totalEagerFunctionCount = 0;
+  mutable uint cachesFound = 0;
+  mutable uint cachesGenerated = 0;
+
+  void onCompileCacheFound(v8::Isolate*) const override {
+    ++cachesFound;
+  }
+  void onCompileCacheGenerated(v8::Isolate*) const override {
+    ++cachesGenerated;
+  }
 };
 
 template <typename Func>
@@ -136,17 +148,14 @@ void compileAndEvaluateModule(kj::ArrayPtr<const kj::byte> compileCache,
 v8::Local<v8::Object> addAndEvaluateModules(jsg::Lock& js,
     const CompilationObserver& observer,
     kj::ArrayPtr<const int> libHints,
-    kj::ArrayPtr<const int> mainHints,
-    ProduceCompileHints produceCompileHints) {
+    kj::ArrayPtr<const int> mainHints) {
   auto registry = ModuleRegistryImpl<HintsIsolate_TypeWrapper>::from(js);
   auto libPath = kj::Path::parse("lib.js");
-  registry->add(libPath,
-      ModuleRegistry::ModuleInfo(
-          js, "lib.js", LIB_SOURCE.asArray(), observer, libHints, produceCompileHints));
+  registry->add(
+      libPath, ModuleRegistry::ModuleInfo(js, "lib.js", LIB_SOURCE.asArray(), observer, libHints));
   auto mainPath = kj::Path::parse("main.js");
   registry->add(mainPath,
-      ModuleRegistry::ModuleInfo(
-          js, "main.js", MAIN_SOURCE.asArray(), observer, mainHints, produceCompileHints));
+      ModuleRegistry::ModuleInfo(js, "main.js", MAIN_SOURCE.asArray(), observer, mainHints));
 
   auto module = KJ_ASSERT_NONNULL(registry->resolve(js, mainPath)).module.getHandle(js);
   instantiateModule(js, module);
@@ -158,6 +167,188 @@ void callHandler(jsg::Lock& js, v8::Local<v8::Object> ns) {
   check(handler.As<v8::Function>()->Call(js.v8Context(), js.v8Undefined(), 0, nullptr));
 }
 
+using NewRegistry = modules::ModuleRegistry;
+
+kj::Arc<NewRegistry> newHintsRegistry() {
+  const auto base = "file:///bundle/"_url;
+  modules::ModuleBundle::BundleBuilder bundle(base);
+  bundle.addEsmModule("./nested/../lib.js", LIB_SOURCE.asArray());
+  bundle.addEsmModule("main.js", MAIN_SOURCE.asArray());
+  bundle.addEsmModule("unresolved.js", SOURCE.asArray());
+  bundle.addSyntheticModule("text", modules::Module::newTextModuleHandler("text"_kj.asArray()));
+  modules::ModuleBundle::BuiltinBuilder builtins;
+  builtins.addEsm("test:builtin"_url, SOURCE.asArray());
+  return NewRegistry::Builder(base).add(bundle.finish()).add(builtins.finish()).finish();
+}
+
+template <typename Func>
+void withNewRegistry(const NewRegistry& registry,
+    Func&& func,
+    CollectCompileHints collect = CollectCompileHints::YES,
+    const CompilationObserver& observer = CompilationObserver()) {
+  HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
+  isolate.runInLockScope([&](HintsIsolate::Lock& lock) {
+    IsolateBase::from(lock.v8Isolate).setUsingNewModuleRegistry();
+    if (collect) IsolateBase::from(lock.v8Isolate).enableCompileHints();
+    JSG_WITHIN_CONTEXT_SCOPE(
+        lock, lock.newContext<HintsContext>().getHandle(lock), [&](jsg::Lock& js) {
+      auto attached = registry.attachToIsolate(js, observer);
+      func(js);
+    });
+  });
+}
+
+v8::Local<v8::Object> resolveNewNamespace(jsg::Lock& js, kj::StringPtr name) {
+  auto ns = KJ_ASSERT_NONNULL(NewRegistry::tryResolveModuleNamespace(js, name));
+  return KJ_ASSERT_NONNULL(ns.tryCast<JsObject>());
+}
+
+kj::Array<int>& findHints(kj::Array<ProducedCompileHints>& hints, kj::StringPtr name) {
+  for (auto& module: hints) {
+    if (module.name == name) return module.functionPositions;
+  }
+  KJ_FAIL_ASSERT("missing hints", name);
+}
+
+KJ_TEST("the new registry consumes copied hints and prefers its shared code cache afterwards") {
+  const auto base = "file:///bundle/"_url;
+  for (bool ownedSource: {false, true}) {
+    modules::ModuleBundle::BundleBuilder bundle(base);
+    {
+      auto hints = kj::arr(startPosition("handler"), startPosition("used"), -1);
+      if (ownedSource) {
+        bundle.addEsmModule(
+            "main.js", copyToArc(SOURCE), modules::Module::Flags::ESM, kj::none, hints);
+      } else {
+        bundle.addEsmModule("main.js", SOURCE.asArray(), modules::Module::Flags::ESM, hints);
+      }
+      // Lazy resolution must not retain the caller's hint storage.
+      hints = nullptr;
+    }
+    auto registry = NewRegistry::Builder(base).add(bundle.finish()).finish();
+    HintsObserver observer;
+    auto evaluate = [&](jsg::Lock& js) { callHandler(js, resolveNewNamespace(js, "main.js")); };
+    withNewRegistry(*registry, evaluate, CollectCompileHints::NO, observer);
+    KJ_EXPECT(observer.calls == 1);
+    KJ_EXPECT(observer.lastHintCount == 3);
+    KJ_EXPECT(observer.lastEagerFunctionCount == 2);
+    KJ_EXPECT(observer.cachesGenerated == 0);
+
+    // A second isolate also compiles with the hints, and generates bytecode for later replicas.
+    withNewRegistry(*registry, evaluate, CollectCompileHints::NO, observer);
+    KJ_EXPECT(observer.calls == 2);
+    KJ_EXPECT(observer.cachesGenerated == 1);
+
+    // A third isolate consumes the bytecode generated by the hinted compilation.
+    withNewRegistry(*registry, evaluate, CollectCompileHints::NO, observer);
+    KJ_EXPECT(observer.calls == 2);
+    KJ_EXPECT(observer.cachesFound == 1);
+    KJ_EXPECT(observer.cachesGenerated == 1);
+  }
+}
+
+KJ_TEST("new registry hint production takes precedence over supplied hints") {
+  const auto base = "file:///bundle/"_url;
+  modules::ModuleBundle::BundleBuilder bundle(base);
+  int hints[] = {startPosition("unused")};
+  bundle.addEsmModule("main.js", SOURCE.asArray(), modules::Module::Flags::ESM, hints);
+  auto registry = NewRegistry::Builder(base).add(bundle.finish()).finish();
+  HintsObserver observer;
+  withNewRegistry(*registry, [&](jsg::Lock& js) {
+    resolveNewNamespace(js, "main.js");
+    auto produced = getProducedCompileHints(js);
+    KJ_ASSERT(produced.size() == 1);
+    KJ_EXPECT(produced[0].functionPositions == kj::arr(startPosition("used")).asPtr());
+  }, CollectCompileHints::YES, observer);
+  KJ_EXPECT(observer.calls == 0);
+  KJ_EXPECT(observer.cachesGenerated == 0);
+}
+
+KJ_TEST("the new registry merges compile hints across instances of a bundle module") {
+  auto registry = newHintsRegistry();
+  kj::Array<ProducedCompileHints> hints;
+  withNewRegistry(*registry, [&](jsg::Lock& js) {
+    auto main = resolveNewNamespace(js, "main.js");
+    auto initial = getProducedCompileHints(js);
+    KJ_EXPECT(findHints(initial, "main.js").size() == 0);
+    KJ_EXPECT(findHints(initial, "./nested/../lib.js").size() == 1);
+    callHandler(js, main);
+    auto lib = resolveNewNamespace(js, "lib.js?copy#fragment");
+    auto cube = check(lib->Get(js.v8Context(), js.str("cube"_kj)));
+    check(cube.As<v8::Function>()->Call(js.v8Context(), js.v8Undefined(), 0, nullptr));
+    // These resolved modules must not appear in the result.
+    resolveNewNamespace(js, "text");
+    resolveNewNamespace(js, "test:builtin");
+    hints = getProducedCompileHints(js);
+  });
+  KJ_ASSERT(hints.size() == 2, hints.size());
+  auto& libHints = findHints(hints, "./nested/../lib.js"_kj);
+  auto& mainHints = findHints(hints, "main.js"_kj);
+  KJ_ASSERT(libHints.size() == 2, libHints.size());
+  KJ_EXPECT(libHints[0] == startPosition(LIB_SOURCE, "square"));
+  KJ_EXPECT(libHints[1] == startPosition(LIB_SOURCE, "cube"));
+  KJ_ASSERT(mainHints.size() == 1, mainHints.size());
+  KJ_EXPECT(mainHints[0] == startPosition(MAIN_SOURCE, "handler"));
+
+  // Both registries return V8 positions in the same format.
+  HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
+  withContext(isolate, [&](jsg::Lock& js) {
+    HintsObserver observer;
+    addAndEvaluateModules(js, observer, libHints, mainHints);
+    KJ_EXPECT(observer.totalEagerFunctionCount == 3, observer.totalEagerFunctionCount);
+  });
+}
+
+KJ_TEST("a shared new registry records compile hints separately for each isolate") {
+  auto registry = newHintsRegistry();
+  withNewRegistry(*registry, [&](jsg::Lock& js) {
+    callHandler(js, resolveNewNamespace(js, "main.js"));
+    auto hints = getProducedCompileHints(js);
+    KJ_EXPECT(findHints(hints, "main.js"_kj).size() == 1);
+  });
+  withNewRegistry(*registry, [&](jsg::Lock& js) {
+    KJ_EXPECT(getProducedCompileHints(js).size() == 0);
+    resolveNewNamespace(js, "test:builtin");
+    KJ_EXPECT(getProducedCompileHints(js).size() == 0);
+    resolveNewNamespace(js, "main.js");
+    auto hints = getProducedCompileHints(js);
+    KJ_ASSERT(hints.size() == 2, hints.size());
+    KJ_EXPECT(findHints(hints, "main.js"_kj).size() == 0);
+    auto& libHints = findHints(hints, "./nested/../lib.js"_kj);
+    KJ_ASSERT(libHints.size() == 1, libHints.size());
+    KJ_EXPECT(libHints[0] == startPosition(LIB_SOURCE, "square"));
+  });
+}
+
+KJ_TEST("a shared registry uses the receiving isolate's compile hint policy") {
+  auto registry = newHintsRegistry();
+  for (auto collect: {CollectCompileHints::NO, CollectCompileHints::YES, CollectCompileHints::NO,
+         CollectCompileHints::YES}) {
+    withNewRegistry(*registry, [&](jsg::Lock& js) {
+      resolveNewNamespace(js, "main.js");
+      auto hints = getProducedCompileHints(js);
+      KJ_EXPECT(hints.size() == (collect ? 2 : 0), collect);
+    }, collect);
+  }
+}
+
+KJ_TEST("a failed compilation does not register a module in the hint session") {
+  HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
+  withContext(isolate, [&](jsg::Lock& js) {
+    IsolateBase::from(js.v8Isolate).enableCompileHints();
+    CompilationObserver observer;
+    bool failed = false;
+    js.tryCatch([&] {
+      ModuleRegistry::ModuleInfo info(js, "invalid.js", "export const = ;"_kj.asArray(), observer);
+    }, [&](Value exception) {
+      failed = true;
+      KJ_EXPECT(exception.getHandle(js)->IsNativeError());
+    });
+    KJ_EXPECT(failed);
+    KJ_EXPECT(getProducedCompileHints(js).size() == 0);
+  });
+}
+
 KJ_TEST("the module registry produces hints per module, which make V8 compile eagerly") {
   kj::Array<int> libHints;
   kj::Array<int> mainHints;
@@ -165,19 +356,20 @@ KJ_TEST("the module registry produces hints per module, which make V8 compile ea
     HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
     withContext(isolate, [&](jsg::Lock& js) {
       CompilationObserver observer;
-      auto ns = addAndEvaluateModules(js, observer, nullptr, nullptr, ProduceCompileHints::YES);
+      IsolateBase::from(js.v8Isolate).enableCompileHints();
+      auto ns = addAndEvaluateModules(js, observer, nullptr, nullptr);
       // As a first request would.
       callHandler(js, ns);
 
-      auto produced = ModuleRegistry::from(js)->getProducedCompileHints(js);
+      auto produced = getProducedCompileHints(js);
       KJ_ASSERT(produced.size() == 2, produced.size());
       for (auto& module: produced) {
-        if (module.specifier == kj::Path::parse("lib.js")) {
+        if (module.name == "lib.js") {
           libHints = kj::mv(module.functionPositions);
-        } else if (module.specifier == kj::Path::parse("main.js")) {
+        } else if (module.name == "main.js") {
           mainHints = kj::mv(module.functionPositions);
         } else {
-          KJ_FAIL_EXPECT("unexpected module", module.specifier.toString());
+          KJ_FAIL_EXPECT("unexpected module", module.name);
         }
       }
     });
@@ -193,14 +385,14 @@ KJ_TEST("the module registry produces hints per module, which make V8 compile ea
   HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
   withContext(isolate, [&](jsg::Lock& js) {
     HintsObserver observer;
-    auto ns = addAndEvaluateModules(js, observer, libHints, mainHints, ProduceCompileHints::NO);
+    auto ns = addAndEvaluateModules(js, observer, libHints, mainHints);
     KJ_EXPECT(observer.calls == 2);
     // `square` and `handler`.
     KJ_EXPECT(observer.totalEagerFunctionCount == 2, observer.totalEagerFunctionCount);
     auto result = check(ns->Get(js.v8Context(), v8StrIntern(js.v8Isolate, "result"_kj)));
     KJ_EXPECT(check(result->Int32Value(js.v8Context())) == 36);
     // Modules compiled without production report nothing.
-    KJ_EXPECT(ModuleRegistry::from(js)->getProducedCompileHints(js).size() == 0);
+    KJ_EXPECT(getProducedCompileHints(js).size() == 0);
   });
 }
 
@@ -224,8 +416,8 @@ KJ_TEST("producing hints ignores a code cache and hints to consume") {
   HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
   withContext(isolate, [&](jsg::Lock& js) {
     HintsObserver observer;
-    ModuleRegistry::ModuleInfo info(
-        js, "main.js", SOURCE.asArray(), cache, observer, hints, ProduceCompileHints::YES);
+    IsolateBase::from(js.v8Isolate).enableCompileHints();
+    ModuleRegistry::ModuleInfo info(js, "main.js", SOURCE.asArray(), cache, observer, hints);
     KJ_EXPECT(observer.calls == 0);
     auto module = info.module.getHandle(js);
     check(module->InstantiateModule(js.v8Context(), &resolveNothing));

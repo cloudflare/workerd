@@ -96,3 +96,38 @@ test('Inspector async stacks continue across setTimeout and queueMicrotask', asy
   await inspectorClient.Debugger.disable();
   await inspectorClient.close();
 });
+
+test('Inspector answers Runtime.getHeapUsage', async () => {
+  const inspectorClient = await connectInspector(
+    await workerd.getListenInspectorPort()
+  );
+
+  const usage = await inspectorClient.Runtime.getHeapUsage();
+  assert(usage.usedSize > 0, JSON.stringify(usage));
+  assert(usage.totalSize >= usage.usedSize, JSON.stringify(usage));
+  assert.strictEqual(typeof usage.embedderHeapUsedSize, 'number');
+  assert.strictEqual(typeof usage.backingStorageSize, 'number');
+
+  await inspectorClient.close();
+});
+
+test('Inspector attaches to a Worker Loader worker whose name contains /', async () => {
+  const httpPort = await workerd.getListenPort('http');
+  const response = await fetch(`http://localhost:${httpPort}/loader`);
+  assert.strictEqual(await response.text(), 'ok');
+
+  const inspectorPort = await workerd.getListenInspectorPort();
+  const targets = await (
+    await fetch(`http://localhost:${inspectorPort}/json/list`)
+  ).json();
+  const target = targets.find((t) => t.id.endsWith('a/b/c/0.0'));
+  assert(target, JSON.stringify(targets));
+
+  const inspectorClient = await connectInspector(
+    inspectorPort,
+    target.webSocketDebuggerUrl
+  );
+  const usage = await inspectorClient.Runtime.getHeapUsage();
+  assert(usage.usedSize > 0, JSON.stringify(usage));
+  await inspectorClient.close();
+});

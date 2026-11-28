@@ -16,21 +16,17 @@
 // fallible in the bridge, where a C++ exception becomes a `Result` error on the Rust side; the rest
 // do not throw.
 
-#include <workerd/api/memory-cache.h>
 #include <workerd/api/pyodide/pyodide.h>
 #include <workerd/io/async-trace.h>
 #include <workerd/io/io-channels.h>
+#include <workerd/io/otlp-span-submitter.h>
 #include <workerd/io/request-tracker.h>
 #include <workerd/io/worker.h>
+#include <workerd/jsg/exception.h>
 #include <workerd/rust/kj/ffi.h>
-#include <workerd/rust/worker/bridge.h>
+#include <workerd/rust/worker/ffi.rs.h>
 #include <workerd/server/channel-token.h>
-#include <workerd/server/workerd.capnp.h>
 
-#include <kj-rs/kj-rs.h>
-
-#include <capnp/compat/byte-stream.h>
-#include <capnp/compat/http-over-capnp.h>
 #include <kj/async-io.h>
 #include <kj/compat/http.h>
 #include <kj/filesystem.h>
@@ -56,8 +52,9 @@ struct ActorNamespaceHandle;
 struct ActorHooks;
 struct Committer;
 struct ResultTask;
-struct AbortReason;
+struct PeerSession;
 struct KeepAlive;
+struct MovedHook;
 struct WorkerInterfaceList;
 struct WorkerStub;
 struct UdpFlow;
@@ -95,10 +92,11 @@ struct WorkerSpec;
 struct WorkerInfo;
 struct ContainerRef;
 struct FacetStartInfo;
+struct HttpAnswer;
+struct WorkerStartupTiming;
 struct ActorStorageSpec;
 struct HeaderEdit;
 struct UdpDatagram;
-enum class AlarmElsewhere : uint8_t;
 
 // How the config message is read: configs can legitimately be very large and are not malicious.
 constexpr capnp::ReaderOptions CONFIG_READER_OPTIONS = {.traversalLimitInWords = kj::maxValue};
@@ -123,8 +121,15 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     // workers would add their cost to each. The server still looks a config worker's tails up, so
     // that their config errors are reported, but does not link them.
     bool tailWorkers = true;
+    // Whether Durable Object storage on disk is synced (see SqliteDatabase::VfsOptions::sync).
+    // `workerd test` turns this off, since a test's storage need not survive a crash of the
+    // machine.
+    bool syncStorage = true;
     Worker::LoggingOptions loggingOptions;
     api::pyodide::PythonConfig pythonConfig;
+    // The directory Pyodide bundles are cached in (--pyodide-bundle-disk-cache-dir), an absolute
+    // path.
+    kj::Maybe<kj::String> pyodideBundleDiskCacheDir;
     // When set, async activity in every worker is traced to this file (--async-trace), which must
     // outlive the factory.
     kj::Maybe<const AsyncTraceWriter&> asyncTraceWriter;
@@ -133,6 +138,10 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     uint32_t asyncTraceStackDepth = 0;
     // Traces JavaScript promises too (--async-trace-promises), for every async trace output.
     bool asyncTracePromises = false;
+    // The header table of the program that runs the server in-process and calls into it, which
+    // must outlive the factory. The `host_*` shims rekey headers between it and the factory's own
+    // table.
+    kj::Maybe<const kj::HttpHeaderTable&> hostHeaderTable;
   };
 
   // `config` is the encoded config message; the factory owns it for the run and reads it with an
@@ -182,10 +191,34 @@ kj::Promise<void> factory_settle_tasks(const WorkerFactory& factory);
 uint64_t factory_timer_now(const WorkerFactory& factory);
 kj::Promise<void> factory_sleep(const WorkerFactory& factory, uint64_t nanos);
 
+// The server's owner of the shared span exporter. Destroying this handle unlinks the collector
+// even when spans still hold exporter references.
+class OtlpExporter final {
+ public:
+  class Impl;
+  explicit OtlpExporter(kj::Rc<Impl> impl);
+  ~OtlpExporter() noexcept(false);
+  KJ_DISALLOW_COPY_AND_MOVE(OtlpExporter);
+
+  Impl& getImpl() const;
+
+  kj::Rc<OtlpSpanExporter> addRef() const;
+
+ private:
+  mutable kj::Rc<Impl> impl;
+};
+
+kj::Own<OtlpExporter> factory_new_otlp_exporter(
+    const WorkerFactory& factory, ::rust::Box<SubrequestChannel> collector);
+kj::Rc<OtlpSpanExporter> otlp_exporter_add_ref(const OtlpExporter& exporter);
+void otlp_exporter_unlink(const OtlpExporter& exporter);
+
 kj::Promise<kj::Own<CompiledWorker>> factory_new_worker(const WorkerFactory& factory,
     const WorkerSpec& spec,
     kj::Maybe<uint32_t> configService,
     kj::Maybe<kj::Own<DynamicSource>> dynamicSource);
+kj::Promise<WorkerStartupTiming> factory_start_throwaway_worker(
+    const WorkerFactory& factory, const WorkerSpec& spec, uint32_t configService);
 
 // =======================================================================================
 
@@ -203,8 +236,12 @@ class CompiledWorker final {
   mutable kj::Own<Impl> impl;
 };
 
+bool factory_assets_navigation_prefers_asset_serving(
+    const WorkerFactory& factory, uint32_t configService);
 WorkerInfo worker_info(const CompiledWorker& worker);
 void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const uint64_t> globals);
+void worker_set_otlp_exporter(
+    const CompiledWorker& worker, kj::Maybe<const OtlpExporter&> exporter);
 void worker_unlink(const CompiledWorker& worker);
 kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
     kj::Maybe<::rust::Str> entrypoint,
@@ -213,6 +250,12 @@ kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
     ::rust::Box<ChannelFactory> channels,
     kj::Own<RequestMetadata> metadata,
     ::rust::Box<WorkerInterfaceList> tails);
+kj::Promise<void> worker_run_actor_on_hibernate(const CompiledWorker& worker,
+    const ActorHandle& actor,
+    ::rust::Str className,
+    ::rust::Box<ChannelFactory> channels,
+    ::rust::Box<WorkerInterfaceList> tails,
+    kj::Own<RequestMetadata> metadata);
 kj::Own<WorkerInterface> worker_interface_attach(
     kj::Own<WorkerInterface> inner, ::rust::Box<KeepAlive> keep);
 kj::Promise<::rust::Vec<uint64_t>> worker_bench(
@@ -254,7 +297,10 @@ class ActorHandle final {
 
 kj::Own<ActorBroken> actor_on_broken(const ActorHandle& actor);
 kj::Promise<void> actor_broken(kj::Own<ActorBroken> broken);
-void actor_abort(const ActorHandle& actor, const AbortReason& reason);
+void actor_abort(const ActorHandle& actor, kj::Exception reason);
+void actor_stop(const ActorHandle& actor);
+bool actor_has_on_hibernate_handler(const ActorHandle& actor);
+bool actor_is_shared(const ActorHandle& actor);
 kj::Promise<kj::Own<ActorLock>> actor_lock(const ActorHandle& actor);
 bool actor_shutdown(
     const ActorHandle& actor, ::rust::Str reason, kj::Maybe<kj::Own<ActorLock>> lock);
@@ -266,6 +312,8 @@ kj::Own<ActorIdHandle> actor_id_clone(const ActorIdHandle& id);
 ::rust::String actor_id_key(const ActorIdHandle& id);
 kj::Own<ActorIdHandle> actor_id_from_name(::rust::Str name);
 kj::Own<ActorIdHandle> actor_id_from_hex(::rust::Str hex);
+kj::Own<ActorIdHandle> actor_id_from_durable_name(::rust::Str uniqueKey, ::rust::Str name);
+kj::Own<ActorIdHandle> actor_id_from_durable_string(::rust::Str uniqueKey, ::rust::Str hex);
 
 // The storage of one Durable Object namespace: its directory (or none, for in-memory storage),
 // the SQLite VFS over it, and the alarm scheduler.
@@ -288,7 +336,6 @@ kj::Own<ActorStorage> factory_new_actor_storage(const WorkerFactory& factory,
     ::rust::Box<ActorNamespaceHandle> actors);
 void actor_storage_set_alarm(
     const ActorStorage& storage, ::rust::Str actor, ::rust::Str name, uint64_t atMs);
-kj::Own<WorkerInterface> alarm_owned_elsewhere(AlarmElsewhere then);
 void actor_storage_delete_all(const ActorStorage& storage);
 // Facets have numbers only in a directory (SQLite storage). In-memory storage is an ActorCache per
 // actor, in which they have none, and nothing to delete or clone.
@@ -308,6 +355,9 @@ kj::Maybe<uint32_t> actor_storage_facet_id(const ActorStorage& storage,
 void actor_storage_clear(const ActorStorage& storage, ::rust::Str rootKey);
 
 kj::Promise<void> factory_shutdown_containers(const WorkerFactory& factory);
+kj::Promise<void> factory_stop_container(
+    const WorkerFactory& factory, ::rust::Str uniqueKey, ::rust::Str actor);
+void stamp_current_actor_cause(RequestMetadata& metadata);
 
 // =======================================================================================
 
@@ -315,6 +365,12 @@ kj::Own<RequestMetadata> new_request_metadata(
     kj::Maybe<::rust::Str> cfBlobJson, kj::Maybe<::rust::Str> clientAddress);
 kj::Maybe<::rust::String> request_metadata_cf_blob_json(const RequestMetadata& metadata);
 void request_metadata_set_from_persistent_stub(RequestMetadata& metadata, bool persistent);
+kj::Maybe<::rust::String> request_metadata_forwarded_by(const RequestMetadata& metadata);
+void request_metadata_set_forwarded_by(RequestMetadata& metadata, ::rust::Str node);
+bool request_metadata_from_handoff(const RequestMetadata& metadata);
+::rust::Vec<::rust::String> request_metadata_caused_by(const RequestMetadata& metadata);
+void request_metadata_set_cause(
+    RequestMetadata& metadata, bool fromHandoff, ::rust::Vec<::rust::String> causedBy);
 void request_metadata_set_actor_self_token(const WorkerFactory& factory,
     RequestMetadata& metadata,
     ::rust::Str uniqueKey,
@@ -322,7 +378,7 @@ void request_metadata_set_actor_self_token(const WorkerFactory& factory,
     bool persistent);
 
 void exception_throw(const kj::Exception& exception);
-::rust::String exception_text(const AbortReason& error);
+::rust::String exception_text(kj::Exception error);
 
 kj::Own<Frankenvalue> frankenvalue_from_json(::rust::Str json);
 kj::Own<Frankenvalue> frankenvalue_clone(const Frankenvalue& value);
@@ -376,6 +432,10 @@ kj::Promise<void> factory_accept_bootstrap(const WorkerFactory& factory,
     ::rust::Box<SubrequestChannel> target);
 kj::Promise<void> factory_accept_debug_port(
     const WorkerFactory& factory, kj::Own<kj::AsyncIoStream> stream);
+kj::Promise<void> factory_accept_cluster_peer(const WorkerFactory& factory,
+    kj::Own<kj::AsyncIoStream> stream,
+    ::rust::Box<PeerSession> session,
+    ::rust::Box<ResultTask> closing);
 
 // The client side of a capnp-over-HTTP-CONNECT connection.
 class RpcClient final {
@@ -396,12 +456,37 @@ void actor_close_storage(const ActorHandle& actor);
 kj::Own<RpcClient> new_rpc_client(const WorkerFactory& factory, kj::Own<kj::AsyncIoStream> stream);
 kj::Own<RpcClient> rpc_client_debug_actor(
     const RpcClient& session, ::rust::Str service, ::rust::Str className, ::rust::Str actorId);
+kj::Own<RpcClient> rpc_client_debug_entrypoint(const RpcClient& session, ::rust::Str service);
 kj::Promise<rust::worker::CustomEventResult> rpc_client_custom_event(const RpcClient& client,
     kj::Own<WorkerInterface::CustomEvent> event,
     kj::Maybe<::rust::Str> cfBlobJson);
 kj::Promise<void> rpc_client_on_disconnect(const RpcClient& client);
 kj::Own<WorkerInterface> rpc_client_start_request(
     const RpcClient& client, kj::Own<RequestMetadata> metadata);
+struct HttpCall {
+  kj::Own<kj::HttpClient> client;
+  kj::HttpClient::Request request;
+};
+kj::Own<HttpCall> http_call(kj::Own<WorkerInterface> interface,
+    kj::HttpMethod::Known method,
+    ::rust::Str url,
+    const kj::HttpHeaders& headers,
+    uint64_t length);
+inline kj::AsyncOutputStream& http_call_body(HttpCall& call) {
+  return *call.request.body;
+}
+kj::Promise<HttpAnswer> http_call_response(kj::Own<HttpCall> call, ::rust::Str header);
+kj::Own<WorkerInterface> worker_interface_watch_moved(
+    kj::Own<WorkerInterface> inner, ::rust::Box<MovedHook> hook);
+kj::Own<WorkerInterface> worker_interface_watch_peer(
+    kj::Own<WorkerInterface> inner, ::rust::Box<MovedHook> hook);
+
+inline uint64_t request_not_delivered_detail_id() {
+  return jsg::REQUEST_NOT_DELIVERED_TO_ACTOR_DETAIL_ID;
+}
+inline uint64_t actor_predecessor_rejected_detail_id() {
+  return jsg::ACTOR_PREDECESSOR_REJECTED_DETAIL_ID;
+}
 
 uint16_t factory_start_inspector(const WorkerFactory& factory, ::rust::Str address);
 
@@ -413,7 +498,15 @@ kj::Own<kj::HttpHeaders> edit_headers(const kj::HttpHeaderTable& table,
 kj::Own<kj::HttpService::Response> new_rewriting_response(kj::HttpService::Response& inner,
     const kj::HttpHeaderTable& table,
     ::rust::Slice<const HeaderEdit> edits);
+kj::Own<kj::HttpService::Response> new_image_filter_response(kj::HttpService::Response& inner);
+kj::Promise<void> image_filter_finish(kj::HttpService::Response& response);
 kj::Own<kj::HttpService::ConnectResponse> new_null_connect_response();
+kj::Own<kj::HttpHeaders> host_request_headers(
+    const WorkerFactory& factory, const kj::HttpHeaders& headers);
+kj::Own<kj::HttpService::Response> new_host_response(
+    const WorkerFactory& factory, kj::HttpService::Response& inner);
+kj::Own<kj::HttpService::ConnectResponse> new_host_connect_response(
+    const WorkerFactory& factory, kj::HttpService::ConnectResponse& inner);
 kj::Own<kj::WebSocketErrorHandler> new_jsgify_websocket_errors();
 kj::Own<WorkerInterface::CustomEvent> new_udp_connect_event(
     ::rust::Str address, ::rust::Box<UdpFlow> flow);

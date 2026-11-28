@@ -43,7 +43,7 @@ struct TestFixture {
     kj::Array<util::AutogateKey> autogateKeys;
     // If true, only the autogates above are enabled, even under WORKERD_ALL_AUTOGATES (as in the
     // @all-autogates test variant), e.g. to test the behavior with a gate disabled.
-    bool ignoreAllAutogatesEnv;
+    bool ignoreAllAutogatesEnv = false;
     kj::Maybe<kj::StringPtr> mainModuleSource;
     // If set, make a stub of an Actor with the given id.
     kj::Maybe<Worker::Actor::Id> actorId;
@@ -52,10 +52,10 @@ struct TestFixture {
     kj::Maybe<kj::StringPtr> actorClassName;
     // If true, use real timers instead of mock timers that never advance.
     // Requires waitScope to be kj::none (so that the fixture creates its own AsyncIoContext).
-    bool useRealTimers;
+    bool useRealTimers = false;
     // If true, the actor's storage cache flushes writes to its stage, which is read-only, so a
     // write fails at flush time. Otherwise writes stay in the cache, as in a preview session.
-    bool flushActorStorage;
+    bool flushActorStorage = false;
     // If set, used instead of the default DummyIoChannelFactory when creating incoming requests.
     // The factory receives the TimerChannel reference.
     kj::Maybe<kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>> ioChannelFactory;
@@ -68,7 +68,7 @@ struct TestFixture {
     // If set, supplied to the actor's constructor, as whatever holds a manager across generations
     // does in production. What an actor does with a manager it is handed differs from what
     // setHibernationManager() does with one it adopts.
-    kj::Maybe<kj::Own<Worker::Actor::HibernationManager>> hibernationManager;
+    kj::Maybe<kj::Rc<Worker::Actor::HibernationManager>> hibernationManager;
     // If set, supplied to the actor's constructor as its holder token. Actors of one holder share a
     // token; sibling facets do not.
     kj::Maybe<uint64_t> holderToken;
@@ -93,9 +93,18 @@ struct TestFixture {
     // If set, passed to the Script. The feature flags must enable the new module registry,
     // and the registry must contain the fixture's main module, named "main".
     kj::Maybe<kj::Arc<jsg::modules::ModuleRegistry>> newModuleRegistry;
+    // If set, returned by the Api's getEmbedderBootstrap(), so that the per-isolate bootstrap runs
+    // these scripts after workerd's. Must outlive the fixture.
+    kj::Maybe<const EmbedderBootstrap&> embedderBootstrap;
+    // If set, and useRealTimers is not, the time the request clock always reads, so a test can
+    // tell it from the system clock. Otherwise the mock timer reads the system clock.
+    kj::Maybe<kj::Date> fixedNow;
   };
 
-  TestFixture(SetupParams&& params = {.useRealTimers = false});
+  // A default argument here would need SetupParams' member initializers before TestFixture is
+  // complete, so the parameterless constructor delegates instead.
+  TestFixture(): TestFixture(SetupParams()) {}
+  TestFixture(SetupParams&& params);
 
   struct V8Environment {
     v8::Isolate* isolate;
@@ -273,6 +282,17 @@ struct TestFixture {
   void setHeapLimitExcessivelyExceeded(bool value) {
     heapLimitFlag->excessivelyExceeded.store(value, std::memory_order_relaxed);
   }
+  // Simulate a limit such as CPU time being exceeded: from now on, the limit enforcer of every
+  // IoContext reports `outcome` and fails requireLimitsNotExceeded(). Terminating execution, as
+  // the real enforcer does, is up to the test.
+  void setLimitsExceeded(EventOutcome outcome) {
+    limitsExceeded = outcome;
+  }
+  // Like setLimitsExceeded(), but the limit enforcer records `outcome` only when the next scope of
+  // its enterJs() ends, as an enforcer that measures CPU time over that scope does.
+  void setLimitsExceededOnLeavingJs(EventOutcome outcome) {
+    limitsExceededOnLeavingJs = outcome;
+  }
   TimerChannel& getTimerChannel() {
     return *timerChannel;
   }
@@ -310,7 +330,7 @@ struct TestFixture {
   kj::Maybe<kj::Own<Worker::Actor::Loopback>> savedActorLoopback;
   // Saved for the same reason as savedActorLoopback: resetActor() hands a fresh ref to each actor
   // it constructs.
-  kj::Maybe<kj::Own<Worker::Actor::HibernationManager>> savedHibernationManager;
+  kj::Maybe<kj::Rc<Worker::Actor::HibernationManager>> savedHibernationManager;
   kj::Maybe<uint64_t> savedHolderToken;
   kj::Maybe<kj::String> savedActorClassName;
   capnp::ByteStreamFactory byteStreamFactory;
@@ -337,6 +357,8 @@ struct TestFixture {
       waitUntilTaskTrackerFactory;
   kj::Maybe<uint&> checkedSubrequestCount;
   kj::Maybe<ActorCallReplayMemoryReserver> actorCallReplayMemoryReserver;
+  kj::Maybe<EventOutcome> limitsExceeded;
+  kj::Maybe<EventOutcome> limitsExceededOnLeavingJs;
 
   // Construct a fresh Worker::Actor with the given id, using the saved Loopback.
   kj::Own<Worker::Actor> makeActor(Worker::Actor::Id id);
@@ -397,6 +419,34 @@ struct TestFixture {
 
     TimerChannel& timer;
   };
+};
+
+// A span that RecordedSpans recorded.
+struct RecordedSpan {
+  kj::String name;
+  // The index of its parent in RecordedSpans::spans, or none for a request's span.
+  kj::Maybe<size_t> parent;
+  // Its tags as "key=type:value", in key order and separated by spaces, once it has ended.
+  kj::String tags;
+  bool ended = false;
+};
+
+// Records the spans of the requests a TestFixture runs, when its requestObserverFactory() is
+// passed as TestFixture::SetupParams::requestObserverFactory. Each request's span is named
+// "request".
+class RecordedSpans final: public kj::Refcounted {
+ public:
+  // In the order they opened.
+  kj::Vector<RecordedSpan> spans;
+
+  // The first span named `name`.
+  kj::Maybe<RecordedSpan&> find(kj::StringPtr name);
+
+  // The name of the parent of `span`, or "none" for a request's span.
+  kj::StringPtr parentName(const RecordedSpan& span) const;
+
+  // Gives each request a span that records into this.
+  kj::Function<kj::Own<RequestObserver>()> requestObserverFactory();
 };
 
 }  // namespace workerd

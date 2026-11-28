@@ -242,7 +242,11 @@ export const zstdMaxOutputLengthTest = {
     // Try to decompress with a maxOutputLength that's too small
     assert.throws(
       () => zlib.zstdDecompressSync(compressed, { maxOutputLength: 10 }),
-      /Memory limit exceeded/,
+      {
+        name: 'RangeError',
+        code: 'ERR_BUFFER_TOO_LARGE',
+        message: 'Cannot create a Buffer larger than 10 bytes',
+      },
       'Should throw when maxOutputLength is exceeded'
     );
   },
@@ -444,5 +448,391 @@ export const zstdStreamLargeDecompressTest = {
       input.length,
       `Decompressed size should be ${input.length}, got ${totalBytes}`
     );
+  },
+};
+
+function xorshiftBytes(length) {
+  const bytes = Buffer.allocUnsafe(length);
+  let x = length;
+  for (let i = 0; i < length; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    bytes[i] = x & 0x7f;
+  }
+  return bytes;
+}
+
+// Writes each chunk to the stream, ends it and returns everything it outputs.
+async function collectStream(stream, chunks) {
+  const output = [];
+  stream.on('data', (chunk) => output.push(chunk));
+  const { promise, resolve, reject } = Promise.withResolvers();
+  stream.on('end', resolve);
+  stream.on('error', reject);
+  for (const chunk of chunks) stream.write(chunk);
+  stream.end();
+  await promise;
+  return Buffer.concat(output);
+}
+
+function zstdCompressStreaming(input, options, writeSize) {
+  const chunks = [];
+  for (let offset = 0; offset < input.length; offset += writeSize) {
+    chunks.push(input.subarray(offset, offset + writeSize));
+  }
+  return collectStream(zlib.createZstdCompress(options), chunks);
+}
+
+export const zstdStreamFinalFlushOverflowsChunkTest = {
+  async test() {
+    const input = xorshiftBytes(200_000);
+    const compressed = await zstdCompressStreaming(
+      input,
+      { chunkSize: 1024 },
+      64 * 1024
+    );
+    assert(compressed.length > 1024);
+    assert(input.equals(zlib.zstdDecompressSync(compressed)));
+  },
+};
+
+export const zstdStreamFinalFlushCrossesMiBChunkBoundaryTest = {
+  async test() {
+    const input = xorshiftBytes(1_250_000);
+    const compressed = await zstdCompressStreaming(
+      input,
+      {
+        chunkSize: 1 << 20,
+        params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 },
+      },
+      64 * 1024
+    );
+    assert(compressed.length > 1 << 20);
+    assert(input.equals(zlib.zstdDecompressSync(compressed)));
+  },
+};
+
+export const zstdCompressSyncOutputLargerThanFirstBufferTest = {
+  test() {
+    for (const length of [100_000, 2_000_000]) {
+      const input = xorshiftBytes(length);
+      const compressed = zlib.zstdCompressSync(input);
+      assert(compressed.length > 40 * 1024);
+      assert(input.equals(zlib.zstdDecompressSync(compressed)));
+    }
+  },
+};
+
+export const zstdCompressCallbackOutputLargerThanFirstBufferTest = {
+  async test() {
+    for (const length of [100_000, 2_000_000]) {
+      const input = xorshiftBytes(length);
+      const { promise, resolve, reject } = Promise.withResolvers();
+      zlib.zstdCompress(input, (err, res) => {
+        if (err) reject(err);
+        else resolve(res);
+      });
+      const compressed = await promise;
+      assert(compressed.length > 40 * 1024);
+      assert(input.equals(zlib.zstdDecompressSync(compressed)));
+    }
+  },
+};
+
+export const zstdCompressSyncMaxOutputLengthTest = {
+  test() {
+    assert.throws(
+      () =>
+        zlib.zstdCompressSync(xorshiftBytes(200_000), {
+          maxOutputLength: 64 * 1024,
+        }),
+      {
+        name: 'RangeError',
+        code: 'ERR_BUFFER_TOO_LARGE',
+        message: /^Cannot create a Buffer larger than \d+ bytes$/,
+      }
+    );
+  },
+};
+
+export const zstdCompressSyncMaxOutputLengthAtBufferBoundaryTest = {
+  test() {
+    const syncFirstBufferSize = 40 * 1024;
+    assert.throws(
+      () =>
+        zlib.zstdCompressSync(xorshiftBytes(200_000), {
+          maxOutputLength: 2 * syncFirstBufferSize,
+        }),
+      {
+        name: 'RangeError',
+        code: 'ERR_BUFFER_TOO_LARGE',
+        message: /^Cannot create a Buffer larger than \d+ bytes$/,
+      }
+    );
+  },
+};
+
+// The sync output buffer starts at 40 KiB and doubles, so 1x, 2x and 4x fill it exactly.
+export const zstdDecompressSyncOutputFillsBufferTest = {
+  async test() {
+    const syncFirstBufferSize = 40 * 1024;
+    for (const multiple of [1, 2, 3, 4]) {
+      for (const delta of [-1, 0, 1]) {
+        const size = multiple * syncFirstBufferSize + delta;
+        const input = xorshiftBytes(size);
+        const compressed = zlib.zstdCompressSync(input);
+        assert(
+          input.equals(zlib.zstdDecompressSync(compressed)),
+          `size ${size}`
+        );
+
+        const { promise, resolve, reject } = Promise.withResolvers();
+        zlib.zstdDecompress(compressed, (err, res) => {
+          if (err) reject(err);
+          else resolve(res);
+        });
+        assert(input.equals(await promise), `size ${size}`);
+      }
+    }
+  },
+};
+
+function zstdDecompressCallback(input, options = {}) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  zlib.zstdDecompress(input, options, (err, res) => {
+    if (err) reject(err);
+    else resolve(res);
+  });
+  return promise;
+}
+
+function zstdDecompressStreaming(chunks) {
+  return collectStream(zlib.createZstdDecompress(), chunks);
+}
+
+// Decodes the input with zstdDecompressSync, zstdDecompress and a single stream write.
+async function zstdDecompressAllWays(input) {
+  return [
+    zlib.zstdDecompressSync(input),
+    await zstdDecompressCallback(input),
+    await zstdDecompressStreaming([input]),
+  ];
+}
+
+function skippableFrame(contentLength) {
+  const frame = Buffer.alloc(8 + contentLength, 0xab);
+  frame.writeUInt32LE(0x184d2a53, 0);
+  frame.writeUInt32LE(contentLength, 4);
+  return frame;
+}
+
+// Node decodes every frame of concatenated input, skipping skippable frames.
+export const zstdDecompressConcatenatedFramesTest = {
+  async test() {
+    const parts = [
+      xorshiftBytes(1000),
+      xorshiftBytes(50_000),
+      xorshiftBytes(7),
+    ];
+    const frames = parts.map((part) => zlib.zstdCompressSync(part));
+    const cases = [
+      [frames.slice(0, 2), parts.slice(0, 2)],
+      [frames, parts],
+      [[skippableFrame(16), frames[0]], [parts[0]]],
+      [[frames[0], skippableFrame(0), frames[1]], parts.slice(0, 2)],
+      [[frames[0], skippableFrame(16)], [parts[0]]],
+    ];
+    for (const [inputs, outputs] of cases) {
+      const input = Buffer.concat(inputs);
+      const expected = Buffer.concat(outputs);
+      for (const output of await zstdDecompressAllWays(input)) {
+        assert(expected.equals(output));
+      }
+    }
+  },
+};
+
+export const zstdDecompressStreamFrameSplitAcrossWritesTest = {
+  async test() {
+    const parts = [xorshiftBytes(1000), xorshiftBytes(2000)];
+    const first = zlib.zstdCompressSync(parts[0]);
+    const input = Buffer.concat([first, zlib.zstdCompressSync(parts[1])]);
+    const expected = Buffer.concat(parts);
+    for (let offset = 1; offset <= 8; offset++) {
+      const cut = first.length + offset;
+      const output = await zstdDecompressStreaming([
+        input.subarray(0, cut),
+        input.subarray(cut),
+      ]);
+      assert(expected.equals(output), `offset ${offset}`);
+    }
+  },
+};
+
+// Like Node without rejectGarbageAfterEnd, input after the last frame that doesn't start another
+// frame is ignored.
+export const zstdDecompressTrailingJunkTest = {
+  async test() {
+    const part = xorshiftBytes(1000);
+    const frame = zlib.zstdCompressSync(part);
+    for (const junk of ['j', 'junk', 'not a zstd frame']) {
+      const input = Buffer.concat([frame, Buffer.from(junk)]);
+      for (const output of await zstdDecompressAllWays(input)) {
+        assert(part.equals(output), junk);
+      }
+    }
+  },
+};
+
+export const zstdDecompressTruncatedSecondFrameTest = {
+  async test() {
+    const frames = [xorshiftBytes(1000), xorshiftBytes(2000)].map((part) =>
+      zlib.zstdCompressSync(part)
+    );
+    const second = frames[1].subarray(0, frames[1].length - 4);
+    const input = Buffer.concat([frames[0], second]);
+    assert.throws(
+      () => zlib.zstdDecompressSync(input),
+      /unexpected end of file/
+    );
+    await assert.rejects(
+      zstdDecompressCallback(input),
+      /unexpected end of file/
+    );
+    await assert.rejects(
+      zstdDecompressStreaming([input]),
+      /unexpected end of file/
+    );
+  },
+};
+
+export const zstdDecompressMaxOutputLengthAcrossFramesTest = {
+  test() {
+    const parts = [xorshiftBytes(1000), xorshiftBytes(2000)];
+    const input = Buffer.concat(
+      parts.map((part) => zlib.zstdCompressSync(part))
+    );
+    assert.throws(
+      () => zlib.zstdDecompressSync(input, { maxOutputLength: 1000 }),
+      { name: 'RangeError' }
+    );
+    assert(
+      Buffer.concat(parts).equals(
+        zlib.zstdDecompressSync(input, { maxOutputLength: 3000 })
+      )
+    );
+  },
+};
+
+// Ignored input after a frame doesn't count against maxOutputLength, even when the frame fills it.
+export const zstdDecompressMaxOutputLengthFilledBeforeIgnoredInputTest = {
+  test() {
+    const part = xorshiftBytes(1000);
+    const frame = zlib.zstdCompressSync(part);
+    for (const after of [
+      Buffer.from('junk'),
+      Buffer.from([0x28, 0xb5]),
+      skippableFrame(16),
+    ]) {
+      const input = Buffer.concat([frame, after]);
+      assert(
+        part.equals(zlib.zstdDecompressSync(input, { maxOutputLength: 1000 })),
+        after.toString('hex')
+      );
+    }
+  },
+};
+
+// Node throws "unexpected end of file" here. workerd has always returned an empty buffer, and
+// decoding several frames doesn't change that.
+export const zstdDecompressEmptyInputTest = {
+  test() {
+    assert.strictEqual(zlib.zstdDecompressSync(Buffer.alloc(0)).length, 0);
+  },
+};
+
+// A maxOutputLength the output fits in, but that leaves less than the 40 KiB the sync output
+// buffer grows by, is enough.
+export const zstdMaxOutputLengthAfterBufferGrowthTest = {
+  test() {
+    for (const size of [40961, 50000, 100000, 200000]) {
+      const original = xorshiftBytes(size);
+      const compressed = zlib.zstdCompressSync(original);
+      for (const maxOutputLength of [size, size + 1, size + 20000]) {
+        assert(
+          original.equals(
+            zlib.zstdDecompressSync(compressed, { maxOutputLength })
+          ),
+          `${size} bytes, maxOutputLength ${maxOutputLength}`
+        );
+      }
+      assert.throws(
+        () =>
+          zlib.zstdDecompressSync(compressed, { maxOutputLength: size - 1 }),
+        { name: 'RangeError', code: 'ERR_BUFFER_TOO_LARGE' }
+      );
+    }
+  },
+};
+
+// Bytes that zstd cannot compress, so it stores them in raw blocks.
+function incompressibleBytes(length) {
+  const bytes = Buffer.allocUnsafe(length);
+  let x = 0x9e3779b9;
+  for (let i = 0; i < length; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    bytes[i] = x & 0xff;
+  }
+  return bytes;
+}
+
+// When a frame ends exactly at the end of an output buffer, nothing follows it: in particular not
+// the empty frame that a further ZSTD_e_end call would write. The sync output buffer starts at
+// 40 KiB, and the stream's chunkSize defaults to 16 KiB.
+export const zstdCompressFrameEndsAtOutputBufferEndTest = {
+  async test() {
+    // With a checksum, a frame holding 256 to 65791 incompressible bytes is 14 bytes longer than
+    // its input: a 7-byte frame header, a 3-byte block header and a 4-byte checksum.
+    const options = {
+      params: {
+        [zlib.constants.ZSTD_c_compressionLevel]: 1,
+        [zlib.constants.ZSTD_c_checksumFlag]: 1,
+      },
+    };
+    for (const frameSize of [16 * 1024, 32 * 1024, 40 * 1024]) {
+      const input = incompressibleBytes(frameSize - 14);
+
+      const sync = zlib.zstdCompressSync(input, options);
+      assert.strictEqual(sync.length, frameSize, `sync, ${frameSize}`);
+      assert(input.equals(zlib.zstdDecompressSync(sync)));
+
+      const info = zlib.zstdCompressSync(input, { ...options, info: true });
+      assert.strictEqual(info.buffer.length, frameSize, `info, ${frameSize}`);
+
+      const { promise, resolve, reject } = Promise.withResolvers();
+      zlib.zstdCompress(input, options, (err, res) => {
+        if (err) reject(err);
+        else resolve(res);
+      });
+      assert.strictEqual(
+        (await promise).length,
+        frameSize,
+        `callback, ${frameSize}`
+      );
+
+      // A stream doesn't know its input size up front, so its frame header leaves out the content
+      // size, which takes 2 bytes here, and has a 1-byte window descriptor instead.
+      const streamInput = incompressibleBytes(frameSize - 13);
+      const streamed = await zstdCompressStreaming(
+        streamInput,
+        options,
+        streamInput.length
+      );
+      assert.strictEqual(streamed.length, frameSize, `stream, ${frameSize}`);
+      assert(streamInput.equals(zlib.zstdDecompressSync(streamed)));
+    }
   },
 };

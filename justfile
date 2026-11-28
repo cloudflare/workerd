@@ -31,6 +31,16 @@ compile-commands:
   rm -f compile_commands.json
   gen-compile-commands --root {{pwd}} --compile-flags compile_flags.txt --out compile_commands.json --src-dir {{pwd}}/src
 
+# Downloads the generated headers and Rust sources of the targets (Cap'n Proto, cxx bridges,
+# _virtual_includes) that editors read from bazel-bin and bazelflare builds leave remote; builds
+# only the output group of --config=bazelflare-generated, so nothing else is compiled or
+# downloaded. e.g. just fetch-generated //src/workerd/io/...
+# A fallback for builds without the config: there's no need to run it when the config is enabled
+# for every bazelflare build (see docs/development.md), and then it fails, since Bazel rejects the
+# config's aspect when it is added twice.
+fetch-generated *args="//src/...":
+  bazel build --config=bazelflare --config=bazelflare-generated --output_groups=generated_srcs --norun_validations --keep_going {{args}}
+
 clean:
   rm -f compile_commands.json
 
@@ -98,7 +108,8 @@ node-test test_name *args:
 wpt-test test_name:
   just stream-test //src/wpt:{{test_name}}
 
-lldb-wpt-test test_name: build
+lldb-wpt-test test_name:
+  bazel build --build_runfile_links //src/wpt:{{test_name}}
   cd bazel-bin/src/wpt/{{test_name}}.runfiles/workerd/src/wpt; lldb ../workerd/server/workerd  -- test {{test_name}}.wd-test --experimental --directory-path=TEST_TMPDIR=/tmp
 
 asan-wpt-test test_name:
@@ -137,18 +148,26 @@ internal-pr:
 update-deps prefix="":
   ./build/deps/update-deps.py {{prefix}}
 
+# regenerate MODULE.bazel.lock after changing a MODULE.bazel file or a module extension's inputs by
+# hand; the formatters are tagged manual, so `//...` alone leaves their extension out
+update-lockfile *args:
+  bazel build --lockfile_mode=update --nobuild {{args}} //... //build/deps/formatters:rustfmt@rule
+
 # equivalent to `cargo update`; use `workspace` or <package> to limit update scope
 update-rust package="":
   bazel fetch --repo_env=CARGO_BAZEL_REPIN="{{ if package == "" { "all" } else { package } }}" --repo=@crates_vendor
 
+# Rust joins ThinLTO where lld links; see build:cross-lto in .bazelrc.
+benchmark_config := if os() == "linux" { "--config=benchmark --config=cross-lto" } else { "--config=benchmark" }
+
 # example: just bench mimetype
 bench path:
-  bazel run //src/workerd/tests:bench-{{path}} --config=benchmark
+  bazel run //src/workerd/tests:bench-{{path}} {{benchmark_config}}
 
 # example: just wd-bench //src/workerd/api/tests:text-encoder-bench@ '*/encode ascii*'
 # Runs a wd_bench() target in an optimized build; arguments after the target go to `workerd bench`.
 wd-bench target *args:
-  bazel run {{target}} --config=benchmark -- {{args}}
+  bazel run {{target}} {{benchmark_config}} -- {{args}}
 
 # example: just clippy dns
 # example: just clippy //src/workerd/server:workerd-cli
@@ -167,8 +186,8 @@ generate-types:
   cp -r bazel-bin/types/definitions/. types/generated-snapshot/
   chmod -R u+w types/generated-snapshot
 
-update-reported-node-version:
-  python3 tools/update_node_version.py src/workerd/api/node/node-version.h
+update-reported-node-version *args:
+  python3 tools/update_node_version.py src/workerd/api/node/node-version.h {{args}}
 
 # called by rust-analyzer discoverConfig (quiet recipe with no output)
 # rust-analyzer doesn't like stderr output, redirect it to /dev/null
@@ -180,7 +199,7 @@ create-external:
   tools/unix/create-external.sh
 
 bench-all:
-  bazel query 'attr(tags, "[\[ ]google_benchmark[,\]]", //... + @capnp-cpp//...)' --output=label | xargs -I {} bazel run --config=benchmark {}
+  bazel query 'attr(tags, "[\[ ]google_benchmark[,\]]", //... + @capnp-cpp//...)' --output=label | xargs -I {} bazel run {{benchmark_config}} {}
 
 lint: eslint
 
@@ -188,8 +207,9 @@ eslint:
   just stream-test \
     //src/cloudflare:cloudflare@eslint \
     //src/node:node@eslint \
+    //src/per_isolate:per_isolate@eslint \
     //src/pyodide:pyodide_static@eslint \
-    //src/pyodide/tools:patch_pyodide_asm_lib@eslint \
+    //src/pyodide/bundle:patch_pyodide_asm_lib@eslint \
     //src/wpt:wpt-all@tsproject@eslint \
     //types:types_lib@eslint
 
@@ -200,7 +220,7 @@ coverage path="//...":
   open coverage/index.html
 
 profile path:
-  bazel run //src/workerd/tests:bench-{{path}} --config=benchmark --run_under="perf record -F max --call-graph lbr"
+  bazel run //src/workerd/tests:bench-{{path}} {{benchmark_config}} --run_under="perf record -F max --call-graph lbr"
   PERF_FILE=$(fdfind perf.data bazel-bin | grep "{{path}}" | head -1); \
   if [ -n "$PERF_FILE" ] && [ -s "$PERF_FILE" ]; then \
     cp $PERF_FILE perf.data; \

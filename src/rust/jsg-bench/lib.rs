@@ -30,13 +30,13 @@ mod ffi {
         unsafe fn make_target(isolate: *mut Isolate) -> MaybeLocal;
         unsafe fn node_constructor(isolate: *mut Isolate) -> MaybeLocal;
         fn fast_call_count() -> KjMaybe<u64>;
-        fn native_lifetime(count: u32, clones: u32) -> u32;
+        unsafe fn native_lifetime(isolate: *mut Isolate, count: u32, clones: u32) -> u32;
         type NativeResources;
         #[expect(
             clippy::unnecessary_box_returns,
             reason = "cxx takes an opaque Rust type boxed"
         )]
-        fn retain_native(count: u32) -> Box<NativeResources>;
+        unsafe fn retain_native(isolate: *mut Isolate, count: u32) -> Box<NativeResources>;
     }
 }
 
@@ -67,7 +67,7 @@ enum NumberOrString {
 #[jsg_resource]
 struct Node {
     value: Cell<u32>,
-    child: Cell<Option<jsg::Rc<Self>>>,
+    child: jsg::Cell<Option<jsg::Rc<Self>>>,
 }
 
 #[jsg_resource]
@@ -76,7 +76,7 @@ impl Node {
     fn constructor(value: u32) -> Self {
         Self {
             value: Cell::new(value),
-            child: Cell::new(None),
+            child: jsg::Cell::new(None),
         }
     }
 
@@ -91,9 +91,10 @@ impl Node {
     }
 
     #[jsg_property(prototype)]
-    fn get_child(&self) -> Option<jsg::Rc<Node>> {
-        let child = self.child.take();
-        self.child.set(child.clone());
+    fn get_child(&self, lock: &mut jsg::Lock<'_>) -> Option<jsg::Rc<Node>> {
+        let child = self.child.take(lock);
+        self.child
+            .set(child.as_ref().map(|child| child.clone(lock)));
         child
     }
 }
@@ -230,6 +231,33 @@ impl Target {
     }
 
     #[jsg_method]
+    fn bytes_slice_len<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        a: v8::Local<'s, v8::Uint8Array>,
+    ) -> u32 {
+        a.as_slice(lock).len() as u32
+    }
+
+    #[jsg_method]
+    fn buffer_slice_len<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        a: v8::Local<'s, v8::ArrayBuffer>,
+    ) -> u32 {
+        a.as_slice(lock).len() as u32
+    }
+
+    #[jsg_method]
+    fn view_slice_len<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        a: v8::Local<'s, v8::ArrayBufferView>,
+    ) -> u32 {
+        a.as_slice(lock).len() as u32
+    }
+
+    #[jsg_method]
     fn bytes_copy<'s>(&self, lock: &mut jsg::Lock<'s>, a: v8::Local<'s, v8::Uint8Array>) -> u32 {
         let a = a.as_slice(lock).to_vec();
         black_box(&a);
@@ -242,18 +270,18 @@ impl Target {
     }
 
     #[jsg_method]
-    fn new_node(&self, a: u32) -> jsg::Rc<Node> {
-        jsg::Rc::new(Node::constructor(a))
+    fn new_node(&self, lock: &mut jsg::Lock<'_>, a: u32) -> jsg::Rc<Node> {
+        jsg::Rc::new(lock, Node::constructor(a))
     }
 
     #[jsg_method]
-    fn same_node(&self) -> jsg::Rc<Node> {
-        self.child.clone()
+    fn same_node(&self, lock: &mut jsg::Lock<'_>) -> jsg::Rc<Node> {
+        self.child.clone(lock)
     }
 
     #[jsg_method]
-    fn take_node(&self, a: jsg::Rc<Node>) -> u32 {
-        a.value.get()
+    fn take_node(&self, lock: &mut jsg::Lock<'_>, a: jsg::Rc<Node>) -> u32 {
+        a.get(lock).value.get()
     }
 
     #[jsg_method]
@@ -275,6 +303,54 @@ impl Target {
     fn fail(&self) -> Result<(), jsg::Error> {
         Err(jsg::Error::new_type_error("benchmark error"))
     }
+
+    #[jsg_method]
+    fn resolved<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        a: f64,
+    ) -> Result<jsg::Promise<'s, f64>, jsg::Error> {
+        jsg::Promise::resolved(lock, a + 1.0)
+    }
+
+    #[jsg_method]
+    fn resolved_void<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+    ) -> Result<jsg::Promise<'s, ()>, jsg::Error> {
+        jsg::Promise::resolved(lock, ())
+    }
+
+    #[jsg_method]
+    fn untyped_void<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+    ) -> Result<v8::Local<'s, v8::Promise>, jsg::Error> {
+        let undefined = lock.undefined();
+        v8::Promise::resolved(lock, undefined)
+    }
+
+    #[jsg_method]
+    fn then_add<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        a: jsg::Promise<'s, f64>,
+    ) -> Result<jsg::Promise<'s, f64>, jsg::Error> {
+        a.then(lock, (), |_lock, (), n| Ok(n + 1.0))
+    }
+
+    #[jsg_method]
+    fn call_async<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        a: v8::Local<'s, v8::Value>,
+    ) -> Result<jsg::Promise<'s, ()>, jsg::Error> {
+        let a: v8::Local<'s, v8::Function> = a
+            .try_into()
+            .map_err(|_| jsg::Error::new_type_error("expected a function"))?;
+        a.call(lock, None, &[])?;
+        jsg::Promise::resolved(lock, ())
+    }
 }
 
 /// # Safety
@@ -285,7 +361,7 @@ unsafe fn make_target(isolate: *mut v8::ffi::Isolate) -> v8::ffi::MaybeLocal {
         v8::run_ffi_callback(isolate, |lock| {
             let target = Target {
                 value: Cell::new(0),
-                child: jsg::Rc::new(Node::constructor(7)),
+                child: jsg::Rc::new(lock, Node::constructor(7)),
             };
             target.to_js(lock)
         })
@@ -313,16 +389,20 @@ fn fast_call_count() -> KjMaybe<u64> {
     count.into()
 }
 
-fn native_lifetime(count: u32, clones: u32) -> u32 {
+/// # Safety
+/// As for `make_target`.
+unsafe fn native_lifetime(isolate: *mut v8::ffi::Isolate, count: u32, clones: u32) -> u32 {
+    // SAFETY: forwarded from the caller.
+    jsg::callback_scope!(unsafe let lock, isolate);
     let mut result = 0;
     for i in 0..count {
-        let node = jsg::Rc::new(Node::constructor(i));
+        let node = jsg::Rc::new(lock, Node::constructor(i));
         black_box(&node);
         for _ in 0..clones {
-            let copy = node.clone();
+            let copy = node.clone(lock);
             black_box(&copy);
         }
-        result ^= node.value.get();
+        result ^= node.get(lock).value.get();
     }
     result
 }
@@ -335,10 +415,14 @@ pub struct NativeResources {
     clippy::unnecessary_box_returns,
     reason = "cxx takes an opaque Rust type boxed"
 )]
-fn retain_native(count: u32) -> Box<NativeResources> {
+/// # Safety
+/// As for `make_target`.
+unsafe fn retain_native(isolate: *mut v8::ffi::Isolate, count: u32) -> Box<NativeResources> {
+    // SAFETY: forwarded from the caller.
+    jsg::callback_scope!(unsafe let lock, isolate);
     Box::new(NativeResources {
         _nodes: (0..count)
-            .map(|i| jsg::Rc::new(Node::constructor(i)))
+            .map(|i| jsg::Rc::new(lock, Node::constructor(i)))
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     })

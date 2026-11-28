@@ -11,7 +11,6 @@
 //! lazy property that depends on the current request, and is held by a C++ resource.
 
 use std::cell::Cell;
-use std::cell::RefCell;
 
 use jsg::ToJS;
 use jsg::v8;
@@ -82,6 +81,14 @@ pub mod ffi {
             isolate: *mut Isolate,
             greeter: &TestCppGreeter,
         ) -> bool;
+        unsafe fn test_cpp_greeter_fail_with_quota_exceeded_error(
+            isolate: *mut Isolate,
+            greeter: &TestCppGreeter,
+        ) -> bool;
+        unsafe fn test_cpp_greeter_fail_with_dom_syntax_error(
+            isolate: *mut Isolate,
+            greeter: &TestCppGreeter,
+        ) -> bool;
         unsafe fn test_cpp_greeter_fail_with_js_error(
             isolate: *mut Isolate,
             greeter: &TestCppGreeter,
@@ -95,13 +102,20 @@ pub mod ffi {
             isolate: *mut Isolate,
             result: &mut KjMaybe<KjOwn<CppRef>>,
         ) -> bool;
+        unsafe fn test_cpp_holder_new_unwrapped(
+            isolate: *mut Isolate,
+            result: &mut KjMaybe<KjOwn<CppRef>>,
+        ) -> bool;
 
         // Test controls and constructors.
         fn test_cpp_set_in_request(in_request: bool);
         fn test_cpp_holders_destroyed() -> u32;
+        fn test_cpp_holders_destroyed_on_this_thread() -> u32;
+        fn test_cpp_holders_destroyed_on_this_thread_in_an_isolate() -> u32;
         unsafe fn test_cpp_greeter_new(isolate: *mut Isolate, greeting: &str) -> MaybeLocal;
         unsafe fn test_cpp_derived_new(isolate: *mut Isolate) -> MaybeLocal;
         unsafe fn test_cpp_holder_new(isolate: *mut Isolate) -> MaybeLocal;
+        unsafe fn test_cpp_finisher_new(isolate: *mut Isolate, value: Local) -> MaybeLocal;
         unsafe fn test_cpp_holder_new_holding_host(
             isolate: *mut Isolate,
             label: &str,
@@ -122,6 +136,9 @@ pub mod ffi {
 unsafe impl jsg_cpp::CppResource for ffi::TestCppGreeter {
     fn class_name() -> &'static str {
         "TestCppGreeter"
+    }
+    fn fully_qualified_name() -> &'static str {
+        "workerd::cpp_interop_test::TestCppGreeter"
     }
     unsafe fn try_unwrap(
         isolate: *mut v8::ffi::Isolate,
@@ -144,6 +161,9 @@ unsafe impl jsg_cpp::CppResource for ffi::TestCppBase {
     fn class_name() -> &'static str {
         "TestCppBase"
     }
+    fn fully_qualified_name() -> &'static str {
+        "workerd::cpp_interop_test::TestCppBase"
+    }
     unsafe fn try_unwrap(
         isolate: *mut v8::ffi::Isolate,
         value: v8::ffi::Local,
@@ -164,6 +184,9 @@ unsafe impl jsg_cpp::CppResource for ffi::TestCppBase {
 unsafe impl jsg_cpp::CppResource for ffi::TestCppHolder {
     fn class_name() -> &'static str {
         "TestCppHolder"
+    }
+    fn fully_qualified_name() -> &'static str {
+        "workerd::cpp_interop_test::TestCppHolder"
     }
     unsafe fn try_unwrap(
         isolate: *mut v8::ffi::Isolate,
@@ -199,6 +222,23 @@ impl ffi::TestCppGreeter {
         })
     }
 
+    pub fn fail_with_quota_exceeded_error(
+        &self,
+        lock: &mut jsg::Lock<'_>,
+    ) -> Result<(), jsg::Error> {
+        // SAFETY: as in `greet`.
+        jsg_cpp::call_cpp(lock, |isolate| unsafe {
+            ffi::test_cpp_greeter_fail_with_quota_exceeded_error(isolate, self)
+        })
+    }
+
+    pub fn fail_with_dom_syntax_error(&self, lock: &mut jsg::Lock<'_>) -> Result<(), jsg::Error> {
+        // SAFETY: as in `greet`.
+        jsg_cpp::call_cpp(lock, |isolate| unsafe {
+            ffi::test_cpp_greeter_fail_with_dom_syntax_error(isolate, self)
+        })
+    }
+
     pub fn fail_with_js_error(&self, lock: &mut jsg::Lock<'_>) -> Result<(), jsg::Error> {
         // SAFETY: as in `greet`.
         jsg_cpp::call_cpp(lock, |isolate| unsafe {
@@ -229,22 +269,44 @@ impl ffi::TestCppBase {
     }
 }
 
+impl ffi::TestCppHolder {
+    /// A new holder with no wrapper, as C++ code that allocates a resource and returns its
+    /// `jsg::Ref` makes one.
+    pub fn new_unwrapped(
+        lock: &mut jsg::Lock<'_>,
+    ) -> Result<Option<jsg_cpp::Ref<Self>>, jsg::Error> {
+        // SAFETY: the shim instantiates callCppForRef with TestCppHolder.
+        unsafe {
+            jsg_cpp::call_cpp_for_ref(lock, |isolate, result| {
+                ffi::test_cpp_holder_new_unwrapped(isolate, result)
+            })
+        }
+    }
+}
+
 thread_local! {
     pub static HOST_DROPS: Cell<u32> = const { Cell::new(0) };
 }
 
-/// A Rust resource that uses C++ resources, as a ported `ExecutionContext` would.
-#[jsg_resource]
-pub struct Host {
-    pub label: String,
-    /// A C++ resource, traced as a `jsg::Ref` field of a C++ resource is.
-    pub held: RefCell<Option<jsg_cpp::Ref<ffi::TestCppHolder>>>,
-}
+/// Counts in `HOST_DROPS` the `Host`s dropped. `Host` holds GC references, so it can't implement
+/// `Drop` itself. The count is per thread, as tests that make a `Host` run in parallel.
+#[jsg_macros::jsg_traced]
+pub struct HostDropCounter;
 
-impl Drop for Host {
+impl Drop for HostDropCounter {
     fn drop(&mut self) {
         HOST_DROPS.with(|drops| drops.set(drops.get() + 1));
     }
+}
+
+/// A Rust resource that uses C++ resources, as a ported `ExecutionContext` would.
+#[jsg_resource(memory_info)]
+pub struct Host {
+    pub label: String,
+    /// A C++ resource, traced as a `jsg::Ref` field of a C++ resource is.
+    pub held: jsg::RefCell<Option<jsg_cpp::Ref<ffi::TestCppHolder>>>,
+    #[jsg_memory_info(skip)]
+    pub drops: HostDropCounter,
 }
 
 #[jsg_resource]
@@ -257,7 +319,7 @@ impl Host {
         greeter: jsg_cpp::Ref<ffi::TestCppGreeter>,
         name: String,
     ) -> Result<String, jsg::Error> {
-        greeter.greet(lock, &name)
+        greeter.get(lock).greet(lock, &name)
     }
 
     /// Takes a C++ resource of a class with a subclass, and calls a virtual method.
@@ -267,7 +329,7 @@ impl Host {
         lock: &mut jsg::Lock<'s>,
         base: jsg_cpp::Ref<ffi::TestCppBase>,
     ) -> Result<String, jsg::Error> {
-        base.kind(lock)
+        base.get(lock).kind(lock)
     }
 
     /// Returns the C++ resource of the current request, as `ctx.cache` does.
@@ -285,7 +347,25 @@ impl Host {
         lock: &mut jsg::Lock<'s>,
         greeter: jsg_cpp::Ref<ffi::TestCppGreeter>,
     ) -> Result<(), jsg::Error> {
-        greeter.fail_with_type_error(lock)
+        greeter.get(lock).fail_with_type_error(lock)
+    }
+
+    #[jsg_method]
+    pub fn fail_with_quota_exceeded_error<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        greeter: jsg_cpp::Ref<ffi::TestCppGreeter>,
+    ) -> Result<(), jsg::Error> {
+        greeter.get(lock).fail_with_quota_exceeded_error(lock)
+    }
+
+    #[jsg_method]
+    pub fn fail_with_dom_syntax_error<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        greeter: jsg_cpp::Ref<ffi::TestCppGreeter>,
+    ) -> Result<(), jsg::Error> {
+        greeter.get(lock).fail_with_dom_syntax_error(lock)
     }
 
     #[jsg_method]
@@ -294,19 +374,19 @@ impl Host {
         lock: &mut jsg::Lock<'s>,
         greeter: jsg_cpp::Ref<ffi::TestCppGreeter>,
     ) -> Result<(), jsg::Error> {
-        greeter.fail_with_js_error(lock)
+        greeter.get(lock).fail_with_js_error(lock)
     }
 
     /// Keeps a C++ resource in a traced field.
     #[jsg_method]
-    pub fn hold(&self, holder: jsg_cpp::Ref<ffi::TestCppHolder>) {
-        *self.held.borrow_mut() = Some(holder);
+    pub fn hold(&self, lock: &mut jsg::Lock<'_>, holder: jsg_cpp::Ref<ffi::TestCppHolder>) {
+        *self.held.borrow_mut(lock) = Some(holder);
     }
 
     /// The held C++ resource, the same JavaScript object `hold()` was given.
     #[jsg_method]
-    pub fn held(&self) -> Option<jsg_cpp::Ref<ffi::TestCppHolder>> {
-        self.held.borrow().clone()
+    pub fn held(&self, lock: &mut jsg::Lock<'_>) -> Option<jsg_cpp::Ref<ffi::TestCppHolder>> {
+        self.held.borrow().as_ref().map(|holder| holder.clone(lock))
     }
 }
 
@@ -316,10 +396,14 @@ unsafe fn host_new(isolate: *mut ffi::Isolate, label: &str) -> ffi::MaybeLocal {
     // SAFETY: forwarded from the caller.
     unsafe {
         v8::run_ffi_callback(isolate, |lock| {
-            jsg::Rc::new(Host {
-                label: label.to_owned(),
-                held: RefCell::new(None),
-            })
+            jsg::Rc::new(
+                lock,
+                Host {
+                    label: label.to_owned(),
+                    held: jsg::RefCell::new(None),
+                    drops: HostDropCounter,
+                },
+            )
             .to_js(lock)
         })
     }
@@ -341,7 +425,7 @@ unsafe fn host_describe(isolate: *mut ffi::Isolate, host: ffi::Local) -> ffi::Ma
             // SAFETY: `host` is a handle in the caller's scope, which `lock` stands for.
             let host = v8::Local::<v8::Value>::from_ffi(host);
             let host = <jsg::Rc<Host> as jsg::FromJS>::from_js(lock, host)?;
-            format!("Host({})", host.label).to_js(lock)
+            format!("Host({})", host.get(lock).label).to_js(lock)
         })
     }
 }

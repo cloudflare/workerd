@@ -1,5 +1,7 @@
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//:build/kj_test.bzl", "kj_test")
+load("//:build/wd_bench.bzl", "wd_bench")
+load("//:build/wd_sh_test.bzl", "wd_sh_test")
 load("//:build/wd_test.bzl", "wd_test")
 
 wd_test(
@@ -19,6 +21,17 @@ wd_test(
     src = "buffer-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["buffer-nodejs-test.js"],
+)
+
+# Each reverse search here calls memrchr(3) about 60,000 times, each time over most of a 5 MB
+# buffer, and each call finds a match within a few bytes of the end. ThreadSanitizer's memrchr
+# interceptor checks the whole range before searching, so under TSan this test checks about 960 GB
+# of shadow memory and takes over 100 s, against 1-3 s otherwise. The code is single-threaded, so
+# TSan has nothing to find here.
+wd_test(
+    src = "buffer-reverse-search-nodejs-test.wd-test",
+    data = ["buffer-reverse-search-nodejs-test.js"],
+    tags = ["no-tsan"],
 )
 
 wd_test(
@@ -47,7 +60,6 @@ wd_test(
 )
 
 wd_test(
-    size = "enormous",
     src = "crypto_dh-test.wd-test",
     args = ["--experimental"],
     data = ["crypto_dh-test.js"],
@@ -183,6 +195,11 @@ wd_test(
     src = "mimetype-test.wd-test",
     args = ["--experimental"],
     data = ["mimetype-test.js"],
+)
+
+wd_bench(
+    src = "mimetype-bench.wd-bench",
+    data = ["mimetype-bench.js"],
 )
 
 wd_test(
@@ -321,8 +338,31 @@ wd_test(
 )
 
 wd_test(
+    src = "process-stdio-lazy-test.wd-test",
+    args = ["--experimental"],
+    data = ["process-stdio-lazy-test.js"],
+)
+
+wd_test(
+    src = "node-proto-descriptor-pollution-test.wd-test",
+    args = ["--experimental"],
+    data = ["node-proto-descriptor-pollution-test.js"],
+)
+
+wd_test(
+    src = "process-stdio-proto-pollution-test.wd-test",
+    args = ["--experimental"],
+    data = ["process-stdio-proto-pollution-test.js"],
+)
+
+wd_test(
     src = "process-nodejs-test.wd-test",
     data = ["process-nodejs-test.js"],
+)
+
+wd_test(
+    src = "process-version-nodejs-test.wd-test",
+    data = ["process-version-nodejs-test.js"],
 )
 
 wd_test(
@@ -347,7 +387,7 @@ wd_test(
     data = ["process-stdio-fs-nodejs-test.js"],
 )
 
-sh_test(
+wd_sh_test(
     name = "process-stdio-sh-test",
     srcs = ["test_process_stdio.sh"],
     args = [
@@ -365,7 +405,26 @@ sh_test(
     ],
 )
 
-sh_test(
+wd_sh_test(
+    name = "process-stdio-sh-test@all-autogates",
+    srcs = ["test_process_stdio.sh"],
+    args = [
+        "$(location //src/workerd/server:workerd)",
+        "$(location process-stdio-nodejs-test.wd-test)",
+        "$(location process-stdio-nodejs-test.expected_stdout)",
+        "$(location process-stdio-nodejs-test.expected_stderr)",
+        "--all-autogates",
+    ],
+    data = [
+        "process-stdio-nodejs-test.expected_stderr",
+        "process-stdio-nodejs-test.expected_stdout",
+        "process-stdio-nodejs-test.js",
+        "process-stdio-nodejs-test.wd-test",
+        "//src/workerd/server:workerd",
+    ],
+)
+
+wd_sh_test(
     name = "process-stdio-fs-sh-test",
     srcs = ["test_process_stdio.sh"],
     args = [
@@ -373,6 +432,25 @@ sh_test(
         "$(location process-stdio-fs-nodejs-test.wd-test)",
         "$(location process-stdio-fs-nodejs-test.expected_stdout)",
         "$(location process-stdio-fs-nodejs-test.expected_stderr)",
+    ],
+    data = [
+        "process-stdio-fs-nodejs-test.expected_stderr",
+        "process-stdio-fs-nodejs-test.expected_stdout",
+        "process-stdio-fs-nodejs-test.js",
+        "process-stdio-fs-nodejs-test.wd-test",
+        "//src/workerd/server:workerd",
+    ],
+)
+
+wd_sh_test(
+    name = "process-stdio-fs-sh-test@all-autogates",
+    srcs = ["test_process_stdio.sh"],
+    args = [
+        "$(location //src/workerd/server:workerd)",
+        "$(location process-stdio-fs-nodejs-test.wd-test)",
+        "$(location process-stdio-fs-nodejs-test.expected_stdout)",
+        "$(location process-stdio-fs-nodejs-test.expected_stderr)",
+        "--all-autogates",
     ],
     data = [
         "process-stdio-fs-nodejs-test.expected_stderr",
@@ -453,6 +531,7 @@ wd_test(
         "ECHO_SERVER_PORT",
         "TIMEOUT_SERVER_PORT",
         "RECONNECT_SERVER_PORT",
+        "RESET_SERVER_PORT",
     ],
 )
 
@@ -665,6 +744,18 @@ wd_test(
 )
 
 wd_test(
+    src = "fs-errors-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-errors-test.js"],
+)
+
+wd_test(
+    src = "fs-stdio-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-stdio-test.js"],
+)
+
+wd_test(
     src = "fs-chown-chmod-test.wd-test",
     args = ["--experimental"],
     data = ["fs-chown-chmod-test.js"],
@@ -842,4 +933,12 @@ wd_test(
     src = "als-gc-test.wd-test",
     args = ["--experimental"],
     data = ["als-gc-test.js"],
+)
+
+kj_test(
+    src = "zlib-memory-test.c++",
+    deps = [
+        "//src/workerd/api/node",
+        "//src/workerd/tests:test-fixture",
+    ],
 )

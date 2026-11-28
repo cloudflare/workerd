@@ -15,8 +15,7 @@ All Rust/C++ interop uses the `cxx` crate. Each crate with a bridge declares
   `Box`/`UniquePtr`.
 - **Always** verify that lifetimes are respected — an opaque C++ type behind `&T` must outlive the
   Rust reference.
-- **Always** verify that bridges must use the `workerd::rust::<crate_name>` naming convention. The
-  only exception is `python-parser` which uses `edgeworker::rust::python_parser`.
+- **Always** verify that bridges must use the `workerd::rust::<crate_name>` naming convention.
 - **Always** verify companion files. Every CXX bridge should have hand-written `ffi.c++` and `ffi.h`
   implementing the C++ side. Generated headers (`<file>.rs.h`) are produced by the build system.
 
@@ -28,8 +27,11 @@ Unsafe code is concentrated at FFI boundaries. Review every `unsafe` block and `
   the caller is responsible for and why they hold at this call site.
 - **Always** verify that functions receiving raw pointers from C++ are declared `unsafe fn`**.
 - **Always** verify that `unsafe impl Send` / `unsafe impl Sync` are justified with a comment
-  explaining why the type is safe to share across threads. `jsg::Ref<T>` is explicitly not `Send`
-  (uses `Rc` + `UnsafeCell` internally) — flag any attempt to send it across threads.
+  explaining why the type is safe to share across threads. For an object that resource state
+  holds, check that nothing in it belongs to a thread or a KJ event loop, and that it is used and
+  destroyed only under the isolate lock, or else safely without it: a resource whose `jsg::Rc`
+  outlives its isolate is dropped after `Dispose`, with no lock (`src/rust/jsg/README.md`
+  §Dropping references).
 - **Always** verify that an `allow` or `expect` of `unsafe_code` covers no more than it needs. The
   build denies `unsafe_code` in first-party crates (`//build/rust:lints`); the crates derived from
   upstream cxx in `src/rust/cxx` keep upstream's lint levels. The exception belongs at the top of
@@ -82,14 +84,12 @@ Rust types exposed to JavaScript via the JSG bindings follow these patterns:
   Methods with a `&self` receiver are registered as instance methods on the prototype; methods
   without a receiver are registered as static methods on the constructor. Any other receiver is a
   compile error, since JavaScript can call back into the resource while a method runs; state that
-  methods change belongs in `Cell` or `RefCell` fields. A method or accessor can take
-  `this: jsg::Rc<Self>` instead of `&self` to get a `jsg::Rc` of its resource, for example to
-  hand to a callback. Flag state that a method shares with a callback through an `std::rc::Rc`;
-  the callback should hold `this` (or `this.downgrade()`) instead. Flag a
+  methods change belongs in `Cell` or `RefCell` fields or, when it holds a `jsg::Rc` or a
+  `TracedGlobal`, in `jsg::Cell` or `jsg::RefCell` fields (`src/rust/jsg/README.md` §Cells). A
+  method or accessor can take `this: jsg::Rc<Self>` instead of `&self` to get a `jsg::Rc` of its
+  resource, for example to hand to a callback. Flag state that a method shares with a callback through an `std::rc::Rc`;
+  the callback should hold `this` (or `this.downgrade(lock)`) instead. Flag a
   `RefCell` borrow held across a call that can run JavaScript: a re-entrant call then panics.
-  Also flag a `borrow_mut()` of a `RefCell` holding GC references (`TracedGlobal`, `jsg::Rc`)
-  held across a call that can allocate on the V8 heap, wrap the resource or create or drop a
-  `jsg::Rc` to it: tracing skips the cell, so those references can lose their values.
   Verify the converted name is correct and matches the intended API surface.
 - **`#[jsg_static_constant]`** on a `const` item inside a `#[jsg_resource]` impl block exposes it
   as a read-only numeric constant on both the constructor and prototype (Rust equivalent of
@@ -107,9 +107,9 @@ Rust types exposed to JavaScript via the JSG bindings follow these patterns:
   input, but a method argument is still required. Prefer `NullOrUndefined<T>` to
   `Option<Nullable<T>>` for an optional `T | null | undefined`, with distinct `Some(T)`,
   `Null`, and `Undefined` states. Omitted method arguments become `Undefined`. Use
-  `Lenient<T>` only when shallow type mismatches should also be accepted; converting it to
-  `NullOrUndefined<T>` maps `Unconvertable` to `Undefined`, while nested conversion errors
-  still propagate.
+  `LenientOption<T>`, like C++ `LenientOptional<T>`, only when a shallow type mismatch should
+  be absent rather than an error; `null` goes through `T`, and nested conversion errors still
+  propagate.
   `String`/`&str` map to JS strings. Integers and `#[jsg_struct]`s convert like C++ JSG's
   integers and dictionaries: out-of-range integers throw, and an absent struct field reads as
   `undefined`.
@@ -123,10 +123,15 @@ Rust types exposed to JavaScript via the JSG bindings follow these patterns:
   `jsg::v8::TracedGlobal`, which GC traces so that a cycle through it can be collected, and which
   keeps its handles in a box. `Global` has no `Traced` impl, so it cannot be a resource field.
 - **GC tracing**: `jsg::Rc<T>` fields on `#[jsg_resource]` structs are automatically traced
-  during GC, including through `Option`, `Nullable`, and `NullOrUndefined` wrappers when
-  `Some`. `Lenient` traces both `Some` and `Unconvertable`. `jsg::Weak<T>` fields are not
+  during GC, including through `Option`, `LenientOption`, `Nullable`, and `NullOrUndefined` wrappers
+  when `Some`. `jsg::Weak<T>` fields are not
   traced (no-op). Verify that every resource reference is properly traced — missing traces
-  cause use-after-free when the child is collected prematurely.
+  cause use-after-free when the child is collected prematurely. `Traced::trace` has no
+  default; a struct with nothing to trace uses `#[jsg_traced]`, which checks that each field
+  holds no GC references, rather than an empty `trace` next to a hand-written
+  `HoldsNoGcReferences`. `jsg::jsg_traced_unchecked!` makes the same claim without checking it;
+  accept it only for a type whose fields can't implement the marker, such as a wrapper of a type
+  from outside JSG.
 
 ### Rust JSG Safety Rules
 
@@ -152,10 +157,12 @@ some violations, and the README says which. Reviewers flag these:
 - An `std::rc::Rc` around a `TracedGlobal`, a `jsg::Rc`, or a type holding them, even if it is
   not shared yet. The fix is a `jsg::Rc` or `jsg::Weak` to the resource that owns the state,
   such as a method's `this`.
-- A `jsg::Rc` moved out of a traced field (`Cell::take`, `Option::take`, `mem::replace`, popping
-  a traced `Vec`) and used after a call that can run JavaScript or allocate on the V8 heap,
-  without a `.clone()` first
-  ([#7976](https://github.com/cloudflare/workerd/issues/7976)).
+- A `jsg::Rc` or `TracedGlobal` reached through interior mutability other than a `jsg::Cell` or
+  `jsg::RefCell`: `UnsafeCell`, `OnceCell`, a hand-written cell, or a std `Cell` or `RefCell`
+  that a hand-written `impl Traced` visits through `borrow()`. A `jsg::Rc` or `TracedGlobal` in
+  a std cell field of a `#[jsg_resource]` or `#[jsg_struct]` does not compile; these are the
+  paths the compiler cannot see ([#7976](https://github.com/cloudflare/workerd/issues/7976)).
+- A hand-written `impl HoldsNoGcReferences` on a type whose `trace` visits something.
 - A `jsg::v8::Global` inside a type with a hand-written `impl Traced`.
 - New C++ JSG (`jsg::Lock`, `JSG_TRY`/`JSG_CATCH`, `jsg::check`, `JsExceptionThrown`,
   `createTunneledException`, `makeInternalError`, `jsg::Data`/`jsg::Value`) in a `.c++` or `.h`
@@ -184,6 +191,9 @@ some violations, and the README says which. Reviewers flag these:
   These test the C++ side of the FFI bridge.
 - **Inline `#[cfg(test)]` modules**: standard Rust unit tests for pure-Rust logic.
 - All test targets run with `RUST_BACKTRACE=1` and `RUST_TEST_THREADS=1` (serial execution).
+  A crate whose tests together take long splits them between Bazel test shards with
+  `test_shard_count` (`wd_rust_crate`) or `shard_count` (`wd_rust_test`), each a process of its
+  own, rather than taking a larger test size.
 
 ### Review Checklist
 

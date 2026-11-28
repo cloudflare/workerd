@@ -17,6 +17,7 @@
 #include <capnp/serialize.h>
 #include <kj/encoding.h>
 #include <kj/test.h>
+#include <kj/thread.h>
 
 namespace workerd::api {
 namespace {
@@ -151,10 +152,12 @@ struct StallingSinkCalls {
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> pendingWrite;
 };
 
-// A sink whose writes stay pending until the test completes them, recording every call.
+// A sink whose writes stay pending until the test completes them, recording every call. Like a sink
+// backed by external I/O (see system-streams.c++), it holds a pending event while a write is
+// outstanding, so that the IoContext does not take the stalled write for a hang.
 class StallingSink final: public WritableStreamSink {
  public:
-  explicit StallingSink(StallingSinkCalls& calls): calls(calls) {}
+  StallingSink(StallingSinkCalls& calls, IoContext& context): calls(calls), context(context) {}
 
   kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
     return stall();
@@ -175,13 +178,37 @@ class StallingSink final: public WritableStreamSink {
 
  private:
   StallingSinkCalls& calls;
+  IoContext& context;
 
   kj::Promise<void> stall() {
     ++calls.writes;
     auto paf = kj::newPromiseAndFulfiller<void>();
     calls.pendingWrite = kj::mv(paf.fulfiller);
-    return kj::mv(paf.promise);
+    return paf.promise.attach(context.registerPendingEvent());
   }
+};
+
+// A sink whose first write stays pending until another thread opens the gate.
+class GatedSink final: public WritableStreamSink {
+ public:
+  explicit GatedSink(kj::Promise<void> gate): gate(kj::mv(gate)) {}
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
+    return kj::mv(gate);
+  }
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override {
+    return kj::mv(gate);
+  }
+
+  kj::Promise<void> end() override {
+    return kj::READY_NOW;
+  }
+
+  void abort(kj::Exception reason) override {}
+
+ private:
+  kj::Promise<void> gate;
 };
 
 KJ_TEST("JsReadableStream null state") {
@@ -406,6 +433,62 @@ KJ_TEST("JsReadableStream tee carries the buffer and nullifies the original") {
   });
 }
 
+// The isolate's external memory, including adjustments not yet applied.
+int64_t getExternalMemory(jsg::Lock& js) {
+  js.getExternalMemoryTarget()->applyDeferredMemoryUpdate();
+  return js.v8Isolate->GetExternalMemory();
+}
+
+KJ_TEST("JsReadableStream reports its retransmit buffer as external memory, once") {
+  TestFixture testFixture(
+      {.autogateKeys = kj::arr(util::AutogateKey::BODY_BUFFER_EXTERNAL_MEMORY)});
+  testFixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    constexpr size_t size = 1024 * 1024;
+    auto source = jsg::JsArrayBuffer::create(js, size);
+
+    auto before = getExternalMemory(js);
+    JsReadableStream stream(js, jsg::JsBufferSource(source).addRef(js));
+    auto created = getExternalMemory(js) - before;
+    KJ_EXPECT(created >= size, created);
+    // The stream itself only adds bookkeeping on top of the copied bytes.
+    KJ_EXPECT(created < size + 64 * 1024, created);
+
+    // Clones and tee branches share the one buffer, so they don't count it again.
+    auto clone = KJ_ASSERT_NONNULL(stream.tryClone(js));
+    auto tee = stream.tee(js);
+    auto shared = getExternalMemory(js) - before;
+    KJ_EXPECT(shared < size + 64 * 1024, shared);
+  });
+}
+
+KJ_TEST("JsReadableStream retransmit buffer releases its external memory") {
+  TestFixture testFixture(
+      {.autogateKeys = kj::arr(util::AutogateKey::BODY_BUFFER_EXTERNAL_MEMORY)});
+  testFixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    constexpr size_t size = 1024 * 1024;
+
+    auto before = getExternalMemory(js);
+    auto buffer = kj::rc<JsReadableStream::Buffer>(js, kj::heapArray<kj::byte>(size));
+    KJ_EXPECT(getExternalMemory(js) - before == size);
+    buffer = nullptr;
+    KJ_EXPECT(getExternalMemory(js) == before);
+  });
+}
+
+KJ_TEST("JsReadableStream retransmit buffer reports no external memory with its autogate off") {
+  TestFixture testFixture({.ignoreAllAutogatesEnv = true});
+  testFixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    constexpr size_t size = 1024 * 1024;
+
+    auto before = getExternalMemory(js);
+    auto buffer = kj::rc<JsReadableStream::Buffer>(js, kj::heapArray<kj::byte>(size));
+    KJ_EXPECT(getExternalMemory(js) == before);
+  });
+}
+
 KJ_TEST("JsReadableStream detach takes over the stream, leaving a disturbed husk") {
   TestFixture testFixture;
   testFixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
@@ -569,6 +652,44 @@ KJ_TEST("JsReadableStream pumpTo drains into a sink and ends it") {
   });
   KJ_EXPECT(collected.asPtr() == kData.asBytes());
   KJ_EXPECT(ended);
+}
+
+KJ_TEST("JsReadableStream buffer is shared with a source dropped outside the isolate lock") {
+  // The source a buffer-backed stream is pumped from holds a reference to the stream's Buffer,
+  // and drops it on the pumping thread, on the event loop, without the isolate lock. Another
+  // thread holding the isolate lock may take and drop references to the same Buffer meanwhile,
+  // e.g. when JavaScript reads the `body` of a Response kept in a global.
+  //
+  // This test passes unless ThreadSanitizer reports the two threads' accesses to the Buffer's
+  // reference count as a data race. Nothing orders the other thread's addRef() relative to the
+  // drop of the source, so ThreadSanitizer reports an unsynchronized count whichever comes first.
+  TestFixture testFixture;
+  auto gate = kj::newPromiseAndCrossThreadFulfiller<void>();
+  kj::Maybe<JsReadableStream> kept;
+  kj::Maybe<kj::Own<kj::Thread>> otherThread;
+
+  testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+
+    JsReadableStream stream(js, kj::str(kData));
+    kept = stream.addRef(js);
+
+    // The other thread gets the isolate lock once this callback returns. It lets the pump
+    // finish only once it holds the lock, so the source is dropped no earlier than that.
+    otherThread = kj::heap<kj::Thread>([&]() {
+      testFixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
+        auto& js = jsg::Lock::from(lock.getIsolate());
+        gate.fulfiller->fulfill();
+        auto ref = KJ_ASSERT_NONNULL(kept).addRef(js);
+      });
+    });
+
+    return stream.pumpTo(js, kj::heap<GatedSink>(kj::mv(gate.promise)), EndStream::YES)
+        .then([](DeferredProxy<void> proxy) { return kj::mv(proxy.proxyTask); });
+  });
+
+  otherThread = kj::none;
+  testFixture.enterWorkerLock([&](Worker::Lock&) { kept = kj::none; });
 }
 
 KJ_TEST("JsReadableStream pumpTo with EndStream::NO leaves the sink open") {
@@ -1195,8 +1316,8 @@ KJ_TEST("ReadableStreamNativeSource read failure rejects the pull") {
 
 KJ_TEST("ReadableStreamNativeSource abandoned pull failure rejects and releases the source") {
   TestFixture testFixture;
-  MockControllerState state;
-  size_t checked = 0;
+  kj::Pin<MockControllerState> state;
+  kj::Pin<size_t> checked(0);
   testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
@@ -1212,40 +1333,39 @@ KJ_TEST("ReadableStreamNativeSource abandoned pull failure rejects and releases 
           [](jsg::Lock& js) -> jsg::Promise<void> {
         KJ_FAIL_REQUIRE("expected the abandoned pull to reject");
       },
-          [&state, &checked, source = source.addRef(), controller = controller.addRef(js)](
-              jsg::Lock& js, jsg::Value exception) mutable {
+          [state = state.addWeak(), checked = checked.addWeak(), source = source.addRef(),
+              controller = controller.addRef(js)](jsg::Lock& js, jsg::Value exception) mutable {
         auto message = kj::str(jsg::JsValue(exception.getHandle(js)));
         KJ_EXPECT(message.contains("test read failure"), message);
         // The source was released: the next pull settles without delivering, closing or
         // erroring, and tee() refuses, as for a consumed source.
         auto next = source->pull(js, controller.getHandle(js), freshSignal(js));
         KJ_EXPECT_THROW_MESSAGE("already been consumed", source->tee(js));
-        return next.then(js, [&state, &checked](jsg::Lock& js) {
-          KJ_EXPECT(state.enqueued.size() == 0);
-          KJ_EXPECT(state.responded == kj::none);
-          KJ_EXPECT(!state.closed);
-          ++checked;
+        return next.then(js, [state, checked](jsg::Lock& js) {
+          auto& s = KJ_REQUIRE_NONNULL(state.tryGet(), "state destroyed before pull completed");
+          KJ_EXPECT(s.enqueued.size() == 0);
+          KJ_EXPECT(s.responded == kj::none);
+          KJ_EXPECT(!s.closed);
+          ++KJ_REQUIRE_NONNULL(checked.tryGet(), "counter destroyed before pull completed");
         });
       });
     };
     // Through a default read's pull, then a BYOB read's.
     auto view = jsg::JsUint8Array::create(js, static_cast<size_t>(16));
-    auto defaultPull = abandonedFailure(makeMockController(js, state, js.null()));
+    auto defaultPull = abandonedFailure(makeMockController(js, *state, js.null()));
     auto byobPull =
-        abandonedFailure(makeMockController(js, state, makeMockByobRequest(js, state, view, 1)));
+        abandonedFailure(makeMockController(js, *state, makeMockByobRequest(js, *state, view, 1)));
     auto promise = defaultPull.then(
         js, [byobPull = kj::mv(byobPull)](jsg::Lock& js) mutable { return kj::mv(byobPull); });
     return env.context.awaitJs(js, kj::mv(promise));
   });
-  KJ_EXPECT(checked == 2);
+  KJ_EXPECT(*checked == 2);
 }
 
 KJ_TEST("ReadableStreamNativeSource default pull fast path serves synchronously when gated on") {
   TestFixture testFixture;
   MockControllerState state;
   SyncContentSource::Counters counters;
-  const bool gateOn =
-      util::Autogate::isEnabled(util::AutogateKey::STREAM_CONTROLLER_SYNC_FAST_PATHS);
   testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
@@ -1254,30 +1374,22 @@ KJ_TEST("ReadableStreamNativeSource default pull fast path serves synchronously 
     auto controller = makeMockController(js, state, js.null());
 
     auto pullPromise = source->pull(js, controller, freshSignal(js));
-    if (gateOn) {
-      // The pull settled synchronously: the chunk was enqueued before pull() returned,
-      // without an event-loop round trip.
-      KJ_EXPECT(counters.syncReads == 1);
-      KJ_EXPECT(counters.asyncReads == 0);
-      KJ_EXPECT(state.enqueued.size() == 1);
-    } else {
-      // Ungated, the read must take the asynchronous path.
-      KJ_EXPECT(counters.syncReads == 0);
-      KJ_EXPECT(state.enqueued.size() == 0);
-    }
+    // The pull settled synchronously: the chunk was enqueued before pull() returned,
+    // without an event-loop round trip.
+    KJ_EXPECT(counters.syncReads == 1);
+    KJ_EXPECT(counters.asyncReads == 0);
+    KJ_EXPECT(state.enqueued.size() == 1);
 
     auto promise = pullPromise
                        .then(js,
-                           [&state, gateOn, source = source.addRef(),
-                               controller = controller.addRef(js)](jsg::Lock& js) mutable {
+                           [&state, source = source.addRef(), controller = controller.addRef(js)](
+                               jsg::Lock& js) mutable {
       KJ_EXPECT(state.enqueued.size() == 1);
       KJ_EXPECT(state.enqueued[0].asPtr() == kData.asBytes());
       KJ_EXPECT(!state.closed);
       // The next pull observes EOF; when gated on, the close is likewise synchronous.
       auto next = source->pull(js, controller.getHandle(js), freshSignal(js));
-      if (gateOn) {
-        KJ_EXPECT(state.closed);
-      }
+      KJ_EXPECT(state.closed);
       return next;
     }).then(js, [&state](jsg::Lock& js) { KJ_EXPECT(state.closed); });
     return env.context.awaitJs(js, kj::mv(promise));
@@ -1288,8 +1400,6 @@ KJ_TEST("ReadableStreamNativeSource BYOB pull fast path fills the view and fuses
   TestFixture testFixture;
   MockControllerState state;
   SyncContentSource::Counters counters;
-  const bool gateOn =
-      util::Autogate::isEnabled(util::AutogateKey::STREAM_CONTROLLER_SYNC_FAST_PATHS);
   testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
@@ -1302,16 +1412,12 @@ KJ_TEST("ReadableStreamNativeSource BYOB pull fast path fills the view and fuses
     auto controller = makeMockController(js, state, byobRequest);
 
     auto pullPromise = source->pull(js, controller, freshSignal(js));
-    if (gateOn) {
-      // Under-delivery (11 < 16) signals EOF: the fast path responds and fuses the
-      // close, all before pull() returns.
-      KJ_EXPECT(counters.syncReads == 1);
-      KJ_EXPECT(KJ_ASSERT_NONNULL(state.responded) == kData.size());
-      KJ_EXPECT(state.closed);
-      KJ_EXPECT(view.asArrayPtr().first(kData.size()) == kData.asBytes());
-    } else {
-      KJ_EXPECT(state.responded == kj::none);
-    }
+    // Under-delivery (11 < 16) signals EOF: the fast path responds and fuses the
+    // close, all before pull() returns.
+    KJ_EXPECT(counters.syncReads == 1);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(state.responded) == kData.size());
+    KJ_EXPECT(state.closed);
+    KJ_EXPECT(view.asArrayPtr().first(kData.size()) == kData.asBytes());
 
     auto promise = pullPromise.then(js, [&state, view = view.addRef(js)](jsg::Lock& js) mutable {
       KJ_EXPECT(KJ_ASSERT_NONNULL(state.responded) == kData.size());
@@ -1324,52 +1430,48 @@ KJ_TEST("ReadableStreamNativeSource BYOB pull fast path fills the view and fuses
 
 KJ_TEST("ReadableStreamNativeSource pull fast path failure rejects and releases the source") {
   TestFixture testFixture;
-  MockControllerState defaultState;
-  MockControllerState byobState;
-  const bool gateOn =
-      util::Autogate::isEnabled(util::AutogateKey::STREAM_CONTROLLER_SYNC_FAST_PATHS);
+  kj::Pin<MockControllerState> defaultState;
+  kj::Pin<MockControllerState> byobState;
   testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
-    auto failingPull = [&](MockControllerState& state,
+    auto failingPull = [&](kj::Weak<MockControllerState> state,
                            jsg::JsObject controller) -> jsg::Promise<void> {
       auto source =
           js.alloc<ReadableStreamNativeSource>(env.context, kj::heap<SyncThrowingSource>());
-      if (!gateOn) {
-        // Ungated, the synchronous path never runs; the source EOFs via the async path.
-        return source->pull(js, controller, freshSignal(js)).then(js, [&state](jsg::Lock& js) {
-          KJ_EXPECT(state.closed);
-        });
-      }
+
       return source->pull(js, controller, freshSignal(js))
           .then(js,
               [](jsg::Lock& js) -> jsg::Promise<void> {
         KJ_FAIL_ASSERT("pull should have rejected");
       },
-              [&state, source = source.addRef(), controller = controller.addRef(js)](
+              [state, source = source.addRef(), controller = controller.addRef(js)](
                   jsg::Lock& js, jsg::Value exception) mutable {
         auto message = kj::str(jsg::JsValue(exception.getHandle(js)));
         KJ_EXPECT(message.contains("sync read failed"), message);
-        KJ_EXPECT(state.enqueued.size() == 0);
-        KJ_EXPECT(!state.closed);
+        auto& s = KJ_REQUIRE_NONNULL(state.tryGet(), "state destroyed before pull completed");
+        KJ_EXPECT(s.enqueued.size() == 0);
+        KJ_EXPECT(!s.closed);
         // The source was released: a subsequent pull resolves defensively without
         // enqueuing or closing.
         return source->pull(js, controller.getHandle(js), freshSignal(js));
-      }).then(js, [&state](jsg::Lock& js) {
-        KJ_EXPECT(state.enqueued.size() == 0);
-        KJ_EXPECT(!state.closed);
+      }).then(js, [state](jsg::Lock& js) {
+        auto& s = KJ_REQUIRE_NONNULL(state.tryGet(), "state destroyed before pull completed");
+        KJ_EXPECT(s.enqueued.size() == 0);
+        KJ_EXPECT(!s.closed);
       });
     };
     // Through a default read's pull, then a BYOB read's.
     auto view = jsg::JsUint8Array::create(js, static_cast<size_t>(16));
-    auto defaultPull = failingPull(defaultState, makeMockController(js, defaultState, js.null()));
-    auto byobPull = failingPull(
-        byobState, makeMockController(js, byobState, makeMockByobRequest(js, byobState, view, 1)));
+    auto defaultPull =
+        failingPull(defaultState.addWeak(), makeMockController(js, *defaultState, js.null()));
+    auto byobPull = failingPull(byobState.addWeak(),
+        makeMockController(js, *byobState, makeMockByobRequest(js, *byobState, view, 1)));
     auto promise = defaultPull.then(
         js, [byobPull = kj::mv(byobPull)](jsg::Lock& js) mutable { return kj::mv(byobPull); });
     return env.context.awaitJs(js, kj::mv(promise));
   });
-  KJ_EXPECT(byobState.responded == kj::none);
+  KJ_EXPECT(byobState->responded == kj::none);
 }
 
 KJ_TEST("ReadableStreamNativeSource tee splits via the source's optimized tryTee") {
@@ -2060,7 +2162,7 @@ KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream dropped during a 
   fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
     auto& js = env.js;
     auto stream = makeTsStream(js, makeCancelTrackingQueuedSource(js, cancels, false));
-    pump = stream.pumpTo(js, kj::heap<StallingSink>(calls), EndStream::YES);
+    pump = stream.pumpTo(js, kj::heap<StallingSink>(calls, env.context), EndStream::YES);
   });
 
   fixture.pollEventLoop();
@@ -2360,6 +2462,156 @@ KJ_TEST("JsReadableStream text() rejects a declared length over the limit before
       e.getDescription());
 }
 
+// A source that delivers `data` while declaring a total of `declared` bytes, if any, which may
+// be untrue. Records the minimum of each read and the reason it is canceled with.
+class DeclaringSource final: public ReadableStreamSource {
+ public:
+  DeclaringSource(kj::ArrayPtr<const kj::byte> data,
+      kj::Maybe<uint64_t> declared,
+      kj::Vector<size_t>& minimums,
+      kj::Maybe<kj::Exception>& canceled)
+      : data(data),
+        declared(declared),
+        minimums(minimums),
+        canceled(canceled) {}
+
+  kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
+    minimums.add(minBytes);
+    auto amount = kj::min(maxBytes, data.size() - offset);
+    kj::arrayPtr(static_cast<kj::byte*>(buffer), amount)
+        .copyFrom(data.slice(offset, offset + amount));
+    offset += amount;
+    return amount;
+  }
+
+  kj::Maybe<uint64_t> tryGetLength(StreamEncoding encoding) override {
+    if (encoding != StreamEncoding::IDENTITY) return kj::none;
+    return declared.map([&](uint64_t total) { return total - kj::min(total, offset); });
+  }
+
+  void cancel(kj::Exception reason) override {
+    canceled = kj::mv(reason);
+  }
+
+ private:
+  kj::ArrayPtr<const kj::byte> data;
+  kj::Maybe<uint64_t> declared;
+  size_t offset = 0;
+  kj::Vector<size_t>& minimums;
+  kj::Maybe<kj::Exception>& canceled;
+};
+
+// Consumes a native TypeScript stream over a DeclaringSource with arrayBuffer() and reports
+// the rejection's description, or the bytes it resolves with.
+struct DeclaringConsumption {
+  kj::Vector<size_t> minimums;
+  kj::Maybe<kj::Exception> canceled;
+  kj::Maybe<kj::String> rejection;
+  kj::Maybe<kj::Array<kj::byte>> bytes;
+  bool lockedAfter = false;
+  bool disturbedAfter = false;
+};
+
+DeclaringConsumption consumeDeclaring(
+    kj::ArrayPtr<const kj::byte> data, kj::Maybe<uint64_t> declared, uint64_t limit) {
+  auto fixture = makeTsStreamsFixture();
+  DeclaringConsumption result;
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+    auto stream = JsReadableStream::create(js, env.context,
+        kj::heap<DeclaringSource>(data, declared, result.minimums, result.canceled));
+    auto promise = stream.arrayBuffer(js, limit).then(
+        js, [&result](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> buffer) {
+      result.bytes = kj::heapArray(buffer.getHandle(js).asArrayPtr().asConst());
+    }, [&result](jsg::Lock& js, jsg::Value exception) {
+      result.rejection = kj::str(js.exceptionToKj(kj::mv(exception)).getDescription());
+    });
+    result.lockedAfter = stream.isLocked(js);
+    result.disturbedAfter = stream.isDisturbed(js);
+    return env.context.awaitJs(js, kj::mv(promise));
+  });
+  return result;
+}
+
+KJ_TEST("JsReadableStream consumption collects a native TypeScript stream from its source") {
+  // The bytes are collected in C++ straight from the source, in reads of the whole declared
+  // length (the JavaScript conduit asks for at least one byte at a time), and the stream is
+  // handed off: locked and disturbed from the start of the consumption.
+  auto result = consumeDeclaring(kData.asBytes(), kData.size(), kLimit);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(result.bytes).asPtr() == kData.asBytes());
+  KJ_ASSERT(result.minimums.size() == 1, result.minimums.size());
+  KJ_EXPECT(result.minimums[0] > kData.size(), result.minimums[0]);
+  KJ_EXPECT(result.lockedAfter);
+  KJ_EXPECT(result.disturbedAfter);
+  KJ_EXPECT(result.canceled == kj::none);
+
+  // Without a declared length, the reads are bounded by the read size, not the limit.
+  auto undeclared = consumeDeclaring(kData.asBytes(), kj::none, kLimit);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(undeclared.bytes).asPtr() == kData.asBytes());
+}
+
+KJ_TEST("JsReadableStream consumption reads a declared length of up to 512 KiB at once") {
+  // As the legacy AllReader does. Without a declaration, the same bytes take 128 KiB reads.
+  auto data = kj::heapArray<kj::byte>(300 * 1024);
+  data.asPtr().fill('x');
+  auto declared = consumeDeclaring(data, data.size(), kLimit);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(declared.bytes).asPtr() == data.asPtr());
+  KJ_ASSERT(declared.minimums.size() == 1, declared.minimums.size());
+  KJ_EXPECT(declared.minimums[0] == data.size() + 1, declared.minimums[0]);
+
+  auto undeclared = consumeDeclaring(data, kj::none, kLimit);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(undeclared.bytes).asPtr() == data.asPtr());
+  KJ_EXPECT(undeclared.minimums.size() == 3, undeclared.minimums.size());
+}
+
+KJ_TEST("JsReadableStream consumption of a native stream holds it to its declared length") {
+  // As the native conduit does: more bytes than declared, or fewer, fail the consumption
+  // without canceling the source.
+  auto over = consumeDeclaring(kData.asBytes(), 5, kLimit);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(over.rejection) ==
+          "jsg.RangeError: native source delivered more bytes than its declared expectedLength",
+      over.rejection);
+  KJ_EXPECT(over.canceled == kj::none);
+
+  auto under = consumeDeclaring(kData.asBytes(), kData.size() + 5, kLimit);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(under.rejection) ==
+          "jsg.RangeError: native source closed before producing its declared expectedLength",
+      under.rejection);
+  KJ_EXPECT(under.canceled == kj::none);
+}
+
+KJ_TEST("JsReadableStream consumption of a native stream over the limit cancels its source") {
+  auto result = consumeDeclaring(kData.asBytes(), kj::none, kData.size() - 1);
+  KJ_EXPECT(
+      KJ_ASSERT_NONNULL(result.rejection) == "jsg.TypeError: Memory limit exceeded before EOF.",
+      result.rejection);
+  auto& e = KJ_ASSERT_NONNULL(result.canceled);
+  KJ_EXPECT(e.getDescription().contains("Memory limit exceeded before EOF."), e.getDescription());
+}
+
+KJ_TEST("JsReadableStream text() of a native stream strips a BOM across several reads") {
+  // Longer than one read, so the collected bytes come in several buffers.
+  auto data = kj::heapArray<kj::byte>(UTF8_BOM_SIZE + 600 * 1024);
+  data.first(UTF8_BOM_SIZE).copyFrom(kj::arrayPtr(UTF8_BOM, UTF8_BOM_SIZE));
+  data.slice(UTF8_BOM_SIZE).fill('x');
+  for (auto declared: {kj::Maybe<uint64_t>(data.size()), kj::Maybe<uint64_t>(kj::none)}) {
+    auto fixture = makeTsStreamsFixture();
+    kj::Vector<size_t> minimums;
+    kj::Maybe<kj::Exception> canceled;
+    fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      auto& js = env.js;
+      auto stream = JsReadableStream::create(
+          js, env.context, kj::heap<DeclaringSource>(data, declared, minimums, canceled));
+      auto promise = stream.text(js, kLimit).then(js, [&](jsg::Lock& js, kj::String text) {
+        KJ_EXPECT(text.size() == data.size() - UTF8_BOM_SIZE, text.size());
+        KJ_EXPECT(text.asBytes() == data.slice(UTF8_BOM_SIZE).asConst());
+      });
+      return env.context.awaitJs(js, kj::mv(promise));
+    });
+    KJ_EXPECT(minimums.size() > 1, minimums.size());
+  }
+}
+
 KJ_TEST("JsReadableStream pumpTo of a locked TypeScript-backed stream throws") {
   auto fixture = makeTsStreamsFixture();
   kj::Vector<kj::byte> collected;
@@ -2606,6 +2858,41 @@ KJ_TEST("TypeScript native stream waits out a pull its reader abandoned") {
         const { done, value } = await read;
         assert(!done && value[0] === 7, `${outcome}: the new read missed the next chunk`);
       }
+    )js"_kj);
+  });
+}
+
+KJ_TEST("TypeScript native stream starts every pull with an unaborted signal") {
+  auto fixture = makeTsStreamsFixture();
+  fixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
+    // A pull whose signal settles unaborted hands it on to the next pull; a pull after an
+    // aborted one gets a new signal.
+    return runConduitScript(env, R"js(
+      const { source, pulls } = scriptedSource();
+      const stream = new ReadableStream(source);
+      let reader = stream.getReader();
+      for (let i = 0; i < 2; i++) {
+        const read = reader.read();
+        pulls[i].controller.enqueue(new Uint8Array([i]));
+        pulls[i].resolve();
+        assert((await read).value[0] === i, `read ${i} missed its chunk`);
+      }
+      assert(pulls[1].signal === pulls[0].signal, 'a settled pull did not hand on its signal');
+      const abandoned = reader.read().then(() => undefined, () => undefined);
+      reader.releaseLock();
+      await abandoned;
+      assert(pulls[2].signal === pulls[1].signal && pulls[2].signal.aborted,
+        'releasing the reader did not abort the reused signal');
+      reader = stream.getReader();
+      const read = reader.read();
+      pulls[2].resolve();
+      await microtasks();
+      assert(pulls.length === 4, 'the new read did not pull');
+      assert(pulls[3].signal !== pulls[2].signal && !pulls[3].signal.aborted,
+        'the pull after an abort did not get a new signal');
+      pulls[3].controller.enqueue(new Uint8Array([3]));
+      pulls[3].resolve();
+      assert((await read).value[0] === 3, 'the new read missed its chunk');
     )js"_kj);
   });
 }
@@ -3572,9 +3859,10 @@ KJ_TEST("JsReadableStream onEof fires for DrainingReader consumption of a native
   fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
-    // S1 semantics: C++ consumption reads through the conduit rather than detaching the
-    // source, so the EOF signal fires. (Deliberate divergence from the legacy arm, whose
-    // readAllBytes detaches the source before EOF; see the plan's decision log.)
+    // S1 semantics: the EOF signal fires when C++ consumption reaches the source's EOF,
+    // whether the conduit reads it or the bridge collects the extracted source. (Deliberate
+    // divergence from the legacy arm, whose readAllBytes detaches the source before EOF; see
+    // the plan's decision log.)
     auto stream = JsReadableStream::create(js, env.context, kj::heap<ContentSource>(kData));
     stream.onEof(js).then(js, [&fired](jsg::Lock&) { fired = true; }).markAsHandled(js);
 
@@ -3961,9 +4249,11 @@ KJ_TEST("JsReadableStream pipeThrough pipes TypeScript-backed endpoints") {
     auto promise = result.text(js, kLimit).then(js, [](jsg::Lock& js, kj::String text) {
       KJ_EXPECT(text == "pair"_kj);
     });
-    return env.context.awaitJs(js, kj::mv(promise));
+    // The pipe, marked handled by pipeThrough, settles on its own: wait until nothing else is
+    // left to run.
+    return env.context.awaitJs(js, kj::mv(promise)).then([]() { return kj::evalLast([]() {}); });
   });
-  // The pipe (marked handled by pipeThrough) pumped this stream into the pair's writable.
+  // The pipe pumped this stream into the pair's writable.
   KJ_EXPECT(collected.asPtr() == kData.asBytes());
   KJ_EXPECT(ended);
 }

@@ -24,6 +24,7 @@ fn wd_test_invocation() {
         "foo.wd-test",
         "--compat-date=2000-01-01",
         "-dTEST_TMPDIR=/tmp/x",
+        "--socket-addr=tcp=127.0.0.1:1234",
     ])
     .command
     else {
@@ -33,6 +34,13 @@ fn wd_test_invocation() {
     assert!(test.predictable);
     assert_eq!(test.compat_date.as_deref(), Some("2000-01-01"));
     assert_eq!(test.filter, None);
+    assert_eq!(
+        test.socket_addr_overrides,
+        [Override {
+            name: "tcp".into(),
+            value: "127.0.0.1:1234".into()
+        }]
+    );
     assert_eq!(
         serve_or_test.directory_overrides,
         [Override {
@@ -67,6 +75,7 @@ fn serve_options() {
         "--async-trace-promises",
         "--cluster-addr=0.0.0.0:7000",
         "--cluster-advertise=10.0.0.4:7000",
+        "--data-dir=/var/lib/workerd",
     ])
     .command
     else {
@@ -89,6 +98,7 @@ fn serve_options() {
     assert_eq!(serve.control_fd, Some(3));
     assert_eq!(serve.cluster_address.as_deref(), Some("0.0.0.0:7000"));
     assert_eq!(serve.cluster_advertise.as_deref(), Some("10.0.0.4:7000"));
+    assert_eq!(serve_or_test.data_dir.as_deref(), Some("/var/lib/workerd"));
     assert_eq!(
         serve.socket_addr_overrides,
         [Override {
@@ -180,6 +190,7 @@ fn bench_invocation() {
         "--format=json",
         "--output=out.json",
         "--trace",
+        "--no-startup",
         "svc/case",
     ])
     .command
@@ -191,6 +202,7 @@ fn bench_invocation() {
     assert_eq!(bench.format, BenchFormat::Json);
     assert_eq!(bench.output.as_deref(), Some("out.json"));
     assert!(bench.trace);
+    assert!(bench.no_startup);
     assert_eq!(
         bench.filter.map(|f| f.case_pattern),
         Some(Some("case".into()))
@@ -206,6 +218,44 @@ fn bad_values_are_usage_errors() {
         &["serve"],
         &["test", "c.capnp", "a", "b"],
         &["unknown"],
+        // A deploy needs the cluster's bucket, as s3://<bucket>[/<prefix>] or
+        // gs://<bucket>[/<prefix>].
+        &["deploy"],
+        &["deploy", "--bucket=az://cluster"],
+        &["deploy", "--bucket=s3://"],
+        &["deploy", "--bucket=s3:///prefix"],
+        &["deploy", "--bucket=gs://"],
+        &["deploy", "--bucket=gs:///prefix"],
+        &["deploy", "--bucket=cluster"],
+        &[
+            "deploy",
+            "--bucket=s3://cluster",
+            "--endpoint=s3.example.com",
+        ],
+        &["deploy", "--bucket=s3://cluster", "--endpoint=https://"],
+        &["deploy", "--bucket=s3://cluster", "--endpoint=http:///"],
+        &[
+            "deploy",
+            "--bucket=s3://cluster",
+            "--endpoint=http://host/base",
+        ],
+        &[
+            "deploy",
+            "--bucket=s3://cluster",
+            "--endpoint=http://host?x=1",
+        ],
+        &[
+            "deploy",
+            "--bucket=s3://cluster",
+            "--endpoint=http://user@host",
+        ],
+        &[
+            "deploy",
+            "--bucket=s3://cluster",
+            "app.capnp",
+            "appConfig",
+            "extra",
+        ],
     ] {
         let argv = std::iter::once("workerd").chain(args.iter().copied());
         assert!(Main::try_parse_from(argv).is_err(), "{args:?}");
@@ -229,8 +279,228 @@ fn socket_overridden_twice_finds_the_conflict() {
 }
 
 #[test]
+fn deploy_invocation() {
+    let Command::Deploy {
+        project,
+        const_name,
+        deploy,
+    } = parse(&[
+        "deploy",
+        "--experimental",
+        "-I",
+        "inc",
+        "app.capnp",
+        "appConfig",
+        "--name=app",
+        "--bucket",
+        "s3://cluster/prefix",
+        "--endpoint=http://127.0.0.1:9000",
+        "--region=auto",
+    ])
+    .command
+    else {
+        panic!("expected deploy")
+    };
+    assert_eq!(project, "app.capnp");
+    assert_eq!(const_name.as_deref(), Some("appConfig"));
+    assert_eq!(deploy.name.as_deref(), Some("app"));
+    assert_eq!(deploy.import_paths, ["inc"]);
+    assert_eq!(deploy.bucket, "s3://cluster/prefix");
+    assert_eq!(
+        deploy.bucket_options().unwrap(),
+        ["aws_endpoint=http://127.0.0.1:9000", "aws_region=auto"]
+    );
+    assert!(deploy.experimental);
+    assert!(!deploy.binary);
+
+    // The project defaults to the working directory, and the endpoint, region and credentials
+    // to the environment.
+    let Command::Deploy {
+        project,
+        const_name,
+        deploy,
+    } = parse(&["deploy", "--bucket=s3://cluster"]).command
+    else {
+        panic!("expected deploy")
+    };
+    assert_eq!(project, ".");
+    assert_eq!(const_name, None);
+    assert_eq!(deploy.name, None);
+    assert!(deploy.bucket_options().unwrap().is_empty());
+}
+
+#[test]
+fn a_gs_bucket_refuses_s3_flags() {
+    let options = |args: &[&str]| {
+        let Command::Deploy { deploy, .. } = parse(args).command else {
+            panic!("expected deploy")
+        };
+        deploy.bucket_options()
+    };
+    assert_eq!(
+        options(&["deploy", "--bucket=gs://cluster"]),
+        Ok(Vec::new())
+    );
+    for (flag, name) in [
+        ("--endpoint=http://127.0.0.1:9000", "--endpoint"),
+        ("--region=auto", "--region"),
+    ] {
+        assert_eq!(
+            options(&["deploy", "--bucket=gs://cluster/prefix", flag]),
+            Err(format!(
+                "{name} is for an s3:// bucket. Remove it for the gs:// bucket."
+            ))
+        );
+    }
+}
+
+#[test]
+fn deploy_bucket_and_endpoint_forms() {
+    let deploy = |args: &[&str]| {
+        let Command::Deploy { deploy, .. } = parse(args).command else {
+            panic!("expected deploy")
+        };
+        deploy
+    };
+    for bucket in [
+        "s3://cluster",
+        "s3://cluster/",
+        "s3://cluster/a/b",
+        "gs://cluster",
+        "gs://cluster/a/b",
+    ] {
+        let flag = format!("--bucket={bucket}");
+        assert_eq!(deploy(&["deploy", &flag]).bucket, bucket);
+    }
+    for endpoint in [
+        "http://127.0.0.1:9000",
+        "https://s3.example.com/",
+        "https://[::1]:9000",
+    ] {
+        let flag = format!("--endpoint={endpoint}");
+        let parsed = deploy(&["deploy", "--bucket=s3://cluster", &flag]);
+        assert_eq!(parsed.endpoint.as_deref(), Some(endpoint));
+    }
+}
+
+#[test]
 fn compiled_binary_has_no_config_arguments() {
     let main = CompiledMain::try_parse_from(["workerd", "-s", "http=*:8080"]).unwrap();
     assert_eq!(main.serve.socket_addr_overrides.len(), 1);
     assert!(CompiledMain::try_parse_from(["workerd", "config.capnp"]).is_err());
+}
+
+/// Every help page fits 80 columns and lists each of its command's options, and `workerd -h`
+/// names every command, so the hand-written pages in help.rs cannot drift from the parser.
+#[test]
+fn help_pages_are_complete() {
+    // `flag` as a whole word, so that `-d` is not found in `--directory-path`.
+    fn has(page: &str, flag: &str) -> bool {
+        page.split([' ', ',', '\n']).any(|word| word == flag)
+    }
+    fn check(cmd: &mut clap::Command, path: &str) {
+        let page = cmd.render_help().to_string();
+        for line in page.lines() {
+            assert!(
+                line.chars().count() <= 80,
+                "{path}: over 80 columns: {line}"
+            );
+            assert!(
+                !(line.len() > 37 && line[..37].trim().is_empty()),
+                "{path}: a row wraps: {line}"
+            );
+            assert!(!line.starts_with('-'), "{path}: unindented: {line}");
+        }
+        for arg in cmd.get_arguments() {
+            let long = arg.get_long().map(|l| format!("--{l}"));
+            let short = arg.get_short().map(|s| format!("-{s}"));
+            for flag in long.iter().chain(short.iter()) {
+                let shared =
+                    page.contains(crate::help::SHARED_NOTE) && has(crate::help::SHARED, flag);
+                assert!(shared || has(&page, flag), "{path}: no {flag}");
+            }
+        }
+    }
+    let mut main = Main::command();
+    main.build();
+    let page = main.render_help().to_string();
+    check(&mut main, "workerd");
+    for sub in main.get_subcommands_mut() {
+        let name = sub.get_name().to_owned();
+        if !sub.is_hide_set() && name != "help" {
+            assert!(
+                page.contains(&format!("workerd {name} ")),
+                "workerd -h: no {name}"
+            );
+        }
+        if name != "help" {
+            check(sub, &format!("workerd {name}"));
+        }
+    }
+    let mut compiled = CompiledMain::command();
+    compiled.build();
+    check(&mut compiled, "compiled");
+}
+
+#[test]
+fn repl_config_to_load() {
+    let repl = |args: &[&str]| {
+        let Command::Repl { repl } = parse(args).command else {
+            panic!("not repl: {args:?}");
+        };
+        repl
+    };
+    let none = repl(&["repl", "--experimental"]);
+    assert_eq!(none.config_file, None);
+    let config = repl(&["repl", "--experimental", "config.capnp", "dev"]);
+    assert_eq!(config.config_file.as_deref(), Some("config.capnp"));
+    assert_eq!(config.const_name.as_deref(), Some("dev"));
+}
+
+#[test]
+fn repl_input_timeout() {
+    let timeout = |args: &[&str]| {
+        let Command::Repl { repl } = parse(args).command else {
+            panic!("not repl: {args:?}");
+        };
+        repl.input_timeout
+    };
+    assert_eq!(timeout(&["repl", "--experimental"]), None);
+    assert_eq!(
+        timeout(&["repl", "--experimental", "--input-timeout=30"]),
+        Some(Duration::from_secs(30))
+    );
+    assert_eq!(
+        timeout(&["repl", "--experimental", "--input-timeout", "0.5"]),
+        Some(Duration::from_millis(500))
+    );
+    for seconds in ["0", "-1", "NaN", "inf", "soon"] {
+        let arg = format!("--input-timeout={seconds}");
+        assert!(
+            Main::try_parse_from(["workerd", "repl", "--experimental", &arg]).is_err(),
+            "{arg}"
+        );
+    }
+}
+
+#[test]
+fn repl_process_wide_settings() {
+    let main = parse(&[
+        "repl",
+        "--experimental",
+        "--autogate=compression-rs",
+        "--autogate",
+        "ts-url",
+        "--v8-flag=--expose-gc",
+        // A V8 flag looks like an option of its own.
+        "--v8-flag",
+        "--jitless",
+        "config.capnp",
+    ]);
+    let Command::Repl { repl } = main.command else {
+        panic!("not repl");
+    };
+    assert_eq!(repl.autogates, ["compression-rs", "ts-url"]);
+    assert_eq!(repl.v8_flags, ["--expose-gc", "--jitless"]);
+    assert_eq!(repl.config_file.as_deref(), Some("config.capnp"));
 }

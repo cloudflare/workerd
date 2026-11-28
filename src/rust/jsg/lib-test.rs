@@ -109,6 +109,59 @@ fn expected_prefix_without_tunneling_tag_is_redacted() {
     assert!(err.is_internal);
 }
 
+#[test]
+fn do_not_log_marker_is_kept() {
+    // The KJ exception C++ jsg::Deserializer throws for an unsupported header.
+    let err = from_description("worker_do_not_log; message = Unable to deserialize cloned data");
+    assert!(err.is_internal);
+    assert!(err.do_not_log);
+    assert_eq!(err.internal_error_log(), v8::ffi::InternalErrorLog::Info);
+
+    let err = from_description("remote exception: worker_do_not_log; script exceeded time limit");
+    assert!(err.do_not_log);
+    let err = from_description("broken.outputGateBroken; worker_do_not_log; failed");
+    assert!(err.do_not_log);
+}
+
+#[test]
+fn do_not_log_marker_anywhere_is_kept_for_a_tunneled_error() {
+    let err = from_description("jsg.TypeError: worker_do_not_log boom");
+    assert_eq!(err.name, ExceptionType::TypeError);
+    assert!(err.do_not_log);
+    let err = from_description("expected x; worker_do_not_log; jsg.TypeError: boom");
+    assert_eq!(err.name, ExceptionType::TypeError);
+    assert!(err.do_not_log);
+}
+
+#[test]
+fn do_not_log_marker_is_looked_for_where_cpp_looks() {
+    // As C++ makeDefaultError() looks for it: for an untunneled "expected ..." description, only
+    // in what follows its last "; ".
+    let err = from_description("expected x; worker_do_not_log; failed");
+    assert!(err.is_internal);
+    assert!(!err.do_not_log);
+    let err = from_description("expected x; failed: worker_do_not_log");
+    assert!(err.do_not_log);
+}
+
+#[test]
+fn errors_without_the_marker_are_logged() {
+    for description in [
+        "some unrelated kj exception",
+        "expected someCondition; some message",
+        "jsg-internal.TypeError: boom",
+    ] {
+        let err = from_description(description);
+        assert!(!err.do_not_log, "{description}");
+        assert_eq!(
+            err.internal_error_log(),
+            v8::ffi::InternalErrorLog::Error,
+            "{description}"
+        );
+    }
+    assert!(!Error::new_internal_error("worker_do_not_log").do_not_log);
+}
+
 // =============================================================================
 // error_message_for_v8 / utf8_prefix
 // =============================================================================
@@ -173,4 +226,45 @@ fn error_message_for_v8_cuts_to_v8s_limit() {
     let message = vec![0u8; max + 1];
     assert_eq!(error_message_for_v8(&message).len(), max);
     assert_eq!(error_message_for_v8(&message[..max]).len(), max);
+}
+
+#[test]
+fn dom_exception_name_outside_exception_type_is_kept() {
+    let err = from_description("expected q; jsg.DOMException(QuotaExceededError): full");
+    assert_eq!(
+        err.name,
+        ErrorName::DomException("QuotaExceededError".into())
+    );
+    assert!(err.name.is_dom_exception());
+    assert_eq!(err.name.class(), None);
+    assert_eq!(err.message, "full");
+}
+
+#[test]
+fn dom_syntax_error_is_not_the_javascript_class() {
+    let err = from_description("jsg.DOMException(SyntaxError): bad");
+    assert!(err.name.is_dom_exception());
+    assert_ne!(err.name, ExceptionType::SyntaxError);
+    assert_eq!(
+        from_description("jsg.SyntaxError: bad").name,
+        ExceptionType::SyntaxError
+    );
+}
+
+#[test]
+fn error_names_compare_by_what_they_throw() {
+    let dom = ErrorName::DomException("DataError".into());
+    assert_eq!(ErrorName::from(ExceptionType::DataError), dom);
+    assert_eq!(ErrorName::Class(ExceptionType::DataError), dom);
+    assert_eq!(dom, ExceptionType::DataError);
+    assert_eq!(ExceptionType::DataError, dom);
+    assert_ne!(
+        ErrorName::Class(ExceptionType::SyntaxError),
+        ErrorName::DomException("SyntaxError".into())
+    );
+    assert_eq!(
+        ErrorName::from(ExceptionType::TypeError).class(),
+        Some(ExceptionType::TypeError)
+    );
+    assert_eq!(ErrorName::Class(ExceptionType::AbortError).class(), None);
 }

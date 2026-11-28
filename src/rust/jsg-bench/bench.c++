@@ -153,10 +153,19 @@ class Target final: public Object {
   uint32_t bytesLen(v8::Local<v8::Uint8Array> a) {
     return static_cast<uint32_t>(a->ByteLength());
   }
+  uint32_t bytesSliceLen(jsg::JsUint8Array a) {
+    return static_cast<uint32_t>(a.asArrayPtr().size());
+  }
+  uint32_t bufferSliceLen(jsg::JsArrayBuffer a) {
+    return static_cast<uint32_t>(a.asArrayPtr().size());
+  }
+  uint32_t viewSliceLen(jsg::JsArrayBufferView a) {
+    return static_cast<uint32_t>(a.asArrayPtr().size());
+  }
   uint32_t bytesCopy(v8::Local<v8::Uint8Array> a) {
     auto bytes = kj::heapArray(a->ByteLength() == 0
             ? kj::ArrayPtr<const kj::byte>()
-            : kj::arrayPtr(static_cast<const kj::byte*>(a->Buffer()->Data()) + a->ByteOffset(),
+            : kj::arrayPtr(static_cast<const kj::byte*>(a->GetBuffer()->Data()) + a->ByteOffset(),
                   a->ByteLength()));
     benchmark::DoNotOptimize(bytes.begin());
     return static_cast<uint32_t>(bytes.size());
@@ -164,7 +173,7 @@ class Target final: public Object {
   uint32_t bytesSum(v8::Local<v8::Uint8Array> a) {
     if (a->ByteLength() == 0) return 0;
     auto bytes = kj::arrayPtr(
-        static_cast<const kj::byte*>(a->Buffer()->Data()) + a->ByteOffset(), a->ByteLength());
+        static_cast<const kj::byte*>(a->GetBuffer()->Data()) + a->ByteOffset(), a->ByteLength());
     uint32_t sum = 0;
     for (auto n: bytes) sum += n;
     return sum;
@@ -185,6 +194,22 @@ class Target final: public Object {
   }
   void fail() {
     JSG_FAIL_REQUIRE(TypeError, "benchmark error");
+  }
+  jsg::Promise<double> resolved(Lock& js, double a) {
+    return js.resolvedPromise(a + 1);
+  }
+  jsg::Promise<void> resolvedVoid(Lock& js) {
+    return js.resolvedPromise();
+  }
+  JsPromise untypedVoid(Lock& js) {
+    return js.resolvedJsPromise(js.undefined());
+  }
+  jsg::Promise<double> thenAdd(Lock& js, jsg::Promise<double> a) {
+    return a.then(js, [](Lock&, double n) { return n + 1; });
+  }
+  jsg::Promise<void> callAsync(Lock& js, JsFunction a) {
+    a.call(js, js.undefined());
+    return js.resolvedPromise();
   }
 
   JSG_RESOURCE_TYPE(Target) {
@@ -209,6 +234,9 @@ class Target final: public Object {
     JSG_METHOD(octetSum);
     JSG_METHOD(octetMake);
     JSG_METHOD(bytesLen);
+    JSG_METHOD(bytesSliceLen);
+    JSG_METHOD(bufferSliceLen);
+    JSG_METHOD(viewSliceLen);
     JSG_METHOD(bytesCopy);
     JSG_METHOD(bytesSum);
     JSG_METHOD(newNode);
@@ -216,6 +244,11 @@ class Target final: public Object {
     JSG_METHOD(takeNode);
     JSG_METHOD(callback);
     JSG_METHOD(fail);
+    JSG_METHOD(resolved);
+    JSG_METHOD(resolvedVoid);
+    JSG_METHOD(untypedVoid);
+    JSG_METHOD(thenAdd);
+    JSG_METHOD(callAsync);
   }
 
  private:
@@ -241,12 +274,12 @@ class Context final: public Object, public ContextGlobal {
 JSG_DECLARE_ISOLATE_TYPE(BenchIsolate, Context, Target, Node, Pair, Octet);
 JSG_DECLARE_DEBUG_ISOLATE_TYPE(VerifyFastIsolate, Context, Target, Node, Pair, Octet);
 
-V8System& system() {
-  static V8System system({"--allow-natives-syntax"_kj, "--expose-gc"_kj});
-  return system;
-}
+// Constructed during static initialization so that V8 starts up, and is torn down, on the main
+// thread, like every JSG test and benchmark. V8 grants access to the memory protection key that
+// guards its JIT memory only to the thread that starts it and the threads that thread creates.
+V8System v8System({"--allow-natives-syntax"_kj, "--expose-gc"_kj});
 
-enum class Binding { CPP, RUST, CPP_FAST, RUST_FAST, CPP_STRUCT_FAST };
+enum class Binding { CPP, RUST, CPP_FAST, RUST_FAST, CPP_STRUCT_FAST, RUST_STRUCT_FAST };
 enum class CpuTime { THREAD, PROCESS };
 
 struct Case {
@@ -282,16 +315,19 @@ kj::StringPtr describe(const v8::String::Utf8Value& error) {
 
 template <typename Isolate = BenchIsolate>
 void runCase(benchmark::State& state, Binding binding, const Case& test) {
-  auto rust = binding == Binding::RUST || binding == Binding::RUST_FAST;
+  auto rust = binding == Binding::RUST || binding == Binding::RUST_FAST ||
+      binding == Binding::RUST_STRUCT_FAST;
   JsgConfig config = {
     .fastApiEnabled = binding == Binding::CPP_FAST || binding == Binding::RUST_FAST};
-  // Initializes V8 before newIsolateGroup() needs it; argument evaluation order is unspecified.
-  auto& v8System = system();
   Isolate isolate(v8System, newIsolateGroup(), config, kj::heap<IsolateObserver>());
   isolate.runInLockScope([&](auto& js) {
     if (binding == Binding::CPP_STRUCT_FAST) js.setUsingFastJsgStruct();
+    // As with the capture_async_api_throws flag, which Workers on recent compatibility dates have.
+    js.setCaptureThrowsAsRejections(true);
     capnp::MallocMessageBuilder message;
-    auto flags = capnp::canonicalize(message.initRoot<CompatibilityFlags>().asReader());
+    auto flagsRoot = message.initRoot<CompatibilityFlags>();
+    if (binding == Binding::RUST_STRUCT_FAST) flagsRoot.setFastJsgStruct(true);
+    auto flags = capnp::canonicalize(flagsRoot.asReader());
     // The realm stays attached to the isolate until it is dropped.
     auto realm =
         rustJsg::realm_create(js.v8Isolate, {flags.asBytes().begin(), flags.asBytes().size()});
@@ -390,25 +426,45 @@ void runCase(benchmark::State& state, Binding binding, const Case& test) {
   });
 }
 
+// Runs `func` with an isolate locked, a Rust realm attached and a context entered, as creating
+// a Rust resource requires.
+void withRealm(auto func) {
+  JsgConfig config = {};
+  BenchIsolate isolate(v8System, newIsolateGroup(), config, kj::heap<IsolateObserver>());
+  isolate.runInLockScope([&](auto& js) {
+    capnp::MallocMessageBuilder message;
+    auto flags = capnp::canonicalize(message.initRoot<CompatibilityFlags>().asReader());
+    // The realm stays attached to the isolate until it is dropped, after everything `func`
+    // creates.
+    auto realm =
+        rustJsg::realm_create(js.v8Isolate, {flags.asBytes().begin(), flags.asBytes().size()});
+    auto context = js.template newContext<Context>();
+    v8::Context::Scope scope(context.getHandle(js.v8Isolate));
+    func(js.v8Isolate);
+  });
+}
+
 void nativeLifetime(benchmark::State& state, Binding binding, uint32_t clones) {
   const uint32_t COUNT = smokeTesting() ? 4 : 1024;
-  for (auto _: state) {
-    if (binding == Binding::RUST) {
-      benchmark::DoNotOptimize(rustBench::native_lifetime(COUNT, clones));
-    } else {
-      uint32_t result = 0;
-      for (uint32_t i = 0; i < COUNT; ++i) {
-        auto node = jsg::alloc<Node>(i);
-        benchmark::DoNotOptimize(&node);
-        for (uint32_t j = 0; j < clones; ++j) {
-          auto copy = node.addRef();
-          benchmark::DoNotOptimize(&copy);
+  withRealm([&](v8::Isolate* isolate) {
+    for (auto _: state) {
+      if (binding == Binding::RUST) {
+        benchmark::DoNotOptimize(rustBench::native_lifetime(isolate, COUNT, clones));
+      } else {
+        uint32_t result = 0;
+        for (uint32_t i = 0; i < COUNT; ++i) {
+          auto node = jsg::alloc<Node>(i);
+          benchmark::DoNotOptimize(&node);
+          for (uint32_t j = 0; j < clones; ++j) {
+            auto copy = node.addRef();
+            benchmark::DoNotOptimize(&copy);
+          }
+          result ^= node->getValue();
         }
-        result ^= node->getValue();
+        benchmark::DoNotOptimize(result);
       }
-      benchmark::DoNotOptimize(result);
     }
-  }
+  });
   state.SetItemsProcessed(state.iterations() * COUNT);
   state.counters["ops/batch"] = COUNT;
 }
@@ -421,33 +477,35 @@ int registerCases() {
         binding == Binding::CPP ? "Metadata/native-memory-cpp" : "Metadata/native-memory-rust";
     benchmark::RegisterBenchmark(name, [binding](benchmark::State& state) {
       const uint32_t COUNT = smokeTesting() ? 4 : 100000;
-      // Populate allocator caches before taking the live-allocation baseline.
-      benchmark::DoNotOptimize(rustBench::native_lifetime(1024, 0));
-      for (uint32_t i = 0; i < 1024; ++i) {
-        auto node = jsg::alloc<Node>(i);
-        benchmark::DoNotOptimize(&node);
-      }
-      malloc_statistics_t before;
-      malloc_zone_statistics(nullptr, &before);
-      auto record = [&](auto& owner) {
-        malloc_statistics_t after;
-        malloc_zone_statistics(nullptr, &after);
-        state.counters["malloc-bytes/resource"] =
-            static_cast<double>(after.size_in_use - before.size_in_use) / COUNT;
-        state.counters["malloc-blocks/resource"] =
-            static_cast<double>(after.blocks_in_use - before.blocks_in_use) / COUNT;
-        state.counters["ops/batch"] = 1;
-        for (auto _: state) benchmark::DoNotOptimize(&owner);
-      };
-      if (binding == Binding::RUST) {
-        auto resources = rustBench::retain_native(COUNT);
-        record(resources);
-      } else {
-        auto builder = kj::heapArrayBuilder<Ref<Node>>(COUNT);
-        for (uint32_t i = 0; i < COUNT; ++i) builder.add(jsg::alloc<Node>(i));
-        auto resources = builder.finish();
-        record(resources);
-      }
+      withRealm([&](v8::Isolate* isolate) {
+        // Populate allocator caches before taking the live-allocation baseline.
+        benchmark::DoNotOptimize(rustBench::native_lifetime(isolate, 1024, 0));
+        for (uint32_t i = 0; i < 1024; ++i) {
+          auto node = jsg::alloc<Node>(i);
+          benchmark::DoNotOptimize(&node);
+        }
+        malloc_statistics_t before;
+        malloc_zone_statistics(nullptr, &before);
+        auto record = [&](auto& owner) {
+          malloc_statistics_t after;
+          malloc_zone_statistics(nullptr, &after);
+          state.counters["malloc-bytes/resource"] =
+              static_cast<double>(after.size_in_use - before.size_in_use) / COUNT;
+          state.counters["malloc-blocks/resource"] =
+              static_cast<double>(after.blocks_in_use - before.blocks_in_use) / COUNT;
+          state.counters["ops/batch"] = 1;
+          for (auto _: state) benchmark::DoNotOptimize(&owner);
+        };
+        if (binding == Binding::RUST) {
+          auto resources = rustBench::retain_native(isolate, COUNT);
+          record(resources);
+        } else {
+          auto builder = kj::heapArrayBuilder<Ref<Node>>(COUNT);
+          for (uint32_t i = 0; i < COUNT; ++i) builder.add(jsg::alloc<Node>(i));
+          auto resources = builder.finish();
+          record(resources);
+        }
+      });
     });
   }
 #endif
@@ -461,11 +519,12 @@ int registerCases() {
         kj::str(validation), kj::str(expected), batch});
       auto* testPtr = test.get();
       cases.add(kj::mv(test));
-      auto label = kj::str(binding == Binding::CPP ? "Cpp/"
-              : binding == Binding::RUST           ? "Rust/"
-              : binding == Binding::CPP_FAST       ? "CppFast/"
-              : binding == Binding::RUST_FAST      ? "RustFast/"
-                                                   : "CppStructFast/",
+      auto label = kj::str(binding == Binding::CPP   ? "Cpp/"
+              : binding == Binding::RUST             ? "Rust/"
+              : binding == Binding::CPP_FAST         ? "CppFast/"
+              : binding == Binding::RUST_FAST        ? "RustFast/"
+              : binding == Binding::RUST_STRUCT_FAST ? "RustStructFast/"
+                                                     : "CppStructFast/",
           name);
       auto* registered =
           benchmark::RegisterBenchmark(label.cStr(), [binding, testPtr](benchmark::State& state) {
@@ -513,11 +572,11 @@ int registerCases() {
       "124");
   add("struct/pair-in", "const x={a:1,b:2};", "t.pairSum(x)", "t.pairSum(x)===3", "3");
   add("struct/pair-roundtrip", "const x={a:1,b:2};", "t.pairEcho(x).b", "t.pairEcho(x).b===2", "2",
-      1024, {Binding::CPP, Binding::RUST, Binding::CPP_STRUCT_FAST});
+      1024, {Binding::CPP, Binding::RUST, Binding::CPP_STRUCT_FAST, Binding::RUST_STRUCT_FAST});
   add("struct/octet-in", "const x={a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8};", "t.octetSum(x)",
       "t.octetSum(x)===36", "36");
   add("struct/octet-out", "", "t.octetMake().h", "t.octetMake().h===8", "8", 1024,
-      {Binding::CPP, Binding::RUST, Binding::CPP_STRUCT_FAST});
+      {Binding::CPP, Binding::RUST, Binding::CPP_STRUCT_FAST, Binding::RUST_STRUCT_FAST});
   add("resource/unwrap", "const x=t.sameNode();", "t.takeNode(x)", "t.takeNode(x)===7", "7");
   add("resource/cached-wrap", "const x=t.sameNode();", "+(t.sameNode()===x)", "t.sameNode()===x",
       "1");
@@ -533,6 +592,24 @@ int registerCases() {
   add("error/conversion",
       "function attempt(){try{t.add(Symbol());}catch(e){return e instanceof TypeError ? 1 : 0;}}",
       "attempt()", "attempt()===1", "1", 64);
+  // Each call also runs the microtasks, so the reactions the call adds run inside the batch. The
+  // validation settles the promise `call` returns and checks what it settled with as `g`.
+  auto addPromise = [&](kj::StringPtr name, kj::StringPtr setup, kj::StringPtr timed,
+                        kj::StringPtr call, kj::StringPtr check) {
+    constexpr auto drain = "%PerformMicrotaskCheckpoint()"_kjc;
+    add(name, setup, kj::str("(", timed, ",", drain, ",1)"),
+        kj::str("(()=>{let g;", call, ".then(v=>g=v,r=>g=r);", drain, ";return ", check, ";})()"),
+        "1", 256);
+  };
+  addPromise("promise/resolved", "", "t.resolved(i&255)", "t.resolved(7)", "g===8");
+  addPromise("promise/resolved-void", "", "t.resolvedVoid()", "t.resolvedVoid()", "g===undefined");
+  addPromise("promise/untyped-void", "", "t.untypedVoid()", "t.untypedVoid()", "g===undefined");
+  addPromise("promise/then-promise", "const p=Promise.resolve(7);", "t.thenAdd(p)", "t.thenAdd(p)",
+      "g===8");
+  addPromise("promise/then-value", "", "t.thenAdd(i&255)", "t.thenAdd(7)", "g===8");
+  addPromise("promise/throw-captured",
+      "const e=new Error('x');const f=()=>{throw e;};const h=()=>1;", "t.callAsync(f).catch(h)",
+      "t.callAsync(f)", "g===e");
   add("gc/empty", "", "(gc(),1)", "true", "1", 1, {Binding::CPP, Binding::RUST}, CpuTime::PROCESS);
   for (auto size: smokeTesting() ? std::initializer_list<int>{10, 20}
                                  : std::initializer_list<int>{1000, 10000}) {
@@ -583,6 +660,16 @@ int registerCases() {
     if (size == 16 || size == (smokeTesting() ? 32 : 1024)) {
       add(kj::str("buffer/length/", size), setup, "t.bytesLen(x)",
           kj::str("t.bytesLen(x)===", size), kj::str(size));
+      add(kj::str("buffer/borrow-length/typed-array/", size), setup, "t.bytesSliceLen(x)",
+          kj::str("t.bytesSliceLen(x)===", size), kj::str(size));
+      add(kj::str("buffer/borrow-length/array-buffer/", size),
+          kj::str("const x=new ArrayBuffer(", size, ");"), "t.bufferSliceLen(x)",
+          kj::str("t.bufferSliceLen(x)===", size), kj::str(size));
+      add(kj::str("buffer/borrow-length/typed-view/", size), setup, "t.viewSliceLen(x)",
+          kj::str("t.viewSliceLen(x)===", size), kj::str(size));
+      add(kj::str("buffer/borrow-length/data-view/", size),
+          kj::str("const x=new DataView(new ArrayBuffer(", size + 8, "),3,", size, ");"),
+          "t.viewSliceLen(x)", kj::str("t.viewSliceLen(x)===", size), kj::str(size));
     }
     add(kj::str("buffer/copy-in/", size), setup, "t.bytesCopy(x)",
         kj::str("t.bytesCopy(x)===", size), kj::str(size), size >= 65536 ? 16 : 256);

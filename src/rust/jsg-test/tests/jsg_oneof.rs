@@ -20,6 +20,7 @@ use jsg_macros::jsg_oneof;
 use jsg_macros::jsg_property;
 use jsg_macros::jsg_resource;
 use jsg_macros::jsg_struct;
+use jsg_macros::jsg_traced;
 
 #[jsg_resource]
 struct OneOfBox {
@@ -48,7 +49,7 @@ struct OptionalPoint {
 
 /// `kj::OneOf<double, kj::String, Ref<NumberBox>>`.
 #[jsg_oneof]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum NumberStringOrBox {
     Number(f64),
     String(String),
@@ -106,7 +107,7 @@ enum StringOrOptionalPoint {
 }
 
 #[jsg_oneof]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum PointOrBox {
     Point(OptionalPoint),
     Box(jsg::Rc<OneOfBox>),
@@ -150,18 +151,19 @@ enum OnlyStrictString {
 }
 
 /// A string that converts from JavaScript but not to it.
+#[jsg_traced]
 #[derive(Debug, Clone, PartialEq)]
 struct FromJsOnly(String);
-
-jsg::jsg_traced!(FromJsOnly);
 
 impl jsg::Type for FromJsOnly {
     fn class_name() -> &'static str {
         "FromJsOnly"
     }
+}
 
-    fn is_exact(value: jsg::v8::Local<'_, jsg::v8::Value>) -> bool {
-        value.is_string()
+impl jsg::TypeInfo for FromJsOnly {
+    fn describe(_cx: &mut jsg::rtti::Context) -> jsg::rtti::Type {
+        jsg::rtti::Type::String
     }
 }
 
@@ -200,20 +202,20 @@ struct OneOfContext;
 #[jsg_resource]
 impl OneOfContext {
     #[jsg_method]
-    pub fn take_one_of(&self, value: NumberStringOrBox) -> String {
+    pub fn take_one_of(&self, lock: &mut jsg::Lock<'_>, value: NumberStringOrBox) -> String {
         match value {
             NumberStringOrBox::Number(n) => format!("number:{n}"),
             NumberStringOrBox::String(s) => format!("string:{s}"),
-            NumberStringOrBox::Box(b) => format!("box:{}", b.value),
+            NumberStringOrBox::Box(b) => format!("box:{}", b.get(lock).value),
         }
     }
 
     #[jsg_method]
-    pub fn return_one_of(&self, kind: String) -> NumberStringOrBox {
+    pub fn return_one_of(&self, lock: &mut jsg::Lock<'_>, kind: String) -> NumberStringOrBox {
         match kind.as_str() {
             "number" => NumberStringOrBox::Number(123.0),
             "string" => NumberStringOrBox::String("foo".to_owned()),
-            _ => NumberStringOrBox::Box(jsg::Rc::new(OneOfBox { value: 321.0 })),
+            _ => NumberStringOrBox::Box(jsg::Rc::new(lock, OneOfBox { value: 321.0 })),
         }
     }
 
@@ -279,10 +281,10 @@ impl OneOfContext {
     }
 
     #[jsg_method]
-    pub fn take_point_or_box(&self, value: PointOrBox) -> String {
+    pub fn take_point_or_box(&self, lock: &mut jsg::Lock<'_>, value: PointOrBox) -> String {
         match value {
             PointOrBox::Point(p) => format!("point:{:?}", p.x),
-            PointOrBox::Box(b) => format!("box:{}", b.value),
+            PointOrBox::Box(b) => format!("box:{}", b.get(lock).value),
         }
     }
 
@@ -350,11 +352,18 @@ fn describe_string_or_bool(value: &StringOrBool) -> String {
 /// Runs `f` with a `OneOfContext` installed as the global `cx` and a
 /// `OneOfBox` holding 321 as the global `box321`.
 fn with_context(f: impl for<'s, 'c> FnOnce(&mut jsg::Lock<'s>, &crate::EvalContext<'c>)) {
-    let harness = crate::Harness::new();
+    with_context_and_flags(|_| {}, f);
+}
+
+fn with_context_and_flags(
+    set_flags: impl FnOnce(jsg::feature_flags::compatibility_flags::Builder<'_>),
+    f: impl for<'s, 'c> FnOnce(&mut jsg::Lock<'s>, &crate::EvalContext<'c>),
+) {
+    let harness = crate::Harness::with_flags(set_flags);
     harness.run_in_context(|lock, ctx| {
-        let cx = jsg::Rc::new(OneOfContext).to_js(lock)?;
+        let cx = jsg::Rc::new(lock, OneOfContext).to_js(lock)?;
         ctx.set_global(lock, "cx", cx);
-        let boxed = jsg::Rc::new(OneOfBox { value: 321.0 }).to_js(lock)?;
+        let boxed = jsg::Rc::new(lock, OneOfBox { value: 321.0 }).to_js(lock)?;
         ctx.set_global(lock, "box321", boxed);
         f(lock, ctx);
         Ok(())
@@ -488,18 +497,30 @@ fn string_is_not_taken_as_a_sequence() {
     });
 }
 
-// "kj::Maybe noSubstituteNull", whose union C++ tests with `noSubstituteNull`, as
-// Rust JSG always converts `Nullable`.
+// "maybes - don't substitute null" in value-test.c++: with `dont_substitute_null_on_type_error`,
+// a value that no variant takes is a type error.
 #[test]
 fn nullable_union_rejects_a_value_no_variant_takes() {
-    with_context(|lock, ctx| {
-        assert_eq!(
-            expect_type_error(lock, ctx, "cx.takeMaybeStrictString({})"),
-            "Failed to execute 'takeMaybeStrictString' on 'OneOfContext': parameter 1 is not \
+    with_context_and_flags(
+        |mut flags| flags.set_no_substitute_null(true),
+        |lock, ctx| {
+            assert_eq!(
+                expect_type_error(lock, ctx, "cx.takeMaybeStrictString({})"),
+                "Failed to execute 'takeMaybeStrictString' on 'OneOfContext': parameter 1 is not \
              of type 'string'."
-        );
+            );
+            expect_eval(lock, ctx, "cx.takeMaybeStrictString('a')", "string:a");
+            expect_eval(lock, ctx, "cx.takeMaybeStrictString(null)", "null");
+        },
+    );
+}
+
+// Without `dont_substitute_null_on_type_error`, as in C++, it is null.
+#[test]
+fn nullable_union_substitutes_null_without_the_flag() {
+    with_context(|lock, ctx| {
+        expect_eval(lock, ctx, "cx.takeMaybeStrictString({})", "null");
         expect_eval(lock, ctx, "cx.takeMaybeStrictString('a')", "string:a");
-        expect_eval(lock, ctx, "cx.takeMaybeStrictString(null)", "null");
     });
 }
 
@@ -624,7 +645,10 @@ fn nested_value_no_variant_takes_names_the_union() {
     with_context(|lock, ctx| {
         let message = expect_type_error(lock, ctx, "cx.takePointsOrBytes([5])");
         assert!(
-            message.contains("Expected Point or Array but got number"),
+            message.contains(
+                "Incorrect type for array element 0: the provided value is not of type 'Point or \
+                 Array'."
+            ),
             "{message}"
         );
     });
@@ -649,7 +673,6 @@ impl Drop for TracedBox {
 impl TracedBox {}
 
 #[jsg_oneof]
-#[derive(Clone)]
 enum TracedBoxOrNumber {
     Box(jsg::Rc<TracedBox>),
     Number(f64),
@@ -670,13 +693,16 @@ fn union_field_traces_its_resource_variant() {
     TRACED_BOX_DROPS.store(0, Ordering::SeqCst);
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let held = jsg::Rc::new(TracedBox);
-        let parent = jsg::Rc::new(HoldsUnion {
-            held: TracedBoxOrNumber::Box(held.clone()),
-        });
+        let held = jsg::Rc::new(lock, TracedBox);
+        let parent = jsg::Rc::new(
+            lock,
+            HoldsUnion {
+                held: TracedBoxOrNumber::Box(held.clone(lock)),
+            },
+        );
         // Give the inner box a wrapper too, so that only tracing keeps it alive.
-        let _wrapper = held.clone().to_js(lock)?;
-        let wrapped = parent.clone().to_js(lock)?;
+        let _wrapper = held.clone(lock).to_js(lock)?;
+        let wrapped = parent.clone(lock).to_js(lock)?;
         ctx.set_global(lock, "parent", wrapped);
         std::mem::drop(held);
         std::mem::drop(parent);
@@ -693,11 +719,13 @@ fn union_field_traces_its_resource_variant() {
     });
 }
 
+/// A union of plain data holds no GC references. (That one with a variant that does isn't
+/// either is checked by the `gc-reference-in-std-cell-is-not-traced` compile test.)
 #[test]
-fn union_holds_gc_references_if_a_variant_does() {
-    use jsg::Traced;
-    assert!(TracedBoxOrNumber::holds_gc_references());
-    assert!(!StringOrNumber::holds_gc_references());
+fn union_of_plain_data_holds_no_gc_references() {
+    fn holds_no_gc_references<T: jsg::HoldsNoGcReferences>() {}
+    holds_no_gc_references::<StringOrNumber>();
+    holds_no_gc_references::<std::cell::RefCell<StringOrNumber>>();
 }
 
 #[test]

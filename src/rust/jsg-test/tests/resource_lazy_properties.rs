@@ -6,7 +6,7 @@
 
 use std::cell::Cell;
 
-use jsg::Member;
+use jsg::MemberRegistry;
 use jsg::PropertyPlacement;
 use jsg::Resource;
 use jsg::feature_flags::compatibility_flags;
@@ -51,52 +51,63 @@ impl Lazy {
     }
 }
 
-/// Runs `code` with a fresh `Lazy` as the global `l`, and returns its result and the resource.
-fn eval_lazy<T>(code: &str) -> (T, jsg::Rc<Lazy>)
+/// How often each lazy getter of a `Lazy` ran.
+struct Calls {
+    list: u32,
+    label: u32,
+}
+
+/// Runs `code` with a fresh `Lazy` as the global `l`, and returns its result and how often the
+/// getters ran.
+fn eval_lazy<T>(code: &str) -> (T, Calls)
 where
     T: for<'a> jsg::FromJS<'a, ResultType = T> + Default,
 {
     let mut out = T::default();
-    let lazy = jsg::Rc::new(Lazy::new());
-    let resource = lazy.clone();
+    let mut calls = None;
     Harness::new().run_in_context(|lock, ctx| {
-        ctx.set_global(lock, "l", lazy);
+        let lazy = jsg::Rc::new(lock, Lazy::new());
+        ctx.set_global(lock, "l", lazy.clone(lock));
         out = ctx.eval(lock, code).unwrap();
+        let lazy = lazy.get(lock);
+        calls = Some(Calls {
+            list: lazy.list_calls.get(),
+            label: lazy.label_calls.get(),
+        });
         Ok(())
     });
-    (out, resource)
+    (out, calls.expect("counted in the context"))
 }
 
 #[test]
 fn lazy_getter_runs_once_and_caches_its_result() {
-    let (same, lazy) = eval_lazy::<bool>("l.list === l.list && l.list.join() === 'a,b'");
+    let (same, calls) = eval_lazy::<bool>("l.list === l.list && l.list.join() === 'a,b'");
     assert!(same, "every read must return the value of the first one");
-    assert_eq!(lazy.list_calls.get(), 1);
+    assert_eq!(calls.list, 1);
 }
 
 #[test]
 fn lazy_getter_does_not_run_until_first_access() {
-    let (keys, lazy) = eval_lazy::<String>("Object.keys(l).join()");
+    let (keys, calls) = eval_lazy::<String>("Object.keys(l).join()");
     // Listing the keys does not read the values.
     assert_eq!(keys, "label,list");
-    assert_eq!(lazy.list_calls.get(), 0);
-    assert_eq!(lazy.label_calls.get(), 0);
+    assert_eq!(calls.list, 0);
+    assert_eq!(calls.label, 0);
 }
 
 #[test]
 fn lazy_getters_run_per_instance() {
-    let lazy = jsg::Rc::new(Lazy::new());
-    let other = jsg::Rc::new(Lazy::new());
-    let (first, second) = (lazy.clone(), other.clone());
     Harness::new().run_in_context(|lock, ctx| {
-        ctx.set_global(lock, "a", lazy);
-        ctx.set_global(lock, "b", other);
+        let lazy = jsg::Rc::new(lock, Lazy::new());
+        let other = jsg::Rc::new(lock, Lazy::new());
+        ctx.set_global(lock, "a", lazy.clone(lock));
+        ctx.set_global(lock, "b", other.clone(lock));
         let distinct: bool = ctx.eval(lock, "a.list !== b.list").unwrap();
         assert!(distinct);
+        assert_eq!(lazy.get(lock).list_calls.get(), 1);
+        assert_eq!(other.get(lock).list_calls.get(), 1);
         Ok(())
     });
-    assert_eq!(first.list_calls.get(), 1);
-    assert_eq!(second.list_calls.get(), 1);
 }
 
 #[test]
@@ -127,16 +138,16 @@ fn lazy_property_is_own_and_not_on_prototype() {
 
 #[test]
 fn writable_lazy_property_takes_assignments_without_running_the_getter() {
-    let (value, lazy) = eval_lazy::<String>("'use strict'; l.list = 'mine'; l.list");
+    let (value, calls) = eval_lazy::<String>("'use strict'; l.list = 'mine'; l.list");
     assert_eq!(value, "mine");
-    assert_eq!(lazy.list_calls.get(), 0);
+    assert_eq!(calls.list, 0);
 }
 
 #[test]
 fn writable_lazy_property_takes_assignments_after_first_read() {
-    let (value, lazy) = eval_lazy::<String>("'use strict'; l.list; l.list = 'mine'; l.list");
+    let (value, calls) = eval_lazy::<String>("'use strict'; l.list; l.list = 'mine'; l.list");
     assert_eq!(value, "mine");
-    assert_eq!(lazy.list_calls.get(), 1);
+    assert_eq!(calls.list, 1);
 }
 
 #[test]
@@ -152,11 +163,10 @@ fn readonly_lazy_property_rejects_assignment() {
 
 #[test]
 fn lazy_getter_error_is_thrown_and_not_cached() {
-    let lazy = jsg::Rc::new(Lazy::new());
-    lazy.fail.set(true);
-    let resource = lazy.clone();
     Harness::new().run_in_context(|lock, ctx| {
-        ctx.set_global(lock, "l", lazy.clone());
+        let lazy = jsg::Rc::new(lock, Lazy::new());
+        lazy.get(lock).fail.set(true);
+        ctx.set_global(lock, "l", lazy.clone(lock));
         let thrown: String = ctx
             .eval(
                 lock,
@@ -165,14 +175,14 @@ fn lazy_getter_error_is_thrown_and_not_cached() {
             .unwrap();
         assert_eq!(thrown, "RangeError: no label");
         // A failed read leaves the property lazy, so the next read runs the getter again.
-        lazy.fail.set(false);
+        lazy.get(lock).fail.set(false);
         let label: String = ctx.eval(lock, "l.label").unwrap();
         assert_eq!(label, "lazy");
         let cached: String = ctx.eval(lock, "l.label").unwrap();
         assert_eq!(cached, "lazy");
+        assert_eq!(lazy.get(lock).label_calls.get(), 2);
         Ok(())
     });
-    assert_eq!(resource.label_calls.get(), 2);
 }
 
 #[jsg_resource]
@@ -199,7 +209,8 @@ impl Mixed {
 #[test]
 fn lazy_and_native_instance_properties_enumerate_in_reverse_registration_order() {
     Harness::new().run_in_context(|lock, ctx| {
-        ctx.set_global(lock, "m", jsg::Rc::new(Mixed {}));
+        let m = jsg::Rc::new(lock, Mixed {});
+        ctx.set_global(lock, "m", m);
         let keys: String = ctx.eval(lock, "Object.keys(m).join()").unwrap();
         assert_eq!(keys, "tags,kind,id");
         Ok(())
@@ -225,28 +236,32 @@ impl Placed {
 }
 
 impl Resource for Placed {
-    fn members(flags: compatibility_flags::Reader<'_>) -> Vec<Member> {
+    fn members(registry: &mut impl MemberRegistry, flags: compatibility_flags::Reader<'_>) {
         let placement = if flags.get_jsg_property_on_prototype_template() {
             PropertyPlacement::Prototype
         } else {
             PropertyPlacement::LazyInstance
         };
-        vec![Self::get_value_member(placement)]
+        registry.add(Self::get_value_member(placement));
     }
 }
 
 fn eval_placed(harness: &Harness, code: &str) -> (String, u32) {
-    let placed = jsg::Rc::new(Placed {
-        calls: Cell::new(0),
-    });
-    let resource = placed.clone();
     let mut out = String::new();
+    let mut calls = 0;
     harness.run_in_context(|lock, ctx| {
-        ctx.set_global(lock, "p", placed);
+        let placed = jsg::Rc::new(
+            lock,
+            Placed {
+                calls: Cell::new(0),
+            },
+        );
+        ctx.set_global(lock, "p", placed.clone(lock));
         out = ctx.eval(lock, code).unwrap();
+        calls = placed.get(lock).calls.get();
         Ok(())
     });
-    (out, resource.calls.get())
+    (out, calls)
 }
 
 #[test]
@@ -284,8 +299,8 @@ impl Settable {
 }
 
 impl Resource for Settable {
-    fn members(_flags: compatibility_flags::Reader<'_>) -> Vec<Member> {
-        vec![Self::get_value_member(PropertyPlacement::LazyInstance)]
+    fn members(registry: &mut impl MemberRegistry, _flags: compatibility_flags::Reader<'_>) {
+        registry.add(Self::get_value_member(PropertyPlacement::LazyInstance));
     }
 }
 

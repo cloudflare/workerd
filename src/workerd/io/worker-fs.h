@@ -494,11 +494,17 @@ class Directory: public kj::Refcounted {
 // virtual file system and a target path. The target node may or may not
 // exist, can be deleted and recreated at any time and the symlink will
 // remain valid.
+//
+// The target path is always absolute: a relative target is resolved against
+// the directory the link was created in. The target as written, when there
+// is one, is kept separately for readlink. Links created from a URL, and
+// cp copies of relative links, have none.
 class SymbolicLink final: public kj::Refcounted {
  public:
-  SymbolicLink(kj::Rc<Directory> root, kj::Path targetPath)
+  SymbolicLink(kj::Rc<Directory> root, kj::Path targetPath, kj::Maybe<kj::String> rawTarget)
       : root(kj::mv(root)),
-        targetPath(kj::mv(targetPath)) {}
+        targetPath(kj::mv(targetPath)),
+        rawTarget(kj::mv(rawTarget)) {}
   KJ_DISALLOW_COPY_AND_MOVE(SymbolicLink);
 
   // Gets the stat for the symbolic link itself.
@@ -515,6 +521,9 @@ class SymbolicLink final: public kj::Refcounted {
 
   jsg::Url getTargetUrl() const KJ_WARN_UNUSED_RESULT;
 
+  // Returns the target as written, or the target path if none was kept.
+  kj::String getRawTarget() const KJ_WARN_UNUSED_RESULT;
+
   // Returns a UUID that uniquely identifies this fs node. The value stable across
   // multiple calls to getUniqueId() on the same node, but is not guaranteed to
   // be stable across worker restarts. This is primarily useful for implementing
@@ -529,6 +538,7 @@ class SymbolicLink final: public kj::Refcounted {
  private:
   kj::Rc<Directory> root;
   kj::Path targetPath;
+  kj::Maybe<kj::String> rawTarget;
   mutable kj::Maybe<kj::String> maybeUniqueId;
   mutable kj::Maybe<jsg::ExternalMemoryAdjustment> maybeMemoryAdjustment;
 };
@@ -536,6 +546,19 @@ class SymbolicLink final: public kj::Refcounted {
 using FsNode = kj::OneOf<kj::Rc<File>, kj::Rc<Directory>, kj::Rc<SymbolicLink>>;
 using FsNodeWithError = kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>, kj::Rc<SymbolicLink>>;
 class FsMap;
+
+// The virtual file system stores file names as written, not percent-encoded. These convert
+// a file: URL (or one segment of its pathname) to that form by percent-decoding each segment.
+// fileUrlToPath() and decodeFileName() return kj::none when a segment decodes to something no
+// file name can be: one containing '/' or NUL, or "." or "..".
+kj::Maybe<kj::Path> fileUrlToPath(const jsg::Url& url) KJ_WARN_UNUSED_RESULT;
+kj::Maybe<kj::String> decodeFileName(kj::ArrayPtr<const char> name) KJ_WARN_UNUSED_RESULT;
+
+// The decoded pathname of a file: URL, for error messages.
+kj::String fileUrlToPathString(const jsg::Url& url) KJ_WARN_UNUSED_RESULT;
+
+// A relative URL that resolves, against a directory URL, to the entry with this exact name.
+kj::String encodeFileName(kj::StringPtr name) KJ_WARN_UNUSED_RESULT;
 
 // The virtual file system interface. This is the main entry point for accessing the vfs.
 // It is important to always destroy the VirtualFileSystem instance under the isolate lock.
@@ -592,8 +615,9 @@ class VirtualFileSystem {
 
   // Creates a new symbolic link to the given target path. The target path
   // does not need to exist.
-  kj::Rc<SymbolicLink> newSymbolicLink(
-      jsg::Lock& js, const jsg::Url& url) const KJ_WARN_UNUSED_RESULT;
+  kj::Rc<SymbolicLink> newSymbolicLink(jsg::Lock& js,
+      const jsg::Url& url,
+      kj::Maybe<kj::String> rawTarget = kj::none) const KJ_WARN_UNUSED_RESULT;
 
   // Return the configured root paths for the bundle, temp, and dev directories.
   virtual const jsg::Url& getBundleRoot() const KJ_WARN_UNUSED_RESULT = 0;
@@ -737,8 +761,7 @@ class FsMap final {
     return maybe##name##Root.orDefault(kDefault##name##Path);                                      \
   }                                                                                                \
   const kj::Path get##name##Path() const {                                                         \
-    auto path = kj::str(get##name##Root().getPathname().slice(1));                                 \
-    return kj::Path::parse(path);                                                                  \
+    return KJ_ASSERT_NONNULL(fileUrlToPath(get##name##Root()));                                    \
   }                                                                                                \
   void set##name##Root(jsg::Url url) {                                                             \
     KJ_REQUIRE(url.getProtocol() == "file:"_kj, "url must be a file URL");                         \

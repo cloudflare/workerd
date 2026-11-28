@@ -21,8 +21,6 @@
 //!    makes the references traced.
 //! 4. Move to a fresh context (global is gone) → GC must collect parent and all children.
 
-use std::cell::Cell;
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -44,14 +42,19 @@ static LEAF_DROPS: AtomicUsize = AtomicUsize::new(0);
 struct Leaf {
     pub value: u32,
     /// The wrapper of the leaf's parent, which makes a cycle through the parent's field.
-    owner: RefCell<Option<jsg::v8::TracedGlobal<jsg::v8::Value>>>,
+    owner: jsg::RefCell<Option<jsg::v8::TracedGlobal<jsg::v8::Value>>>,
+    drops: crate::DropCounter,
 }
 
-fn leaf(value: u32) -> jsg::Rc<Leaf> {
-    jsg::Rc::new(Leaf {
-        value,
-        owner: RefCell::new(None),
-    })
+fn leaf(lock: &mut jsg::Lock<'_>, value: u32) -> jsg::Rc<Leaf> {
+    jsg::Rc::new(
+        lock,
+        Leaf {
+            drops: crate::DropCounter(&LEAF_DROPS),
+            value,
+            owner: jsg::RefCell::new(None),
+        },
+    )
 }
 
 /// Has each of `leaves` keep `owner`, the wrapper of their parent.
@@ -62,13 +65,7 @@ fn keep_owner<'a>(
 ) {
     for leaf in leaves {
         let owner = jsg::v8::TracedGlobal::new(lock, owner);
-        *leaf.owner.borrow_mut() = Some(owner);
-    }
-}
-
-impl Drop for Leaf {
-    fn drop(&mut self) {
-        LEAF_DROPS.fetch_add(1, Ordering::SeqCst);
+        *leaf.get(lock).owner.borrow_mut(lock) = Some(owner);
     }
 }
 
@@ -89,12 +86,7 @@ static VEC_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct VecParent {
     pub children: Vec<jsg::Rc<Leaf>>,
-}
-
-impl Drop for VecParent {
-    fn drop(&mut self) {
-        VEC_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -108,14 +100,18 @@ fn vec_rc_children_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let c1 = leaf(1);
-        let c2 = leaf(2);
-        let c3 = leaf(3);
+        let c1 = leaf(lock, 1);
+        let c2 = leaf(lock, 2);
+        let c3 = leaf(lock, 3);
 
-        let parent = jsg::Rc::new(VecParent {
-            children: vec![c1.clone(), c2.clone(), c3.clone()],
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            VecParent {
+                drops: crate::DropCounter(&VEC_PARENT_DROPS),
+                children: vec![c1.clone(lock), c2.clone(lock), c3.clone(lock)],
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&c1, &c2, &c3]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -148,8 +144,14 @@ fn vec_rc_empty_does_not_crash_during_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let parent = jsg::Rc::new(VecParent { children: vec![] });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            VecParent {
+                drops: crate::DropCounter(&VEC_PARENT_DROPS),
+                children: vec![],
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         ctx.set_global(lock, "parent", wrapped);
         std::mem::drop(parent);
 
@@ -174,12 +176,7 @@ static HASHMAP_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct HashMapParent {
     pub children: HashMap<String, jsg::Rc<Leaf>>,
-}
-
-impl Drop for HashMapParent {
-    fn drop(&mut self) {
-        HASHMAP_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -193,15 +190,21 @@ fn hashmap_rc_values_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let a = leaf(10);
-        let b = leaf(20);
+        let a = leaf(lock, 10);
+        let b = leaf(lock, 20);
 
         let mut map = HashMap::new();
-        map.insert("a".to_owned(), a.clone());
-        map.insert("b".to_owned(), b.clone());
+        map.insert("a".to_owned(), a.clone(lock));
+        map.insert("b".to_owned(), b.clone(lock));
 
-        let parent = jsg::Rc::new(HashMapParent { children: map });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            HashMapParent {
+                drops: crate::DropCounter(&HASHMAP_PARENT_DROPS),
+                children: map,
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&a, &b]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -230,10 +233,14 @@ fn hashmap_rc_empty_does_not_crash_during_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let parent = jsg::Rc::new(HashMapParent {
-            children: HashMap::new(),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            HashMapParent {
+                drops: crate::DropCounter(&HASHMAP_PARENT_DROPS),
+                children: HashMap::new(),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         ctx.set_global(lock, "parent", wrapped);
         std::mem::drop(parent);
 
@@ -258,12 +265,7 @@ static BTREEMAP_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct BTreeMapParent {
     pub children: BTreeMap<String, jsg::Rc<Leaf>>,
-}
-
-impl Drop for BTreeMapParent {
-    fn drop(&mut self) {
-        BTREEMAP_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -277,15 +279,21 @@ fn btreemap_rc_values_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let x = leaf(100);
-        let y = leaf(200);
+        let x = leaf(lock, 100);
+        let y = leaf(lock, 200);
 
         let mut map = BTreeMap::new();
-        map.insert("x".to_owned(), x.clone());
-        map.insert("y".to_owned(), y.clone());
+        map.insert("x".to_owned(), x.clone(lock));
+        map.insert("y".to_owned(), y.clone(lock));
 
-        let parent = jsg::Rc::new(BTreeMapParent { children: map });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            BTreeMapParent {
+                drops: crate::DropCounter(&BTREEMAP_PARENT_DROPS),
+                children: map,
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&x, &y]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -314,10 +322,14 @@ fn btreemap_rc_empty_does_not_crash_during_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let parent = jsg::Rc::new(BTreeMapParent {
-            children: BTreeMap::new(),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            BTreeMapParent {
+                drops: crate::DropCounter(&BTREEMAP_PARENT_DROPS),
+                children: BTreeMap::new(),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         ctx.set_global(lock, "parent", wrapped);
         std::mem::drop(parent);
 
@@ -343,12 +355,7 @@ static HASHSET_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct HashSetParent {
     pub children: HashSet<jsg::Rc<Leaf>>,
-}
-
-impl Drop for HashSetParent {
-    fn drop(&mut self) {
-        HASHSET_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -368,15 +375,21 @@ fn hashset_rc_elements_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let p = leaf(1);
-        let q = leaf(2);
+        let p = leaf(lock, 1);
+        let q = leaf(lock, 2);
 
         let mut set = HashSet::new();
-        set.insert(p.clone());
-        set.insert(q.clone());
+        set.insert(p.clone(lock));
+        set.insert(q.clone(lock));
 
-        let parent = jsg::Rc::new(HashSetParent { children: set });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            HashSetParent {
+                drops: crate::DropCounter(&HASHSET_PARENT_DROPS),
+                children: set,
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&p, &q]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -405,10 +418,14 @@ fn hashset_rc_empty_does_not_crash_during_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let parent = jsg::Rc::new(HashSetParent {
-            children: HashSet::new(),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            HashSetParent {
+                drops: crate::DropCounter(&HASHSET_PARENT_DROPS),
+                children: HashSet::new(),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         ctx.set_global(lock, "parent", wrapped);
         std::mem::drop(parent);
 
@@ -433,12 +450,7 @@ static BTREESET_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct BTreeSetParent {
     pub children: BTreeSet<jsg::Rc<Leaf>>,
-}
-
-impl Drop for BTreeSetParent {
-    fn drop(&mut self) {
-        BTREESET_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -457,15 +469,21 @@ fn btreeset_rc_elements_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let r = leaf(7);
-        let s = leaf(8);
+        let r = leaf(lock, 7);
+        let s = leaf(lock, 8);
 
         let mut set = BTreeSet::new();
-        set.insert(r.clone());
-        set.insert(s.clone());
+        set.insert(r.clone(lock));
+        set.insert(s.clone(lock));
 
-        let parent = jsg::Rc::new(BTreeSetParent { children: set });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            BTreeSetParent {
+                drops: crate::DropCounter(&BTREESET_PARENT_DROPS),
+                children: set,
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&r, &s]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -494,10 +512,14 @@ fn btreeset_rc_empty_does_not_crash_during_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let parent = jsg::Rc::new(BTreeSetParent {
-            children: BTreeSet::new(),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            BTreeSetParent {
+                drops: crate::DropCounter(&BTREESET_PARENT_DROPS),
+                children: BTreeSet::new(),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         ctx.set_global(lock, "parent", wrapped);
         std::mem::drop(parent);
 
@@ -522,12 +544,7 @@ static DICT_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct DictParent {
     pub children: jsg::Dict<jsg::Rc<Leaf>>,
-}
-
-impl Drop for DictParent {
-    fn drop(&mut self) {
-        DICT_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -541,16 +558,20 @@ fn dict_rc_values_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let a = leaf(1);
-        let b = leaf(2);
+        let a = leaf(lock, 1);
+        let b = leaf(lock, 2);
 
-        let parent = jsg::Rc::new(DictParent {
-            children: jsg::Dict::from(vec![
-                ("a".to_owned(), a.clone()),
-                ("b".to_owned(), b.clone()),
-            ]),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            DictParent {
+                drops: crate::DropCounter(&DICT_PARENT_DROPS),
+                children: jsg::Dict::from(vec![
+                    ("a".to_owned(), a.clone(lock)),
+                    ("b".to_owned(), b.clone(lock)),
+                ]),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&a, &b]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -573,20 +594,15 @@ fn dict_rc_values_kept_alive_through_gc() {
 }
 
 // =============================================================================
-// Cell<Vec<jsg::Rc<T>>>
+// jsg::Cell<Vec<jsg::Rc<T>>>
 // =============================================================================
 
 static CELL_VEC_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 
 #[jsg_resource]
 struct CellVecParent {
-    pub children: Cell<Vec<jsg::Rc<Leaf>>>,
-}
-
-impl Drop for CellVecParent {
-    fn drop(&mut self) {
-        CELL_VEC_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    pub children: jsg::Cell<Vec<jsg::Rc<Leaf>>>,
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -600,13 +616,17 @@ fn cell_vec_rc_children_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let c1 = leaf(11);
-        let c2 = leaf(22);
+        let c1 = leaf(lock, 11);
+        let c2 = leaf(lock, 22);
 
-        let parent = jsg::Rc::new(CellVecParent {
-            children: Cell::new(vec![c1.clone(), c2.clone()]),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            CellVecParent {
+                drops: crate::DropCounter(&CELL_VEC_PARENT_DROPS),
+                children: jsg::Cell::new(vec![c1.clone(lock), c2.clone(lock)]),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&c1, &c2]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -635,10 +655,14 @@ fn cell_vec_rc_empty_does_not_crash_during_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let parent = jsg::Rc::new(CellVecParent {
-            children: Cell::new(vec![]),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            CellVecParent {
+                drops: crate::DropCounter(&CELL_VEC_PARENT_DROPS),
+                children: jsg::Cell::new(vec![]),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         ctx.set_global(lock, "parent", wrapped);
         std::mem::drop(parent);
 
@@ -655,20 +679,15 @@ fn cell_vec_rc_empty_does_not_crash_during_gc() {
 }
 
 // =============================================================================
-// Cell<HashMap<K, jsg::Rc<T>>>
+// jsg::Cell<HashMap<K, jsg::Rc<T>>>
 // =============================================================================
 
 static CELL_MAP_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 
 #[jsg_resource]
 struct CellHashMapParent {
-    pub children: Cell<HashMap<String, jsg::Rc<Leaf>>>,
-}
-
-impl Drop for CellHashMapParent {
-    fn drop(&mut self) {
-        CELL_MAP_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    pub children: jsg::Cell<HashMap<String, jsg::Rc<Leaf>>>,
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -682,15 +701,19 @@ fn cell_hashmap_rc_values_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let m = leaf(99);
+        let m = leaf(lock, 99);
 
         let mut map = HashMap::new();
-        map.insert("m".to_owned(), m.clone());
+        map.insert("m".to_owned(), m.clone(lock));
 
-        let parent = jsg::Rc::new(CellHashMapParent {
-            children: Cell::new(map),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            CellHashMapParent {
+                drops: crate::DropCounter(&CELL_MAP_PARENT_DROPS),
+                children: jsg::Cell::new(map),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&m]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -722,12 +745,7 @@ struct MixedParent {
     pub singles: Vec<jsg::Rc<Leaf>>,
     pub named: HashMap<String, jsg::Rc<Leaf>>,
     pub direct: jsg::Rc<Leaf>,
-}
-
-impl Drop for MixedParent {
-    fn drop(&mut self) {
-        MIXED_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -741,19 +759,23 @@ fn mixed_collection_fields_all_traced() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let vec_child = leaf(1);
-        let map_child = leaf(2);
-        let direct_child = leaf(3);
+        let vec_child = leaf(lock, 1);
+        let map_child = leaf(lock, 2);
+        let direct_child = leaf(lock, 3);
 
         let mut named = HashMap::new();
-        named.insert("key".to_owned(), map_child.clone());
+        named.insert("key".to_owned(), map_child.clone(lock));
 
-        let parent = jsg::Rc::new(MixedParent {
-            singles: vec![vec_child.clone()],
-            named,
-            direct: direct_child.clone(),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            MixedParent {
+                drops: crate::DropCounter(&MIXED_PARENT_DROPS),
+                singles: vec![vec_child.clone(lock)],
+                named,
+                direct: direct_child.clone(lock),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&vec_child, &map_child, &direct_child]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -790,14 +812,18 @@ fn vec_rc_child_kept_alive_by_parent_after_rust_ref_dropped() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, _ctx| {
-        let child = leaf(42);
+        let child = leaf(lock, 42);
 
-        let parent = jsg::Rc::new(VecParent {
-            children: vec![child.clone()],
-        });
+        let parent = jsg::Rc::new(
+            lock,
+            VecParent {
+                drops: crate::DropCounter(&VEC_PARENT_DROPS),
+                children: vec![child.clone(lock)],
+            },
+        );
 
         // Wrap parent so it gets a JS object.
-        let wrapped = parent.clone().to_js(lock)?;
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&child]);
 
         // Drop the child Rust ref — vec inside parent is the only holder.
@@ -830,12 +856,7 @@ static INT_KEY_MAP_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource]
 struct IntKeyMapParent {
     pub children: HashMap<u32, jsg::Rc<Leaf>>,
-}
-
-impl Drop for IntKeyMapParent {
-    fn drop(&mut self) {
-        INT_KEY_MAP_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -849,14 +870,20 @@ fn hashmap_integer_key_rc_values_traced() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let v = leaf(55);
+        let v = leaf(lock, 55);
 
         let mut map = HashMap::new();
-        map.insert(0u32, v.clone());
-        map.insert(1u32, v.clone()); // same child twice
+        map.insert(0u32, v.clone(lock));
+        map.insert(1u32, v.clone(lock)); // same child twice
 
-        let parent = jsg::Rc::new(IntKeyMapParent { children: map });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            IntKeyMapParent {
+                drops: crate::DropCounter(&INT_KEY_MAP_PARENT_DROPS),
+                children: map,
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&v]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -905,12 +932,7 @@ impl jsg::Traced for PrivateData {
 #[jsg_resource]
 struct TraceDelegationParent {
     pub data: PrivateData,
-}
-
-impl Drop for TraceDelegationParent {
-    fn drop(&mut self) {
-        TRACE_DELEGATION_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -925,14 +947,18 @@ fn trace_delegation_child_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let child = leaf(77);
+        let child = leaf(lock, 77);
 
-        let parent = jsg::Rc::new(TraceDelegationParent {
-            data: PrivateData {
-                child: child.clone(),
+        let parent = jsg::Rc::new(
+            lock,
+            TraceDelegationParent {
+                drops: crate::DropCounter(&TRACE_DELEGATION_PARENT_DROPS),
+                data: PrivateData {
+                    child: child.clone(lock),
+                },
             },
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&child]);
         ctx.set_global(lock, "parent", wrapped);
 
@@ -965,12 +991,8 @@ static CUSTOM_TRACE_PARENT_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[jsg_resource(custom_trace)]
 struct CustomTraceParent {
     pub child: jsg::Rc<Leaf>,
-}
-
-impl Drop for CustomTraceParent {
-    fn drop(&mut self) {
-        CUSTOM_TRACE_PARENT_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    #[expect(dead_code, reason = "counts the parent's drops when it is dropped")]
+    drops: crate::DropCounter,
 }
 
 // User-supplied Traced impl — not generated by the macro because of custom_trace.
@@ -992,12 +1014,16 @@ fn custom_trace_child_kept_alive_through_gc() {
 
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let child = leaf(88);
+        let child = leaf(lock, 88);
 
-        let parent = jsg::Rc::new(CustomTraceParent {
-            child: child.clone(),
-        });
-        let wrapped = parent.clone().to_js(lock)?;
+        let parent = jsg::Rc::new(
+            lock,
+            CustomTraceParent {
+                drops: crate::DropCounter(&CUSTOM_TRACE_PARENT_DROPS),
+                child: child.clone(lock),
+            },
+        );
+        let wrapped = parent.clone(lock).to_js(lock)?;
         keep_owner(lock, wrapped, [&child]);
         ctx.set_global(lock, "parent", wrapped);
 

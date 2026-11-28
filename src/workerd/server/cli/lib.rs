@@ -3,17 +3,30 @@
 //! `main()` finds the executable (a config compiled in by `workerd compile` selects a different
 //! command line), parses the command line, produces the encoded config (C++ compiles schema
 //! files), and hands the command to the server crate (`workerd_server::entry`), whose C++
-//! driver (bootstrap.c++) sets up the process and runs the Rust server. [`process::Process`]
-//! is the `--watch` half: the files to watch, and the reload.
+//! driver (bootstrap.c++) sets up the process and runs the Rust server. In cluster mode `serve`
+//! first joins a config without a cluster to one with `--cluster-addr` and adds the deployments in
+//! the cluster's bucket to the config ([`deployments`]), and `deploy` publishes one ([`deploy`]).
+//! `repl` evaluates JavaScript typed at a console ([`repl`]).
+//! [`process::Process`] is the `--watch` half: the files to watch, and the reload.
 
-// Two modules allow `unsafe`: bridge.rs, whose `cxx::bridge` macro expands to FFI declarations,
-// and socket_fd.rs, where a descriptor number from the command line becomes an owned descriptor.
-// Everything else is safe code over std, socket2 and the bridge.
+// Six modules allow `unsafe`: bridge.rs and repl/bridge.rs, whose `cxx::bridge` macros expand
+// to FFI declarations; socket_fd.rs, where a descriptor number from the command line becomes an
+// owned descriptor; rseq.rs, which reads a glibc symbol and edits the environment before any
+// thread starts; repl/terminal.rs, which puts the terminal in raw mode; and repl/interrupt.rs,
+// which takes SIGINT. Everything else is safe code over std, socket2 and the bridges.
 
 mod args;
 mod bridge;
 mod config;
+mod deploy;
+mod deployments;
+mod help;
 mod process;
+mod repl;
+#[cfg(target_os = "linux")]
+mod rseq;
+#[cfg(target_os = "linux")]
+pub use rseq::reexec_without_glibc_rseq;
 mod socket_fd;
 mod watch;
 mod wrangler;
@@ -26,13 +39,15 @@ use std::sync::OnceLock;
 use clap::CommandFactory;
 use clap::FromArgMatches;
 use clap::error::ErrorKind;
-use workerd_server::bridge::ffi as server;
 use workerd_server::config::Overrides;
 use workerd_server::entry;
 use workerd_server::run::RunOptions;
 
 use crate::bridge::ffi;
+use crate::config::ClusterError;
+use crate::config::ClusterFlags;
 use crate::config::Config;
+use crate::config::Env;
 use crate::process::Executable;
 use crate::process::Process;
 use crate::socket_fd::InheritedSocket;
@@ -89,12 +104,21 @@ fn run_compiled(
 
     let args: T = parse(T::command());
     check_serve_or_test::<T>(&args.serve_or_test);
+    if args.serve_or_test.data_dir.is_some() {
+        usage_error::<T>(
+            "--data-dir: the config compiled into this executable fixed its directories when it \
+             was compiled. Pass --directory-path to move a disk service.",
+        );
+    }
     let config = Config::from_words(embedded_config).unwrap_or_else(|error| {
         usage_error::<T>(format!("the config compiled into this executable: {error}"))
     });
     let watcher = watcher::<T>(&args.serve_or_test, executable.as_ref());
     let (options, inherited_sockets) = serve_options::<T>(args.serve, &args.serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
+    let config = with_environment(config);
+    let (config, options) =
+        with_cluster::<T>(config, &args.serve_or_test, options, &process, false);
     entry::serve(
         args.global.verbose,
         config.into_words(),
@@ -120,7 +144,17 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
             let watcher = watcher::<T>(&serve_or_test, executable.as_ref());
             let (options, inherited_sockets) = serve_options::<T>(serve, &serve_or_test);
             let process = Process::new(executable, watcher, inherited_sockets);
-            let config = load_config::<T>(config, const_name.const_name, &process);
+            let config = load_config::<T>(
+                config,
+                const_name.const_name,
+                &process,
+                &options,
+                serve_or_test.data_dir.as_deref(),
+                serve_or_test.experimental,
+            );
+            let config = with_environment(config);
+            let (config, options) =
+                with_cluster::<T>(config, &serve_or_test, options, &process, true);
             entry::serve(
                 verbose,
                 config.into_words(),
@@ -150,13 +184,21 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
             check_serve_or_test::<T>(&serve_or_test);
             let watcher = watcher::<T>(&serve_or_test, executable.as_ref());
             let process = Process::new(executable, watcher, Vec::new());
-            let config = load_config::<T>(config, None, &process);
+            let options = run_options(&serve_or_test);
+            let config = load_config::<T>(
+                config,
+                None,
+                &process,
+                &options,
+                serve_or_test.data_dir.as_deref(),
+                serve_or_test.experimental,
+            );
             entry::test(
                 verbose,
                 config.into_words(),
                 (&serve_or_test).into(),
                 (&args::TestArgs::default()).into(),
-                run_options(&serve_or_test),
+                options,
                 patterns(args::TestFilter::default()),
                 watching(process),
             )
@@ -164,32 +206,110 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
         args::Command::Test {
             config,
             serve_or_test,
-            mut test,
-        } => {
-            check_serve_or_test::<T>(&serve_or_test);
-            let filter = test.filter.take().unwrap_or_default();
-            let watcher = watcher::<T>(&serve_or_test, executable.as_ref());
-            let process = Process::new(executable, watcher, Vec::new());
-            let config = load_config::<T>(config, filter.const_name.clone(), &process);
-            entry::test(
-                verbose,
-                config.into_words(),
-                (&serve_or_test).into(),
-                (&test).into(),
-                run_options(&serve_or_test),
-                patterns(filter),
-                watching(process),
-            )
-        }
+            test,
+        } => run_test(verbose, config, &serve_or_test, test, executable),
         args::Command::Bench {
             config,
             serve_or_test,
             bench,
         } => run_bench(verbose, config, &serve_or_test, bench, executable),
-        args::Command::MakePyodideBaselineSnapshot {
-            python_version,
-            output_directory,
-        } => run_baseline_snapshot(verbose, &python_version, output_directory, executable),
+        args::Command::Deploy {
+            project,
+            const_name,
+            deploy,
+        } => Ok(run_deploy(&project, const_name, &deploy, executable)),
+        args::Command::Repl { repl } => {
+            if !repl.experimental {
+                usage_error::<T>(
+                    "The repl command is experimental. Pass --experimental to use it.",
+                );
+            }
+            repl::run(verbose, repl)
+        }
+    }
+}
+
+/// `workerd deploy`: publishes the project as a deployment of the cluster whose bucket
+/// `--bucket` names; the exit status.
+fn run_deploy(
+    project: &str,
+    const_name: Option<String>,
+    args: &args::DeployArgs,
+    executable: Option<Executable>,
+) -> i32 {
+    type T = args::Main;
+
+    if !args.experimental {
+        usage_error::<T>("The deploy command is experimental. Pass --experimental to use it.");
+    }
+    let options = args
+        .bucket_options()
+        .unwrap_or_else(|e| usage_error::<T>(e));
+    let failed = |errors: Vec<String>| {
+        for error in errors {
+            eprintln!("deploy: {error}");
+        }
+        1
+    };
+    let process = Process::new(executable, None, Vec::new());
+    let (name, deployment) = match deploy::project(project, args.binary) {
+        Ok(deploy::Project::Wrangler(path)) => {
+            if let Some(name) = const_name {
+                usage_error::<T>(format!(
+                    "A wrangler config has no named constants. Remove the <const-name> argument \
+                     \"{name}\"."
+                ));
+            }
+            if !args.import_paths.is_empty() {
+                usage_error::<T>(
+                    "--import-path applies to Cap'n Proto configs, not wrangler configs.",
+                );
+            }
+            let path = path.to_string_lossy();
+            match wrangler::load_deployment(&path, args.name.as_deref(), &process) {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    let error = format!("{path}: {error}");
+                    return failed(error.lines().map(str::to_owned).collect());
+                }
+            }
+        }
+        Ok(deploy::Project::Capnp(config_file)) => {
+            let Some(name) = args.name.clone() else {
+                usage_error::<T>(format!(
+                    "{config_file} is a Cap'n Proto deployment. Pass --name to name it."
+                ));
+            };
+            let config = args::ConfigFileArgs {
+                import_paths: args.import_paths.clone(),
+                binary: args.binary,
+                config_file,
+            };
+            let config = load_config::<T>(
+                config,
+                const_name,
+                &process,
+                &RunOptions::default(),
+                None,
+                true,
+            );
+            (name, config)
+        }
+        Err(error) => usage_error::<T>(error),
+    };
+    let deployment = deployment.to_bytes();
+    if let Err(errors) = deploy::check(&name, &deployment) {
+        return failed(errors);
+    }
+    match deploy::publish(&args.bucket, &options, &name, &deployment) {
+        Ok(published) => {
+            println!(
+                "catalog revision {} selects deployment \"{name}\" version {}",
+                published.revision, published.version
+            );
+            0
+        }
+        Err(errors) => failed(errors),
     }
 }
 
@@ -216,13 +336,52 @@ fn run_compile(
         );
     }
     let process = Process::new(executable, None, Vec::new());
-    let config = load_config::<T>(config, const_name, &process);
+    // The binary checks `--experimental` when it runs (the server, for bundled modules).
+    let options = RunOptions::default();
+    let config = load_config::<T>(config, const_name, &process, &options, None, true);
     let written = if config_only {
         config.write_to_stdout()
     } else {
         process.write_compiled_binary(&config.into_words())
     };
     written.unwrap_or_else(|error| usage_error::<T>(format!("writing to stdout: {error}")));
+}
+
+/// `workerd test`: the tests of the config.
+fn run_test(
+    verbose: bool,
+    config: args::ConfigFileArgs,
+    serve_or_test: &args::ServeOrTestArgs,
+    mut test: args::TestArgs,
+    executable: Option<Executable>,
+) -> workerd_server::Result<i32> {
+    type T = args::Main;
+
+    check_serve_or_test::<T>(serve_or_test);
+    let filter = test.filter.take().unwrap_or_default();
+    let watcher = watcher::<T>(serve_or_test, executable.as_ref());
+    let process = Process::new(executable, watcher, Vec::new());
+    let options = RunOptions {
+        socket_addresses: args::override_map(std::mem::take(&mut test.socket_addr_overrides)),
+        ..run_options(serve_or_test)
+    };
+    let config = load_config::<T>(
+        config,
+        filter.const_name.clone(),
+        &process,
+        &options,
+        serve_or_test.data_dir.as_deref(),
+        serve_or_test.experimental,
+    );
+    entry::test(
+        verbose,
+        config.into_words(),
+        serve_or_test.into(),
+        (&test).into(),
+        options,
+        patterns(filter),
+        watching(process),
+    )
 }
 
 /// `workerd bench`: the benchmarks of the config.
@@ -239,40 +398,22 @@ fn run_bench(
     let filter = bench.filter.take().unwrap_or_default();
     let watcher = watcher::<T>(serve_or_test, executable.as_ref());
     let process = Process::new(executable, watcher, Vec::new());
-    let config = load_config::<T>(config, filter.test.const_name.clone(), &process);
+    let options = run_options(serve_or_test);
+    let config = load_config::<T>(
+        config,
+        filter.test.const_name.clone(),
+        &process,
+        &options,
+        serve_or_test.data_dir.as_deref(),
+        serve_or_test.experimental,
+    );
     entry::bench(
         verbose,
         config.into_words(),
         serve_or_test.into(),
         bench.options(filter.case_pattern),
-        run_options(serve_or_test),
+        options,
         patterns(filter.test),
-        watching(process),
-    )
-}
-
-/// Runs a synthesized Python worker's tests with a baseline snapshot saved to `output_directory`.
-fn run_baseline_snapshot(
-    verbose: bool,
-    python_version: &str,
-    output_directory: String,
-    executable: Option<Executable>,
-) -> workerd_server::Result<i32> {
-    let serve_or_test = args::ServeOrTestArgs::default();
-    let process = Process::new(executable, None, Vec::new());
-    entry::test(
-        verbose,
-        Config::python_baseline(python_version).into_words(),
-        server::ServeOrTestOptions {
-            experimental: true,
-            python_save_baseline_snapshot: true,
-            pyodide_bundle_disk_cache_dir: Some(".".to_owned()).into(),
-            pyodide_package_disk_cache_dir: Some(output_directory).into(),
-            ..(&serve_or_test).into()
-        },
-        (&args::TestArgs::default()).into(),
-        run_options(&serve_or_test),
-        patterns(args::TestFilter::default()),
         watching(process),
     )
 }
@@ -315,20 +456,31 @@ fn release_version() -> &'static str {
 }
 
 /// The config to run: a schema file compiled now (the compiler registers every file it reads with
-/// the process's watcher before reading it), or an encoded message read from a file or stdin.
-/// Exits with a usage error on a problem with the file itself. Parse errors in a schema file are
-/// printed; without `--watch` they end the process, with it the process waits for the files to
-/// change and reloads.
+/// the process's watcher before reading it), a wrangler config translated now for a run with
+/// `options`, or an encoded message read from a file or stdin. Exits with a usage error on a
+/// problem with the file itself. Parse errors in a schema file are printed; without `--watch` they
+/// end the process, with it the process waits for the files to change and reloads.
 fn load_config<T: CommandFactory>(
     config: args::ConfigFileArgs,
     const_name: Option<String>,
     process: &Process,
+    options: &RunOptions,
+    data_dir: Option<&str>,
+    experimental: bool,
 ) -> Config {
     let args::ConfigFileArgs {
         import_paths,
         binary,
         config_file,
     } = config;
+    let wrangler_path =
+        std::path::Path::new(&config_file).is_dir() || wrangler::is_wrangler_config(&config_file);
+    if data_dir.is_some() && (binary || !wrangler_path) {
+        usage_error::<T>(
+            "--data-dir: only a wrangler config keeps its state there. A Cap'n Proto config names \
+             its disk services' directories, or takes them from --directory-path.",
+        );
+    }
     for dir in &import_paths {
         if !std::path::Path::new(dir).is_dir() {
             usage_error::<T>(format!("--import-path={dir}: No such directory."));
@@ -351,15 +503,16 @@ fn load_config<T: CommandFactory>(
     if config_file == "-" {
         usage_error::<T>("-: Reading config from stdin is only allowed with --binary.");
     }
-    if wrangler::is_wrangler_config(&config_file) {
+    if let Some(path) =
+        wrangler::named_config(&config_file).unwrap_or_else(|error| usage_error::<T>(error))
+    {
         if let Some(name) = const_name {
             usage_error::<T>(format!("{name}: A wrangler config has no named constants."));
         }
-        if !std::path::Path::new(&config_file).is_file() {
-            usage_error::<T>(format!("{config_file}: No such file."));
-        }
-        return wrangler::load(&config_file, process)
-            .unwrap_or_else(|error| config_errors(&[format!("{config_file}: {error}")], process));
+        let path = path.to_string_lossy();
+        let data_dir = data_dir.map(std::path::Path::new);
+        return wrangler::load(&path, process, options, data_dir, experimental)
+            .unwrap_or_else(|error| config_errors(&[format!("{path}: {error}")], process));
     }
 
     let compiled = ffi::compile_config(
@@ -375,6 +528,88 @@ fn load_config<T: CommandFactory>(
     }
 
     config_errors(&compiled.errors, process)
+}
+
+/// Overrides settings in `config` with those the environment sets, for `serve` and a compiled
+/// binary only, so that `compile` never embeds the environment, and checks them. An
+/// unusable variable or setting ends the process, even under `--watch`, because the cause can lie
+/// outside the config files.
+fn with_environment(config: Config) -> Config {
+    config
+        .with_shutdown_delay_environment(|name: &str| std::env::var_os(name))
+        .unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        })
+}
+
+/// The value of the environment variable `name` for [`Config::with_cluster`]: `None` when it is
+/// unset or empty. One that is not UTF-8 ends the process, as an unusable
+/// `WORKERD_SHUTDOWN_DELAY_MS` does, rather than count as unset.
+fn cluster_var(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(value) => Some(value).filter(|value| !value.is_empty()),
+        Err(std::env::VarError::NotPresent) => None,
+        // The value is not shown: it may be the cluster key.
+        Err(std::env::VarError::NotUnicode(_)) => {
+            eprintln!("{name}: not UTF-8 text.");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Joins `config` to a cluster with `--cluster-addr` if it has none, `can_join` (not for a
+/// compiled config) and a writable disk service `do-storage`, takes its cluster key, bucket and
+/// stop timeout from the environment where it sets them ([`Config::with_cluster`]), then adds
+/// cluster deployments to `config` and records their service sources in `options`.
+///
+/// Only joining happens without `--experimental`, so that the server refuses the cluster as it
+/// refuses one in the config. A public cluster address or an error in `config` found during
+/// composition is a config error. A deployment that does not compose is skipped. A cluster key or
+/// bucket that is missing or whose environment variable is unusable, or a bucket that cannot be
+/// opened or read, ends the process, even under `--watch`, because the cause can lie outside the
+/// config files. See `deployments.rs`.
+fn with_cluster<T: CommandFactory>(
+    config: Config,
+    serve_or_test: &args::ServeOrTestArgs,
+    mut options: RunOptions,
+    process: &Process,
+    can_join: bool,
+) -> (Config, RunOptions) {
+    let flags = ClusterFlags {
+        address: options.cluster_address.as_deref(),
+        advertise: options.cluster_advertise.as_deref(),
+        can_join,
+    };
+    let environment = serve_or_test
+        .experimental
+        .then_some(&cluster_var as Env<'_>);
+    let config = match config.with_cluster(&flags, environment) {
+        Ok(config) => config,
+        Err(ClusterError::Usage(error)) => usage_error::<T>(error),
+        Err(ClusterError::Environment(error)) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
+    if !serve_or_test.experimental {
+        return (config, options);
+    }
+    let address = options.cluster_address.as_deref();
+    let advertise = options.cluster_advertise.as_deref();
+    match deployments::add(config, address, advertise) {
+        Ok((config, deployments)) => {
+            options.deployments = deployments;
+            (config, options)
+        }
+        Err(deployments::Failure::Config(errors)) => config_errors(&errors, process),
+        Err(deployments::Failure::Remote(errors)) => {
+            for error in errors {
+                eprintln!("{error}");
+            }
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Prints errors in the config. Without `--watch` they end the process; with it the process waits
@@ -421,26 +656,18 @@ fn watcher<T: CommandFactory>(
             );
         };
         Some(
-            Watcher::new(executable.path())
+            Watcher::with_executable(executable.path())
                 .unwrap_or_else(|error| usage_error::<T>(format!("--watch: {error}"))),
         )
     }
 }
 
-/// Rejects `--perfetto-trace` on builds without perfetto, and a `--pyodide-package-disk-cache-dir`
-/// that does not exist.
+/// Rejects `--perfetto-trace` on builds without perfetto.
 fn check_serve_or_test<T: CommandFactory>(serve_or_test: &args::ServeOrTestArgs) {
     if serve_or_test.perfetto_trace.is_some() && !ffi::perfetto_supported() {
         exit_with(&T::command().error(
             ErrorKind::UnknownArgument,
             "--perfetto-trace: perfetto tracing is not supported by this build",
-        ));
-    }
-    if let Some(dir) = &serve_or_test.pyodide_package_disk_cache_dir
-        && !std::path::Path::new(dir).is_dir()
-    {
-        usage_error::<T>(format!(
-            "--pyodide-package-disk-cache-dir={dir}: package disk cache dir must exist"
         ));
     }
 }

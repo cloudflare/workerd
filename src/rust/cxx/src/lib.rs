@@ -451,6 +451,7 @@ pub use crate::extern_type::kind;
 pub use crate::shared_ptr::SharedPtr;
 pub use crate::string::CxxString;
 pub use crate::unique_ptr::UniquePtr;
+pub use crate::unwind::panic_message;
 pub use crate::weak_ptr::WeakPtr;
 
 /// Synonym for `CxxString`.
@@ -476,6 +477,9 @@ pub mod private {
     pub use cxxbridge_macro::type_id;
 
     pub use crate::cxx_vector::VectorElement;
+    pub use crate::exception::kj_exception_from_raw;
+    pub use crate::exception::kj_exception_into_raw;
+    pub use crate::exception::repr::KjException as KjExceptionRepr;
     pub use crate::extern_type::verify_extern_kind;
     pub use crate::extern_type::verify_extern_type;
     pub use crate::function::FatFunction;
@@ -495,6 +499,7 @@ pub mod private {
     pub use crate::string::StackString;
     pub use crate::unique_ptr::UniquePtrTarget;
     pub use crate::unwind::catch_unwind;
+    pub use crate::unwind::panic_description;
     pub use crate::unwind::prevent_unwind;
     pub use crate::unwind::try_unwind;
     pub use crate::weak_ptr::WeakPtrTarget;

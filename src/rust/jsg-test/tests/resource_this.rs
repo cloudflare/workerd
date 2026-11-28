@@ -5,7 +5,6 @@
 //! Tests for `this: jsg::Rc<Self>` parameters, which give a method or accessor a `jsg::Rc` of
 //! the resource it was called on, in place of `&self`.
 
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -28,13 +27,8 @@ struct Task {
     label: RefCell<String>,
     /// The wrapper of the queue this task is in, which the task keeps as a resource keeps a
     /// callback it registered: through a `TracedGlobal`, so that GC can collect the cycle.
-    queue: Cell<Option<v8::TracedGlobal<v8::Value>>>,
-}
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        TASK_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
+    queue: jsg::Cell<Option<v8::TracedGlobal<v8::Value>>>,
+    drops: crate::DropCounter,
 }
 
 #[jsg_resource]
@@ -44,7 +38,8 @@ impl Task {
         Self {
             name,
             label: RefCell::new(String::new()),
-            queue: Cell::new(None),
+            queue: jsg::Cell::new(None),
+            drops: crate::DropCounter(&TASK_DROPS),
         }
     }
 
@@ -61,10 +56,10 @@ impl Task {
         this == other
     }
 
-    /// `this` dereferences to the resource.
+    /// `this` borrows the resource with the lock.
     #[jsg_method]
-    fn name(this: jsg::Rc<Self>) -> String {
-        this.name.clone()
+    fn name(this: jsg::Rc<Self>, lock: &mut jsg::Lock<'_>) -> String {
+        this.get(lock).name.clone()
     }
 
     /// `this` comes before the lock, as `&self` does.
@@ -73,7 +68,7 @@ impl Task {
         this: jsg::Rc<Self>,
         lock: &mut jsg::Lock<'s>,
     ) -> jsg::Result<v8::Local<'s, v8::Value>> {
-        this.name.as_str().to_js(lock)
+        this.get(lock).name.as_str().to_js(lock)
     }
 
     /// Drops its `jsg::Rc` while the JavaScript wrapper may be the only other owner.
@@ -86,37 +81,41 @@ impl Task {
     /// wrapper in return.
     #[jsg_method]
     fn schedule(this: jsg::Rc<Self>, lock: &mut jsg::Lock<'_>, queue: jsg::Rc<Queue>) {
-        this.queue.set(Some(
-            queue.clone().to_js(lock).unwrap().to_traced_global(lock),
+        this.get(lock).queue.set(Some(
+            queue
+                .clone(lock)
+                .to_js(lock)
+                .unwrap()
+                .to_traced_global(lock),
         ));
-        queue.tasks.borrow_mut().push(this);
+        queue.get(lock).tasks.borrow_mut(lock).push(this);
     }
 
     #[jsg_property]
-    fn get_label(this: jsg::Rc<Self>) -> String {
-        this.label.borrow().clone()
+    fn get_label(this: jsg::Rc<Self>, lock: &mut jsg::Lock<'_>) -> String {
+        this.get(lock).label.borrow().clone()
     }
 
     #[jsg_property]
-    fn set_label(this: jsg::Rc<Self>, label: String) {
-        *this.label.borrow_mut() = label;
+    fn set_label(this: jsg::Rc<Self>, lock: &mut jsg::Lock<'_>, label: String) {
+        *this.get(lock).label.borrow_mut() = label;
     }
 
     #[jsg_property(instance)]
-    fn get_own_name(this: jsg::Rc<Self>) -> String {
-        this.name.clone()
+    fn get_own_name(this: jsg::Rc<Self>, lock: &mut jsg::Lock<'_>) -> String {
+        this.get(lock).name.clone()
     }
 
     #[jsg_inspect_property]
-    fn debug_name(this: jsg::Rc<Self>) -> String {
-        format!("Task({})", this.name)
+    fn debug_name(this: jsg::Rc<Self>, lock: &mut jsg::Lock<'_>) -> String {
+        format!("Task({})", this.get(lock).name)
     }
 }
 
 /// A resource that holds `jsg::Rc`s of tasks, as a callback's data would.
 #[jsg_resource]
 struct Queue {
-    tasks: RefCell<Vec<jsg::Rc<Task>>>,
+    tasks: jsg::RefCell<Vec<jsg::Rc<Task>>>,
 }
 
 #[jsg_resource]
@@ -124,13 +123,13 @@ impl Queue {
     #[jsg_constructor]
     fn constructor() -> Self {
         Self {
-            tasks: RefCell::new(Vec::new()),
+            tasks: jsg::RefCell::new(Vec::new()),
         }
     }
 
     #[jsg_method]
-    fn clear(&self) {
-        self.tasks.borrow_mut().clear();
+    fn clear(&self, lock: &mut jsg::Lock<'_>) {
+        self.tasks.borrow_mut(lock).clear();
     }
 
     #[jsg_method]
@@ -305,17 +304,19 @@ fn cycle_through_this_and_a_traced_global_is_collected() {
     });
 }
 
-/// Asserts that `code` throws a `TypeError` about an illegal invocation.
+/// Asserts that `code` throws the `TypeError` that C++ JSG throws for an illegal invocation.
 fn assert_illegal_invocation(lock: &mut jsg::Lock<'_>, ctx: &crate::EvalContext<'_>, code: &str) {
     let err = ctx
         .eval::<String>(lock, code)
         .unwrap_err()
         .unwrap_jsg_err(lock);
     assert_eq!(err.name, ExceptionType::TypeError, "{code}");
-    assert!(
-        err.message.contains("Illegal invocation"),
-        "{code}: {}",
-        err.message
+    assert_eq!(
+        err.message,
+        "Illegal invocation: function called with incorrect `this` reference. See \
+         https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors \
+         for details.",
+        "{code}"
     );
 }
 

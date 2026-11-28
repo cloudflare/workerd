@@ -104,7 +104,7 @@ fn each_web_idl_rule_rejects_a_union() {
         ),
         (
             vec![UnionTypes::STRING.optional()],
-            "may not contain Option<T> or Lenient<T>",
+            "may not contain Option<T> or LenientOption<T>",
         ),
     ];
     for (members, rule) in cases {
@@ -142,6 +142,7 @@ fn each_type_has_the_kind_of_its_cpp_counterpart() {
     assert_kind::<bool>(Boolean, UnionTypes::BOOLEAN);
     assert_kind::<NonCoercible<bool>>(Boolean, UnionTypes::BOOLEAN);
     assert_kind::<String>(UnionMember::String, UnionTypes::STRING);
+    assert_kind::<crate::JsString<'static>>(UnionMember::String, UnionTypes::STRING);
     assert_kind::<NonCoercible<String>>(UnionMember::String, UnionTypes::STRING);
     assert_kind::<f64>(Numeric, UnionTypes::NUMERIC);
     assert_kind::<u8>(Numeric, UnionTypes::NUMERIC);
@@ -167,6 +168,7 @@ fn each_type_has_the_kind_of_its_cpp_counterpart() {
     assert_kind::<v8::Local<'static, v8::Uint8ClampedArray>>(Fallible, UnionTypes::OTHER);
     assert_kind::<v8::Local<'static, v8::TypedArray>>(Fallible, UnionTypes::OTHER);
     assert_kind::<v8::Local<'static, v8::ArrayBuffer>>(Fallible, UnionTypes::OTHER);
+    assert_kind::<v8::Local<'static, v8::WasmModuleObject>>(Fallible, UnionTypes::OTHER);
 }
 
 #[test]

@@ -33,11 +33,16 @@ jobs:
   test:
     strategy:
       matrix:
-        # The macOS job runs on the macos-26-xlarge runner, but keeps macos-15-xlarge as its
-        # description so that the job name, which merge checks require, stays the same.
+        # A job keeps the image it used to run on as its description, so that the job name, which
+        # merge checks require, stays the same when its runner changes.
         os:
           [
-            { name: linux-arm, arch: ARM64, image: ubuntu-22.04-arm-16core },
+            {
+              name: linux-arm,
+              arch: ARM64,
+              image: ubuntu-24.04-arm-16core,
+              description: ubuntu-22.04-arm-16core,
+            },
             {
               name: macOS,
               arch: ARM64,
@@ -58,8 +63,15 @@ jobs:
           # run every action on bazelflare remote execution. Their runners still need the cores:
           # with every action cached, Bazel's own analysis and cache checks keep a 4-core runner
           # busy for the whole build.
-          - os: { name: linux, arch: X64, image: ubuntu-22.04-16core, bazelflare: true }
-            config: { suffix: -asan }
+          - os:
+              {
+                name: linux,
+                arch: X64,
+                image: ubuntu-24.04-16core,
+                description: ubuntu-22.04-16core,
+                bazelflare: true,
+              }
+            config: { suffix: -asan, bazelflare_flags: '--config=asan' }
           # TODO (later): The custom Windows-debug configuration consistently runs out of disk
           # space on CI, disable it for now. Once https://github.com/bazelbuild/bazel/issues/21615
           # has been resolved we can likely re-enable it and possibly fold up the custom
@@ -83,7 +95,7 @@ jobs:
       arch_name: ${{ matrix.os.arch }}
       suffix: ${{ matrix.config.suffix }}
       # A bazelflare job builds a developer's bazelflare config, with CI's flags for bazelflare.
-      developer_flags: ${{ matrix.os.bazelflare && format('--config=bazelflare{0}', matrix.config.suffix) || '' }}
+      developer_flags: ${{ matrix.os.bazelflare && format('--config=bazelflare {0}', matrix.config.bazelflare_flags) || '' }}
       extra_bazel_args: '--config=ci-test ${{ matrix.os.bazelflare && ''--config=ci-bazelflare'' || format(''--config=ci-{0}{1}'', matrix.os.name, matrix.config.suffix) }}'
       runner_extra_bazel_args: '--config=ci-test --config=ci-${{ matrix.os.name }}${{ matrix.config.suffix }}'
       macos_use_lld: ${{ matrix.os.use_lld || false }}
@@ -98,12 +110,12 @@ jobs:
   test-tsan:
     uses: ./.github/workflows/_bazel.yml
     with:
-      image: ubuntu-22.04-16core
+      image: ubuntu-24.04-16core
       os_name: linux
       arch_name: 'X64'
       suffix: -tsan
       bazelflare: true
-      developer_flags: '--config=bazelflare-tsan'
+      developer_flags: '--config=bazelflare --config=tsan'
       extra_bazel_args: '--config=ci-test --config=ci-bazelflare-tsan'
       runner_extra_bazel_args: '--config=ci-test --config=ci-linux-tsan'
       build_target: >-
@@ -119,7 +131,7 @@ jobs:
   test-linux:
     uses: ./.github/workflows/_bazel.yml
     with:
-      image: ubuntu-22.04-16core
+      image: ubuntu-24.04-16core
       os_name: linux
       arch_name: 'X64'
       suffix: ''
@@ -138,7 +150,7 @@ jobs:
   lint:
     uses: ./.github/workflows/_bazel.yml
     with:
-      image: ubuntu-22.04-16core
+      image: ubuntu-24.04-16core
       developer_flags: '--config=bazelflare --config=lint'
       extra_bazel_args: '--config=ci-test --config=ci-bazelflare'
       runner_developer_flags: '--config=lint'
@@ -157,7 +169,7 @@ jobs:
   # that CI and workstations share cache entries. This checks the flags of each of those jobs above,
   # and needs to list them as they do.
   check-ci-flags:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -181,15 +193,15 @@ jobs:
           # test-linux
           bash build/check_ci_flags.sh '--config=bazelflare' --config=ci --config=ci-test --config=ci-download-workerd --config=wpt-report --config=ci-bazelflare
           # test (linux, -asan)
-          bash build/check_ci_flags.sh '--config=bazelflare-asan' --config=ci --config=ci-test --config=ci-bazelflare
+          bash build/check_ci_flags.sh '--config=bazelflare --config=asan' --config=ci --config=ci-test --config=ci-bazelflare
           # test-tsan
-          bash build/check_ci_flags.sh '--config=bazelflare-tsan' --config=ci --config=ci-test --config=ci-bazelflare-tsan
+          bash build/check_ci_flags.sh '--config=bazelflare --config=tsan' --config=ci --config=ci-test --config=ci-bazelflare-tsan
           # lint
           bash build/check_ci_flags.sh '--config=bazelflare --config=lint' --config=ci --config=ci-test --config=ci-bazelflare
           # check-snapshot
           bash build/check_ci_flags.sh '--config=bazelflare' --config=ci --config=ci-bazelflare --config=ci-download-types
           # coverage-linux (coverage.yml)
-          bash build/check_ci_flags.sh '--config=bazelflare-coverage' --config=ci --config=ci-bazelflare-coverage
+          bash build/check_ci_flags.sh '--config=bazelflare --config=coverage' --config=ci --config=ci-bazelflare-coverage
           # build (linux) (release.yml)
           bash build/check_ci_flags.sh '--config=bazelflare-release' --config=ci --config=ci-release --config=wpt-report --config=ci-bazelflare
           # the types jobs (release.yml)
@@ -197,7 +209,7 @@ jobs:
           bash build/check_ci_flags.sh '--config=bazelflare-release' --config=ci --config=ci-bazelflare --config=ci-download-types-worker
 
   check-snapshot:
-    runs-on: ubuntu-22.04-16core
+    runs-on: ubuntu-24.04-16core
     steps:
       - uses: actions/checkout@v7
         with:
@@ -219,7 +231,7 @@ jobs:
           if [ "$BAZELFLARE" = true ]; then
             bazel build --config=bazelflare --config=ci --config=ci-bazelflare --config=ci-download-types //types
           else
-            bazel build --strip=always --remote_cache=https://bazel:${{ secrets.BAZEL_CACHE_KEY }}@bazel-remote-cache.devprod.cloudflare.dev --config=ci --config=release_linux //types
+            bazel build --strip=always --remote_cache=https://bazel:${{ secrets.BAZEL_CACHE_KEY }}@bazel-remote-cache.devprod.cloudflare.dev --config=ci --config=release_linux-without-pgo --config=x64-release //types
           fi
       - name: Check snapshot diff
         run: |
@@ -265,7 +277,7 @@ jobs:
   workers-sdk-test:
     needs: [test-linux, check-snapshot]
     name: Run workers-sdk tests
-    runs-on: ubuntu-22.04-16core
+    runs-on: ubuntu-24.04-16core
     steps:
       - name: Checkout workers-sdk
         uses: actions/checkout@v7
@@ -307,38 +319,107 @@ jobs:
           EOF
           pnpm add /tmp/test-types -w
 
-      - name: Run Wrangler unit tests
-        # Run all the wrangler unit tests besides the ConfigController ones since those
-        # are currently very flaky (the ANT team will look into stabilizing them and
-        # re-enabling them here as soon as possible, ref: https://jira.cfdata.org/browse/DEVX-2309)
-        run: pnpm test:ci --filter wrangler -- -t '^((?!(ConfigController)).)*$'
-        env:
-          MINIFLARE_WORKERD_PATH: /tmp/workerd
+      # Build every package the suites below need in one turbo run, so each
+      # dependency is built once rather than once per suite.
+      - name: Build workers-sdk packages
+        run: >-
+          pnpm turbo build
+          --filter=wrangler
+          --filter=miniflare
+          --filter=@cloudflare/vite-plugin
+          --filter=./fixtures/vitest-plugin-examples
+          --filter=create-cloudflare
 
-      - name: Run Miniflare unit tests
-        run: pnpm test:ci --filter miniflare
+      # The suites are independent, and no single one keeps the runner's cores
+      # busy, so run them at the same time. `--only` skips the dependency builds
+      # done above. The Vite and Vitest suites run fewer workers than their
+      # defaults so that timing-sensitive tests aren't starved of CPU. Each
+      # suite's output is printed in its own group once all of them have
+      # finished.
+      - name: Run workers-sdk tests
+        # Serially the suites took about 12 minutes, so a run past 30 is hung.
+        timeout-minutes: 30
         env:
           MINIFLARE_WORKERD_PATH: /tmp/workerd
+        run: |
+          suite() {
+            local name=$1
+            shift
+            local start=$SECONDS rc=0
+            "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || rc=$?
+            echo "$rc $((SECONDS - start))" > "$RUNNER_TEMP/$name.result"
+          }
+          # Skip Wrangler's ConfigController tests, which are flaky
+          # (https://jira.cfdata.org/browse/DEVX-2309).
+          suite wrangler-unit pnpm test:ci --filter wrangler --only -- -t '^((?!(ConfigController)).)*$' &
+          suite miniflare-unit pnpm test:ci --filter miniflare --only &
+          suite vite-unit pnpm test:ci --filter @cloudflare/vite-plugin --only -- --maxWorkers=4 &
+          suite vitest-unit pnpm test:ci --filter=./fixtures/vitest-plugin-examples --only -- --maxWorkers=4 &
+          suite wrangler-nodejs-e2e pnpm test:e2e --filter wrangler --only -- unenv-preset &
+          wait
 
-      - name: Run Vite unit tests
-        run: pnpm test:ci --filter @cloudflare/vite-plugin
-        env:
-          MINIFLARE_WORKERD_PATH: /tmp/workerd
+          failed=0
+          for name in wrangler-unit miniflare-unit vite-unit vitest-unit wrangler-nodejs-e2e; do
+            read -r rc seconds < "$RUNNER_TEMP/$name.result"
+            echo "::group::$name (exit $rc, ${seconds}s)"
+            cat "$RUNNER_TEMP/$name.log"
+            echo "::endgroup::"
+            touch "$RUNNER_TEMP/$name.printed"
+            if [ "$rc" != 0 ]; then
+              echo "::error::workers-sdk $name tests failed"
+              failed=1
+            fi
+          done
+          exit $failed
 
-      - name: Run Vitest unit tests
-        run: pnpm test:ci --filter="./fixtures/vitest-plugin-examples"
-        env:
-          MINIFLARE_WORKERD_PATH: /tmp/workerd
+      # If the step above timed out or was cancelled, it never printed the suite
+      # logs. Print whatever each unprinted suite wrote before it was stopped.
+      - name: Print unfinished workers-sdk test logs
+        if: cancelled() || failure()
+        run: |
+          for log in "$RUNNER_TEMP"/*-unit.log "$RUNNER_TEMP"/*-e2e.log; do
+            [ -f "$log" ] || continue
+            name=$(basename "$log" .log)
+            [ -f "$RUNNER_TEMP/$name.printed" ] && continue
+            status="did not finish"
+            if [ -f "$RUNNER_TEMP/$name.result" ]; then
+              read -r rc seconds < "$RUNNER_TEMP/$name.result"
+              status="exit $rc, ${seconds}s"
+            fi
+            echo "::group::$name ($status)"
+            cat "$log"
+            echo "::endgroup::"
+          done
 
-      - name: Run Wrangler Node.js e2e tests
-        run: pnpm test:e2e --filter wrangler -- unenv-preset
-        env:
-          MINIFLARE_WORKERD_PATH: /tmp/workerd
+  # Builds the container image (docker/) from test-linux's binary and checks that it serves a
+  # wrangler project, so that the image a release publishes keeps working between releases.
+  docker-image:
+    name: Test the container image
+    needs: [test-linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          show-progress: false
+          persist-credentials: false
+      - name: Download workerd binary
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-X64-binary
+          path: ${{ runner.temp }}/workerd/amd64
+      - name: Build the image
+        run: |
+          docker buildx build --platform linux/amd64 --load --tag workerd:test \
+            --file docker/Dockerfile "$RUNNER_TEMP/workerd"
+      - name: Test the image
+        run: docker/test.sh workerd:test linux/amd64
 
   wpt-report:
     needs: [test-linux]
     uses: ./.github/workflows/_wpt.yml
     with:
-      image: 'ubuntu-22.04-16core'
+      image: 'ubuntu-24.04-16core'
       logs_artifact: 'test-logs-linux-X64.zip'
       report_artifact: 'wpt-report-linux-X64.json'

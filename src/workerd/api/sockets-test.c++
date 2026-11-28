@@ -134,23 +134,21 @@ bool socketHasProtocolProperty(CompatibilityFlags::Reader flags) {
   return result;
 }
 
-KJ_TEST("Socket protocol property requires experimental flag") {
-  capnp::MallocMessageBuilder disabledFlagsMessage;
-  auto disabledFlags = disabledFlagsMessage.initRoot<CompatibilityFlags>();
-  disabledFlags.setStreamsJavaScriptControllers(true);
-  KJ_EXPECT(!socketHasProtocolProperty(disabledFlags.asReader()));
+KJ_TEST("udp_ingress exposes Socket.protocol") {
+  capnp::MallocMessageBuilder message;
+  auto flags = message.initRoot<CompatibilityFlags>();
+  flags.setStreamsJavaScriptControllers(true);
+  KJ_EXPECT(!socketHasProtocolProperty(flags.asReader()));
 
-  capnp::MallocMessageBuilder enabledFlagsMessage;
-  auto enabledFlags = enabledFlagsMessage.initRoot<CompatibilityFlags>();
-  enabledFlags.setStreamsJavaScriptControllers(true);
-  enabledFlags.setWorkerdExperimental(true);
-  KJ_EXPECT(socketHasProtocolProperty(enabledFlags.asReader()));
+  flags.setUdpIngress(true);
+  KJ_EXPECT(socketHasProtocolProperty(flags.asReader()));
 }
 
 KJ_TEST("UDP writable stream snapshots bytes before asynchronous send") {
   capnp::MallocMessageBuilder flagsMessage;
   auto flags = flagsMessage.initRoot<CompatibilityFlags>();
   flags.setStreamsJavaScriptControllers(true);
+  flags.setUdpIngress(true);
   TestFixture fixture(TestFixture::SetupParams{.featureFlags = flags.asReader()});
   kj::Pin<AsyncSendState> state;
 
@@ -182,6 +180,7 @@ void runSocketWriteOutputGateTest(bool useTsStreams) {
 
   capnp::MallocMessageBuilder flagsMessage;
   auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setUdpIngress(true);
   flags.setTypeScriptImplementedStreams(useTsStreams);
 
   Worker::Actor::Id actorId = kj::str("test-actor-write");
@@ -206,6 +205,13 @@ void runSocketWriteOutputGateTest(bool useTsStreams) {
 
     // Step 1: Connect before locking the gate so the pipe is established.
     auto socket = connectImpl(env.js, kj::none, kj::str("localhost:1234"), kj::none);
+    {
+      auto& handler = KJ_ASSERT_NONNULL(env.js.tryGetTypeHandler<jsg::Ref<Socket>>());
+      auto object = KJ_ASSERT_NONNULL(
+          jsg::JsValue(handler.wrap(env.js, socket.addRef())).tryCast<jsg::JsObject>());
+      KJ_EXPECT(object.get(env.js, "protocol"_kj).toString(env.js) == "tcp"_kj);
+      KJ_EXPECT(!object.has(env.js, "proxyTo"_kj));
+    }
     env.js.runMicrotasks();
 
     // Prepare write data and lock gate BEFORE any co_await (Worker lock still held).
@@ -293,16 +299,19 @@ kj::StringPtr errnoFor(kj::StringPtr description) {
 
 KJ_TEST("os error codes map to errno names") {
 #if _WIN32
-  constexpr int refused = 10061, timedOut = 10060, hostUnreach = 10065, netUnreach = 10051;
+  constexpr int refused = 10061, reset = 10054, timedOut = 10060, hostUnreach = 10065,
+                netUnreach = 10051;
   KJ_EXPECT(errnoFor("No such host is known. (os error 11001)") == "ENOTFOUND");
   KJ_EXPECT(errnoFor("The requested name is valid, but no data of the requested type was found. "
                      "(os error 11004)") == "ENOTFOUND");
   KJ_EXPECT(errnoFor("This is usually a temporary error. (os error 11002)") == "EAI_AGAIN");
 #else
-  constexpr int refused = ECONNREFUSED, timedOut = ETIMEDOUT, hostUnreach = EHOSTUNREACH,
-                netUnreach = ENETUNREACH;
+  constexpr int refused = ECONNREFUSED, reset = ECONNRESET, timedOut = ETIMEDOUT,
+                hostUnreach = EHOSTUNREACH, netUnreach = ENETUNREACH;
+  KJ_EXPECT(errnoFor(kj::str("whatever text (os error ", EPIPE, ")")) == "EPIPE");
 #endif
   KJ_EXPECT(errnoFor(kj::str("whatever text (os error ", refused, ")")) == "ECONNREFUSED");
+  KJ_EXPECT(errnoFor(kj::str("whatever text (os error ", reset, ")")) == "ECONNRESET");
   KJ_EXPECT(errnoFor(kj::str("whatever text (os error ", timedOut, ")")) == "ETIMEDOUT");
   KJ_EXPECT(errnoFor(kj::str("whatever text (os error ", hostUnreach, ")")) == "EHOSTUNREACH");
   KJ_EXPECT(errnoFor(kj::str("whatever text (os error ", netUnreach, ")")) == "ENETUNREACH");
@@ -315,6 +324,8 @@ KJ_TEST("os error codes map to errno names") {
 
 KJ_TEST("connect failure exceptions map to errno names") {
   KJ_EXPECT(errnoFor("connect(): Connection refused; address = 127.0.0.1:1") == "ECONNREFUSED");
+  KJ_EXPECT(errnoFor("read(fd, buffer, maxBytes): Connection reset by peer") == "ECONNRESET");
+  KJ_EXPECT(errnoFor("write(fd, buffer, size): Broken pipe") == "EPIPE");
   KJ_EXPECT(errnoFor("connect(): Connection timed out") == "ETIMEDOUT");
   KJ_EXPECT(errnoFor("connect(): Operation timed out") == "ETIMEDOUT");
   KJ_EXPECT(errnoFor("connect(): No route to host") == "EHOSTUNREACH");

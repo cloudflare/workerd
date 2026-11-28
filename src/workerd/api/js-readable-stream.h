@@ -50,17 +50,28 @@ class JsReadableStream final {
   // Holds the in-memory data backing a buffer-backed (rewindable) JsReadableStream.  `owned`
   // is always kj-heap memory: the streams built from it are read on the kj event loop without
   // the isolate lock, so the bytes must not sit in the V8 sandbox.
+  //
+  // A Buffer is shared through kj::Arc, not kj::Rc: the native source a stream is built from
+  // holds a reference that is dropped on the request's thread without the isolate lock, while
+  // the JsReadableStreams holding the others belong to the isolate, which another thread may
+  // hold at the same time.
   struct Buffer {
     kj::Array<const kj::byte> owned;
     kj::ArrayPtr<const kj::byte> view;
 
-    explicit Buffer(kj::Array<const kj::byte> data);
+    // Reports `owned` to the isolate as external memory. V8 sees only a small wrapper for each
+    // Request or Response, so without this, bodies held by objects awaiting collection don't
+    // prompt a GC and aren't counted against the isolate's memory limit. Reports nothing unless
+    // the BODY_BUFFER_EXTERNAL_MEMORY autogate is enabled.
+    jsg::ExternalMemoryAdjustment externalMemoryAdjustment;
+
+    Buffer(jsg::Lock& js, kj::Array<const kj::byte> data);
     Buffer(jsg::Lock& js, jsg::Ref<Blob> data);
   };
 
   struct Impl {
     StreamImpl stream;
-    kj::Maybe<kj::Rc<Buffer>> maybeOwnedBuffer;
+    kj::Maybe<kj::Arc<Buffer>> maybeOwnedBuffer;
   };
 
   // The result of tee(): two independent branches that each read the same data.
@@ -333,7 +344,7 @@ class JsReadableStream final {
   // source is constructed through the same compatibility-flag dispatch as create(), so under the
   // typescript_implemented_streams flag buffer-backed streams are TypeScript-backed like every
   // other stream.
-  static Impl bufferBackedImpl(jsg::Lock& js, kj::Rc<Buffer> buffer);
+  static Impl bufferBackedImpl(jsg::Lock& js, kj::Arc<Buffer> buffer);
 
   kj::Maybe<Impl> impl;
   // Cache the result of isDisturbed() so that repeated calls don't dispatch to the JS
@@ -422,6 +433,18 @@ class ReadableStreamNativeSource final: public jsg::Object {
   // to preserve encoding passthrough over RPC transfer.
   StreamEncoding getPreferredEncoding();
 
+  // Releases the underlying source for a C++-driven pump or body collection. Any bytes
+  // already consumed from the source but never delivered (the stash -- only reachable when a
+  // tee-seeded branch is extracted before being read) are folded in ahead of it as a prefix,
+  // so the returned source produces exactly the stream's remaining content. Called by
+  // JsReadableStream::pumpTo()'s TypeScript arm, WritableStreamNativeSink::pipeFrom() and the
+  // TypeScript arm's body consumption after the TypeScript side (the kExtractNativeSource
+  // extractor, or extractNativeSourceForCollection) has already detached the stream,
+  // validated it unlocked/undisturbed, and returned this object. If the source already
+  // completed (EOF or cancel released it), returns an always-EOF source: extraction of closed
+  // streams is legal per the contract, and the pump simply finishes.
+  kj::Own<ReadableStreamSource> releaseForPump(jsg::Lock& js);
+
   JSG_RESOURCE_TYPE(ReadableStreamNativeSource) {
     JSG_PRIVATE_SYMBOL(kNativeSource);
     JSG_METHOD(pull);
@@ -471,17 +494,6 @@ class ReadableStreamNativeSource final: public jsg::Object {
       kj::ArrayPtr<const kj::byte> data,
       Eof eof,
       size_t elementSize);
-
-  // Releases the underlying source for a C++-driven pump. Any bytes already consumed from
-  // the source but never delivered (the stash -- only reachable when a tee-seeded branch is
-  // extracted before being read) are folded in ahead of it as a prefix, so the returned
-  // source produces exactly the stream's remaining content. Called by
-  // JsReadableStream::pumpTo()'s TypeScript arm and WritableStreamNativeSink::pipeFrom()
-  // after the TypeScript-side extractor (kExtractNativeSource) has already detached the
-  // stream, validated it unlocked/undisturbed, and returned this object. If the source
-  // already completed (EOF or cancel released it), returns an always-EOF source: extraction
-  // of closed streams is legal per the contract, and the pump simply finishes.
-  kj::Own<ReadableStreamSource> releaseForPump(jsg::Lock& js);
 
   // Ensure the scratch buffer can hold at least `capacity` bytes. Only called at the start
   // of a pull, when the scratch buffer holds no live data, so growing may discard previous
