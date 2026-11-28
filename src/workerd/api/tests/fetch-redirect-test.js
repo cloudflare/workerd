@@ -7,6 +7,10 @@ import assert from 'node:assert';
 let destinationHits = 0;
 
 export class Server extends WorkerEntrypoint {
+  makeRequest(redirect) {
+    return new Request('https://origin.example/', { redirect });
+  }
+
   async fetch(req) {
     const { pathname, searchParams } = new URL(req.url);
     switch (pathname) {
@@ -62,7 +66,24 @@ export const redirectError = {
     const init = { redirect: 'error' };
     assert.throws(() => new Request(url, { redirect: 'ERROR' }), TypeError);
     if (!env.errorEnabled) {
-      assert.throws(() => new Request(url, init), TypeError);
+      const legacyError = {
+        name: 'TypeError',
+        message:
+          'Invalid redirect value, must be one of "follow" or "manual" ("error" won\'t be ' +
+          'implemented since it does not make sense at the edge; use "manual" and check the ' +
+          'response status code).',
+      };
+      for (const redirect of ['error', 'invalid']) {
+        assert.throws(() => new Request(url, { redirect }), legacyError);
+        await assert.rejects(fetch(url, { redirect }), legacyError);
+      }
+      for (const redirect of ['follow', 'manual']) {
+        assert.strictEqual(
+          (await env.peer.makeRequest(redirect)).redirect,
+          redirect
+        );
+      }
+      await assert.rejects(() => env.peer.makeRequest('error'), legacyError);
       return;
     }
 

@@ -10,9 +10,12 @@ const unitTests :Workerd.Config = (
     )),
     (name = "legacy", worker = (
       modules = .modules,
-      compatibilityFlags = ["nodejs_compat", "strip_authorization_on_cross_origin_redirect", "experimental"],
+      compatibilityFlags = ["nodejs_compat", "strip_authorization_on_cross_origin_redirect", "experimental", "no_fetch_redirect_error"],
       globalOutbound = (name = "standard", entrypoint = "Server"),
-      bindings = [(name = "errorEnabled", json = "false")],
+      bindings = [
+        (name = "errorEnabled", json = "false"),
+        (name = "peer", service = (name = "standard", entrypoint = "Server")),
+      ],
     )),
   ]
 );

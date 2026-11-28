@@ -1889,7 +1889,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
 
   fetchRedirectError @211 :Bool
       $compatEnableFlag("fetch_redirect_error")
-      $compatDisableFlag("no_fetch_redirect_error");
+      $compatDisableFlag("no_fetch_redirect_error")
+      $compatEnableDate("2026-12-22");
   # Accepts redirect: "error" on a Request. Fetch rejects with a TypeError on a redirect status,
   # even without a Location header, and never follows it. Without the flag, constructing the
   # Request throws before a request is sent.

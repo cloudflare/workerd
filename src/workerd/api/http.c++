@@ -38,14 +38,18 @@ namespace workerd::api {
 
 namespace {
 Request::Redirect parseRedirect(jsg::Lock& js, kj::StringPtr value) {
-  if (strcasecmp(value.cStr(), "follow") == 0) return Request::Redirect::FOLLOW;
-  if (strcasecmp(value.cStr(), "manual") == 0) return Request::Redirect::MANUAL;
+  KJ_IF_SOME(redirect, Request::tryParseRedirect(value)) {
+    return redirect;
+  }
   if (FeatureFlags::get(js).getFetchRedirectError()) {
     if (value == "error"_kj) return Request::Redirect::ERROR;
     JSG_FAIL_REQUIRE(
         TypeError, "Invalid redirect value, must be one of \"follow\", \"manual\", or \"error\".");
   }
-  JSG_FAIL_REQUIRE(TypeError, "Invalid redirect value, must be one of \"follow\" or \"manual\".");
+  JSG_FAIL_REQUIRE(TypeError,
+      "Invalid redirect value, must be one of \"follow\" or \"manual\" (\"error\" won't be "
+      "implemented since it does not make sense at the edge; use \"manual\" and check the "
+      "response status code).");
 }
 
 Request::CacheMode getCacheModeFromName(kj::StringPtr value) {
@@ -630,6 +634,16 @@ void Request::clearSignalIfIgnoredForSubrequest(jsg::Lock& js) {
       signal = kj::none;
     }
   }
+}
+
+kj::Maybe<Request::Redirect> Request::tryParseRedirect(kj::StringPtr redirect) {
+  if (strcasecmp(redirect.cStr(), "follow") == 0) {
+    return Redirect::FOLLOW;
+  }
+  if (strcasecmp(redirect.cStr(), "manual") == 0) {
+    return Redirect::MANUAL;
+  }
+  return kj::none;
 }
 
 void Request::shallowCopyHeadersTo(kj::HttpHeaders& out) {

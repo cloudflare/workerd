@@ -824,6 +824,7 @@ class Request final: public Body {
     MANUAL,
     ERROR,
   };
+  static kj::Maybe<Redirect> tryParseRedirect(kj::StringPtr redirect);
 
   enum class CacheMode {
     // CacheMode::NONE is set when cache is undefined. It represents the default cache
