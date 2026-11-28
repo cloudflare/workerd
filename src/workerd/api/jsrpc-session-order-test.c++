@@ -3,12 +3,14 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Tests that the first call of a JS RPC session reaches an RPC peer in order with the requests
-// made before and after it.
+// made before and after it, with every combination of the autogates that change how a session is
+// received or forwarded.
 
 #include "worker-rpc.h"
 
 #include <workerd/io/frankenvalue.h>
 #include <workerd/io/worker-interface.h>
+#include <workerd/util/autogate.h>
 
 #include <capnp/compat/byte-stream.h>
 #include <capnp/compat/http-over-capnp.h>
@@ -218,87 +220,121 @@ capnp::RemotePromise<rpc::JsRpcTarget::CallResults> callMethod(rpc::JsRpcTarget:
   return request.send();
 }
 
+// The autogates that change how a session is received or forwarded.
+constexpr util::AutogateKey SESSION_AUTOGATES[] = {
+  util::AutogateKey::JSRPC_SETTLED_TOP_LEVEL,
+};
+
+// Runs `test` with every combination of SESSION_AUTOGATES on and off. (The @all-autogates
+// variant runs it with every autogate on each time.)
+void withEachAutogateCombination(kj::FunctionParam<void()> test) {
+  for (auto combination: kj::zeroTo(1u << kj::size(SESSION_AUTOGATES))) {
+    kj::Vector<kj::StringPtr> names;
+    for (auto i: kj::indices(SESSION_AUTOGATES)) {
+      if (combination & (1u << i)) {
+        names.add(kj::toCharSequence(SESSION_AUTOGATES[i]));
+      }
+    }
+    KJ_CONTEXT("with autogates", kj::strArray(names, ", "));
+    util::Autogate::initAutogateNamesForTest(names.asPtr());
+    KJ_DEFER(util::Autogate::deinitAutogate());
+    test();
+  }
+}
+
 KJ_TEST("the call of a session sent to an RPC peer is sent before a request made after it") {
-  Fixture fixture;
+  withEachAutogateCombination([]() {
+    Fixture fixture;
 
-  auto session = startSession(fixture.newWorker(fixture.peer));
-  auto call = callMethod(session.cap);
-  auto fetch = fixture.get(fixture.newWorker(fixture.peer));
+    auto session = startSession(fixture.newWorker(fixture.peer));
+    auto call = callMethod(session.cap);
+    auto fetch = fixture.get(fixture.newWorker(fixture.peer));
 
-  // The call was sent as it was made, not turns of the event loop later, which is what keeps it
-  // ahead of the request.
-  fixture.expectCalls(
-      {"jsRpcSession"_kj, "JsRpcTarget.call"_kj, "getHttpService"_kj, "HttpService.request"_kj});
+    // The call was sent as it was made, not turns of the event loop later, which is what keeps it
+    // ahead of the request.
+    fixture.expectCalls(
+        {"jsRpcSession"_kj, "JsRpcTarget.call"_kj, "getHttpService"_kj, "HttpService.request"_kj});
 
-  call.wait(fixture.waitScope);
-  fetch.wait(fixture.waitScope);
+    call.wait(fixture.waitScope);
+    fetch.wait(fixture.waitScope);
+  });
 }
 
 KJ_TEST("a request sent to an RPC peer is sent before the call of a session made after it") {
-  Fixture fixture;
+  withEachAutogateCombination([]() {
+    Fixture fixture;
 
-  auto fetch = fixture.get(fixture.newWorker(fixture.peer));
-  auto session = startSession(fixture.newWorker(fixture.peer));
-  auto call = callMethod(session.cap);
+    auto fetch = fixture.get(fixture.newWorker(fixture.peer));
+    auto session = startSession(fixture.newWorker(fixture.peer));
+    auto call = callMethod(session.cap);
 
-  fetch.wait(fixture.waitScope);
-  call.wait(fixture.waitScope);
-  fixture.expectCalls(
-      {"getHttpService"_kj, "HttpService.request"_kj, "jsRpcSession"_kj, "JsRpcTarget.call"_kj});
+    fetch.wait(fixture.waitScope);
+    call.wait(fixture.waitScope);
+    fixture.expectCalls(
+        {"getHttpService"_kj, "HttpService.request"_kj, "jsRpcSession"_kj, "JsRpcTarget.call"_kj});
+  });
 }
 
 KJ_TEST("an intermediary forwards the call of a session before a request that follows it") {
-  Fixture fixture;
-  ForwarderConnection connection(fixture);
+  withEachAutogateCombination([]() {
+    Fixture fixture;
+    ForwarderConnection connection(fixture);
 
-  auto session = startSession(fixture.newWorker(connection.forwarder));
-  auto call = callMethod(session.cap);
-  auto fetch = fixture.get(fixture.newWorker(connection.forwarder));
+    auto session = startSession(fixture.newWorker(connection.forwarder));
+    auto call = callMethod(session.cap);
+    auto fetch = fixture.get(fixture.newWorker(connection.forwarder));
 
-  call.wait(fixture.waitScope);
-  fetch.wait(fixture.waitScope);
-  fixture.expectCalls(
-      {"jsRpcSession"_kj, "JsRpcTarget.call"_kj, "getHttpService"_kj, "HttpService.request"_kj});
+    call.wait(fixture.waitScope);
+    fetch.wait(fixture.waitScope);
+    fixture.expectCalls(
+        {"jsRpcSession"_kj, "JsRpcTarget.call"_kj, "getHttpService"_kj, "HttpService.request"_kj});
+  });
 }
 
 KJ_TEST("an intermediary forwards a request before the call of a session that follows it") {
-  Fixture fixture;
-  ForwarderConnection connection(fixture);
+  withEachAutogateCombination([]() {
+    Fixture fixture;
+    ForwarderConnection connection(fixture);
 
-  auto fetch = fixture.get(fixture.newWorker(connection.forwarder));
-  auto session = startSession(fixture.newWorker(connection.forwarder));
-  auto call = callMethod(session.cap);
+    auto fetch = fixture.get(fixture.newWorker(connection.forwarder));
+    auto session = startSession(fixture.newWorker(connection.forwarder));
+    auto call = callMethod(session.cap);
 
-  fetch.wait(fixture.waitScope);
-  call.wait(fixture.waitScope);
-  fixture.expectCalls(
-      {"getHttpService"_kj, "HttpService.request"_kj, "jsRpcSession"_kj, "JsRpcTarget.call"_kj});
+    fetch.wait(fixture.waitScope);
+    call.wait(fixture.waitScope);
+    fixture.expectCalls(
+        {"getHttpService"_kj, "HttpService.request"_kj, "jsRpcSession"_kj, "JsRpcTarget.call"_kj});
+  });
 }
 
 KJ_TEST("a capability taken before the session is set up passes calls on once it is") {
-  Fixture fixture;
+  withEachAutogateCombination([]() {
+    Fixture fixture;
 
-  auto event =
-      kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
-  auto cap = event->getCap();
-  auto call = callMethod(cap);
-  fixture.expectCalls({});
+    auto event =
+        kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+    auto cap = event->getCap();
+    auto call = callMethod(cap);
+    fixture.expectCalls({});
 
-  auto worker = fixture.newWorker(fixture.peer);
-  auto done = worker->customEvent(kj::addRef(*event));
-  call.wait(fixture.waitScope);
-  fixture.expectCalls({"jsRpcSession"_kj, "JsRpcTarget.call"_kj});
+    auto worker = fixture.newWorker(fixture.peer);
+    auto done = worker->customEvent(kj::addRef(*event));
+    call.wait(fixture.waitScope);
+    fixture.expectCalls({"jsRpcSession"_kj, "JsRpcTarget.call"_kj});
+  });
 }
 
 KJ_TEST("a session that failed before its capability was taken fails its calls") {
-  Fixture fixture;
+  withEachAutogateCombination([]() {
+    Fixture fixture;
 
-  auto event =
-      kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
-  event->failed(KJ_EXCEPTION(OVERLOADED, "no session for you"));
-  auto cap = event->getCap();
+    auto event =
+        kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+    event->failed(KJ_EXCEPTION(OVERLOADED, "no session for you"));
+    auto cap = event->getCap();
 
-  KJ_EXPECT_THROW_MESSAGE("no session for you", callMethod(cap).wait(fixture.waitScope));
+    KJ_EXPECT_THROW_MESSAGE("no session for you", callMethod(cap).wait(fixture.waitScope));
+  });
 }
 
 }  // namespace

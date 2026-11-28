@@ -11,7 +11,9 @@
 #include <workerd/io/tracer.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/ser.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/completion-membrane.h>
+#include <workerd/util/settled-capability.h>
 #include <workerd/util/strong-bool.h>
 
 #include <capnp/membrane.h>
@@ -3634,8 +3636,9 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
   try {
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
-    setCap(capnp::membrane(
-        revocableTarget.getClient(), kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller))));
+    auto cap = capnp::membrane(
+        revocableTarget.getClient(), kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller)));
+    setCap(kj::mv(cap), SentAs::SETTLED);
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
     // and server as part of this session.
@@ -3704,7 +3707,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::sendR
   cap = capnp::membrane(
       kj::mv(cap), kj::refcounted<CompletionMembrane>(kj::mv(completionPaf.fulfiller)));
 
-  setCap(kj::mv(cap));
+  setCap(kj::mv(cap), SentAs::PROMISE);
 
   auto session = sent.getSession();
 
@@ -3746,11 +3749,23 @@ kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext contex
 
   auto promise = worker.customEvent(kj::addRef(*customEvent));
 
-  auto results = context.getResults(capnp::MessageSize{4, 2});
   // If `worker` forwards the session to an RPC peer, this is the peer's capability itself, so
   // the caller's calls are forwarded as they arrive rather than a few turns of the event loop
   // later.
-  results.setTopLevel(customEvent->getCap());
+  auto cap = customEvent->getCap();
+
+  if (customEvent->capSentAs == SentAs::PROMISE &&
+      util::Autogate::isEnabled(util::AutogateKey::JSRPC_SETTLED_TOP_LEVEL)) {
+    // To the RPC system `cap` is a promise: either the event has not started, or `worker`
+    // forwarded the session and `cap` is pipelined on the peer's jsRpcSession() call, which has
+    // not returned. The caller never waits for it and makes its one call through it either way,
+    // so being told what it resolved to gains the caller nothing. The wrapper passes each call
+    // on as it is made.
+    cap = settledCapability(kj::mv(cap));
+  }
+
+  auto results = context.getResults(capnp::MessageSize{4, 2});
+  results.setTopLevel(kj::mv(cap));
 
   // Set the returned session capability to resolve to a null capability when the event is
   // complete. This also neatly arranges that if the session is dropped early, the

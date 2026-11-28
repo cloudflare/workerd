@@ -851,13 +851,19 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
   static constexpr uint16_t WORKER_RPC_EVENT_TYPE = 9;
 
  private:
+  // What the RPC system sends a capability to a peer as. One that this process serves is sent
+  // as settled. A promise capability is sent as a promise, and so is one that is pipelined on a
+  // call that has not returned.
+  enum class SentAs { SETTLED, PROMISE };
+
   // Provides the session's capability to `getCap()`, once the session is set up. Has no effect
   // on an event that has failed.
-  void setCap(rpc::JsRpcTarget::Client cap) {
+  void setCap(rpc::JsRpcTarget::Client cap, SentAs sentAs) {
     KJ_IF_SOME(fulfiller, capFulfiller) {
       fulfiller->fulfill(kj::mv(cap));
     } else if (!capTaken && readyCap == kj::none) {
       readyCap = kj::mv(cap);
+      capSentAs = sentAs;
     }
   }
 
@@ -868,6 +874,10 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
   kj::Maybe<rpc::JsRpcTarget::Client> readyCap;
   kj::Maybe<kj::Own<kj::PromiseFulfiller<rpc::JsRpcTarget::Client>>> capFulfiller;
   bool capTaken = false;
+
+  // What the capability that `getCap()` returns is sent as. Only the one that run() provides is
+  // sent as settled, and `getCap()` returns that one only if run() started before it was called.
+  SentAs capSentAs = SentAs::PROMISE;
 
   uint16_t typeId;
 

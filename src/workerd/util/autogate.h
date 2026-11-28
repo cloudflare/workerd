@@ -173,7 +173,12 @@ namespace workerd::util {
      C++ implementation is retained for rollback. The gate is read when a ctx is created, so       \
      toggling it at runtime can leave a non-class handler's reused ctx of one class while new      \
      ones are of the other. */                                                                     \
-  V(RUST_EXECUTION_CONTEXT)
+  V(RUST_EXECUTION_CONTEXT)                                                                        \
+  /* jsRpcSession() returns `topLevel` as a settled capability where it would return a promise:    \
+     for a session whose event has not started, and for one forwarded to an RPC peer. That saves   \
+     the Resolve and the Release that a promise costs on every hop. See                            \
+     JsRpcSessionCustomEvent::receiveRpc(). */                                                     \
+  V(JSRPC_SETTLED_TOP_LEVEL)
 // clang-format on
 // --------------------------------------------------------------------------------------
 
