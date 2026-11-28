@@ -223,6 +223,7 @@ capnp::RemotePromise<rpc::JsRpcTarget::CallResults> callMethod(rpc::JsRpcTarget:
 // The autogates that change how a session is received or forwarded.
 constexpr util::AutogateKey SESSION_AUTOGATES[] = {
   util::AutogateKey::JSRPC_SETTLED_TOP_LEVEL,
+  util::AutogateKey::JSRPC_SESSION_ENDS_AFTER_CALL,
 };
 
 // Runs `test` with every combination of SESSION_AUTOGATES on and off. (The @all-autogates

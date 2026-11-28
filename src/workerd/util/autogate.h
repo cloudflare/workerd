@@ -178,7 +178,13 @@ namespace workerd::util {
      for a session whose event has not started, and for one forwarded to an RPC peer. That saves   \
      the Resolve and the Release that a promise costs on every hop. See                            \
      JsRpcSessionCustomEvent::receiveRpc(). */                                                     \
-  V(JSRPC_SETTLED_TOP_LEVEL)
+  V(JSRPC_SETTLED_TOP_LEVEL)                                                                       \
+  /* A JS RPC session received over RPC, such as every session with a Durable Object, ends         \
+     normally when its caller drops the session after the top-level call has completed, whatever   \
+     capabilities the caller still held. Without this the session is canceled, and reported as     \
+     canceled, if the drop of `session` reaches the callee before the drop of `topLevel`. See      \
+     sessionThatEndsAfterCall(). */                                                                \
+  V(JSRPC_SESSION_ENDS_AFTER_CALL)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

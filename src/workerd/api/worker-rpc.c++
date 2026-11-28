@@ -3372,7 +3372,8 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
       kj::Maybe<kj::String> wrapperModule,
       kj::Maybe<kj::Rc<BaseTracer>> tracer,
       IoContext::IncomingRequest& incomingRequest,
-      bool isDynamicDispatch)
+      bool isDynamicDispatch,
+      kj::Maybe<kj::Rc<JsRpcSessionCustomEvent::RemoteCaller>> remoteCaller)
       : JsRpcTargetBase(ioCtx, CantOutliveIncomingRequest()),
         ioCtx(ioCtx),
         metrics(kj::mv(metrics)),
@@ -3384,7 +3385,8 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
         wrapperModule(kj::mv(wrapperModule)),
         tracer(kj::mv(tracer)),
         incomingRequest(incomingRequest),
-        isDynamicDispatch(isDynamicDispatch) {}
+        isDynamicDispatch(isDynamicDispatch),
+        remoteCaller(kj::mv(remoteCaller)) {}
 
   // Override call() to emit the Return event when the top-level RPC call completes, and to note
   // whether it completed.
@@ -3398,20 +3400,20 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
     }
     KJ_CATCH(exception) {
       auto& self = KJ_REQUIRE_NONNULL(weakThis.tryGet(), "RPC target destroyed before exception");
-      self.topLevelCallCompleted = true;
+      self.noteTopLevelCallCompleted();
       markJsRpcExceptionAsDelivered(self.ioCtx, exception);
       kj::throwException(kj::mv(exception));
     }
     auto& self = KJ_REQUIRE_NONNULL(weakThis.tryGet(), "RPC target destroyed before return");
-    self.topLevelCallCompleted = true;
+    self.noteTopLevelCallCompleted();
     KJ_IF_SOME(t, self.tracer) {
       t->setReturn(self.ioCtx.now());
     }
   }
 
   // Whether the session's top-level call was canceled before it completed, for example because the
-  // caller disposed its promise. (If the caller goes away, the session's event is torn down rather
-  // than completing, so nothing asks.)
+  // caller disposed its promise. (If the caller goes away before the call completes, the session's
+  // event is torn down rather than completing, so nothing asks.)
   bool wasTopLevelCallCanceled() const {
     return topLevelCallStarted && !topLevelCallCompleted;
   }
@@ -3505,8 +3507,16 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
   kj::Maybe<kj::Rc<BaseTracer>> tracer;
   IoContext::IncomingRequest& incomingRequest;
   bool isDynamicDispatch;
+  kj::Maybe<kj::Rc<JsRpcSessionCustomEvent::RemoteCaller>> remoteCaller;
   bool topLevelCallStarted = false;
   bool topLevelCallCompleted = false;
+
+  void noteTopLevelCallCompleted() {
+    topLevelCallCompleted = true;
+    KJ_IF_SOME(caller, remoteCaller) {
+      caller->topLevelCallCompleted = true;
+    }
+  }
 
   bool isReservedName(kj::StringPtr name) override {
     if (  // "fetch" and "connect" are treated specially on entrypoints.
@@ -3603,6 +3613,10 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
     bool isDynamicDispatch) {
   IoContext& ioctx = incomingRequest->getContext();
 
+  KJ_IF_SOME(caller, remoteCaller) {
+    caller->waitUntilTasks = waitUntilTasks;
+  }
+
   incomingRequest->delivered("jsrpc"_kj);
 
   KJ_DEFER({
@@ -3617,7 +3631,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
 
   EntrypointJsRpcTarget target(ioctx, kj::addRef(incomingRequest->getMetrics()), entrypointName,
       kj::mv(versionInfo), kj::mv(props), kj::mv(wrapperModule),
-      incomingRequest->getWorkerTracer().clone(), *incomingRequest, isDynamicDispatch);
+      incomingRequest->getWorkerTracer().clone(), *incomingRequest, isDynamicDispatch,
+      remoteCaller.map([](kj::Rc<RemoteCaller>& caller) { return caller.addRef(); }));
   capnp::RevocableServer<rpc::JsRpcTarget> revocableTarget(target);
 
   KJ_DEFER({
@@ -3642,7 +3657,12 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
     // and server as part of this session.
-    co_await donePromise.exclusiveJoin(ioctx.onAbort());
+    auto ended = donePromise.exclusiveJoin(ioctx.onAbort());
+    KJ_IF_SOME(caller, remoteCaller) {
+      // A remote caller that drops `session` is gone, along with any capabilities it still held.
+      ended = ended.exclusiveJoin(caller->done.whenSignaled());
+    }
+    co_await ended;
 
     // Like a fetch handler whose client went away, a session that ended before its top-level call
     // completed reports a canceled outcome.
@@ -3738,14 +3758,57 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::sendR
   co_return WorkerInterface::CustomEvent::Result{.outcome = EventOutcome::OK};
 }
 
+namespace {
+
+// Returns the `session` capability of a session received over RPC, whose event is `event`. It
+// resolves to a null capability when the event is complete. The caller drops it when it is done
+// with the session, or when it is canceled itself.
+//
+// If the top-level call has not completed by then, `event` is canceled, thus canceling the
+// session. If it has, the event is told to end and left to finish: the call ran to its end, so
+// the session did not fail. A caller that is done drops `topLevel` along with `session`, and
+// the event ends by itself once `topLevel` is gone, but the two drops can arrive in either order,
+// and at once if the connection closes. Whether the call completed does not depend on that order.
+//
+// Only the top-level call counts, because a session's outcome is that of its top-level call (see
+// run()). A call on a stub that the session returned, or a stream that it is still pumping, is
+// abandoned when the caller drops `session`, as it is when the caller drops the stub or the
+// stream, and the session ends as its top-level call did.
+//
+// The event finishes in the task set that run() was given, where the worker's requests finish
+// what they have left when their client goes away. It is destroyed with that task set at the
+// latest, and so before anything that the worker depends on.
+rpc::JsRpcSession::Client sessionThatEndsAfterCall(
+    kj::Promise<void> event, kj::Rc<JsRpcSessionCustomEvent::RemoteCaller> caller) {
+  auto forked = event.fork();
+  return forked.addBranch().then([]() {
+    return rpc::JsRpcSession::Client(nullptr);
+  }).attach(kj::defer([forked = kj::mv(forked), caller = kj::mv(caller)]() mutable {
+    if (caller->topLevelCallCompleted) {
+      caller->done.signal();
+      KJ_IF_SOME(tasks, caller->waitUntilTasks) {
+        // Whatever ran the event reports its failure. There is no caller left to tell.
+        tasks.add(forked.addBranch().catch_([](kj::Exception&&) {}));
+      }
+    }
+  }));
+}
+
+}  // namespace
+
 kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext context,
     WorkerInterface& worker,
     kj::Own<void> ownWorker,
     kj::Maybe<kj::String> wrapperModule) {
   // Client wants to start a JS RPC session, we'll dispatch to the WorkerEntrypoint
   // here and read the capability off the event itself.
+  kj::Maybe<kj::Rc<RemoteCaller>> caller;
+  if (util::Autogate::isEnabled(util::AutogateKey::JSRPC_SESSION_ENDS_AFTER_CALL)) {
+    caller = kj::rc<RemoteCaller>();
+  }
   auto customEvent =
-      kj::refcounted<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule));
+      kj::refcounted<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule),
+          caller.map([](kj::Rc<RemoteCaller>& value) { return value.addRef(); }));
 
   auto promise = worker.customEvent(kj::addRef(*customEvent));
 
@@ -3767,12 +3830,25 @@ kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext contex
   auto results = context.getResults(capnp::MessageSize{4, 2});
   results.setTopLevel(kj::mv(cap));
 
-  // Set the returned session capability to resolve to a null capability when the event is
-  // complete. This also neatly arranges that if the session is dropped early, the
-  // `customEvent()` promise is canceled, thus canceling the session.
-  results.setSession(promise.then([ownWorker = kj::mv(ownWorker)](auto outcome) {
-    return rpc::JsRpcSession::Client(nullptr);
-  }));
+  KJ_IF_SOME(c, caller) {
+    // The event owns the worker that it runs on. Once the event is gone, nothing says that the
+    // worker's task set still exists, and there is nothing left to finish there. `eventGone` runs
+    // when the event's promise is destroyed: as soon as the event has completed or failed, or
+    // when it is canceled. It makes `caller` forget the task set, and only then is the worker
+    // released.
+    auto eventGone = kj::defer([ownWorker = kj::mv(ownWorker), caller = c.addRef()]() mutable {
+      caller->waitUntilTasks = kj::none;
+    });
+    auto event = promise.then([eventGone = kj::mv(eventGone)](auto outcome) {});
+    results.setSession(sessionThatEndsAfterCall(kj::mv(event), kj::mv(c)));
+  } else {
+    // Set the returned session capability to resolve to a null capability when the event is
+    // complete. This also neatly arranges that if the session is dropped early, the
+    // `customEvent()` promise is canceled, thus canceling the session.
+    results.setSession(promise.then([ownWorker = kj::mv(ownWorker)](auto outcome) {
+      return rpc::JsRpcSession::Client(nullptr);
+    }));
+  }
 
   return kj::READY_NOW;
 }

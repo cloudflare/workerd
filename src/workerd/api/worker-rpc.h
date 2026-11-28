@@ -24,6 +24,7 @@
 #include <workerd/jsg/ser.h>
 
 #include <capnp/message.h>
+#include <kj/sticky-flag.h>
 
 namespace workerd::api {
 
@@ -761,9 +762,36 @@ kj::Exception disconnectRetryClaimRejection(kj::Exception e);
 // over RPC. We drain the IncomingRequest after the capability is used to run the relevant JS.
 class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
  public:
-  JsRpcSessionCustomEvent(uint16_t typeId, kj::Maybe<kj::String> wrapperModule = kj::none)
+  // What the event of a session received over RPC shares with `session`, the capability that the
+  // caller holds until it is done with the session. See sessionThatEndsAfterCall().
+  //
+  // run() fills this in, so only the process that runs the event sees the top-level call
+  // complete. A process that passes the event on to another process with sendRpc() does not:
+  // there, dropping `session` cancels the event that forwards the session, as it does for a
+  // session without a RemoteCaller, and whatever reports that event's outcome in that process
+  // sees it canceled. Canceling it drops the `session` that sendRpc() holds, so the process that
+  // the event was passed on to decides in turn whether its own event ends or is canceled.
+  struct RemoteCaller final: public kj::Refcounted {
+    // Whether the session's top-level call has returned or thrown.
+    bool topLevelCallCompleted = false;
+
+    // Signaled when the caller drops `session` after the top-level call has completed. The event
+    // then ends as it does when the caller has dropped every capability of the session.
+    kj::StickyFlag done;
+
+    // The task set that run() was given, which outlives the WorkerInterface that the event was
+    // sent to. Set from when run() starts until the event is gone, whether it completed, failed
+    // or was canceled, so it is never read after that. What is left of the event when the caller
+    // drops `session` after the top-level call has completed finishes there.
+    kj::Maybe<kj::TaskSet&> waitUntilTasks;
+  };
+
+  JsRpcSessionCustomEvent(uint16_t typeId,
+      kj::Maybe<kj::String> wrapperModule = kj::none,
+      kj::Maybe<kj::Rc<RemoteCaller>> remoteCaller = kj::none)
       : typeId(typeId),
-        wrapperModule(kj::mv(wrapperModule)) {}
+        wrapperModule(kj::mv(wrapperModule)),
+        remoteCaller(kj::mv(remoteCaller)) {}
 
   ~JsRpcSessionCustomEvent() noexcept(false) {
     KJ_IF_SOME(fulfiller, capFulfiller) {
@@ -882,6 +910,10 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
   uint16_t typeId;
 
   kj::Maybe<kj::String> wrapperModule;
+
+  // Set if the session was received over RPC and ends once its caller drops `session` after the
+  // top-level call has completed.
+  kj::Maybe<kj::Rc<RemoteCaller>> remoteCaller;
 };
 
 #define EW_WORKER_RPC_ISOLATE_TYPES                                                                \
