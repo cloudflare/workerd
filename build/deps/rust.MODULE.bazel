@@ -59,6 +59,8 @@ crate.annotation(
 )
 crate.annotation(
     crate = "capnpc",
+    # Version-free alias @crates_vendor//capnpc-rust for the plugin binary.
+    extra_aliased_targets = {"capnpc-rust": "capnpc-rust__bin"},
     gen_binaries = ["capnpc-rust"],
 )
 
@@ -149,7 +151,4 @@ crate.render_config(
 use_repo(
     crate,
     "crates_vendor",
-    # Binaries are not aliased from the hub repo with incompatible_no_root_alias_targets, so
-    # capnpc-rust is referenced from its crate repo directly.
-    "crates_vendor__capnpc-0.28.1",
 )

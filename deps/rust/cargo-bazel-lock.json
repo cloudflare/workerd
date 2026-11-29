@@ -2,7 +2,7 @@
   "binary_crates": [
     "capnpc 0.28.1"
   ],
-  "checksum": "6043cf186778d1bf9a177370f5703caced5dbeec52bc40735e8e467154a28734",
+  "checksum": "abb94595f98fc210149456ab2993bc61ddd431264cd312ac51596973aa00a3fc",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -1078,6 +1078,9 @@
           }
         ],
         "edition": "2024"
+      },
+      "extra_aliased_targets": {
+        "capnpc-rust": "capnpc-rust__bin"
       },
       "library_target_name": "capnpc",
       "license": "MIT",
