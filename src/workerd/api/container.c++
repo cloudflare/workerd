@@ -110,6 +110,14 @@ capnp::ByteStream::Client makeExecPipe(
   return factory.kjToCapnp(capnp::ExplicitEndOutputStream::wrap(kj::mv(output), []() {}));
 }
 
+constexpr int EXEC_ABORT_SIGNO = 9;
+
+void sendExecKill(IoContext& ioContext, rpc::Container::ProcessHandle::Client& handle, int signo) {
+  auto req = handle.killRequest(capnp::MessageSize{4, 0});
+  req.setSigno(signo);
+  ioContext.addTask(req.sendIgnoringResult());
+}
+
 }  // namespace
 
 // =======================================================================================
@@ -145,19 +153,13 @@ ExecProcess::ExecProcess(jsg::Lock& js,
       isPty(isPty.toBool()),
       handle(ioContext.addObject(kj::heap(kj::mv(handle)))) {
   KJ_IF_SOME(signal, abortSignal) {
-    constexpr int kSigKill = 9;
-
-    // exec() calls throwIfAborted() before sending the RPC, but the signal can still fire while the
-    // RPC is in flight, i.e. before this constructor runs in the RPC's continuation. If that
-    // happened, kill the freshly-started process immediately; there's no point registering an
-    // abort action.
     if (signal->getAborted(js)) {
-      sendKill(kSigKill);
+      sendKill(EXEC_ABORT_SIGNO);
     } else {
       abortRegistration = signal->addAbortAction(
           js, [self = JSG_THIS_WEAK(js)](jsg::Lock& js, const kj::Exception&) {
         KJ_IF_SOME(process, self.tryGet()) {
-          process.sendKill(kSigKill);
+          process.sendKill(EXEC_ABORT_SIGNO);
         }
       });
     }
@@ -271,9 +273,7 @@ void ExecProcess::kill(jsg::Lock& js, jsg::Optional<int> signal) {
 void ExecProcess::sendKill(int signo) {
   // Grab the IoContext first so we fail fast if there is no active IoContext.
   auto& ioContext = IoContext::current();
-  auto req = handle->killRequest(capnp::MessageSize{4, 0});
-  req.setSigno(signo);
-  ioContext.addTask(req.sendIgnoringResult());
+  sendExecKill(ioContext, *handle, signo);
 }
 
 void ExecProcess::resize(jsg::Lock& js, int cols, int rows) {
@@ -787,19 +787,24 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
     }
   }
 
-  // We have to await, because PID won't be available until the response resolves
-  return ioContext.awaitIo(js, req.send())
-      .then(js,
-          [weakIoContext = ioContext.getWeakRef(), options = kj::mv(options), ptyEnabled,
-              stdoutInput = kj::mv(stdoutInput), stderrInput = kj::mv(stderrInput)](
-              jsg::Lock& js, capnp::Response<rpc::Container::ExecResults> results) mutable
-          -> jsg::Ref<ExecProcess> {
+  auto startupSignal =
+      options.signal.map([](jsg::Ref<AbortSignal>& signal) { return signal.addRef(); });
+  auto finishExec = [weakIoContext = ioContext.getWeakRef(), options = kj::mv(options), ptyEnabled,
+                        stdoutInput = kj::mv(stdoutInput),
+                        stderrInput = kj::mv(stderrInput)](jsg::Lock& js,
+                        capnp::Response<rpc::Container::ExecResults> results) mutable {
     auto& ioContext =
         KJ_REQUIRE_NONNULL(weakIoContext->tryGet(), "IoContext destroyed before exec() resolved");
     // The factory belongs to the thread context, so re-taking it here yields the same object.
     auto& byteStreamFactory = ioContext.getByteStreamFactory();
     auto process = results.getProcess();
     auto handle = process.getHandle();
+    KJ_IF_SOME(signal, options.signal) {
+      if (signal->getAborted(js)) {
+        sendExecKill(ioContext, handle, EXEC_ABORT_SIGNO);
+        signal->throwIfAborted(js);
+      }
+    }
     auto pid = process.getPid();
 
     // Init the ReadableStreams (stdout/stderr)
@@ -857,7 +862,41 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
     // return the instance to the process after getting pipeline of the process handle
     return js.alloc<ExecProcess>(js, ioContext, kj::mv(stdinStream), kj::mv(stdoutStream),
         kj::mv(stderrStream), pid, kj::mv(handle), IsPty(ptyEnabled), kj::mv(options.signal));
-  });
+  };
+
+  KJ_IF_SOME(signal, startupSignal) {
+    if (!signal->getNeverAborts()) {
+      auto [promise, resolver] = js.newPromiseAndResolver<jsg::Ref<ExecProcess>>();
+      auto registration = signal->addAbortAction(js,
+          [weakSignal = signal.getWeakRef(js), resolver = resolver.addRef(js)](
+              jsg::Lock& js, const kj::Exception&) mutable {
+        KJ_IF_SOME(abortSignal, weakSignal.tryAddRef(js)) {
+          resolver.reject(js, abortSignal->getReason(js));
+        }
+      });
+      auto reject = resolver.addRef(js);
+      ioContext.awaitIo(js, req.send())
+          .then(js,
+              [resolver = kj::mv(resolver), finishExec = kj::mv(finishExec),
+                  registration = ioContext.createObject<kj::Own<void>>(kj::mv(registration))](
+                  jsg::Lock& js, capnp::Response<rpc::Container::ExecResults> results) mutable {
+        registration = nullptr;
+        js.tryCatch([&] { resolver.resolve(js, finishExec(js, kj::mv(results))); },
+            [&](jsg::Value reason) { resolver.reject(js, reason.getHandle(js)); });
+      },
+              [reject = kj::mv(reject), signal = signal.addRef()](
+                  jsg::Lock& js, jsg::Value reason) mutable {
+        if (signal->getAborted(js)) {
+          reject.reject(js, signal->getReason(js));
+        } else {
+          reject.reject(js, reason.getHandle(js));
+        }
+      });
+      return kj::mv(promise);
+    }
+  }
+
+  return ioContext.awaitIo(js, req.send()).then(js, kj::mv(finishExec));
 }
 
 jsg::Promise<void> Container::interceptOutboundTcp(

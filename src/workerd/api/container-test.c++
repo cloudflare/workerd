@@ -161,6 +161,7 @@ struct ExecObservations {
   uint initialRows = 0;
   uint resizeCols = 0;
   uint resizeRows = 0;
+  kj::Vector<int> killSignals;
 };
 
 class MockExecProcessHandle final: public rpc::Container::ProcessHandle::Server {
@@ -174,6 +175,11 @@ class MockExecProcessHandle final: public rpc::Container::ProcessHandle::Server 
 
   kj::Promise<void> wait(WaitContext context) override {
     context.getResults().setExitCode(0);
+    return kj::READY_NOW;
+  }
+
+  kj::Promise<void> kill(KillContext context) override {
+    observations.killSignals.add(context.getParams().getSigno());
     return kj::READY_NOW;
   }
 
@@ -202,10 +208,12 @@ class MockExecContainerServer final: public rpc::Container::Server {
  public:
   MockExecContainerServer(capnp::ByteStreamFactory& byteStreamFactory,
       ExecObservations& observations,
-      kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> resizeFulfiller)
+      kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> resizeFulfiller,
+      kj::Maybe<kj::Promise<void>> startup = kj::none)
       : byteStreamFactory(byteStreamFactory),
         observations(observations),
-        resizeFulfiller(kj::mv(resizeFulfiller)) {}
+        resizeFulfiller(kj::mv(resizeFulfiller)),
+        startup(kj::mv(startup)) {}
 
   kj::Promise<void> monitor(MonitorContext context) override {
     return kj::NEVER_DONE;
@@ -220,17 +228,22 @@ class MockExecContainerServer final: public rpc::Container::Server {
       observations.initialRows = params.getPty().getRows();
     }
 
+    KJ_IF_SOME(gate, startup) {
+      auto pendingStartup = kj::mv(gate);
+      startup = kj::none;
+      co_await kj::mv(pendingStartup);
+    }
     auto process = context.getResults().initProcess();
     process.setPid(4321);
     process.setHandle(
         kj::heap<MockExecProcessHandle>(byteStreamFactory, observations, kj::mv(resizeFulfiller)));
-    return kj::READY_NOW;
   }
 
  private:
   capnp::ByteStreamFactory& byteStreamFactory;
   ExecObservations& observations;
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> resizeFulfiller;
+  kj::Maybe<kj::Promise<void>> startup;
 };
 
 struct CapturedDirectorySnapshot {
@@ -1335,6 +1348,51 @@ KJ_TEST("Container::exec resize() rejects out-of-range dimensions") {
 
     return env.context.awaitJs(env.js, kj::mv(jsPromise)).attach(kj::mv(container));
   });
+}
+
+KJ_TEST("Container::exec rejects during startup and kills the late process") {
+  ExecObservations observations;
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("container-exec-abort"))});
+  auto request = fixture.newIncomingRequest();
+  auto startup = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<kj::Rc<Container>> container;
+  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> result;
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    container = kj::rc<Container>(
+        rpc::Container::Client(kj::heap<MockExecContainerServer>(
+            env.context.getByteStreamFactory(), observations, kj::none, kj::mv(startup.promise))),
+        true);
+    signal = env.js.alloc<AbortSignal>();
+    ExecOptions options;
+    options.signal = KJ_ASSERT_NONNULL(signal).addRef();
+
+    auto execution =
+        KJ_ASSERT_NONNULL(container)->exec(env.js, kj::arr(kj::str("fake-exec")), kj::mv(options));
+    execution.markAsHandled(env.js);
+    result.emplace(env.isolate, execution.consumeHandle(env.js));
+  });
+
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.execCalled);
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto promise = KJ_ASSERT_NONNULL(result).getHandle(env.js);
+    KJ_EXPECT(promise->State() == v8::Promise::kPending);
+    jsg::JsValue reason = env.js.obj();
+    KJ_ASSERT_NONNULL(signal)->triggerAbort(env.js, reason);
+  });
+  fixture.pollEventLoop();
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto promise = KJ_ASSERT_NONNULL(result).getHandle(env.js);
+    KJ_EXPECT(promise->State() == v8::Promise::kRejected &&
+        promise->Result()->StrictEquals(KJ_ASSERT_NONNULL(signal)->getReason(env.js)));
+  });
+  KJ_EXPECT(observations.killSignals.size() == 0);
+
+  startup.fulfiller->fulfill();
+  fixture.drainAndDestroy(kj::mv(request));
+  KJ_EXPECT(observations.killSignals.size() == 1 && observations.killSignals[0] == 9);
 }
 
 KJ_TEST("Container::exec process outlives the IoContext its abort action was registered in") {
