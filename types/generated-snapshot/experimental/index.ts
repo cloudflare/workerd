@@ -18933,32 +18933,11 @@ export interface VectorizeIndexInfo {
   vectorCount: number;
   /** Number of dimensions the index has been configured for. */
   dimensions: number;
-  /** ISO 8601 datetime of the last processed mutation on in the index. All changes before this mutation will be reflected in the index state. */
-  processedUpToDatetime: number;
-  /** UUIDv4 of the last mutation processed by the index. All changes before this mutation will be reflected in the index state. */
-  processedUpToMutation: number;
-}
-/**
- * The response from a Vectorize V2 index's `describe()` method. Use
- * {@link VectorizeWithIndexInfo} to opt in to this return type on a binding.
- */
-export type VectorizeIndexInfoResponse = Omit<
-  VectorizeIndexInfo,
-  "processedUpToDatetime" | "processedUpToMutation"
-> & {
   /** ISO 8601 timestamp of the last processed mutation, if one exists. */
   processedUpToDatetime?: string;
   /** UUID of the last processed mutation, if one exists. */
   processedUpToMutation?: string;
-};
-/**
- * A Vectorize V2 binding with the runtime `describe()` return type. Use this
- * type for your binding instead of {@link Vectorize} to opt in. Only the
- * declared return type changes; this has no effect on the binding at runtime.
- */
-export type VectorizeWithIndexInfo = Omit<Vectorize, "describe"> & {
-  describe(): Promise<VectorizeIndexInfoResponse>;
-};
+}
 /**
  * Represents a single vector value set along with its associated metadata.
  */

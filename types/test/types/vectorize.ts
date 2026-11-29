@@ -1,14 +1,10 @@
 function expectType<Value>(_value: Value) {}
 
 declare const index: Vectorize;
-declare const indexWithInfo: VectorizeWithIndexInfo;
+declare const legacyIndex: VectorizeIndex;
 
 async function describeIndexes() {
-  const legacy = await index.describe();
-  expectType<number>(legacy.processedUpToDatetime);
-  expectType<number>(legacy.processedUpToMutation);
-
-  const info = await indexWithInfo.describe();
+  const info = await index.describe();
   expectType<number>(info.dimensions);
   expectType<number>(info.vectorCount);
   expectType<string | undefined>(info.processedUpToDatetime);
@@ -21,9 +17,11 @@ async function describeIndexes() {
     processedUpToMutation: '0000aaaa-11bb-22cc-33dd-444444eeeeee',
   });
 
-  const mutation = await indexWithInfo.upsert([]);
+  const mutation = await index.upsert([]);
   expectType<boolean>(info.processedUpToMutation === mutation.mutationId);
-  expectType<Promise<VectorizeMatches>>(indexWithInfo.query([0.5]));
+
+  expectType<VectorizeIndexDetails>(await legacyIndex.describe());
+  expectType<VectorizeVectorMutation>(await legacyIndex.upsert([]));
 }
 
 void describeIndexes;
