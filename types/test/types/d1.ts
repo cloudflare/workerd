@@ -5,6 +5,7 @@
 function expectType<T>(_value: T) {}
 
 type Row = { col1: string; col2: string };
+type CountRow = { count: number };
 
 export const handler: ExportedHandler<{ DB: D1Database }> = {
   async fetch(request, env) {
@@ -92,6 +93,18 @@ export const handler: ExportedHandler<{ DB: D1Database }> = {
       expectType<D1Result<Row>[]>(results);
       expectType<Row[]>(results[0].results);
     }
+    {
+      const results = await env.DB.batch<[Row, CountRow]>([
+        stmt.bind(1),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM tbl"),
+      ]);
+      expectType<[D1Result<Row>, D1Result<CountRow>]>(results);
+    }
+    {
+      const statements = [1, 2].map((id) => stmt.bind(id));
+      expectType<Promise<D1Result<Row>[]>>(env.DB.batch<Row>(statements));
+      expectType<Promise<D1Result<Row>[]>>(env.DB.batch([stmt.bind(1)]));
+    }
 
     // EXEC
     {
@@ -116,14 +129,24 @@ export const handler: ExportedHandler<{ DB: D1Database }> = {
 
       // SESSION BATCH
       {
-        const results = await env.DB.batch([stmt.bind(1), stmt.bind(2)]);
+        const results = await session.batch([stmt.bind(1), stmt.bind(2)]);
         expectType<D1Result[]>(results);
         expectType<unknown[]>(results[0].results);
       }
       {
-        const results = await env.DB.batch<Row>([stmt.bind(1), stmt.bind(2)]);
+        const results = await session.batch<Row>([stmt.bind(1), stmt.bind(2)]);
         expectType<D1Result<Row>[]>(results);
         expectType<Row[]>(results[0].results);
+      }
+      {
+        const statements = [
+          stmt.bind(1),
+          session.prepare("SELECT COUNT(*) AS count FROM tbl"),
+        ] as const;
+        const results =
+          await session.batch<readonly [Row, CountRow]>(statements);
+        expectType<[D1Result<Row>, D1Result<CountRow>]>(results);
+        expectType<Promise<D1Result<Row>[]>>(session.batch([stmt.bind(1)]));
       }
     }
 

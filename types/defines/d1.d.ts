@@ -46,6 +46,14 @@ type D1Result<T = unknown> = D1Response & {
   results: T[];
 };
 
+type D1BatchRows = readonly [unknown, ...unknown[]];
+type D1BatchStatements<Rows> = Rows extends D1BatchRows
+  ? { readonly [Index in keyof Rows]: D1PreparedStatement }
+  : never;
+type D1BatchResults<Rows> = Rows extends D1BatchRows
+  ? { -readonly [Index in keyof Rows]: D1Result<Rows[Index]> }
+  : never;
+
 interface D1ExecResult {
   count: number;
   duration: number;
@@ -64,6 +72,9 @@ type D1SessionBookmark = string;
 
 declare abstract class D1Database {
   prepare(query: string): D1PreparedStatement;
+  batch<Rows extends D1BatchRows = never>(
+    statements: D1BatchStatements<Rows>
+  ): Promise<D1BatchResults<Rows>>;
   batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
   exec(query: string): Promise<D1ExecResult>;
 
@@ -86,6 +97,9 @@ declare abstract class D1Database {
 
 declare abstract class D1DatabaseSession {
   prepare(query: string): D1PreparedStatement;
+  batch<Rows extends D1BatchRows = never>(
+    statements: D1BatchStatements<Rows>
+  ): Promise<D1BatchResults<Rows>>;
   batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
 
   /**

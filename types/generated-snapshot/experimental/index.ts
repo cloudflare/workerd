@@ -15622,6 +15622,17 @@ export interface D1Response {
 export type D1Result<T = unknown> = D1Response & {
   results: T[];
 };
+export type D1BatchRows = readonly [unknown, ...unknown[]];
+export type D1BatchStatements<Rows> = Rows extends D1BatchRows
+  ? {
+      readonly [Index in keyof Rows]: D1PreparedStatement;
+    }
+  : never;
+export type D1BatchResults<Rows> = Rows extends D1BatchRows
+  ? {
+      -readonly [Index in keyof Rows]: D1Result<Rows[Index]>;
+    }
+  : never;
 export interface D1ExecResult {
   count: number;
   duration: number;
@@ -15638,6 +15649,9 @@ export type D1SessionConstraint =
 export type D1SessionBookmark = string;
 export declare abstract class D1Database {
   prepare(query: string): D1PreparedStatement;
+  batch<Rows extends D1BatchRows = never>(
+    statements: D1BatchStatements<Rows>,
+  ): Promise<D1BatchResults<Rows>>;
   batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
   exec(query: string): Promise<D1ExecResult>;
   /**
@@ -15657,6 +15671,9 @@ export declare abstract class D1Database {
 }
 export declare abstract class D1DatabaseSession {
   prepare(query: string): D1PreparedStatement;
+  batch<Rows extends D1BatchRows = never>(
+    statements: D1BatchStatements<Rows>,
+  ): Promise<D1BatchResults<Rows>>;
   batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
   /**
    * @returns The latest session bookmark across all executed queries on the session.
