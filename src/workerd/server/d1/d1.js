@@ -287,7 +287,19 @@ export default class extends WorkerEntrypoint {
         headers: bookmark ? { [BOOKMARK]: bookmark } : {},
       });
     } catch (e) {
-      return Response.json({ success: false, error: String(e.message ?? e) });
+      const message = String(e.message ?? e);
+      const transactionError =
+        'To execute a transaction, please use the state.storage.transaction() or ' +
+        'state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT ' +
+        'statements. The JavaScript API is safer because it will automatically roll back on ' +
+        "exceptions, and because it interacts correctly with Durable Objects' automatic atomic " +
+        'write coalescing.';
+      const error =
+        message === transactionError
+          ? 'Explicit SQL transactions (BEGIN TRANSACTION, COMMIT, ROLLBACK, SAVEPOINT) are not supported in D1. ' +
+            "Use D1's batch() API to run multiple statements atomically."
+          : message;
+      return Response.json({ success: false, error });
     }
   }
 }
