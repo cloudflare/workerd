@@ -6,5 +6,8 @@ wd_test(
     size = "enormous",
     src = "images-api-test.wd-test",
     args = ["--experimental"],
-    data = glob(["*.js"]) + ["//src/cloudflare/internal/test:instrumentation-test-helper.js"],
+    data = glob(["*.js"]) + [
+        "//src/cloudflare:internal/streaming-forms.js",
+        "//src/cloudflare/internal/test:instrumentation-test-helper.js",
+    ],
 )

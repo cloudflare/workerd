@@ -14,28 +14,63 @@ function isReadableStream(obj: unknown): obj is ReadableStream {
 }
 
 function chainStreams<T>(streams: ReadableStream<T>[]): ReadableStream<T> {
-  const outputStream = new ReadableStream<T>({
-    async start(controller): Promise<void> {
-      for (const stream of streams) {
-        const reader = stream.getReader();
+  let nextStream = 0;
+  let activeReader: ReadableStreamDefaultReader<T> | undefined;
+  let canceled = false;
 
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value !== undefined) controller.enqueue(value);
-          }
-        } finally {
+  async function cancel(reason: unknown): Promise<void> {
+    canceled = true;
+    const reader = activeReader;
+    activeReader = undefined;
+    const cancellations = streams
+      .splice(nextStream)
+      .map(async (stream) => stream.cancel(reason));
+    if (reader !== undefined) {
+      cancellations.push(
+        reader.cancel(reason).finally(() => {
           reader.releaseLock();
+        })
+      );
+    }
+    await Promise.all(cancellations);
+  }
+
+  return new ReadableStream<T>(
+    {
+      async pull(controller): Promise<void> {
+        try {
+          for (;;) {
+            if (activeReader === undefined) {
+              const stream = streams[nextStream];
+              if (stream === undefined) {
+                controller.close();
+                return;
+              }
+              activeReader = stream.getReader();
+              nextStream++;
+            }
+
+            const { done, value } = await activeReader.read();
+            if (canceled) return;
+
+            if (done) {
+              activeReader.releaseLock();
+              activeReader = undefined;
+            } else if (value !== undefined) {
+              controller.enqueue(value);
+              return;
+            }
+          }
+        } catch (error) {
+          if (canceled) return;
+          controller.error(error);
+          await cancel(error).catch(() => undefined);
         }
-      }
-
-      controller.close();
+      },
+      cancel,
     },
-  });
-
-  return outputStream;
+    { highWaterMark: 0 }
+  );
 }
 
 type EntryOptions = { type: 'file' | 'string' };
@@ -96,10 +131,6 @@ export class StreamableFormData {
     ]).stream();
   }
 
-  #multipartBody(stream: ReadableStream): ReadableStream {
-    return chainStreams([stream, new Blob([CRLF]).stream()]);
-  }
-
   #multipartFooter(): ReadableStream {
     return new Blob(['--', this.#boundary, '--', CRLF]).stream();
   }
@@ -111,19 +142,14 @@ export class StreamableFormData {
   stream(): ReadableStream {
     const streams: ReadableStream[] = [this.#multipartBoundary()];
 
-    const valueStreams = [];
-    for (const { field, value, options } of this.#entries) {
-      valueStreams.push(this.#multipartHeader(field, options.type));
-      valueStreams.push(this.#multipartBody(value));
-      valueStreams.push(this.#multipartBoundary());
+    for (const [index, { field, value, options }] of this.#entries.entries()) {
+      if (index !== 0) streams.push(this.#multipartBoundary());
+      streams.push(
+        this.#multipartHeader(field, options.type),
+        value,
+        new Blob([CRLF]).stream()
+      );
     }
-
-    if (valueStreams.length) {
-      // Remove last boundary as we want a footer instead
-      valueStreams.pop();
-    }
-
-    streams.push(...valueStreams);
 
     streams.push(this.#multipartFooter());
 

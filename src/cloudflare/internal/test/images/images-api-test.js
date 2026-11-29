@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 // @ts-expect-error - no type declarations for node:assert in this context
 import * as assert from 'node:assert';
+import { StreamableFormData } from './streaming-forms.js';
 
 const encoder = new TextEncoder();
 function inputStream(chunks) {
@@ -15,6 +16,204 @@ function inputStream(chunks) {
     },
   });
 }
+
+function multipartPart(chunks, onCancel) {
+  let pulls = 0;
+  const cancellations = [];
+  const stream = new ReadableStream(
+    {
+      pull(controller) {
+        const chunk = chunks[pulls++];
+        if (chunk === undefined) controller.close();
+        else controller.enqueue(encoder.encode(chunk));
+      },
+      cancel(reason) {
+        cancellations.push(reason);
+        return onCancel?.();
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  return {
+    stream,
+    cancellations,
+    get pulls() {
+      return pulls;
+    },
+  };
+}
+
+async function readImagePreamble(form, reader) {
+  const boundary = form.contentType().split('boundary=')[1];
+  let remaining = encoder.encode(
+    `--${boundary}\r\ncontent-disposition: form-data; name="image"; filename="image"\r\n\r\n`
+  ).length;
+  while (remaining > 0) {
+    const { done, value } = await reader.read();
+    assert.strictEqual(done, false);
+    remaining -= value.byteLength;
+  }
+  assert.strictEqual(remaining, 0);
+}
+
+export const test_multipart_backpressure_and_cancel = {
+  async test() {
+    const image = multipartPart(['header', 'body']);
+    const overlay = multipartPart(['overlay']);
+    const form = new StreamableFormData();
+    form.append('image', image.stream, { type: 'file' });
+    form.append('overlay', overlay.stream, { type: 'file' });
+    const reader = form.stream().getReader();
+
+    await readImagePreamble(form, reader);
+    assert.strictEqual(image.pulls, 0);
+    assert.strictEqual(image.stream.locked, false);
+    assert.deepStrictEqual(
+      (await reader.read()).value,
+      encoder.encode('header')
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.strictEqual(image.pulls, 1);
+    assert.strictEqual(overlay.pulls, 0);
+
+    const reason = new Error('consumer read only the image header');
+    await reader.cancel(reason);
+    assert.strictEqual((await reader.read()).done, true);
+    assert.deepStrictEqual(image.cancellations, [reason]);
+    assert.deepStrictEqual(overlay.cancellations, [reason]);
+    assert.strictEqual(image.stream.locked, false);
+    assert.strictEqual(overlay.stream.locked, false);
+  },
+};
+
+export const test_multipart_cancel_before_reading = {
+  async test() {
+    const reason = new Error('consumer stopped');
+    const cleanupError = new Error('part cleanup failed');
+    const image = multipartPart(['image'], () => Promise.reject(cleanupError));
+    const overlay = multipartPart(['overlay']);
+    const form = new StreamableFormData();
+    form.append('image', image.stream, { type: 'file' });
+    form.append('overlay', overlay.stream, { type: 'file' });
+
+    await assert.rejects(
+      form.stream().cancel(reason),
+      (error) => error === cleanupError
+    );
+    assert.deepStrictEqual(image.cancellations, [reason]);
+    assert.deepStrictEqual(overlay.cancellations, [reason]);
+    assert.strictEqual(image.pulls, 0);
+    assert.strictEqual(overlay.pulls, 0);
+  },
+};
+
+export const test_multipart_cancel_during_read = {
+  async test() {
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const cancellations = [];
+    const image = new ReadableStream(
+      {
+        async pull(controller) {
+          started.resolve();
+          await finish.promise;
+          if (cancellations.length === 0) controller.close();
+        },
+        cancel(reason) {
+          cancellations.push(reason);
+          finish.resolve();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const form = new StreamableFormData();
+    form.append('image', image, { type: 'file' });
+    const reader = form.stream().getReader();
+    const reason = new Error('consumer stopped during read');
+
+    try {
+      await readImagePreamble(form, reader);
+      const pending = reader.read();
+      await started.promise;
+      await reader.cancel(reason);
+      assert.strictEqual((await pending).done, true);
+      assert.deepStrictEqual(cancellations, [reason]);
+      assert.strictEqual(image.locked, false);
+    } finally {
+      finish.resolve();
+    }
+  },
+};
+
+export const test_multipart_preserves_read_error = {
+  async test() {
+    const readError = new Error('part failed');
+    const image = new ReadableStream(
+      {
+        pull() {
+          throw readError;
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const overlay = multipartPart(['overlay'], () =>
+      Promise.reject(new Error('cleanup failed'))
+    );
+    const later = multipartPart(['later']);
+    const form = new StreamableFormData();
+    form.append('image', image, { type: 'file' });
+    form.append('overlay', overlay.stream, { type: 'file' });
+    form.append('later', later.stream);
+    const reader = form.stream().getReader();
+
+    await readImagePreamble(form, reader);
+    await assert.rejects(reader.read(), (error) => error === readError);
+    assert.deepStrictEqual(overlay.cancellations, [readError]);
+    assert.deepStrictEqual(later.cancellations, [readError]);
+    assert.strictEqual(image.locked, false);
+    assert.strictEqual(overlay.pulls, 0);
+    assert.strictEqual(later.pulls, 0);
+  },
+};
+
+export const test_multipart_wire_bytes = {
+  async test() {
+    const form = new StreamableFormData();
+    const image = new Blob([new Uint8Array([0, 255])]).stream();
+    const empty = new Blob([]).stream();
+    form.append('image', image, { type: 'file' });
+    form.append('empty', empty, { type: 'file' });
+    form.append('label', 'café');
+
+    const prefix = 'multipart/form-data; boundary=';
+    assert.ok(form.contentType().startsWith(prefix));
+    const boundary = form.contentType().slice(prefix.length);
+    const actual = new Uint8Array(
+      await new Response(form.stream()).arrayBuffer()
+    );
+    const expected = new Uint8Array([
+      ...encoder.encode(
+        `--${boundary}\r\ncontent-disposition: form-data; name="image"; filename="image"\r\n\r\n`
+      ),
+      0,
+      255,
+      ...encoder.encode(
+        `\r\n--${boundary}\r\ncontent-disposition: form-data; name="empty"; filename="empty"\r\n\r\n` +
+          `\r\n--${boundary}\r\ncontent-disposition: form-data; name="label"\r\n\r\ncafé\r\n--${boundary}--\r\n`
+      ),
+    ]);
+    assert.deepStrictEqual(actual, expected);
+    assert.strictEqual(image.locked, false);
+    assert.strictEqual(empty.locked, false);
+
+    const emptyForm = new StreamableFormData();
+    const emptyBoundary = emptyForm.contentType().slice(prefix.length);
+    assert.strictEqual(
+      await new Response(emptyForm.stream()).text(),
+      `--${emptyBoundary}\r\n--${emptyBoundary}--\r\n`
+    );
+  },
+};
 
 /**
  * @typedef {{'images': ImagesBinding}} Env

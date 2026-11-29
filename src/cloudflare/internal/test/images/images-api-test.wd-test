@@ -5,7 +5,8 @@ const unitTests :Workerd.Config = (
     ( name = "images-api-test",
       worker = (
         modules = [
-          ( name = "worker", esModule = embed "images-api-test.js" )
+          ( name = "worker", esModule = embed "images-api-test.js" ),
+          ( name = "streaming-forms.js", esModule = embed "../../streaming-forms.js" ),
         ],
         compatibilityFlags = ["experimental", "nodejs_compat", "nodejs_compat_v2", "service_binding_extra_handlers", "rpc", "fetcher_no_get_put_delete", "streams_enable_constructors", "transformstream_enable_standard_constructor", "formdata_parser_supports_files"],
         streamingTails = ["tail"],
