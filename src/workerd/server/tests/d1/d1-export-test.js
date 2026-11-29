@@ -95,3 +95,50 @@ export const exportMatchesUpstream = {
     );
   },
 };
+
+export const exportSkipsUnsupportedVirtualTables = {
+  async test(_ctrl, env) {
+    const db = env.DB;
+    await db.batch(
+      [
+        'CREATE TABLE documents (body TEXT)',
+        'CREATE VIRTUAL TABLE search_fts USING fts5(body)',
+        'CREATE TABLE search_fts_notes (body TEXT)',
+        'CREATE TRIGGER populate_search AFTER INSERT ON documents BEGIN INSERT INTO search_fts VALUES (NEW.body); END',
+        'CREATE VIEW search_view AS SELECT body FROM "SEARCH_FTS"',
+        'CREATE VIEW search_alias AS SELECT body FROM search_view',
+        'CREATE VIEW document_view AS SELECT body FROM documents',
+        "INSERT INTO documents VALUES ('keep me')",
+        "INSERT INTO search_fts_notes VALUES ('keep this too')",
+      ].map((sql) => db.prepare(sql))
+    );
+
+    await assert.rejects(
+      db.prepare('PRAGMA miniflare_d1_export(?,?,?);').bind(0, 0).raw(),
+      /cannot export databases with Virtual Tables.*--skip-unsupported-virtual-tables/
+    );
+    const partial = db.prepare(
+      'PRAGMA miniflare_d1_export_skip_unsupported_virtual_tables(?,?,?);'
+    );
+    const [dump] = await partial.bind(0, 0).raw();
+    assert.match(dump[0], /^-- Partial D1 export:/);
+    assert.deepStrictEqual(dump.slice(1), [
+      'PRAGMA defer_foreign_keys=TRUE;',
+      'CREATE TABLE documents (body TEXT);',
+      'INSERT INTO "documents" ("body") VALUES(\'keep me\');',
+      'CREATE TABLE search_fts_notes (body TEXT);',
+      'INSERT INTO "search_fts_notes" ("body") VALUES(\'keep this too\');',
+      'CREATE VIEW document_view AS SELECT body FROM documents;',
+    ]);
+    const [shadowOnly] = await partial.bind(0, 0, 'search_fts_data').raw();
+    assert.deepStrictEqual(shadowOnly, [
+      dump[0],
+      'PRAGMA defer_foreign_keys=TRUE;',
+    ]);
+    await env.OTHER.exec(dump.join('\n'));
+    assert.deepStrictEqual(
+      await env.OTHER.prepare('SELECT body FROM document_view').raw(),
+      [['keep me']]
+    );
+  },
+};

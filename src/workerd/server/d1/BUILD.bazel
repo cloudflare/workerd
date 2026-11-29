@@ -1,8 +1,23 @@
+load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
 load("//:build/wd_cc_embed.bzl", "wd_cc_embed")
+
+esbuild(
+    name = "d1-bundle",
+    srcs = [
+        "d1.js",
+        "skipUnsupportedVirtualTables.ts",
+    ] + glob(["sqlite/**/*.ts"]),
+    entry_point = "d1.js",
+    external = ["cloudflare:workers"],
+    format = "esm",
+    output = "d1-bundle.js",
+    target = "esnext",
+)
 
 # D1, the bundled module `/workerd/d1.js` (Worker.Module.bundled).
 wd_cc_embed(
     name = "d1-js",
-    src = "d1.js",
+    src = ":d1-bundle.js",
+    base_name = "d1_js",
     visibility = ["//src/workerd/server:__pkg__"],
 )

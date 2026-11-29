@@ -42,13 +42,17 @@
 // as `wrangler d1 export --local` expects.
 
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { findSkippedDependents } from './skipUnsupportedVirtualTables';
 
 const BOOKMARK = 'x-cf-d1-session-commit-token';
 const EXPORT = 'PRAGMA miniflare_d1_export(?,?,?);';
+const EXPORT_SKIP_UNSUPPORTED_VIRTUAL_TABLES =
+  'PRAGMA miniflare_d1_export_skip_unsupported_virtual_tables(?,?,?);';
 
 const isExport = (queries) =>
   queries.length === 1 &&
-  queries[0].sql === EXPORT &&
+  (queries[0].sql === EXPORT ||
+    queries[0].sql === EXPORT_SKIP_UNSUPPORTED_VIRTUAL_TABLES) &&
   (queries[0].params?.length ?? 0) >= 2;
 
 const hex = (n, width) => n.toString(16).padStart(width, '0');
@@ -72,9 +76,24 @@ export class D1Database extends DurableObject {
     return { results, bookmark };
   }
 
-  dump(noSchema, noData, ...tables) {
-    const options = { noSchema: !!noSchema, noData: !!noData, tables };
-    return [...dumpSql(this.ctx.storage.sql, options)];
+  dump(skipUnsupportedVirtualTables, noSchema, noData, ...tables) {
+    let skipped = false;
+    const options = {
+      noSchema: !!noSchema,
+      noData: !!noData,
+      tables,
+      skipUnsupportedVirtualTables,
+      onSkipped: () => {
+        skipped = true;
+      },
+    };
+    const dump = [...dumpSql(this.ctx.storage.sql, options)];
+    if (skipped) {
+      dump.unshift(
+        '-- Partial D1 export: omitted unsupported virtual or shadow tables, their data, or dependent schema objects.'
+      );
+    }
+    return dump;
   }
 }
 
@@ -83,20 +102,41 @@ export class D1Database extends DurableObject {
 // duplicates SQLite's shell.c.in `.dump` as closely as possible, D1's
 // d1-workers keeps a copy in sync by hand, and D1 assumes the export is
 // never empty, hence the first statement.
-function* dumpSql(db, { noSchema, noData, tables: only }) {
+function* dumpSql(
+  db,
+  { noSchema, noData, tables: only, skipUnsupportedVirtualTables, onSkipped }
+) {
   yield `PRAGMA defer_foreign_keys=TRUE;`;
   // Empty means every table.
   const filter = new Set(only);
   // shell.c.in 105c2064, lines 8463-8469.
-  const tables = db.exec(`
+  const tables = [
+    ...db.exec(`
     SELECT name, type, sql
       FROM sqlite_schema AS o
     WHERE (true) AND type=='table'
       AND sql NOT NULL
     ORDER BY tbl_name='sqlite_sequence', rowid;
-  `);
-  for (const { name: table, sql } of [...tables]) {
+  `),
+  ];
+  const virtualTables = new Set();
+  const shadowTables = new Set();
+  if (skipUnsupportedVirtualTables) {
+    for (const { name, sql } of tables) {
+      if (sql.startsWith('CREATE VIRTUAL TABLE')) virtualTables.add(name);
+    }
+    if (virtualTables.size > 0) {
+      for (const { name, type } of db.exec('PRAGMA main.table_list')) {
+        if (type === 'shadow') shadowTables.add(name);
+      }
+    }
+  }
+  for (const { name: table, sql } of tables) {
     if (filter.size > 0 && !filter.has(table)) continue;
+    if (virtualTables.has(table) || shadowTables.has(table)) {
+      onSkipped();
+      continue;
+    }
     if (table === 'sqlite_sequence') {
       if (!noSchema) yield `DELETE FROM sqlite_sequence;`;
     } else if (table.match(/^sqlite_stat./)) {
@@ -104,7 +144,7 @@ function* dumpSql(db, { noSchema, noData, tables: only }) {
       if (!noSchema) yield `ANALYZE sqlite_schema;`;
     } else if (sql.startsWith(`CREATE VIRTUAL TABLE`)) {
       throw new Error(
-        `D1 Export error: cannot export databases with Virtual Tables (fts5)`
+        `D1 Export error: cannot export databases with Virtual Tables (fts5). Add --skip-unsupported-virtual-tables to omit them and their data.`
       );
     } else if (table.startsWith('_cf_') || table.startsWith('sqlite_')) {
       continue;
@@ -138,13 +178,23 @@ function* dumpSql(db, { noSchema, noData, tables: only }) {
   if (noSchema) return;
   // shell.c.in 105c2064, lines 8473-8478, without its DESC, which SQLite
   // does not appear to apply.
-  const rest = db.exec(
-    'SELECT name, sql FROM sqlite_schema AS o WHERE (true) AND sql NOT NULL ' +
-      "  AND type IN ('index', 'trigger', 'view') ORDER BY type COLLATE NOCASE"
-  );
-  for (const { name, sql } of rest) {
-    if (filter.size > 0 && !filter.has(name)) continue;
-    yield `${sql};`;
+  const rest = [
+    ...db.exec(
+      'SELECT name, sql, type, tbl_name FROM sqlite_schema AS o WHERE (true) AND sql NOT NULL ' +
+        "  AND type IN ('index', 'trigger', 'view') ORDER BY type COLLATE NOCASE"
+    ),
+  ];
+  const dependents =
+    virtualTables.size > 0
+      ? findSkippedDependents([...virtualTables, ...shadowTables], rest)
+      : undefined;
+  for (const object of rest) {
+    if (filter.size > 0 && !filter.has(object.name)) continue;
+    if (dependents?.has(object)) {
+      onSkipped();
+      continue;
+    }
+    yield `${object.sql};`;
   }
 }
 
@@ -237,16 +287,25 @@ export default class extends WorkerEntrypoint {
     return this.env.DATABASE.get(this.env.DATABASE.idFromName(id));
   }
 
+  #dump({ sql, params }) {
+    return this.#database().dump(
+      sql === EXPORT_SKIP_UNSUPPORTED_VIRTUAL_TABLES,
+      ...params
+    );
+  }
+
   async query({ queries, bookmark: sent }) {
-    const db = this.#database();
     if (isExport(queries)) {
-      const dump = await db.dump(...queries[0].params);
+      const dump = await this.#dump(queries[0]);
       const columns = dump.map((_, i) => String(i));
       return {
         results: [{ meta: {}, data: { kind: 'raw', columns, rows: [dump] } }],
       };
     }
-    const { results, bookmark } = await db.run(queries, !!sent?.trim());
+    const { results, bookmark } = await this.#database().run(
+      queries,
+      !!sent?.trim()
+    );
     return {
       results: results.map(({ columns, rows, meta }) => ({
         meta,
@@ -271,7 +330,7 @@ export default class extends WorkerEntrypoint {
       const body = await request.json();
       const queries = Array.isArray(body) ? body : [body];
       if (isExport(queries)) {
-        const dump = await this.#database().dump(...queries[0].params);
+        const dump = await this.#dump(queries[0]);
         return Response.json([{ success: true, results: [dump], meta: {} }]);
       }
       const { results, bookmark } = await this.#database().run(
