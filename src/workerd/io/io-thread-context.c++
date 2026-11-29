@@ -34,11 +34,13 @@ ThreadContext::ThreadContext(kj::Timer& timer,
     kj::EntropySource& entropySource,
     HeaderIdBundle headerIds,
     capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
-    capnp::ByteStreamFactory& byteStreamFactory)
+    capnp::ByteStreamFactory& byteStreamFactory,
+    kj::Maybe<capnp::HttpOverCapnpFactory&> peerHttpOverCapnpFactory)
     : timer(timer),
       entropySource(entropySource),
       headerIds(headerIds),
       httpOverCapnpFactory(httpOverCapnpFactory),
+      peerHttpOverCapnpFactory(peerHttpOverCapnpFactory.orDefault(httpOverCapnpFactory)),
       byteStreamFactory(byteStreamFactory),
       tasks(*this) {}
 

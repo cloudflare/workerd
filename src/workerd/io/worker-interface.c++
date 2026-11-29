@@ -536,6 +536,12 @@ kj::Promise<kj::Maybe<kj::Date>> RpcWorkerInterface::abandonAlarm(kj::Date sched
 
 kj::Promise<WorkerInterface::CustomEvent::Result> RpcWorkerInterface::customEvent(
     kj::Own<CustomEvent> event) {
+  // A request made before this event may be waiting a turn of the event loop for its body before
+  // it is sent (see capnp::HttpOverCapnpFactory::flushHeldRequests()). Send it now, so that the
+  // peer receives the two in the order in which they were made. The event itself must be sent
+  // before this function returns: a JS RPC session's first call is made right after, and anything
+  // the caller sends later must come after both.
+  httpOverCapnpFactory.flushHeldRequests();
   return event->sendRpc(httpOverCapnpFactory, byteStreamFactory, frankenvalueHandler, dispatcher)
       .attach(kj::mv(event));
 }

@@ -389,12 +389,18 @@ TestFixture::TestFixture(SetupParams&& params)
       threadContextHeaderBundle(headerTableBuilder),
       httpOverCapnpFactory(byteStreamFactory,
           capnp::HttpOverCapnpFactory::HeaderIdBundle(headerTableBuilder),
-          capnp::HttpOverCapnpFactory::LEVEL_2),
+          params.httpOverCapnpLevel),
+      peerHttpOverCapnpFactory(params.peerHttpOverCapnpLevel.map([this](auto level) {
+        return kj::heap<capnp::HttpOverCapnpFactory>(byteStreamFactory,
+            capnp::HttpOverCapnpFactory::HeaderIdBundle(headerTableBuilder), level);
+      })),
       threadContext(*timer,
           *entropySource,
           threadContextHeaderBundle,
           httpOverCapnpFactory,
-          byteStreamFactory),
+          byteStreamFactory,
+          peerHttpOverCapnpFactory.map(
+              [](auto& factory) -> capnp::HttpOverCapnpFactory& { return *factory; })),
       errorReporter(kj::heap<MockErrorReporter>()),
       memoryCacheProvider(kj::heap<api::MemoryCacheProvider>()),
       isolateGroup(jsg::newIsolateGroup()),

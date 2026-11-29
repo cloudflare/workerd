@@ -1167,6 +1167,11 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
     return thread.getHttpOverCapnpFactory();
   }
 
+  // See ThreadContext::getPeerHttpOverCapnpFactory().
+  capnp::HttpOverCapnpFactory& getPeerHttpOverCapnpFactory() {
+    return thread.getPeerHttpOverCapnpFactory();
+  }
+
   capnp::ByteStreamFactory& getByteStreamFactory() {
     return thread.getByteStreamFactory();
   }

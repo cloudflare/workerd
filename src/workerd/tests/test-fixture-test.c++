@@ -158,6 +158,24 @@ KJ_TEST("runInIoContext consuming ignored js exception") {
   KJ_EXPECT(runCount == 1);
 }
 
+KJ_TEST("the thread's peer HttpOverCapnpFactory is its general one unless it is given another") {
+  {
+    TestFixture fixture;
+    fixture.runInIoContext([](const TestFixture::Environment& env) {
+      KJ_EXPECT(
+          &env.context.getPeerHttpOverCapnpFactory() == &env.context.getHttpOverCapnpFactory());
+    });
+  }
+  {
+    TestFixture fixture(
+        TestFixture::SetupParams{.peerHttpOverCapnpLevel = capnp::HttpOverCapnpFactory::LEVEL_3});
+    fixture.runInIoContext([](const TestFixture::Environment& env) {
+      KJ_EXPECT(
+          &env.context.getPeerHttpOverCapnpFactory() != &env.context.getHttpOverCapnpFactory());
+    });
+  }
+}
+
 KJ_TEST("runRequest") {
   TestFixture fixture({.mainModuleSource = R"SCRIPT(
       export default {

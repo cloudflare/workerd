@@ -99,6 +99,12 @@ struct TestFixture {
     // If set, and useRealTimers is not, the time the request clock always reads, so a test can
     // tell it from the system clock. Otherwise the mock timer reads the system clock.
     kj::Maybe<kj::Date> fixedNow;
+    // The optimization level of the thread's HttpOverCapnpFactory.
+    capnp::HttpOverCapnpFactory::OptimizationLevel httpOverCapnpLevel =
+        capnp::HttpOverCapnpFactory::LEVEL_2;
+    // If set, the thread has a second factory of this level for requests to RPC peers. See
+    // ThreadContext::getPeerHttpOverCapnpFactory().
+    kj::Maybe<capnp::HttpOverCapnpFactory::OptimizationLevel> peerHttpOverCapnpLevel;
   };
 
   // A default argument here would need SetupParams' member initializers before TestFixture is
@@ -337,6 +343,7 @@ struct TestFixture {
   kj::HttpHeaderTable::Builder headerTableBuilder;
   ThreadContext::HeaderIdBundle threadContextHeaderBundle;
   capnp::HttpOverCapnpFactory httpOverCapnpFactory;
+  kj::Maybe<kj::Own<capnp::HttpOverCapnpFactory>> peerHttpOverCapnpFactory;
   ThreadContext threadContext;
   kj::Own<Worker::ValidationErrorReporter> errorReporter;
   kj::Own<api::MemoryCacheProvider> memoryCacheProvider;

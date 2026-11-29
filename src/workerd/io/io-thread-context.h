@@ -40,11 +40,13 @@ class ThreadContext final: private kj::TaskSet::ErrorHandler {
     const kj::HttpHeaderId origin;
   };
 
+  // `peerHttpOverCapnpFactory` is what getPeerHttpOverCapnpFactory() returns, if given.
   ThreadContext(kj::Timer& timer,
       kj::EntropySource& entropySource,
       HeaderIdBundle headerIds,
       capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
-      capnp::ByteStreamFactory& byteStreamFactory);
+      capnp::ByteStreamFactory& byteStreamFactory,
+      kj::Maybe<capnp::HttpOverCapnpFactory&> peerHttpOverCapnpFactory = kj::none);
 
   // This should only be used to construct TimerChannel. Everything else should use TimerChannel.
   inline kj::Timer& getUnsafeTimer() const {
@@ -59,8 +61,20 @@ class ThreadContext final: private kj::TaskSet::ErrorHandler {
   inline const HeaderIdBundle& getHeaderIds() const {
     return headerIds;
   }
+  // The factory for serving HTTP requests over RPC, and for making them to any server.
   inline capnp::HttpOverCapnpFactory& getHttpOverCapnpFactory() const {
     return httpOverCapnpFactory;
+  }
+  // The factory for HTTP requests to RPC peers that run this same code, which is what an
+  // RpcWorkerInterface talks to. An embedder that knows what those peers support can provide one
+  // with a higher optimization level than is safe toward a server it knows nothing about.
+  // Without one, this is getHttpOverCapnpFactory().
+  //
+  // A factory only keeps its own requests in order (see
+  // capnp::HttpOverCapnpFactory::flushHeldRequests()), so everything that has to reach one peer
+  // in the order in which it was made has to use the same factory.
+  inline capnp::HttpOverCapnpFactory& getPeerHttpOverCapnpFactory() const {
+    return peerHttpOverCapnpFactory;
   }
   inline capnp::ByteStreamFactory& getByteStreamFactory() const {
     return byteStreamFactory;
@@ -78,6 +92,7 @@ class ThreadContext final: private kj::TaskSet::ErrorHandler {
   kj::EntropySource& entropySource;
   HeaderIdBundle headerIds;
   capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
+  capnp::HttpOverCapnpFactory& peerHttpOverCapnpFactory;
   capnp::ByteStreamFactory& byteStreamFactory;
   kj::TaskSet tasks;
 

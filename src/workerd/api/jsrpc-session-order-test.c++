@@ -9,6 +9,7 @@
 
 #include <workerd/io/frankenvalue.h>
 #include <workerd/io/worker-interface.h>
+#include <workerd/util/autogate.h>
 
 #include <capnp/compat/byte-stream.h>
 #include <capnp/compat/http-over-capnp.h>
@@ -79,9 +80,12 @@ class NoopTarget final: public rpc::JsRpcTarget::Server {
 // The peer that receives the events. Its sessions never end.
 class Peer final: public rpc::EventDispatcher::Server {
  public:
-  Peer(capnp::HttpOverCapnpFactory& httpOverCapnpFactory, const kj::HttpHeaderTable& headerTable)
+  Peer(capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
+      const kj::HttpHeaderTable& headerTable,
+      kj::Vector<kj::StringPtr>& arrivals)
       : httpOverCapnpFactory(httpOverCapnpFactory),
-        headerTable(headerTable) {}
+        headerTable(headerTable),
+        arrivals(arrivals) {}
 
   kj::Promise<void> getHttpService(GetHttpServiceContext context) override {
     context.getResults().setHttp(
@@ -89,7 +93,14 @@ class Peer final: public rpc::EventDispatcher::Server {
     return kj::READY_NOW;
   }
 
+  kj::Promise<void> request(RequestContext context) override {
+    arrivals.add("request"_kj);
+    return forwardHttpRequest(
+        httpOverCapnpFactory.kjToCapnp(kj::heap<OkHttpService>(headerTable)), context);
+  }
+
   kj::Promise<void> jsRpcSession(JsRpcSessionContext context) override {
+    arrivals.add("jsRpcSession"_kj);
     auto results = context.getResults();
     results.setTopLevel(kj::heap<NoopTarget>());
     results.setSession(kj::Promise<rpc::JsRpcSession::Client>(kj::NEVER_DONE));
@@ -99,6 +110,7 @@ class Peer final: public rpc::EventDispatcher::Server {
  private:
   capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
   const kj::HttpHeaderTable& headerTable;
+  kj::Vector<kj::StringPtr>& arrivals;
 };
 
 // An intermediary that forwards each event it receives to `peer`, as a process between a caller
@@ -146,20 +158,40 @@ class DiscardingResponse final: public kj::HttpService::Response {
   }
 };
 
+// Whether a request is made on the dispatcher itself, as with the autogate
+// http-request-on-event-dispatcher, or on the HttpService that the dispatcher is asked for.
+enum class RequestOnDispatcher { NO, YES };
+
 struct Fixture {
+  explicit Fixture(RequestOnDispatcher requestOnDispatcher = RequestOnDispatcher::NO,
+      capnp::HttpOverCapnpFactory::OptimizationLevel level = capnp::HttpOverCapnpFactory::LEVEL_2)
+      : httpOverCapnpFactory(byteStreamFactory,
+            capnp::HttpOverCapnpFactory::HeaderIdBundle(headerTableBuilder),
+            level) {
+    static constexpr kj::StringPtr ON_DISPATCHER[] = {"http-request-on-event-dispatcher"_kj};
+    util::Autogate::initAutogateNamesForTest(requestOnDispatcher == RequestOnDispatcher::YES
+            ? kj::arrayPtr(ON_DISPATCHER)
+            : kj::ArrayPtr<const kj::StringPtr>(),
+        util::IgnoreAllAutogatesEnv::YES);
+  }
+
+  ~Fixture() noexcept(false) {
+    util::Autogate::deinitAutogate();
+  }
+
   kj::EventLoop loop;
   kj::WaitScope waitScope{loop};
   capnp::ByteStreamFactory byteStreamFactory;
   kj::HttpHeaderTable::Builder headerTableBuilder;
-  capnp::HttpOverCapnpFactory httpOverCapnpFactory{byteStreamFactory,
-    capnp::HttpOverCapnpFactory::HeaderIdBundle(headerTableBuilder),
-    capnp::HttpOverCapnpFactory::LEVEL_2};
+  capnp::HttpOverCapnpFactory httpOverCapnpFactory;
   kj::Own<kj::HttpHeaderTable> headerTable = headerTableBuilder.build();
 
   // The calls that reached the peer's side of the membrane, in order.
   kj::Vector<kj::StringPtr> calls;
+  // The events that the peer received, in order.
+  kj::Vector<kj::StringPtr> arrivals;
   rpc::EventDispatcher::Client peer = capnp::membrane(
-      rpc::EventDispatcher::Client(kj::heap<Peer>(httpOverCapnpFactory, *headerTable)),
+      rpc::EventDispatcher::Client(kj::heap<Peer>(httpOverCapnpFactory, *headerTable, arrivals)),
       kj::refcounted<CallRecorder>(calls));
 
   kj::Own<WorkerInterface> newWorker(rpc::EventDispatcher::Client dispatcher) {
@@ -175,6 +207,16 @@ struct Fixture {
     auto promise =
         worker->request(kj::HttpMethod::GET, "http://example.com/"_kj, *headers, *body, *response);
     return promise.attach(kj::mv(worker), kj::mv(headers), kj::mv(body), kj::mv(response));
+  }
+
+  // Makes a POST request with the given body through `worker` and returns the promise for its
+  // completion.
+  kj::Promise<void> post(kj::Own<WorkerInterface> worker, kj::AsyncInputStream& body) {
+    auto headers = kj::heap<kj::HttpHeaders>(*headerTable);
+    auto response = kj::heap<DiscardingResponse>();
+    auto promise =
+        worker->request(kj::HttpMethod::POST, "http://example.com/"_kj, *headers, body, *response);
+    return promise.attach(kj::mv(worker), kj::mv(headers), kj::mv(response));
   }
 
   void expectCalls(std::initializer_list<kj::StringPtr> expected) {
@@ -273,6 +315,26 @@ KJ_TEST("an intermediary forwards a request before the call of a session that fo
   call.wait(fixture.waitScope);
   fixture.expectCalls(
       {"getHttpService"_kj, "HttpService.request"_kj, "jsRpcSession"_kj, "JsRpcTarget.call"_kj});
+}
+
+KJ_TEST("a request that is waiting for its body is sent before a session started after it") {
+  // The request is made on the dispatcher itself, so it and the session are calls on the same
+  // capability, and the peer receives them in the order in which they were sent.
+  Fixture fixture(RequestOnDispatcher::YES, capnp::HttpOverCapnpFactory::LEVEL_5);
+
+  // A body of known, small size that is written right after the request is made, as fetch()
+  // writes one. The request waits a turn of the event loop for it before it is sent.
+  auto body = kj::newOneWayPipe(static_cast<uint64_t>(5));
+  auto fetch = fixture.post(fixture.newWorker(fixture.peer), *body.in);
+  auto write = body.out->write("x = 1"_kjb).eagerlyEvaluate(nullptr);
+
+  auto session = startSession(fixture.newWorker(fixture.peer));
+  auto call = callMethod(session.cap);
+
+  fetch.wait(fixture.waitScope);
+  call.wait(fixture.waitScope);
+  write.wait(fixture.waitScope);
+  KJ_EXPECT(kj::strArray(fixture.arrivals, ", ") == "request, jsRpcSession");
 }
 
 KJ_TEST("a capability taken before the session is set up passes calls on once it is") {
