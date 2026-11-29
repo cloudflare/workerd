@@ -1,256 +1,217 @@
-# 👷 `workerd`, Cloudflare's JavaScript/Wasm Runtime
+# workerd
 
-![Banner](/docs/assets/banner.png)
+**Self-hosted distributed Durable Objects.**
 
-`workerd` (pronounced: "worker-dee") is a JavaScript / Wasm server runtime based on the same code that powers [Cloudflare Workers](https://workers.dev).
+`workerd` (pronounced "worker-dee") is the open-source JavaScript and
+WebAssembly runtime behind [Cloudflare Workers](https://workers.dev). Use it to
+self-host Workers and Durable Objects—standalone or as an experimental cluster
+over an object store bucket—develop Workers locally (it powers Wrangler), or
+run a programmable HTTP proxy.
 
-You might use it:
+## Quick start
 
-* **As an application server**, to self-host applications designed for Cloudflare Workers.
-* **As a development tool**, to develop and test such code locally.
-* **As a programmable HTTP proxy** (forward or reverse), to efficiently intercept, modify, and
-  route network requests.
+Create two files in an `app/` directory:
 
-## Introduction
+`app/wrangler.json`
 
-### Design Principles
+```json
+{
+  "main": "index.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-10-01",
+  "exports": {
+    "Counter": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}
+```
 
-* **Server-first:** Designed for servers, not CLIs nor GUIs.
+`app/index.js`
 
-* **Standard-based:** Built-in APIs are based on web platform standards, such as `fetch()`.
+```js
+import { DurableObject } from "cloudflare:workers";
 
-* **Nanoservices:** Split your application into components that are decoupled and independently-deployable like microservices, but with performance of a local function call. When one nanoservice calls another, the callee runs in the same thread and process.
+export class Counter extends DurableObject {
+  increment() {
+    const n = (this.ctx.storage.kv.get("n") ?? 0) + 1;
+    this.ctx.storage.kv.put("n", n);
+    return n;
+  }
+}
 
-* **Homogeneous deployment:** Instead of deploying different microservices to different machines in your cluster, deploy all your nanoservices to every machine in the cluster, making load balancing much easier.
+export default {
+  async fetch(request, env, ctx) {
+    const name = new URL(request.url).pathname.slice(1) || "world";
+    const counter = ctx.exports.Counter.getByName(name);
+    const n = await counter.increment();
+    return new Response(`Hello, ${name}! (visit ${n})\n`);
+  },
+};
+```
 
-* **Capability bindings:** `workerd` configuration uses capabilities instead of global namespaces to connect nanoservices to each other and external resources. The result is code that is more composable -- and immune to SSRF attacks.
+Run it with npm or Docker:
 
-* **Always backwards compatible:** Updating `workerd` to a newer version will never break your JavaScript code. `workerd`'s version number is simply a date, corresponding to the maximum ["compatibility date"](https://developers.cloudflare.com/workers/platform/compatibility-dates/) supported by that version. You can always configure your worker to a past date, and `workerd` will emulate the API as it existed on that date.
+```sh
+npx workerd serve ./app/wrangler.json
+# or:
+docker run -p 8787:8080 -v ./app:/app cloudflare/workerd
+```
 
-[Read the blog post to learn more about these principles.](https://blog.cloudflare.com/workerd-open-source-workers-runtime/)
+Call the object twice:
 
-### WARNING: `workerd` is not a hardened sandbox
+```sh
+curl http://localhost:8787/alice
+curl http://localhost:8787/alice
+# Hello, alice! (visit 1)
+# Hello, alice! (visit 2)
+```
 
-`workerd` tries to isolate each Worker so that it can only access the resources it is configured to access. However, `workerd` on its own does not contain suitable defense-in-depth against the possibility of implementation bugs. When using `workerd` to run possibly-malicious code, you must run it inside an appropriate secure sandbox, such as a virtual machine. The Cloudflare Workers hosting service in particular [uses many additional layers of defense-in-depth](https://blog.cloudflare.com/mitigating-spectre-and-other-security-threats-the-cloudflare-workers-security-model/).
+`"no_bundle": true` skips esbuild; without it, `workerd` bundles `main` with
+esbuild as Wrangler does. State persists in `.wrangler/state/workerd/` (or
+`--data-dir`). Pass `--watch` to reload on edits, `-s http=*:8080` to change
+the listen address, or `npx workerd --help` for all commands (`serve`, `test`,
+`bench`, `compile`, and experimental [`repl`](docs/repl.md)).
 
-With that said, if you discover a bug that allows malicious code to break out of `workerd`, please submit it to [Cloudflare's bug bounty program](https://hackerone.com/cloudflare?type=team) for a reward.
+## What is a Durable Object?
 
-## Getting Started
+A small named server that owns one piece of state: a user, a document, or a
+chat room.
 
-### Supported Platforms
+- **Unique.** Exactly one exists per name, so every request for that name
+  reaches the same object.
+- **Durable.** Each object has its own SQLite database with synchronous reads
+  and writes, stored on local disk or in the cluster's object store bucket.
+- **Single-threaded.** Its code runs on one thread, making state easy to reason
+  about.
+- **Holds WebSockets.** Many clients connect to one object; it can hibernate
+  with sockets open and wake on the next message.
+- **Sleeps when idle.** Idle objects leave memory and wake on the next request,
+  on any instance in the cluster.
 
-In theory, `workerd` should work on any POSIX system that is supported by V8 and Windows.
+Common uses: **AI agents** (one object per agent with its memory, schedule, and
+inbox), **real-time apps** (games, chat rooms, collaborative docs without locks
+or a message bus), and **sharded apps** (one object per user, tenant, or
+device).
 
-In practice, `workerd` is tested on:
+## Clustering (experimental)
 
-* Linux and macOS (x86-64 and arm64 architectures)
-* Windows (x86-64 architecture)
+Point several `workerd` processes at one object store bucket (`s3://`, such as
+Cloudflare R2, or `gs://`) to form a cluster. Each Durable Object has one owner
+at a time, any instance forwards requests to the owner, and when an owner stops
+or loses its lease, another instance picks its objects up from the bucket—no
+leader election or external consensus service.
 
-On other platforms, you may have to do tinkering to make things work.
+Start each instance with the same 32-byte key (`openssl rand -hex 32`), bucket,
+and that machine's private address:
 
-### Building `workerd`
+```sh
+export WORKERD_CLUSTER_KEY=...
+export WORKERD_CLUSTER_BUCKET=s3://BUCKET/PREFIX
+export AWS_ENDPOINT_URL=https://ACCOUNT_ID.r2.cloudflarestorage.com
+export AWS_REGION=auto
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
 
-To build `workerd`, you need:
+npx workerd serve --experimental ./app --cluster-addr 10.0.0.1:7000
+```
 
-* Bazel
-  * If you use [Bazelisk](https://github.com/bazelbuild/bazelisk) (recommended), it will automatically download and use the right version of Bazel for building workerd.
-* On Linux, nothing else: the build downloads its own LLVM toolchain (clang, lld and libc++) and a
-  Debian sysroot (see `build/deps/llvm.MODULE.bazel`), and uses no compiler or libraries from the host.
-* On macOS:
-  * Xcode 26.6 installation (available on macOS 26 and higher). Building with just the Xcode Command Line Tools is not being tested, but should work too.
-* On Windows:
-  * Install [App Installer](https://learn.microsoft.com/en-us/windows/package-manager/winget/#install-winget)
-    from the Microsoft Store for the `winget` package manager and then run
-    [install-deps.bat](tools/windows/install-deps.bat) from an administrator prompt to install
-    bazelisk, LLVM, and other dependencies required to build workerd on Windows.
-  * Add `startup --output_user_root=C:/tmp` to the `.bazelrc` file in your user directory.
-  * When developing at the command-line, run [bazel-env.bat](tools/windows/bazel-env.bat) in your shell first
-    to select tools and Windows SDK versions before running bazel.
+Each instance answers `200 OK` on `GET /ready` on its cluster port once ready.
 
-You may then build `workerd` at the command-line with:
+- Clustering is experimental (`--experimental`). Every acknowledged write waits
+  for its bucket upload.
+- Stop with `SIGTERM` to drain and hand off objects (8 s default); `SIGINT`
+  (Ctrl-C) exits immediately and objects wait for the ~20 s lease to expire.
+- Peer traffic is authenticated with the cluster key but unencrypted. Run peers
+  on a private network (VPC, WireGuard, Tailscale); public cluster addresses
+  are refused by default.
+
+See [samples/kubernetes/README.md](samples/kubernetes/README.md) for a
+Kubernetes manifest and `workerd serve --help` for all cluster options.
+
+## Supported services
+
+| Service | What it is | Status |
+| --- | --- | --- |
+| Workers | Stateless request handlers | Supported |
+| Durable Objects | Single-threaded actors with SQLite storage | Supported |
+| Facets | Child objects inside a Durable Object | Supported |
+| KV | Key-value store (single-instance only) | Experimental |
+| Queues | Message queue (single-instance only) | Experimental |
+| D1 | SQL database | Experimental |
+| R2 | Object storage | Experimental |
+| Workflows | Durable multi-step execution | Experimental |
+| Cron Triggers | Scheduled handlers | Experimental |
+| Static assets | Files served from a directory | Experimental |
+| Cache API | The `caches` API, kept on disk | Experimental |
+| Secrets Store | Read-only secrets from `WORKERD_SECRET_*` env vars | Experimental |
+| Rate limits | Request counters, kept in memory | Experimental |
+| Dynamic Workers | Workers loaded at runtime (`config.capnp`) | Experimental |
+| Python Workers | Workers written in Python (`config.capnp`) | Experimental |
+
+Experimental services require `--experimental` (except Python Workers, which
+use the `python_workers` compatibility flag). Unknown `wrangler.json` fields
+are errors. Run `workerd -h` and `workerd serve -h` for the full list of
+supported `wrangler.json` fields, environment variables, and binding caveats.
+
+**Not supported:** Workers AI, AI Search, Vectorize, Hyperdrive, Browser
+Rendering, Images, Stream, Media Transformations, Email Workers, Containers (in
+`wrangler.json`), Pipelines, Workers for Platforms, VPC Services, and mTLS
+certificates.
+
+For full control (TLS sockets, multiple services, Dynamic or Python Workers),
+configure `workerd` with Cap'n Proto instead of `wrangler.json`; see
+[src/workerd/server/workerd.capnp](src/workerd/server/workerd.capnp) and
+[samples/](samples) (start with [samples/wrangler](samples/wrangler) or
+[samples/helloworld_esm](samples/helloworld_esm)).
+
+`workerd` versions are dates matching the maximum supported
+[compatibility date](https://developers.cloudflare.com/workers/platform/compatibility-dates/),
+so upgrading never breaks Workers configured to an earlier date. See the
+[launch blog post](https://blog.cloudflare.com/workerd-open-source-workers-runtime/)
+for the runtime's design principles (web standards, capability bindings,
+nanoservices).
+
+## Security
+
+**`workerd` is not a hardened sandbox.** It isolates Workers to their
+configured bindings, but on its own lacks defense-in-depth against
+implementation bugs. Run possibly-malicious code inside a virtual machine or
+another secure sandbox. Cloudflare Workers
+[adds multiple layers of defense-in-depth](https://blog.cloudflare.com/mitigating-spectre-and-other-security-threats-the-cloudflare-workers-security-model/).
+
+In cluster mode, one cluster is one trust domain: bucket write access or the
+cluster key grants full control over every Worker and object. Report
+vulnerabilities via
+[Cloudflare's bug bounty program](https://hackerone.com/cloudflare?type=team) or
+[SECURITY.md](SECURITY.md).
+
+## Running in production
+
+- **Docker:** `docker.io/cloudflare/workerd` (distroless, non-root,
+  `linux/amd64` and `linux/arm64`). See [docker/README.md](docker/README.md).
+- **Kubernetes:** Multi-pod cluster manifest with graceful rollouts. See
+  [samples/kubernetes/README.md](samples/kubernetes/README.md).
+- **systemd:** Socket activation with `--socket-fd` under an unprivileged user.
+  See [docs/systemd.md](docs/systemd.md).
+
+Prebuilt npm binaries (`npx workerd ...`) are tested on Linux (`x86_64`,
+`arm64`, glibc 2.35+), macOS (`x86_64`, `arm64`, macOS 13.5+ with
+`xcode-select --install`), and Windows (`x86_64`), requiring `x86_64` SSE4.2 +
+CLMUL or `arm64` CRC (`armv8.1-a`).
+
+## Building and contributing
+
+Build from source with [Bazelisk](https://github.com/bazelbuild/bazelisk) /
+Bazel:
 
 ```sh
 bazel build //src/workerd/server:workerd
 ```
 
-You can pass `--config=release` to compile in release mode:
-
-```sh
-bazel build //src/workerd/server:workerd --config=release
-```
-
-You can also build from within Visual Studio Code using the instructions in [docs/vscode.md](docs/vscode.md).
-
-The compiled binary will be located at `bazel-bin/src/workerd/server/workerd`.
-
-If you run a Bazel build before you've installed some dependencies (like Xcode), and then you install the dependencies, you must resync locally cached toolchains, or clean Bazel's cache, otherwise you might get strange errors:
-
-```sh
-bazel fetch --configure --force
-```
-
-If that fails, you can try:
-
-```sh
-bazel clean --expunge
-```
-
-The cache will now be cleaned and you can try building again.
-
-If you have a fairly recent clang packages installed you can build a more performant release
-version of workerd:
-
-```sh
-bazel build --config=thin-lto //src/workerd/server:workerd
-```
-
-### Configuring `workerd`
-
-`workerd` is configured using a config file written in Cap'n Proto text format.
-
-For simple projects, `workerd serve wrangler.jsonc` also accepts a Wrangler
-config. Given a project directory, as in `workerd serve .`, it serves the
-directory's `wrangler.json`, else its `wrangler.jsonc`. `main` is bundled
-with esbuild, as Wrangler does, unless `no_bundle` is set. The supported fields
-are `name`, `main`, `compatibility_date`, `compatibility_flags`, `vars`,
-`durable_objects`, `exports`, `migrations`, `no_bundle`, `$schema` and, with
-`--experimental`, `kv_namespaces`, `r2_buckets`, `triggers.crons`, `queues`,
-`workflows`, `d1_databases`, `secrets_store_secrets`, `ratelimits` and
-`assets`; any other field is an error. With `assets`, `main` may be left out to
-serve files only, and then fields that need a Worker are an error. Each KV
-namespace and each D1 database is one Durable Object, so its throughput is that
-of one object; each R2 object is an object in the store. A cluster's bucket
-should have a lifecycle rule that aborts incomplete multipart uploads, or the
-parts of R2 uploads that never finish stay forever. A Secrets Store secret's
-value is the environment variable `WORKERD_SECRET_` plus its `secret_name`,
-upper-cased, with other characters than letters and digits as `_` (`api-key` is
-`WORKERD_SECRET_API_KEY`), read when the server starts and never written to
-disk, so a name has one value in every store. A Worker can only `get()` it, as
-on Cloudflare; wrangler's local `secrets-store secret` commands write
-Miniflare's state and do not set it. Secrets Store secrets and rate limits are
-called over JS RPC, so the Worker needs a compatibility date of 2024-04-03 or
-later, or the `rpc` flag, and for secrets before 2024-03-26 also
-`fetcher_no_get_put_delete`. Rate limits count in the server's memory, and a
-restart forgets the counts.
-
-A simple "Hello World!" config file might look like:
-
-```capnp
-using Workerd = import "/workerd/workerd.capnp";
-
-const config :Workerd.Config = (
-  services = [
-    (name = "main", worker = .mainWorker),
-  ],
-
-  sockets = [
-    # Serve HTTP on port 8080.
-    ( name = "http",
-      address = "*:8080",
-      http = (),
-      service = "main"
-    ),
-  ]
-);
-
-const mainWorker :Workerd.Worker = (
-  serviceWorkerScript = embed "hello.js",
-  compatibilityDate = "2023-02-28",
-  # Learn more about compatibility dates at:
-  # https://developers.cloudflare.com/workers/platform/compatibility-dates/
-);
-```
-
-Where `hello.js` contains:
-
-```javascript
-addEventListener("fetch", event => {
-  event.respondWith(new Response("Hello World"));
-});
-```
-
-[Complete reference documentation is provided by the comments in workerd.capnp.](src/workerd/server/workerd.capnp)
-
-[There is also a library of sample config files.](samples)
-
-### Running `workerd`
-
-To serve your config, do:
-
-`workerd serve my-config.capnp`
-
-For more details about command-line usage, use `workerd --help`.
-
-Prebuilt binaries are distributed via `npm`. Run `npx workerd ...` to use these. If you're running a prebuilt binary, you'll need to make sure your system has the right dependencies installed:
-
-* On Linux:
-  * glibc 2.35 or higher (already included on e.g. Ubuntu 22.04, Debian Bookworm)
-* On macOS:
-  * macOS 13.5 or higher
-  * The Xcode command line tools, which can be installed with `xcode-select --install`
-* x86_64 CPU with at least SSE4.2 and CLMUL ISA extensions, or arm64 CPU with CRC extension (enabled by default under armv8.1-a). These extensions are supported by all recent x86 and arm64 CPUs.
-
-### Local Worker development with `wrangler`
-
-You can use [Wrangler](https://developers.cloudflare.com/workers/wrangler/) (v3.0 or greater) to develop Cloudflare Workers locally, using `workerd`. First, run the following command to configure Miniflare to use this build of `workerd`.
-
-```
-export MINIFLARE_WORKERD_PATH="<WORKERD_REPO_DIR>/bazel-bin/src/workerd/server/workerd"
-```
-
-Then, run:
-
-`wrangler dev`
-
-### Serving in production
-
-`workerd` is designed to be unopinionated about how it runs.
-
-One good way to manage `workerd` in production is using `systemd`. Particularly useful is `systemd`'s ability to open privileged sockets on `workerd`'s behalf while running the service itself under an unprivileged user account. To help with this, `workerd` supports inheriting sockets from the parent process using the `--socket-fd` flag.
-
-Here's an example system service file, assuming your config defines two sockets named `http` and `https`:
-
-```sh
-# /etc/systemd/system/workerd.service
-[Unit]
-Description=workerd runtime
-After=local-fs.target remote-fs.target network-online.target
-Requires=local-fs.target remote-fs.target workerd.socket
-Wants=network-online.target
-
-[Service]
-Type=exec
-ExecStart=/usr/bin/workerd serve /etc/workerd/config.capnp --socket-fd http=3 --socket-fd https=4
-Sockets=workerd.socket
-
-# If workerd crashes, restart it.
-Restart=always
-
-# Run under an unprivileged user account.
-User=nobody
-Group=nogroup
-
-# Hardening measure: Do not allow workerd to run suid-root programs.
-NoNewPrivileges=true
-
-[Install]
-WantedBy=multi-user.target
-```
-
-And corresponding sockets file:
-
-```sh
-# /etc/systemd/system/workerd.socket
-[Unit]
-Description=sockets for workerd
-PartOf=workerd.service
-
-[Socket]
-ListenStream=0.0.0.0:80
-ListenStream=0.0.0.0:443
-
-[Install]
-WantedBy=sockets.target
-```
-
-Once these files are in place you can enable the service -- see the systemd documentation or ask your favorite LLM for details.
+See [docs/development.md](docs/development.md) for platform prerequisites
+(Linux, macOS, Windows), release builds, local `wrangler dev` integration
+(`MINIFLARE_WORKERD_PATH`), and IDE setup ([docs/vscode.md](docs/vscode.md)).
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Licensed under
+[Apache-2.0](LICENSE).
