@@ -496,7 +496,7 @@ class SqliteDatabase {
     return errorContext;
   }
 
-  enum Multi { SINGLE, MULTI };
+  enum PrepareMode { SINGLE, MULTI, INGEST };
 
   // A pair of a compiled statement, and a description of the interesting state changes it applies.
   struct StatementAndEffect {
@@ -516,7 +516,7 @@ class SqliteDatabase {
   StatementAndEffect prepareSql(StaticRegulator regulator,
       kj::StringPtr sqlCode,
       uint prepFlags,
-      Multi multi,
+      PrepareMode mode,
       kj::Maybe<kj::Vector<Statement>&> prelude = kj::none,
       kj::Maybe<SqliteQueryId> queryId = kj::none);
 
@@ -784,6 +784,7 @@ class SqliteDatabase::Query final: private ResetListener {
 
   // Whether this query allows unconfirmed writes.
   bool allowUnconfirmed = false;
+  PrepareMode prepareMode = MULTI;
 
   friend class SqliteDatabase;
 
@@ -793,6 +794,11 @@ class SqliteDatabase::Query final: private ResetListener {
       kj::ArrayPtr<const ValuePtr> bindings);
   Query(SqliteDatabase& db,
       QueryOptions options,
+      kj::StringPtr sqlCode,
+      kj::ArrayPtr<const ValuePtr> bindings);
+  Query(SqliteDatabase& db,
+      QueryOptions options,
+      PrepareMode mode,
       kj::StringPtr sqlCode,
       kj::ArrayPtr<const ValuePtr> bindings);
   template <typename... Params>

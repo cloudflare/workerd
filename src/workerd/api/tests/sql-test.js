@@ -178,6 +178,40 @@ async function test(state) {
     /Error: near "\(": syntax error/
   );
 
+  {
+    sql.exec('CREATE TABLE large_import(data BLOB)');
+    const blobSize = 1_999_900;
+    const insert = `INSERT INTO large_import VALUES (X'${'ab'.repeat(blobSize)}');`;
+    const prefix = insert.slice(0, -3);
+
+    assert.throws(() => sql.exec(insert), /SQLITE_TOOBIG/);
+    const partial = sql.ingest(prefix);
+    assert.equal(partial.statementCount, 0);
+    assert.equal(partial.remainder.length, prefix.length);
+
+    const imported = sql.ingest(`${partial.remainder}');`);
+    assert.equal(imported.remainder, '');
+    assert.equal(imported.statementCount, 1);
+    assert.equal(imported.rowsWritten, 1);
+    assert.deepEqual(
+      sql
+        .exec(
+          'SELECT length(data) AS size, hex(substr(data, -1)) AS last FROM large_import'
+        )
+        .one(),
+      { size: blobSize, last: 'AB' }
+    );
+    assert.throws(() => sql.exec(insert), /SQLITE_TOOBIG/);
+
+    const oversized = `SELECT '${'a'.repeat(4_500_000)}`;
+    assert.throws(() => sql.ingest(oversized), /SQLITE_TOOBIG/);
+    assert.throws(() => sql.ingest(`${oversized}';`), /SQLITE_TOOBIG/);
+    assert.throws(() => sql.ingest(`${prefix}' malformed);`), /syntax error/);
+    assert.throws(() => sql.exec(insert), /SQLITE_TOOBIG/);
+    assert.throws(() => sql.ingest('BEGIN TRANSACTION;'), /transactionSync/);
+    sql.exec('DROP TABLE large_import');
+  }
+
   // Test execution of ingested queries by taking an input of 6 INSERT statements, that all
   // add 6 rows of data, then splitting that into a bunch of chunks, then ingesting them all
   {

@@ -171,6 +171,14 @@ kj::Maybe<kj::String> namedExtendedErrorCode(int extendedErrorCode) {
 }
 
 constexpr size_t RA_MAX_METRICS_QUERY_SIZE = 1024;
+constexpr int MAX_INGEST_SQL_LENGTH = 4'500'000;
+
+template <typename Func>
+int withSqlLengthLimit(sqlite3* db, int limit, Func&& func) {
+  int previousLimit = sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, limit);
+  KJ_DEFER(sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, previousLimit));
+  return func();
+}
 
 kj::String dbErrorMessage(int errorCode, sqlite3* db) {
   kj::StringTree msg = kj::strTree(sqlite3_errmsg(db));
@@ -852,7 +860,7 @@ SqliteQueryId SqliteDatabase::generateQueryId() {
 SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator regulator,
     kj::StringPtr sqlCode,
     uint prepFlags,
-    Multi multi,
+    PrepareMode mode,
     kj::Maybe<kj::Vector<Statement>&> prelude,
     kj::Maybe<SqliteQueryId> queryId) {
   sqlite3* db = *this;
@@ -890,8 +898,11 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
     const char* tail;
 
     SQLITE_CALL_SCOPE {
-      auto prepareResult =
-          sqlite3_prepare_v3(db, sqlCode.begin(), sqlCode.size(), prepFlags, &result, &tail);
+      auto prepare = [&] {
+        return sqlite3_prepare_v3(db, sqlCode.begin(), sqlCode.size(), prepFlags, &result, &tail);
+      };
+      int prepareResult =
+          mode == INGEST ? withSqlLengthLimit(db, MAX_INGEST_SQL_LENGTH, prepare) : prepare();
 
       // Errors during preparation can happen (like SQLITE_ERROR) before any Query/QueryEvent exists
       // so report them here or they'll never produce an event
@@ -919,14 +930,23 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
       }
     }
 
-    SQLITE_REQUIRE(result != nullptr, kj::none, "SQL code did not contain a statement.", sqlCode);
+    if (mode == INGEST) {
+      SQLITE_REQUIRE(result != nullptr, kj::none, "SQL code did not contain a statement.");
+    } else {
+      SQLITE_REQUIRE(result != nullptr, kj::none, "SQL code did not contain a statement.", sqlCode);
+    }
     auto ownResult = ownSqlite(result);
 
     while (*tail == ' ' || *tail == '\t' || *tail == '\n' || *tail == '\r' || *tail == '\v' ||
         *tail == '\f')
       ++tail;
 
-    switch (multi) {
+    switch (mode) {
+      case INGEST:
+        SQLITE_REQUIRE(
+            tail == sqlCode.end(), kj::none, "SQL ingest must prepare one statement at a time.");
+        break;
+
       case SINGLE:
         SQLITE_REQUIRE(tail == sqlCode.end(), kj::none,
             "A prepared SQL statement must contain only one statement.", tail);
@@ -1026,12 +1046,17 @@ SqliteDatabase::IngestResult SqliteDatabase::ingestSql(
   while (sqlCode.begin() != sqlCode.end()) {
     // And there are still valid statements:
     auto statementLength = sqlite3_complete_length(sqlCode.begin(), 1);
+    auto statementBytes =
+        statementLength == 0 ? sqlCode.size() : static_cast<size_t>(statementLength);
+    SQLITE_REQUIRE(statementBytes <= MAX_INGEST_SQL_LENGTH, SQLITE_TOOBIG,
+        kj::str("SQL import statement exceeds the ", MAX_INGEST_SQL_LENGTH,
+            "-byte ingest limit: SQLITE_TOOBIG"));
     if (!statementLength) break;
 
     // Slice off the next valid statement SQL
     auto nextStatement = kj::str(sqlCode.first(statementLength));
     // Create a Query object, which will prepare & execute it
-    auto q = Query(*this, QueryOptions{.regulator = regulator}, nextStatement);
+    auto q = Query(*this, QueryOptions{.regulator = regulator}, INGEST, nextStatement, {});
 
     rowsRead += q.getRowsRead();
     rowsWritten += q.getRowsWritten();
@@ -1642,11 +1667,19 @@ SqliteDatabase::Query::Query(SqliteDatabase& db,
     QueryOptions options,
     kj::StringPtr sqlCode,
     kj::ArrayPtr<const ValuePtr> bindings)
+    : Query(db, options, MULTI, sqlCode, bindings) {}
+
+SqliteDatabase::Query::Query(SqliteDatabase& db,
+    QueryOptions options,
+    PrepareMode mode,
+    kj::StringPtr sqlCode,
+    kj::ArrayPtr<const ValuePtr> bindings)
     : ResetListener(db),
       regulator(options.regulator),
-      ownStatement(db.prepareSql(regulator, sqlCode, 0, MULTI, kj::none, options.queryId)),
+      ownStatement(db.prepareSql(regulator, sqlCode, 0, mode, kj::none, options.queryId)),
       maybeStatement(ownStatement),
-      queryEvent(this->db.sqliteObserver) {
+      queryEvent(this->db.sqliteObserver),
+      prepareMode(mode) {
   // If we throw from the constructor, the destructor won't run. Need to call destroy() explicitly.
   KJ_ON_SCOPE_FAILURE(destroy());
   queryEvent.setQueryId(options.queryId);
@@ -1813,7 +1846,8 @@ void SqliteDatabase::Query::nextRow(bool first) {
 
   auto memoryScope = db.enterMemoryScope();
   SQLITE_CALL_SCOPE {
-    int err = sqlite3_step(statement);
+    auto step = [&] { return sqlite3_step(statement); };
+    int err = prepareMode == INGEST ? withSqlLengthLimit(db, MAX_INGEST_SQL_LENGTH, step) : step();
     queryEvent.setQueryResult(err);
 
     int extendedCode = sqlite3_extended_errcode(db);
