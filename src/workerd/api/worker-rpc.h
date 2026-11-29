@@ -325,6 +325,18 @@ class JsRpcClientProvider: public jsg::Object {
     // Present for retry attempts whose underlying JSRPC session must be canceled at the retry
     // timeout, even if capabilities derived from its result pipeline remain reachable.
     kj::Maybe<kj::Rc<kj::Canceler>> attemptCanceler;
+
+    // Set if the provider holds back the session that `client` belongs to until the caller's
+    // output gate opens and the caller's earlier outputs have been sent. The call made on `client`
+    // then needs no wait of its own. See OutputGate::waitInOrder().
+    struct HeldOutput {
+      // Resolves when the session is sent.
+      kj::Promise<void> ready;
+      // Keeps the caller's later outputs waiting until the call has been passed on to the
+      // session. Hold it for as long as the call is in flight.
+      kj::Promise<void> turnRelease;
+    };
+    kj::Maybe<HeldOutput> heldOutput;
   };
 
   // Append this provider's property path, if any, without resolving the destination client.
@@ -859,6 +871,15 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
     }
   }
 
+  // Whether the capability that `getCap()` returns is known, because the session has been set up
+  // or the event has failed.
+  bool isCapKnown() {
+    KJ_IF_SOME(fulfiller, capFulfiller) {
+      return !fulfiller->isWaiting();
+    }
+    return capTaken || untakenCap != kj::none;
+  }
+
   // Event ID for jsRpcSession.
   //
   // Similar to WebSocket hibernation, we define this event ID in the internal codebase, but since
@@ -891,6 +912,47 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
 
   kj::Maybe<kj::String> wrapperModule;
 };
+
+// Returns a promise for when the calls made so far on `heldClient` have been passed on to the
+// capability that it resolves to. `heldClient` has to be a promise capability of this process.
+//
+// A promise capability passes the calls it has queued on before it reports that it has resolved,
+// so that a call made in response to the resolution cannot overtake them (see QueuedClient in
+// capnp/capability.c++). This is the one place that relies on that.
+kj::Promise<void> whenQueuedCallsPassedOn(rpc::JsRpcTarget::Client& heldClient);
+
+// A JS RPC session that is held back until its caller's output gate opens and the caller's
+// earlier fetches and JS RPC calls have been sent. See OutputGate::waitInOrder().
+//
+// The session is held, and not only its call, because the order in which a caller's events are
+// given to their WorkerInterface is the order in which they reach the callee. If the session's
+// event went ahead while an earlier fetch waited for its turn, the session would be on its way
+// before the fetch's request, and its call could then arrive first however the call was held.
+struct HeldJsRpcSession {
+  // Resolves when the session's event is given to the worker.
+  kj::Promise<void> ready;
+  // Resolves once the event has been given to the worker, to whether that set the session up
+  // there and then.
+  kj::Promise<bool> handedOver;
+  // The session's turn among the caller's outputs.
+  kj::Own<void> turn;
+};
+
+// Makes `worker` hold back the session that `event` is about to start on it until `wait.ready`
+// resolves. Call this before giving the event to `worker`.
+HeldJsRpcSession holdJsRpcSession(kj::Own<WorkerInterface>& worker,
+    JsRpcSessionCustomEvent& event,
+    OutputGate::OrderedWait wait);
+
+// Returns a promise that keeps the held session's turn until the call queued on `client`, which
+// is what `getCap()` returned for the session, has been passed on. Keep the promise alive for as
+// long as the call is in flight.
+//
+// A session that the worker does not set up as it takes the event is one that it sets up later,
+// such as once the callee's Worker has loaded. The turn ends there, with the call still queued,
+// so that such a callee does not hold up the caller's other outputs. That is the order the caller
+// would get without an output gate.
+kj::Promise<void> endTurnOncePassedOn(HeldJsRpcSession session, rpc::JsRpcTarget::Client& client);
 
 #define EW_WORKER_RPC_ISOLATE_TYPES                                                                \
   api::JsRpcPromise, api::JsRpcProperty, api::JsRpcStub, api::JsRpcTarget

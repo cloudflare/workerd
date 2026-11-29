@@ -11,6 +11,7 @@
 #include <workerd/io/tracer.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/ser.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/completion-membrane.h>
 #include <workerd/util/strong-bool.h>
 
@@ -1215,6 +1216,23 @@ kj::Promise<capnp::Response<rpc::JsRpcTarget::CallResults>> awaitCallAndPendingE
   co_return kj::mv(response);
 }
 
+// The wait for the output gate of a call that an actor makes.
+struct JsRpcOutputWait {
+  kj::Promise<void> ready;
+  // Set if the call takes a turn among the actor's outputs. See OutputGate::waitInOrder().
+  kj::Maybe<kj::Own<void>> turn;
+};
+
+kj::Maybe<JsRpcOutputWait> waitForJsRpcOutput(IoContext& ioContext) {
+  if (util::Autogate::isEnabled(util::AutogateKey::ACTOR_OUTPUT_IN_CALL_ORDER)) {
+    return ioContext.waitForOutputLocksInOrderIfNecessary().map([](OutputGate::OrderedWait&& wait) {
+      return JsRpcOutputWait{.ready = kj::mv(wait.ready), .turn = kj::mv(wait.turn)};
+    });
+  }
+  return ioContext.waitForOutputLocksIfNecessary().map(
+      [](kj::Promise<void>&& ready) { return JsRpcOutputWait{.ready = kj::mv(ready)}; });
+}
+
 // Core implementation of making an RPC call, reusable for many cases below.
 JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
     jsg::Ref<JsRpcClientProvider> parent,
@@ -1257,19 +1275,31 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
       // Only the first attempt waits for the output gate. Retries resend the same payload, which
       // that wait already cleared, as fetch retries do.
       kj::Maybe<kj::ForkedPromise<void>> outputLock;
+      kj::Maybe<kj::Promise<void>> turnRelease;
       auto resolveOneCall = [&]() -> JsRpcClientProvider::ClientForOneCall& {
         if (oneCall == kj::none) {
           oneCall = parent->getClientForOneCall(js, kj::mv(retrySetup.attempt));
           auto& result = KJ_ASSERT_NONNULL(oneCall);
           jsRpcCallSpan =
               prepareJsRpcCallAttempt(ioContext, *parent, name, path.asPtr(), operation, result);
-          KJ_IF_SOME(lock, ioContext.waitForOutputLocksIfNecessary()) {
-            kj::Promise<void> clientLock = kj::mv(lock);
+          KJ_IF_SOME(held, result.heldOutput) {
+            // The provider holds back the session, so the call needs no wait of its own.
+            if (destinationSupportsRetries) {
+              outputLock.emplace(kj::mv(held.ready).fork());
+            }
+            turnRelease = kj::mv(held.turnRelease);
+          } else KJ_IF_SOME(wait, waitForJsRpcOutput(ioContext)) {
+            kj::Promise<void> clientLock = kj::mv(wait.ready);
             if (destinationSupportsRetries) {
               clientLock = outputLock.emplace(kj::mv(clientLock).fork()).addBranch();
             }
             result.client = clientLock.then(
                 [client = kj::mv(result.client)]() mutable { return kj::mv(client); });
+            KJ_IF_SOME(turn, wait.turn) {
+              turnRelease = whenQueuedCallsPassedOn(result.client)
+                                .attach(kj::mv(turn))
+                                .eagerlyEvaluate(nullptr);
+            }
           }
         }
         return KJ_ASSERT_NONNULL(oneCall);
@@ -1352,6 +1382,9 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
       auto dispatch = dispatchJsRpcCall(ioContext, kj::mv(resolveOneCall().client), callPlan,
           jsRpcCallSpan, actorTargetRetryability, DeferActorRpcFailure(retriesEnabled));
       auto resultPromise = kj::mv(dispatch.promise);
+      KJ_IF_SOME(release, turnRelease) {
+        resultPromise = resultPromise.attach(kj::mv(release));
+      }
       if (pendingExternals.size() > 0) {
         // Pending externals make the call ineligible for replay (see JsRpcCallPlan), so this
         // wraps the only attempt.
@@ -3760,6 +3793,45 @@ kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext contex
   }));
 
   return kj::READY_NOW;
+}
+
+kj::Promise<void> whenQueuedCallsPassedOn(rpc::JsRpcTarget::Client& heldClient) {
+  KJ_IF_SOME(resolved,
+      capnp::ClientHook::from(rpc::JsRpcTarget::Client(heldClient))->whenMoreResolved()) {
+    // A capability that turns out to be broken has no calls left to pass on either.
+    return resolved.ignoreResult().catch_([](kj::Exception&&) {});
+  }
+  return kj::READY_NOW;
+}
+
+HeldJsRpcSession holdJsRpcSession(kj::Own<WorkerInterface>& worker,
+    JsRpcSessionCustomEvent& event,
+    OutputGate::OrderedWait wait) {
+  auto ready = wait.ready.fork();
+  auto paf = kj::newPromiseAndFulfiller<bool>();
+  // The session's turn does not end when its event is given to the worker, as a request's does.
+  // Its call is queued on a promise capability until then, and takes a few more turns of the
+  // event loop to be passed on. So the held worker only reports the hand-over.
+  auto whenHandedOver = kj::defer(
+      [event = kj::addRef(event), fulfiller = kj::mv(paf.fulfiller)]() mutable {
+    fulfiller->fulfill(event->isCapKnown());
+  });
+  worker = newHeldWorkerInterface(
+      ready.addBranch(), kj::heap(kj::mv(whenHandedOver)), kj::mv(worker));
+  return {.ready = ready.addBranch(), .handedOver = kj::mv(paf.promise), .turn = kj::mv(wait.turn)};
+}
+
+kj::Promise<void> endTurnOncePassedOn(HeldJsRpcSession session, rpc::JsRpcTarget::Client& client) {
+  // Ask now, before the session can be set up, so that this sees the calls queued until then.
+  auto passedOn = whenQueuedCallsPassedOn(client);
+  return session.handedOver
+      .then([passedOn = kj::mv(passedOn)](bool setUp) mutable -> kj::Promise<void> {
+    if (setUp) return kj::mv(passedOn);
+    return kj::READY_NOW;
+  })
+      .catch_([](kj::Exception&&) {})
+      .attach(kj::mv(session.turn))
+      .eagerlyEvaluate(nullptr);
 }
 
 };  // namespace workerd::api

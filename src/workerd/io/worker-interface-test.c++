@@ -16,17 +16,19 @@ namespace {
 // CONNECT tunnel, holding on to whatever it was given so the test can observe revocation.
 class TestWorker final: public WorkerInterface {
  public:
-  enum class Mode { SEND, ACCEPT_WEBSOCKET };
+  enum class Mode { SEND, ACCEPT_WEBSOCKET, THROW };
   Mode mode = Mode::SEND;
 
   kj::Vector<kj::Own<kj::WebSocket>> webSockets;
   kj::Maybe<kj::AsyncIoStream&> tunnel;
+  uint requestCount = 0;
 
   kj::Promise<void> request(kj::HttpMethod method,
       kj::StringPtr url,
       const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody,
       kj::HttpService::Response& response) override {
+    ++requestCount;
     switch (mode) {
       case Mode::SEND:
         response.send(200, "OK"_kj, headers, static_cast<uint64_t>(0));
@@ -34,6 +36,8 @@ class TestWorker final: public WorkerInterface {
       case Mode::ACCEPT_WEBSOCKET:
         webSockets.add(response.acceptWebSocket(headers));
         break;
+      case Mode::THROW:
+        KJ_FAIL_REQUIRE("the worker threw");
     }
     return kj::READY_NOW;
   }
@@ -198,6 +202,86 @@ KJ_TEST("eager revocation revokes an accepted WebSocket") {
 
   fixture.killed.fulfill();
   fixture.expectRevoked(*fixture.worker->webSockets[0]);
+}
+
+// A held WorkerInterface around a TestWorker, with the promise that it waits for and the turn
+// that it ends in the test's hands.
+struct HeldFixture {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope{loop};
+  kj::HttpHeaderTable headerTable;
+  kj::HttpHeaders headers{headerTable};
+  TestResponse response;
+  kj::Own<kj::AsyncInputStream> body = newNullInputStream();
+
+  kj::PromiseFulfillerPair<void> ready = kj::newPromiseAndFulfiller<void>();
+  bool turnEnded = false;
+  TestWorker* worker = nullptr;
+  kj::Own<WorkerInterface> held = makeHeld();
+
+  kj::Own<WorkerInterface> makeHeld() {
+    auto inner = kj::heap<TestWorker>();
+    worker = inner.get();
+    return newHeldWorkerInterface(kj::mv(ready.promise),
+        kj::heap(kj::defer([this]() { turnEnded = true; })), kj::mv(inner));
+  }
+
+  kj::Promise<void> sendRequest() {
+    return held->request(kj::HttpMethod::GET, "/"_kj, headers, *body, response);
+  }
+};
+
+KJ_TEST("a held WorkerInterface starts a request once it is ready, and then ends its turn") {
+  HeldFixture fixture;
+
+  auto request = fixture.sendRequest();
+  KJ_EXPECT(!request.poll(fixture.waitScope));
+  KJ_EXPECT(fixture.worker->requestCount == 0);
+  KJ_EXPECT(!fixture.turnEnded);
+
+  fixture.ready.fulfiller->fulfill();
+  request.wait(fixture.waitScope);
+  KJ_EXPECT(fixture.worker->requestCount == 1);
+  KJ_EXPECT(fixture.turnEnded);
+
+  // Once it is ready, a later request starts without a wait.
+  fixture.sendRequest().wait(fixture.waitScope);
+  KJ_EXPECT(fixture.worker->requestCount == 2);
+}
+
+KJ_TEST("a held WorkerInterface that may not send fails its request without starting it") {
+  HeldFixture fixture;
+
+  auto request = fixture.sendRequest();
+  fixture.ready.fulfiller->reject(KJ_EXCEPTION(FAILED, "the output gate is broken"));
+  KJ_EXPECT_THROW_MESSAGE("the output gate is broken", request.wait(fixture.waitScope));
+  KJ_EXPECT(fixture.worker->requestCount == 0);
+  KJ_EXPECT(fixture.turnEnded);
+}
+
+KJ_TEST("a held WorkerInterface ends its turn when its request is canceled before it starts") {
+  HeldFixture fixture;
+
+  {
+    auto request = fixture.sendRequest();
+    KJ_EXPECT(!request.poll(fixture.waitScope));
+    KJ_EXPECT(!fixture.turnEnded);
+  }
+
+  // Nothing has dropped the WorkerInterface itself, as nothing does when a fetch() is aborted
+  // until JavaScript runs again.
+  KJ_EXPECT(fixture.turnEnded);
+  KJ_EXPECT(fixture.worker->requestCount == 0);
+}
+
+KJ_TEST("a held WorkerInterface ends its turn when the worker throws instead of starting") {
+  HeldFixture fixture;
+  fixture.worker->mode = TestWorker::Mode::THROW;
+
+  auto request = fixture.sendRequest();
+  fixture.ready.fulfiller->fulfill();
+  KJ_EXPECT_THROW_MESSAGE("the worker threw", request.wait(fixture.waitScope));
+  KJ_EXPECT(fixture.turnEnded);
 }
 
 }  // namespace

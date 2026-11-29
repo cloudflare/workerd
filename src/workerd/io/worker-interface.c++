@@ -110,10 +110,105 @@ class PromisedWorkerInterface final: public WorkerInterface {
   kj::ForkedPromise<void> promise;
   kj::Maybe<kj::Own<WorkerInterface>> worker;
 };
+
+// Holds each event until `ready` has resolved, and ends `turn` when the first one has been given
+// to `inner` or will not be. See newHeldWorkerInterface().
+class HeldWorkerInterface final: public WorkerInterface {
+ public:
+  HeldWorkerInterface(kj::Promise<void> ready, kj::Own<void> turn, kj::Own<WorkerInterface> inner)
+      : ready(ready.fork()),
+        turn(kj::mv(turn)),
+        inner(kj::mv(inner)) {}
+
+  // Each method takes the turn into its own frame before it waits. The frame then ends the turn
+  // when the event has been given to `inner`, and also when the event is canceled, `ready` rejects
+  // or `inner` throws, none of which destroys this object.
+
+  kj::Promise<void> request(kj::HttpMethod method,
+      kj::StringPtr url,
+      const kj::HttpHeaders& headers,
+      kj::AsyncInputStream& requestBody,
+      Response& response) override {
+    auto ownTurn = kj::mv(turn);
+    co_await ready.addBranch();
+    auto promise = inner->request(method, url, headers, requestBody, response);
+    ownTurn = nullptr;
+    co_await promise;
+  }
+
+  kj::Promise<void> connect(kj::StringPtr host,
+      const kj::HttpHeaders& headers,
+      kj::AsyncIoStream& connection,
+      ConnectResponse& response,
+      kj::HttpConnectSettings settings) override {
+    auto ownTurn = kj::mv(turn);
+    co_await ready.addBranch();
+    auto promise = inner->connect(host, headers, connection, response, kj::mv(settings));
+    ownTurn = nullptr;
+    co_await promise;
+  }
+
+  kj::Promise<void> prewarm(kj::StringPtr url) override {
+    auto ownTurn = kj::mv(turn);
+    co_await ready.addBranch();
+    auto promise = inner->prewarm(url);
+    ownTurn = nullptr;
+    co_await promise;
+  }
+
+  kj::Promise<ScheduledResult> runScheduled(kj::Date scheduledTime, kj::StringPtr cron) override {
+    auto ownTurn = kj::mv(turn);
+    co_await ready.addBranch();
+    auto promise = inner->runScheduled(scheduledTime, cron);
+    ownTurn = nullptr;
+    co_return co_await promise;
+  }
+
+  kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override {
+    auto ownTurn = kj::mv(turn);
+    co_await ready.addBranch();
+    auto promise = inner->runAlarm(scheduledTime, retryCount);
+    ownTurn = nullptr;
+    co_return co_await promise;
+  }
+
+  kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) override {
+    auto ownTurn = kj::mv(turn);
+    co_await ready.addBranch();
+    auto promise = inner->abandonAlarm(scheduledTime);
+    ownTurn = nullptr;
+    co_return co_await promise;
+  }
+
+  kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
+    auto ownTurn = kj::mv(turn);
+    try {
+      co_await ready.addBranch();
+    } catch (...) {
+      // As in PromisedWorkerInterface, the event has to learn why it is being discarded.
+      auto exception = kj::getCaughtExceptionAsKj();
+      event->failed(exception);
+      kj::throwException(kj::mv(exception));
+    }
+    auto promise = inner->customEvent(kj::mv(event));
+    ownTurn = nullptr;
+    co_return co_await promise;
+  }
+
+ private:
+  kj::ForkedPromise<void> ready;
+  kj::Own<void> turn;
+  kj::Own<WorkerInterface> inner;
+};
 }  // namespace
 
 kj::Own<WorkerInterface> newPromisedWorkerInterface(kj::Promise<kj::Own<WorkerInterface>> promise) {
   return kj::heap<PromisedWorkerInterface>(kj::mv(promise));
+}
+
+kj::Own<WorkerInterface> newHeldWorkerInterface(
+    kj::Promise<void> ready, kj::Own<void> turn, kj::Own<WorkerInterface> inner) {
+  return kj::heap<HeldWorkerInterface>(kj::mv(ready), kj::mv(turn), kj::mv(inner));
 }
 
 kj::Own<kj::HttpClient> asHttpClient(kj::Own<WorkerInterface> workerInterface) {

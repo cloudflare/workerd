@@ -20,9 +20,11 @@
 #include <workerd/jsg/ser.h>
 #include <workerd/jsg/url.h>
 #include <workerd/util/abortable.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/entropy.h>
 #include <workerd/util/mimetype.h>
 #include <workerd/util/stream-utils.h>
+#include <workerd/util/strong-bool.h>
 #include <workerd/util/strings.h>
 #include <workerd/util/thread-scopes.h>
 
@@ -35,6 +37,10 @@
 #include <random>
 
 namespace workerd::api {
+
+// Whether a fetch() that has not waited for its caller's output gate holds its request until the
+// gate opens. See holdForOutputWait().
+WD_STRONG_BOOL(HoldForOutputGate);
 
 namespace {
 Request::CacheMode getCacheModeFromName(kj::StringPtr value) {
@@ -1741,7 +1747,8 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
     jsg::Ref<Fetcher> fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
-    kj::Maybe<kj::Rc<ActorCallRetryState>> retryState);
+    kj::Maybe<kj::Rc<ActorCallRetryState>> retryState,
+    HoldForOutputGate holdForOutputGate = HoldForOutputGate::NO);
 
 // `callStart` is the actor call's start, carried so that a redirect shares the call's retry
 // timeout. It is none for fetches that are not actor calls.
@@ -1831,6 +1838,13 @@ jsg::Promise<jsg::Ref<Response>> retryActorFetch(jsg::Lock& js,
     kj::Vector<kj::Url> urlList,
     kj::Rc<ActorCallRetryState> retryState,
     kj::Exception exception) {
+  if (IoContext::current().isOutputGateBroken()) {
+    // A retry does not wait for the output gate again. If the gate broke while the first attempt
+    // was held, that attempt failed with the gate's exception, which can look retryable, and a
+    // retry would send a request that depends on a write that failed. A context whose output gate
+    // breaks is aborted, so this is not expected to run then; it does not rely on that.
+    js.throwException(kj::mv(exception));
+  }
   KJ_IF_SOME(reason, getAbortReason(js, *jsRequest)) {
     retryState->recordCanceled();
     return js.rejectedPromise<jsg::Ref<Response>>(kj::mv(reason));
@@ -1868,8 +1882,16 @@ struct WebSocketFetchState {
   kj::Own<kj::HttpClient> client;
   kj::Maybe<jsg::Ref<AbortSignal>> signal;
   kj::Maybe<kj::Rc<ActorCallRetryState>> retryState;
-  kj::Maybe<kj::TimePoint> callStart;
+  // The state to read the call's start from. See callStartOf().
+  kj::Maybe<kj::Rc<ActorCallRetryState>> callStartState;
 };
+
+// The start of the actor call that `state` belongs to, if it is one, for a redirect to carry on
+// from. Read it when the response arrives rather than when the request is made: a request that
+// waits for the output gate starts once that wait is over.
+kj::Maybe<kj::TimePoint> callStartOf(kj::Maybe<kj::Rc<ActorCallRetryState>>& state) {
+  return state.map([](kj::Rc<ActorCallRetryState>& s) { return s->getCallStart(); });
+}
 
 jsg::Promise<jsg::Ref<Response>> awaitWebSocketFetchResponse(jsg::Lock& js,
     WebSocketFetchState state,
@@ -1888,7 +1910,7 @@ jsg::Promise<jsg::Ref<Response>> awaitWebSocketFetchResponse(jsg::Lock& js,
             KJ_ASSERT_NONNULL(state.retryState)->recordRecovered();
             return handleWebSocketFetchResponse(js, kj::mv(state.fetcher), kj::mv(state.request),
                 kj::mv(state.urlList), kj::mv(state.client), kj::mv(state.signal),
-                kj::mv(response), state.callStart);
+                kj::mv(response), callStartOf(state.callStartState));
           }
           KJ_CASE_ONEOF(failure, ActorFetchFailure) {
             return retryActorFetch(js, kj::mv(state.fetcher), kj::mv(state.request),
@@ -1905,29 +1927,61 @@ jsg::Promise<jsg::Ref<Response>> awaitWebSocketFetchResponse(jsg::Lock& js,
       [state = kj::mv(state)](jsg::Lock& js, kj::HttpClient::WebSocketResponse&& response) mutable {
     return handleWebSocketFetchResponse(js, kj::mv(state.fetcher), kj::mv(state.request),
         kj::mv(state.urlList), kj::mv(state.client), kj::mv(state.signal), kj::mv(response),
-        state.callStart);
+        callStartOf(state.callStartState));
   });
 }
 
-// `callStart` is set when a redirect continues an earlier call. A new call starts now, after any
-// output-gate wait.
+// `callStart` is set when a redirect continues an earlier call. Otherwise the call starts now, or,
+// with `holdForOutputGate`, once the wait for the output gate is over.
+//
+// `holdForOutputGate` says that the caller has not waited for the output gate. The request is
+// then prepared now, and held until the gate opens and the caller's earlier fetches and JS RPC
+// calls have been sent.
 jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
     jsg::Ref<Fetcher> fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
-    kj::Maybe<kj::TimePoint> callStart = kj::none) {
+    kj::Maybe<kj::TimePoint> callStart = kj::none,
+    HoldForOutputGate holdForOutputGate = HoldForOutputGate::NO) {
   auto retryState = makeActorCallRetryState(*fetcher, *jsRequest,
       callStart.orDefault(
           [] { return IoContext::current().getIoChannelFactory().getTimer().nowForLimitTimeout(); }));
-  return fetchImplNoOutputLockAttempt(
-      js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList), kj::mv(retryState));
+  return fetchImplNoOutputLockAttempt(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
+      kj::mv(retryState), holdForOutputGate);
+}
+
+// Returns `client`, or with `holdForOutputGate` in an actor, a client that holds the request
+// until the output gate opens and the actor's earlier fetches and JS RPC calls have been sent.
+//
+// Only the request is held. The caller has already made `client`, which opens the channel to the
+// destination and starts the request on it, as a JS RPC call does before its session is held. For
+// a Durable Object stub, an embedder may begin to locate or start the object at that point. None
+// of it carries the request itself, so the destination's code sees nothing before the gate opens.
+kj::Own<WorkerInterface> holdForOutputWait(IoContext& ioContext,
+    kj::Own<WorkerInterface> client,
+    HoldForOutputGate holdForOutputGate,
+    kj::Maybe<kj::Rc<ActorCallRetryState>>& retryState) {
+  if (!holdForOutputGate) return kj::mv(client);
+
+  // The turn is taken here rather than when fetch() is called, so that a request that turns out
+  // to be invalid, or that needs no client, takes none.
+  KJ_IF_SOME(wait, ioContext.waitForOutputLocksInOrderIfNecessary()) {
+    auto ready = kj::mv(wait.ready);
+    KJ_IF_SOME(state, retryState) {
+      // The retry timeout excludes the output-gate wait, so the call starts once that is over.
+      ready = ready.then([state = state.addRef()]() mutable { state->restartCallStart(); });
+    }
+    return newHeldWorkerInterface(kj::mv(ready), kj::mv(wait.turn), kj::mv(client));
+  }
+  return kj::mv(client);
 }
 
 jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
     jsg::Ref<Fetcher> fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
-    kj::Maybe<kj::Rc<ActorCallRetryState>> retryState) {
+    kj::Maybe<kj::Rc<ActorCallRetryState>> retryState,
+    HoldForOutputGate holdForOutputGate) {
   KJ_ASSERT(!urlList.empty());
 
   auto& ioContext = IoContext::current();
@@ -1948,7 +2002,8 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
     actorCallAttempt =
         kj::mv(KJ_ASSERT_NONNULL(attemptOrException.tryGet<ActorCallRetryState::Attempt>()));
   }
-  auto callStart = retryState.map([](auto& state) { return state->getCallStart(); });
+  auto callStartState =
+      retryState.map([](kj::Rc<ActorCallRetryState>& state) { return state.addRef(); });
 
   // Stash the payload and target retryability before we lose access to the JS-level request. This
   // is consumed only when the target is an actor; for other fetches the value is overwritten by the
@@ -1984,7 +2039,8 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
 
   // TODO(cleanup): Don't convert to HttpClient. Use the HttpService interface instead. This
   //   requires a significant rewrite of the code below. It'll probably get simpler, though?
-  kj::Own<kj::HttpClient> client = asHttpClient(kj::mv(clientWithTracing.client));
+  kj::Own<kj::HttpClient> client = asHttpClient(holdForOutputWait(
+      ioContext, kj::mv(clientWithTracing.client), holdForOutputGate, retryState));
 
   auto [headers, url] = prepareFetchRequest(*jsRequest, urlList.asPtr(), traceContext);
 
@@ -2001,7 +2057,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
     return awaitWebSocketFetchResponse(js,
         {.fetcher = kj::mv(fetcher), .request = kj::mv(jsRequest), .urlList = kj::mv(urlList),
           .client = kj::mv(client), .signal = kj::mv(signal), .retryState = kj::mv(retryState),
-          .callStart = callStart},
+          .callStartState = kj::mv(callStartState)},
         kj::mv(webSocketResponse));
   } else {
     kj::Maybe<kj::HttpClient::Request> nativeRequest;
@@ -2096,14 +2152,15 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
         return ioContext.awaitIo(js, kj::mv(resultPromise),
               [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest),
                   urlList = kj::mv(urlList), client = kj::mv(client),
-                  traceContext = kj::mv(traceContext), retryState = kj::mv(retryState), callStart](
+                  traceContext = kj::mv(traceContext), retryState = kj::mv(retryState)](
                   jsg::Lock& js, ActorFetchAttemptResult<kj::HttpClient::Response>&& result) mutable
               -> jsg::Promise<jsg::Ref<Response>> {
             KJ_SWITCH_ONEOF(result) {
               KJ_CASE_ONEOF(response, kj::HttpClient::Response) {
               KJ_ASSERT_NONNULL(retryState)->recordRecovered();
               return handleHttpFetchResponse(js, kj::mv(fetcher), kj::mv(jsRequest),
-                  kj::mv(urlList), kj::mv(client), traceContext, kj::mv(response), callStart);
+                  kj::mv(urlList), kj::mv(client), traceContext, kj::mv(response),
+                  callStartOf(retryState));
             }
             KJ_CASE_ONEOF(failure, ActorFetchFailure) {
               return retryActorFetch(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
@@ -2117,10 +2174,11 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
     responsePromise = AbortSignal::maybeCancelWrap(js, signal, kj::mv(responsePromise));
     return ioContext.awaitIo(js, kj::mv(responsePromise),
         [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest), urlList = kj::mv(urlList),
-            client = kj::mv(client), traceContext = kj::mv(traceContext), callStart](
+            client = kj::mv(client), traceContext = kj::mv(traceContext),
+            callStartState = kj::mv(callStartState)](
             jsg::Lock& js, kj::HttpClient::Response&& response) mutable {
       return handleHttpFetchResponse(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
-          kj::mv(client), traceContext, kj::mv(response), callStart);
+          kj::mv(client), traceContext, kj::mv(response), callStartOf(callStartState));
     });
   }
 }
@@ -2130,6 +2188,10 @@ jsg::Promise<jsg::Ref<Response>> fetchImpl(jsg::Lock& js,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList) {
   auto& context = IoContext::current();
+  if (util::Autogate::isEnabled(util::AutogateKey::ACTOR_OUTPUT_IN_CALL_ORDER)) {
+    return fetchImplNoOutputLock(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList), kj::none,
+        HoldForOutputGate::YES);
+  }
   // Optimization: For non-actors, which never have output locks, avoid the overhead of
   // awaitIo() and such by not going back to the event loop at all.
   KJ_IF_SOME(promise, context.waitForOutputLocksIfNecessary()) {
@@ -2368,7 +2430,8 @@ namespace {
 jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
     kj::Maybe<jsg::Ref<Fetcher>> fetcher,
     Request::Info requestOrUrl,
-    jsg::Optional<Request::Initializer> requestInit) {
+    jsg::Optional<Request::Initializer> requestInit,
+    HoldForOutputGate holdForOutputGate = HoldForOutputGate::NO) {
   // This use of evalNow() is obsoleted by the capture_async_api_throws compatibility flag, but
   // we need to keep it here for people who don't have that flag set.
   return js.evalNow([&] {
@@ -2435,7 +2498,8 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
     }
 
     urlList.add(actualFetcher->parseUrl(js, jsRequest->getUrl()));
-    return fetchImplNoOutputLock(js, kj::mv(actualFetcher), kj::mv(jsRequest), kj::mv(urlList));
+    return fetchImplNoOutputLock(js, kj::mv(actualFetcher), kj::mv(jsRequest), kj::mv(urlList),
+        kj::none, holdForOutputGate);
   });
 }
 
@@ -2446,6 +2510,10 @@ jsg::Promise<jsg::Ref<Response>> fetchImpl(jsg::Lock& js,
     Request::Info requestOrUrl,
     jsg::Optional<Request::Initializer> requestInit) {
   auto& context = IoContext::current();
+  if (util::Autogate::isEnabled(util::AutogateKey::ACTOR_OUTPUT_IN_CALL_ORDER)) {
+    return fetchImplNoOutputLock(js, kj::mv(fetcher), kj::mv(requestOrUrl), kj::mv(requestInit),
+        HoldForOutputGate::YES);
+  }
   // Optimization: For non-actors, which never have output locks, avoid the overhead of
   // awaitIo() and such by not going back to the event loop at all.
   KJ_IF_SOME(promise, context.waitForOutputLocksIfNecessary()) {
@@ -2607,13 +2675,35 @@ kj::LiteralStringConst Fetcher::getRpcTargetKind() {
   return "fetcher"_kjc;
 }
 
+namespace {
+
+// If the caller has an output gate to wait for, makes `worker` hold back the session that `event`
+// is about to start on it. Only a call's first attempt waits; a retry resends what that wait
+// already let through.
+kj::Maybe<HeldJsRpcSession> holdSessionForOutputWait(IoContext& ioContext,
+    kj::Own<WorkerInterface>& worker,
+    JsRpcSessionCustomEvent& event,
+    IsFirstActorCallAttempt isFirstAttempt) {
+  if (isFirstAttempt == IsFirstActorCallAttempt::NO ||
+      !util::Autogate::isEnabled(util::AutogateKey::ACTOR_OUTPUT_IN_CALL_ORDER)) {
+    return kj::none;
+  }
+  return ioContext.waitForOutputLocksInOrderIfNecessary().map([&](OutputGate::OrderedWait&& wait) {
+    return holdJsRpcSession(worker, event, kj::mv(wait));
+  });
+}
+
+}  // namespace
+
 JsRpcClientProvider::ClientForOneCall Fetcher::getClientForOneCall(
     jsg::Lock& js, kj::Maybe<ActorCallRetryState::Attempt> actorCallAttempt) {
   auto& ioContext = IoContext::current();
 
   kj::Maybe<kj::Rc<kj::Canceler>> attemptCanceler;
+  auto isFirstAttempt = IsFirstActorCallAttempt::YES;
   KJ_IF_SOME(attempt, actorCallAttempt) {
-    if (attempt.getIsFirstAttempt() == IsFirstActorCallAttempt::NO) {
+    isFirstAttempt = attempt.getIsFirstAttempt();
+    if (isFirstAttempt == IsFirstActorCallAttempt::NO) {
       attemptCanceler = kj::rc<kj::Canceler>();
     }
   }
@@ -2644,6 +2734,7 @@ JsRpcClientProvider::ClientForOneCall Fetcher::getClientForOneCall(
   auto worker = kj::mv(clientWithTracing.client);
   auto event =
       kj::refcounted<api::JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+  auto heldSession = holdSessionForOutputWait(ioContext, worker, *event, isFirstAttempt);
 
   // Arrange to cancel the CustomEvent if our I/O context is destroyed. But otherwise, we don't
   // actually care about the result of the event. If it throws, the membrane will already have
@@ -2651,9 +2742,16 @@ JsRpcClientProvider::ClientForOneCall Fetcher::getClientForOneCall(
   // -- otherwise they'll end up logged as "uncaught exceptions" even if they were, in fact, caught
   // elsewhere.
   auto eventPromise = worker->customEvent(kj::addRef(*event));
-  // Taken after the event is dispatched: a session sent to an RPC peer is set up by now, so the
-  // call about to be made on it is sent before any request made on this stub after it.
+  // Taken after the event is given to `worker`. A session sent to an RPC peer is set up by now
+  // unless it is held for the output gate, so the call about to be made on it is sent before any
+  // request made on this stub after it. A held session is not set up yet: its call waits on a
+  // promise capability, and `heldOutput.turnRelease` keeps later outputs back until the call has
+  // been passed on.
   auto result = event->getCap();
+  auto heldOutput = heldSession.map([&](HeldJsRpcSession& session) {
+    return ClientForOneCall::HeldOutput{.ready = kj::mv(session.ready),
+      .turnRelease = endTurnOncePassedOn(kj::mv(session), result)};
+  });
   KJ_IF_SOME(canceler, attemptCanceler) {
     eventPromise = canceler->wrap(kj::mv(eventPromise)).attach(canceler.addRef());
   }
@@ -2664,7 +2762,8 @@ JsRpcClientProvider::ClientForOneCall Fetcher::getClientForOneCall(
   return {.client = kj::mv(result),
     .callSpanParents = kj::mv(callSpanParents),
     .callSpan = kj::mv(callSpan),
-    .attemptCanceler = kj::mv(attemptCanceler)};
+    .attemptCanceler = kj::mv(attemptCanceler),
+    .heldOutput = kj::mv(heldOutput)};
 }
 
 void Fetcher::serialize(jsg::Lock& js, jsg::Serializer& serializer) {

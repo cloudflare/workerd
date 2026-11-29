@@ -5,6 +5,7 @@
 #include "actor.h"
 #include "global-scope.h"
 
+#include <workerd/util/autogate.h>
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/worker-interface.h>
@@ -1303,6 +1304,87 @@ KJ_TEST("actor fetch starts a configured retry timeout after the output gate wai
   KJ_EXPECT(state.requestCount == 2);
   KJ_EXPECT(state.retryCount == 1);
   KJ_EXPECT(state.observedRetryCount == 1);
+}
+
+KJ_TEST("a redirected actor fetch can still be retried after a long output gate wait") {
+  // The redirect carries on from the call's start, which is when the wait for the output gate
+  // ended, not when fetch() was called.
+  ReplayState state{.actions = kj::arr(ReplayAction::REDIRECT, ReplayAction::AMBIGUOUS)};
+  runActorFetchAfterLongGateWait(state, UserDefinedRetryPolicy{});
+  KJ_EXPECT(state.requestCount == 3);
+  KJ_EXPECT(state.retryCount == 1);
+}
+
+// Resolves after `count` turns of the event loop.
+kj::Promise<void> turnsOfTheEventLoop(uint count) {
+  if (count == 0) return kj::READY_NOW;
+  return kj::yield().then([count]() { return turnsOfTheEventLoop(count - 1); });
+}
+
+// How the wait of runHeldActorFetch() for the output gate ends.
+enum class GateOutcome {
+  OPENS,
+  BREAKS,
+};
+
+// Runs a stub fetch with ACTOR_OUTPUT_IN_CALL_ORDER on while the actor's output gate is locked,
+// checks that nothing is sent while it is, and then opens the gate or breaks it.
+void runHeldActorFetch(ReplayState& state, GateOutcome gateOutcome) {
+  kj::TimerImpl timer(kj::origin<kj::TimePoint>());
+  DeterministicTimerChannel timerChannel(timer);
+  TestFixture fixture(TestFixture::SetupParams{
+    .autogateKeys = kj::arr(util::AutogateKey::ACTOR_OUTPUT_IN_CALL_ORDER),
+    .actorId = Worker::Actor::Id(kj::str("test-actor")),
+    .useRealTimers = false,
+    .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+        [&](TimerChannel&) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<TestFixture::DummyIoChannelFactory>(timerChannel);
+  }),
+    .requestObserverFactory =
+        kj::Function<kj::Own<RequestObserver>()>([&]() -> kj::Own<RequestObserver> {
+    return kj::refcounted<RetryRecordingObserver>(state);
+  }),
+  });
+
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    auto gatePaf = kj::newPromiseAndFulfiller<void>();
+    auto gateBlocker =
+        env.context.getActorOrThrow().getOutputGate().lockWhile(kj::mv(gatePaf.promise), nullptr);
+    auto fetcher = env.js.alloc<Fetcher>(env.context.addObject<Fetcher::OutgoingFactory>(
+                                             kj::heap<ReplayOutgoingFactory>(
+                                                 state, UserDefinedRetryPolicy{})),
+        Fetcher::RequiresHostAndProtocol::YES);
+    auto promise = fetcher->fetch(env.js, kj::str("http://example.com"), kj::none);
+    auto fetched = env.context.awaitJs(env.js, kj::mv(promise)).ignoreResult();
+    // Long enough for a request that the gate did not hold to have been sent.
+    return turnsOfTheEventLoop(10)
+        .then([&state, gateOutcome, fulfiller = kj::mv(gatePaf.fulfiller),
+                  fetched = kj::mv(fetched)]() mutable {
+      KJ_EXPECT(state.requestCount == 0, "the request was sent before the output gate opened");
+      if (gateOutcome == GateOutcome::OPENS) {
+        fulfiller->fulfill();
+      } else {
+        fulfiller->reject(KJ_EXCEPTION(DISCONNECTED, "the write failed"));
+      }
+      return kj::mv(fetched);
+    }).attach(kj::mv(fetcher), kj::mv(gateBlocker));
+  });
+}
+
+KJ_TEST("an actor fetch held at the output gate is sent once the gate opens") {
+  ReplayState state{.actions = kj::arr(ReplayAction::AMBIGUOUS)};
+  runHeldActorFetch(state, GateOutcome::OPENS);
+  KJ_EXPECT(state.requestCount == 2);
+  KJ_EXPECT(state.retryCount == 1);
+}
+
+KJ_TEST("an actor fetch held at an output gate that breaks is not sent, and not retried") {
+  // The gate's failure reaches the fetch as the failure of its first attempt, and a
+  // disconnection is one that the retry logic would otherwise retry.
+  ReplayState state{.actions = kj::arr(ReplayAction::AMBIGUOUS)};
+  KJ_EXPECT_THROW_MESSAGE("the write failed", runHeldActorFetch(state, GateOutcome::BREAKS));
+  KJ_EXPECT(state.requestCount == 0);
+  KJ_EXPECT(state.retryCount == 0);
 }
 
 KJ_TEST("replica actor fetch retries a request-level disconnect on its primary channel") {

@@ -219,6 +219,14 @@ class WorkerInterface: public kj::HttpService {
 // for the promise, then invoke the destination object.
 kj::Own<WorkerInterface> newPromisedWorkerInterface(kj::Promise<kj::Own<WorkerInterface>> promise);
 
+// Returns a WorkerInterface that gives each event to `inner` once `ready` has resolved. It drops
+// `turn`, which may be null, as soon as the first event has been given to `inner`, or once that
+// event has been canceled or has failed before that. Unlike newPromisedWorkerInterface(), it says
+// when the event has been handed on, which is what lets the next output in line go. See
+// OutputGate::waitInOrder(), whose result the first two parameters are.
+kj::Own<WorkerInterface> newHeldWorkerInterface(
+    kj::Promise<void> ready, kj::Own<void> turn, kj::Own<WorkerInterface> inner);
+
 template <typename Func>
 class LazyWorkerInterface final: public WorkerInterface {
  public:

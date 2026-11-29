@@ -392,6 +392,21 @@ kj::Promise<void> OutputGate::wait(SpanParent parentSpan) {
       kj::defer([this]() { hooks.outputGateWaiterRemoved(); }), kj::mv(waitSpan));
 }
 
+OutputGate::OrderedWait OutputGate::waitInOrder(SpanParent parentSpan) {
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  // A turn's end is only seen once the turns before it have ended too. Otherwise a caller that
+  // drops its `ready` early would take with it the next caller's wait for the turns before.
+  auto earlierTurns = kj::mv(lastTurn).fork();
+  lastTurn = earlierTurns.addBranch().then(
+      [ownTurn = kj::mv(paf.promise)]() mutable { return kj::mv(ownTurn); });
+
+  auto ready = wait(kj::mv(parentSpan)).then([earlierTurns = earlierTurns.addBranch()]() mutable {
+    return kj::mv(earlierTurns);
+  });
+  auto turn = kj::defer([fulfiller = kj::mv(paf.fulfiller)]() mutable { fulfiller->fulfill(); });
+  return {.ready = kj::mv(ready), .turn = kj::heap(kj::mv(turn))};
+}
+
 kj::Promise<void> OutputGate::onBroken() {
   KJ_IF_SOME(e, brokenException) {
     return e.clone();

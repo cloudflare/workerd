@@ -174,11 +174,17 @@ namespace workerd::util {
      toggling it at runtime can leave a non-class handler's reused ctx of one class while new      \
      ones are of the other. */                                                                     \
   V(RUST_EXECUTION_CONTEXT)                                                                        \
-  /* The stub of a JS RPC session gets the session's capability itself once the session is set    \
-     up, rather than a promise capability that passes its calls on a few turns of the event loop  \
-     later. The session's first call is then sent as it is made, and so stays ahead of a          \
-     fetch() made after it on the same stub. See JsRpcSessionCustomEvent::getCap(). */            \
-  V(JSRPC_SESSION_DIRECT_CAPABILITY)
+  /* The stub of a JS RPC session gets the session's capability itself once the session is set     \
+     up, rather than a promise capability that passes its calls on a few turns of the event loop   \
+     later. The session's first call is then sent as it is made, and so stays ahead of a           \
+     fetch() made after it on the same stub. See JsRpcSessionCustomEvent::getCap(). */             \
+  V(JSRPC_SESSION_DIRECT_CAPABILITY)                                                               \
+  /* A Durable Object's fetch() and JS RPC calls take turns at its output gate, so that they are   \
+     sent in the order in which they were made (OutputGate::waitInOrder()). Its other outputs,     \
+     such as connect(), WebSocket messages and KV writes, take no turn. fetch() also prepares its  \
+     request when it is called and no longer returns to JavaScript to send it, so it reads its     \
+     arguments, opens the channel and starts the request before the gate opens. */                 \
+  V(ACTOR_OUTPUT_IN_CALL_ORDER)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

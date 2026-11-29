@@ -11,6 +11,7 @@
 #include "worker-rpc.h"
 
 #include <workerd/io/frankenvalue.h>
+#include <workerd/io/io-gate.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/util/autogate.h>
 #include <workerd/util/stream-utils.h>
@@ -275,7 +276,35 @@ struct ForwarderConnection {
 struct Session {
   rpc::JsRpcTarget::Client cap;
   kj::Promise<WorkerInterface::CustomEvent::Result> done;
+  // Set for a session that takes a turn at an output gate. See endTurnOncePassedOn().
+  kj::Maybe<kj::Promise<void>> turnRelease;
 };
+
+// Whether the events of a sequence take turns at an output gate that is locked while they are
+// made, as the fetches and JS RPC calls of a Durable Object with a write in flight do.
+enum class AtOutputGate {
+  NO,
+  YES,
+};
+
+// Starts a JS RPC session through `worker` that takes its turn at `gate`, the way a Durable
+// Object's stub does for a call.
+Session startHeldSession(kj::Own<WorkerInterface> worker, OutputGate& gate) {
+  auto event =
+      kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+  auto held = holdJsRpcSession(worker, *event, gate.waitInOrder(nullptr));
+  auto done = worker->customEvent(kj::addRef(*event)).attach(kj::mv(worker));
+  auto cap = event->getCap();
+  auto turnRelease = endTurnOncePassedOn(kj::mv(held), cap);
+  return {kj::mv(cap), kj::mv(done), kj::mv(turnRelease)};
+}
+
+// Makes `worker` hold the request about to be made on it until its turn at `gate`, the way a
+// Durable Object's fetch() does.
+kj::Own<WorkerInterface> holdAtGate(kj::Own<WorkerInterface> worker, OutputGate& gate) {
+  auto wait = gate.waitInOrder(nullptr);
+  return newHeldWorkerInterface(kj::mv(wait.ready), kj::mv(wait.turn), kj::mv(worker));
+}
 
 // Starts a JS RPC session through `worker`, the way a stub does for a call.
 Session startSession(kj::Own<WorkerInterface> worker) {
@@ -421,8 +450,10 @@ kj::StringPtr KJ_STRINGIFY(EventKind kind) {
 // Makes the events one after another, without waiting in between, through `intermediaryCount`
 // intermediaries in a row. Returns the order in which the peer's handlers started, if that was
 // not the order in which the events were made.
-kj::Maybe<kj::String> makeEvents(kj::ArrayPtr<const EventKind> kinds, uint intermediaryCount) {
+kj::Maybe<kj::String> makeEvents(
+    kj::ArrayPtr<const EventKind> kinds, uint intermediaryCount, AtOutputGate atOutputGate) {
   Fixture fixture;
+  OutputGate gate;
   kj::Vector<kj::Own<ForwarderConnection>> intermediaries;
   auto dispatcher = fixture.peer;
   for (uint i = 0; i < intermediaryCount; i++) {
@@ -433,9 +464,18 @@ kj::Maybe<kj::String> makeEvents(kj::ArrayPtr<const EventKind> kinds, uint inter
   kj::Vector<Session> sessions;
   kj::Vector<kj::Own<kj::AsyncOutputStream>> lateBodies;
   kj::Vector<kj::Promise<void>> promises;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> unlockGate;
+  if (atOutputGate == AtOutputGate::YES) {
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    promises.add(gate.lockWhile(kj::mv(paf.promise), nullptr));
+    unlockGate = kj::mv(paf.fulfiller);
+  }
   for (auto i: kj::indices(kinds)) {
     auto& label = labels.add(kj::str(i, ":", kinds[i]));
     auto worker = fixture.newWorker(dispatcher);
+    if (atOutputGate == AtOutputGate::YES && kinds[i] != EventKind::JS_RPC) {
+      worker = holdAtGate(kj::mv(worker), gate);
+    }
     switch (kinds[i]) {
       case EventKind::GET:
         promises.add(fixture.get(kj::mv(worker), label));
@@ -451,11 +491,16 @@ kj::Maybe<kj::String> makeEvents(kj::ArrayPtr<const EventKind> kinds, uint inter
         break;
       }
       case EventKind::JS_RPC: {
-        auto& session = sessions.add(startSession(kj::mv(worker)));
+        auto& session = sessions.add(atOutputGate == AtOutputGate::YES
+                ? startHeldSession(kj::mv(worker), gate)
+                : startSession(kj::mv(worker)));
         promises.add(callMethod(session.cap, label).ignoreResult());
         break;
       }
     }
+  }
+  KJ_IF_SOME(unlock, unlockGate) {
+    unlock->fulfill();
   }
   for (auto& body: lateBodies) {
     auto& stream = *body;
@@ -473,11 +518,14 @@ kj::Maybe<kj::String> makeEvents(kj::ArrayPtr<const EventKind> kinds, uint inter
 
 // Checks every sequence of `length` events that starts with `prefix`, until `failuresLeft` of
 // them have failed. One cause breaks the order of many sequences.
-void checkSequences(
-    kj::Vector<EventKind>& prefix, uint length, uint intermediaryCount, uint& failuresLeft) {
+void checkSequences(kj::Vector<EventKind>& prefix,
+    uint length,
+    uint intermediaryCount,
+    AtOutputGate atOutputGate,
+    uint& failuresLeft) {
   if (failuresLeft == 0) return;
   if (prefix.size() == length) {
-    KJ_IF_SOME(arrived, makeEvents(prefix, intermediaryCount)) {
+    KJ_IF_SOME(arrived, makeEvents(prefix, intermediaryCount, atOutputGate)) {
       KJ_FAIL_EXPECT("events did not arrive in the order they were made",
           kj::strArray(prefix, " "), arrived, intermediaryCount);
       failuresLeft--;
@@ -489,19 +537,115 @@ void checkSequences(
   }
   for (auto kind: EVENT_KINDS) {
     prefix.add(kind);
-    checkSequences(prefix, length, intermediaryCount, failuresLeft);
+    checkSequences(prefix, length, intermediaryCount, atOutputGate, failuresLeft);
     prefix.removeLast();
   }
 }
 
-KJ_TEST("short sequences of events arrive in the order made through up to three intermediaries") {
+void checkShortSequences(AtOutputGate atOutputGate) {
   uint failuresLeft = 5;
   for (uint intermediaryCount = 0; intermediaryCount <= 3; intermediaryCount++) {
     for (uint length = 1; length <= 3; length++) {
       kj::Vector<EventKind> prefix;
-      checkSequences(prefix, length, intermediaryCount, failuresLeft);
+      checkSequences(prefix, length, intermediaryCount, atOutputGate, failuresLeft);
     }
   }
+}
+
+KJ_TEST("short sequences of events arrive in the order made through up to three intermediaries") {
+  checkShortSequences(AtOutputGate::NO);
+}
+
+KJ_TEST("short sequences of events held at a locked output gate arrive in the order made") {
+  checkShortSequences(AtOutputGate::YES);
+}
+
+// A worker that takes a session's event and never sets the session up, as one whose Worker never
+// finishes loading does.
+class NeverSetsUpWorker final: public WorkerInterface {
+ public:
+  kj::Promise<void> request(kj::HttpMethod,
+      kj::StringPtr,
+      const kj::HttpHeaders&,
+      kj::AsyncInputStream&,
+      Response&) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<void> connect(kj::StringPtr,
+      const kj::HttpHeaders&,
+      kj::AsyncIoStream&,
+      ConnectResponse&,
+      kj::HttpConnectSettings) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<void> prewarm(kj::StringPtr) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<ScheduledResult> runScheduled(kj::Date, kj::StringPtr) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<AlarmResult> runAlarm(kj::Date, uint32_t) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
+    return kj::Promise<CustomEvent::Result>(kj::NEVER_DONE).attach(kj::mv(event));
+  }
+};
+
+KJ_TEST("a held session that its worker does not set up ends its turn once it is handed over") {
+  Fixture fixture;
+  OutputGate gate;
+
+  auto session = startHeldSession(kj::heap<NeverSetsUpWorker>(), gate);
+  auto call = callMethod(session.cap);
+  auto next = gate.waitInOrder(nullptr);
+
+  // The call is still queued, and the caller's next output goes all the same.
+  KJ_EXPECT(next.ready.poll(fixture.waitScope));
+  KJ_EXPECT(!call.poll(fixture.waitScope));
+}
+
+KJ_TEST("a held session and a held request whose output gate breaks send nothing") {
+  Fixture fixture;
+  OutputGate gate;
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  auto blocker = gate.lockWhile(kj::mv(paf.promise), nullptr);
+
+  auto session = startHeldSession(fixture.newWorker(fixture.peer), gate);
+  auto call = callMethod(session.cap);
+  auto fetch = fixture.get(holdAtGate(fixture.newWorker(fixture.peer), gate));
+
+  paf.fulfiller->reject(KJ_EXCEPTION(FAILED, "the write failed"));
+  KJ_EXPECT_THROW_MESSAGE("the write failed", blocker.wait(fixture.waitScope));
+  KJ_EXPECT_THROW_MESSAGE("the write failed", call.wait(fixture.waitScope));
+  KJ_EXPECT_THROW_MESSAGE("the write failed", fetch.wait(fixture.waitScope));
+  fixture.expectCalls({});
+}
+
+KJ_TEST("a session started ahead of its turn lets its call overtake an earlier request") {
+  // Why holdJsRpcSession() holds the session and not only its call. Here the session is started
+  // when the call is made, and only the call waits for its turn at the gate, behind a request
+  // that was made first. The session is then set up before the request has been given to its
+  // worker, and the call reaches the peer first although it is sent second.
+  Fixture fixture;
+  OutputGate gate;
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  auto blocker = gate.lockWhile(kj::mv(paf.promise), nullptr);
+
+  auto fetch = fixture.get(holdAtGate(fixture.newWorker(fixture.peer), gate), "request"_kj);
+  auto session = startSession(fixture.newWorker(fixture.peer));
+  auto wait = gate.waitInOrder(nullptr);
+  rpc::JsRpcTarget::Client heldCap =
+      wait.ready.then([cap = session.cap]() mutable { return kj::mv(cap); });
+  auto call = callMethod(heldCap, "call"_kj);
+  auto turnRelease =
+      whenQueuedCallsPassedOn(heldCap).attach(kj::mv(wait.turn)).eagerlyEvaluate(nullptr);
+
+  paf.fulfiller->fulfill();
+  blocker.wait(fixture.waitScope);
+  fetch.wait(fixture.waitScope);
+  call.wait(fixture.waitScope);
+  KJ_EXPECT(kj::strArray(fixture.arrivals, " ") == "call request", fixture.arrivals);
 }
 
 KJ_TEST("a call and a request stay in order through an intermediary that answers one later") {

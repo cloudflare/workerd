@@ -565,6 +565,12 @@ kj::Maybe<kj::Promise<void>> IoContext::waitForOutputLocksIfNecessary() {
       [this](Worker::Actor& actor) { return actor.getOutputGate().wait(getCurrentTraceSpan()); });
 }
 
+kj::Maybe<OutputGate::OrderedWait> IoContext::waitForOutputLocksInOrderIfNecessary() {
+  return actor.map([this](Worker::Actor& actor) {
+    return actor.getOutputGate().waitInOrder(getCurrentTraceSpan());
+  });
+}
+
 kj::Maybe<IoOwn<kj::Promise<void>>> IoContext::waitForOutputLocksIfNecessaryIoOwn() {
   return waitForOutputLocksIfNecessary().map(
       [this](kj::Promise<void> promise) { return addObject(kj::heap(kj::mv(promise))); });

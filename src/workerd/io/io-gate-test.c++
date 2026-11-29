@@ -614,6 +614,96 @@ KJ_TEST("OutputGate basics") {
   KJ_EXPECT(!gate.onBroken().poll(ws));
 }
 
+KJ_TEST("OutputGate waitInOrder() lets one caller go at a time, in the order they asked") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+
+  OutputGate gate;
+
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  auto blocker = gate.lockWhile(kj::mv(paf.promise), nullptr);
+
+  auto first = gate.waitInOrder(nullptr);
+  auto second = gate.waitInOrder(nullptr);
+  auto third = gate.waitInOrder(nullptr);
+  // A plain wait() takes no turn.
+  auto unordered = gate.wait(nullptr);
+
+  KJ_EXPECT(!first.ready.poll(ws));
+  KJ_EXPECT(!unordered.poll(ws));
+
+  paf.fulfiller->fulfill();
+  blocker.wait(ws);
+
+  // The gate is open, but the second caller waits for the first one's turn to end.
+  KJ_EXPECT(first.ready.poll(ws));
+  KJ_EXPECT(unordered.poll(ws));
+  KJ_EXPECT(!second.ready.poll(ws));
+  KJ_EXPECT(!third.ready.poll(ws));
+
+  first.turn = nullptr;
+  KJ_EXPECT(second.ready.poll(ws));
+  KJ_EXPECT(!third.ready.poll(ws));
+
+  // A caller that gives up its wait still has to end its turn for the next one to go.
+  second.ready = nullptr;
+  KJ_EXPECT(!third.ready.poll(ws));
+  second.turn = nullptr;
+  KJ_EXPECT(third.ready.poll(ws));
+  third.ready.wait(ws);
+
+  // With the gate open and no turn outstanding, a caller goes at once.
+  third.turn = nullptr;
+  KJ_EXPECT(gate.waitInOrder(nullptr).ready.poll(ws));
+}
+
+KJ_TEST("OutputGate waitInOrder() keeps the order when a caller in the middle gives up") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+
+  OutputGate gate;
+
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  auto blocker = gate.lockWhile(kj::mv(paf.promise), nullptr);
+
+  auto first = gate.waitInOrder(nullptr);
+  {
+    // The second caller gives up everything it was given before the gate opens, as a fetch()
+    // of an invalid request does.
+    auto second = gate.waitInOrder(nullptr);
+  }
+  auto third = gate.waitInOrder(nullptr);
+
+  paf.fulfiller->fulfill();
+  blocker.wait(ws);
+
+  // The third caller still waits for the first one's turn to end.
+  KJ_EXPECT(first.ready.poll(ws));
+  KJ_EXPECT(!third.ready.poll(ws));
+  first.turn = nullptr;
+  KJ_EXPECT(third.ready.poll(ws));
+}
+
+KJ_TEST("OutputGate waitInOrder() fails once the gate is broken") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+
+  OutputGate gate;
+
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  auto blocker = gate.lockWhile(kj::mv(paf.promise), nullptr);
+
+  auto first = gate.waitInOrder(nullptr);
+  auto second = gate.waitInOrder(nullptr);
+
+  paf.fulfiller->reject(KJ_EXCEPTION(FAILED, "the write failed"));
+  KJ_EXPECT_THROW_MESSAGE("the write failed", blocker.wait(ws));
+
+  // Neither caller's output may be sent, whether or not the one before it has ended its turn.
+  KJ_EXPECT_THROW_MESSAGE("the write failed", second.ready.wait(ws));
+  KJ_EXPECT_THROW_MESSAGE("the write failed", first.ready.wait(ws));
+}
+
 KJ_TEST("OutputGate out-of-order") {
   kj::EventLoop loop;
   kj::WaitScope ws(loop);

@@ -463,6 +463,10 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   kj::Maybe<kj::Promise<void>> waitForOutputLocksIfNecessary();
   kj::Maybe<IoOwn<kj::Promise<void>>> waitForOutputLocksIfNecessaryIoOwn();
 
+  // Like waitForOutputLocksIfNecessary(), for a call that has to be sent in the order in which it
+  // was made relative to the other calls that wait this way. See OutputGate::waitInOrder().
+  kj::Maybe<OutputGate::OrderedWait> waitForOutputLocksInOrderIfNecessary();
+
   // Check if the output gate (only used by actors) is currently broken. This indicates that there
   // was a problem with committing storage writes.
   //

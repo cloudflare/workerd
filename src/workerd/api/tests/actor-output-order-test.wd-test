@@ -1,0 +1,22 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    (name = "actor-output-order-test", worker = (
+      modules = [
+        (name = "worker", esModule = embed "actor-output-order-test.js"),
+      ],
+      compatibilityFlags = ["nodejs_compat"],
+      durableObjectNamespaces = [
+        (className = "Caller", uniqueKey = "actor-output-order-caller"),
+        (className = "Recorder", uniqueKey = "actor-output-order-recorder"),
+      ],
+      durableObjectStorage = (inMemory = void),
+      bindings = [
+        (name = "callers", durableObjectNamespace = "Caller"),
+        (name = "recorders", durableObjectNamespace = "Recorder"),
+      ],
+    )),
+  ],
+  autogates = ["workerd-autogate-actor-output-in-call-order"],
+);

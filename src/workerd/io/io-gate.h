@@ -301,6 +301,21 @@ class OutputGate: public kj::PtrTarget {
   // call to `lockWhile()`.
   kj::Promise<void> wait(SpanParent parentSpan);
 
+  struct OrderedWait {
+    // Resolves once `wait()` would have, and every earlier caller of `waitInOrder()` has dropped
+    // its `turn`.
+    kj::Promise<void> ready;
+    // Drop this once the output has been sent, or will not be. Later callers of `waitInOrder()`
+    // wait until then.
+    kj::Own<void> turn;
+  };
+
+  // Like `wait()`, for outputs that have to leave in the order in which they asked to, such as
+  // calls on one stub. `wait()` alone doesn't keep them in order. Its promises resolve in the
+  // order in which they were asked for, but one kind of output takes more turns of the event loop
+  // from there to being sent than another does.
+  OrderedWait waitInOrder(SpanParent parentSpan);
+
   // Rejects if and when calls to `wait()` become broken due to a failed lockWhile(). The actor
   // should be shut down in this case. This promise never resolves, only rejects.
   //
@@ -312,6 +327,9 @@ class OutputGate: public kj::PtrTarget {
   Hooks& hooks;
 
   kj::ForkedPromise<void> pastLocksPromise;
+
+  // Resolves when every caller of `waitInOrder()` so far has dropped its turn.
+  kj::Promise<void> lastTurn = kj::READY_NOW;
 
   kj::StickyFlag brokenFlag;
   kj::Maybe<kj::Exception> brokenException;

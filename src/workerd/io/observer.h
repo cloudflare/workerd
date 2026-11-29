@@ -193,7 +193,10 @@ class RequestObserver: public kj::Refcounted {
   // Record whether the next outgoing subrequest's request body can be rewound and whether its
   // target supports runtime retries. Consumed when the subrequest client for that call is
   // constructed. The set->consume window is synchronous, so the values correspond to the next
-  // call. No-op in the base observer; edgeworker overrides it to feed retry classification.
+  // call. An implementation has to take them when the client is constructed: the client's
+  // request() can run much later, once the caller's output gate has opened, and other fetches
+  // have set them again by then. No-op in the base observer; edgeworker overrides it to feed
+  // retry classification.
   virtual void setNextSubrequestRetryEligibility(
       SubrequestBodyRewindable bodyRewindable, ActorCallTargetRetryable targetRetryable) {}
 
