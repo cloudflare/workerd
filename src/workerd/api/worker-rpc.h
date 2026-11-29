@@ -759,20 +759,15 @@ kj::Exception disconnectRetryClaimRejection(kj::Exception e);
 
 // `jsRpcSession` returns a capability that provides the client a way to call remote methods
 // over RPC. We drain the IncomingRequest after the capability is used to run the relevant JS.
-class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent {
+class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
  public:
-  JsRpcSessionCustomEvent(uint16_t typeId,
-      kj::Maybe<kj::String> wrapperModule = kj::none,
-      kj::PromiseFulfillerPair<rpc::JsRpcTarget::Client> paf =
-          kj::newPromiseAndFulfiller<rpc::JsRpcTarget::Client>())
-      : capFulfiller(kj::mv(paf.fulfiller)),
-        clientCap(kj::mv(paf.promise)),
-        typeId(typeId),
+  JsRpcSessionCustomEvent(uint16_t typeId, kj::Maybe<kj::String> wrapperModule = kj::none)
+      : typeId(typeId),
         wrapperModule(kj::mv(wrapperModule)) {}
 
   ~JsRpcSessionCustomEvent() noexcept(false) {
-    if (capFulfiller->isWaiting()) {
-      capFulfiller->reject(
+    KJ_IF_SOME(fulfiller, capFulfiller) {
+      fulfiller->reject(
           KJ_EXCEPTION(DISCONNECTED, "JsRpcSessionCustomEvent was destroyed before completion"));
     }
   }
@@ -815,10 +810,25 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent {
     return tracing::JsRpcEventInfo(nullptr);
   }
 
+  // Returns the session's top-level capability. Can only be called once.
+  //
+  // Keep a reference to the event and call this after passing the event to `customEvent()`. If
+  // the session was set up before `customEvent()` returned, as it is when the event is sent to
+  // an RPC peer, this returns the capability itself, so a call made on it right away is sent
+  // before anything the caller sends afterwards. Otherwise this returns a promise capability.
+  // That one holds calls until the session is set up, and then takes a few turns of the event
+  // loop to pass them on.
   rpc::JsRpcTarget::Client getCap() {
-    auto result = kj::mv(KJ_ASSERT_NONNULL(clientCap, "can only call getCap() once"));
-    clientCap = kj::none;
-    return result;
+    KJ_ASSERT(!capTaken, "can only call getCap() once");
+    capTaken = true;
+    KJ_IF_SOME(cap, readyCap) {
+      auto result = kj::mv(cap);
+      readyCap = kj::none;
+      return result;
+    }
+    auto paf = kj::newPromiseAndFulfiller<rpc::JsRpcTarget::Client>();
+    capFulfiller = kj::mv(paf.fulfiller);
+    return kj::mv(paf.promise);
   }
 
   kj::Promise<Result> notSupported() override {
@@ -826,7 +836,11 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent {
   }
 
   void failed(const kj::Exception& e) override {
-    capFulfiller->reject(disconnectRetryClaimRejection(e.clone()));
+    KJ_IF_SOME(fulfiller, capFulfiller) {
+      fulfiller->reject(disconnectRetryClaimRejection(e.clone()));
+    } else if (!capTaken && readyCap == kj::none) {
+      readyCap = rpc::JsRpcTarget::Client(disconnectRetryClaimRejection(e.clone()));
+    }
   }
 
   // Event ID for jsRpcSession.
@@ -837,11 +851,24 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent {
   static constexpr uint16_t WORKER_RPC_EVENT_TYPE = 9;
 
  private:
-  kj::Own<kj::PromiseFulfiller<workerd::rpc::JsRpcTarget::Client>> capFulfiller;
+  // Provides the session's capability to `getCap()`, once the session is set up. Has no effect
+  // on an event that has failed.
+  void setCap(rpc::JsRpcTarget::Client cap) {
+    KJ_IF_SOME(fulfiller, capFulfiller) {
+      fulfiller->fulfill(kj::mv(cap));
+    } else if (!capTaken && readyCap == kj::none) {
+      readyCap = kj::mv(cap);
+    }
+  }
 
   // We need to set the client/server capability on the event itself to get around CustomEvent's
-  // limited return type.
-  kj::Maybe<rpc::JsRpcTarget::Client> clientCap;
+  // limited return type. `readyCap` holds the capability, or a broken one if the event failed,
+  // until `getCap()` takes it. `capFulfiller` exists only if `getCap()` was called before the
+  // capability was known, and settles the promise capability that it returned.
+  kj::Maybe<rpc::JsRpcTarget::Client> readyCap;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<rpc::JsRpcTarget::Client>>> capFulfiller;
+  bool capTaken = false;
+
   uint16_t typeId;
 
   kj::Maybe<kj::String> wrapperModule;
