@@ -5,7 +5,8 @@ const unitTests :Workerd.Config = (
     ( name = "autorag-api-test",
       worker = (
         modules = [
-          (name = "worker", esModule = embed "autorag-api-test.js")
+          (name = "worker", esModule = embed "autorag-api-error-test.js"),
+          (name = "autorag-api-test.js", esModule = embed "autorag-api-test.js")
         ],
         compatibilityFlags = ["nodejs_compat"],
         bindings = [

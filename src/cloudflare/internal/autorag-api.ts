@@ -7,6 +7,8 @@ interface Fetcher {
 }
 
 export class AutoRAGInternalError extends Error {
+  declare readonly code?: number;
+
   constructor(message: string, name = 'AutoRAGInternalError') {
     super(message);
     this.name = name;
@@ -14,6 +16,8 @@ export class AutoRAGInternalError extends Error {
 }
 
 export class AutoRAGNotFoundError extends Error {
+  declare readonly code?: number;
+
   constructor(message: string, name = 'AutoRAGNotFoundError') {
     super(message);
     this.name = name;
@@ -21,6 +25,8 @@ export class AutoRAGNotFoundError extends Error {
 }
 
 export class AutoRAGUnauthorizedError extends Error {
+  declare readonly code?: number;
+
   constructor(message: string, name = 'AutoRAGUnauthorizedError') {
     super(message);
     this.name = name;
@@ -43,10 +49,15 @@ async function parseError(
 
   try {
     const parsedContent = JSON.parse(content) as {
-      errors: { message: string }[];
+      errors: { message: string; code?: unknown }[];
     };
 
-    return new errorCls(parsedContent.errors.at(0)?.message || defaultMsg);
+    const upstreamError = parsedContent.errors.at(0);
+    const error = new errorCls(upstreamError?.message || defaultMsg);
+    if (typeof upstreamError?.code === 'number') {
+      Object.assign(error, { code: upstreamError.code });
+    }
+    return error;
   } catch {
     return new AutoRAGInternalError(content);
   }

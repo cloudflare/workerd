@@ -76,7 +76,33 @@ export class ServiceEntrypoint extends WorkerEntrypoint {
   }
 
   async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (request.method === 'GET' && path === '/autorag/rags') {
+      return Response.json({ errors: [{ code: 5678 }] }, { status: 500 });
+    }
+
     if (request.method === 'POST') {
+      switch (path.split('/')[3]) {
+        case 'missing-rag':
+          return Response.json(
+            {
+              errors: [{ code: 1234 }, { code: 5678, message: 'Other error' }],
+            },
+            { status: 404 }
+          );
+        case 'unauthorized-rag':
+          return Response.json(
+            { errors: [{ code: 0, message: 'Upstream denied access' }] },
+            { status: 401 }
+          );
+        case 'no-code-rag':
+          return Response.json({ errors: [{}] }, { status: 404 });
+        case 'string-code-rag':
+          return Response.json({ errors: [{ code: '1234' }] }, { status: 404 });
+        case 'plain-text-rag':
+          return new Response('Upstream unavailable', { status: 404 });
+      }
+
       if (request.url.includes('/ai-search')) {
         return Response.json({
           result: {
