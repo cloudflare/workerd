@@ -56,13 +56,13 @@ Run it with npm or Docker:
 ```sh
 npx workerd serve ./app/wrangler.json
 # or:
-docker run -p 8080:8080 -v ./app:/app cloudflare/workerd
+docker run -p 8787:8080 -v ./app:/app cloudflare/workerd
 ```
 
 Call the object twice:
 
 ```sh
-curl http://localhost:8787/alice   # Docker: port 8080
+curl http://localhost:8787/alice
 curl http://localhost:8787/alice
 # Hello, alice! (visit 1)
 # Hello, alice! (visit 2)
