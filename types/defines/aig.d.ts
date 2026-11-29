@@ -108,7 +108,14 @@ export type AIGatewayUniversalRequest = {
   query: unknown;
 };
 
-export interface AiGatewayInternalError extends Error {}
+export interface AiGatewayInternalError extends Error {
+  /** AI Gateway error code when a spend limit blocks the request. */
+  readonly code?: number;
+  /** HTTP status when an AI Gateway spend limit blocks the request. */
+  readonly status?: number;
+  /** Seconds until retry, when AI Gateway reports a reset time. */
+  readonly retryAfter?: number;
+}
 export interface AiGatewayLogNotFound extends Error {}
 
 export declare abstract class AiGateway {

@@ -6421,7 +6421,14 @@ export type AiModelsSearchObject = {
 export type ChatCompletionsBase = ChatCompletionsMessagesInput;
 export type ChatCompletionsInput = ChatCompletionsMessagesInput;
 
-export interface InferenceUpstreamError extends Error {}
+export interface InferenceUpstreamError extends Error {
+  /** AI Gateway error code when a spend limit blocks the request. */
+  readonly code?: number;
+  /** HTTP status when an AI Gateway spend limit blocks the request. */
+  readonly status?: number;
+  /** Seconds until retry, when AI Gateway reports a reset time. */
+  readonly retryAfter?: number;
+}
 export interface AiInternalError extends Error {}
 export type AiModelListType = Record<string, any>;
 export type AiAsyncBatchResponse = { request_id: string };

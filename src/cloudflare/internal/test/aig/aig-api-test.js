@@ -4,6 +4,30 @@
 
 import * as assert from 'node:assert';
 
+export const spendLimit = {
+  async test(_, env) {
+    const gateway = env.ai.gateway('my-gateway');
+    await assert.rejects(gateway.getLog('spend-limit'), {
+      name: 'AiGatewayInternalError',
+      message: 'Spend limit exceeded',
+      code: 2045,
+      status: 429,
+      retryAfter: 30,
+    });
+    await assert.rejects(gateway.getLog('provider-error'), (error) => {
+      assert.strictEqual(error.name, 'AiGatewayInternalError');
+      assert.strictEqual(
+        error.message,
+        '{"error":{"code":2045,"message":"Provider error"}}'
+      );
+      assert.strictEqual(Object.hasOwn(error, 'code'), false);
+      assert.strictEqual(Object.hasOwn(error, 'status'), false);
+      assert.strictEqual(Object.hasOwn(error, 'retryAfter'), false);
+      return true;
+    });
+  },
+};
+
 export const tests = {
   async test(_, env) {
     {

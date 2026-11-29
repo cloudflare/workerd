@@ -29,6 +29,20 @@ export default {
         });
       }
 
+      if (request.url.endsWith('logs/spend-limit')) {
+        return Response.json(
+          { error: [{ code: 2045, message: 'Spend limit exceeded' }] },
+          { status: 429, headers: { 'Retry-After': '30' } }
+        );
+      }
+
+      if (request.url.endsWith('logs/provider-error')) {
+        return Response.json(
+          { error: { code: 2045, message: 'Provider error' } },
+          { status: 429, headers: { 'Retry-After': '30' } }
+        );
+      }
+
       if (request.url.endsWith('logs/500')) {
         return Response.json(
           {

@@ -12240,7 +12240,14 @@ type AiModelsSearchObject = {
 };
 type ChatCompletionsBase = ChatCompletionsMessagesInput;
 type ChatCompletionsInput = ChatCompletionsMessagesInput;
-interface InferenceUpstreamError extends Error {}
+interface InferenceUpstreamError extends Error {
+  /** AI Gateway error code when a spend limit blocks the request. */
+  readonly code?: number;
+  /** HTTP status when an AI Gateway spend limit blocks the request. */
+  readonly status?: number;
+  /** Seconds until retry, when AI Gateway reports a reset time. */
+  readonly retryAfter?: number;
+}
 interface AiInternalError extends Error {}
 type AiModelListType = Record<string, any>;
 type AiAsyncBatchResponse = {
@@ -12445,7 +12452,14 @@ type AIGatewayUniversalRequest = {
   headers: Partial<AIGatewayHeaders>;
   query: unknown;
 };
-interface AiGatewayInternalError extends Error {}
+interface AiGatewayInternalError extends Error {
+  /** AI Gateway error code when a spend limit blocks the request. */
+  readonly code?: number;
+  /** HTTP status when an AI Gateway spend limit blocks the request. */
+  readonly status?: number;
+  /** Seconds until retry, when AI Gateway reports a reset time. */
+  readonly retryAfter?: number;
+}
 interface AiGatewayLogNotFound extends Error {}
 declare abstract class AiGateway {
   patchLog(logId: string, data: AiGatewayPatchLog): Promise<void>;

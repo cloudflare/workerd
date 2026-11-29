@@ -134,6 +134,18 @@ export default class AiMock extends WorkerEntrypoint {
       await scheduler.wait(1e8);
     }
 
+    if (modelName === 'spendLimitModel') {
+      return Response.json(
+        {
+          internalCode: 2045,
+          name: 'AiGatewayError',
+          description: 'Spend limit exceeded',
+          error: [{ code: 2045, message: 'Spend limit exceeded' }],
+        },
+        { status: 429, headers: { ...respHeaders, 'Retry-After': '30' } }
+      );
+    }
+
     if (modelName === 'inputErrorModel') {
       return Response.json(
         {

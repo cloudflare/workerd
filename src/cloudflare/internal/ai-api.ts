@@ -2,7 +2,11 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { AiGateway, type GatewayOptions } from 'cloudflare-internal:aig-api';
+import {
+  AiGateway,
+  spendLimitErrorDetails,
+  type GatewayOptions,
+} from 'cloudflare-internal:aig-api';
 import { AutoRAG } from 'cloudflare-internal:autorag-api';
 import wrappedBinding from 'cloudflare-internal:wrapped-binding';
 import {
@@ -34,6 +38,7 @@ interface AiError {
   name: string;
   description: string;
   errors?: Array<{ code: number; message: string }>;
+  error?: Array<{ code: number; message: string }>;
 }
 
 export type SessionOptions = {
@@ -103,6 +108,10 @@ export type AiModelsSearchObject = {
 };
 
 export class InferenceUpstreamError extends Error {
+  declare readonly code?: number;
+  declare readonly status?: number;
+  declare readonly retryAfter?: number;
+
   constructor(message: string, name = 'InferenceUpstreamError') {
     super(message);
     this.name = name;
@@ -386,21 +395,36 @@ export class Ai extends wrappedBinding.WrappedBinding {
       const parsedContent = JSON.parse(content) as AiError;
       if (parsedContent.internalCode) {
         this.lastRequestInternalStatusCode = parsedContent.internalCode;
-        return new InferenceUpstreamError(
-          `${parsedContent.internalCode}: ${parsedContent.description}`,
-          parsedContent.name
+        return Object.assign(
+          new InferenceUpstreamError(
+            `${parsedContent.internalCode}: ${parsedContent.description}`,
+            parsedContent.name
+          ),
+          spendLimitErrorDetails(res, parsedContent.internalCode)
         );
       } else if (
         parsedContent.errors &&
         parsedContent.errors.length > 0 &&
         parsedContent.errors[0]
       ) {
-        return new InferenceUpstreamError(
-          `${parsedContent.errors[0].code}: ${parsedContent.errors[0].message}`
+        const { code, message } = parsedContent.errors[0];
+        return Object.assign(
+          new InferenceUpstreamError(`${code}: ${message}`),
+          spendLimitErrorDetails(res, code)
         );
-      } else {
-        return new InferenceUpstreamError(content);
       }
+
+      const entry = Array.isArray(parsedContent.error)
+        ? parsedContent.error[0]
+        : undefined;
+      const details = spendLimitErrorDetails(res, entry?.code);
+      if (details && typeof entry?.message === 'string') {
+        return Object.assign(
+          new InferenceUpstreamError(`${details.code}: ${entry.message}`),
+          details
+        );
+      }
+      return new InferenceUpstreamError(content);
     } catch {
       return new InferenceUpstreamError(content);
     }

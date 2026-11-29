@@ -116,6 +116,10 @@ export type AIGatewayUniversalRequest = {
 };
 
 export class AiGatewayInternalError extends Error {
+  declare readonly code?: number;
+  declare readonly status?: number;
+  declare readonly retryAfter?: number;
+
   constructor(message: string) {
     super(message);
     this.name = 'AiGatewayInternalError';
@@ -129,6 +133,21 @@ export class AiGatewayLogNotFound extends Error {
   }
 }
 
+export function spendLimitErrorDetails(
+  res: Response,
+  code: unknown
+): { code: number; status: number; retryAfter?: number } | undefined {
+  if (res.status !== 429 || code !== 2045) return undefined;
+
+  const details = { code, status: res.status };
+  const header = res.headers.get('Retry-After');
+  if (header !== null && /^\d+$/.test(header)) {
+    const retryAfter = Number(header);
+    if (Number.isSafeInteger(retryAfter)) return { ...details, retryAfter };
+  }
+  return details;
+}
+
 async function parseError(
   res: Response,
   defaultMsg = 'Internal Error',
@@ -138,10 +157,23 @@ async function parseError(
 
   try {
     const parsedContent = JSON.parse(content) as {
-      errors: { message: string }[];
+      errors?: { code?: number; message: string }[];
+      error?: { code?: number; message: string }[];
     };
+    const errors = parsedContent.errors ?? parsedContent.error;
+    if (!Array.isArray(errors)) return new AiGatewayInternalError(content);
 
-    return new errorCls(parsedContent.errors.at(0)?.message || defaultMsg);
+    const entry = errors.at(0);
+    if (
+      parsedContent.errors == null &&
+      (typeof entry?.code !== 'number' || typeof entry.message !== 'string')
+    ) {
+      return new AiGatewayInternalError(content);
+    }
+    return Object.assign(
+      new errorCls(entry?.message || defaultMsg),
+      spendLimitErrorDetails(res, entry?.code)
+    );
   } catch {
     return new AiGatewayInternalError(content);
   }

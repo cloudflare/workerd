@@ -4,6 +4,13 @@
 
 function expectType<T>(_value: T) {}
 
+export function spendLimitErrorFields(
+  error: InferenceUpstreamError | AiGatewayInternalError
+) {
+  expectType<number | undefined>(error.code);
+  expectType<number | undefined>(error.status);
+  expectType<number | undefined>(error.retryAfter);
+}
 
 export const handler: ExportedHandler<{ AI: Ai }> = {
   async fetch(_request, env) {

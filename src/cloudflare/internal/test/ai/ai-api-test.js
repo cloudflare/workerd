@@ -4,6 +4,59 @@
 
 import * as assert from 'node:assert';
 
+export const spendLimit = {
+  async test(_, env) {
+    await assert.rejects(env.ai.run('spendLimitModel', { prompt: 'test' }), {
+      name: 'AiGatewayError',
+      message: '2045: Spend limit exceeded',
+      code: 2045,
+      status: 429,
+      retryAfter: 30,
+    });
+    assert.strictEqual(env.ai.lastRequestInternalStatusCode, 2045);
+
+    const body = { error: [{ code: 2045, message: 'Spend limit exceeded' }] };
+    for (const header of [
+      undefined,
+      '',
+      '-1',
+      '1.5',
+      '1e2',
+      '9007199254740992',
+      'Wed, 01 Jan 2030 00:00:00 GMT',
+    ]) {
+      const headers =
+        header === undefined ? undefined : { 'Retry-After': header };
+      const error = await env.ai._parseError(
+        Response.json(body, { status: 429, headers })
+      );
+      assert.strictEqual(error.message, '2045: Spend limit exceeded');
+      assert.strictEqual(error.code, 2045);
+      assert.strictEqual(error.status, 429);
+      assert.strictEqual(Object.hasOwn(error, 'retryAfter'), false);
+    }
+
+    const legacy = await env.ai._parseError(
+      Response.json(
+        { errors: body.error },
+        { status: 429, headers: { 'Retry-After': '0' } }
+      )
+    );
+    assert.strictEqual(legacy.retryAfter, 0);
+
+    const unrelated = await env.ai._parseError(
+      Response.json(
+        { errors: [{ code: 2046, message: 'Other error' }] },
+        { status: 429, headers: { 'Retry-After': '30' } }
+      )
+    );
+    assert.strictEqual(unrelated.message, '2046: Other error');
+    assert.strictEqual(Object.hasOwn(unrelated, 'code'), false);
+    assert.strictEqual(Object.hasOwn(unrelated, 'status'), false);
+    assert.strictEqual(Object.hasOwn(unrelated, 'retryAfter'), false);
+  },
+};
+
 export const tests = {
   async test(_, env) {
     {
