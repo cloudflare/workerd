@@ -2,7 +2,63 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+import { Ai } from 'cloudflare:ai';
 import * as assert from 'node:assert';
+
+export const concurrentRunOptions = {
+  async test(_, env) {
+    const [rawResponse, parsedResponse] = await Promise.all([
+      env.ai.run('testModel', { prompt: 'raw' }, { returnRawResponse: true }),
+      env.ai.run('testModel', { prompt: 'parsed' }),
+    ]);
+
+    assert.ok(rawResponse instanceof Response);
+    assert.deepStrictEqual(await rawResponse.json(), {
+      response: 'model response',
+    });
+    assert.deepStrictEqual(parsedResponse, { response: 'model response' });
+  },
+};
+
+export const mutatedRunOptions = {
+  async test() {
+    for (const option of ['returnRawResponse', 'websocket']) {
+      const { promise: upstreamResponse, resolve: sendResponse } =
+        Promise.withResolvers();
+      const ai = new Ai({
+        async fetch(_url, init) {
+          assert.strictEqual(
+            init.headers.Upgrade,
+            option === 'websocket' ? 'websocket' : undefined
+          );
+          return upstreamResponse;
+        },
+      });
+
+      const options = { [option]: true };
+      const pending = ai.run('testModel', { prompt: 'test' }, options);
+      options[option] = false;
+
+      if (option === 'websocket') {
+        const pair = new WebSocketPair();
+        sendResponse(new Response(null, { status: 101, webSocket: pair[0] }));
+      } else {
+        sendResponse(Response.json({ response: 'model response' }));
+      }
+
+      const response = await pending;
+      assert.ok(response instanceof Response, option);
+      if (option === 'websocket') {
+        assert.strictEqual(response.status, 101);
+        assert.ok(response.webSocket);
+      } else {
+        assert.deepStrictEqual(await response.json(), {
+          response: 'model response',
+        });
+      }
+    }
+  },
+};
 
 export const tests = {
   async test(_, env) {
