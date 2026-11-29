@@ -48,9 +48,8 @@ Request::Redirect parseRedirect(jsg::Lock& js, kj::StringPtr value) {
         TypeError, "Invalid redirect value, must be one of \"follow\", \"manual\", or \"error\".");
   }
   JSG_FAIL_REQUIRE(TypeError,
-      "Invalid redirect value, must be one of \"follow\" or \"manual\" (\"error\" won't be "
-      "implemented since it does not make sense at the edge; use \"manual\" and check the "
-      "response status code).");
+      "Invalid redirect value. Use \"follow\" or \"manual\". To use \"error\", enable the "
+      "fetch_redirect_error compatibility flag.");
 }
 
 Request::CacheMode getCacheModeFromName(kj::StringPtr value) {

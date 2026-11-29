@@ -69,9 +69,8 @@ export const redirectError = {
       const legacyError = {
         name: 'TypeError',
         message:
-          'Invalid redirect value, must be one of "follow" or "manual" ("error" won\'t be ' +
-          'implemented since it does not make sense at the edge; use "manual" and check the ' +
-          'response status code).',
+          'Invalid redirect value. Use "follow" or "manual". To use "error", enable the ' +
+          'fetch_redirect_error compatibility flag.',
       };
       for (const redirect of ['error', 'invalid']) {
         assert.throws(() => new Request(url, { redirect }), legacyError);
