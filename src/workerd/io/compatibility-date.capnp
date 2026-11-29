@@ -1887,4 +1887,12 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
       $compatEnableDate("2026-12-16");
   # Enables delivery of UDP flows to the Worker's connect() handler and exposes the global
   # Datagram constructor and Socket.prototype.protocol. The protocol reports "tcp" or "udp".
+
+  fetchRedirectError @211 :Bool
+      $compatEnableFlag("fetch_redirect_error")
+      $compatDisableFlag("no_fetch_redirect_error")
+      $compatEnableDate("2026-12-22");
+  # Accepts redirect: "error" on a Request. Fetch rejects with a TypeError on a redirect status,
+  # even without a Location header, and never follows it. Without the flag, constructing the
+  # Request throws before a request is sent.
 }

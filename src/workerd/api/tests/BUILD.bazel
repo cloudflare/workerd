@@ -2071,10 +2071,7 @@ wd_test(
 
 wd_test(
     src = "fetch-redirect-test.wd-test",
-    args = [
-        "--experimental",
-        "fetch-redirect-test",
-    ],
+    args = ["--experimental"],
     data = ["fetch-redirect-test.js"],
 )
 
