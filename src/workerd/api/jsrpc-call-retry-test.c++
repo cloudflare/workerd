@@ -957,7 +957,8 @@ KJ_TEST("claim rejection after pipeline commitment preserves the original discon
 
 KJ_TEST("claim rejection breaks session pipelines with a disconnect") {
   auto io = kj::setupAsyncIo();
-  auto session = kj::heap<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+  auto session =
+      kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
   auto cap = session->getCap();
   auto request = cap.callRequest();
   request.setMethodName("echo");

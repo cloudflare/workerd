@@ -2642,16 +2642,18 @@ JsRpcClientProvider::ClientForOneCall Fetcher::getClientForOneCall(
   auto callSpanParents =
       clientWithTracing.traceContext.map([](TraceContext& tc) { return tc.getSpanParents(); });
   auto worker = kj::mv(clientWithTracing.client);
-  auto event = kj::heap<api::JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
-
-  auto result = event->getCap();
+  auto event =
+      kj::refcounted<api::JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
 
   // Arrange to cancel the CustomEvent if our I/O context is destroyed. But otherwise, we don't
   // actually care about the result of the event. If it throws, the membrane will already have
   // propagated the exception to any RPC calls that we're waiting on, so we even ignore errors here
   // -- otherwise they'll end up logged as "uncaught exceptions" even if they were, in fact, caught
   // elsewhere.
-  auto eventPromise = worker->customEvent(kj::mv(event));
+  auto eventPromise = worker->customEvent(kj::addRef(*event));
+  // Taken after the event is dispatched: a session sent to an RPC peer is set up by now, so the
+  // call about to be made on it is sent before any request made on this stub after it.
+  auto result = event->getCap();
   KJ_IF_SOME(canceler, attemptCanceler) {
     eventPromise = canceler->wrap(kj::mv(eventPromise)).attach(canceler.addRef());
   }

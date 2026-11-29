@@ -691,9 +691,10 @@ struct StartedSession {
 };
 
 StartedSession startSession(WorkerInterface& entrypoint) {
-  auto event = kj::heap<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
-  auto cap = event->getCap();
-  return {kj::mv(cap), entrypoint.customEvent(kj::mv(event)).eagerlyEvaluate(nullptr)};
+  auto event =
+      kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+  auto session = entrypoint.customEvent(kj::addRef(*event)).eagerlyEvaluate(nullptr);
+  return {event->getCap(), kj::mv(session)};
 }
 
 enum class Operation { CALL, GET_PROPERTY };

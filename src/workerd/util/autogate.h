@@ -173,7 +173,12 @@ namespace workerd::util {
      C++ implementation is retained for rollback. The gate is read when a ctx is created, so       \
      toggling it at runtime can leave a non-class handler's reused ctx of one class while new      \
      ones are of the other. */                                                                     \
-  V(RUST_EXECUTION_CONTEXT)
+  V(RUST_EXECUTION_CONTEXT)                                                                        \
+  /* The stub of a JS RPC session gets the session's capability itself once the session is set    \
+     up, rather than a promise capability that passes its calls on a few turns of the event loop  \
+     later. The session's first call is then sent as it is made, and so stays ahead of a          \
+     fetch() made after it on the same stub. See JsRpcSessionCustomEvent::getCap(). */            \
+  V(JSRPC_SESSION_DIRECT_CAPABILITY)
 // clang-format on
 // --------------------------------------------------------------------------------------
 
