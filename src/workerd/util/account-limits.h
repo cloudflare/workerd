@@ -12,6 +12,10 @@ class ActorAccountLimits {
   // Throws if the associated account is no longer allowed to execute sqlite queries
   virtual void requireActorCanExecuteQueries() const {};
 
+  virtual void requireActorCanExecuteReadOnlyQuery() const {
+    requireActorCanExecuteQueries();
+  }
+
   // Allow default equality comparison
   bool operator==(const ActorAccountLimits&) const = default;
 };

@@ -395,7 +395,7 @@ kj::Maybe<kj::StringPtr> toMaybeString(const char* cstr) {
 }
 
 // We allowlist these SQLite functions.
-static constexpr kj::StringPtr ALLOWED_SQLITE_FUNCTIONS[] = {
+static constexpr kj::StringPtr READ_ONLY_SQLITE_FUNCTIONS[] = {
   // https://www.sqlite.org/lang_corefunc.html
   "abs"_kj,
   "changes"_kj,
@@ -414,7 +414,6 @@ static constexpr kj::StringPtr ALLOWED_SQLITE_FUNCTIONS[] = {
   "like"_kj,
   "likelihood"_kj,
   "likely"_kj,
-  "load_extension"_kj,
   "lower"_kj,
   "ltrim"_kj,
   "max_scalar"_kj,
@@ -541,7 +540,10 @@ static constexpr kj::StringPtr ALLOWED_SQLITE_FUNCTIONS[] = {
   "jsonb_group_object"_kj,
   "json_each"_kj,
   "json_tree"_kj,
+};
 
+static constexpr kj::StringPtr OTHER_ALLOWED_SQLITE_FUNCTIONS[] = {
+  "load_extension"_kj,
   // https://www.sqlite.org/fts5.html
   "match"_kj,
   "highlight"_kj,
@@ -559,6 +561,28 @@ static constexpr kj::StringPtr ALLOWED_SQLITE_FUNCTIONS[] = {
   "sqlite_drop_column"_kj,
   "sqlite_rename_quotefix"_kj,
 };
+
+const kj::HashSet<kj::StringPtr>& readOnlySqliteFunctions() {
+  static const kj::HashSet<kj::StringPtr> functions = []() {
+    kj::HashSet<kj::StringPtr> result;
+    for (auto name: READ_ONLY_SQLITE_FUNCTIONS) result.insert(name);
+    return result;
+  }();
+  return functions;
+}
+
+bool isReadOnlyAction(int actionCode, kj::Maybe<kj::StringPtr> functionName) {
+  switch (actionCode) {
+    case SQLITE_SELECT:
+    case SQLITE_READ:
+    case SQLITE_RECURSIVE:
+      return true;
+    case SQLITE_FUNCTION:
+      return readOnlySqliteFunctions().contains(toLower(KJ_UNWRAP_OR(functionName, return false)));
+    default:
+      return false;
+  }
+}
 
 enum class PragmaSignature {
   NO_ARG,
@@ -847,6 +871,30 @@ SqliteQueryId SqliteDatabase::generateQueryId() {
   return id;
 }
 
+void SqliteDatabase::checkQueryAccountLimits(StaticRegulator regulator, QueryAccess access) const {
+  if (regulator->shouldAddQueryStats()) {
+    KJ_IF_SOME(limits, actorAccountLimits) {
+      if (access == QueryAccess::READ_ONLY) {
+        limits.requireActorCanExecuteReadOnlyQuery();
+      } else {
+        limits.requireActorCanExecuteQueries();
+      }
+    }
+  }
+}
+
+int SqliteDatabase::stepWithQueryAccess(sqlite3_stmt* statement, StepContext& context) {
+  if (context.access != QueryAccess::READ_ONLY) {
+    return sqlite3_step(statement);
+  }
+
+  KJ_ASSERT(currentStepContext == kj::none);
+  currentStepContext = context;
+  KJ_DEFER(currentStepContext = kj::none);
+
+  return sqlite3_step(statement);
+}
+
 // Set up the regulator that will be used for authorizer callbacks while preparing this
 // statement.
 SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator regulator,
@@ -921,6 +969,12 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
 
     SQLITE_REQUIRE(result != nullptr, kj::none, "SQL code did not contain a statement.", sqlCode);
     auto ownResult = ownSqlite(result);
+    auto access = QueryAccess::MAY_WRITE;
+    if (actorAccountLimits != kj::none && regulator->shouldAddQueryStats() &&
+        parseContext.sawSelect && !parseContext.requiresWriteQuota &&
+        sqlite3_stmt_readonly(result)) {
+      access = QueryAccess::READ_ONLY;
+    }
 
     while (*tail == ' ' || *tail == '\t' || *tail == '\n' || *tail == '\r' || *tail == '\v' ||
         *tail == '\f')
@@ -940,6 +994,8 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
               "When executing multiple SQL statements in a single call, only the last statement "
               "can have parameters.");
 
+          checkQueryAccountLimits(regulator, access);
+
           // Be sure to call the onWrite callback if necessary for this statement.
           KJ_IF_SOME(cb, onWriteCallback) {
             if (!sqlite3_stmt_readonly(result)) {
@@ -958,13 +1014,17 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
             auto start = sqliteObserver.now();
             auto dbWalSizeBefore = sqliteObserver.getDbWalSize();
 
-            int err = sqlite3_step(result);
+            StepContext stepContext{.access = access};
+            int err = stepWithQueryAccess(result, stepContext);
             int extendedCode = sqlite3_extended_errcode(db);
 
             kj::Duration queryLatency = sqliteObserver.now() - start;
             auto dbWalBytesWritten = sqliteObserver.getDbWalSize() - dbWalSizeBefore;
-            auto rowsRead = sqlite3_stmt_status(result, LIBSQL_STMTSTATUS_ROWS_READ, 0);
-            auto rowsWritten = sqlite3_stmt_status(result, LIBSQL_STMTSTATUS_ROWS_WRITTEN, 0);
+            auto rowsRead = sqlite3_stmt_status(result, LIBSQL_STMTSTATUS_ROWS_READ, 1);
+            auto rowsWritten = sqlite3_stmt_status(result, LIBSQL_STMTSTATUS_ROWS_WRITTEN, 1);
+            if (regulator->shouldAddQueryStats()) {
+              sqliteObserver.addQueryStats(rowsRead, rowsWritten);
+            }
 
             kj::Maybe<kj::String> queryStatement;
             kj::Maybe<kj::String> queryErrorDescription;
@@ -983,6 +1043,9 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
                 queryLatency, dbWalBytesWritten, err, extendedCode,
                 regulator->shouldAddQueryStats(), kj::mv(queryErrorDescription), queryId);
 
+            KJ_IF_SOME(error, stepContext.authError) {
+              kj::throwException(kj::mv(error));
+            }
             if (err == SQLITE_DONE) {
               // good
             } else if (err == SQLITE_ROW) {
@@ -996,9 +1059,11 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
           applyChange(parseContext.stateChange);
 
           KJ_IF_SOME(p, prelude) {
+            sqlite3_reset(result);
             p.add(Statement(*this, regulator,
                 StatementAndEffect{.statement = kj::mv(ownResult),
-                  .stateChange = kj::mv(parseContext.stateChange)}));
+                  .stateChange = kj::mv(parseContext.stateChange),
+                  .access = access}));
           }
 
           // Reset parse context for next statement.
@@ -1012,7 +1077,9 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
         break;
     }
 
-    return {.statement = kj::mv(ownResult), .stateChange = kj::mv(parseContext.stateChange)};
+    return {.statement = kj::mv(ownResult),
+      .stateChange = kj::mv(parseContext.stateChange),
+      .access = access};
   }
 }
 
@@ -1144,6 +1211,22 @@ bool SqliteDatabase::isAuthorized(int actionCode,
     KJ_LOG(ERROR, "SQLite authorizer callback invoked at unexpected time", kj::getStackTrace());
     return false;
   });
+
+  if (actorAccountLimits != kj::none) {
+    if (!isReadOnlyAction(actionCode, param2)) {
+      KJ_IF_SOME(context, currentStepContext) {
+        context.access = QueryAccess::MAY_WRITE;
+        checkQueryAccountLimits(regulator, context.access);
+      }
+      KJ_IF_SOME(context, currentParseContext) {
+        context.requiresWriteQuota = true;
+      }
+    } else if (actionCode == SQLITE_SELECT) {
+      KJ_IF_SOME(context, currentParseContext) {
+        context.sawSelect = true;
+      }
+    }
+  }
 
   KJ_IF_SOME(t, triggerName) {
     if (!regulator->isAllowedTrigger(t)) {
@@ -1307,6 +1390,9 @@ bool SqliteDatabase::isAuthorized(int actionCode,
     case SQLITE_PRAGMA: /* Pragma Name     1st arg or NULL */
       // We currently only permit a few pragmas.
       {
+        if (currentStepContext == kj::none) {
+          checkQueryAccountLimits(regulator, QueryAccess::MAY_WRITE);
+        }
         kj::StringPtr pragma = KJ_ASSERT_NONNULL(param1);
 
         if (sqlite3_stricmp(pragma.cStr(), "table_list") == 0) {
@@ -1314,7 +1400,7 @@ bool SqliteDatabase::isAuthorized(int actionCode,
           // isn't really a secret, we just don't want people to access them.
           return true;
           // TODO function_list & pragma_list should be authorized but return
-          // ALLOWED_SQLITE_FUNCTIONS & ALLOWED_[READ|WRITE]_PRAGMAS
+          // the function & pragma allowlists
           // respectively
         } else if (sqlite3_stricmp(pragma.cStr(), "table_info") == 0 ||
             sqlite3_stricmp(pragma.cStr(), "table_xinfo") == 0) {
@@ -1397,13 +1483,14 @@ bool SqliteDatabase::isAuthorized(int actionCode,
       // lower case strings.
       static const kj::HashSet<kj::StringPtr> allowSet = []() {
         kj::HashSet<kj::StringPtr> result;
-        for (const kj::StringPtr& func: ALLOWED_SQLITE_FUNCTIONS) {
+        for (const kj::StringPtr& func: OTHER_ALLOWED_SQLITE_FUNCTIONS) {
           result.insert(func);
         }
         return result;
       }();
 
-      return allowSet.contains(toLower(KJ_ASSERT_NONNULL(param2)));
+      auto name = toLower(KJ_ASSERT_NONNULL(param2));
+      return readOnlySqliteFunctions().contains(name) || allowSet.contains(name);
     }
 
       // ---------------------------------------------------------------
@@ -1515,7 +1602,10 @@ void SqliteDatabase::setupSecurity(sqlite3* db) {
     } catch (kj::Exception& e) {
       // We'll crash if we throw to SQLite. Instead, shove the error into the parse context and
       // report authorization denied. We'll pull it back out later.
-      KJ_IF_SOME(context, reinterpret_cast<SqliteDatabase*>(userdata)->currentParseContext) {
+      auto& database = *reinterpret_cast<SqliteDatabase*>(userdata);
+      KJ_IF_SOME(context, database.currentStepContext) {
+        context.authError = kj::mv(e);
+      } else KJ_IF_SOME(context, database.currentParseContext) {
         context.authError = kj::mv(e);
       } else {
         KJ_LOG(ERROR, e);
@@ -1705,11 +1795,7 @@ void SqliteDatabase::Query::destroy() {
 }
 
 void SqliteDatabase::Query::checkRequirements(size_t size) {
-  if (regulator->shouldAddQueryStats()) {
-    KJ_IF_SOME(actorAccountLimits, db.actorAccountLimits) {
-      actorAccountLimits.requireActorCanExecuteQueries();
-    }
-  }
+  db.checkQueryAccountLimits(regulator, getStatementAndEffect().access);
 
   sqlite3_stmt* statement = getStatement();
 
@@ -1813,7 +1899,8 @@ void SqliteDatabase::Query::nextRow(bool first) {
 
   auto memoryScope = db.enterMemoryScope();
   SQLITE_CALL_SCOPE {
-    int err = sqlite3_step(statement);
+    StepContext stepContext{.access = statementAndEffect.access};
+    int err = db.stepWithQueryAccess(statement, stepContext);
     queryEvent.setQueryResult(err);
 
     int extendedCode = sqlite3_extended_errcode(db);
@@ -1825,6 +1912,9 @@ void SqliteDatabase::Query::nextRow(bool first) {
     // destructed
     rowsRead = getRowsRead();
     rowsWritten = getRowsWritten();
+    KJ_IF_SOME(error, stepContext.authError) {
+      kj::throwException(kj::mv(error));
+    }
     if (err == SQLITE_DONE) {
       done = true;
     } else if (err != SQLITE_ROW) {

@@ -439,6 +439,13 @@ class SqliteDatabase {
   struct ParseContext;
   kj::Maybe<ParseContext&> currentParseContext;
 
+  enum class QueryAccess { MAY_WRITE, READ_ONLY };
+  struct StepContext {
+    QueryAccess& access;
+    kj::Maybe<kj::Exception> authError;
+  };
+  kj::Maybe<StepContext&> currentStepContext;
+
   // Set while a statement is executing.
   kj::Maybe<sqlite3_stmt&> currentStatement;
 
@@ -502,7 +509,11 @@ class SqliteDatabase {
   struct StatementAndEffect {
     kj::Own<sqlite3_stmt> statement;
     StateChange stateChange;
+    QueryAccess access = QueryAccess::MAY_WRITE;
   };
+
+  void checkQueryAccountLimits(StaticRegulator regulator, QueryAccess access) const;
+  int stepWithQueryAccess(sqlite3_stmt* statement, StepContext& context);
 
   // Helper to call sqlite3_prepare_v3().
   //
@@ -538,6 +549,8 @@ class SqliteDatabase {
   struct ParseContext {
     // What kind of state change does this statement cause, if any?
     StateChange stateChange = NoChange();
+    bool sawSelect = false;
+    bool requiresWriteQuota = false;
 
     // If the parse fails because the authorizer rejects it, it may fill in `authError` to provide
     // a more friendly error message. This error will be thrown by the overall query. Otherwise,

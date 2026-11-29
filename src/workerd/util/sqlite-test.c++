@@ -904,6 +904,61 @@ KJ_TEST("reset database") {
   }
 }
 
+KJ_TEST("SQLite applies the row-write limit to each statement that may write") {
+  class WriteLimitedAccount final: public ActorAccountLimits {
+   public:
+    void requireActorCanExecuteQueries() const override {
+      KJ_FAIL_REQUIRE("row-write quota exhausted");
+    }
+    void requireActorCanExecuteReadOnlyQuery() const override {}
+  } limits;
+  class BillableRegulator final: public SqliteDatabase::Regulator {
+   public:
+    bool shouldAddQueryStats() const override {
+      return true;
+    }
+  };
+  class QueryStats final: public SqliteObserver {
+   public:
+    void addQueryStats(uint64_t rowsRead, uint64_t rowsWritten) override {
+      totalRowsRead += rowsRead;
+      totalRowsWritten += rowsWritten;
+    }
+    uint64_t totalRowsRead = 0;
+    uint64_t totalRowsWritten = 0;
+  } stats;
+  static constexpr BillableRegulator regulator;
+  const SqliteDatabase::QueryOptions options{.regulator = regulator};
+
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"db"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, stats, limits);
+  db.run("CREATE TABLE entries (id INTEGER PRIMARY KEY); INSERT INTO entries VALUES (1)");
+
+  auto prepared = db.prepare(regulator, "SELECT id FROM entries WHERE id = ?");
+  KJ_EXPECT(prepared.run(1).getInt(0) == 1);
+  db.run("ALTER TABLE entries ADD COLUMN label TEXT");
+  KJ_EXPECT(prepared.run(1).getInt(0) == 1);
+
+  constexpr auto batchSql = "SELECT id FROM entries; SELECT COUNT(*) FROM entries"_kj;
+  auto justCountStart = stats.totalRowsRead;
+  KJ_EXPECT(db.run(options, "SELECT COUNT(*) FROM entries").getInt(0) == 1);
+  auto justCountRows = stats.totalRowsRead - justCountStart;
+  auto batchStart = stats.totalRowsRead;
+  auto batch = db.prepareMulti(regulator, kj::str(batchSql));
+  KJ_EXPECT(batch.run().getInt(0) == 1);
+  auto batchRows = stats.totalRowsRead - batchStart;
+  KJ_EXPECT(batchRows > justCountRows);
+  KJ_EXPECT(batch.run().getInt(0) == 1);
+  KJ_EXPECT(stats.totalRowsRead - batchStart == 2 * batchRows);
+
+  KJ_EXPECT_THROW_MESSAGE("row-write quota exhausted", db.run(options, "DELETE FROM entries"));
+  KJ_EXPECT_THROW_MESSAGE("row-write quota exhausted", db.run(options, "PRAGMA data_version"));
+  KJ_EXPECT(db.run(options, "SELECT count(*) FROM entries").getInt(0) == 1);
+  KJ_EXPECT(stats.totalRowsWritten == 0);
+}
+
 KJ_TEST("SQLite observer addQueryStats") {
   class TestQueryStatsRegulator: public SqliteDatabase::Regulator {
    public:
