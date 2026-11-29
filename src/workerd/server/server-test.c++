@@ -127,6 +127,29 @@ class TestStream {
       KJ_EXPECT_AT(actual == expected, loc);
     }
   }
+
+  // Like recv(), but for data that is still in flight: waits for exactly as many bytes as
+  // `expected` has (ignoring `\r`s) before comparing, instead of only taking what has already
+  // arrived.
+  void recvWaiting(kj::StringPtr expected, kj::SourceLocation loc = {}) {
+    kj::Vector<char> buffer(expected.size() + 1);
+    KJ_IF_SOME(p, premature) {
+      buffer.add(p);
+      premature = kj::none;
+    }
+    while (buffer.size() < expected.size()) {
+      char c;
+      if (stream->tryRead(&c, 1, 1).wait(ws) == 0) {
+        break;
+      }
+      if (c != '\r') {
+        buffer.add(c);
+      }
+    }
+    buffer.add('\0');
+    auto actual = kj::String(buffer.releaseAsArray());
+    KJ_EXPECT_AT(actual == expected, loc);
+  }
   void recvRegex(kj::StringPtr matcher, kj::SourceLocation loc = {}) {
     auto actual = readAllAvailable();
     if (actual == nullptr) {
@@ -6833,9 +6856,10 @@ KJ_TEST("Server: re-put of raw cache.match() body resolves") {
 
     seed)"_blockquote);
 
-  // The GET's response is complete, so its connection is back in the cache service's pool and
-  // the PUT goes over it.
-  getSubreq.recv(R"(
+  // The PUT is issued while the GET's body is still being read, so it goes out on a second
+  // connection, and its bytes arrive asynchronously.
+  auto putSubreq = test.receiveSubrequest("cache-host");
+  putSubreq.recvWaiting(R"(
     PUT / HTTP/1.1
     Content-Length: 92
     Host: foo
@@ -6846,7 +6870,7 @@ KJ_TEST("Server: re-put of raw cache.match() body resolves") {
     CF-Cache-Status: HIT
 
     seed)"_blockquote);
-  getSubreq.send(R"(
+  putSubreq.send(R"(
     HTTP/1.1 204 No Content
     Content-Length: 0
 
