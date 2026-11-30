@@ -640,8 +640,9 @@ wd_cc_embed(
 )
 
 # Maximum compatibility date that can safely be set using code compiled from this repo. Set to
-# 7 days beyond the release date so that users can set their compat date to today even if
-# they're running a workerd release from a few days ago.
+# 14 days beyond the release date so that users can set their compat date to today even if
+# they're running a workerd release from a few days ago: a release reaches npm only once it has
+# rolled out to Cloudflare, some days after its release date.
 #
 # Note that the production Cloudflare Workers upload API always accepts any date up to the current
 # date regardless of this constant, on the assumption that Cloudflare is always running the latest
