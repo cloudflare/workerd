@@ -114,8 +114,7 @@ kj::Array<kj::String> normalizeNamedExports(kj::Array<kj::String> namedExports) 
 // compile, and the result is shared by every isolate that compiles the module:
 //
 //  * Pure-ASCII source (the overwhelmingly common case — bundlers typically
-//    escape non-ASCII): the original buffer directly backs a one-byte external
-//    string. Zero copies.
+//    escape non-ASCII): the original buffer is the one-byte representation.
 //  * Non-ASCII source whose code points all fit in Latin-1: transcoded once to
 //    a one-byte buffer, matching the representation V8 itself would choose for
 //    the same text.
@@ -126,6 +125,8 @@ kj::Array<kj::String> normalizeNamedExports(kj::Array<kj::String> namedExports) 
 // sources. Since the encoding choice is a pure function of the source bytes,
 // every isolate replica sharing the registry agrees on it, keeping the shared
 // compile cache consistent.
+//
+// See sourceString() for how each isolate's V8 string refers to the result.
 struct EncodedSource {
   // Borrowed process-lifetime ASCII or UTF-16, or owned ASCII/Latin-1 or UTF-16.
   ExternalStringSource repr;
@@ -178,6 +179,28 @@ EncodedSource encodeSource(kj::Arc<OwnedAscii>&& source) {
     return {.repr = kj::mv(source)};
   }
   return transcodeSource(sourcePtr);
+}
+
+// The V8 string to compile an EncodedSource from. Borrowed text is in storage the embedder
+// vouches for, so the string refers to it directly. Owned text is on the process heap, which
+// an isolate's strings must not point into: the isolate gets its own copy from its external
+// string allocator.
+v8::Local<v8::String> sourceString(Lock& js, const ExternalStringSource& repr) {
+  KJ_SWITCH_ONEOF(repr) {
+    KJ_CASE_ONEOF(oneByte, kj::ArrayPtr<const char>) {
+      return newExternalOneByteString(js, oneByte);
+    }
+    KJ_CASE_ONEOF(twoByte, kj::ArrayPtr<const uint16_t>) {
+      return newExternalTwoByteString(js, twoByte);
+    }
+    KJ_CASE_ONEOF(oneByte, kj::Arc<OwnedAscii>) {
+      return copyToExternalOneByteString(js, oneByte->asPtr());
+    }
+    KJ_CASE_ONEOF(twoByte, kj::Arc<OwnedUtf16>) {
+      return copyToExternalTwoByteString(js, twoByte->asPtr());
+    }
+  }
+  KJ_UNREACHABLE;
 }
 
 using UnencodedSource =
@@ -246,7 +269,7 @@ class EsModule final: public Module {
     v8::ScriptOrigin origin(js.str(id().getHref()), resourceLineOffset, resourceColumnOffset,
         resourceIsSharedCrossOrigin, scriptId, {}, resourceIsOpaque, isWasm, true);
 
-    return compileModule(js, newExternalString(js, getEncodedSource().repr), origin, observer,
+    return compileModule(js, sourceString(js, getEncodedSource().repr), origin, observer,
         [&](IsolateCodeCache&) -> kj::Maybe<CodeCacheKey> {
       if (type() == Type::BUNDLE) return codeCacheKey;
       // Memoize the encoded source's key with the definition, independently of cache policy.
@@ -256,8 +279,7 @@ class EsModule final: public Module {
     },
         {.embeddedCache = staticCompileCache,
           .compileHints = compileHints,
-          .bundleModuleName =
-              bundleModuleName.map([](const kj::String& name) -> kj::StringPtr { return name; }),
+          .bundleModuleName = bundleModuleName,
           .sharedCache = sharedCompileCache});
   }
 
@@ -312,7 +334,12 @@ class EsModule final: public Module {
           }
         }
         KJ_CASE_ONEOF(owned, kj::Arc<OwnedAscii>) {
-          return space.construct(encodeSource(kj::mv(owned)));
+          auto result = space.construct(encodeSource(kj::mv(owned)));
+          // Release a non-ASCII original now that the transcoded copy replaces
+          // it. Doing so only after encoding succeeds leaves the source intact
+          // for a retry if encoding throws.
+          source = kj::ArrayPtr<const char>();
+          return result;
         }
       }
       KJ_UNREACHABLE;
@@ -324,9 +351,8 @@ class EsModule final: public Module {
   // EncodedSource; its only reader is the initializer itself.
   mutable UnencodedSource source;
 
-  // The source encoded into a V8-compatible external-string representation
-  // (see EncodedSource). Computed on first compile and shared across isolates;
-  // each V8 string retains an Arc to owned backing storage.
+  // The source encoded into a one-byte or two-byte representation (see
+  // EncodedSource). Computed on first compile and shared across isolates.
   kj::Lazy<EncodedSource> encodedSource;
 
   // The key of this module's entry in the isolate's code cache, computed from
@@ -1118,9 +1144,8 @@ class IsolateModuleRegistry final {
 
   // Lookup a module that may have already been previously resolved and cached.
   kj::Maybe<Entry&> lookup(Lock& js, v8::Local<v8::Module> module) {
-    return instantiations
-        .find<kj::HashIndex<EntryCallbacks>>(HashableV8Ref<v8::Module>(js.v8Isolate, module))
-        .map([](Entry& entry) -> Entry& { return entry; });
+    return instantiations.find<kj::HashIndex<EntryCallbacks>>(
+        HashableV8Ref<v8::Module>(js.v8Isolate, module));
   }
 
   const jsg::Url& getBundleBase() const {
@@ -1229,7 +1254,7 @@ class IsolateModuleRegistry final {
   };
 
   struct InstanceCallbacks final {
-    const Entry& keyForRow(const Entry& entry) const {
+    const Entry& keyForRow(const Entry& entry KJ_LIFETIMEBOUND) const {
       return entry;
     }
     bool matches(const Entry& entry, const Url& id, const Module* def) const {
@@ -1359,7 +1384,7 @@ class IsolateModuleRegistry final {
 v8::MaybeLocal<v8::Promise> SyntheticModule::evaluationSteps(
     v8::Local<v8::Context> context, v8::Local<v8::Module> module) {
   auto& js = Lock::current();
-  KJ_TRY {
+  return liftKj<v8::MaybeLocal<v8::Promise>>(js.v8Isolate, [&]() -> v8::MaybeLocal<v8::Promise> {
     auto& registry = IsolateModuleRegistry::from(js.v8Isolate);
     KJ_IF_SOME(found, registry.lookup(js, module)) {
       auto result = found.module.actuallyEvaluate(js, module, registry.getObserver());
@@ -1370,12 +1395,7 @@ v8::MaybeLocal<v8::Promise> SyntheticModule::evaluationSteps(
     KJ_LOG(ERROR, "Synthetic module not found in registry for evaluation");
     js.v8Isolate->ThrowError(js.str("Requested module does not exist"_kj));
     return {};
-  }
-  KJ_CATCH(exception) {
-    auto ex = js.exceptionToJsValue(kj::mv(exception));
-    js.v8Isolate->ThrowException(ex.getHandle(js));
-    return {};
-  }
+  });
 }
 
 // The import.meta.resolve(...) function is effectively a shortcut for
@@ -2397,8 +2417,7 @@ kj::Maybe<const Module&> ModuleRegistry::lookupImpl(
           .source = context.source,                                                                \
           .normalizedSpecifier = url,                                                              \
           .referrerNormalizedSpecifier = context.referrerNormalizedSpecifier,                      \
-          .rawSpecifier =                                                                          \
-              context.rawSpecifier.map([](auto& str) -> kj::StringPtr { return str; }),            \
+          .rawSpecifier = context.rawSpecifier,                                                    \
           .importType = context.importType,                                                        \
         };                                                                                         \
         return lookupImpl(impl, ctx, seen);                                                        \
@@ -2747,8 +2766,7 @@ Function<void()> Module::compileEvalFunction(Lock& js,
     const CompilationObserver& observer) {
   auto metrics = observer.onScriptCompilationStart(js.v8Isolate, name);
   v8::ScriptOrigin origin(js.str(name));
-  auto fn = check(compileFunction(js, code, origin,
-      compileExtensions.map([](JsObject ext) -> v8::Local<v8::Object> { return ext; }), observer));
+  auto fn = check(compileFunction(js, code, origin, compileExtensions, observer));
 
   return [ref = js.v8Ref(fn)](Lock& js) mutable {
     js.withinHandleScope([&] {

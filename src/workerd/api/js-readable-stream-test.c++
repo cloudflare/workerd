@@ -17,6 +17,7 @@
 #include <capnp/serialize.h>
 #include <kj/encoding.h>
 #include <kj/test.h>
+#include <kj/thread.h>
 
 namespace workerd::api {
 namespace {
@@ -151,10 +152,12 @@ struct StallingSinkCalls {
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> pendingWrite;
 };
 
-// A sink whose writes stay pending until the test completes them, recording every call.
+// A sink whose writes stay pending until the test completes them, recording every call. Like a sink
+// backed by external I/O (see system-streams.c++), it holds a pending event while a write is
+// outstanding, so that the IoContext does not take the stalled write for a hang.
 class StallingSink final: public WritableStreamSink {
  public:
-  explicit StallingSink(StallingSinkCalls& calls): calls(calls) {}
+  StallingSink(StallingSinkCalls& calls, IoContext& context): calls(calls), context(context) {}
 
   kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
     return stall();
@@ -175,13 +178,37 @@ class StallingSink final: public WritableStreamSink {
 
  private:
   StallingSinkCalls& calls;
+  IoContext& context;
 
   kj::Promise<void> stall() {
     ++calls.writes;
     auto paf = kj::newPromiseAndFulfiller<void>();
     calls.pendingWrite = kj::mv(paf.fulfiller);
-    return kj::mv(paf.promise);
+    return paf.promise.attach(context.registerPendingEvent());
   }
+};
+
+// A sink whose first write stays pending until another thread opens the gate.
+class GatedSink final: public WritableStreamSink {
+ public:
+  explicit GatedSink(kj::Promise<void> gate): gate(kj::mv(gate)) {}
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
+    return kj::mv(gate);
+  }
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override {
+    return kj::mv(gate);
+  }
+
+  kj::Promise<void> end() override {
+    return kj::READY_NOW;
+  }
+
+  void abort(kj::Exception reason) override {}
+
+ private:
+  kj::Promise<void> gate;
 };
 
 KJ_TEST("JsReadableStream null state") {
@@ -406,6 +433,62 @@ KJ_TEST("JsReadableStream tee carries the buffer and nullifies the original") {
   });
 }
 
+// The isolate's external memory, including adjustments not yet applied.
+int64_t getExternalMemory(jsg::Lock& js) {
+  js.getExternalMemoryTarget()->applyDeferredMemoryUpdate();
+  return js.v8Isolate->GetExternalMemory();
+}
+
+KJ_TEST("JsReadableStream reports its retransmit buffer as external memory, once") {
+  TestFixture testFixture(
+      {.autogateKeys = kj::arr(util::AutogateKey::BODY_BUFFER_EXTERNAL_MEMORY)});
+  testFixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    constexpr size_t size = 1024 * 1024;
+    auto source = jsg::JsArrayBuffer::create(js, size);
+
+    auto before = getExternalMemory(js);
+    JsReadableStream stream(js, jsg::JsBufferSource(source).addRef(js));
+    auto created = getExternalMemory(js) - before;
+    KJ_EXPECT(created >= size, created);
+    // The stream itself only adds bookkeeping on top of the copied bytes.
+    KJ_EXPECT(created < size + 64 * 1024, created);
+
+    // Clones and tee branches share the one buffer, so they don't count it again.
+    auto clone = KJ_ASSERT_NONNULL(stream.tryClone(js));
+    auto tee = stream.tee(js);
+    auto shared = getExternalMemory(js) - before;
+    KJ_EXPECT(shared < size + 64 * 1024, shared);
+  });
+}
+
+KJ_TEST("JsReadableStream retransmit buffer releases its external memory") {
+  TestFixture testFixture(
+      {.autogateKeys = kj::arr(util::AutogateKey::BODY_BUFFER_EXTERNAL_MEMORY)});
+  testFixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    constexpr size_t size = 1024 * 1024;
+
+    auto before = getExternalMemory(js);
+    auto buffer = kj::rc<JsReadableStream::Buffer>(js, kj::heapArray<kj::byte>(size));
+    KJ_EXPECT(getExternalMemory(js) - before == size);
+    buffer = nullptr;
+    KJ_EXPECT(getExternalMemory(js) == before);
+  });
+}
+
+KJ_TEST("JsReadableStream retransmit buffer reports no external memory with its autogate off") {
+  TestFixture testFixture({.ignoreAllAutogatesEnv = true});
+  testFixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    constexpr size_t size = 1024 * 1024;
+
+    auto before = getExternalMemory(js);
+    auto buffer = kj::rc<JsReadableStream::Buffer>(js, kj::heapArray<kj::byte>(size));
+    KJ_EXPECT(getExternalMemory(js) == before);
+  });
+}
+
 KJ_TEST("JsReadableStream detach takes over the stream, leaving a disturbed husk") {
   TestFixture testFixture;
   testFixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
@@ -569,6 +652,44 @@ KJ_TEST("JsReadableStream pumpTo drains into a sink and ends it") {
   });
   KJ_EXPECT(collected.asPtr() == kData.asBytes());
   KJ_EXPECT(ended);
+}
+
+KJ_TEST("JsReadableStream buffer is shared with a source dropped outside the isolate lock") {
+  // The source a buffer-backed stream is pumped from holds a reference to the stream's Buffer,
+  // and drops it on the pumping thread, on the event loop, without the isolate lock. Another
+  // thread holding the isolate lock may take and drop references to the same Buffer meanwhile,
+  // e.g. when JavaScript reads the `body` of a Response kept in a global.
+  //
+  // This test passes unless ThreadSanitizer reports the two threads' accesses to the Buffer's
+  // reference count as a data race. Nothing orders the other thread's addRef() relative to the
+  // drop of the source, so ThreadSanitizer reports an unsynchronized count whichever comes first.
+  TestFixture testFixture;
+  auto gate = kj::newPromiseAndCrossThreadFulfiller<void>();
+  kj::Maybe<JsReadableStream> kept;
+  kj::Maybe<kj::Own<kj::Thread>> otherThread;
+
+  testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+
+    JsReadableStream stream(js, kj::str(kData));
+    kept = stream.addRef(js);
+
+    // The other thread gets the isolate lock once this callback returns. It lets the pump
+    // finish only once it holds the lock, so the source is dropped no earlier than that.
+    otherThread = kj::heap<kj::Thread>([&]() {
+      testFixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
+        auto& js = jsg::Lock::from(lock.getIsolate());
+        gate.fulfiller->fulfill();
+        auto ref = KJ_ASSERT_NONNULL(kept).addRef(js);
+      });
+    });
+
+    return stream.pumpTo(js, kj::heap<GatedSink>(kj::mv(gate.promise)), EndStream::YES)
+        .then([](DeferredProxy<void> proxy) { return kj::mv(proxy.proxyTask); });
+  });
+
+  otherThread = kj::none;
+  testFixture.enterWorkerLock([&](Worker::Lock&) { kept = kj::none; });
 }
 
 KJ_TEST("JsReadableStream pumpTo with EndStream::NO leaves the sink open") {
@@ -2041,7 +2162,7 @@ KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream dropped during a 
   fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
     auto& js = env.js;
     auto stream = makeTsStream(js, makeCancelTrackingQueuedSource(js, cancels, false));
-    pump = stream.pumpTo(js, kj::heap<StallingSink>(calls), EndStream::YES);
+    pump = stream.pumpTo(js, kj::heap<StallingSink>(calls, env.context), EndStream::YES);
   });
 
   fixture.pollEventLoop();

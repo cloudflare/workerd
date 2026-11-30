@@ -852,13 +852,14 @@ kj::Promise<WorkerInterface::CustomEvent::Result> UdpConnectCustomEvent::run(
 
   auto outcome = EventOutcome::OK;
   KJ_TRY {
-    co_await context.run([this, entrypointName, versionInfo = kj::mv(versionInfo),
-                             props = kj::mv(props), isDynamicDispatch](
-                             Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
+    co_await context.run(
+        [this, entrypointName, clientAddress = kj::mv(incomingRequest->clientAddress),
+            versionInfo = kj::mv(versionInfo), props = kj::mv(props), isDynamicDispatch](
+            Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
       jsg::AsyncContextFrame::StorageScope traceScope = context.makeAsyncTraceScope(lock);
       jsg::AsyncContextFrame::StorageScope userTraceScope = context.makeUserAsyncTraceScope(lock);
 
-      return lock.getGlobalScope().connectUdp(kj::mv(host), channel, lock,
+      return lock.getGlobalScope().connectUdp(kj::mv(host), kj::mv(clientAddress), channel, lock,
           lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
               context.getActor(), isDynamicDispatch));
     });
@@ -952,6 +953,8 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
   // matches the mapped spelling.
   kj::Maybe<kj::String> mappedOverrideKey;
 
+  // node:net reports every TypeError below whose message starts with "Specified address" as
+  // ENOTFOUND, so such a message must only mean that the address can't be used.
   KJ_SWITCH_ONEOF(address) {
     KJ_CASE_ONEOF(str, kj::String) {
       // We need just the hostname part of the address, i.e. we want to strip out the port.
@@ -1024,12 +1027,16 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
     secureTransport = parseSecureTransport(opts);
     httpConnectSettings.useTls = secureTransport == SecureTransportKind::ON;
   }
-  kj::Own<kj::TlsStarterCallback> tlsStarter = kj::heap<kj::TlsStarterCallback>();
+  // Whoever serves the CONNECT can fill the slot in for as long as its call is pending. The
+  // connection owns that call, so the connection keeps the slot alive along with the Socket: a
+  // request can end, taking its Socket with it, while the connection is still in use, by a
+  // response body for instance.
+  auto tlsStarter = kj::rc<kj::TlsStarterCallback>();
   if (secureTransport == SecureTransportKind::STARTTLS) {
     // Offer the slot only on a socket that can actually act on it: startTls() insists on
     // 'starttls'. Whoever serves the CONNECT reads the slot's presence as a promise that this
     // socket is prepared to upgrade, and may wait to be told that it has.
-    httpConnectSettings.tlsStarter = tlsStarter;
+    httpConnectSettings.tlsStarter = *tlsStarter;
   }
 
   KJ_IF_SOME(promise, ioContext.waitForOutputLocksIfNecessary()) {
@@ -1041,9 +1048,9 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
 
   auto httpClient = asHttpClient(kj::mv(client));
   auto request = httpClient->connect(addressStr, *headers, httpConnectSettings);
-  request.connection = request.connection.attach(kj::mv(httpClient));
+  request.connection = request.connection.attach(kj::mv(httpClient), tlsStarter.addRef());
   auto result = setupSocket(js, kj::mv(request.connection), kj::mv(addressStr),
-      kj::none /* localAddress */, kj::mv(options), kj::mv(tlsStarter), secureTransport,
+      kj::none /* localAddress */, kj::mv(options), tlsStarter.toOwn(), secureTransport,
       SocketProtocol::TCP, kj::mv(domain), isDefaultFetchPort, kj::none /* maybeOpenedPrPair */);
   // `handleProxyStatus` needs an initialized refcount to use `JSG_THIS`, hence it cannot be
   // called in Socket's constructor. Also it's only necessary when creating a Socket as a result of
@@ -1058,6 +1065,9 @@ jsg::Promise<void> Socket::close(jsg::Lock& js) {
   }
 
   isClosing = true;
+  KJ_IF_SOME(a, acceptance) {
+    a->fail("The connect() handler's socket closed before it accepted the connection."_kj);
+  }
   writable.setPendingClosure(js);
   readable.setPendingClosure(js);
 
@@ -1097,6 +1107,53 @@ jsg::Promise<void> Socket::close(jsg::Lock& js) {
   }).catch_(js, [self = JSG_THIS](jsg::Lock& js, jsg::Value err) mutable {
     self->errorHandler(js, kj::mv(err));
   });
+}
+
+void ConnectAcceptance::accept() {
+  KJ_IF_SOME(failed, state.tryGet<Failed>()) {
+    JSG_FAIL_REQUIRE(Error, failed.reason);
+  }
+  KJ_IF_SOME(pending, state.tryGet<Pending>()) {
+    // Settle the state before answering, so that nothing the answer sets off can answer again.
+    auto& response = pending.response;
+    state = Accepted{};
+    response.accept(200, "OK", headers);
+    accepted.signal();
+  }
+}
+
+void ConnectAcceptance::setFailed(kj::StringPtr reason) {
+  state = Failed{kj::str(reason)};
+  accepted.reject(JSG_KJ_EXCEPTION(DISCONNECTED, Error, reason));
+}
+
+void ConnectAcceptance::fail(kj::StringPtr reason) {
+  KJ_IF_SOME(pending, state.tryGet<Pending>()) {
+    auto& response = pending.response;
+    setFailed(reason);
+    // The peer learns only that the connection failed: Socket::handleProxyStatus() reports every
+    // unsuccessful status the same way.
+    response.reject(502, "Bad Gateway", headers, static_cast<uint64_t>(0));
+  }
+}
+
+bool ConnectAcceptance::abandon(kj::StringPtr reason) {
+  if (isPending()) {
+    setFailed(reason);
+    return true;
+  }
+  return false;
+}
+
+void Socket::setAcceptance(IoOwn<ConnectAcceptance> pendingAcceptance) {
+  acceptance = kj::mv(pendingAcceptance);
+}
+
+void Socket::accept() {
+  auto& a = JSG_REQUIRE_NONNULL(acceptance, TypeError,
+      "accept() can only be called on the socket passed to a connect() handler whose peer "
+      "requested secureTransport 'on'.");
+  a->accept();
 }
 
 jsg::Promise<void> Socket::proxyTo(
@@ -1170,8 +1227,7 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
               (self, openedResolver), (jsg::Lock & js) mutable {
                 auto& context = IoContext::current();
 
-                self->writable.detach(js);
-                self->readable.detach(js, IgnoreDisturbed::YES);
+                self->detachStreams(js);
 
                 // We should set this before closedResolver.resolve() in order to give the user
                 // the option to check if the closed promise is resolved due to upgrade or not.
@@ -1615,6 +1671,12 @@ void Socket::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
     case OpenedState::OPENED:
       break;
   }
+  // Only the handler that received the connection can answer its peer.
+  KJ_IF_SOME(a, acceptance) {
+    JSG_REQUIRE(!a->isPending(), DOMDataCloneError,
+        "A Socket can only be serialized after its connection has been accepted. Call "
+        "`socket.accept()` before transferring the socket over RPC.");
+  }
 
   // Serialize the socket metadata, referencing the stream externals
   // The call to write is synchronous, so capturing this is safe.
@@ -1869,6 +1931,18 @@ kj::Array<SocketsModule::InboundListener> SocketsModule::getInboundListeners(jsg
   };
 }
 
+void Socket::detachStreams(jsg::Lock& js) {
+  writable.detach(js);
+
+  // Detaching leaves this socket's readable neutralized, which is all we want: nothing reads the
+  // detached copy. Cancel it rather than just dropping it. Under the TypeScript streams
+  // implementation the copy is a JavaScript object, and until it is garbage-collected its native
+  // source would hold a reference to the connection, so the connection would stay open after its
+  // new owner closes it. Canceling the source only abandons this socket's own reads; it does not
+  // touch the connection.
+  readable.detach(js, IgnoreDisturbed::YES).forceCancel(js, kj::none).markAsHandled(js);
+}
+
 kj::Own<kj::AsyncIoStream> Socket::takeConnectionStream(jsg::Lock& js) {
   // Set this so that if `close` is called after this, that no closure steps are taken and instead
   // the `close` is a no-op.
@@ -1876,8 +1950,7 @@ kj::Own<kj::AsyncIoStream> Socket::takeConnectionStream(jsg::Lock& js) {
 
   // We do not care if the socket was disturbed, we require the user to ensure the socket is not
   // being used.
-  writable.detach(js);
-  readable.detach(js, IgnoreDisturbed::YES);
+  detachStreams(js);
 
   // Move the stream out of the socket, to ensure the stream is properly destroyed when the
   // caller is done with it.

@@ -18,7 +18,13 @@ kj::String recordedAsyncContext = kj::str("not recorded");
 kj::Arc<jsg::AsyncContextFrame::StorageKey> TEST_KEY =
     kj::arc<jsg::AsyncContextFrame::StorageKey>();
 kj::Maybe<uint64_t> awaitContextId;
+kj::Maybe<kj::Maybe<uint64_t>> reactionDataDropContextId;
 kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> onAwaitCallback;
+kj::Maybe<kj::Rc<IoChannelFactory::SubrequestChannel>> keptChannel;
+
+void keep_channel(kj::Rc<IoChannelFactory::SubrequestChannel> channel) {
+  keptChannel = kj::mv(channel);
+}
 
 void record_await_context() {
   awaitContextId = IoContext::tryGetCurrentId().map(
@@ -26,6 +32,39 @@ void record_await_context() {
   KJ_IF_SOME(fulfiller, onAwaitCallback) {
     fulfiller->fulfill();
   }
+}
+
+void record_drop_context() {
+  reactionDataDropContextId = IoContext::tryGetCurrentId().map(
+      [](IoContext::Id id) { return std::bit_cast<uint64_t>(id); });
+}
+
+namespace {
+
+class TestRunPrelude final: public RunPrelude {
+ public:
+  explicit TestRunPrelude(bool throws): throws(throws) {}
+
+  kj::Array<v8::Local<v8::Value>> run(Worker::Lock& lock, IoContext&) override {
+    jsg::Lock& js = lock;
+    if (throws) {
+      js.throwException(js.error("the prelude threw"));
+    }
+    return kj::arr<v8::Local<v8::Value>>(js.num(42));
+  }
+
+  kj::StringPtr spanName() const override {
+    return "run_in_wait_until()"_kj;
+  }
+
+ private:
+  bool throws;
+};
+
+}  // namespace
+
+kj::Own<RunPrelude> new_run_prelude(bool throws) {
+  return kj::heap<TestRunPrelude>(throws);
 }
 
 void record_async_context(uintptr_t isolate) {

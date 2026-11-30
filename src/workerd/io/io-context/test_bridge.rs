@@ -17,9 +17,12 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::AtomicU32;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
+use channel_interop::Fetcher;
+use channel_interop::SubrequestChannel;
 use execution_context::new_gate;
 use execution_context::new_rust_execution_context;
 use execution_context::open_gate;
@@ -29,10 +32,12 @@ use io_context::AwaitJs;
 use io_context::IoContext;
 use io_context::IoOwned;
 use io_context::IoOwnedSpan;
+use io_context::ReentryCallback;
 use io_context::SpanBuilder;
 use jsg::FromJS;
 use jsg::ToJS;
 use jsg::v8;
+use kj_rs::KjRc;
 
 /// C++ receives an error as an exception whose description is the `jsg::Error`'s name and
 /// message.
@@ -87,6 +92,26 @@ mod ffi {
         Dropped,
     }
 
+    /// How the function that the last `run_in_wait_until()` runs ends.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RunEnding {
+        /// The function returns a future that succeeds.
+        Succeed,
+        /// The function fails with a JavaScript error.
+        Throw,
+        /// The function fails with a KJ exception.
+        FailWithKj,
+        /// The function throws a JavaScript exception, which stays pending, and then fails with a
+        /// KJ exception.
+        FailWithKjWhilePending,
+        /// The function panics.
+        PanicInFunction,
+        /// The future that the function returns panics.
+        PanicInFuture,
+        /// The prelude throws a JavaScript exception, so the function never runs.
+        PreludeThrows,
+    }
+
     /// How the callback of the last `await_promise()` ends once its future has a value.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum PromiseEnding {
@@ -134,6 +159,17 @@ mod ffi {
         Held,
     }
 
+    /// What `register_reaction()` registers with.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ReactionKind {
+        /// `IoContext::then()`.
+        Then,
+        /// `IoContext::catch()`.
+        Catch,
+        /// `IoContext::then_or_catch()`.
+        ThenOrCatch,
+    }
+
     /// The `UncaughtExceptionSource` that `log_uncaught_exception()` logs from.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum LogSource {
@@ -141,18 +177,61 @@ mod ffi {
         InternalAsync,
     }
 
+    /// What the function of a `make_reentry_callback()` callback does.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ReentryBehavior {
+        /// Calls the JavaScript function, and waits for its promise with `await_js()`, whose
+        /// conversion takes a string.
+        CallJs,
+        /// Returns a future that is ready with "ready", without JavaScript.
+        Ready,
+        /// Returns a `RangeError`.
+        Fail,
+        /// Calls the JavaScript function, terminates execution, then calls it again.
+        Terminate,
+        /// Calls the JavaScript function, aborts the IoContext with a `RangeError`, which
+        /// terminates execution, then calls the function again.
+        Abort,
+        /// Calls the JavaScript function, then panics.
+        Panic,
+    }
+
+    #[namespace = "workerd::io_context"]
+    unsafe extern "C++" {
+        include!("workerd/io/io-context/ffi.h");
+
+        type IncomingRequest = io_context::IncomingRequest;
+        type RunPrelude = io_context::RunPrelude;
+    }
+
+    #[namespace = "workerd::api::channel_interop"]
+    unsafe extern "C++" {
+        include!("workerd/api/channel-interop/ffi.h");
+        type SubrequestChannel = channel_interop::SubrequestChannel;
+    }
+
     unsafe extern "C++" {
         include!("workerd/io/io-context/test-bridge.h");
 
         fn record_async_context(isolate: usize);
         fn record_await_context();
+        fn record_drop_context();
+        fn keep_channel(channel: KjRc<SubrequestChannel>);
+        fn new_run_prelude(throws: bool) -> KjOwn<RunPrelude>;
     }
 
     extern "Rust" {
+        fn deliver_from_rust(request: Pin<&mut IncomingRequest>) -> Result<String>;
         unsafe fn await_and_record_async_context(isolate: usize) -> Result<()>;
         fn register_probe_module(registry: Pin<&mut ModuleRegistry>);
+        fn register_failing_module(registry: Pin<&mut ModuleRegistry>);
+        fn register_terminating_module(registry: Pin<&mut ModuleRegistry>);
         fn take_probe_observation() -> ProbeObservation;
         unsafe fn await_released(isolate: usize, ending: AwaitEnding) -> Result<()>;
+        fn run_in_wait_until(request: Pin<&mut IncomingRequest>, ending: RunEnding) -> Result<()>;
+        fn run_observation() -> AwaitObservation;
+        fn run_future_done() -> bool;
+        fn run_handle() -> f64;
         fn release_await(value: i32);
         fn release_await_from_thread(value: i32);
         fn await_observation() -> AwaitObservation;
@@ -168,6 +247,12 @@ mod ffi {
         unsafe fn take_owned_value(isolate: usize) -> Result<bool>;
         fn drop_owned_handle();
         unsafe fn use_owned_value(isolate: usize) -> Result<i32>;
+        unsafe fn register_reaction(
+            isolate: usize,
+            kind: ReactionKind,
+            promise: Local,
+            held: Local,
+        ) -> Result<usize>;
         unsafe fn add_owned_span(isolate: usize) -> Result<()>;
         unsafe fn tag_owned_span(isolate: usize) -> Result<bool>;
         fn drop_owned_span_handle();
@@ -203,7 +288,61 @@ mod ffi {
         unsafe fn now_nanos(isolate: usize) -> Result<i64>;
         fn now_in_current_request_nanos() -> Result<i64>;
         unsafe fn write_logfwdr(isolate: usize, channel: u32, message: &[u8]) -> Result<()>;
+        unsafe fn write_logfwdr_with(
+            isolate: usize,
+            channel: u32,
+            message: &[u8],
+            panic: bool,
+        ) -> Result<()>;
+        fn logfwdr_build_times() -> Vec<i64>;
+        unsafe fn new_analytics_engine_request(isolate: usize) -> Result<()>;
+
+        /// A `ReentryCallback`, as a crate that hands one to C++ wraps it.
+        type HeldReentryCallback;
+        unsafe fn make_reentry_callback(
+            isolate: usize,
+            behavior: ReentryBehavior,
+            function: Local,
+        ) -> Result<Box<HeldReentryCallback>>;
+        async unsafe fn call_reentry_callback<'a>(
+            callback: &'a HeldReentryCallback,
+        ) -> Result<String>;
+        async unsafe fn call_and_drop_reentry_callback(
+            callback: Box<HeldReentryCallback>,
+        ) -> Result<String>;
+        fn reentry_function_runs() -> u32;
+        fn reentry_function_dropped() -> bool;
+        fn reentry_function_dropped_with_callback() -> bool;
+
+        /// A `ReentryCallback` whose output, a channel, is not `Send`.
+        type HeldChannelReentryCallback;
+        unsafe fn make_channel_reentry_callback(
+            isolate: usize,
+            function: Local,
+        ) -> Result<Box<HeldChannelReentryCallback>>;
+        async unsafe fn call_channel_reentry_callback<'a>(
+            callback: &'a HeldChannelReentryCallback,
+        ) -> Result<()>;
+        fn channel_conversion_runs() -> u32;
+        /// The id of the `IoContext` the conversion last got, or 0.
+        fn channel_conversion_context() -> u64;
+
     }
+}
+
+/// Delivers `request` from Rust, as an event's code does, and returns the location it records as
+/// where the request was delivered, as `kj::SourceLocation` prints it.
+fn deliver_from_rust(request: Pin<&mut ffi::IncomingRequest>) -> Result<String> {
+    let location = io_context::delivered_location!();
+    io_context::incoming_request_delivered(request, "test-event", location)
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    Ok(format!(
+        "{}:{}:{} in {}",
+        location.file.to_string_lossy(),
+        location.line,
+        location.column,
+        location.function.to_string_lossy()
+    ))
 }
 
 /// In a request, terminates execution, then calls `IoContext::add_wait_until()` and
@@ -281,6 +420,54 @@ unsafe fn write_logfwdr(isolate: usize, channel: u32, message: &[u8]) -> Result<
 }
 
 thread_local! {
+    /// For each message that `write_logfwdr_with()` built, the request's clock as the build read
+    /// it, in nanoseconds since the Unix epoch, or -1 if there was no current request.
+    static LOGFWDR_BUILD_TIMES: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `IoContext::current()?.write_logfwdr_with(channel, ...)`, building a copy of `message`, or
+/// panicking if `panic` is set. Each build is recorded for `logfwdr_build_times()`.
+unsafe fn write_logfwdr_with(
+    isolate: usize,
+    channel: u32,
+    message: &[u8],
+    panic: bool,
+) -> Result<()> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let message = message.to_vec();
+    let build = move || {
+        let nanos = IoContext::now_in_current_request().map_or(-1, |now| {
+            let nanos = now
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            i64::try_from(nanos).unwrap_or(i64::MAX)
+        });
+        LOGFWDR_BUILD_TIMES.with_borrow_mut(|times| times.push(nanos));
+        assert!(!panic, "the build was told to panic");
+        message
+    };
+    IoContext::current(lock)
+        .and_then(|context| context.write_logfwdr_with(channel, build))
+        .map_err(|err| to_io(&err))
+}
+
+/// Takes what `write_logfwdr_with()` has recorded since this was last called.
+fn logfwdr_build_times() -> Vec<i64> {
+    LOGFWDR_BUILD_TIMES.take()
+}
+
+/// `IoContext::current()?.new_analytics_engine_request()`.
+unsafe fn new_analytics_engine_request(isolate: usize) -> Result<()> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    IoContext::current(lock)
+        .and_then(|context| context.new_analytics_engine_request())
+        .map_err(|err| to_io(&err))
+}
+
+thread_local! {
     static PROBE_OBSERVATION: Cell<ffi::ProbeObservation> =
         const { Cell::new(ffi::ProbeObservation::NotRun) };
 }
@@ -310,6 +497,29 @@ fn register_probe_module(registry: Pin<&mut ffi::ModuleRegistry>) {
             PROBE_OBSERVATION.with(|cell| cell.set(observation));
             Ok(jsg::Rc::new(lock, probe::Probe))
         },
+        jsg::modules::ModuleType::Internal,
+    );
+}
+
+/// Registers the internal module `test:io-context-failing`, whose callback returns an error.
+fn register_failing_module(registry: Pin<&mut ffi::ModuleRegistry>) {
+    jsg::modules::add_builtin(
+        registry,
+        "test:io-context-failing",
+        |_lock| -> jsg::Result<jsg::Rc<probe::Probe>> {
+            Err(jsg::Error::new_type_error("the module failed"))
+        },
+        jsg::modules::ModuleType::Internal,
+    );
+}
+
+/// Registers the internal module `test:io-context-terminating`, whose callback terminates
+/// execution.
+fn register_terminating_module(registry: Pin<&mut ffi::ModuleRegistry>) {
+    jsg::modules::add_builtin(
+        registry,
+        "test:io-context-terminating",
+        |lock| -> jsg::Result<jsg::Rc<probe::Probe>> { Err(lock.terminate_execution_now()) },
         jsg::modules::ModuleType::Internal,
     );
 }
@@ -390,6 +600,93 @@ unsafe fn await_released(isolate: usize, ending: ffi::AwaitEnding) -> Result<()>
             })
         })
         .map_err(|err| to_io(&err))
+}
+
+/// What the function of the last `run_in_wait_until()` did, as an `AwaitObservation`.
+static RUN_OBSERVATION: AtomicU8 = AtomicU8::new(ffi::AwaitObservation::Pending.repr);
+/// Whether the future of the last `run_in_wait_until()` has completed.
+static RUN_FUTURE_DONE: AtomicBool = AtomicBool::new(false);
+/// The number that the function of the last `run_in_wait_until()` received from its prelude.
+static RUN_HANDLE: Mutex<f64> = Mutex::new(0.0);
+
+/// Sets the run observation to `Dropped` when dropped while it is still `Pending`, that is, if the
+/// function holding it never ran.
+struct RunDropObserver;
+
+impl Drop for RunDropObserver {
+    fn drop(&mut self) {
+        let _ = RUN_OBSERVATION.compare_exchange(
+            ffi::AwaitObservation::Pending.repr,
+            ffi::AwaitObservation::Dropped.repr,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
+}
+
+/// Outside the lock, runs a function in a waitUntil task of `request` with
+/// `io_context::incoming_request_run_in_wait_until()`, after a C++ prelude that returns the number
+/// 42, or throws if `ending` says so. The function records that it ran, the number and the
+/// `IoContext` it runs in, then ends as `ending` says.
+fn run_in_wait_until(
+    request: Pin<&mut io_context::IncomingRequest>,
+    ending: ffi::RunEnding,
+) -> Result<()> {
+    RUN_OBSERVATION.store(ffi::AwaitObservation::Pending.repr, Ordering::SeqCst);
+    RUN_FUTURE_DONE.store(false, Ordering::SeqCst);
+    *RUN_HANDLE.lock().unwrap_or_else(PoisonError::into_inner) = 0.0;
+    let observer = RunDropObserver;
+    let prelude = ffi::new_run_prelude(ending == ffi::RunEnding::PreludeThrows);
+    io_context::incoming_request_run_in_wait_until(request, prelude, move |lock, handles| {
+        let _observer = observer;
+        ffi::record_await_context();
+        RUN_OBSERVATION.store(ffi::AwaitObservation::Ran.repr, Ordering::SeqCst);
+        let [handle] = handles else {
+            panic!("the prelude returned {} handles", handles.len())
+        };
+        *RUN_HANDLE.lock().unwrap_or_else(PoisonError::into_inner) = f64::from_js(lock, *handle)?;
+        match ending {
+            ffi::RunEnding::Throw => {
+                return Err(jsg::Error::new_type_error("the function threw").into());
+            }
+            ffi::RunEnding::FailWithKj => {
+                return Err(io_context::RunError::Kj(
+                    kj::failed!("jsg.Error: the function failed").into(),
+                ));
+            }
+            ffi::RunEnding::FailWithKjWhilePending => {
+                lock.throw_exception(&jsg::Error::new_type_error("the pending exception"));
+                return Err(io_context::RunError::Kj(
+                    kj::failed!("jsg.Error: the dropped failure").into(),
+                ));
+            }
+            ffi::RunEnding::PanicInFunction => panic!("the function panicked"),
+            _ => {}
+        }
+        Ok(async move {
+            assert!(
+                ending != ffi::RunEnding::PanicInFuture,
+                "the future panicked"
+            );
+            RUN_FUTURE_DONE.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+    })
+    .map_err(|exception| std::io::Error::other(exception.to_string()))
+}
+
+fn run_handle() -> f64 {
+    *RUN_HANDLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn run_observation() -> ffi::AwaitObservation {
+    ffi::AwaitObservation {
+        repr: RUN_OBSERVATION.load(Ordering::SeqCst),
+    }
+}
+
+fn run_future_done() -> bool {
+    RUN_FUTURE_DONE.load(Ordering::SeqCst)
 }
 
 thread_local! {
@@ -697,6 +994,79 @@ unsafe fn use_owned_value(isolate: usize) -> Result<i32> {
             .map_err(|err| to_io(&err))?;
         Ok(uses.unwrap_or(-1))
     })
+}
+
+/// The data of the reactions `register_reaction()` registers: a value they return, which only
+/// they hold, so the garbage collector keeps it only by tracing them. Dropping it records the
+/// `IoContext` that is current then.
+struct HeldValue(v8::TracedGlobal<v8::Value>);
+
+impl Drop for HeldValue {
+    fn drop(&mut self) {
+        ffi::record_drop_context();
+    }
+}
+
+impl jsg::Traced for HeldValue {
+    fn trace(&self, visitor: &mut v8::GcVisitor) {
+        self.0.trace(visitor);
+    }
+}
+
+/// In a request, registers reactions on `promise`, a promise in the caller's `HandleScope`, with
+/// `IoContext::then()`, `catch()` or `then_or_catch()` as `kind` says, and returns the promise
+/// they return, in that scope. Their data holds `held`, a value in that scope. Each reaction
+/// records the `IoContext` it runs in, as C++ sees it, and checks that the one it gets can be
+/// used. The fulfillment reaction returns `held`; the rejection reaction returns "caught".
+unsafe fn register_reaction(
+    isolate: usize,
+    kind: ffi::ReactionKind,
+    promise: v8::ffi::Local,
+    held: v8::ffi::Local,
+) -> Result<usize> {
+    fn on_fulfilled<'a>(
+        lock: &mut jsg::Lock<'a>,
+        context: &IoContext<'a>,
+        held: &HeldValue,
+        _value: v8::Local<'a, v8::Value>,
+    ) -> jsg::Result<v8::Local<'a, v8::Value>> {
+        ffi::record_await_context();
+        context.now()?;
+        Ok(held.0.as_local(lock))
+    }
+    fn on_rejected<'a>(
+        lock: &mut jsg::Lock<'a>,
+        context: &IoContext<'a>,
+        _held: &HeldValue,
+        _exception: v8::Local<'a, v8::Value>,
+    ) -> jsg::Result<v8::Local<'a, v8::Value>> {
+        ffi::record_await_context();
+        context.now()?;
+        "caught".to_owned().to_js(lock)
+    }
+
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    // SAFETY: C++ passes a promise handle and a value handle of the scope `lock` stands for.
+    let (promise, held) = unsafe {
+        (
+            v8::Local::<v8::Promise>::from_ffi(promise),
+            v8::Local::<v8::Value>::from_ffi(held),
+        )
+    };
+    let held = HeldValue(held.to_traced_global(lock));
+    let returned = IoContext::current(lock)
+        .and_then(|context| match kind {
+            ffi::ReactionKind::Then => context.then(lock, promise, held, on_fulfilled),
+            ffi::ReactionKind::Catch => context.catch(lock, promise, held, on_rejected),
+            ffi::ReactionKind::ThenOrCatch => {
+                context.then_or_catch(lock, promise, held, on_fulfilled, on_rejected)
+            }
+            _ => unreachable!(),
+        })
+        .map_err(|err| to_io(&err))?;
+    // SAFETY: the handle is the caller's to use in its `HandleScope`, which outlives this call.
+    Ok(unsafe { returned.into_ffi() }.ptr)
 }
 
 /// In a request, starts the span `owned_span` and gives it to the request, keeping the handle
@@ -1104,6 +1474,189 @@ unsafe fn log_uncaught_exception(
         .map_err(|err| to_io(&err))
 }
 
+/// A `ReentryCallback`, held in a type of this bridge, as a crate that hands one to C++ holds it:
+/// C++ calls it through `call_reentry_callback()`.
+struct HeldReentryCallback(ReentryCallback<String>);
+
+/// How many times the function of a `make_reentry_callback()` callback has run.
+static REENTRY_FUNCTION_RUNS: AtomicU32 = AtomicU32::new(0);
+/// Whether the function of the last `make_reentry_callback()` callback has been dropped.
+static REENTRY_FUNCTION_DROPPED: AtomicBool = AtomicBool::new(false);
+
+/// Sets `REENTRY_FUNCTION_DROPPED` when the function that holds it is dropped.
+struct ReentryDropFlag;
+
+impl Drop for ReentryDropFlag {
+    fn drop(&mut self) {
+        REENTRY_FUNCTION_DROPPED.store(true, Ordering::SeqCst);
+    }
+}
+
+type ReentryOutputFuture =
+    Pin<Box<dyn Future<Output = std::result::Result<String, cxx::KjException>> + Send>>;
+
+/// In a request, makes a reentry callback whose function records the `IoContext` it runs in,
+/// then does as `behavior` says, with `function`, a JavaScript function in the caller's scope.
+unsafe fn make_reentry_callback(
+    isolate: usize,
+    behavior: ffi::ReentryBehavior,
+    function: v8::ffi::Local,
+) -> Result<Box<HeldReentryCallback>> {
+    REENTRY_FUNCTION_RUNS.store(0, Ordering::SeqCst);
+    REENTRY_FUNCTION_DROPPED.store(false, Ordering::SeqCst);
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    // SAFETY: C++ passes a function handle of the scope `lock` stands for.
+    let function = unsafe { v8::Local::<v8::Function>::from_ffi(function) }.to_global(lock);
+    let drop_flag = ReentryDropFlag;
+    let callback = IoContext::current(lock)
+        .and_then(|context| {
+            context.make_reentry_callback_weak(move |lock, context| {
+                let _ = &drop_flag;
+                ffi::record_await_context();
+                REENTRY_FUNCTION_RUNS.fetch_add(1, Ordering::SeqCst);
+                let future: ReentryOutputFuture = match behavior {
+                    ffi::ReentryBehavior::CallJs => {
+                        let result = function.as_local(lock).call(lock, None, &[])?;
+                        let promise = v8::Promise::resolved(lock, result)?;
+                        Box::pin(context.await_js(lock, promise, |lock, value| {
+                            // The conversion runs in the IoContext too.
+                            ffi::record_await_context();
+                            String::from_js(lock, value)
+                        })?)
+                    }
+                    ffi::ReentryBehavior::Ready => {
+                        Box::pin(std::future::ready(Ok("ready".to_owned())))
+                    }
+                    ffi::ReentryBehavior::Fail => {
+                        return Err(jsg::Error::new_range_error("the function failed"));
+                    }
+                    ffi::ReentryBehavior::Terminate => {
+                        function.as_local(lock).call(lock, None, &[])?;
+                        lock.terminate_execution();
+                        function.as_local(lock).call(lock, None, &[])?;
+                        unreachable!("execution is terminating")
+                    }
+                    ffi::ReentryBehavior::Abort => {
+                        function.as_local(lock).call(lock, None, &[])?;
+                        let reason = jsg::Error::new_range_error("the abort reason");
+                        let reason = lock.exception(&reason)?;
+                        let termination = context.abort(lock, Some(reason));
+                        assert!(termination.is_pending());
+                        function.as_local(lock).call(lock, None, &[])?;
+                        unreachable!("execution is terminating")
+                    }
+                    ffi::ReentryBehavior::Panic => {
+                        function.as_local(lock).call(lock, None, &[])?;
+                        panic!("the reentry function panicked")
+                    }
+                    _ => unreachable!(),
+                };
+                Ok(future)
+            })
+        })
+        .map_err(|err| to_io(&err))?;
+    Ok(Box::new(HeldReentryCallback(callback)))
+}
+
+/// Calls `callback`, as the `kj::Function` that C++ wraps it in does, and returns its output, or
+/// the exception it failed with as it is.
+async unsafe fn call_reentry_callback(
+    callback: &HeldReentryCallback,
+) -> std::result::Result<String, cxx::KjException> {
+    callback.0.call().await
+}
+
+/// Whether the function of the callback that `call_and_drop_reentry_callback()` dropped had been
+/// dropped by the time the callback was.
+static REENTRY_FUNCTION_DROPPED_WITH_CALLBACK: AtomicBool = AtomicBool::new(false);
+
+/// Calls `callback`, then drops it while the call is in flight, then waits for the call.
+async unsafe fn call_and_drop_reentry_callback(
+    callback: Box<HeldReentryCallback>,
+) -> std::result::Result<String, cxx::KjException> {
+    let call = callback.0.call();
+    drop(callback);
+    REENTRY_FUNCTION_DROPPED_WITH_CALLBACK.store(
+        REENTRY_FUNCTION_DROPPED.load(Ordering::SeqCst),
+        Ordering::SeqCst,
+    );
+    call.await
+}
+
+fn reentry_function_dropped_with_callback() -> bool {
+    REENTRY_FUNCTION_DROPPED_WITH_CALLBACK.load(Ordering::SeqCst)
+}
+
+fn reentry_function_runs() -> u32 {
+    REENTRY_FUNCTION_RUNS.load(Ordering::SeqCst)
+}
+
+fn reentry_function_dropped() -> bool {
+    REENTRY_FUNCTION_DROPPED.load(Ordering::SeqCst)
+}
+
+/// A `ReentryCallback` whose output is the channel of the `Fetcher` its function resolves, as
+/// `WorkerLoader.get()`'s takes a dynamic Worker's outbound channels from the code it resolves,
+/// held as `HeldReentryCallback` holds its callback.
+struct HeldChannelReentryCallback(ReentryCallback<KjRc<SubrequestChannel>>);
+
+/// How many times the conversion of a `make_channel_reentry_callback()` callback has run.
+static CHANNEL_CONVERSION_RUNS: AtomicU32 = AtomicU32::new(0);
+/// The id of the `IoContext` the conversion of a `make_channel_reentry_callback()` callback last got,
+/// or 0.
+static CHANNEL_CONVERSION_CONTEXT: AtomicU64 = AtomicU64::new(0);
+
+/// In a request, makes a reentry callback whose function calls `function`, a JavaScript function
+/// in the caller's scope, and converts the value of the promise it returns with
+/// `IoContext::await_js_local()`, from a `Fetcher` into its channel, taken to keep past the
+/// request, recording the `IoContext` the conversion runs in.
+unsafe fn make_channel_reentry_callback(
+    isolate: usize,
+    function: v8::ffi::Local,
+) -> Result<Box<HeldChannelReentryCallback>> {
+    CHANNEL_CONVERSION_RUNS.store(0, Ordering::SeqCst);
+    CHANNEL_CONVERSION_CONTEXT.store(0, Ordering::SeqCst);
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    // SAFETY: C++ passes a function handle of the scope `lock` stands for.
+    let function = unsafe { v8::Local::<v8::Function>::from_ffi(function) }.to_global(lock);
+    let callback = IoContext::current(lock)
+        .and_then(|context| {
+            context.make_reentry_callback_weak(move |lock, context| {
+                let result = function.as_local(lock).call(lock, None, &[])?;
+                let promise = v8::Promise::resolved(lock, result)?;
+                context.await_js_local(lock, promise, |lock, context, value| {
+                    ffi::record_await_context();
+                    CHANNEL_CONVERSION_CONTEXT.store(context.as_ffi(), Ordering::SeqCst);
+                    CHANNEL_CONVERSION_RUNS.fetch_add(1, Ordering::SeqCst);
+                    let fetcher = jsg_cpp::Ref::<Fetcher>::from_js(lock, value)?;
+                    let channel = fetcher.get(lock).subrequest_channel(lock, context)?;
+                    // Kept past the request, as Worker Loader keeps a dynamic Worker's outbound.
+                    channel.require_allows_transfer(lock)
+                })
+            })
+        })
+        .map_err(|err| to_io(&err))?;
+    Ok(Box::new(HeldChannelReentryCallback(callback)))
+}
+
+/// Calls `callback`, and hands the channel it produces to C++, through `keep_channel()`.
+async unsafe fn call_channel_reentry_callback(
+    callback: &HeldChannelReentryCallback,
+) -> std::result::Result<(), cxx::KjException> {
+    ffi::keep_channel(callback.0.call().await?);
+    Ok(())
+}
+
+fn channel_conversion_runs() -> u32 {
+    CHANNEL_CONVERSION_RUNS.load(Ordering::SeqCst)
+}
+
+fn channel_conversion_context() -> u64 {
+    CHANNEL_CONVERSION_CONTEXT.load(Ordering::SeqCst)
+}
+
 /// Resources for the JavaScript of `request-ops-test.c++`, in a module of their own because the
 /// resource macros expect the prelude's `Result`.
 mod execution_context {
@@ -1117,7 +1670,9 @@ mod execution_context {
 
     /// `ctx.waitUntil()`, `ctx.passThroughOnException()` and `ctx.abort()`, implemented as a Rust
     /// `ExecutionContext` would implement them, for `request-ops-test.c++` to compare with the C++
-    /// `ExecutionContext`.
+    /// `ExecutionContext`. The shipped Rust `ExecutionContext` (src/workerd/api/execution-context)
+    /// depends on this crate, so this test can't use it; keep these three methods the same as
+    /// its.
     #[jsg_resource(name = "ExecutionContext")]
     struct RustExecutionContext;
 

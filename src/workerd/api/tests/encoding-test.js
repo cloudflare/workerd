@@ -420,7 +420,27 @@ function referenceEncodeInto(input) {
   return { bytes, ends };
 }
 
-// Every buffer size, across string lengths that are converted in one piece and in several.
+// Buffer sizes to check for an input of `length` code units that encodes to `byteLength` bytes.
+// A bounded conversion converts chunks that shrink with the space left, then finishes the last
+// few code points one at a time, so every size up to 1024 covers each way a chunk can end, and
+// every size near the end covers the last code points. Between those, a stride that is coprime
+// with every UTF-8 sequence length still ends some buffers inside each kind of sequence; checking
+// every size there would make the test quadratic in the input length. The largest two cover both
+// sides of the size above which any input fits.
+function encodeIntoSizes(length, byteLength) {
+  const sizes = new Set();
+  for (let size = 0; size <= byteLength + 2; size++) {
+    if (size <= 1024 || size >= byteLength - 64 || size % 61 === 0) {
+      sizes.add(size);
+    }
+  }
+  sizes.add(length * 3 - 1);
+  sizes.add(length * 3);
+  return [...sizes].sort((a, b) => a - b);
+}
+
+// encodeInto() at the sizes from encodeIntoSizes(), across string lengths that are converted in
+// one chunk and in several.
 export const encodeIntoMatchesTheStandard = {
   test() {
     const enc = new TextEncoder();
@@ -447,11 +467,8 @@ export const encodeIntoMatchesTheStandard = {
       )) {
         const input = pattern.repeat(repeats);
         const { bytes, ends } = referenceEncodeInto(input);
-        const sizes = [];
-        for (let size = 0; size <= bytes.length + 2; size++) sizes.push(size);
-        sizes.push(input.length * 3);
         let fit = 0;
-        for (const size of sizes) {
+        for (const size of encodeIntoSizes(input.length, bytes.length)) {
           while (fit + 1 < ends.length && ends[fit + 1].written <= size) fit++;
           while (ends[fit].written > size) fit--;
           const buffer = new Uint8Array(size + 8).fill(SENTINEL);
@@ -1009,6 +1026,8 @@ export const stickyMultibyteStateIso2022JpLoose = {
   },
 };
 
+// A fatal streaming throw keeps the bytes the decoder restored to the I/O
+// queue and the input it had not read yet; the next call decodes them.
 export const fatalStreamGb18030Gbk = {
   test() {
     for (const encoding of ['gb18030', 'gbk']) {
@@ -1020,7 +1039,7 @@ export const fatalStreamGb18030Gbk = {
             stream: true,
           })
         );
-        strictEqual(d.decode(Uint8Array.of(0x80)), '\u20AC');
+        strictEqual(d.decode(Uint8Array.of(0x80)), '0!!!\u20AC');
       }
 
       {
@@ -1031,7 +1050,17 @@ export const fatalStreamGb18030Gbk = {
             stream: true,
           })
         );
-        strictEqual(d.decode(Uint8Array.of(0x80)), '\u20AC');
+        strictEqual(d.decode(Uint8Array.of(0x80)), '0\u4E05B\u20AC');
+      }
+
+      {
+        // An empty streaming chunk still decodes what the throw left queued.
+        const d = new TextDecoder(encoding, { fatal: true });
+        throws(() =>
+          d.decode(Uint8Array.of(0x81, 0x30, 0x21, 0x21), { stream: true })
+        );
+        strictEqual(d.decode(new Uint8Array(0), { stream: true }), '0!!');
+        strictEqual(d.decode(), '');
       }
     }
   },
@@ -1201,6 +1230,32 @@ export const legacyStreamEmptyInput = {
           `${label} (fatal=${fatal}): decode 'A' after empty stream should work`
         );
       }
+    }
+  },
+};
+
+export const decodeBufferKinds = {
+  test() {
+    // Every kind of BufferSource decodes, legacy and ICU decoders alike.
+    for (const label of ['utf-8', 'utf-16le', 'windows-1252']) {
+      const dec = new TextDecoder(label);
+      const bytes = label === 'utf-16le' ? [0x68, 0, 0x69, 0] : [0x68, 0x69];
+      const sab = new SharedArrayBuffer(bytes.length);
+      new Uint8Array(sab).set(bytes);
+      strictEqual(dec.decode(sab), 'hi', `${label}: SharedArrayBuffer`);
+      strictEqual(dec.decode(new Uint8Array(sab)), 'hi', `${label}: SAB view`);
+      const u8 = Uint8Array.from(bytes);
+      strictEqual(dec.decode(u8.buffer), 'hi', `${label}: ArrayBuffer`);
+      strictEqual(
+        dec.decode(new DataView(u8.buffer)),
+        'hi',
+        `${label}: DataView`
+      );
+
+      // A buffer detached before decode() reads as empty.
+      u8.buffer.transfer();
+      strictEqual(dec.decode(u8), '', `${label}: detached view`);
+      strictEqual(dec.decode(u8.buffer), '', `${label}: detached buffer`);
     }
   },
 };

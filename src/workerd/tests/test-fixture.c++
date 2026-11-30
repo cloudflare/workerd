@@ -28,7 +28,15 @@ namespace workerd {
 
 namespace {
 
+// :test-fixture-expose-gc passes --expose-gc, which lets tests request a GC that skips
+// conservative stack scanning (`RequestGarbageCollectionForTesting()` with a `StackState`). The
+// default fixture has no flags: V8 rejects code caches built under other flags, and
+// per-isolate-compile-cache-test checks that the embedded ones are consumed.
+#ifdef WORKERD_TEST_FIXTURE_EXPOSE_GC
+jsg::V8System testV8System({"--expose-gc"_kj});
+#else
 jsg::V8System testV8System;
+#endif
 
 class MockCacheClient final: public CacheClient {
   kj::Own<kj::HttpClient> getDefault(CacheClient::SubrequestMetadata metadata) override {
@@ -132,13 +140,20 @@ class MockEntropySource final: public kj::EntropySource {
 struct MockLimitEnforcer final: public LimitEnforcer {
   MockLimitEnforcer(kj::Maybe<uint&> checkedSubrequestCount,
       kj::Maybe<TestFixture::ActorCallReplayMemoryReserver>& actorCallReplayMemoryReserver,
-      const kj::Maybe<EventOutcome>& limitsExceeded)
+      kj::Maybe<EventOutcome>& limitsExceeded,
+      kj::Maybe<EventOutcome>& limitsExceededOnLeavingJs)
       : checkedSubrequestCount(checkedSubrequestCount),
         actorCallReplayMemoryReserver(actorCallReplayMemoryReserver),
-        limitsExceeded(limitsExceeded) {}
+        limitsExceeded(limitsExceeded),
+        limitsExceededOnLeavingJs(limitsExceededOnLeavingJs) {}
 
   kj::Own<void> enterJs(jsg::Lock& lock, IoContext& context) override {
-    return {};
+    return kj::heap(kj::defer([this]() {
+      KJ_IF_SOME(outcome, limitsExceededOnLeavingJs) {
+        limitsExceeded = outcome;
+        limitsExceededOnLeavingJs = kj::none;
+      }
+    }));
   }
   void topUpActor() override {}
   void newSubrequest(bool isInHouse) override {
@@ -186,7 +201,8 @@ struct MockLimitEnforcer final: public LimitEnforcer {
 
   kj::Maybe<uint&> checkedSubrequestCount;
   kj::Maybe<TestFixture::ActorCallReplayMemoryReserver>& actorCallReplayMemoryReserver;
-  const kj::Maybe<EventOutcome>& limitsExceeded;
+  kj::Maybe<EventOutcome>& limitsExceeded;
+  kj::Maybe<EventOutcome>& limitsExceededOnLeavingJs;
 };
 
 // The number of startup limit scopes that the calling thread is in.
@@ -465,8 +481,7 @@ jsg::Ref<api::DurableObjectStorage> storageFactory(
 kj::Own<Worker::Actor> TestFixture::makeActor(Worker::Actor::Id id) {
   auto& loopback = KJ_ASSERT_NONNULL(savedActorLoopback);
   return kj::refcounted<Worker::Actor>(*worker, /*tracker=*/kj::none, kj::mv(id),
-      /*hasTransient=*/false, actorCacheFactory,
-      savedActorClassName.map([](kj::String& name) { return name.asPtr(); }),
+      /*hasTransient=*/false, actorCacheFactory, savedActorClassName,
       /*props=*/Frankenvalue(), storageFactory, loopback->addRef(), *timerChannel,
       kj::refcounted<ActorObserver>(),
       savedHibernationManager.map(
@@ -531,8 +546,8 @@ kj::Own<IoContext> TestFixture::newStatelessIoContext() {
 
 kj::Own<IoContext> TestFixture::newIoContextFor(kj::Maybe<Worker::Actor&> maybeActor) {
   return kj::refcounted<IoContext>(threadContext, kj::atomicAddRef(*worker), maybeActor,
-      kj::heap<MockLimitEnforcer>(
-          checkedSubrequestCount, actorCallReplayMemoryReserver, limitsExceeded));
+      kj::heap<MockLimitEnforcer>(checkedSubrequestCount, actorCallReplayMemoryReserver,
+          limitsExceeded, limitsExceededOnLeavingJs));
 }
 
 kj::Own<IoContext::IncomingRequest> TestFixture::newIncomingRequest() {
@@ -605,7 +620,8 @@ kj::Own<WorkerInterface> TestFixture::makeWorkerEntrypoint() {
 
   return newWorkerEntrypoint(threadContext, kj::atomicAddRef(*worker), kj::none, Frankenvalue(),
       kj::mv(actorRef),
-      kj::heap<MockLimitEnforcer>(kj::none, actorCallReplayMemoryReserver, limitsExceeded),
+      kj::heap<MockLimitEnforcer>(
+          kj::none, actorCallReplayMemoryReserver, limitsExceeded, limitsExceededOnLeavingJs),
       kj::Own<void>(), kj::mv(channelFactory), kj::mv(observer), waitUntilTasks, false, kj::none,
       kj::none, kj::none);
 }
@@ -631,6 +647,15 @@ class SpanRecorder final: public SpanObserver {
     records->spans[index].name = kj::str(operationName);
   }
   void onClose(kj::Date, Span::TagMap&& tags, kj::Vector<Span::Log>&&) override {
+    auto arrayToText = [](const auto& array) {
+      auto elements = KJ_MAP(element, array) -> kj::String {
+        KJ_IF_SOME(value, element) {
+          return kj::str(value);
+        }
+        return kj::str("null");
+      };
+      return kj::str("[", kj::strArray(elements, ", "), "]");
+    };
     auto entries = KJ_MAP(entry, tags) {
       KJ_SWITCH_ONEOF(entry.value) {
         KJ_CASE_ONEOF(str, kj::ConstString) {
@@ -644,6 +669,15 @@ class SpanRecorder final: public SpanObserver {
         }
         KJ_CASE_ONEOF(i, int64_t) {
           return kj::str(entry.key, "=int:", i);
+        }
+        KJ_CASE_ONEOF(array, tracing::AttributeStringArray) {
+          return kj::str(entry.key, "=str[]:", arrayToText(array));
+        }
+        KJ_CASE_ONEOF(array, tracing::AttributeBoolArray) {
+          return kj::str(entry.key, "=bool[]:", arrayToText(array));
+        }
+        KJ_CASE_ONEOF(array, tracing::AttributeDoubleArray) {
+          return kj::str(entry.key, "=float[]:", arrayToText(array));
         }
       }
       KJ_UNREACHABLE;

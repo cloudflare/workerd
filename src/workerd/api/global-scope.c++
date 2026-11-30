@@ -9,7 +9,6 @@
 #include <workerd/api/cache.h>
 #include <workerd/api/crypto/crypto.h>
 #include <workerd/api/events.h>
-#include <workerd/api/eventsource.h>
 #ifdef WORKERD_FUZZILLI
 #include <workerd/api/fuzzilli.h>
 #endif
@@ -39,6 +38,8 @@
 
 #include <v8-microtask-queue.h>
 
+#include <capnp/message.h>
+#include <capnp/serialize.h>
 #include <kj/encoding.h>
 
 namespace workerd::api {
@@ -79,13 +80,46 @@ jsg::Promise<jsg::Value> ExecutionContext::restore(jsg::Lock& js,
   return restoreCurrentEntrypoint(js, params, fetcherHandler, rpcStubHandler);
 }
 
-jsg::Optional<jsg::Ref<CacheContext>> ExecutionContext::getCache(jsg::Lock& js) {
-  // Hook for the embedding application to provide a CacheContext.
-  // The default Worker::Api implementation returns kj::none.
+CacheContextRef::CacheContextRef(jsg::Ref<CacheContext> cache): value(kj::mv(cache)) {}
+CacheContextRef::CacheContextRef(RustCacheContext cache): value(kj::mv(cache)) {}
+CacheContextRef::CacheContextRef(CacheContextRef&&) = default;
+CacheContextRef::~CacheContextRef() noexcept(false) = default;
+
+jsg::JsObject CacheContextRef::getHandle(jsg::Lock& js) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(cpp, jsg::Ref<CacheContext>) {
+      auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<CacheContext>>(),
+          "CacheContext is missing from the isolate type list");
+      return jsg::JsObject(handler.wrap(js, cpp.addRef()).As<v8::Object>());
+    }
+    KJ_CASE_ONEOF(rust, RustCacheContext) {
+      return jsg::JsObject(rust.getHandle(js));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+jsg::Optional<CacheContextRef> currentCacheContext(jsg::Lock& js) {
   if (IoContext::hasCurrent()) {
-    return Worker::Isolate::from(js).getApi().getCtxCacheProperty(js);
+    auto& api = Worker::Isolate::from(js).getApi();
+    KJ_IF_SOME(cache, api.getCtxCacheRustProperty(js)) {
+      return CacheContextRef(kj::mv(cache));
+    }
+    KJ_IF_SOME(cache, api.getCtxCacheProperty(js)) {
+      return CacheContextRef(kj::mv(cache));
+    }
   }
   return kj::none;
+}
+
+jsg::Optional<CacheContextRef> ExecutionContext::getCache(jsg::Lock& js) {
+  return currentCacheContext(js);
+}
+
+kj::Maybe<bool> CacheContextTag::isInstance(v8::Isolate* isolate, rust::jsg_cpp::Local value) {
+  auto& js = jsg::Lock::from(isolate);
+  return Worker::Isolate::from(js).getApi().isCtxCacheRustInstance(
+      isolate, rust::jsg::local_from_ffi<v8::Value>(kj::mv(value)));
 }
 
 jsg::Promise<CachePurgeResult> CacheContext::purge(jsg::Lock& js,
@@ -175,6 +209,77 @@ void ExecutionContext::abort(jsg::Lock& js, jsg::Optional<jsg::Value> reason) {
   js.terminateExecutionNow();
 }
 
+kj::Maybe<jsg::JsValue> ExecutionContext::versionToJs(
+    jsg::Lock& js, kj::Maybe<Worker::VersionInfo> versionInfo) {
+  auto featureFlags = FeatureFlags::get(js);
+  if (!featureFlags.getEnableVersionApi()) return kj::none;
+  return kj::mv(versionInfo).map([&js, &featureFlags](Worker::VersionInfo v) {
+    return v.toJs(js,
+        featureFlags.getEnableCtxVersionMetadata() ? PopulateVersionInfoMetadata::YES
+                                                   : PopulateVersionInfoMetadata::NO);
+  });
+}
+
+namespace exportedhandler {
+
+ExecutionContext::ExecutionContext(jsg::Ref<api::ExecutionContext> ctx): impl(kj::mv(ctx)) {}
+ExecutionContext::ExecutionContext(jsg::JsRef<jsg::JsObject> rust): impl(kj::mv(rust)) {}
+ExecutionContext::ExecutionContext(ExecutionContext&& other) = default;
+ExecutionContext& ExecutionContext::operator=(ExecutionContext&& other) = default;
+ExecutionContext::~ExecutionContext() noexcept(false) = default;
+
+ExecutionContext ExecutionContext::fromRust(jsg::Lock& js, jsg::JsObject wrapper) {
+  return ExecutionContext(jsg::JsRef<jsg::JsObject>(js, wrapper));
+}
+
+kj::Maybe<ExecutionContext> ExecutionContext::tryUnwrapRust(
+    jsg::Lock& js, v8::Local<v8::Value> handle) {
+  if (!handle->IsObject() ||
+      !Worker::Isolate::from(js).getApi().isRustExecutionContext(js, handle)) {
+    return kj::none;
+  }
+  return fromRust(js, jsg::JsObject(handle.As<v8::Object>()));
+}
+
+ExecutionContext ExecutionContext::addRef(jsg::Lock& js) {
+  KJ_SWITCH_ONEOF(impl) {
+    KJ_CASE_ONEOF(cpp, jsg::Ref<api::ExecutionContext>) {
+      return ExecutionContext(cpp.addRef());
+    }
+    KJ_CASE_ONEOF(rust, jsg::JsRef<jsg::JsObject>) {
+      return ExecutionContext(rust.addRef(js));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+jsg::JsObject ExecutionContext::getHandle(jsg::Lock& js) {
+  KJ_SWITCH_ONEOF(impl) {
+    KJ_CASE_ONEOF(cpp, jsg::Ref<api::ExecutionContext>) {
+      auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<api::ExecutionContext>>(),
+          "ExecutionContext is missing from the isolate type list");
+      return jsg::JsObject(handler.wrap(js, cpp.addRef()).As<v8::Object>());
+    }
+    KJ_CASE_ONEOF(rust, jsg::JsRef<jsg::JsObject>) {
+      return rust.getHandle(js);
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+void ExecutionContext::visitForGc(jsg::GcVisitor& visitor) {
+  KJ_SWITCH_ONEOF(impl) {
+    KJ_CASE_ONEOF(cpp, jsg::Ref<api::ExecutionContext>) {
+      visitor.visit(cpp);
+    }
+    KJ_CASE_ONEOF(rust, jsg::JsRef<jsg::JsObject>) {
+      visitor.visit(rust);
+    }
+  }
+}
+
+}  // namespace exportedhandler
+
 namespace {
 template <typename T>
 jsg::LenientOptional<T> cloneFunction(jsg::Lock& js, jsg::LenientOptional<T>& function) {
@@ -197,7 +302,7 @@ ExportedHandler ExportedHandler::clone(jsg::Lock& js) {
     .webSocketError{cloneFunction(js, webSocketError)},
     .self{js.v8Isolate, self.getHandle(js.v8Isolate)},
     .env{env.addRef(js)},
-    .ctx{getCtx()},
+    .ctx{getCtx(js)},
     .missingSuperclass = missingSuperclass,
   };
 }
@@ -240,7 +345,34 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
 
   KJ_IF_SOME(handler, eh.connect) {
     // Has a connect handler!
-    response.accept(200, "OK", headers);
+    auto& ioContext = IoContext::current();
+    jsg::Lock& js = lock;
+
+    // A peer that asked for TLS from the start must not see the connection open before it is
+    // secure. The handler can't run that handshake, so it accepts the connection itself once it
+    // has made it secure further along. WorkerEntrypoint::connect() lets such a connection through
+    // only when connect_handler_immediate_tls is enabled.
+    kj::Maybe<kj::Rc<ConnectAcceptance>> acceptance;
+    if (settings.useTls) {
+      KJ_ASSERT(FeatureFlags::get(js).getConnectHandlerImmediateTls());
+      acceptance = kj::rc<ConnectAcceptance>(response, ioContext.getHeaderTable());
+    } else {
+      response.accept(200, "OK", headers);
+    }
+    kj::ConstString unacceptedReason =
+        "The connect() handler finished without accepting a connection that requested "
+        "secureTransport 'on'. Call socket.accept() once the connection is secure."_kjc;
+    // `response` goes away once this request is over, and the handler's socket can outlive it, so
+    // the acceptance must give `response` up however the handler finishes: by returning or
+    // throwing, synchronously or asynchronously, or by being canceled. Set up before anything below
+    // can throw. On a normal return, it moves into the returned promise's attachments.
+    auto abandonAcceptance = kj::defer(
+        [acceptance = acceptance.map([](kj::Rc<ConnectAcceptance>& a) { return a.addRef(); }),
+            reason = unacceptedReason.clone()]() mutable {
+      KJ_IF_SOME(a, acceptance) {
+        a->abandon(reason);
+      }
+    });
 
     // Using neuterable stream to manage lifetime of stream promises. We MUST neuter this when the
     // promise returned to the caller resolves because `connection` is owned by the caller and will
@@ -251,13 +383,14 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
     });
     KJ_ON_SCOPE_FAILURE(ownConnection->neuter(makeNeuterException(NeuterReason::THREW_EXCEPTION)));
 
-    auto& ioContext = IoContext::current();
-    jsg::Lock& js = lock;
-
-    // Support startTls if the transport that delivered this CONNECT offered a tlsStarter slot.
+    // A peer that asked for TLS from the start shows up as secureTransport 'on', which tells the
+    // handler to call accept() once it has made the connection secure. Otherwise, support startTls
+    // if the transport that delivered this CONNECT offered a tlsStarter slot.
     auto tlsStarter = kj::heap<kj::TlsStarterCallback>();
     auto secureTransport = SecureTransportKind::OFF;
-    KJ_IF_SOME(starter, settings.tlsStarter) {
+    if (settings.useTls) {
+      secureTransport = SecureTransportKind::ON;
+    } else KJ_IF_SOME(starter, settings.tlsStarter) {
       if (FeatureFlags::get(lock).getConnectHandlerStartTls()) {
         KJ_IF_SOME(s, starter) {
           // The transport can run a real handshake on this connection -- a TCP listener holding a
@@ -276,6 +409,13 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
       }
     }
 
+    kj::Own<kj::AsyncIoStream> socketConnection = ownConnection.addRef().toOwn();
+    KJ_IF_SOME(a, acceptance) {
+      // Nothing crosses the connection until the handler accepts it. See whenAccepted().
+      socketConnection = kj::newPromisedStream(a->whenAccepted().then(
+          [connection = kj::mv(socketConnection)]() mutable { return kj::mv(connection); }));
+    }
+
     // We set isDefaultFetchPort to false here – sockets.c++ sets it for ports 443 and 8080 to
     // provide a more descriptive error message for HTTP, but this is not relevant on the TCP server
     // side.
@@ -285,17 +425,29 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
     // The handler is also the server side of any TLS upgrade, so there is no peer name to verify:
     // both starters set up above ignore the hostname they are given. `host` is passed as the
     // domain only because startTls() and proxyTo() refuse to upgrade a socket that has none.
-    jsg::Ref<Socket> jsSocket =
-        setupSocket(js, ownConnection.addRef().toOwn(), kj::mv(clientAddress), kj::str(host),
-            SocketOptions{.allowHalfOpen = true}, kj::mv(tlsStarter), secureTransport,
-            SocketProtocol::TCP, kj::str(host) /* domain */, false, kj::none);
+    jsg::Ref<Socket> jsSocket = setupSocket(js, kj::mv(socketConnection), kj::mv(clientAddress),
+        kj::str(host), SocketOptions{.allowHalfOpen = true}, kj::mv(tlsStarter), secureTransport,
+        SocketProtocol::TCP, kj::str(host) /* domain */, false /* isDefaultFetchPort */, kj::none);
     // handleProxyStatus() is required to indicate that the socket was opened properly. Since the
-    // connection is already open at this point, exception handling is not required.
+    // connection is already open at this point, exception handling is not required. This holds
+    // even while the connection waits for accept(): the handler needs its socket to make the
+    // connection secure, and the peer's `opened` is what waits.
     jsSocket->handleProxyStatus(js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
+    KJ_IF_SOME(a, acceptance) {
+      jsSocket->setAcceptance(ioContext.addObject(a.addRef()));
+    }
 
     kj::Maybe<SpanBuilder> span = ioContext.makeTraceSpan("connect_handler"_kjc);
-    auto promise = handler(js, kj::mv(jsSocket), eh.env.addRef(js), eh.getCtx());
-    return ioContext.awaitJs(js, kj::mv(promise)).attach(kj::mv(span), kj::mv(deferredNeuter));
+    auto promise = handler(js, kj::mv(jsSocket), eh.env.addRef(js), eh.getCtx(js));
+    auto result = ioContext.awaitJs(js, kj::mv(promise));
+    KJ_IF_SOME(a, acceptance) {
+      // A handler that returns normally without accepting is an error in the handler: throwing
+      // fails the connection and reports it like any other exception the handler throws.
+      result = result.then([a = a.addRef(), reason = kj::mv(unacceptedReason)]() mutable {
+        JSG_REQUIRE(!a->abandon(reason), Error, reason);
+      });
+    }
+    return result.attach(kj::mv(span), kj::mv(abandonAcceptance), kj::mv(deferredNeuter));
   }
   lock.logWarningOnce("Received a connect event but we lack a handler. "
                       "Did you remember to export a connect() function?");
@@ -303,13 +455,14 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
 }
 
 kj::Promise<void> ServiceWorkerGlobalScope::connectUdp(kj::String host,
+    kj::Maybe<kj::String> clientAddress,
     DatagramChannel& channel,
     Worker::Lock& lock,
     kj::Maybe<ExportedHandler&> exportedHandler) {
   ExportedHandler& eh = JSG_REQUIRE_NONNULL(exportedHandler, Error,
       "Connect ingress is not currently supported with Service Workers syntax.");
-  KJ_REQUIRE(FeatureFlags::get(lock).getWorkerdExperimental(),
-      "UDP ingress requires the experimental flag.");
+  KJ_REQUIRE(isUdpIngressEnabled(FeatureFlags::get(lock)),
+      "UDP ingress is disabled. Enable the udp_ingress compatibility flag.");
 
   KJ_IF_SOME(handler, eh.connect) {
     // Using a neuterable wrapper to manage lifetime, exactly like connect()'s NeuterableIoStream:
@@ -324,11 +477,11 @@ kj::Promise<void> ServiceWorkerGlobalScope::connectUdp(kj::String host,
     auto& ioContext = IoContext::current();
     jsg::Lock& js = lock;
 
-    jsg::Ref<Socket> jsSocket = setupDatagramSocket(
-        js, ownChannel.addRef().toOwn(), kj::none /* remoteAddress */, kj::mv(host));
+    jsg::Ref<Socket> jsSocket =
+        setupDatagramSocket(js, ownChannel.addRef().toOwn(), kj::mv(clientAddress), kj::mv(host));
 
     kj::Maybe<SpanBuilder> span = ioContext.makeTraceSpan("connect_handler"_kjc);
-    auto promise = handler(js, kj::mv(jsSocket), eh.env.addRef(js), eh.getCtx());
+    auto promise = handler(js, kj::mv(jsSocket), eh.env.addRef(js), eh.getCtx(js));
     return ioContext.awaitJs(js, kj::mv(promise)).attach(kj::mv(span), kj::mv(deferredNeuter));
   }
   lock.logWarningOnce("Received a connect event but we lack a handler. "
@@ -485,7 +638,7 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
   kj::Maybe<jsg::Promise<jsg::Ref<Response>>> responsePromise;
   KJ_IF_SOME(h, exportedHandler) {
     KJ_IF_SOME(f, h.fetch) {
-      KJ_SWITCH_ONEOF(f(lock, kj::mv(jsRequest), h.env.addRef(js), h.getCtx())) {
+      KJ_SWITCH_ONEOF(f(lock, kj::mv(jsRequest), h.env.addRef(js), h.getCtx(js))) {
         KJ_CASE_ONEOF(response, jsg::Ref<Response>) {
           syncResponse = kj::mv(response);
         }
@@ -614,11 +767,11 @@ void ServiceWorkerGlobalScope::sendTraces(kj::ArrayPtr<kj::Own<Trace>> traces,
   KJ_IF_SOME(h, exportedHandler) {
     KJ_IF_SOME(f, h.tail) {
       auto tailEvent = js.alloc<TailEvent>(lock, "tail"_kjc, traces);
-      auto promise = f(lock, tailEvent->getEvents(), h.env.addRef(isolate), h.getCtx());
+      auto promise = f(lock, tailEvent->getEvents(), h.env.addRef(isolate), h.getCtx(js));
       tailEvent->waitUntil(kj::mv(promise));
     } else KJ_IF_SOME(f, h.trace) {
       auto traceEvent = js.alloc<TailEvent>(lock, "trace"_kjc, traces);
-      auto promise = f(lock, traceEvent->getEvents(), h.env.addRef(isolate), h.getCtx());
+      auto promise = f(lock, traceEvent->getEvents(), h.env.addRef(isolate), h.getCtx(js));
       traceEvent->waitUntil(kj::mv(promise));
     } else {
       lock.logWarningOnce("Attempted to send events but we lack a handler, "
@@ -652,9 +805,9 @@ void ServiceWorkerGlobalScope::startScheduled(kj::Date scheduledTime,
 
   KJ_IF_SOME(h, exportedHandler) {
     KJ_IF_SOME(f, h.scheduled) {
-      auto promise =
-          f(lock, js.alloc<ScheduledController>(event.addRef()), h.env.addRef(isolate), h.getCtx())
-              .then([weakContext = context.getWeakRef()]() {
+      auto promise = f(
+          lock, js.alloc<ScheduledController>(event.addRef()), h.env.addRef(isolate), h.getCtx(js))
+                         .then([weakContext = context.getWeakRef()]() {
         auto& context = KJ_REQUIRE_NONNULL(
             weakContext->tryGet(), "IoContext destroyed before handler completed");
         KJ_IF_SOME(t, context.getWorkerTracer()) {
@@ -936,8 +1089,8 @@ kj::Promise<WorkerInterface::AlarmResult> ServiceWorkerGlobalScope::runAlarm(kj:
   KJ_UNREACHABLE;
 }
 
-jsg::Promise<void> ServiceWorkerGlobalScope::test(
-    Worker::Lock& lock, kj::Maybe<ExportedHandler&> exportedHandler) {
+v8::Local<v8::Function> ServiceWorkerGlobalScope::getTestHandler(
+    jsg::Lock& js, kj::Maybe<ExportedHandler&> exportedHandler) {
   // TODO(someday): For Service Workers syntax, do we want addEventListener("test")? Not supporting
   //   it for now.
   ExportedHandler& eh = JSG_REQUIRE_NONNULL(
@@ -946,34 +1099,34 @@ jsg::Promise<void> ServiceWorkerGlobalScope::test(
   auto& testHandler =
       JSG_REQUIRE_NONNULL(eh.test, Error, "Entrypoint does not export a test() function.");
 
-  jsg::Lock& js = lock;
-  return testHandler(lock, js.alloc<TestController>(), eh.env.addRef(lock), eh.getCtx());
+  return testHandler.getHandle(js);
 }
 
-jsg::Promise<BenchGroupResult> ServiceWorkerGlobalScope::bench(Worker::Lock& lock,
+jsg::Promise<kj::Array<capnp::word>> ServiceWorkerGlobalScope::bench(Worker::Lock& lock,
     kj::Maybe<ExportedHandler&> exportedHandler,
     bench::BenchParams::Reader params) {
   ExportedHandler& eh = JSG_REQUIRE_NONNULL(exportedHandler, Error,
       "Benchmarks are not currently supported with Service Workers syntax.");
   jsg::Lock& js = lock;
-  auto& typeHandler = lock.getWorker().getIsolate().getApi().getBenchTypeHandler(lock);
-  auto handlers = JSG_REQUIRE_NONNULL(typeHandler.tryUnwrap(js, eh.self.getHandle(js)), Error,
-      "Entrypoint does not export a bench() function.");
-  auto benchHandler = JSG_REQUIRE_NONNULL(
-      kj::mv(handlers.bench), Error, "Entrypoint does not export a bench() function.");
-  auto controller = js.alloc<BenchController>(params);
-  return js
-      .tryCatch(
-          [&] { return benchHandler(lock, controller.addRef(), eh.env.addRef(lock), eh.getCtx()); },
-          [&](jsg::Value exception) { return js.rejectedPromise<void>(kj::mv(exception)); })
-      .then(js,
-          IoContext::current().addFunctor(
-              [controller = controller.addRef()](
-                  jsg::Lock& js) mutable { return controller->runCases(js); }),
-          [](jsg::Lock& js, jsg::Value exception) {
-    return js.resolvedPromise(BenchGroupResult{
-      .error = describeBenchException(js, exception),
-    });
+  auto& api = lock.getWorker().getIsolate().getApi();
+  v8::Local<v8::Value> ctx = js.v8Undefined();
+  KJ_IF_SOME(c, eh.getCtx(js)) {
+    ctx = c.getHandle(js);
+  }
+  capnp::MallocMessageBuilder paramsMessage;
+  paramsMessage.setRoot(params);
+  auto group = api.runBench(js, eh.self.getHandle(js), eh.env.getHandle(js), ctx,
+      capnp::messageToFlatArray(paramsMessage));
+  return js.toPromise(group).then(js, [](jsg::Lock& js, jsg::Value value) {
+    auto handle = value.getHandle(js);
+    KJ_ASSERT(handle->IsArrayBuffer(), "the bench runner resolves with an ArrayBuffer");
+    auto buffer = handle.As<v8::ArrayBuffer>();
+    auto bytes = kj::arrayPtr(static_cast<const kj::byte*>(buffer->Data()), buffer->ByteLength());
+    KJ_ASSERT(bytes.size() % sizeof(capnp::word) == 0);
+    // Copied, so that the message is aligned to words.
+    auto words = kj::heapArray<capnp::word>(bytes.size() / sizeof(capnp::word));
+    words.asBytes().copyFrom(bytes);
+    return words;
   });
 }
 
@@ -1142,7 +1295,7 @@ void ServiceWorkerGlobalScope::setDnsOverride(kj::String hostname, kj::String ip
 }
 
 kj::Maybe<kj::StringPtr> ServiceWorkerGlobalScope::getDnsOverride(kj::StringPtr hostname) {
-  return dnsOverrides.find(hostname).map([](kj::String& ip) -> kj::StringPtr { return ip; });
+  return dnsOverrides.find(hostname);
 }
 
 jsg::JsString ServiceWorkerGlobalScope::btoa(jsg::Lock& js, jsg::JsString str) {
@@ -1392,6 +1545,14 @@ jsg::JsValue ServiceWorkerGlobalScope::getBuffer(jsg::Lock& js) {
     return p.getHandle(js);
   }
   constexpr auto kSpecifier = "node:buffer"_kj;
+  // This loads the module on first access. With the new module registry, a require() at
+  // evaluation depth 0 drains the microtask queue, so a first access during a request would run
+  // the Worker's pending microtasks inside this getter. node:buffer is a synchronous built-in
+  // that settles without a drain, so it is resolved as if nested in a module evaluation.
+  kj::Maybe<jsg::Lock::ModuleEvaluationScope> scope;
+  if (isNewModuleRegistryEnabled(FeatureFlags::get(js))) {
+    scope.emplace(js);
+  }
   KJ_IF_SOME(module, js.resolveModule(kSpecifier)) {
     KJ_IF_SOME(p, bufferValue) {
       // There's a chance that resolving the module caused side-effects
@@ -1460,6 +1621,11 @@ jsg::JsValue ServiceWorkerGlobalScope::getProcess(jsg::Lock& js) {
     }
   })();
 
+  // Resolved as if nested in a module evaluation, for the reason given in getBuffer().
+  kj::Maybe<jsg::Lock::ModuleEvaluationScope> scope;
+  if (isNewModuleRegistryEnabled(FeatureFlags::get(js))) {
+    scope.emplace(js);
+  }
   KJ_IF_SOME(module, js.resolveInternalModule(specifier)) {
     KJ_IF_SOME(p, processValue) {
       // There's a chance that resolving the module caused side-effects

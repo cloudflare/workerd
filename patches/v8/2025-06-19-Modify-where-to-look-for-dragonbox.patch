@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yagiz Nizipli <yagiz@nizipli.com>
+Date: Thu, 19 Jun 2025 10:05:19 -0400
+Subject: Modify where to look for dragonbox
+
+
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 7caacefb8377a9124cdf84464d9888306ce8ea12..6aeb47af0be304afada9fbe50ed01731bb2d7524 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -4240,13 +4240,8 @@ filegroup(
+ 
+ v8_library(
+     name = "lib_dragonbox",
+-    srcs = ["third_party/dragonbox/src/include/dragonbox/dragonbox.h"],
+-    hdrs = [
+-        "third_party/dragonbox/src/include/dragonbox/dragonbox.h",
+-    ],
+-    includes = [
+-        "third_party/dragonbox/src/include",
+-    ],
++    srcs = [],
++    deps = ["@dragonbox"],
+ )
+ 
+ cc_library(

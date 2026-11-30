@@ -11,10 +11,6 @@ build:ci --verbose_failures
 build:ci --jobs=64
 # Do not check for changes in external repository files, should speed up bazel invocations after the first one
 build:ci --noexperimental_check_external_repository_files
-# Only build runfile trees when needed. Runfile trees are useful for directly invoking bazel-built
-# binaries, but not needed otherwise. Building runfile trees is slow on systems with slow disk I/O,
-# so avoid doing so where we can. https://github.com/bazelbuild/bazel/commit/03246077f948f2790a83520e7dccc2625650e6df
-build:ci --nobuild_runfile_links
 # Rate limit progress updates for smaller logs, default is 0.2 which leads to very frequent updates.
 build:ci --show_progress_rate_limit=3
 # Enable color output
@@ -71,9 +67,9 @@ build:ci-linux-asan --config=asan --copt="-g0" --strip=always
 build:ci-linux-tsan --config=ci-linux-common --config=ci-limit-storage --config=tsan
 test:ci-linux-tsan --test_summary=detailed
 
-# Build container tests on Linux CI
-build:ci-linux --build_tag_filters=-off-by-default
-build:ci-linux-arm --build_tag_filters=-off-by-default
+# Build container tests on Linux CI, whose runners have a container engine to run them.
+build:ci-linux --build_tag_filters=-off-by-default --//build/config:has_container_engine
+build:ci-linux-arm --build_tag_filters=-off-by-default --//build/config:has_container_engine
 
 build:ci-macOS --config=ci-disable-benchmarks
 
@@ -109,9 +105,10 @@ common:wpt-report --remote_download_regex=".*src/wpt/.*"
 build:ci-release --remote_download_minimal --remote_download_regex=".*src/workerd/server/workerd.*"
 
 # CI on bazelflare remote execution: the x64 Linux jobs in .github/workflows/test.yml and
-# coverage.yml run a developer's bazelflare config (bazelflare, bazelflare-asan, bazelflare-tsan or
-# bazelflare-coverage in .bazelrc) followed by these, which change how Bazel runs and reports the
-# build, never an action, so CI's action keys equal a workstation's and the two share the cache.
+# coverage.yml run a developer's flags, --config=bazelflare followed by the config that picks the
+# build, such as asan, tsan or coverage (.bazelrc), and then these, which change how Bazel runs and
+# reports the build, never an action, so CI's action keys equal those of a workstation that gives
+# the same flags in the same order, and the two share the cache.
 # build/check_ci_flags.sh, which test.yml's check-ci-flags job runs, fails on any other difference.
 # bazelflare queues actions it can't run at once.
 build:ci-bazelflare --jobs=400

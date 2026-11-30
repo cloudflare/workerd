@@ -91,11 +91,9 @@ enum class ContextDataSlot : int {
   MAX_DATA_SLOT = CONSOLE_ORIGINAL_WARN,
 };
 
-#if V8_MAJOR_VERSION > 15 || V8_MINOR_VERSION >= 8
 // V8 does not grow a context's embedder-data array, so the V8 build must size it
 // (v8_embedder_data_array_size) to hold every slot.
 static_assert(static_cast<int>(ContextDataSlot::MAX_DATA_SLOT) < V8_EMBEDDER_DATA_ARRAY_SIZE);
-#endif
 
 // Returns the slot holding the saved original of the i'th decorated console method, counting
 // in kConsoleMethods order from CONSOLE_ORIGINAL_DEBUG.
@@ -106,11 +104,7 @@ constexpr ContextDataSlot consoleOriginalSlot(size_t i) {
 
 inline void setContextDataSlot(
     v8::Local<v8::Context> context, ContextDataSlot slot, v8::Local<v8::Data> value) {
-#if V8_MAJOR_VERSION > 15 || V8_MINOR_VERSION >= 8
   context->SetEmbedderDataV3(static_cast<int>(slot), value);
-#else
-  context->SetEmbedderDataV2(static_cast<int>(slot), value);
-#endif
 }
 
 inline v8::Local<v8::Data> getContextDataSlot(
@@ -124,13 +118,8 @@ inline void setAlignedPointerInEmbedderData(
   // type to avoid type confusion attacks.  We just use the slot index for now,
   // since we have a different pointer type for each slot.
   KJ_DASSERT(slot != ContextPointerSlot::RESERVED, "Attempt to use reserved embedder data slot.");
-#if V8_MAJOR_VERSION > 15 || V8_MINOR_VERSION >= 8
   context->SetAlignedPointerInEmbedderDataV2(
       static_cast<int>(slot), ptr, static_cast<v8::EmbedderDataTypeTag>(slot));
-#else
-  context->SetAlignedPointerInEmbedderData(
-      static_cast<int>(slot), ptr, static_cast<v8::EmbedderDataTypeTag>(slot));
-#endif
 }
 
 template <typename T>
@@ -212,8 +201,9 @@ class Wrappable: public kj::Refcounted {
   }
 
   enum InternalFields : int {
-    // Field must contain a pointer to `WORKERD_WRAPPABLE_TAG`. This is a workerd-specific
-    // tag that helps us to identify a v8 API object as one of our own.
+    // Field must contain a pointer to `WORKERD_WRAPPABLE_TAG`, or to `WORKERD_RUST_WRAPPABLE_TAG`
+    // for the wrapper of a Rust JSG resource. This is a workerd-specific tag that helps us to
+    // identify a v8 API object as one of our own.
     WRAPPABLE_TAG_FIELD_INDEX,
 
     // Number of internal fields in a wrapper object.
@@ -285,6 +275,15 @@ class Wrappable: public kj::Refcounted {
 
   void addStrongRef();
   void removeStrongRef();
+
+ protected:
+  // addStrongRef() for a Wrappable that was just made. It has no wrapper and has never been
+  // traced, so everything it references is strong already and there is nothing to visit.
+  void addFirstStrongRef() {
+    strongRefcount = 1;
+  }
+
+ public:
   uint getStrongRefcount() const {
     return strongRefcount;
   }
@@ -315,8 +314,9 @@ class Wrappable: public kj::Refcounted {
   // is garbage-collected (or unlink() is called).
   //
   // The object MUST have exactly INTERNAL_FIELD_COUNT internal field slots. Internal field 0 holds
-  // the workerd-API marker (see isWorkerdApiObject); the C++ object pointer itself is stored in
-  // V8's CppHeap pointer table rather than an internal field.
+  // the workerd-API marker (see isWorkerdApiObject), or WORKERD_RUST_WRAPPABLE_TAG if `tag` is
+  // kRustResourceWrappableTag; the C++ object pointer itself is stored in V8's CppHeap pointer
+  // table rather than an internal field.
   //
   // If `needsGcTracing` is true, then the virtual method jsgVisitForGc() will be called to
   // perform GC tracing. If false, the method is never called (may be more efficient, if the
@@ -520,6 +520,8 @@ class Wrappable: public kj::Refcounted {
   // Whenever the value of the boolean expression (strongRefcount > 0 && !hasWrapper()) changes, a
   // GC visitation is needed to update all outgoing refs. The four places that can change it --
   // attachWrapper(), detachWrapper(), addStrongRef() and removeStrongRef() -- each run one.
+  // addFirstStrongRef() changes it too, but only for a Wrappable that was just made, whose refs
+  // are all strong already.
   //
   // cppgc clearing `weakShim` behind our back does not count, and needs no visitation: clearing
   // requires the wrapper to have been collected, which requires `strongWrapper` to be empty (see
