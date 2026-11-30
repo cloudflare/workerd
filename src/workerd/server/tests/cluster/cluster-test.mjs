@@ -3372,7 +3372,13 @@ test(
         assert.deepStrictEqual(await exit, { code: 0, signal: null });
         const stopMs = Date.now() - stoppedAt;
         assert(stopMs >= SHUTDOWN_DELAY_S * 1000, `stopped in ${stopMs} ms`);
-        assert(!(await bucket.nodes()).includes(key));
+        // It left before it exited: its record is expired. The peer's next
+        // listing deletes it, which may come after the exit.
+        const record = await bucket.get(`nodes/${key}.json`);
+        assert(
+          record === null || JSON.parse(record).expires_ms <= Date.now(),
+          `the stopped node's record is live: ${record}`
+        );
         const moved = await fetchJson(peer.httpPort, '/increment?name=delayed');
         assert.strictEqual(moved.status, 200, JSON.stringify(moved.body));
         assert.strictEqual(moved.body.nodeId, peer.nodeId);
