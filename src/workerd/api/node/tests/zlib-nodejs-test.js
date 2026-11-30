@@ -3100,9 +3100,10 @@ export const maxOutputLengthAfterBufferGrowth = {
       ]) {
         const compressed = compress(original, options);
         for (const maxOutputLength of [size, size + 1, size + 20000]) {
-          assert.deepStrictEqual(
-            decompress(compressed, { maxOutputLength }),
-            original,
+          // equals() rather than deepStrictEqual(), which takes about a second per buffer of
+          // this size under TSan.
+          assert(
+            decompress(compressed, { maxOutputLength }).equals(original),
             `${decompress.name}, ${size} bytes, maxOutputLength ${maxOutputLength}`
           );
         }
