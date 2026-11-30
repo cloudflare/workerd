@@ -217,7 +217,11 @@ template <typename... T>
 constexpr bool hasDuplicateTypes = false;
 template <typename T, typename U, typename... V>
 constexpr bool hasDuplicateTypes<T, U, V...> =
+# if defined(__clang__) && __clang_major__ >= 22
+    sizeof...(T) != sizeof...(__builtin_dedup_pack<T...>);
+#else
     kj::isSameType<T, U>() || hasDuplicateTypes<T, V...> || hasDuplicateTypes<U, V...>;
+#endif
 
 // Traits computed over a flattened type list. Used for Web IDL union validation.
 // Uses the concept-based variable templates for counting.

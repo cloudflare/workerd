@@ -8,6 +8,7 @@ wd_test(
     data = ["cron-units-test.js"],
 )
 
+# TODO: We should never wait for an actual minute in tests.
 # `workerd serve` of the cron module; waits for real minutes to pass.
 wd_js_test(
     name = "cron-test",

@@ -384,3 +384,5 @@ See the markdown files in the `docs/` directory for additional information on sp
 - [startup-snapshot.md](docs/startup-snapshot.md) - How a zygote evaluates a Worker's top level into a V8 startup snapshot and how the Worker starts from it
 
 Some source directories also contain README.md files with more specific information about that component. Proactively look for these when working in unfamiliar areas of the codebase. Proactively suggest updates to the documentation when it is missing or out of date, but do not make edits without confirming accuracy.
+
+When creating a PR, don't add a section describing how you verified the change if it is merely running standard workerd tests. We generally expect CI to catch any failing tests, any custom LLM-driven testing will rarely provide value on top of that.
