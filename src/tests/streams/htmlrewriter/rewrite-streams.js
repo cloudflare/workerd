@@ -271,3 +271,42 @@ export const largeDocumentThroughHandler = {
     strictEqual(result, doc);
   },
 };
+
+// While a handler waits on a promise, the output before its element isn't
+// readable from the transformed body: it is written once the handler is done.
+export const outputBeforeAWaitingHandler = {
+  async test() {
+    const { promise: gate, resolve: open } = Promise.withResolvers();
+    const { promise: entered, resolve: enter } = Promise.withResolvers();
+    const reader = new HTMLRewriter()
+      .on('p', {
+        async element(element) {
+          enter();
+          await gate;
+          element.setAttribute('id', 'x');
+        },
+      })
+      .transform(new Response('<h1>head</h1><p>body</p>'))
+      .body.pipeThrough(new TextDecoderStream())
+      .getReader();
+    const first = reader.read();
+    let settled = false;
+    first.then(() => {
+      settled = true;
+    });
+    await entered;
+    // Nothing signals that the read stays pending, so the test lets everything already queued
+    // run: a timer fires only once the event loop has nothing else to run. Any output written
+    // before the handler is done would settle the read by then.
+    await scheduler.wait(1);
+    strictEqual(settled, false);
+    open();
+    let result = (await first).value;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      result += value;
+    }
+    strictEqual(result, '<h1>head</h1><p id="x">body</p>');
+  },
+};

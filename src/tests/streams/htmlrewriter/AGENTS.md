@@ -24,6 +24,7 @@ under the MODERN `fixup-transform-stream-backpressure`.
 | `cancelReachesSourceAfterNextChunk` | cancel remains pending at the source until another chunk wakes the pump, then reaches the source |
 | `erroringSourceRejectsConsumption` | source error surfaces from .text() |
 | `largeDocumentThroughHandler` | 1024 elements / ~264 KiB through a counting handler, byte-exact output |
+| `outputBeforeAWaitingHandler` | output before an element whose async handler is waiting isn't readable until the handler is done |
 
 ## Divergences
 
