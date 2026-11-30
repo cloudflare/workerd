@@ -780,3 +780,8 @@ common:bazelflare-generated --remote_download_regex=bazel-out/(?![^/]*-exec)[^/]
 
 # Local workstation overrides. /.local/ is gitgnored.
 try-import %workspace%/.local/bazelrc
+
+# Compiling workerd-api is the biggest bottleneck in non-LTO builds, and is 2x slower with
+# optimization enabled. This can take upwards of 4 mins to compile on CI under ASan/UBSan – disable
+# workerd-api optimizations for sanitizer builds, where performance is not critical.
+build:asan --per_file_copt=src/workerd/server/workerd-api@-O0

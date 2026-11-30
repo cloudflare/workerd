@@ -327,6 +327,9 @@ C++ classes are exposed to JavaScript via JSG macros in `src/workerd/jsg/`. See 
 - **NEVER** throw a JS exception while execution is terminating; it replaces the termination and lets the script keep running
 - **NEVER** call a V8 API that takes a `v8::Local<v8::Context>` while a termination, or an exception that must keep propagating, is pending; V8 either clears the exception on entry, so the script runs on, or fails a debug check and in a release build runs on with it pending. (Reading an exception that your own `v8::TryCatch` caught is fine; reset it before calling into Rust JSG, whose shims treat a caught exception as pending.) Rust JSG's C++ shims check `exceptionPending()` for this; see `src/rust/jsg/README.md` §Safety rules. Creating strings, numbers, objects, arrays, error objects and templates is fine at any time
 
+## Expected behavior
+- Never attempt to invoke clang-format directly. If just isn't available, formatting can also be done using `python3 tools/cross/format.py` (which is what the justfile does anyway).
+
 ## Backward Compatibility
 
 - Strong backwards compatibility commitment - features cannot be removed or changed once deployed
