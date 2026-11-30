@@ -6,7 +6,7 @@ Subject: Implement additional Exception construction methods
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/include/v8-exception.h b/include/v8-exception.h
-index 74f57311a5257e8fdba3a060e9f6844a26a6dd69..88ba0737664800d8bcc1e091d9648ca75c1a63bc 100644
+index 74f57311a5257e8fdba3a060e9f6844a26a6dd69..625ada05f2d8eef148df2b427c6b0a047858e572 100644
 --- a/include/v8-exception.h
 +++ b/include/v8-exception.h
 @@ -48,6 +48,14 @@ class V8_EXPORT Exception {
@@ -16,7 +16,7 @@ index 74f57311a5257e8fdba3a060e9f6844a26a6dd69..88ba0737664800d8bcc1e091d9648ca7
 +  static Local<Value> URIError(Local<String> message,
 +                               Local<Value> options = {});
 +  static Local<Value> EvalError(Local<String> message,
-+                               Local<Value> options = {});
++                                Local<Value> options = {});
 +  static Local<Value> AggregateError(Local<String> message,
 +                                     Local<Value> options = {});
 +  static Local<Value> SuppressedError(Local<String> message,

@@ -45,7 +45,7 @@ index 7f33f0e127cbf986f594aebe117381f2696d96d1..f0426dd3e4bf6c4a68e5a156fd319f3f
                                          Local<Value> value) {
    auto i_isolate = i::Isolate::Current();
 diff --git a/src/objects/value-serializer.cc b/src/objects/value-serializer.cc
-index 2af46c846648f88f4913da1f7d27a25a91119008..5d64bdba113d5d0027cdcd29b86dfc2fee430f34 100644
+index 65d0b86a068efb2e0fa2a4fc82cb2702215c2eae..849237569b7de6d20c1273fe6d3ea4dcc1d44550 100644
 --- a/src/objects/value-serializer.cc
 +++ b/src/objects/value-serializer.cc
 @@ -358,6 +358,10 @@ void ValueSerializer::SetTreatFunctionsAsHostObjects(bool mode) {
@@ -73,7 +73,7 @@ index 2af46c846648f88f4913da1f7d27a25a91119008..5d64bdba113d5d0027cdcd29b86dfc2f
      }
      return ThrowDataCloneError(MessageTemplate::kDataCloneError, receiver);
    } else if (IsSpecialReceiverInstanceType(instance_type) &&
-@@ -1305,7 +1314,7 @@ Maybe<bool> ValueSerializer::WriteSharedObject(
+@@ -1306,7 +1315,7 @@ Maybe<bool> ValueSerializer::WriteSharedObject(
    return ThrowIfOutOfMemory();
  }
  
@@ -83,7 +83,7 @@ index 2af46c846648f88f4913da1f7d27a25a91119008..5d64bdba113d5d0027cdcd29b86dfc2f
    if (!delegate_) {
      isolate_->Throw(*isolate_->factory()->NewError(
 diff --git a/src/objects/value-serializer.h b/src/objects/value-serializer.h
-index 46833cb6aa5bd5535653c3fa7d26348b28f26cff..3c31daf64dd6a851f66d8199c939f1e0b8e32aaf 100644
+index 46833cb6aa5bd5535653c3fa7d26348b28f26cff..f8fd1b9d21a64d4a2fecb73de221f859ee515708 100644
 --- a/src/objects/value-serializer.h
 +++ b/src/objects/value-serializer.h
 @@ -125,6 +125,15 @@ class ValueSerializer {
@@ -102,17 +102,16 @@ index 46833cb6aa5bd5535653c3fa7d26348b28f26cff..3c31daf64dd6a851f66d8199c939f1e0
   private:
    // Managing allocations of the internal buffer.
    Maybe<bool> ExpandBuffer(size_t required_capacity);
-@@ -171,8 +180,7 @@ class ValueSerializer {
+@@ -171,7 +180,7 @@ class ValueSerializer {
  #endif  // V8_ENABLE_WEBASSEMBLY
    Maybe<bool> WriteSharedObject(DirectHandle<HeapObject> object)
        V8_WARN_UNUSED_RESULT;
 -  Maybe<bool> WriteHostObject(DirectHandle<JSObject> object)
--      V8_WARN_UNUSED_RESULT;
-+  Maybe<bool> WriteHostObject(DirectHandle<JSReceiver> object) V8_WARN_UNUSED_RESULT;
++  Maybe<bool> WriteHostObject(DirectHandle<JSReceiver> object)
+       V8_WARN_UNUSED_RESULT;
  
    /*
-    * Reads the specified keys from the object and writes key-value pairs to the
-@@ -205,6 +213,7 @@ class ValueSerializer {
+@@ -205,6 +214,7 @@ class ValueSerializer {
    bool has_custom_host_objects_ = false;
    bool treat_array_buffer_views_as_host_objects_ = false;
    bool treat_functions_as_host_objects_ = false;
