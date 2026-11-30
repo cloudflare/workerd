@@ -33,6 +33,8 @@ mod wrangler;
 
 use std::fmt::Display;
 use std::io::IsTerminal;
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
@@ -119,6 +121,7 @@ fn run_compiled(
     let config = with_environment(config);
     let (config, options) =
         with_cluster::<T>(config, &args.serve_or_test, options, &process, false);
+    let config = with_telemetry(config, None, args.serve_or_test.experimental);
     entry::serve(
         args.global.verbose,
         config.into_words(),
@@ -144,6 +147,7 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
             let watcher = watcher::<T>(&serve_or_test, executable.as_ref());
             let (options, inherited_sockets) = serve_options::<T>(serve, &serve_or_test);
             let process = Process::new(executable, watcher, inherited_sockets);
+            let state = state_dir(&config, serve_or_test.data_dir.as_deref());
             let config = load_config::<T>(
                 config,
                 const_name.const_name,
@@ -155,6 +159,7 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
             let config = with_environment(config);
             let (config, options) =
                 with_cluster::<T>(config, &serve_or_test, options, &process, true);
+            let config = with_telemetry(config, state.as_deref(), serve_or_test.experimental);
             entry::serve(
                 verbose,
                 config.into_words(),
@@ -537,6 +542,28 @@ fn load_config<T: CommandFactory>(
 fn with_environment(config: Config) -> Config {
     config
         .with_shutdown_delay_environment(|name: &str| std::env::var_os(name))
+        .unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        })
+}
+
+/// The state directory of `config` if it names a wrangler config; errors are left to
+/// [`load_config`].
+fn state_dir(config: &args::ConfigFileArgs, data_dir: Option<&str>) -> Option<PathBuf> {
+    let path = wrangler::named_config(&config.config_file).ok().flatten()?;
+    let file = std::path::absolute(path).ok()?;
+    let data_dir = data_dir.map(Path::new);
+    wrangler::state_dir(file.parent()?, data_dir).ok()
+}
+
+/// Points `config`'s tracing at the collector the environment names
+/// ([`Config::with_telemetry_environment`]), once [`with_cluster`] has settled whether it is in a
+/// cluster. `state` is a wrangler config's state directory. An unusable variable ends the
+/// process, as in [`with_environment`].
+fn with_telemetry(config: Config, state: Option<&Path>, experimental: bool) -> Config {
+    config
+        .with_telemetry_environment(&cluster_var, state, experimental)
         .unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(1);

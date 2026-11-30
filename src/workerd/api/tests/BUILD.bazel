@@ -527,6 +527,15 @@ wd_test(
 )
 
 wd_test(
+    src = "otlp-sampling-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "otlp-sampling-test.js",
+        "otlp-sampling-test-collector.js",
+    ],
+)
+
+wd_test(
     src = "tail-cf-gc-test.wd-test",
     data = ["tail-cf-gc-test.js"],
 )

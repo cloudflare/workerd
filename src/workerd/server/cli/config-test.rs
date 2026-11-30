@@ -769,3 +769,244 @@ fn shutdown_delay_above_an_hour_in_config_is_an_error() {
         "Config.shutdownDelayMs = 20000000: more than 3600000 (an hour)."
     );
 }
+
+/// A config with services `names`, the first traced to `main` if `traced`.
+fn telemetry_config(names: &[&str], cluster: bool, traced: bool) -> Config {
+    let mut message = capnp::message::Builder::new_default();
+    let mut root = message.init_root::<config::Builder>();
+    let mut services = root
+        .reborrow()
+        .init_services(u32::try_from(names.len()).unwrap());
+    for (i, name) in (0u32..).zip(names) {
+        services.reborrow().get(i).set_name(name);
+    }
+    if cluster {
+        let mut cluster = root.reborrow().init_cluster();
+        cluster.set_key("key");
+        cluster.set_bucket("s3://bucket");
+    }
+    if traced {
+        root.init_tracing().init_otlp().set_name("main");
+    }
+    Config(words_from_bytes(&capnp::serialize::write_message_to_words(
+        &message,
+    )))
+}
+
+fn names_of(root: config::Reader<'_>) -> Vec<String> {
+    root.get_services()
+        .unwrap()
+        .iter()
+        .map(|s| s.get_name().unwrap().to_string().unwrap())
+        .collect()
+}
+
+#[test]
+fn telemetry_environment_unset_or_off_leaves_the_config_unchanged() {
+    // A sampler argument for another SDK is no error while telemetry is off.
+    let sampler = ("OTEL_TRACES_SAMPLER_ARG", "parentbased_always_on");
+    for vars in [&[][..], &[("WORKERD_OTEL", "0")], &[sampler]] {
+        let config = telemetry_config(&["main"], true, false);
+        let words = config.0.clone();
+        let config = config
+            .with_telemetry_environment(&env(vars), Some(Path::new("state")), true)
+            .unwrap();
+        assert_eq!(config.0, words, "{vars:?}");
+    }
+}
+
+#[test]
+fn workerd_otel_adds_the_telemetry_worker_and_its_bucket() {
+    let vars = [("WORKERD_OTEL", "1"), ("OTEL_TRACES_SAMPLER_ARG", "0.25")];
+    let config = telemetry_config(&["main"], true, false)
+        .with_telemetry_environment(&env(&vars), Some(Path::new("state")), true)
+        .unwrap();
+    let message = read(&config);
+    let root = message.get_root::<config::Reader>().unwrap();
+    assert_eq!(
+        names_of(root),
+        ["main", "workerd-telemetry", "workerd-telemetry-store"]
+    );
+    let services = root.get_services().unwrap();
+    let service::Which::Worker(worker) = services.get(1).which().unwrap() else {
+        panic!("not a worker");
+    };
+    let worker = worker.unwrap();
+    let binding = worker.get_bindings().unwrap().get(0);
+    assert_eq!(binding.get_name().unwrap(), "STORE");
+    let service::Which::Bucket(bucket) = services.get(2).which().unwrap() else {
+        panic!("not a bucket");
+    };
+    assert_eq!(bucket.unwrap().get_path().unwrap(), "telemetry");
+    let tracing = root.get_tracing().unwrap();
+    assert_eq!(
+        tracing.get_otlp().unwrap().get_name().unwrap(),
+        "workerd-telemetry"
+    );
+    assert!(tracing.get_export_logs());
+    assert!(matches!(
+        tracing.get_protocol(),
+        Ok(tracing_options::Protocol::HttpJson)
+    ));
+    assert!((tracing.get_sample_ratio() - 0.25).abs() < f64::EPSILON);
+    assert_eq!(tracing.get_batch_delay(), 1000);
+}
+
+#[test]
+fn workerd_otel_without_a_cluster_stores_to_a_writable_disk() {
+    let config = telemetry_config(&["main"], false, false)
+        .with_telemetry_environment(
+            &env(&[("WORKERD_OTEL", "1")]),
+            Some(Path::new("state")),
+            true,
+        )
+        .unwrap();
+    let message = read(&config);
+    let root = message.get_root::<config::Reader>().unwrap();
+    let store = root.get_services().unwrap().get(2);
+    let service::Which::Disk(disk) = store.which().unwrap() else {
+        panic!("not a disk");
+    };
+    let disk = disk.unwrap();
+    assert_eq!(disk.get_path().unwrap(), "state/telemetry");
+    assert!(disk.get_writable());
+    assert!(Path::new("state/telemetry").is_dir());
+}
+
+#[test]
+fn otlp_endpoint_adds_an_external_collector() {
+    let vars = [
+        (
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "https://otel.example.com/base/",
+        ),
+        ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20t"),
+    ];
+    let config = telemetry_config(&["main"], false, false)
+        .with_telemetry_environment(&env(&vars), Some(Path::new("state")), true)
+        .unwrap();
+    let message = read(&config);
+    let root = message.get_root::<config::Reader>().unwrap();
+    assert_eq!(names_of(root), ["main", "workerd-telemetry-collector"]);
+    let service = root.get_services().unwrap().get(1);
+    let service::Which::External(external) = service.which().unwrap() else {
+        panic!("not an external server");
+    };
+    let external = external.unwrap();
+    assert_eq!(external.get_address().unwrap(), "otel.example.com:443");
+    let external_server::Which::Https(https) = external.which().unwrap() else {
+        panic!("not https");
+    };
+    let header = https
+        .get_options()
+        .unwrap()
+        .get_inject_request_headers()
+        .unwrap()
+        .get(0);
+    assert_eq!(header.get_name().unwrap(), "authorization");
+    assert_eq!(header.get_value().unwrap(), "Bearer t");
+    let tracing = root.get_tracing().unwrap();
+    assert_eq!(
+        tracing.get_otlp().unwrap().get_name().unwrap(),
+        "workerd-telemetry-collector"
+    );
+    assert_eq!(tracing.get_otlp_path().unwrap(), "/base");
+    assert!(tracing.get_export_logs());
+    assert!(matches!(
+        tracing.get_protocol(),
+        Ok(tracing_options::Protocol::HttpProtobuf)
+    ));
+    assert_eq!(tracing.get_batch_delay(), 0);
+}
+
+#[test]
+fn telemetry_environment_keeps_a_config_that_sets_tracing() {
+    for vars in [
+        &[("WORKERD_OTEL", "1")][..],
+        &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318")],
+    ] {
+        let config = telemetry_config(&["main"], true, true);
+        let words = config.0.clone();
+        let config = config
+            .with_telemetry_environment(&env(vars), Some(Path::new("state")), true)
+            .unwrap();
+        assert_eq!(config.0, words, "{vars:?}");
+    }
+}
+
+#[test]
+fn unusable_telemetry_environment_is_an_error() {
+    let endpoint = ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318");
+    for (names, traced, vars, error) in [
+        (
+            &["main"][..],
+            false,
+            &[("WORKERD_OTEL", "http://c:4318")][..],
+            "WORKERD_OTEL=http://c:4318: expected 0 or 1. For a collector, set \
+             OTEL_EXPORTER_OTLP_ENDPOINT instead.",
+        ),
+        (
+            &["main"],
+            false,
+            &[("WORKERD_OTEL", "1"), endpoint],
+            "Set only one of WORKERD_OTEL and OTEL_EXPORTER_OTLP_ENDPOINT.",
+        ),
+        (
+            &["main"],
+            false,
+            &[endpoint, ("OTEL_TRACES_SAMPLER_ARG", "2")],
+            "OTEL_TRACES_SAMPLER_ARG=2: expected a ratio from 0 to 1",
+        ),
+        (
+            &["main"],
+            false,
+            &[("OTEL_EXPORTER_OTLP_ENDPOINT", "ftp://c")],
+            "OTEL_EXPORTER_OTLP_ENDPOINT=ftp://c: expected an http(s) URL with no query or \
+             fragment",
+        ),
+        (
+            &["main", "workerd-telemetry-store"],
+            false,
+            &[("WORKERD_OTEL", "1")],
+            "WORKERD_OTEL: the config already has a service \"workerd-telemetry-store\".",
+        ),
+        // A config that sets `tracing` keeps it, but invalid values are still errors.
+        (
+            &["main"],
+            true,
+            &[("WORKERD_OTEL", "1"), ("OTEL_TRACES_SAMPLER_ARG", "x")],
+            "OTEL_TRACES_SAMPLER_ARG=x: expected a ratio from 0 to 1",
+        ),
+    ] {
+        let Err(e) = telemetry_config(names, false, traced).with_telemetry_environment(
+            &env(vars),
+            Some(Path::new("state")),
+            true,
+        ) else {
+            panic!("{vars:?}: no error");
+        };
+        assert_eq!(e, error, "{vars:?}");
+    }
+}
+
+#[test]
+fn workerd_otel_needs_experimental_and_a_state_directory() {
+    let otel = env(&[("WORKERD_OTEL", "1")]);
+    let state = Some(Path::new("state"));
+    let Err(e) =
+        telemetry_config(&["main"], true, false).with_telemetry_environment(&otel, state, false)
+    else {
+        panic!("no error without --experimental");
+    };
+    assert_eq!(e, "WORKERD_OTEL=1 requires --experimental.");
+    let Err(e) =
+        telemetry_config(&["main"], false, false).with_telemetry_environment(&otel, None, true)
+    else {
+        panic!("no error without a state directory");
+    };
+    assert_eq!(
+        e,
+        "WORKERD_OTEL=1 without a cluster keeps telemetry in a wrangler config's state \
+         directory. Use a wrangler config, or a cluster."
+    );
+}

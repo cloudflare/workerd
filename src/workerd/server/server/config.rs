@@ -28,6 +28,7 @@ use kj_rs::KjOwn;
 use workerd_capnp::config;
 use workerd_capnp::service;
 use workerd_capnp::service_designator;
+use workerd_capnp::tracing_options;
 use workerd_capnp::worker;
 use workerd_capnp::workflows_engine;
 
@@ -575,10 +576,12 @@ struct OtlpTracing {
 }
 
 impl OtlpTracing {
+    /// `node`, in a cluster, is each span's `service.instance.id`.
     fn from_config(
         factory: &Factory,
         config: config::Reader<'_>,
         services: &Services,
+        node: Option<&Rc<ClusterNode>>,
         report: &Reporter,
     ) -> Result<Option<Self>> {
         let tracing = config.get_tracing().map_err(capnp_error)?;
@@ -601,6 +604,15 @@ impl OtlpTracing {
             exporter: ffi::factory_new_otlp_exporter(
                 factory.raw(),
                 SubrequestChannel::new(collector),
+                text(tracing.get_otlp_path())?.trim_end_matches('/'),
+                tracing.get_export_logs(),
+                matches!(
+                    tracing.get_protocol(),
+                    Ok(tracing_options::Protocol::HttpJson)
+                ),
+                tracing.get_sample_ratio(),
+                tracing.get_batch_delay(),
+                node.map_or("", |n| n.cluster.node()),
             )?,
         }))
     }
@@ -1564,7 +1576,7 @@ impl Server {
         let node = cluster.as_ref();
         cluster_services(config, &mut services, node, overrides, &factory, &report)?;
 
-        let otlp = OtlpTracing::from_config(&factory, config, &services, &report)?;
+        let otlp = OtlpTracing::from_config(&factory, config, &services, node, &report)?;
 
         let server = Rc::new(Self {
             report,

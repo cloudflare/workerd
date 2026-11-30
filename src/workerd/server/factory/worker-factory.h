@@ -196,7 +196,7 @@ kj::Promise<void> factory_sleep(const WorkerFactory& factory, uint64_t nanos);
 class OtlpExporter final {
  public:
   class Impl;
-  explicit OtlpExporter(kj::Rc<Impl> impl);
+  OtlpExporter(kj::Rc<Impl> impl, bool exportsLogs, double sampleRatio, kj::String instanceId);
   ~OtlpExporter() noexcept(false);
   KJ_DISALLOW_COPY_AND_MOVE(OtlpExporter);
 
@@ -204,12 +204,24 @@ class OtlpExporter final {
 
   kj::Rc<OtlpSpanExporter> addRef() const;
 
+  // Whether invocations export their logs too, the share of traces without an upstream sampling
+  // decision they export, and their resource's `service.instance.id`, if not empty.
+  const bool exportsLogs;
+  const double sampleRatio;
+  const kj::String instanceId;
+
  private:
   mutable kj::Rc<Impl> impl;
 };
 
-kj::Own<OtlpExporter> factory_new_otlp_exporter(
-    const WorkerFactory& factory, ::rust::Box<SubrequestChannel> collector);
+kj::Own<OtlpExporter> factory_new_otlp_exporter(const WorkerFactory& factory,
+    ::rust::Box<SubrequestChannel> collector,
+    ::rust::Str path,
+    bool exportLogs,
+    bool json,
+    double sampleRatio,
+    uint32_t batchDelayMs,
+    ::rust::Str instanceId);
 kj::Rc<OtlpSpanExporter> otlp_exporter_add_ref(const OtlpExporter& exporter);
 void otlp_exporter_unlink(const OtlpExporter& exporter);
 

@@ -204,6 +204,9 @@ kj::Array<Span::Tag> makeOtlpResource(const OtlpServiceInfo& service) {
   KJ_IF_SOME(region, service.region) {
     tags.add(Tag{"faas.invoked_region"_kjc, text(region)});
   }
+  KJ_IF_SOME(id, service.instanceId) {
+    tags.add(Tag{"service.instance.id"_kjc, text(id)});
+  }
   KJ_IF_SOME(preview, service.preview) {
     tags.add(Tag{"cloudflare.preview.id"_kjc, text(preview.id)});
     tags.add(Tag{"cloudflare.preview.slug"_kjc, text(preview.slug)});
@@ -276,8 +279,9 @@ StartedInvocationSpan startExportedInvocationSpan(kj::EntropySource& entropySour
 kj::Promise<void> postOtlpTraces(kj::HttpClient& client,
     kj::StringPtr url,
     kj::HttpHeaders headers,
-    kj::Array<const kj::byte> body) {
-  headers.setPtr(kj::HttpHeaderId::CONTENT_TYPE, "application/x-protobuf");
+    kj::Array<const kj::byte> body,
+    kj::StringPtr contentType) {
+  headers.setPtr(kj::HttpHeaderId::CONTENT_TYPE, contentType);
   auto request = client.request(kj::HttpMethod::POST, url, headers, body.size());
   co_await request.body->write(body);
   request.body = nullptr;

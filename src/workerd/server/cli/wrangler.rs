@@ -535,6 +535,15 @@ pub fn load(
     translate(path, process, &target).map(|(_, config)| config)
 }
 
+/// The state directory of the wrangler config in `root`: `data_dir` (`--data-dir`) if given, else
+/// `.wrangler/state/workerd` there.
+pub fn state_dir(root: &Path, data_dir: Option<&Path>) -> Result<PathBuf, String> {
+    match data_dir {
+        Some(dir) => std::path::absolute(dir).map_err(|e| format!("--data-dir: {e}")),
+        None => Ok(root.join(".wrangler/state/workerd")),
+    }
+}
+
 /// The deployment `workerd deploy` publishes for the wrangler config at `path`, and its name:
 /// `name`, else the config's `name`.
 pub fn load_deployment(
@@ -587,13 +596,11 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
     let workers = u32::from(wrangler.main.is_some());
 
     // Durable Objects and the bundled Workers keep their state here.
-    let storage = match target {
-        Target::Serve {
-            data_dir: Some(dir),
-            ..
-        } => std::path::absolute(dir).map_err(|e| format!("--data-dir: {e}"))?,
-        _ => root.join(".wrangler/state/workerd"),
+    let data_dir = match target {
+        Target::Serve { data_dir, .. } => *data_dir,
+        Target::Deployment { .. } => None,
     };
+    let storage = state_dir(root, data_dir)?;
     let (storage_service, disk) = match target {
         Target::Serve { options, .. } => served_storage(&storage, &name, &classes, options)?,
         Target::Deployment { .. } => (CLUSTER_STORAGE.to_owned(), None),
