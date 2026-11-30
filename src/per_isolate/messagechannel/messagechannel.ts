@@ -97,15 +97,11 @@ const {
   setEventHandlerAttribute,
   setListenerCountHook,
 } = require('events/event-target-internals') as EventTargetInternals;
-const { markAsRuntimeClass, setNameAndLength } =
+const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 
 // JSG's messages, so that misuse reads as it does with the runtime's C++
 // classes.
-const kIllegalInvocation =
-  'Illegal invocation: function called with incorrect `this` reference. ' +
-  'See https://developers.cloudflare.com/workers/observability/errors/' +
-  '#illegal-invocation-errors for details.';
 const kBadOptions =
   "Failed to execute 'postMessage' on 'MessagePort': parameter 2 is not " +
   "of type 'Array or PostMessageOptions'.";

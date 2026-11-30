@@ -104,7 +104,7 @@ const {
   getEventHandlerAttribute,
   setEventHandlerAttribute,
 } = require('events/event-target-internals') as EventTargetInternals;
-const { markAsRuntimeClass, setNameAndLength } =
+const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 
 const { MimeType } = require('mime/mime-type') as MimeTypeModule;
@@ -152,11 +152,6 @@ const HeadersGet = uncurryThis(globalThis.Headers.prototype.get) as (
   name: string
 ) => string | null;
 
-// JSG's messages, so that misuse reads as it does for a JSG class.
-const kIllegalInvocation =
-  'Illegal invocation: function called with incorrect `this` reference. ' +
-  'See https://developers.cloudflare.com/workers/observability/errors/' +
-  '#illegal-invocation-errors for details.';
 const kNoRequest =
   'An EventSource can only be created within the context of a worker request.';
 

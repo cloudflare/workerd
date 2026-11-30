@@ -173,7 +173,10 @@ namespace workerd::util {
      C++ implementation is retained for rollback. The gate is read when a ctx is created, so       \
      toggling it at runtime can leave a non-class handler's reused ctx of one class while new      \
      ones are of the other. */                                                                     \
-  V(RUST_EXECUTION_CONTEXT)
+  V(RUST_EXECUTION_CONTEXT)                                                                        \
+  /* Expose the TypeScript TextEncoder (src/per_isolate/text-encoder.ts), which encodes in Rust    \
+     (src/rust/encoding/text_encoder.rs), instead of the C++ one (api/encoding.h). */              \
+  V(TS_TEXT_ENCODER)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

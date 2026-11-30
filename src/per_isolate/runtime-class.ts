@@ -11,6 +11,13 @@ const kInternalClass = SymbolFor('cloudflare:internal-class');
 const kResourceTypeInspect = getApiSymbol('kResourceTypeInspect');
 const kNoInspectProperties = ObjectFreeze({ __proto__: null });
 
+// The message of the TypeError JSG throws for a member called with a receiver
+// that is not an instance of its class.
+const kIllegalInvocation =
+  'Illegal invocation: function called with incorrect `this` reference. ' +
+  'See https://developers.cloudflare.com/workers/observability/errors/' +
+  '#illegal-invocation-errors for details.';
+
 function setNameAndLength(fn: unknown, name: string, length: number): void {
   ObjectDefineProperties(fn, {
     __proto__: null,
@@ -56,11 +63,13 @@ function markAsRuntimeClass(proto: object, name: string): void {
 }
 
 export type RuntimeClassHelpers = {
+  kIllegalInvocation: string;
   markAsRuntimeClass: typeof markAsRuntimeClass;
   setNameAndLength: typeof setNameAndLength;
 };
 
 module.exports = {
+  kIllegalInvocation,
   markAsRuntimeClass,
   setNameAndLength,
 };

@@ -34,7 +34,7 @@ const { PROTOCOL, USERNAME, PASSWORD, HOSTNAME, PORT, PATHNAME, SEARCH, HASH } =
 // String inputs are parsed as URLs with ada, whichever parser compiled the
 // pattern, as both C++ implementations do.
 const adaUrl = require('url/ada-backend') as UrlBackend<unknown>;
-const { markAsRuntimeClass, setNameAndLength } =
+const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 
@@ -51,10 +51,6 @@ const processInit = kStandard
   ? utils.urlPatternProcessInit
   : utils.legacyUrlPatternProcessInit;
 
-const kIllegalInvocation =
-  'Illegal invocation: function called with incorrect `this` reference. ' +
-  'See https://developers.cloudflare.com/workers/observability/errors/' +
-  '#illegal-invocation-errors for details.';
 const kExecInitWithBase = kStandard
   ? 'Failed to exec URLPattern'
   : 'A baseURL is not allowed when input is an object.';

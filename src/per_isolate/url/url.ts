@@ -53,7 +53,7 @@ const {
   SEARCH,
   HASH,
 } = require('url/backend') as UrlAttributes;
-const { markAsRuntimeClass, setNameAndLength } =
+const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
@@ -79,10 +79,6 @@ const { getPrivateSymbol } = utils;
 const kUrlBrand = getPrivateSymbol('workerd:URL');
 const kSearchParamsBrand = getPrivateSymbol('workerd:URLSearchParams');
 
-const kIllegalInvocation =
-  'Illegal invocation: function called with incorrect `this` reference. ' +
-  'See https://developers.cloudflare.com/workers/observability/errors/' +
-  '#illegal-invocation-errors for details.';
 const kInvalidHref =
   "Failed to set the 'href' property on 'URL': the provided value is not " +
   "of type 'valid URL string'.";
