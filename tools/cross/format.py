@@ -204,7 +204,7 @@ def git_get_modified_files(
 ) -> list[Path]:
     if staged:
         files_in_diff = subprocess.check_output(
-            ["git", "diff", "--diff-filter=d", "--name-only", "--cached"],
+            ["git", "diff", "--diff-filter=d", "--name-only", "--relative", "--cached"],
             encoding="utf-8",
             cwd=ROOT,
         ).splitlines()
@@ -216,7 +216,7 @@ def git_get_modified_files(
             cwd=ROOT,
         ).strip()
         files_in_diff = subprocess.check_output(
-            ["git", "diff", "--diff-filter=d", "--name-only", merge_base]
+            ["git", "diff", "--diff-filter=d", "--name-only", "--relative", merge_base]
             + ([source] if source else []),
             encoding="utf-8",
             cwd=ROOT,
