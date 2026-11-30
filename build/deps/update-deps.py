@@ -779,6 +779,21 @@ def process_config(deps_file):
         pass
 
 
+def lockfile_is_committed():
+    """Whether the workspace commits MODULE.bazel.lock.
+
+    workerd does, so its generated files and its lockfile change together. Edgeworker, which shares
+    this script, ignores its lockfile.
+    """
+    result = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", "MODULE.bazel.lock"],
+        cwd=SCRIPT_DIR.parent.parent,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0
+
+
 def update_lockfile():
     """Refreshes MODULE.bazel.lock, which digests the generated files (see .bazelrc).
 
@@ -810,7 +825,8 @@ def main():
     for deps in ALL_DEPS:
         process_config(deps)
 
-    update_lockfile()
+    if lockfile_is_committed():
+        update_lockfile()
 
 
 if __name__ == "__main__":
