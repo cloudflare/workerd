@@ -782,7 +782,7 @@ def process_config(deps_file):
 def update_lockfile():
     """Refreshes MODULE.bazel.lock, which digests the generated files (see .bazelrc).
 
-    The same as `just update-lockfile`.
+    Explicitly include rustfmt because its manual target is excluded from `//...`.
     """
     subprocess.run(
         [
@@ -791,7 +791,7 @@ def update_lockfile():
             "--lockfile_mode=update",
             "--nobuild",
             "//...",
-            "//build/deps/formatters:rustfmt@rule",
+            "@workerd//build/deps/formatters:rustfmt@rule",
         ],
         cwd=SCRIPT_DIR.parent.parent,
         check=True,
