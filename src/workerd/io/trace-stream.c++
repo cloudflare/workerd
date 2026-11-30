@@ -1487,7 +1487,7 @@ kj::Promise<void> TailStreamWriter::pump(kj::Own<Active> current) {
     }
   } catch (...) {
     // If any RPC throws an exception, we should treat it as a stop signal, as this suggests
-    // the connection to the STW itself has been lost. (An excpetion thrown within the STW
+    // the connection to the STW itself has been lost. (An exception thrown within the STW
     // itself would have resulted in a `stop` return value instead of an exception over RPC.)
     current->stop();
     throw;

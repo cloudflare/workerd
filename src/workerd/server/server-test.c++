@@ -2076,7 +2076,7 @@ KJ_TEST("Server: Hyperdrive designator resolving to a Worker does not crash the 
   conn.httpGet200("/", "echoed: ping");
 }
 
-KJ_TEST("Server: connect() with Worker as outbound, no connect_pass_though") {
+KJ_TEST("Server: connect() with Worker as outbound, no connect_pass_through") {
   TestServer test(R"((
     services = [
       ( name = "hello",
@@ -2137,7 +2137,7 @@ KJ_TEST("Server: connect() with Worker as outbound, no connect_pass_though") {
   conn.recvHttp200("OK");
 }
 
-KJ_TEST("Server: connect() with Worker as outbound, with connect_pass_though") {
+KJ_TEST("Server: connect() with Worker as outbound, with connect_pass_through") {
   TestServer test(R"((
     services = [
       ( name = "hello",

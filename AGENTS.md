@@ -330,6 +330,8 @@ C++ classes are exposed to JavaScript via JSG macros in `src/workerd/jsg/`. See 
 ## Expected behavior
 - Never attempt to invoke clang-format directly. If just isn't available, formatting can also be done using `python3 tools/cross/format.py` (which is what the justfile does anyway).
 
+- **NEVER** search for files in the top level of the file system "/" just because you can't find it in the bazel cache.
+
 ## Backward Compatibility
 
 - Strong backwards compatibility commitment - features cannot be removed or changed once deployed

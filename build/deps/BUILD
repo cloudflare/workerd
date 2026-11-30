@@ -23,7 +23,7 @@ cc_library(
             "-Wl,-dead_strip",
             "-Wl,-no_exported_symbols",
         ],
-        "//conditions:default": [""],
+        "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
 )
@@ -40,10 +40,10 @@ cc_library(
     # linkopts = ["-Wl,--lto-O1", "-Wl,-mllvm,-import-instr-limit=5"],
     linkopts = select({
         "@platforms//os:linux": [
-            "-Wl,--lto-O0",
+         #   "-Wl,--lto-O0",
             "-Wl,--thinlto-jobs=4",
         ],
-        "//conditions:default": [""],
+        "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
     deps = [":linkopts_common"] + select({

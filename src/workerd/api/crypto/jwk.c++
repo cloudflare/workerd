@@ -270,15 +270,12 @@ JsonWebKey toJwk(const EVPKeyPointer& key, KeyType keyType) {
   if (key) {
     switch (key.id()) {
       case EVP_PKEY_ED25519:
-        return jwkFromEdKey(key, keyType);
       case EVP_PKEY_X25519:
         return jwkFromEdKey(key, keyType);
       case EVP_PKEY_EC:
         return jwkFromEcKey(key, keyType);
       case EVP_PKEY_RSA:
-        return jwkFromRsaKey(key, keyType);
       case EVP_PKEY_RSA2:
-        return jwkFromRsaKey(key, keyType);
       case EVP_PKEY_RSA_PSS:
         return jwkFromRsaKey(key, keyType);
       case EVP_PKEY_DSA: {
