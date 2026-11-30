@@ -14,7 +14,7 @@ There is an official mirror for V8 itself on GitHub, but not for dependencies li
 fork), icu (Chromium fork), and trace_event, so we still have to use git for them.
 """
 
-http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+v8_archive = use_repo_rule("//build/deps:v8_archive.bzl", "v8_archive")
 
 git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 
@@ -22,73 +22,10 @@ VERSION = "15.9.128.39"
 
 INTEGRITY = "sha256-yS4vPdON15Ps014dpZfPFHcmRgz4FevdoXcDOe7KW/w="
 
-PATCHES = [
-    "2020-03-26-Add-methods-to-get-heap-and-external-memory-sizes-directly.patch",
-    "2022-03-02-Allow-manually-setting-ValueDeserializer-format-version.patch",
-    "2022-03-16-Allow-manually-setting-ValueSerializer-format-version.patch",
-    "2023-03-16-Allow-Windows-builds-under-Bazel.patch",
-    "2023-04-11-Disable-bazel-whole-archive-build.patch",
-    "2023-06-07-Speed-up-V8-bazel-build-by-always-using-target-cfg.patch",
-    "2023-06-22-Implement-Promise-Context-Tagging.patch",
-    "2023-07-09-Enable-V8-shared-linkage.patch",
-    "2023-09-13-Randomize-the-initial-ExecutionContextId-used-by-the-inspector.patch",
-    "2024-02-06-increase-visibility-of-virtual-method.patch",
-    "2024-03-02-Add-ValueSerializer-SetTreatFunctionsAsHostObjects.patch",
-    "2024-04-22-Modify-where-to-look-for-fp16-dependency.-This-dependency-is-normally-downloaded-by-gn-but-we-need-to-fetch-it-in-Bazel.-We-do-so-in-the-workerd-repo-in-the-WORKSPACE-file.patch",
-    "2024-07-09-Update-illegal-invocation-error-message-in-v8.patch",
-    "2024-12-02-Add-another-slot-in-the-isolate-for-embedder.patch",
-    "2024-12-04-Add-ValueSerializer-SetTreatProxiesAsHostObjects.patch",
-    "2024-12-05-Disable-memory-leak-assert-when-shutting-down-V8.patch",
-    "2025-01-15-Expose-AdjustAmountOfExternalAllocatedMemoryImpl-as-public-API.patch",
-    "2025-02-26-Revert-heap-Add-masm-specific-unwinding-annotations-to-GC.patch",
-    "2025-03-03-Modify-where-to-look-for-fast_float-and-simdutf.patch",
-    "2025-04-07-Remove-unneded-latomic-linker-flag.patch",
-    "2025-04-22-Disable-slow-handle-check.patch",
-    "2025-06-08-Port-V8_USE_ZLIB-support.patch",
-    "2025-06-08-Port-concurrent-mksnapshot-support.patch",
-    "2025-06-19-Modify-where-to-look-for-dragonbox.patch",
-    "2025-06-20-Workaround-for-builtin-can-allocate-issue.patch",
-    "2025-07-01-Implement-additional-Exception-construction-methods.patch",
-    "2025-08-08-Export-icudata-file-to-facilitate-embedding-it.patch",
-    "2025-10-02-bind-icu-to-googlesource.patch",
-    "2025-11-06-Add-v8-String-IsFlat-API.patch",
-    "2026-02-04-Add-verify_write_barriers-flag-in-V8-s-bazel-config.patch",
-    "2026-02-17-Return-false-on-Object.hasOwnProperty-with-interceptors.patch",
-    "2026-03-04-Remove-V8-MODULE.bazel-llvm-toolchain-and-libcxx-repo-rules.patch",
-    "2026-03-04-Remove-libcxx-dep-from-defs.bzl-not-resolvable-via-http_archive.patch",
-    "2026-04-15-Track-external-memory-separately-from-the-global-allocation-limit.patch",
-    "2026-06-05-Implement-cross-request-context-promise-resolve-handling.patch",
-    "2026-06-16-Fix-ExtendedMap-layout-on-Windows.patch",
-    "2026-06-17-Fix-CFunction-MemorySpan-declarations-on-Windows.patch",
-    "2026-07-01-Properly-depend-on-llvm-libc.patch",
-    "2026-08-10-Fix-TSan-build-without-the-V8-sandbox.patch",
-    "2026-08-31-Disable-preserve_most-on-Windows-x64-before-Clang-22.patch",
-    "2026-09-02-Enable-Perfetto-support-in-the-V8-Bazel-build.patch",
-    "2026-10-07-Load-cc_library-in-BUILD.icu.patch",
-    "2026-10-10-Build-V8-release-archives-without-metagen.patch",
-    "2026-10-14-Consider-all-dynamic-functions-code-like.patch",
-    "2026-10-15-Add-UnboundModuleScript-GetCompileHintsCollector.patch",
-    "2026-10-21-Add-v8-Data-IsCompatibleWithIsolate.patch",
-    "2026-10-22-Build-Temporal-in-the-V8-Bazel-build.patch",
-    "2026-10-23-Forward-ThinStrings-shortcut-by-the-scavenger.patch",
-    "2026-10-24-Keep-llvm-libc-private-to-v8_libbase.patch",
-    "2026-10-24-Keep-v8_libshared-private-to-v8.patch",
-    "2026-11-04-snapshot-Keep-functions-created-by-v8-Function-New-in-the-context-snapshot.patch",
-    "2026-11-05-Add-DisallowHeapAllocation-to-the-API.patch",
-    "2026-11-09-Gate-RacyDecodeEmbeddedFeedback-s-DISABLE_TSAN-on-THREAD_SANITIZER.patch",
-    "2026-11-09-Leave-the-SharedFunctionInfo-id-out-of-the-read-only-heap-checksum.patch",
-    "2026-11-10-Add-SnapshotCreator-HasSuspendedGenerators.patch",
-    "2026-11-17-heap-Check-the-old-generation-limit-in-SetIsLoading-false-without-incremental-marking.patch",
-    "2026-11-18-Skip-the-copy-of-zero-bytes-in-SnapshotByteSource-CopyRaw.patch",
-    "2026-11-23-Implement-DOMException-and-QuotaExceededError.patch",
-    "2026-11-25-Modify-where-to-look-for-BoringSSL.patch",
-]
-
-http_archive(
+v8_archive(
     name = "v8",
     integrity = INTEGRITY,
-    patch_args = ["-p1"],
-    patches = ["//:patches/v8/" + p for p in PATCHES],
+    patches_dir = "//:patches/v8",
     strip_prefix = "v8-" + VERSION,
     url = "https://github.com/v8/v8/archive/refs/tags/" + VERSION + ".tar.gz",
 )

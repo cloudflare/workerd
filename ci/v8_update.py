@@ -287,7 +287,7 @@ def _update_chromium_crates(v8_deps):
     run(["bazel", "fetch", "--repo_env=CARGO_BAZEL_REPIN=1", "--repo=@crates_vendor"])
 
 
-def _update_module(tag, patch_names):
+def _update_module(tag):
     text = MODULE.read_text()
     text = re.sub(
         r'^VERSION = "[^"]+"$',
@@ -302,16 +302,6 @@ def _update_module(tag, patch_names):
         text,
         count=1,
         flags=re.MULTILINE,
-    )
-    patch_list = (
-        "PATCHES = [\n" + "".join(f'    "{name}",\n' for name in patch_names) + "]"
-    )
-    text = re.sub(
-        r"^PATCHES = \[\n.*?^\]$",
-        patch_list,
-        text,
-        count=1,
-        flags=re.MULTILINE | re.DOTALL,
     )
     MODULE.write_text(text)
 
@@ -414,8 +404,7 @@ def finish_update(target):
             # copy2 preserves the patch's timestamps and other file metadata.
             shutil.copy2(patch, PATCHES / names[-1])
 
-    # Bazel applies the patches in list order, and prepare_update in name order.
-    _update_module(target, sorted(names))
+    _update_module(target)
     _update_aligned_dependencies()
     # The Rust ICU pin must match the ICU that Bazel builds, so regenerate the
     # ICU repository from its new commit before deriving the pin.
