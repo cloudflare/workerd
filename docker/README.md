@@ -42,10 +42,10 @@ Replace <code><var>VERSION</var></code> with the image's version tag.
 ## Serve a Wrangler project
 
 By default, the image runs the following command, which serves the Wrangler
-project in `/app` on port 8080:
+project in `/app` on port 8787:
 
 ```sh
-workerd serve /app --socket-addr=http=*:8080
+workerd serve /app --socket-addr=http=*:8787
 ```
 
 The command reads the project's `wrangler.json` file, or its `wrangler.jsonc`
@@ -71,7 +71,7 @@ arguments to add flags. For example, the following command runs an app image
 named `my-app` with experimental features enabled:
 
 ```sh
-docker run -p 8080:8080 my-app --experimental
+docker run -p 8787:8787 my-app --experimental
 ```
 
 In Kubernetes, `args:` adds flags in the same way. To keep the image's command,
@@ -83,7 +83,7 @@ A project without state doesn't need a writable path. For example, the following
 command runs the app with a read-only root file system and no capabilities:
 
 ```sh
-docker run --read-only --cap-drop ALL --security-opt no-new-privileges -p 8080:8080 my-app
+docker run --read-only --cap-drop ALL --security-opt no-new-privileges -p 8787:8787 my-app
 ```
 
 In Kubernetes, set `readOnlyRootFilesystem: true`, `runAsNonRoot: true`, and
@@ -98,7 +98,7 @@ keep state. To keep the state on a volume, mount the volume at `/data` and add
 `--data-dir=/data`:
 
 ```sh
-docker run --read-only -v my-app-data:/data -p 8080:8080 my-app --data-dir=/data
+docker run --read-only -v my-app-data:/data -p 8787:8787 my-app --data-dir=/data
 ```
 
 A new named volume, such as `my-app-data`, starts as a copy of the image's

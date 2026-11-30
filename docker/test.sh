@@ -78,8 +78,8 @@ EOF
 start() {
   docker run -d --name "$container" --platform "$platform" --read-only \
     --cap-drop ALL --security-opt no-new-privileges ${data:+--volume "$data:/data"} \
-    --volume "$app:/app:ro" --publish 127.0.0.1::8080 "$image" "$@" > /dev/null
-  address=$(docker port "$container" 8080/tcp 2> /dev/null | head -n 1) || true
+    --volume "$app:/app:ro" --publish 127.0.0.1::8787 "$image" "$@" > /dev/null
+  address=$(docker port "$container" 8787/tcp 2> /dev/null | head -n 1) || true
   if [ -z "$address" ]; then
     fail "The container exited before it published its port."
   fi

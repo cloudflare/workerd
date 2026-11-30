@@ -65,7 +65,7 @@ spec:
             - --data-dir=/data
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: 8787
             - name: cluster
               containerPort: 7000
           securityContext:
@@ -167,7 +167,7 @@ spec:
     - Ingress
   ingress:
     - ports:
-        - port: 8080
+        - port: 8787
     - from:
         - podSelector:
             matchLabels:

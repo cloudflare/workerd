@@ -231,7 +231,7 @@ project.
 The sample uses the following parts of workerd and Kubernetes:
 
 - **Image.** The app image is the workerd image with the project in `/app`. The workerd image
-  serves the project on port 8080, runs as a non-root user, and has no shell.
+  serves the project on port 8787, runs as a non-root user, and has no shell.
 - **Joining.** The `--cluster-addr=$(POD_IP):7000` flag makes each pod a member of the cluster. The
   pods listen for each other on port 7000 of their pod IP addresses, and they advertise that
   address to each other. The other cluster settings use their defaults, except the stop timeout,

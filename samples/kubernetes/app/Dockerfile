@@ -1,5 +1,5 @@
 # The app's image: the workerd image with the wrangler project copied to /app, which the workerd
-# image serves on port 8080 (see docker/README.md).
+# image serves on port 8787 (see docker/README.md).
 #
 #     docker build -t workerd-sample:v1 samples/kubernetes/app
 #

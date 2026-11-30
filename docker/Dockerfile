@@ -1,6 +1,6 @@
 # The workerd base image, published as docker.io/cloudflare/workerd: the workerd binary on a
 # distroless image, running as a non-root user. It serves the wrangler project in /app on port
-# 8080. See README.md.
+# 8787. See README.md.
 #
 # The build context is a directory with a Linux workerd binary for each platform to build, at
 # <arch>/workerd, where <arch> is Docker's name for it (amd64, arm64). Nothing runs at build time,
@@ -30,5 +30,5 @@ COPY --chmod=755 ${TARGETARCH}/workerd /usr/local/bin/workerd
 # directory of nonroot (65532).
 COPY --from=base --chown=65532:65532 /home/nonroot /data
 USER 65532:65532
-EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/workerd", "serve", "/app", "--socket-addr=http=*:8080"]
+EXPOSE 8787
+ENTRYPOINT ["/usr/local/bin/workerd", "serve", "/app", "--socket-addr=http=*:8787"]

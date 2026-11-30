@@ -56,7 +56,7 @@ Run it with npm or Docker:
 ```sh
 npx workerd serve ./app/wrangler.json
 # or:
-docker run -p 8787:8080 -v ./app:/app cloudflare/workerd
+docker run -p 8787:8787 -v ./app:/app cloudflare/workerd
 ```
 
 Call the object twice:
