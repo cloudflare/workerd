@@ -305,11 +305,14 @@ void ReplEnvironment::compileWorker() {
     js.global().set(js, "workerd"_kj, WorkerdApi::from(api).wrapReplControl(js, kj::mv(control)));
     auto startup =
         jsg::NonModuleScript::compile(js, STARTUP_SCRIPT, "repl-startup.js"_kj).runAndReturn(js);
-    // This environment owns the isolate, so `report` is never called once it is gone.
-    auto report = js.wrapSimpleFunction(
-        js.v8Context(), [this](jsg::Lock&, const v8::FunctionCallbackInfo<v8::Value>&) {
-      failedInBackground = true;
-    });
+    // `report` reaches this environment through its data. This environment owns the isolate, so
+    // `report` is never called once it is gone.
+    auto report = jsg::check(
+        v8::Function::New(js.v8Context(), [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+      auto& self = *static_cast<ReplEnvironment*>(
+          info.DataV2().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
+      self.failedInBackground = true;
+    }, v8::External::New(js.v8Isolate, this, v8::kExternalPointerTypeTagDefault)));
     KJ_ASSERT_NONNULL(startup.tryCast<jsg::JsFunction>())
         .call(js, js.undefined(), jsg::JsValue(report.As<v8::Value>()));
     auto record =
