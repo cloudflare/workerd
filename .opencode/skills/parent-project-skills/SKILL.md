@@ -1,11 +1,11 @@
 ---
 name: parent-project-skills
-description: Bootstrap skill for discovering additional skills and context from a parent project when workerd is used as a submodule. Load this skill when tasks span project boundaries (e.g., Sentry/production investigation, integration testing, cross-repo debugging).
+description: Bootstrap skill for discovering additional skills and context from a parent project when workerd is a directory within it. Load this skill when tasks span project boundaries (e.g., Sentry/production investigation, integration testing, cross-repo debugging).
 ---
 
 ## Parent Project Skill Discovery
 
-This project (workerd) may be embedded as a submodule within a larger project. When your task requires context beyond workerd itself — such as investigating production issues, writing integration tests, or understanding deployment architecture — you should check for additional skills and context in the parent project.
+This project (workerd) may be embedded as a directory within a larger project. When your task requires context beyond workerd itself — such as investigating production issues, writing integration tests, or understanding deployment architecture — you should check for additional skills and context in the parent project.
 
 ### Discovery procedure
 
@@ -19,7 +19,7 @@ This project (workerd) may be embedded as a submodule within a larger project. W
 
 3. Load relevant skills by reading the SKILL.md files. These are not registered in the `skill` tool — read them directly with the Read tool.
 
-4. Check for submodule-specific context:
+4. Check for workerd-specific context:
    - Look for `../../.opencode/skills/*/SKILL.md` files that may reference workerd specifically
 
 ### Information boundary — CRITICAL

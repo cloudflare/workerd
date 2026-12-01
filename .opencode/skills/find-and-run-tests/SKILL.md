@@ -1,6 +1,6 @@
 ---
 name: find-and-run-tests
-description: How to find, build, and run tests in workerd. Covers wd-test, kj_test target naming, bazel query patterns, and common flags. Also covers parent project integration tests if workerd is used as a submodule. Load this skill when you need to locate or run a test and aren't sure of the exact target name or invocation.
+description: How to find, build, and run tests in workerd. Covers wd-test, kj_test target naming, bazel query patterns, and common flags. Also covers parent project integration tests if workerd is a directory of a larger project. Load this skill when you need to locate or run a test and aren't sure of the exact target name or invocation.
 ---
 
 # Finding and Running Tests
@@ -52,7 +52,7 @@ bazel test //target --test_arg='-f' --test_arg='test case name'
 
 ## Parent Project Integration Tests
 
-If workerd is used as a submodule in a parent project, that project may have its own integration test framework with different conventions. Load the `parent-project-skills` skill to discover those conventions.
+If workerd is a directory in a parent project, that project may have its own integration test framework with different conventions. Load the `parent-project-skills` skill to discover those conventions.
 
 ### General principles that apply to any integration test framework
 

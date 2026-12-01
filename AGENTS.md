@@ -7,11 +7,11 @@ Subdirectory `AGENTS.md` files provide component-specific context (key classes, 
 ## Instructions for AI Code Assistants
 
 - Suggest updates to AGENTS.md when you find new high-level information
-- You should always determine if the current repository was checked out standalone or as a submodule
-  of the larger workers project.
-- If checked out as a submodule, be aware that there is additional documentation and context in the
-  root of that repository that is not present here. Look for the `../../README.md`, `../../AGENTS.md`,
-  and other markdown files in the root of the parent repository.
+- You should always determine if workerd was checked out standalone or is a directory of the larger
+  workers project.
+- If it is a directory of the larger project, be aware that there is additional documentation and
+  context in the root of that repository that is not present here. Look for the `../../README.md`,
+  `../../AGENTS.md`, and other markdown files in the root of the parent repository.
 - Custom tools (`next-capnp-ordinal`, `compat-date-at`) are defined in `.opencode/lib/`. opencode
   loads them natively; Claude Code reaches them through the `workerd` MCP server registered in
   `.mcp.json`, which needs Node 22.18 or later on `PATH` (for TypeScript type stripping). With an

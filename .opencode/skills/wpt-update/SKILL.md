@@ -60,8 +60,8 @@ final report.
 
 ## Preflight
 
-1. Determine whether workerd is standalone or a submodule and read all
-   applicable `AGENTS.md` files.
+1. Determine whether workerd is standalone or a directory of a parent
+   repository and read all applicable `AGENTS.md` files.
 2. Inspect the worktree and preserve unrelated changes.
 3. Load `ts-style` before editing TypeScript config files.
 
@@ -127,7 +127,7 @@ For standalone workerd, run from the workerd root:
 bazel test //src/wpt/... --test_size_filters=
 ```
 
-For a submodule checkout, run from the parent repository root:
+For workerd in a parent repository, run from the parent repository root:
 
 ```bash
 bazel test @workerd//src/wpt/... --test_size_filters=
@@ -148,7 +148,7 @@ bazel test //src/wpt:<suite>@ \
   --test_output=errors
 ```
 
-For a submodule checkout:
+For workerd in a parent repository:
 
 ```bash
 bazel test @workerd//src/wpt:<suite>@ \
