@@ -1142,9 +1142,16 @@ wd_test(
 )
 
 wd_test(
-    src = "htmlrewriter-ts-global-test.wd-test",
+    src = "htmlrewriter-global-test.wd-test",
     args = ["--experimental"],
-    data = ["htmlrewriter-ts-global-test.js"],
+    data = ["htmlrewriter-global-test.js"],
+    generate_all_autogates_variant = False,
+)
+
+wd_test(
+    src = "htmlrewriter-global-ts-rewriter-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-global-test.js"],
 )
 
 wd_test(

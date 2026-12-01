@@ -31,8 +31,7 @@
 // const foo = require('./foo');
 // (globalThis as any).Foo = foo.bootstrapFoo(compatFlags);
 //
-const { ObjectDefineProperties, ObjectDefineProperty, ObjectGetPrototypeOf } =
-  primordials;
+const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
 
 // Loaded whatever the compatibility flags, as is every module that sets up a
 // cloneable class that every reader must be able to read (see
@@ -415,68 +414,23 @@ if (compatFlags['expose_serialization_test_class']) {
   });
 }
 
-// Defines `name` on `target` as an accessor that loads the value on the first
-// read and then becomes a data property holding it, unless `target` has been
-// frozen. An assignment before then makes the data property an assignment to
-// it would have, with the assigned value.
-function defineLazyGlobal(
-  target: object,
-  name: string,
-  enumerable: boolean,
-  load: () => unknown
-): void {
-  ObjectDefineProperty(target, name, {
-    __proto__: null,
-    configurable: true,
-    enumerable,
-    get(): unknown {
-      const value = load();
-      try {
-        ObjectDefineProperty(target, name, {
-          __proto__: null,
-          configurable: true,
-          enumerable,
-          writable: true,
-          value,
-        });
-      } catch {
-        // Freezing `target` made the accessor non-configurable, so it stays
-        // the accessor, and each read loads the value again from the module
-        // cache.
-      }
-      return value;
-    },
-    set(this: unknown, value: unknown): void {
-      // An assignment to a writable data property changes it on `target`,
-      // but makes an own property, enumerable, on any other receiver.
-      ObjectDefineProperty(this as object, name, {
-        __proto__: null,
-        configurable: true,
-        enumerable: this === target ? enumerable : true,
-        writable: true,
-        value,
-      });
-    },
-  });
-}
-
 // The TypeScript HTMLRewriter replaces the C++ one, which global-scope.h then
 // leaves out. Most Workers never use it, so its module is loaded on the first
 // read of the global, after user code has run: the writer methods it captures
 // from the streams globals above are captured now.
 if (autogates['ts-html-rewriter']) {
   require('htmlrewriter/writer');
-  const loadHTMLRewriter = (): unknown =>
-    require('htmlrewriter/htmlrewriter').HTMLRewriter;
+  const { defineLazyDataProperty } = utils;
+  const specifier = 'htmlrewriter/htmlrewriter';
   // Installed as the MessageChannel classes above are, matching
   // JSG_NESTED_TYPE.
-  defineLazyGlobal(
-    ObjectGetPrototypeOf(globalThis),
+  defineLazyDataProperty(
+    ObjectGetPrototypeOf(globalThis) as object,
     'HTMLRewriter',
-    true,
-    loadHTMLRewriter
+    specifier,
+    true
   );
   if (compatFlags['spec_compliant_property_attributes']) {
-    defineLazyGlobal(globalThis, 'HTMLRewriter', false, loadHTMLRewriter);
+    defineLazyDataProperty(globalThis, 'HTMLRewriter', specifier, false);
   }
 }

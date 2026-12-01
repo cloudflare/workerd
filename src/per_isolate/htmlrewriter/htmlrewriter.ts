@@ -32,9 +32,6 @@
 //   a JSG resource type's (runtime-class.ts), so util.inspect() shows the
 //   tokens' accessors rather than their values
 //   (api/tests/htmlrewriter-inspect-test.js).
-// - This module is loaded on the first read of the HTMLRewriter global,
-//   which until then, or until it is assigned, is an accessor rather than
-//   the data property JSG makes for a nested type (see main.ts).
 // - A token is usable only on the thread whose request ran its handler.
 //   An async handler's continuation that runs on another thread, which
 //   takes a promise resolved from another request there in a Worker

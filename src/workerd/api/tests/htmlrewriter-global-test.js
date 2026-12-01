@@ -2,8 +2,9 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// The HTMLRewriter global of the TypeScript HTMLRewriter, whose module is loaded on the first
-// read of the global. Each service is its own isolate, so each test sees the global unread.
+// The HTMLRewriter global, under the C++ and the TypeScript HTMLRewriter. It is an ordinary data
+// property under both, though the TypeScript one's module is loaded on its first read. Each
+// service is its own isolate, so each test sees the global unread.
 
 import { strictEqual, deepStrictEqual } from 'node:assert';
 import { env } from 'cloudflare:workers';
@@ -25,15 +26,29 @@ function attributes(descriptor) {
   };
 }
 
-export const loadsOnFirstRead = {
+const dataProperty = {
+  hasGetter: false,
+  writable: true,
+  enumerable,
+  configurable: true,
+};
+
+async function rewrite() {
+  return new HTMLRewriter()
+    .on('p', {
+      element(el) {
+        el.setAttribute('a', 'b');
+      },
+    })
+    .transform(new Response('<p>x</p>'))
+    .text();
+}
+
+export const read = {
   async test() {
     if (env.TEST !== 'read') return;
-    deepStrictEqual(
-      attributes(Object.getOwnPropertyDescriptor(holder, 'HTMLRewriter')),
-      { hasGetter: true, writable: undefined, enumerable, configurable: true }
-    );
-
-    // The rewriter's captures of the streams' methods were taken before user code ran.
+    // The TypeScript one captures the streams' methods before user code runs, though its module
+    // is loaded on this first read.
     const writerPrototype = WritableStreamDefaultWriter.prototype;
     const { write, close } = writerPrototype;
     writerPrototype.write = writerPrototype.close = () => {
@@ -41,14 +56,7 @@ export const loadsOnFirstRead = {
     };
     let out;
     try {
-      out = await new HTMLRewriter()
-        .on('p', {
-          element(el) {
-            el.setAttribute('a', 'b');
-          },
-        })
-        .transform(new Response('<p>x</p>'))
-        .text();
+      out = await rewrite();
     } finally {
       writerPrototype.write = write;
       writerPrototype.close = close;
@@ -56,13 +64,19 @@ export const loadsOnFirstRead = {
     strictEqual(out, '<p a="b">x</p>');
 
     const descriptor = Object.getOwnPropertyDescriptor(holder, 'HTMLRewriter');
-    deepStrictEqual(attributes(descriptor), {
-      hasGetter: false,
-      writable: true,
-      enumerable,
-      configurable: true,
-    });
+    deepStrictEqual(attributes(descriptor), dataProperty);
     strictEqual(descriptor.value, HTMLRewriter);
+    strictEqual(HTMLRewriter.name, 'HTMLRewriter');
+  },
+};
+
+export const describedBeforeFirstRead = {
+  test() {
+    if (env.TEST !== 'describe') return;
+    deepStrictEqual(
+      attributes(Object.getOwnPropertyDescriptor(holder, 'HTMLRewriter')),
+      dataProperty
+    );
     strictEqual(HTMLRewriter.name, 'HTMLRewriter');
   },
 };
@@ -74,16 +88,9 @@ export const assignmentBeforeFirstRead = {
     strictEqual(HTMLRewriter, 1);
     deepStrictEqual(
       attributes(Object.getOwnPropertyDescriptor(globalThis, 'HTMLRewriter')),
-      // An assignment through the prototype makes an own property, enumerable, as it would for
-      // the data property of a nested type.
-      { hasGetter: false, writable: true, enumerable, configurable: true }
+      // An assignment through the prototype makes an own property, enumerable.
+      dataProperty
     );
-    if (holder === prototype) {
-      strictEqual(
-        typeof Object.getOwnPropertyDescriptor(prototype, 'HTMLRewriter').get,
-        'function'
-      );
-    }
   },
 };
 
@@ -92,22 +99,12 @@ export const readAfterFreezingTheGlobal = {
     if (env.TEST !== 'frozen') return;
     Object.freeze(prototype);
     Object.freeze(globalThis);
-    // The accessor can no longer become a data property, so it stays an accessor and each read
-    // gets the same class.
     strictEqual(HTMLRewriter, HTMLRewriter);
     strictEqual(HTMLRewriter.name, 'HTMLRewriter');
-    strictEqual(
-      typeof Object.getOwnPropertyDescriptor(holder, 'HTMLRewriter').get,
-      'function'
+    deepStrictEqual(
+      attributes(Object.getOwnPropertyDescriptor(holder, 'HTMLRewriter')),
+      { ...dataProperty, writable: false, configurable: false }
     );
-    const out = await new HTMLRewriter()
-      .on('p', {
-        element(el) {
-          el.setAttribute('a', 'b');
-        },
-      })
-      .transform(new Response('<p>x</p>'))
-      .text();
-    strictEqual(out, '<p a="b">x</p>');
+    strictEqual(await rewrite(), '<p a="b">x</p>');
   },
 };

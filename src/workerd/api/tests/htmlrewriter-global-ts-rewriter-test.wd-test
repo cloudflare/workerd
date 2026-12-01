@@ -1,0 +1,45 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# htmlrewriter-global-test.js under the TypeScript HTMLRewriter (TS_HTML_REWRITER autogate), under
+# each streams implementation.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "htmlrewriter-global-read",
+      worker = (
+        modules = [(name = "worker", esModule = embed "htmlrewriter-global-test.js")],
+        compatibilityFlags = ["nodejs_compat", "experimental"],
+        bindings = [(name = "TEST", text = "read")],
+      )
+    ),
+    ( name = "htmlrewriter-global-read-ts-streams",
+      worker = (
+        modules = [(name = "worker", esModule = embed "htmlrewriter-global-test.js")],
+        compatibilityFlags = ["nodejs_compat", "experimental", "typescript_implemented_streams"],
+        bindings = [(name = "TEST", text = "read")],
+      )
+    ),
+    ( name = "htmlrewriter-global-assign",
+      worker = (
+        modules = [(name = "worker", esModule = embed "htmlrewriter-global-test.js")],
+        compatibilityFlags = ["nodejs_compat", "experimental"],
+        bindings = [(name = "TEST", text = "assign")],
+      )
+    ),
+    ( name = "htmlrewriter-global-describe",
+      worker = (
+        modules = [(name = "worker", esModule = embed "htmlrewriter-global-test.js")],
+        compatibilityFlags = ["nodejs_compat", "experimental"],
+        bindings = [(name = "TEST", text = "describe")],
+      )
+    ),
+    ( name = "htmlrewriter-global-frozen",
+      worker = (
+        modules = [(name = "worker", esModule = embed "htmlrewriter-global-test.js")],
+        compatibilityFlags = ["nodejs_compat", "experimental"],
+        bindings = [(name = "TEST", text = "frozen")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-html-rewriter"],
+);
