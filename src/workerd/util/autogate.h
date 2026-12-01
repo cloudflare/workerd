@@ -234,6 +234,9 @@ class Autogate {
   // process before any threads are created.
   static void initAutogate(capnp::List<capnp::Text>::Reader autogates,
       IgnoreAllAutogatesEnv ignoreEnv = IgnoreAllAutogatesEnv::NO);
+  // Same, for gates named outside a capnp message; each name is `workerd-autogate-<name>`.
+  static void initAutogate(kj::ArrayPtr<const kj::StringPtr> autogates,
+      IgnoreAllAutogatesEnv ignoreEnv = IgnoreAllAutogatesEnv::NO);
 
   // Convenience method for bin-tests to invoke initAutogate() with an appropriate config.
   // Prefer the AutogateKey overload in hand-written tests for compile-time safety.
@@ -255,7 +258,7 @@ class Autogate {
   bool gates[autogateToIndex(AutogateKey::NumOfKeys)] = {};
 
   Autogate() = default;
-  Autogate(capnp::List<capnp::Text>::Reader autogates);
+  Autogate(kj::ArrayPtr<const kj::StringPtr> autogates);
 };
 
 // Retrieves the name of the gate.

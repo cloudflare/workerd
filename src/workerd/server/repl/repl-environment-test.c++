@@ -25,7 +25,7 @@ namespace {
 jsg::V8System v8System;
 
 const bool autogatesInitialized = ([]() {
-  util::Autogate::initAutogate({});
+  util::Autogate::initAutogate(kj::ArrayPtr<const kj::StringPtr>());
   return true;
 })();
 

@@ -57,6 +57,10 @@ bool isAutogate(kj::StringPtr name) {
 
 // Sets the process's autogates to `names`, each a gate's kebab-case name. Throws if one names no
 // gate, which a config's `autogates` would ignore.
+//
+// TODO(cleanup): The REPL still sets up the process itself. When it moves onto ProcessState
+// (factory/per-process.h), keep the check and the prefixing here as option mapping and let
+// ProcessState set the gates, so there is one copy of the process's setup.
 void initAutogates(kj::ArrayPtr<const kj::String> names) {
   capnp::MallocMessageBuilder message;
   auto gates = message.getOrphanage().newOrphan<capnp::List<capnp::Text>>(names.size());

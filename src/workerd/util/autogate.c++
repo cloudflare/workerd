@@ -8,7 +8,6 @@
 
 #include <stdlib.h>
 
-#include <capnp/message.h>
 #include <kj/common.h>
 #include <kj/debug.h>
 
@@ -72,7 +71,7 @@ kj::StringPtr KJ_STRINGIFY(AutogateKey key) {
   }
 }
 
-Autogate::Autogate(capnp::List<capnp::Text>::Reader autogates) {
+Autogate::Autogate(kj::ArrayPtr<const kj::StringPtr> autogates) {
   // gates array is zero-initialized by default.
   for (const auto& name: autogates) {
     if (!name.startsWith(WORKERD_PREFIX)) {
@@ -102,6 +101,12 @@ bool Autogate::isEnabled(AutogateKey key) {
 
 void Autogate::initAutogate(
     capnp::List<capnp::Text>::Reader gates, IgnoreAllAutogatesEnv ignoreEnv) {
+  auto names = KJ_MAP(name, gates) -> kj::StringPtr { return name; };
+  initAutogate(names.asPtr(), ignoreEnv);
+}
+
+void Autogate::initAutogate(
+    kj::ArrayPtr<const kj::StringPtr> gates, IgnoreAllAutogatesEnv ignoreEnv) {
   // If the WORKERD_ALL_AUTOGATES env var is set, enable all gates regardless of what
   // was passed in. This ensures the @all-autogates test variant works even when
   // initAutogate({}) is called early (e.g. by TestFixture), which would otherwise
@@ -139,15 +144,9 @@ void Autogate::initAutogateNamesForTest(
 
 void Autogate::initAutogateNamesForTest(
     kj::ArrayPtr<const kj::StringPtr> gateNames, IgnoreAllAutogatesEnv ignoreEnv) {
-  capnp::MallocMessageBuilder message;
-  auto orphanage = message.getOrphanage();
-  auto gatesOrphan = orphanage.newOrphan<capnp::List<capnp::Text>>(gateNames.size());
-  auto gates = gatesOrphan.get();
-  size_t count = 0;
-  for (auto name: gateNames) {
-    gates.set(count++, kj::str(WORKERD_PREFIX, name));
-  }
-  Autogate::initAutogate(gates.asReader(), ignoreEnv);
+  auto gates = KJ_MAP(name, gateNames) { return kj::str(WORKERD_PREFIX, name); };
+  auto names = KJ_MAP(gate, gates) -> kj::StringPtr { return gate; };
+  Autogate::initAutogate(names.asPtr(), ignoreEnv);
 }
 
 void Autogate::initAutogateForTest(std::initializer_list<AutogateKey> keys) {
