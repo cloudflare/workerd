@@ -1735,7 +1735,12 @@ test('cluster: the key and bucket can come from the environment', async () => {
 function sharedLibraryPath(binary) {
   if (process.platform !== 'linux') return {};
   const libraries = execFileSync('ldd', [binary], { encoding: 'utf8' });
-  const dirs = [...libraries.matchAll(/=> (\/\S+)/g)].map((m) => dirname(m[1]));
+  // The loader searches the system directories anyway, and listing one here
+  // would let its files shadow the build's own, such as a libc++.so that is a
+  // linker script.
+  const dirs = [...libraries.matchAll(/=> (\/\S+)/g)]
+    .map((m) => dirname(m[1]))
+    .filter((dir) => !/^\/(usr\/)?lib(32|64)?(\/|$)/.test(dir));
   return { LD_LIBRARY_PATH: [...new Set(dirs)].join(':') };
 }
 
