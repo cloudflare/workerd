@@ -578,6 +578,10 @@ class Deserializer final: v8::ValueDeserializer::Delegate {
 // v8::ValueDeserializer with a delegate of their own but write workerd API objects in the same
 // format as Serializer and Deserializer. Each returns an empty result, leaving the exception
 // pending, if what it runs throws.
+//
+// The wrapper of a workerd API object has no internal fields, which is what V8 takes for a host
+// object by default, so the delegate of such a serializer has to say that it is one:
+// HasCustomHostObject() returns true and IsHostObject() checks Wrappable::tryGetWrapperTag().
 
 // Writes `object` as Serializer's WriteHostObject() writes an object that is neither a native
 // error, other than V8's DOMException, nor an instance of a class implemented in JavaScript, which

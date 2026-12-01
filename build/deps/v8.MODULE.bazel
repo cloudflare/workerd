@@ -82,6 +82,7 @@ PATCHES = [
     "2026-11-18-Skip-the-copy-of-zero-bytes-in-SnapshotByteSource-CopyRaw.patch",
     "2026-11-23-Implement-DOMException-and-QuotaExceededError.patch",
     "2026-11-25-Modify-where-to-look-for-BoringSSL.patch",
+    "2026-11-30-snapshot-Don-t-defer-API-wrapper-objects.patch",
 ]
 
 http_archive(

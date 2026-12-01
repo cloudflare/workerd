@@ -571,7 +571,6 @@ IsolateBase::IsolateBase(V8System& system,
       // Create opaqueTemplate
       auto opaqueTemplate = v8::FunctionTemplate::New(ptr, &throwIllegalConstructor);
       opaqueTemplate->ReadOnlyPrototype();
-      opaqueTemplate->InstanceTemplate()->SetInternalFieldCount(Wrappable::INTERNAL_FIELD_COUNT);
       // Opaque wrappers flow through v8::Promise::Resolver::Resolve(), whose thenable check does
       // Get(value, "then"). This shadowing property ends that lookup before Object.prototype, so
       // application code can't intercept it. It lives on the prototype rather than the instance
@@ -587,14 +586,11 @@ IsolateBase::IsolateBase(V8System& system,
   });
 }
 
-void IsolateBase::setSnapshotDefaultContext(v8::Local<v8::Context> defaultContext,
-    uint32_t* badTagFieldsCount,
-    WrappablesSerializeMetadata* wrappablesMetadata) {
+void IsolateBase::setSnapshotDefaultContext(
+    v8::Local<v8::Context> defaultContext, WrappablesSerializeMetadata* wrappablesMetadata) {
   KJ_REQUIRE(isPreparingSnapshot());
-  *badTagFieldsCount = 0;
   KJ_ASSERT_NONNULL(snapshotCreator)
-      ->SetDefaultContext(defaultContext,
-          v8::SerializeInternalFieldsCallback(&serializeInternalFields, badTagFieldsCount),
+      ->SetDefaultContext(defaultContext, v8::SerializeInternalFieldsCallback(),
           v8::SerializeContextDataCallback(),
           v8::SerializeAPIWrapperCallback(&serializeApiWrapperCallback, wrappablesMetadata));
 }
@@ -680,7 +676,6 @@ void IsolateBase::settleFinalizationRegistriesForSnapshot(Lock& js) {
 
 void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandle,
     kj::Vector<v8::Global<v8::FunctionTemplate>> extraTemplateHandles,
-    const uint32_t* badTagFieldsCount,
     WrappablesSerializeMetadata* wrappablesMetadata,
     kj::Vector<SnapshotArtifact::ListenerRecord> listenerRecords) {
   KJ_REQUIRE(isPreparingSnapshot());
@@ -787,11 +782,6 @@ void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandl
 
   artifact.blob =
       getSnapshotCreator()->CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kClear);
-
-  KJ_REQUIRE(*badTagFieldsCount == 0,
-      "PREPARE_SNAPSHOT: aligned-pointer internal fields reachable from the context are not "
-      "workerd wrapper markers",
-      *badTagFieldsCount);
 
   wrappablesMetadata->checkCallbackFindings();
   wrappablesMetadata->dropUnreachableWrappables(artifact);
