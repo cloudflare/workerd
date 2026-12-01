@@ -6,12 +6,10 @@
 //! calls one JavaScript function, the dispatcher, for every handler it runs.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
-use std::sync::Weak;
 
 use jsg::ToJsTypedArray;
 use jsg::v8;
@@ -151,22 +149,9 @@ impl OutputBuffer {
     }
 }
 
-thread_local! {
-    /// The rewriter whose lol-html code runs on this thread: the one a [`Replacer`] belongs to,
-    /// which the token handles that create replacers don't hold. Fibers interleave, and a
-    /// handler can run another rewriter, so a rewriter sets it whenever lol-html's code resumes:
-    /// when a call starts, and when a dispatch returns.
-    static RUNNING: RefCell<Weak<Shared>> = const { RefCell::new(Weak::new()) };
-}
-
 impl Shared {
     pub(crate) fn take_output(&self) -> Vec<u8> {
         lock_mutex(&self.output).take()
-    }
-
-    /// Makes this the rewriter whose lol-html code runs on this thread.
-    pub(crate) fn resume(self: &Arc<Self>) {
-        RUNNING.with(|running| *running.borrow_mut() = Arc::downgrade(self));
     }
 
     /// Runs a handler through the dispatcher of the running call.
@@ -178,7 +163,6 @@ impl Shared {
     ) -> HandlerResult {
         let call = Call { kind, id, token };
         let result = self.dispatcher.with(|dispatcher| dispatcher.dispatch(call));
-        self.resume();
         match result {
             Some(Ok(())) => Ok(()),
             // lol-html runs handlers only within a call's fiber, which lends a dispatcher.
@@ -188,22 +172,23 @@ impl Shared {
 }
 
 /// Streaming content that a token's `*Stream(id, html)` method inserted: lol-html calls it when it
-/// writes the content, and it dispatches a [`HandlerKind::Stream`] to the running rewriter.
+/// writes the content, and it dispatches a [`HandlerKind::Stream`] to the call of its rewriter
+/// that is running. It holds what the rewriter shares, which doesn't own the rewriter, so it
+/// makes no cycle.
 ///
 /// lol-html drops content it never writes, as when a later handler removes the element, without
 /// a dispatch, so the dispatcher's caller keeps its streams until the rewriter ends.
 pub struct Replacer {
+    pub shared: Arc<Shared>,
     pub id: u32,
     pub content_type: ContentType,
 }
 
 impl StreamingHandler for Replacer {
     fn write_all(self: Box<Self>, sink: &mut StreamingHandlerSink<'_>) -> HandlerResult {
-        // lol-html writes streaming content only within the call of the rewriter it belongs to.
-        let shared = RUNNING
-            .with(|running| running.borrow().upgrade())
-            .ok_or_else(|| Box::new(Stopped))?;
-        shared.dispatch(
+        // lol-html writes streaming content only within a call of the rewriter it belongs to,
+        // which lends the dispatcher that dispatch() reaches.
+        self.shared.dispatch(
             HandlerKind::Stream,
             self.id,
             Token::Sink(sink, self.content_type),

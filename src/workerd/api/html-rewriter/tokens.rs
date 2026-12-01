@@ -43,9 +43,10 @@ const fn content_type(html: bool) -> ContentType {
     }
 }
 
-/// The streaming content numbered `id`, as HTML or as text.
-fn replacer(id: u32, html: bool) -> Box<dyn StreamingHandler + Send> {
+/// The streaming content numbered `id` of the rewriter `shared` is of, as HTML or as text.
+fn replacer(shared: &Arc<Shared>, id: u32, html: bool) -> Box<dyn StreamingHandler + Send> {
     Box::new(Replacer {
+        shared: Arc::clone(shared),
         id,
         content_type: content_type(html),
     })
@@ -100,8 +101,22 @@ pub fn handle<'s>(
             },
         )
         .to_js(lock),
-        Slot::EndTag(slot) => jsg::Rc::new(lock, EndTagHandle { slot }).to_js(lock),
-        Slot::Text(slot) => jsg::Rc::new(lock, TextHandle { slot }).to_js(lock),
+        Slot::EndTag(slot) => jsg::Rc::new(
+            lock,
+            EndTagHandle {
+                slot,
+                shared: Arc::clone(shared),
+            },
+        )
+        .to_js(lock),
+        Slot::Text(slot) => jsg::Rc::new(
+            lock,
+            TextHandle {
+                slot,
+                shared: Arc::clone(shared),
+            },
+        )
+        .to_js(lock),
         Slot::Comment(slot) => jsg::Rc::new(lock, CommentHandle { slot }).to_js(lock),
         Slot::Doctype(slot) => jsg::Rc::new(lock, DoctypeHandle { slot }).to_js(lock),
         Slot::DocumentEnd(slot) => jsg::Rc::new(lock, DocumentEndHandle { slot }).to_js(lock),
@@ -133,7 +148,8 @@ macro_rules! token_handle {
 #[jsg_resource(custom_trace)]
 pub struct ElementHandle {
     slot: TokenSlot<Element<'static, 'static>>,
-    /// For the end tag handlers that `onEndTag()` registers.
+    /// For the end tag handlers that `onEndTag()` registers, and the streaming content its
+    /// `*Stream()` methods insert.
     shared: Arc<Shared>,
 }
 
@@ -245,32 +261,32 @@ impl ElementHandle {
     /// [`HandlerKind::Stream`].
     #[jsg_method]
     pub fn before_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|element| element.streaming_before(replacer(id, html)))
+        self.token(|element| element.streaming_before(replacer(&self.shared, id, html)))
     }
 
     #[jsg_method]
     pub fn after_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|element| element.streaming_after(replacer(id, html)))
+        self.token(|element| element.streaming_after(replacer(&self.shared, id, html)))
     }
 
     #[jsg_method]
     pub fn prepend_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|element| element.streaming_prepend(replacer(id, html)))
+        self.token(|element| element.streaming_prepend(replacer(&self.shared, id, html)))
     }
 
     #[jsg_method]
     pub fn append_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|element| element.streaming_append(replacer(id, html)))
+        self.token(|element| element.streaming_append(replacer(&self.shared, id, html)))
     }
 
     #[jsg_method]
     pub fn replace_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|element| element.streaming_replace(replacer(id, html)))
+        self.token(|element| element.streaming_replace(replacer(&self.shared, id, html)))
     }
 
     #[jsg_method]
     pub fn set_inner_content_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|element| element.streaming_set_inner_content(replacer(id, html)))
+        self.token(|element| element.streaming_set_inner_content(replacer(&self.shared, id, html)))
     }
 
     /// Replaces the element's end tag handler with the one numbered `id`, which the rewriter
@@ -295,6 +311,8 @@ impl ElementHandle {
 #[jsg_resource(custom_trace)]
 pub struct EndTagHandle {
     slot: TokenSlot<EndTag<'static>>,
+    /// For the streaming content its `*Stream()` methods insert.
+    shared: Arc<Shared>,
 }
 
 token_handle!(EndTagHandle, EndTag<'static>);
@@ -328,12 +346,12 @@ impl EndTagHandle {
 
     #[jsg_method]
     pub fn before_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|end_tag| end_tag.streaming_before(replacer(id, html)))
+        self.token(|end_tag| end_tag.streaming_before(replacer(&self.shared, id, html)))
     }
 
     #[jsg_method]
     pub fn after_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|end_tag| end_tag.streaming_after(replacer(id, html)))
+        self.token(|end_tag| end_tag.streaming_after(replacer(&self.shared, id, html)))
     }
 }
 
@@ -341,6 +359,8 @@ impl EndTagHandle {
 #[jsg_resource(custom_trace)]
 pub struct TextHandle {
     slot: TokenSlot<TextChunk<'static>>,
+    /// For the streaming content its `*Stream()` methods insert.
+    shared: Arc<Shared>,
 }
 
 token_handle!(TextHandle, TextChunk<'static>);
@@ -384,17 +404,17 @@ impl TextHandle {
 
     #[jsg_method]
     pub fn before_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|text| text.streaming_before(replacer(id, html)))
+        self.token(|text| text.streaming_before(replacer(&self.shared, id, html)))
     }
 
     #[jsg_method]
     pub fn after_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|text| text.streaming_after(replacer(id, html)))
+        self.token(|text| text.streaming_after(replacer(&self.shared, id, html)))
     }
 
     #[jsg_method]
     pub fn replace_stream(&self, id: u32, html: bool) -> jsg::Result<()> {
-        self.token(|text| text.streaming_replace(replacer(id, html)))
+        self.token(|text| text.streaming_replace(replacer(&self.shared, id, html)))
     }
 }
 
