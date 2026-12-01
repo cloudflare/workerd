@@ -36,9 +36,11 @@ async function rewriteWithStaleToken(give, make) {
     .on('i', {
       async element() {
         result = giveStale(kept, give, make);
-        // A WeakRef keeps its target until the end of the task that made it.
-        await scheduler.wait(1);
-        gc();
+        // Run the GC after the creating task ends so the WeakRef no longer keeps its
+        // target alive. A synchronous GC can find stale native stack pointers to the stream.
+        const collected = gc({ type: 'major', execution: 'async' });
+        await scheduler.wait(0);
+        await collected;
         // The rewrite is still running, so what it keeps is still alive.
         result.collected = result.ref.deref() === undefined;
       },
