@@ -1,5 +1,79 @@
 # Development
 
+## Building workerd
+
+In theory, `workerd` works on any POSIX system supported by V8, and on Windows.
+In practice, it is tested on Linux (`x86_64` and `arm64`), macOS (`x86_64` and
+`arm64`), and Windows (`x86_64`).
+
+To build `workerd`, you need:
+
+- **Bazel** — [Bazelisk](https://github.com/bazelbuild/bazelisk) (recommended)
+  automatically downloads and uses the right version of Bazel.
+- **Linux:** Nothing else. The build downloads its own LLVM toolchain (`clang`,
+  `lld`, and `libc++`) and a Debian sysroot (see
+  [`build/deps/llvm.MODULE.bazel`](../build/deps/llvm.MODULE.bazel)), and uses
+  no compiler or libraries from the host.
+- **macOS:** Xcode 26.6 (available on macOS 26 and higher). Building with only
+  the Xcode Command Line Tools is not tested, though it should work.
+- **Windows:**
+  - Install
+    [App Installer](https://learn.microsoft.com/en-us/windows/package-manager/winget/#install-winget)
+    from the Microsoft Store for the `winget` package manager, then run
+    [`tools/windows/install-deps.bat`](../tools/windows/install-deps.bat) from
+    an administrator prompt to install Bazelisk, LLVM, and other dependencies.
+  - Add `startup --output_user_root=C:/tmp` to the `.bazelrc` file in your user
+    directory.
+  - When developing at the command line, run
+    [`tools/windows/bazel-env.bat`](../tools/windows/bazel-env.bat) in your
+    shell first to select tools and Windows SDK versions before running `bazel`.
+
+Build `workerd`:
+
+```sh
+bazel build //src/workerd/server:workerd
+```
+
+Pass `--config=release` to compile in release mode:
+
+```sh
+bazel build //src/workerd/server:workerd --config=release
+```
+
+If you have recent `clang` packages installed, you can build a faster release
+version with ThinLTO:
+
+```sh
+bazel build --config=thin-lto //src/workerd/server:workerd
+```
+
+You can also build from Visual Studio Code using [docs/vscode.md](vscode.md).
+The compiled binary is written to `bazel-bin/src/workerd/server/workerd`.
+
+If you run a Bazel build before installing dependencies (such as Xcode) and
+install them afterward, resync locally cached toolchains:
+
+```sh
+bazel fetch --configure --force
+```
+
+If errors persist, clean Bazel's cache and retry:
+
+```sh
+bazel clean --expunge
+```
+
+### Local Worker development with Wrangler
+
+You can use [Wrangler](https://developers.cloudflare.com/workers/wrangler/)
+(v3.0 or greater) to develop Cloudflare Workers locally against a build of
+`workerd`:
+
+```sh
+export MINIFLARE_WORKERD_PATH="<WORKERD_REPO_DIR>/bazel-bin/src/workerd/server/workerd"
+wrangler dev
+```
+
 ## Clangd
 
 To get language support in VSCode and other IDEs we recommend using `clangd`-based language server.
@@ -24,9 +98,8 @@ just compile-commands
 
 ## Dependencies
 
-In order to install dependencies, please run the following command. Also refer to Building workerd in README.md for the list of required dependencies by platform.
-
-- For Ubuntu:
+See [Building workerd](#building-workerd) above for build prerequisites by
+platform. On Ubuntu, you can also install optional development tools with:
 
 ```sh
 just prepare-ubuntu

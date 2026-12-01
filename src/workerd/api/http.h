@@ -821,8 +821,8 @@ class Request final: public Body {
  public:
   enum class Redirect {
     FOLLOW,
-    MANUAL
-    // Note: error mode doesn't make sense for us.
+    MANUAL,
+    ERROR,
   };
   static kj::Maybe<Redirect> tryParseRedirect(kj::StringPtr redirect);
 

@@ -46,8 +46,9 @@ macro_rules! cluster_options {
 Cluster (experimental):
       --cluster-addr <addr>          Cluster address, joining if config has none
       --cluster-advertise <addr>     Address peers reach this instance at
-  s3:// buckets read AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID and the other
-  AWS_* variables; gs:// buckets, GOOGLE_APPLICATION_CREDENTIALS.
+  s3:// buckets read AWS_ENDPOINT_URL, AWS_REGION, AWS_ACCESS_KEY_ID,
+  AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and AWS_CREDENTIALS_FILE;
+  gs:// buckets read GOOGLE_APPLICATION_CREDENTIALS.
   WORKERD_CLUSTER_KEY, or the file that WORKERD_CLUSTER_KEY_FILE names,
   overrides the config's cluster key, WORKERD_CLUSTER_BUCKET its bucket.
   On SIGTERM, after any shutdown delay, an instance hands its objects to
@@ -134,6 +135,31 @@ Python:
     };
 }
 
+macro_rules! wrangler_options {
+    () => {
+        "\
+Wrangler configs:
+  <config> may be a wrangler.json, a wrangler.jsonc, or a directory with
+  one. main is bundled with esbuild (WORKERD_ESBUILD, node_modules or
+  PATH) unless no_bundle is set; with assets, main may be omitted to
+  serve files only. State lives in .wrangler/state/workerd/ or --data-dir.
+  With --experimental:
+  - kv_namespaces and d1_databases each run in one Durable Object;
+    kv_namespaces and queues cannot join a cluster yet.
+  - r2_buckets store each object in the store; give a cluster's bucket a
+    lifecycle rule that aborts incomplete multipart uploads.
+  - caches store entries on disk; without --experimental they throw.
+  - secrets_store_secrets read WORKERD_SECRET_<NAME> at startup (upper-
+    cased, non-alphanumerics as _, e.g. api-key -> WORKERD_SECRET_API_KEY)
+    and never write values to disk; Workers can only call get().
+  - ratelimits count in memory per instance and reset on restart.
+  - secrets_store_secrets and ratelimits use JS RPC and need
+    compatibility_date >= 2024-04-03 (or the rpc flag); secrets before
+    2024-03-26 also need fetcher_no_get_put_delete.
+"
+    };
+}
+
 macro_rules! capnp_options {
     () => {
         "\
@@ -161,8 +187,8 @@ pub const SHARED_NOTE: &str = shared_note!();
 pub const MAIN: &str = "\
 workerd runs Cloudflare Workers on your own machines: JavaScript,
 TypeScript, Wasm and Python, from a wrangler.json, on one machine or many.
-Durable Objects, KV, Queues, Cron Triggers, Workflows, D1 and static
-assets are built in.
+Durable Objects, KV, Queues, D1, R2, Workflows, Cron Triggers, static
+assets, Cache API, Secrets Store and rate limits are built in.
 
 Usage:
   workerd serve <config>             Serve the Worker
@@ -189,11 +215,12 @@ Config:
   directory, which uses its wrangler.json, else wrangler.jsonc. Fields:
     $schema, name, main, compatibility_date, compatibility_flags, vars,
     durable_objects, exports, migrations, no_bundle
-    with --experimental: kv_namespaces, queues, triggers, workflows,
-    d1_databases, assets
-  Other fields are errors. esbuild (node_modules or PATH) bundles main
+    with --experimental: kv_namespaces, r2_buckets, triggers, queues,
+    workflows, d1_databases, secrets_store_secrets, ratelimits, assets
+  Other fields are errors. Under --experimental, caches also work on
+  disk. esbuild (WORKERD_ESBUILD, node_modules or PATH) bundles main
   unless no_bundle is set. State: .wrangler/state/workerd/, or
-  --data-dir. A .capnp config also works.
+  --data-dir. A .capnp config also works. Details: workerd serve -h.
 
 Options:
   -s, --socket-addr <name>=<addr>    Serve on addr, as in -s http=*:8080
@@ -232,6 +259,8 @@ Usage:
     trace_options!(),
     "\n",
     python_options!(),
+    "\n",
+    wrangler_options!(),
     "\n",
     capnp_options!(),
     "\n",
