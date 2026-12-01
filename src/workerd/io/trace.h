@@ -37,7 +37,7 @@ class Trace;
 namespace tracing {
 WD_STRONG_BOOL(LogTruncated);
 
-using SpanStatusCode = rpc::SpanStatusCode;
+using rpc::SpanStatusCode;
 
 struct SpanStatus {
   explicit SpanStatus(SpanStatusCode code, kj::Maybe<kj::ConstString> message = kj::none)

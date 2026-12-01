@@ -1,5 +1,4 @@
 #pragma once
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -22,10 +21,6 @@
 
 #if __cplusplus >= 201703L
 #include <string_view>
-#endif
-
-#if __cplusplus >= 202002L
-#include <ranges>
 #endif
 
 #ifndef __WORKERD_CXX__
@@ -371,11 +366,6 @@ class Slice<T>::iterator final {
   std::size_t stride;
 };
 
-#if __cplusplus >= 202002L
-static_assert(std::ranges::contiguous_range<rust::Slice<const uint8_t>>);
-static_assert(std::contiguous_iterator<rust::Slice<const uint8_t>::iterator>);
-#endif
-
 #endif  // CXXBRIDGE1_RUST_SLICE
 
 #ifndef CXXBRIDGE1_RUST_BOX
@@ -567,7 +557,7 @@ using u8 = std::uint8_t;
 using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
-using usize = std::size_t;  // see static asserts in cxx.cc
+using usize = std::size_t;  // see static asserts in cxx.c++
 using i8 = std::int8_t;
 using i16 = std::int16_t;
 using i32 = std::int32_t;
@@ -932,13 +922,17 @@ Box<T>::Box(uninit) noexcept {}
 template <typename T>
 Vec<T>::Vec(std::initializer_list<T> init): Vec{} {
   this->reserve_total(init.size());
-  std::move(init.begin(), init.end(), std::back_inserter(*this));
+  for (const T &value: init) {
+    this->push_back(value);
+  }
 }
 
 template <typename T>
 Vec<T>::Vec(const Vec &other): Vec() {
   this->reserve_total(other.size());
-  std::copy(other.begin(), other.end(), std::back_inserter(*this));
+  for (const T &value: other) {
+    this->push_back(value);
+  }
 }
 
 template <typename T>

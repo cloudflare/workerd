@@ -37,7 +37,7 @@ class V8System;
 
 // The bridge names kj's handler as kj-hyper's bridge does (kj-hyper/kj-hyper.h).
 namespace workerd::rust::kj_hyper {
-using WebSocketErrorHandler = kj::WebSocketErrorHandler;
+using kj::WebSocketErrorHandler;
 }
 
 namespace workerd::server {

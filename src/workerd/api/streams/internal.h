@@ -466,6 +466,7 @@ class WritableStreamInternalController: public WritableStreamController {
     kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
     kj::Maybe<jsg::JsRef<jsg::JsValue>> capturedSourceError;
 
+    // NOLINTNEXTLINE(edgeworker-multiple-bool-args)
     Pipe(WritableStreamInternalController& parent,
         jsg::Ref<ReadableStream> readable,
         kj::Ptr<ReadableStreamController::PipeController> source,

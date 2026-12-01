@@ -18,7 +18,7 @@ load("//:build/wd_test.bzl", "wd_test")
 scaling_suite_srcs = glob(["*.js"]) + ["scaling-modules.capnp"]
 
 wd_test(
-    timeout = "eternal",
+    size = "enormous",
     src = "scaling-cpp.wd-test",
     data = scaling_suite_srcs,
     generate_gc_stress_variant = False,
@@ -30,7 +30,7 @@ wd_test(
 )
 
 wd_test(
-    timeout = "eternal",
+    size = "enormous",
     src = "scaling-ts.wd-test",
     args = ["--experimental"],
     data = scaling_suite_srcs,

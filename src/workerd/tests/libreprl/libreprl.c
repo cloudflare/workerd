@@ -177,6 +177,8 @@ struct reprl_context {
     char* last_error;
 };
 
+// C has no parameter packs, so a printf-style function is the idiomatic choice here.
+// NOLINTNEXTLINE(modernize-avoid-variadic-functions)
 static int reprl_error(struct reprl_context* ctx, const char *format, ...)
 {
     va_list args;
@@ -185,6 +187,7 @@ static int reprl_error(struct reprl_context* ctx, const char *format, ...)
     if (vasprintf(&ctx->last_error, format, args) < 0) {
         ctx->last_error = nullptr;
     }
+    va_end(args);
     return -1;
 }
 
@@ -288,6 +291,8 @@ static int reprl_spawn_child(struct reprl_context* ctx)
 #ifdef __linux__
     // Use vfork() on Linux as that considerably improves the fuzzer performance. See also https://github.com/googleprojectzero/fuzzilli/issues/174
     // Due to vfork, the code executed in the child process *must not* modify any memory apart from its stack, as it will share the page table of its parent.
+    // Test only, so unsafe function use is acceptable
+    // NOLINTNEXTLINE(bugprone-unsafe-functions)
     pid_t pid = vfork();
 #else
     pid_t pid = fork();

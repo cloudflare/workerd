@@ -26,7 +26,6 @@ pub struct Include {
 #[derive(Default, PartialEq)]
 pub struct Includes<'a> {
     pub custom: Vec<Include>,
-    pub algorithm: bool,
     pub array: bool,
     pub cassert: bool,
     pub cstddef: bool,
@@ -38,7 +37,6 @@ pub struct Includes<'a> {
     pub iterator: bool,
     pub memory: bool,
     pub new: bool,
-    pub ranges: bool,
     pub stdexcept: bool,
     pub string: bool,
     pub string_view: bool,
@@ -92,7 +90,6 @@ pub fn write(out: &mut OutFile) {
 
     let Includes {
         custom: _,
-        algorithm,
         array,
         cassert,
         cstddef,
@@ -104,7 +101,6 @@ pub fn write(out: &mut OutFile) {
         iterator,
         memory,
         new,
-        ranges,
         stdexcept,
         string,
         string_view,
@@ -119,9 +115,6 @@ pub fn write(out: &mut OutFile) {
         content: _,
     } = *include;
 
-    if algorithm && !cxx_header {
-        writeln!(out, "#include <algorithm>");
-    }
     if array && !cxx_header {
         writeln!(out, "#include <array>");
     }
@@ -190,11 +183,6 @@ pub fn write(out: &mut OutFile) {
     if string_view && !cxx_header {
         writeln!(out, "#if __cplusplus >= 201703L");
         writeln!(out, "#include <string_view>");
-        writeln!(out, "#endif");
-    }
-    if ranges && !cxx_header {
-        writeln!(out, "#if __cplusplus >= 202002L");
-        writeln!(out, "#include <ranges>");
         writeln!(out, "#endif");
     }
     if kj_date && !cxx_header {

@@ -8,7 +8,7 @@
 // These types are shared with rust
 namespace kj_rs {
 
-using OwnPromiseNode = kj::_::OwnPromiseNode;
+using kj::_::OwnPromiseNode;
 
 void own_promise_node_drop_in_place(OwnPromiseNode*);
 
@@ -17,7 +17,7 @@ namespace repr {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 
-using Result = ::rust::repr::Result;
+using ::rust::repr::Result;
 
 // ::kj_rs::promise::UnwrapCallback
 using UnwrapCallback = Result (*)(void /* kj::_::PromiseNode */* node, void /* T */* ret);

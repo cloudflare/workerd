@@ -2,6 +2,7 @@
 
 #include "tests/ffi/lib.rs.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -11,8 +12,9 @@
 #include <numeric>
 #ifdef __cpp_lib_span
 #include <span>
-#endif // __cpp_lib_span
+#endif  // __cpp_lib_span
 #include <kj/debug.h>
+
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -38,86 +40,128 @@ static_assert(alignof(SharedWithKjArc) == alignof(kj::Arc<ArcC>));
 static_assert(sizeof(SharedWithMultipleKjArcs) == 2 * sizeof(kj::Arc<ArcC>));
 static_assert(alignof(SharedWithMultipleKjArcs) == alignof(kj::Arc<ArcC>));
 
-C::C(size_t n) : n(n) {}
+C::C(size_t n): n(n) {}
 
-size_t C::get() const { return this->n; }
+size_t C::get() const {
+  return this->n;
+}
 
-size_t C::get2() const { return this->n; }
+size_t C::get2() const {
+  return this->n;
+}
 
-const size_t &C::getRef() const { return this->n; }
+const size_t &C::getRef() const {
+  return this->n;
+}
 
-size_t &C::getMut() { return this->n; }
+size_t &C::getMut() {
+  return this->n;
+}
 
 size_t C::set(size_t n) {
   this->n = n;
   return this->n;
 }
 
-size_t C::set_succeed(size_t n) { return this->set(n); }
+size_t C::set_succeed(size_t n) {
+  return this->set(n);
+}
 
-size_t C::get_fail() { throw std::runtime_error("unimplemented"); }
+size_t C::get_fail() {
+  throw std::runtime_error("unimplemented");
+}
 
 size_t C::get_fail_infallible() {
   kj::throwException(KJ_EXCEPTION(FAILED, "infallible method failure"));
 }
 
-RcC::RcC(size_t n) : n(n) {}
+RcC::RcC(size_t n): n(n) {}
 
-size_t RcC::get() const { return this->n; }
+size_t RcC::get() const {
+  return this->n;
+}
 
-void RcC::set(size_t n) { this->n = n; }
+void RcC::set(size_t n) {
+  this->n = n;
+}
 
-NonRefcountedRcC::NonRefcountedRcC(size_t n) : n(n) {}
+NonRefcountedRcC::NonRefcountedRcC(size_t n): n(n) {}
 
-size_t NonRefcountedRcC::get() const { return this->n; }
+size_t NonRefcountedRcC::get() const {
+  return this->n;
+}
 
-ArcC::ArcC(size_t n) : n(n) {}
+ArcC::ArcC(size_t n): n(n) {}
 
-size_t ArcC::get() const { return this->n.load(); }
+size_t ArcC::get() const {
+  return this->n.load();
+}
 
-void ArcC::set(size_t n) const { this->n.store(n); }
+void ArcC::set(size_t n) const {
+  this->n.store(n);
+}
 
-NonAtomicArcC::NonAtomicArcC(size_t n) : n(n) {}
+NonAtomicArcC::NonAtomicArcC(size_t n): n(n) {}
 
-size_t NonAtomicArcC::get() const { return this->n; }
+size_t NonAtomicArcC::get() const {
+  return this->n;
+}
 
-size_t Shared::c_method_on_shared() const noexcept { return 2021; }
+size_t Shared::c_method_on_shared() const noexcept {
+  return 2021;
+}
 
 const size_t &Shared::c_method_ref_on_shared() const noexcept {
   return this->z;
 }
 
-size_t &Shared::c_method_mut_on_shared() noexcept { return this->z; }
+size_t &Shared::c_method_mut_on_shared() noexcept {
+  return this->z;
+}
 
 void Array::c_set_array(int32_t val) noexcept {
   this->a = {val, val, val, val};
 }
 
-const std::vector<uint8_t> &C::get_v() const { return this->v; }
+const std::vector<uint8_t> &C::get_v() const {
+  return this->v;
+}
 
-std::vector<uint8_t> &C::get_v() { return this->v; }
+std::vector<uint8_t> &C::get_v() {
+  return this->v;
+}
 
-size_t c_return_primitive() { return 2020; }
+size_t c_return_primitive() {
+  return 2020;
+}
 
-Shared c_return_shared() { return Shared{2020}; }
+Shared c_return_shared() {
+  return Shared{2020};
+}
 
-::A::AShared c_return_ns_shared() { return ::A::AShared{2020}; }
+::A::AShared c_return_ns_shared() {
+  return ::A::AShared{2020};
+}
 
-::A::B::ABShared c_return_nested_ns_shared() { return ::A::B::ABShared{2020}; }
+::A::B::ABShared c_return_nested_ns_shared() {
+  return ::A::B::ABShared{2020};
+}
 
 rust::Box<R> c_return_box() {
   Shared shared{0};
-  rust::Box<Shared> box{shared}; // explicit constructor from const T&
-  rust::Box<Shared> other{std::move(shared)}; // explicit constructor from T&&
-  box = std::move(other);                     // move assignment
-  rust::Box<Shared> box2(*box);               // copy from another Box
-  rust::Box<Shared> other2(std::move(other)); // move constructor
-  rust::Box<Shared>::in_place(shared.z);      // placement static factory
+  rust::Box<Shared> box{shared};               // explicit constructor from const T&
+  rust::Box<Shared> other{std::move(shared)};  // explicit constructor from T&&
+  box = std::move(other);                      // move assignment
+  rust::Box<Shared> box2(*box);                // copy from another Box
+  rust::Box<Shared> other2(std::move(other));  // move constructor
+  rust::Box<Shared>::in_place(shared.z);       // placement static factory
   rust::Box<Shared>::in_place<size_t>(0);
   return rust::Box<R>::from_raw(cxx_test_suite_get_box());
 }
 
-rust::Box<R> c_return_box_from_aliased_rust_type() { return r_return_box(); }
+rust::Box<R> c_return_box_from_aliased_rust_type() {
+  return r_return_box();
+}
 
 std::unique_ptr<C> c_return_unique_ptr() {
   return std::unique_ptr<C>(new C{2020});
@@ -131,7 +175,9 @@ std::unique_ptr<::H::H> c_return_ns_unique_ptr() {
   return std::unique_ptr<::H::H>(new ::H::H{"hello"});
 }
 
-const size_t &c_return_ref(const Shared &shared) { return shared.z; }
+const size_t &c_return_ref(const Shared &shared) {
+  return shared.z;
+}
 
 const size_t &c_return_ns_ref(const ::A::AShared &shared) {
   return shared.type;
@@ -141,7 +187,9 @@ const size_t &c_return_nested_ns_ref(const ::A::B::ABShared &shared) {
   return shared.z;
 }
 
-size_t &c_return_mut(Shared &shared) { return shared.z; }
+size_t &c_return_mut(Shared &shared) {
+  return shared.z;
+}
 
 rust::Str c_return_str(const Shared &shared) {
   (void)shared;
@@ -157,7 +205,9 @@ rust::Slice<uint8_t> c_return_mutsliceu8(rust::Slice<uint8_t> slice) {
   return slice;
 }
 
-rust::String c_return_rust_string() { return "2020"; }
+rust::String c_return_rust_string() {
+  return "2020";
+}
 
 rust::String c_return_rust_string_lossy() {
   return rust::String::lossy("Hello \xf0\x90\x80World");
@@ -186,8 +236,7 @@ std::unique_ptr<std::vector<double>> c_return_unique_ptr_vector_f64() {
 }
 
 std::unique_ptr<std::vector<std::string>> c_return_unique_ptr_vector_string() {
-  return std::unique_ptr<std::vector<std::string>>(
-      new std::vector<std::string>());
+  return std::unique_ptr<std::vector<std::string>>(new std::vector<std::string>());
 }
 
 std::unique_ptr<std::vector<Shared>> c_return_unique_ptr_vector_shared() {
@@ -205,7 +254,9 @@ const std::vector<uint8_t> &c_return_ref_vector(const C &c) {
   return c.get_v();
 }
 
-std::vector<uint8_t> &c_return_mut_vector(C &c) { return c.get_v(); }
+std::vector<uint8_t> &c_return_mut_vector(C &c) {
+  return c.get_v();
+}
 
 rust::Vec<uint8_t> c_return_rust_vec_u8() {
   rust::Vec<uint8_t> vec{2, 0, 2, 0};
@@ -226,11 +277,17 @@ rust::Vec<rust::String> c_return_rust_vec_string() {
   return {"2", "0", "2", "0"};
 }
 
-rust::Vec<bool> c_return_rust_vec_bool() { return {true, true, false}; }
+rust::Vec<bool> c_return_rust_vec_bool() {
+  return {true, true, false};
+}
 
-size_t c_return_identity(size_t n) { return n; }
+size_t c_return_identity(size_t n) {
+  return n;
+}
 
-size_t c_return_sum(size_t n1, size_t n2) { return n1 + n2; }
+size_t c_return_sum(size_t n1, size_t n2) {
+  return n1 + n2;
+}
 
 Enum c_return_enum(uint16_t n) {
   if (n <= static_cast<uint16_t>(Enum::AVal)) {
@@ -262,15 +319,25 @@ Enum c_return_enum(uint16_t n) {
   }
 }
 
-const C *c_return_const_ptr(size_t c) { return new C(c); }
+const C *c_return_const_ptr(size_t c) {
+  return new C(c);
+}
 
-C *c_return_mut_ptr(size_t c) { return new C(c); }
+C *c_return_mut_ptr(size_t c) {
+  return new C(c);
+}
 
-kj::Own<C> c_return_kj_own(size_t n) { return kj::heap<C>(n); }
+kj::Own<C> c_return_kj_own(size_t n) {
+  return kj::heap<C>(n);
+}
 
-size_t c_sizeof_shared_with_kj_own() { return sizeof(SharedWithKjOwn); }
+size_t c_sizeof_shared_with_kj_own() {
+  return sizeof(SharedWithKjOwn);
+}
 
-size_t c_alignof_shared_with_kj_own() { return alignof(SharedWithKjOwn); }
+size_t c_alignof_shared_with_kj_own() {
+  return alignof(SharedWithKjOwn);
+}
 
 size_t c_sizeof_shared_with_multiple_kj_owns() {
   return sizeof(SharedWithMultipleKjOwns);
@@ -284,8 +351,7 @@ SharedWithKjOwn c_return_shared_with_kj_own(size_t n) {
   return SharedWithKjOwn{kj::heap<C>(n)};
 }
 
-SharedWithMultipleKjOwns c_return_shared_with_multiple_kj_owns(size_t first,
-                                                               size_t second) {
+SharedWithMultipleKjOwns c_return_shared_with_multiple_kj_owns(size_t first, size_t second) {
   return SharedWithMultipleKjOwns{kj::heap<C>(first), kj::heap<C>(second)};
 }
 
@@ -297,13 +363,11 @@ size_t c_take_shared_with_kj_own_by_ref(const SharedWithKjOwn &shared) {
   return shared.own->get();
 }
 
-size_t
-c_take_shared_with_multiple_kj_owns_by_value(SharedWithMultipleKjOwns shared) {
+size_t c_take_shared_with_multiple_kj_owns_by_value(SharedWithMultipleKjOwns shared) {
   return shared.first->get() + shared.second->get();
 }
 
-size_t c_take_shared_with_multiple_kj_owns_by_ref(
-    const SharedWithMultipleKjOwns &shared) {
+size_t c_take_shared_with_multiple_kj_owns_by_ref(const SharedWithMultipleKjOwns &shared) {
   return shared.first->get() + shared.second->get();
 }
 
@@ -312,23 +376,26 @@ SharedWithKjOwn c_roundtrip_shared_with_kj_own(SharedWithKjOwn shared) {
   return shared;
 }
 
-SharedWithMultipleKjOwns
-c_roundtrip_shared_with_multiple_kj_owns(SharedWithMultipleKjOwns shared) {
+SharedWithMultipleKjOwns c_roundtrip_shared_with_multiple_kj_owns(SharedWithMultipleKjOwns shared) {
   shared.first->set(shared.first->get() + 10);
   shared.second->set(shared.second->get() + 20);
   return shared;
 }
 
-template <typename Target, typename Counter> struct ProjectionOwner {
+template <typename Target, typename Counter>
+struct ProjectionOwner {
   Counter drop_count;
   mutable Target target;
 
-  ProjectionOwner(size_t n, Counter drop_count)
-      : drop_count(kj::mv(drop_count)), target(n) {}
-  ~ProjectionOwner() { drop_count->set(drop_count->get() + 1); }
+  ProjectionOwner(size_t n, Counter drop_count): drop_count(kj::mv(drop_count)), target(n) {}
+  ~ProjectionOwner() {
+    drop_count->set(drop_count->get() + 1);
+  }
 };
 
-kj::Rc<RcC> c_return_kj_rc(size_t n) { return kj::rc<RcC>(n); }
+kj::Rc<RcC> c_return_kj_rc(size_t n) {
+  return kj::rc<RcC>(n);
+}
 
 kj::Rc<NonRefcountedRcC> c_return_non_refcounted_kj_rc(size_t n) {
   return kj::rc<NonRefcountedRcC>(n);
@@ -336,17 +403,22 @@ kj::Rc<NonRefcountedRcC> c_return_non_refcounted_kj_rc(size_t n) {
 
 kj::Rc<NonRefcountedRcC> c_return_projected_kj_rc(size_t n, kj::Rc<RcC> drop_count) {
   using Owner = ProjectionOwner<NonRefcountedRcC, kj::Rc<RcC>>;
-  return kj::rc<Owner>(n, kj::mv(drop_count)).project(
-      [](Owner &owner) -> NonRefcountedRcC & { return owner.target; });
+  return kj::rc<Owner>(n, kj::mv(drop_count)).project([](Owner &owner) -> NonRefcountedRcC & {
+    return owner.target;
+  });
 }
 
 size_t c_take_non_refcounted_kj_rc_by_ref(const kj::Rc<NonRefcountedRcC> &rc) {
   return rc->get();
 }
 
-size_t c_sizeof_shared_with_kj_rc() { return sizeof(SharedWithKjRc); }
+size_t c_sizeof_shared_with_kj_rc() {
+  return sizeof(SharedWithKjRc);
+}
 
-size_t c_alignof_shared_with_kj_rc() { return alignof(SharedWithKjRc); }
+size_t c_alignof_shared_with_kj_rc() {
+  return alignof(SharedWithKjRc);
+}
 
 size_t c_sizeof_shared_with_multiple_kj_rcs() {
   return sizeof(SharedWithMultipleKjRcs);
@@ -360,8 +432,7 @@ SharedWithKjRc c_return_shared_with_kj_rc(size_t n) {
   return SharedWithKjRc{kj::rc<RcC>(n)};
 }
 
-SharedWithMultipleKjRcs c_return_shared_with_multiple_kj_rcs(size_t first,
-                                                             size_t second) {
+SharedWithMultipleKjRcs c_return_shared_with_multiple_kj_rcs(size_t first, size_t second) {
   return SharedWithMultipleKjRcs{kj::rc<RcC>(first), kj::rc<RcC>(second)};
 }
 
@@ -373,13 +444,11 @@ size_t c_take_shared_with_kj_rc_by_ref(const SharedWithKjRc &shared) {
   return shared.rc->get();
 }
 
-size_t
-c_take_shared_with_multiple_kj_rcs_by_value(SharedWithMultipleKjRcs shared) {
+size_t c_take_shared_with_multiple_kj_rcs_by_value(SharedWithMultipleKjRcs shared) {
   return shared.first->get() + shared.second->get();
 }
 
-size_t c_take_shared_with_multiple_kj_rcs_by_ref(
-    const SharedWithMultipleKjRcs &shared) {
+size_t c_take_shared_with_multiple_kj_rcs_by_ref(const SharedWithMultipleKjRcs &shared) {
   return shared.first->get() + shared.second->get();
 }
 
@@ -388,14 +457,15 @@ SharedWithKjRc c_roundtrip_shared_with_kj_rc(SharedWithKjRc shared) {
   return shared;
 }
 
-SharedWithMultipleKjRcs
-c_roundtrip_shared_with_multiple_kj_rcs(SharedWithMultipleKjRcs shared) {
+SharedWithMultipleKjRcs c_roundtrip_shared_with_multiple_kj_rcs(SharedWithMultipleKjRcs shared) {
   shared.first->set(shared.first->get() + 10);
   shared.second->set(shared.second->get() + 20);
   return shared;
 }
 
-kj::Arc<ArcC> c_return_kj_arc(size_t n) { return kj::arc<ArcC>(n); }
+kj::Arc<ArcC> c_return_kj_arc(size_t n) {
+  return kj::arc<ArcC>(n);
+}
 
 kj::Arc<NonAtomicArcC> c_return_non_atomic_kj_arc(size_t n) {
   return kj::arc<NonAtomicArcC>(n);
@@ -403,17 +473,22 @@ kj::Arc<NonAtomicArcC> c_return_non_atomic_kj_arc(size_t n) {
 
 kj::Arc<NonAtomicArcC> c_return_projected_kj_arc(size_t n, kj::Arc<ArcC> drop_count) {
   using Owner = ProjectionOwner<NonAtomicArcC, kj::Arc<ArcC>>;
-  return kj::arc<Owner>(n, kj::mv(drop_count)).project(
-      [](const Owner &owner) -> NonAtomicArcC & { return owner.target; });
+  return kj::arc<Owner>(n, kj::mv(drop_count)).project([](const Owner &owner) -> NonAtomicArcC & {
+    return owner.target;
+  });
 }
 
 size_t c_take_non_atomic_kj_arc_by_ref(const kj::Arc<NonAtomicArcC> &arc) {
   return arc->get();
 }
 
-size_t c_sizeof_shared_with_kj_arc() { return sizeof(SharedWithKjArc); }
+size_t c_sizeof_shared_with_kj_arc() {
+  return sizeof(SharedWithKjArc);
+}
 
-size_t c_alignof_shared_with_kj_arc() { return alignof(SharedWithKjArc); }
+size_t c_alignof_shared_with_kj_arc() {
+  return alignof(SharedWithKjArc);
+}
 
 size_t c_sizeof_shared_with_multiple_kj_arcs() {
   return sizeof(SharedWithMultipleKjArcs);
@@ -427,8 +502,7 @@ SharedWithKjArc c_return_shared_with_kj_arc(size_t n) {
   return SharedWithKjArc{kj::arc<ArcC>(n)};
 }
 
-SharedWithMultipleKjArcs c_return_shared_with_multiple_kj_arcs(size_t first,
-                                                               size_t second) {
+SharedWithMultipleKjArcs c_return_shared_with_multiple_kj_arcs(size_t first, size_t second) {
   return SharedWithMultipleKjArcs{kj::arc<ArcC>(first), kj::arc<ArcC>(second)};
 }
 
@@ -440,13 +514,11 @@ size_t c_take_shared_with_kj_arc_by_ref(const SharedWithKjArc &shared) {
   return shared.arc->get();
 }
 
-size_t
-c_take_shared_with_multiple_kj_arcs_by_value(SharedWithMultipleKjArcs shared) {
+size_t c_take_shared_with_multiple_kj_arcs_by_value(SharedWithMultipleKjArcs shared) {
   return shared.first->get() + shared.second->get();
 }
 
-size_t c_take_shared_with_multiple_kj_arcs_by_ref(
-    const SharedWithMultipleKjArcs &shared) {
+size_t c_take_shared_with_multiple_kj_arcs_by_ref(const SharedWithMultipleKjArcs &shared) {
   return shared.first->get() + shared.second->get();
 }
 
@@ -455,14 +527,13 @@ SharedWithKjArc c_roundtrip_shared_with_kj_arc(SharedWithKjArc shared) {
   return shared;
 }
 
-SharedWithMultipleKjArcs
-c_roundtrip_shared_with_multiple_kj_arcs(SharedWithMultipleKjArcs shared) {
+SharedWithMultipleKjArcs c_roundtrip_shared_with_multiple_kj_arcs(SharedWithMultipleKjArcs shared) {
   shared.first->set(shared.first->get() + 10);
   shared.second->set(shared.second->get() + 20);
   return shared;
 }
 
-Borrow::Borrow(const std::string &s) : s(s) {}
+Borrow::Borrow(const std::string &s): s(s) {}
 
 void Borrow::const_member() const {}
 
@@ -539,8 +610,8 @@ void c_take_slice_char(rust::Slice<const char> s) {
 }
 
 void c_take_slice_shared(rust::Slice<const Shared> s) {
-  if (s.size() == 2 && s.data()->z == 2020 && s[1].z == 2021 &&
-      s.at(1).z == 2021 && s.front().z == 2020 && s.back().z == 2021) {
+  if (s.size() == 2 && s.data()->z == 2020 && s[1].z == 2021 && s.at(1).z == 2021 &&
+      s.front().z == 2020 && s.back().z == 2021) {
     cxx_test_suite_set_correct();
   }
 }
@@ -560,15 +631,17 @@ void c_take_slice_r(rust::Slice<const R> s) {
   }
 }
 
-bool operator<(const R &a, const R &b) noexcept { return a.get() < b.get(); }
+bool operator<(const R &a, const R &b) noexcept {
+  return a.get() < b.get();
+}
 
 void c_take_slice_r_sort(rust::Slice<R> s) {
   std::qsort(s.data(), s.size(), rust::size_of<decltype(s)::value_type>(),
-             [](const void *fst, const void *snd) {
-               auto &a = *static_cast<const R *>(fst);
-               auto &b = *static_cast<const R *>(snd);
-               return a < b ? -1 : b < a ? 1 : 0;
-             });
+      [](const void *fst, const void *snd) {
+    auto &a = *static_cast<const R *>(fst);
+    auto &b = *static_cast<const R *>(snd);
+    return a < b ? -1 : b < a ? 1 : 0;
+  });
   if (s[0].get() == 2020 && s[1].get() == 2021 && s[2].get() == 2050) {
     cxx_test_suite_set_correct();
   }
@@ -598,8 +671,7 @@ void c_take_unique_ptr_vector_f64(std::unique_ptr<std::vector<double>> v) {
   }
 }
 
-void c_take_unique_ptr_vector_string(
-    std::unique_ptr<std::vector<std::string>> v) {
+void c_take_unique_ptr_vector_string(std::unique_ptr<std::vector<std::string>> v) {
   (void)v;
   cxx_test_suite_set_correct();
 }
@@ -616,7 +688,9 @@ void c_take_ref_vector(const std::vector<uint8_t> &v) {
   }
 }
 
-void c_take_rust_vec(rust::Vec<uint8_t> v) { c_take_ref_rust_vec(v); }
+void c_take_rust_vec(rust::Vec<uint8_t> v) {
+  c_take_ref_rust_vec(v);
+}
 
 void c_take_rust_vec_index(rust::Vec<uint8_t> v) {
   try {
@@ -631,7 +705,7 @@ void c_take_rust_vec_index(rust::Vec<uint8_t> v) {
 
 void c_take_rust_vec_shared(rust::Vec<Shared> v) {
   uint32_t sum = 0;
-  for (auto i : v) {
+  for (auto i: v) {
     sum += i.z;
   }
   if (sum == 2021) {
@@ -641,7 +715,7 @@ void c_take_rust_vec_shared(rust::Vec<Shared> v) {
 
 void c_take_rust_vec_ns_shared(rust::Vec<::A::AShared> v) {
   uint32_t sum = 0;
-  for (auto i : v) {
+  for (auto i: v) {
     sum += i.type;
   }
   if (sum == 2021) {
@@ -651,7 +725,7 @@ void c_take_rust_vec_ns_shared(rust::Vec<::A::AShared> v) {
 
 void c_take_rust_vec_nested_ns_shared(rust::Vec<::A::B::ABShared> v) {
   uint32_t sum = 0;
-  for (auto i : v) {
+  for (auto i: v) {
     sum += i.z;
   }
   if (sum == 2021) {
@@ -689,8 +763,8 @@ void c_take_rust_vec_shared_sort(rust::Vec<Shared> v) {
 }
 
 void c_take_rust_vec_shared_index(rust::Vec<Shared> v) {
-  if (v[0].z == 1010 && v.at(0).z == 1010 && v.front().z == 1010 &&
-      v[1].z == 1011 && v.at(1).z == 1011 && v.back().z == 1011) {
+  if (v[0].z == 1010 && v.at(0).z == 1010 && v.front().z == 1010 && v[1].z == 1011 &&
+      v.at(1).z == 1011 && v.back().z == 1011) {
     cxx_test_suite_set_correct();
   }
 }
@@ -733,13 +807,13 @@ void c_take_ref_rust_vec_string(const rust::Vec<rust::String> &v) {
 }
 
 void c_take_ref_rust_vec_index(const rust::Vec<uint8_t> &v) {
-  if (v[0] == 86 && v.at(0) == 86 && v.front() == 86 && v[1] == 75 &&
-      v.at(1) == 75 && v[3] == 9 && v.at(3) == 9 && v.back() == 9) {
+  if (v[0] == 86 && v.at(0) == 86 && v.front() == 86 && v[1] == 75 && v.at(1) == 75 && v[3] == 9 &&
+      v.at(3) == 9 && v.back() == 9) {
     cxx_test_suite_set_correct();
   }
 }
 
-ThrowingCopy::ThrowingCopy(const ThrowingCopy &other) : value(other.value) {
+ThrowingCopy::ThrowingCopy(const ThrowingCopy &other): value(other.value) {
   if (value == 0) {
     throw std::runtime_error("copy failed");
   }
@@ -800,7 +874,9 @@ void c_take_nested_ns_enum(::A::B::ABEnum e) {
   }
 }
 
-size_t c_take_const_ptr(const C *c) { return c->get(); }
+size_t c_take_const_ptr(const C *c) {
+  return c->get();
+}
 
 size_t c_take_mut_ptr(C *c) {
   size_t result = c->get();
@@ -810,9 +886,13 @@ size_t c_take_mut_ptr(C *c) {
 
 void c_try_return_void() {}
 
-size_t c_try_return_primitive() { return 2020; }
+size_t c_try_return_primitive() {
+  return 2020;
+}
 
-size_t c_fail_return_primitive() { throw std::logic_error("logic error"); }
+size_t c_fail_return_primitive() {
+  throw std::logic_error("logic error");
+}
 size_t c_fail_kj_exception_return_primitive() {
   kj::throwException(KJ_EXCEPTION(FAILED, "logic error"));
 }
@@ -823,8 +903,7 @@ size_t c_fail_kj_exception_disconnected_return_primitive() {
 
 // User-defined literal to create kj::ArrayPtr<const kj::byte> from string literal
 kj::ArrayPtr<const kj::byte> operator""_kjb(const char *str, size_t len) {
-  return kj::ArrayPtr<const kj::byte>(reinterpret_cast<const kj::byte *>(str),
-                                      len);
+  return kj::ArrayPtr<const kj::byte>(reinterpret_cast<const kj::byte *>(str), len);
 }
 
 size_t c_fail_kj_exception_with_details_return_primitive() {
@@ -842,20 +921,22 @@ size_t c_fail_kj_exception_with_empty_detail_return_primitive() {
   kj::throwException(kj::mv(ex));
 }
 
-size_t c_cancel_return_primitive() { throw kj::CanceledException{}; }
+size_t c_cancel_return_primitive() {
+  throw kj::CanceledException{};
+}
 
 // Call Rust function that panics with CanceledException
 // This will be caught and re-thrown as kj::CanceledException
 size_t c_cancel_via_rust_return_primitive() {
   r_cancel_panic_test();
-  return 2020; // Should not reach here
+  return 2020;  // Should not reach here
 }
 
 // Test C++->Rust->C++ cancellation roundtrip
 // Call Rust function that calls C++ function that throws CanceledException
 size_t c_cancel_roundtrip_return_primitive() {
   r_call_c_cancel_return_primitive();
-  return 2020; // Should not reach here
+  return 2020;  // Should not reach here
 }
 
 namespace {
@@ -863,12 +944,10 @@ namespace {
 // `<type>|<description>|<file>:<line>|<id>=<bytes>;...`, as Rust's
 // `describe_kj_exception()` writes it.
 kj::String describeException(const kj::Exception &exception) {
-  auto details = KJ_MAP(detail, exception.getDetails()) {
-    return kj::str(detail.id, "=", detail.value.asChars());
-  };
-  return kj::str(exception.getType(), "|", exception.getDescription(), "|",
-                 exception.getFile(), ":", exception.getLine(), "|",
-                 kj::strArray(details, ";"));
+  auto details = KJ_MAP(detail,
+      exception.getDetails()) { return kj::str(detail.id, "=", detail.value.asChars()); };
+  return kj::str(exception.getType(), "|", exception.getDescription(), "|", exception.getFile(),
+      ":", exception.getLine(), "|", kj::strArray(details, ";"));
 }
 
 rust::String toRustString(kj::StringPtr str) {
@@ -876,9 +955,8 @@ rust::String toRustString(kj::StringPtr str) {
 }
 
 kj::Exception cppException() {
-  auto exception = kj::Exception(kj::Exception::Type::DISCONNECTED,
-                                 "tests/ffi/tests.cc", 4321,
-                                 kj::str("c++ exception by value"));
+  auto exception = kj::Exception(kj::Exception::Type::DISCONNECTED, "tests/ffi/tests.cc", 4321,
+      kj::str("c++ exception by value"));
   exception.setDetail(44, kj::heapArray("fourth"_kjb));
   exception.setDetail(55, kj::heapArray("fifth"_kjb));
   return exception;
@@ -888,10 +966,9 @@ kj::Exception cppException() {
 // runs tests on several threads at once.
 thread_local size_t trackedDisposals = 0;
 
-class CountingDisposer final : public kj::ArrayDisposer {
-public:
-  void disposeImpl(void *firstElement, size_t, size_t, size_t,
-                   void (*)(void *)) const override {
+class CountingDisposer final: public kj::ArrayDisposer {
+ public:
+  void disposeImpl(void *firstElement, size_t, size_t, size_t, void (*)(void *)) const override {
     ++trackedDisposals;
     delete[] static_cast<kj::byte *>(firstElement);
   }
@@ -899,15 +976,19 @@ public:
 
 const CountingDisposer countingDisposer;
 
-} // namespace
+}  // namespace
 
 rust::String c_describe_kj_exception(kj::Exception exception) {
   return toRustString(describeException(exception));
 }
 
-kj::Exception c_return_kj_exception() { return cppException(); }
+kj::Exception c_return_kj_exception() {
+  return cppException();
+}
 
-kj::Exception c_try_return_kj_exception() { return cppException(); }
+kj::Exception c_try_return_kj_exception() {
+  return cppException();
+}
 
 kj::Exception c_roundtrip_kj_exception(kj::Exception exception) {
   return exception;
@@ -927,7 +1008,9 @@ kj::Exception c_return_tracked_kj_exception() {
   return exception;
 }
 
-size_t c_tracked_kj_exception_disposals() { return trackedDisposals; }
+size_t c_tracked_kj_exception_disposals() {
+  return trackedDisposals;
+}
 
 // The functions below throw even though their bridge signature is infallible.
 // Rust cannot report the exception to its caller, so it panics instead. None of
@@ -952,25 +1035,35 @@ rust::String c_infallible_fail_rust_string() {
 // workerd's jsg::JsExceptionThrown, which used to abort the process here.
 namespace {
 struct ForeignException {};
-} // namespace
+}  // namespace
 
-size_t c_infallible_fail_foreign_exception() { throw ForeignException{}; }
+size_t c_infallible_fail_foreign_exception() {
+  throw ForeignException{};
+}
 
-size_t c_infallible_cancel() { throw kj::CanceledException{}; }
+size_t c_infallible_cancel() {
+  throw kj::CanceledException{};
+}
 
 // Test C++->Rust->C++ roundtrip of an exception through an infallible bridge
 // function on both sides: the exception becomes a panic in Rust and is rethrown
 // as a kj::Exception when it crosses back into C++.
 size_t c_infallible_fail_roundtrip() {
   r_call_c_infallible_fail_primitive();
-  return 2020; // Should not reach here
+  return 2020;  // Should not reach here
 }
 
-rust::Box<R> c_try_return_box() { return c_return_box(); }
+rust::Box<R> c_try_return_box() {
+  return c_return_box();
+}
 
-const rust::String &c_try_return_ref(const rust::String &s) { return s; }
+const rust::String &c_try_return_ref(const rust::String &s) {
+  return s;
+}
 
-rust::Str c_try_return_str(rust::Str s) { return s; }
+rust::Str c_try_return_str(rust::Str s) {
+  return s;
+}
 
 rust::Slice<const uint8_t> c_try_return_sliceu8(rust::Slice<const uint8_t> s) {
   return s;
@@ -980,7 +1073,9 @@ rust::Slice<uint8_t> c_try_return_mutsliceu8(rust::Slice<uint8_t> s) {
   return s;
 }
 
-rust::String c_try_return_rust_string() { return c_return_rust_string(); }
+rust::String c_try_return_rust_string() {
+  return c_return_rust_string();
+}
 
 std::unique_ptr<std::string> c_try_return_unique_ptr_string() {
   return c_return_unique_ptr_string();
@@ -1007,8 +1102,7 @@ extern "C" C *cxx_test_suite_get_unique_ptr() noexcept {
   return std::unique_ptr<C>(new C{2020}).release();
 }
 
-extern "C" void
-cxx_test_suite_get_shared_ptr(std::shared_ptr<C> *repr) noexcept {
+extern "C" void cxx_test_suite_get_shared_ptr(std::shared_ptr<C> *repr) noexcept {
   new (repr) std::shared_ptr<C>(new C{2020});
 }
 
@@ -1044,11 +1138,17 @@ void c_take_trivial_ref(const D &d) {
   }
 }
 
-void c_take_trivial_mut_ref(D &d) { (void)d; }
+void c_take_trivial_mut_ref(D &d) {
+  (void)d;
+}
 
-void c_take_trivial_pin_ref(const D &d) { (void)d; }
+void c_take_trivial_pin_ref(const D &d) {
+  (void)d;
+}
 
-void c_take_trivial_pin_mut_ref(D &d) { (void)d; }
+void c_take_trivial_pin_mut_ref(D &d) {
+  (void)d;
+}
 
 void D::c_take_trivial_ref_method() const {
   if (d == 30) {
@@ -1153,7 +1253,9 @@ std::unique_ptr<E> c_return_opaque_ptr() {
   return e;
 }
 
-E &c_return_opaque_mut_pin(E &e) { return e; }
+E &c_return_opaque_mut_pin(E &e) {
+  return e;
+}
 
 std::unique_ptr<::F::F> c_return_ns_opaque_ptr() {
   auto f = std::unique_ptr<::F::F>(new ::F::F());
@@ -1165,11 +1267,11 @@ std::unique_ptr<::F::F> c_return_ns_opaque_ptr() {
 extern "C" const char *cxx_run_test() noexcept {
 #define STRINGIFY(x) #x
 #define TOSTRING(x) STRINGIFY(x)
-#define ASSERT(x)                                                              \
-  do {                                                                         \
-    if (!(x)) {                                                                \
-      return "Assertion failed: `" #x "`, " __FILE__ ":" TOSTRING(__LINE__);   \
-    }                                                                          \
+#define ASSERT(x)                                                                                  \
+  do {                                                                                             \
+    if (!(x)) {                                                                                    \
+      return "Assertion failed: `" #x "`, " __FILE__ ":" TOSTRING(__LINE__);                       \
+    }                                                                                              \
   } while (false)
 
   ASSERT(rust::size_of<R>() == sizeof(size_t));
@@ -1200,8 +1302,7 @@ extern "C" const char *cxx_run_test() noexcept {
   r_take_str(rust::Str("2020"));
   r_take_slice_char(rust::Slice<const char>(SLICE_DATA, sizeof(SLICE_DATA)));
   r_take_rust_string(rust::String("2020"));
-  r_take_unique_ptr_string(
-      std::unique_ptr<std::string>(new std::string("2020")));
+  r_take_unique_ptr_string(std::unique_ptr<std::string>(new std::string("2020")));
   r_take_ref_vector(std::vector<uint8_t>{20, 2, 0});
   std::vector<uint64_t> empty_vector;
   r_take_ref_empty_vector(empty_vector);
@@ -1268,20 +1369,17 @@ extern "C" const char *cxx_run_test() noexcept {
     constexpr auto rustDescription =
         "overloaded|rust exception by value|rust/cxx/tests/ffi/lib.rs:1234|"
         "11=first;22=;33=third";
-    ASSERT(std::string(r_describe_kj_exception(cppException())) ==
-           cppDescription);
+    ASSERT(std::string(r_describe_kj_exception(cppException())) == cppDescription);
     ASSERT(describeException(r_return_kj_exception()) == rustDescription);
     ASSERT(describeException(r_try_return_kj_exception()) == rustDescription);
-    ASSERT(describeException(r_roundtrip_kj_exception(cppException())) ==
-           cppDescription);
+    ASSERT(describeException(r_roundtrip_kj_exception(cppException())) == cppDescription);
 
     // Failing with a kj::Exception throws that exception, stack trace included.
     {
       auto exception = cppException();
       exception.addTrace(reinterpret_cast<void *>(0x1234));
-      KJ_IF_SOME(thrown, kj::runCatchingExceptions([&]() {
-                   r_fail_with_kj_exception(kj::mv(exception));
-                 })) {
+      KJ_IF_SOME(thrown,
+          kj::runCatchingExceptions([&]() { r_fail_with_kj_exception(kj::mv(exception)); })) {
         ASSERT(describeException(thrown) == cppDescription);
         ASSERT(thrown.getStackTrace().size() == 1);
         ASSERT(thrown.getStackTrace()[0] == reinterpret_cast<void *>(0x1234));
@@ -1324,14 +1422,14 @@ extern "C" const char *cxx_run_test() noexcept {
   rust::String first = "first", second = "second", sec = "sec";
   bool (rust::String::*cmp)(const rust::String &) const;
   bool first_first, first_second, sec_second, second_sec;
-  for (auto test : {
-           std::tuple<decltype(cmp), bool, bool, bool, bool>{
-               &rust::String::operator==, true, false, false, false},
-           {&rust::String::operator!=, false, true, true, true},
-           {&rust::String::operator<, false, true, true, false},
-           {&rust::String::operator<=, true, true, true, false},
-           {&rust::String::operator>, false, false, false, true},
-           {&rust::String::operator>=, true, false, false, true},
+  for (auto test: {
+         std::tuple<decltype(cmp), bool, bool, bool, bool>{
+           &rust::String::operator==, true, false, false, false},
+         {&rust::String::operator!=, false, true, true, true},
+         {&rust::String::operator<, false, true, true, false},
+         {&rust::String::operator<=, true, true, true, false},
+         {&rust::String::operator>, false, false, false, true},
+         {&rust::String::operator>=, true, false, false, true},
        }) {
     std::tie(cmp, first_first, first_second, sec_second, second_sec) = test;
     ASSERT((first.*cmp)(first) == first_first);
@@ -1389,15 +1487,12 @@ extern "C" const char *cxx_run_test() noexcept {
 
   const char *ascii_literal = "42";
   const char *latin1_literal = "\xff";
-  rust::String ascii =
-      rust::String::latin1(ascii_literal, strlen(ascii_literal));
-  rust::String latin1 =
-      rust::String::latin1(latin1_literal, strlen(latin1_literal));
+  rust::String ascii = rust::String::latin1(ascii_literal, strlen(ascii_literal));
+  rust::String latin1 = rust::String::latin1(latin1_literal, strlen(latin1_literal));
   KJ_ASSERT(kj::arrayPtr(ascii.c_str(), ascii.length()) == "42"_kjb);
   // \xff is a valid latin1 character but needs to converted into multi-byte utf8.
   char expected[] = {static_cast<char>(195), static_cast<char>(191)};
-  KJ_ASSERT(kj::arrayPtr(latin1.c_str(), latin1.length()) ==
-            kj::arrayPtr(expected));
+  KJ_ASSERT(kj::arrayPtr(latin1.c_str(), latin1.length()) == kj::arrayPtr(expected));
   KJ_ASSERT(rust::String::latin1("", 0).empty());
 
   {
@@ -1411,13 +1506,12 @@ extern "C" const char *cxx_run_test() noexcept {
         want.push_back(static_cast<char>(0x80 | (b & 0x3f)));
       }
     }
-    rust::String converted =
-        rust::String::latin1(every_byte.data(), every_byte.size());
+    rust::String converted = rust::String::latin1(every_byte.data(), every_byte.size());
     KJ_ASSERT(std::string(converted) == want);
   }
 
   // Non-ASCII bytes after ASCII prefixes around SIMD block sizes.
-  for (size_t prefix : {0, 1, 31, 32, 33, 64, 100}) {
+  for (size_t prefix: {0, 1, 31, 32, 33, 64, 100}) {
     std::string head(prefix, 'a'), tail(40, 'b');
     std::string input = head + "\xe9z\xff" + tail;
     std::string want = head + "\xc3\xa9z\xc3\xbf" + tail;
@@ -1440,36 +1534,31 @@ extern "C" const char *cxx_run_test() noexcept {
     // std::array<T> -> Slice<T>
     std::array<int, 3> cpp_array{1, 2, 3};
     auto auto_slice_of_cpp_array = rust::Slice(cpp_array);
-    static_assert(
-        std::is_same_v<decltype(auto_slice_of_cpp_array), rust::Slice<int>>);
+    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_array), rust::Slice<int>>);
   }
   {
     // const std::array<T> -> Slice<const T>
     const std::array<int, 3> cpp_array{1, 2, 3};
     auto auto_slice_of_cpp_array = rust::Slice(cpp_array);
-    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_array),
-                                 rust::Slice<const int>>);
+    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_array), rust::Slice<const int>>);
   }
   {
     // std::array<const T> -> Slice<const T>
     std::array<const int, 3> cpp_array{1, 2, 3};
     auto auto_slice_of_cpp_array = rust::Slice(cpp_array);
-    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_array),
-                                 rust::Slice<const int>>);
+    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_array), rust::Slice<const int>>);
   }
   {
     // std::vector<T> -> Slice<T>
     std::vector<int> cpp_vec{1, 2, 3};
     auto auto_slice_of_cpp_vec = rust::Slice(cpp_vec);
-    static_assert(
-        std::is_same_v<decltype(auto_slice_of_cpp_vec), rust::Slice<int>>);
+    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_vec), rust::Slice<int>>);
   }
   {
     // const std::vector<T> -> Slice<const T>
     const std::vector<int> cpp_vec{1, 2, 3};
     auto auto_slice_of_cpp_vec = rust::Slice(cpp_vec);
-    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_vec),
-                                 rust::Slice<const int>>);
+    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_vec), rust::Slice<const int>>);
   }
 #ifdef __cpp_lib_span
   {
@@ -1477,19 +1566,17 @@ extern "C" const char *cxx_run_test() noexcept {
     std::array<int, 3> cpp_array{1, 2, 3};
     std::span<int> cpp_span(cpp_array);
     auto auto_slice_of_cpp_span = rust::Slice(cpp_span);
-    static_assert(
-        std::is_same_v<decltype(auto_slice_of_cpp_span), rust::Slice<int>>);
+    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_span), rust::Slice<int>>);
   }
   {
     // std::span<const T> -> Slice<const T>
     const std::array<int, 3> cpp_array{1, 2, 3};
     std::span<const int> cpp_span(cpp_array);
     auto auto_slice_of_cpp_span = rust::Slice(cpp_span);
-    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_span),
-                                 rust::Slice<const int>>);
+    static_assert(std::is_same_v<decltype(auto_slice_of_cpp_span), rust::Slice<const int>>);
   }
-#endif // __cpp_lib_span
-#endif // __cpp_deduction_guides
+#endif  // __cpp_lib_span
+#endif  // __cpp_deduction_guides
 
   rust::Vec<int> vec1{1, 2};
   rust::Vec<int> vec2{3, 4};
@@ -1509,8 +1596,8 @@ extern "C" const char *cxx_run_test() noexcept {
     r_panic("foobar");
     ASSERT(false);
   } catch (const kj::Exception &e) {
-    ASSERT(std::strcmp(e.getDescription().cStr(),
-                       "panic in cxx_test_suite::ffi::r_panic: foobar") == 0);
+    ASSERT(std::strcmp(
+               e.getDescription().cStr(), "panic in cxx_test_suite::ffi::r_panic: foobar") == 0);
   }
 
   try {
@@ -1518,13 +1605,13 @@ extern "C" const char *cxx_run_test() noexcept {
     ASSERT(false);
   } catch (const kj::Exception &e) {
     ASSERT(std::strcmp(e.getDescription().cStr(),
-                       "panic in cxx_test_suite::ffi::r_panic_literal: literal panic") == 0);
+               "panic in cxx_test_suite::ffi::r_panic_literal: literal panic") == 0);
   }
 
   // Test C++->Rust CanceledException roundtrip
   try {
     c_cancel_via_rust_return_primitive();
-    ASSERT(false); // Should not reach here
+    ASSERT(false);  // Should not reach here
   } catch (const kj::CanceledException &) {
     // Expected: CanceledException should propagate through Rust panic back to C++
   } catch (...) {
@@ -1534,31 +1621,29 @@ extern "C" const char *cxx_run_test() noexcept {
   // Test C++->Rust->C++ CanceledException roundtrip
   try {
     r_call_c_cancel_return_primitive();
-    ASSERT(false); // Should not reach here
+    ASSERT(false);  // Should not reach here
   } catch (const kj::CanceledException &) {
     // Expected: CanceledException should propagate from C++ through Rust back to C++
   } catch (...) {
-    KJ_FAIL_ASSERT("Unexpected exception in roundtrip test",
-                   kj::getCaughtExceptionAsKj());
+    KJ_FAIL_ASSERT("Unexpected exception in roundtrip test", kj::getCaughtExceptionAsKj());
   }
 
   // An exception thrown by an infallible C++ function becomes a panic in Rust,
   // which turns back into a kj::Exception here rather than aborting.
   try {
     r_call_c_infallible_fail_primitive();
-    ASSERT(false); // Should not reach here
+    ASSERT(false);  // Should not reach here
   } catch (const kj::Exception &e) {
     ASSERT(e.getDescription().contains("infallible logic error"));
   } catch (...) {
-    KJ_FAIL_ASSERT("Unexpected exception in infallible failure test",
-                   kj::getCaughtExceptionAsKj());
+    KJ_FAIL_ASSERT("Unexpected exception in infallible failure test", kj::getCaughtExceptionAsKj());
   }
 
   cxx_test_suite_set_correct();
   return nullptr;
 }
 
-} // namespace tests
+}  // namespace tests
 
 namespace other {
 void ns_c_take_trivial(::tests::D d) {
@@ -1578,15 +1663,17 @@ void ns_c_take_ns_shared(::A::AShared shared) {
     cxx_test_suite_set_correct();
   }
 }
-} // namespace other
+}  // namespace other
 
 namespace I {
-uint32_t I::get() const { return a; }
+uint32_t I::get() const {
+  return a;
+}
 
 std::unique_ptr<I> ns_c_return_unique_ptr_ns() {
   return std::unique_ptr<I>(new I());
 }
-} // namespace I
+}  // namespace I
 
 // Instantiate any remaining class member functions not already covered above.
 // This is an easy way to at least typecheck anything missed by unit tests.

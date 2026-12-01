@@ -16,7 +16,7 @@ reorder data as they grow and wrap.
 ## Cells
 
 `scaling-cpp.wd-test` and `scaling-ts.wd-test` share `scaling-modules.capnp`.
-Both run with `timeout = "eternal"`, are tagged `no-asan` and
+Both run with `size = "enormous"`, are tagged `no-asan` and
 `no-tsan`, and have no `@gc-stress` variant: a GC per continuation
 would drown the timing. Sanitizers slow C++ far more than JIT-compiled
 JavaScript, so under them a run's time stops tracking the queue. The

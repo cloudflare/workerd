@@ -17,7 +17,7 @@
 
 namespace workerd::rust::kj_hyper {
 
-using WebSocketErrorHandler = kj::WebSocketErrorHandler;
+using kj::WebSocketErrorHandler;
 
 struct Head;
 struct RustIo;

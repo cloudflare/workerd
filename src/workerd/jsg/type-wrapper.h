@@ -369,23 +369,19 @@ class TypeWrapperBase<Self, T, JsgKind::STRUCT>
 template <typename Self, template <typename> typename Extension>
 class TypeWrapperBase<Self, TypeWrapperExtension<Extension>, JsgKind::EXTENSION>
     : public Extension<Self> {
+  // Whether the extension's constructor takes the configuration. If not, it takes no arguments.
   template <typename MetaConfiguration>
-  static constexpr bool sfinae(decltype(Extension<Self>(kj::instance<MetaConfiguration&>()))*) {
-    return true;  // extension constructor takes configuration argument
-  }
-  template <typename MetaConfiguration>
-  static constexpr bool sfinae(...) {
-    return false;  // extension constructor does not take arguments
-  }
+  static constexpr bool EXTENSION_TAKES_CONFIGURATION =
+      requires(MetaConfiguration& config) { Extension<Self>(config); };
 
  public:
-  template <typename MetaConfiguration,
-      typename = kj::EnableIf<!sfinae<MetaConfiguration>(static_cast<Extension<Self>*>(nullptr))>>
+  template <typename MetaConfiguration>
+    requires(!EXTENSION_TAKES_CONFIGURATION<MetaConfiguration>)
   TypeWrapperBase(MetaConfiguration& config) {}
 
-  template <typename MetaConfiguration,
-      typename = kj::EnableIf<sfinae<MetaConfiguration>(static_cast<Extension<Self>*>(nullptr))>>
-  TypeWrapperBase(MetaConfiguration& config, bool = false): Extension<Self>(config) {}
+  template <typename MetaConfiguration>
+    requires EXTENSION_TAKES_CONFIGURATION<MetaConfiguration>
+  TypeWrapperBase(MetaConfiguration& config): Extension<Self>(config) {}
 
   void unwrap() = delete;  // extensions only implement tryUnwrap(), not unwrap()
 

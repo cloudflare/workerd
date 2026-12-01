@@ -66,7 +66,6 @@ pub fn write(out: &mut OutFile) {
     }
 
     if builtin.rust_vec {
-        include.algorithm = true;
         include.array = true;
         include.cassert = true;
         include.cstddef = true;
@@ -88,7 +87,6 @@ pub fn write(out: &mut OutFile) {
         include.cstddef = true;
         include.cstdint = true;
         include.iterator = true;
-        include.ranges = true;
         include.stdexcept = true;
         include.type_traits = true;
         builtin.friend_impl = true;

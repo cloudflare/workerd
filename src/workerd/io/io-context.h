@@ -2336,7 +2336,8 @@ constexpr bool functorTakesIoContext(R (C::*)(First, Second, Rest...) const) {
   return kj::isSameType<Second, IoContext&>();
 }
 
-constexpr bool functorTakesIoContext(...) {
+template <typename T>
+constexpr bool functorTakesIoContext(T) {
   return false;
 }
 

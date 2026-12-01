@@ -65,7 +65,6 @@ build:ci-linux-asan --config=ci-linux-common --config=ci-limit-storage
 build:ci-linux-asan --config=asan --copt="-g0" --strip=always
 
 build:ci-linux-tsan --config=ci-linux-common --config=ci-limit-storage --config=tsan
-test:ci-linux-tsan --test_summary=detailed
 
 # Build container tests on Linux CI, whose runners have a container engine to run them.
 build:ci-linux --build_tag_filters=-off-by-default --//build/config:has_container_engine
@@ -114,10 +113,9 @@ build:ci-release --remote_download_minimal --remote_download_regex=".*src/worker
 build:ci-bazelflare --jobs=400
 test:ci-bazelflare --test_size_filters=
 build:ci-bazelflare-tsan --config=ci-bazelflare
-test:ci-bazelflare-tsan --test_summary=detailed
 # The coverage job keeps the coverage config's size filter. It merges the report on its runner, which
 # already has every test's coverage, rather than staging them all (72 GB) on an executor.
-build:ci-bazelflare-coverage --jobs=400 --strategy=CoverageReport=local
+build:ci-bazelflare-coverage --jobs=400 --strategy=CoverageReport=worker,sandboxed,local
 # The test-linux job uploads the binary for the workers-sdk tests.
 build:ci-download-workerd --remote_download_regex=".*src/workerd/server/workerd.*"
 # The check-snapshot job compares the generated types with the snapshot, and uploads them for the

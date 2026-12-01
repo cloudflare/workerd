@@ -670,6 +670,7 @@ class VirtualFileSystem {
     // The actual file, directory, or symlink that was opened.
     FsNode node;
 
+    // NOLINTNEXTLINE(edgeworker-multiple-bool-args)
     OpenedFile(int fd, bool read, bool write, bool append, FsNode node)
         : fd(fd),
           read(read),
