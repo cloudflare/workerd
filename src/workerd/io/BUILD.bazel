@@ -815,6 +815,35 @@ kj_test(
     src = "invocation-span-test.c++",
     deps = [
         ":invocation-span",
+        ":span-test-util",
+        "//src/workerd/util:thread-scopes",
+    ],
+)
+
+wd_cc_library(
+    name = "span-test-util",
+    testonly = True,
+    hdrs = ["span-test-util.h"],
+    deps = [":trace"],
+)
+
+kj_test(
+    src = "otlp-span-submitter-test.c++",
+    deps = [
+        ":invocation-span",
+        ":otlp-span-submitter",
+        ":span-test-util",
+        "//src/opentelemetry:otlp_cc_proto",
+        "//src/workerd/util:thread-scopes",
+        "@protobuf//:differencer",
+    ],
+)
+
+kj_test(
+    src = "invocation-span-time-test.c++",
+    deps = [
+        ":invocation-span",
+        ":span-test-util",
         "//src/workerd/util:thread-scopes",
     ],
 )
