@@ -12,7 +12,7 @@ pwd := `pwd`
 
 prepare:
   @if [ "{{os()}}" = "macos" ]; then just prepare-macos; elif [ "{{os()}}" = "linux" ]; then just prepare-ubuntu; else echo "Unsupported OS: {{os()}}"; exit 1; fi
-  cargo install gen-compile-commands watchexec-cli
+  cargo install watchexec-cli
   just create-external
   just compile-commands
   just prepare-rust
@@ -28,8 +28,7 @@ prepare-macos:
   brew install --quiet bazelisk python3 lcov fd
 
 compile-commands:
-  rm -f compile_commands.json
-  gen-compile-commands --root {{pwd}} --compile-flags compile_flags.txt --out compile_commands.json --src-dir {{pwd}}/src
+  tools/cross/gen-compile-commands.py --root "{{pwd}}" --src-dir "{{pwd}}/src"
 
 # Downloads the generated headers and Rust sources of the targets (Cap'n Proto, cxx bridges,
 # _virtual_includes) that editors read from bazel-bin and bazelflare builds leave remote; builds

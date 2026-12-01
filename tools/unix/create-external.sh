@@ -12,17 +12,3 @@ workspace=$(bazel info workspace)
 # ln support -n. The previously used -F flag is a no-op for this case on Linux.
 external="${workspace}/external"
 ln -sfn "${output_path}/../../../external" "${external}"
-
-# Temporary warning that compile_commands.json exists and will
-# interfere with the intended clangd setup.
-compile_commands="${workspace}/compile_commands.json"
-if [ -f "compile_commands.json" ] ; then
-  cat<<COMPILE_COMMANDS_WARNING
-WARNING: This workspace has a compile_commands.json file, but workerd
-has moved to using compile_flags.txt for clangd instead. To improve
-code completion and navigation in your editor, consider running:
-
-  rm "${compile_commands}"
-
-COMPILE_COMMANDS_WARNING
-fi
