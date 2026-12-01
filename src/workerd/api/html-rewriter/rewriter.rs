@@ -35,6 +35,7 @@ pub use lol_html::send::Element;
 use lol_html::send::ElementContentHandlers;
 use lol_html::send::Settings;
 
+use crate::ffi::bridge;
 use crate::fiber;
 use crate::parser_error;
 use crate::slot::DispatcherSlot;
@@ -233,12 +234,20 @@ impl jsg::Traced for HtmlSelector {
 #[jsg_resource]
 impl HtmlSelector {}
 
-/// Parses `selector`, or fails with `TypeError: Parser error: ...`, as C++ `HTMLRewriter::on()`
-/// does.
+/// Parses `selector`, or fails as C++ `HTMLRewriter::on()` does.
+///
+/// A selector too complex to parse without unbounded recursion fails with a `TypeError`, checked
+/// first; one lol-html can't parse fails with `TypeError: Parser error: ...`.
 pub fn parse_selector(
     lock: &mut jsg::Lock<'_>,
     selector: &str,
 ) -> jsg::Result<jsg::Rc<HtmlSelector>> {
+    if bridge::selector_exceeds_complexity_limit(selector) {
+        return Err(jsg::Error::new_type_error(format!(
+            "HTMLRewriter selector exceeds maximum complexity of {}.",
+            bridge::max_selector_complexity()
+        )));
+    }
     let selector = selector.parse().map_err(parser_error)?;
     Ok(jsg::Rc::new(lock, HtmlSelector { selector }))
 }

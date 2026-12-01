@@ -474,7 +474,8 @@ wd_cc_library(
     name = "html-rewriter-selector",
     srcs = ["html-rewriter-selector.c++"],
     hdrs = ["html-rewriter-selector.h"],
-    visibility = ["//visibility:private"],
+    # The TypeScript HTMLRewriter's crate checks selectors through it too.
+    visibility = ["//src/workerd/api/html-rewriter:__pkg__"],
     deps = ["@capnp-cpp//src/kj"],
 )
 

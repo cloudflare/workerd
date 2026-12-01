@@ -9,9 +9,15 @@ wd_rust_crate(
         "//src/rust/jsg",
         "//src/workerd/io",
     ],
-    cxx_bridge_hdrs = ["fiber.h"],
+    cxx_bridge_hdrs = [
+        "fiber.h",
+        "selector.h",
+    ],
     cxx_bridge_src = "ffi.rs",
-    link_deps = [":fiber"],
+    link_deps = [
+        ":fiber",
+        ":selector",
+    ],
     proc_macro_deps = ["//src/rust/jsg-macros"],
     test_deps = ["//src/rust/jsg-test"],
     visibility = ["//visibility:public"],
@@ -36,6 +42,17 @@ wd_cc_library(
     ],
 )
 
+# The C++ HTMLRewriter's selector complexity check, for ffi.rs.
+wd_cc_library(
+    name = "selector",
+    srcs = ["selector.c++"],
+    hdrs = ["selector.h"],
+    deps = [
+        ":ffi.rs@cxx",
+        "//src/workerd/api:html-rewriter-selector",
+    ],
+)
+
 # newUtils(), for embedders' Worker::Api::newHtmlRewriterUtils().
 wd_cc_library(
     name = "utils",
@@ -54,6 +71,8 @@ wd_cc_library(
 exports_files([
     "fiber.c++",
     "fiber.h",
+    "selector.c++",
+    "selector.h",
 ])
 
 # The rewriter and token handles, driven by writeAsync() and endAsync() in the requests of a real

@@ -64,6 +64,13 @@ pub mod bridge {
         fn settle(settler: KjOwn<Settler>);
     }
 
+    unsafe extern "C++" {
+        include!("workerd/api/html-rewriter/selector.h");
+
+        fn selector_exceeds_complexity_limit(selector: &str) -> bool;
+        fn max_selector_complexity() -> usize;
+    }
+
     impl KjOwn<Settler> {}
 
     extern "Rust" {
