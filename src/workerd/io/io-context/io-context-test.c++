@@ -561,6 +561,40 @@ KJ_TEST("while await_io_and_run() waits, the request is not treated as hung") {
   fixture.drainAndDestroy(kj::mv(request));
 }
 
+KJ_TEST("while only await_io_without_pending_event() waits, the request is treated as hung") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto aborted = context->onAbort();
+  fixture.enterContext(*request,
+      [&](const TestFixture::Environment& env) { await_without_pending_event(isolateOf(env)); });
+  fixture.pollEventLoop();
+  KJ_ASSERT(aborted.poll(fixture.getWaitScope()));
+  KJ_EXPECT_THROW_MESSAGE("never generate a response", aborted.wait(fixture.getWaitScope()));
+  KJ_EXPECT(await_observation() == AwaitObservation::Pending);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("await_io_without_pending_event() runs its callback once its future completes") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  // As a request waiting on I/O would, so that it isn't aborted as hung.
+  auto pending = context->registerPendingEvent();
+  fixture.enterContext(*request,
+      [&](const TestFixture::Environment& env) { await_without_pending_event(isolateOf(env)); });
+  fixture.pollEventLoop();
+  KJ_EXPECT(await_observation() == AwaitObservation::Pending);
+  release_await(7);
+  fixture.pollEventLoop();
+  KJ_EXPECT(await_observation() == AwaitObservation::Ran);
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(kj::str(awaited_promise_outcome(isolateOf(env))) == "fulfilled: 7");
+  });
+  pending = nullptr;
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
 KJ_TEST("in a Durable Object, the await_io_and_run() callback waits for the input gate") {
   TestFixture fixture({
     .actorId = Worker::Actor::Id(kj::str("await-io-actor")),

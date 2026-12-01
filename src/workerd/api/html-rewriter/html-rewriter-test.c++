@@ -466,6 +466,9 @@ KJ_TEST("an async handler keeps lol-html waiting, and can use its token until it
   TestFixture fixture;
   setUp(fixture);
   auto request = fixture.newIncomingRequest();
+  // The gate opens in a later request. A call's wait holds no pending event, so the request holds
+  // one meanwhile, as a request waiting on I/O would, or it would be aborted as hung.
+  auto pending = request->getContext().registerPendingEvent();
   runIn(fixture, *request, R"(
     var out = '';
     var release;
@@ -500,6 +503,7 @@ KJ_TEST("an async handler keeps lol-html waiting, and can use its token until it
   KJ_EXPECT(evaluate(fixture, "log.at(-1)") == "ended ");
   KJ_EXPECT(evaluate(fixture, "error(() => rw.writeAsync(enc('x')))") ==
       "TypeError: This HTMLRewriter has already ended.");
+  pending = nullptr;
   fixture.drainAndDestroy(kj::mv(request));
 }
 
@@ -727,6 +731,9 @@ KJ_TEST("abort() stops a call that waits for a handler, which then can't resume 
   TestFixture fixture;
   setUp(fixture);
   auto request = fixture.newIncomingRequest();
+  // The gate opens in a later request. A call's wait holds no pending event, so the request holds
+  // one meanwhile, as a request waiting on I/O would, or it would be aborted as hung.
+  auto pending = request->getContext().registerPendingEvent();
   runIn(fixture, *request, R"(
     var out = '';
     var release;
@@ -754,6 +761,7 @@ KJ_TEST("abort() stops a call that waits for a handler, which then can't resume 
   KJ_EXPECT(evaluate(fixture, "out") == "<div>");
   KJ_EXPECT(evaluate(fixture, "error(() => rw.writeAsync(enc('x')))") ==
       "TypeError: This HTMLRewriter has failed.");
+  pending = nullptr;
   fixture.drainAndDestroy(kj::mv(request));
 }
 

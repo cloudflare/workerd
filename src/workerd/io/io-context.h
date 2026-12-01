@@ -758,6 +758,12 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   template <typename T, typename Func>
   void awaitIoAndRun(kj::Promise<T> promise, Func&& func);
 
+  // Like awaitIoAndRun(), but holds no pending event while waiting, as
+  // awaitIoWithoutPendingEvent() is to awaitIo(): for waiting on something that JavaScript in this
+  // isolate may have to complete, so that a deadlock with that JavaScript is detected as a hang.
+  template <typename T, typename Func>
+  void awaitIoAndRunWithoutPendingEvent(kj::Promise<T> promise, Func&& func);
+
   // Attach the objects to the promise by creating a continuation that holds them.
   // This ensures the attachments stay alive until the promise resolves.
   // This should ONLY be used with TraceContext or SpanBuilder objects.
@@ -1632,6 +1638,11 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   jsg::PromiseForResult<Func, T, true> awaitIoImpl(
       jsg::Lock& js, kj::Promise<T> promise, InputLockOrMaybeCriticalSection ilOrCs, Func&& func);
 
+  // awaitIoAndRun() and awaitIoAndRunWithoutPendingEvent(), after the first has attached its
+  // pending event to `promise`.
+  template <typename T, typename Func>
+  void awaitIoAndRunImpl(kj::Promise<T> promise, Func&& func);
+
   // The I/O half of awaitIoImpl() and awaitIoAndRun(): waits for `promise` as a task of this
   // IoContext, then calls `func(Worker::Lock&, ExceptionOr<T>&&)` in run(), under `ilOrCs`, in the
   // async context frame that is current when this is called, with an async trace resource as the
@@ -2051,9 +2062,20 @@ jsg::PromiseForResult<Func, T, true> IoContext::awaitIoImpl(
 
 template <typename T, typename Func>
 void IoContext::awaitIoAndRun(kj::Promise<T> promise, Func&& func) {
+  requireCurrent();
+  awaitIoAndRunImpl(promise.attach(registerPendingEvent()), kj::fwd<Func>(func));
+}
+
+template <typename T, typename Func>
+void IoContext::awaitIoAndRunWithoutPendingEvent(kj::Promise<T> promise, Func&& func) {
+  awaitIoAndRunImpl(kj::mv(promise), kj::fwd<Func>(func));
+}
+
+template <typename T, typename Func>
+void IoContext::awaitIoAndRunImpl(kj::Promise<T> promise, Func&& func) {
   // Takes no jsg::Lock, unlike awaitIo(), because its Rust callers' C++ shims don't use C++ JSG.
   requireCurrent();
-  resumeAfterIo<T>(getCurrentLock(), promise.attach(registerPendingEvent()), getCriticalSection(),
+  resumeAfterIo<T>(getCurrentLock(), kj::mv(promise), getCriticalSection(),
       [func = kj::fwd<Func>(func)](Worker::Lock& lock, ExceptionOr<T>&& exceptionOrT) mutable {
     // Rethrowing what `promise` failed with, rather than handing it to `func`, fails the task.
     if constexpr (jsg::isVoid<T>()) {

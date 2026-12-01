@@ -200,6 +200,22 @@ impl<'s> IoContext<'s> {
         F: Future<Output = T> + Send + 'static,
         C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<()> + 'static,
     {
+        self.await_io_and_run_holding(future, callback, bridge::PendingEvent::Hold)
+    }
+
+    /// [`await_io_and_run`](Self::await_io_and_run), holding a pending event while it waits or
+    /// not as `pending_event` says.
+    fn await_io_and_run_holding<T, F, C>(
+        &self,
+        future: F,
+        callback: C,
+        pending_event: bridge::PendingEvent,
+    ) -> jsg::Result<()>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+        C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<()> + 'static,
+    {
         let future = ffi::IoFuture(Box::pin(async move {
             let output: Box<dyn Any + Send> = Box::new(future.await);
             output
@@ -215,6 +231,7 @@ impl<'s> IoContext<'s> {
             self.id,
             Box::new(future),
             Box::new(callback),
+            pending_event,
         )?)
     }
 
@@ -249,6 +266,45 @@ impl<'s> IoContext<'s> {
         F: Future<Output = T> + Send + 'static,
         C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<v8::Local<'t, v8::Value>> + 'static,
     {
+        self.await_io_holding(lock, future, callback, bridge::PendingEvent::Hold)
+    }
+
+    /// [`await_io`](Self::await_io), but holding no pending event while it waits, as C++
+    /// `IoContext::awaitIoWithoutPendingEvent()` does: for a wait that JavaScript in this isolate
+    /// may have to complete, such as one on a stream whose other end is JavaScript, so that a
+    /// deadlock with that JavaScript fails the request as hung rather than leaving it waiting
+    /// forever. Waits on external I/O hold their own pending events.
+    ///
+    /// # Errors
+    /// As for `await_io`.
+    pub fn await_io_without_pending_event<T, F, C>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        future: F,
+        callback: C,
+    ) -> jsg::Result<v8::Local<'s, v8::Promise>>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+        C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<v8::Local<'t, v8::Value>> + 'static,
+    {
+        self.await_io_holding(lock, future, callback, bridge::PendingEvent::Skip)
+    }
+
+    /// [`await_io`](Self::await_io), holding a pending event while it waits or not as
+    /// `pending_event` says.
+    fn await_io_holding<T, F, C>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        future: F,
+        callback: C,
+        pending_event: bridge::PendingEvent,
+    ) -> jsg::Result<v8::Local<'s, v8::Promise>>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+        C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<v8::Local<'t, v8::Value>> + 'static,
+    {
         let resolver = v8::PromiseResolver::new(lock)?;
         let outcome = CallbackOutcome::default();
         let promise = resolver
@@ -258,29 +314,33 @@ impl<'s> IoContext<'s> {
         // `catch_poll_panic()` turns a panic while polling into an output, so that it rejects the
         // promise instead of failing the task, as kj-rs does for a panic in the future it polls.
         // kj-rs still logs a panic while dropping the future when the wait is cancelled.
-        self.await_io_and_run(catch_poll_panic(future), move |lock, output| {
-            let resolver = resolver.as_local(lock);
-            let result = match output {
-                Ok(output) => {
-                    // Only the exceptions that JavaScript threw are caught here. An error that
-                    // `callback` returned is thrown by the reaction instead.
-                    let result = lock.try_catch(|lock| match callback(lock, output) {
-                        Err(err) if err.is_pending() => Err(err),
-                        result => Ok(result),
-                    })?;
-                    match result {
-                        Ok(result) => result.map(|value| value.to_global(lock)),
-                        Err(exception) => return resolver.reject(lock, exception),
+        self.await_io_and_run_holding(
+            catch_poll_panic(future),
+            move |lock, output| {
+                let resolver = resolver.as_local(lock);
+                let result = match output {
+                    Ok(output) => {
+                        // Only the exceptions that JavaScript threw are caught here. An error that
+                        // `callback` returned is thrown by the reaction instead.
+                        let result = lock.try_catch(|lock| match callback(lock, output) {
+                            Err(err) if err.is_pending() => Err(err),
+                            result => Ok(result),
+                        })?;
+                        match result {
+                            Ok(result) => result.map(|value| value.to_global(lock)),
+                            Err(exception) => return resolver.reject(lock, exception),
+                        }
                     }
-                }
-                Err(message) => Err(jsg::Error::new_internal_error(format!(
-                    "the future that IoContext::await_io() waited for panicked: {message}"
-                ))),
-            };
-            outcome.set(result);
-            let undefined = lock.undefined();
-            resolver.resolve(lock, undefined)
-        })?;
+                    Err(message) => Err(jsg::Error::new_internal_error(format!(
+                        "the future that IoContext::await_io() waited for panicked: {message}"
+                    ))),
+                };
+                outcome.set(result);
+                let undefined = lock.undefined();
+                resolver.resolve(lock, undefined)
+            },
+            pending_event,
+        )?;
         Ok(promise)
     }
 

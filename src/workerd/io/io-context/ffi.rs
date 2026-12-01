@@ -105,6 +105,7 @@ pub mod bridge {
             id: u64,
             future: Box<IoFuture>,
             callback: Box<IoCallback>,
+            pending_event: PendingEvent,
         ) -> Result<()>;
         fn io_context_add_object(id: u64, slot: Box<IoOwnedSlot>) -> Result<KjOwn<IoOwnedObject>>;
         fn io_context_set_fail_open(id: u64) -> Result<()>;
@@ -254,6 +255,16 @@ pub mod bridge {
     // Dropping a `KjOwn` of them is generated here, where they are declared.
     impl KjOwn<IncomingRequest> {}
     impl KjOwn<RunPrelude> {}
+
+    /// Whether `io_context_await_io_and_run()` holds a pending event while it waits.
+    #[repr(u8)]
+    enum PendingEvent {
+        /// C++ `IoContext::awaitIoAndRun()`: the request is not treated as hung while it waits.
+        Hold,
+        /// C++ `IoContext::awaitIoAndRunWithoutPendingEvent()`: for a wait that JavaScript in the
+        /// isolate may have to complete.
+        Skip,
+    }
 
     /// How `io_callback_run()` or `wait_until_run_start()` ended.
     enum IoCallbackOutcome {

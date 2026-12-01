@@ -172,6 +172,7 @@ void io_context_write_logfwdr(uint64_t id, uint32_t channel, ::rust::Slice<const
 // Rust types, defined in ffi.rs.
 struct IoFuture;
 struct IoCallback;
+enum class PendingEvent : uint8_t;
 struct IoOwnedSlot;
 struct WaitUntilFuture;
 struct LogfwdrMessage;
@@ -187,12 +188,15 @@ void io_context_write_logfwdr_with(
 // limit.
 void io_context_new_analytics_engine_request(uint64_t id);
 
-// IoContext::awaitIoAndRun(): waits for `future` as a task of the IoContext, holding a pending
-// event, then runs `callback` with its output in IoContext::run(), in the critical section and
-// async context frame that are current when this is called. Both are dropped if the IoContext is
-// destroyed first. If `future` panics, or `callback` fails or panics, the task fails.
-void io_context_await_io_and_run(
-    uint64_t id, ::rust::Box<IoFuture> future, ::rust::Box<IoCallback> callback);
+// IoContext::awaitIoAndRun(), or awaitIoAndRunWithoutPendingEvent() as `pendingEvent` says: waits
+// for `future` as a task of the IoContext, then runs `callback` with its output in
+// IoContext::run(), in the critical section and async context frame that are current when this is
+// called. Both are dropped if the IoContext is destroyed first. If `future` panics, or `callback`
+// fails or panics, the task fails.
+void io_context_await_io_and_run(uint64_t id,
+    ::rust::Box<IoFuture> future,
+    ::rust::Box<IoCallback> callback,
+    PendingEvent pendingEvent);
 
 // Holds what IoContext::addObject() returns for a Rust value, which the IoContext then destroys
 // when it is destroyed, unless this is destroyed first.

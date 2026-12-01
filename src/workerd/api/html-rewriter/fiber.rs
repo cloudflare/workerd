@@ -351,7 +351,10 @@ pub fn start<'s>(
     // The receiver fails only if the task was dropped before it ran, when the IoContext is
     // destroyed, and then nothing waits for it.
     let done = async move { receiver.await.is_ok() };
-    context.await_io(lock, done, move |lock, ran| {
+    // lol-html waits only for the handlers, which are JavaScript in this isolate, so the call
+    // holds no pending event, as C++ HTMLRewriter's writes don't: a handler that deadlocks with
+    // the rewriter fails the request as hung.
+    context.await_io_without_pending_event(lock, done, move |lock, ran| {
         let exception = lock_mutex(&call.exception).take();
         if let Some(exception) = exception {
             let exception = exception.as_local(lock);

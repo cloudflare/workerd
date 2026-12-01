@@ -261,12 +261,13 @@ namespace {
 
 }  // namespace
 
-void io_context_await_io_and_run(
-    uint64_t id, ::rust::Box<IoFuture> future, ::rust::Box<IoCallback> callback) {
+void io_context_await_io_and_run(uint64_t id,
+    ::rust::Box<IoFuture> future,
+    ::rust::Box<IoCallback> callback,
+    PendingEvent pendingEvent) {
   auto& context = currentWithId(id);
-  // If the future panics, awaitIoAndRun() fails the task, dropping the callback without running it.
-  context.awaitIoAndRun(io_future_wait(kj::mv(future)),
-      [callback = kj::mv(callback)](Worker::Lock& lock, ::rust::Box<IoOutput>&& output) mutable {
+  auto run = [callback = kj::mv(callback)](
+                 Worker::Lock& lock, ::rust::Box<IoOutput>&& output) mutable {
     auto isolate = reinterpret_cast<uintptr_t>(lock.getIsolate());
     switch (io_callback_run(isolate, kj::mv(callback), kj::mv(output))) {
       case IoCallbackOutcome::Succeeded:
@@ -282,7 +283,17 @@ void io_context_await_io_and_run(
         KJ_FAIL_ASSERT("the callback of IoContext::await_io_and_run() panicked");
     }
     KJ_UNREACHABLE;
-  });
+  };
+  // If the future panics, the wait fails the task, dropping the callback without running it.
+  switch (pendingEvent) {
+    case PendingEvent::Hold:
+      context.awaitIoAndRun(io_future_wait(kj::mv(future)), kj::mv(run));
+      return;
+    case PendingEvent::Skip:
+      context.awaitIoAndRunWithoutPendingEvent(io_future_wait(kj::mv(future)), kj::mv(run));
+      return;
+  }
+  KJ_UNREACHABLE;
 }
 
 void incoming_request_run_in_wait_until(

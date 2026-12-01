@@ -188,8 +188,13 @@ jsg::JsValue BootstrapUtils::pumpTo(jsg::Lock& js, jsg::JsValue stream, jsg::JsV
       JSG_REQUIRE_NONNULL(sink.tryCast<jsg::JsObject>(), TypeError, "pumpTo() expects a sink");
   auto pump =
       readable.pumpTo(js, kj::heap<CallbackSink>(ioContext, sinkObject.addRef(js)), EndStream::YES);
-  return jsg::JsValue(
-      ioContext.awaitIo(js, ioContext.waitForDeferredProxy(kj::mv(pump))).consumeHandle(js));
+  // The sink is JavaScript in this isolate, so the pump holds no pending event, as the C++
+  // streams' pumps don't: a deadlock with that JavaScript fails the request as hung. A source
+  // backed by external I/O holds its own.
+  return jsg::JsValue(ioContext
+                          .awaitIoWithoutPendingEvent(
+                              js, ioContext.waitForDeferredProxy(kj::mv(pump)), [](jsg::Lock&) {
+  }).consumeHandle(js));
 }
 
 jsg::JsValue BootstrapUtils::readableStreamState(jsg::Lock& js, jsg::JsValue value) {

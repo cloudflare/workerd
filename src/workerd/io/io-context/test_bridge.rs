@@ -239,6 +239,7 @@ mod ffi {
         fn awaited_future_dropped() -> bool;
         unsafe fn await_promise(isolate: usize, ending: PromiseEnding) -> Result<()>;
         unsafe fn await_value(isolate: usize, fail: bool) -> Result<()>;
+        unsafe fn await_without_pending_event(isolate: usize) -> Result<()>;
         unsafe fn awaited_promise_outcome(isolate: usize) -> Result<String>;
         unsafe fn awaited_promise(isolate: usize) -> Result<usize>;
         unsafe fn keep_js_function(isolate: usize, function: usize);
@@ -805,6 +806,25 @@ fn finish<'t>(
         }
         _ => f64::from(value).to_js(lock),
     }
+}
+
+/// In a request, `IoContext::await_io_without_pending_event()`s a value that `release_await()`
+/// sends, which the kept promise resolves to.
+unsafe fn await_without_pending_event(isolate: usize) -> Result<()> {
+    let receiver = new_await();
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let future = async move { receiver.await.unwrap_or(-1) };
+    let promise = IoContext::current(lock)
+        .and_then(|context| {
+            context.await_io_without_pending_event(lock, future, |lock, value| {
+                AWAIT_OBSERVATION.store(ffi::AwaitObservation::Ran.repr, Ordering::SeqCst);
+                f64::from(value).to_js(lock)
+            })
+        })
+        .map_err(|err| to_io(&err))?;
+    keep_promise(lock, promise);
+    Ok(())
 }
 
 /// In a request, `IoContext::await_io_value()`s a value that `release_await()` sends, which the
