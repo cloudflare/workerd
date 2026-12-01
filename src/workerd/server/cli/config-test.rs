@@ -868,9 +868,11 @@ fn workerd_otel_without_a_cluster_stores_to_a_writable_disk() {
         panic!("not a disk");
     };
     let disk = disk.unwrap();
-    assert_eq!(disk.get_path().unwrap(), "state/telemetry");
+    // The path is the platform's: `state\telemetry` on Windows.
+    let dir = Path::new("state").join("telemetry");
+    assert_eq!(disk.get_path().unwrap(), dir.to_str().unwrap());
     assert!(disk.get_writable());
-    assert!(Path::new("state/telemetry").is_dir());
+    assert!(dir.is_dir());
 }
 
 #[test]
