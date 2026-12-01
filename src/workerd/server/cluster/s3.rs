@@ -28,6 +28,7 @@ use crate::bucket::Version;
 use crate::client::Client;
 use crate::client::Dialect;
 use crate::client::Request;
+use crate::client::code;
 use crate::hex;
 use crate::hmac_sha256;
 use crate::http::Http;
@@ -83,6 +84,18 @@ impl Credentials {
         (!keys.key_id.is_empty() && !keys.secret.is_empty()).then_some(Self { keys, modified })
     }
 }
+
+/// The error codes with which S3 refuses the keys a request was signed
+/// with, rather than the request: keys that expired or were replaced. S3
+/// answers the first three with a 400, the last with a 403. The answer to a
+/// HEAD has no body, so no code: a HEAD refused this way fails, and the next
+/// call that is refused with a code drops the keys.
+const REFUSED_KEYS: [&str; 4] = [
+    "ExpiredToken",
+    "InvalidToken",
+    "TokenRefreshRequired",
+    "InvalidAccessKeyId",
+];
 
 impl S3 {
     /// `url` is `s3://<bucket>/<prefix>`; answers the client and the prefix.
@@ -187,6 +200,7 @@ impl Dialect for SigV4 {
         })
     }
 
+    /// Answers the access key of temporary keys, for `refused`.
     async fn authorize(&self, request: &mut Request<'_>) -> Result<Option<String>> {
         match &self.keys {
             KeySource::Fixed { credentials, file } => {
@@ -200,8 +214,23 @@ impl Dialect for SigV4 {
                 // when they are had.
                 let keys = container.token().await?;
                 sign(request, &keys, &self.region, SystemTime::now());
-                Ok(None)
+                Ok(Some(keys.key_id))
             }
+        }
+    }
+
+    fn refuses_credential(response: &HttpResponse) -> bool {
+        match response.status {
+            401 => true,
+            400 | 403 => REFUSED_KEYS.contains(&code(response).as_str()),
+            _ => false,
+        }
+    }
+
+    fn refused(&self, key_id: &str) -> bool {
+        match &self.keys {
+            KeySource::Container(container) => container.forget(key_id),
+            KeySource::Fixed { .. } => false,
         }
     }
 }

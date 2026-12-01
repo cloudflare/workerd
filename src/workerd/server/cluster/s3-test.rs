@@ -115,6 +115,162 @@ fn keys_and_files_take_precedence_over_a_container_endpoint() {
 }
 
 #[test]
+fn expired_or_replaced_keys_are_refused_keys() {
+    let response = |status, code: &str| HttpResponse {
+        status,
+        etag: String::new(),
+        generation: String::new(),
+        date: String::new(),
+        metadata_flavor: String::new(),
+        headers: http::HeaderMap::new(),
+        body: format!("<Error><Code>{code}</Code><Message>m</Message></Error>").into_bytes(),
+        stream: None,
+    };
+    for (status, code) in [
+        (400, "ExpiredToken"),
+        (400, "InvalidToken"),
+        (400, "TokenRefreshRequired"),
+        (403, "InvalidAccessKeyId"),
+        (401, ""),
+    ] {
+        assert!(
+            SigV4::refuses_credential(&response(status, code)),
+            "{status} {code}"
+        );
+    }
+    for (status, code) in [
+        (403, "AccessDenied"),
+        (403, "SignatureDoesNotMatch"),
+        (400, "InvalidArgument"),
+        (404, "ExpiredToken"),
+    ] {
+        assert!(
+            !SigV4::refuses_credential(&response(status, code)),
+            "{status} {code}"
+        );
+    }
+}
+
+#[test]
+fn expired_keys_from_a_container_endpoint_are_replaced() {
+    use crate::bucket::Store;
+    use crate::fake_http::Answer;
+    use crate::fake_http::Server;
+    use crate::fake_http::reply;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let keys = |n: usize| {
+            let expiration = format_rfc3339_nano(4_102_444_800_000);
+            let body = format!(
+                r#"{{"AccessKeyId": "k{n}", "SecretAccessKey": "s{n}", "Token": "t{n}",
+                     "Expiration": "{expiration}"}}"#
+            );
+            reply(200, &body)
+        };
+        let endpoint = Server::serving(move |_, n| keys(n)).await;
+        let bucket = Server::serving(|_, n| {
+            if n == 1 {
+                reply(400, "<Error><Code>ExpiredToken</Code></Error>")
+            } else {
+                Answer::Reply {
+                    status: 200,
+                    headers: vec![("etag", "\"e\"".into())],
+                    body: "x".into(),
+                }
+            }
+        })
+        .await;
+        let options = options(&[
+            ("aws_endpoint", &format!("http://{}", bucket.host)),
+            ("aws_region", "auto"),
+        ]);
+        let vars = pod_identity(&endpoint.host);
+        let (s3, prefix) = S3::with_env("s3://b/p", &options, &env(&vars)).unwrap();
+        assert_eq!(prefix, "p");
+        let (body, _) = s3.get("p/k", None).await.unwrap().unwrap();
+        assert_eq!(body, b"x");
+        let received = bucket.received();
+        assert_eq!(received.len(), 2);
+        for (request, n) in received.iter().zip([1, 2]) {
+            let authorization = request.header("authorization").unwrap();
+            assert!(
+                authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential=k{n}/")),
+                "{authorization}"
+            );
+            assert_eq!(
+                request.header("x-amz-security-token"),
+                Some(format!("t{n}").as_str())
+            );
+        }
+        let fetched = endpoint.received();
+        assert_eq!(fetched.len(), 2);
+        assert!(
+            fetched
+                .iter()
+                .all(|r| r.header("authorization") == Some("pod-token"))
+        );
+    });
+}
+
+#[test]
+fn refused_keys_are_replaced_once_and_fixed_keys_never() {
+    use crate::bucket::Store;
+    use crate::fake_http::Server;
+    use crate::fake_http::reply;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let endpoint = Server::serving(|_, n| {
+            let expiration = format_rfc3339_nano(4_102_444_800_000);
+            reply(
+                200,
+                &format!(
+                    r#"{{"AccessKeyId": "k{n}", "SecretAccessKey": "s{n}",
+                         "Expiration": "{expiration}"}}"#
+                ),
+            )
+        })
+        .await;
+        let refusing =
+            || Server::serving(|_, _| reply(400, "<Error><Code>ExpiredToken</Code></Error>"));
+        // Keys from the endpoint: dropped and replaced once per request.
+        let bucket = refusing().await;
+        let aws_endpoint = format!("http://{}", bucket.host);
+        let from_endpoint = options(&[("aws_endpoint", &aws_endpoint), ("aws_region", "auto")]);
+        let vars = pod_identity(&endpoint.host);
+        let (s3, _) = S3::with_env("s3://b/p", &from_endpoint, &env(&vars)).unwrap();
+        assert!(s3.get("p/k", None).await.is_err());
+        assert_eq!(bucket.received().len(), 2);
+        assert_eq!(endpoint.received().len(), 2);
+        // Fixed keys: sent once and kept.
+        let bucket = refusing().await;
+        let aws_endpoint = format!("http://{}", bucket.host);
+        let fixed = options(&[
+            ("aws_endpoint", &aws_endpoint),
+            ("aws_region", "auto"),
+            ("aws_access_key_id", "fixed"),
+            ("aws_secret_access_key", "s"),
+        ]);
+        let (s3, _) = S3::with_env("s3://b/p", &fixed, &env(&[])).unwrap();
+        assert!(s3.get("p/k", None).await.is_err());
+        assert!(s3.get("p/k", None).await.is_err());
+        let received = bucket.received();
+        assert_eq!(received.len(), 2);
+        assert!(received.iter().all(|r| {
+            r.header("authorization")
+                .is_some_and(|a| a.starts_with("AWS4-HMAC-SHA256 Credential=fixed/"))
+        }));
+    });
+}
+
+#[test]
 fn every_amz_header_is_signed() {
     // The signature botocore's S3SigV4Auth makes of the same request,
     // with payload signing off.

@@ -301,7 +301,8 @@ To store the cluster's state in a replicated bucket instead of RustFS, do the fo
      the pods' service account: the sample's pods use the namespace's `default` service account
      unless you set `serviceAccountName`. Then remove the `AWS_ACCESS_KEY_ID`,
      `AWS_SECRET_ACCESS_KEY`, and `AWS_CREDENTIALS_FILE` variables, which take precedence. The pods
-     get the role's temporary keys from EKS and replace them before they expire.
+     get the role's temporary keys from EKS and replace them before they expire, or sooner if S3
+     reports them as expired or invalid.
 
    - For Cloud Storage, set `WORKERD_CLUSTER_BUCKET` to
      <code>gs://<var>BUCKET</var>/<var>PREFIX</var></code>, and remove the `AWS_*` variables. The

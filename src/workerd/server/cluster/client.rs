@@ -64,8 +64,14 @@ pub trait Dialect {
     /// they carry, if `refused` is to hear of it.
     fn authorize(&self, request: &mut Request<'_>) -> impl Future<Output = Result<Option<String>>>;
 
-    /// Drops `credential`, which the bucket refused (401). Answers whether
-    /// to send the request again, with another.
+    /// Whether `response` refuses the credential that authorized its
+    /// request, rather than the request: by default, a 401.
+    fn refuses_credential(response: &HttpResponse) -> bool {
+        response.status == 401
+    }
+
+    /// Drops `credential`, which the bucket refused (`refuses_credential`).
+    /// Answers whether to send the request again, with another.
     fn refused(&self, _credential: &str) -> bool {
         false
     }
@@ -547,7 +553,7 @@ impl<D: Dialect> Client<D> {
             };
             // A refused credential is dropped even when the request is not
             // sent again, so that no later request carries it.
-            if response.status == 401
+            if D::refuses_credential(&response)
                 && credential.is_some_and(|c| self.dialect.refused(&c))
                 && !reauthorized
             {
@@ -681,7 +687,7 @@ fn refused(call: &str, key: &str, response: &HttpResponse) -> Error {
 }
 
 /// The error answer's `Code`, at most `MAX_CODE` of it.
-fn code(response: &HttpResponse) -> String {
+pub fn code(response: &HttpResponse) -> String {
     let body = String::from_utf8_lossy(&response.body);
     let code = elements(&body, "Code").next().unwrap_or("");
     code.chars().take(MAX_CODE).collect()
