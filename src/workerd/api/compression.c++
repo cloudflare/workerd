@@ -345,17 +345,16 @@ void CodecStage::OutputBuffer::write(kj::ArrayPtr<const kj::byte> chunk) {
 }
 
 size_t CodecStage::OutputBuffer::pull(kj::ArrayPtr<kj::byte> dest) {
-  size_t copied = 0;
-  while (dest.size() > 0 && !blocks.empty()) {
-    auto remaining = blocks.front().slice(headOffset);
-    auto piece = remaining.first(kj::min(remaining.size(), dest.size()));
-    dest.write(piece);
-    copied += piece.size();
-    headOffset += piece.size();
-    if (headOffset == blocks.front().size()) {
-      blocks.pop_front();
-      headOffset = 0;
+  const size_t copied = kj::min(dest.size(), total);
+  for (; dest.size() > 0 && !blocks.empty(); blocks.pop_front()) {
+    auto unread = blocks.front().slice(headOffset);
+    if (dest.size() < unread.size()) {
+      dest.copyFrom(unread.first(dest.size()));
+      headOffset += dest.size();
+      break;  // Leave the rest of this block for the next pull.
     }
+    dest.write(unread);
+    headOffset = 0;
   }
   total -= copied;
   if (blocks.empty()) blocks.shrinkToInitial();
