@@ -30,6 +30,7 @@ use crate::rewriter::HandlerKind;
 use crate::rewriter::Replacer;
 use crate::rewriter::Shared;
 use crate::rewriter::Token;
+use crate::slot::Shorten;
 use crate::slot::TokenSlot;
 
 const INVALID_TOKEN: &str = "This content token is no longer valid. Content tokens are only \
@@ -135,7 +136,10 @@ macro_rules! token_handle {
         }
 
         impl $handle {
-            fn token<R>(&self, f: impl FnOnce(&mut $token) -> R) -> jsg::Result<R> {
+            fn token<R>(
+                &self,
+                f: impl for<'a> FnOnce(&mut <$token as Shorten>::Short<'a>) -> R,
+            ) -> jsg::Result<R> {
                 self.slot
                     .with(f)
                     .ok_or_else(|| jsg::Error::new_type_error(INVALID_TOKEN))
@@ -247,14 +251,22 @@ impl ElementHandle {
         self.token(|element| element.set_inner_content(&content, content_type(html)))
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path names one lifetime, where token() takes any"
+    )]
     #[jsg_method]
     pub fn remove(&self) -> jsg::Result<()> {
-        self.token(Element::remove)
+        self.token(|element| element.remove())
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path names one lifetime, where token() takes any"
+    )]
     #[jsg_method]
     pub fn remove_and_keep_content(&self) -> jsg::Result<()> {
-        self.token(Element::remove_and_keep_content)
+        self.token(|element| element.remove_and_keep_content())
     }
 
     /// Inserts the streaming content numbered `id` before the element; see
@@ -339,9 +351,13 @@ impl EndTagHandle {
         self.token(|end_tag| end_tag.after(&content, content_type(html)))
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path names one lifetime, where token() takes any"
+    )]
     #[jsg_method]
     pub fn remove(&self) -> jsg::Result<()> {
-        self.token(EndTag::remove)
+        self.token(|end_tag| end_tag.remove())
     }
 
     #[jsg_method]
@@ -397,9 +413,13 @@ impl TextHandle {
         self.token(|text| text.replace(&content, content_type(html)))
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path names one lifetime, where token() takes any"
+    )]
     #[jsg_method]
     pub fn remove(&self) -> jsg::Result<()> {
-        self.token(TextChunk::remove)
+        self.token(|text| text.remove())
     }
 
     #[jsg_method]
@@ -459,9 +479,13 @@ impl CommentHandle {
         self.token(|comment| comment.replace(&content, content_type(html)))
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path names one lifetime, where token() takes any"
+    )]
     #[jsg_method]
     pub fn remove(&self) -> jsg::Result<()> {
-        self.token(Comment::remove)
+        self.token(|comment| comment.remove())
     }
 }
 

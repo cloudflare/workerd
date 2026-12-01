@@ -7,6 +7,7 @@
 use std::sync::mpsc;
 
 use super::Lendable;
+use super::Shorten;
 use super::TokenSlot;
 
 /// A token type with no lifetimes.
@@ -15,6 +16,11 @@ struct Token(u32);
 // SAFETY: `Token` has no lifetime parameters, so it is its own `'static` form.
 unsafe impl Lendable for Token {
     type Static = Self;
+}
+
+// SAFETY: as above.
+unsafe impl Shorten for Token {
+    type Short<'a> = Self;
 }
 
 #[test]

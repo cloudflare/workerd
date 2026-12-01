@@ -86,6 +86,45 @@ unsafe impl Lendable for StreamingHandlerSink<'_> {
     type Static = StreamingHandlerSink<'static>;
 }
 
+/// A token type with `'static` lifetimes, as a [`TokenSlot`] holds it, and the same type with
+/// shorter lifetimes, as [`TokenSlot::with`] lends it.
+///
+/// # Safety
+///
+/// `Short<'a>` must be `Self` with every lifetime parameter replaced by `'a`.
+pub unsafe trait Shorten: 'static {
+    type Short<'a>;
+}
+
+// SAFETY: `Short<'a>` is `Self` with `'a` lifetimes.
+unsafe impl Shorten for Element<'static, 'static> {
+    type Short<'a> = Element<'a, 'a>;
+}
+// SAFETY: as above.
+unsafe impl Shorten for EndTag<'static> {
+    type Short<'a> = EndTag<'a>;
+}
+// SAFETY: as above.
+unsafe impl Shorten for TextChunk<'static> {
+    type Short<'a> = TextChunk<'a>;
+}
+// SAFETY: as above.
+unsafe impl Shorten for Comment<'static> {
+    type Short<'a> = Comment<'a>;
+}
+// SAFETY: as above.
+unsafe impl Shorten for Doctype<'static> {
+    type Short<'a> = Doctype<'a>;
+}
+// SAFETY: as above.
+unsafe impl Shorten for DocumentEnd<'static> {
+    type Short<'a> = DocumentEnd<'a>;
+}
+// SAFETY: as above.
+unsafe impl Shorten for StreamingHandlerSink<'static> {
+    type Short<'a> = StreamingHandlerSink<'a>;
+}
+
 /// Locks `mutex`, which is held only to read or replace what a slot holds, so is never poisoned.
 fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -165,23 +204,28 @@ impl<T: 'static> TokenSlot<T> {
         let _empty = Empty(&*self.token);
         f()
     }
+}
 
+impl<T: Shorten> TokenSlot<T> {
     /// Runs `f` with the lent token, or returns `None` if the slot is empty or another thread
     /// lent it.
     ///
-    /// The token has `'static` lifetimes but lives only until the slot is emptied, so nothing
-    /// borrowed from it may outlive `f`. The slot is empty while `f` runs, so a nested `with`
-    /// gets `None`.
-    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+    /// The token lives only until the slot is emptied, so `f` gets it with lifetimes of its own
+    /// choosing, which `R` can't name: nothing borrowed from it can outlive `f`. The slot is
+    /// empty while `f` runs, so a nested `with` gets `None`.
+    pub fn with<R>(&self, f: impl for<'a> FnOnce(&mut T::Short<'a>) -> R) -> Option<R> {
         let lent = take_here(&self.token)?;
         let mut restore = Restore(&*self.token, Some(lent));
         let Some(lent) = restore.1.as_mut() else {
             unreachable!("the token was just taken");
         };
+        // `Short<'static>` is `T` (`Shorten`'s contract), so the pointer still refers to a `T`.
+        let mut pointer = lent.pointer.cast::<T::Short<'static>>();
         // SAFETY: the slot held the pointer, lent on this thread, so `lend` is still running here
         // with the token unused, and the pointer was taken out of the slot, so this is its only
-        // use until `restore` puts it back.
-        Some(f(unsafe { lent.pointer.as_mut() }))
+        // use until `restore` puts it back. `f` can't keep anything borrowed from the token, as
+        // it takes the token at any lifetimes, so the `'static` ones aren't relied on.
+        Some(f(unsafe { pointer.as_mut() }))
     }
 }
 
