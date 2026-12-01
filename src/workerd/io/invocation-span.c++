@@ -10,8 +10,8 @@
 #include <capnp/message.h>
 #include <kj/compat/http.h>
 
+#include <chrono>
 #include <cstdio>
-#include <ctime>
 #include <utility>
 
 namespace workerd {
@@ -158,19 +158,25 @@ void setFetchTags(SpanBuilder& span, const tracing::FetchEventInfo& fetch) {
 
 // `date` as the ISO 8601 string `Date.prototype.toISOString()` produces, which is how the
 // streaming tail worker reports scheduled times.
+//
+// The calendar is computed with <chrono> rather than gmtime(), whose Windows version returns null
+// for times before the epoch. The seconds are rounded towards zero and the milliseconds left over
+// are printed with their sign, so a time before the epoch that isn't a whole second is not spelled
+// as toISOString() spells it.
 kj::String isoDateString(kj::Date date) {
+  using namespace std::chrono;
   int64_t millis = (date - kj::UNIX_EPOCH) / kj::MILLISECONDS;
-  time_t seconds = millis / 1000;
-#if _MSC_VER
-  // gmtime() uses thread-local storage on Windows.
-  auto t = *gmtime(&seconds);
-#else
-  struct tm t;
-  KJ_ASSERT(gmtime_r(&seconds, &t) == &t);
-#endif
-  char buffer[32]{};
-  size_t size = strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S", &t);
-  size += snprintf(buffer + size, sizeof(buffer) - size, ".%03dZ", static_cast<int>(millis % 1000));
+  sys_seconds time{seconds(millis / 1000)};
+  auto day = floor<days>(time);
+  year_month_day ymd(day);
+  hh_mm_ss hms(time - day);
+  char buffer[40]{};
+  int size = snprintf(buffer, sizeof(buffer), "%04d-%02u-%02uT%02d:%02d:%02d.%03dZ",
+      static_cast<int>(ymd.year()), static_cast<unsigned>(ymd.month()),
+      static_cast<unsigned>(ymd.day()), static_cast<int>(hms.hours().count()),
+      static_cast<int>(hms.minutes().count()), static_cast<int>(hms.seconds().count()),
+      static_cast<int>(millis % 1000));
+  KJ_ASSERT(size > 0 && static_cast<size_t>(size) < sizeof(buffer));
   return kj::str(kj::arrayPtr(buffer, size));
 }
 
