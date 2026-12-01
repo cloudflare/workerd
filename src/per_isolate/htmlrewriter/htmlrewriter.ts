@@ -28,10 +28,6 @@
 //   `token.constructor`, throw a TypeError when called.
 // - The messages of the TypeErrors for arguments of the wrong type follow
 //   JSG's but are not all the same.
-// - The classes' prototypes lack the marker and the util.inspect() hook of
-//   a JSG resource type's (runtime-class.ts), so util.inspect() shows the
-//   tokens' accessors rather than their values
-//   (api/tests/htmlrewriter-inspect-test.js).
 // - A token is usable only on the thread whose request ran its handler.
 //   An async handler's continuation that runs on another thread, which
 //   takes a promise resolved from another request there in a Worker
@@ -91,7 +87,6 @@ const {
   ResponseTypeGet,
   Symbol,
   SymbolIterator,
-  SymbolToStringTag,
   TypeError,
   TypedArrayPrototypeGetByteLength,
   Uint8Array,
@@ -100,7 +95,8 @@ const {
 // The prototype of internal records. A literal with `__proto__: null` makes
 // a dictionary-mode object, which is slower to read.
 const { kNullProtoObject } = require('webstreams/common');
-const { setNameAndLength } = require('runtime-class') as RuntimeClassHelpers;
+const { markAsRuntimeClass, setNameAndLength } =
+  require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 const { isObject } = require('webidl') as WebIdlHelpers;
 
@@ -839,6 +835,19 @@ ObjectSetPrototypeOf(AttributesIterator.prototype, IteratorPrototype);
 
 const kElementProperties = ObjectFreeze({
   __proto__: kNullProtoObject,
+  namespaceURI: accessor(function (this: unknown): string {
+    return elementHandle(this).namespaceUri();
+  }),
+  removed: accessor(function (this: unknown): boolean {
+    return elementHandle(this).removed();
+  }),
+  attributes: accessor(function (this: unknown): AttributesIterator {
+    return new AttributesIterator(
+      kConstruct,
+      elementHandle(this),
+      elementAttributesEpoch(this)
+    );
+  }),
   tagName: accessor(
     function (this: unknown): string {
       return elementHandle(this).tagName();
@@ -847,19 +856,6 @@ const kElementProperties = ObjectFreeze({
       elementHandle(this).setTagName(`${name as string}`);
     }
   ),
-  attributes: accessor(function (this: unknown): AttributesIterator {
-    return new AttributesIterator(
-      kConstruct,
-      elementHandle(this),
-      elementAttributesEpoch(this)
-    );
-  }),
-  removed: accessor(function (this: unknown): boolean {
-    return elementHandle(this).removed();
-  }),
-  namespaceURI: accessor(function (this: unknown): string {
-    return elementHandle(this).namespaceUri();
-  }),
 }) as PropertyDescriptorMap;
 
 let endTagHandle: (receiver: unknown) => HtmlEndTagHandle;
@@ -981,6 +977,9 @@ class Comment {
 
 const kCommentProperties = ObjectFreeze({
   __proto__: kNullProtoObject,
+  removed: accessor(function (this: unknown): boolean {
+    return commentHandle(this).removed();
+  }),
   text: accessor(
     function (this: unknown): string {
       return commentHandle(this).text();
@@ -989,9 +988,6 @@ const kCommentProperties = ObjectFreeze({
       commentHandle(this).setText(`${text as string}`);
     }
   ),
-  removed: accessor(function (this: unknown): boolean {
-    return commentHandle(this).removed();
-  }),
 }) as PropertyDescriptorMap;
 
 let textHandle: (receiver: unknown) => HtmlTextHandle;
@@ -1066,14 +1062,14 @@ class Text {
 
 const kTextProperties = ObjectFreeze({
   __proto__: kNullProtoObject,
-  text: accessor(function (this: unknown): string {
-    return textHandle(this).text();
+  removed: accessor(function (this: unknown): boolean {
+    return textHandle(this).removed();
   }),
   lastInTextNode: accessor(function (this: unknown): boolean {
     return textHandle(this).lastInTextNode();
   }),
-  removed: accessor(function (this: unknown): boolean {
-    return textHandle(this).removed();
+  text: accessor(function (this: unknown): string {
+    return textHandle(this).text();
   }),
 }) as PropertyDescriptorMap;
 
@@ -1101,14 +1097,14 @@ class Doctype {
 
 const kDoctypeProperties = ObjectFreeze({
   __proto__: kNullProtoObject,
-  name: accessor(function (this: unknown): string | null {
-    return doctypeHandle(this).name() ?? null;
+  systemId: accessor(function (this: unknown): string | null {
+    return doctypeHandle(this).systemId() ?? null;
   }),
   publicId: accessor(function (this: unknown): string | null {
     return doctypeHandle(this).publicId() ?? null;
   }),
-  systemId: accessor(function (this: unknown): string | null {
-    return doctypeHandle(this).systemId() ?? null;
+  name: accessor(function (this: unknown): string | null {
+    return doctypeHandle(this).name() ?? null;
   }),
 }) as PropertyDescriptorMap;
 
@@ -1179,10 +1175,10 @@ function accessor(
 // ---------------------------------------------------------------------------
 // The rest makes the classes look as JSG's do.
 
-const kSetToStringTag = compatFlags['set_tostring_tag'] === true;
-
 // JSG methods are enumerable, and lengths count no arguments unless
-// spec_compliant_property_attributes.
+// spec_compliant_property_attributes. The prototype gets what JSG puts on a
+// resource type's: under set_tostring_tag the tag, the marker of a runtime
+// class, and util.inspect()'s hook, which shows the tokens' values.
 function jsgShape(
   ctor: { prototype: object },
   name: string,
@@ -1201,15 +1197,7 @@ function jsgShape(
     descriptor.enumerable = true;
     ObjectDefineProperty(proto, method, descriptor);
   }
-  if (kSetToStringTag) {
-    ObjectDefineProperty(proto, SymbolToStringTag, {
-      __proto__: kNullProtoObject,
-      value: name,
-      writable: true,
-      enumerable: false,
-      configurable: true,
-    } as PropertyDescriptor);
-  }
+  markAsRuntimeClass(proto, name);
 }
 
 jsgShape(HTMLRewriter, 'HTMLRewriter', ['on', 'onDocument', 'transform']);
