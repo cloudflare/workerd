@@ -21,13 +21,21 @@ class BootstrapUtils {
   // TypeError if `input` is not a string.
   static jsg::JsValue parseUrl(jsg::Lock& js, jsg::JsValue input);
 
-  // The essence (the lowercased type and subtype, as `type/subtype`) of `input` (a string) parsed
-  // as a MIME type, or undefined if it does not parse as one. Throws a TypeError if `input` is not
+  // Parses `input` (a string) as a MIME type. Returns `[type, subtype, name0, value0, ...]`, or
+  // undefined if it does not parse as one; see mimetype-js.h. Throws a TypeError if `input` is not
   // a string.
-  static jsg::JsValue mimeTypeEssence(jsg::Lock& js, jsg::JsValue input);
-  // The value of the parameter `name` (matched in lowercase) of the MIME type `input`, or
-  // undefined if `input` is not a MIME type or has no such parameter.
-  static jsg::JsValue mimeTypeParameter(jsg::Lock& js, jsg::JsValue input, jsg::JsValue name);
+  static jsg::JsValue mimeTypeParse(jsg::Lock& js, jsg::JsValue input);
+
+  // Serializes a MIME type of `type` and `subtype` (strings) and `params` (an array of names and
+  // values, as mimeTypeParse() returns after the subtype). Throws a TypeError for other arguments.
+  static jsg::JsValue mimeTypeSerialize(
+      jsg::Lock& js, jsg::JsValue type, jsg::JsValue subtype, jsg::JsValue params);
+
+  // The value of the parameter `name` (matched in lowercase) of the Content-Type value `input`, or
+  // undefined if it has none, read as C++ HTMLRewriter::transform() reads the charset
+  // (readContentTypeParameter() in util.h), which is laxer than parsing a MIME type.
+  static jsg::JsValue contentTypeParameter(jsg::Lock& js, jsg::JsValue input, jsg::JsValue name);
+
   // [readable, writable]: the two ends of a native identity pipe, as C++ HTMLRewriter::transform()
   // makes its transformed body, in the streams implementation in use. A write completes once the
   // readable side has read it, and fails once that side is canceled, with the cancel reason

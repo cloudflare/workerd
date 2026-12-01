@@ -671,16 +671,18 @@ export const timeoutIsIdleNotDeadline = {
   },
 };
 
-// A completed exchange disarms the timer: no 'timeout' afterwards.
+// A completed exchange disarms the timer: no 'timeout' afterwards. The
+// timeout has to outlast reading the rest of the response on a loaded
+// machine, so it is 250 ms, and the wait after completion is longer still.
 export const timeoutDisarmedByCompletion = {
   async test(ctrl, env) {
     const log = [];
     const req = get(env, '/asd');
     record(log, 'req', req, ['timeout', 'error']);
     const res = await response(req);
-    req.setTimeout(40);
+    req.setTimeout(250);
     strictEqual((await collect(res)).toString(), 'asd');
-    await scheduler.wait(100);
+    await scheduler.wait(300);
     deepStrictEqual(log, []);
   },
 };

@@ -194,6 +194,14 @@ pub mod ffi {
         Info,
     }
 
+    /// Mirrors `v8::ConstructorBehavior`; `ffi.c++` asserts the values match.
+    #[derive(Debug, PartialEq, Eq, Copy, Clone)]
+    pub enum ConstructorBehavior {
+        /// The function throws when called with `new`, and V8 creates no prototype object for it.
+        Throw = 0,
+        Allow = 1,
+    }
+
     /// Mirrors `v8::Promise::PromiseState`; `ffi.c++` asserts the values match.
     #[derive(Debug, PartialEq, Eq, Copy, Clone)]
     pub enum PromiseState {
@@ -377,6 +385,9 @@ pub mod ffi {
         pub unsafe fn local_array_buffer_contents(buffer: &Local, byte_length: &mut usize)
         -> usize;
         pub unsafe fn local_array_buffer_get_backing_store(buffer: &Local) -> usize;
+
+        // Local<SharedArrayBuffer>
+        pub unsafe fn local_shared_array_buffer_get_backing_store(buffer: &Local) -> usize;
 
         // Local<WasmModuleObject>
         pub unsafe fn local_wasm_module_object_get_compiled_module(
@@ -613,6 +624,7 @@ pub mod ffi {
             isolate: *mut Isolate,
             callback: usize,
             data: &Local,
+            behavior: ConstructorBehavior,
         ) -> MaybeLocal;
 
         // Struct shapes; see `structs.rs`.
@@ -676,6 +688,11 @@ pub mod ffi {
             object: &Local,
             names: &mut Vec<Local>,
         ) -> bool;
+        pub unsafe fn local_object_set_prototype(
+            isolate: *mut Isolate,
+            object: &Local,
+            prototype: Local,
+        ) -> KjMaybe<bool>;
 
         // Local<Promise>
         pub unsafe fn local_promise_state(promise: &Local) -> PromiseState;
@@ -687,6 +704,12 @@ pub mod ffi {
             promise: &Local,
             on_fulfilled: &Local,
             on_rejected: &Local,
+        ) -> MaybeLocal;
+        pub unsafe fn local_promise_then_callback(
+            isolate: *mut Isolate,
+            promise: &Local,
+            callback: usize,
+            data: &Local,
         ) -> MaybeLocal;
 
         // Local<PromiseResolver>
@@ -768,6 +791,7 @@ pub mod ffi {
         pub unsafe fn wrappable_get_trait_object<'a>(
             wrappable: &'a Wrappable,
         ) -> &'a TraitObjectPtr;
+        #[nothrow]
         pub unsafe fn wrappable_clear_trait_object(wrappable: Pin<&mut Wrappable>);
         pub unsafe fn wrappable_strong_refcount(wrappable: &Wrappable) -> u32;
 
@@ -777,7 +801,9 @@ pub mod ffi {
             align: usize,
             storage: &mut usize,
         ) -> KjRc<Wrappable>;
+        #[nothrow]
         pub unsafe fn wrappable_init(wrappable: Pin<&mut Wrappable>, ptr: TraitObjectPtr);
+        #[nothrow]
         pub unsafe fn wrappable_init_unreferenced(
             wrappable: Pin<&mut Wrappable>,
             ptr: TraitObjectPtr,
@@ -1243,12 +1269,11 @@ pub mod ffi {
         // Leaves what creating the wrapper throws pending; see `ffi.h`.
         pub unsafe fn wrap_resource(
             isolate: *mut Isolate,
-            wrappable: KjRc<Wrappable>,
+            wrappable: Pin<&mut Wrappable>,
             constructor: &Global, /* v8::Global<FunctionTemplate> */
-            wrapped_elsewhere: &mut bool,
         ) -> MaybeLocal /* v8::Local<Value> */;
 
-        // The existing wrapper, as `wrap_resource` returns it, without creating one; see `ffi.h`.
+        // See `ffi.h`.
         pub unsafe fn wrappable_get_wrapper(
             isolate: *mut Isolate,
             wrappable: Pin<&mut Wrappable>,
@@ -1689,6 +1714,7 @@ pub struct BigUint64Array;
 pub struct Uint8ClampedArray;
 pub struct ArrayBuffer;
 pub struct ArrayBufferView;
+pub struct SharedArrayBuffer;
 /// Marker for `v8::WasmModuleObject` handles: a `WebAssembly.Module`.
 pub struct WasmModuleObject;
 
@@ -2461,7 +2487,12 @@ impl Function {
                 &mut FunctionCallbackInfo<'a>,
             ) -> Result<Local<'a, Value>, Error>,
     {
-        let [function] = Self::new_sharing_data(lock, data, [Self::callback::<T, F>(f)])?;
+        let [function] = Self::new_sharing_data(
+            lock,
+            data,
+            [Self::callback::<T, F>(f)],
+            ffi::ConstructorBehavior::Allow,
+        )?;
         Ok(function)
     }
 
@@ -2493,6 +2524,7 @@ impl Function {
                 lock.isolate().as_ffi(),
                 callback as usize,
                 undefined.raw(),
+                ffi::ConstructorBehavior::Allow,
             ))
         }
         .ok_or_else(Error::pending)
@@ -2508,6 +2540,7 @@ impl Function {
         lock: &Lock<'s>,
         data: T,
         callbacks: [crate::RawFunctionCallback; N],
+        behavior: ffi::ConstructorBehavior,
     ) -> crate::Result<[Local<'s, Self>; N]>
     where
         T: Traced + 'static,
@@ -2515,7 +2548,7 @@ impl Function {
         // As in `jsg::Rc::new`, the Wrappable owns the data, which is dropped when the Wrappable
         // is destroyed.
         let (mut wrappable, _) = WrappableRc::new(FunctionData(data));
-        let functions = wrappable.new_functions(lock, callbacks);
+        let functions = wrappable.new_functions(lock, callbacks, behavior);
         // A new Wrappable starts with one strong reference, which `jsg::Rc` would hold. Here only
         // the functions own it, so the reference is dropped and the garbage collector decides.
         wrappable.remove_strong_ref();
@@ -2730,6 +2763,7 @@ impl_local_cast!(Promise: Object, Value; is_promise);
 impl_local_cast!(Array: Object, Value; is_array);
 impl_local_cast!(ArrayBuffer: Object, Value; is_array_buffer);
 impl_local_cast!(ArrayBufferView: Object, Value; is_array_buffer_view);
+impl_local_cast!(SharedArrayBuffer: Object, Value; is_shared_array_buffer);
 impl_local_cast!(WasmModuleObject: Object, Value; is_wasm_module_object);
 impl_local_cast!(TypedArray: ArrayBufferView, Object, Value; is_typed_array);
 impl_local_cast!(Uint8Array: TypedArray, ArrayBufferView, Object, Value; is_uint8_array);
@@ -2994,6 +3028,18 @@ impl ArrayBuffer {
         // JavaScript. The slice does not outlive `fill`.
         let result = fill(unsafe { buffer.as_mut_slice(lock) });
         Some((buffer, result))
+    }
+}
+
+impl Local<'_, SharedArrayBuffer> {
+    /// Returns the `BackingStore` of this `SharedArrayBuffer`, which keeps its memory alive
+    /// independently of this handle. Its bytes are shared: see [`BackingStore::as_slice`].
+    pub fn backing_store(&self) -> BackingStore {
+        // SAFETY: handle is valid within the current HandleScope; the returned pointer
+        // is a freshly heap-allocated shared_ptr that we uniquely own.
+        let ptr = unsafe { ffi::local_shared_array_buffer_get_backing_store(self.raw()) };
+        // SAFETY: the FFI guarantees a non-null pointer on success.
+        unsafe { BackingStore::from_raw(ptr) }
     }
 }
 
@@ -4460,6 +4506,38 @@ impl Object {
 }
 
 impl<'s> Local<'s, Object> {
+    /// Changes this object's prototype to `prototype`, or to null for `None`, as
+    /// `Object.setPrototypeOf()` does.
+    ///
+    /// # Errors
+    /// A `TypeError` if the object refuses the change: the new prototype chain would contain
+    /// a cycle, the object is not extensible, or it is a Proxy whose `setPrototypeOf` trap
+    /// refused or threw. A pending exception or termination is propagated.
+    pub fn set_prototype(self, lock: &mut Lock<'s>, prototype: Option<Self>) -> crate::Result<()> {
+        self.debug_assert_isolate(lock);
+        let prototype: Local<'s, Value> = match prototype {
+            Some(prototype) => {
+                prototype.debug_assert_isolate(lock);
+                prototype.into()
+            }
+            None => lock.null(),
+        };
+        call_into_js(lock, |lock| {
+            // SAFETY: the isolate is locked, a context is entered and both handles are in scope.
+            match Option::from(unsafe {
+                ffi::local_object_set_prototype(
+                    lock.isolate().as_ffi(),
+                    self.raw(),
+                    prototype.into_ffi(),
+                )
+            }) {
+                Some(true) => Ok(Some(())),
+                Some(false) => Err(Error::new_type_error("Cannot set the object's prototype")),
+                None => Ok(None),
+            }
+        })
+    }
+
     /// Sets `key` to `value`, like JS `obj[key] = value`.
     ///
     /// # Errors
@@ -5888,19 +5966,12 @@ impl WrappableRc {
             return Ok(Some(wrapper));
         }
         let constructor = lock.realm().get_constructor::<R>().as_ffi();
-        // SAFETY: isolate is valid and locked; the constructor is a function template of the
-        // isolate, which the Realm's template cache keeps alive.
-        let handle = unsafe {
-            ffi::wrap_resource(
-                lock.isolate().as_ffi(),
-                self.handle.clone(),
-                &constructor,
-                &mut wrapped_elsewhere,
-            )
-        };
-        if wrapped_elsewhere {
-            return Ok(None);
-        }
+        // SAFETY: isolate is valid and locked; the Wrappable has no wrapper, as checked above, or
+        // an exception is pending and `wrap_resource` returns before it attaches one; the
+        // constructor is a function template of the isolate, which the Realm's template cache
+        // keeps alive.
+        let handle =
+            unsafe { ffi::wrap_resource(lock.isolate().as_ffi(), self.as_pin_mut(), &constructor) };
         // SAFETY: the wrapper is created in the scope of `lock`.
         let wrapper = unsafe { Local::from_ffi_maybe(handle) }.ok_or_else(Error::pending)?;
         Ok(Some(wrapper))
@@ -6064,6 +6135,7 @@ impl WrappableRc {
         &self,
         lock: &Lock<'s>,
         callbacks: [crate::RawFunctionCallback; N],
+        behavior: ffi::ConstructorBehavior,
     ) -> crate::Result<[Local<'s, Function>; N]> {
         let isolate = lock.isolate().as_ffi();
         let data = self.attach_opaque_wrapper(lock)?;
@@ -6073,7 +6145,12 @@ impl WrappableRc {
             // (guaranteed by Lock); `callback` is a V8 function callback and `data` a handle in
             // the lock's scope, in which the function is created.
             let function = unsafe {
-                Local::from_ffi_maybe(ffi::function_new(isolate, callback as usize, data.raw()))
+                Local::from_ffi_maybe(ffi::function_new(
+                    isolate,
+                    callback as usize,
+                    data.raw(),
+                    behavior,
+                ))
             };
             functions.push(function.ok_or_else(Error::pending)?);
         }

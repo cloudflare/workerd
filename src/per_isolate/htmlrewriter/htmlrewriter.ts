@@ -106,9 +106,9 @@ const { setNameAndLength } = require('runtime-class') as RuntimeClassHelpers;
 const { isObject } = require('webidl') as WebIdlHelpers;
 
 const {
+  contentTypeParameter,
   isPromise,
   markPromiseHandled,
-  mimeTypeParameter,
   newIdentityPipe,
   pumpTo,
   readableStreamState,
@@ -596,7 +596,7 @@ class HTMLRewriter {
       'content-type'
     );
     if (contentType !== null) {
-      const charset = mimeTypeParameter(contentType, 'charset');
+      const charset = contentTypeParameter(contentType, 'charset');
       if (charset !== undefined) encoding = charset;
     }
 

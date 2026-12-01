@@ -37,6 +37,21 @@
 namespace workerd::api {
 
 namespace {
+Request::Redirect parseRedirect(jsg::Lock& js, kj::StringPtr value) {
+  KJ_IF_SOME(redirect, Request::tryParseRedirect(value)) {
+    return redirect;
+  }
+  if (FeatureFlags::get(js).getFetchRedirectError()) {
+    // Only "follow" and "manual" ignore case for compatibility; "error" follows the Fetch spec.
+    if (value == "error"_kj) return Request::Redirect::ERROR;
+    JSG_FAIL_REQUIRE(
+        TypeError, "Invalid redirect value, must be one of \"follow\", \"manual\", or \"error\".");
+  }
+  JSG_FAIL_REQUIRE(TypeError,
+      "Invalid redirect value. Use \"follow\" or \"manual\". To use \"error\", enable the "
+      "fetch_redirect_error compatibility flag.");
+}
+
 Request::CacheMode getCacheModeFromName(kj::StringPtr value) {
   if (value == "no-store") return Request::CacheMode::NOSTORE;
   if (value == "no-cache") return Request::CacheMode::NOCACHE;
@@ -427,13 +442,13 @@ jsg::Ref<Request> Request::constructor(
               // Other methods, even if they would be recognized if they were uppercased,
               // are supposed to be rejected.
               // Refs: https://fetch.spec.whatwg.org/#methods
-              switch (method) {
-                case kj::HttpMethod::GET:
-                case kj::HttpMethod::POST:
-                case kj::HttpMethod::PUT:
-                case kj::HttpMethod::DELETE:
-                case kj::HttpMethod::HEAD:
-                case kj::HttpMethod::OPTIONS:
+              switch (method.known()) {
+                case kj::HttpMethod::Known::GET:
+                case kj::HttpMethod::Known::POST:
+                case kj::HttpMethod::Known::PUT:
+                case kj::HttpMethod::Known::DELETE:
+                case kj::HttpMethod::Known::HEAD:
+                case kj::HttpMethod::Known::OPTIONS:
                   break;
                 default:
                   JSG_FAIL_REQUIRE(TypeError, kj::str("Invalid HTTP method string: ", m));
@@ -476,10 +491,7 @@ jsg::Ref<Request> Request::constructor(
         }
 
         KJ_IF_SOME(r, initDict.redirect) {
-          redirect = JSG_REQUIRE_NONNULL(Request::tryParseRedirect(r), TypeError,
-              "Invalid redirect value, must be one of \"follow\" or \"manual\" (\"error\" won't be "
-              "implemented since it does not make sense at the edge; use \"manual\" and check the "
-              "response status code).");
+          redirect = parseRedirect(js, r);
         }
 
         KJ_IF_SOME(c, initDict.cache) {
@@ -561,7 +573,7 @@ jsg::Ref<Request> Request::clone(jsg::Lock& js) {
       cacheMode, responseBodyEncoding);
 }
 
-kj::StringPtr Request::getMethod() {
+kj::ArrayPtr<const char> Request::getMethod() {
   return kj::toCharSequence(method);
 }
 kj::StringPtr Request::getUrl() {
@@ -579,6 +591,8 @@ kj::StringPtr Request::getRedirect() {
       return "follow";
     case Redirect::MANUAL:
       return "manual";
+    case Redirect::ERROR:
+      return "error";
   }
 
   KJ_UNREACHABLE;
@@ -799,9 +813,9 @@ void Request::serialize(jsg::Lock& js,
       return kj::mv(stream);
     }),
 
-    // "manual" is the default for `redirect`, so only encode if it's not that.
-    .redirect = redirect == Redirect::MANUAL ? kj::str(getRedirect())
-                                              : kj::Maybe<kj::String>(kj::none),
+    // The deserializing constructor defaults to "follow".
+    .redirect = redirect == Redirect::FOLLOW ? kj::Maybe<kj::String>(kj::none)
+                                             : kj::str(getRedirect()),
 
     // We have to ignore .fetcher for serialization. We can't simply fail if a fetcher is present
     // because requests received by the top-level fetch handler actually have .fetcher set to
@@ -851,7 +865,19 @@ jsg::Ref<Request> Request::deserialize(jsg::Lock& js,
     JSG_FAIL_REQUIRE(DOMDataCloneError,
         "Deserialization failed: could not deserialize Request initializer");
   });
-  return Request::constructor(js, kj::mv(url), kj::mv(init));
+  // The constructor clones `cf` with JSON.stringify(), which can run JavaScript, and none can run
+  // while V8 reads a value. So the request is made without it, and given the clone once the value
+  // has been read.
+  auto cf = kj::mv(init.cf);
+  init.cf = kj::none;
+  auto request = Request::constructor(js, kj::mv(url), kj::mv(init));
+  KJ_IF_SOME(c, cf) {
+    deserializer.afterRead([request = request.addRef(), cf = kj::mv(c)](jsg::Lock& js) mutable {
+      auto cloned = cf.deepClone(js);
+      request->cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+    });
+  }
+  return request;
 }
 
 // =======================================================================================
@@ -1456,7 +1482,17 @@ jsg::Ref<Response> Response::deserialize(jsg::Lock& js,
     }
   }
 
-  return Response::constructor(js, kj::mv(body), kj::mv(init));
+  // As for a Request (Request::deserialize()), `cf` is cloned once the value has been read.
+  auto cf = kj::mv(init.cf);
+  init.cf = kj::none;
+  auto response = Response::constructor(js, kj::mv(body), kj::mv(init));
+  KJ_IF_SOME(c, cf) {
+    deserializer.afterRead([response = response.addRef(), cf = kj::mv(c)](jsg::Lock& js) mutable {
+      auto cloned = cf.deepClone(js);
+      response->cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+    });
+  }
+  return response;
 }
 
 // =======================================================================================
@@ -2139,21 +2175,26 @@ jsg::Promise<jsg::Ref<Response>> handleHttpResponse(jsg::Lock& js,
         kj::mv(response.body), kj::mv(cancellation.canceler), kj::mv(cancellation.registration));
   }
 
-  if (isRedirectStatusCode(response.statusCode) &&
-      jsRequest->getRedirectEnum() == Request::Redirect::FOLLOW) {
-    KJ_IF_SOME(l, response.headers->get(kj::HttpHeaderId::LOCATION)) {
-      // Pump the response body to a singleton null stream before following the redirect.
-      auto& ioContext = IoContext::current();
-      return ioContext.awaitIo(js,
-          response.body->pumpTo(getGlobalNullOutputStream()).ignoreResult().attach(kj::mv(response.body)),
-          [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest), urlList = kj::mv(urlList),
-           status = response.statusCode, location = kj::str(l), callStart](jsg::Lock& js) mutable {
-        return handleHttpRedirectResponse(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
-            status, kj::mv(location), callStart);
-      });
-    } else {
-      // No Location header. That's OK, we just return the response as is.
-      // See https://fetch.spec.whatwg.org/#http-redirect-fetch step 2.
+  if (isRedirectStatusCode(response.statusCode)) {
+    switch (jsRequest->getRedirectEnum()) {
+      case Request::Redirect::ERROR:
+        return js.rejectedPromise<jsg::Ref<Response>>(
+            js.typeError("Received a redirect response with redirect mode set to \"error\"."));
+      case Request::Redirect::FOLLOW:
+        KJ_IF_SOME(location, response.headers->get(kj::HttpHeaderId::LOCATION)) {
+          // Pump the response body to a singleton null stream before following the redirect.
+          auto& ioContext = IoContext::current();
+          return ioContext.awaitIo(js,
+              response.body->pumpTo(getGlobalNullOutputStream()).ignoreResult().attach(kj::mv(response.body)),
+              [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest), urlList = kj::mv(urlList),
+               status = response.statusCode, location = kj::str(location), callStart](jsg::Lock& js) mutable {
+            return handleHttpRedirectResponse(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
+                status, kj::mv(location), callStart);
+          });
+        }
+        break;
+      case Request::Redirect::MANUAL:
+        break;
     }
   }
 

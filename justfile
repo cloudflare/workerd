@@ -108,7 +108,8 @@ node-test test_name *args:
 wpt-test test_name:
   just stream-test //src/wpt:{{test_name}}
 
-lldb-wpt-test test_name: build
+lldb-wpt-test test_name:
+  bazel build --build_runfile_links //src/wpt:{{test_name}}
   cd bazel-bin/src/wpt/{{test_name}}.runfiles/workerd/src/wpt; lldb ../workerd/server/workerd  -- test {{test_name}}.wd-test --experimental --directory-path=TEST_TMPDIR=/tmp
 
 asan-wpt-test test_name:
@@ -146,6 +147,11 @@ internal-pr:
 # update dependencies with a given prefix (all by default)
 update-deps prefix="":
   ./build/deps/update-deps.py {{prefix}}
+
+# regenerate MODULE.bazel.lock after changing a MODULE.bazel file or a module extension's inputs by
+# hand; the formatters are tagged manual, so `//...` alone leaves their extension out
+update-lockfile *args:
+  bazel build --lockfile_mode=update --nobuild {{args}} //... //build/deps/formatters:rustfmt@rule
 
 # equivalent to `cargo update`; use `workspace` or <package> to limit update scope
 update-rust package="":

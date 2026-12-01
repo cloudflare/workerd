@@ -11,9 +11,9 @@
 #include "streams/readable.h"
 #include "util.h"
 
+#include <workerd/api/mimetype-js.h>
 #include <workerd/io/io-context.h>
 #include <workerd/jsg/url.h>
-#include <workerd/util/mimetype.h>
 
 namespace workerd::api {
 
@@ -131,23 +131,35 @@ jsg::JsValue BootstrapUtils::parseUrl(jsg::Lock& js, jsg::JsValue input) {
   return js.undefined();
 }
 
-jsg::JsValue BootstrapUtils::mimeTypeEssence(jsg::Lock& js, jsg::JsValue input) {
+jsg::JsValue BootstrapUtils::mimeTypeParse(jsg::Lock& js, jsg::JsValue input) {
   auto str = JSG_REQUIRE_NONNULL(
-      input.tryCast<jsg::JsString>(), TypeError, "mimeTypeEssence() expects a string")
-                 .toString(js);
-  KJ_IF_SOME(parsed, MimeType::tryParse(str)) {
-    return js.str(parsed.essence());
+      input.tryCast<jsg::JsString>(), TypeError, "mimeTypeParse() expects a string");
+  KJ_IF_SOME(parts, parseMimeTypeToJs(js, str)) {
+    return parts;
   }
   return js.undefined();
 }
 
-jsg::JsValue BootstrapUtils::mimeTypeParameter(
+jsg::JsValue BootstrapUtils::mimeTypeSerialize(
+    jsg::Lock& js, jsg::JsValue type, jsg::JsValue subtype, jsg::JsValue params) {
+  auto typeStr = JSG_REQUIRE_NONNULL(
+      type.tryCast<jsg::JsString>(), TypeError, "mimeTypeSerialize() expects a string type");
+  auto subtypeStr = JSG_REQUIRE_NONNULL(
+      subtype.tryCast<jsg::JsString>(), TypeError, "mimeTypeSerialize() expects a string subtype");
+  auto list = JSG_REQUIRE_NONNULL(
+      params.tryCast<jsg::JsArray>(), TypeError, "mimeTypeSerialize() expects a parameter array");
+  JSG_REQUIRE(list.size() % 2 == 0, TypeError,
+      "mimeTypeSerialize() expects a name and a value for each parameter");
+  return serializeMimeTypeFromJs(js, typeStr, subtypeStr, list, list.size() / 2);
+}
+
+jsg::JsValue BootstrapUtils::contentTypeParameter(
     jsg::Lock& js, jsg::JsValue input, jsg::JsValue name) {
   auto str = JSG_REQUIRE_NONNULL(
-      input.tryCast<jsg::JsString>(), TypeError, "mimeTypeParameter() expects a string")
+      input.tryCast<jsg::JsString>(), TypeError, "contentTypeParameter() expects a string")
                  .toString(js);
   auto key = JSG_REQUIRE_NONNULL(
-      name.tryCast<jsg::JsString>(), TypeError, "mimeTypeParameter() expects a string")
+      name.tryCast<jsg::JsString>(), TypeError, "contentTypeParameter() expects a string")
                  .toString(js);
   KJ_IF_SOME(value, readContentTypeParameter(str, key)) {
     return js.str(value);
