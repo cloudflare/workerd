@@ -31,7 +31,10 @@ Unsafe code is concentrated at FFI boundaries. Review every `unsafe` block and `
   holds, check that nothing in it belongs to a thread or a KJ event loop, and that it is used and
   destroyed only under the isolate lock, or else safely without it: a resource whose `jsg::Rc`
   outlives its isolate is dropped after `Dispose`, with no lock (`src/rust/jsg/README.md`
-  §Dropping references).
+  §Dropping references). Elsewhere, a value that belongs to a KJ event loop rather than to its
+  OS thread may be `Send` inside a `kj_rs::LoopChecked`, which checks the loop on every use; one
+  tied to its OS thread, such as a `MutexGuard`, may not, since an embedder may run an event loop
+  on different OS threads between turns.
 - **Always** verify that an `allow` or `expect` of `unsafe_code` covers no more than it needs. The
   build denies `unsafe_code` in first-party crates (`//build/rust:lints`); the crates derived from
   upstream cxx in `src/rust/cxx` keep upstream's lint levels. The exception belongs at the top of

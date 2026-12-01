@@ -18,6 +18,11 @@ kj::Promise<int32_t> new_ready_promise_i32(int32_t value) {
   return kj::Promise<int32_t>(value);
 }
 
+kj::Promise<uint32_t> new_promise_reading_u32(const uint32_t& value) {
+  co_await kj::yield();
+  co_return value;
+}
+
 kj::Promise<void> new_pending_promise_void() {
   return kj::Promise<void>(kj::NEVER_DONE);
 }

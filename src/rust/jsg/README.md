@@ -368,9 +368,9 @@ A value that isn't `Send` races in one of these ways:
   `thread_local!` or a task on its event loop. The next thread to take the lock clones, drops or
   writes through the field while the first uses its clone. `Arc<RefCell<_>>` races the same way,
   through the `RefCell`.
-- It is bound to a thread. A `KjOwn<io_context::SpanBuilder>` holds a `kj::Rc` shared with other
-  objects on its `IoContext`'s thread. Another thread that drops it, holding the isolate lock,
-  changes that count while the `IoContext`'s thread may too.
+- It is bound to a thread or an event loop. A bare `KjOwn` of a C++ `SpanBuilder` holds a
+  `kj::Rc` shared with other objects on its `IoContext`'s event loop. Another thread that drops
+  it, holding the isolate lock, changes that count while the loop's thread may too.
 - It reaches the guarded state without the lock. If a `jsg::Rc` could be dereferenced or cloned
   without one, a thread that holds the `Rc` but not the lock could read the resource or change
   its counts while the lock's holder does.

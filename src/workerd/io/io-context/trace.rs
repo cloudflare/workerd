@@ -12,12 +12,15 @@
 #![allow(
     unsafe_code,
     reason = "the bridge takes names, keys and literal values that C++ does not copy, which \
-              must therefore outlive the span"
+              must therefore outlive the span, and a span is dropped only on its event loop"
 )]
 
 use std::ffi::CStr;
+use std::mem::ManuallyDrop;
+use std::pin::Pin;
 
 use kj_rs::KjOwn;
+use kj_rs::LoopChecked;
 
 use crate::bridge;
 
@@ -82,8 +85,19 @@ impl From<&'static CStr> for TagValue<'_> {
 }
 
 /// A span being recorded, like C++ `SpanBuilder`, which it holds. The span ends when this is
-/// dropped. It is neither `Send` nor `Sync`.
-pub struct SpanBuilder(KjOwn<bridge::SpanBuilder>);
+/// dropped.
+///
+/// It belongs to the event loop of the request that started it. It is `Send`, so that a `Send`
+/// future or callback of the request can hold it, but not `Sync`. Using it off its loop panics,
+/// and dropping it off its loop logs an error and leaks the span, which is then never reported.
+pub struct SpanBuilder(ManuallyDrop<LoopChecked<KjOwn<bridge::SpanBuilder>>>);
+
+impl Drop for SpanBuilder {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is not used again.
+        unsafe { drop_or_leak(&mut self.0) }
+    }
+}
 
 impl SpanBuilder {
     /// [`IoContext::make_trace_span`](crate::IoContext::make_trace_span), for the `IoContext`
@@ -91,17 +105,46 @@ impl SpanBuilder {
     pub(crate) fn start(context_id: u64, name: &'static CStr) -> jsg::Result<Self> {
         // SAFETY: `name` is `'static`.
         let span = unsafe { bridge::io_context_make_trace_span(context_id, literal(name)) }?;
-        Ok(Self(span))
+        // The bridge made the span in the current `IoContext`, so on its event loop.
+        Ok(Self::on_current_loop(span))
+    }
+
+    /// Wraps `span`, which was made on the current event loop.
+    fn on_current_loop(span: KjOwn<bridge::SpanBuilder>) -> Self {
+        // SAFETY: a C++ `SpanBuilder` belongs to the event loop of its request: it shares its
+        // observer only with the request's other spans, through a non-atomic refcount, and neither
+        // it nor its observer keeps thread-local state across a return to the event loop.
+        Self(ManuallyDrop::new(unsafe { LoopChecked::new(span) }))
+    }
+
+    /// Calls `f` with the C++ span.
+    ///
+    /// # Panics
+    ///
+    /// Panics off the span's event loop.
+    #[expect(
+        clippy::panic,
+        reason = "using a span off its event loop is a bug in the caller"
+    )]
+    fn with_span<R>(&mut self, f: impl FnOnce(Pin<&mut bridge::SpanBuilder>) -> R) -> R {
+        match self.0.with_mut(|span| f(span.pin_mut())) {
+            Ok(r) => r,
+            Err(err) => panic!("{}", err.what()),
+        }
     }
 
     /// Sets tag `key` to `value`, as C++ `SpanBuilder::setTag()` does. Does nothing if the span
     /// is not recorded. Set each tag at most once: as in C++, setting one again replaces its
     /// value, but is treated as a bug, logged as a warning, and as an error in predictable mode.
+    ///
+    /// # Panics
+    ///
+    /// Panics off the span's event loop.
     pub fn set_tag<'v>(&mut self, key: &'static CStr, value: impl Into<TagValue<'v>>) {
-        let (span, key) = (self.0.pin_mut(), literal(key));
+        let (key, value) = (literal(key), value.into());
         // SAFETY: `key`, and a `Literal` value, are `'static`.
-        unsafe {
-            match value.into() {
+        self.with_span(|span| unsafe {
+            match value {
                 TagValue::Bool(value) => bridge::span_builder_set_tag_bool(span, key, value),
                 TagValue::Int(value) => bridge::span_builder_set_tag_int(span, key, value),
                 TagValue::Float(value) => bridge::span_builder_set_tag_float(span, key, value),
@@ -110,20 +153,38 @@ impl SpanBuilder {
                     bridge::span_builder_set_tag_literal(span, key, literal(value));
                 }
             }
-        }
+        });
     }
 
     /// Starts a child span, as C++ `SpanBuilder::newChild()` does.
+    ///
+    /// # Panics
+    ///
+    /// Panics off the span's event loop.
     #[must_use]
     pub fn new_child(&mut self, name: &'static CStr) -> Self {
         // SAFETY: `name` is `'static`.
-        Self(unsafe { bridge::span_builder_new_child(self.0.pin_mut(), literal(name)) })
+        let child =
+            self.with_span(|span| unsafe { bridge::span_builder_new_child(span, literal(name)) });
+        // `with_span()` checked that the current event loop is this span's, and so the child's.
+        Self::on_current_loop(child)
     }
 }
 
 /// A span of both internal and user tracing, like C++ `TraceContext`, which it holds. The spans
-/// end when this is dropped. It is neither `Send` nor `Sync`.
-pub struct TraceContext(KjOwn<bridge::TraceContext>);
+/// end when this is dropped.
+///
+/// It belongs to the event loop of its request, as a [`SpanBuilder`] does: it is `Send` but not
+/// `Sync`, using it off its loop panics, and dropping it off its loop logs an error and leaks the
+/// spans, and their async trace operation, without touching them.
+pub struct TraceContext(ManuallyDrop<LoopChecked<KjOwn<bridge::TraceContext>>>);
+
+impl Drop for TraceContext {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is not used again.
+        unsafe { drop_or_leak(&mut self.0) }
+    }
+}
 
 impl TraceContext {
     /// [`IoContext::make_user_trace_span`](crate::IoContext::make_user_trace_span), for the
@@ -132,17 +193,46 @@ impl TraceContext {
         // SAFETY: `name` is `'static`.
         let context =
             unsafe { bridge::io_context_make_user_trace_span(context_id, literal(name)) }?;
-        Ok(Self(context))
+        // SAFETY: the bridge made the spans in the current `IoContext`, so on its event loop, and
+        // they are as for `SpanBuilder::on_current_loop()`, except for their async trace
+        // operation. That belongs to an `AsyncTracker`, which is tied to the OS thread it was made
+        // on rather than to its event loop: after the loop moves, it skips calls from the loop's
+        // new thread but still accepts them from the old one, so this is sound only while nothing
+        // on the old thread uses the tracker once the loop has left. Keying `AsyncTracker` on its
+        // event loop would remove that condition.
+        Ok(Self(ManuallyDrop::new(unsafe {
+            LoopChecked::new(context)
+        })))
+    }
+
+    /// Calls `f` with the C++ spans.
+    ///
+    /// # Panics
+    ///
+    /// Panics off the spans' event loop.
+    #[expect(
+        clippy::panic,
+        reason = "using a span off its event loop is a bug in the caller"
+    )]
+    fn with_context<R>(&mut self, f: impl FnOnce(Pin<&mut bridge::TraceContext>) -> R) -> R {
+        match self.0.with_mut(|context| f(context.pin_mut())) {
+            Ok(r) => r,
+            Err(err) => panic!("{}", err.what()),
+        }
     }
 
     /// Sets tag `key` to `value` on both spans, as C++ `TraceContext::setTag()` does. If the
     /// request has async tracing, it also annotates the span's operation, even if the spans are
     /// not recorded. Set each tag at most once, as for [`SpanBuilder::set_tag`].
+    ///
+    /// # Panics
+    ///
+    /// Panics off the spans' event loop.
     pub fn set_tag<'v>(&mut self, key: &'static CStr, value: impl Into<TagValue<'v>>) {
-        let (context, key) = (self.0.pin_mut(), literal(key));
+        let (key, value) = (literal(key), value.into());
         // SAFETY: `key`, and a `Literal` value, are `'static`.
-        unsafe {
-            match value.into() {
+        self.with_context(|context| unsafe {
+            match value {
                 TagValue::Bool(value) => bridge::trace_context_set_tag_bool(context, key, value),
                 TagValue::Int(value) => bridge::trace_context_set_tag_int(context, key, value),
                 TagValue::Float(value) => bridge::trace_context_set_tag_float(context, key, value),
@@ -151,7 +241,7 @@ impl TraceContext {
                     bridge::trace_context_set_tag_literal(context, key, literal(value));
                 }
             }
-        }
+        });
     }
 
     /// Stops the next [`IoContext::await_io_and_run`](crate::IoContext::await_io_and_run) in this
@@ -159,8 +249,29 @@ impl TraceContext {
     /// `TraceContext::detachAsync()` does. Call it when this outlives the current call without
     /// being moved into the callback of the next `await_io_and_run()`, such as when it is stored
     /// for later; otherwise an unrelated wait later in the turn could take over the operation.
+    ///
+    /// # Panics
+    ///
+    /// Panics off the spans' event loop.
     pub fn detach_async(&mut self) {
-        bridge::trace_context_detach_async(self.0.pin_mut());
+        self.with_context(bridge::trace_context_detach_async);
+    }
+}
+
+/// Drops the C++ object in `object` on its event loop. Off the loop, logs an error and leaks it,
+/// rather than abort the process as dropping the `LoopChecked` there would: a C++ span that is
+/// never destroyed stays valid, so leaking one is sound, and loses only what it would have
+/// reported.
+///
+/// # Safety
+///
+/// `object` must not be used again.
+unsafe fn drop_or_leak<T: kj_rs::OwnTarget>(object: &mut ManuallyDrop<LoopChecked<KjOwn<T>>>) {
+    if object.is_current() {
+        // SAFETY: the caller does not use `object` again.
+        unsafe { ManuallyDrop::drop(object) }
+    } else {
+        bridge::io_context_log_error("span dropped off its event loop; leaking it");
     }
 }
 
