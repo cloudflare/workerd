@@ -17,7 +17,6 @@ use bench_capnp::bench_params;
 use bench_capnp::bench_report;
 use capnp::dynamic_struct;
 use capnp::dynamic_value;
-use capnp::message::ReaderOptions;
 use capnp::message::TypedBuilder;
 use kj_rs::KjMaybe;
 use serde::Serialize;
@@ -31,8 +30,11 @@ use crate::bindings::len_u32;
 use crate::bridge::ffi;
 use crate::channels::Channel;
 use crate::config::capnp_error;
+use crate::config::read_words;
 use crate::config::text;
+use crate::config::to_words;
 use crate::log;
+use crate::process::BenchOptions;
 use crate::worker::WorkerService;
 
 /// `workerd bench`'s options, besides the service and entrypoint patterns.
@@ -93,12 +95,12 @@ impl Options {
     }
 
     /// The options the C++ bootstrap applies, with the workers' compatibility dates.
-    pub(crate) fn process(&self, dates: &CompatDates) -> ffi::BenchOptions {
-        ffi::BenchOptions {
+    pub(crate) fn process(&self, dates: &CompatDates) -> BenchOptions {
+        BenchOptions {
             no_verbose: self.no_verbose,
             all_autogates: self.all_autogates,
-            compat_date: dates.compat_date.clone().into(),
-            default_compat_date: dates.default_compat_date.clone().into(),
+            compat_date: dates.compat_date.clone(),
+            default_compat_date: dates.default_compat_date.clone(),
             trace: self.trace,
         }
     }
@@ -326,24 +328,6 @@ fn log_outcome(
         log::debug(&format!("[ {verdict} ] {name} ({duration:?})"));
     }
     Ok(failed)
-}
-
-/// `message`, encoded (segment table, then segments) in words.
-fn to_words<A: capnp::message::Allocator>(message: &capnp::message::Builder<A>) -> Vec<u64> {
-    capnp::serialize::write_message_to_words(message)
-        .chunks_exact(8)
-        .map(|chunk| u64::from_ne_bytes(chunk.try_into().unwrap_or_default()))
-        .collect()
-}
-
-/// An encoded message (segment table, then segments) in words, read. The messages are the
-/// factory's, as large as a handler's results, so their size is not limited.
-fn read_words(
-    words: &[u64],
-) -> capnp::Result<capnp::message::Reader<capnp::serialize::OwnedSegments>> {
-    let bytes = bench_core::words_to_bytes(words);
-    let options = *ReaderOptions::new().traversal_limit_in_words(None);
-    capnp::serialize::read_message(bytes.as_slice(), options)
 }
 
 /// Writes `text` to the file at `path`, creating its directory if need be.

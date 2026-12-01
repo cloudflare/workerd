@@ -150,6 +150,25 @@ pub fn capnp_error(error: capnp::Error) -> crate::Error {
     kj::failed!("{extra}")
 }
 
+/// `message`, encoded (segment table, then segments) in words.
+pub fn to_words<A: capnp::message::Allocator>(message: &capnp::message::Builder<A>) -> Vec<u64> {
+    capnp::serialize::write_message_to_words(message)
+        .chunks_exact(8)
+        .map(|chunk| u64::from_ne_bytes(chunk.try_into().unwrap_or_default()))
+        .collect()
+}
+
+/// An encoded message (segment table, then segments) in words, read. The messages are the
+/// config and the factory's, which can legitimately be very large and are not malicious: the
+/// traversal limit is off.
+pub fn read_words(
+    words: &[u64],
+) -> capnp::Result<capnp::message::Reader<capnp::serialize::OwnedSegments>> {
+    let bytes = bench_core::words_to_bytes(words);
+    let options = *ReaderOptions::new().traversal_limit_in_words(None);
+    capnp::serialize::read_message(bytes.as_slice(), options)
+}
+
 /// A text field of the config, owned.
 pub fn text(text: capnp::Result<capnp::text::Reader<'_>>) -> Result<String> {
     text.and_then(|text| text.to_string().map_err(capnp::Error::from))
