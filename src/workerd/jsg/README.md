@@ -630,8 +630,7 @@ constructor and initializes it once the whole value has been read, with JavaScri
 ```
 
 The `Wrappable` is reached through the wrapper's CppHeap pointer, whose tag says what it wraps
-(`wrappable-tag.h`). A wrapper's one internal field (`Wrappable::INTERNAL_FIELD_COUNT`) stays
-empty; V8 needs it to be there.
+(`wrappable-tag.h`). A wrapper has no internal fields.
 Check: `jsg::Wrappable::isWorkerdApiObject(isolate, object)`.
 
 ## Startup Snapshot

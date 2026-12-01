@@ -318,10 +318,10 @@ void Serializer::ThrowDataCloneError(v8::Local<v8::String> message) {
 }
 
 bool Serializer::HasCustomHostObject(v8::Isolate* isolate) {
-  // By default, V8 will call WriteHostObject() only for objects that have internal fields. We
-  // treat pure-JS objects differently too: instances of classes implemented in JavaScript, native
-  // errors if treatErrorsAsHostObjects is true, and class instances if
-  // treatClassInstancesAsPlainObjects is false.
+  // By default, V8 will call WriteHostObject() only for objects that have internal fields, which
+  // the wrapper of a workerd API object does not. We treat pure-JS objects differently too:
+  // instances of classes implemented in JavaScript, native errors if treatErrorsAsHostObjects is
+  // true, and class instances if treatClassInstancesAsPlainObjects is false.
   return true;
 }
 

@@ -2467,10 +2467,9 @@ tagged CppHeap pointer table (`v8::Object::Wrap()`), and the tag says what the w
 wrappers, `kContextGlobalWrappableTag` for a context's global, or `kRustResourceWrappableTag` for a
 Rust JSG resource.
 
-A wrapper also has one internal field (`Wrappable::INTERNAL_FIELD_COUNT`), in which nothing is
-stored. It is there for V8, which treats an object that has internal fields differently: a startup
-snapshot's context serializer writes such an object as soon as it reaches it, which the
-API-wrapper serializer relies on, and `v8::ValueSerializer` takes it for a host object.
+A wrapper has no internal fields. `v8::ValueSerializer` by default takes only an object that has
+some for a host object, so a delegate that writes wrappers says which objects are host objects
+itself (`HasCustomHostObject()`, `IsHostObject()`), as `jsg::Serializer` does.
 
 `jsg::Wrappable::tryGetWrapperTag(isolate, object)` returns the tag of any object, or `kj::none`
 for one that is not a wrapper. Check if an object is the wrapper of a C++ object:

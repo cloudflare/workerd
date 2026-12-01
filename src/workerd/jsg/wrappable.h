@@ -200,19 +200,6 @@ class Wrappable: public kj::Refcounted {
     }
   }
 
-  // Number of internal fields in a wrapper object. Nothing is ever stored in the one field; what
-  // a wrapper wraps is in its CppHeap pointer (see attachWrapper() and tryGetWrapperTag()). The
-  // field is there because V8 treats an object that has internal fields differently in two places:
-  // - The context serializer of a startup snapshot may write an object later than it reaches it
-  //   (it defers objects deep in the object graph), unless the object has internal fields. For a
-  //   wrapper the API-wrapper serializer runs as soon as the wrapper is reached and needs the
-  //   wrapper's place in the blob, without which V8 crashes.
-  // - v8::ValueSerializer takes an object for a host object if it has internal fields, unless
-  //   its delegate decides that itself.
-  // V8 serializes an empty internal field by itself, so a snapshot needs no internal-field
-  // serializer for it.
-  static constexpr int INTERNAL_FIELD_COUNT = 1;
-
   // kFirstObjectWrappableTag is the first embedder-assignable wrappable tag. It is valid in both
   // sandbox configurations (workerd uses a single tag consistently for all of its objects).
   static constexpr v8::CppHeapPointerTag WRAPPABLE_TAG =
@@ -315,9 +302,9 @@ class Wrappable: public kj::Refcounted {
   // Attach to a JavaScript object. This increments the Wrappable's refcount until `object`
   // is garbage-collected (or unlink() is called).
   //
-  // The object MUST have exactly INTERNAL_FIELD_COUNT internal field slots, in which nothing is
-  // stored; the C++ object pointer itself is stored in V8's CppHeap pointer table rather than an
-  // internal field.
+  // The object MUST be an API wrapper object (v8::Object::IsApiWrapper()), such as an instance of
+  // a FunctionTemplate's InstanceTemplate(): the C++ object pointer is stored in V8's CppHeap
+  // pointer table, through the slot that only such an object has. It needs no internal fields.
   //
   // If `needsGcTracing` is true, then the virtual method jsgVisitForGc() will be called to
   // perform GC tracing. If false, the method is never called (may be more efficient, if the

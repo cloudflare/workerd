@@ -262,9 +262,9 @@ class Serializer final: public v8::ValueSerializer::Delegate {
   }
 
   bool HasCustomHostObject(v8::Isolate*) override {
-    // V8 already treats objects with internal fields, such as API objects, as host objects, but
-    // not instances of classes implemented in JavaScript (jsg::Serializer) or native errors,
-    // V8's DOMException among them.
+    // By default V8 treats only objects with internal fields as host objects. The wrapper of an
+    // API object has none, and neither do instances of classes implemented in JavaScript
+    // (jsg::Serializer) or native errors, V8's DOMException among them.
     return true;
   }
 

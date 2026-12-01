@@ -943,7 +943,7 @@ class IsolateBase {
   kj::HashMap<TypeHandlerKey, const void*> typeHandlerRegistry;
 
   // FunctionTemplate used by Wrappable::attachOpaqueWrapper(). Just a constructor for an empty
-  // object with a wrapper's internal field.
+  // API wrapper object.
   v8::Global<v8::FunctionTemplate> opaqueTemplate;
 
   // The private symbol that getJsSerializeModeKey() returns.

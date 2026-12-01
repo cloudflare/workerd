@@ -423,7 +423,6 @@ void HeapTracer::linkRestoredWrapper(
     v8::Object::Wrappable& shimBase, v8::Local<v8::Object> object) {
   auto& shim = static_cast<JSGWrappable::CppgcShim&>(shimBase);
   KJ_DASSERT(shim.state.is<JSGWrappable::CppgcShim::Restoring>());
-  KJ_DASSERT(object->InternalFieldCount() == JSGWrappable::INTERNAL_FIELD_COUNT);
 
   auto own = kj::mv(shim.state.get<JSGWrappable::CppgcShim::Restoring>().wrappable);
   JSGWrappable& wrappable = *own;
@@ -735,8 +734,9 @@ void Wrappable::attachWrapper(v8::Isolate* isolate,
   // A bound Wrappable is in its isolate's HeapTracer lists, so it can't be wrapped in another.
   KJ_ASSERT(this->isolate == nullptr || this->isolate == isolate);
 
-  // The internal field stays empty; see INTERNAL_FIELD_COUNT for why a wrapper must have it.
-  KJ_REQUIRE(object->InternalFieldCount() == Wrappable::INTERNAL_FIELD_COUNT);
+  // Only an API wrapper object has the CppHeap pointer slot that the shim is stored in below, and
+  // v8::Object::Wrap() does not check for one outside a debug build.
+  KJ_REQUIRE(object->IsApiWrapper());
 
   // The C++ object is reached only through the CppgcShim, stored in V8's CppHeap pointer table
   // with a per-type tag. There is deliberately no second pointer to the object in an internal

@@ -629,9 +629,9 @@ KJ_TEST("a stateful object's state and a stateless object survive a snapshot rou
 }
 
 KJ_TEST("ArrayBuffers and their views survive a snapshot round trip beside a wrapper") {
-  // Nothing is stored in the internal fields V8 gives ArrayBuffers and their views, nor in a
-  // wrapper's: the context is serialized without an internal-field serializer and restored
-  // without a deserializer.
+  // Nothing is stored in the internal fields V8 gives ArrayBuffers and their views, and a wrapper
+  // has none: the context is serialized without an internal-field serializer and restored without
+  // a deserializer.
   auto artifact = bakeSnapshot("globalThis.buffer = new ArrayBuffer(8);"
                                "globalThis.bytes = new Uint8Array(buffer);"
                                "bytes.set([1, 2, 3]);"
@@ -652,9 +652,9 @@ KJ_TEST("ArrayBuffers and their views survive a snapshot round trip beside a wra
 KJ_TEST("wrappers at every depth of the object graph survive a snapshot round trip") {
   // V8's serializer defers an object it reaches too deep in the graph and writes it later. A
   // wrapper must not be deferred: the API-wrapper serializer names it by its place in the blob
-  // as soon as it is reached. Its internal field keeps V8 from deferring it (see
-  // Wrappable::INTERNAL_FIELD_COUNT). With a chain of every length, a wrapper is reached at every
-  // depth.
+  // as soon as it is reached. A wrapper has no internal fields, which is what upstream V8 exempts
+  // from deferral, so this relies on the V8 patch "[snapshot] Don't defer API wrapper objects".
+  // With a chain of every length, a wrapper is reached at every depth.
   auto artifact = bakeSnapshot("globalThis.chains = [];"
                                "for (let length = 0; length < 100; ++length) {"
                                "  let chain = new StatefulThing(length);"

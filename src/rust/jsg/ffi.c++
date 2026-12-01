@@ -1124,8 +1124,7 @@ void wrappable_attach_wrapper(kj::Rc<Wrappable> wrappable, FunctionCallbackInfo&
   // that wraps one keeps it alive through its one CppHeap pointer, and the callbacks running on
   // the object borrow from it, so it is never replaced.
   KJ_REQUIRE(args.IsConstructCall(), "a resource is attached to `this` only in a construct call");
-  KJ_REQUIRE(object->InternalFieldCount() == ::workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT,
-      "`this` was not made from a resource's instance template");
+  KJ_REQUIRE(object->IsApiWrapper(), "`this` was not made from a resource's instance template");
   KJ_REQUIRE(::workerd::jsg::Wrappable::unwrapFromShimAnyType(isolate, object) == nullptr,
       "`this` already wraps a resource");
 
@@ -1822,8 +1821,6 @@ Global create_resource_template(Isolate* isolate, const ResourceDescriptor& desc
   auto signature = v8::Signature::New(isolate, constructor);
 
   auto instance = constructor->InstanceTemplate();
-
-  instance->SetInternalFieldCount(workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT);
 
   // A resource's name comes from Rust source, so it is far shorter than V8's limit.
   auto classname = newUtf8String(isolate,

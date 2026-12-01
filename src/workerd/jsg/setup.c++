@@ -571,7 +571,6 @@ IsolateBase::IsolateBase(V8System& system,
       // Create opaqueTemplate
       auto opaqueTemplate = v8::FunctionTemplate::New(ptr, &throwIllegalConstructor);
       opaqueTemplate->ReadOnlyPrototype();
-      opaqueTemplate->InstanceTemplate()->SetInternalFieldCount(Wrappable::INTERNAL_FIELD_COUNT);
       // Opaque wrappers flow through v8::Promise::Resolver::Resolve(), whose thenable check does
       // Get(value, "then"). This shadowing property ends that lookup before Object.prototype, so
       // application code can't intercept it. It lives on the prototype rather than the instance

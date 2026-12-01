@@ -224,8 +224,6 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
       auto prototype = constructor->PrototypeTemplate();
       auto signature = v8::Signature::New(js.v8Isolate, constructor);
 
-      auto instance = constructor->InstanceTemplate();
-
       constructor->SetClassName(jsg::v8StrIntern(js.v8Isolate, schema.getShortDisplayName()));
 
       auto& wrapper = static_cast<TypeWrapper&>(*this);
@@ -241,10 +239,6 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
           break;
 
         case capnp::schema::Node::INTERFACE: {
-          // Instances are wrappers, like those of a resource type; see
-          // jsg::Wrappable::INTERNAL_FIELD_COUNT.
-          instance->SetInternalFieldCount(jsg::Wrappable::INTERNAL_FIELD_COUNT);
-
           constructor->Inherit(
               wrapper.getTemplate(js.v8Isolate, static_cast<CapnpCapability*>(nullptr)));
           kj::HashSet<uint64_t> seen;
@@ -343,7 +337,6 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
 
       auto& js = jsg::Lock::from(args.GetIsolate());
       auto obj = args.This();
-      KJ_ASSERT(obj->InternalFieldCount() == jsg::Wrappable::INTERNAL_FIELD_COUNT);
 
       auto arg = args[0];
       JSG_REQUIRE(arg->IsObject(), TypeError, "Constructor argument for '",

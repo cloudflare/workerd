@@ -364,6 +364,13 @@ struct SerTestContext: public ContextGlobalObject {
         isolate->ThrowException(exception);
       }
     }
+    bool HasCustomHostObject(v8::Isolate*) override {
+      // A wrapper has no internal fields, which is what V8 takes for a host object by default.
+      return true;
+    }
+    v8::Maybe<bool> IsHostObject(v8::Isolate* isolate, v8::Local<v8::Object> object) override {
+      return v8::Just(jsg::Wrappable::tryGetWrapperTag(isolate, object) != kj::none);
+    }
     v8::Maybe<bool> WriteHostObject(v8::Isolate* isolate, v8::Local<v8::Object> object) override {
       return writeApiObject(isolate, ser, object, EnhancedErrorSerialization::NO);
     }

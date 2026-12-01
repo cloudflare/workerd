@@ -134,11 +134,11 @@ all of these hold:
       `SnapshotCreator::HasSuspendedGenerators()`, which looks for one among the objects
       `CreateBlob()` would serialize. Then `SnapshotCreator::CreateBlob()` runs. V8 calls
       `serializeApiWrapperCallback()` for each wrapper's shim pointer, which writes the object's
-      `liveWrappables` index as the payload. Nothing is stored in a wrapper's internal field,
-      and V8 serializes an empty one by itself, so no internal-field serializer is registered.
-      The field has to be there all the same: without it V8 could defer a wrapper it reaches
-      deep in the object graph, and the API-wrapper serializer needs the wrapper written at
-      once (`Wrappable::INTERNAL_FIELD_COUNT`). Afterwards
+      `liveWrappables` index as the payload. No internal-field serializer is registered: a
+      wrapper has no internal fields, and V8 serializes the empty ones of ArrayBuffers and their
+      views by itself. The API-wrapper serializer needs a wrapper written as soon as it is
+      reached, while V8 defers objects it reaches deep in the object graph; the V8 patch
+      `snapshot-Don-t-defer-API-wrapper-objects` exempts API wrappers from that. Afterwards
       `WrappablesSerializeMetadata::checkCallbackFindings()` raises what the callback found (an
       unknown shim, a type with no transfer) and `dropUnreachableWrappables()` drops the clones of
       objects that were recorded but not reachable at `CreateBlob()`.
