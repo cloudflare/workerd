@@ -32,29 +32,86 @@ fn credentials_from_an_env_file() {
     )
     .unwrap();
     assert_eq!(
-        (&*c.key_id, &*c.secret, c.token.as_deref()),
+        (&*c.keys.key_id, &*c.keys.secret, c.keys.token.as_deref()),
         ("k", "s", Some("t="))
     );
     assert!(Credentials::parse("AWS_ACCESS_KEY_ID=k\n", None).is_none());
 }
 
+/// The environment `vars` make.
+fn env(vars: &[(&'static str, String)]) -> impl Fn(&str) -> Option<String> {
+    let vars = vars.to_vec();
+    move |name| {
+        vars.iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
+    }
+}
+
+fn options(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+/// EKS Pod Identity's variables, with the endpoint at `host`.
+fn pod_identity(host: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            format!("http://{host}/v1/credentials"),
+        ),
+        ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "pod-token".into()),
+    ]
+}
+
 #[test]
 fn a_missing_credential_names_its_variable() {
-    // Unless the environment supplies it.
-    if ["AWS_SECRET_ACCESS_KEY", "AWS_CREDENTIALS_FILE"]
-        .iter()
-        .any(|var| std::env::var_os(var).is_some())
-    {
-        return;
-    }
-    let options = [("aws_access_key_id".to_owned(), "k".to_owned())];
-    let Err(Error::Config(message)) = S3::new("s3://bucket/prefix", &options) else {
+    let options = options(&[("aws_access_key_id", "k")]);
+    let Err(Error::Config(message)) = S3::with_env("s3://bucket/prefix", &options, &env(&[]))
+    else {
         panic!("expected a config error");
     };
     assert_eq!(
         message,
         "set aws_secret_access_key or AWS_SECRET_ACCESS_KEY"
     );
+    let Err(Error::Config(message)) = S3::with_env("s3://bucket/prefix", &[], &env(&[])) else {
+        panic!("expected a config error");
+    };
+    assert!(message.contains("Pod Identity"), "{message}");
+}
+
+#[test]
+fn keys_and_files_take_precedence_over_a_container_endpoint() {
+    let container = pod_identity("169.254.170.23");
+    let source = |options: &[(String, String)], vars: &[(&'static str, String)]| {
+        let (s3, _) = S3::with_env("s3://b/p", options, &env(vars)).unwrap();
+        match &s3.dialect().keys {
+            KeySource::Fixed { file: Some(_), .. } => "file",
+            KeySource::Fixed { file: None, .. } => "keys",
+            KeySource::Container(_) => "container",
+        }
+    };
+    assert_eq!(source(&[], &container), "container");
+    let keys = options(&[("aws_access_key_id", "k"), ("aws_secret_access_key", "s")]);
+    assert_eq!(source(&keys, &container), "keys");
+    let mut vars = container.clone();
+    vars.extend([
+        ("AWS_ACCESS_KEY_ID", "k".to_owned()),
+        ("AWS_SECRET_ACCESS_KEY", "s".to_owned()),
+    ]);
+    assert_eq!(source(&[], &vars), "keys");
+    // An empty variable is no variable, as for the AWS tools.
+    let mut vars = container.clone();
+    vars.push(("AWS_ACCESS_KEY_ID", String::new()));
+    assert_eq!(source(&[], &vars), "container");
+    let root = std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let path = root.join(format!("s3-test-{}-credentials", std::process::id()));
+    std::fs::write(&path, "AWS_ACCESS_KEY_ID=k\nAWS_SECRET_ACCESS_KEY=s\n").unwrap();
+    let file = options(&[("aws_credentials_file", path.to_str().unwrap())]);
+    assert_eq!(source(&file, &container), "file");
 }
 
 #[test]
@@ -71,14 +128,13 @@ fn every_amz_header_is_signed() {
             ("x-amz-meta-workerd-r2".into(), "{\"x\":1}".into()),
         ],
     };
-    let credentials = Credentials {
+    let keys = Keys {
         key_id: "AKIDEXAMPLE".into(),
         secret: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(),
         token: None,
-        modified: None,
     };
     let now = UNIX_EPOCH + Duration::from_secs(1_794_832_496);
-    sign(&mut request, &credentials, "us-east-1", now);
+    sign(&mut request, &keys, "us-east-1", now);
     let authorization = request.headers.iter().find(|(n, _)| n == "authorization");
     assert_eq!(
         authorization.unwrap().1,

@@ -267,6 +267,11 @@ struct ClusterConfig {
   # short-lived credentials rotate without a restart. Replace it by rename, not in place. Each
   # setting not given falls back to an environment variable: `AWS_ENDPOINT_URL`, `AWS_REGION`,
   # `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_CREDENTIALS_FILE`.
+  # Without keys or a credentials file, an instance gets temporary keys from the container
+  # credentials endpoint that the environment names, as the AWS SDKs do: EKS Pod Identity's
+  # (`AWS_CONTAINER_CREDENTIALS_FULL_URI` with `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`) or an
+  # ECS task role's (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`). It replaces them before they
+  # expire. A full URI over plain HTTP must be on a loopback address or the EKS or ECS endpoint.
   #
   # A `gs://` bucket takes no settings: any setting is an error that stops the instance, as
   # `workerd deploy --endpoint` or `--region` is for the command. The `AWS_*` environment

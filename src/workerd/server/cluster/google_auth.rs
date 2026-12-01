@@ -12,17 +12,10 @@
 //! are refused. A key's token endpoint must be `https`, or on a loopback
 //! address.
 //!
-//! A bucket call never waits for a token while the cached one is valid: once
-//! the token is due for replacement, a call starts one request for a new one
-//! in the background, a task of its own that outlives the call, and goes on
-//! with the current token. A request has 10 s for all of it, connecting and
-//! the whole answer. A failed request is retried after a pause of 10 s,
-//! doubling up to 30 s, and logged once per attempt. Only calls with no valid
-//! token wait, all for the same request. Before the first token, whatever
-//! the source, that request is retried: attempts start for up to 30 s and
-//! each has its 10 s, so a first token is given up on within about 40 s. The
-//! metadata server of a new GKE pod may refuse requests for its first
-//! seconds.
+//! `refresh.rs` caches the token in use and requests the next; a token the
+//! bucket refuses (401) is dropped there. The metadata server of a new GKE
+//! pod may refuse requests for its first seconds, which the retries of a
+//! first token there cover.
 //!
 //! Off Google Cloud, the metadata server is not there: when nothing suggests
 //! that it is (`google_cloud`), the first request for a first token from it
@@ -35,16 +28,8 @@
 //! token is given up on at once in the same way, and any other request
 //! fails. A metadata server `GCE_METADATA_HOST` names, such as a proxy or an
 //! emulator, need not send the header.
-//!
-//! A token the bucket refuses (401) is dropped, and the next call requests
-//! another, once, even during a pause after a failed request; a failure is
-//! not retried but starts the usual pause. When a second token is refused
-//! within 10 s of that, bucket calls wait for the pause instead.
 
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -64,6 +49,15 @@ use crate::Result;
 use crate::client::encode;
 use crate::http::Http;
 use crate::http::Payload;
+use crate::http::is_loopback;
+use crate::refresh;
+use crate::refresh::Failure;
+use crate::refresh::MAX_ERROR_TEXT;
+
+/// Cloud Storage's access tokens, and where they come from.
+pub type Credentials = refresh::Credentials<Source>;
+/// An access token and when it is due to be replaced.
+pub type Token = refresh::Token<String>;
 
 /// The metadata server's address on Compute Engine and GKE, unless
 /// `GCE_METADATA_HOST` names another.
@@ -74,83 +68,9 @@ const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 /// The lifetime a service account's JWT asks for, the most Google allows.
 const JWT_LIFETIME_S: u64 = 3600;
-/// How long before its expiry a token is replaced, at most: never later than
-/// halfway through its lifetime.
-const REFRESH_MARGIN: Duration = Duration::from_mins(5);
-/// The longest lifetime a token is taken to have, whatever it claims.
-const MAX_LIFETIME: Duration = Duration::from_hours(24);
-/// The most of an error answer's text that goes into a message.
-const MAX_ERROR_TEXT: usize = 200;
 
-/// How long token requests and the pauses between them take.
-#[derive(Clone, Copy, Debug)]
-struct Timing {
-    /// One request.
-    attempt: Duration,
-    /// How long requests for a first token start, pauses included.
-    budget: Duration,
-    /// The first pause between those requests, doubling up to `max_pause`.
-    pause: Duration,
-    max_pause: Duration,
-    /// The pause after a failed request before the next one may start,
-    /// doubling up to `max_backoff`.
-    backoff: Duration,
-    max_backoff: Duration,
-}
-
-impl Default for Timing {
-    fn default() -> Self {
-        Self {
-            attempt: Duration::from_secs(10),
-            budget: Duration::from_secs(30),
-            pause: Duration::from_millis(500),
-            max_pause: Duration::from_secs(4),
-            backoff: Duration::from_secs(10),
-            max_backoff: Duration::from_secs(30),
-        }
-    }
-}
-
-/// Where tokens come from, and the one in use. Clones share both.
-#[derive(Clone)]
-pub struct Credentials {
-    shared: Arc<Shared>,
-}
-
-struct Shared {
-    source: Source,
-    http: Http,
-    timing: Timing,
-    state: Mutex<State>,
-    /// Counts the requests that ended, so that waiting calls wake.
-    ended: tokio::sync::watch::Sender<u64>,
-    #[cfg(test)]
-    after_record: std::sync::OnceLock<AfterRecord>,
-}
-
-/// Runs after a request recorded its answer, before its guard is dropped.
-#[cfg(test)]
-type AfterRecord = Box<dyn Fn(&Arc<Shared>) + Send + Sync>;
-
-#[derive(Default)]
-struct State {
-    token: Option<Token>,
-    /// A request for a token is under way.
-    requesting: bool,
-    /// A request answered a token once: a request after that, when there is
-    /// none, replaces one rather than getting a first.
-    had_token: bool,
-    /// After a failed request, none starts before this.
-    retry_at: Option<Instant>,
-    /// The pause after the last failed request.
-    backoff: Duration,
-    /// What the last failed request answered.
-    error: Option<String>,
-    /// When a refused token last cut a pause short.
-    forced_at: Option<Instant>,
-}
-
-enum Source {
+/// Where tokens come from.
+pub enum Source {
     /// A service account's key: it signs a JWT that `token_uri` exchanges.
     ServiceAccount {
         email: String,
@@ -166,81 +86,6 @@ enum Source {
         probe: Option<String>,
         flavor: bool,
     },
-    /// Answers in place of a token endpoint.
-    #[cfg(test)]
-    Test(TestEndpoint),
-}
-
-#[cfg(test)]
-type TestEndpoint = Arc<
-    dyn Fn() -> futures::future::BoxFuture<'static, std::result::Result<Token, String>>
-        + Send
-        + Sync,
->;
-
-/// A failed token request.
-struct Failure {
-    text: String,
-    /// Another request may answer differently; `false` for an answer that
-    /// says the source is not there.
-    retry: bool,
-}
-
-impl From<String> for Failure {
-    fn from(text: String) -> Self {
-        Self { text, retry: true }
-    }
-}
-
-/// Ends its request when dropped, as failed unless it recorded an answer
-/// (`recorded`), and wakes the calls waiting for it. Once the answer is
-/// recorded, another request may have started: that one is left be.
-struct Ending {
-    shared: Arc<Shared>,
-    recorded: bool,
-}
-
-impl Drop for Ending {
-    fn drop(&mut self) {
-        let shared = &self.shared;
-        if !self.recorded {
-            let error = "the request ended without an answer".to_owned();
-            shared.record(&mut shared.lock(), Err(error));
-        }
-        shared.ended.send_modify(|n| *n += 1);
-    }
-}
-
-/// An access token and when it is due to be replaced.
-#[derive(Clone)]
-pub struct Token {
-    pub value: String,
-    pub refresh_at: Instant,
-    pub expires_at: Instant,
-}
-
-impl std::fmt::Debug for Token {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Token")
-            .field("value", &"<redacted>")
-            .field("refresh_at", &self.refresh_at)
-            .field("expires_at", &self.expires_at)
-            .finish()
-    }
-}
-
-impl Token {
-    /// A token answered at `now` that is valid for `lifetime`, at most
-    /// `MAX_LIFETIME`.
-    pub fn new(value: String, now: Instant, lifetime: Duration) -> Self {
-        let lifetime = lifetime.min(MAX_LIFETIME);
-        let early = lifetime.saturating_sub(REFRESH_MARGIN).max(lifetime / 2);
-        Self {
-            value,
-            refresh_at: now + early,
-            expires_at: now + lifetime,
-        }
-    }
 }
 
 /// The fields of a credentials file this reads.
@@ -272,235 +117,53 @@ impl Credentials {
 
     /// A credentials file's contents.
     pub fn from_json(text: &str, http: Http) -> std::result::Result<Self, String> {
-        Ok(Self::over(parse_file(text)?, http, Timing::default()))
+        Ok(Self::new(parse_file(text)?, http))
     }
 
     /// The metadata server at `named`, `host[:port]` from
     /// `GCE_METADATA_HOST`, else at `METADATA_HOST` (`metadata_server`).
     pub fn metadata(named: Option<&str>, on_google: bool, http: Http) -> Self {
-        Self::over(metadata_server(named, on_google), http, Timing::default())
-    }
-
-    fn over(source: Source, http: Http, timing: Timing) -> Self {
-        Self {
-            shared: Arc::new(Shared {
-                source,
-                http,
-                timing,
-                state: Mutex::default(),
-                ended: tokio::sync::watch::Sender::new(0),
-                #[cfg(test)]
-                after_record: std::sync::OnceLock::new(),
-            }),
-        }
-    }
-
-    /// A valid access token. While the cached one is valid, at once; else
-    /// once the request under way, which this may start, has ended.
-    pub async fn token(&self) -> Result<String> {
-        let mut ended = self.shared.ended.subscribe();
-        loop {
-            if let Some(answer) = self.shared.poll() {
-                return answer.map_err(|e| self.shared.error(&e));
-            }
-            if ended.changed().await.is_err() {
-                return Err(self.shared.error("the token request was dropped"));
-            }
-        }
-    }
-
-    /// Drops `token`, which the bucket refused, unless it was replaced
-    /// already, and lets a request for another start at once, unless one
-    /// did for a refusal within the last `timing.backoff`. Answers whether
-    /// to retry the call: whether `token` can have a replacement without a
-    /// pause.
-    pub fn forget(&self, token: &str) -> bool {
-        let backoff = self.shared.timing.backoff;
-        let now = Instant::now();
-        let mut state = self.shared.lock();
-        if state.token.as_ref().is_some_and(|t| t.value == token) {
-            state.token = None;
-            match state.forced_at.map(|at| at + backoff) {
-                Some(until) if now < until => {
-                    state.retry_at = Some(state.retry_at.map_or(until, |at| at.max(until)));
-                    state.error = Some(format!(
-                        "the bucket refused two tokens within {} s",
-                        backoff.as_secs()
-                    ));
-                }
-                _ => {
-                    state.forced_at = Some(now);
-                    state.retry_at = None;
-                }
-            }
-        }
-        state.token.is_some() || state.requesting || state.retry_at.is_none_or(|at| now >= at)
-    }
-
-    /// Where tokens come from, as messages name it.
-    #[cfg(test)]
-    pub fn describe(&self) -> String {
-        self.shared.describe()
+        Self::new(metadata_server(named, on_google), http)
     }
 }
 
-impl Shared {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+impl refresh::Source for Source {
+    type Value = String;
+    const NOUN: &'static str = "token";
 
-    /// A valid token, or the error of the last request when none is valid
-    /// and none may start yet, or `None` to wait for the request under way.
-    /// Starts a request when one is due.
-    fn poll(self: &Arc<Self>) -> Option<std::result::Result<String, String>> {
-        let now = Instant::now();
-        let mut state = self.lock();
-        let may_start = !state.requesting && state.retry_at.is_none_or(|at| now >= at);
-        if let Some(token) = state.token.as_ref().filter(|t| now < t.expires_at) {
-            let value = token.value.clone();
-            if now >= token.refresh_at && may_start {
-                state.requesting = true;
-                tokio::spawn(self.clone().request(false));
-            }
-            return Some(Ok(value));
-        }
-        if may_start {
-            state.requesting = true;
-            let first = !state.had_token && state.error.is_none();
-            tokio::spawn(self.clone().request(first));
-            return None;
-        }
-        if state.requesting {
-            return None;
-        }
-        Some(Err(state.error.clone().unwrap_or_default()))
-    }
-
-    /// One request for a token, or with `first` the requests for a first
-    /// one; records what it got and wakes the waiting calls. A request that
-    /// ends without an answer, by a panic or by its task being dropped,
-    /// counts as a failed one.
-    async fn request(self: Arc<Self>, first: bool) {
-        let mut ending = Ending {
-            shared: self.clone(),
-            recorded: false,
-        };
-        let got = if first {
-            self.first_token().await
-        } else {
-            self.fetch(self.timing.attempt).await.map_err(|f| f.text)
-        };
-        self.record(&mut self.lock(), got);
-        ending.recorded = true;
-        #[cfg(test)]
-        if let Some(hook) = self.after_record.get() {
-            hook(&self);
-        }
-        drop(ending);
-    }
-
-    /// Records the end of the request under way.
-    fn record(&self, state: &mut State, got: std::result::Result<Token, String>) {
-        state.requesting = false;
-        let error = match got {
-            Ok(token) => {
-                state.token = Some(token);
-                state.had_token = true;
-                state.retry_at = None;
-                state.backoff = Duration::ZERO;
-                state.error = None;
-                return;
-            }
-            Err(error) => error,
-        };
-        let now = Instant::now();
-        let backoff = if state.backoff.is_zero() {
-            self.timing.backoff
-        } else {
-            (state.backoff * 2).min(self.timing.max_backoff)
-        };
-        state.backoff = backoff;
-        state.retry_at = Some(now + backoff);
-        let valid = state.token.as_ref().filter(|t| now < t.expires_at);
-        let what = self.describe();
-        if let Some(token) = valid {
-            tracing::warn!(
-                "cluster: a token from {what}: {error}; the current one expires in {} s; next \
-                 attempt in {} s",
-                (token.expires_at - now).as_secs(),
-                backoff.as_secs()
-            );
-        } else {
-            tracing::warn!(
-                "cluster: a token from {what}: {error}; next attempt in {} s",
-                backoff.as_secs()
-            );
-        }
-        state.error = Some(error);
-    }
-
-    /// Requests a token until one is had or `timing.budget` is spent: no
-    /// request starts after that, but each has all of `timing.attempt`, so
-    /// that the error is that of a whole request. An answer saying that the
-    /// source is not there ends the requests at once.
-    async fn first_token(&self) -> std::result::Result<Token, String> {
-        if let Source::Metadata {
-            probe: Some(address),
-            ..
-        } = &self.source
-        {
-            probe(address).await?;
-        }
-        let start = Instant::now();
-        let deadline = start + self.timing.budget;
-        let mut pause = self.timing.pause;
-        let mut attempts = 0;
-        loop {
-            attempts += 1;
-            let error = match self.fetch(self.timing.attempt).await {
-                Ok(token) => return Ok(token),
-                Err(Failure { text, retry: false }) => {
-                    return Err(format!("no credentials found: {text}. {HINT}"));
-                }
-                Err(Failure { text, .. }) => text,
-            };
-            if Instant::now() + pause >= deadline {
-                let spent = start.elapsed().as_secs_f64();
-                return Err(format!("{error} ({attempts} attempts in {spent:.1} s)"));
-            }
-            tokio::time::sleep(pause).await;
-            pause = (pause * 2).min(self.timing.max_pause);
-        }
-    }
-
-    /// Where tokens come from, for messages.
     fn describe(&self) -> String {
-        match &self.source {
-            Source::ServiceAccount { email, .. } => format!("service account {email}"),
-            Source::Metadata { url, .. } => format!("metadata server {url}"),
-            #[cfg(test)]
-            Source::Test(_) => "test endpoint".into(),
+        match self {
+            Self::ServiceAccount { email, .. } => format!("service account {email}"),
+            Self::Metadata { url, .. } => format!("metadata server {url}"),
         }
     }
 
-    /// One token request, of at most `timeout` from connecting to the end
-    /// of the answer.
-    async fn fetch(&self, timeout: Duration) -> std::result::Result<Token, Failure> {
-        tokio::time::timeout(timeout, self.fetch_once(timeout))
-            .await
-            .unwrap_or_else(|_| {
-                let timeout = timeout.as_secs_f64();
-                Err(format!("no answer within {timeout:.1} s").into())
-            })
+    fn hint(&self) -> &'static str {
+        HINT
     }
 
-    async fn fetch_once(&self, timeout: Duration) -> std::result::Result<Token, Failure> {
+    fn id(value: &String) -> &str {
+        value
+    }
+
+    /// Off Google Cloud, a connection to the metadata server first.
+    async fn check(&self) -> std::result::Result<(), String> {
+        match self {
+            Self::Metadata {
+                probe: Some(address),
+                ..
+            } => probe(address).await,
+            _ => Ok(()),
+        }
+    }
+
+    async fn fetch(&self, http: &Http, timeout: Duration) -> std::result::Result<Token, Failure> {
         let form = || {
             let content_type = "application/x-www-form-urlencoded";
             vec!["content-type".to_owned(), content_type.to_owned()]
         };
-        let (method, url, headers, body) = match &self.source {
-            Source::ServiceAccount {
+        let (method, url, headers, body) = match self {
+            Self::ServiceAccount {
                 email,
                 key_id,
                 key,
@@ -513,23 +176,20 @@ impl Shared {
                 ]);
                 ("POST", token_uri.clone(), form(), body)
             }
-            Source::Metadata { url, .. } => (
+            Self::Metadata { url, .. } => (
                 "GET",
                 url.clone(),
                 vec!["metadata-flavor".into(), "Google".into()],
                 String::new(),
             ),
-            #[cfg(test)]
-            Source::Test(answer) => return Ok(answer().await?),
         };
         let body = Payload::Bytes(body.into_bytes().into());
-        let response = self
-            .http
+        let response = http
             .send(method.into(), url, headers, body, None, (timeout, timeout))
             .await
             .map_err(|error| error.message)?;
         let retryable = response.status == 429 || response.status >= 500;
-        let flavor = matches!(self.source, Source::Metadata { flavor: true, .. });
+        let flavor = matches!(self, Self::Metadata { flavor: true, .. });
         if flavor && !retryable && response.metadata_flavor != "Google" {
             return Err(Failure {
                 text: format!(
@@ -545,10 +205,6 @@ impl Shared {
             return Err(format!("{} {detail}", response.status).into());
         }
         Ok(parse_token(&response.body, Instant::now())?)
-    }
-
-    fn error(&self, detail: &str) -> Error {
-        Error::Http(format!("token from {}: {detail}", self.describe()))
     }
 }
 
@@ -606,16 +262,6 @@ fn check_token_uri(text: &str) -> std::result::Result<(), String> {
         Some("http") if is_loopback(authority.host()) => Ok(()),
         _ => refuse("must be https, or http on a loopback address"),
     }
-}
-
-/// `localhost` or a loopback IP address, IPv6 in brackets.
-fn is_loopback(host: &str) -> bool {
-    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
-    host.eq_ignore_ascii_case("localhost")
-        || bare
-            .unwrap_or(host)
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The metadata server at `named`, which `GCE_METADATA_HOST` names, else at

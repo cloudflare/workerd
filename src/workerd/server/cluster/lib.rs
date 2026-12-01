@@ -40,6 +40,7 @@
 )]
 
 mod alarms;
+mod aws_auth;
 mod bucket;
 mod capture;
 mod client;
@@ -59,6 +60,7 @@ mod log;
 mod log_tests;
 mod owner;
 mod ownership;
+mod refresh;
 mod registry;
 pub mod s3;
 

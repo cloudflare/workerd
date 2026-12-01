@@ -296,6 +296,13 @@ To store the cluster's state in a replicated bucket instead of RustFS, do the fo
      `AWS_SESSION_TOKEN=` lines. It doesn't use the `[default]` format of the AWS CLI. The pods
      reread the file when it changes.
 
+     On Amazon EKS, you can use EKS Pod Identity instead of keys. Install the EKS Pod Identity
+     Agent add-on, which EKS Auto Mode includes. Associate an IAM role that can use the bucket with
+     the pods' service account: the sample's pods use the namespace's `default` service account
+     unless you set `serviceAccountName`. Then remove the `AWS_ACCESS_KEY_ID`,
+     `AWS_SECRET_ACCESS_KEY`, and `AWS_CREDENTIALS_FILE` variables, which take precedence. The pods
+     get the role's temporary keys from EKS and replace them before they expire.
+
    - For Cloud Storage, set `WORKERD_CLUSTER_BUCKET` to
      <code>gs://<var>BUCKET</var>/<var>PREFIX</var></code>, and remove the `AWS_*` variables. The
      pods then get tokens from GKE Workload Identity, or from the service account key file that

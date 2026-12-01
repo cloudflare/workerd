@@ -890,8 +890,9 @@ fn unquote(etag: &str) -> String {
     etag.trim_matches('"').to_owned()
 }
 
-/// A listing's time, `2026-10-12T23:10:55.123Z`, in ms since the epoch.
-fn iso_ms(time: &str) -> Option<u64> {
+/// A UTC time such as a listing's, `2026-10-12T23:10:55.123Z`, in ms since
+/// the epoch.
+pub fn iso_ms(time: &str) -> Option<u64> {
     let (date, time) = time.strip_suffix('Z')?.split_once('T')?;
     let (time, fraction) = time.split_once('.').unwrap_or((time, "0"));
     let numbers = |text: &str, separator| {

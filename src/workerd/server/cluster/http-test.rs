@@ -38,6 +38,34 @@ fn a_body_held_in_memory_is_capped() {
     });
 }
 
+#[test]
+fn an_ipv6_address_is_connected_to() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        // A machine without IPv6 has nothing to test.
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await;
+            let answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        });
+        let http = Http::new().unwrap();
+        let wait = Duration::from_secs(10);
+        let url = format!("http://[::1]:{port}/");
+        let payload = Payload::Bytes(bytes::Bytes::new());
+        let sent = http.send("GET".into(), url, vec![], payload, None, (wait, wait));
+        let response = sent.await.unwrap();
+        assert_eq!((response.status, &response.body[..]), (200, &b"ok"[..]));
+    });
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

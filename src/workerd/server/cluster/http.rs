@@ -555,6 +555,12 @@ impl tower_service::Service<Uri> for Connector {
             if let Some(stream) = crate::fake_http::connect(&format!("{host}:{port}")) {
                 return Ok(TokioIo::new(Stream::Memory(stream)));
             }
+            // A URI's IPv6 address is in brackets, which neither the
+            // resolver nor `ServerName` takes.
+            let host = host
+                .strip_prefix('[')
+                .and_then(|h| h.strip_suffix(']'))
+                .map_or_else(|| host.clone(), str::to_owned);
             let tcp = TcpStream::connect((host.as_str(), port)).await?;
             tcp.set_nodelay(true)?;
             if !https {
@@ -627,6 +633,16 @@ impl AsyncWrite for Stream {
             Self::Memory(s) => Pin::new(s).poll_shutdown(cx),
         }
     }
+}
+
+/// `localhost` or a loopback IP address, IPv6 in brackets.
+pub fn is_loopback(host: &str) -> bool {
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    host.eq_ignore_ascii_case("localhost")
+        || bare
+            .unwrap_or(host)
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
