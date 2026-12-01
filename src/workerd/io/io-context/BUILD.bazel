@@ -86,7 +86,7 @@ wd_rust_crate(
     cxx_bridge_deps = [
         ":ffi",
         "//src/rust/jsg",
-        "//src/workerd/api/channel-interop:ffi.rs@cxx",
+        "//src/workerd/io/io-channels:ffi.rs@cxx",
     ],
     cxx_bridge_hdrs = ["test-bridge.h"],
     cxx_bridge_src = "test_bridge.rs",
@@ -98,6 +98,7 @@ wd_rust_crate(
         "//src/rust/jsg-cpp",
         "//src/rust/kj",
         "//src/workerd/api/channel-interop",
+        "//src/workerd/io/io-channels",
         "@crates_vendor//futures",
     ],
 )
