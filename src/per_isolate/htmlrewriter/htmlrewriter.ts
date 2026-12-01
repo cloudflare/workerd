@@ -69,6 +69,7 @@
 // rewrite ends.
 
 import type { RuntimeClassHelpers } from '../runtime-class';
+import type { SerializationHelpers } from '../serialization';
 import type { WebIdlHelpers } from '../webidl';
 import type { HtmlRewriterWriter } from './writer';
 
@@ -103,6 +104,7 @@ const {
 // a dictionary-mode object, which is slower to read.
 const { kNullProtoObject } = require('webstreams/common');
 const { setNameAndLength } = require('runtime-class') as RuntimeClassHelpers;
+const { markUncloneable } = require('serialization') as SerializationHelpers;
 const { isObject } = require('webidl') as WebIdlHelpers;
 
 const {
@@ -539,6 +541,11 @@ class HTMLRewriter {
     };
   }
 
+  constructor() {
+    // Serializing it throws DataCloneError, as for the C++ class, rather than copying it.
+    markUncloneable(this);
+  }
+
   on(selector: unknown, handlers: unknown): this {
     requireRewriter(this);
     const selectorString = `${selector as string}`;
@@ -648,6 +655,7 @@ class Element {
 
   constructor(key: unknown, handle: HtmlElementHandle, rewrite: Rewrite) {
     if (key !== kConstruct) throw new TypeError(kIllegalConstructor);
+    markUncloneable(this);
     this.#handle = handle;
     this.#rewrite = rewrite;
     ObjectDefineProperties(this, kElementProperties);
@@ -800,6 +808,7 @@ class AttributesIterator {
     attributes: { epoch: number }
   ) {
     if (key !== kConstruct) throw new TypeError(kIllegalConstructor);
+    markUncloneable(this);
     this.#handle = handle;
     this.#attributes = attributes;
     this.#epoch = attributes.epoch;
@@ -875,6 +884,7 @@ class EndTag {
 
   constructor(key: unknown, handle: HtmlEndTagHandle, rewrite: Rewrite) {
     if (key !== kConstruct) throw new TypeError(kIllegalConstructor);
+    markUncloneable(this);
     this.#handle = handle;
     this.#rewrite = rewrite;
     ObjectDefineProperties(this, kEndTagProperties);
@@ -940,6 +950,7 @@ class Comment {
 
   constructor(key: unknown, handle: HtmlCommentHandle) {
     if (key !== kConstruct) throw new TypeError(kIllegalConstructor);
+    markUncloneable(this);
     this.#handle = handle;
     ObjectDefineProperties(this, kCommentProperties);
   }
@@ -1005,6 +1016,7 @@ class Text {
 
   constructor(key: unknown, handle: HtmlTextHandle, rewrite: Rewrite) {
     if (key !== kConstruct) throw new TypeError(kIllegalConstructor);
+    markUncloneable(this);
     this.#handle = handle;
     this.#rewrite = rewrite;
     ObjectDefineProperties(this, kTextProperties);
@@ -1084,6 +1096,7 @@ class Doctype {
 
   constructor(key: unknown, handle: HtmlDoctypeHandle) {
     if (key !== kConstruct) throw new TypeError(kIllegalConstructor);
+    markUncloneable(this);
     this.#handle = handle;
     ObjectDefineProperties(this, kDoctypeProperties);
   }
@@ -1118,6 +1131,7 @@ class DocumentEnd {
 
   constructor(key: unknown, handle: HtmlDocumentEndHandle) {
     if (key !== kConstruct) throw new TypeError(kIllegalConstructor);
+    markUncloneable(this);
     this.#handle = handle;
   }
 

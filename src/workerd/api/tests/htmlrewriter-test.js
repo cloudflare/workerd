@@ -1227,3 +1227,60 @@ export const htmlRewriterStream = {
     strictEqual(await response.text(), 'Hello World!');
   },
 };
+
+// HTMLRewriter, its tokens and the attributes iterator don't serialize: structuredClone(), like
+// postMessage(), RPC and Durable Object storage, throws rather than copying them as plain objects.
+export const rewriterAndTokensAreUncloneable = {
+  async test() {
+    const cloneError = (value) => {
+      try {
+        structuredClone(value);
+        return 'cloned';
+      } catch (e) {
+        return `${e.name}: ${e.message}`;
+      }
+    };
+    const seen = {};
+    const record = (name, value) => {
+      seen[name] ??= cloneError(value);
+    };
+    record('HTMLRewriter', new HTMLRewriter());
+    await new HTMLRewriter()
+      .on('p', {
+        element(el) {
+          record('Element', el);
+          record('AttributesIterator', el.attributes);
+          el.onEndTag((end) => record('EndTag', end));
+        },
+        comments(c) {
+          record('Comment', c);
+        },
+        text(t) {
+          record('Text', t);
+        },
+      })
+      .onDocument({
+        doctype(d) {
+          record('Doctype', d);
+        },
+        end(end) {
+          record('DocumentEnd', end);
+        },
+      })
+      .transform(new Response('<!doctype html><p a="1">x<!--c--></p>'))
+      .text();
+    const unserializable = (type) =>
+      `DataCloneError: Could not serialize object of type "${type}". This type does not ` +
+      'support serialization.';
+    deepStrictEqual(seen, {
+      HTMLRewriter: unserializable('HTMLRewriter'),
+      Element: unserializable('Element'),
+      AttributesIterator: unserializable('AttributesIterator'),
+      EndTag: unserializable('EndTag'),
+      Comment: unserializable('Comment'),
+      Text: unserializable('Text'),
+      Doctype: unserializable('Doctype'),
+      DocumentEnd: unserializable('DocumentEnd'),
+    });
+  },
+};
