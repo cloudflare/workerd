@@ -110,6 +110,17 @@ class UserTraceAsyncContext final {
   kj::Maybe<tracing::InvocationSpanContext> invocationSpanContext;
 };
 
+// The Cloudflare Access information of one incoming request, with the request's own channels,
+// through which `ctx.access.getIdentity()` reaches the identity service, so the embedder can tell
+// which request is asking. An event's `ctx` takes it from the event's request when the event
+// starts, not from the IoContext when the `ctx` is created: the handler may run in a waitUntil
+// task after its request is gone, and an actor's IoContext serves interleaved requests, so its
+// current request may be another one.
+struct IncomingRequestAccess {
+  kj::Own<AccessInfo> info;
+  kj::Own<IoChannelFactory> channels;
+};
+
 // Represents one incoming request being handled by a IoContext. In non-actor scenarios,
 // there is only ever one IncomingRequest per IoContext, but with actors there could be many.
 //
@@ -246,10 +257,16 @@ class IoContext_IncomingRequest final: public kj::PtrTarget {
     return rootUserTraceSpan.addRef();
   }
 
-  // The Cloudflare Access auth info for this request, if any was provided by the embedder. Used
-  // to populate `ctx.access` in JavaScript.
-  kj::Maybe<AccessInfo&> getAccessInfo() {
-    return accessInfo.map([](kj::Own<AccessInfo>& p) -> AccessInfo& { return *p; });
+  // The Cloudflare Access information of this request, if the embedder provided any, which
+  // populates the `ctx.access` of the events it delivers. There is deliberately no IoContext-wide
+  // equivalent; see IncomingRequestAccess.
+  kj::Maybe<IncomingRequestAccess> getAccess() {
+    return accessInfo.map([this](kj::Own<AccessInfo>& info) {
+      return IncomingRequestAccess{
+        .info = kj::addRef(*info),
+        .channels = kj::addRef(*ioChannelFactory),
+      };
+    });
   }
 
   // The invocation span context is a unique identifier for a specific
@@ -407,13 +424,6 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   SpanParent getRootUserTraceSpan() {
     if (incomingRequests.empty()) return SpanParent(nullptr);
     return getCurrentIncomingRequest().getRootUserTraceSpan();
-  }
-
-  // The Cloudflare Access auth info for the current incoming request, if any was provided by
-  // the embedder. Used to populate `ctx.access` in JavaScript.
-  kj::Maybe<AccessInfo&> getAccessInfo() {
-    if (incomingRequests.empty()) return kj::none;
-    return getCurrentIncomingRequest().getAccessInfo();
   }
 
   LimitEnforcer& getLimitEnforcer() {

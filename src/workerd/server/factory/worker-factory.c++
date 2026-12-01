@@ -678,9 +678,14 @@ kj::Own<AccessInfo> parseAccessBlob(
 // C++ (a dynamic worker's env tables, channel tokens, the debug port).
 class RustIoChannelFactory final: public IoChannelFactory {
  public:
-  RustIoChannelFactory(kj::Own<CompiledWorker::Impl> worker, ::rust::Box<ChannelFactory> channels)
+  // `accessInfo` is that of the request these channels belong to, which the access binding is
+  // given as its identity.
+  RustIoChannelFactory(kj::Own<CompiledWorker::Impl> worker,
+      ::rust::Box<ChannelFactory> channels,
+      kj::Maybe<kj::Own<AccessInfo>> accessInfo = kj::none)
       : worker(kj::mv(worker)),
-        channels(kj::mv(channels)) {}
+        channels(kj::mv(channels)),
+        accessInfo(kj::mv(accessInfo)) {}
 
   ~RustIoChannelFactory() noexcept(false) {
     // A request's drain task runs in the worker's own task set and may hold the worker's last
@@ -692,13 +697,14 @@ class RustIoChannelFactory final: public IoChannelFactory {
 
   kj::Own<WorkerInterface> startSubrequest(uint channel, SubrequestMetadata metadata) override {
     KJ_IF_SOME(env, envSubrequestChannel(channel)) return env.startRequest(kj::mv(metadata));
-    // The access binding gets the request's identity as props, as the production embedder does
-    // through channel tokens.
+    // The access binding gets this factory's request's identity as props, as the production
+    // embedder does through channel tokens. Not the IoContext's current request's: in an actor,
+    // that may be another one.
     kj::Maybe<kj::Own<Frankenvalue>> props;
     KJ_IF_SOME(accessChannel, channels->access_binding_channel()) {
       if (channel == accessChannel) {
-        KJ_IF_SOME(info, IoContext::current().getAccessInfo()) {
-          props = toOwn(Frankenvalue::fromJson(kj::downcast<BlobAccessInfo>(info).getPropsJson()));
+        KJ_IF_SOME(info, accessInfo) {
+          props = toOwn(Frankenvalue::fromJson(kj::downcast<BlobAccessInfo>(*info).getPropsJson()));
         }
       }
     }
@@ -862,6 +868,7 @@ class RustIoChannelFactory final: public IoChannelFactory {
  private:
   kj::Own<CompiledWorker::Impl> worker;
   ::rust::Box<ChannelFactory> channels;
+  kj::Maybe<kj::Own<AccessInfo>> accessInfo;
 
   ChannelTokenHandler& tokens() {
     return worker->factory.getImpl().channelTokenHandler;
@@ -1106,7 +1113,8 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
     }
   }
 
-  auto ioChannelFactory = kj::rc<RustIoChannelFactory>(kj::addRef(worker), kj::mv(channels));
+  auto ioChannelFactory = kj::rc<RustIoChannelFactory>(kj::addRef(worker), kj::mv(channels),
+      accessInfo.map([](kj::Own<AccessInfo>& info) { return kj::addRef(*info); }));
   return newWorkerEntrypoint(threadContext, kj::atomicAddRef(worker.getWorker()),
       entrypointName.clone(), kj::mv(props), kj::mv(actor), kj::refcounted<NullLimitEnforcer>(), {},
       kj::mv(ioChannelFactory), kj::mv(observer), worker.waitUntilTasks, true, kj::mv(workerTracer),

@@ -45,6 +45,7 @@ kj::Own<io_context::RunPrelude> invocation_take_test_handler_lookup(Invocation& 
     .entrypointName = kj::mv(invocation.entrypointName),
     .versionInfo = kj::mv(invocation.versionInfo),
     .props = kj::mv(invocation.props),
+    .access = invocation.request->getAccess(),
   });
 }
 
@@ -52,7 +53,7 @@ void invocation_start_scheduled_in_wait_until(
     Invocation& invocation, kj::Date scheduledTime, ::rust::Slice<const kj::byte> cron) {
   startScheduledInWaitUntil(invocation.request->getContext(), scheduledTime,
       kj::str(kj::from<kj_rs::Rust>(cron).asChars()), kj::mv(invocation.entrypointName),
-      kj::mv(invocation.versionInfo), kj::mv(invocation.props));
+      kj::mv(invocation.versionInfo), kj::mv(invocation.props), invocation.request->getAccess());
 }
 
 kj::Promise<WorkerInterface::ScheduledResult> runScheduled(

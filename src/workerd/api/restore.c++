@@ -306,10 +306,10 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreServiceCustomEvent::run
   KJ_DEFER({ incomingRequest->drain(waitUntilTasks, kj::mv(incomingRequest)); });
 
   KJ_TRY {
-    auto channel =
-        co_await ioctx.run([this, entrypointName = entrypointName,
-                               versionInfo = kj::mv(versionInfo), props = kj::mv(props),
-                               isDynamicDispatch](Worker::Lock& lock, IoContext& ioctx) mutable {
+    auto channel = co_await ioctx.run(
+        [this, entrypointName = entrypointName, versionInfo = kj::mv(versionInfo),
+            props = kj::mv(props), access = incomingRequest->getAccess(),
+            isDynamicDispatch](Worker::Lock& lock, IoContext& ioctx) mutable {
       // Now that we're inside the IoContext, rehydrate any cap-table entries in the params (e.g.
       // in the edge runtime, turn dehydrated channel tokens into live channels). See
       // RestoreRehydrateCallback.
@@ -322,7 +322,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreServiceCustomEvent::run
       auto params = restoreParams.toJs(lock);
       auto handler = JSG_REQUIRE_NONNULL(
           lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
-              ioctx.getActor(), isDynamicDispatch),
+              ioctx.getActor(), kj::mv(access), isDynamicDispatch),
           Error,
           "This worker previously implemented a [restore]() method, but is now a Service Worker, "
           "which can't.");
@@ -434,10 +434,10 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::run
   });
 
   KJ_TRY {
-    auto cap =
-        co_await ioctx.run([this, entrypointName = entrypointName,
-                               versionInfo = kj::mv(versionInfo), props = kj::mv(props),
-                               isDynamicDispatch](Worker::Lock& lock, IoContext& ioctx) mutable {
+    auto cap = co_await ioctx.run(
+        [this, entrypointName = entrypointName, versionInfo = kj::mv(versionInfo),
+            props = kj::mv(props), access = incomingRequest->getAccess(),
+            isDynamicDispatch](Worker::Lock& lock, IoContext& ioctx) mutable {
       // Now that we're inside the IoContext, rehydrate any cap-table entries in the params (e.g.
       // in the edge runtime, turn dehydrated channel tokens into live channels). See
       // RestoreRehydrateCallback.
@@ -448,12 +448,12 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::run
       }
 
       auto params = restoreParams.toJs(lock);
-      auto handler =
-          JSG_REQUIRE_NONNULL(lock.getExportedHandler(entrypointName, kj::mv(versionInfo),
-                                  kj::mv(props), ioctx.getActor(), isDynamicDispatch),
-              Error,
-              "This worker previously implemented a [restore]() method, but is now a Service "
-              "Worker, which can't.");
+      auto handler = JSG_REQUIRE_NONNULL(
+          lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
+              ioctx.getActor(), kj::mv(access), isDynamicDispatch),
+          Error,
+          "This worker previously implemented a [restore]() method, but is now a Service "
+          "Worker, which can't.");
       auto target = jsg::JsObject(handler->self.getHandle(lock));
 
       return ioctx.awaitJs(lock,

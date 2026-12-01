@@ -265,12 +265,24 @@ class CacheContext: public jsg::Object {
 // `workerd::AccessInfo`, which is plumbed through `newWorkerEntrypoint()` onto
 // `IoContext::IncomingRequest`.
 //
-// Standalone workerd never constructs one of these (no `AccessInfo` is supplied), so
-// `ctx.access` is `undefined`. Embedders construct a concrete `AccessInfo` subclass and pass it
-// through the entrypoint; `ExecutionContext::getAccess()` lazily wraps it in this class.
+// An AccessContext belongs to one IncomingRequest, and nothing about it depends on which request
+// of the IoContext is current when it is used: an actor's IoContext serves interleaved requests,
+// and its current request is the one that arrived last, not the one whose code is running. So it
+// holds the request's AccessInfo, and reaches the identity service through the request's own
+// IoChannelFactory, which identifies that request to it.
+//
+// Embedders that supply no `AccessInfo`, such as standalone workerd without an
+// `accessBlobHeader`, never construct one of these, so `ctx.access` is `undefined`.
 class AccessContext: public jsg::Object {
  public:
-  explicit AccessContext(IoOwn<AccessInfo> info): info(kj::mv(info)) {}
+  AccessContext(IoOwn<AccessInfo> info, IoOwn<IoChannelFactory> channels)
+      : info(kj::mv(info)),
+        channels(kj::mv(channels)) {}
+
+  // The AccessContext for a request's Access information, in the current IoContext, if the
+  // request has any.
+  static kj::Maybe<jsg::Ref<AccessContext>> forRequest(
+      jsg::Lock& js, kj::Maybe<IncomingRequestAccess> access);
 
   // Returns the audience claim from the Access JWT.
   kj::StringPtr getAud();
@@ -313,22 +325,25 @@ class AccessContext: public jsg::Object {
 
  private:
   IoOwn<AccessInfo> info;
+  // The channels of the request `info` belongs to.
+  IoOwn<IoChannelFactory> channels;
 };
 
 class ExecutionContext: public jsg::Object {
  public:
   ExecutionContext(jsg::Lock& js, jsg::JsValue exports)
-      : ExecutionContext(js, kj::mv(exports), /*props=*/js.obj(), /*versionInfo=*/kj::none) {}
+      : ExecutionContext(js,
+            kj::mv(exports),
+            /*props=*/js.obj(),
+            /*versionInfo=*/kj::none,
+            /*access=*/kj::none) {}
 
+  // `access` is the Access information of the request this `ctx` belongs to, if it has any.
   ExecutionContext(jsg::Lock& js,
       jsg::JsValue exports,
       jsg::JsValue props,
-      kj::Maybe<Worker::VersionInfo> versionInfo)
-      : exports(js, exports),
-        props(js, props),
-        version(versionToJs(js, kj::mv(versionInfo)).map([&js](jsg::JsValue v) {
-          return jsg::JsRef<jsg::JsValue>(js, v);
-        })) {}
+      kj::Maybe<Worker::VersionInfo> versionInfo,
+      kj::Maybe<IncomingRequestAccess> access);
 
   // The value of `ctx.version` for `versionInfo`: none unless the `enable_version_api`
   // compatibility flag is on and there is version information.
@@ -381,8 +396,11 @@ class ExecutionContext: public jsg::Object {
 
   jsg::Ref<Tracing> getTracing(jsg::Lock& js);
 
-  // Returns an AccessContext for the current request, or empty jsg::Optional otherwise.
-  // Called by the runtime to provide Cloudflare Access authentication context.
+  // Returns the AccessContext of the request this `ctx` was created for, whichever request reads
+  // it, or empty jsg::Optional if Access did not run on that request, or if this `ctx` was
+  // created outside any request (as the `ctx` shared by every request under
+  // `nonclass_entrypoint_reuses_ctx_across_invocations` is). Like other I/O objects, its members
+  // throw when used under another IoContext.
   jsg::Optional<jsg::Ref<AccessContext>> getAccess(jsg::Lock& js);
 
   // Maps a virtual host to the given fetcher on the specified port. This is a no-op if an override
@@ -463,17 +481,21 @@ class ExecutionContext: public jsg::Object {
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
     tracker.trackField("props", props);
     tracker.trackField("version", version);
+    tracker.trackField("access", access);
   }
 
  private:
   jsg::JsRef<jsg::JsValue> exports;
   jsg::JsRef<jsg::JsValue> props;
   kj::Maybe<jsg::JsRef<jsg::JsValue>> version;
+  // The AccessContext of the request the `ctx` belongs to.
+  kj::Maybe<jsg::Ref<AccessContext>> access;
 
   void visitForGc(jsg::GcVisitor& visitor) {
     visitor.visit(exports);
     visitor.visit(props);
     visitor.visit(version);
+    visitor.visit(access);
   }
 };
 

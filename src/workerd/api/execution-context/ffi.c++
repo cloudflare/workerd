@@ -13,7 +13,6 @@
 #include <workerd/api/restore.h>
 #include <workerd/api/tracing.h>
 #include <workerd/api/worker-rpc.h>
-#include <workerd/io/access-info.h>
 #include <workerd/io/io-context.h>
 #include <workerd/util/autogate.h>
 
@@ -26,7 +25,8 @@ bool rustExecutionContextEnabled() {
 exportedhandler::ExecutionContext newRustExecutionContext(jsg::Lock& js,
     jsg::JsValue exports,
     jsg::JsValue props,
-    kj::Maybe<Worker::VersionInfo> versionInfo) {
+    kj::Maybe<Worker::VersionInfo> versionInfo,
+    kj::Maybe<IncomingRequestAccess> requestAccess) {
   using ::workerd::rust::jsg::maybe_local_from_ffi;
   using ::workerd::rust::jsg::maybe_local_to_ffi;
   using ::workerd::rust::jsg::to_ffi;
@@ -34,9 +34,17 @@ exportedhandler::ExecutionContext newRustExecutionContext(jsg::Lock& js,
   KJ_IF_SOME(v, ExecutionContext::versionToJs(js, kj::mv(versionInfo))) {
     version = v8::Local<v8::Value>(v);
   }
-  auto created =
-      execution_context::execution_context_new(js.v8Isolate, to_ffi(v8::Local<v8::Value>(exports)),
-          to_ffi(v8::Local<v8::Value>(props)), maybe_local_to_ffi(version));
+  // A Rust ExecutionContext holds the request's C++ AccessContext, passed as its JS wrapper.
+  v8::MaybeLocal<v8::Value> access;
+  KJ_IF_SOME(a, AccessContext::forRequest(js, kj::mv(requestAccess))) {
+    namespace jsg_cpp = ::workerd::rust::jsg_cpp;
+    access = maybe_local_from_ffi<v8::Value>(
+        jsg_cpp::cppRefWrap<AccessContext>(js.v8Isolate, jsg_cpp::CppRef(kj::mv(a))));
+    if (access.IsEmpty()) throw jsg::JsExceptionThrown();
+  }
+  auto created = execution_context::execution_context_new(js.v8Isolate,
+      to_ffi(v8::Local<v8::Value>(exports)), to_ffi(v8::Local<v8::Value>(props)),
+      maybe_local_to_ffi(version), maybe_local_to_ffi(access));
   v8::Local<v8::Value> wrapper;
   if (!maybe_local_from_ffi<v8::Value>(kj::mv(created)).ToLocal(&wrapper)) {
     throw jsg::JsExceptionThrown();
@@ -96,18 +104,6 @@ jsg_cpp::MaybeLocal current_cache_context(v8::Isolate* isolate) {
     return ::workerd::rust::jsg::maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
   }
   return ::workerd::rust::jsg::maybe_local_to_ffi(result);
-}
-
-bool current_access_context(v8::Isolate* isolate, kj::Maybe<kj::Own<jsg_cpp::CppRef>>& result) {
-  return jsg_cpp::callCppForRef<AccessContext>(
-      isolate, result, [](jsg::Lock& js) -> jsg::Optional<jsg::Ref<AccessContext>> {
-    if (!IoContext::hasCurrent()) return kj::none;
-    auto& ioctx = IoContext::current();
-    KJ_IF_SOME(info, ioctx.getAccessInfo()) {
-      return js.alloc<AccessContext>(ioctx.addObject(kj::addRef(info)));
-    }
-    return kj::none;
-  });
 }
 
 namespace {

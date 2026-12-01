@@ -592,7 +592,7 @@ TestFixture::Response TestFixture::runRequest(
     return globalScope.request(method, url, requestHeaders, *requestBody, response, "{}"_kj,
         env.lock,
         env.lock.getExportedHandler(/*entryPointName=*/kj::none, /*versionInfo=*/kj::none,
-            /*props=*/{}, /*actor=*/kj::none),
+            /*props=*/{}, /*actor=*/kj::none, /*access=*/kj::none),
         /*abortSignal=*/kj::none);
   });
 

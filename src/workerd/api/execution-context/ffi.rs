@@ -63,22 +63,20 @@ pub mod bridge {
         /// The `ctx.cache` of the current request (`api::currentCacheContext()`), `undefined` if
         /// there is none, or empty, with an exception pending, if it threw.
         unsafe fn current_cache_context(isolate: *mut Isolate) -> MaybeLocal;
-        unsafe fn current_access_context(
-            isolate: *mut Isolate,
-            result: &mut KjMaybe<KjOwn<CppRef>>,
-        ) -> bool;
         /// The promise of the current entrypoint's `[restore]()`, or empty, with an exception
         /// pending, if it threw.
         unsafe fn restore_current_entrypoint(isolate: *mut Isolate, params: Local) -> MaybeLocal;
     }
 
     extern "Rust" {
-        /// Creates an `ExecutionContext`. `version` is the value of `ctx.version`, if any.
+        /// Creates an `ExecutionContext`. `version` is the value of `ctx.version`, if any, and
+        /// `access` the C++ `AccessContext` of the request the `ctx` belongs to, if any.
         unsafe fn execution_context_new(
             isolate: *mut Isolate,
             exports: Local,
             props: Local,
             version: MaybeLocal,
+            access: MaybeLocal,
         ) -> MaybeLocal;
         /// `jsg::resource::ffi_is::<ExecutionContext>`, for `api::isRustExecutionContext()`.
         unsafe fn execution_context_is(isolate: *mut Isolate, value: Local) -> KjMaybe<bool>;
@@ -134,18 +132,6 @@ impl bridge::Tracing {
     }
 }
 
-impl bridge::AccessContext {
-    /// The Cloudflare Access information of the current request, or `None`, as outside a request.
-    pub fn current(lock: &mut jsg::Lock<'_>) -> jsg::Result<Option<jsg_cpp::Ref<Self>>> {
-        // SAFETY: the shim instantiates callCppForRef with AccessContext.
-        unsafe {
-            jsg_cpp::call_cpp_for_ref(lock, |isolate, result| {
-                bridge::current_access_context(isolate, result)
-            })
-        }
-    }
-}
-
 /// The `ctx.cache` of the current request: the embedder's `CacheContext`, of either
 /// implementation, or `undefined`, as outside a request.
 pub fn current_cache_context<'s>(
@@ -186,6 +172,7 @@ unsafe fn execution_context_new(
     exports: bridge::Local,
     props: bridge::Local,
     version: bridge::MaybeLocal,
+    access: bridge::MaybeLocal,
 ) -> bridge::MaybeLocal {
     // SAFETY: forwarded from the caller.
     unsafe {
@@ -194,7 +181,12 @@ unsafe fn execution_context_new(
             let exports = v8::Local::<v8::Value>::from_ffi(exports);
             let props = v8::Local::<v8::Value>::from_ffi(props);
             let version = v8::Local::<v8::Value>::from_ffi_maybe(version);
-            let ctx = ExecutionContext::new(lock, exports, props, version);
+            let access = v8::Local::<v8::Value>::from_ffi_maybe(access)
+                .map(|access| {
+                    <jsg_cpp::Ref<bridge::AccessContext> as jsg::FromJS>::from_js(lock, access)
+                })
+                .transpose()?;
+            let ctx = ExecutionContext::new(lock, exports, props, version, access);
             jsg::Rc::new(lock, ctx).to_js(lock)
         })
     }

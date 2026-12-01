@@ -77,6 +77,7 @@ class AsyncTraceIsolate;
 class AsyncTraceListener;
 class AsyncTracePromiseHook;
 class IoContext_IncomingRequest;
+struct IncomingRequestAccess;
 class InputGate;
 class OutputGate;
 
@@ -774,12 +775,14 @@ class Worker::Api {
   }
 
   // Creates the `ctx` passed to a stateless entrypoint's handlers, or to its class constructor.
-  // `versionInfo` is the version of the Worker handling the request, if known. The default
+  // `versionInfo` is the version of the Worker handling the request, if known. `access` is the
+  // Access information of the request the `ctx` belongs to, if it has any. The default
   // implementation creates a C++ api::ExecutionContext.
   virtual api::exportedhandler::ExecutionContext newExecutionContext(jsg::Lock& js,
       jsg::JsValue exports,
       jsg::JsValue props,
-      kj::Maybe<VersionInfo> versionInfo) const;
+      kj::Maybe<VersionInfo> versionInfo,
+      kj::Maybe<IncomingRequestAccess> access) const;
 
   // Whether `value` is a Rust ExecutionContext, which a handler may be passed as its `ctx`; see
   // newExecutionContext(). An implementation that creates them overrides this. The default
@@ -900,6 +903,9 @@ class Worker::Lock {
   //
   // `versionInfo` is used to populate `ctx.version` when enabled.
   // `props` is the value to place in `ctx.props`.
+  // `access` populates `ctx.access` of a newly created `ctx`: the Access information of the
+  // request whose event is being delivered, from IoContext::IncomingRequest::getAccess(). It is
+  // passed explicitly, rather than taken from the IoContext; see IncomingRequestAccess.
   //
   // If running in an actor, the name and props are ignored and the entrypoint originally used to
   // construct the actor is returned.
@@ -913,6 +919,7 @@ class Worker::Lock {
       kj::Maybe<VersionInfo> versionInfo,
       Frankenvalue props,
       kj::Maybe<Worker::Actor&> actor,
+      kj::Maybe<IncomingRequestAccess> access,
       bool isDynamicDispatch = false);
 
   // Get the C++ object representing the global scope.

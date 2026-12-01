@@ -10843,6 +10843,128 @@ MF-Access-Blob: {"app_aud":"test-aud-12345","jwt_claims":{"email":"test@example.
   conn.httpGet200("/", "no-access");
 }
 
+KJ_TEST("Server: ctx.access belongs to the request its ctx was created for") {
+  TestServer test(R"((
+    services = [
+      ( name = "hello",
+        worker = (
+          compatibilityDate = "2025-08-01",
+          accessBlobHeader = "MF-Access-Blob",
+          modules = [
+            ( name = "main.js",
+              esModule =
+                `let stashed;
+                `export default {
+                `  async fetch(request, env, ctx) {
+                `    if (new URL(request.url).pathname == "/stash") {
+                `      stashed = ctx;
+                `      return new Response("stashed");
+                `    }
+                `    let stashedAud;
+                `    try {
+                `      stashedAud = String(stashed.access?.aud);
+                `    } catch (e) {
+                `      stashedAud = e.message.startsWith(
+                `          "Cannot perform I/O on behalf of a different request") ? "threw" : e.message;
+                `    }
+                `    return new Response(stashedAud + " " + ctx.access?.aud);
+                `  }
+                `}
+            )
+          ],
+        )
+      )
+    ],
+    sockets = [
+      ( name = "main",
+        address = "test-addr",
+        service = "hello",
+        http = ()
+      )
+    ]
+  ))"_kj);
+
+  test.server.allowExperimental();
+  test.start();
+  auto conn = test.connect("test-addr");
+
+  // The stashed ctx's `access` is first read during the second request. It must still describe
+  // the first request, so reading its audience throws rather than reporting the reader's.
+  conn.send(R"(GET /stash HTTP/1.1
+Host: foo
+MF-Access-Blob: {"app_aud":"aud-a"}
+
+)"_kj);
+  conn.recvHttp200("stashed");
+  conn.send(R"(GET /read HTTP/1.1
+Host: foo
+MF-Access-Blob: {"app_aud":"aud-b"}
+
+)"_kj);
+  conn.recvHttp200("threw aud-b");
+
+  // A stashed ctx whose request had no Access stays without it, even when read from a request
+  // that has Access.
+  conn.httpGet200("/stash", "stashed");
+  conn.send(R"(GET /read HTTP/1.1
+Host: foo
+MF-Access-Blob: {"app_aud":"aud-c"}
+
+)"_kj);
+  conn.recvHttp200("undefined aud-c");
+}
+
+KJ_TEST("Server: a ctx shared by every request has no ctx.access") {
+  // Under nonclass_entrypoint_reuses_ctx_across_invocations every request gets the ctx created
+  // when the Worker started, which belongs to no request, so it must not take on the Access
+  // identity of whichever request reads it first.
+  TestServer test(R"((
+    services = [
+      ( name = "hello",
+        worker = (
+          compatibilityDate = "2025-08-01",
+          compatibilityFlags = ["nonclass_entrypoint_reuses_ctx_across_invocations"],
+          accessBlobHeader = "MF-Access-Blob",
+          modules = [
+            ( name = "main.js",
+              esModule =
+                `export default {
+                `  async fetch(request, env, ctx) {
+                `    return new Response(String(ctx.access?.aud));
+                `  }
+                `}
+            )
+          ],
+        )
+      )
+    ],
+    sockets = [
+      ( name = "main",
+        address = "test-addr",
+        service = "hello",
+        http = ()
+      )
+    ]
+  ))"_kj);
+
+  test.server.allowExperimental();
+  test.start();
+  auto conn = test.connect("test-addr");
+
+  conn.send(R"(GET / HTTP/1.1
+Host: foo
+MF-Access-Blob: {"app_aud":"aud-a"}
+
+)"_kj);
+  conn.recvHttp200("undefined");
+  conn.send(R"(GET / HTTP/1.1
+Host: foo
+MF-Access-Blob: {"app_aud":"aud-b"}
+
+)"_kj);
+  conn.recvHttp200("undefined");
+}
+
 KJ_TEST("Server: ctx.access.getIdentity() dispatches to accessBindingService") {
   // Exercises the full channel-based identity dispatch path with two workers:
   //   - main-worker: has accessBlobHeader + accessBindingService configured

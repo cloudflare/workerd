@@ -151,19 +151,71 @@ kj::StringPtr AccessContext::getAud() {
   return info->getAudience();
 }
 
+kj::Maybe<jsg::Ref<AccessContext>> AccessContext::forRequest(
+    jsg::Lock& js, kj::Maybe<IncomingRequestAccess> access) {
+  return access.map([&js](IncomingRequestAccess& a) {
+    auto& ioctx = IoContext::current();
+    return js.alloc<AccessContext>(
+        ioctx.addObject(kj::mv(a.info)), ioctx.addObject(kj::mv(a.channels)));
+  });
+}
+
+namespace {
+
+// The Access identity service, reached through the channels of the request an AccessContext
+// belongs to, so that the IoChannelFactory identifies that request to it rather than the one
+// current in the IoContext. Internal to ctx.access.getIdentity(), so never transferred.
+//
+// It calls startSubrequest() rather than wrapping getSubrequestChannel(): an embedder attaches
+// the request's identity to the identity service channel in startSubrequest(), and needn't do so
+// in a SubrequestChannel it hands out. It fills in `featureFlagsForFl` as IoContext does for a
+// subrequest on a numbered channel.
+class AccessIdentityChannel final: public IoChannelFactory::SubrequestChannel {
+ public:
+  AccessIdentityChannel(
+      kj::Own<IoChannelFactory> channels, uint channel, kj::Maybe<kj::String> featureFlagsForFl)
+      : channels(kj::mv(channels)),
+        channel(channel),
+        featureFlagsForFl(kj::mv(featureFlagsForFl)) {}
+
+  kj::Own<WorkerInterface> startRequest(IoChannelFactory::SubrequestMetadata metadata) override {
+    metadata.featureFlagsForFl = featureFlagsForFl.map([](kj::String& f) { return kj::str(f); });
+    return channels->startSubrequest(channel, kj::mv(metadata));
+  }
+
+  void requireAllowsTransfer() override {
+    JSG_FAIL_REQUIRE(Error, "The Access identity service cannot be transferred.");
+  }
+
+  kj::OneOf<kj::Array<byte>, kj::Promise<kj::Array<byte>>> getTokenMaybeSync(
+      IoChannelFactory::ChannelTokenUsage usage) override {
+    JSG_FAIL_REQUIRE(Error, "The Access identity service cannot be transferred.");
+  }
+
+ private:
+  kj::Own<IoChannelFactory> channels;
+  uint channel;
+  kj::Maybe<kj::String> featureFlagsForFl;
+};
+
+}  // namespace
+
 jsg::Promise<jsg::Value> AccessContext::getIdentity(jsg::Lock& js,
     const jsg::TypeHandler<jsg::Ref<JsRpcProperty>>& rpcPropHandler,
     const jsg::TypeHandler<jsg::Function<jsg::Value()>>& getIdentityFnHandler) {
-  // Dispatch `getIdentity` JS-RPC on the Access binding worker's subrequest channel.
-  // Per-request props are injected by the IoChannelFactory at dispatch time.
-  // Resolves to `undefined` when no identity service channel is configured.
+  // Dispatch `getIdentity` JS-RPC on the Access binding worker's subrequest channel, through the
+  // channels of this AccessContext's request, which add that request's identity as the binding's
+  // props. Resolves to `undefined` when no identity service channel is configured.
   auto& context = IoContext::current();
   auto span = context.makeTraceSpan("access_get_identity"_kjc);
 
   KJ_IF_SOME(channel, info->getIdentityServiceChannel()) {
     span.setTag("access.has_identity_service"_kjc, true);
-    auto fetcher =
-        js.alloc<Fetcher>(channel, Fetcher::RequiresHostAndProtocol::NO, true /* isInHouse */);
+    auto identityService = context.addObject(kj::Own<IoChannelFactory::SubrequestChannel>(
+        kj::refcounted<AccessIdentityChannel>(kj::addRef(*channels), channel,
+            context.getWorker().getIsolate().getFeatureFlagsForFl().clone())));
+    auto fetcher = js.alloc<Fetcher>(
+        kj::mv(identityService), Fetcher::RequiresHostAndProtocol::NO, true /* isInHouse */);
 
     auto rpcProp = JSG_REQUIRE_NONNULL(fetcher->getRpcMethodInternal(js, kj::str("getIdentity")),
         Error, "Access binding worker is missing the getIdentity method");
@@ -183,12 +235,21 @@ jsg::Promise<jsg::Value> AccessContext::getIdentity(jsg::Lock& js,
   return js.resolvedPromise(jsg::Value(js.v8Isolate, v8::Undefined(js.v8Isolate)));
 }
 
+ExecutionContext::ExecutionContext(jsg::Lock& js,
+    jsg::JsValue exports,
+    jsg::JsValue props,
+    kj::Maybe<Worker::VersionInfo> versionInfo,
+    kj::Maybe<IncomingRequestAccess> access)
+    : exports(js, exports),
+      props(js, props),
+      version(versionToJs(js, kj::mv(versionInfo)).map([&js](jsg::JsValue v) {
+        return jsg::JsRef<jsg::JsValue>(js, v);
+      })),
+      access(AccessContext::forRequest(js, kj::mv(access))) {}
+
 jsg::Optional<jsg::Ref<AccessContext>> ExecutionContext::getAccess(jsg::Lock& js) {
-  // Pull the per-request AccessInfo (if any) off the current IncomingRequest.
-  if (!IoContext::hasCurrent()) return kj::none;
-  auto& ioctx = IoContext::current();
-  KJ_IF_SOME(info, ioctx.getAccessInfo()) {
-    return js.alloc<AccessContext>(ioctx.addObject(kj::addRef(info)));
+  KJ_IF_SOME(a, access) {
+    return a.addRef();
   }
   return kj::none;
 }

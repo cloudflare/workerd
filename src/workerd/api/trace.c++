@@ -741,12 +741,13 @@ void sendTracesToExportedHandler(kj::Own<IoContext::IncomingRequest> incomingReq
       context
           .run([nonEmptyTraces = kj::mv(nonEmptyTraces), entrypointName = kj::mv(entrypointName),
                    versionInfo = kj::mv(versionInfo), props = kj::mv(props),
+                   access = incomingRequest->getAccess(),
                    isDynamicDispatch](Worker::Lock& lock, IoContext& context) mutable {
     jsg::AsyncContextFrame::StorageScope traceScope = context.makeAsyncTraceScope(lock);
     jsg::AsyncContextFrame::StorageScope userTraceScope = context.makeUserAsyncTraceScope(lock);
 
-    auto handler = lock.getExportedHandler(
-        entrypointName, kj::mv(versionInfo), kj::mv(props), context.getActor(), isDynamicDispatch);
+    auto handler = lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
+        context.getActor(), kj::mv(access), isDynamicDispatch);
     return lock.getGlobalScope().sendTraces(nonEmptyTraces, lock, handler);
   })
           .catch_(

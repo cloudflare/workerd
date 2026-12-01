@@ -33,7 +33,8 @@ KJ_TEST("getExportedHandler: DO class via dynamic dispatch throws JSG TypeError"
     KJ_EXPECT_THROW_MESSAGE(
         "jsg.TypeError: The entrypoint name SomeActor refers to a Durable Object class, but the "
         "incoming request is trying to invoke it as a stateless worker.",
-        env.lock.getExportedHandler("SomeActor"_kj, kj::none, Frankenvalue{}, kj::none, true));
+        env.lock.getExportedHandler(
+            "SomeActor"_kj, kj::none, Frankenvalue{}, kj::none, kj::none, true));
   });
 }
 
@@ -48,7 +49,8 @@ KJ_TEST("getExportedHandler: missing entrypoint via dynamic dispatch throws JSG 
     KJ_EXPECT_THROW_MESSAGE(
         "jsg.TypeError: The entrypoint name nonExistent was not found in this worker. Ensure the "
         "worker exports an entrypoint with that name.",
-        env.lock.getExportedHandler("nonExistent"_kj, kj::none, Frankenvalue{}, kj::none, true));
+        env.lock.getExportedHandler(
+            "nonExistent"_kj, kj::none, Frankenvalue{}, kj::none, kj::none, true));
   });
 }
 
@@ -71,7 +73,8 @@ KJ_TEST("getExportedHandler: DO class via static dispatch throws internal error"
     // No JSG TypeError — the error is treated as internal.
     KJ_EXPECT_LOG(ERROR, "worker is not an actor but class name was requested; n = SomeActor");
     KJ_EXPECT_THROW_MESSAGE("worker_do_not_log; Unable to get exported handler",
-        env.lock.getExportedHandler("SomeActor"_kj, kj::none, Frankenvalue{}, kj::none, false));
+        env.lock.getExportedHandler(
+            "SomeActor"_kj, kj::none, Frankenvalue{}, kj::none, kj::none, false));
   });
 }
 
@@ -87,7 +90,8 @@ KJ_TEST("getExportedHandler: missing entrypoint via static dispatch throws inter
     // No JSG TypeError — the error is treated as internal.
     KJ_EXPECT_LOG(ERROR, "worker has no such named entrypoint; n = nonExistent");
     KJ_EXPECT_THROW_MESSAGE("worker_do_not_log; Unable to get exported handler",
-        env.lock.getExportedHandler("nonExistent"_kj, kj::none, Frankenvalue{}, kj::none, false));
+        env.lock.getExportedHandler(
+            "nonExistent"_kj, kj::none, Frankenvalue{}, kj::none, kj::none, false));
   });
 }
 

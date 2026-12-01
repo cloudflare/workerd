@@ -803,12 +803,14 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
       kj::Maybe<kj::StringPtr> entrypointNamePtr,
       kj::Maybe<Worker::VersionInfo> versionInfo,
       Frankenvalue props,
+      kj::Maybe<IncomingRequestAccess> access,
       kj::Own<kj::PromiseFulfiller<void>> doneFulfiller,
       bool isDynamicDispatch)
       : weakIoContext(ioContext.getWeakRef()),
         entrypointNamePtr(kj::mv(entrypointNamePtr)),
         versionInfo(kj::mv(versionInfo)),
         props(kj::mv(props)),
+        access(kj::mv(access)),
         doneFulfiller(kj::mv(doneFulfiller)),
         isDynamicDispatch(isDynamicDispatch) {}
 
@@ -942,10 +944,10 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
         "Expected only a single onset event");
     auto& event = events[0];
 
-    auto handler =
-        KJ_REQUIRE_NONNULL(lock.getExportedHandler(entrypointNamePtr, kj::mv(versionInfo),
-                               kj::mv(props), ioContext.getActor(), isDynamicDispatch),
-            "Failed to get handler to worker.");
+    auto handler = KJ_REQUIRE_NONNULL(
+        lock.getExportedHandler(entrypointNamePtr, kj::mv(versionInfo), kj::mv(props),
+            ioContext.getActor(), kj::mv(access), isDynamicDispatch),
+        "Failed to get handler to worker.");
     StringCache stringCache;
 
     jsg::Lock& js = lock;
@@ -1144,6 +1146,8 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
   kj::Maybe<kj::StringPtr> entrypointNamePtr;
   kj::Maybe<Worker::VersionInfo> versionInfo;
   Frankenvalue props;
+  // The Access information of the tail stream session's request, for the handler's `ctx.access`.
+  kj::Maybe<IncomingRequestAccess> access;
   // The done fulfiller is resolved when we receive the outcome event
   // or rejected if the capability is dropped before receiving the outcome
   // event.
@@ -1184,8 +1188,9 @@ kj::Promise<WorkerInterface::CustomEvent::Result> TailStreamCustomEvent::run(
   incomingRequest->delivered("tail_stream"_kj);
 
   auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
-  capFulfiller->fulfill(kj::refcounted<TailStreamTarget>(ioContext, kj::mv(entrypointName),
-      kj::mv(versionInfo), kj::mv(props), kj::mv(doneFulfiller), isDynamicDispatch));
+  capFulfiller->fulfill(
+      kj::refcounted<TailStreamTarget>(ioContext, kj::mv(entrypointName), kj::mv(versionInfo),
+          kj::mv(props), incomingRequest->getAccess(), kj::mv(doneFulfiller), isDynamicDispatch));
 
   donePromise = donePromise.attach(ioContext.registerPendingEvent());
 

@@ -541,9 +541,10 @@ kj::Maybe<bool> Worker::Api::isCtxCacheRustInstance(
 api::exportedhandler::ExecutionContext Worker::Api::newExecutionContext(jsg::Lock& js,
     jsg::JsValue exports,
     jsg::JsValue props,
-    kj::Maybe<VersionInfo> versionInfo) const {
+    kj::Maybe<VersionInfo> versionInfo,
+    kj::Maybe<IncomingRequestAccess> access) const {
   return api::exportedhandler::ExecutionContext(
-      js.alloc<api::ExecutionContext>(js, exports, props, kj::mv(versionInfo)));
+      js.alloc<api::ExecutionContext>(js, exports, props, kj::mv(versionInfo), kj::mv(access)));
 }
 
 v8::Local<v8::Promise> Worker::Api::runBench(jsg::Lock& lock,
@@ -2635,8 +2636,8 @@ Worker::Worker(kj::Own<const Script> scriptParam,
                         // Historically, non-class-based handlers reused the same ctx object for all requests.
                         // This was an accident, but some Workers depend on it.
                         // Newer worker with the unique_ctx_per_invocation will allocate a new ctx for every request.
-                        obj.ctx = api.newExecutionContext(
-                            lock, jsg::JsValue(ctxExports), js.obj(), kj::none);
+                        obj.ctx = api.newExecutionContext(lock, jsg::JsValue(ctxExports), js.obj(),
+                            kj::none, /*access=*/kj::none);
 
                         // Python Workers append all durable objects, worker entrypoint and workflow
                         // entrypoint classes in the pythonEntrypoints named export.
@@ -2935,6 +2936,7 @@ kj::Maybe<kj::Own<api::ExportedHandler>> Worker::Lock::getExportedHandler(
     kj::Maybe<VersionInfo> versionInfo,
     Frankenvalue props,
     kj::Maybe<Worker::Actor&> actor,
+    kj::Maybe<IncomingRequestAccess> access,
     bool isDynamicDispatch) {
   KJ_IF_SOME(a, actor) {
     KJ_IF_SOME(h, a.getHandler()) {
@@ -2951,7 +2953,7 @@ kj::Maybe<kj::Own<api::ExportedHandler>> Worker::Lock::getExportedHandler(
     auto handler = kj::heap(cls(js,
         worker.getIsolate().getApi().newExecutionContext(js,
             jsg::JsValue(KJ_ASSERT_NONNULL(worker.impl->ctxExports).getHandle(js)), props.toJs(js),
-            kj::mv(versionInfo)),
+            kj::mv(versionInfo), kj::mv(access)),
         KJ_ASSERT_NONNULL(worker.impl->env).addRef(js)));
 
     // HACK: We set handler.env and handler.ctx to undefined because we already passed the real
@@ -2971,7 +2973,7 @@ kj::Maybe<kj::Own<api::ExportedHandler>> Worker::Lock::getExportedHandler(
       api::ExportedHandler constructedHandler = h.clone(js);
       constructedHandler.ctx = worker.getIsolate().getApi().newExecutionContext(js,
           jsg::JsValue(KJ_ASSERT_NONNULL(worker.impl->ctxExports).getHandle(js)), props.toJs(js),
-          kj::mv(versionInfo));
+          kj::mv(versionInfo), kj::mv(access));
       ioctx.setEntrypointHandler(js, jsg::JsObject(constructedHandler.self.getHandle(js)));
       return kj::heap(kj::mv(constructedHandler));
     }

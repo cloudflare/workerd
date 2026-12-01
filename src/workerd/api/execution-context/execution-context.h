@@ -20,7 +20,8 @@ bool rustExecutionContextEnabled();
 exportedhandler::ExecutionContext newRustExecutionContext(jsg::Lock& js,
     jsg::JsValue exports,
     jsg::JsValue props,
-    kj::Maybe<Worker::VersionInfo> versionInfo);
+    kj::Maybe<Worker::VersionInfo> versionInfo,
+    kj::Maybe<IncomingRequestAccess> access);
 
 // Whether `value` is a Rust ExecutionContext.
 bool isRustExecutionContext(jsg::Lock& js, v8::Local<v8::Value> value);

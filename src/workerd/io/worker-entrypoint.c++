@@ -509,7 +509,7 @@ kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
       KJ_TRY {
         api::DeferredProxy<void> deferredProxy = co_await context.run(
             [this, method, url, &headers, &requestBody, &wrappedResponse = *wrappedResponse,
-                entrypointName = entrypointName.clone(),
+                entrypointName = entrypointName.clone(), access = incomingRequest->getAccess(),
                 metrics = kj::addRef(incomingRequest->getMetrics())](
                 Worker::Lock& lock, IoContext& context) mutable {
           TRACE_EVENT_END("workerd", PERFETTO_TRACK_FROM_POINTER(&context));
@@ -532,7 +532,7 @@ kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
           // Getting the handler finishes actor construction, so the claim sees a constructed actor
           // but still precedes the choice and invocation of the fetch handler.
           auto handler = lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
-              context.getActor(), isDynamicDispatch);
+              context.getActor(), kj::mv(access), isDynamicDispatch);
           auto retryable = IsRetryableHandler::NO;
           KJ_IF_SOME(h, handler) {
             retryable = h->isFetchRetryable(lock);
@@ -805,6 +805,7 @@ kj::Promise<void> WorkerEntrypoint::connect(kj::StringPtr host,
                    weakResponse = wrappedResponse->addWeak(),
                    entrypointName = entrypointName.clone(), versionInfo = kj::mv(versionInfo),
                    host = kj::str(host), clientAddress = kj::mv(incomingRequestRef.clientAddress),
+                   access = incomingRequestRef.getAccess(),
                    settings = kj::mv(settings)](Worker::Lock& lock, IoContext& context) mutable {
     auto traceScope = context.makeRequestTraceScope(lock);
 
@@ -813,7 +814,7 @@ kj::Promise<void> WorkerEntrypoint::connect(kj::StringPtr host,
     return lock.getGlobalScope().connect(kj::mv(host), kj::mv(clientAddress), headers, connection,
         response, kj::mv(settings), lock,
         lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(self.props),
-            context.getActor(), self.isDynamicDispatch));
+            context.getActor(), kj::mv(access), self.isDynamicDispatch));
   })
           .then([weakContext = context.getWeakRef(), workerTracer]() {
     KJ_IF_SOME(t, workerTracer) {
@@ -976,7 +977,7 @@ kj::Promise<WorkerInterface::ScheduledResult> WorkerEntrypoint::runScheduled(
   incomingRequest->delivered("scheduled"_kj);
 
   entrypoint::startScheduledInWaitUntil(context, scheduledTime, kj::str(cron),
-      entrypointName.clone(), kj::mv(versionInfo), kj::mv(props));
+      entrypointName.clone(), kj::mv(versionInfo), kj::mv(props), incomingRequest->getAccess());
 
   static auto constexpr waitForFinished = [](kj::Own<IoContext::IncomingRequest> request)
       -> kj::Promise<WorkerInterface::ScheduledResult> {
@@ -1067,8 +1068,8 @@ kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarmImpl(
             timeout = 15 * kj::MINUTES;
           }
 
-          auto handler = lock.getExportedHandler(
-              entrypointName, kj::mv(versionInfo), kj::mv(props), context.getActor());
+          auto handler = lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
+              context.getActor(), incomingRequest.getAccess());
           // runAlarm()'s continuation refers to the handler, which may be a per-event heap copy.
           return lock.getGlobalScope()
               .runAlarm(scheduledTime, timeout, retryCount, incomingRequest, lock, handler)
@@ -1161,15 +1162,16 @@ kj::Promise<void> WorkerEntrypoint::bench(
   // the report needs the handler's result.
   auto result = co_await context.run(
       [params, entrypointName = entrypointName.clone(), versionInfo = kj::mv(versionInfo),
-          props = kj::mv(props)](Worker::Lock& lock, IoContext& context) mutable {
+          props = kj::mv(props),
+          access = incomingRequest->getAccess()](Worker::Lock& lock, IoContext& context) mutable {
     TRACE_EVENT("workerd", "WorkerEntrypoint::bench() run");
     jsg::AsyncContextFrame::StorageScope traceScope = context.makeAsyncTraceScope(lock);
     jsg::AsyncContextFrame::StorageScope userTraceScope = context.makeUserAsyncTraceScope(lock);
 
     return context.awaitJs(lock,
         lock.getGlobalScope().bench(lock,
-            lock.getExportedHandler(
-                entrypointName, kj::mv(versionInfo), kj::mv(props), context.getActor()),
+            lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
+                context.getActor(), kj::mv(access)),
             params));
   });
   // A group holds up to MAX_SAMPLES wall and CPU samples per case, which can be more than the

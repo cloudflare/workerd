@@ -3417,8 +3417,9 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
   TargetInfo getTargetInfo(Worker::Lock& lock, IoContext& ioCtx) override {
     jsg::Lock& js = lock;
 
-    auto handler = KJ_REQUIRE_NONNULL(lock.getExportedHandler(entrypointName, kj::mv(versionInfo),
-                                          kj::mv(props), ioCtx.getActor(), isDynamicDispatch),
+    auto handler = KJ_REQUIRE_NONNULL(
+        lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
+            ioCtx.getActor(), incomingRequest.getAccess(), isDynamicDispatch),
         "Failed to get handler to worker.");
 
     if (handler->missingSuperclass && wrapperModule == kj::none) {

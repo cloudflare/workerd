@@ -21,7 +21,8 @@ struct Invocation {
 };
 
 // Starts the scheduled handler of the exported handler that `entrypointName`, `versionInfo` and
-// `props` find, for `scheduledTime` and the cron pattern `cron`, in a waitUntil task of `context`:
+// `props` find, with `access` for its `ctx.access`, for `scheduledTime` and the cron pattern
+// `cron`, in a waitUntil task of `context`:
 // ServiceWorkerGlobalScope::startScheduled() runs in IoContext::run(). The task fails with the
 // exception the handler throws, or with the KJ exception that startScheduled() throws when there
 // is no handler. WorkerEntrypoint::runScheduled() calls it, and so does Rust, through
@@ -31,7 +32,8 @@ void startScheduledInWaitUntil(IoContext& context,
     kj::String cron,
     kj::Maybe<kj::String> entrypointName,
     kj::Maybe<Worker::VersionInfo> versionInfo,
-    Frankenvalue props);
+    Frankenvalue props,
+    kj::Maybe<IncomingRequestAccess> access);
 
 // What finds the exported handler that an event is delivered to, taken out of an Invocation for
 // the function that runs the handler, as a C++ event's lambda captures it.
@@ -39,6 +41,8 @@ struct HandlerLookup {
   kj::Maybe<kj::String> entrypointName;
   kj::Maybe<Worker::VersionInfo> versionInfo;
   Frankenvalue props;
+  // The Access information of the event's request, for the handler's `ctx.access`.
+  kj::Maybe<IncomingRequestAccess> access;
 };
 
 // The handles that a test event calls its handler with: the handler's test() function, the

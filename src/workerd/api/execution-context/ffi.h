@@ -35,7 +35,6 @@ jsg_cpp::MaybeLocal access_context_wrap(v8::Isolate* isolate, const jsg_cpp::Cpp
 // Per-method shims.
 bool new_tracing(v8::Isolate* isolate, kj::Maybe<kj::Own<jsg_cpp::CppRef>>& result);
 jsg_cpp::MaybeLocal current_cache_context(v8::Isolate* isolate);
-bool current_access_context(v8::Isolate* isolate, kj::Maybe<kj::Own<jsg_cpp::CppRef>>& result);
 jsg_cpp::MaybeLocal restore_current_entrypoint(v8::Isolate* isolate, jsg_cpp::Local params);
 
 }  // namespace workerd::api::execution_context

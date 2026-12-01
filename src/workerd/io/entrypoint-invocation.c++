@@ -14,18 +14,19 @@ void startScheduledInWaitUntil(IoContext& context,
     kj::String cron,
     kj::Maybe<kj::String> entrypointName,
     kj::Maybe<Worker::VersionInfo> versionInfo,
-    Frankenvalue props) {
+    Frankenvalue props,
+    kj::Maybe<IncomingRequestAccess> access) {
   // Scheduled handlers run entirely in waitUntil() tasks.
   context.addWaitUntil(
       context.run([scheduledTime, cron = kj::mv(cron), entrypointName = kj::mv(entrypointName),
-                      versionInfo = kj::mv(versionInfo),
-                      props = kj::mv(props)](Worker::Lock& lock, IoContext& context) mutable {
+                      versionInfo = kj::mv(versionInfo), props = kj::mv(props),
+                      access = kj::mv(access)](Worker::Lock& lock, IoContext& context) mutable {
     TRACE_EVENT("workerd", "WorkerEntrypoint::runScheduled() run");
     auto traceScope = context.makeRequestTraceScope(lock);
 
     lock.getGlobalScope().startScheduled(scheduledTime, cron, lock,
-        lock.getExportedHandler(
-            entrypointName, kj::mv(versionInfo), kj::mv(props), context.getActor()));
+        lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
+            context.getActor(), kj::mv(access)));
   }));
 }
 
@@ -33,7 +34,7 @@ TestHandles getTestHandles(Worker::Lock& lock, IoContext& context, HandlerLookup
   jsg::Lock& js = lock;
   auto exportedHandler = lock.getExportedHandler(
       lookup.entrypointName.map([](kj::String& name) -> kj::StringPtr { return name; }),
-      kj::mv(lookup.versionInfo), kj::mv(lookup.props), context.getActor());
+      kj::mv(lookup.versionInfo), kj::mv(lookup.props), context.getActor(), kj::mv(lookup.access));
   auto test = lock.getGlobalScope().getTestHandler(js,
       exportedHandler.map(
           [](kj::Own<api::ExportedHandler>& h) -> api::ExportedHandler& { return *h; }));

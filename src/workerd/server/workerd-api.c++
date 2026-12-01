@@ -301,11 +301,12 @@ kj::Maybe<const jsg::TypeHandler<Worker::Api::EventListenerCallback>&> WorkerdAp
 api::exportedhandler::ExecutionContext WorkerdApi::newExecutionContext(jsg::Lock& js,
     jsg::JsValue exports,
     jsg::JsValue props,
-    kj::Maybe<Worker::VersionInfo> versionInfo) const {
+    kj::Maybe<Worker::VersionInfo> versionInfo,
+    kj::Maybe<IncomingRequestAccess> access) const {
   if (api::rustExecutionContextEnabled()) {
-    return api::newRustExecutionContext(js, exports, props, kj::mv(versionInfo));
+    return api::newRustExecutionContext(js, exports, props, kj::mv(versionInfo), kj::mv(access));
   }
-  return Worker::Api::newExecutionContext(js, exports, props, kj::mv(versionInfo));
+  return Worker::Api::newExecutionContext(js, exports, props, kj::mv(versionInfo), kj::mv(access));
 }
 
 bool WorkerdApi::isRustExecutionContext(jsg::Lock& js, v8::Local<v8::Value> value) const {

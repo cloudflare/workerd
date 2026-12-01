@@ -49,14 +49,16 @@ CtxKinds createdCtxKinds(bool rustExecutionContext) {
   // A request has one entrypoint handler, so each entrypoint gets a request of its own.
   bool handlerCtxIsRust = fixture.runInIoContext([](const TestFixture::Environment& env) {
     auto& js = env.js;
-    auto handler = KJ_ASSERT_NONNULL(env.lock.getExportedHandler(kj::none, kj::none, {}, kj::none));
+    auto handler =
+        KJ_ASSERT_NONNULL(env.lock.getExportedHandler(kj::none, kj::none, {}, kj::none, kj::none));
     auto ctx = KJ_ASSERT_NONNULL(handler->getCtx(js)).getHandle(js);
     return env.lock.getWorker().getIsolate().getApi().isRustExecutionContext(js, ctx);
   });
   return fixture.runInIoContext([&](const TestFixture::Environment& env) {
     auto& js = env.js;
     auto& api = env.lock.getWorker().getIsolate().getApi();
-    KJ_ASSERT_NONNULL(env.lock.getExportedHandler("Stateless"_kj, kj::none, {}, kj::none));
+    KJ_ASSERT_NONNULL(
+        env.lock.getExportedHandler("Stateless"_kj, kj::none, {}, kj::none, kj::none));
     auto classCtx = js.global().get(js, "statelessCtx"_kj);
     return CtxKinds{
       .handlerCtxIsRust = handlerCtxIsRust,
