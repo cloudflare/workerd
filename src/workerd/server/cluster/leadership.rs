@@ -19,22 +19,22 @@ use crate::Result;
 use crate::Version;
 use crate::registry::NodeRecord;
 
-/// One Durable Object's record in `do/<namespace>/<actor>/own.json`, the only
-/// authority for who owns it and whose log holds its latest commits.
+/// One Durable Object's record in `do/<namespace>/<actor>/leader.json`, the only
+/// authority for who leads it and whose log holds its latest commits.
 ///
 /// A write of the record whose outcome is unknown is settled by reading it
 /// back (`Bucket::put_if_settled`): a record that holds the bytes written
 /// says what the write meant, whoever wrote them. Only this instance writes
 /// those bytes: each of its writes names it, or, a release, the epoch only
-/// it owned, and an object's epochs only go up. Two of its writes may put
+/// it led, and an object's epochs only go up. Two of its writes may put
 /// the same bytes under the same guard, as concurrent claims here do; one
 /// lands, and both read back the same. Each write changes the record it
 /// guards on, as `put_if_settled` requires.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct OwnerRecord {
-    /// The owning instance (`NodeRecord::node`); empty for none.
+struct LeaderRecord {
+    /// The leading instance (`NodeRecord::node`); empty for none.
     node: String,
-    /// The owner's epoch: its session of the log.
+    /// The leader's epoch: its session of the log.
     epoch: u64,
     /// The last epoch that opened. A claim writes the next `epoch` and
     /// copies `from` from the record it replaced; the opening write sets it
@@ -43,7 +43,7 @@ struct OwnerRecord {
     from: u64,
 }
 
-impl OwnerRecord {
+impl LeaderRecord {
     /// `node`'s claim on the next epoch. A claimant that died mid-recovery
     /// leaves `from` unchanged.
     fn successor(&self, node: &str) -> Self {
@@ -54,8 +54,8 @@ impl OwnerRecord {
         }
     }
 
-    fn owned(self) -> Owned {
-        Owned {
+    fn led(self) -> Led {
+        Led {
             recover: (self.from != self.epoch).then_some(self.from),
             epoch: self.epoch,
         }
@@ -64,9 +64,9 @@ impl OwnerRecord {
 
 /// This instance's claim on an object.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Owned {
+pub struct Led {
     pub epoch: u64,
-    /// The epoch whose log a new owner recovers (0: none). `None` when this
+    /// The epoch whose log a new leader recovers (0: none). `None` when this
     /// instance already opened the epoch.
     pub recover: Option<u64>,
 }
@@ -74,26 +74,26 @@ pub struct Owned {
 /// Who serves an object.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Claim {
-    Owned(Owned),
-    /// A live peer owns it; send the request there. A `stale` route is
+    Led(Led),
+    /// A live peer leads it; send the request there. A `stale` route is
     /// still used, and the caller refreshes it in the background.
     Route {
         node: String,
         address: String,
         stale: bool,
     },
-    /// This instance owns it at this epoch but drains: it hands the object
+    /// This instance leads it at this epoch but drains: it hands the object
     /// off (`release`), and the request goes on to whoever claims it.
     Releasing(u64),
 }
 
-/// Claims, routes and releases Durable Objects through their owner records.
-pub struct Ownership {
+/// Claims, routes and releases Durable Objects through their leader records.
+pub struct Leadership {
     bucket: Bucket,
     registry: Rc<Registry>,
     /// Whether this instance may claim objects: off once it drains.
     pub may_claim: Cell<bool>,
-    /// Where each routed object's owner was, and when that was read.
+    /// Where each routed object's leader was, and when that was read.
     routes: RefCell<HashMap<String, Route>>,
     /// The peer each object's last route led to, which answered that it
     /// does not serve the object (`forget_route`): until a claim of the
@@ -104,8 +104,8 @@ pub struct Ownership {
     /// current one, so `open` changes it without reading it back. A claim
     /// of an object with no record writes nothing: `open` creates the
     /// record, open, in one conditional write, as celld claims a new cell.
-    claimed: RefCell<HashMap<String, (OwnerRecord, Guard)>>,
-    /// Objects this draining instance owns but failed to release: like the
+    claimed: RefCell<HashMap<String, (LeaderRecord, Guard)>>,
+    /// Objects this draining instance leads but failed to release: like the
     /// rest once it left, they go to whoever claims them.
     abandoned: RefCell<HashSet<String>>,
 }
@@ -116,12 +116,13 @@ struct Route {
     read_ms: u64,
 }
 
-/// How old a route gets before a use of it also rereads the owner record.
-/// A route is used for as long as its node is in the registry listing, as
-/// celld does: rereading on the request path put a bucket read on one
-/// request in every interval, and dropping the route at a time limit does
-/// nothing a dead owner's lease does not already do. A route to a live
-/// former owner costs a hop, which that owner routes on.
+/// How old a route gets before a use of it also rereads the leader record.
+/// A route is used while its node is in the registry listing — or while
+/// listings fail to reach the bucket (`Registry::stalled`), until a later
+/// listing answers — as celld does: rereading on the request path put a
+/// bucket read on one request in every interval, and dropping the route at
+/// a time limit does nothing a dead leader's lease does not already do. A
+/// route to a live former leader costs a hop, which that leader routes on.
 const ROUTE_REFRESH_MS: u64 = 5_000;
 
 /// How many times a claim retries when another instance keeps winning.
@@ -131,11 +132,11 @@ fn draining(key: &str) -> Error {
     Error::NotHere(format!("{key}: this node is draining"))
 }
 
-fn owner_key(namespace: &str, actor: &str) -> String {
-    format!("{}/own.json", crate::object_prefix(namespace, actor))
+fn leader_key(namespace: &str, actor: &str) -> String {
+    format!("{}/leader.json", crate::object_prefix(namespace, actor))
 }
 
-impl Ownership {
+impl Leadership {
     pub fn new(bucket: Bucket, registry: Rc<Registry>) -> Self {
         Self {
             bucket,
@@ -149,11 +150,11 @@ impl Ownership {
     }
 
     /// Forgets that `node` serves the object, after it answered that it does
-    /// not. The route there goes, and the next claim reads the owner record
+    /// not. The route there goes, and the next claim reads the leader record
     /// and, if that still names `node`, `node`'s own record: the listing may
     /// predate its drain.
     pub fn forget_route(&self, namespace: &str, actor: &str, node: &str) {
-        let key = owner_key(namespace, actor);
+        let key = leader_key(namespace, actor);
         let mut routes = self.routes.borrow_mut();
         if routes.get(&key).is_some_and(|route| route.node == node) {
             routes.remove(&key);
@@ -161,7 +162,7 @@ impl Ownership {
         self.refused.borrow_mut().insert(key, node.to_owned());
     }
 
-    /// Own the object, or learn which live peer does. A record with no owner,
+    /// Lead the object, or learn which live peer does. A record with no leader,
     /// or one naming an instance whose lease expired, is taken over with the
     /// next epoch; the conditional write makes exactly one claimant win.
     pub async fn acquire_or_route(
@@ -170,7 +171,7 @@ impl Ownership {
         actor: &str,
         now_ms: u64,
     ) -> Result<Claim> {
-        let key = owner_key(namespace, actor);
+        let key = leader_key(namespace, actor);
         let refused = self.refused.borrow().get(&key).cloned();
         if let Some(node) = &refused {
             // Put back since by a concurrent claim or a refresh.
@@ -180,6 +181,11 @@ impl Ownership {
             }
         }
         let claim = self.claim(key.clone(), refused.as_deref(), now_ms).await;
+        // Led here: a route cached before the claim must not outlive it if
+        // its previous node is listed live again.
+        if let Ok(Claim::Led(_)) = &claim {
+            self.routes.borrow_mut().remove(&key);
+        }
         if claim.is_ok() && self.refused.borrow().get(&key) == refused.as_ref() {
             self.refused.borrow_mut().remove(&key);
         }
@@ -189,15 +195,19 @@ impl Ownership {
     async fn claim(&self, key: String, refused: Option<&str>, now_ms: u64) -> Result<Claim> {
         let me = self.registry.node();
         // A route whose node a stale listing no longer shows: its own record
-        // decides, not the object's.
+        // decides, not the object's. With the bucket out of reach, the route
+        // stands: nobody can take the object over without the bucket, and its
+        // leader decides itself whether it serves.
+        let stalled = self.registry.stalled();
         let unlisted = self.routes.borrow().get(&key).map(|r| r.node.clone());
         if let Some(node) = unlisted
+            && !stalled
             && !self.registry.listed_live(&node, now_ms)
         {
             self.registry.live(&node, now_ms).await?;
         }
         if let Some(route) = self.routes.borrow_mut().get_mut(&key)
-            && self.registry.listed_live(&route.node, now_ms)
+            && (stalled || self.registry.listed_live(&route.node, now_ms))
         {
             // One refresh per interval: the first use past it takes it.
             let stale = now_ms >= route.read_ms + ROUTE_REFRESH_MS;
@@ -212,11 +222,11 @@ impl Ownership {
         }
         for _ in 0..ATTEMPTS {
             let (previous, guard) = match self.bucket.get(&key).await? {
-                None => (OwnerRecord::default(), Guard::Absent),
+                None => (LeaderRecord::default(), Guard::Absent),
                 Some((body, version)) => {
-                    let record: OwnerRecord = serde_json::from_slice(&body)?;
+                    let record: LeaderRecord = serde_json::from_slice(&body)?;
                     if record.node == me && self.may_claim.get() {
-                        return Ok(Claim::Owned(record.owned()));
+                        return Ok(Claim::Led(record.led()));
                     }
                     // A draining node lets its objects go, its own too. One
                     // it failed to let go, or any once it left, it serves no
@@ -238,7 +248,7 @@ impl Ownership {
                         // here. Its lease, not a route, ends this.
                         if peer.address == self.registry.advertise() {
                             return Err(Error::NotHere(format!(
-                                "{key}: owned by this address's previous instance"
+                                "{key}: led by this address's previous instance"
                             )));
                         }
                         return Ok(self.route(key, peer, now_ms));
@@ -246,7 +256,7 @@ impl Ownership {
                     (record, Guard::Match(version))
                 }
             };
-            // No live instance owns it, and a draining one claims nothing:
+            // No live instance leads it, and a draining one claims nothing:
             // a peer does.
             if !self.may_claim.get() {
                 return self.successor(&key, refused, now_ms).await;
@@ -262,7 +272,7 @@ impl Ownership {
                 version.map(Guard::Match)
             };
             // Draining may have started during the write: the object it
-            // claimed is let go like the others this node owns.
+            // claimed is let go like the others this node leads.
             if !self.may_claim.get() && written.is_some() {
                 return Ok(Claim::Releasing(record.epoch));
             }
@@ -270,14 +280,14 @@ impl Ownership {
                 self.claimed
                     .borrow_mut()
                     .insert(key, (record.clone(), guard));
-                return Ok(Claim::Owned(record.owned()));
+                return Ok(Claim::Led(record.led()));
             }
         }
         Err(Error::Contended(key))
     }
 
     /// Where a draining instance sends a request for an object no live
-    /// instance owns: the serving peer that `handoff::successor` picks,
+    /// instance leads: the serving peer that `handoff::successor` picks,
     /// which claims it. Not cached: the peer may lose the claim to another.
     /// A peer that `refused` it, or could not be reached, is passed over
     /// while there is another, and its own record read, which drops it from
@@ -318,29 +328,29 @@ impl Ownership {
         Some((node.to_owned(), self.registry.address(node)?))
     }
 
-    /// Gives up on releasing an object this draining instance owns: requests
+    /// Gives up on releasing an object this draining instance leads: requests
     /// for it go to whoever claims it, as once this instance left.
     pub fn abandon(&self, namespace: &str, actor: &str) {
         self.abandoned
             .borrow_mut()
-            .insert(owner_key(namespace, actor));
+            .insert(leader_key(namespace, actor));
     }
 
-    /// Hand off an object this instance owns at `epoch` and no longer
-    /// writes: the record keeps its epochs and names no owner, so the next
+    /// Hand off an object this instance leads at `epoch` and no longer
+    /// writes: the record keeps its epochs and names no leader, so the next
     /// claim anywhere takes the object over, recovering this epoch's log
-    /// at the next. Answers whether the record still named this owner.
+    /// at the next. Answers whether the record still named this leader.
     pub async fn release(&self, namespace: &str, actor: &str, epoch: u64) -> Result<bool> {
-        let key = owner_key(namespace, actor);
+        let key = leader_key(namespace, actor);
         self.claimed.borrow_mut().remove(&key);
         let Some((body, version)) = self.bucket.get(&key).await? else {
             return Ok(false);
         };
-        let record: OwnerRecord = serde_json::from_slice(&body)?;
+        let record: LeaderRecord = serde_json::from_slice(&body)?;
         if record.node != self.registry.node() || record.epoch != epoch {
             return Ok(false);
         }
-        let released = OwnerRecord {
+        let released = LeaderRecord {
             node: String::new(),
             ..record
         };
@@ -365,12 +375,12 @@ impl Ownership {
         claim
     }
 
-    /// Reread a stale route's owner record. The route goes if no live peer
-    /// owns the object any more; the next request then claims or routes.
+    /// Reread a stale route's leader record. The route goes if no live peer
+    /// leads the object any more; the next request then claims or routes.
     pub async fn refresh_route(&self, namespace: &str, actor: &str, now_ms: u64) -> Result<()> {
-        let key = owner_key(namespace, actor);
+        let key = leader_key(namespace, actor);
         let node = match self.bucket.get(&key).await? {
-            Some((body, _)) => serde_json::from_slice::<OwnerRecord>(&body)?.node,
+            Some((body, _)) => serde_json::from_slice::<LeaderRecord>(&body)?.node,
             None => String::new(),
         };
         let peer = if node.is_empty() || node == self.registry.node() {
@@ -388,7 +398,7 @@ impl Ownership {
     /// Open the epoch this instance claimed and recovered. Answers whether
     /// the record still named this claim; if not, the epoch never opens.
     pub async fn open(&self, namespace: &str, actor: &str, epoch: u64) -> Result<bool> {
-        let key = owner_key(namespace, actor);
+        let key = leader_key(namespace, actor);
         let claimed = self.claimed.borrow_mut().remove(&key);
         let (mut record, guard) = if let Some(claimed) = claimed {
             claimed
@@ -408,12 +418,12 @@ impl Ownership {
     /// Move this instance's open epoch to the next, which recovers the one
     /// it leaves like any other. `None` when the record no longer names this
     /// open epoch.
-    pub async fn advance(&self, namespace: &str, actor: &str, epoch: u64) -> Result<Option<Owned>> {
-        let key = owner_key(namespace, actor);
+    pub async fn advance(&self, namespace: &str, actor: &str, epoch: u64) -> Result<Option<Led>> {
+        let key = leader_key(namespace, actor);
         let Some((body, version)) = self.bucket.get(&key).await? else {
             return Ok(None);
         };
-        let previous: OwnerRecord = serde_json::from_slice(&body)?;
+        let previous: LeaderRecord = serde_json::from_slice(&body)?;
         if previous.node != self.registry.node()
             || previous.epoch != epoch
             || previous.from != epoch
@@ -430,7 +440,7 @@ impl Ownership {
         self.claimed
             .borrow_mut()
             .insert(key, (record.clone(), Guard::Match(version)));
-        Ok(Some(record.owned()))
+        Ok(Some(record.led()))
     }
 
     /// Write `record` at `key` under `guard` (`Bucket::put_if_settled`). A
@@ -442,7 +452,7 @@ impl Ownership {
     async fn write_record(
         &self,
         key: &str,
-        record: &OwnerRecord,
+        record: &LeaderRecord,
         guard: Guard,
     ) -> Result<Option<Version>> {
         let body = serde_json::to_vec(record)?;
@@ -453,16 +463,18 @@ impl Ownership {
         }
     }
 
-    /// The epoch own.json names now: the re-read after a bucket upload that
+    /// The epoch leader.json names now: the re-read after a bucket upload that
     /// makes the upload an acknowledgement (spec: `TierAck`).
     pub async fn current_epoch(&self, namespace: &str, actor: &str) -> Result<Option<u64>> {
-        Ok(match self.bucket.get(&owner_key(namespace, actor)).await? {
-            None => None,
-            Some((body, _)) => Some(serde_json::from_slice::<OwnerRecord>(&body)?.epoch),
-        })
+        Ok(
+            match self.bucket.get(&leader_key(namespace, actor)).await? {
+                None => None,
+                Some((body, _)) => Some(serde_json::from_slice::<LeaderRecord>(&body)?.epoch),
+            },
+        )
     }
 }
 
 #[cfg(test)]
-#[path = "ownership-test.rs"]
+#[path = "leadership-test.rs"]
 mod tests;

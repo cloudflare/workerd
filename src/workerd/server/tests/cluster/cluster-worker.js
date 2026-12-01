@@ -88,7 +88,7 @@
 // The top-level fetch() additionally honors a `delay` query parameter (ms): it
 // waits that long *before* calling the DO. This lets a test put a request in
 // flight on a node and SIGTERM that node while the request has not yet routed
-// to the DO's owner.
+// to the DO's leader.
 //
 // Its /rpc-identity calls the DO's identity() method over JS RPC rather than
 // fetch(). A failure is reported with the error's `retryable`.
@@ -104,7 +104,7 @@ import {
 
 export default {
   // cluster-cron.wd-test's trigger: each occurrence logged by the node
-  // that runs it, its schedule's owner.
+  // that runs it, its schedule's leader.
   scheduled(controller) {
     console.error(`TICK ${controller.scheduledTime}`);
   },
@@ -301,7 +301,7 @@ async function r2(url, bucket) {
 }
 
 // RpcTarget vended by Counter's [restore]() that mutates the counter's storage.
-// It runs in the Counter's context on whichever node owns the Counter.
+// It runs in the Counter's context on whichever node leads the Counter.
 class CounterAdder extends RpcTarget {
   constructor(counter) {
     super();

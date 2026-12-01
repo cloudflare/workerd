@@ -16,12 +16,12 @@
 //      re-instantiated instead of hanging requests.
 //   7. Persistent stubs to restored RpcTargets rooted at a DO on one node can be
 //      stored and redeemed from a DO on another node; the restore runs on the
-//      root DO's owner. This holds whether the stub arrives as a token or was
+//      root DO's leader. This holds whether the stub arrives as a token or was
 //      minted in-process and passed through props.
 //   8. A stub that has resolved to a remote DO keeps failing once that DO
 //      breaks, while a fresh stub reaches the re-instantiated DO. One whose
-//      owner drains follows the DO to its next owner, also once that owner
-//      exited, and a request that may have run on the drained owner is not
+//      leader drains follows the DO to its next leader, also once that leader
+//      exited, and a request that may have run on the drained leader is not
 //      replayed there, while one that reached it as it stopped, not started,
 //      is sent again.
 //   9. Facets and their deletions survive a takeover.
@@ -40,13 +40,13 @@
 //      deadline moves once the node left. A rolling restart of the cluster,
 //      paced by the nodes' readiness, fails, loses and replays no request.
 //  13. KV: a namespace is seen from every node, its large values are in the
-//      bucket and cached on each node's disk, and it survives its owner.
+//      bucket and cached on each node's disk, and it survives its leader.
 //  13a. R2: a bucket is seen from every node, each object is an object in
 //      the cluster's bucket, and a multipart upload may span nodes.
-//  14. A cron trigger runs once a minute, through its schedule owner's death
+//  14. A cron trigger runs once a minute, through its schedule leader's death
 //      (cluster-cron-test, whose config, cluster-cron.wd-test, has one), on
 //      a test clock moved to each minute, and an occurrence does not run
-//      again on a new owner whose clock lags the old one's.
+//      again on a new leader whose clock lags the old one's.
 //  15. A cluster on a Cloud Storage bucket (gs://, fake-s3.mjs in its GCS
 //      dialect): requests are forwarded, a lease renewal refused by a
 //      generation precondition renews over the new generation, KV keeps a
@@ -64,14 +64,14 @@
 //      environment, and forward Durable Object requests to each other. A
 //      binary from `workerd compile` without a cluster section cannot join.
 //
-// A takeover waits out a dead owner's lease (`LEASE_MS`), so each one here
+// A takeover waits out a dead leader's lease (`LEASE_MS`), so each one here
 // costs that much: one test per mechanism. The simulations in ../../cluster
-// (alarms-test.rs, capture-test.rs, owner-test.rs) search the cases.
+// (alarms-test.rs, capture-test.rs, leader-test.rs) search the cases.
 // These run there, not here, so not through a real binary and SQLite
 // (`git log -S'facet clones survive'` has the tests that did):
 //   - facet clones, nested deletions and deleteAll() across a takeover:
-//     owner-test.rs, capture-test.rs;
-//   - a dead owner's alarms adopted with its node record gone: only the
+//     leader-test.rs, capture-test.rs;
+//   - a dead leader's alarms adopted with its node record gone: only the
 //     orphan scan finds them. alarms-test.rs.
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -133,15 +133,15 @@ function test(name, ...rest) {
 const COSTS = new Map([
   ['cluster: the nodes share one Cache API cache', 11],
   ['cluster: a rolling restart under load loses and replays no request', 9],
-  ['cluster: killing the owner allows another node to take over', 9],
+  ['cluster: killing the leader allows another node to take over', 9],
   [
     'cluster: a node serves its DOs through its shutdown delay, then hands them off',
     8,
   ],
-  ["cluster: a killed owner's alarm runs once on a survivor", 7],
+  ["cluster: a killed leader's alarm runs once on a survivor", 7],
   ['cluster: a node stopping under load hands its DOs to its peers', 7],
   ['cluster: a node whose event loop makes no progress fences', 7],
-  ['cluster: a KV namespace survives its owner', 7],
+  ['cluster: a KV namespace survives its leader', 7],
   [
     "cluster: a stopping node's DOs finish calls to themselves and across nodes",
     7,
@@ -158,12 +158,15 @@ const COSTS = new Map([
     'cluster: a gs:// bucket holds the cluster, with tokens from the metadata server',
     5,
   ],
-  ["cluster: a peer takes over a draining owner's DO before its lease ends", 5],
+  [
+    "cluster: a peer takes over a draining leader's DO before its lease ends",
+    5,
+  ],
   [
     "cluster: a peer's request a DO's late handoff releases is answered moved",
     5,
   ],
-  ['cluster: a held stub follows its DO once the owner drains', 5],
+  ['cluster: a held stub follows its DO once the leader drains', 5],
   [
     "cluster: other DOs' calls to a DO of a stopping node wait for its handoff",
     5,
@@ -173,7 +176,7 @@ const COSTS = new Map([
     5,
   ],
   ['cluster: an R2 bucket is an object, seen from every node', 5],
-  ["cluster: an alarm runs once on its object's owner", 4],
+  ["cluster: an alarm runs once on its object's leader", 4],
   ['cluster: under structured logging, a fenced node says why on stderr', 4],
   [
     'serve: a SIGTERM while the server starts drains it without the shutdown delay',
@@ -209,7 +212,7 @@ const COSTS = new Map([
     'cluster: requests to a DO of a stopping node wait for its handoff and follow it',
     3,
   ],
-  ['cluster: a request that reached a draining owner is not replayed', 3],
+  ['cluster: a request that reached a draining leader is not replayed', 3],
   ['cluster: a node serves beside deployments it cannot serve', 3],
 ]);
 
@@ -244,7 +247,7 @@ const SIGTERM_DRAINS = {
 // cluster-test.wd-test divides the times that takeovers and stops wait out by
 // this (`unsafeTimeDivisor`).
 const TIME_DIVISOR = 4;
-// How long a node's lease lasts: a dead owner's DOs wait this long.
+// How long a node's lease lasts: a dead leader's DOs wait this long.
 const LEASE_MS = 20_000 / TIME_DIVISOR;
 // How often a node renews its lease, and how long a renewal may take.
 const RENEW_INTERVAL_MS = 3_000 / TIME_DIVISOR;
@@ -652,10 +655,10 @@ class FakeS3 {
     return res.json();
   }
 
-  // The key of the node that owns the Counter with this ID, or null when no
-  // owner record exists.
-  async owner(id) {
-    const record = await this.get(`${objectPrefix(id)}/own.json`);
+  // The key of the node that leads the Counter with this ID, or null when no
+  // leader record exists.
+  async leader(id) {
+    const record = await this.get(`${objectPrefix(id)}/leader.json`);
     return record === null ? null : JSON.parse(record).node;
   }
 
@@ -717,7 +720,7 @@ class FakeS3 {
 //   nodes      the ClusterNode instances, in start order
 //   bucket     the FakeS3
 //   nodeKeys   Map from nodeId to the node's key (32-char hex), which is also
-//              what owner records name
+//              what leader records name
 // The nodes run the config constant `configName` of `config`, whose disk
 // service `disk` (with null, the --data-dir) is a directory of each node's
 // own, once `before` has prepared the bucket, of `dialect` ("s3" or "gcs",
@@ -815,7 +818,7 @@ test('cluster: DO state is consistent across instances (single writer)', async (
     for (let i = 1; i <= totalRequests; i++) expected.push(i);
 
     const observed = [];
-    const ownerIds = new Set();
+    const leaderIds = new Set();
     for (let i = 0; i < totalRequests; i++) {
       const node = nodes[i % nodes.length];
       const { status, body } = await fetchJson(
@@ -828,7 +831,7 @@ test('cluster: DO state is consistent across instances (single writer)', async (
         `request to ${node.nodeId} failed: ${JSON.stringify(body)}`
       );
       observed.push(body.count);
-      ownerIds.add(body.nodeId);
+      leaderIds.add(body.nodeId);
     }
     observed.sort((a, b) => a - b);
     assert.deepStrictEqual(
@@ -837,22 +840,22 @@ test('cluster: DO state is consistent across instances (single writer)', async (
       `each /increment must be a unique strictly-increasing count`
     );
 
-    // The DO is owned by exactly one node at a time. Even though we directed
+    // The DO is led by exactly one node at a time. Even though we directed
     // requests at all 3 nodes, every observed response should report the same
-    // nodeId -- the actual owner -- because incoming requests are forwarded.
+    // nodeId -- the actual leader -- because incoming requests are forwarded.
     assert.strictEqual(
-      ownerIds.size,
+      leaderIds.size,
       1,
-      `expected exactly one DO owner across ${totalRequests} requests, got: ${[...ownerIds].join(', ')}`
+      `expected exactly one DO leader across ${totalRequests} requests, got: ${[...leaderIds].join(', ')}`
     );
   });
 });
 
-test('cluster: requests to non-owner are transparently forwarded', async () => {
+test('cluster: requests to non-leader are transparently forwarded', async () => {
   await withCluster(2, async ({ nodes }) => {
     // Prime the DO by sending an increment to node 0. That node should claim
-    // ownership and respond. Then send a /get to node 1. Node 1 should forward
-    // to node 0 (the owner) and return the same state, and node 0 should be
+    // leadership and respond. Then send a /get to node 1. Node 1 should forward
+    // to node 0 (the leader) and return the same state, and node 0 should be
     // identified as the responder.
     const first = await fetchJson(
       nodes[0].httpPort,
@@ -860,7 +863,7 @@ test('cluster: requests to non-owner are transparently forwarded', async () => {
     );
     assert.strictEqual(first.status, 200);
     assert.strictEqual(first.body.count, 1);
-    const owner = first.body.nodeId;
+    const leader = first.body.nodeId;
 
     const second = await fetchJson(nodes[1].httpPort, '/get?name=forwarding');
     assert.strictEqual(second.status, 200);
@@ -871,8 +874,8 @@ test('cluster: requests to non-owner are transparently forwarded', async () => {
     );
     assert.strictEqual(
       second.body.nodeId,
-      owner,
-      `forwarded request must be served by the original owner (${owner}), not the forwarding node (${nodes[1].nodeId})`
+      leader,
+      `forwarded request must be served by the original leader (${leader}), not the forwarding node (${nodes[1].nodeId})`
     );
 
     // Same id must be reported for both calls (sanity check for idFromName
@@ -881,19 +884,19 @@ test('cluster: requests to non-owner are transparently forwarded', async () => {
   });
 });
 
-test('cluster: killing the owner allows another node to take over', async () => {
+test('cluster: killing the leader allows another node to take over', async () => {
   await withCluster(2, async ({ nodes }) => {
-    // Prime the DO on whichever node ends up owning it.
+    // Prime the DO on whichever node ends up leading it.
     const initial = await fetchJson(
       nodes[0].httpPort,
       '/increment?name=takeover'
     );
     assert.strictEqual(initial.status, 200);
     assert.strictEqual(initial.body.count, 1);
-    const originalOwner = initial.body.nodeId;
-    const ownerIndex = nodes.findIndex((n) => n.nodeId === originalOwner);
-    assert.notStrictEqual(ownerIndex, -1);
-    const survivorIndex = ownerIndex === 0 ? 1 : 0;
+    const originalLeader = initial.body.nodeId;
+    const leaderIndex = nodes.findIndex((n) => n.nodeId === originalLeader);
+    assert.notStrictEqual(leaderIndex, -1);
+    const survivorIndex = leaderIndex === 0 ? 1 : 0;
     const survivor = nodes[survivorIndex];
 
     // Facets and a deletion ride along: real SQLite, restored elsewhere.
@@ -907,15 +910,15 @@ test('cluster: killing the owner allows another node to take over', async () => 
     );
     assert.strictEqual(del.status, 200, JSON.stringify(del.body));
 
-    // Hard-kill the owner. SIGKILL leaves its lease record in place, so the
+    // Hard-kill the leader. SIGKILL leaves its lease record in place, so the
     // survivor takes over once that lease expires.
-    await nodes[ownerIndex].stop({ signal: 'SIGKILL', timeoutMs: 2000 });
+    await nodes[leaderIndex].stop({ signal: 'SIGKILL', timeoutMs: 2000 });
 
-    // Hit the survivor repeatedly. Requests fail until the dead owner's lease
-    // expires; then the survivor takes ownership. The persisted count must be
+    // Hit the survivor repeatedly. Requests fail until the dead leader's lease
+    // expires; then the survivor takes leadership. The persisted count must be
     // preserved. Each request is bounded: one that hung once held this test
     // for nine minutes. The probe only reads, as a request that timed out
-    // here may still run on the new owner.
+    // here may still run on the new leader.
     let response = null;
     let lastErr = null;
     const deadline = Date.now() + 30_000;
@@ -937,7 +940,7 @@ test('cluster: killing the owner allows another node to take over', async () => 
     assert.strictEqual(
       response.body.nodeId,
       survivor.nodeId,
-      `survivor (${survivor.nodeId}) must own the DO after takeover, got ${response.body.nodeId}`
+      `survivor (${survivor.nodeId}) must lead the DO after takeover, got ${response.body.nodeId}`
     );
     assert.strictEqual(
       response.body.count,
@@ -965,32 +968,32 @@ test('cluster: killing the owner allows another node to take over', async () => 
 });
 
 test(
-  'cluster: draining node still routes in-flight requests to a remote owner',
+  'cluster: draining node still routes in-flight requests to a remote leader',
   SIGTERM_DRAINS,
   async () => {
     await withCluster(2, async ({ nodes }) => {
-      // Prime the DO so that exactly one node owns it.
+      // Prime the DO so that exactly one node leads it.
       const initial = await fetchJson(
         nodes[0].httpPort,
         '/increment?name=drain'
       );
       assert.strictEqual(initial.status, 200);
       assert.strictEqual(initial.body.count, 1);
-      const owner = nodes.find((n) => n.nodeId === initial.body.nodeId);
-      const nonOwner = nodes.find((n) => n.nodeId !== initial.body.nodeId);
-      assert(owner !== undefined && nonOwner !== undefined);
+      const leader = nodes.find((n) => n.nodeId === initial.body.nodeId);
+      const nonLeader = nodes.find((n) => n.nodeId !== initial.body.nodeId);
+      assert(leader !== undefined && nonLeader !== undefined);
 
-      // Put a request in flight on the non-owner whose stateless handler waits
-      // before calling the DO, then SIGTERM the non-owner while it is waiting.
+      // Put a request in flight on the non-leader whose stateless handler waits
+      // before calling the DO, then SIGTERM the non-leader while it is waiting.
       // Draining lets in-flight requests finish, so this request must still be
-      // able to route to the owner over cluster RPC after draining began.
+      // able to route to the leader over cluster RPC after draining began.
       const requestPromise = fetchJson(
-        nonOwner.httpPort,
+        nonLeader.httpPort,
         '/increment?name=drain&delay=1000',
         { timeoutMs: 10_000 }
       );
       await sleep(250);
-      const exitPromise = nonOwner.stop({
+      const exitPromise = nonLeader.stop({
         signal: 'SIGTERM',
         timeoutMs: 10_000,
       });
@@ -1001,7 +1004,7 @@ test(
         200,
         `in-flight request on draining node failed: ${JSON.stringify(response.body)}`
       );
-      assert.strictEqual(response.body.nodeId, owner.nodeId);
+      assert.strictEqual(response.body.nodeId, leader.nodeId);
       assert.strictEqual(response.body.count, 2);
 
       // The draining node must have exited cleanly once the request finished.
@@ -1012,11 +1015,11 @@ test(
 );
 
 test(
-  'cluster: a draining node sends a request for an unowned DO to a peer',
+  'cluster: a draining node sends a request for a leaderless DO to a peer',
   SIGTERM_DRAINS,
   async () => {
     await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
-      // Put a request in flight on node 0 for a DO that nobody owns yet, then
+      // Put a request in flight on node 0 for a DO that nobody leads yet, then
       // SIGTERM node 0 while its stateless handler is still waiting. By the time
       // the handler calls the DO, node 0 is draining: claiming the DO there
       // would only hand it off again, so its peer claims it instead.
@@ -1047,7 +1050,7 @@ test(
       assert.strictEqual(survivor.body.count, 2);
       assert.strictEqual(survivor.body.nodeId, nodes[1].nodeId);
       assert.strictEqual(
-        await bucket.owner(survivor.body.id),
+        await bucket.leader(survivor.body.id),
         nodeKeys.get(nodes[1].nodeId)
       );
     });
@@ -1055,7 +1058,7 @@ test(
 );
 
 test(
-  "cluster: a peer takes over a draining owner's DO before its lease ends",
+  "cluster: a peer takes over a draining leader's DO before its lease ends",
   SIGTERM_DRAINS,
   async () => {
     await withCluster(2, async ({ nodes }) => {
@@ -1064,22 +1067,22 @@ test(
         '/increment?name=handoff'
       );
       assert.strictEqual(initial.status, 200);
-      const owner = nodes.find((n) => n.nodeId === initial.body.nodeId);
+      const leader = nodes.find((n) => n.nodeId === initial.body.nodeId);
       const peer = nodes.find((n) => n.nodeId !== initial.body.nodeId);
 
-      // A slow request keeps the owner draining for longer than the peer has
-      // to claim the DO in, half the owner's lease.
+      // A slow request keeps the leader draining for longer than the peer has
+      // to claim the DO in, half the leader's lease.
       const holding = fetchJson(
-        owner.httpPort,
+        leader.httpPort,
         `/increment?name=hold&delay=${LEASE_MS / 2 + 1_000}`,
         { timeoutMs: 20_000 }
       );
       await sleep(250);
       const drainedAt = Date.now();
-      const exitPromise = owner.stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
+      const exitPromise = leader.stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
 
-      // The owner hands the idle DO off as soon as it drains: the peer claims
-      // it at once, not once the owner left.
+      // The leader hands the idle DO off as soon as it drains: the peer claims
+      // it at once, not once the leader left.
       const response = await fetchJson(
         peer.httpPort,
         '/increment?name=handoff',
@@ -1114,7 +1117,7 @@ test(
         await sleep(50);
       }
 
-      // Releasing the object's ownership cancels the handler, so the waiting
+      // Releasing the object's leadership cancels the handler, so the waiting
       // eviction fails at once and the drain doesn't wait out the budget. The
       // drain itself still keeps accepting requests for its grace period.
       const drainedAt = Date.now();
@@ -1155,7 +1158,7 @@ test(
       await bucket.setFaults([
         {
           prefix: `${objectPrefix(first.body.id)}/`,
-          except: '/own.json',
+          except: '/leader.json',
           method: 'GET',
           delayMs: 1500,
           times: 1000,
@@ -1206,11 +1209,11 @@ test(
   }
 );
 
-test('cluster: concurrent first requests to a DO read its owner record once per node', async () => {
+test('cluster: concurrent first requests to a DO read its leader record once per node', async () => {
   await withCluster(2, async ({ nodes, bucket }) => {
-    // Without coalescing, each of these reads own.json and the losers retry
+    // Without coalescing, each of these reads leader.json and the losers retry
     // their claims: the stampede that starved lease renewal on the fleet.
-    // `/get` writes nothing, so no commit rereads own.json: every request for
+    // `/get` writes nothing, so no commit rereads leader.json: every request for
     // it comes from resolving the DO. Coalesced, each node reads it once and
     // the claim's loser once more, about 5 requests with the claims; one
     // resolution per request would be 64 or more.
@@ -1224,9 +1227,9 @@ test('cluster: concurrent first requests to a DO read its owner record once per 
     const served = new Set(results.map((r) => `${r.body.nodeId} ${r.body.id}`));
     assert.strictEqual(served.size, 1, [...served].join());
     const requests = await bucket.requests(
-      `${objectPrefix(results[0].body.id)}/own.json`
+      `${objectPrefix(results[0].body.id)}/leader.json`
     );
-    assert(requests < 16, `${requests} owner record requests for one cold DO`);
+    assert(requests < 16, `${requests} leader record requests for one cold DO`);
   });
 });
 
@@ -1441,10 +1444,10 @@ test('cluster: KV reads are stale for at most cacheTtl', async () => {
   });
 });
 
-// KV fails over as any object does: once a namespace's owner dies, the
+// KV fails over as any object does: once a namespace's leader dies, the
 // survivor reads its large values from the bucket, expires its keys, and
 // collects the blobs it replaces.
-test('cluster: a KV namespace survives its owner', async () => {
+test('cluster: a KV namespace survives its leader', async () => {
   await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
     const kv = (node, op, params) =>
       fetchJson(node.httpPort, `/kv/${op}?${new URLSearchParams(params)}`, {
@@ -1453,13 +1456,13 @@ test('cluster: a KV namespace survives its owner', async () => {
     await kv(nodes[0], 'put', { key: 'big', size: '100000' });
     await kv(nodes[0], 'put', { key: 'ttl', value: 'v', ttl: '60' });
     const records = await bucket.list(objectPrefix('', 'kv'));
-    const own = records.find((key) => key.endsWith('/own.json'));
-    const ownerKey = JSON.parse(await bucket.get(own)).node;
-    const owner = nodes.find((n) => nodeKeys.get(n.nodeId) === ownerKey);
-    const survivor = nodes.find((n) => n !== owner);
-    await owner.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
+    const own = records.find((key) => key.endsWith('/leader.json'));
+    const leaderKey = JSON.parse(await bucket.get(own)).node;
+    const leader = nodes.find((n) => nodeKeys.get(n.nodeId) === leaderKey);
+    const survivor = nodes.find((n) => n !== leader);
+    await leader.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
 
-    // Requests fail until the dead owner's lease expires.
+    // Requests fail until the dead leader's lease expires.
     let got = null;
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
@@ -1564,7 +1567,7 @@ function clusterAuth(node, target, ms = Date.now(), nonce = randomBytes(16)) {
   return `${node}.${ms}.${n}.${mac}`;
 }
 
-// A CONNECT for another instance is refused too: one to a dead owner's
+// A CONNECT for another instance is refused too: one to a dead leader's
 // address reaches whatever took its port since, which may be an instance of
 // another cluster with the same key but a bucket of its own.
 test('cluster: a CONNECT is refused when replayed, stale, misdirected or unsigned', async () => {
@@ -2196,7 +2199,7 @@ for (const dialect of ['s3', 'gcs']) {
   });
 }
 
-test("cluster: an alarm runs once on its object's owner", async () => {
+test("cluster: an alarm runs once on its object's leader", async () => {
   await withCluster(2, async ({ nodes }) => {
     const set = await fetchJson(
       nodes[0].httpPort,
@@ -2209,23 +2212,25 @@ test("cluster: an alarm runs once on its object's owner", async () => {
   });
 });
 
-test("cluster: a killed owner's alarm runs once on a survivor", async () => {
+test("cluster: a killed leader's alarm runs once on a survivor", async () => {
   await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
     const set = await fetchJson(
       nodes[0].httpPort,
       '/set-alarm?name=orphan&ms=5000'
     );
     assert.strictEqual(set.status, 200, JSON.stringify(set.body));
-    const ownerIndex = nodes.findIndex((n) => n.nodeId === set.body.nodeId);
-    const survivor = nodes[1 - ownerIndex];
-    await nodes[ownerIndex].stop({ signal: 'SIGKILL', timeoutMs: 2000 });
+    const leaderIndex = nodes.findIndex((n) => n.nodeId === set.body.nodeId);
+    const survivor = nodes[1 - leaderIndex];
+    await nodes[leaderIndex].stop({ signal: 'SIGKILL', timeoutMs: 2000 });
     // No request touches the object: the survivor finds the alarm in the
-    // dead owner's index once its lease lapses, and claims the object when
+    // dead leader's index once its lease lapses, and claims the object when
     // the alarm fires. Watch the bucket for that claim, then the alarm.
     const deadline = Date.now() + 30_000;
     let res;
     for (;;) {
-      if ((await bucket.owner(set.body.id)) === nodeKeys.get(survivor.nodeId)) {
+      if (
+        (await bucket.leader(set.body.id)) === nodeKeys.get(survivor.nodeId)
+      ) {
         res = await fetchJson(survivor.httpPort, '/alarms?name=orphan', {
           timeoutMs: 10_000,
         });
@@ -2259,7 +2264,7 @@ test('cluster: a DO reopened where it was closed resumes its epoch', async () =>
     const after = await fetchJson(node.httpPort, '/increment?name=dormant');
     assert.strictEqual(after.body.count, 3, JSON.stringify(after.body));
     const prefix = objectPrefix(id);
-    const record = JSON.parse(await bucket.get(`${prefix}/own.json`));
+    const record = JSON.parse(await bucket.get(`${prefix}/leader.json`));
     assert.strictEqual(record.epoch, 1, JSON.stringify(record));
     // No session 2, whose name is `zd`.
     assert.deepStrictEqual(await bucket.list(`${prefix}/snapshot/zd/`), []);
@@ -2271,7 +2276,7 @@ test('cluster: storing and loading a stub claims nothing', async () => {
   await withCluster(2, async ({ nodes, bucket }) => {
     // DO "holder" (on whichever node claims it) stores a stub to DO "lazy" and
     // reads it back. Serializing and deserializing the stub must not claim
-    // "lazy": no owner record, and no storage for it.
+    // "lazy": no leader record, and no storage for it.
     const stored = await fetchJson(
       nodes[1].httpPort,
       '/store-stub?name=holder&target=lazy'
@@ -2282,12 +2287,12 @@ test('cluster: storing and loading a stub claims nothing', async () => {
     const targetId = stored.body.targetId;
     assert.notStrictEqual(holderId, targetId);
     assert.notStrictEqual(
-      await bucket.owner(holderId),
+      await bucket.leader(holderId),
       null,
       `the holder DO itself must be claimed`
     );
     assert.strictEqual(
-      await bucket.owner(targetId),
+      await bucket.leader(targetId),
       null,
       `storing/loading a stub must not claim its target`
     );
@@ -2313,18 +2318,18 @@ test('cluster: storing and loading a stub claims nothing', async () => {
     assert.strictEqual(called.body.target.id, targetId);
     assert.strictEqual(called.body.target.count, 0);
     assert.notStrictEqual(
-      await bucket.owner(targetId),
+      await bucket.leader(targetId),
       null,
       `calling the stub must claim its target`
     );
   });
 });
 
-// Requests that would hang forever if a broken actor kept its ownership lock
+// Requests that would hang forever if a broken actor kept its leadership lock
 // are bounded by this timeout so the failure is a clear error.
 const HANG_TIMEOUT_MS = 5000;
 
-test('cluster: a broken DO pinned by a stub does not keep its ownership lock', async () => {
+test('cluster: a broken DO pinned by a stub does not keep its leadership lock', async () => {
   await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
     // Node 0 claims "pinned". DO "holder", served by node 1, then obtains a
     // stub to it, uses it, and keeps it for as long as "holder" lives. Through
@@ -2333,40 +2338,40 @@ test('cluster: a broken DO pinned by a stub does not keep its ownership lock', a
     const first = await fetchJson(nodes[0].httpPort, '/increment?name=pinned');
     assert.strictEqual(first.status, 200, JSON.stringify(first.body));
     assert.strictEqual(first.body.count, 1);
-    const owner = first.body.nodeId;
+    const leader = first.body.nodeId;
     const objectId = first.body.id;
-    assert.strictEqual(await bucket.owner(objectId), nodeKeys.get(owner));
+    assert.strictEqual(await bucket.leader(objectId), nodeKeys.get(leader));
 
     const held = await fetchJson(
       nodes[1].httpPort,
       '/hold-stub?name=holder&target=pinned'
     );
     assert.strictEqual(held.status, 200, JSON.stringify(held.body));
-    assert.strictEqual(held.body.target.nodeId, owner);
+    assert.strictEqual(held.body.target.nodeId, leader);
 
-    // Break the DO. Its container leaves the owner's map but lives on, pinned
+    // Break the DO. Its container leaves the leader's map but lives on, pinned
     // by the parked stub.
     const broken = await fetchJson(nodes[1].httpPort, '/break?name=pinned');
     assert.strictEqual(broken.status, 500, JSON.stringify(broken.body));
 
     // The lock must have been released along with the map entry. Otherwise a
-    // request from the non-owner routes to the owner, which finds no container
+    // request from the non-leader routes to the leader, which finds no container
     // and routes to itself, forever.
-    const other = nodes.find((n) => n.nodeId !== owner);
+    const other = nodes.find((n) => n.nodeId !== leader);
     const after = await fetchJson(other.httpPort, '/increment?name=pinned', {
       timeoutMs: HANG_TIMEOUT_MS,
     });
     assert.strictEqual(after.status, 200, JSON.stringify(after.body));
     assert.strictEqual(after.body.count, 2, 'state must survive the break');
     assert.strictEqual(
-      await bucket.owner(objectId),
+      await bucket.leader(objectId),
       nodeKeys.get(after.body.nodeId),
       'the lock file must name the node that re-instantiated the DO'
     );
   });
 });
 
-test('cluster: a DO whose constructor fails releases its ownership lock', async () => {
+test('cluster: a DO whose constructor fails releases its leadership lock', async () => {
   await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
     const first = await fetchJson(nodes[0].httpPort, '/increment?name=ctor');
     assert.strictEqual(first.status, 200, JSON.stringify(first.body));
@@ -2400,7 +2405,7 @@ test('cluster: a DO whose constructor fails releases its ownership lock', async 
     assert.strictEqual(after.status, 200, JSON.stringify(after.body));
     assert.strictEqual(after.body.count, 2);
     assert.strictEqual(
-      await bucket.owner(objectId),
+      await bucket.leader(objectId),
       nodeKeys.get(after.body.nodeId),
       'the lock file must name the node that re-instantiated the DO'
     );
@@ -2414,7 +2419,7 @@ test('cluster: aborting a DO with a request in flight lets it be re-instantiated
       '/increment?name=inflight'
     );
     assert.strictEqual(first.status, 200, JSON.stringify(first.body));
-    const owner = first.body.nodeId;
+    const leader = first.body.nodeId;
     const objectId = first.body.id;
 
     // Start a request the DO holds open, give it time to reach the DO, then
@@ -2429,7 +2434,7 @@ test('cluster: aborting a DO with a request in flight lets it be re-instantiated
     const broken = await fetchJson(nodes[0].httpPort, '/break?name=inflight');
     assert.strictEqual(broken.status, 500, JSON.stringify(broken.body));
 
-    const other = nodes.find((n) => n.nodeId !== owner);
+    const other = nodes.find((n) => n.nodeId !== leader);
     const after = await fetchJson(other.httpPort, '/increment?name=inflight', {
       timeoutMs: HANG_TIMEOUT_MS,
     });
@@ -2440,7 +2445,7 @@ test('cluster: aborting a DO with a request in flight lets it be re-instantiated
       'the new instance must see the state committed before the abort'
     );
     assert.strictEqual(
-      await bucket.owner(objectId),
+      await bucket.leader(objectId),
       nodeKeys.get(after.body.nodeId),
       'the lock file must name the node that re-instantiated the DO'
     );
@@ -2457,7 +2462,7 @@ test('cluster: aborting a DO with a request in flight lets it be re-instantiated
 async function vendAcrossNodes(nodes, kind) {
   const first = await fetchJson(nodes[0].httpPort, '/increment?name=root');
   assert.strictEqual(first.status, 200, JSON.stringify(first.body));
-  const rootOwner = first.body.nodeId;
+  const rootLeader = first.body.nodeId;
 
   const vended = await fetchJson(
     nodes[1].httpPort,
@@ -2468,7 +2473,7 @@ async function vendAcrossNodes(nodes, kind) {
   assert.strictEqual(vended.body.hasStub, true);
   assert.notStrictEqual(
     vended.body.nodeId,
-    rootOwner,
+    rootLeader,
     'the test requires root and holder to live on different nodes'
   );
 
@@ -2478,19 +2483,19 @@ async function vendAcrossNodes(nodes, kind) {
   assert.strictEqual(state.status, 200, JSON.stringify(state.body));
   assert.strictEqual(state.body.restores, 1);
 
-  return rootOwner;
+  return rootLeader;
 }
 
 // TODO(cluster): the token-carrying peer call (bucket-mvp's getChannelFromToken).
 test(
-  'cluster: a restored RpcTarget stub is redeemed on the root DO owner',
+  'cluster: a restored RpcTarget stub is redeemed on the root DO leader',
   { todo: true },
   async () => {
     await withCluster(2, async ({ nodes }) => {
-      const rootOwner = await vendAcrossNodes(nodes, 'rpc');
+      const rootLeader = await vendAcrossNodes(nodes, 'rpc');
 
       // The RpcTarget mutates root's own storage, so it must run in root's
-      // context on root's owner.
+      // context on root's leader.
       const used = await fetchJson(
         nodes[1].httpPort,
         '/use-stub?name=holder&kind=rpc&amount=10',
@@ -2499,7 +2504,7 @@ test(
       assert.strictEqual(used.status, 200, JSON.stringify(used.body));
       assert.deepStrictEqual(used.body.result, {
         count: 11,
-        nodeId: rootOwner,
+        nodeId: rootLeader,
       });
 
       const state = await fetchJson(nodes[0].httpPort, '/get?name=root');
@@ -2513,7 +2518,7 @@ test('cluster: a stub resolved to a remote DO keeps failing after that DO breaks
   await withCluster(2, async ({ nodes }) => {
     const first = await fetchJson(nodes[0].httpPort, '/increment?name=sticky');
     assert.strictEqual(first.status, 200, JSON.stringify(first.body));
-    const owner = first.body.nodeId;
+    const leader = first.body.nodeId;
 
     // DO "holder" on node 1 obtains a stub to "sticky", uses it once (resolving
     // it to node 0's instance), and keeps it.
@@ -2522,8 +2527,8 @@ test('cluster: a stub resolved to a remote DO keeps failing after that DO breaks
       '/hold-stub?name=holder&target=sticky'
     );
     assert.strictEqual(held.status, 200, JSON.stringify(held.body));
-    assert.strictEqual(held.body.target.nodeId, owner);
-    assert.notStrictEqual(held.body.nodeId, owner);
+    assert.strictEqual(held.body.target.nodeId, leader);
+    assert.notStrictEqual(held.body.nodeId, leader);
 
     const broken = await fetchJson(nodes[1].httpPort, '/break?name=sticky');
     assert.strictEqual(broken.status, 500, JSON.stringify(broken.body));
@@ -2589,7 +2594,7 @@ async function holdThenDrain(nodes, bucket, nodeKeys, targets) {
 }
 
 test(
-  'cluster: a held stub follows its DO once the owner drains',
+  'cluster: a held stub follows its DO once the leader drains',
   SIGTERM_DRAINS,
   async () => {
     await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
@@ -2598,7 +2603,7 @@ test(
         'follow-rpc',
       ]);
 
-      // The drained owner sends the fetch on to the node that claims the DO
+      // The drained leader sends the fetch on to the node that claims the DO
       // now, or answers that the DO moved, before anything ran, so that it is
       // sent there again.
       const fetched = await fetchJson(
@@ -2610,10 +2615,10 @@ test(
       assert.strictEqual(fetched.body.target.nodeId, nodes[1].nodeId);
       assert.strictEqual(fetched.body.target.count, 2);
 
-      // A JS RPC call is not sent again. One that reaches the drained owner
+      // A JS RPC call is not sent again. One that reaches the drained leader
       // while the DO is handed off waits and is sent on; one that arrives once
       // it was released fails as retryable, and the stub's next call finds the
-      // DO's new owner.
+      // DO's new leader.
       const call = () =>
         fetchJson(
           nodes[1].httpPort,
@@ -2635,7 +2640,7 @@ test(
 );
 
 test(
-  'cluster: a request that reached a draining owner is not replayed',
+  'cluster: a request that reached a draining leader is not replayed',
   SIGTERM_DRAINS,
   async () => {
     await withCluster(2, async ({ nodes }) => {
@@ -2675,7 +2680,7 @@ test(
       assert.strictEqual(state.body.count, 2);
 
       // The held stub lost its connection, not its DO: its next call finds
-      // the DO's new owner.
+      // the DO's new leader.
       const next = await fetchJson(
         nodes[1].httpPort,
         '/call-held-stub?name=holder&target=once&path=/increment',
@@ -2689,7 +2694,7 @@ test(
 );
 
 test(
-  'cluster: a held stub follows its DO once the drained owner exited',
+  'cluster: a held stub follows its DO once the drained leader exited',
   SIGTERM_DRAINS,
   async () => {
     await withCluster(2, async ({ nodes }) => {
@@ -2875,7 +2880,7 @@ test(
     await withCluster(
       3,
       async ({ nodes, bucket, nodeKeys }) => {
-        // Node 0 owns every DO the load is on, and the peers send it their
+        // Node 0 leads every DO the load is on, and the peers send it their
         // requests for them.
         const names = Array.from({ length: 8 }, (_, i) => `loaded-${i}`);
         for (const name of names) {
@@ -2915,7 +2920,7 @@ test(
             nodes[1].httpPort,
             `/get?name=${name}`
           );
-          assert.notStrictEqual(await bucket.owner(body.id), gone);
+          assert.notStrictEqual(await bucket.leader(body.id), gone);
         }
         const cut = await slow;
         assert.strictEqual(cut.status, 500, JSON.stringify(cut.body));
@@ -3252,7 +3257,7 @@ test(
           nodes[2].httpPort,
           `/get?name=${name}`
         );
-        assert.strictEqual(await bucket.owner(body.id), third, name);
+        assert.strictEqual(await bucket.leader(body.id), third, name);
       }
     });
   }
@@ -3264,7 +3269,7 @@ test(
   async () => {
     await withCluster(2, async ({ nodes }) => {
       await fetchJson(nodes[0].httpPort, '/increment?name=evicted');
-      // Breaking it evicts it: dormant on node 0, which still owns it.
+      // Breaking it evicts it: dormant on node 0, which still leads it.
       await fetchJson(nodes[0].httpPort, '/break?name=evicted');
       await sleep(500);
       const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
@@ -3299,7 +3304,7 @@ test(
         await bucket.setFaults([
           {
             method: 'PUT',
-            prefix: `${objectPrefix(first.body.id)}/own.json`,
+            prefix: `${objectPrefix(first.body.id)}/leader.json`,
             delayMs: 10_000,
             times: 1,
           },
@@ -3334,12 +3339,12 @@ test('cluster: a request a forwarding peer could not route is retried', async ()
     const routed = await fetchJson(nodes[0].httpPort, '/increment?name=relay');
     assert.strictEqual(routed.body.nodeId, nodes[1].nodeId);
     // Node 1 drops its instance, so the next request there reads the DO's
-    // owner record, which fails once.
+    // leader record, which fails once.
     const broken = await fetchJson(nodes[1].httpPort, '/break?name=relay');
     assert.strictEqual(broken.status, 500, JSON.stringify(broken.body));
     await bucket.setFaults([
       {
-        prefix: `${objectPrefix(first.body.id)}/own.json`,
+        prefix: `${objectPrefix(first.body.id)}/leader.json`,
         method: 'GET',
         status: 500,
         times: 1,
@@ -3452,7 +3457,7 @@ test(
         assert.strictEqual(await untilNotReady(stopping.clusterPort), 503);
 
         // Until the delay ends, the node serves what it still gets, and its
-        // DO, which it still owns, runs here whichever node it is asked on.
+        // DO, which it still leads, runs here whichever node it is asked on.
         // The node stays a member of the cluster. The requests stop 2 s
         // before the delay does, so that none lands in the handoff; what
         // slow CI answers only after the delay may have met the handoff, so
@@ -3473,10 +3478,10 @@ test(
               JSON.stringify(response.body)
             );
             assert.strictEqual(response.body.count, ++count);
-            const owner = await bucket.owner(response.body.id);
+            const leader = await bucket.leader(response.body.id);
             if (Date.now() < delayEnd) {
               assert.strictEqual(response.body.nodeId, stopping.nodeId);
-              assert.strictEqual(owner, key);
+              assert.strictEqual(leader, key);
               served++;
             }
           }
@@ -3607,7 +3612,7 @@ test('cluster: a freshly minted RpcTarget stub passed via props reaches its DO a
   await withCluster(2, async ({ nodes }) => {
     const first = await fetchJson(nodes[0].httpPort, '/increment?name=root');
     assert.strictEqual(first.status, 200, JSON.stringify(first.body));
-    const originalOwner = first.body.nodeId;
+    const originalLeader = first.body.nodeId;
 
     // Root mints an RpcTarget stub and hands it to a Consumer entrypoint on the
     // same node via props. The Consumer holds the stub's channel only -- the
@@ -3620,7 +3625,7 @@ test('cluster: a freshly minted RpcTarget stub passed via props reaches its DO a
     assert.strictEqual(vended.status, 200, JSON.stringify(vended.body));
 
     // Break root, then re-instantiate it through the other node. A broken DO
-    // keeps its owner, which re-instantiates it.
+    // keeps its leader, which re-instantiates it.
     const broken = await fetchJson(nodes[1].httpPort, '/break?name=root');
     assert.strictEqual(broken.status, 500, JSON.stringify(broken.body));
     const moved = await fetchJson(nodes[1].httpPort, '/increment?name=root', {
@@ -3628,7 +3633,7 @@ test('cluster: a freshly minted RpcTarget stub passed via props reaches its DO a
     });
     assert.strictEqual(moved.status, 200, JSON.stringify(moved.body));
     assert.strictEqual(moved.body.count, 2);
-    assert.strictEqual(moved.body.nodeId, originalOwner);
+    assert.strictEqual(moved.body.nodeId, originalLeader);
 
     // Now let the Consumer use its stub: it reaches the re-instantiated DO.
     const go = await fetchJson(nodes[0].httpPort, '/set-go?name=sink');
@@ -3709,10 +3714,10 @@ test('cluster: a fresh cluster serves the deployment in its bucket', async () =>
       }
       assert.deepStrictEqual(counts, [1, 2, 3, 4]);
 
-      // The bucket stores the clustered object's owner record under the
+      // The bucket stores the clustered object's leader record under the
       // deployment's namespace. The record names one of the nodes.
       const record = await bucket.get(
-        `${objectPrefix(id, 'deployed-counter-namespace')}/own.json`
+        `${objectPrefix(id, 'deployed-counter-namespace')}/leader.json`
       );
       assert.notStrictEqual(record, null);
       assert([...nodeKeys.values()].includes(JSON.parse(record).node), record);
@@ -3773,7 +3778,7 @@ test('cluster: a node serves beside deployments it cannot serve', async () => {
       }
 
       // A request to the broken namespace's object fails before the node
-      // claims the object, so the bucket has no owner record for it.
+      // claims the object, so the bucket has no leader record for it.
       ({ status, body } = await fetchJson(node.httpPort, '/BROKEN_DO/x'));
       assert.strictEqual(status, 500, JSON.stringify(body));
       assert.match(
@@ -4081,7 +4086,7 @@ test('cluster: `workerd deploy` publishes a wrangler project', async () => {
         // The object is clustered, under the storage key the deployment's name
         // gives its class.
         const record = await bucket.get(
-          `${objectPrefix(id, 'main-Counter')}/own.json`
+          `${objectPrefix(id, 'main-Counter')}/leader.json`
         );
         assert.notStrictEqual(record, null);
         assert(
@@ -4124,7 +4129,7 @@ async function until(check, ms, message) {
   assert.fail(message);
 }
 
-test('cluster: an owner record write answered 503 after it landed counts as written', async () => {
+test('cluster: a leader record write answered 503 after it landed counts as written', async () => {
   for (const options of [
     {},
     { ...GCS, nodeEnv: (_i, _root, bucket) => bucket.gcsEnv },
@@ -4133,7 +4138,7 @@ test('cluster: an owner record write answered 503 after it landed counts as writ
       1,
       async ({ nodes, bucket, nodeKeys }) => {
         const [node] = nodes;
-        // A new object's first write is the owner record that opens epoch
+        // A new object's first write is the leader record that opens epoch
         // 1. It lands, the bucket answers 503, and the client's retry fails
         // its precondition against it.
         await bucket.setFaults([
@@ -4143,7 +4148,7 @@ test('cluster: an owner record write answered 503 after it landed counts as writ
         assert.strictEqual(r.status, 200, JSON.stringify(r.body));
         assert.strictEqual(r.body.count, 1);
         assert.deepStrictEqual(await bucket.faultHits(), [1]);
-        const key = `${objectPrefix(r.body.id)}/own.json`;
+        const key = `${objectPrefix(r.body.id)}/leader.json`;
         assert.strictEqual(await bucket.rejected(key), 1);
         const record = JSON.parse(await bucket.get(key));
         assert.deepStrictEqual(record, {
@@ -4168,16 +4173,16 @@ test('cluster: a gs:// bucket holds the cluster, with tokens from the metadata s
       const first = await fetchJson(nodes[0].httpPort, '/increment?name=gcs');
       assert.strictEqual(first.status, 200, JSON.stringify(first.body));
       assert.strictEqual(first.body.count, 1);
-      const owner = first.body.nodeId;
+      const leader = first.body.nodeId;
       const record = await bucket.get(
-        `${objectPrefix(first.body.id)}/own.json`
+        `${objectPrefix(first.body.id)}/leader.json`
       );
-      assert.strictEqual(JSON.parse(record).node, nodeKeys.get(owner));
-      const other = nodes.find((n) => n.nodeId !== owner);
+      assert.strictEqual(JSON.parse(record).node, nodeKeys.get(leader));
+      const other = nodes.find((n) => n.nodeId !== leader);
       const second = await fetchJson(other.httpPort, '/increment?name=gcs');
       assert.strictEqual(second.status, 200, JSON.stringify(second.body));
       assert.strictEqual(second.body.count, 2);
-      assert.strictEqual(second.body.nodeId, owner, 'forwarded to the owner');
+      assert.strictEqual(second.body.nodeId, leader, 'forwarded to the leader');
 
       // Another writer rewrites a node's lease record as it was: the node's
       // next renewal fails its generation precondition, rereads the record,
@@ -4277,7 +4282,7 @@ test('cluster: a gs:// bucket takes a service account key', async () => {
   }
 });
 
-test('cluster: a cron trigger runs once a minute, and survives its owner', async () => {
+test('cluster: a cron trigger runs once a minute, and survives its leader', async () => {
   await withCluster(3, async ({ nodes }) => {
     // Once each node's cron Worker has armed, moves each node's cron clock
     // alike; resolves to the last one's time, once each node's schedule is
@@ -4306,13 +4311,13 @@ test('cluster: a cron trigger runs once a minute, and survives its owner', async
     const now = await clock(0);
     const at = now - (now % 60_000) + 60_000;
     await to(at - 1000);
-    const owner = await ran(nodes, at, 10_000);
+    const leader = await ran(nodes, at, 10_000);
 
     // Killed 5 s before the next minute, which a survivor runs once it
-    // adopts the owner's alarm, after the owner's lease runs out.
+    // adopts the leader's alarm, after the leader's lease runs out.
     await to(at + 55_000);
-    await owner.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
-    const survivors = nodes.filter((n) => n !== owner);
+    await leader.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
+    const survivors = nodes.filter((n) => n !== leader);
     await ran(survivors, at + 60_000, 60_000);
     const seen = nodes
       .flatMap((n) => [...n.stderr.matchAll(/TICK (\d+)/g)])
@@ -4322,8 +4327,8 @@ test('cluster: a cron trigger runs once a minute, and survives its owner', async
   });
 });
 
-test('cluster: a cron occurrence does not run again on an owner whose clock lags', async () => {
-  // How far the new owner's clock lags the old one's: it is still before the
+test('cluster: a cron occurrence does not run again on a leader whose clock lags', async () => {
+  // How far the new leader's clock lags the old one's: it is still before the
   // occurrence once it has taken the schedule over, however slow that is.
   const LAG_MS = 45_000;
   await withCluster(2, async ({ nodes }) => {
@@ -4331,7 +4336,7 @@ test('cluster: a cron occurrence does not run again on an owner whose clock lags
       nodes.map((n) => n.waitForStderr(/cron "cron" armed/, 40_000))
     );
     // Moves one node's cron clock by `ms`, once its schedule is re-armed: its
-    // time, and when the schedule's alarm is planned for, on its owner's.
+    // time, and when the schedule's alarm is planned for, on its leader's.
     const clock = async (n, ms) =>
       (await fetchJson(n.httpPort, `/cron-clock?advance=${ms}`)).body;
     const { now } = await clock(nodes[0], 0);
@@ -4340,17 +4345,17 @@ test('cluster: a cron occurrence does not run again on an owner whose clock lags
     for (const n of nodes) {
       await clock(n, at - 1000 - (await clock(n, 0)).now);
     }
-    const owner = await Promise.any(
+    const leader = await Promise.any(
       nodes.map((n) =>
         n.waitForStderr(new RegExp(`TICK ${at}`), 10_000).then(() => n)
       )
     );
-    const survivor = nodes.find((n) => n !== owner);
-    // The owner has stored its next alarm once an arm returns. The survivor's
+    const survivor = nodes.find((n) => n !== leader);
+    // The leader has stored its next alarm once an arm returns. The survivor's
     // clock then falls behind, as it takes the schedule over.
-    assert.strictEqual((await clock(owner, 0)).at.main, at + 60_000);
+    assert.strictEqual((await clock(leader, 0)).at.main, at + 60_000);
     await clock(survivor, -LAG_MS);
-    await owner.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
+    await leader.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
     // Its arm fails until it has taken the schedule over, then plans on its
     // own clock.
     let armed;
@@ -4366,7 +4371,7 @@ test('cluster: a cron occurrence does not run again on an owner whose clock lags
     // A schedule runs only what its alarm is planned for: the next minute, so
     // `at` does not run again.
     assert.strictEqual(armed.at.main, at + 60_000);
-    const runs = [owner, survivor].flatMap(
+    const runs = [leader, survivor].flatMap(
       (n) => n.stderr.match(new RegExp(`TICK ${at}`, 'g')) ?? []
     );
     assert.strictEqual(runs.length, 1);
@@ -4391,17 +4396,17 @@ test('cluster: nodes serving a wrangler project join a cluster with --cluster-ad
         // One object, so one node forwarded its request to the other.
         assert.deepStrictEqual(counts, [1, 2]);
         const record = await bucket.get(
-          `${objectPrefix(id, 'counter-Counter')}/own.json`
+          `${objectPrefix(id, 'counter-Counter')}/leader.json`
         );
         assert.notStrictEqual(record, null);
-        const owner = nodes.find(
+        const leader = nodes.find(
           (node) => nodeKeys.get(node.nodeId) === JSON.parse(record).node
         );
-        assert(owner !== undefined, record);
+        assert(leader !== undefined, record);
         // The object is stored in `do/` where --data-dir points, and nothing
         // is stored in the project.
         assert(
-          (await readdir(join(owner.localPath, 'do'))).includes(
+          (await readdir(join(leader.localPath, 'do'))).includes(
             'counter-Counter'
           )
         );

@@ -11,7 +11,7 @@
 //!
 //! - an epoch inherits every lane as of one point of the epoch it
 //!   recovers, at or past that epoch's last acknowledged commit;
-//! - no commit is acknowledged once own.json names a later epoch;
+//! - no commit is acknowledged once leader.json names a later epoch;
 //! - once faults stop, the object is taken over again.
 
 use std::cell::RefCell;
@@ -175,11 +175,13 @@ impl Files {
     }
 }
 
-/// The object's container on a node: its ownership's epoch, and its
+/// The object's container on a node: its epoch, and its
 /// databases once taken over.
 struct Container {
     id: u64,
     epoch: u64,
+    /// The epoch its takeover recovers.
+    from: u64,
     dbs: Option<BTreeMap<String, Db>>,
     /// Commits in flight: an idle container has none.
     syncing: usize,
@@ -204,7 +206,7 @@ struct World {
     /// The last acknowledged state of each epoch, an index into `hist`.
     acked: BTreeMap<u64, usize>,
     containers: u64,
-    /// Ownerships dropped, whose evictions `run` spawns.
+    /// Leaderships dropped, whose evictions `run` spawns.
     evictions: Vec<(usize, u64)>,
     /// Takeovers that opened a new epoch.
     opened: usize,
@@ -212,9 +214,9 @@ struct World {
     violations: Vec<String>,
 }
 
-/// own.json: the owner's epoch, and the last epoch that opened.
-fn own(store: &Store) -> Option<(u64, u64)> {
-    let body = store.peek(&format!("{}/own.json", crate::object_prefix(NS, ACTOR)))?;
+/// leader.json: the leader's epoch, and the last epoch that opened.
+fn leader_record(store: &Store) -> Option<(u64, u64)> {
+    let body = store.peek(&format!("{}/leader.json", crate::object_prefix(NS, ACTOR)))?;
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     Some((v["epoch"].as_u64().unwrap(), v["from"].as_u64().unwrap()))
 }
@@ -230,7 +232,7 @@ impl World {
     }
 
     /// Drops node `n`'s container `id`, its databases closed, as an abort
-    /// or idle eviction does: the ownership goes, and its eviction runs.
+    /// or idle eviction does: the leadership goes, and its eviction runs.
     fn release(&mut self, n: usize, id: u64, cluster: &Cluster) {
         let Some(c) = self.nodes[n].container.take_if(|c| c.id == id) else {
             return;
@@ -263,7 +265,7 @@ impl World {
             }
             return;
         }
-        if !own(store).is_some_and(|(e, f)| e == epoch && f == epoch) {
+        if !leader_record(store).is_some_and(|(e, f)| e == epoch && f == epoch) {
             return;
         }
         // A new object, opened at its claim, recovers nothing.
@@ -298,7 +300,7 @@ struct Sim {
 impl Sim {
     fn new(seed: u64) -> Self {
         let tmp = std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let root = tmp.join(format!("owners-{seed}-{}", std::process::id()));
+        let root = tmp.join(format!("leaders-{seed}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut sim = Self {
             dst: Harness::new(seed),
@@ -354,7 +356,13 @@ impl Sim {
         self.dst.crash(n);
         let mut world = self.world.borrow_mut();
         world.nodes[n].up = false;
-        world.nodes[n].container = None;
+        // A takeover cut short may have opened its epoch over the files it
+        // placed.
+        let c = world.nodes[n].container.take();
+        if let Some(c) = c.filter(|c| c.epoch != 0 && c.dbs.is_none()) {
+            let lanes = self.files[n].lanes();
+            world.took_over(n, c.epoch, c.from, lanes, true, &self.dst.store);
+        }
         world.trace(&format!("crash n{n}"));
     }
 
@@ -429,7 +437,7 @@ impl Sim {
         }
     }
 
-    /// Resolve the object on `n`, and take it over if `n` owns it, as one
+    /// Resolve the object on `n`, and take it over if `n` leads it, as one
     /// cold resolution does while the node's lease holds.
     fn claim(&mut self, n: usize) {
         let cluster = Rc::clone(&self.clusters[n]);
@@ -447,6 +455,7 @@ impl Sim {
             world.nodes[n].container = Some(Container {
                 id,
                 epoch: 0,
+                from: 0,
                 dbs: None,
                 syncing: 0,
             });
@@ -455,7 +464,7 @@ impl Sim {
         self.dst.spawn(n, async move {
             let route = cluster.acquire_or_route(NS, ACTOR, now).await;
             let epoch = match route {
-                Ok(Route::Owned(epoch)) => epoch,
+                Ok(Route::Led(epoch)) => epoch,
                 route => {
                     let mut world = world.borrow_mut();
                     let why = match route {
@@ -467,9 +476,11 @@ impl Sim {
                     return;
                 }
             };
-            let (claimed, from) = own(&store).unwrap();
+            let (claimed, from) = leader_record(&store).unwrap();
             assert_eq!(claimed, epoch);
-            world.borrow_mut().container(n, id).unwrap().epoch = epoch;
+            if let Some(c) = world.borrow_mut().container(n, id) {
+                (c.epoch, c.from) = (epoch, from);
+            }
             let restored = cluster.restore_actor(NS, ACTOR, epoch, &*files).await;
             let mut world = world.borrow_mut();
             world.trace(&format!(
@@ -529,10 +540,10 @@ impl Sim {
                     let acked = world.acked.entry(epoch).or_default();
                     let more = idx > *acked;
                     *acked = idx.max(*acked);
-                    let named = own(&store).map(|o| o.0);
+                    let named = leader_record(&store).map(|o| o.0);
                     if more && named != Some(epoch) {
                         world.violations.push(format!(
-                            "epoch {epoch} acknowledged {idx} on n{n} with own.json at {named:?}"
+                            "epoch {epoch} acknowledged {idx} on n{n} with leader.json at {named:?}"
                         ));
                     }
                     world.trace(&format!("ack n{n} epoch {epoch} {idx}"));
@@ -572,7 +583,7 @@ impl Sim {
         self.run();
         let up = self.up();
         let any = up[self.dst.rng.below(up.len())];
-        // Most requests reach the owner, as routing sends them there.
+        // Most requests reach the leader, as routing sends them there.
         let open = {
             let world = self.world.borrow();
             let open = |&&n: &&usize| world.nodes[n].container.is_some();

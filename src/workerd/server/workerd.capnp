@@ -133,16 +133,17 @@ struct Config {
 
 struct ClusterConfig {
   # workerd instances can work together in a cluster, to distribute Durable Objects among them.
-  # Each Durable Object runs on one instance at a time, its owner; any instance routes requests
+  # Each Durable Object runs on one instance at a time, its leader; any instance routes requests
   # for it there.
   #
   # The cluster's shared state lives in a bucket, S3-compatible or Google Cloud Storage (`bucket`):
-  # each instance renews a lease record naming its address, and each Durable Object's owner is a
-  # record claimed by a conditional write. Taking an object over from an owner whose lease expired
-  # bumps its ownership epoch. Instances need no shared filesystem: `durableObjectStorage.localDisk`
-  # is each instance's own disk. Durable Objects stored in memory stay local to each instance. The
-  # bucket's copy of an object replaces the instance's, so a `localDisk` already holding Durable
-  # Objects from before cluster mode is refused at startup; they are not imported.
+  # each instance renews a lease record naming its address, and each Durable Object's leader is a
+  # record claimed by a conditional write. Taking an object over from a leader whose lease expired
+  # bumps its leadership epoch. Instances need no shared filesystem:
+  # `durableObjectStorage.localDisk` is each instance's own disk. Durable Objects stored in memory
+  # stay local to each instance. The bucket's copy of an object replaces the instance's, so a
+  # `localDisk` already holding Durable Objects from before cluster mode is refused at startup; they
+  # are not imported.
   #
   # All instances in the cluster MUST have identical configuration: any instance may forward any
   # request to any other and it must produce the same result. During a rolling upgrade, instances

@@ -474,7 +474,7 @@ impl<D: Dialect> Client<D> {
     ///
     /// A request the bucket refused under load is sent again after a pause:
     /// R2 answers 429 to more than about one write a second to one key, and
-    /// an owner record is written twice in a row when an object reclaims:
+    /// a leader record is written twice in a row when an object reclaims:
     /// under a 10,000-object kill, four reclaims failed that way and dropped
     /// their objects. So is one whose connection failed before it answered
     /// (`http::Failure::Lost`, `http::Failure::Unsent`), which hyper does

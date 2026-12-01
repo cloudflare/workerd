@@ -3,7 +3,7 @@
 #     https://opensource.org/licenses/Apache-2.0
 
 # Each instance keeps its SQLite files on its own disk ("local", one directory per instance), and
-# membership and Durable Object ownership live in a bucket: a fake S3 (fake-s3.mjs) that the test
+# membership and Durable Object leadership live in a bucket: a fake S3 (fake-s3.mjs) that the test
 # serves, whose address it passes in AWS_ENDPOINT_URL.
 
 using Workerd = import "/workerd/workerd.capnp";

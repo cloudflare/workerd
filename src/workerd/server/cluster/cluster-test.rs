@@ -2,6 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -14,7 +16,13 @@ use super::Cluster;
 use super::Setup;
 use super::check_conditional_writes;
 use crate::Bucket;
+use crate::Entry;
 use crate::Error;
+use crate::Guard;
+use crate::Payload;
+use crate::Result;
+use crate::Store;
+use crate::Version;
 use crate::bucket::memory::Memory;
 
 /// Linking, after `join`, opens storage, which on a slow disk takes longer
@@ -227,5 +235,74 @@ fn the_cache_view_is_the_simulations() {
         assert_eq!(view(r + 36_000), (alone.clone(), true, false));
         a.deregister().await.unwrap();
         assert_eq!(view(r + 36_000), (alone, false, false));
+    });
+}
+
+/// A `list_round` that times out marks `registry.stalled()` so cached routes
+/// stand while the bucket is blackholed, and a subsequent round clears it.
+#[test]
+fn a_timed_out_list_round_stalls_routes() {
+    struct HangList {
+        inner: Memory,
+        hang: Rc<Cell<bool>>,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl Store for HangList {
+        async fn get(&self, key: &str, to: Option<&Path>) -> Result<Option<(Vec<u8>, Version)>> {
+            self.inner.get(key, to).await
+        }
+
+        async fn put(
+            &self,
+            key: &str,
+            body: Payload,
+            guard: Option<Guard>,
+            metadata: &[(&str, String)],
+        ) -> Result<Option<Version>> {
+            self.inner.put(key, body, guard, metadata).await
+        }
+
+        async fn list(&self, prefix: &str) -> Result<Vec<Entry>> {
+            if self.hang.get() {
+                std::future::pending::<()>().await;
+            }
+            self.inner.list(prefix).await
+        }
+
+        async fn delete(&self, key: &str) -> Result<()> {
+            self.inner.delete(key).await
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let hang = Rc::new(Cell::new(false));
+        let bucket = Bucket::new(
+            HangList {
+                inner: Memory::default(),
+                hang: Rc::clone(&hang),
+            },
+            "",
+        );
+        let a = cluster(&bucket, "a");
+        let timing = Timing {
+            list_timeout_ms: 1,
+            list_attempt_ms: 1,
+            ..Timing::DEFAULT
+        };
+        assert!(a.list_round(&timing).await.unwrap().is_ok());
+        assert!(!a.registry.stalled());
+
+        hang.set(true);
+        assert!(a.list_round(&timing).await.is_err());
+        assert!(a.registry.stalled());
+
+        hang.set(false);
+        assert!(a.list_round(&timing).await.unwrap().is_ok());
+        assert!(!a.registry.stalled());
     });
 }

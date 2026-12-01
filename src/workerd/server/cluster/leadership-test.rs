@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -16,21 +17,21 @@ use crate::Claim;
 use crate::Entry;
 use crate::Error;
 use crate::Guard;
-use crate::Ownership;
+use crate::Leadership;
 use crate::Payload;
 use crate::Registry;
 use crate::Store;
 use crate::Version;
 use crate::bucket::SETTLE_WRITES;
 use crate::bucket::memory::Memory;
-use crate::ownership::Owned;
-use crate::ownership::OwnerRecord;
-use crate::ownership::owner_key;
+use crate::leadership::LeaderRecord;
+use crate::leadership::Led;
+use crate::leadership::leader_key;
 
 const TTL: u64 = 10_000;
 
-/// Matches any `Owned` claim at `epoch`.
-fn owned(epoch: u64) -> EpochOf {
+/// Matches any `Led` claim at `epoch`.
+fn led(epoch: u64) -> EpochOf {
     EpochOf(epoch)
 }
 
@@ -39,11 +40,11 @@ struct EpochOf(u64);
 
 impl PartialEq<EpochOf> for Claim {
     fn eq(&self, other: &EpochOf) -> bool {
-        matches!(self, Self::Owned(o) if o.epoch == other.0)
+        matches!(self, Self::Led(o) if o.epoch == other.0)
     }
 }
 
-fn node(store: &Bucket, name: &str) -> (Rc<Registry>, Ownership) {
+fn node(store: &Bucket, name: &str) -> (Rc<Registry>, Leadership) {
     let bucket = store.at("cluster");
     let registry = Rc::new(Registry::new(
         bucket.clone(),
@@ -51,15 +52,15 @@ fn node(store: &Bucket, name: &str) -> (Rc<Registry>, Ownership) {
         &format!("{name}:1"),
         TTL,
     ));
-    (registry.clone(), Ownership::new(bucket, registry))
+    (registry.clone(), Leadership::new(bucket, registry))
 }
 
-/// `own` claims and opens a new object `x` at epoch 1: a new object's
+/// `lead` claims and opens a new object `x` at epoch 1: a new object's
 /// record appears when its epoch opens.
-async fn open_x(own: &Ownership) {
-    let claim = own.acquire_or_route("ns", "x", 0).await;
-    assert_eq!(claim.unwrap(), owned(1));
-    assert!(own.open("ns", "x", 1).await.unwrap());
+async fn open_x(lead: &Leadership) {
+    let claim = lead.acquire_or_route("ns", "x", 0).await;
+    assert_eq!(claim.unwrap(), led(1));
+    assert!(lead.open("ns", "x", 1).await.unwrap());
 }
 
 #[test]
@@ -85,20 +86,20 @@ fn peers_are_the_live_registrations() {
 fn a_restart_never_routes_to_its_previous_instance() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
+        let (a, a_lead) = node(&store, "a");
         a.renew(0).await.unwrap();
-        open_x(&a_own).await;
+        open_x(&a_lead).await;
         // The process restarts at a's address with a fresh node id while
         // a's record is still live: routing there would reach itself.
         let bucket = store.at("cluster");
         let a_ = Rc::new(Registry::new(bucket.clone(), "a_", "a:1", TTL));
         a_.renew(1_000).await.unwrap();
-        let a_own_ = Ownership::new(bucket, a_);
-        let claim = a_own_.acquire_or_route("ns", "x", 1_000).await;
+        let a_lead_ = Leadership::new(bucket, a_);
+        let claim = a_lead_.acquire_or_route("ns", "x", 1_000).await;
         assert!(matches!(claim, Err(Error::NotHere(_))), "{claim:?}");
         // Once a's lease ends, the restart takes it over.
-        let claim = a_own_.acquire_or_route("ns", "x", 11_000).await;
-        assert_eq!(claim.unwrap(), owned(2));
+        let claim = a_lead_.acquire_or_route("ns", "x", 11_000).await;
+        assert_eq!(claim.unwrap(), led(2));
     });
 }
 
@@ -116,21 +117,18 @@ fn a_rewritten_node_record_fences_its_instance() {
 }
 
 #[test]
-fn a_claim_owns_an_unowned_object_and_routes_to_a_live_owner() {
+fn a_claim_leads_a_leaderless_object_and_routes_to_a_live_leader() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
-        open_x(&a_own).await;
+        open_x(&a_lead).await;
         // Asking again keeps it, at the same epoch.
+        assert_eq!(a_lead.acquire_or_route("ns", "x", 1).await.unwrap(), led(1));
         assert_eq!(
-            a_own.acquire_or_route("ns", "x", 1).await.unwrap(),
-            owned(1)
-        );
-        assert_eq!(
-            b_own.acquire_or_route("ns", "x", 1).await.unwrap(),
+            b_lead.acquire_or_route("ns", "x", 1).await.unwrap(),
             Claim::Route {
                 node: "a".into(),
                 address: "a:1".into(),
@@ -141,23 +139,23 @@ fn a_claim_owns_an_unowned_object_and_routes_to_a_live_owner() {
 }
 
 #[test]
-fn a_stale_listing_keeps_a_route_to_a_live_owner() {
+fn a_stale_listing_keeps_a_route_to_a_live_leader() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
-        open_x(&a_own).await;
-        let route = b_own.acquire_or_route("ns", "x", 1).await;
+        open_x(&a_lead).await;
+        let route = b_lead.acquire_or_route("ns", "x", 1).await;
         assert!(matches!(route.unwrap(), Claim::Route { .. }));
         // a renews, but b lists nothing more: what b knows of a expires.
         a.renew(8_000).await.unwrap();
         // With the record gone a reread would claim x, so a route shows
         // that only a's own record was read.
-        store.delete("cluster/do/ns/x/own.json").await.unwrap();
+        store.delete("cluster/do/ns/x/leader.json").await.unwrap();
         assert_eq!(
-            b_own.acquire_or_route("ns", "x", 12_000).await.unwrap(),
+            b_lead.acquire_or_route("ns", "x", 12_000).await.unwrap(),
             Claim::Route {
                 node: "a".into(),
                 address: "a:1".into(),
@@ -171,32 +169,29 @@ fn a_stale_listing_keeps_a_route_to_a_live_owner() {
 fn a_forgotten_route_is_read_again_from_its_node_record() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
-        open_x(&a_own).await;
+        open_x(&a_lead).await;
         let route_to_a = Claim::Route {
             node: "a".into(),
             address: "a:1".into(),
             stale: false,
         };
         assert_eq!(
-            b_own.acquire_or_route("ns", "x", 1).await.unwrap(),
+            b_lead.acquire_or_route("ns", "x", 1).await.unwrap(),
             route_to_a
         );
         // a drains and leaves. b's listing still shows it, and so does its
         // route, until a answers that it does not serve x.
         a.deregister().await.unwrap();
         assert_eq!(
-            b_own.acquire_or_route("ns", "x", 2).await.unwrap(),
+            b_lead.acquire_or_route("ns", "x", 2).await.unwrap(),
             route_to_a
         );
-        b_own.forget_route("ns", "x", "a");
-        assert_eq!(
-            b_own.acquire_or_route("ns", "x", 3).await.unwrap(),
-            owned(2)
-        );
+        b_lead.forget_route("ns", "x", "a");
+        assert_eq!(b_lead.acquire_or_route("ns", "x", 3).await.unwrap(), led(2));
     });
 }
 
@@ -204,42 +199,39 @@ fn a_forgotten_route_is_read_again_from_its_node_record() {
 fn a_route_refreshed_after_its_node_refused_is_not_used() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
-        open_x(&a_own).await;
-        let route = b_own.acquire_or_route("ns", "x", 1).await;
+        open_x(&a_lead).await;
+        let route = b_lead.acquire_or_route("ns", "x", 1).await;
         assert!(matches!(route.unwrap(), Claim::Route { .. }));
         a.deregister().await.unwrap();
-        b_own.forget_route("ns", "x", "a");
-        // A refresh that read the owner record before a answered puts the
+        b_lead.forget_route("ns", "x", "a");
+        // A refresh that read the leader record before a answered puts the
         // route back, from the stale listing.
-        b_own.refresh_route("ns", "x", 2).await.unwrap();
-        assert_eq!(
-            b_own.acquire_or_route("ns", "x", 3).await.unwrap(),
-            owned(2)
-        );
+        b_lead.refresh_route("ns", "x", 2).await.unwrap();
+        assert_eq!(b_lead.acquire_or_route("ns", "x", 3).await.unwrap(), led(2));
     });
 }
 
 #[test]
-fn a_dead_owners_object_is_taken_over_at_the_next_epoch() {
+fn a_dead_leaders_object_is_taken_over_at_the_next_epoch() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
-        open_x(&a_own).await;
+        open_x(&a_lead).await;
         // a stops renewing; b renews past a's expiry and takes x over.
         b.renew(9_000).await.unwrap();
         assert_eq!(
-            b_own.acquire_or_route("ns", "x", 11_000).await.unwrap(),
-            owned(2)
+            b_lead.acquire_or_route("ns", "x", 11_000).await.unwrap(),
+            led(2)
         );
         assert_eq!(
-            a_own.acquire_or_route("ns", "x", 11_000).await.unwrap(),
+            a_lead.acquire_or_route("ns", "x", 11_000).await.unwrap(),
             Claim::Route {
                 node: "b".into(),
                 address: "b:1".into(),
@@ -250,30 +242,30 @@ fn a_dead_owners_object_is_taken_over_at_the_next_epoch() {
 }
 
 #[test]
-fn an_owner_advances_only_its_open_epoch() {
+fn a_leader_advances_only_its_open_epoch() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
+        let (a, a_lead) = node(&store, "a");
         a.renew(0).await.unwrap();
-        open_x(&a_own).await;
+        open_x(&a_lead).await;
         // The next epoch recovers the one it left, and does not advance
         // until it opens.
-        let next = a_own.advance("ns", "x", 1).await.unwrap().unwrap();
+        let next = a_lead.advance("ns", "x", 1).await.unwrap().unwrap();
         assert_eq!((next.epoch, next.recover), (2, Some(1)));
-        assert!(a_own.advance("ns", "x", 2).await.unwrap().is_none());
-        assert!(a_own.open("ns", "x", 2).await.unwrap());
+        assert!(a_lead.advance("ns", "x", 2).await.unwrap().is_none());
+        assert!(a_lead.open("ns", "x", 2).await.unwrap());
         // A record changed since is not advanced over.
         vacate(&store).await;
-        assert!(a_own.advance("ns", "x", 2).await.unwrap().is_none());
+        assert!(a_lead.advance("ns", "x", 2).await.unwrap().is_none());
     });
 }
 
-/// Clear the owner of `x`, as another writer might, under a cached read.
+/// Clear the leader of `x`, as another writer might, under a cached read.
 async fn vacate(store: &Bucket) {
     let bucket = store.at("cluster");
-    let key = owner_key("ns", "x");
+    let key = leader_key("ns", "x");
     let (body, _) = bucket.get(&key).await.unwrap().unwrap();
-    let mut record: OwnerRecord = serde_json::from_slice(&body).unwrap();
+    let mut record: LeaderRecord = serde_json::from_slice(&body).unwrap();
     record.node = String::new();
     bucket
         .put(&key, serde_json::to_vec(&record).unwrap(), &[])
@@ -292,16 +284,16 @@ fn concurrent_claims_open_exactly_one_epoch() {
         let claims = futures::future::join_all(
             nodes
                 .iter()
-                .map(|(_, own)| own.acquire_or_route("ns", "x", 0)),
+                .map(|(_, lead)| lead.acquire_or_route("ns", "x", 0)),
         )
         .await;
         // A new object's claims all succeed; the conditional write that
         // opens the epoch has exactly one winner.
-        assert!(claims.iter().all(|c| matches!(c, Ok(Claim::Owned(_)))));
+        assert!(claims.iter().all(|c| matches!(c, Ok(Claim::Led(_)))));
         let opens =
-            futures::future::join_all(nodes.iter().map(|(_, own)| own.open("ns", "x", 1))).await;
-        let owners = opens.iter().filter(|o| matches!(o, Ok(true))).count();
-        assert_eq!(owners, 1);
+            futures::future::join_all(nodes.iter().map(|(_, lead)| lead.open("ns", "x", 1))).await;
+        let leaders = opens.iter().filter(|o| matches!(o, Ok(true))).count();
+        assert_eq!(leaders, 1);
     });
 }
 
@@ -309,32 +301,32 @@ fn concurrent_claims_open_exactly_one_epoch() {
 fn a_takeover_recovers_the_last_epoch_that_opened() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
-        let (c, c_own) = node(&store, "c");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
+        let (c, c_lead) = node(&store, "c");
         for r in [&a, &b, &c] {
             r.renew(0).await.unwrap();
         }
-        let Claim::Owned(first) = a_own.acquire_or_route("ns", "x", 0).await.unwrap() else {
-            panic!("a should own x")
+        let Claim::Led(first) = a_lead.acquire_or_route("ns", "x", 0).await.unwrap() else {
+            panic!("a should lead x")
         };
         assert_eq!(first.recover, Some(0));
-        assert!(a_own.open("ns", "x", 1).await.unwrap());
+        assert!(a_lead.open("ns", "x", 1).await.unwrap());
         // Only the claimant, at its epoch, opens.
-        assert!(!b_own.open("ns", "x", 1).await.unwrap());
+        assert!(!b_lead.open("ns", "x", 1).await.unwrap());
 
         // a's lease runs out; b claims epoch 2 and dies before opening.
         b.renew(9_000).await.unwrap();
         c.renew(9_000).await.unwrap();
-        let Claim::Owned(second) = b_own.acquire_or_route("ns", "x", 11_000).await.unwrap() else {
-            panic!("b should own x")
+        let Claim::Led(second) = b_lead.acquire_or_route("ns", "x", 11_000).await.unwrap() else {
+            panic!("b should lead x")
         };
         assert_eq!(second.recover, Some(1));
 
         // c takes over from b's unopened epoch: it still recovers epoch 1.
         c.renew(20_000).await.unwrap();
-        let Claim::Owned(third) = c_own.acquire_or_route("ns", "x", 21_000).await.unwrap() else {
-            panic!("c should own x")
+        let Claim::Led(third) = c_lead.acquire_or_route("ns", "x", 21_000).await.unwrap() else {
+            panic!("c should lead x")
         };
         assert_eq!(third.epoch, 3);
         assert_eq!(third.recover, Some(1));
@@ -342,92 +334,368 @@ fn a_takeover_recovers_the_last_epoch_that_opened() {
 }
 
 #[test]
-fn a_listed_owners_route_is_used_and_refreshed_in_the_background() {
+fn a_listed_leaders_route_is_used_and_refreshed_in_the_background() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
         b.peers(0).await.unwrap();
-        open_x(&a_own).await;
+        open_x(&a_lead).await;
         let to_a = |stale| Claim::Route {
             node: "a".into(),
             address: "a:1".into(),
             stale,
         };
-        let route = async |now| b_own.acquire_or_route("ns", "x", now).await.unwrap();
+        let route = async |now| b_lead.acquire_or_route("ns", "x", now).await.unwrap();
         assert_eq!(route(1_000).await, to_a(false));
-        // x loses its owner; b still routes to a until it refreshes.
+        // x loses its leader; b still routes to a until it refreshes.
         vacate(&store).await;
         assert_eq!(route(5_000).await, to_a(false));
         // The first use past the interval is stale, and only the first.
         assert_eq!(route(6_000).await, to_a(true));
         assert_eq!(route(6_001).await, to_a(false));
-        // The refresh finds no owner, so b claims x.
-        b_own.refresh_route("ns", "x", 6_002).await.unwrap();
-        assert_eq!(route(6_003).await, owned(2));
+        // The refresh finds no leader, so b claims x.
+        b_lead.refresh_route("ns", "x", 6_002).await.unwrap();
+        assert_eq!(route(6_003).await, led(2));
     });
 }
 
 #[test]
-fn a_route_ends_with_its_owners_listed_lease() {
+fn a_route_ends_with_its_leaders_listed_lease() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
         b.peers(0).await.unwrap();
-        open_x(&a_own).await;
-        b_own.acquire_or_route("ns", "x", 1).await.unwrap();
+        open_x(&a_lead).await;
+        b_lead.acquire_or_route("ns", "x", 1).await.unwrap();
         // a dies; b's route goes when a's listed lease ends.
         b.renew(9_000).await.unwrap();
         assert_eq!(
-            b_own.acquire_or_route("ns", "x", 11_000).await.unwrap(),
-            owned(2)
+            b_lead.acquire_or_route("ns", "x", 11_000).await.unwrap(),
+            led(2)
+        );
+        // Taking over drops b's cached route to a, so even if a's lease is
+        // renewed and listed again, b still resolves x to itself.
+        a.renew(11_000).await.unwrap();
+        b.peers(11_000).await.unwrap();
+        assert_eq!(
+            b_lead.acquire_or_route("ns", "x", 11_001).await.unwrap(),
+            led(2)
         );
     });
 }
 
+/// A bucket that returns an error while `fail` is set (`Error::Refused`
+/// 500 when `refused`, else `Error::Http`).
+struct Down {
+    inner: Memory,
+    fail: Rc<Cell<bool>>,
+    refused: bool,
+}
+
+impl Down {
+    fn up(&self) -> crate::Result<()> {
+        if self.fail.get() {
+            if self.refused {
+                return Err(Error::Refused {
+                    what: "LIST nodes/".into(),
+                    status: 500,
+                    code: "InternalError".into(),
+                });
+            }
+            return Err(Error::Http("the bucket is out of reach".into()));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl Store for Down {
+    async fn get(&self, key: &str, to: Option<&Path>) -> crate::Result<Option<(Vec<u8>, Version)>> {
+        self.up()?;
+        self.inner.get(key, to).await
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: Payload,
+        guard: Option<Guard>,
+        metadata: &[(&str, String)],
+    ) -> crate::Result<Option<Version>> {
+        self.up()?;
+        self.inner.put(key, body, guard, metadata).await
+    }
+
+    async fn list(&self, prefix: &str) -> crate::Result<Vec<Entry>> {
+        self.up()?;
+        self.inner.list(prefix).await
+    }
+
+    async fn delete(&self, key: &str) -> crate::Result<()> {
+        self.up()?;
+        self.inner.delete(key).await
+    }
+}
+
+/// While no listing answers (transport error or HTTP 500 `Error::Refused`),
+/// a leader's lease lapsing is no reason to read its record, which would
+/// fail too: its route stands. Once one answers, the route ends with the
+/// lease.
 #[test]
-fn a_draining_owner_releases_its_object_to_the_next_claim() {
+fn a_route_stands_while_the_bucket_is_out_of_reach() {
+    for refused in [false, true] {
+        block_on(async {
+            let down = Rc::new(Cell::new(false));
+            let store = Bucket::new(
+                Down {
+                    inner: Memory::default(),
+                    fail: Rc::clone(&down),
+                    refused,
+                },
+                "",
+            );
+            let (a, a_lead) = node(&store, "a");
+            let (b, b_lead) = node(&store, "b");
+            a.renew(0).await.unwrap();
+            b.renew(0).await.unwrap();
+            b.peers(0).await.unwrap();
+            open_x(&a_lead).await;
+            let at_a = |c: Claim| matches!(c, Claim::Route { node, .. } if node == "a");
+            assert!(at_a(b_lead.acquire_or_route("ns", "x", 1).await.unwrap()));
+            down.set(true);
+            assert!(b.peers(1).await.is_err());
+            assert!(at_a(
+                b_lead.acquire_or_route("ns", "x", 2 * TTL).await.unwrap()
+            ));
+            down.set(false);
+            b.peers(2 * TTL).await.unwrap();
+            assert_eq!(
+                b_lead.acquire_or_route("ns", "x", 2 * TTL).await.unwrap(),
+                led(2)
+            );
+        });
+    }
+}
+
+/// A normal in-flight listing does not stall routes: if the bucket is up
+/// and a leader's listed lease lapsed, a request reads the leader's record
+/// and takes over rather than dialing the dead node.
+#[test]
+fn a_dead_leader_is_taken_over_while_a_listing_is_in_flight() {
+    struct HoldList {
+        inner: Memory,
+        hold: Rc<Cell<bool>>,
+        gate: Rc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl Store for HoldList {
+        async fn get(
+            &self,
+            key: &str,
+            to: Option<&Path>,
+        ) -> crate::Result<Option<(Vec<u8>, Version)>> {
+            self.inner.get(key, to).await
+        }
+
+        async fn put(
+            &self,
+            key: &str,
+            body: Payload,
+            guard: Option<Guard>,
+            metadata: &[(&str, String)],
+        ) -> crate::Result<Option<Version>> {
+            self.inner.put(key, body, guard, metadata).await
+        }
+
+        async fn list(&self, prefix: &str) -> crate::Result<Vec<Entry>> {
+            if self.hold.get() {
+                self.gate.notified().await;
+            }
+            self.inner.list(prefix).await
+        }
+
+        async fn delete(&self, key: &str) -> crate::Result<()> {
+            self.inner.delete(key).await
+        }
+    }
+
     block_on(async {
-        let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let hold = Rc::new(Cell::new(false));
+        let gate = Rc::new(tokio::sync::Notify::new());
+        let store = Bucket::new(
+            HoldList {
+                inner: Memory::default(),
+                hold: Rc::clone(&hold),
+                gate: Rc::clone(&gate),
+            },
+            "",
+        );
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
-        open_x(&a_own).await;
-        a_own.may_claim.set(false);
+        b.peers(0).await.unwrap();
+        open_x(&a_lead).await;
+        let at_a = |c: Claim| matches!(c, Claim::Route { node, .. } if node == "a");
+        assert!(at_a(b_lead.acquire_or_route("ns", "x", 1).await.unwrap()));
+
+        // Start a listing and pause it mid-flight while the bucket is up.
+        hold.set(true);
+        let listing = b.peers(2 * TTL);
+        futures::pin_mut!(listing);
+        assert!(futures::poll!(&mut listing).is_pending());
+        assert!(!b.stalled());
+
+        // a's lease expired while the listing is in flight: b must still
+        // check a's record and take over immediately.
+        assert_eq!(
+            b_lead.acquire_or_route("ns", "x", 2 * TTL).await.unwrap(),
+            led(2)
+        );
+        hold.set(false);
+        gate.notify_waiters();
+        listing.await.unwrap();
+    });
+}
+
+/// One unparseable node record fails `peers` with a codec error, not a
+/// bucket outage: it neither stalls routes nor leaves an earlier outage
+/// marked stalled once the bucket answers again.
+#[test]
+fn a_corrupt_node_record_does_not_stall_routes() {
+    block_on(async {
+        let down = Rc::new(Cell::new(false));
+        let store = Bucket::new(
+            Down {
+                inner: Memory::default(),
+                fail: Rc::clone(&down),
+                refused: false,
+            },
+            "",
+        );
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
+        a.renew(0).await.unwrap();
+        b.renew(0).await.unwrap();
+        b.peers(0).await.unwrap();
+        open_x(&a_lead).await;
+        let at_a = |c: Claim| matches!(c, Claim::Route { node, .. } if node == "a");
+        assert!(at_a(b_lead.acquire_or_route("ns", "x", 1).await.unwrap()));
+
+        // An outage stalls routes; once the bucket answers again, even with
+        // a corrupt node record, the outage is over and routes expire.
+        down.set(true);
+        assert!(b.peers(1).await.is_err());
+        assert!(b.stalled());
+        down.set(false);
+        store
+            .at("cluster")
+            .put("nodes/corrupt.json", b"not json".to_vec(), &[])
+            .await
+            .unwrap();
+        assert!(matches!(b.peers(2).await, Err(Error::Codec(_))));
+        assert!(!b.stalled());
+        assert_eq!(
+            b_lead.acquire_or_route("ns", "x", 2 * TTL).await.unwrap(),
+            led(2)
+        );
+    });
+}
+
+/// Overlapping listings order `stalled` by start sequence: a stale failure
+/// after a newer success does not stall routes, a newer failure stays
+/// stalled when a stale listing succeeds, and a timeout stalls until a
+/// later listing succeeds.
+#[test]
+fn overlapping_listings_order_stalled_by_start() {
+    block_on(async {
+        let down = Rc::new(Cell::new(false));
+        let store = Bucket::new(
+            Down {
+                inner: Memory::default(),
+                fail: Rc::clone(&down),
+                refused: false,
+            },
+            "",
+        );
+        let (b, _) = node(&store, "b");
+        b.renew(0).await.unwrap();
+
+        // Older seq fails after a newer seq succeeded -> not stalled.
+        let older = b.start_list();
+        let newer = b.start_list();
+        b.peers_seq(1, newer).await.unwrap();
+        down.set(true);
+        assert!(b.peers_seq(1, older).await.is_err());
+        assert!(!b.stalled());
+
+        // Newer seq fails, then older seq succeeds -> still stalled.
+        let older = b.start_list();
+        let newer = b.start_list();
+        assert!(b.peers_seq(2, newer).await.is_err());
+        assert!(b.stalled());
+        down.set(false);
+        b.peers_seq(2, older).await.unwrap();
+        assert!(b.stalled());
+
+        // A later listing succeeding clears stalled.
+        b.peers(3).await.unwrap();
+        assert!(!b.stalled());
+
+        // A timeout sets stalled until a later listing succeeds.
+        let seq = b.start_list();
+        b.list_timed_out(seq);
+        assert!(b.stalled());
+        b.peers(4).await.unwrap();
+        assert!(!b.stalled());
+    });
+}
+
+#[test]
+fn a_draining_leader_releases_its_object_to_the_next_claim() {
+    block_on(async {
+        let store = Bucket::memory("");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
+        a.renew(0).await.unwrap();
+        b.renew(0).await.unwrap();
+        open_x(&a_lead).await;
+        a_lead.may_claim.set(false);
         // Its own object is to be handed off, not served.
         assert_eq!(
-            a_own.acquire_or_route("ns", "x", 1).await.unwrap(),
+            a_lead.acquire_or_route("ns", "x", 1).await.unwrap(),
             Claim::Releasing(1)
         );
         // Only the epoch a holds is released.
-        assert!(!a_own.release("ns", "x", 2).await.unwrap());
-        assert!(a_own.release("ns", "x", 1).await.unwrap());
-        assert!(!a_own.release("ns", "x", 1).await.unwrap());
+        assert!(!a_lead.release("ns", "x", 2).await.unwrap());
+        assert!(a_lead.release("ns", "x", 1).await.unwrap());
+        assert!(!a_lead.release("ns", "x", 1).await.unwrap());
         // While a's lease still holds, b claims the next epoch, which
         // recovers a's.
-        let Claim::Owned(next) = b_own.acquire_or_route("ns", "x", 2).await.unwrap() else {
-            panic!("b should own x")
+        let Claim::Led(next) = b_lead.acquire_or_route("ns", "x", 2).await.unwrap() else {
+            panic!("b should lead x")
         };
         assert_eq!((next.epoch, next.recover), (2, Some(1)));
     });
 }
 
 #[test]
-fn a_draining_node_sends_an_object_nobody_owns_to_a_peer() {
+fn a_draining_node_sends_an_object_nobody_leads_to_a_peer() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
+        let (a, a_lead) = node(&store, "a");
         a.renew(0).await.unwrap();
         a.peers(0).await.unwrap();
-        a_own.may_claim.set(false);
+        a_lead.may_claim.set(false);
         // With no peer to claim it, nothing can serve it.
-        let claim = a_own.acquire_or_route("ns", "x0", 1).await;
+        let claim = a_lead.acquire_or_route("ns", "x0", 1).await;
         assert!(matches!(claim, Err(Error::NotHere(_))), "{claim:?}");
 
         let peers: Vec<_> = ["b", "c"].iter().map(|n| node(&store, n)).collect();
@@ -438,10 +706,10 @@ fn a_draining_node_sends_an_object_nobody_owns_to_a_peer() {
         let mut routes = Vec::new();
         for i in 0..16 {
             let actor = format!("x{i}");
-            let claim = a_own.acquire_or_route("ns", &actor, 2).await.unwrap();
+            let claim = a_lead.acquire_or_route("ns", &actor, 2).await.unwrap();
             // The same peer every time.
             assert_eq!(
-                a_own.acquire_or_route("ns", &actor, 2).await.unwrap(),
+                a_lead.acquire_or_route("ns", &actor, 2).await.unwrap(),
                 claim
             );
             routes.push(claim);
@@ -459,8 +727,8 @@ fn a_draining_node_sends_an_object_nobody_owns_to_a_peer() {
         let Claim::Route { node: peer, .. } = &routes[0] else {
             panic!("x0 should route to a peer")
         };
-        let (_, own) = &peers[usize::from(peer == "c")];
-        assert_eq!(own.acquire_or_route("ns", "x0", 3).await.unwrap(), owned(1));
+        let (_, lead) = &peers[usize::from(peer == "c")];
+        assert_eq!(lead.acquire_or_route("ns", "x0", 3).await.unwrap(), led(1));
     });
 }
 
@@ -476,7 +744,7 @@ fn route_to(node: &str) -> Claim {
 fn a_draining_node_routes_past_draining_and_refusing_peers() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
+        let (a, a_lead) = node(&store, "a");
         let (b, _) = node(&store, "b");
         let (c, _) = node(&store, "c");
         for registry in [&a, &b, &c] {
@@ -485,15 +753,15 @@ fn a_draining_node_routes_past_draining_and_refusing_peers() {
         c.start_draining();
         c.renew(0).await.unwrap();
         a.peers(1).await.unwrap();
-        a_own.may_claim.set(false);
+        a_lead.may_claim.set(false);
         // c drains too: every object goes to b.
         for i in 0..8 {
-            let claim = a_own.acquire_or_route("ns", &format!("x{i}"), 2).await;
+            let claim = a_lead.acquire_or_route("ns", &format!("x{i}"), 2).await;
             assert_eq!(claim.unwrap(), route_to("b"));
         }
         // b refused x0; with no other peer, it is asked again.
-        a_own.forget_route("ns", "x0", "b");
-        let claim = a_own.acquire_or_route("ns", "x0", 3).await;
+        a_lead.forget_route("ns", "x0", "b");
+        let claim = a_lead.acquire_or_route("ns", "x0", 3).await;
         assert_eq!(claim.unwrap(), route_to("b"));
     });
 }
@@ -502,31 +770,28 @@ fn a_draining_node_routes_past_draining_and_refusing_peers() {
 fn a_draining_node_sends_what_it_cannot_release_to_a_peer() {
     block_on(async {
         let store = Bucket::memory("");
-        let (a, a_own) = node(&store, "a");
+        let (a, a_lead) = node(&store, "a");
         let (b, _) = node(&store, "b");
         a.renew(0).await.unwrap();
         b.renew(0).await.unwrap();
         a.peers(0).await.unwrap();
-        open_x(&a_own).await;
-        assert_eq!(
-            a_own.acquire_or_route("ns", "y", 0).await.unwrap(),
-            owned(1)
-        );
-        assert!(a_own.open("ns", "y", 1).await.unwrap());
-        a_own.may_claim.set(false);
+        open_x(&a_lead).await;
+        assert_eq!(a_lead.acquire_or_route("ns", "y", 0).await.unwrap(), led(1));
+        assert!(a_lead.open("ns", "y", 1).await.unwrap());
+        a_lead.may_claim.set(false);
         for actor in ["x", "y"] {
-            let claim = a_own.acquire_or_route("ns", actor, 1).await;
+            let claim = a_lead.acquire_or_route("ns", actor, 1).await;
             assert_eq!(claim.unwrap(), Claim::Releasing(1));
         }
         // One it failed to release, and all once it left, go to a peer.
-        a_own.abandon("ns", "x");
+        a_lead.abandon("ns", "x");
         assert_eq!(
-            a_own.acquire_or_route("ns", "x", 2).await.unwrap(),
+            a_lead.acquire_or_route("ns", "x", 2).await.unwrap(),
             route_to("b")
         );
         a.deregister().await.unwrap();
         assert_eq!(
-            a_own.acquire_or_route("ns", "y", 2).await.unwrap(),
+            a_lead.acquire_or_route("ns", "y", 2).await.unwrap(),
             route_to("b")
         );
     });
@@ -546,61 +811,61 @@ fn faulty() -> (Bucket, Faults) {
     (Bucket::new(store, ""), faults)
 }
 
-/// The key of object `name`'s owner record in the store, as `node` lays it
+/// The key of object `name`'s leader record in the store, as `node` lays it
 /// out.
 fn key_of(name: &str) -> String {
-    format!("cluster/{}", owner_key("ns", name))
+    format!("cluster/{}", leader_key("ns", name))
 }
 
-fn record(node: &str, epoch: u64, from: u64) -> OwnerRecord {
-    OwnerRecord {
+fn record(node: &str, epoch: u64, from: u64) -> LeaderRecord {
+    LeaderRecord {
         node: node.into(),
         epoch,
         from,
     }
 }
 
-async fn record_of(store: &Bucket, name: &str) -> OwnerRecord {
+async fn record_of(store: &Bucket, name: &str) -> LeaderRecord {
     let (body, _) = store.get(&key_of(name)).await.unwrap().unwrap();
     serde_json::from_slice(&body).unwrap()
 }
 
-/// A write of the owner record whose outcome is unknown: landed, it is
+/// A write of the leader record whose outcome is unknown: landed, it is
 /// this node's, and another writer's is not.
 #[test]
 fn a_claim_of_unknown_outcome_is_settled_by_reading_the_record() {
     block_on(async {
         let (store, (unknown, interloper)) = faulty();
-        let (a, a_own) = node(&store, "a");
-        let (b, b_own) = node(&store, "b");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
         let (c, _) = node(&store, "c");
         a.renew(0).await.unwrap();
         for name in ["x", "y"] {
             assert_eq!(
-                a_own.acquire_or_route("ns", name, 0).await.unwrap(),
-                owned(1)
+                a_lead.acquire_or_route("ns", name, 0).await.unwrap(),
+                led(1)
             );
-            assert!(a_own.open("ns", name, 1).await.unwrap());
+            assert!(a_lead.open("ns", name, 1).await.unwrap());
         }
         // a's lease ran out at 10s.
         b.renew(11_000).await.unwrap();
         c.renew(11_000).await.unwrap();
 
         unknown.borrow_mut().push(key_of("x"));
-        let claim = b_own.acquire_or_route("ns", "x", 11_000).await;
-        assert_eq!(claim.unwrap(), owned(2));
+        let claim = b_lead.acquire_or_route("ns", "x", 11_000).await;
+        assert_eq!(claim.unwrap(), led(2));
         assert!(unknown.borrow().is_empty());
         // Settled as written: the claim keeps the version read back, which
         // the open guards on.
-        assert!(b_own.claimed.borrow().contains_key(&owner_key("ns", "x")));
-        assert!(b_own.open("ns", "x", 2).await.unwrap());
+        assert!(b_lead.claimed.borrow().contains_key(&leader_key("ns", "x")));
+        assert!(b_lead.open("ns", "x", 2).await.unwrap());
         assert_eq!(record_of(&store, "x").await, record("b", 2, 2));
 
         // c's claim lands first.
         let theirs = serde_json::to_vec(&record("c", 2, 1)).unwrap();
         interloper.borrow_mut().push((key_of("y"), theirs));
         unknown.borrow_mut().push(key_of("y"));
-        let claim = b_own.acquire_or_route("ns", "y", 11_000).await;
+        let claim = b_lead.acquire_or_route("ns", "y", 11_000).await;
         assert_eq!(claim.unwrap(), route_to("c"));
         assert!(unknown.borrow().is_empty());
         assert_eq!(record_of(&store, "y").await, record("c", 2, 1));
@@ -611,25 +876,19 @@ fn a_claim_of_unknown_outcome_is_settled_by_reading_the_record() {
 fn an_open_of_unknown_outcome_is_settled_by_reading_the_record() {
     block_on(async {
         let (store, (unknown, interloper)) = faulty();
-        let (a, a_own) = node(&store, "a");
+        let (a, a_lead) = node(&store, "a");
         a.renew(0).await.unwrap();
-        assert_eq!(
-            a_own.acquire_or_route("ns", "x", 0).await.unwrap(),
-            owned(1)
-        );
+        assert_eq!(a_lead.acquire_or_route("ns", "x", 0).await.unwrap(), led(1));
         unknown.borrow_mut().push(key_of("x"));
-        assert!(a_own.open("ns", "x", 1).await.unwrap());
+        assert!(a_lead.open("ns", "x", 1).await.unwrap());
         assert_eq!(record_of(&store, "x").await, record("a", 1, 1));
 
         // b opened the new object first.
-        assert_eq!(
-            a_own.acquire_or_route("ns", "y", 0).await.unwrap(),
-            owned(1)
-        );
+        assert_eq!(a_lead.acquire_or_route("ns", "y", 0).await.unwrap(), led(1));
         let theirs = serde_json::to_vec(&record("b", 1, 1)).unwrap();
         interloper.borrow_mut().push((key_of("y"), theirs));
         unknown.borrow_mut().push(key_of("y"));
-        assert!(!a_own.open("ns", "y", 1).await.unwrap());
+        assert!(!a_lead.open("ns", "y", 1).await.unwrap());
         assert_eq!(record_of(&store, "y").await, record("b", 1, 1));
     });
 }
@@ -638,20 +897,20 @@ fn an_open_of_unknown_outcome_is_settled_by_reading_the_record() {
 fn an_advance_of_unknown_outcome_is_settled_by_reading_the_record() {
     block_on(async {
         let (store, (unknown, interloper)) = faulty();
-        let (a, a_own) = node(&store, "a");
+        let (a, a_lead) = node(&store, "a");
         a.renew(0).await.unwrap();
         for name in ["x", "y"] {
             assert_eq!(
-                a_own.acquire_or_route("ns", name, 0).await.unwrap(),
-                owned(1)
+                a_lead.acquire_or_route("ns", name, 0).await.unwrap(),
+                led(1)
             );
-            assert!(a_own.open("ns", name, 1).await.unwrap());
+            assert!(a_lead.open("ns", name, 1).await.unwrap());
         }
         unknown.borrow_mut().push(key_of("x"));
-        let next = a_own.advance("ns", "x", 1).await.unwrap();
+        let next = a_lead.advance("ns", "x", 1).await.unwrap();
         assert_eq!(
             next,
-            Some(Owned {
+            Some(Led {
                 epoch: 2,
                 recover: Some(1),
             })
@@ -661,7 +920,7 @@ fn an_advance_of_unknown_outcome_is_settled_by_reading_the_record() {
         let theirs = serde_json::to_vec(&record("b", 2, 1)).unwrap();
         interloper.borrow_mut().push((key_of("y"), theirs));
         unknown.borrow_mut().push(key_of("y"));
-        assert_eq!(a_own.advance("ns", "y", 1).await.unwrap(), None);
+        assert_eq!(a_lead.advance("ns", "y", 1).await.unwrap(), None);
         assert_eq!(record_of(&store, "y").await, record("b", 2, 1));
     });
 }
@@ -670,23 +929,23 @@ fn an_advance_of_unknown_outcome_is_settled_by_reading_the_record() {
 fn a_release_of_unknown_outcome_is_settled_by_reading_the_record() {
     block_on(async {
         let (store, (unknown, interloper)) = faulty();
-        let (a, a_own) = node(&store, "a");
+        let (a, a_lead) = node(&store, "a");
         a.renew(0).await.unwrap();
         for name in ["x", "y"] {
             assert_eq!(
-                a_own.acquire_or_route("ns", name, 0).await.unwrap(),
-                owned(1)
+                a_lead.acquire_or_route("ns", name, 0).await.unwrap(),
+                led(1)
             );
-            assert!(a_own.open("ns", name, 1).await.unwrap());
+            assert!(a_lead.open("ns", name, 1).await.unwrap());
         }
         unknown.borrow_mut().push(key_of("x"));
-        assert!(a_own.release("ns", "x", 1).await.unwrap());
+        assert!(a_lead.release("ns", "x", 1).await.unwrap());
         assert_eq!(record_of(&store, "x").await, record("", 1, 1));
 
         let theirs = serde_json::to_vec(&record("b", 2, 1)).unwrap();
         interloper.borrow_mut().push((key_of("y"), theirs));
         unknown.borrow_mut().push(key_of("y"));
-        assert!(!a_own.release("ns", "y", 1).await.unwrap());
+        assert!(!a_lead.release("ns", "y", 1).await.unwrap());
         assert_eq!(record_of(&store, "y").await, record("b", 2, 1));
     });
 }
@@ -757,7 +1016,7 @@ impl Store for Held {
                 hold.writes -= 1;
                 if hold.copy.is_none() {
                     let Payload::Bytes(body) = body else {
-                        panic!("an owner record from a file");
+                        panic!("a leader record from a file");
                     };
                     hold.copy = Some((body.to_vec(), guard.clone()));
                 }
@@ -784,7 +1043,7 @@ fn bytes(body: &[u8]) -> Payload {
     Payload::Bytes(bytes::Bytes::copy_from_slice(body))
 }
 
-/// A store that holds owner record `x`'s guarded writes, and a handle on
+/// A store that holds leader record `x`'s guarded writes, and a handle on
 /// how.
 fn held() -> (Bucket, Rc<RefCell<Hold>>) {
     let hold = Rc::new(RefCell::new(Hold::default()));
@@ -797,12 +1056,12 @@ fn held() -> (Bucket, Rc<RefCell<Hold>>) {
 }
 
 /// `node`, waiting little to write again (`Registry::pause_when_contended`).
-fn hasty_node(store: &Bucket, name: &str) -> (Rc<Registry>, Ownership) {
+fn hasty_node(store: &Bucket, name: &str) -> (Rc<Registry>, Leadership) {
     let bucket = store.at("cluster");
     let registry = Registry::new(bucket.clone(), name, &format!("{name}:1"), TTL)
         .contended_pause(Duration::from_millis(1));
     let registry = Rc::new(registry);
-    (registry.clone(), Ownership::new(bucket, registry))
+    (registry.clone(), Leadership::new(bucket, registry))
 }
 
 fn tokio_block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -821,7 +1080,7 @@ fn tokio_block_on<F: std::future::Future>(future: F) -> F::Output {
 fn a_claim_held_past_its_settling_writes_reads_the_record_again() {
     let theirs = serde_json::to_vec(&record("c", 2, 1)).unwrap();
     let ours = || {
-        Claim::Owned(Owned {
+        Claim::Led(Led {
             epoch: 2,
             recover: Some(1),
         })
@@ -846,11 +1105,11 @@ fn a_claim_held_past_its_settling_writes_reads_the_record_again() {
     for (writes, fails, reads, taken, claim, holds) in cases {
         tokio_block_on(async {
             let (store, hold) = held();
-            let (a, a_own) = hasty_node(&store, "a");
-            let (b, b_own) = hasty_node(&store, "b");
+            let (a, a_lead) = hasty_node(&store, "a");
+            let (b, b_lead) = hasty_node(&store, "b");
             let (c, _) = hasty_node(&store, "c");
             a.renew(0).await.unwrap();
-            open_x(&a_own).await;
+            open_x(&a_lead).await;
             // a's lease ran out at 10s.
             b.renew(11_000).await.unwrap();
             c.renew(11_000).await.unwrap();
@@ -862,7 +1121,7 @@ fn a_claim_held_past_its_settling_writes_reads_the_record_again() {
                 taken,
                 copy: None,
             };
-            let claimed = b_own.acquire_or_route("ns", "x", 11_000).await;
+            let claimed = b_lead.acquire_or_route("ns", "x", 11_000).await;
             assert_eq!(claimed.unwrap(), claim, "{case}");
             assert_eq!(record_of(&store, "x").await, holds, "{case}");
         });
@@ -875,7 +1134,7 @@ fn a_claim_held_past_its_settling_writes_reads_the_record_again() {
 fn a_record_write_held_past_its_settling_writes_answers_as_refused() {
     tokio_block_on(async {
         let (store, hold) = held();
-        let (a, a_own) = hasty_node(&store, "a");
+        let (a, a_lead) = hasty_node(&store, "a");
         a.renew(0).await.unwrap();
         let arm = || {
             *hold.borrow_mut() = Hold {
@@ -884,29 +1143,29 @@ fn a_record_write_held_past_its_settling_writes_answers_as_refused() {
                 ..Hold::default()
             };
         };
-        let claim = a_own.acquire_or_route("ns", "x", 0).await;
-        assert_eq!(claim.unwrap(), owned(1));
+        let claim = a_lead.acquire_or_route("ns", "x", 0).await;
+        assert_eq!(claim.unwrap(), led(1));
         arm();
-        assert!(!a_own.open("ns", "x", 1).await.unwrap());
-        let claim = a_own.acquire_or_route("ns", "x", 0).await.unwrap();
-        let opened = Owned {
+        assert!(!a_lead.open("ns", "x", 1).await.unwrap());
+        let claim = a_lead.acquire_or_route("ns", "x", 0).await.unwrap();
+        let opened = Led {
             epoch: 1,
             recover: None,
         };
-        assert_eq!(claim, Claim::Owned(opened));
+        assert_eq!(claim, Claim::Led(opened));
 
         arm();
-        assert_eq!(a_own.advance("ns", "x", 1).await.unwrap(), None);
-        let claim = a_own.acquire_or_route("ns", "x", 0).await.unwrap();
-        let advanced = Owned {
+        assert_eq!(a_lead.advance("ns", "x", 1).await.unwrap(), None);
+        let claim = a_lead.acquire_or_route("ns", "x", 0).await.unwrap();
+        let advanced = Led {
             epoch: 2,
             recover: Some(1),
         };
-        assert_eq!(claim, Claim::Owned(advanced));
-        assert!(a_own.open("ns", "x", 2).await.unwrap());
+        assert_eq!(claim, Claim::Led(advanced));
+        assert!(a_lead.open("ns", "x", 2).await.unwrap());
 
         arm();
-        assert!(!a_own.release("ns", "x", 2).await.unwrap());
+        assert!(!a_lead.release("ns", "x", 2).await.unwrap());
         assert_eq!(record_of(&store, "x").await, record("", 2, 2));
     });
 }

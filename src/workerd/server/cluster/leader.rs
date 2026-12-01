@@ -2,16 +2,17 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! The owner's side of an object: taking it over, the commit path, and
+//! The leader's side of an object: taking it over, the commit path, and
 //! keeping its log in the bucket compact.
 //!
-//! A commit is acknowledged once the bucket holds it and own.json still
+//! A commit is acknowledged once the bucket holds it and leader.json still
 //! names the epoch after the upload. Each epoch writes its own session of
 //! the object's log, starting with a snapshot of the state it inherited; a
 //! takeover restores the last opened epoch's session.
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -24,16 +25,16 @@ use futures::stream;
 use crate::Bucket;
 use crate::Epoch;
 use crate::Error;
-use crate::Ownership;
+use crate::Leadership;
 use crate::Result;
 use crate::Sequence;
 use crate::capture::Capture;
+use crate::leadership::Led;
 use crate::log::Cursor;
 use crate::log::DB;
 use crate::log::File;
 use crate::log::Log;
 use crate::log::plan;
-use crate::ownership::Owned;
 
 /// Objects compacting at once, and deletes in flight for one compaction.
 const TIER_CONCURRENCY: usize = 64;
@@ -51,7 +52,7 @@ pub trait Layout {
     fn clear(&self) -> Result<()>;
 }
 
-/// An owned object, its capture, and how far its commits are acknowledged.
+/// An object led here, its capture, and how far its commits are acknowledged.
 struct Slot {
     object: tokio::sync::Mutex<Object>,
     /// Outside the lock: `SQLite` reports WAL writes synchronously, and may
@@ -101,7 +102,7 @@ impl Drop for Pushing<'_> {
     }
 }
 
-/// An object this node owns.
+/// An object this node leads.
 #[derive(Clone)]
 struct Object {
     ns: String,
@@ -113,7 +114,7 @@ struct Object {
     /// Where the capture was at eviction, and its databases.
     cursor: Cursor,
     databases: Vec<(String, PathBuf)>,
-    /// The files of this epoch's session. Only this owner writes it, so
+    /// The files of this epoch's session. Only this leader writes it, so
     /// compaction deletes from here rather than listing it.
     files: Vec<File>,
     /// Whether earlier sessions may remain in the bucket, which no restore
@@ -121,9 +122,9 @@ struct Object {
     prune: bool,
 }
 
-pub struct Owners {
+pub struct Leaders {
     bucket: Bucket,
-    objects: RefCell<HashMap<String, Rc<Slot>>>,
+    objects: RefCell<BTreeMap<String, Rc<Slot>>>,
     /// New objects' first epochs, opened at the claim, until their databases
     /// open.
     opened: RefCell<HashMap<String, Epoch>>,
@@ -141,13 +142,13 @@ pub struct Owners {
 
 /// An object's compaction in flight, until this is dropped.
 struct Compacting<'a> {
-    owners: &'a Owners,
+    leaders: &'a Leaders,
     key: String,
 }
 
 impl Drop for Compacting<'_> {
     fn drop(&mut self) {
-        self.owners.compacting.borrow_mut().remove(&self.key);
+        self.leaders.compacting.borrow_mut().remove(&self.key);
     }
 }
 
@@ -155,11 +156,11 @@ fn object_key(ns: &str, actor: &str) -> String {
     format!("{ns}/{actor}")
 }
 
-impl Owners {
+impl Leaders {
     pub fn new(bucket: Bucket) -> Self {
         Self {
             bucket,
-            objects: RefCell::new(HashMap::new()),
+            objects: RefCell::new(BTreeMap::new()),
             opened: RefCell::new(HashMap::new()),
             retiring: RefCell::new(HashMap::new()),
             evictions: tokio::sync::Semaphore::new(EVICT_CONCURRENCY),
@@ -177,28 +178,28 @@ impl Owners {
         Log::new(self.bucket.at(&path))
     }
 
-    /// Take the object over at `owned.epoch` and open the epoch, leaving its
+    /// Take the object over at `led.epoch` and open the epoch, leaving its
     /// databases where `layout` places them, ready for workerd to open.
     pub async fn take_over(
         &self,
-        ownership: &Ownership,
+        leadership: &Leadership,
         ns: &str,
         actor: &str,
-        owned: &Owned,
+        led: &Led,
         layout: &dyn Layout,
     ) -> Result<()> {
         let key = object_key(ns, actor);
         let path = &layout.place(DB)?;
-        if owned.recover.is_none() && !self.opened.borrow().contains_key(&key) {
+        if led.recover.is_none() && !self.opened.borrow().contains_key(&key) {
             if self.objects.borrow().contains_key(&key) {
                 return Ok(());
             }
-            // Woken where it was evicted, own.json unchanged: continue the
+            // Woken where it was evicted, leader.json unchanged: continue the
             // epoch's session over the file, with no write to the bucket. A
             // dormant entry forgotten since the claim fails this attempt;
             // the retry recovers at the next epoch.
             let dormant = self.dormant.borrow_mut().remove(&key);
-            let Some(object) = dormant.filter(|o| o.epoch == owned.epoch && path.exists()) else {
+            let Some(object) = dormant.filter(|o| o.epoch == led.epoch && path.exists()) else {
                 return Err(Error::Replica(format!("{key}: not open here, nor dormant")));
             };
             let capture = Capture::resume(object.cursor.clone(), &object.databases);
@@ -217,7 +218,7 @@ impl Owners {
         // until the epoch opens, so a concurrent claim here also finds the
         // object dormant.
         let dormant = self.dormant.borrow().get(&key).map(|o| o.epoch);
-        let recover = owned.recover.filter(|&from| from != 0);
+        let recover = led.recover.filter(|&from| from != 0);
         let local = path.exists() && recover.is_some_and(|from| dormant == Some(from));
         let mut databases = vec![(DB.to_owned(), path.clone())];
         if local {
@@ -244,7 +245,7 @@ impl Owners {
                 tracing::info!(
                     "cluster: {ns}/{actor} epoch {} recovers {recover}: bucket up to {end}, \
                      {} databases",
-                    owned.epoch,
+                    led.epoch,
                     databases.len()
                 );
             }
@@ -252,8 +253,8 @@ impl Owners {
         // The state the epoch inherits is its session's snapshot at frame
         // 0, written from the files on the blocking pool; a new object has
         // none.
-        let cache = open_cache(path, owned.epoch)?;
-        let session = owned.epoch as u32;
+        let cache = open_cache(path, led.epoch)?;
+        let session = led.epoch as u32;
         let (snapshot, lanes) = if self.opened.borrow().contains_key(&key) {
             (None, Vec::new())
         } else {
@@ -267,7 +268,7 @@ impl Owners {
         };
         let capture = Capture::resume(cursor, &databases);
         let object = self
-            .open_epoch(ownership, ns, actor, owned, cache, snapshot)
+            .open_epoch(leadership, ns, actor, led, cache, snapshot)
             .await?;
         self.dormant.borrow_mut().remove(&key);
         self.objects
@@ -277,24 +278,24 @@ impl Owners {
     }
 
     /// Open a new object's first epoch at its claim, before a request
-    /// reaches it: create own.json, open, in one conditional write. A
+    /// reaches it: create leader.json, open, in one conditional write. A
     /// claimant that loses the write answers `false` and routes to the
     /// winner. Nothing to snapshot: an epoch that committed nothing restores
     /// as an empty database.
     pub async fn open_fresh(
         &self,
-        ownership: &Ownership,
+        leadership: &Leadership,
         ns: &str,
         actor: &str,
-        owned: &Owned,
+        led: &Led,
     ) -> Result<bool> {
-        if !ownership.open(ns, actor, owned.epoch).await? {
+        if !leadership.open(ns, actor, led.epoch).await? {
             return Ok(false);
         }
-        tracing::info!("cluster: {ns}/{actor} epoch {} opens new", owned.epoch);
+        tracing::info!("cluster: {ns}/{actor} epoch {} opens new", led.epoch);
         self.opened
             .borrow_mut()
-            .insert(object_key(ns, actor), owned.epoch);
+            .insert(object_key(ns, actor), led.epoch);
         Ok(true)
     }
 
@@ -303,21 +304,21 @@ impl Owners {
     /// bucket holds before the epoch opens.
     async fn open_epoch(
         &self,
-        ownership: &Ownership,
+        leadership: &Leadership,
         ns: &str,
         actor: &str,
-        owned: &Owned,
+        led: &Led,
         cache: PathBuf,
         snapshot: Option<File>,
     ) -> Result<Object> {
         let mut object = Object {
             ns: ns.to_owned(),
             actor: actor.to_owned(),
-            epoch: owned.epoch,
+            epoch: led.epoch,
             replica: Replica {
                 client: self.client(ns, actor),
                 cache,
-                session: owned.epoch as u32,
+                session: led.epoch as u32,
             },
             tiered: 0,
             cursor: Cursor::default(),
@@ -337,13 +338,13 @@ impl Owners {
         if let Some(snapshot) = snapshot {
             object.files.push(upload(&object.replica, snapshot).await?);
         }
-        if !ownership.open(ns, actor, owned.epoch).await? {
+        if !leadership.open(ns, actor, led.epoch).await? {
             return Err(Error::Replica(format!(
                 "{ns}/{actor}: epoch {} was superseded before it opened",
-                owned.epoch
+                led.epoch
             )));
         }
-        tracing::info!("cluster: {ns}/{actor} epoch {} open", owned.epoch);
+        tracing::info!("cluster: {ns}/{actor} epoch {} open", led.epoch);
         object.prune = true;
         Ok(object)
     }
@@ -354,7 +355,7 @@ impl Owners {
     /// Commits upload as a group. Each captures its own transactions, then
     /// one at a time uploads everything captured so far on behalf of all,
     /// so a hot object pays an upload per group, not per transaction.
-    pub async fn commit(&self, ownership: &Ownership, ns: &str, actor: &str) -> Result<()> {
+    pub async fn commit(&self, leadership: &Leadership, ns: &str, actor: &str) -> Result<()> {
         let slot = self.slot(ns, actor)?;
         let target = {
             let guard = slot.object.lock().await;
@@ -371,13 +372,13 @@ impl Owners {
                 continue;
             }
             let _pushing = Pushing(&slot);
-            self.push(ownership, &slot).await?;
+            self.push(leadership, &slot).await?;
         }
     }
 
-    /// Upload everything captured, and acknowledge it if own.json still
+    /// Upload everything captured, and acknowledge it if leader.json still
     /// names the epoch after the upload.
-    async fn push(&self, ownership: &Ownership, slot: &Slot) -> Result<()> {
+    async fn push(&self, leadership: &Leadership, slot: &Slot) -> Result<()> {
         let (ns, actor, epoch, round, staged, replica) = {
             let guard = slot.object.lock().await;
             let round = slot.capture.borrow().last()?;
@@ -386,23 +387,23 @@ impl Owners {
             (ns, actor, guard.epoch, round, staged, guard.replica.clone())
         };
         let file = put(&replica, round, staged).await?;
+        if leadership.current_epoch(&ns, &actor).await? != Some(epoch) {
+            return Err(Error::Replica(format!(
+                "{ns}/{actor}: epoch {epoch} was superseded"
+            )));
+        }
         {
             let mut guard = slot.object.lock().await;
             if guard.epoch == epoch {
                 slot.tiered(&mut guard, round, file);
             }
         }
-        if ownership.current_epoch(&ns, &actor).await? != Some(epoch) {
-            return Err(Error::Replica(format!(
-                "{ns}/{actor}: epoch {epoch} was superseded"
-            )));
-        }
         slot.ack(epoch, round);
         Ok(())
     }
 
     /// Delete the sessions before each newly opened epoch's, and snapshot
-    /// every owned object whose log outgrew its database. Runs off the
+    /// every object led here whose log outgrew its database. Runs off the
     /// commit path.
     pub async fn tier(&self) {
         let objects: Vec<_> = self.objects.borrow().clone().into_iter().collect();
@@ -447,7 +448,7 @@ impl Owners {
             return None;
         }
         Some(Compacting {
-            owners: self,
+            leaders: self,
             key: key.to_owned(),
         })
     }
@@ -614,14 +615,14 @@ impl Owners {
         slot.ok_or_else(|| Error::Replica(format!("{ns}/{actor} is not open here")))
     }
 
-    /// Capture the database at `path`, lane `lane` of an owned object, too.
+    /// Capture the database at `path`, lane `lane` of an object led here, too.
     pub fn open_lane(&self, ns: &str, actor: &str, path: &Path, lane: &str) -> Result<()> {
         let slot = self.slot(ns, actor)?;
         slot.capture.borrow_mut().open_lane(path, lane);
         Ok(())
     }
 
-    /// An owned object's facet with lane prefix `prefix` was deleted with
+    /// An object's facet with lane prefix `prefix` was deleted with
     /// its descendants: the next commit makes it durable.
     pub fn delete_lanes(&self, ns: &str, actor: &str, prefix: &str) -> Result<()> {
         let slot = self.slot(ns, actor)?;
@@ -629,7 +630,7 @@ impl Owners {
         Ok(())
     }
 
-    /// An owned object's facet with lane prefix `dst` was replaced with
+    /// An object's facet with lane prefix `dst` was replaced with
     /// its descendants by copies of the facet with prefix `src`'s: the next
     /// commit makes it durable. The copies are captured from now, started
     /// or not, so a dormant takeover's snapshot holds them.
@@ -649,7 +650,7 @@ impl Owners {
         Ok(())
     }
 
-    /// An owned object's database `file` was deleted, with its facet's
+    /// An object's database `file` was deleted, with its facet's
     /// descendants: its session continues with an empty database, which
     /// the next commit makes durable.
     pub fn database_reset(&self, ns: &str, actor: &str, file: &str) {
@@ -658,7 +659,7 @@ impl Owners {
         }
     }
 
-    /// A write `SQLite` made to the WAL of an owned object's database
+    /// A write `SQLite` made to the WAL of an object's database
     /// `file`.
     pub fn wal_write(&self, ns: &str, actor: &str, file: &str, offset: u64, data: &[u8]) {
         if let Some(slot) = self.objects.borrow().get(&object_key(ns, actor)) {
@@ -769,7 +770,7 @@ fn snapshot_due(files: &[File]) -> bool {
 }
 
 /// Uploads this node's copy of `file`.
-/// Delete the sessions before `replica`'s. A superseded owner still
+/// Delete the sessions before `replica`'s. A superseded leader still
 /// uploading may leave files behind, which the next epoch deletes.
 async fn prune_older(replica: &Replica) {
     let files = match replica.client.older(replica.session).await {
@@ -822,7 +823,7 @@ fn place(layout: &dyn Layout, lanes: Vec<(String, PathBuf)>) -> Result<Vec<(Stri
 }
 
 #[cfg(test)]
-#[path = "owner-test.rs"]
+#[path = "leader-test.rs"]
 mod sim;
 
 #[cfg(test)]

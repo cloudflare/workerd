@@ -14,7 +14,7 @@ struct Frame {
   # One change to an object's state.
 
   session @0 :UInt32;
-  # The ownership epoch that wrote the frame.
+  # The leadership epoch that wrote the frame.
 
   sequence @1 :UInt32;
   # Position within the session, from zero. A position between two frames
@@ -28,7 +28,7 @@ struct Frame {
   continueFromSession @10 :UInt32 = Frame.unknownContinueFromSession;
   continueFromSequence @11 :UInt32;
   # For a session's first frame: where the last non-empty session ended.
-  # Workerd leaves these unknown: own.json names the session a session
+  # Workerd leaves these unknown: leader.json names the session a session
   # recovered.
 
   union {

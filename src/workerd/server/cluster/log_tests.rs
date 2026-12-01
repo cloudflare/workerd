@@ -23,14 +23,14 @@ use crate::Bucket;
 use crate::Error;
 use crate::Sequence;
 use crate::capture::Capture;
+use crate::leader::Layout;
+use crate::leader::Leaders;
+use crate::leadership::Claim;
+use crate::leadership::Leadership;
 use crate::log::DB;
 use crate::log::File as LogFile;
 use crate::log::Log;
 use crate::log::restore;
-use crate::owner::Layout;
-use crate::owner::Owners;
-use crate::ownership::Claim;
-use crate::ownership::Ownership;
 use crate::registry::Registry;
 
 /// `sqlite3_vfs`, with the members the wrapper replaces typed.
@@ -646,49 +646,49 @@ fn a_deleted_database_restores_empty_then_as_recreated() {
 }
 
 #[test]
-fn a_superseded_owners_commit_is_not_acknowledged() {
-    // a owns x and commits while b takes x over: the upload lands in a's
-    // epoch, but own.json no longer names it, so a must not acknowledge.
+fn a_superseded_leaders_commit_is_not_acknowledged() {
+    // a leads x and commits while b takes x over: the upload lands in a's
+    // epoch, but leader.json no longer names it, so a must not acknowledge.
     let dir = scratch("superseded");
     let path = dir.join("x.db");
     let store = Bucket::memory("").at("cluster");
     let node = |name: &str| {
         let registry = Rc::new(Registry::new(store.clone(), name, name, 10_000));
-        let ownership = Ownership::new(store.clone(), registry.clone());
-        (registry, Owners::new(store.clone()), ownership)
+        let leadership = Leadership::new(store.clone(), registry.clone());
+        (registry, Leaders::new(store.clone()), leadership)
     };
-    let ((a, a_owners, a_own), (b, b_owners, b_own)) = (node("a"), node("b"));
+    let ((a, a_leaders, a_lead), (b, b_leaders, b_lead)) = (node("a"), node("b"));
     let claim =
-        |own: &Ownership, now| match runtime().block_on(own.acquire_or_route("ns", "x", now)) {
-            Ok(Claim::Owned(owned)) => owned,
+        |lead: &Leadership, now| match runtime().block_on(lead.acquire_or_route("ns", "x", now)) {
+            Ok(Claim::Led(led)) => led,
             other => panic!("{other:?}"),
         };
     runtime().block_on(a.renew(0)).unwrap();
-    let owned = claim(&a_own, 0);
+    let led = claim(&a_lead, 0);
     let rt = runtime();
     assert!(
-        rt.block_on(a_owners.open_fresh(&a_own, "ns", "x", &owned))
+        rt.block_on(a_leaders.open_fresh(&a_lead, "ns", "x", &led))
             .unwrap()
     );
-    rt.block_on(a_owners.take_over(&a_own, "ns", "x", &owned, &Root(path.clone())))
+    rt.block_on(a_leaders.take_over(&a_lead, "ns", "x", &led, &Root(path.clone())))
         .unwrap();
 
     let app = Connection::open(path.to_str().unwrap());
     app.execute("PRAGMA journal_mode=WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
     insert(&app, 0, 10);
     let wal = std::fs::read(dir.join("x.db-wal")).unwrap();
-    a_owners.wal_write("ns", "x", "x.db", 0, &wal[..32]);
-    a_owners.wal_write("ns", "x", "x.db", 32, &wal[32..]);
+    a_leaders.wal_write("ns", "x", "x.db", 0, &wal[..32]);
+    a_leaders.wal_write("ns", "x", "x.db", 32, &wal[32..]);
 
     // a stops renewing; b takes x over at epoch 2.
     rt.block_on(b.renew(9_000)).unwrap();
-    let owned = claim(&b_own, 11_000);
-    assert_eq!(owned.epoch, 2);
+    let led = claim(&b_lead, 11_000);
+    assert_eq!(led.epoch, 2);
     let b_path = Root(dir.join("b.db"));
-    rt.block_on(b_owners.take_over(&b_own, "ns", "x", &owned, &b_path))
+    rt.block_on(b_leaders.take_over(&b_lead, "ns", "x", &led, &b_path))
         .unwrap();
 
-    let commit = rt.block_on(a_owners.commit(&a_own, "ns", "x"));
+    let commit = rt.block_on(a_leaders.commit(&a_lead, "ns", "x"));
     assert!(matches!(&commit, Err(Error::Replica(_))), "{commit:?}");
     assert_eq!(
         commit.unwrap_err().to_string(),
@@ -700,8 +700,133 @@ fn a_superseded_owners_commit_is_not_acknowledged() {
     let x = format!("{}{}", store.prefix(), crate::object_prefix("ns", "x"));
     let x = Log::new(store.at(&x));
     assert!(!rt.block_on(x.older(2)).unwrap().is_empty());
-    rt.block_on(b_owners.tier());
+    rt.block_on(b_leaders.tier());
     assert!(rt.block_on(x.older(2)).unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_epoch_check_keeps_capture_until_confirmed() {
+    // If the leader.json reread after uploading a batch fails transiently,
+    // push must not advance `tiered` or forget captured frames, so a retry
+    // still stages and uploads them.
+    struct FailLeaderGet {
+        inner: crate::bucket::memory::Memory,
+        fail_once: std::sync::atomic::AtomicBool,
+        log_puts: AtomicUsize,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl crate::bucket::Store for FailLeaderGet {
+        async fn get(
+            &self,
+            key: &str,
+            to: Option<&Path>,
+        ) -> crate::Result<Option<(Vec<u8>, crate::Version)>> {
+            if key.ends_with("/leader.json")
+                && self
+                    .fail_once
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                return Err(Error::Http("leader.json read failed".into()));
+            }
+            self.inner.get(key, to).await
+        }
+
+        async fn put(
+            &self,
+            key: &str,
+            body: crate::bucket::Payload,
+            guard: Option<crate::Guard>,
+            metadata: &[(&str, String)],
+        ) -> crate::Result<Option<crate::Version>> {
+            if key.contains("/log/") {
+                self.log_puts.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.put(key, body, guard, metadata).await
+        }
+
+        async fn list(&self, prefix: &str) -> crate::Result<Vec<crate::bucket::Entry>> {
+            self.inner.list(prefix).await
+        }
+
+        async fn delete(&self, key: &str) -> crate::Result<()> {
+            self.inner.delete(key).await
+        }
+    }
+
+    let dir = scratch("push-retry");
+    let path = dir.join("x.db");
+    let raw = Rc::new(FailLeaderGet {
+        inner: crate::bucket::memory::Memory::default(),
+        fail_once: std::sync::atomic::AtomicBool::new(false),
+        log_puts: AtomicUsize::new(0),
+    });
+    let store = Bucket::new(RcStore(Rc::clone(&raw)), "cluster");
+    let registry = Rc::new(Registry::new(store.clone(), "a", "a", 10_000));
+    let leadership = Leadership::new(store.clone(), registry.clone());
+    let leaders = Leaders::new(store);
+    let rt = runtime();
+    rt.block_on(registry.renew(0)).unwrap();
+    let Claim::Led(led) = rt
+        .block_on(leadership.acquire_or_route("ns", "x", 0))
+        .unwrap()
+    else {
+        panic!("a should lead x")
+    };
+    assert!(
+        rt.block_on(leaders.open_fresh(&leadership, "ns", "x", &led))
+            .unwrap()
+    );
+    rt.block_on(leaders.take_over(&leadership, "ns", "x", &led, &Root(path.clone())))
+        .unwrap();
+
+    let app = Connection::open(path.to_str().unwrap());
+    app.execute("PRAGMA journal_mode=WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+    insert(&app, 0, 10);
+    let wal = std::fs::read(dir.join("x.db-wal")).unwrap();
+    leaders.wal_write("ns", "x", "x.db", 0, &wal[..32]);
+    leaders.wal_write("ns", "x", "x.db", 32, &wal[32..]);
+
+    // First commit fails on leader.json confirmation after uploading the batch.
+    raw.fail_once.store(true, Ordering::Release);
+    let err = rt.block_on(leaders.commit(&leadership, "ns", "x"));
+    assert!(matches!(err, Err(Error::Http(_))), "{err:?}");
+    assert_eq!(raw.log_puts.load(Ordering::Relaxed), 1);
+
+    // Retry must still have the captured frames and upload them again.
+    rt.block_on(leaders.commit(&leadership, "ns", "x")).unwrap();
+    assert_eq!(raw.log_puts.load(Ordering::Relaxed), 2);
+}
+
+struct RcStore<S>(Rc<S>);
+
+#[async_trait::async_trait(?Send)]
+impl<S: crate::bucket::Store> crate::bucket::Store for RcStore<S> {
+    async fn get(
+        &self,
+        key: &str,
+        to: Option<&Path>,
+    ) -> crate::Result<Option<(Vec<u8>, crate::Version)>> {
+        self.0.get(key, to).await
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: crate::bucket::Payload,
+        guard: Option<crate::Guard>,
+        metadata: &[(&str, String)],
+    ) -> crate::Result<Option<crate::Version>> {
+        self.0.put(key, body, guard, metadata).await
+    }
+
+    async fn list(&self, prefix: &str) -> crate::Result<Vec<crate::bucket::Entry>> {
+        self.0.list(prefix).await
+    }
+
+    async fn delete(&self, key: &str) -> crate::Result<()> {
+        self.0.delete(key).await
+    }
 }
 
 #[test]
@@ -713,42 +838,42 @@ fn a_compaction_keeps_an_object_busy_once_it_began() {
     let path = dir.join("x.db");
     let store = Bucket::memory("").at("cluster");
     let registry = Rc::new(Registry::new(store.clone(), "a", "a", 10_000));
-    let ownership = Ownership::new(store.clone(), registry.clone());
-    let owners = Owners::new(store.clone());
+    let leadership = Leadership::new(store.clone(), registry.clone());
+    let leaders = Leaders::new(store.clone());
     let rt = runtime();
     rt.block_on(registry.renew(0)).unwrap();
-    let owned = match rt.block_on(ownership.acquire_or_route("ns", "x", 0)) {
-        Ok(Claim::Owned(owned)) => owned,
+    let led = match rt.block_on(leadership.acquire_or_route("ns", "x", 0)) {
+        Ok(Claim::Led(led)) => led,
         other => panic!("{other:?}"),
     };
     assert!(
-        rt.block_on(owners.open_fresh(&ownership, "ns", "x", &owned))
+        rt.block_on(leaders.open_fresh(&leadership, "ns", "x", &led))
             .unwrap()
     );
-    rt.block_on(owners.take_over(&ownership, "ns", "x", &owned, &Root(path.clone())))
+    rt.block_on(leaders.take_over(&leadership, "ns", "x", &led, &Root(path.clone())))
         .unwrap();
     let app = Connection::open(path.to_str().unwrap());
     app.execute("PRAGMA journal_mode=WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
     insert(&app, 0, 10);
     let wal = std::fs::read(dir.join("x.db-wal")).unwrap();
-    owners.wal_write("ns", "x", "x.db", 0, &wal);
-    rt.block_on(owners.commit(&ownership, "ns", "x")).unwrap();
+    leaders.wal_write("ns", "x", "x.db", 0, &wal);
+    rt.block_on(leaders.commit(&leadership, "ns", "x")).unwrap();
 
     let x = format!("{}{}", store.prefix(), crate::object_prefix("ns", "x"));
     let x = Log::new(store.at(&x));
     let files = rt.block_on(x.files(1)).unwrap();
-    let stopped = owners.while_locked("ns", "x", async {
+    let stopped = leaders.while_locked("ns", "x", async {
         // The compaction starts, and waits for the lock.
         tokio::task::yield_now().await;
-        owners.close("ns", "x");
-        assert!(owners.busy("ns", "x"));
+        leaders.close("ns", "x");
+        assert!(leaders.busy("ns", "x"));
     });
-    rt.block_on(async { futures::join!(stopped, owners.tier()) });
-    assert!(!owners.busy("ns", "x"));
+    rt.block_on(async { futures::join!(stopped, leaders.tier()) });
+    assert!(!leaders.busy("ns", "x"));
     assert_eq!(rt.block_on(x.files(1)).unwrap(), files);
 }
 
-/// Where `Owners` places an object with only a root database.
+/// Where `Leaders` places an object with only a root database.
 struct Root(PathBuf);
 
 impl Layout for Root {

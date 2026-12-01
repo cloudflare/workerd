@@ -4,7 +4,7 @@
 
 //! A simulation of one object's databases, a root and facets, writing their
 //! WALs as `SQLite` does: transactions, rolled-back ones, checkpoints,
-//! facets created, deleted, reset and cloned. Batches upload as the owner's commits
+//! facets created, deleted, reset and cloned. Batches upload as the leader's commits
 //! and tiering race to, with stale starts and ends; compaction snapshots
 //! what the bucket holds; each takeover restores and starts the next
 //! session from a snapshot of the restored databases. Whatever a seed
