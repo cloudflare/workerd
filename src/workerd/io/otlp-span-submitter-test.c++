@@ -1104,7 +1104,7 @@ class CollectorService final: public kj::HttpService {
   kj::StringPtr responseBody;
 };
 
-KJ_TEST("postOtlpTraces() POSTs a request as protobuf and reads the whole response") {
+KJ_TEST("postOtlpTraces() POSTs a request as the given content type and reads the whole response") {
   kj::EventLoop loop;
   kj::WaitScope waitScope(loop);
   kj::HttpHeaderTable::Builder builder;
@@ -1114,10 +1114,11 @@ KJ_TEST("postOtlpTraces() POSTs a request as protobuf and reads the whole respon
   auto client = kj::newHttpClient(collector);
   kj::HttpHeaders headers(*table);
   headers.setPtr(routing, "zone=1");
-  // Replaced by the protobuf content type.
+  // Replaced by the content type passed to postOtlpTraces().
   headers.setPtr(kj::HttpHeaderId::CONTENT_TYPE, "application/json");
   auto request = kj::heapArray<const kj::byte>({0x0a, 0x00, 0xff, 0x12});
-  postOtlpTraces(*client, "http://localhost/v1/traces", kj::mv(headers), kj::mv(request))
+  postOtlpTraces(*client, "http://localhost/v1/traces", kj::mv(headers), kj::mv(request),
+      "application/x-protobuf")
       .wait(waitScope);
   KJ_EXPECT(KJ_ASSERT_NONNULL(collector.method) == kj::HttpMethod::POST);
   KJ_EXPECT(collector.url == "http://localhost/v1/traces");
@@ -1139,7 +1140,7 @@ KJ_TEST("postOtlpTraces() accepts any 2xx and throws on any other status") {
     CollectorService collector(*table, status, ""_kj);
     auto client = kj::newHttpClient(collector);
     postOtlpTraces(*client, "http://localhost/v1/traces", kj::HttpHeaders(*table),
-        kj::heapArray<const kj::byte>({0x0a, 0x00}))
+        kj::heapArray<const kj::byte>({0x0a, 0x00}), "application/x-protobuf")
         .wait(waitScope);
   };
   post(200);
