@@ -929,6 +929,12 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
     SharedResults(rpc::TailStreamTarget::TailStreamResults::Builder results)
         : rpc::TailStreamTarget::TailStreamResults::Builder(kj::mv(results)) {}
   };
+
+  void finishReceiving() {
+    doneReceiving = true;
+    doneFulfiller->fulfill();
+  }
+
   // Handles the very first (onset) event in the tail stream. This will cause
   // the exported tailStream handler to be called, passing the onset event
   // as the initial argument. If the tail stream wishes to continue receiving
@@ -1125,10 +1131,23 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
       // No need to catch exceptions here: They will be handled in report() alongside exceptions
       // from the onset event etc. JSG knows how JS exceptions look like, so we don't need an
       // identifier for them.
+      //
+      // V8 runs a promise reaction in whichever request settles it, which may be on another
+      // thread; fulfilling doneFulfiller there would run teardown on that thread's event loop.
+      // Dispatch finishReceiving() back to this IoContext when running elsewhere, and hold
+      // TailStreamTarget in an IoOwn so its IoContext destroys it rather than V8 garbage
+      // collection (which can run on any thread holding the isolate lock).
       if (doFulfill) {
-        p = p.then(js, [self = addRefToThis()](jsg::Lock& js) mutable {
-          self->doneReceiving = true;
-          self->doneFulfiller->fulfill();
+        p = p.then(js,
+            [target = ioContext.addObject(kj::addRef(*this)),
+                executor = ioContext.getCrossContextExecutor()](jsg::Lock& js) mutable {
+          if (executor.isCurrent()) {
+            target->finishReceiving();
+          } else {
+            executor.tryExecute([target = kj::mv(target)](jsg::Lock&) mutable {
+              target->finishReceiving();
+            });
+          }
         });
       }
       return ioContext.awaitJs(js, kj::mv(p));
