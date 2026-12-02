@@ -11,7 +11,8 @@
 //! wrangler's default module rules. Supported fields: `name`, `main`, `compatibility_date`,
 //! `compatibility_flags`, `vars`, `durable_objects`, `exports`, `migrations`, `kv_namespaces`,
 //! `r2_buckets`, `triggers` (`crons`), `queues`, `workflows`, `d1_databases`,
-//! `secrets_store_secrets`, `ratelimits`, `assets`, `no_bundle` and `$schema`. Any other field is
+//! `secrets_store_secrets`, `ratelimits`, `assets`, `no_bundle` and `$schema`. Fields that apply
+//! only to deploys to Cloudflare ([`deploy_only`]) are ignored with a warning. Any other field is
 //! an error rather than silently ignored.
 //!
 //! Durable Objects are stored on disk in the state directory, `.wrangler/state/workerd/` next to
@@ -74,6 +75,7 @@ use std::path::PathBuf;
 use cluster::compose::workflow_namespace_key;
 use serde::Deserialize;
 use serde::Serialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use workerd_capnp::config;
 use workerd_capnp::service;
@@ -135,6 +137,31 @@ struct Wrangler {
     #[serde(default)]
     no_bundle: bool,
     assets: Option<Assets>,
+    observability: Option<IgnoredAny>,
+    account_id: Option<IgnoredAny>,
+    workers_dev: Option<IgnoredAny>,
+    preview_urls: Option<IgnoredAny>,
+    routes: Option<IgnoredAny>,
+    route: Option<IgnoredAny>,
+    upload_source_maps: Option<IgnoredAny>,
+    logpush: Option<IgnoredAny>,
+}
+
+/// The fields of `wrangler` that apply only to deploys to Cloudflare, which workerd ignores.
+fn deploy_only(wrangler: &Wrangler) -> Vec<&'static str> {
+    [
+        ("observability", &wrangler.observability),
+        ("account_id", &wrangler.account_id),
+        ("workers_dev", &wrangler.workers_dev),
+        ("preview_urls", &wrangler.preview_urls),
+        ("routes", &wrangler.routes),
+        ("route", &wrangler.route),
+        ("upload_source_maps", &wrangler.upload_source_maps),
+        ("logpush", &wrangler.logpush),
+    ]
+    .into_iter()
+    .filter_map(|(field, value)| value.is_some().then_some(field))
+    .collect()
 }
 
 #[derive(Deserialize)]
@@ -428,12 +455,20 @@ pub fn project_config(dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// The wrangler config that `<config-file>` names for `serve`, `test`, `bench`, `compile` and
-/// `fuzzilli`: a directory's [`project_config`], or a `.json` / `.jsonc` file. `None` for any other
-/// path, which is a Cap'n Proto config.
+/// `fuzzilli`: a directory's [`project_config`], or a `.json` / `.jsonc` file. A `.toml` file is an
+/// error; `None` for any other path, which is a Cap'n Proto config.
 pub fn named_config(path: &str) -> Result<Option<PathBuf>, String> {
     let given = Path::new(path);
     if given.is_dir() {
         return project_config(given).map(Some);
+    }
+    if given
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+    {
+        return Err(format!(
+            "{path}: wrangler.toml is not supported. Convert it to wrangler.jsonc."
+        ));
     }
     if !is_wrangler_config(path) {
         return Ok(None);
@@ -567,6 +602,9 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
     let source = fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let wrangler: Wrangler =
         serde_json::from_str(&strip_jsonc(&source)).map_err(|e| e.to_string())?;
+    for field in deploy_only(&wrangler) {
+        eprintln!("{path}: ignoring \"{field}\", which applies only to deploys to Cloudflare");
+    }
     check_experimental(&wrangler, target)?;
     check_bindings(&wrangler)?;
     let root = file.parent().unwrap_or(&file);

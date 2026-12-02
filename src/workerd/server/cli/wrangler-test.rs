@@ -161,17 +161,62 @@ fn a_project_directory_names_its_config() {
 
 #[test]
 fn a_file_names_a_wrangler_config_by_its_extension() {
-    let dir = project(&[("app.jsonc", "{}"), ("config.capnp", "")]);
+    let dir = project(&[
+        ("app.jsonc", "{}"),
+        ("config.capnp", ""),
+        ("toml/wrangler.toml", ""),
+    ]);
     let app = dir.join("app.jsonc");
     assert_eq!(named_config(app.to_str().unwrap()), Ok(Some(app.clone())));
     let capnp = dir.join("config.capnp");
     assert_eq!(named_config(capnp.to_str().unwrap()), Ok(None));
+    let toml = dir.join("toml/wrangler.toml");
+    let toml = toml.to_str().unwrap();
+    assert_eq!(
+        named_config(toml),
+        Err(format!(
+            "{toml}: wrangler.toml is not supported. Convert it to wrangler.jsonc."
+        ))
+    );
     let missing = dir.join("missing.json");
     let missing = missing.to_str().unwrap();
     assert_eq!(
         named_config(missing),
         Err(format!("{missing}: No such file."))
     );
+}
+
+#[test]
+fn deploy_only_fields_are_ignored_and_other_fields_are_errors() {
+    const MAIN: (&str, &str) = (
+        "index.js",
+        "export default { fetch() { return new Response('hi') } }",
+    );
+    let config = r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+        "observability": { "enabled": true }, "account_id": "a", "workers_dev": false,
+        "preview_urls": false, "routes": [{ "pattern": "example.com", "custom_domain": true }],
+        "route": "example.com/*", "upload_source_maps": true, "logpush": true }"#;
+    load_project(&[("wrangler.jsonc", config), MAIN]).unwrap();
+    let wrangler: Wrangler = serde_json::from_str(config).unwrap();
+    assert_eq!(
+        deploy_only(&wrangler),
+        [
+            "observability",
+            "account_id",
+            "workers_dev",
+            "preview_urls",
+            "routes",
+            "route",
+            "upload_source_maps",
+            "logpush"
+        ]
+    );
+    let containers = r#"{ "main": "index.js", "compatibility_date": "2026-01-01",
+        "no_bundle": true, "containers": [] }"#;
+    let Err(error) = load_project(&[("wrangler.jsonc", containers), MAIN]) else {
+        panic!("containers loaded");
+    };
+    assert!(error.contains("unknown field `containers`"), "{error}");
 }
 
 #[test]
