@@ -45,13 +45,17 @@ class LoopIo: public kj::Refcounted {
   // Over `loop`, which must be the current thread's.
   static kj::Rc<LoopIo> start(kj_rs_tokio::TokioAsyncIoContext& loop);
 
+  // Over the I/O `io` refers to, which the caller keeps alive for as long as the result and every
+  // factory built over it, as a test does with the I/O of its own loop.
+  static kj::Rc<LoopIo> borrow(FactoryIo io);
+
   KJ_DISALLOW_COPY_AND_MOVE(LoopIo);
 
   // References into this object and the loop.
   virtual FactoryIo get() = 0;
 
  protected:
-  // Only `start()` builds one.
+  // Built by `start()` and `borrow()` only.
   LoopIo() = default;
 };
 

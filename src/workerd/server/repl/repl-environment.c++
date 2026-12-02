@@ -11,6 +11,7 @@
 #include <workerd/io/release-version.embed.h>
 #include <workerd/io/worker-fs.h>
 #include <workerd/jsg/script.h>
+#include <workerd/server/factory/per-process.h>
 #include <workerd/server/factory/single-tenant-policy.h>
 #include <workerd/server/workerd-api.h>
 
@@ -233,12 +234,13 @@ ReplEnvironment::ReplEnvironment(const ReplServerResources& resources,
       httpOverCapnpFactory(byteStreamFactory,
           capnp::HttpOverCapnpFactory::HeaderIdBundle(headerTableBuilder),
           capnp::HttpOverCapnpFactory::LEVEL_2),
-      threadContext(resources.timer,
-          resources.entropySource,
+      threadContext(resources.loopIo->get().timer,
+          resources.loopIo->get().entropySource,
           threadContextHeaderBundle,
           httpOverCapnpFactory,
           byteStreamFactory),
-      timerChannel(kj::heap<WorkerTimerChannel>(resources.timer, resources.monotonicClock)),
+      timerChannel(kj::heap<WorkerTimerChannel>(
+          resources.loopIo->get().timer, resources.loopIo->get().monotonicClock)),
       memoryCacheProvider(kj::heap<api::MemoryCacheProvider>()),
       waitUntilErrorHandler(kj::heap<WaitUntilErrorHandler>()),
       waitUntilTasks(*waitUntilErrorHandler) {
@@ -284,7 +286,7 @@ void ReplEnvironment::compileWorker() {
       vfs->getBundleRoot(), capnp::List<config::Extension>::Reader{});
 
   auto limitEnforcer = kj::refcounted<NullIsolateLimitEnforcer>();
-  auto api = kj::heap<WorkerdApi>(resources.v8System, featureFlags,
+  auto api = kj::heap<WorkerdApi>(resources.process.getV8System(), featureFlags,
       capnp::List<config::Extension>::Reader{}, limitEnforcer->getCreateParams(),
       jsg::newIsolateGroup(), kj::atomicRefcounted<JsgIsolateObserver>(), *memoryCacheProvider,
       REPL_PYTHON_CONFIG);

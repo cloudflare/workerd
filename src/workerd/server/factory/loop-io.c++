@@ -51,7 +51,23 @@ class LoopIoImpl final: public LoopIo {
   kj_rs_io::TokioAsyncIoProvider provider;
 };
 
+class BorrowedLoopIo final: public LoopIo {
+ public:
+  explicit BorrowedLoopIo(FactoryIo io): io(io) {}
+
+  FactoryIo get() override {
+    return io;
+  }
+
+ private:
+  FactoryIo io;
+};
+
 }  // namespace
+
+kj::Rc<LoopIo> LoopIo::borrow(FactoryIo io) {
+  return kj::rc<BorrowedLoopIo>(io);
+}
 
 kj::Rc<LoopIo> LoopIo::start(kj_rs_tokio::TokioAsyncIoContext& loop) {
   return kj::rc<LoopIoImpl>(loop);

@@ -5,9 +5,9 @@
 #include "repl-environment.h"
 
 #include <workerd/jsg/exception.h>
-#include <workerd/jsg/setup.h>
+#include <workerd/server/factory/loop-io.h>
+#include <workerd/server/factory/per-process.h>
 #include <workerd/server/workerd.capnp.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/entropy.h>
 
 #include <capnp/message.h>
@@ -22,12 +22,12 @@
 namespace workerd::server {
 namespace {
 
-jsg::V8System v8System;
-
-const bool autogatesInitialized = ([]() {
-  util::Autogate::initAutogate(kj::ArrayPtr<const kj::StringPtr>());
-  return true;
-})();
+// The test process's V8, with no autogates, as the REPL's first session starts it. Started by
+// the first test rather than as a global, which could run before the globals it uses exist.
+const ProcessState& testProcess() {
+  static const kj::Arc<ProcessState> process = ProcessState::start({});
+  return *process;
+}
 
 class TestEntropySource final: public kj::EntropySource {
  public:
@@ -35,6 +35,19 @@ class TestEntropySource final: public kj::EntropySource {
     getEntropy(buffer);
   }
 };
+
+// The I/O of a test's event loop, as LoopIo::start() builds it over the REPL's. The caller keeps
+// `provider`, `entropySource` and `fs` alive.
+kj::Rc<LoopIo> testLoopIo(
+    kj::AsyncIoProvider& provider, kj::EntropySource& entropySource, kj::Filesystem& fs) {
+  return LoopIo::borrow({
+    .timer = provider.getTimer(),
+    .monotonicClock = kj::systemPreciseMonotonicClock(),
+    .network = provider.getNetwork(),
+    .entropySource = entropySource,
+    .fs = fs,
+  });
+}
 
 // A config with a worker that answers fetches with what it was asked, takes scheduled and queue
 // events, has an entrypoint with props, and an http socket in front of it.
@@ -191,14 +204,11 @@ struct Fixture final: public ReplConfigLoader {
   kj::AsyncIoContext io = kj::setupAsyncIo();
   kj::Own<kj::Filesystem> fs = kj::newDiskFilesystem();
   TestEntropySource entropySource;
+  kj::Rc<LoopIo> loopIo = testLoopIo(*io.provider, entropySource, *fs);
   ReplServerClaims claims;
   ReplServerResources resources{
-    .v8System = v8System,
-    .timer = io.provider->getTimer(),
-    .monotonicClock = kj::systemPreciseMonotonicClock(),
-    .network = io.provider->getNetwork(),
-    .entropySource = entropySource,
-    .fs = *fs,
+    .process = testProcess(),
+    .loopIo = loopIo,
     .claims = claims,
   };
   kj::HashMap<kj::String, kj::String> configs;
@@ -516,14 +526,11 @@ KJ_TEST("REPL rejects invalid compatibility settings") {
   kj::AsyncIoContext io = kj::setupAsyncIo();
   auto fs = kj::newDiskFilesystem();
   TestEntropySource entropySource;
+  kj::Rc<LoopIo> loopIo = testLoopIo(*io.provider, entropySource, *fs);
   ReplServerClaims claims;
   ReplServerResources resources{
-    .v8System = v8System,
-    .timer = io.provider->getTimer(),
-    .monotonicClock = kj::systemPreciseMonotonicClock(),
-    .network = io.provider->getNetwork(),
-    .entropySource = entropySource,
-    .fs = *fs,
+    .process = testProcess(),
+    .loopIo = loopIo,
     .claims = claims,
   };
   struct: public ReplConfigLoader {
@@ -1018,7 +1025,7 @@ KJ_TEST("REPL closes a server at once, whatever the config's shutdownDelayMs") {
   candidates.add(ReplEnvironment::Candidate{
     .source = kj::str("(async () => (await s.close()\n))()"), .awaited = true});
   auto closing = fixture.environment.evaluate(candidates.finish());
-  auto closed = fixture.resources.timer.timeoutAfter(5 * kj::SECONDS, kj::mv(closing));
+  auto closed = fixture.io.provider->getTimer().timeoutAfter(5 * kj::SECONDS, kj::mv(closing));
   KJ_EXPECT(closed.wait(fixture.io.waitScope).text == "undefined");
 }
 

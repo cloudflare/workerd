@@ -7,30 +7,19 @@
 #include "repl-environment.h"
 
 #include <workerd/jsg/exception.h>
-#include <workerd/jsg/setup.h>
 #include <workerd/server/cli/repl/bridge.rs.h>
-#include <workerd/server/v8-platform-impl.h>
+#include <workerd/server/factory/loop-io.h>
+#include <workerd/server/factory/per-process.h>
 #include <workerd/util/autogate.h>
-#include <workerd/util/entropy.h>
 
-#include <kj-rs-io/async-io.h>
 #include <kj-rs-tokio/tokio-event-port.h>
 #include <kj-rs/kj-rs.h>
-
-#include <capnp/message.h>
 
 #include <cstring>
 
 namespace workerd::server::repl {
 
 namespace {
-
-class EntropySourceImpl final: public kj::EntropySource {
- public:
-  void generate(kj::ArrayPtr<kj::byte> buffer) override {
-    getEntropy(buffer);
-  }
-};
 
 ReplEnvironmentOptions toEnvironmentOptions(const ReplOptions& options) {
   return {
@@ -55,25 +44,74 @@ bool isAutogate(kj::StringPtr name) {
   return false;
 }
 
-// Sets the process's autogates to `names`, each a gate's kebab-case name. Throws if one names no
-// gate, which a config's `autogates` would ignore.
-//
-// TODO(cleanup): The REPL still sets up the process itself. When it moves onto ProcessState
-// (factory/per-process.h), keep the check and the prefixing here as option mapping and let
-// ProcessState set the gates, so there is one copy of the process's setup.
-void initAutogates(kj::ArrayPtr<const kj::String> names) {
-  capnp::MallocMessageBuilder message;
-  auto gates = message.getOrphanage().newOrphan<capnp::List<capnp::Text>>(names.size());
-  for (auto i: kj::indices(names)) {
-    if (!isAutogate(names[i])) {
+// The process's autogates, as `ProcessState::Options` takes them, for `names`, each a gate's
+// kebab-case name. Throws if one names no gate, which the process would ignore.
+kj::Array<kj::String> autogateNames(kj::ArrayPtr<const kj::String> names) {
+  return KJ_MAP(name, names) {
+    if (!isAutogate(name)) {
       auto known = KJ_MAP(key, util::getAutogateKeys()) { return kj::str(key); };
       kj::throwFatalException(KJ_EXCEPTION(FAILED,
-          kj::str(
-              "No such autogate: ", names[i], ". The autogates are: ", kj::strArray(known, ", "))));
+          kj::str("No such autogate: ", name, ". The autogates are: ", kj::strArray(known, ", "))));
     }
-    gates.get().set(i, kj::str("workerd-autogate-", names[i]));
+    return kj::str("workerd-autogate-", name);
+  };
+}
+
+bool sameStrings(kj::ArrayPtr<const kj::String> strings, const ::rust::Vec<::rust::String>& rust) {
+  if (strings.size() != rust.size()) return false;
+  for (auto i: kj::indices(strings)) {
+    if (strings[i].asArray() != kj::from<kj_rs::Rust>(rust[i])) return false;
   }
-  util::Autogate::initAutogate(gates.getReader());
+  return true;
+}
+
+// Throws unless a session asks for the `what` the first session started the process with.
+void requireSame(kj::StringPtr what,
+    kj::ArrayPtr<const kj::String> first,
+    const ::rust::Vec<::rust::String>& asked) {
+  if (!sameStrings(first, asked)) {
+    kj::throwFatalException(KJ_EXCEPTION(FAILED,
+        kj::str("This REPL session asks for the ", what, " [",
+            kj::strArray(toStrings(asked), ", "), "], but the process has the ", what,
+            " its first session started it with, [", kj::strArray(first, ", "),
+            "], and can't change them.")));
+  }
+}
+
+// The process's state: its autogates and V8 (factory/per-process.h). V8 cannot start again once
+// torn down, so the first session starts the process for the rest of it, and a later one, as in a
+// test that opens many, must ask for the same autogates and V8 flags. The process exits with it.
+class ReplProcess {
+ public:
+  ReplProcess(kj::Array<kj::String> autogatesParam, kj::Array<kj::String> v8FlagsParam)
+      : autogates(kj::mv(autogatesParam)),
+        v8Flags(kj::mv(v8FlagsParam)),
+        state(ProcessState::start(ProcessState::Options{
+          .perfettoTracePath = kj::none,
+          .perfettoTraceCategories = kj::String(),
+          .asyncTracePath = kj::none,
+          .autogates = autogateNames(autogates),
+          .v8Flags = KJ_MAP(flag, v8Flags) { return kj::str(flag); },
+        })) {}
+
+  const ProcessState& get(const ReplOptions& options) {
+    requireSame("autogates", autogates, options.autogates);
+    requireSame("V8 flags", v8Flags, options.v8_flags);
+    return *state;
+  }
+
+ private:
+  kj::Array<kj::String> autogates;
+  kj::Array<kj::String> v8Flags;
+  kj::Arc<ProcessState> state;
+};
+
+const ProcessState& replProcess(const ReplOptions& options) {
+  // Never destroyed. A failure to start, such as an unknown autogate, leaves it to the next
+  // session to try again.
+  static ReplProcess* process =
+      new ReplProcess(toStrings(options.autogates), toStrings(options.v8_flags));
+  return process->get(options);
 }
 
 // The files a config was loaded from, watched by the CLI's watcher (cli/watch.rs).
@@ -148,28 +186,16 @@ class ConfigLoader final: public ReplConfigLoader {
 
 }  // namespace
 
-// The process-wide state a session sets up, in construction order: V8 is torn down after the
-// environment and before the I/O it was given.
+// What a session sets up, in construction order.
 class ReplSession::Impl {
  public:
   Impl(kj_rs_tokio::TokioAsyncIoContext& loop, const ReplOptions& options)
-      : timer(loop.getTimer()),
-        monotonicClock(kj::systemPreciseMonotonicClock()),
-        provider(loop.getTimer()),
-        v8Flags(toStrings(options.v8_flags)),
-        platform(initPlatform(toStrings(options.autogates))),
-        v8Platform(*platform),
-        v8System(v8Platform,
-            KJ_MAP(flag, v8Flags) -> kj::StringPtr { return flag; }, platform.get()),
+      : loopIo(LoopIo::start(loop)),
         configLoader(options.experimental ? Features::Experimental : Features::Stable),
         environment(
             ReplServerResources{
-              .v8System = v8System,
-              .timer = timer,
-              .monotonicClock = monotonicClock,
-              .network = provider.getNetwork(),
-              .entropySource = entropySource,
-              .fs = *fs,
+              .process = replProcess(options),
+              .loopIo = loopIo,
               .claims = serverClaims,
             },
             configLoader,
@@ -181,25 +207,13 @@ class ReplSession::Impl {
   }
 
  private:
-  kj::Own<kj::Filesystem> fs = kj::newDiskFilesystem();
-  EntropySourceImpl entropySource;
-  kj::Timer& timer;
-  const kj::MonotonicClock& monotonicClock;
-  kj_rs_io::TokioAsyncIoProvider provider;
-  kj::Array<kj::String> v8Flags;
-  kj::Own<v8::Platform> platform;
-  WorkerdPlatform v8Platform;
-  jsg::V8System v8System;
+  // The I/O of the session's event loop, which its worker and the factories of the configs it
+  // loads run on. Outlives the environment.
+  kj::Rc<LoopIo> loopIo;
   ConfigLoader configLoader;
   CandidateSource candidateSource;
   ReplServerClaims serverClaims;
   ReplEnvironment environment;
-
-  // Autogates are process-wide and set before V8 starts.
-  static kj::Own<v8::Platform> initPlatform(kj::Array<kj::String> autogates) {
-    initAutogates(autogates);
-    return jsg::defaultPlatform(0);
-  }
 };
 
 ReplSession::ReplSession(kj::Own<Impl> impl): impl(kj::mv(impl)) {}

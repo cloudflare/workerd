@@ -602,8 +602,9 @@ the `IoContext` (`IoOwn`), so that collecting it, though it may be the last to h
 no KJ I/O objects.
 
 **Loaded configs.** `workerd.loadConfig()` reads the config as `workerd serve` does
-(`repl_load_config`, `cli/repl/session.rs`), then builds a `WorkerFactory` for it over the REPL's
-V8 and event loop and hands it to the Rust server's `InProcessServer` (`server/in_process.rs`).
+(`repl_load_config`, `cli/repl/session.rs`), then builds a `WorkerFactory` for it with
+`newWorkerFactory`, as workerd's commands do, on the REPL's process (`ProcessState`) and its event
+loop's `LoopIo`, and hands it to the Rust server's `InProcessServer` (`server/in_process.rs`).
 `InProcessServer::start()` serves the config in the background, its stream sockets on `loopback:`
 names. `ReplConfigServer` (`repl/repl-server.h`) is the handle the JavaScript API holds. A reload
 reads the config and builds the new `InProcessServer`, closes the old one, then starts the new.

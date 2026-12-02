@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <workerd/server/factory/loop-io.h>
 #include <workerd/server/repl/repl-api.h>
 #include <workerd/util/strong-bool.h>
 
@@ -19,12 +20,9 @@
 #include <kj/time.h>
 #include <kj/timer.h>
 
-namespace workerd::jsg {
-class V8System;
-}  // namespace workerd::jsg
-
 namespace workerd::server {
 
+class ProcessState;
 class WorkerFactory;
 struct InProcessServer;
 
@@ -67,12 +65,11 @@ class ReplServerClaims {
 
 // What the server of a loaded config is built from: the REPL session's process-wide resources.
 struct ReplServerResources {
-  jsg::V8System& v8System;
-  kj::Timer& timer;
-  const kj::MonotonicClock& monotonicClock;
-  kj::Network& network;
-  kj::EntropySource& entropySource;
-  kj::Filesystem& fs;
+  // The process's V8 and autogates (factory/per-process.h).
+  const ProcessState& process;
+  // The I/O of the session's event loop (factory/loop-io.h), which every factory holds a
+  // reference to.
+  kj::Rc<LoopIo>& loopIo;
   ReplServerClaims& claims;
 };
 
