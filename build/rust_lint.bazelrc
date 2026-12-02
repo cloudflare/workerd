@@ -35,6 +35,10 @@ build --@rules_rust//:rustfmt.toml=//:rustfmt.toml
 # enable clippy & rustfmt checks in lint configuration
 build:lint --config=rust-enable-clippy-checks --config=rust-enable-rustfmt-checks
 
+# lint and don't try to build non-lint build outputs. Must come after --config=lint on the command
+# line. Code is still compiled and linked for build tools.
+build:lint-only --output_groups=clang_tidy_checks,rustfmt_checks,clippy_checks,parsed_headers
+
 # convenience shortcuts
 build:clippy --config=rust-enable-clippy-checks
 build:rustfmt --config=rust-enable-rustfmt-checks

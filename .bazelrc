@@ -58,6 +58,9 @@ build --incompatible_remote_local_fallback_for_remote_cache
 # Require custom module extensions to return metadata
 common --incompatible_require_repo_extension_metadata=root
 
+# Expose mnemonic for header parsing
+common --incompatible_use_cpp_compile_header_mnemonic
+
 # Fail instead of rewriting MODULE.bazel.lock when it is out of date or lacks an extension a
 # command needs, so that a change to a MODULE.bazel file or to a module extension's inputs has to
 # commit the refreshed lockfile with it. build/deps/update-deps.py refreshes it; after editing such
@@ -508,11 +511,13 @@ build:windows_dbg --linkopt='/OPT:LLDTAILMERGE' --linkopt='/OPT:SAFEICF'
 build:windows --copt='/Zc:dllexportInlines-'
 
 # Configuration for header parsing. Requires bazel toolchain support (available for macOS, Linux).
-build:parse_headers --features=parse_headers --process_headers_in_dependencies
+# The parsed_headers output group, provided by an aspect, contains all required actions and only
+# covers headers of the requested targets, not those of dependencies.
+build:parse_headers --features=parse_headers
+build:parse_headers --aspects=//:build/parse_headers.bzl%parse_headers_aspect
+build:parse_headers --output_groups=+parsed_headers
 # Silence some capnproto warnings/errors that are not relevant for header parsing
 build:parse_headers --per_file_copt='.*\.h@-Wno-unused-function,-Wno-pragma-system-header-outside-header'
-build:parse_headers --per_file_copt=external/+http+capnp-cpp/src/kj/common.h@-Wno-unreachable-code
-build:parse_headers --per_file_copt=external/+http+capnp-cpp/src/capnp/arena.h@-DCAPNP_PRIVATE
 
 # optimized configuration
 build:opt -c opt

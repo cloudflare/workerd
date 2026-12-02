@@ -574,7 +574,6 @@ const SUPPORTED_HANDLER_NAMES = [
   'scheduled',
   'trace',
   'queue',
-  'pubsub',
 ];
 
 type ExporterClassInfo = {

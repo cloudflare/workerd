@@ -152,9 +152,9 @@ jobs:
     with:
       image: ubuntu-24.04-16core
       developer_flags: '--config=bazelflare --config=lint'
-      extra_bazel_args: '--config=ci-test --config=ci-bazelflare'
+      extra_bazel_args: '--config=lint-only --config=ci-test --config=ci-bazelflare'
       runner_developer_flags: '--config=lint'
-      runner_extra_bazel_args: '--config=ci-test --config=ci-linux-common'
+      runner_extra_bazel_args: '--config=lint-only --config=ci-test --config=ci-linux-common'
       run_tests: false
       parse_headers: true
       check_io_backend_graph: true
@@ -197,7 +197,7 @@ jobs:
           # test-tsan
           bash build/check_ci_flags.sh '--config=bazelflare --config=tsan' --config=ci --config=ci-test --config=ci-bazelflare-tsan
           # lint
-          bash build/check_ci_flags.sh '--config=bazelflare --config=lint' --config=ci --config=ci-test --config=ci-bazelflare
+          bash build/check_ci_flags.sh '--config=bazelflare --config=lint' --config=ci --config=lint-only --config=ci-test --config=ci-bazelflare
           # check-snapshot
           bash build/check_ci_flags.sh '--config=bazelflare' --config=ci --config=ci-bazelflare --config=ci-download-types
           # coverage-linux (coverage.yml)
