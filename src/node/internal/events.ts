@@ -856,7 +856,7 @@ export async function once(
     function abortListener() {
       eventTargetAgnosticRemoveListener(emitter, name, resolver);
       eventTargetAgnosticRemoveListener(emitter, 'error', errorListener);
-      reject(new AbortError());
+      reject(new AbortError(undefined, { cause: signal?.reason }));
     }
     if (signal != null) {
       eventTargetAgnosticAddListener(signal, 'abort', abortListener, {
@@ -932,7 +932,7 @@ export function on(
   const signal = options?.signal;
   validateAbortSignal(signal, 'options.signal');
   if (signal?.aborted) {
-    throw new AbortError();
+    throw new AbortError(undefined, { cause: signal.reason });
   }
 
   const unconsumedEvents: any[] = [];
@@ -1023,7 +1023,7 @@ export function on(
   return iterator;
 
   function abortListener() {
-    errorHandler(new AbortError());
+    errorHandler(new AbortError(undefined, { cause: signal?.reason }));
   }
 
   function eventHandler(...args: any[]) {
