@@ -521,8 +521,7 @@ ada::url_search_params& getSearchParams(const kj::Own<void>& inner) {
 }  // namespace
 
 UrlSearchParams::KeyIterator UrlSearchParams::getKeys() const {
-  return KeyIterator(
-      kj::heap<ada::url_search_params_keys_iter>(getSearchParams(inner).get_keys()));
+  return KeyIterator(kj::heap<ada::url_search_params_keys_iter>(getSearchParams(inner).get_keys()));
 }
 
 UrlSearchParams::ValueIterator UrlSearchParams::getValues() const {

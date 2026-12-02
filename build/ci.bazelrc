@@ -81,7 +81,6 @@ test:ci-macOS --strategy=TestRunner=local
 test:ci-macOS --test_env=CI=true
 
 # Windows CI always runs in the release configuration to prevent breaking the release build.
-# build:ci-windows --config=windows_no_dbg
 build:ci-windows --config=release_windows
 build:ci-windows-debug --config=debug
 

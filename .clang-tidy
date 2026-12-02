@@ -80,6 +80,7 @@ Checks: >
   -readability-redundant-smartptr-get,
   readability-reference-to-constructed-temporary,
   readability-static-accessed-through-instance,
+  readability-trailing-comma,
   readability-use-concise-preprocessor-directives,
   jsg-js-reentry,
   jsg-shared-visit,
@@ -125,6 +126,10 @@ CheckOptions:
     value: "kj::fwd"
   - key: workerd-use-after-move.InvalidationFunctions
     value: "::kj::mv"
+  # Only forbid trailing commas in single-line lists; requiring them in multi-line lists touches
+  # over a thousand lists.
+  - key: readability-trailing-comma.MultiLineCommaPolicy
+    value: Ignore
   - key: misc-include-cleaner.MissingIncludes
     value: False
   # Ignore KJ headers (too many to clean up for now) and some JSG headers where misc-include-cleaner reports false positives

@@ -1,5 +1,8 @@
 common --enable_platform_specific_config
 build --verbose_failures
+# Bazel's default of a few loading threads leaves the CPUs mostly idle while it loads and analyzes
+# packages, which dominates a cold build. A common option so that query and fetch benefit too.
+common --loading_phase_threads=HOST_CPUS*2
 # A common option, rather than a build one, so that a config enabled by default with
 # `common --config=...` in .local/bazelrc, such as bazelflare, can replace it: rc files give all
 # common options before all build options.
@@ -484,18 +487,6 @@ build:windows --enable_runfiles
 # the clang-cl build.
 build:windows --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows-clang-cl
 build:windows --extra_execution_platforms=//:x64_windows-clang-cl
-
-# The Windows fastbuild bazel configuration is broken in that it necessarily generates PDB debug
-# information while the Linux and macOS toolchains only compile with debug information in the dbg
-# configuration or when requested with the -g flag. This causes huge increases in compile time and
-# disk/cache space usage – a single test may come with a 490MB PDB file.
-# In an optional configuration, use the opt configuration and manually disable optimizations as a
-# workaround.
-
-build:windows_no_dbg -c opt
-build:windows_no_dbg --copt='/Od'
-build:windows_no_dbg --linkopt='/INCREMENTAL:NO'
-build:windows_no_dbg --features=-smaller_binary
 
 # Mitigate the large size impact of Windows debug binaries somewhat by applying string merging and
 # linker garbage collection.
