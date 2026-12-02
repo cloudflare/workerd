@@ -517,6 +517,22 @@ wd_test(
     data = ["actor-exception-attribution-tail-test.js"],
 )
 
+# A Durable Object request that connect()s to a service binding finishes once the socket closes.
+# The same module runs against the C++ streams implementation and, in the -ts config, the
+# TypeScript one.
+wd_test(
+    size = "large",
+    src = "connect-actor-drain-test.wd-test",
+    data = ["connect-actor-drain-test.js"],
+)
+
+wd_test(
+    size = "large",
+    src = "connect-actor-drain-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["connect-actor-drain-test.js"],
+)
+
 wd_test(
     src = "otlp-tracing-test.wd-test",
     args = ["--experimental"],

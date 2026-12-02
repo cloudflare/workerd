@@ -475,6 +475,9 @@ class Socket: public jsg::Object {
 
   kj::Promise<kj::Own<kj::AsyncIoStream>> processConnection();
   jsg::Promise<void> maybeCloseWriteSide(jsg::Lock& js);
+  // Cancels the disconnect watcher once `closed` has been settled. The connection stays open, so
+  // writes still queued on the writable reach the peer.
+  void cancelDisconnectWatcher();
   jsg::Promise<void> closeImplOld(jsg::Lock& js);
   jsg::Promise<void> closeImplNew(jsg::Lock& js);
 

@@ -1,0 +1,30 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    (name = "connect-actor-drain", worker = .connectActorDrainWorker),
+  ],
+);
+
+const connectActorDrainWorker :Workerd.Worker = (
+  modules = [
+    (name = "worker", esModule = embed "connect-actor-drain-test.js"),
+  ],
+  compatibilityFlags = ["nodejs_compat_v2"],
+  durableObjectNamespaces = [
+    # Eviction would end a stuck request and let the test pass despite the hang, so prevent it.
+    (className = "Client", uniqueKey = "connect-actor-drain-client", preventEviction = true),
+  ],
+  durableObjectStorage = (inMemory = void),
+  bindings = [
+    (name = "CLIENT", durableObjectNamespace = "Client"),
+    (name = "GREETER", service = (name = "connect-actor-drain", entrypoint = "Greeter")),
+    (name = "LISTENER", service = (name = "connect-actor-drain", entrypoint = "Listener")),
+    (name = "RESPONDER", service = (name = "connect-actor-drain", entrypoint = "Responder")),
+    (name = "SINK", service = (name = "connect-actor-drain", entrypoint = "Sink")),
+    (name = "THROWER", service = (name = "connect-actor-drain", entrypoint = "Thrower")),
+  ],
+  # Self-tail: the tail handler receives the traces of this worker's own requests, each once the
+  # request has finished.
+  tails = ["connect-actor-drain"],
+);
