@@ -721,8 +721,14 @@ class ModuleRegistry final: public kj::AtomicRefcounted, public ModuleRegistryBa
   // Flag::EVAL on a module is ignored. If the EvalCallback is set, then any
   // Modules that have the Flag::EVAL set will have their evaluation deferred
   // to this callback.
-  using EvalCallback = Function<jsg::JsPromise(
-      const Module& module, v8::Local<v8::Module> v8Module, const CompilationObserver& observer)>;
+  //
+  // A shared registry serves multiple isolates, each with its own lock, so the callback may be
+  // called concurrently from different threads. It is a kj::ConstFunction, not a jsg::Function:
+  // calling a jsg::Function adds and drops a reference to it, which is not thread-safe.
+  using EvalCallback = kj::ConstFunction<jsg::JsPromise(Lock& js,
+      const Module& module,
+      v8::Local<v8::Module> v8Module,
+      const CompilationObserver& observer)>;
 
   class Builder final {
    public:
@@ -838,13 +844,10 @@ class ModuleRegistry final: public kj::AtomicRefcounted, public ModuleRegistryBa
 
   jsg::Url bundleBase;
   kj::MutexGuarded<Impl> impl;
-  // Marked mutable because kj::Function::operator() is non-const, but the eval
-  // callback is conceptually const. Note that a shared registry serves multiple
-  // isolates, each with its own lock, so the callback may be invoked
-  // concurrently from different threads: implementations must be thread-safe
-  // and must not rely on captured mutable state (the workerd callback captures
+  // Called concurrently from different threads (see EvalCallback): implementations must be
+  // thread-safe and must not rely on captured mutable state (the workerd callback captures
   // nothing).
-  mutable kj::Maybe<EvalCallback> maybeEvalCallback = kj::none;
+  kj::Maybe<EvalCallback> maybeEvalCallback = kj::none;
   kj::Own<capnp::SchemaLoader> schemaLoader;
   const kj::Array<const CodeCacheKey> codeCacheKeys;
 

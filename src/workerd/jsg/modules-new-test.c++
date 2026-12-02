@@ -16,6 +16,8 @@
 #include <kj/thread.h>
 #include <kj/vector.h>
 
+#include <atomic>
+
 namespace workerd::jsg::test {
 namespace {
 using workerd::jsg::modules::Module;
@@ -3644,6 +3646,61 @@ KJ_TEST("Using a deferred eval callback works") {
     // the eval callback was invoked.
     KJ_ASSERT(called);
   });
+}
+
+// ======================================================================================
+KJ_TEST("A shared registry's eval callback can be called from many threads at once") {
+  // Edgeworker builds one registry per script and shares it among all of the script's replicas,
+  // each an isolate with its own lock, possibly on its own thread. Every replica calls the eval
+  // callback for each ES module it evaluates, so the calls overlap.
+  constexpr size_t kThreads = 4;
+  constexpr size_t kModules = 20;
+
+  ModuleBundle::BundleBuilder bundleBuilder(BASE);
+  kj::Vector<kj::String> names(kModules);
+  for (auto i: kj::zeroTo(kModules)) {
+    names.add(kj::str("m", i));
+    bundleBuilder.addEsmModule(names.back(), "export default 1;"_kjc);
+  }
+
+  // Captures nothing, like the callback worker-modules.h installs; the count is static.
+  static std::atomic<size_t> evaluations{0};
+  evaluations = 0;
+  auto registry = ModuleRegistry::Builder(BASE)
+                      .add(bundleBuilder.finish())
+                      .setEvalCallback([](Lock& js, const Module&, v8::Local<v8::Module> v8Module,
+                                           const CompilationObserver&) -> JsPromise {
+    evaluations.fetch_add(1, std::memory_order_relaxed);
+    return JsPromise(check(v8Module->Evaluate(js.v8Context())).As<v8::Promise>());
+  }).finish();
+
+  // Holds each thread, once it has an isolate, until all of them have one, so that they evaluate
+  // at the same time.
+  kj::MutexGuarded<size_t> ready(0);
+  CompilationObserver compilationObserver;
+
+  auto run = [&]() {
+    PREAMBLE([&](Lock& js) {
+      auto attached = registry->attachToIsolate(js, compilationObserver);
+      {
+        auto lock = ready.lockExclusive();
+        ++*lock;
+        lock.wait([&](size_t count) { return count == kThreads; });
+      }
+      for (auto& name: names) {
+        KJ_ASSERT(ModuleRegistry::resolve(js, name, "default"_kjc).isNumber());
+      }
+    });
+  };
+
+  {
+    kj::Vector<kj::Own<kj::Thread>> threads(kThreads);
+    for (auto i KJ_UNUSED: kj::zeroTo(kThreads)) {
+      threads.add(kj::heap<kj::Thread>(run));
+    }
+  }
+
+  KJ_ASSERT(evaluations == kThreads * kModules);
 }
 
 // ======================================================================================
