@@ -392,6 +392,22 @@ fn test_unique_ptr_new_allocates_with_alignment() {
     assert!(implementation.contains("new ::rust::MaybeUninit<::Shared>"));
     // The class-scope `operator new` of `MaybeUninit` hides the aligned global one, so it
     // passes the alignment on itself.
-    assert!(implementation.contains("if (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)"));
-    assert!(implementation.contains("::operator new(sz, ::std::align_val_t(alignof(T)))"));
+    assert!(cxx_gen::HEADER.contains("if (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)"));
+    assert!(cxx_gen::HEADER.contains("::operator new(sz, std::align_val_t(alignof(T)))"));
+}
+
+#[test]
+fn test_support_code_comes_from_cxx_header() {
+    let opt = cxx_gen::Opt::default();
+    for bridge in [BRIDGE0, BRIDGE1, BRIDGE2, BRIDGE5] {
+        let generated = generate_header_and_cc(bridge.parse().unwrap(), &opt).unwrap();
+        for output in [&generated.header, &generated.implementation] {
+            let output = str::from_utf8(output).unwrap();
+            assert!(output.contains("#include \"rust/cxx.h\""));
+            // No copy of the runtime's definitions, or of the support code that uses them.
+            assert!(!output.contains("class Box final"));
+            assert!(!output.contains("union MaybeUninit"));
+            assert!(!output.contains("struct operator_new"));
+        }
+    }
 }

@@ -621,15 +621,6 @@ int cxxbridge1$kjException$getLine(kj::Exception *err) noexcept {
 
 }  // extern "C"
 
-namespace {
-template <typename T>
-union MaybeUninit {
-  T value;
-  MaybeUninit() {}
-  ~MaybeUninit() {}
-};
-}  // namespace
-
 namespace detail {
 // On some platforms size_t is the same C++ type as one of the sized integer
 // types; on others it is a distinct type. Only in the latter case do we need to
@@ -653,13 +644,6 @@ using char_if_unique =
 
 }  // namespace cxxbridge1
 }  // namespace rust
-
-namespace {
-template <typename T>
-void destroy(T *ptr) {
-  ptr->~T();
-}
-}  // namespace
 
 extern "C" {
 void cxxbridge1$unique_ptr$std$string$null(std::unique_ptr<std::string> *ptr) noexcept {
@@ -724,7 +708,7 @@ static_assert(sizeof(std::string) <= kMaxExpectedWordsInString * sizeof(void *),
   void cxxbridge1$std$vector$##RUST_TYPE##$push_back(                                              \
       std::vector<CXX_TYPE> *v, CXX_TYPE *value) noexcept {                                        \
     v->push_back(std::move(*value));                                                               \
-    destroy(value);                                                                                \
+    rust::destroy(value);                                                                          \
   }                                                                                                \
   void cxxbridge1$std$vector$##RUST_TYPE##$pop_back(                                               \
       std::vector<CXX_TYPE> *v, CXX_TYPE *out) noexcept {                                          \

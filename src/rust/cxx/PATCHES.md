@@ -28,3 +28,8 @@ The in-tree fork contains these major behavioral changes:
   shared debugging directory is `$OUT_DIR/cxxbridge/shared/` rather than a `scratch` directory.
   `scratch` embeds the absolute `OUT_DIR` of its own build, which under Bazel is a per-build sandbox
   path, so depending on it made `cxx-build`'s metadata nondeterministic.
+- **Generated code includes `rust/cxx.h`.** Upstream copies the parts of `rust/cxx.h` that a
+  bridge uses, and the private helpers its generated code calls, into every generated file, so
+  that the header doesn't have to be on the include path. Here every generated header and source
+  includes `rust/cxx.h`, which defines all of those helpers unconditionally, so a generated file
+  holds only the bridge's own declarations; `cxx.h` has no `CXXBRIDGE1_*` guards to copy by.
