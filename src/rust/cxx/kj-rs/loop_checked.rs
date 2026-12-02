@@ -64,7 +64,7 @@ impl EventLoopId {
 
 /// What [`EventLoopId::abort_unless_current()`] is checking for.
 #[derive(Copy, Clone)]
-pub(crate) enum OffLoop {
+pub enum OffLoop {
     Drop,
     Poll,
 }

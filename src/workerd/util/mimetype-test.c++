@@ -390,8 +390,8 @@ KJ_TEST("WHATWG tests") {
   KJ_ASSERT(MimeType::isText(MimeType::JAVASCRIPT));
   KJ_ASSERT(MimeType::isText(MimeType::XJAVASCRIPT));
   KJ_ASSERT(MimeType::isText(MimeType::FORM_URLENCODED));
-  KJ_ASSERT(MimeType::isText(
-      KJ_ASSERT_NONNULL(MimeType::tryParse("application/x-www-form-urlencoded; charset=utf-8"_kj))));
+  KJ_ASSERT(MimeType::isText(KJ_ASSERT_NONNULL(
+      MimeType::tryParse("application/x-www-form-urlencoded; charset=utf-8"_kj))));
   KJ_ASSERT(MimeType::isText(
       KJ_ASSERT_NONNULL(MimeType::tryParse("application/json; charset=\"utf-8\""_kj))));
 
