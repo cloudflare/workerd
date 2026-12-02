@@ -211,6 +211,10 @@ pub mod ffi {
     }
 
     extern "Rust" {
+        /// Appends `data` to `vec` with one copy. `rust::Vec::push_back()` calls into Rust for
+        /// every element, which is slow for large byte buffers.
+        fn vec_u8_extend(vec: &mut Vec<u8>, data: &[u8]);
+
         /// Called from C++ Wrappable destructor to drop the Rust object in place.
         unsafe fn wrappable_invoke_drop(wrappable: Pin<&mut Wrappable>);
 
@@ -5501,6 +5505,10 @@ impl ffi::TraitObjectPtr {
         // SAFETY: wrappable is valid and exclusively accessed (caller holds Pin<&mut>).
         unsafe { ffi::wrappable_clear_trait_object(wrappable) };
     }
+}
+
+fn vec_u8_extend(vec: &mut Vec<u8>, data: &[u8]) {
+    vec.extend_from_slice(data);
 }
 
 unsafe fn wrappable_invoke_drop(wrappable: Pin<&mut ffi::Wrappable>) {

@@ -248,10 +248,7 @@ class Serializer final: public v8::ValueSerializer::Delegate {
     auto [data, size] = ser.Release();
     KJ_DEFER(free(data));
     ::rust::Vec<uint8_t> result;
-    result.reserve(size);
-    for (auto byte: kj::arrayPtr(data, size)) {
-      result.push_back(byte);
-    }
+    vec_u8_extend(result, ::rust::Slice<const uint8_t>(data, size));
     return result;
   }
 

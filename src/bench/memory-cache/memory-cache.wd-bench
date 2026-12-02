@@ -1,6 +1,5 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# memory-cache-rust.wd-bench runs these services against the Rust MemoryCache.
 const unitTests :Workerd.Config = (services = .services);
 
 const limits :Workerd.Worker.Binding.MemoryCacheLimits = (

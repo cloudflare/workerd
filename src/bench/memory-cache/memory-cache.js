@@ -3,8 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // MemoryCache read() hits and misses, with and without a fallback, a fallback that caches a new
-// value, and delete(), each with a small and an object value. memory-cache-rust.wd-bench
-// runs the same cases against the Rust MemoryCache.
+// value, and delete(), each with a small and an object value.
 
 const VALUES = {
   number: 42,
