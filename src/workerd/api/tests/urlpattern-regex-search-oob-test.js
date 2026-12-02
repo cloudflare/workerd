@@ -20,7 +20,7 @@ import { strictEqual, ok } from 'node:assert';
 
 // The TypeScript URLPattern (the TS_URL_PATTERN autogate, in the
 // @all-autogates variant) matches with the builtin RegExp exec, so the
-// patched one is never called (src/tests/urlpattern/AGENTS.md, ledger #5).
+// patched one is never called (src/tests/urlpattern/AGENTS.md, ledger #4).
 // It is an own property of the global; JSG puts the C++ one on the
 // global's prototype.
 const usingTsUrlPattern = !Object.hasOwn(

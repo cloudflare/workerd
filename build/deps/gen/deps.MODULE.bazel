@@ -5,7 +5,17 @@ http = use_extension("@//:build/exts/http.bzl", "http")
 git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 
 # ada-url
-bazel_dep(name = "ada-url", version = "4.0.0.bcr.1")
+bazel_dep(name = "ada-url")
+archive_override(
+    module_name = "ada-url",
+    build_file = "//:build/BUILD.ada-url",
+    remote_file_integrity = {"MODULE.bazel": "sha256-dYHxb5k8VTA9klzm7pSKfP0nWPsK72HUfbOzS4gD0rc="},
+    remote_file_urls = {"MODULE.bazel": ["https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/refs/heads/main/modules/ada-url/4.1.0/MODULE.bazel"]},
+    sha256 = "d87de673260243306f2a20d3a761de7cca8119b9491ac6b4ccdb3c88d731ef5c",
+    strip_prefix = "",
+    type = "zip",
+    url = "https://github.com/ada-url/ada/releases/download/v4.1.1/singleheader.zip",
+)
 
 # boringssl
 bazel_dep(name = "boringssl", repo_name = "ssl")

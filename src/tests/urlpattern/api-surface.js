@@ -45,7 +45,7 @@ export const memberAttributes = {
       const d = Object.getOwnPropertyDescriptor(proto, name);
       strictEqual(attributes(d), 'accessorec', name);
       strictEqual(d.set, undefined, name);
-      // Ledger #8.
+      // Ledger #7.
       strictEqual(d.get.name, webIdlAttributes ? `get ${name}` : '', name);
       strictEqual(d.get.length, 0, name);
     }
@@ -64,7 +64,7 @@ export const constructorAttributes = {
       'datac'
     );
     strictEqual(URLPattern.length, 0);
-    // Ledger #8.
+    // Ledger #7.
     strictEqual(
       attributes(Object.getOwnPropertyDescriptor(URLPattern, 'prototype')),
       nonWritablePrototype ? 'data' : 'dataw'
@@ -123,7 +123,7 @@ export const toStringTagBranding = {
       Symbol.toStringTag
     );
     strictEqual(d.value, 'URLPattern');
-    // Ledger #8.
+    // Ledger #7.
     strictEqual(attributes(d), usingTsImpl ? 'datac' : 'datawc');
   },
 };
@@ -154,7 +154,7 @@ export const globalPlacement = {
       Object.getPrototypeOf(globalThis),
       'URLPattern'
     );
-    // Ledger #8.
+    // Ledger #7.
     if (usingTsImpl) {
       strictEqual(attributes(own), 'datawc');
       strictEqual(inherited, undefined);

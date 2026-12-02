@@ -165,7 +165,7 @@ export default {
       'Pattern: ["http://🚲.com/"] Inputs: ["http://🚲.com/"]',
       // The TypeScript implementation converts the pattern to a USVString,
       // replacing the lone surrogates (src/tests/urlpattern/AGENTS.md,
-      // ledger #6).
+      // ledger #5).
       ...(usingTsUrlPattern
         ? []
         : ['Pattern: [{"pathname":"\\ud83d \\udeb2"}] Inputs: []']),

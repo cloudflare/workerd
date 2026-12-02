@@ -9,7 +9,7 @@ import { strictEqual, deepStrictEqual, ok, notStrictEqual } from 'node:assert';
 import { usingTsImpl, urlPatternStandard, fastJsgStruct } from 'which-impl';
 import { kComponents, kInitMembers } from 'helpers';
 
-// Ledger #4: WebIDL dictionaries' members are in lexicographic order.
+// Ledger #3: WebIDL dictionaries' members are in lexicographic order.
 const kResultMembers = usingTsImpl
   ? [
       'hash',
@@ -59,7 +59,7 @@ export const groups = {
     });
     const { groups } = pattern.exec({ pathname: '/1/2/3/4/5/6/7' }).pathname;
     const names = ['zz', 'aa', 'mm', 'b', 'c', 'd', 'e'];
-    // Ledger #2: the standard C++ has ada's std::unordered_map order, which
+    // Ledger #1: the standard C++ has ada's std::unordered_map order, which
     // is not pinned.
     if (urlPatternStandard && !usingTsImpl) {
       deepStrictEqual(Object.keys(groups).sort(), [...names].sort());
@@ -157,7 +157,7 @@ export const initInputsAreCopied = {
     const [copy] = pattern.exec(init).inputs;
     notStrictEqual(copy, init);
     strictEqual(Object.getPrototypeOf(copy), Object.prototype);
-    // Only the members it has, in WebIDL's order (ledger #4). Ledger #11:
+    // Only the members it has, in WebIDL's order (ledger #3). Ledger #10:
     // with enable_fast_jsg_struct, the C++ copy has every member, those it
     // lacks undefined.
     if (usingTsImpl) {
