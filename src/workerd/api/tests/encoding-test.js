@@ -1325,3 +1325,49 @@ export const decodeBufferKinds = {
     }
   },
 };
+
+export const utf8StreamBomAfterAscii = {
+  test() {
+    const bomB = new Uint8Array([0xef, 0xbb, 0xbf, 0x62]);
+    for (const fatal of [false, true]) {
+      const dec = new TextDecoder('utf-8', { fatal });
+
+      // An initial pure-ASCII streaming chunk starts the stream, so a BOM
+      // arriving in a later chunk must be preserved as U+FEFF.
+      let out = dec.decode(Uint8Array.of(0x61), { stream: true });
+      out += dec.decode(bomB);
+      strictEqual(out, 'a\uFEFFb', `fatal=${fatal}: BOM after ASCII chunk`);
+
+      // After flush, the next stream still strips a leading BOM.
+      strictEqual(
+        dec.decode(bomB),
+        'b',
+        `fatal=${fatal}: leading BOM stripped after flush`
+      );
+
+      // A split BOM arriving after an ASCII chunk must also be preserved.
+      out = dec.decode(Uint8Array.of(0x61), { stream: true });
+      out += dec.decode(new Uint8Array([0xef, 0xbb]), { stream: true });
+      out += dec.decode(new Uint8Array([0xbf, 0x62]));
+      strictEqual(out, 'a\uFEFFb', `fatal=${fatal}: split BOM after ASCII`);
+
+      // Non-streaming ASCII decode resets the decoder, so a subsequent decode
+      // strips its leading BOM.
+      strictEqual(dec.decode(Uint8Array.of(0x61)), 'a');
+      strictEqual(
+        dec.decode(bomB),
+        'b',
+        `fatal=${fatal}: leading BOM stripped after non-streaming ASCII`
+      );
+
+      // An empty streaming chunk does not mark the stream as started.
+      out = dec.decode(new Uint8Array(0), { stream: true });
+      out += dec.decode(bomB);
+      strictEqual(
+        out,
+        'b',
+        `fatal=${fatal}: leading BOM stripped after empty stream chunk`
+      );
+    }
+  },
+};

@@ -339,10 +339,13 @@ kj::Maybe<jsg::JsString> IcuDecoder::decode(
       // are no buffered inputs and the non-empty input buffer contains only
       // codepoints <= 0x7f. This path is safe because with ASCII range codepoints
       // we know we won't accidentally split a multi-byte encoding. We also don't
-      // have to worry about the BOM here since the BOM bytes are > 0x7f.
+      // have to worry about stripping a BOM here since the BOM bytes are > 0x7f,
+      // though we still mark the stream as started so a BOM in a later chunk is
+      // preserved.
       // Note also that in this case we'll interpret as Latin1 since UTF-8 bytes
       // within this range are identical to Latin1 and v8 allocates these more
       // efficiently.
+      bomSeen = true;
       return js.str(buffer);
     }
 
