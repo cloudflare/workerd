@@ -157,8 +157,8 @@ Prepared prepare(const ReplServerContext& context,
   auto config = context.loader.load(source.path,
       source.constName.map([](const kj::String& name) { return name.asPtr(); }), watch);
   auto& resources = context.resources;
-  auto claim =
-      resources.claims.claim(source.path, exclusiveResources(resources.loopIo->get().fs, config), except);
+  auto claim = resources.claims.claim(
+      source.path, exclusiveResources(resources.loopIo->get().fs, config), except);
   auto options = kj::heap<WorkerFactory::Options>();
   options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
   options->experimental = context.experimental;

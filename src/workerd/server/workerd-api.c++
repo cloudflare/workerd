@@ -675,8 +675,8 @@ static v8::Local<v8::Value> createBindingValue(JsgWorkerdIsolate::Lock& lock,
         .maxValueSize = cache.getMaxValueSize(),
         .maxTotalValueSize = cache.getMaxTotalValueSize(),
       };
-      return jsg::check(::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(api::memory_cache_new(
-          lock.v8Isolate, memoryCacheProvider.bindForRust(cacheId, limits))));
+      return jsg::check(::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(
+          api::memory_cache_new(lock.v8Isolate, memoryCacheProvider.bindForRust(cacheId, limits))));
     }
 
     case Global::EPHEMERAL_ACTOR_NAMESPACE:

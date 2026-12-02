@@ -71,10 +71,9 @@ void requireSame(kj::StringPtr what,
     const ::rust::Vec<::rust::String>& asked) {
   if (!sameStrings(first, asked)) {
     kj::throwFatalException(KJ_EXCEPTION(FAILED,
-        kj::str("This REPL session asks for the ", what, " [",
-            kj::strArray(toStrings(asked), ", "), "], but the process has the ", what,
-            " its first session started it with, [", kj::strArray(first, ", "),
-            "], and can't change them.")));
+        kj::str("This REPL session asks for the ", what, " [", kj::strArray(toStrings(asked), ", "),
+            "], but the process has the ", what, " its first session started it with, [",
+            kj::strArray(first, ", "), "], and can't change them.")));
   }
 }
 

@@ -1145,7 +1145,6 @@ struct IsRelocatable
           std::bool_constant<std::is_trivially_move_constructible_v<T> &&
               std::is_trivially_destructible_v<T>>> {};
 
-
 ////////////////////////////////////////////////////////////////////////////////
 /// Support code for the C++ that the cxxbridge tool generates. None of it is public API.
 ///
@@ -1153,7 +1152,6 @@ struct IsRelocatable
 /// copy of these definitions, so they are unconditional, whichever of them a bridge uses. Each
 /// is either an inline definition or a template, so a translation unit that doesn't use one gets
 /// no code for it.
-
 
 // The tag constructors that let generated code create a `Str` or a `Slice` from its Rust
 // representation without initializing it first (see `impl<Str>` and `impl<Slice<T>>` below).

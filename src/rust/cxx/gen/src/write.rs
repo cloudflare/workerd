@@ -1552,7 +1552,6 @@ fn write_rust_vec_extern(out: &mut OutFile, key: NamedImplKey) {
     let inner = element.to_typename(out.types);
     let instance = element.to_mangled(out.types);
 
-
     writeln!(
         out,
         "void cxxbridge1$rust_vec${}$new(::rust::Vec<{}> const *ptr) noexcept;",
@@ -1631,7 +1630,6 @@ fn write_rust_vec_impl(out: &mut OutFile, key: NamedImplKey) {
     let element = key.rust;
     let inner = element.to_typename(out.types);
     let instance = element.to_mangled(out.types);
-
 
     writeln!(out, "template <>");
     begin_function_definition(out);
@@ -1979,7 +1977,6 @@ fn write_shared_ptr(out: &mut OutFile, key: NamedImplKey) {
     let inner = resolve.name.to_fully_qualified();
     let instance = resolve.name.to_symbol();
 
-
     // Some aliases are to opaque types; some are to trivial types. We can't
     // know at code generation time, so we generate both C++ and Rust side
     // bindings for a "new" method anyway. But the Rust code can't be called for
@@ -2056,7 +2053,6 @@ fn write_weak_ptr(out: &mut OutFile, key: NamedImplKey) {
     let inner = resolve.name.to_fully_qualified();
     let instance = resolve.name.to_symbol();
 
-
     writeln!(
         out,
         "static_assert(sizeof(::std::weak_ptr<{}>) == 2 * sizeof(void *), \"\");",
@@ -2122,7 +2118,6 @@ fn write_cxx_vector(out: &mut OutFile, key: NamedImplKey) {
     let element = key.rust;
     let inner = element.to_typename(out.types);
     let instance = element.to_mangled(out.types);
-
 
     begin_function_definition(out);
     writeln!(
