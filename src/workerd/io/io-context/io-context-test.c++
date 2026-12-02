@@ -3598,5 +3598,62 @@ KJ_TEST("the new registry keeps the termination of a terminating Rust module cal
   });
 }
 
+KJ_TEST("a termination in a nested dynamic import stays a termination for the importing graph") {
+  // A module body imports another module dynamically, and the evaluation of that import is
+  // terminated, as when a request's CPU limit expires there. The termination must unwind the
+  // graph that is still evaluating, including the importer's Rust builtin module dependency,
+  // rather than being turned into an "internal error" rejection while evaluation goes on.
+  constexpr auto mainModule = "export function load(specifier) { return import(specifier); }"_kjc;
+  const auto base = "file:///"_url;
+  jsg::modules::ModuleRegistry::Builder registryBuilder(base);
+  jsg::modules::ModuleBundle::BundleBuilder bundleBuilder(base);
+  bundleBuilder.addEsmModule("main"_kj, jsg::copyToArc(mainModule));
+  // Requests termination of whatever JavaScript runs next, like the CPU time limiter does.
+  bundleBuilder.addSyntheticModule("terminate"_kj,
+      [](jsg::Lock& js, const jsg::Url&, const jsg::modules::Module::ModuleNamespace& ns,
+          const jsg::CompilationObserver&) -> bool {
+    js.terminateNextExecution();
+    return ns.setDefault(js, js.num(1));
+  });
+  bundleBuilder.addEsmModule(
+      "terminated"_kj, jsg::copyToArc("import 'terminate'; export default 1;"_kj.asArray()));
+  bundleBuilder.addEsmModule(
+      "importer"_kj, jsg::copyToArc("import('terminated').catch(() => {});"_kj.asArray()));
+  bundleBuilder.addEsmModule(
+      "graph"_kj, jsg::copyToArc("import 'importer'; import 'test:rust-wrapper';"_kj.asArray()));
+  // A public builtin that depends on an internal Rust module, as node:url does on
+  // node-internal:url.
+  jsg::modules::ModuleBundle::BuiltinBuilder publicBuilder(
+      jsg::modules::ModuleBundle::BuiltinBuilder::Type::BUILTIN);
+  publicBuilder.addEsm("test:rust-wrapper"_url,
+      jsg::copyToArc(
+          "import probe from 'test:io-context-probe'; export default probe;"_kj.asArray()));
+  jsg::modules::ModuleBundle::BuiltinBuilder internalBuilder(
+      jsg::modules::ModuleBundle::BuiltinBuilder::Type::BUILTIN_ONLY);
+  ::workerd::rust::jsg::RustBuiltinModuleAdapter<SuppressIoContextScope> adapter(internalBuilder);
+  register_probe_module(adapter);
+  registryBuilder.add(bundleBuilder.finish())
+      .add(publicBuilder.finish())
+      .add(internalBuilder.finish());
+
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setNewModuleRegistry(true);
+  TestFixture fixture({
+    .featureFlags = flags.asReader(),
+    .mainModuleSource = mainModule,
+    .useRealTimers = false,
+    .newModuleRegistry = registryBuilder.finish(),
+  });
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    auto load =
+        jsg::JsValue(jsg::modules::ModuleRegistry::resolve(env.js, "file:///main"_kj, "load"_kjc));
+    auto fn = v8::Local<v8::Value>(load).As<v8::Function>();
+    v8::Local<v8::Value> specifier = env.js.str("file:///graph"_kj);
+    KJ_EXPECT(terminates(env,
+        [&] { jsg::check(fn->Call(env.js.v8Context(), env.js.v8Undefined(), 1, &specifier)); }));
+  });
+}
+
 }  // namespace
 }  // namespace workerd::io_context::test

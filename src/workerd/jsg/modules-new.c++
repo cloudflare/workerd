@@ -1600,6 +1600,13 @@ v8::MaybeLocal<v8::Promise> dynamicImportModuleCallback(v8::Local<v8::Context> c
     });
   }
   KJ_CATCH(exception) {
+    // Lock::tryCatch() rethrows a termination as JsExceptionThrown, which lands here with the
+    // termination pending again. It must unwind the importer: settling the import instead lets
+    // JavaScript, and any module graph evaluating around the import, run on as if the termination
+    // had been caught, with the v8::TryCatch that holds it still reporting a pending exception.
+    if (js.v8Isolate->IsExecutionTerminating()) {
+      return {};
+    }
     auto ex = js.exceptionToJsValue(kj::mv(exception));
     return rejected(js, ex.getHandle(js));
   }
