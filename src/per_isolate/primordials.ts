@@ -95,6 +95,10 @@ const ObjectKeys = Object.keys;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
 
+// The global scope's prototype (ServiceWorkerGlobalScope.prototype), which
+// holds the global methods.
+const GlobalScopePrototype = ObjectGetPrototypeOf(globalThis) as object;
+
 // %IteratorPrototype% - not directly exposed as a global.
 // Reached via: an array iterator -> [[Prototype]] -> [[Prototype]]
 const IteratorPrototype = ObjectGetPrototypeOf(
@@ -756,6 +760,7 @@ module.exports = ObjectFreeze({
   ObjectKeys,
   ObjectGetPrototypeOf,
   ObjectSetPrototypeOf,
+  GlobalScopePrototype,
 
   // %IteratorPrototype% / %AsyncIteratorPrototype%
   IteratorPrototype,

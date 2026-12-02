@@ -31,7 +31,8 @@
 // const foo = require('./foo');
 // (globalThis as any).Foo = foo.bootstrapFoo(compatFlags);
 //
-const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
+const { GlobalScopePrototype, ObjectDefineProperties, ObjectGetPrototypeOf } =
+  primordials;
 
 // Loaded whatever the compatibility flags, as is every module that sets up a
 // cloneable class that every reader must be able to read (see
@@ -421,6 +422,30 @@ if (autogates['ts-structured-clone']) {
       enumerable: true,
       writable: true,
       value: structuredClone,
+    },
+  });
+}
+
+// The TypeScript atob() and btoa() replace the C++ methods, which
+// global-scope.h then leaves out. Installed where JSG_METHOD installs those,
+// in its order and with the same attributes whatever the flags: on the global
+// scope's prototype, with all three true.
+if (autogates['ts-atob-btoa']) {
+  const { atob, btoa } = require('atob-btoa');
+  ObjectDefineProperties(GlobalScopePrototype, {
+    btoa: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: btoa,
+    },
+    atob: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: atob,
     },
   });
 }

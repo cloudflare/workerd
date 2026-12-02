@@ -457,6 +457,15 @@ static void MimeTypeSerialize(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// The second argument is `true` to decode (atob()); anything else encodes (btoa()).
+static void Base64(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto decode = args[1]->IsTrue() ? api::Base64Decode::YES : api::Base64Decode::NO;
+    return v8::Local<v8::Value>(api::BootstrapUtils::base64(js, jsg::JsValue(args[0]), decode));
+  });
+}
+
 static void ReadableStreamState(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
@@ -754,6 +763,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     "performanceNow",
     "requirePerformance",
     "getPerformancePrototype",
+    "base64",
   };
   auto tmpl = v8::DictionaryTemplate::New(js.v8Isolate, names);
 
@@ -821,6 +831,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     performanceNow,
     requirePerformance,
     getPerformancePrototype,
+    getMethod(js, Base64),
   };
 
   static_assert(kj::arrayPtr(names).size() == kj::arrayPtr(values).size());
