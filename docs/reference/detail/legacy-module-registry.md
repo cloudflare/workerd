@@ -265,7 +265,8 @@ Flow:
 5. Resolve the specifier against the referrer path.
 6. Call `registry->resolveDynamicImport(js, specifierPath, referrerPath, rawSpec)`.
 7. The `resolveDynamicImport` method:
-   - Determines the referrer's type (BUNDLE → DEFAULT resolution, BUILTIN → INTERNAL_ONLY).
+   - Resolves with `DEFAULT`, whatever the referrer's type (see
+     [Dynamic Import Isolation](#dynamic-import-isolation)).
    - Resolves the module.
    - If a `dynamicImportHandler` is set: wraps the instantiation in the handler
      (used to set up `SuppressIoContextScope`).
@@ -440,7 +441,8 @@ Python workers have special handling via `registerPythonWorkerdModules`, which:
 
 ### Referrer-Based Isolation
 
-When the V8 resolve callback fires, the referrer's type determines isolation:
+When the V8 resolve callback fires for a static import, the referrer's type
+determines isolation:
 
 - **BUNDLE referrer** → `DEFAULT` resolution (can see BUNDLE + BUILTIN)
 - **BUILTIN or INTERNAL referrer** → `INTERNAL_ONLY` resolution (can only see INTERNAL)
@@ -449,22 +451,20 @@ This means:
 
 - User code **can** import builtins (e.g., `import { Buffer } from 'node:buffer'`).
 - User code **cannot** import internal modules.
-- Builtin code **can** import internal modules.
+- Builtin code **can** import internal modules, but only statically.
 - Builtin code **cannot** import user bundle modules.
 - User bundle modules with the same name as a builtin **shadow** the builtin
   (BUNDLE is searched before BUILTIN in DEFAULT resolution).
 
 ### Dynamic Import Isolation
 
-`resolveDynamicImport` performs the same referrer-based check:
-
-```cpp
-if (entries.find(Key(referrer, Type::BUNDLE)) != kj::none) {
-  resolveOption = DEFAULT;
-} else if (entries.find(Key(referrer, Type::BUILTIN)) != kj::none) {
-  resolveOption = INTERNAL_ONLY;
-}
-```
+`resolveDynamicImport` always resolves with `DEFAULT`, whatever the referrer, so
+a dynamic import never resolves an internal module. V8 names the referrer of
+code made by `eval()` or `Function()` after the JavaScript that called them,
+which can be a built-in module calling a function the Worker gave it, so the
+referrer's type can't decide what a dynamic import may see. A built-in module
+that needs an internal module imports it statically, where V8 passes the
+referring module itself.
 
 ## Fallback Service
 

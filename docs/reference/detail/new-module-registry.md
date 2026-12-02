@@ -473,12 +473,13 @@ User code: const mod = await import('./bar.js')
 4. Normalize specifier (same as static: node: prefix, process redirect, URL resolve)
 
 5. IsolateModuleRegistry::dynamicResolve(js, normalizedSpec, referrer, rawSpec, sourcePhase)
-   a. Identify the referrer: probe the resolutions map for the referrer URL
-      across context types in resolution-priority order (BUNDLE first). V8
-      supplies only the URL string, and with shadowing one URL can have entries
-      under multiple types, so referrer typing is a policy choice favoring the
-      bundle module.
-   b. Build ResolveContext { type from referrer's module, source=DYNAMIC_IMPORT, ... }
+   a. Check the referrer: probe the resolutions map for the referrer URL
+      across context types, and reject with "Referring module not found" if
+      no module this registry resolved has it. The entry found is not used
+      otherwise.
+   b. Build ResolveContext { type=BUNDLE, source=DYNAMIC_IMPORT, ... }. A
+      dynamic import resolves as the bundle's own would, whatever the
+      referrer's type (see "Referrer-Based Context Determination").
    c. findResolved or resolveWithCaching (same as static)
    d. Reject an already-errored target with its stored exception.
    e. When nested in module evaluation, try linking an uninstantiated target.
@@ -838,8 +839,8 @@ describes the resulting behavior.
 
 ### Referrer-Based Context Determination
 
-When a V8 resolve callback fires, the referrer module's type determines the
-`ResolveContext::Type`:
+When a V8 resolve callback fires for a static import, the referrer module's
+type determines the `ResolveContext::Type`:
 
 | Referrer Module Type | Resolve Context Type | Can see                   |
 | -------------------- | -------------------- | ------------------------- |
@@ -852,10 +853,16 @@ This means:
 
 - User code **can** import builtins (e.g. `import { Buffer } from 'node:buffer'`).
 - User code **cannot** import internal-only modules.
-- Builtin code **can** import internal-only modules.
+- Builtin code **can** import internal-only modules, but only statically.
 - Builtin code **cannot** import user bundle modules.
 - User bundle modules with the same specifier as a builtin **shadow** the builtin
   (Bundle is searched before Builtin in BUNDLE resolution).
+
+A dynamic import always resolves with `BUNDLE`, whatever the referrer. V8 names
+the referrer of code made by `eval()` or `Function()` after the JavaScript that
+called them, which can be a built-in module calling a function the Worker gave
+it, so the referrer's type can't decide what a dynamic import may see. A static
+import's referrer is the `v8::Module` V8 passes, which can't be mistaken.
 
 ### Alias Handling
 

@@ -35,6 +35,10 @@ import {
 } from 'pyodide-internal:util';
 import { PyodideVersion } from 'pyodide-internal:const';
 import { createImportProxy } from 'pyodide-internal:serializeJsModule';
+import { default as asgiSource } from 'pyodide-internal:workers-api/src/asgi.py';
+import { default as workersInitSource } from 'pyodide-internal:workers-api/src/workers/__init__.py';
+import { default as workersImplSource } from 'pyodide-internal:workers-api/src/workers/_workers.py';
+import { default as workflowsSource } from 'pyodide-internal:workers-api/src/workers/workflows.py';
 
 type PyFuture<T> = Promise<T> & { copy(): PyFuture<T>; destroy(): void };
 
@@ -211,23 +215,22 @@ async function getPyodide(): Promise<Pyodide> {
 }
 
 /**
- * Import the data from the data module es6 import called jsModName.py into a module called
- * pyModName.py. The site_packages directory is on the path.
+ * Write the contents of a Python data module to pyModName.py in the site_packages directory,
+ * which is on the path.
  */
-async function injectSitePackagesModule(
+function injectSitePackagesModule(
   pyodide: Pyodide,
-  jsModName: string,
+  source: ArrayBuffer,
   pyModName: string
-): Promise<void> {
-  const mod = await import(`pyodide-internal:${jsModName}.py`);
+): void {
   pyodide.FS.writeFile(
     `${pyodide.FS.sitePackages}/${pyModName}.py`,
-    new Uint8Array(mod.default),
+    new Uint8Array(source),
     { canOwn: true }
   );
 }
 
-async function injectWorkersApi(pyodide: Pyodide): Promise<void> {
+function injectWorkersApi(pyodide: Pyodide): void {
   if (EXTERNAL_SDK) {
     pyodide.FS.mkdir(`${pyodide.FS.sitePackages}/workers`);
     const template = [
@@ -250,36 +253,24 @@ async function injectWorkersApi(pyodide: Pyodide): Promise<void> {
   if (pyodide.version === PyodideVersion.V0_26_0a2) {
     // Inject at cloudflare.workers for backwards compatibility
     pyodide.FS.mkdirTree(`${sitePackages}/cloudflare/workers`);
-    await injectSitePackagesModule(
+    injectSitePackagesModule(
       pyodide,
-      'workers-api/src/workers/__init__',
+      workersInitSource,
       'cloudflare/workers/__init__'
     );
-    await injectSitePackagesModule(
+    injectSitePackagesModule(
       pyodide,
-      'workers-api/src/workers/_workers',
+      workersImplSource,
       'cloudflare/workers/_workers'
     );
   }
   // The SDK was moved from `cloudflare.workers` to just `workers`.
   // Create workers package structure with workflows submodule
   pyodide.FS.mkdir(`${sitePackages}/workers`);
-  await injectSitePackagesModule(
-    pyodide,
-    'workers-api/src/workers/__init__',
-    'workers/__init__'
-  );
-  await injectSitePackagesModule(
-    pyodide,
-    'workers-api/src/workers/_workers',
-    'workers/_workers'
-  );
-  await injectSitePackagesModule(
-    pyodide,
-    'workers-api/src/workers/workflows',
-    'workers/workflows'
-  );
-  await injectSitePackagesModule(pyodide, 'workers-api/src/asgi', 'asgi');
+  injectSitePackagesModule(pyodide, workersInitSource, 'workers/__init__');
+  injectSitePackagesModule(pyodide, workersImplSource, 'workers/_workers');
+  injectSitePackagesModule(pyodide, workflowsSource, 'workers/workflows');
+  injectSitePackagesModule(pyodide, asgiSource, 'asgi');
 }
 
 function disabledLoadPackage(): never {
@@ -316,7 +307,7 @@ async function setupPatches(pyodide: Pyodide): Promise<void> {
     await maybeInitializeNodeSockFS(pyodide);
 
     // Inject modules that enable JS features to be used idiomatically from Python.
-    await injectWorkersApi(pyodide);
+    injectWorkersApi(pyodide);
   });
 }
 

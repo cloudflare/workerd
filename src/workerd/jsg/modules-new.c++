@@ -714,53 +714,43 @@ class IsolateModuleRegistry final {
     };
 
     return js.wrapSimplePromise(js.tryCatch([&] -> Promise<Value> {
-      // The host callback identifies the referring script only by its origin URL,
-      // so probe the lookup cache for that URL across the context types in
-      // resolution-priority order. The same URL can legitimately have entries
-      // under multiple types — e.g. a worker-bundle module shadowing a builtin
-      // name coexists with the real builtin — and V8 gives us only the URL
-      // string, so this is inherently a policy choice: user-facing semantics
-      // favor treating the referrer as the bundle module.
-      //
-      // The referrer should absolutely already be known to the registry (it is
-      // currently executing) or something bad happened.
+      // The referrer must be a module this registry has resolved, so that an import
+      // from any other kind of script rejects. The host callback identifies the
+      // referring script only by its origin URL, and the same URL can have entries
+      // under several context types, so probe them all. The entry found is not used:
+      // it does not decide how the import resolves.
       static constexpr ResolveContext::Type kReferrerProbeOrder[] = {
         ResolveContext::Type::BUNDLE,
         ResolveContext::Type::BUILTIN,
         ResolveContext::Type::BUILTIN_ONLY,
         ResolveContext::Type::PUBLIC_BUILTIN,
       };
-      kj::Maybe<Entry&> maybeReferring;
-      for (auto type: kReferrerProbeOrder) {
-        KJ_IF_SOME(found, findResolved(type, referrer)) {
-          maybeReferring = found;
-          break;
+      auto isResolved = [&](const Url& id) {
+        for (auto type: kReferrerProbeOrder) {
+          if (findResolved(type, id) != kj::none) return true;
         }
-      }
+        return false;
+      };
 
       // When a module was loaded via a fallback redirect, V8's script origin
       // is the module's canonical URL (Module::id()), but the instantiation
-      // is stored under the original import specifier. Fall back to the
-      // redirect mapping to find the entry.
-      if (maybeReferring == kj::none) {
+      // is stored under the original import specifier.
+      bool referrerKnown = isResolved(referrer);
+      if (!referrerKnown) {
         KJ_IF_SOME(originalSpecifier, redirectedCanonicalIds.find(referrer)) {
-          for (auto type: kReferrerProbeOrder) {
-            KJ_IF_SOME(found, findResolved(type, originalSpecifier)) {
-              maybeReferring = found;
-              break;
-            }
-          }
+          referrerKnown = isResolved(originalSpecifier);
         }
       }
-
-      auto& referring = JSG_REQUIRE_NONNULL(maybeReferring, TypeError,
+      JSG_REQUIRE(referrerKnown, TypeError,
           kj::str("Referring module not found in the registry: ", referrer.getHref()));
 
-      // Now that we know the referrer module, we can set the context for the
-      // next resolve. The "type" of the context is determined by the type of
-      // the referring module.
+      // A dynamic import resolves as the worker bundle's own would, whatever the
+      // type of the referring module. V8 names the referrer of code made by eval()
+      // or Function() after the JavaScript that called them, which can be a built-in
+      // module calling a function the Worker gave it. A built-in module that needs
+      // an internal module imports it statically.
       ResolveContext context = {
-        .type = moduleTypeToResolveContextType(referring.module.type()),
+        .type = ResolveContext::Type::BUNDLE,
         .source = ResolveContext::Source::DYNAMIC_IMPORT,
         .normalizedSpecifier = normalizedSpecifier,
         .referrerNormalizedSpecifier = referrer,

@@ -1923,6 +1923,12 @@ wd_test(
 )
 
 wd_test(
+    src = "dynamic-import-authority-test.wd-test",
+    args = ["--experimental"],
+    data = ["dynamic-import-authority-test.js"],
+)
+
+wd_test(
     src = "disable-importable-env-test.wd-test",
     args = ["--experimental"],
     data = ["disable-importable-env-test.js"],

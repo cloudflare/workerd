@@ -991,21 +991,13 @@ class ModuleRegistryImpl final: public ModuleRegistry {
       const kj::Path& specifier,
       const kj::Path& referrer,
       kj::StringPtr rawSpecifier) override {
-    // Here, we first need to determine if the referrer is a built-in module
-    // or not. If it is a built-in, then we are only permitted to resolve
-    // internal modules. If the worker bundle provided an override for the
-    // built-in module, then the built-in was never registered and won't
-    // be found.
-    using Key = Entry::Key;
-    auto resolveOption = ModuleRegistry::ResolveOption::DEFAULT;
-    if (entries.find(Key(referrer, Type::BUNDLE)) != kj::none) {
-      // The referrer is found in the module bundle, so we use the default.
-    } else if (entries.find(Key(referrer, Type::BUILTIN)) != kj::none) {
-      resolveOption = ModuleRegistry::ResolveOption::INTERNAL_ONLY;
-    }
-
+    // A dynamic import never resolves an internal module, whatever the referrer. V8 names the
+    // referrer of code made by eval() or Function() after the JavaScript that called them, which
+    // can be a built-in module calling a function the Worker gave it. A built-in module that
+    // needs an internal module imports it statically.
     KJ_IF_SOME(info,
-        resolve(js, specifier, referrer, resolveOption, ResolveMethod::IMPORT, rawSpecifier)) {
+        resolve(js, specifier, referrer, ModuleRegistry::ResolveOption::DEFAULT,
+            ResolveMethod::IMPORT, rawSpecifier)) {
       KJ_IF_SOME(func, dynamicImportHandler) {
         auto handler = [&info, isolate = js.v8Isolate]() -> Value {
           auto& js = Lock::from(isolate);

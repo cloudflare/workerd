@@ -106,3 +106,11 @@ kj_test(
     src = "buffer-test.c++",
     deps = ["//src/workerd/tests:test-fixture"],
 )
+
+kj_test(
+    src = "util-filter-test.c++",
+    deps = [
+        ":node",
+        "//src/workerd/tests:test-fixture",
+    ],
+)

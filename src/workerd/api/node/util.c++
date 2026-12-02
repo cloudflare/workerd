@@ -15,6 +15,15 @@
 namespace workerd::api::node {
 
 jsg::JsArray UtilModule::getOwnNonIndexProperties(jsg::Lock& js, jsg::JsObject value, int filter) {
+  // `filter` is an untrusted bitmask from JS. V8's internal PropertyFilter has bits beyond the
+  // public jsg::PropertyFilter set (notably PRIVATE_NAMES_ONLY); selecting those would expose an
+  // object's private-name symbols (#fields), which must stay unobservable. Reject any bit that is
+  // not part of the public filter.
+  constexpr int kValidFilterBits = jsg::PropertyFilter::ONLY_WRITABLE |
+      jsg::PropertyFilter::ONLY_ENUMERABLE | jsg::PropertyFilter::ONLY_CONFIGURABLE |
+      jsg::PropertyFilter::SKIP_STRINGS | jsg::PropertyFilter::SKIP_SYMBOLS;
+  JSG_REQUIRE((filter & ~kValidFilterBits) == 0, TypeError,
+      "Invalid property filter for getOwnNonIndexProperties");
   auto propertyFilter = static_cast<jsg::PropertyFilter>(filter);
   return value.getPropertyNames(
       js, jsg::KeyCollectionFilter::OWN_ONLY, propertyFilter, jsg::IndexFilter::SKIP_INDICES);
