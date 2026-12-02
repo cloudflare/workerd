@@ -229,11 +229,28 @@ export const teeBranchesCollectedReleaseBacklog = {
   },
 };
 
-// One branch cancelled, the other collected (parity), observed in the same
-// job as the gc(), before any finalization callback can run: the
-// controller's own queries notice the collected consumer. Either branch may
-// be the survivor. enqueue() drops and desiredSize stays at the high-water
-// mark.
+// Collects the branch teeSurvivorBranchCollected leaves behind. A TypeScript
+// branch is a V8 heap object, which a synchronous gc() does not look for on
+// the native stack, so it is collected in the caller's job, before any
+// FinalizationRegistry callback can run. A C++ branch is a C++ heap object,
+// for which a synchronous gc() scans the native stack conservatively, so a
+// stale stack slot can keep it alive. The C++ implementation registers no
+// finalization callback, so its GC runs from a V8 task instead, queued
+// before yielding so that it runs before this test resumes.
+async function collectTeeSurvivor() {
+  if (usingTsImpl) {
+    gc();
+    return;
+  }
+  const collected = gc({ type: 'major', execution: 'async' });
+  await scheduler.wait(0);
+  await collected;
+}
+
+// One branch cancelled, the other collected (parity): the controller's own
+// queries notice the collected consumer, under TypeScript in the same job as
+// the gc(), before any finalization callback can run. Either branch may be
+// the survivor. enqueue() drops and desiredSize stays at the high-water mark.
 export const teeSurvivorBranchCollected = {
   async test() {
     for (const cancelFirst of [true, false]) {
@@ -252,7 +269,7 @@ export const teeSurvivorBranchCollected = {
         (cancelFirst ? a : b).cancel('bye');
       })();
       await scheduler.wait(1);
-      gc();
+      await collectTeeSurvivor();
       strictEqual(controller.desiredSize, 4, `cancelFirst=${cancelFirst}`);
       for (let i = 0; i < 16; i++) controller.enqueue(i);
       strictEqual(controller.desiredSize, 4, `cancelFirst=${cancelFirst}`);
