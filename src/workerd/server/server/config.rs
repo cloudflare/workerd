@@ -64,6 +64,7 @@ use crate::loader::WorkerLoaderNamespace;
 use crate::services::DiskDirectoryService;
 use crate::services::assets::Assets;
 use crate::services::bucket::Home;
+use crate::worker::FirstWithProps;
 use crate::worker::LinkedChannels;
 use crate::worker::WorkerService;
 
@@ -1704,11 +1705,17 @@ impl Server {
 
         worker.link(
             LinkedChannels {
-                first_subrequest: 0,
-                first_actor_class: 0,
-                subrequest,
+                subrequest: subrequest
+                    .into_iter()
+                    .map(SubrequestChannel::Rust)
+                    .collect(),
                 actor,
-                actor_class,
+                actor_class: actor_class
+                    .into_iter()
+                    .map(ActorClassChannel::Rust)
+                    .collect(),
+                rpc: Vec::new(),
+                first_with_props: FirstWithProps::default(),
                 cache,
                 tails,
                 streaming_tails,

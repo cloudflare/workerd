@@ -269,9 +269,9 @@ impl InProcessServer {
         self.revoker.check()?;
         let server = self.server_with_service(name)?;
         let channel = server.resolve_debug_entrypoint(name, entrypoint, props)?;
-        let channel = self
-            .revoker
-            .channel(channel.0, &self.factory, Events::All)?;
+        let channel =
+            self.revoker
+                .channel(Rc::clone(channel.rust()?), &self.factory, Events::All)?;
         Ok(SubrequestChannel::new(channel))
     }
 
