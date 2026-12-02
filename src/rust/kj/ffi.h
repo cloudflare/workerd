@@ -19,6 +19,7 @@ struct HttpConnectSettings;
 using kj::AsyncInputStream;
 using kj::AsyncIoStream;
 using kj::AsyncOutputStream;
+using kj::TaskSet;
 
 inline kj::Promise<void> async_output_stream_write(
     AsyncOutputStream& stream, ::rust::Slice<const kj::byte> buffer) {
