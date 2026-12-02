@@ -2762,6 +2762,14 @@ Worker::Worker(kj::Own<const Script> scriptParam,
           });
         });
 
+        // A connect or DNS override is registered on the zygote's global scope, which the
+        // restored Worker's fresh one replaces, while the address it answers for is a plain
+        // string the heap can carry on its own (a binding's `host`): a connect() to it would
+        // bypass the override without an error.
+        KJ_REQUIRE(!(*jsContext)->hasConnectOrDnsOverrides(),
+            "startup snapshot: a connect or DNS override was registered before the snapshot; "
+            "the Worker started from it would not have the override");
+
         // The global scope's own state for its JavaScript (process, Buffer), which the
         // restored Worker's fresh global scope would otherwise lack.
         JSG_WITHIN_CONTEXT_SCOPE(lock, context, [&](jsg::Lock& js) {

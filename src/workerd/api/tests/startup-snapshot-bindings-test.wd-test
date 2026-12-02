@@ -1,4 +1,5 @@
 using Workerd = import "/workerd/workerd.capnp";
+using Wrapper = import "startup-snapshot-bindings-extension.capnp";
 
 # Capability bindings captured at module scope and used at request time; see
 # startup-snapshot-bindings-test.js. The runner's test() fetches every case service and asserts
@@ -16,6 +17,12 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "worker", esModule = embed "startup-snapshot-bindings-test.js"),
 ];
 
+# A wrapped binding whose wrapper builds a subclass of the native WrappedBinding.
+const door :Workerd.Worker.Binding.WrappedBinding = (
+  moduleName = "test:snapshot-wrapper",
+  innerBindings = [(name = "fetcher", service = (name = "rpc", entrypoint = "Rpc"))],
+);
+
 const unitTests :Workerd.Config = (
   services = [
     ( name = "runner",
@@ -28,6 +35,14 @@ const unitTests :Workerd.Config = (
           (name = "durable-object", service = "durable-object"),
           (name = "rpc-property", service = "rpc-property"),
           (name = "wrapped", service = "wrapped"),
+          (name = "wrapped-subclass", service = "wrapped-subclass"),
+          (name = "wrapped-subclass-nmr", service = "wrapped-subclass-nmr"),
+          (name = "wrapped-no-rpc-flag", service = "wrapped-no-rpc-flag"),
+          (name = "wrapped-plain", service = "wrapped-plain"),
+          (name = "wrapped-inner-key", service = "wrapped-inner-key"),
+          (name = "wrapped-unclonable", service = "wrapped-unclonable"),
+          (name = "wrapped-virtual-host", service = "wrapped-virtual-host"),
+          (name = "wrapped-hyperdrive", service = "wrapped-hyperdrive"),
           (name = "crypto-key", service = "crypto-key"),
           (name = "analytics-engine", service = "analytics-engine"),
         ],
@@ -84,6 +99,145 @@ const unitTests :Workerd.Config = (
         ],
       )
     ),
+    # The wrapper's own module is test:snapshot-wrapper; see startup-snapshot-bindings-wrapper.js.
+    # A Door's private fetcher is the Rpc entrypoint of the rpc service.
+    ( name = "wrapped-subclass",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"wrapped-subclass\""),
+          (name = "DOOR", wrapped = .door),
+          (name = "RPC", service = (name = "rpc", entrypoint = "Rpc")),
+        ],
+      )
+    ),
+    ( name = "wrapped-subclass-nmr",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "typescript_implemented_streams",
+          "experimental",
+          "unsafe_module",
+          "new_module_registry",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"wrapped-subclass-nmr\""),
+          (name = "DOOR", wrapped = .door),
+          (name = "RPC", service = (name = "rpc", entrypoint = "Rpc")),
+        ],
+      )
+    ),
+    ( name = "wrapped-no-rpc-flag",
+      worker = (
+        modules = .modules,
+        # Without the experimental flag, which would turn RPC on for every service binding.
+        compatibilityFlags = [
+          "nodejs_compat",
+          "typescript_implemented_streams",
+          "unsafe_module",
+          "no_rpc",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"wrapped-no-rpc-flag\""),
+          (name = "DOOR", wrapped = .door),
+          (name = "RPC", service = (name = "rpc", entrypoint = "Rpc")),
+        ],
+      )
+    ),
+    ( name = "wrapped-plain",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"wrapped-plain\""),
+          ( name = "PLAIN",
+            wrapped = (
+              moduleName = "test:snapshot-wrapper",
+              entrypoint = "plain",
+              innerBindings = [(name = "label", text = "plain-label")],
+            )
+          ),
+        ],
+      )
+    ),
+    ( name = "wrapped-inner-key",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"wrapped-inner-key\""),
+          ( name = "PLAIN",
+            wrapped = (
+              moduleName = "test:snapshot-wrapper",
+              entrypoint = "plain",
+              innerBindings = [
+                (name = "label", text = "plain-label"),
+                ( name = "key",
+                  cryptoKey = (
+                    raw = "0123456789abcdef0123456789abcdef",
+                    algorithm = (json = "{\"name\": \"HMAC\", \"hash\": \"SHA-256\"}"),
+                    usages = [sign, verify],
+                  )
+                ),
+              ],
+            )
+          ),
+        ],
+      )
+    ),
+    ( name = "wrapped-unclonable",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"wrapped-unclonable\""),
+          ( name = "SIGNAL",
+            wrapped = (moduleName = "test:snapshot-wrapper", entrypoint = "unclonable")
+          ),
+        ],
+      )
+    ),
+    ( name = "wrapped-virtual-host",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"wrapped-virtual-host\""),
+          ( name = "VHOST",
+            wrapped = (
+              moduleName = "test:snapshot-wrapper",
+              entrypoint = "virtualHost",
+              innerBindings = [(name = "fetcher", service = "connect-mock")],
+            )
+          ),
+        ],
+      )
+    ),
+    ( name = "wrapped-hyperdrive",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"wrapped-hyperdrive\""),
+          ( name = "HD",
+            wrapped = (
+              moduleName = "cloudflare-internal:hyperdrive-postgres-api",
+              innerBindings = [(name = "fetcher", service = "connect-mock")],
+            )
+          ),
+        ],
+      )
+    ),
+    # What the virtual hosts of the two cases above are mapped to.
+    ( name = "connect-mock",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [(name = "MODE", json = "\"connect-mock\"")],
+      )
+    ),
     ( name = "crypto-key",
       worker = (
         modules = .modules,
@@ -120,6 +274,7 @@ const unitTests :Workerd.Config = (
       )
     ),
   ],
+  extensions = [Wrapper.extension],
   # typescript_implemented_streams needs the per-isolate bootstrap in every variant.
   autogates = ["workerd-autogate-per-isolate-javascript-bootstrap"],
 );
