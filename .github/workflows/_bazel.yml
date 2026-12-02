@@ -136,7 +136,7 @@ jobs:
           EXTRA_BAZEL_ARGS: ${{ inputs.extra_bazel_args }}
           RUNNER_DEVELOPER_FLAGS: ${{ inputs.runner_developer_flags }}
           RUNNER_EXTRA_BAZEL_ARGS: ${{ inputs.runner_extra_bazel_args }}
-          REMOTE_CACHE: https://bazel:${{ secrets.BAZEL_CACHE_KEY }}@bazel-remote-cache.devprod.cloudflare.dev
+          REMOTE_CACHE: https://bazel:${{ secrets.BAZEL_CACHE_KEY }}@${{ vars.BAZEL_CACHE_HOST || 'bazel-remote-cache.devprod.cloudflare.dev' }}
         run: |
           # bazelflare is cache and executor in one, so it takes no separate remote cache.
           BAZELFLARE=false BAZEL_REMOTE_ARGS=--remote_cache=$REMOTE_CACHE
