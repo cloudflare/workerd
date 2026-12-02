@@ -193,13 +193,10 @@ impl TraceContext {
         // SAFETY: `name` is `'static`.
         let context =
             unsafe { bridge::io_context_make_user_trace_span(context_id, literal(name)) }?;
-        // SAFETY: the bridge made the spans in the current `IoContext`, so on its event loop, and
-        // they are as for `SpanBuilder::on_current_loop()`, except for their async trace
-        // operation. That belongs to an `AsyncTracker`, which is tied to the OS thread it was made
-        // on rather than to its event loop: after the loop moves, it skips calls from the loop's
-        // new thread but still accepts them from the old one, so this is sound only while nothing
-        // on the old thread uses the tracker once the loop has left. Keying `AsyncTracker` on its
-        // event loop would remove that condition.
+        // SAFETY: the bridge made the spans in the current `IoContext`, so on its event loop. They
+        // are as for `SpanBuilder::on_current_loop()`, and their async trace operation belongs to
+        // an `AsyncTracker` keyed on the same event loop (`kj::EventLoop::Id`), which drops calls
+        // made off that loop.
         Ok(Self(ManuallyDrop::new(unsafe {
             LoopChecked::new(context)
         })))

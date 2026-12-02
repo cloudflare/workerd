@@ -346,11 +346,11 @@ unsafe impl Send for bridge::IsolateWeakRef {}
 
 // SAFETY: an `AsyncResource` holds only a `kj::Arc<AsyncTracker>` and an id. `AsyncTracker`'s
 // methods, which `settle()` and the destructor call, are `const` and may be called on any thread:
-// on a thread other than the tracker's own, they do nothing but count the call
-// (`AsyncTracker::onOwnerThread()`). `kj::Arc` is atomically refcounted, so the reference may be
-// released on any thread. Releasing the last one there destroys only a closed tracker, whose
-// sinks are gone: the IoContext holds a reference until `OwnedAsyncTracker` closes the tracker
-// on its own thread.
+// off the tracker's event loop, they do nothing but count the call (`AsyncTracker::onOwnerLoop()`).
+// `kj::Arc` is atomically refcounted, so the reference may be released on any thread. Releasing
+// the last one there never runs or destroys sinks off-loop: `OwnedAsyncTracker` closes the
+// tracker on its event loop, and `~AsyncTracker()` leaks the Rust tracker if it was ever closed
+// or destroyed unclosed off-loop.
 unsafe impl Send for bridge::AsyncResource {}
 
 /// The exception `watcher`'s request was aborted with, if it was aborted after the watcher

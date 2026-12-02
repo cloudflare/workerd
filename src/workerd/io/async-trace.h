@@ -15,6 +15,7 @@
 
 #include <workerd/rust/async-trace/listener.h>
 
+#include <kj/async.h>
 #include <kj/refcount.h>
 #include <kj/string.h>
 #include <kj/vector.h>
@@ -187,12 +188,14 @@ class AsyncResource {
 // Tracks the async resources of one IoContext. Create with tryCreate(); the IoContext holds it
 // through OwnedAsyncTracker.
 //
-// Methods are const and may be called from any thread, per KJ's convention. Calls made on a thread
-// other than the one that created the tracker are dropped and reported in the context's stats
+// Methods are const and may be called from any thread, per KJ's convention. Calls made off the
+// event loop that created the tracker are dropped and reported in the context's stats
 // (`foreignThread`).
 class AsyncTracker final: public kj::AtomicRefcounted {
  public:
   // Returns none if `sinks` is empty. `actor` is the actor's ID, if this is an actor's context.
+  // Requires an active KJ event loop on the current thread when `sinks` is non-empty; the tracker
+  // belongs to that event loop.
   static kj::Maybe<kj::Arc<AsyncTracker>> tryCreate(const AsyncTraceIsolate& isolate,
       AsyncTraceSinks&& sinks,
       kj::StringPtr worker,
@@ -200,13 +203,14 @@ class AsyncTracker final: public kj::AtomicRefcounted {
 
   // Use tryCreate().
   AsyncTracker(::rust::Box<rust::async_trace::Tracker> impl,
-      kj::Maybe<kj::Arc<const AsyncStackCapturer>> stackCapturer);
+      kj::Maybe<kj::Arc<const AsyncStackCapturer>> stackCapturer,
+      kj::EventLoop::Id ownerLoop);
   ~AsyncTracker() noexcept(false);
 
   // Records a new resource, with its creation stack if the isolate captures stacks. A `trigger` of
   // 0 means the current turn's cause. Returns an inert handle if the resource was not recorded
-  // (tracker closed, live-resource cap reached, or called from another thread). `name` need not
-  // be valid UTF-8.
+  // (tracker closed, live-resource cap reached, or called off the tracker's event loop). `name`
+  // need not be valid UTF-8.
   AsyncResource create(AsyncKind kind, kj::StringPtr name, AsyncId trigger = 0) const;
 
   // Like create(), for a resource that is part of operation `parent`, such as a binding call made
@@ -260,7 +264,9 @@ class AsyncTracker final: public kj::AtomicRefcounted {
   }
 
   // Ends tracking: reports the context's stats and destroys the sinks. Later calls do nothing.
-  // Must be called on the tracker's thread; OwnedAsyncTracker does so.
+  // Must be called on the tracker's event loop; OwnedAsyncTracker does so. Calling close() off
+  // the event loop logs an error, stops further tracking, and causes ~AsyncTracker() to leak the
+  // underlying tracker rather than invoke or destroy its sinks off-loop.
   void close() const;
 
   // Brackets one entry into JavaScript from the event loop. Construct it before acquiring the
@@ -268,15 +274,16 @@ class AsyncTracker final: public kj::AtomicRefcounted {
   // request) is the turn's cause unless a resource calls enterAsTurnCause().
   class TurnScope {
    public:
-    // Always records the turn's tracker (null if untraced) for inTurn(), so a nested untraced
-    // context's operations are not attributed to an enclosing traced one.
+    // Always records the turn's tracker (null if untraced or off-loop) for inTurn(), so a nested
+    // untraced context's operations are not attributed to an enclosing traced one.
     explicit TurnScope(kj::Maybe<const AsyncTracker&> tracker, AsyncId defaultCause = 0)
-        : tracker(tracker),
-          previousInTurn(_::trackerInTurn) {
+        : previousInTurn(_::trackerInTurn) {
       _::trackerInTurn = nullptr;
       KJ_IF_SOME(t, tracker) {
-        _::trackerInTurn = &t;
-        t.turnBegin(defaultCause);
+        if (t.turnBegin(defaultCause)) {
+          this->tracker = t;
+          _::trackerInTurn = &t;
+        }
       }
     }
     ~TurnScope() noexcept(false) {
@@ -335,13 +342,25 @@ class AsyncTracker final: public kj::AtomicRefcounted {
   };
 
  private:
+  enum class State : uint8_t {
+    OPEN,
+    // Closed cleanly on the owning event loop; sinks have been destroyed.
+    CLOSED,
+    // close() was called off the owning event loop; `impl` must never be touched or dropped.
+    ABANDONED,
+  };
+
   mutable ::rust::Box<rust::async_trace::Tracker> impl;
   kj::Maybe<kj::Arc<const AsyncStackCapturer>> stackCapturer;
-  const void* ownerThread;
+  kj::EventLoop::Id ownerLoop;
+  mutable std::atomic<State> state{State::OPEN};
   mutable std::atomic<uint64_t> foreignThreadCalls{0};
 
-  // Returns true on the owning thread; otherwise counts the call and returns false.
-  bool onOwnerThread() const;
+  // Returns true if the current thread is running this tracker's event loop (without counting).
+  bool isOwnerLoopCurrent() const;
+  // Returns true if the tracker is open and on the owning event loop; otherwise returns false,
+  // counting the call if the tracker is still open.
+  bool onOwnerLoop() const;
   AsyncResource createImpl(
       AsyncKind kind, kj::StringPtr name, AsyncId trigger, AsyncId parent) const;
 
@@ -351,7 +370,7 @@ class AsyncTracker final: public kj::AtomicRefcounted {
   void enter(AsyncId id) const;
   void exit(AsyncId id) const;
   void setTurnCause(AsyncId id) const;
-  void turnBegin(AsyncId defaultCause) const;
+  bool turnBegin(AsyncId defaultCause) const;
   void turnLocked() const;
   void turnEnd() const;
 

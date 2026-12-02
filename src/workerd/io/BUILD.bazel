@@ -434,6 +434,7 @@ wd_cc_library(
     deps = [
         "//src/rust/async-trace",
         "@capnp-cpp//src/kj",
+        "@capnp-cpp//src/kj:kj-async",
     ],
 )
 
@@ -712,7 +713,10 @@ kj_test(
 
 kj_test(
     src = "async-trace-test.c++",
-    deps = [":async-trace"],
+    deps = [
+        ":async-trace",
+        "@capnp-cpp//src/kj:kj-async",
+    ],
 )
 
 kj_test(

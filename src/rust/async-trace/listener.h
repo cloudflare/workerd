@@ -92,9 +92,11 @@ struct AsyncContextStats {
 // Receives the events of one tracker (one IoContext). Times are nanoseconds since the process
 // trace epoch.
 //
-// A listener is called only on the tracker's thread, and is destroyed there when the tracker
-// closes. Exceptions thrown by a listener are logged and otherwise ignored. A listener must not
-// call back into the tracker that is calling it (for example, by creating a resource in it).
+// A listener is called only on the tracker's event loop, and is destroyed there when the tracker
+// closes. If the tracker is closed or destroyed off its event loop, which is a bug in the caller,
+// the listener is leaked instead: it gets no onContextEnd() and is never destroyed. Exceptions
+// thrown by a listener are logged and otherwise ignored. A listener must not call back into the
+// tracker that is calling it (for example, by creating a resource in it).
 class AsyncTraceListener {
  public:
   virtual ~AsyncTraceListener() noexcept(false) = default;
@@ -203,7 +205,7 @@ inline void listener_link(AsyncTraceListener& listener,
 }
 
 // A stack arrives frame by frame (see `listener_stack_begin` in ffi.rs), buffered here until
-// listener_stack_end(). Listeners are called on their tracker's thread, and the calls for one
+// listener_stack_end(). Listeners are called on their tracker's event loop, and the calls for one
 // stack are never interleaved with another's.
 struct PendingStackFrame {
   kj::String function;

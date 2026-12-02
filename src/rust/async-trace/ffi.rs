@@ -48,7 +48,7 @@ mod bridge {
     extern "Rust" {
         /// Per-isolate state, shared by the isolate's trackers.
         type Isolate;
-        /// One per traced `IoContext`. Used only on the context's thread.
+        /// One per traced `IoContext`. Used only on the context's event loop.
         type Tracker;
         /// A process-wide NDJSON output file.
         type Writer;
@@ -214,10 +214,10 @@ mod bridge {
 
 use bridge::AsyncTraceListener;
 
-// SAFETY: a listener is only called, and destroyed, on its tracker's thread. The C++ wrapper
-// (`workerd::AsyncTracker`) drops calls from other threads and closes the tracker, which destroys
-// its sinks, on the owning thread. Moving the `KjOwn` between threads is all that `Send` permits
-// here.
+// SAFETY: a listener is only called, and destroyed, on its tracker's event loop. The C++ wrapper
+// (`workerd::AsyncTracker`) drops calls made off that loop, closes the tracker (which destroys its
+// sinks) on the owning event loop, and leaks the Rust tracker if it is ever closed or destroyed
+// unclosed off-loop. Moving the `KjOwn` between threads is all that `Send` permits here.
 unsafe impl Send for AsyncTraceListener {}
 
 /// A sink forwarding to a C++ `AsyncTraceListener`.

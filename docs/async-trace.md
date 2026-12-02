@@ -407,7 +407,7 @@ are all zero, the context's trace is complete and consistent.
 | `unbalanced`        | `after`s that didn't match the innermost `before`, and callbacks still open when a turn ended.          |
 | `ambiguousBindings` | `awaitIo()` bridges that adopted an operation while more than one was eligible.                         |
 | `unusedOperationNames` | `IoContext::AwaitIoOperation` scopes that ended normally without any bridge taking their name.      |
-| `foreignThread`     | Calls from a thread other than the context's. These are dropped.                                        |
+| `foreignThread`     | Calls made off the context's event loop. These are dropped.                                             |
 
 A nonzero value other than `created` usually means an instrumentation bug in the runtime, and is
 worth reporting.
@@ -452,10 +452,12 @@ connected). If there is at least one sink, it creates an
 `--async-trace` makes the observer add the NDJSON sink. An embedder can implement the observer to
 enable tracing for selected isolates and deliver events through its own `AsyncTraceListener`.
 
-An `AsyncTracker` belongs to one context and is used only from that context's thread. It hands
+An `AsyncTracker` belongs to one context and is used only on that context's event loop. It hands
 out `AsyncResource` handles, tracks turns, callback scopes and pending operations, and passes
-events to its sinks. When the context is destroyed, the tracker reports `ctx_end` and drops the
-sinks. Handles that outlive it do nothing.
+events to its sinks. When the context is destroyed on its event loop, the tracker reports `ctx_end`
+and drops the sinks; if the tracker is ever closed or destroyed off its event loop, it logs an
+error and leaks its sinks rather than invoking or destroying them there. Handles that outlive it
+do nothing.
 
 The NDJSON sink is implemented in Rust and serializes events without a C++ call per event. Each
 context buffers its own lines, and one process-wide `AsyncTraceWriter` appends them to the file.
