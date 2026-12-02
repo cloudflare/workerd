@@ -13,6 +13,11 @@
 #include <kj/miniposix.h>
 #include <kj/string.h>
 
+#if !_WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace workerd::server {
 
 log_schema::LogEntry::LogLevel severityToLogLevel(kj::LogSeverity severity) {
@@ -55,6 +60,50 @@ kj::String buildJsonLogMessage(
   return codec.encode(logEntry);
 }
 
+namespace {
+
+#if !_WIN32
+// Whether stdout and stderr are one file, as with `2>&1`. Asked on every write, since descriptors
+// can be redirected at any time.
+bool stdoutIsStderr() {
+  struct stat out, err;
+  return fstat(STDOUT_FILENO, &out) == 0 && fstat(STDERR_FILENO, &err) == 0 &&
+      out.st_dev == err.st_dev && out.st_ino == err.st_ino;
+}
+#endif
+
+}  // namespace
+
+void writeJsonLogLine(FILE* stream, kj::StringPtr json) {
+  // A record larger than PIPE_BUF can reach a pipe in several write() calls; the stream's lock
+  // keeps every other writer that goes through stdio out between them.
+#if _WIN32
+  _lock_file(stream);
+  KJ_DEFER(_unlock_file(stream));
+  // A line written through the stream may be partly in its buffer and partly on the descriptor.
+  fflush(stream);
+  kj::FdOutputStream(_fileno(stream)).write({json.asBytes(), "\n"_kj.asBytes()});
+#else
+  // When stdout and stderr are one file, a line written through the other stream must stay out
+  // too, so this takes both locks, always stdout's first. Otherwise it takes only the stream's own,
+  // so that a stdout that a slow reader has stalled does not hold up stderr.
+  bool shared = stdoutIsStderr();
+  FILE* first = shared ? stdout : stream;
+  flockfile(first);
+  KJ_DEFER(funlockfile(first));
+  if (shared) flockfile(stderr);
+  KJ_DEFER(if (shared) funlockfile(stderr));
+  // A line written through a stream may be partly in its buffer and partly on the descriptor.
+  if (shared) {
+    fflush(stdout);
+    fflush(stderr);
+  } else {
+    fflush(stream);
+  }
+  kj::FdOutputStream(fileno(stream)).write({json.asBytes(), "\n"_kj.asBytes()});
+#endif
+}
+
 void JsonLogger::logMessage(
     kj::LogSeverity severity, const char* file, int line, int contextDepth, kj::String&& text) {
   // Prevent infinite recursion if logging code itself logs
@@ -65,9 +114,7 @@ void JsonLogger::logMessage(
   KJ_DEFER(loggingInProgress = false);
 
   auto json = buildJsonLogMessage(severity, file, line, contextDepth, text);
-
-  // Write directly to stdout with no buffering.
-  kj::FdOutputStream(STDOUT_FILENO).write({json.asBytes(), "\n"_kj.asBytes()});
+  writeJsonLogLine(stdout, json);
 }
 
 kj::Function<void(kj::Function<void()>)> JsonLogger::getThreadInitializer() {
