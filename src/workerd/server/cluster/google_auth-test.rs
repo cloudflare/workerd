@@ -2,7 +2,6 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-
 use ring::signature::RSA_PKCS1_2048_8192_SHA256;
 use ring::signature::UnparsedPublicKey;
 

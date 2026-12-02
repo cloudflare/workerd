@@ -660,8 +660,8 @@ KJ_TEST("tracker follows its event loop across OS threads") {
 
   kj::String expected[] = {
     kj::str("before ", resourceId),
-    kj::str("init ", onNewThreadId, " kind=3 name=migrated trigger=", resourceId,
-        " exec=", resourceId),
+    kj::str(
+        "init ", onNewThreadId, " kind=3 name=migrated trigger=", resourceId, " exec=", resourceId),
     kj::str("settle ", onNewThreadId, " 0"),
     kj::str("release ", onNewThreadId),
     kj::str("after ", resourceId),
@@ -749,9 +749,9 @@ KJ_TEST("off-loop TurnScope and linkFromCallerTurn do not read another loop's tr
   }
   // Only the off-loop TurnScope counts against caller; linkFromCallerTurn checks
   // caller.isOwnerLoopCurrent() without charging caller's foreignThread stat.
-  KJ_EXPECT(joined(callerEvents)
-                .contains(
-                    "context_end created=1 dropped=0 unknown=0 unbalanced=0 ambiguous=0 foreign=1"),
+  KJ_EXPECT(
+      joined(callerEvents)
+          .contains("context_end created=1 dropped=0 unknown=0 unbalanced=0 ambiguous=0 foreign=1"),
       joined(callerEvents));
 }
 
@@ -822,8 +822,8 @@ KJ_TEST("closing or destroying a tracker off its event loop logs and leaks witho
       kj::WaitScope waitScope(loop);
       AsyncTraceSinks sinks;
       sinks.add(kj::heap<RecordingListener>(events));
-      tracker = KJ_ASSERT_NONNULL(
-          AsyncTracker::tryCreate(isolate, kj::mv(sinks), "worker"_kj, kj::none));
+      tracker =
+          KJ_ASSERT_NONNULL(AsyncTracker::tryCreate(isolate, kj::mv(sinks), "worker"_kj, kj::none));
       events.clear();
     }
 

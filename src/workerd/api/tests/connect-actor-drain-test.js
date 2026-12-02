@@ -146,11 +146,18 @@ const CASES = {
     sinkReceived = null;
     const socket = env.SINK.connect('db.example:5432');
     const writer = socket.writable.getWriter();
-    const written = Promise.all([writer.write(new Uint8Array(PAYLOAD_SIZE)), writer.close()]);
+    const written = Promise.all([
+      writer.write(new Uint8Array(PAYLOAD_SIZE)),
+      writer.close(),
+    ]);
     assert.strictEqual(await readAll(socket), '');
     await socket.closed;
     await written;
-    for (let waited = 0; sinkReceived === null && waited < TRACE_WAIT_MS; waited += 50) {
+    for (
+      let waited = 0;
+      sinkReceived === null && waited < TRACE_WAIT_MS;
+      waited += 50
+    ) {
       await scheduler.wait(50);
     }
     assert.strictEqual(sinkReceived, PAYLOAD_SIZE);

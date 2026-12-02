@@ -75,8 +75,8 @@ BENCHMARK_F(Response, arrayBufferBody)(benchmark::State& state) {
   fixture->runInIoContext([&](const TestFixture::Environment& env) {
     auto& js = env.js;
     for (auto _: state) {
-      auto body = api::Body::Initializer(api::JsReadableStream::create(
-          js, env.context, api::newMemorySource("Hello World"_kjb)));
+      auto body = api::Body::Initializer(
+          api::JsReadableStream::create(js, env.context, api::newMemorySource("Hello World"_kjb)));
       benchmark::DoNotOptimize(api::Response::constructor(js, kj::mv(body), kj::none));
     }
   });

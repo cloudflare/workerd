@@ -157,7 +157,7 @@ jobs:
       runner_extra_bazel_args: '--config=lint-only --config=ci-test --config=ci-linux-common'
       run_tests: false
       parse_headers: true
-      check_io_backend_graph: true
+      lint: true
       bazelflare: true
     secrets:
       BAZEL_CACHE_KEY: ${{ secrets.BAZEL_CACHE_KEY }}

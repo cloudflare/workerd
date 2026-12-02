@@ -369,9 +369,8 @@ KJ_TEST("a pending outcome handler leaves nothing of the session for the garbage
 
   bool outcomeHandled = false;
   fixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
-    JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
-      outcomeHandled = js.global().get(js, "outcomeHandled"_kj).isTrue();
-    });
+    JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(),
+        [&](jsg::Lock& js) { outcomeHandled = js.global().get(js, "outcomeHandled"_kj).isTrue(); });
   });
   KJ_ASSERT(outcomeHandled, "the tail worker's outcome handler did not run");
 

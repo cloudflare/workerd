@@ -14,6 +14,9 @@ node.toolchain(
     node_version = NODE_VERSION,
 )
 
+# tools/cross/format.py runs prettier with this node where none is on PATH.
+use_repo(node, "nodejs")
+
 npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
 npm.npm_translate_lock(
     name = "npm",

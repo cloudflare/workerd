@@ -434,7 +434,7 @@ wd_cc_library(
     deps = [
         "//src/rust/async-trace",
         "@capnp-cpp//src/kj",
-        "@capnp-cpp//src/kj:kj-async",
+        "@capnp-cpp//src/kj:kj-async-core",
     ],
 )
 

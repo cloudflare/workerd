@@ -78,7 +78,8 @@ on:
         type: boolean
         required: false
         default: false
-      check_io_backend_graph:
+      # Run tools/cross/lint.sh in place of the build.
+      lint:
         type: boolean
         required: false
         default: false
@@ -208,14 +209,13 @@ jobs:
         # `bazel test` and `bazel coverage` build the targets they run, so a job testing the targets
         # it builds skips this step. Each test then starts as soon as its own dependencies are
         # built, rather than after the whole build.
-        if: ${{ !(inputs.run_tests || inputs.run_coverage) || inputs.build_target != inputs.test_target }}
+        if: ${{ !inputs.lint && (!(inputs.run_tests || inputs.run_coverage) || inputs.build_target != inputs.test_target) }}
         run: |
           bazel build ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.build_target }}
-      - name: Check I/O backend dependency graph
-        # One cquery: the workerd binary must not reach kj-async-os (kj's own event loop).
-        if: inputs.check_io_backend_graph
+      - name: Lint
+        if: inputs.lint
         run: |
-          bash build/rust_io_graph_check.sh ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }}
+          bash tools/cross/lint.sh ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }}
       - name: Bazel test
         if: inputs.run_tests
         run: |

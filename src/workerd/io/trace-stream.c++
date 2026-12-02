@@ -1144,9 +1144,8 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
           if (executor.isCurrent()) {
             target->finishReceiving();
           } else {
-            executor.tryExecute([target = kj::mv(target)](jsg::Lock&) mutable {
-              target->finishReceiving();
-            });
+            executor.tryExecute(
+                [target = kj::mv(target)](jsg::Lock&) mutable { target->finishReceiving(); });
           }
         });
       }

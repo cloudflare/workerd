@@ -2004,7 +2004,7 @@ KJ_TEST("SQLite takes the per-process limit from the first database that has one
   auto dir = kj::newInMemoryDirectory(kj::nullClock());
   SqliteDatabase::Vfs vfs(*dir);
   auto mode = kj::WriteMode::CREATE | kj::WriteMode::MODIFY;
-  constexpr size_t LIMIT = size_t(1) << 40;
+  constexpr size_t LIMIT = static_cast<size_t>(1) << 40;
   SqliteDatabase unlimited(vfs, kj::Path({"unlimited"}), mode);
   SqliteDatabase limited(vfs, kj::Path({"limited"}), mode, kj::maxValue, LIMIT);
   SqliteDatabase later(vfs, kj::Path({"later"}), mode, kj::maxValue, LIMIT * 2);
