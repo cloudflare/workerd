@@ -155,6 +155,12 @@ struct NormalizedFilePath {
     case workerd::FsError::NOT_FOUND: {
       node::THROW_ERR_UV_ENOENT(js, syscall, nullptr, path, dest);
     }
+    case workerd::FsError::NO_SPACE: {
+      node::THROW_ERR_UV_ENOSPC(js, syscall, nullptr, path, dest);
+    }
+    case workerd::FsError::CROSS_DEVICE: {
+      node::THROW_ERR_UV_EXDEV(js, syscall, nullptr, path, dest);
+    }
     default: {
       node::THROW_ERR_UV_EPERM(js, syscall, nullptr, path, dest);
     }
@@ -790,7 +796,17 @@ uint32_t FileSystemModule::writeAll(jsg::Lock& js,
             if (!stat.writable) {
               node::THROW_ERR_UV_EPERM(js, "writeAll"_kj, nullptr, errPath());
             }
-            auto file = workerd::File::newWritable(js, static_cast<uint32_t>(data.size()));
+            auto file = ([&]() -> kj::Rc<workerd::File> {
+              KJ_SWITCH_ONEOF(dir->newFile(js, static_cast<uint32_t>(data.size()))) {
+                KJ_CASE_ONEOF(err, workerd::FsError) {
+                  throwFsError(js, err, "writeAll"_kj, errPath());
+                }
+                KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
+                  return kj::mv(file);
+                }
+              }
+              KJ_UNREACHABLE;
+            })();
             KJ_SWITCH_ONEOF(file->writeAll(js, data.asArrayPtr())) {
               KJ_CASE_ONEOF(written, uint32_t) {
                 KJ_IF_SOME(err, dir->add(js, relative.name, kj::mv(file))) {
@@ -922,6 +938,13 @@ void FileSystemModule::renameOrCopy(
       }
     }
   };
+  // A node can't be moved to a directory with another backing (see workerd::FsBacking). Check
+  // before removeDest(), so that the failed rename leaves the destination alone.
+  auto checkBacking = [&](jsg::Lock& js, bool sameBacking) {
+    if (!sameBacking) {
+      throwFsError(js, workerd::FsError::CROSS_DEVICE, opName, errPath(), errDest());
+    }
+  };
   auto removeDest = [&](jsg::Lock& js, kj::Rc<workerd::Directory>& parent) {
     if (destType == kj::none) return;
     KJ_SWITCH_ONEOF(parent->remove(js, kj::Path({relative.name}), {})) {
@@ -977,12 +1000,13 @@ void FileSystemModule::renameOrCopy(
             KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
               checkReplace(js, false);
               kj::OneOf<workerd::FsError, kj::Rc<workerd::File>> errOrFile =
-                  options.copy ? file->clone(js) : file.addRef();
+                  options.copy ? dir->copyFile(js, file.addRef()) : file.addRef();
               KJ_SWITCH_ONEOF(errOrFile) {
                 KJ_CASE_ONEOF(err, workerd::FsError) {
                   throwFsError(js, err, "cp"_kj, errPath(), errDest());
                 }
                 KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
+                  checkBacking(js, dir->hasSameBacking(*file));
                   removeDest(js, dir);
                   KJ_IF_SOME(err, dir->add(js, relative.name, kj::mv(file))) {
                     throwFsError(js, err, opName, errPath(), errDest());
@@ -1007,6 +1031,7 @@ void FileSystemModule::renameOrCopy(
                   node::THROW_ERR_UV_ENOTEMPTY(js, opName, nullptr, errPath(), errDest());
                 }
               }
+              checkBacking(js, dir->hasSameBacking(*srcDir));
               removeDest(js, dir);
               KJ_IF_SOME(err, dir->add(js, relative.name, srcDir.addRef())) {
                 throwFsError(js, err, opName, errPath(), errDest());
@@ -1129,7 +1154,7 @@ jsg::Optional<kj::String> FileSystemModule::mkdir(
       if (!stat.writable) {
         node::THROW_ERR_UV_EPERM(js, "mkdir"_kj, nullptr, errPath());
       }
-      auto dir = workerd::Directory::newWritable(js);
+      auto dir = current->newDirectory(js);
       KJ_IF_SOME(err, current->add(js, part, dir.addRef())) {
         throwFsError(js, err, "mkdir"_kj, errPath());
       }
@@ -1140,7 +1165,7 @@ jsg::Optional<kj::String> FileSystemModule::mkdir(
     }
 
     // Now that we have the parent directory, let's try creating the new directory.
-    auto newDir = workerd::Directory::newWritable(js);
+    auto newDir = current->newDirectory(js);
     KJ_IF_SOME(err, current->add(js, name.toString(false), kj::mv(newDir))) {
       throwFsError(js, err, "mkdir"_kj, errPath());
     }
@@ -1163,7 +1188,7 @@ jsg::Optional<kj::String> FileSystemModule::mkdir(
         if (!stat.writable) {
           node::THROW_ERR_UV_EPERM(js, "mkdir"_kj, nullptr, errPath());
         }
-        auto newDir = workerd::Directory::newWritable(js);
+        auto newDir = dir->newDirectory(js);
         if (options.tmp) {
           if (tmpFileCounter >= kMax) {
             node::THROW_ERR_UV_EPERM(
@@ -1505,7 +1530,7 @@ void handleCpFile(jsg::Lock& js,
           }
         }
         // Now, we can add the file the directory.
-        KJ_SWITCH_ONEOF(file->clone(js)) {
+        KJ_SWITCH_ONEOF(dir->copyFile(js, file.addRef())) {
           KJ_CASE_ONEOF(err, workerd::FsError) {
             throwFsError(js, err, "cp"_kj);
           }
@@ -1654,7 +1679,7 @@ void handleCpDir(jsg::Lock& js,
                     // Ignore the return value.
                   }
                 }
-                KJ_SWITCH_ONEOF(file->clone(js)) {
+                KJ_SWITCH_ONEOF(dest->copyFile(js, file.addRef())) {
                   KJ_CASE_ONEOF(err, workerd::FsError) {
                     throwFsError(js, err, "cp"_kj);
                   }
@@ -1687,7 +1712,7 @@ void handleCpDir(jsg::Lock& js,
                     // Ignore the return value.
                   }
                 }
-                KJ_SWITCH_ONEOF(file->clone(js)) {
+                KJ_SWITCH_ONEOF(dest->copyFile(js, file.addRef())) {
                   KJ_CASE_ONEOF(err, workerd::FsError) {
                     throwFsError(js, err, "cp"_kj);
                   }
@@ -1709,7 +1734,7 @@ void handleCpDir(jsg::Lock& js,
             }
           }
         } else {
-          KJ_SWITCH_ONEOF(file->clone(js)) {
+          KJ_SWITCH_ONEOF(dest->copyFile(js, file.addRef())) {
             KJ_CASE_ONEOF(err, workerd::FsError) {
               throwFsError(js, err, "cp"_kj);
             }
@@ -1764,7 +1789,7 @@ void handleCpDir(jsg::Lock& js,
         } else {
           // The destination does not exist, we'll need to create a new directory.
           // then recursively copy into it.
-          auto newDir = workerd::Directory::newWritable(js);
+          auto newDir = dest->newDirectory(js);
           KJ_IF_SOME(err, dest->add(js, name, newDir.addRef())) {
             // If we got here, an error was reported
             throwFsError(js, err, "cp"_kj);
@@ -1954,6 +1979,8 @@ void cpImpl(jsg::Lock& js,
                 KJ_IF_SOME(target, link->resolve(js)) {
                   KJ_SWITCH_ONEOF(target) {
                     KJ_CASE_ONEOF(targetFile, kj::Rc<workerd::File>) {
+                      // replace() copies the clone's contents into targetFile, which keeps its
+                      // own backing, so the clone's backing doesn't matter.
                       KJ_SWITCH_ONEOF(file->clone(js)) {
                         KJ_CASE_ONEOF(err, workerd::FsError) {
                           throwFsError(js, err, "cp"_kj);
@@ -2243,6 +2270,13 @@ jsg::JsObject fsErrorToDomException(jsg::Lock& js, workerd::FsError error) {
     case workerd::FsError::SYMLINK_DEPTH_EXCEEDED: {
       return js.domException(kj::str("InvalidStateError"),
           kj::str("Symbolic link depth exceeded, please check the symbolic links"));
+    }
+    case workerd::FsError::NO_SPACE: {
+      return js.domException(kj::str("QuotaExceededError"), kj::str("No space left for the file"));
+    }
+    case workerd::FsError::CROSS_DEVICE: {
+      return js.domException(kj::str("InvalidModificationError"),
+          kj::str("Cannot move or link an entry to a directory on different storage"));
     }
     default: {
       return js.domException(
@@ -2853,6 +2887,8 @@ kj::OneOf<jsg::Ref<FileSystemWriteContextHandle>, jsg::JsObject> FileSystemWrite
   // writing anything replaces the file with nothing, losing the original data.
   // keepExistingData seeds the temporary with a copy instead, so a commit that
   // wrote nothing is a no-op.
+  // The data is staged in memory, then copied into the file with replace(), which keeps the file's
+  // own backing.
   kj::Maybe<kj::Rc<workerd::File>> fileData;
   KJ_IF_SOME(existing, vfs.resolve(js, file->getLocator(), {})) {
     if (keepExistingData) {

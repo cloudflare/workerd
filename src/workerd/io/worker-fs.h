@@ -4,6 +4,7 @@
 #include <workerd/jsg/url.h>
 
 #include <kj/common.h>
+#include <kj/function.h>
 #include <kj/refcount.h>
 #include <kj/time.h>
 
@@ -202,7 +203,13 @@ enum class FsError {
   SYMLINK_DEPTH_EXCEEDED,
   // Path does not exist
   NOT_FOUND,
+  // A limit on the bytes or files of the file's storage was reached
+  NO_SPACE,
+  // A node cannot be moved or linked into a directory with a different backing
+  CROSS_DEVICE,
 };
+
+class FsBacking;
 
 // A file in the virtual file system. If the file is read-only, then the
 // mutation methods will throw an exception.
@@ -322,6 +329,26 @@ class File: public kj::Refcounted {
   virtual void countTowardsIsolateLimit(jsg::Lock& js) const {
     // Non-op by default.
   };
+
+  // The backing that holds this file's contents, or none if they are in memory.
+  virtual kj::Maybe<FsBacking&> getBacking() {
+    return kj::none;
+  }
+};
+
+// Where the files of a writable directory are kept, if not in memory. The files
+// and directories created in a directory with a backing have the same backing,
+// and add() refuses a file or directory whose backing is not the directory's
+// with FsError::CROSS_DEVICE. A symbolic link is only a path, so any directory
+// takes one. See Directory::getBacking().
+class FsBacking: public kj::Refcounted {
+ public:
+  // Creates an empty writable file that this backing holds.
+  virtual kj::OneOf<FsError, kj::Rc<File>> newFile(jsg::Lock& js) KJ_WARN_UNUSED_RESULT = 0;
+
+  kj::Rc<FsBacking> addRef() {
+    return addRefToThis();
+  }
 };
 
 // A directory in the virtual file system. If the directory is read-only,
@@ -391,6 +418,33 @@ class Directory: public kj::Refcounted {
       kj::PathPtr path,
       OpenOptions options = {kj::none, true}) KJ_WARN_UNUSED_RESULT = 0;
 
+  // The backing of the files and directories created in this directory, or none
+  // if they are kept in memory.
+  virtual kj::Maybe<FsBacking&> getBacking() {
+    return kj::none;
+  }
+
+  // These create nodes with this directory's backing, not yet added to any
+  // directory. The tryOpen() createAs option uses them.
+
+  // Creates an empty writable file. `size` is how much is about to be written to it, which an
+  // in-memory file allocates up front (see File::newWritable()).
+  kj::OneOf<FsError, kj::Rc<File>> newFile(
+      jsg::Lock& js, kj::Maybe<uint32_t> size = kj::none) KJ_WARN_UNUSED_RESULT;
+
+  // Creates an empty writable directory.
+  kj::Rc<Directory> newDirectory(jsg::Lock& js) KJ_WARN_UNUSED_RESULT;
+
+  // Creates a copy of `file`. Use it rather than File::clone() to copy a file into
+  // this directory.
+  kj::OneOf<FsError, kj::Rc<File>> copyFile(jsg::Lock& js, kj::Rc<File> file) KJ_WARN_UNUSED_RESULT;
+
+  // Whether `file` or `dir` has this directory's backing, which add() requires. A rename checks
+  // this before it replaces the destination, so that a rename that add() would refuse leaves the
+  // destination alone.
+  bool hasSameBacking(File& file);
+  bool hasSameBacking(Directory& dir);
+
   // Attempts to move the given file or directory this directory with the given
   // name. If the name already exists an exception will be thrown. The name must
   // not contain any path separators. If this directory is read only, an exception
@@ -426,8 +480,10 @@ class Directory: public kj::Refcounted {
   // Creates a new readable/writable in-memory directory. This directory will
   // not be initially included in a directory. To add it to a directory, use the
   // add method. If the directory is not added, it will be deleted
-  // when the handle is dropped.
-  static kj::Rc<Directory> newWritable() KJ_WARN_UNUSED_RESULT;
+  // when the handle is dropped. With a `backing`, the files and directories
+  // created in it are kept there.
+  static kj::Rc<Directory> newWritable(
+      kj::Maybe<kj::Rc<FsBacking>> backing = kj::none) KJ_WARN_UNUSED_RESULT;
 
   // As a utility in some cases, we need the ability to create empty read-only
   // directories.
@@ -439,7 +495,8 @@ class Directory: public kj::Refcounted {
   // temporary directory under /tmp. This should not be used for directories
   // that are created by the runtime that aren't directly under the users
   // control, such as the /tmp directory itself.
-  static kj::Rc<Directory> newWritable(jsg::Lock& js) KJ_WARN_UNUSED_RESULT;
+  static kj::Rc<Directory> newWritable(
+      jsg::Lock& js, kj::Maybe<kj::Rc<FsBacking>> backing = kj::none) KJ_WARN_UNUSED_RESULT;
 
   // Used to build a new read-only directory. All files and directories added
   // may or may not be writable. The directory will not be initially included
@@ -844,6 +901,13 @@ kj::Own<VirtualFileSystem> newWorkerFileSystem(kj::Own<FsMap> fsMap,
     kj::Rc<Directory> bundleDirectory,
     kj::Own<VirtualFileSystem::Observer> observer = kj::heap<VirtualFileSystem::Observer>())
     KJ_WARN_UNUSED_RESULT;
+
+// A root directory whose contents are those of the directory that
+// `tryGetDirectory` returns for the current request, like the temp root's.
+// Outside of a request, `tryGetDirectory` returns none, and the root is empty
+// and refuses additions.
+kj::Rc<Directory> newScopedRootDirectory(kj::StringPtr memoryName,
+    kj::ConstFunction<kj::Maybe<kj::Rc<Directory>>()> tryGetDirectory) KJ_WARN_UNUSED_RESULT;
 
 // Exposed only for testing purposes.
 kj::Rc<Directory> getTmpDirectoryImpl() KJ_WARN_UNUSED_RESULT;

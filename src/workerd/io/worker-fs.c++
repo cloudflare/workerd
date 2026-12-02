@@ -56,16 +56,24 @@ thread_local SymbolicLinkRecursionGuardScope* symbolicLinkGuard = nullptr;
 // on the stack.
 static thread_local TmpDirStoreScope* tmpDirStorageScope = nullptr;
 
-// The TmpDirectory is a special directory implementation that uses the
-// current TmpDirStoreScope to actually store the directory contents. The
-// current TmpDirStoreScope can either be set on the stack or via the current
-// IoContext. What this means is that every IoContext has it's own temporary
-// directory that is deleted when the IoContext is destructed. This allows
-// allows for top-level evaluations running outside of the IoContext to have
-// their own temporary directory space should we decide that temp files at
-// the global scope are useful.
-class TmpDirectory final: public Directory {
+// A ScopedRootDirectory is a special directory implementation whose contents
+// are those of a directory that belongs to the current request. Outside of a
+// request, it is an empty directory that refuses additions.
+//
+// The temp root is one: it uses the current TmpDirStoreScope to actually store
+// the directory contents. The current TmpDirStoreScope can either be set on the
+// stack or via the current IoContext. What this means is that every IoContext
+// has it's own temporary directory that is deleted when the IoContext is
+// destructed. This allows allows for top-level evaluations running outside of
+// the IoContext to have their own temporary directory space should we decide
+// that temp files at the global scope are useful.
+class ScopedRootDirectory final: public Directory {
  public:
+  ScopedRootDirectory(
+      kj::StringPtr memoryName, kj::ConstFunction<kj::Maybe<kj::Rc<Directory>>()> tryGetDirectory)
+      : memoryName(memoryName),
+        tryGetDirectory(kj::mv(tryGetDirectory)) {}
+
   kj::Maybe<kj::OneOf<FsError, Stat>> stat(jsg::Lock& js, kj::PathPtr ptr) override {
     KJ_IF_SOME(dir, tryGetDirectory()) {
       return kj::Maybe<kj::OneOf<FsError, Stat>>(dir->stat(js, ptr));
@@ -139,12 +147,20 @@ class TmpDirectory final: public Directory {
     return false;
   }
 
+  kj::Maybe<FsBacking&> getBacking() override {
+    // The scope that holds the current directory keeps it, and so its backing, alive.
+    KJ_IF_SOME(dir, tryGetDirectory()) {
+      return dir->getBacking();
+    }
+    return kj::none;
+  }
+
   kj::StringPtr jsgGetMemoryName() const override {
-    return "TmpDirectory"_kj;
+    return memoryName;
   }
 
   size_t jsgGetMemorySelfSize() const override {
-    return sizeof(TmpDirectory);
+    return sizeof(ScopedRootDirectory);
   }
 
   void jsgGetMemoryInfo(jsg::MemoryTracker& tracker) const override {
@@ -166,17 +182,10 @@ class TmpDirectory final: public Directory {
   }
 
  private:
+  kj::StringPtr memoryName;
+  // The current request's directory, if there is a current request.
+  kj::ConstFunction<kj::Maybe<kj::Rc<Directory>>()> tryGetDirectory;
   mutable kj::Maybe<kj::String> maybeUniqueId;
-
-  kj::Maybe<kj::Rc<Directory>> tryGetDirectory() const {
-    KJ_IF_SOME(ioContext, IoContext::tryCurrent()) {
-      return ioContext.getTmpDirStoreScope().getDirectory();
-    }
-    if (TmpDirStoreScope::hasCurrent()) {
-      return TmpDirStoreScope::current().getDirectory();
-    }
-    return kj::none;
-  }
 };
 
 // LazyDirectory is a directory that is lazily loaded on first access.
@@ -273,6 +282,14 @@ class LazyDirectory final: public Directory {
   }
 };
 
+// The address of `backing`, to compare backings by identity.
+FsBacking* backingPtr(kj::Maybe<FsBacking&> backing) {
+  KJ_IF_SOME(b, backing) {
+    return &b;
+  }
+  return nullptr;
+}
+
 // Validates that the given path does not contain any path separators and
 // can be parsed as a single path element. Throws if the checks fail.
 bool validatePathWithNoSeparators(kj::StringPtr path) {
@@ -289,6 +306,11 @@ template <bool Writable = false>
 class DirectoryBase final: public Directory {
  public:
   DirectoryBase() = default;
+
+  // A writable directory whose new files and directories `backing`, if given, holds.
+  explicit DirectoryBase(kj::Maybe<kj::Rc<FsBacking>> backing): backing(kj::mv(backing)) {
+    KJ_DASSERT(Writable);
+  }
 
   DirectoryBase(kj::HashMap<kj::String, Item> entries): entries(kj::mv(entries)) {
     // When this constructor is used, we assume that the directory is read-only.
@@ -485,6 +507,9 @@ class DirectoryBase final: public Directory {
       if (entries.find(name) != kj::none) {
         return FsError::ALREADY_EXISTS;
       }
+      if (!canHold(fileOrDirectory)) {
+        return FsError::CROSS_DEVICE;
+      }
       auto ret = ([&]() -> Item {
         KJ_SWITCH_ONEOF(fileOrDirectory) {
           KJ_CASE_ONEOF(file, kj::Rc<File>) {
@@ -597,10 +622,35 @@ class DirectoryBase final: public Directory {
     }
   }
 
+  kj::Maybe<FsBacking&> getBacking() override {
+    KJ_IF_SOME(b, backing) {
+      return *b;
+    }
+    return kj::none;
+  }
+
  private:
+  kj::Maybe<kj::Rc<FsBacking>> backing;
   kj::HashMap<kj::String, Item> entries;
   mutable kj::Maybe<kj::String> maybeUniqueId;
   mutable kj::Maybe<jsg::ExternalMemoryAdjustment> maybeMemoryAdjustment;
+
+  // Whether `item` has the same backing as this directory. Symbolic links are only paths, so any
+  // directory can hold one.
+  bool canHold(Item& item) {
+    KJ_SWITCH_ONEOF(item) {
+      KJ_CASE_ONEOF(file, kj::Rc<File>) {
+        return hasSameBacking(*file);
+      }
+      KJ_CASE_ONEOF(dir, kj::Rc<Directory>) {
+        return hasSameBacking(*dir);
+      }
+      KJ_CASE_ONEOF(link, kj::Rc<SymbolicLink>) {
+        return true;
+      }
+    }
+    KJ_UNREACHABLE;
+  }
 
   // Called by tryOpen to create a new file or directory at the given path.
   kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>> tryCreate(
@@ -613,13 +663,20 @@ class DirectoryBase final: public Directory {
     if (path.size() == 1) {
       switch (createAs) {
         case FsType::FILE: {
-          auto file = File::newWritable(js);
-          auto ret = file.addRef();
-          entries.insert(kj::str(path[0]), kj::mv(file));
-          return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(kj::mv(ret));
+          KJ_SWITCH_ONEOF(newFile(js, kj::none)) {
+            KJ_CASE_ONEOF(err, FsError) {
+              return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(err);
+            }
+            KJ_CASE_ONEOF(file, kj::Rc<File>) {
+              auto ret = file.addRef();
+              entries.insert(kj::str(path[0]), kj::mv(file));
+              return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(kj::mv(ret));
+            }
+          }
+          KJ_UNREACHABLE;
         }
         case FsType::DIRECTORY: {
-          auto dir = Directory::newWritable(js);
+          auto dir = newDirectory(js);
           auto ret = dir.addRef();
           entries.insert(kj::str(path[0]), kj::mv(dir));
           return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(kj::mv(ret));
@@ -632,7 +689,7 @@ class DirectoryBase final: public Directory {
     }
 
     // Otherwise we need to recursively create a directory and ask it to create the file.
-    auto dir = Directory::newWritable(js);
+    auto dir = newDirectory(js);
     KJ_IF_SOME(ret,
         dir->tryOpen(js, path.slice(1, path.size()),
             OpenOptions{
@@ -911,6 +968,48 @@ class FileImpl final: public File {
 
 using ReadableDirectory = DirectoryBase<false>;
 using WritableDirectory = DirectoryBase<true>;
+
+}  // namespace
+
+kj::OneOf<FsError, kj::Rc<File>> Directory::newFile(jsg::Lock& js, kj::Maybe<uint32_t> size) {
+  KJ_IF_SOME(b, getBacking()) {
+    return b.newFile(js);
+  }
+  return File::newWritable(js, size);
+}
+
+kj::Rc<Directory> Directory::newDirectory(jsg::Lock& js) {
+  return Directory::newWritable(js, getBacking().map([](FsBacking& b) { return b.addRef(); }));
+}
+
+bool Directory::hasSameBacking(File& file) {
+  return backingPtr(file.getBacking()) == backingPtr(getBacking());
+}
+
+bool Directory::hasSameBacking(Directory& dir) {
+  return backingPtr(dir.getBacking()) == backingPtr(getBacking());
+}
+
+kj::OneOf<FsError, kj::Rc<File>> Directory::copyFile(jsg::Lock& js, kj::Rc<File> file) {
+  if (hasSameBacking(*file)) {
+    return file->clone(js);
+  }
+  // A clone would keep the file's backing.
+  KJ_SWITCH_ONEOF(newFile(js)) {
+    KJ_CASE_ONEOF(err, FsError) {
+      return err;
+    }
+    KJ_CASE_ONEOF(copy, kj::Rc<File>) {
+      KJ_IF_SOME(err, copy->replace(js, kj::mv(file))) {
+        return err;
+      }
+      return kj::mv(copy);
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+namespace {
 
 class VirtualFileSystemImpl;
 
@@ -1291,8 +1390,8 @@ kj::Rc<Directory> Directory::Builder::finish() {
   return kj::rc<ReadableDirectory>(kj::mv(ret));
 }
 
-kj::Rc<Directory> Directory::newWritable() {
-  return kj::rc<WritableDirectory>();
+kj::Rc<Directory> Directory::newWritable(kj::Maybe<kj::Rc<FsBacking>> backing) {
+  return kj::rc<WritableDirectory>(kj::mv(backing));
 }
 
 kj::Rc<Directory> Directory::newEmptyReadonly() {
@@ -1300,8 +1399,8 @@ kj::Rc<Directory> Directory::newEmptyReadonly() {
   return builder.finish();
 }
 
-kj::Rc<Directory> Directory::newWritable(jsg::Lock& js) {
-  auto dir = kj::rc<WritableDirectory>();
+kj::Rc<Directory> Directory::newWritable(jsg::Lock& js, kj::Maybe<kj::Rc<FsBacking>> backing) {
+  auto dir = kj::rc<WritableDirectory>(kj::mv(backing));
   dir->countTowardsIsolateLimit(js);
   return kj::mv(dir);
 }
@@ -1341,8 +1440,21 @@ kj::Own<VirtualFileSystem> newWorkerFileSystem(kj::Own<FsMap> fsMap,
   return newVirtualFileSystem(kj::mv(fsMap), builder.finish(), kj::mv(observer));
 }
 
+kj::Rc<Directory> newScopedRootDirectory(
+    kj::StringPtr memoryName, kj::ConstFunction<kj::Maybe<kj::Rc<Directory>>()> tryGetDirectory) {
+  return kj::rc<ScopedRootDirectory>(memoryName, kj::mv(tryGetDirectory));
+}
+
 kj::Rc<Directory> getTmpDirectoryImpl() {
-  return kj::rc<TmpDirectory>();
+  return newScopedRootDirectory("TmpDirectory"_kj, []() -> kj::Maybe<kj::Rc<Directory>> {
+    KJ_IF_SOME(ioContext, IoContext::tryCurrent()) {
+      return ioContext.getTmpDirStoreScope().getDirectory();
+    }
+    if (TmpDirStoreScope::hasCurrent()) {
+      return TmpDirStoreScope::current().getDirectory();
+    }
+    return kj::none;
+  });
 }
 
 bool TmpDirStoreScope::hasCurrent() {

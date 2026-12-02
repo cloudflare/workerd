@@ -38,6 +38,7 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 | Resource limits                 | `limit-enforcer.h` (abstract interface)                                           |
 | Timer scheduling                | `io-context.c++` (`TimeoutManagerImpl`), `timer-queue.{h,c++}`, `io-timers.{h,c++}`                         |
 | Hibernatable WebSockets         | `hibernation-manager.{h,c++}`                                                     |
+| Virtual file system (`node:fs`) | `worker-fs.{h,c++}` — `Directory`, `File`, and `FsBacking` for where new files live |
 | Cap'n Proto schemas             | `worker-interface.capnp`, `actor-storage.capnp`, `container.capnp`, `trace.capnp` |
 
 ## CONVENTIONS

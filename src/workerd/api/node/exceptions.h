@@ -90,7 +90,8 @@ jsg::JsValue createUVException(jsg::Lock& js,
   V(ENOTEMPTY, "directory not empty")                                                              \
   V(EPERM, "operation not permitted")                                                              \
   V(EMLINK, "too many links")                                                                      \
-  V(EIO, "input/output error")
+  V(EIO, "input/output error")                                                                     \
+  V(EXDEV, "cross-device link not permitted")
 
 #define V(code, _) constexpr int UV_##code = -code;
 UV_ERRNO_MAP(V)
