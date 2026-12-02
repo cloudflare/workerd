@@ -8,6 +8,7 @@
 #include <workerd/io/io-context.h>
 #include <workerd/io/tracer.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/jsg/ser.h>
 #include <workerd/util/mimetype.h>
 
 #include <kj/vector.h>
@@ -100,6 +101,10 @@ bool UtilModule::isMimeToken(kj::String s) {
 
 bool UtilModule::isMimeParamValue(kj::String s) {
   return MimeType::isParamValue(s);
+}
+
+void UtilModule::markUncloneable(jsg::Lock& js, jsg::JsObject value) {
+  value.setPrivate(js, jsg::JS_SERIALIZE_MODE_KEY, js.num(jsg::JS_SERIALIZE_MODE_UNCLONEABLE));
 }
 
 #define V(Type)                                                                                    \

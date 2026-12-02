@@ -105,7 +105,8 @@ const { getPrivateSymbol } = utils;
 const kSerializeMode = getPrivateSymbol('workerd:serializeMode');
 const kCloneable = getPrivateSymbol('workerd:cloneable');
 
-// The mark of an uncloneable instance. Any mark but a Cloneable would do.
+// The mark of an uncloneable instance, JS_SERIALIZE_MODE_UNCLONEABLE in
+// jsg/ser.h. Any mark but a Cloneable would do.
 const kUncloneable = 0;
 
 // The prototypes of the built-ins that V8 serializes itself, never offering

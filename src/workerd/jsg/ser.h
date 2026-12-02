@@ -35,6 +35,9 @@ constexpr uint32_t QUOTA_EXCEEDED_ERROR_HAS_REQUESTED = 2;
 // JavaScript are serialized (see Serializer). src/per_isolate/serialization.ts uses the same names.
 constexpr kj::StringPtr JS_SERIALIZE_MODE_KEY = "workerd:serializeMode"_kj;
 constexpr kj::StringPtr JS_CLONEABLE_KEY = "workerd:cloneable"_kj;
+// The JS_SERIALIZE_MODE_KEY mark of an uncloneable instance, as serialization.ts's kUncloneable.
+// Any mark but a cloneable class's descriptor would do.
+constexpr double JS_SERIALIZE_MODE_UNCLONEABLE = 0;
 
 // The runtime's internal JavaScript modules loaded in a context (the per-isolate bootstrap's, see
 // api/per-isolate-bootstrap.h), which the deserializer looks up classes implemented in JavaScript
