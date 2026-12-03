@@ -24,14 +24,14 @@
 namespace capnp_serde_json::test {
 namespace {
 
-using kj_rs::Rust;
+using namespace kj_rs;
 
 rust::Slice<const uint8_t> bytes(kj::StringPtr json) {
   return json.asBytes().as<Rust>();
 }
 
 kj::ArrayPtr<const kj::byte> view(rust::Slice<const uint8_t> slice) {
-  return kj::from<Rust>(slice);
+  return slice.as<Kj>();
 }
 
 // Comparison of what JsonCodec decodes (capnp's readers, the first argument) with what the
@@ -49,7 +49,7 @@ bool same(T a, T b) {
 }
 
 bool same(capnp::Text::Reader a, rust::Str b) {
-  return a.asArray() == kj::from<Rust>(b);
+  return a.asArray() == b.as<Kj>();
 }
 
 bool same(capnp::Text::Reader a, const rust::String& b) {

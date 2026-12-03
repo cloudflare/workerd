@@ -357,6 +357,8 @@ fn write_struct<'a>(out: &mut OutFile<'a>, strct: &'a Struct, methods: &[&Extern
         );
     }
 
+    write_as_method(out);
+
     writeln!(out, "  using IsRelocatable = ::std::true_type;");
 
     if derive::contains(&strct.derives, Trait::JsgStruct) {
@@ -374,6 +376,17 @@ fn write_struct<'a>(out: &mut OutFile<'a>, strct: &'a Struct, methods: &[&Extern
 
     writeln!(out, "}};");
     writeln!(out, "#endif  // {}", guard);
+}
+
+/// Writes the `as<T>()` conversion customization point that `rust/cxx.h` gives its own FFI
+/// types: deducing `this` forwards `*this` to the ADL-found `asImpl(T*, value)` with its
+/// constness and value category intact, so one overload covers all four ref-qualifiers.
+fn write_as_method(out: &mut OutFile) {
+    writeln!(out, "  template <typename T, typename Self>");
+    writeln!(
+        out,
+        "  auto as(this Self &&self) {{ return asImpl(static_cast<T *>(nullptr), ::std::forward<Self>(self)); }}",
+    );
 }
 
 fn write_struct_decl(out: &mut OutFile, ident: &Pair) {
@@ -424,6 +437,8 @@ fn write_opaque_type<'a>(out: &mut OutFile<'a>, ety: &'a ExternType, methods: &[
             out.next_section();
         }
     }
+
+    write_as_method(out);
 
     writeln!(out, "  ~{}() = delete;", ety.name.cxx);
     writeln!(out);

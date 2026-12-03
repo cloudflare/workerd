@@ -102,7 +102,7 @@ if (head->hasHttpFields()) {
   const serde::R2HttpFields& http = head->getHttpFields();
   kj::String contentType = kj::str(http.getContentType());          // rust::Str
 }
-kj::ArrayPtr<const kj::byte> md5 = kj::from<kj_rs::Rust>(head->getChecksums().getMd5());
+kj::ArrayPtr<const kj::byte> md5 = head->getChecksums().getMd5().as<kj_rs::Kj>();
 ```
 
 See [The C++ bridge](#the-c-bridge) for the whole API.
@@ -234,8 +234,8 @@ follows that of Cap'n Proto's C++ readers. For a struct `Foo`:
 | `getX()` of a union member                            | the member's value, or its default if another member is set              |
 
 A struct's unnamed union has `which()`, `isX()` and `getX()` on the struct itself. A
-`rust::Str` converts with `kj::str()` or `kj::from<kj_rs::Rust>()`, a `rust::Slice` with
-`kj::from<kj_rs::Rust>()`.
+`rust::Str` converts with `.as<kj_rs::KjCopy>()` or `.as<kj_rs::Kj>()`, a `rust::Slice` with
+`.as<kj_rs::Kj>()`.
 
 C++ cannot read values whose types other schema files declare; the bridge has a comment in place
 of each such accessor. The getters are inherent methods private to the bridge's module, so they

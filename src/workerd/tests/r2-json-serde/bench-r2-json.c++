@@ -35,6 +35,8 @@
 #include <kj/debug.h>
 #include <kj/string.h>
 
+using namespace kj_rs;
+
 namespace workerd {
 namespace {
 
@@ -61,7 +63,7 @@ kj::ArrayPtr<const char> chars(capnp::Text::Reader text) {
 }
 
 kj::ArrayPtr<const char> chars(rust::Str text) {
-  return kj::from<kj_rs::Rust>(text);
+  return text.as<Kj>();
 }
 
 bool textIs(auto text, kj::StringPtr expected) {
@@ -131,7 +133,7 @@ void capnpNewCodecDecode(benchmark::State& state, Fixture fixture, Check check) 
 template <typename Parse, typename Check>
 void rustDecode(benchmark::State& state, Fixture fixture, Parse parse, Check check) {
   auto json = fixtureJson(fixture);
-  auto bytes = json.asBytes().as<kj_rs::Rust>();
+  auto bytes = json.asBytes().as<Rust>();
   check(*parse(bytes));
   auto run = [&]() {
     auto value = parse(bytes);

@@ -14,6 +14,8 @@
 using kj::byte;
 using kj::uint;
 
+using namespace kj_rs;
+
 namespace workerd {
 
 namespace {
@@ -416,7 +418,7 @@ class ErrorWorkerInterface final: public WorkerInterface {
 
 kj::Own<WorkerInterface> WorkerInterface::fromException(kj::Exception&& e) {
   if (util::Autogate::isEnabled(util::AutogateKey::RUST_FAILURE_WORKER_INTERFACE)) {
-    return kj::from<kj_rs::Rust>(rust::worker::new_failure_worker(kj::mv(e)));
+    return rust::worker::new_failure_worker(kj::mv(e)).as<Kj>();
   }
   return kj::heap<ErrorWorkerInterface>(kj::mv(e));
 }

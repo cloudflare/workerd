@@ -17,24 +17,20 @@
 
 #include <cstring>
 
+using namespace kj_rs;
+
 namespace workerd::server::repl {
 
 namespace {
 
 ReplEnvironmentOptions toEnvironmentOptions(const ReplOptions& options) {
   return {
-    .compatibilityDate = options.compat_date.empty()
-        ? kj::Maybe<kj::String>(kj::none)
-        : kj::str(kj::from<kj_rs::Rust>(options.compat_date)),
-    .compatibilityFlags =
-        KJ_MAP(flag, options.compat_flags) { return kj::str(kj::from<kj_rs::Rust>(flag)); },
+    .compatibilityDate = options.compat_date.empty() ? kj::Maybe<kj::String>(kj::none)
+                                                     : options.compat_date.as<KjCopy>(),
+    .compatibilityFlags = options.compat_flags.as<KjCopy>(),
     .experimental = options.experimental,
     .colors = options.colors,
   };
-}
-
-kj::Array<kj::String> toStrings(const ::rust::Vec<::rust::String>& strings) {
-  return KJ_MAP(string, strings) { return kj::str(kj::from<kj_rs::Rust>(string)); };
 }
 
 bool isAutogate(kj::StringPtr name) {
@@ -60,7 +56,7 @@ kj::Array<kj::String> autogateNames(kj::ArrayPtr<const kj::String> names) {
 bool sameStrings(kj::ArrayPtr<const kj::String> strings, const ::rust::Vec<::rust::String>& rust) {
   if (strings.size() != rust.size()) return false;
   for (auto i: kj::indices(strings)) {
-    if (strings[i].asArray() != kj::from<kj_rs::Rust>(rust[i])) return false;
+    if (strings[i].asArray() != rust[i].as<Kj>()) return false;
   }
   return true;
 }
@@ -71,9 +67,10 @@ void requireSame(kj::StringPtr what,
     const ::rust::Vec<::rust::String>& asked) {
   if (!sameStrings(first, asked)) {
     kj::throwFatalException(KJ_EXCEPTION(FAILED,
-        kj::str("This REPL session asks for the ", what, " [", kj::strArray(toStrings(asked), ", "),
-            "], but the process has the ", what, " its first session started it with, [",
-            kj::strArray(first, ", "), "], and can't change them.")));
+        kj::str("This REPL session asks for the ", what, " [",
+            kj::strArray(asked.as<KjCopy>(), ", "), "], but the process has the ", what,
+            " its first session started it with, [", kj::strArray(first, ", "),
+            "], and can't change them.")));
   }
 }
 
@@ -109,7 +106,7 @@ const ProcessState& replProcess(const ReplOptions& options) {
   // Never destroyed. A failure to start, such as an unknown autogate, leaves it to the next
   // session to try again.
   static ReplProcess* process =
-      new ReplProcess(toStrings(options.autogates), toStrings(options.v8_flags));
+      new ReplProcess(options.autogates.as<KjCopy>(), options.v8_flags.as<KjCopy>());
   return process->get(options);
 }
 
@@ -133,7 +130,7 @@ class ConfigWatch final: public ReplConfigWatch {
 kj::Array<ReplEnvironment::Candidate> toCandidates(::rust::Vec<ReplCandidate> candidates) {
   return KJ_MAP(candidate, candidates) {
     return ReplEnvironment::Candidate{
-      .source = kj::str(kj::from<kj_rs::Rust>(candidate.source)),
+      .source = candidate.source.as<KjCopy>(),
       .awaited = candidate.awaited,
       .parenthesized = candidate.parenthesized,
     };
@@ -144,7 +141,7 @@ kj::Array<ReplEnvironment::Candidate> toCandidates(::rust::Vec<ReplCandidate> ca
 class CandidateSource final: public ReplEnvironment::CandidateSource {
  public:
   kj::Array<ReplEnvironment::Candidate> candidates(kj::StringPtr input) override {
-    return toCandidates(repl_candidates(input.as<kj_rs::RustUncheckedUtf8>()));
+    return toCandidates(repl_candidates(input.as<RustUncheckedUtf8>()));
   }
 };
 
@@ -156,8 +153,8 @@ class ConfigLoader final: public ReplConfigLoader {
   kj::Array<capnp::word> load(kj::StringPtr path,
       kj::Maybe<kj::StringPtr> constName,
       kj::Maybe<ReplConfigWatch&> watch) override {
-    auto rustPath = path.as<kj_rs::RustUncheckedUtf8>();
-    auto rustConstName = constName.orDefault(""_kj).as<kj_rs::RustUncheckedUtf8>();
+    auto rustPath = path.as<RustUncheckedUtf8>();
+    auto rustConstName = constName.orDefault(""_kj).as<RustUncheckedUtf8>();
     ::rust::Vec<uint64_t> words;
     KJ_IF_SOME(e, kj::runCatchingExceptions([&]() {
       KJ_IF_SOME(w, watch) {
@@ -229,19 +226,18 @@ kj::Promise<ReplEvaluation> repl_evaluate(
       co_await session.getImpl().getEnvironment().evaluate(toCandidates(kj::mv(candidates)));
   co_return ReplEvaluation{
     // Rendered from JavaScript strings, which convert to valid UTF-8.
-    .text = evaluation.text.as<kj_rs::RustUncheckedUtf8>(),
+    .text = evaluation.text.as<RustUncheckedUtf8>(),
     .threw = evaluation.threw,
   };
 }
 
 kj::Promise<::rust::Vec<::rust::String>> repl_property_names(
     ReplSession& session, ::rust::String base) {
-  auto names = co_await session.getImpl().getEnvironment().propertyNames(
-      kj::str(kj::from<kj_rs::Rust>(base)));
+  auto names = co_await session.getImpl().getEnvironment().propertyNames(base.as<KjCopy>());
   ::rust::Vec<::rust::String> result;
   result.reserve(names.size());
   for (auto& name: names) {
-    result.push_back(name.as<kj_rs::RustUncheckedUtf8>());
+    result.push_back(name.as<RustUncheckedUtf8>());
   }
   co_return result;
 }

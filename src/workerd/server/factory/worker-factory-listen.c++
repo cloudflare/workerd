@@ -15,6 +15,8 @@
 
 #include <kj/compat/http.h>
 
+using namespace kj_rs;
+
 namespace workerd::server {
 
 namespace {
@@ -192,7 +194,7 @@ class UdpFlowChannel final: public DatagramChannel {
   kj::Promise<kj::Maybe<kj::Array<kj::byte>>> receive() override {
     auto datagram = co_await flow->receive();
     if (datagram.ended) co_return kj::none;
-    co_return kj::heapArray<kj::byte>(kj::from<Rust>(datagram.data));
+    co_return datagram.data.as<KjCopy>();
   }
 
   kj::Promise<void> send(kj::ArrayPtr<const kj::byte> datagram) override {

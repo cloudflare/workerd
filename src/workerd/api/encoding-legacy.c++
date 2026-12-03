@@ -9,6 +9,8 @@
 
 #include <kj/common.h>
 
+using namespace kj_rs;
+
 namespace workerd::api {
 
 namespace {
@@ -57,14 +59,14 @@ kj::Maybe<jsg::JsString> LegacyDecoder::decode(
   // Decode into the Rust-side reusable buffer. The Rust decoder handles
   // lazy reset internally when a previous call used flush=true.
   auto result =
-      ::workerd::rust::encoding::decode(*state, buffer.as<kj_rs::RustMutable>(), kj::mv(options));
+      ::workerd::rust::encoding::decode(*state, buffer.as<RustMutable>(), kj::mv(options));
 
   if (fatal.toBool() && result.had_error) {
     return kj::none;
   }
 
   // Zero-copy view of the UTF-16 output slice from the Rust-owned buffer.
-  return js.str(kj::from<kj_rs::Rust>(result.output));
+  return js.str(result.output.as<Kj>());
 }
 
 }  // namespace workerd::api

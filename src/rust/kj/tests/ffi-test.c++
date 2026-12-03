@@ -244,7 +244,7 @@ KJ_TEST("builtin header id outside the enum is rejected") {
       "not a builtin header id", kj::rust::set_header(headers, unknown, "value"));
 
   auto host = KJ_ASSERT_NONNULL(kj::rust::get_header(headers, kj::rust::BuiltinIndicesEnum::HOST));
-  KJ_EXPECT(kj::from<Rust>(host).asChars() == "example.com"_kj.asArray());
+  KJ_EXPECT(host.as<Kj>().asChars() == "example.com"_kj.asArray());
 }
 
 KJ_TEST("http connect settings") {

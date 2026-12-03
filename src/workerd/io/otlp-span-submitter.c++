@@ -9,6 +9,8 @@
 
 #include <kj-rs/kj-rs.h>
 
+using namespace kj_rs;
+
 namespace workerd {
 
 namespace {
@@ -19,7 +21,7 @@ int64_t toUnixNanos(kj::Date date) {
 
 // KJ strings need not be UTF-8, so text crosses to Rust as bytes.
 ::rust::Slice<const kj::byte> toRust(kj::StringPtr text) {
-  return text.asBytes().as<kj_rs::Rust>();
+  return text.asBytes().as<Rust>();
 }
 
 rust::otlp::StatusCode toRust(tracing::SpanStatusCode code) {
@@ -142,7 +144,7 @@ rust::otlp::LogArgumentError toRust(const kj::Maybe<tracing::ErrorInfo>& slot) {
     tracing::SpanId rootSpanId,
     const OtlpSpanSubmitter::Options& options) {
   auto traceId = context.getTraceId().toProtobuf();
-  return rust::otlp::new_span_buffer(traceId.as<kj_rs::Rust>(),
+  return rust::otlp::new_span_buffer(traceId.as<Rust>(),
       {
         .trace_flags = toRust(context.getTraceFlags()),
         .root_span_id = rootSpanId.getId(),
@@ -159,7 +161,7 @@ kj::Maybe<::rust::Box<rust::otlp::LogBuffer>> newLogBuffer(
     const tracing::SpanContext& context, const OtlpSpanSubmitter::Options& options) {
   if (!options.exportLogs) return kj::none;
   auto traceId = context.getTraceId().toProtobuf();
-  return rust::otlp::new_log_buffer(traceId.as<kj_rs::Rust>(), toRust(context.getTraceFlags()),
+  return rust::otlp::new_log_buffer(traceId.as<Rust>(), toRust(context.getTraceFlags()),
       isPredictableModeForTest(), newResource(options), toAttributes(options.defaultTags));
 }
 
@@ -394,8 +396,7 @@ void OtlpSpanSubmitter::submitLog(tracing::SpanId spanId,
       arguments = KJ_MAP(slot, slots) { return toRust(slot); };
     }
     exportLogs(rust::otlp::add_log(*l, spanId.getId(), toUnixNanos(timestamp), toRust(level),
-        message.asBytes().as<kj_rs::Rust>(), static_cast<bool>(truncated),
-        arguments.as<kj_rs::Rust>()));
+        message.asBytes().as<Rust>(), static_cast<bool>(truncated), arguments.as<Rust>()));
   }
 }
 
@@ -419,7 +420,7 @@ tracing::SpanId OtlpSpanSubmitter::makeSpanId() {
 
 void OtlpSpanSubmitter::exportBatch(rust::otlp::Batch batch) {
   if (batch.span_count == 0) return;
-  auto request = kj::from<kj_rs::Rust>(batch.request).attach(kj::mv(batch.request));
+  auto request = batch.request.as<Kj>().attach(kj::mv(batch.request));
   exporter->exportSpans(kj::mv(request), batch.span_count);
 }
 
@@ -432,7 +433,7 @@ void OtlpSpanSubmitter::flushLogs() {
 
 void OtlpSpanSubmitter::exportLogs(rust::otlp::LogBatch batch) {
   if (batch.record_count == 0) return;
-  auto request = kj::from<kj_rs::Rust>(batch.request).attach(kj::mv(batch.request));
+  auto request = batch.request.as<Kj>().attach(kj::mv(batch.request));
   exporter->exportLogs(kj::mv(request), batch.record_count);
 }
 

@@ -7,6 +7,8 @@
 #include <workerd/io/entrypoint/ffi.rs.h>
 #include <workerd/rust/worker/bridge.h>
 
+using namespace kj_rs;
+
 namespace workerd::entrypoint {
 
 IoContext::IncomingRequest& invocation_request(Invocation& invocation) {
@@ -92,18 +94,16 @@ kj::TaskSet& invocation_wait_until_tasks(Invocation& invocation) {
 void invocation_start_scheduled_in_wait_until(
     Invocation& invocation, kj::Date scheduledTime, ::rust::Slice<const kj::byte> cron) {
   startScheduledInWaitUntil(invocation.request->getContext(), scheduledTime,
-      kj::str(kj::from<kj_rs::Rust>(cron).asChars()), kj::mv(invocation.entrypointName),
+      kj::str(cron.as<Kj>().asChars()), kj::mv(invocation.entrypointName),
       kj::mv(invocation.versionInfo), kj::mv(invocation.props), invocation.request->getAccess());
 }
 
 kj::Promise<WorkerInterface::ScheduledResult> runScheduled(
     kj::Own<Invocation> invocation, kj::Date scheduledTime, kj::StringPtr cron) {
   auto scheduled =
-      scheduled_event_start(kj::mv(invocation), scheduledTime, cron.asBytes().as<kj_rs::Rust>());
+      scheduled_event_start(kj::mv(invocation), scheduledTime, cron.asBytes().as<Rust>());
   return scheduled_event_finish(kj::mv(scheduled))
-      .then([](::workerd::rust::worker::ScheduledResult result) {
-    return kj::from<kj_rs::Rust>(result);
-  });
+      .then([](::workerd::rust::worker::ScheduledResult result) { return result.as<Kj>(); });
 }
 
 kj::Promise<bool> runTest(kj::Own<Invocation> invocation) {

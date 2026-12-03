@@ -31,6 +31,8 @@
 #include <capnp/compat/json.h>
 #include <kj/encoding.h>
 
+using namespace kj_rs;
+
 namespace workerd::server {
 
 // Builds the header table once the headers the config's HttpOptions name (injected,
@@ -79,7 +81,7 @@ WorkerFactory::Impl::Impl(WorkerFactory& factory,
       fs(fs),
       options(kj::mv(options)),
       configMessage(kj::mv(config)),
-      configReader(asWords(kj::from<Rust>(configMessage)), CONFIG_READER_OPTIONS),
+      configReader(asWords(configMessage.as<Kj>()), CONFIG_READER_OPTIONS),
       config(configReader.getRoot<config::Config>()),
       httpOverCapnpFactory(
           byteStreamFactory, headerTableBuilder, capnp::HttpOverCapnpFactory::LEVEL_2),
@@ -197,7 +199,7 @@ kj::Rc<IoChannelFactory::ActorChannel> WorkerFactory::resolveActor(kj::StringPtr
 }
 
 ::rust::Slice<const uint8_t> factory_config(const WorkerFactory& factory) {
-  return kj::from<Rust>(factory.getImpl().configMessage).asBytes().as<Rust>();
+  return factory.getImpl().configMessage.as<Kj>().asBytes().as<Rust>();
 }
 const kj::HttpHeaderTable& factory_header_table(const WorkerFactory& factory) {
   return *factory.getImpl().headerTable;
@@ -1199,13 +1201,13 @@ kj::Promise<void> worker_run_actor_on_hibernate(const CompiledWorker& worker,
 
 kj::Promise<::rust::Vec<uint64_t>> worker_bench(
     kj::Own<WorkerInterface> worker, ::rust::Slice<const uint64_t> params) {
-  capnp::FlatArrayMessageReader paramsMessage(asWords(kj::from<Rust>(params)));
+  capnp::FlatArrayMessageReader paramsMessage(asWords(params.as<Kj>()));
   capnp::MallocMessageBuilder groupMessage;
   co_await worker->bench(paramsMessage.getRoot<bench::BenchParams>(),
       groupMessage.initRoot<bench::BenchReport::Group>());
   auto words = capnp::messageToFlatArray(groupMessage);
   co_return kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
-      .as<kj_rs::RustCopy>();
+      .as<RustCopy>();
 }
 
 // =======================================================================================
@@ -1318,7 +1320,7 @@ void exception_throw(const kj::Exception& exception) {
 }
 
 ::rust::String exception_text(kj::Exception error) {
-  return kj::str(error).as<kj_rs::RustCopyUncheckedUtf8>();
+  return kj::str(error).as<RustCopyUncheckedUtf8>();
 }
 
 kj::Own<Frankenvalue> frankenvalue_from_json(::rust::Str json) {
@@ -1561,7 +1563,7 @@ kj::Promise<void> preloadPython(WorkerFactory::Impl& factory, CompatibilityFlags
     // Empty when there is no bundle to be had. Another worker may have loaded the bundle while
     // this one waited.
     if (bytes.empty() || manager.getPyodideBundle(version) != kj::none) co_return;
-    manager.setPyodideBundleData(kj::mv(version), kj::heapArray<kj::byte>(kj::from<Rust>(bytes)));
+    manager.setPyodideBundleData(kj::mv(version), bytes.as<KjCopy>());
   }
 }
 
@@ -1639,7 +1641,7 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
     featureFlags = compileFlags(options, conf, *impl->flagsArena, errorReporter);
     source = WorkerdApi::extractSource(impl->name, conf, featureFlags, errorReporter);
     if (conf.hasModuleFallback()) moduleFallback = conf.getModuleFallback();
-    compileBindings = [globals = kj::heapArray(kj::from<Rust>(spec.globals))](
+    compileBindings = [globals = spec.globals.as<KjCopy>()](
                           jsg::Lock& lock, const Worker::Api& api, v8::Local<v8::Object> target) {
       compileGlobals(lock, api, globals, target);
     };
@@ -1743,7 +1745,7 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
   bool inspectorConfigured = inspectorPolicy != Worker::Isolate::InspectorPolicy::DISALLOW ||
       featureFlags.getEnableNodeJsInspectorLocalDev();
   kj::Maybe<kj::ArrayPtr<const uint64_t>> envGlobals;
-  if (!impl->isDynamic) envGlobals = kj::from<Rust>(spec.globals);
+  if (!impl->isDynamic) envGlobals = spec.globals.as<Kj>();
   kj::Maybe<jsg::SnapshotConfig> snapshotConfig;
   // Not with a module fallback service either: the zygote has none, so a top level that tolerates
   // a failed import (`try { await import(x) } catch {}`) would bake the failure in.
@@ -1949,8 +1951,8 @@ void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const ui
       Worker::Lock::TakeSynchronously(kj::none), [&](Worker::Lock& lock) {
     KJ_IF_SOME(handle, impl.ctxExportsHandle) {
       JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
-        compileGlobals(lock, impl.getWorker().getIsolate().getApi(), kj::from<Rust>(globals),
-            handle.getHandle(js));
+        compileGlobals(
+            lock, impl.getWorker().getIsolate().getApi(), globals.as<Kj>(), handle.getHandle(js));
       });
     }
     // The handle is dropped now, under the lock.

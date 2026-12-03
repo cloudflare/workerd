@@ -10,6 +10,149 @@
 
 namespace kj_rs {
 
+namespace {
+struct ValueCategory {};
+
+template <typename T>
+int asImpl(ValueCategory*, T&) {
+  return 1;
+}
+template <typename T>
+int asImpl(ValueCategory*, const T&) {
+  return 2;
+}
+template <typename T>
+int asImpl(ValueCategory*, T&&) {
+  return 3;
+}
+template <typename T>
+int asImpl(ValueCategory*, const T&&) {
+  return 4;
+}
+
+template <typename T>
+void checkAsValueCategory(T& value) {
+  const T& constValue = value;
+  KJ_EXPECT(value.template as<ValueCategory>() == 1);
+  KJ_EXPECT(constValue.template as<ValueCategory>() == 2);
+  KJ_EXPECT(kj::mv(value).template as<ValueCategory>() == 3);
+  KJ_EXPECT(kj::mv(constValue).template as<ValueCategory>() == 4);
+}
+}  // namespace
+
+KJ_TEST("Rust as methods preserve constness and value category") {
+  ::rust::String string("value");
+  ::rust::Str str(string);
+  ::rust::Vec<int> vec{1, 2};
+  ::rust::Slice<int> slice(vec.data(), vec.size());
+  checkAsValueCategory(string);
+  checkAsValueCategory(str);
+  checkAsValueCategory(vec);
+  checkAsValueCategory(slice);
+}
+
+KJ_TEST("Rust as<Kj> views share storage and preserve element constness") {
+  ::rust::Vec<int> vec{1, 2, 3};
+  const auto& constVec = vec;
+  auto view = constVec.as<Kj>();
+  static_assert(kj::isSameType<decltype(view), kj::ArrayPtr<const int>>());
+  KJ_EXPECT(view.begin() == vec.data());
+  KJ_EXPECT(view.size() == vec.size());
+  vec[0] = 4;
+  KJ_EXPECT(view[0] == 4);
+
+  const ::rust::Slice<int> slice(vec.data(), vec.size());
+  auto sliceView = slice.as<Kj>();
+  static_assert(kj::isSameType<decltype(sliceView), kj::ArrayPtr<int>>());
+  sliceView[1] = 5;
+  KJ_EXPECT(vec[1] == 5);
+
+  auto constSliceView = ::rust::Slice<const int>(vec.data(), vec.size()).as<Kj>();
+  static_assert(kj::isSameType<decltype(constSliceView), kj::ArrayPtr<const int>>());
+  KJ_EXPECT(constSliceView.begin() == vec.data());
+}
+
+// as() deduces its return type, so a deleted asImpl() is a hard error there rather than a
+// substitution failure; check overload resolution on asImpl() itself.
+template <typename T>
+constexpr bool canView =
+    requires(T&& value) { asImpl(static_cast<Kj*>(nullptr), kj::fwd<T>(value)); };
+
+// Views of temporary owning types would dangle, so they don't compile. Non-owning types and
+// const rvalues, which can only bind the const& overload, still convert.
+static_assert(!canView<::rust::Vec<int>>);
+static_assert(!canView<::rust::String>);
+static_assert(canView<::rust::Vec<int>&>);
+static_assert(canView<const ::rust::Vec<int>>);
+static_assert(canView<const ::rust::String>);
+static_assert(canView<::rust::Str>);
+static_assert(canView<::rust::Slice<int>>);
+
+KJ_TEST("Rust as<KjCopy> arrays own independent storage") {
+  ::rust::Vec<int> vec{1, 2, 3};
+  auto copy = vec.as<KjCopy>();
+  static_assert(kj::isSameType<decltype(copy), kj::Array<int>>());
+  KJ_EXPECT(copy.asPtr() == vec.as<Kj>());
+  KJ_EXPECT(copy.begin() != vec.data());
+  vec[0] = 4;
+  KJ_EXPECT(copy[0] == 1);
+
+  auto sliceCopy = ::rust::Slice<const int>(vec.data(), vec.size()).as<KjCopy>();
+  static_assert(kj::isSameType<decltype(sliceCopy), kj::Array<int>>());
+  vec[1] = 5;
+  KJ_EXPECT(sliceCopy[0] == 4);
+  KJ_EXPECT(sliceCopy[1] == 2);
+
+  auto temporaryCopy = ::rust::Vec<int>{6, 7}.as<KjCopy>();
+  KJ_EXPECT(temporaryCopy[0] == 6);
+  KJ_EXPECT(temporaryCopy[1] == 7);
+  KJ_EXPECT(::rust::Vec<int>().as<KjCopy>().size() == 0);
+  KJ_EXPECT(::rust::Slice<const int>().as<KjCopy>().size() == 0);
+}
+
+KJ_TEST("Rust string views and copies preserve UTF-8 and embedded NULs") {
+  const ::rust::String string("a\0🚀", 6);
+  const ::rust::Str str(string);
+  auto view = string.as<Kj>();
+  auto strView = str.as<Kj>();
+  static_assert(kj::isSameType<decltype(view), kj::ArrayPtr<const char>>());
+  KJ_EXPECT(view.begin() == string.data());
+  KJ_EXPECT(strView.begin() == str.data());
+  KJ_EXPECT(view.size() == 6);
+  KJ_EXPECT(view == strView);
+
+  auto copy = string.as<KjCopy>();
+  auto strCopy = str.as<KjCopy>();
+  static_assert(kj::isSameType<decltype(copy), kj::String>());
+  KJ_EXPECT(copy.asArray() == view);
+  KJ_EXPECT(strCopy.asArray() == view);
+  KJ_EXPECT(copy.begin() != string.data());
+  KJ_EXPECT(copy.cStr()[copy.size()] == '\0');
+  KJ_EXPECT(::rust::String().as<KjCopy>().size() == 0);
+  KJ_EXPECT(::rust::Str().as<KjCopy>().size() == 0);
+}
+
+KJ_TEST("Rust string collections copy to owned KJ strings") {
+  ::rust::Str strs[] = {"first", "second"};
+  const ::rust::Slice<::rust::Str> slice(strs, 2);
+  auto copy = slice.as<KjCopy>();
+  auto constCopy = ::rust::Slice<const ::rust::Str>(strs, 2).as<KjCopy>();
+  static_assert(kj::isSameType<decltype(copy), kj::Array<kj::String>>());
+  KJ_EXPECT(copy[0] == "first");
+  KJ_EXPECT(constCopy[1] == "second");
+
+  ::rust::Vec<::rust::String> vec;
+  vec.emplace_back("third");
+  vec.emplace_back("fourth");
+  auto vecCopy = vec.as<KjCopy>();
+  auto sliceCopy = ::rust::Slice<const ::rust::String>(vec.data(), vec.size()).as<KjCopy>();
+  static_assert(kj::isSameType<decltype(sliceCopy), kj::Array<kj::String>>());
+  vec[0] = ::rust::String("changed");
+  KJ_EXPECT(vecCopy[0] == "third");
+  KJ_EXPECT(sliceCopy[0] == "third");
+  KJ_EXPECT(sliceCopy[1] == "fourth");
+}
+
 KJ_TEST("rust::String with kj::str") {
   // Create a rust::String
   ::rust::String rustStr("Hello, World!");
@@ -77,83 +220,6 @@ KJ_TEST("rust::Slice<const char> with kj::hashCode") {
   auto kjHash = kj::hashCode(kjStrPtr);
 
   KJ_EXPECT(rustSliceHash == kjHash);
-}
-
-KJ_TEST("from<Rust> Vec conversion") {
-  // Create a rust::Vec with some data
-  ::rust::Vec<int> rustVec;
-  rustVec.push_back(1);
-  rustVec.push_back(2);
-  rustVec.push_back(3);
-
-  // Convert to kj::ArrayPtr
-  auto arrayPtr = kj::from<Rust>(rustVec);
-
-  KJ_EXPECT(arrayPtr.size() == 3);
-  KJ_EXPECT(arrayPtr[0] == 1);
-  KJ_EXPECT(arrayPtr[1] == 2);
-  KJ_EXPECT(arrayPtr[2] == 3);
-}
-
-KJ_TEST("from<Rust> Slice conversion") {
-  // Create some data and a rust::Slice
-  int data[] = {10, 20, 30, 40};
-  ::rust::Slice<int> rustSlice(data, 4);
-
-  // Convert to kj::ArrayPtr
-  auto arrayPtr = kj::from<Rust>(rustSlice);
-
-  KJ_EXPECT(arrayPtr.size() == 4);
-  KJ_EXPECT(arrayPtr[0] == 10);
-  KJ_EXPECT(arrayPtr[1] == 20);
-  KJ_EXPECT(arrayPtr[2] == 30);
-  KJ_EXPECT(arrayPtr[3] == 40);
-}
-
-KJ_TEST("from<Rust> String conversion") {
-  ::rust::String rustStr("Convert me!");
-
-  auto arrayPtr = kj::from<Rust>(rustStr);
-  auto kjStr = kj::str(arrayPtr);
-
-  KJ_EXPECT(kjStr == "Convert me!");
-  KJ_EXPECT(arrayPtr.size() == rustStr.size());
-}
-
-KJ_TEST("from<Rust> Str conversion") {
-  ::rust::Str rustStr("String slice conversion");
-
-  auto arrayPtr = kj::from<Rust>(rustStr);
-  auto kjStr = kj::str(arrayPtr);
-
-  KJ_EXPECT(kjStr == "String slice conversion");
-  KJ_EXPECT(arrayPtr.size() == rustStr.size());
-}
-
-KJ_TEST("from<RustCopy> Slice<str> conversion") {
-  ::rust::str strings[] = {"first", "second", "third"};
-  ::rust::Slice<::rust::str> rustSlice(strings, 3);
-
-  auto kjArray = kj::from<RustCopy>(rustSlice);
-
-  KJ_EXPECT(kjArray.size() == 3);
-  KJ_EXPECT(kjArray[0] == "first");
-  KJ_EXPECT(kjArray[1] == "second");
-  KJ_EXPECT(kjArray[2] == "third");
-}
-
-KJ_TEST("from<RustCopy> Vec<String> conversion") {
-  ::rust::Vec<::rust::String> rustVec;
-  rustVec.emplace_back("first");
-  rustVec.emplace_back("second");
-  rustVec.emplace_back("third");
-
-  auto kjArray = kj::from<RustCopy>(rustVec);
-
-  KJ_EXPECT(kjArray.size() == 3);
-  KJ_EXPECT(kjArray[0] == "first");
-  KJ_EXPECT(kjArray[1] == "second");
-  KJ_EXPECT(kjArray[2] == "third");
 }
 
 KJ_TEST("Rust string - ArrayPtr to Slice conversion") {

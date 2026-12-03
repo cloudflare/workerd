@@ -16,11 +16,13 @@
 // complete in the generated bridge header (ffi.rs.h) -- and that header includes ffi.h, so ffi.h
 // itself cannot include it. See kj/ffi.c++ for the same pattern with HttpConnectSettings.
 
+using namespace kj_rs;
+
 namespace workerd::rust::worker {
 
 kj::Promise<ScheduledResult> worker_run_scheduled(
     WorkerInterface& worker, int64_t scheduledTimeNanos, ::rust::Slice<const kj::byte> cron) {
-  auto cronStr = kj::str(kj::from<kj_rs::Rust>(cron).asChars());
+  auto cronStr = kj::str(cron.as<Kj>().asChars());
   auto result = co_await worker.runScheduled(kj_rs::repr::fromNanos(scheduledTimeNanos), cronStr);
   co_return ScheduledResult{
     .retry = result.retry,
@@ -68,12 +70,12 @@ constexpr capnp::ReaderOptions BENCH_GROUP_READER_OPTIONS = {.traversalLimitInWo
 
 kj::Promise<::rust::Vec<uint64_t>> worker_bench(
     WorkerInterface& worker, ::rust::Slice<const uint64_t> params) {
-  capnp::FlatArrayMessageReader paramsMessage(asWords(kj::from<kj_rs::Rust>(params)));
+  capnp::FlatArrayMessageReader paramsMessage(asWords(params.as<Kj>()));
   capnp::MallocMessageBuilder groupMessage;
   co_await worker.bench(paramsMessage.getRoot<bench::BenchParams>(),
       groupMessage.initRoot<bench::BenchReport::Group>());
   auto words = capnp::messageToFlatArray(groupMessage);
-  co_return asU64s(words).as<kj_rs::RustCopy>();
+  co_return asU64s(words).as<RustCopy>();
 }
 
 kj::Promise<void> RustWorkerInterface::bench(
@@ -81,9 +83,9 @@ kj::Promise<void> RustWorkerInterface::bench(
   capnp::MallocMessageBuilder paramsMessage;
   paramsMessage.setRoot(params);
   auto paramsWords = capnp::messageToFlatArray(paramsMessage);
-  auto groupWords = co_await impl->bench(asU64s(paramsWords).as<kj_rs::Rust>());
+  auto groupWords = co_await impl->bench(asU64s(paramsWords).as<Rust>());
   capnp::FlatArrayMessageReader groupMessage(
-      asWords(kj::from<kj_rs::Rust>(groupWords)), BENCH_GROUP_READER_OPTIONS);
+      asWords(groupWords.as<Kj>()), BENCH_GROUP_READER_OPTIONS);
   // The group's name and startup flag belong to the caller.
   auto group = groupMessage.getRoot<bench::BenchReport::Group>();
   if (group.hasError()) {
@@ -110,7 +112,7 @@ void custom_event_failed(kj::Own<CustomEvent> event, kj::Exception exception) {
 }
 
 kj::Own<WorkerInterface> wrapper_into_kj(::rust::Box<Wrapper> wrapper) {
-  return kj::from<kj_rs::Rust>(kj::mv(wrapper));
+  return kj::mv(wrapper).as<Kj>();
 }
 
 }  // namespace workerd::rust::worker

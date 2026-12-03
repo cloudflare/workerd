@@ -30,6 +30,8 @@
 #include <unistd.h>
 #endif
 
+using namespace kj_rs;
+
 namespace workerd::server {
 namespace {
 
@@ -462,7 +464,7 @@ class Server: public kj::PtrTarget {
                      .then([weakThis = addWeakToThis()]() {
       KJ_REQUIRE_NONNULL(weakThis.tryGet(), "test server destroyed before drain").get().drain();
     }).eagerlyEvaluate(nullptr);
-    return server.run(debugPort.asPtr().as<kj_rs::RustUncheckedUtf8>())
+    return server.run(debugPort.asPtr().as<RustUncheckedUtf8>())
         .attach(kj::mv(drain), reports(server));
   }
 
@@ -477,8 +479,7 @@ class Server: public kj::PtrTarget {
       kj::StringPtr entrypointPattern) {
     auto& server = start(v8System, config);
     return server
-        .test(servicePattern.as<kj_rs::RustUncheckedUtf8>(),
-            entrypointPattern.as<kj_rs::RustUncheckedUtf8>())
+        .test(servicePattern.as<RustUncheckedUtf8>(), entrypointPattern.as<RustUncheckedUtf8>())
         .attach(reports(server));
   }
 
@@ -494,14 +495,14 @@ class Server: public kj::PtrTarget {
     paramsMessage.setRoot(params);
     auto paramsWords = capnp::messageToFlatArray(paramsMessage);
     auto outcome = co_await server
-                       .bench(servicePattern.as<kj_rs::RustUncheckedUtf8>(),
-                           entrypointPattern.as<kj_rs::RustUncheckedUtf8>(),
+                       .bench(servicePattern.as<RustUncheckedUtf8>(),
+                           entrypointPattern.as<RustUncheckedUtf8>(),
                            kj::arrayPtr(reinterpret_cast<const uint64_t*>(paramsWords.begin()),
                                paramsWords.size())
-                               .as<kj_rs::Rust>())
+                               .as<Rust>())
                        .attach(reports(server));
     // A report can be larger than capnp's default traversal limit.
-    capnp::FlatArrayMessageReader reportMessage(asWords(kj::from<kj_rs::Rust>(outcome.report)),
+    capnp::FlatArrayMessageReader reportMessage(asWords(outcome.report.as<Kj>()),
         capnp::ReaderOptions{.traversalLimitInWords = kj::maxValue});
     report.setGroups(reportMessage.getRoot<bench::BenchReport>().getGroups());
     co_return outcome.passed;
@@ -510,10 +511,10 @@ class Server: public kj::PtrTarget {
   // The two ends of a connection to `addr`: the server's listener or the test take what the
   // other makes.
   kj::Own<kj::AsyncIoStream> connect(kj::StringPtr addr) {
-    return get().connect(addr.as<kj_rs::RustUncheckedUtf8>());
+    return get().connect(addr.as<RustUncheckedUtf8>());
   }
   kj::Promise<kj::Own<kj::AsyncIoStream>> accept(kj::StringPtr addr) {
-    return get().accept(addr.as<kj_rs::RustUncheckedUtf8>());
+    return get().accept(addr.as<RustUncheckedUtf8>());
   }
 
   // Takes the server apart. A service that still holds the factory afterwards is logged as an
@@ -552,16 +553,16 @@ class Server: public kj::PtrTarget {
     auto factory = kj::heap<WorkerFactory>(v8System, timer, monotonicClock, network, entropySource,
         fs, kj::mv(options),
         kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
-            .as<kj_rs::RustCopy>());
+            .as<RustCopy>());
     auto& started = *server.emplace(new_in_process_server(kj::mv(factory)));
     started.mock_internet();
     for (auto& [deployment, service]: deploymentServices) {
-      started.add_deployment_service(deployment.asPtr().as<kj_rs::RustUncheckedUtf8>(),
-          service.asPtr().as<kj_rs::RustUncheckedUtf8>());
+      started.add_deployment_service(
+          deployment.asPtr().as<RustUncheckedUtf8>(), service.asPtr().as<RustUncheckedUtf8>());
     }
     for (auto& [deployment, service]: skippedDeploymentServices) {
-      started.add_skipped_deployment_service(deployment.asPtr().as<kj_rs::RustUncheckedUtf8>(),
-          service.asPtr().as<kj_rs::RustUncheckedUtf8>());
+      started.add_skipped_deployment_service(
+          deployment.asPtr().as<RustUncheckedUtf8>(), service.asPtr().as<RustUncheckedUtf8>());
     }
     return started;
   }

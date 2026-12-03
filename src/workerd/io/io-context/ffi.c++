@@ -20,6 +20,8 @@
 #include <bit>
 #include <type_traits>
 
+using namespace kj_rs;
+
 namespace workerd::io_context {
 
 void incoming_request_delivered(IncomingRequest& request,
@@ -38,8 +40,8 @@ void incoming_request_delivered(IncomingRequest& request,
   location.function = reinterpret_cast<const char*>(function.data());
   location.lineNumber = line;
   location.columnNumber = column;
-  request.delivered(kj::str(kj::from<kj_rs::Rust>(eventType).asChars()),
-      DropQueuedCrossContextActions::NO, location);
+  request.delivered(
+      kj::str(eventType.as<Kj>().asChars()), DropQueuedCrossContextActions::NO, location);
 }
 
 void incoming_request_set_custom_event_info(IncomingRequest& request) {
@@ -52,8 +54,8 @@ void incoming_request_set_scheduled_event_info(
     IncomingRequest& request, kj::Date scheduledTime, ::rust::Slice<const kj::byte> cron) {
   KJ_IF_SOME(tracer, request.getWorkerTracer()) {
     double eventTime = (scheduledTime - kj::UNIX_EPOCH) / kj::MILLISECONDS;
-    tracer.setEventInfo(request,
-        tracing::ScheduledEventInfo(eventTime, kj::str(kj::from<kj_rs::Rust>(cron).asChars())));
+    tracer.setEventInfo(
+        request, tracing::ScheduledEventInfo(eventTime, kj::str(cron.as<Kj>().asChars())));
   }
 }
 
