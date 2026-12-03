@@ -459,7 +459,8 @@ kj::Promise<void> OutputGate::wait(SpanParent parentSpan) {
     KJ_IF_SOME(gate, weakThis.tryGet()) {
       gate.hooks.outputGateWaiterRemoved();
     }
-  }), kj::mv(waitSpan));
+  }),
+      kj::mv(waitSpan));
 }
 
 kj::Promise<void> OutputGate::onBroken() {
