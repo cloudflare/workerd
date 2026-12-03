@@ -1,0 +1,17 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    ( name = "python-abort-isolate-on-double-fatal",
+      worker = (
+        modules = [
+          (name = "worker.py", pythonModule = embed "double-fault.py"),
+        ],
+        compatibilityFlags = [
+          "python_workers",
+          "python_workers_development",
+        ],
+      )
+    ),
+  ],
+);

@@ -187,3 +187,31 @@ wd_sh_test(
         "//conditions:default": [],
     }),
 )
+
+# Same as above, but Pyodide's own fatal error handler throws before it calls on_fatal (a double
+# fault). The isolate must still be aborted (ESCALATION-16584).
+wd_sh_test(
+    name = "python-abort-isolate-on-double-fatal-test",
+    size = "enormous",
+    srcs = ["python-abort-isolate-on-fatal/python-abort-isolate-on-fatal.sh"],
+    args = [
+        "$(location //src/workerd/server:workerd)",
+        "$(location python-abort-isolate-on-fatal/python-abort-isolate-on-double-fatal.wd-test)",
+        "$(location //src/pyodide/tests:pyodide_dev.capnp.bin@rule)",
+        "Another error occurred while handling the fatal error",
+    ],
+    data = [
+        "python-abort-isolate-on-fatal/double-fault.py",
+        "python-abort-isolate-on-fatal/python-abort-isolate-on-double-fatal.wd-test",
+        "//src/pyodide/tests:pyodide_dev.capnp.bin@rule",
+        "//src/workerd/server:workerd",
+    ],
+    tags = [
+        "no-coverage",
+        "python",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)

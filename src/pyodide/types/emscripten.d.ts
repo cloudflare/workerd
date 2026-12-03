@@ -46,6 +46,11 @@ interface API {
   // Callback invoked when Pyodide encounters a fatal error. Setting this allows
   // the runtime to handle fatal errors (e.g., by condemning the isolate).
   on_fatal?: (error: any) => void;
+  // Pyodide's fatal error handler. python.ts wraps it so that the isolate is aborted even if
+  // Pyodide fails before it reaches on_fatal.
+  fatal_error: (error: any) => never;
+  // Thrown through fatal_error when Python is called without the GIL; not a fatal error.
+  NoGilError?: new (...args: any[]) => Error;
   // exists from 314.0.0
   initializeNodeSockFS?: (connect: unknown) => void | Promise<void>;
 }

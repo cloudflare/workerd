@@ -6,6 +6,8 @@ set -uo pipefail
 WORKERD=$1
 CONFIG=$2
 PYODIDE_BUNDLE=$3
+# Optional: a line that must also appear in the output.
+EXPECT_EXTRA=${4:-}
 
 TEST_TMPDIR="${TEST_TMPDIR:-/tmp}"
 
@@ -36,6 +38,11 @@ fi
 
 if ! echo "$output" | grep -qF "Python worker fatal error"; then
   echo "FAIL: expected Python worker fatal error reason not found" >&2
+  exit 1
+fi
+
+if [ -n "$EXPECT_EXTRA" ] && ! echo "$output" | grep -qF "$EXPECT_EXTRA"; then
+  echo "FAIL: expected \"$EXPECT_EXTRA\" not found" >&2
   exit 1
 fi
 

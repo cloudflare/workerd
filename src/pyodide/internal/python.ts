@@ -257,6 +257,68 @@ function compileModuleFromReadOnlyFS(
   return UnsafeEval.newWasmModule(buffer);
 }
 
+function describeFatalError(error: unknown): string {
+  try {
+    return String(error);
+  } catch (_e) {
+    return 'unprintable error';
+  }
+}
+
+/**
+ * Makes sure that a Pyodide fatal error always aborts the isolate.
+ *
+ * Pyodide calls `API.on_fatal` at the end of the `try` block in `API.fatal_error`, after it dumps
+ * the Python traceback and replaces the public API with throwing getters. If either of those
+ * throws, which is likely when the fatal error came from corrupted linear memory, Pyodide logs
+ * "Another error occurred while handling the fatal error", skips `on_fatal` and rethrows. Every
+ * later call then returns early with "Recursive call to fatal_error", again without calling
+ * `on_fatal`. The isolate stays alive and fails every request until it is evicted for some other
+ * reason, such as a redeploy.
+ *
+ * So we also wrap `API.fatal_error` and abort in a `finally`, on the first call and on every
+ * recursive one. Pyodide calls it as a property (`API.fatal_error(e)`), so the wrapper sees every
+ * call. In the normal case `on_fatal` aborts first; abortIsolate() terminates execution, which skips
+ * JS `finally` blocks, so the wrapper doesn't abort a second time.
+ */
+function installFatalErrorHandler(Module: Module): void {
+  let reported = false;
+  const abortOnFatalError = (error: unknown): void => {
+    const description = describeFatalError(error);
+    if (!reported) {
+      reported = true;
+      try {
+        FatalReporter.reportFatal(description);
+      } catch (_e) {
+        try {
+          FatalReporter.reportFatal('Internal error reporting fatal error');
+        } catch (_e2) {
+          // Reporting is best effort. Aborting the isolate is what matters.
+        }
+      }
+    }
+    cloudflareWorkers.abortIsolate(`Python worker fatal error: ${description}`);
+  };
+  Module.API.on_fatal = abortOnFatalError;
+
+  const pyodideFatalError = Module.API.fatal_error;
+  if (typeof pyodideFatalError !== 'function') {
+    return;
+  }
+  const NoGilError = Module.API.NoGilError;
+  Module.API.fatal_error = function (error: unknown): never {
+    if (NoGilError && error instanceof NoGilError) {
+      // Not fatal: Pyodide rethrows it as an ordinary error.
+      return pyodideFatalError(error);
+    }
+    try {
+      return pyodideFatalError(error);
+    } finally {
+      abortOnFatalError(error);
+    }
+  };
+}
+
 export async function loadPyodide(
   customSerializedObjects: CustomSerializedObjects
 ): Promise<Pyodide> {
@@ -319,16 +381,7 @@ export async function loadPyodide(
         });
       }
       setupRuntimeSignalHandling(Module);
-      Module.API.on_fatal = (error: unknown): void => {
-        try {
-          FatalReporter.reportFatal(String(error));
-        } catch (_e) {
-          FatalReporter.reportFatal('Internal error reporting fatal error');
-        }
-        cloudflareWorkers.abortIsolate(
-          `Python worker fatal error: ${String(error)}`
-        );
-      };
+      installFatalErrorHandler(Module);
       return pyodide;
     });
   } catch (e) {
