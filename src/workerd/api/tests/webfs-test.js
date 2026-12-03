@@ -242,3 +242,24 @@ export const namesAsWritten = {
     deepStrictEqual(left.sort(), names.filter((n) => n !== 'p q').sort());
   },
 };
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript
+// FileSystemWritableFileStream carries the same mark.
+export const writableFileStreamRuntimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    deepStrictEqual(
+      Object.getOwnPropertyDescriptor(
+        FileSystemWritableFileStream.prototype,
+        kInternalClass
+      ),
+      {
+        value: kInternalClass,
+        writable: false,
+        enumerable: false,
+        configurable: false,
+      }
+    );
+  },
+};

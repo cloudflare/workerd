@@ -9,11 +9,14 @@
 // tests: it echoes the request body back, letting tests round-trip a
 // ReadableStream through the fetch machinery in both directions, and
 // reports the Content-Length the request carried. /gzip and /short serve
-// expected-length.js's compressed and short responses, and /strings
-// string-chunks.js's response, instead.
+// expected-length.js's compressed and short responses, /strings
+// string-chunks.js's response, and /cancel-body the receiver
+// integration-body-failures.js uploads to, which cancels the body,
+// instead.
 
 import { compressedResponse, shortResponse } from 'expected-length';
 import { stringsResponse } from 'string-chunks';
+import { cancelBodyResponse } from 'integration-body-failures';
 
 export default {
   async fetch(request) {
@@ -26,6 +29,9 @@ export default {
     }
     if (url.pathname === '/strings') {
       return stringsResponse();
+    }
+    if (url.pathname === '/cancel-body') {
+      return cancelBodyResponse(request);
     }
     return new Response(request.body, {
       headers: {
@@ -45,6 +51,7 @@ export {
   defaultStreamNoByobReader,
   getReaderOptionsShapes,
   lockedLifecycle,
+  runtimeClassMark,
 } from 'api-surface';
 
 export {
@@ -224,6 +231,7 @@ export {
   transformExpectedLengthMet,
   sourceExpectedLengthOverflow,
   expectedLengthUnderflow,
+  goneDestinationCancelsSource,
 } from 'integration-body-failures';
 
 export {

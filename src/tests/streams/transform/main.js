@@ -11,6 +11,7 @@ export {
   controllerNotConstructable,
   defaultIdentityTransform,
   savedControllerRetainsStream,
+  runtimeClassMark,
 } from 'api-surface';
 
 export {

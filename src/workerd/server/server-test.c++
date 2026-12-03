@@ -996,8 +996,14 @@ KJ_TEST("Server: UDP listener survives connect() handler exceptions") {
   }
 }
 
-// `compatibilityFlags` is a config list literal.
-void testClientDisconnectCancelsResponseBody(kj::StringPtr compatibilityFlags) {
+// How a test worker gets its streams implementation: the default, which the TS_WEB_STREAMS
+// autogate decides, or the TypeScript streams, through the typescript_implemented_streams flag.
+enum class StreamsSelection { DEFAULT, TYPESCRIPT_FLAG };
+
+void testClientDisconnectCancelsResponseBody(StreamsSelection streams) {
+  auto compatibilityFlags = streams == StreamsSelection::TYPESCRIPT_FLAG
+      ? R"(["typescript_implemented_streams"])"_kj
+      : "[]"_kj;
   TestServer test(singleWorker(kj::str(R"((
     compatibilityDate = "2024-10-01",
     compatibilityFlags = )"_kj,
@@ -1040,16 +1046,24 @@ void testClientDisconnectCancelsResponseBody(kj::StringPtr compatibilityFlags) {
     // Dropping the connection here disconnects the client while the body is still open.
   }
 
+  // The C++ streams cancel the source of a dropped pump with undefined; the TypeScript streams,
+  // with the AbortError they give a destination that went away. workerd's streams suite records
+  // the divergence (src/tests/streams/readable/AGENTS.md, divergence 38). The autogate is read
+  // here, once the server's config has initialized it.
+  bool typescriptStreams = streams == StreamsSelection::TYPESCRIPT_FLAG ||
+      util::Autogate::isEnabled(util::AutogateKey::TS_WEB_STREAMS);
   auto conn = test.connect("test-addr");
-  conn.httpGet200("/state", "canceled:undefined");
+  conn.httpGet200("/state",
+      typescriptStreams ? "canceled:AbortError: The stream's destination was disconnected."_kj
+                        : "canceled:undefined"_kj);
 }
 
 KJ_TEST("Server: client disconnect cancels a JavaScript ReadableStream response body") {
-  testClientDisconnectCancelsResponseBody("[]");
+  testClientDisconnectCancelsResponseBody(StreamsSelection::DEFAULT);
 }
 
 KJ_TEST("Server: client disconnect cancels a TypeScript-implemented ReadableStream response body") {
-  testClientDisconnectCancelsResponseBody(R"(["typescript_implemented_streams"])");
+  testClientDisconnectCancelsResponseBody(StreamsSelection::TYPESCRIPT_FLAG);
 }
 
 KJ_TEST("Server: serve basic Service Worker") {

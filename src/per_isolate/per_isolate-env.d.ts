@@ -28,20 +28,12 @@ declare const module: { exports: any };
 declare const exports: any;
 
 /**
- * Compatibility flags for the current worker configuration.
- * Scripts use these to conditionally install globals. A flag that is off is
- * absent, and the object has no prototype, so it reads as undefined.
- */
-declare const compatFlags: {
-  readonly [key: string]: boolean;
-};
-
-/**
- * Autogate flags for the current process. Unlike compatFlags (per-worker),
+ * Autogate flags for the current process. Unlike compatibility flags
+ * (per-worker, from utils.getCompatFlags()),
  * autogates are process-wide and used for gradual rollout of risky changes.
  * Gate names use kebab-case (e.g., "v8-fast-api", "rust-backed-node-dns").
- * As for compatFlags, a gate that is off is absent and the object has no
- * prototype.
+ * As for the compatibility flags, a gate that is off is absent and the
+ * object has no prototype.
  */
 declare const autogates: {
   readonly [key: string]: boolean;
@@ -93,6 +85,14 @@ declare const primordials: {
   // property is an own data property of each instance instead, which the
   // result then reads.
   readonly captureJsgGetter: <T>(proto: object, name: string) => T;
+
+  // Response's readonly properties, as captureJsgGetter() captures them.
+  readonly ResponseOkGet: (response: Response) => boolean;
+  readonly ResponseStatusGet: (response: Response) => number;
+  readonly ResponseHeadersGet: (response: Response) => Headers;
+  readonly ResponseRedirectedGet: (response: Response) => boolean;
+  readonly ResponseUrlGet: (response: Response) => string;
+  readonly ResponseBodyGet: (response: Response) => ReadableStream | null;
 
   // Promise.resolve and Promise.reject, bound to the captured constructor.
   readonly PromiseResolve: {
@@ -290,6 +290,11 @@ declare const utils: {
   // result, or undefined where the global throws an InvalidCharacterError.
   // Throws a TypeError for a non-string.
   base64(data: string, decode: boolean): string | undefined;
+  // The compatibility flags enabled for the context, each set to true. A flag
+  // that is off is absent, and the object has no prototype, so it reads as
+  // undefined. Throws in the main phase (main.ts and what it loads as it runs),
+  // which must not depend on them; works from main-post.ts onwards.
+  getCompatFlags(): { readonly [key: string]: boolean };
 };
 
 // The I/O of a bootstrap API, bound to the request that created it

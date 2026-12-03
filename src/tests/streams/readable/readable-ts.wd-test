@@ -12,7 +12,6 @@ const unitTests :Workerd.Config = (
         modules = ReadableModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
-          "typescript_implemented_streams",
           "expose_draining_reader",
           "experimental",
           "fetch_iterable_type_support",
@@ -20,6 +19,7 @@ const unitTests :Workerd.Config = (
         ],
         bindings = [
           ( name = "SELF", service = "streams-readable-ts" ),
+          ( name = "USING_TS_IMPL", json = "true" ),
         ],
       )
     ),
@@ -30,4 +30,5 @@ const unitTests :Workerd.Config = (
   # checks. A job that finishes while the isolate is unlocked is finalized
   # only once a later job's interrupt arrives, which can take many tests.
   v8Flags = ["--expose-gc", "--no-concurrent-recompilation"],
+  autogates = ["workerd-autogate-ts-web-streams"],
 );

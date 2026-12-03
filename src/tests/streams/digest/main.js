@@ -11,6 +11,7 @@ export {
   toStringTagBranding,
   accessorsAreBrandChecked,
   constructorIsSubclassable,
+  runtimeClassMark,
 } from 'api-surface';
 
 export {

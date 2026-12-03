@@ -1,7 +1,7 @@
 'use strict';
 
 // The globals atob() and btoa() (HTML's WindowOrWorkerGlobalScope), as
-// main.ts installs them under the TS_ATOB_BTOA autogate. The receiver and
+// main-post.ts installs them under the TS_ATOB_BTOA autogate. The receiver and
 // the argument are checked and converted here, as JSG does for the C++
 // methods (api/global-scope.h), with its messages; simdutf does the base64
 // behind utils.base64().
@@ -20,6 +20,8 @@ const { kIllegalInvocation, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 
 const { base64 } = utils;
+
+const compatFlags = utils.getCompatFlags();
 
 const kGlobal = globalThis;
 

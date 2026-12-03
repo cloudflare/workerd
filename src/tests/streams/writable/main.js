@@ -10,6 +10,7 @@ export {
   writableGlobalsExist,
   controllerNotConstructable,
   newWritableStream,
+  runtimeClassMark,
 } from 'api-surface';
 
 export {

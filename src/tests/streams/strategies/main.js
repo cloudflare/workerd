@@ -12,6 +12,7 @@ export {
   highWaterMarkReflectsInit,
   sizeFunctionIdentity,
   sizeFunctionShape,
+  runtimeClassMark,
 } from 'api-surface';
 
 export {

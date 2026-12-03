@@ -4,7 +4,7 @@
 
 // Surface shape of ReadableStream and its default reader/controller.
 
-import { strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { usingTsImpl } from 'which-impl';
 
 export const readableGlobalsExist = {
@@ -87,5 +87,33 @@ export const lockedLifecycle = {
     reader.releaseLock();
     strictEqual(rs.locked, false);
     rs.getReader();
+  },
+};
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript classes
+// carry the same mark (parity).
+export const runtimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    for (const cls of [
+      ReadableStream,
+      ReadableStreamDefaultReader,
+      ReadableStreamBYOBReader,
+      ReadableStreamDefaultController,
+      ReadableByteStreamController,
+      ReadableStreamBYOBRequest,
+    ]) {
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(cls.prototype, kInternalClass),
+        {
+          value: kInternalClass,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        },
+        cls.name
+      );
+    }
   },
 };

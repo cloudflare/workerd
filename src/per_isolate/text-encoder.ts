@@ -34,6 +34,8 @@ const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 
+const compatFlags = utils.getCompatFlags();
+
 // What nativeEncodeInto() writes: the code units read and bytes written. One
 // array serves every call.
 const kEncodeIntoCounts = new TypedArrayCtorByName.Uint32Array(2);
