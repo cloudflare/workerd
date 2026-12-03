@@ -86,6 +86,9 @@ kj_test(
 kj_test(
     size = "large",
     src = "repl-environment-test.c++",
+    # Every case starts its own environment, and some load configs and servers; together they take
+    # about a minute under TSan, the limit for any test size.
+    shard_count = 4,
     deps = [
         ":repl-environment",
         "//src/workerd/server/factory:loop-io",
