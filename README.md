@@ -137,8 +137,8 @@ Kubernetes manifest and `workerd serve --help` for all cluster options.
 | Workers | Stateless request handlers | Supported |
 | Durable Objects | Single-threaded actors with SQLite storage | Supported |
 | Facets | Child objects inside a Durable Object | Supported |
-| KV | Key-value store (single-instance only) | Experimental |
-| Queues | Message queue (single-instance only) | Experimental |
+| KV | Key-value store | Experimental |
+| Queues | Message queue | Experimental |
 | D1 | SQL database | Experimental |
 | R2 | Object storage | Experimental |
 | Workflows | Durable multi-step execution | Experimental |

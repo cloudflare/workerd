@@ -63,6 +63,8 @@
 //      cluster with --cluster-addr and the key and bucket from the
 //      environment, and forward Durable Object requests to each other. A
 //      binary from `workerd compile` without a cluster section cannot join.
+//      Its KV namespaces' large values are in the bucket, and each node
+//      sends to queue shards it leads.
 //
 // A takeover waits out a dead leader's lease (`LEASE_MS`), so each one here
 // costs that much: one test per mechanism. The simulations in ../../cluster
@@ -4014,24 +4016,46 @@ test('cluster: `workerd deploy` refuses a deployment that holds more than servic
 });
 
 // A wrangler project's worker: a Counter Durable Object that `/increment`
-// reaches, and `/version`, its VERSION var.
+// reaches, `/count` reads, and each queue message increments; `/version`, its
+// VERSION var; `/kv`, the length of a KV value that PUT sets; `/send`, a send
+// to its queue.
 const WRANGLER_WORKER = `
 export class Counter {
   constructor(state) {
     this.state = state;
   }
-  async fetch() {
-    const count = ((await this.state.storage.get('count')) ?? 0) + 1;
-    await this.state.storage.put('count', count);
+  async fetch(request) {
+    let count = (await this.state.storage.get('count')) ?? 0;
+    if (new URL(request.url).pathname !== '/count') {
+      await this.state.storage.put('count', ++count);
+    }
     return Response.json({ count, id: this.state.id.toString() });
   }
 }
+const counter = (env) => env.COUNTER.get(env.COUNTER.idFromName('wrangler'));
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname === '/version') {
+    const path = new URL(request.url).pathname;
+    if (path === '/version') {
       return Response.json({ version: env.VERSION });
     }
-    return env.COUNTER.get(env.COUNTER.idFromName('wrangler')).fetch(request);
+    if (path === '/kv' && request.method === 'PUT') {
+      await env.KV.put('big', await request.text());
+    }
+    if (path === '/kv') {
+      return Response.json({ length: (await env.KV.get('big'))?.length });
+    }
+    if (path === '/send') {
+      await env.QUEUE.send(1);
+      return Response.json({});
+    }
+    return counter(env).fetch(request);
+  },
+  async queue(batch, env) {
+    for (const message of batch.messages) {
+      await counter(env).fetch('http://counter/increment');
+      message.ack();
+    }
   },
 };
 `;
@@ -4381,7 +4405,14 @@ test('cluster: a cron occurrence does not run again on a leader whose clock lags
 test('cluster: nodes serving a wrangler project join a cluster with --cluster-addr', async () => {
   const project = await mkdtemp(join(tmpdir(), 'workerd-wrangler-'));
   try {
-    await writeWranglerProject(project, { name: 'counter' });
+    await writeWranglerProject(project, {
+      name: 'counter',
+      kv_namespaces: [{ binding: 'KV' }],
+      queues: {
+        producers: [{ binding: 'QUEUE', queue: 'jobs' }],
+        consumers: [{ queue: 'jobs', max_batch_size: 1 }],
+      },
+    });
     await withCluster(
       2,
       async ({ nodes, bucket, nodeKeys }) => {
@@ -4414,6 +4445,42 @@ test('cluster: nodes serving a wrangler project join a cluster with --cluster-ad
           'index.js',
           'wrangler.jsonc',
         ]);
+
+        // Over 64 KiB, a KV value is a blob: a writes it to the bucket, and b
+        // reads it from there once, then from its cache.
+        const [a, b] = nodes.map((node) => node.httpPort);
+        const big = 'x'.repeat(100_000);
+        const put = await fetch(`http://127.0.0.1:${a}/kv`, {
+          method: 'PUT',
+          body: big,
+        });
+        assert.strictEqual(put.status, 200, await put.text());
+        const blobs = await bucket.list('services/kv/');
+        assert.strictEqual(blobs.length, 1, blobs.join());
+        const served = await bucket.served(blobs[0]);
+        for (let i = 0; i < 2; i++) {
+          const { body } = await fetchJson(b, '/kv');
+          assert.strictEqual(body.length, big.length);
+        }
+        assert.strictEqual(await bucket.served(blobs[0]), served + big.length);
+        // Each node sends to a shard it leads (`CLUSTERED`); without it, both
+        // pick the same one. Two sends each, as a node whose first pick
+        // another leads moves on to its own.
+        for (const port of [a, b, a, b]) {
+          assert.strictEqual((await fetchJson(port, '/send')).status, 200);
+        }
+        await until(
+          async () => (await fetchJson(a, '/count')).body.count === 6,
+          20_000,
+          'the consumer did not get every message'
+        );
+        const shards = (
+          await bucket.list(objectPrefix('', 'QueueShard'))
+        ).filter((key) => key.endsWith('/leader.json'));
+        const leaders = await Promise.all(
+          shards.map(async (key) => JSON.parse(await bucket.get(key)).node)
+        );
+        assert.strictEqual(new Set(leaders).size, 2, leaders.join());
       },
       {
         // The project directory, as the container image serves `/app`.

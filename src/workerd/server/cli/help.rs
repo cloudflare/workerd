@@ -145,8 +145,8 @@ Wrangler configs:
   PATH) unless no_bundle is set; with assets, main may be omitted to
   serve files only. State lives in .wrangler/state/workerd/ or --data-dir.
   With --experimental:
-  - kv_namespaces and d1_databases each run in one Durable Object;
-    kv_namespaces and queues cannot join a cluster yet.
+  - kv_namespaces and d1_databases each run in one Durable Object. In a
+    cluster, a KV read can be up to its cacheTtl (60 s) stale.
   - r2_buckets store each object in the store; give a cluster's bucket a
     lifecycle rule that aborts incomplete multipart uploads.
   - caches store entries on disk; without --experimental they throw.

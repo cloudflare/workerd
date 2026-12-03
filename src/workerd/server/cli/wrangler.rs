@@ -21,7 +21,7 @@
 //! [`CLUSTER_STORAGE`] when `--cluster-addr` joins the config to a cluster, which defines it even
 //! for a project without Durable Objects, in the state directory's `do/`. The bundled Workers'
 //! disks and the Cache API's entries are in the state directory too. `workerd compile` translates
-//! for a server that joins no cluster.
+//! for a server that joins no cluster. Joined, KV keeps its large values in the cluster's bucket.
 //! `kv_namespaces` need `--experimental`. Each is a binding to the Worker `<name>-kv`
 //! (the bundled module `/workerd/kv.js`), with the namespace's `id` (else its binding name) in
 //! its props; `preview_id` and `remote` are ignored. Its objects are in
@@ -515,10 +515,10 @@ enum Target<'a> {
 }
 
 /// The disk service that holds the Durable Objects of the worker `name`, with `classes`, in a
-/// config served with `options`, and the directory of that service if the config defines it.
+/// served config, and the directory of that service if the config defines it.
 ///
-/// Joined to a cluster with `--cluster-addr`, the config defines [`CLUSTER_STORAGE`] even without
-/// Durable Objects of its own, for deployments' ones. Otherwise the config defines
+/// If `joining` a cluster with `--cluster-addr`, the config defines [`CLUSTER_STORAGE`] even
+/// without Durable Objects of its own, for deployments' ones. Otherwise the config defines
 /// `<name>-do-storage` if it has Durable Objects. The directory, created here, is
 /// [`CLUSTER_STORAGE_DIR`] in `storage`, the state directory, or for `<name>-do-storage` the
 /// state directory itself, whose classes' directories are named `<name>-<key>`.
@@ -526,9 +526,8 @@ fn served_storage(
     storage: &Path,
     name: &str,
     classes: &[(String, String, bool)],
-    options: &RunOptions,
+    joining: bool,
 ) -> Result<(String, Option<PathBuf>), String> {
-    let joining = options.cluster_address.is_some();
     let service = if joining {
         CLUSTER_STORAGE.to_owned()
     } else {
@@ -639,8 +638,10 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
         Target::Deployment { .. } => None,
     };
     let storage = state_dir(root, data_dir)?;
+    let joining =
+        matches!(target, Target::Serve { options, .. } if options.cluster_address.is_some());
     let (storage_service, disk) = match target {
-        Target::Serve { options, .. } => served_storage(&storage, &name, &classes, options)?,
+        Target::Serve { .. } => served_storage(&storage, &name, &classes, joining)?,
         Target::Deployment { .. } => (CLUSTER_STORAGE.to_owned(), None),
     };
     let mut message = capnp::message::Builder::new_default();
@@ -660,7 +661,7 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
         workers
             + do_storage
             + cache
-            + 3 * u32::from(!wrangler.kv_namespaces.is_empty())
+            + (3 + u32::from(joining)) * u32::from(!wrangler.kv_namespaces.is_empty())
             + 3 * u32::from(!wrangler.r2_buckets.is_empty())
             + u32::from(!wrangler.secrets_store_secrets.is_empty())
             + 2 * u32::from(!wrangler.triggers.crons.is_empty())
@@ -671,7 +672,10 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
             + u32::from(wrangler.assets.is_some()),
     );
     let at = workers + do_storage;
-    bundled_services(&mut services, at, &name, root, &storage, &wrangler, &watch)?;
+    let at = bundled_services(&mut services, at, &name, &storage, &wrangler, joining)?;
+    if let Some(assets) = &wrangler.assets {
+        assets_services(&mut services, at, &name, root, assets, &wrangler, &watch)?;
+    }
 
     if workers == 1 {
         let mut service = services.reborrow().get(0);
@@ -786,24 +790,8 @@ fn set_modules(worker: worker::Builder<'_>, sources: &[Source]) -> Result<(), St
 
 /// `kv_namespaces`, `r2_buckets`, `triggers.crons`, `queues`, `workflows`, `d1_databases`,
 /// `secrets_store_secrets`, `ratelimits` and `assets` need `--experimental`, and a deployment
-/// cannot have them yet. Nor can a config joined to a cluster have `kv_namespaces`, whose large
-/// values would stay on the disk of the instance that wrote them, or `queues`, whose Worker this
-/// translation does not set up for a cluster.
+/// cannot have them yet.
 fn check_experimental(wrangler: &Wrangler, target: &Target) -> Result<(), String> {
-    if let Target::Serve { options, .. } = target
-        && options.cluster_address.is_some()
-    {
-        for (used, field) in [
-            (!wrangler.kv_namespaces.is_empty(), "kv_namespaces"),
-            (!wrangler.queues.is_empty(), "queues"),
-        ] {
-            if used {
-                return Err(format!(
-                    "A config that joins a cluster with --cluster-addr cannot have {field} yet."
-                ));
-            }
-        }
-    }
     for (used, field) in [
         (!wrangler.kv_namespaces.is_empty(), "kv_namespaces"),
         (!wrangler.r2_buckets.is_empty(), "r2_buckets"),
@@ -882,22 +870,22 @@ fn check_bindings(wrangler: &Wrangler) -> Result<(), String> {
     Ok(())
 }
 
-/// The KV, R2, Secrets Store, cron, Queues, Workflows, D1, rate-limiting and assets services
-/// `wrangler` asks for, with their disks under `storage`, from `services[at]`. Each is named after
-/// the worker, `<name>-<kind>`, so it cannot collide with it.
+/// The KV, R2, Secrets Store, cron, Queues, Workflows, D1 and rate-limiting services `wrangler`
+/// asks for, with their disks under `storage`, from `services[at]`, set up for a cluster if
+/// `joining`, and the index after them. Each is named after the worker, `<name>-<kind>`, so it
+/// cannot collide with it.
 fn bundled_services(
     services: &mut capnp::struct_list::Builder<'_, service::Owned>,
     mut at: u32,
     name: &str,
-    root: &Path,
     storage: &Path,
     wrangler: &Wrangler,
-    watch: Watch,
-) -> Result<(), String> {
+    joining: bool,
+) -> Result<u32, String> {
     if !wrangler.kv_namespaces.is_empty() {
         let dir = storage.join("kv");
-        kv_services(services, at, &format!("{name}-kv"), &dir)?;
-        at += 3;
+        kv_services(services, at, &format!("{name}-kv"), &dir, joining)?;
+        at += 3 + u32::from(joining);
     }
     if !wrangler.r2_buckets.is_empty() {
         r2_services(services, at, &format!("{name}-r2"), storage)?;
@@ -915,7 +903,7 @@ fn bundled_services(
     }
     if !wrangler.queues.is_empty() {
         let dir = storage.join("queues");
-        queues_services(services, at, name, &dir, &wrangler.queues)?;
+        queues_services(services, at, name, &dir, &wrangler.queues, joining)?;
         at += 2;
     }
     if !wrangler.workflows.is_empty() {
@@ -933,10 +921,7 @@ fn bundled_services(
         stateless_worker(service, &format!("{name}-ratelimit"), "ratelimit.js", 0);
         at += 1;
     }
-    if let Some(assets) = &wrangler.assets {
-        assets_services(services, at, name, root, assets, wrangler, watch)?;
-    }
-    Ok(())
+    Ok(at)
 }
 
 /// The assets service `<target>-assets` at `services[at]`, which the socket serves: the files
@@ -1018,32 +1003,47 @@ fn create_state_dir(dir: &Path) -> Result<(), String> {
     })
 }
 
-/// The KV Worker `name` at `services[at]`, then its disks under `dir`.
+/// The KV Worker `name` at `services[at]`, then its disks under `dir`. If `joining` a cluster,
+/// its large values are in the cluster's bucket, cached on the disk `<name>-blob-cache`.
 fn kv_services(
     services: &mut capnp::struct_list::Builder<'_, service::Owned>,
     at: u32,
     name: &str,
     dir: &Path,
+    joining: bool,
 ) -> Result<(), String> {
-    let blobs = dir.join("blobs");
-    for (i, what, path) in [(at + 1, "storage", dir), (at + 2, "blobs", &blobs)] {
+    let what = if joining { "blob-cache" } else { "blobs" };
+    let blobs = dir.join(what);
+    for (i, what, path) in [(at + 1, "storage", dir), (at + 2, what, &blobs)] {
         let service = format!("{name}-{what}");
         create_state_dir(path)?;
         disk_service(services.reborrow().get(i), &service, path);
     }
+    if joining {
+        let mut service = services.reborrow().get(at + 3);
+        service.set_name(format!("{name}-blobs"));
+        service.init_bucket().set_path("kv");
+    }
     let service = services.reborrow().get(at);
-    let bindings = bundled_worker(
-        service,
-        name,
-        "kv.js",
-        &[],
-        Some(("SHARD", "KVNamespace")),
-        2,
-    );
-    let mut blobs = bindings.get(1);
+    let n = 2 + 2 * u32::from(joining);
+    let class = Some(("SHARD", "KVNamespace"));
+    let mut bindings = bundled_worker(service, name, "kv.js", &[], class, n);
+    let mut blobs = bindings.reborrow().get(1);
     blobs.set_name("BLOBS");
     blobs.init_service().set_name(format!("{name}-blobs"));
+    if joining {
+        let mut cache = bindings.reborrow().get(2);
+        cache.set_name("BLOB_CACHE");
+        cache.init_service().set_name(format!("{name}-blob-cache"));
+        clustered(bindings.get(3));
+    }
     Ok(())
+}
+
+/// The binding `CLUSTERED`, which tells a bundled Worker that it runs in a cluster.
+fn clustered(mut binding: worker::binding::Builder<'_>) {
+    binding.set_name("CLUSTERED");
+    binding.set_json("true");
 }
 
 /// The Worker `name` of the bundled module `/workerd/<module>`, without Durable Objects or a
@@ -1440,13 +1440,15 @@ fn workflows_services(
 }
 
 /// The Queues Worker `<target>-queues` at `services[at]`, then its disk under `dir`. Its
-/// consumers deliver to `target`, bound as `worker`.
+/// consumers deliver to `target`, bound as `worker`. If `joining` a cluster, each instance's
+/// producers send to shards of their own (`CLUSTERED`).
 fn queues_services(
     services: &mut capnp::struct_list::Builder<'_, service::Owned>,
     at: u32,
     target: &str,
     dir: &Path,
     queues: &Queues,
+    joining: bool,
 ) -> Result<(), String> {
     let name = format!("{target}-queues");
     create_state_dir(dir)?;
@@ -1483,15 +1485,18 @@ fn queues_services(
     let flags = ["service_binding_extra_handlers"];
     let service = services.reborrow().get(at);
     let class = Some(("SHARD", "QueueShard"));
-    let n = 2 + u32::from(consumed);
+    let n = 2 + u32::from(consumed) + u32::from(joining);
     let mut bindings = bundled_worker(service, &name, "queues.js", &flags, class, n);
     let mut list = bindings.reborrow().get(1);
     list.set_name("CONSUMERS");
     list.set_json(serde_json::Value::Object(consumers).to_string());
     if consumed {
-        let mut binding = bindings.get(2);
+        let mut binding = bindings.reborrow().get(2);
         binding.set_name("worker");
         binding.init_service().set_name(target);
+    }
+    if joining {
+        clustered(bindings.get(n - 1));
     }
     Ok(())
 }
