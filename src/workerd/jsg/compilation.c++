@@ -62,29 +62,89 @@ struct CompileHintsLookup {
   }
 };
 
+// Answers V8's per-function skip span queries from a list of spans sorted by `start_position`.
+struct FunctionSpansLookup {
+  kj::ArrayPtr<const FunctionSpan> spans;
+  size_t skippedFunctionCount = 0;
+  size_t skippedChars = 0;
+
+  // A v8::FunctionSpanCallback. Must not throw: V8 calls it from inside its parser.
+  static bool findSpan(int position, FunctionSpan* outSpan, void* data) {
+    auto& lookup = *static_cast<FunctionSpansLookup*>(data);
+    auto it = std::lower_bound(lookup.spans.begin(), lookup.spans.end(), position,
+        [](const FunctionSpan& span, int pos) { return span.start_position < pos; });
+    if (it == lookup.spans.end() || it->start_position != position) {
+      return false;
+    }
+    *outSpan = *it;
+    ++lookup.skippedFunctionCount;
+    if (it->end_position > it->start_position) {
+      lookup.skippedChars += static_cast<size_t>(it->end_position - it->start_position);
+    }
+    return true;
+  }
+};
+
 v8::MaybeLocal<v8::Module> compileModuleWithHints(jsg::Lock& js,
     v8::Local<v8::String> content,
     const v8::ScriptOrigin& origin,
     kj::ArrayPtr<const int> compileHints,
+    kj::ArrayPtr<const FunctionSpan> functionSpans,
     const CompilationObserver& observer) {
   kj::Array<int> sortedHints;
-  if (!std::is_sorted(compileHints.begin(), compileHints.end())) {
+  if (compileHints.size() > 1 && !std::is_sorted(compileHints.begin(), compileHints.end())) {
     sortedHints = kj::heapArray(compileHints);
     std::sort(sortedHints.begin(), sortedHints.end());
     compileHints = sortedHints;
   }
 
-  // V8 only calls the callback during CompileModule(), so `lookup` can live on the stack.
-  CompileHintsLookup lookup{.positions = compileHints};
-  v8::ScriptCompiler::Source source(
-      content, origin, &CompileHintsLookup::shouldCompileEagerly, &lookup);
+  auto spanLess = [](const FunctionSpan& a, const FunctionSpan& b) {
+    return a.start_position < b.start_position;
+  };
+  kj::Array<FunctionSpan> sortedSpans;
+  if (functionSpans.size() > 1 &&
+      !std::is_sorted(functionSpans.begin(), functionSpans.end(), spanLess)) {
+    sortedSpans = kj::heapArray(functionSpans);
+    std::sort(sortedSpans.begin(), sortedSpans.end(), spanLess);
+    functionSpans = sortedSpans;
+  }
+
+  // V8 only calls these callbacks during CompileModule(), so both lookups can live on the stack.
+  CompileHintsLookup hintsLookup{.positions = compileHints};
+  FunctionSpansLookup spansLookup{.spans = functionSpans};
+  int rawOptions = v8::ScriptCompiler::kNoCompileOptions;
+  if (compileHints.size() > 0) {
+    rawOptions |= v8::ScriptCompiler::kConsumeCompileHints;
+  }
+  if (functionSpans.size() > 0) {
+    rawOptions |= v8::ScriptCompiler::kConsumeFunctionSpans;
+  }
+
+  kj::Maybe<v8::ScriptCompiler::Source> source;
+  if (compileHints.size() > 0) {
+    source.emplace(content, origin, &CompileHintsLookup::shouldCompileEagerly, &hintsLookup);
+  } else {
+    source.emplace(content, origin);
+  }
+  auto& compileSource = KJ_ASSERT_NONNULL(source);
+  if (functionSpans.size() > 0) {
+    compileSource.SetFunctionSpanCallback(&FunctionSpansLookup::findSpan, &spansLookup);
+  }
+
   v8::Local<v8::Module> module;
   if (!v8::ScriptCompiler::CompileModule(
-          js.v8Isolate, &source, v8::ScriptCompiler::kConsumeCompileHints)
+          js.v8Isolate, &compileSource, static_cast<v8::ScriptCompiler::CompileOptions>(rawOptions))
            .ToLocal(&module)) {
     return {};
   }
-  observer.onCompileHintsConsumed(js.v8Isolate, compileHints.size(), lookup.eagerFunctionCount);
+  if (compileHints.size() > 0) {
+    observer.onCompileHintsConsumed(
+        js.v8Isolate, compileHints.size(), hintsLookup.eagerFunctionCount);
+  }
+  if (functionSpans.size() > 0) {
+    observer.onFunctionSpansConsumed(js.v8Isolate, functionSpans.size(),
+        spansLookup.skippedFunctionCount, spansLookup.skippedChars);
+  }
   return module;
 }
 
@@ -100,14 +160,56 @@ kj::Array<ProducedCompileHints> IsolateCompileHints::collect(Lock& js) const {
   kj::Vector<ProducedCompileHints> result;
   for (auto& entry: modules) {
     kj::Vector<int> positions;
+    kj::Vector<FunctionSpan> allSpans;
+    CompileHintsParseStats stats;
+    bool hasStats = false;
     for (auto& module: entry.value) {
-      positions.addAll(getProducedCompileHints(js, module.Get(js.v8Isolate)));
+      auto local = module.Get(js.v8Isolate);
+      auto collector = local->GetUnboundModuleScript()->GetCompileHintsCollector();
+      auto modulePositions = collector->GetCompileHints(js.v8Isolate);
+      positions.addAll(kj::arrayPtr(modulePositions.data(), modulePositions.size()));
+      if (!hasStats) {
+        stats = collector->GetParseStats(js.v8Isolate);
+        auto moduleSpans = collector->GetFunctionSpans(js.v8Isolate);
+        allSpans.addAll(kj::arrayPtr(moduleSpans.data(), moduleSpans.size()));
+        hasStats = true;
+      }
     }
     if (positions.size() > 1) {
       std::sort(positions.begin(), positions.end());
       positions.truncate(std::unique(positions.begin(), positions.end()) - positions.begin());
     }
-    result.add(ProducedCompileHints{kj::str(entry.key), positions.releaseAsArray()});
+    // Sort spans by start_position, deduplicate, and exclude functions that ran during validation
+    // (those belong in `functionPositions` for eager compilation instead of being skipped).
+    if (allSpans.size() > 1) {
+      std::sort(allSpans.begin(), allSpans.end(), [](const FunctionSpan& a, const FunctionSpan& b) {
+        return a.start_position < b.start_position;
+      });
+      allSpans.truncate(std::unique(allSpans.begin(), allSpans.end(),
+                            [](const FunctionSpan& a, const FunctionSpan& b) {
+        return a.start_position == b.start_position;
+      }) - allSpans.begin());
+    }
+    kj::Vector<FunctionSpan> coldSpans;
+    if (allSpans.size() > 0) {
+      coldSpans.reserve(allSpans.size());
+      size_t posIdx = 0;
+      for (const auto& span: allSpans) {
+        while (posIdx < positions.size() && positions[posIdx] < span.start_position) {
+          ++posIdx;
+        }
+        if (posIdx < positions.size() && positions[posIdx] == span.start_position) {
+          continue;
+        }
+        coldSpans.add(span);
+      }
+    }
+    result.add(ProducedCompileHints{
+      .name = kj::str(entry.key),
+      .functionPositions = positions.releaseAsArray(),
+      .functionSpans = coldSpans.releaseAsArray(),
+      .parseStats = stats,
+    });
   }
   return result.releaseAsArray();
 }
@@ -160,10 +262,11 @@ v8::MaybeLocal<v8::Module> compileModule(Lock& js,
     return result;
   }
   KJ_IF_SOME(cache, options.sharedCache) {
-    return cache.compile(js, source, origin, observer, options.compileHints);
+    return cache.compile(js, source, origin, observer, options.compileHints, options.functionSpans);
   }
-  if (options.compileHints.size() > 0) {
-    return compileModuleWithHints(js, source, origin, options.compileHints, observer);
+  if (options.compileHints.size() > 0 || options.functionSpans.size() > 0) {
+    return compileModuleWithHints(
+        js, source, origin, options.compileHints, options.functionSpans, observer);
   }
   v8::ScriptCompiler::Source compileSource(source, origin);
   return v8::ScriptCompiler::CompileModule(js.v8Isolate, &compileSource);
@@ -173,7 +276,8 @@ v8::MaybeLocal<v8::Module> SharedModuleCompilationCache::compile(Lock& js,
     v8::Local<v8::String> source,
     const v8::ScriptOrigin& origin,
     const CompilationObserver& observer,
-    kj::ArrayPtr<const int> compileHints) const {
+    kj::ArrayPtr<const int> compileHints,
+    kj::ArrayPtr<const FunctionSpan> functionSpans) const {
   v8::Local<v8::Module> module;
   bool needsCache = true;
   kj::Maybe<uint64_t> rejectedGeneration;
@@ -190,8 +294,9 @@ v8::MaybeLocal<v8::Module> SharedModuleCompilationCache::compile(Lock& js,
         LOG_WARNING_ONCE("NOSENTRY Cached data for an ESM module failed its compatibility check");
       }
     }
-    if (data == nullptr && compileHints.size() > 0) {
-      if (!compileModuleWithHints(js, source, origin, compileHints, observer).ToLocal(&module)) {
+    if (data == nullptr && (compileHints.size() > 0 || functionSpans.size() > 0)) {
+      if (!compileModuleWithHints(js, source, origin, compileHints, functionSpans, observer)
+               .ToLocal(&module)) {
         return {};
       }
     } else {

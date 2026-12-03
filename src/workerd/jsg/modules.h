@@ -261,17 +261,20 @@ class ModuleRegistry {
         kj::StringPtr name,
         kj::ArrayPtr<const char> content,
         const CompilationObserver& observer,
-        kj::ArrayPtr<const int> compileHints = nullptr);
+        kj::ArrayPtr<const int> compileHints = nullptr,
+        kj::ArrayPtr<const FunctionSpan> functionSpans = nullptr);
 
     // Compiles UTF-8 source with an embedded cache, read only during this call. An empty cache
-    // uses the isolate's code cache store, if installed. `compileHints` is used only when neither
-    // cache is present, with the same semantics as the bundle constructor above.
+    // uses the isolate's code cache store, if installed. `compileHints` and `functionSpans` are
+    // used only when neither cache is present, with the same semantics as the bundle constructor
+    // above.
     ModuleInfo(jsg::Lock& js,
         kj::StringPtr name,
         kj::ArrayPtr<const char> content,
         kj::ArrayPtr<const kj::byte> compileCache,
         const CompilationObserver& observer,
-        kj::ArrayPtr<const int> compileHints = nullptr);
+        kj::ArrayPtr<const int> compileHints = nullptr,
+        kj::ArrayPtr<const FunctionSpan> functionSpans = nullptr);
 
     // The builtin ESM constructors below only read `compileCache` during the call.
 

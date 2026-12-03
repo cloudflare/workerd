@@ -62,10 +62,28 @@ class HintsObserver final: public CompilationObserver {
     totalEagerFunctionCount += eagerFunctionCount;
   }
 
+  void onFunctionSpansConsumed(v8::Isolate* isolate,
+      size_t spanCount,
+      size_t skippedFunctionCount,
+      size_t skippedChars) const override {
+    ++spanCalls;
+    lastSpanCount = spanCount;
+    lastSkippedFunctionCount = skippedFunctionCount;
+    lastSkippedChars = skippedChars;
+    totalSkippedFunctionCount += skippedFunctionCount;
+    totalSkippedChars += skippedChars;
+  }
+
   mutable uint calls = 0;
   mutable size_t lastHintCount = 0;
   mutable size_t lastEagerFunctionCount = 0;
   mutable size_t totalEagerFunctionCount = 0;
+  mutable uint spanCalls = 0;
+  mutable size_t lastSpanCount = 0;
+  mutable size_t lastSkippedFunctionCount = 0;
+  mutable size_t lastSkippedChars = 0;
+  mutable size_t totalSkippedFunctionCount = 0;
+  mutable size_t totalSkippedChars = 0;
   mutable uint cachesFound = 0;
   mutable uint cachesGenerated = 0;
 
@@ -475,6 +493,282 @@ KJ_TEST("modules compile without hints") {
   HintsObserver observer;
   compileAndEvaluateModule(nullptr, nullptr, observer);
   KJ_EXPECT(observer.calls == 0);
+}
+
+KJ_TEST("function spans skip cold top-level functions and preserve full JS semantics") {
+  constexpr kj::StringPtr SPAN_SOURCE = R"JS(
+let counter = 10;
+const base = 100;
+function hot() { return base + 1; }
+function coldWithNested(a, b = 5, ...rest) {
+  function innerA(x) {
+    return () => x + counter + rest.length;
+  }
+  function innerB(y) {
+    counter += y;
+    return innerA(a + b)();
+  }
+  return innerB(3);
+}
+function coldSecondWithNested(z) {
+  function siblingInner(k) { return k * 2 + base; }
+  return siblingInner(z);
+}
+function coldEval() {
+  return eval('counter + base');
+}
+const proto = { greet() { return 'hi'; } };
+export const obj = {
+  __proto__: proto,
+  coldSuper() { return super.greet() + '!'; },
+  nested: {
+    coldDeep(x) {
+      function inner(v) { return v + 7; }
+      return inner(x);
+    }
+  }
+};
+export const hotResult = hot();
+export { coldWithNested, coldSecondWithNested, coldEval };
+)JS"_kj;
+
+  // Step 1: Produce compile hints and function spans (evaluating only top-level, so `hot` is hot
+  // and all other top-level functions are cold).
+  kj::Array<int> producedHints;
+  kj::Array<FunctionSpan> producedSpans;
+  {
+    HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
+    withContext(isolate, [&](jsg::Lock& js) {
+      CompilationObserver observer;
+      IsolateBase::from(js.v8Isolate).enableCompileHints();
+      ModuleRegistry::ModuleInfo info(js, "span.js", SPAN_SOURCE.asArray(), observer);
+      auto module = info.module.getHandle(js);
+      check(module->InstantiateModule(js.v8Context(), &resolveNothing));
+      check(module->Evaluate(js.v8Context()));
+
+      auto produced = getProducedCompileHints(js);
+      KJ_ASSERT(produced.size() == 1);
+      producedHints = kj::mv(produced[0].functionPositions);
+      producedSpans = kj::mv(produced[0].functionSpans);
+      KJ_EXPECT(produced[0].parseStats.top_level_skippable_chars > 0);
+    });
+  }
+
+  // `hot` is in `producedHints` and must be excluded from `producedSpans`.
+  int hotPos = startPosition(SPAN_SOURCE, "hot");
+  KJ_EXPECT(producedHints.size() == 1);
+  KJ_EXPECT(producedHints[0] == hotPos);
+  // Cold skippable functions: coldWithNested, coldSecondWithNested, coldEval, greet, coldSuper,
+  // coldDeep (6 total).
+  KJ_ASSERT(producedSpans.size() == 6, producedSpans.size());
+  for (const auto& span: producedSpans) {
+    KJ_EXPECT(span.start_position != hotPos);
+    KJ_EXPECT(span.end_position > span.start_position);
+  }
+
+  // Verify `.length` / flags on specific spans.
+  auto findSpan = [&](kj::StringPtr name) -> const FunctionSpan& {
+    int pos = startPosition(SPAN_SOURCE, name);
+    for (const auto& span: producedSpans) {
+      if (span.start_position == pos) return span;
+    }
+    KJ_FAIL_ASSERT("missing span", name);
+  };
+  KJ_EXPECT(findSpan("coldWithNested").function_length == 1);
+  KJ_EXPECT(findSpan("coldWithNested").num_parameters == 2);
+  KJ_EXPECT((findSpan("coldEval").flags & FunctionSpan::kCallsEval) != 0);
+  KJ_EXPECT((findSpan("coldSuper").flags & FunctionSpan::kUsesSuperProperty) != 0);
+
+  // Step 2: Consume both hints and spans in fresh isolates (legacy and new registry), and also
+  // test code-cache round-trip after skipping.
+  auto verifyExecution = [&](jsg::Lock& js, v8::Local<v8::Object> ns) {
+    js.v8Context()->AllowCodeGenerationFromStrings(true);
+    auto hotRes = check(ns->Get(js.v8Context(), js.str("hotResult"_kj)));
+    KJ_EXPECT(check(hotRes->Int32Value(js.v8Context())) == 101);
+
+    auto fn1 = check(ns->Get(js.v8Context(), js.str("coldWithNested"_kj))).As<v8::Function>();
+    auto fn1Len = check(fn1->Get(js.v8Context(), js.str("length"_kj)));
+    KJ_EXPECT(check(fn1Len->Int32Value(js.v8Context())) == 1);
+
+    // Call coldSecondWithNested BEFORE coldWithNested to verify out-of-order dynamic info ID
+    // allocation.
+    auto fn2 = check(ns->Get(js.v8Context(), js.str("coldSecondWithNested"_kj))).As<v8::Function>();
+    v8::Local<v8::Value> arg2 = v8::Integer::New(js.v8Isolate, 5);
+    auto r2 = check(fn2->Call(js.v8Context(), js.v8Undefined(), 1, &arg2));
+    KJ_EXPECT(check(r2->Int32Value(js.v8Context())) == 110);
+
+    v8::Local<v8::Value> args1[] = {
+      v8::Integer::New(js.v8Isolate, 2),
+      v8::Undefined(js.v8Isolate),
+      v8::Integer::New(js.v8Isolate, 99),
+      v8::Integer::New(js.v8Isolate, 100),
+    };
+    auto r1 = check(fn1->Call(js.v8Context(), js.v8Undefined(), 4, args1));
+    // a=2, b=5, counter becomes 10+3=13, rest.length=2 => (2+5) + 13 + 2 = 22
+    KJ_EXPECT(check(r1->Int32Value(js.v8Context())) == 22);
+
+    // Flush bytecode via low-memory GC and call again to verify recompilation reuses the recorded
+    // `inner_info_id_base` and ScopeInfos cleanly.
+    js.v8Isolate->LowMemoryNotification();
+    auto r1Again = check(fn1->Call(js.v8Context(), js.v8Undefined(), 4, args1));
+    // counter becomes 13+3=16 => (2+5) + 16 + 2 = 25
+    KJ_EXPECT(check(r1Again->Int32Value(js.v8Context())) == 25);
+
+    auto fnEval = check(ns->Get(js.v8Context(), js.str("coldEval"_kj))).As<v8::Function>();
+    auto rEval = check(fnEval->Call(js.v8Context(), js.v8Undefined(), 0, nullptr));
+    // counter=16, base=100 => 116
+    KJ_EXPECT(check(rEval->Int32Value(js.v8Context())) == 116);
+
+    auto obj = check(ns->Get(js.v8Context(), js.str("obj"_kj))).As<v8::Object>();
+    auto fnSuper = check(obj->Get(js.v8Context(), js.str("coldSuper"_kj))).As<v8::Function>();
+    auto rSuper = check(fnSuper->Call(js.v8Context(), obj, 0, nullptr));
+    KJ_EXPECT(JsString(rSuper.As<v8::String>()).toString(js) == "hi!"_kj);
+
+    auto nested = check(obj->Get(js.v8Context(), js.str("nested"_kj))).As<v8::Object>();
+    auto fnDeep = check(nested->Get(js.v8Context(), js.str("coldDeep"_kj))).As<v8::Function>();
+    v8::Local<v8::Value> argDeep = v8::Integer::New(js.v8Isolate, 4);
+    auto rDeep = check(fnDeep->Call(js.v8Context(), nested, 1, &argDeep));
+    KJ_EXPECT(check(rDeep->Int32Value(js.v8Context())) == 11);
+  };
+
+  // Legacy registry:
+  {
+    HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
+    withContext(isolate, [&](jsg::Lock& js) {
+      HintsObserver observer;
+      ModuleRegistry::ModuleInfo info(
+          js, "span.js", SPAN_SOURCE.asArray(), nullptr, observer, producedHints, producedSpans);
+      KJ_EXPECT(observer.calls == 1);
+      KJ_EXPECT(observer.lastEagerFunctionCount == 1);
+      KJ_EXPECT(observer.spanCalls == 1);
+      KJ_EXPECT(observer.lastSpanCount == 6);
+      KJ_EXPECT(observer.lastSkippedFunctionCount == 6);
+      KJ_EXPECT(observer.lastSkippedChars > 0);
+      auto module = info.module.getHandle(js);
+      check(module->InstantiateModule(js.v8Context(), &resolveNothing));
+      check(module->Evaluate(js.v8Context()));
+      verifyExecution(js, getNamespace(js, module));
+    });
+  }
+
+  // New registry (including shared code-cache generation + deserialization with skipped functions):
+  {
+    const auto base = "file:///bundle/"_url;
+    modules::ModuleBundle::BundleBuilder bundle(base);
+    bundle.addEsmModule("span.js", SPAN_SOURCE.asArray(), modules::Module::Flags::ESM,
+        producedHints, producedSpans);
+    auto registry = NewRegistry::Builder(base).add(bundle.finish()).finish();
+    HintsObserver observer;
+    // Isolate 1: compiles with hints + spans, calls all skipped functions.
+    withNewRegistry(*registry, [&](jsg::Lock& js) {
+      verifyExecution(js, resolveNewNamespace(js, "span.js"));
+    }, CollectCompileHints::NO, observer);
+    KJ_EXPECT(observer.spanCalls == 1);
+    KJ_EXPECT(observer.lastSkippedFunctionCount == 6);
+    // Isolate 2: compiles with hints + spans, generates shared code cache BEFORE calling skipped
+    // functions, then calls them.
+    withNewRegistry(*registry, [&](jsg::Lock& js) {
+      verifyExecution(js, resolveNewNamespace(js, "span.js"));
+    }, CollectCompileHints::NO, observer);
+    KJ_EXPECT(observer.spanCalls == 2);
+    KJ_EXPECT(observer.cachesGenerated == 1);
+    // Isolate 3: deserializes code cache containing skipped_function_inner_info_bases and lazily
+    // compiles skipped functions with nested inner functions.
+    withNewRegistry(*registry, [&](jsg::Lock& js) {
+      verifyExecution(js, resolveNewNamespace(js, "span.js"));
+    }, CollectCompileHints::NO, observer);
+    KJ_EXPECT(observer.spanCalls == 2);
+    KJ_EXPECT(observer.cachesFound == 1);
+  }
+}
+
+KJ_TEST(
+    "function spans parse stats categorize top-level arrows, class methods, and nested functions") {
+  constexpr kj::StringPtr STATS_SOURCE = R"JS(
+function topSkippable() { return 1; }
+const topArrow = (x) => { return x + 1; };
+class TopClass {
+  method(x) { return x * 2; }
+}
+const nested = (function() {
+  function nestedFunc() { return 42; }
+  return nestedFunc;
+})();
+export const keep = [topSkippable, topArrow, TopClass, nested];
+)JS"_kj;
+
+  HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
+  withContext(isolate, [&](jsg::Lock& js) {
+    CompilationObserver observer;
+    IsolateBase::from(js.v8Isolate).enableCompileHints();
+    ModuleRegistry::ModuleInfo info(js, "stats.js", STATS_SOURCE.asArray(), observer);
+    auto module = info.module.getHandle(js);
+    check(module->InstantiateModule(js.v8Context(), &resolveNothing));
+    check(module->Evaluate(js.v8Context()));
+
+    auto produced = getProducedCompileHints(js);
+    KJ_ASSERT(produced.size() == 1);
+    const auto& stats = produced[0].parseStats;
+    KJ_EXPECT(stats.top_level_skippable_chars > 0, stats.top_level_skippable_chars);
+    KJ_EXPECT(stats.top_level_arrow_chars > 0, stats.top_level_arrow_chars);
+    KJ_EXPECT(stats.top_level_class_method_chars > 0, stats.top_level_class_method_chars);
+    KJ_EXPECT(stats.nested_lazy_chars > 0, stats.nested_lazy_chars);
+    KJ_EXPECT(produced[0].functionSpans.size() == 1, produced[0].functionSpans.size());
+  });
+}
+
+KJ_TEST("malformed function spans fall back safely to preparsing") {
+  constexpr kj::StringPtr FALLBACK_SOURCE = R"JS(
+export function good(a, b) { return a + b; }
+export function badEnd(x) { return x * 3; }
+export function badLen(x) { return x + 10; }
+export function badFlags(x) { return x - 1; }
+)JS"_kj;
+
+  int badEndPos = startPosition(FALLBACK_SOURCE, "badEnd");
+  int badLenPos = startPosition(FALLBACK_SOURCE, "badLen");
+  int badFlagsPos = startPosition(FALLBACK_SOURCE, "badFlags");
+
+  FunctionSpan malformed[] = {
+    // Points to inside the function body, not a closing '}'.
+    {.start_position = badEndPos,
+      .end_position = badEndPos + 8,
+      .num_parameters = 1,
+      .function_length = 1},
+    // function_length > num_parameters.
+    {.start_position = badLenPos,
+      .end_position = badLenPos + 20,
+      .num_parameters = 1,
+      .function_length = 5},
+    // Unknown flag bit set.
+    {.start_position = badFlagsPos,
+      .end_position = badFlagsPos + 20,
+      .num_parameters = 1,
+      .function_length = 1,
+      .flags = 0x80},
+  };
+
+  HintsIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
+  withContext(isolate, [&](jsg::Lock& js) {
+    HintsObserver observer;
+    ModuleRegistry::ModuleInfo info(
+        js, "fallback.js", FALLBACK_SOURCE.asArray(), nullptr, observer, nullptr, malformed);
+    auto module = info.module.getHandle(js);
+    check(module->InstantiateModule(js.v8Context(), &resolveNothing));
+    check(module->Evaluate(js.v8Context()));
+    auto ns = getNamespace(js, module);
+
+    v8::Local<v8::Value> arg = v8::Integer::New(js.v8Isolate, 4);
+    auto fnBadEnd = check(ns->Get(js.v8Context(), js.str("badEnd"_kj))).As<v8::Function>();
+    KJ_EXPECT(check(check(fnBadEnd->Call(js.v8Context(), js.v8Undefined(), 1, &arg))
+                        ->Int32Value(js.v8Context())) == 12);
+    auto fnBadLen = check(ns->Get(js.v8Context(), js.str("badLen"_kj))).As<v8::Function>();
+    KJ_EXPECT(check(check(fnBadLen->Call(js.v8Context(), js.v8Undefined(), 1, &arg))
+                        ->Int32Value(js.v8Context())) == 14);
+    auto fnBadFlags = check(ns->Get(js.v8Context(), js.str("badFlags"_kj))).As<v8::Function>();
+    KJ_EXPECT(check(check(fnBadFlags->Call(js.v8Context(), js.v8Undefined(), 1, &arg))
+                        ->Int32Value(js.v8Context())) == 3);
+  });
 }
 
 }  // namespace

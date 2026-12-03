@@ -491,15 +491,17 @@ ModuleRegistry::ModuleInfo::ModuleInfo(jsg::Lock& js,
     kj::StringPtr name,
     kj::ArrayPtr<const char> content,
     const CompilationObserver& observer,
-    kj::ArrayPtr<const int> compileHints)
-    : ModuleInfo(js, name, content, nullptr, observer, compileHints) {}
+    kj::ArrayPtr<const int> compileHints,
+    kj::ArrayPtr<const FunctionSpan> functionSpans)
+    : ModuleInfo(js, name, content, nullptr, observer, compileHints, functionSpans) {}
 
 ModuleRegistry::ModuleInfo::ModuleInfo(jsg::Lock& js,
     kj::StringPtr name,
     kj::ArrayPtr<const char> content,
     kj::ArrayPtr<const kj::byte> compileCache,
     const CompilationObserver& observer,
-    kj::ArrayPtr<const int> compileHints)
+    kj::ArrayPtr<const int> compileHints,
+    kj::ArrayPtr<const FunctionSpan> functionSpans)
     : ModuleInfo(js,
           compileEsmModule(js,
               name,
@@ -512,6 +514,7 @@ ModuleRegistry::ModuleInfo::ModuleInfo(jsg::Lock& js,
                 },
                     {.embeddedCache = compileCache,
                       .compileHints = compileHints,
+                      .functionSpans = functionSpans,
                       .bundleModuleName = name});
               })) {}
 

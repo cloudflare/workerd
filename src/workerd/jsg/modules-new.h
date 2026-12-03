@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <workerd/jsg/compilation.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/jsvalue.h>
 #include <workerd/jsg/module-source.h>
@@ -583,11 +584,13 @@ class ModuleBundle {
 
     // Adds source backed by static process-lifetime storage, such as a
     // compiled-in string literal. Use the Arc<OwnedAscii> overload for all
-    // other source buffers. Both overloads copy `compileHints` into the shared definition.
+    // other source buffers. Both overloads copy `compileHints` and `functionSpans`
+    // into the shared definition.
     BundleBuilder& addEsmModule(kj::StringPtr name,
         kj::ArrayPtr<const char> code,
         Module::Flags flags = Module::Flags::ESM,
-        kj::ArrayPtr<const int> compileHints = nullptr) KJ_LIFETIMEBOUND;
+        kj::ArrayPtr<const int> compileHints = nullptr,
+        kj::ArrayPtr<const FunctionSpan> functionSpans = nullptr) KJ_LIFETIMEBOUND;
 
     // Adds source with shared ownership of its backing storage. See
     // ModuleRegistry::Builder::newCodeCacheKey() for `codeCacheKey`.
@@ -595,7 +598,8 @@ class ModuleBundle {
         kj::Arc<OwnedAscii> code,
         Module::Flags flags = Module::Flags::ESM,
         kj::Maybe<CodeCacheKey> codeCacheKey = kj::none,
-        kj::ArrayPtr<const int> compileHints = nullptr) KJ_LIFETIMEBOUND;
+        kj::ArrayPtr<const int> compileHints = nullptr,
+        kj::ArrayPtr<const FunctionSpan> functionSpans = nullptr) KJ_LIFETIMEBOUND;
 
     BundleBuilder& addWasmModule(kj::StringPtr name,
         kj::ArrayPtr<const kj::byte> data,

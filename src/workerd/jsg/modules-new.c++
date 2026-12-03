@@ -217,12 +217,14 @@ class EsModule final: public Module {
       kj::ArrayPtr<const char> source,
       kj::ArrayPtr<const kj::byte> compileCache = nullptr,
       kj::Maybe<kj::String> bundleModuleName = kj::none,
-      kj::Array<int> compileHints = nullptr)
+      kj::Array<int> compileHints = nullptr,
+      kj::Array<FunctionSpan> functionSpans = nullptr)
       : Module(kj::mv(id), type, flags | Flags::ESM | Flags::EVAL),
         source(source),
         staticCompileCache(compileCache),
         bundleModuleName(kj::mv(bundleModuleName)),
-        compileHints(kj::mv(compileHints)) {
+        compileHints(kj::mv(compileHints)),
+        functionSpans(kj::mv(functionSpans)) {
     KJ_DASSERT(isEsm());
   }
   explicit EsModule(Url id,
@@ -244,12 +246,14 @@ class EsModule final: public Module {
       kj::Arc<OwnedAscii> code,
       kj::Maybe<CodeCacheKey> codeCacheKey,
       kj::Maybe<kj::String> bundleModuleName = kj::none,
-      kj::Array<int> compileHints = nullptr)
+      kj::Array<int> compileHints = nullptr,
+      kj::Array<FunctionSpan> functionSpans = nullptr)
       : Module(kj::mv(id), type, flags | Flags::ESM | Flags::EVAL),
         source(kj::mv(code)),
         codeCacheKey(codeCacheKey),
         bundleModuleName(kj::mv(bundleModuleName)),
-        compileHints(kj::mv(compileHints)) {
+        compileHints(kj::mv(compileHints)),
+        functionSpans(kj::mv(functionSpans)) {
     KJ_DASSERT(isEsm());
   }
   KJ_DISALLOW_COPY_AND_MOVE(EsModule);
@@ -279,6 +283,7 @@ class EsModule final: public Module {
     },
         {.embeddedCache = staticCompileCache,
           .compileHints = compileHints,
+          .functionSpans = functionSpans,
           .bundleModuleName = bundleModuleName,
           .sharedCache = sharedCompileCache});
   }
@@ -369,8 +374,10 @@ class EsModule final: public Module {
   // Kept separately from the normalized URL so reports preserve the uploaded bundle name.
   kj::Maybe<kj::String> bundleModuleName;
 
-  // Owned positions remain valid after releasing the source bundle, across isolate replicas.
+  // Owned positions and spans remain valid after releasing the source bundle, across isolate
+  // replicas.
   kj::Array<int> compileHints;
+  kj::Array<FunctionSpan> functionSpans;
 
   // Replica-local compilation uses this slot when no process-wide store applies.
   SharedModuleCompilationCache sharedCompileCache;
@@ -2172,14 +2179,16 @@ ModuleBundle::BundleBuilder& ModuleBundle::BundleBuilder::addSyntheticModule(kj:
 ModuleBundle::BundleBuilder& ModuleBundle::BundleBuilder::addEsmModule(kj::StringPtr name,
     kj::ArrayPtr<const char> source,
     Module::Flags flags,
-    kj::ArrayPtr<const int> compileHints) {
+    kj::ArrayPtr<const int> compileHints,
+    kj::ArrayPtr<const FunctionSpan> functionSpans) {
   const auto url = processModuleName(name, bundleBase);
   add(url,
       [url = url.clone(), name = kj::str(name), source, flags, type = type(),
-          compileHints = kj::heapArray(compileHints)](const ResolveContext& context) mutable
+          compileHints = kj::heapArray(compileHints),
+          functionSpans = kj::heapArray(functionSpans)](const ResolveContext& context) mutable
       -> kj::Maybe<kj::OneOf<kj::String, kj::Own<Module>>> {
-    kj::Own<Module> mod = kj::heap<EsModule>(
-        kj::mv(url), type, flags, source, nullptr, kj::mv(name), kj::mv(compileHints));
+    kj::Own<Module> mod = kj::heap<EsModule>(kj::mv(url), type, flags, source, nullptr,
+        kj::mv(name), kj::mv(compileHints), kj::mv(functionSpans));
     return kj::Maybe<kj::OneOf<kj::String, kj::Own<Module>>>(kj::mv(mod));
   });
   return *this;
@@ -2189,15 +2198,16 @@ ModuleBundle::BundleBuilder& ModuleBundle::BundleBuilder::addEsmModule(kj::Strin
     kj::Arc<OwnedAscii> source,
     Module::Flags flags,
     kj::Maybe<CodeCacheKey> codeCacheKey,
-    kj::ArrayPtr<const int> compileHints) {
+    kj::ArrayPtr<const int> compileHints,
+    kj::ArrayPtr<const FunctionSpan> functionSpans) {
   const auto url = processModuleName(name, bundleBase);
   add(url,
       [url = url.clone(), name = kj::str(name), source = kj::mv(source), flags, type = type(),
-          codeCacheKey,
-          compileHints = kj::heapArray(compileHints)](const ResolveContext& context) mutable
+          codeCacheKey, compileHints = kj::heapArray(compileHints),
+          functionSpans = kj::heapArray(functionSpans)](const ResolveContext& context) mutable
       -> kj::Maybe<kj::OneOf<kj::String, kj::Own<Module>>> {
-    kj::Own<Module> mod = kj::heap<EsModule>(
-        kj::mv(url), type, flags, kj::mv(source), codeCacheKey, kj::mv(name), kj::mv(compileHints));
+    kj::Own<Module> mod = kj::heap<EsModule>(kj::mv(url), type, flags, kj::mv(source), codeCacheKey,
+        kj::mv(name), kj::mv(compileHints), kj::mv(functionSpans));
     return kj::Maybe<kj::OneOf<kj::String, kj::Own<Module>>>(kj::mv(mod));
   });
   return *this;

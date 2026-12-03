@@ -13,11 +13,19 @@ namespace workerd::jsg {
 
 class Lock;
 
+using FunctionSpan = v8::FunctionSpan;
+using CompileHintsParseStats = v8::CompileHintsParseStats;
+
 struct ProducedCompileHints {
   // The original name in the Worker bundle, before registry normalization.
   kj::String name;
   // UTF-16 function start positions, sorted and without duplicates.
   kj::Array<int> functionPositions;
+  // Cold top-level non-arrow function spans, sorted ascending by start_position and disjoint from
+  // `functionPositions`.
+  kj::Array<FunctionSpan> functionSpans;
+  // Character counts by function category recorded during initial compilation.
+  CompileHintsParseStats parseStats;
 };
 
 // One isolate's compile hint production session. Enabled before compiling a Worker's modules
@@ -55,7 +63,8 @@ class SharedModuleCompilationCache {
       v8::Local<v8::String> source,
       const v8::ScriptOrigin& origin,
       const CompilationObserver& observer,
-      kj::ArrayPtr<const int> compileHints = nullptr) const;
+      kj::ArrayPtr<const int> compileHints = nullptr,
+      kj::ArrayPtr<const FunctionSpan> functionSpans = nullptr) const;
 
  private:
   struct State {
@@ -73,6 +82,7 @@ class SharedModuleCompilationCache {
 struct ModuleCompilationOptions {
   kj::ArrayPtr<const kj::byte> embeddedCache = nullptr;
   kj::ArrayPtr<const int> compileHints = nullptr;
+  kj::ArrayPtr<const FunctionSpan> functionSpans = nullptr;
   // Present only for bundle ES modules. The session groups query/fragment instances by this
   // original name, independently of the registry's resolution URL or path.
   kj::Maybe<kj::StringPtr> bundleModuleName;
