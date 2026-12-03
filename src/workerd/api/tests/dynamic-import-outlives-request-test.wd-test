@@ -1,0 +1,20 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "dynamic-import-outlives-request-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "dynamic-import-outlives-request-test.js"),
+          (name = "dep", esModule = "export const value = 42;"),
+        ],
+        # Before new_module_registry's default-on date (2026-11-17), so the legacy registry is used.
+        compatibilityDate = "2025-09-02",
+        compatibilityFlags = ["nodejs_compat"],
+        bindings = [
+          (name = "SELF", service = "dynamic-import-outlives-request-test"),
+        ],
+      )
+    ),
+  ],
+);

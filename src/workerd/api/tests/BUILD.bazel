@@ -2278,3 +2278,10 @@ wd_cli_test(
         "//src/workerd/server:workerd",
     ],
 )
+
+# A dynamic import() started by a request settles even if that request finishes first
+# (https://github.com/cloudflare/workerd/issues/7779).
+wd_test(
+    src = "dynamic-import-outlives-request-test.wd-test",
+    data = ["dynamic-import-outlives-request-test.js"],
+)

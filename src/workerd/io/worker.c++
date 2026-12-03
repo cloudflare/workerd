@@ -1030,11 +1030,34 @@ struct Worker::Script::Impl {
       KJ_IF_SOME(context, IoContext::tryCurrent()) {
         // If we are within the scope of a IoContext, then we are going to pop
         // out of it to perform the actual module instantiation.
+        //
+        // awaitIo() ties the import to this IoContext: if the IoContext is torn down before the
+        // import completes, the JS promise never settles. Outside of actors that happens as soon
+        // as the request that started the import has finished (or its client has disconnected)
+        // and has no waitUntil() tasks left. Code often caches the promise returned by import()
+        // at module scope, so every later request that awaits it would then hang, silently,
+        // until the isolate is replaced (https://github.com/cloudflare/workerd/issues/7779).
+        //
+        // So keep the request alive, as if the import had been passed to ctx.waitUntil(), until
+        // the JS promise has been settled. The fulfiller is owned by the continuation passed to
+        // awaitIo(), which is destroyed only after it has run (or been skipped because the import
+        // failed), or when the IoContext is canceled anyway. Actors don't need this, because
+        // their tasks already count as waitUntil() tasks.
+        kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> keepAlive;
+        if (context.getActor() == kj::none && context.hasCurrentIncomingRequest()) {
+          auto paf = kj::newPromiseAndFulfiller<void>();
+          context.addWaitUntil(kj::mv(paf.promise));
+          keepAlive = kj::mv(paf.fulfiller);
+        }
 
         return context.awaitIo(js,
             handleDynamicImport(kj::atomicAddRef(context.getWorker()), kj::mv(handler),
                 jsg::AsyncContextFrame::currentRef(js)),
-            [](jsg::Lock& js, DynamicImportResult result) {
+            [settled = kj::defer([keepAlive = kj::mv(keepAlive)]() mutable {
+          KJ_IF_SOME(f, keepAlive) {
+            f->fulfill();
+          }
+        })](jsg::Lock& js, DynamicImportResult result) {
           if (result.isException) {
             return js.rejectedPromise<jsg::Value>(kj::mv(result.value));
           }
