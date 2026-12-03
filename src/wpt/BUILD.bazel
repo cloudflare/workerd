@@ -383,6 +383,12 @@ wpt_test(
 )
 
 wpt_test(
+    name = "js/builtins/weakrefs",
+    config = "js/builtins/weakrefs-test.ts",
+    wpt_directory = "@wpt//:js/builtins/weakrefs@module",
+)
+
+wpt_test(
     name = "FileAPI",
     config = "FileAPI-test.ts",
     wpt_directory = "@wpt//:FileAPI@module",
