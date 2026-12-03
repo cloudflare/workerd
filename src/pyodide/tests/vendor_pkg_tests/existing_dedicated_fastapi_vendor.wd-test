@@ -1,4 +1,5 @@
 using Workerd = import "/workerd/workerd.capnp";
+%PYTHON_COMPAT_DATES_IMPORT;
 
 const unitTests :Workerd.Config = (
   # Tiering Pyodide up to TurboFan costs these short tests more CPU than it saves.
@@ -6,6 +7,7 @@ const unitTests :Workerd.Config = (
   services = [
     ( name = "existing-dedicated-fastapi-vendor-test",
       worker = (
+        %COMPAT_DATE,
         modules = [
           # The snapshot's main module is also named worker.py. This needs to match.
           (name = "worker.py", pythonModule = embed "existing_dedicated_fastapi.py"),

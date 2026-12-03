@@ -1,4 +1,5 @@
 using Workerd = import "/workerd/workerd.capnp";
+%PYTHON_COMPAT_DATES_IMPORT;
 
 const unitTests :Workerd.Config = (
   # Tiering Pyodide up to TurboFan costs these short tests more CPU than it saves.
@@ -6,6 +7,7 @@ const unitTests :Workerd.Config = (
   services = [
     ( name = "workers-sdk-vendor-test",
       worker = (
+        %COMPAT_DATE,
         modules = [
           (name = "main.py", pythonModule = embed "python-workers-runtime-sdk.py"),
           %PYTHON_VENDORED_MODULES%

@@ -1,6 +1,8 @@
 using Workerd = import "/workerd/workerd.capnp";
+%PYTHON_COMPAT_DATES_IMPORT;
 
 const python :Workerd.Worker = (
+  %COMPAT_DATE,
   modules = [
     (name = "worker.py", pythonModule = embed "worker.py")
   ],
