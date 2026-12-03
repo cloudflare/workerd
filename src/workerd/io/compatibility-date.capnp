@@ -1906,4 +1906,12 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # small order. Without the flag, a wrong-length signature rejects with an `OperationError`, and
   # small-order points are accepted, so one signature from a small-order public key can verify for
   # several different messages.
+
+  internalNewHttpClient @213 :Bool
+      $compatEnableFlag("internal_new_http_client")
+      $experimental;
+  # Exposes `internalNewHttpClient()` from `cloudflare:sockets`, which turns a connected Socket
+  # into a single-use Fetcher that sends HTTP requests over that connection. The API is internal
+  # and may change; this flag identifies the Workers that use it. The `experimental` flag also
+  # exposes it.
 }

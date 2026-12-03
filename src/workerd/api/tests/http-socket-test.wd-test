@@ -12,7 +12,7 @@ const config :Workerd.Config = (
         modules = [
           (name = "worker.js", esModule = embed "http-socket-test.js")
         ],
-        compatibilityFlags = ["nodejs_compat", "experimental", "unsafe_module"],
+        compatibilityFlags = ["nodejs_compat", "internal_new_http_client", "unsafe_module"],
         bindings = [
           (name = "HTTP_SOCKET_SERVER_PORT", fromEnvironment = "HTTP_SOCKET_SERVER_PORT"),
           (name = "SOCKET_PARTIALLY_WRITTEN", fromEnvironment = "SOCKET_PARTIALLY_WRITTEN"),
