@@ -32,6 +32,8 @@ import {
 
 import { EventEmitter } from 'node:events';
 
+import { constants as zlibConstants } from 'node:zlib';
+
 function countedDeferred(n, action) {
   let resolve;
   const promise = new Promise((a) => {
@@ -11270,6 +11272,38 @@ export const testDuplexPair = {
         resolve();
       });
       await promise;
+    }
+  },
+};
+
+// Readable.toWeb() reports a zlib failure as a TypeError. The failure codes
+// are a fixed list in streams_util, so this checks it against zlib.constants
+// in both directions: every failure code is wrapped, and every other
+// constant passes through.
+export const toWebReportsZlibFailuresAsTypeError = {
+  async test() {
+    const codes = Object.keys(zlibConstants);
+    const failures = codes.filter(
+      (code) => zlibConstants[code] < 0 || code === 'Z_NEED_DICT'
+    );
+    ok(failures.length > 30);
+
+    for (const code of [...codes, 'ERR_SOMETHING_ELSE']) {
+      const readable = new Readable({ read() {} });
+      const reader = Readable.toWeb(readable).getReader();
+      const cause = Object.assign(new Error('boom'), { code });
+      readable.destroy(cause);
+      const error = await reader.read().then(
+        () => fail(`${code}: read() should reject`),
+        (e) => e
+      );
+      if (failures.includes(code)) {
+        ok(error instanceof TypeError, code);
+        strictEqual(error.cause, cause, code);
+        strictEqual(error.code, code, code);
+      } else {
+        strictEqual(error, cause, code);
+      }
     }
   },
 };

@@ -26,7 +26,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unnecessary-condition */
 
 import { AbortError } from 'node-internal:internal_errors';
-import { constants } from 'node-internal:internal_zlib_constants';
 
 import type { Writable } from 'node-internal:streams_writable';
 import type { Readable } from 'node-internal:streams_readable';
@@ -385,10 +384,45 @@ export function isErrored(stream: any): boolean {
   );
 }
 
+// The zlib constants with negative values, plus Z_NEED_DICT. They're listed
+// here rather than read from zlib.constants so that loading streams doesn't
+// load node-internal:zlib. streams-test checks the list against
+// zlib.constants.
 const ZLIB_FAILURES = new Set<string>([
-  ...Object.entries(constants).flatMap(([code, value]) =>
-    value < 0 ? code : []
-  ),
+  'Z_ERRNO',
+  'Z_STREAM_ERROR',
+  'Z_DATA_ERROR',
+  'Z_MEM_ERROR',
+  'Z_BUF_ERROR',
+  'Z_VERSION_ERROR',
+  'Z_DEFAULT_COMPRESSION',
+  'Z_MIN_LEVEL',
+  'Z_DEFAULT_LEVEL',
+  'BROTLI_DECODER_ERROR_FORMAT_EXUBERANT_NIBBLE',
+  'BROTLI_DECODER_ERROR_FORMAT_RESERVED',
+  'BROTLI_DECODER_ERROR_FORMAT_EXUBERANT_META_NIBBLE',
+  'BROTLI_DECODER_ERROR_FORMAT_SIMPLE_HUFFMAN_ALPHABET',
+  'BROTLI_DECODER_ERROR_FORMAT_SIMPLE_HUFFMAN_SAME',
+  'BROTLI_DECODER_ERROR_FORMAT_CL_SPACE',
+  'BROTLI_DECODER_ERROR_FORMAT_HUFFMAN_SPACE',
+  'BROTLI_DECODER_ERROR_FORMAT_CONTEXT_MAP_REPEAT',
+  'BROTLI_DECODER_ERROR_FORMAT_BLOCK_LENGTH_1',
+  'BROTLI_DECODER_ERROR_FORMAT_BLOCK_LENGTH_2',
+  'BROTLI_DECODER_ERROR_FORMAT_TRANSFORM',
+  'BROTLI_DECODER_ERROR_FORMAT_DICTIONARY',
+  'BROTLI_DECODER_ERROR_FORMAT_WINDOW_BITS',
+  'BROTLI_DECODER_ERROR_FORMAT_PADDING_1',
+  'BROTLI_DECODER_ERROR_FORMAT_PADDING_2',
+  'BROTLI_DECODER_ERROR_FORMAT_DISTANCE',
+  'BROTLI_DECODER_ERROR_DICTIONARY_NOT_SET',
+  'BROTLI_DECODER_ERROR_INVALID_ARGUMENTS',
+  'BROTLI_DECODER_ERROR_ALLOC_CONTEXT_MODES',
+  'BROTLI_DECODER_ERROR_ALLOC_TREE_GROUPS',
+  'BROTLI_DECODER_ERROR_ALLOC_CONTEXT_MAP',
+  'BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_1',
+  'BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_2',
+  'BROTLI_DECODER_ERROR_ALLOC_BLOCK_TYPE_TREES',
+  'BROTLI_DECODER_ERROR_UNREACHABLE',
   'Z_NEED_DICT',
 ]);
 
