@@ -804,5 +804,84 @@ KJ_TEST("OutputGate retains latest exception for future observers") {
   KJ_EXPECT_THROW_MESSAGE("second failure", gate.onBroken().wait(ws));
 }
 
+KJ_TEST("OutputGate with many locks behind a held lock tears down in Worker::Actor's order") {
+  // Allocate hooks and gate on the heap and destroy them before the promises (matching
+  // Worker::Actor::Impl's member order) so ASan catches use-after-free during teardown.
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+
+  struct TestHooks final: public OutputGate::Hooks {};
+  auto hooks = kj::heap<TestHooks>();
+  auto gate = kj::heap<OutputGate>(*hooks);
+
+  // Deep enough to reliably overflow a default (~8MB) stack if teardown were recursive.
+  constexpr size_t DEPTH = 100'000;
+
+  auto held = kj::newPromiseAndFulfiller<void>();
+  auto heldBlocker = gate->lockWhile(kj::mv(held.promise), nullptr);
+
+  for (size_t i = 0; i < DEPTH; i++) {
+    gate->lockWhile(kj::Promise<void>(kj::READY_NOW), nullptr).wait(ws);
+  }
+
+  auto waiter = gate->wait(nullptr);
+  KJ_EXPECT(!waiter.poll(ws));
+
+  gate = nullptr;
+  hooks = nullptr;
+  KJ_EXPECT_THROW_MESSAGE("output lock was canceled before completion", waiter.wait(ws));
+  { auto drop = kj::mv(heldBlocker); }
+}
+
+KJ_TEST("OutputGate with many locks behind a held lock resolves a wait() once it is released") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+
+  OutputGate gate;
+
+  auto held = kj::newPromiseAndFulfiller<void>();
+  auto heldBlocker = gate.lockWhile(kj::mv(held.promise), nullptr);
+
+  constexpr size_t LOCK_COUNT = 100'000;
+  for (size_t i = 0; i < LOCK_COUNT; i++) {
+    gate.lockWhile(kj::Promise<void>(kj::READY_NOW), nullptr).wait(ws);
+  }
+
+  auto waiter = gate.wait(nullptr);
+  KJ_EXPECT(!waiter.poll(ws));
+
+  held.fulfiller->fulfill();
+  heldBlocker.wait(ws);
+  KJ_ASSERT(waiter.poll(ws));
+  waiter.wait(ws);
+  KJ_EXPECT(!gate.onBroken().poll(ws));
+}
+
+KJ_TEST("OutputGate locks that settle after the gate is destroyed don't touch it") {
+  // A forked storage promise (such as ActorCache's last flush) can outlive OutputGate and settle
+  // after teardown. Heap-allocate hooks and gate separately so ASan catches any access.
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+
+  struct TestHooks final: public OutputGate::Hooks {};
+  auto hooks = kj::heap<TestHooks>();
+  auto gate = kj::heap<OutputGate>(*hooks);
+
+  auto failing = kj::newPromiseAndFulfiller<void>();
+  auto failingLock = gate->lockWhile(kj::mv(failing.promise), nullptr);
+  auto succeeding = kj::newPromiseAndFulfiller<void>();
+  auto succeedingLock = gate->lockWhile(kj::mv(succeeding.promise), nullptr);
+  KJ_EXPECT(!failingLock.poll(ws));
+  KJ_EXPECT(!succeedingLock.poll(ws));
+
+  gate = nullptr;
+  hooks = nullptr;
+
+  failing.fulfiller->reject(KJ_EXCEPTION(FAILED, "storage failed"));
+  KJ_EXPECT_THROW_MESSAGE("storage failed", failingLock.wait(ws));
+  succeeding.fulfiller->fulfill();
+  succeedingLock.wait(ws);
+}
+
 }  // namespace
 }  // namespace workerd

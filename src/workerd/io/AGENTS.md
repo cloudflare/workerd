@@ -53,6 +53,7 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 - Two-phase locking: `Worker::AsyncLock` (fair queue) → `Worker::Lock` (V8 isolate lock)
 - `ActorCacheOps` methods return `kj::OneOf<Result, kj::Promise<Result>>` — sync when cached, async otherwise
 - `OutputGate::lockWhile(promise)` blocks outgoing responses until the promise resolves
+- `OutputGate::lockWhile()` and `wait()` promises can outlive the gate (`Worker::Actor` destroys the gate and its hooks before the storage layer holding `lockWhile()` promises, and callers own `wait()` promises): code running when either promise settles or is destroyed must check the gate's weak reference before touching the gate or its hooks
 - `InputGate::CriticalSection` must succeed or permanently breaks the gate
 - Timer callbacks serialize per input-gate scope; `IoContext::finishCriticalSection()` completes the section and merges its timer queue into the parent. Already-fired callbacks retain input-gate waiter order across adoption and can run before earlier parent deadlines that have not yet been armed.
 - `TimerQueue` (`timer-queue.{h,c++}`) owns deadline ordering and timer rearming and is nonmovable because its timer task captures its address. Section records retain their critical section only while they have timers. Clock reads and cancellation never allocate section records.
