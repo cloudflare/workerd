@@ -934,6 +934,45 @@ fn string_from_two_byte_matches_from_utf16_lossy() {
     });
 }
 
+/// One-byte strings convert to the same `String` as decoding each byte as a `char`, for ASCII and
+/// for a non-ASCII byte at each position, so the SIMD paths see it at each block edge.
+#[test]
+fn string_from_one_byte_matches_latin1_decoding() {
+    fn check(lock: &mut jsg::Lock, bytes: &[u8]) -> Result<(), jsg::Error> {
+        let expected: String = bytes.iter().map(|&b| char::from(b)).collect();
+        let s = JsString::new_from_one_byte(lock, bytes).unwrap();
+        assert!(s.is_one_byte());
+        let value: Local<Value> = s.into();
+        assert_eq!(
+            <String as FromJS>::from_js(lock, value)?,
+            expected,
+            "{bytes:x?}"
+        );
+        Ok(())
+    }
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, _ctx| {
+        for len in (0..=80).chain([127, 128, 129, 255, 256, 257, 65536]) {
+            let mut bytes = vec![b'a'; len];
+            check(lock, &bytes)?;
+            // Every position for short strings, and the ends and middle for the long one.
+            let positions: Vec<usize> = if len <= 257 {
+                (0..len).collect()
+            } else {
+                vec![0, len / 2, len - 1]
+            };
+            for pos in positions {
+                for byte in [0xe9, 0xff] {
+                    bytes[pos] = byte;
+                    check(lock, &bytes)?;
+                }
+                bytes[pos] = b'a';
+            }
+        }
+        Ok(())
+    });
+}
+
 /// A single surrogate or pair swept across every position of an otherwise clean two-byte string,
 /// so the SIMD paths see it at each block edge.
 #[test]

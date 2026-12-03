@@ -86,13 +86,12 @@ static v8::MaybeLocal<v8::String> newUtf8String(
 // a rust::String must be valid UTF-8. Throws a KJ exception if the allocation fails.
 //
 // The view's characters are in the V8 sandbox, where another thread can rewrite them while
-// rust::String measures them and then converts them into a buffer of the measured size. So they
-// are copied out first.
+// rust::String measures them and then converts them into a buffer of the measured size. So the
+// two-byte path copies them out first. rust::String::latin1 copies its own input.
 static ::rust::String toRustString(v8::Isolate* isolate, v8::Local<v8::String> str) {
   v8::String::ValueView view(isolate, str);
   if (view.is_one_byte()) {
-    auto latin1 = kj::heapArray(reinterpret_cast<const char*>(view.data8()), view.length());
-    return ::rust::String::latin1(latin1.begin(), latin1.size());
+    return ::rust::String::latin1(reinterpret_cast<const char*>(view.data8()), view.length());
   }
   auto utf16 = kj::heapArray(reinterpret_cast<const char16_t*>(view.data16()), view.length());
   return ::rust::String::lossy(utf16.begin(), utf16.size());

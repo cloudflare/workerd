@@ -148,6 +148,8 @@ class String final {
   static String lossy(const char16_t *) noexcept;
   static String lossy(const char16_t *, std::size_t) noexcept;
 
+  // Reads the input once, into a copy that it then measures and converts, so the input may be
+  // memory that another thread rewrites, such as a V8 string's characters in the V8 sandbox.
   static String latin1(const char *, std::size_t) noexcept;
 
   String &operator=(const String &) & noexcept;
