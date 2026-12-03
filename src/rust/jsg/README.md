@@ -1287,6 +1287,38 @@ traps) can throw, as can a cycle or a `BigInt`. Both return a pending error then
 `JSON.stringify()` returns `undefined` for (such as `undefined`, a function or a symbol), gives
 the string `"undefined"`, as in C++ JSG.
 
+## Compiling JavaScript and WebAssembly
+
+`v8::Script::compile(lock, source, resource_name)` compiles a classic script bound to the current
+context, as C++ JSG's `NonModuleScript::compile()` does, and `run` runs it and returns its
+completion value. `v8::Function::compile(lock, source, resource_name, params)` compiles `source`
+as the body of a function with parameters named `params` (`v8::ScriptCompiler::CompileFunction()`);
+`set_name` sets its `name`. `v8::WasmModuleObject::compile(lock, bytes, options)` compiles a
+WebAssembly binary into a `WebAssembly.Module`. Its `WasmCompileOptions` are V8's
+`CompileOptions`: the builtins the module imports at compile time (`WasmBuiltins::JS_STRING`), the
+module that imported string constants come from, and a source URL for stack traces. C++ JSG's
+`compileWasmModule()` sets them from the `wasm_esm_integration_builtins` and
+`wasm_source_url_support` compatibility flags, so a caller that loads a Worker's modules must set
+them as it does; `WasmCompileOptions::default()` sets none, as C++ `UnsafeEval::newWasmModule()`
+does. None of them uses a code cache.
+
+```rust
+let source = v8::String::new_from_utf8(lock, b"1 + 1").unwrap();
+let name = v8::String::new_from_utf8(lock, b"two.js").unwrap();
+let result = v8::Script::compile(lock, source, name)?.run(lock)?;
+```
+
+Code that does not compile leaves a `SyntaxError` (a `CompileError` for WebAssembly) pending, and
+what a script throws stays pending; both return a pending error (see
+[Errors from JavaScript](#errors-from-javascript)). While an exception or a termination is
+already pending, they compile and run nothing and return a pending error.
+
+These compile whatever the isolate's eval setting: unlike `eval()`, `new Function()` and
+`WebAssembly.compile()` called from JavaScript, they don't check it. `Lock::is_eval_allowed()`
+and `Lock::set_allow_eval()` read and change that setting, as C++ `jsg::Lock::isEvalAllowed()`
+and `setAllowEval()` do. `Value::is_async_function()` tells an async function apart, and
+`Lock::is_starting_from_snapshot()` is true in an isolate started from a startup snapshot.
+
 ## Type Conversions
 
 The module docs of `wrappable.rs` list every Rust type that converts to or from JavaScript, and
