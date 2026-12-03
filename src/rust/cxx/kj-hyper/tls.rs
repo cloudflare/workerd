@@ -7,7 +7,8 @@
 //! in `trusted_certificates`: the platform store verifies servers only. Cipher suites are
 //! rustls' defaults; there is no cipher list.
 //!
-//! The cryptography is ring's, except for the ECDSA signatures ring cannot verify and kj's
+//! Outbound TLS also offers `X25519MLKEM768`, combining ring's X25519 with `BoringSSL`'s ML-KEM.
+//! The remaining cryptography is ring's, except for the ECDSA signatures ring cannot verify and kj's
 //! `BoringSSL` can (a P-521 key, or SHA-512 with a P-256 or P-384 key): `BoringSSL` verifies
 //! those here too, in certificate chains and in handshakes alike.
 
@@ -259,7 +260,10 @@ fn provider() -> Arc<CryptoProvider> {
 ///
 /// Options rustls cannot represent (module docs), or malformed PEM.
 pub fn client_config(options: &TlsOptions) -> Result<Arc<rustls::ClientConfig>> {
-    let provider = provider();
+    let mut provider = provider();
+    Arc::make_mut(&mut provider)
+        .kx_groups
+        .insert(0, &hybrid::X25519MLKEM768);
     let trusted = certificates(&options.trusted_certificates)?;
     // `trust_browser_cas` verifies with the platform, as OpenSSL uses the system's store: the
     // platform's own verifier on macOS and Windows, webpki over the system's roots elsewhere.
@@ -523,3 +527,6 @@ pub fn has_client_certificate<IO>(stream: &server::TlsStream<IO>) -> bool {
 #[cfg(test)]
 #[path = "tls-test.rs"]
 mod tests;
+
+#[path = "tls-hybrid.rs"]
+mod hybrid;

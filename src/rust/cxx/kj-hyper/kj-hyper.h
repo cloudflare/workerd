@@ -10,6 +10,7 @@
 
 #include <workerd/rust/kj/ffi.h>
 
+#include <openssl/mlkem.h>
 #include <rust/cxx.h>
 
 #include <kj/async-io.h>
@@ -41,6 +42,23 @@ bool ecdsa_verify(Ecdsa algorithm,
     ::rust::Slice<const uint8_t> publicKey,
     ::rust::Slice<const uint8_t> message,
     ::rust::Slice<const uint8_t> signature);
+
+class MlKem768Key {
+ public:
+  explicit MlKem768Key(::rust::Slice<uint8_t> publicKey);
+  KJ_DISALLOW_COPY_AND_MOVE(MlKem768Key);
+  ~MlKem768Key() noexcept;
+
+  bool decapsulate(::rust::Slice<const uint8_t> ciphertext, ::rust::Slice<uint8_t> secret) const;
+
+ private:
+  MLKEM768_private_key key;
+};
+
+kj::Own<MlKem768Key> mlkem768_generate(::rust::Slice<uint8_t> publicKey);
+bool mlkem768_encapsulate(::rust::Slice<const uint8_t> publicKey,
+    ::rust::Slice<uint8_t> ciphertext,
+    ::rust::Slice<uint8_t> secret);
 
 inline bool parse_method(::rust::Slice<const uint8_t> name, kj::HttpMethod::Known& method) {
   auto text = kj::str(kj::arrayPtr(name.data(), name.size()).asChars());

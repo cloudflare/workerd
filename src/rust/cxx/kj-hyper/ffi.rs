@@ -22,6 +22,7 @@ pub use bridge::HttpHeaderTable;
 pub use bridge::HttpHeaders;
 pub use bridge::HttpMethod;
 pub use bridge::HttpServiceResponse;
+pub use bridge::MlKem768Key;
 pub use bridge::TlsStarterCallback;
 pub use bridge::WebSocket;
 pub use bridge::WebSocketCompression;
@@ -30,6 +31,9 @@ pub use bridge::WsCompression;
 pub use bridge::WsOffer;
 pub use bridge::ecdsa_verify;
 pub use bridge::for_each_header;
+#[cfg(test)]
+pub use bridge::mlkem768_encapsulate;
+pub use bridge::mlkem768_generate;
 pub use bridge::new_body_stream;
 pub use bridge::new_connect_response;
 pub use bridge::new_rust_io_stream;
@@ -53,6 +57,12 @@ use crate::io::RustIo;
 use crate::server::ConnectResponder;
 use crate::server::ServerResponse;
 use crate::starttls::TlsStarter;
+
+// Safety: The BoringSSL key is owned, immutable after construction, and decapsulation
+// only reads it. Neither decapsulation nor destruction depends on thread-local state.
+unsafe impl Send for bridge::MlKem768Key {}
+// Safety: Concurrent calls read the same immutable key and write caller-owned buffers.
+unsafe impl Sync for bridge::MlKem768Key {}
 
 #[expect(
     clippy::absolute_paths,
@@ -151,6 +161,20 @@ mod bridge {
             public_key: &[u8],
             message: &[u8],
             signature: &[u8],
+        ) -> bool;
+
+        type MlKem768Key;
+        fn mlkem768_generate(public_key: &mut [u8]) -> KjOwn<MlKem768Key>;
+        fn decapsulate(self: &MlKem768Key, ciphertext: &[u8], secret: &mut [u8]) -> bool;
+        #[expect(
+            clippy::allow_attributes,
+            reason = "dead code only outside test builds"
+        )]
+        #[allow(dead_code, reason = "only the TLS test server encapsulates")]
+        fn mlkem768_encapsulate(
+            public_key: &[u8],
+            ciphertext: &mut [u8],
+            secret: &mut [u8],
         ) -> bool;
 
         // --- Rust objects behind kj interfaces.
