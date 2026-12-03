@@ -85,12 +85,11 @@ export default {
   'supported-usertiming-types.any.js': {
     before: clearEntries,
     comment:
-      'supportedEntryTypes lists measure before mark instead of in alphabetical order. The observable tests are disabled because PerformanceObserver.observe() is a no-op, so they hang',
+      'The observable tests are disabled because PerformanceObserver.observe() is a no-op, so they hang',
     disabledTests: [
       "'mark' entries should be observable.",
       "'measure' entries should be observable.",
     ],
-    expectedFailures: ["supportedEntryTypes contains 'mark' and 'measure'."],
   },
   'user_timing_exists.any.js': { before: clearEntries },
 } satisfies TestRunnerConfig;

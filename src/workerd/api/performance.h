@@ -412,10 +412,11 @@ class PerformanceObserver: public jsg::Object {
   jsg::JsRef<jsg::JsValue> callback;
 
   static constexpr kj::FixedArray<kj::StringPtr, 2> supportedEntryTypes = []() consteval {
-    // We have mark and measure as supported because we implement relevant methods.
+    // We support mark and measure because we implement their methods. The spec requires the
+    // list to be in alphabetical order.
     kj::FixedArray<kj::StringPtr, 2> out;
-    out[0] = "measure"_kj;
-    out[1] = "mark"_kj;
+    out[0] = "mark"_kj;
+    out[1] = "measure"_kj;
     return kj::mv(out);
   }();
 };

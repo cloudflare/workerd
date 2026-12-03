@@ -210,11 +210,8 @@ export default {
   },
   'supportedEntryTypes.any.js': {
     comment:
-      'Test expect non-empty array that is cached. Our implementation does not cache it yet.',
-    disabledTests: [
-      'supportedEntryTypes exists and returns entries in alphabetical order',
-      'supportedEntryTypes caches result',
-    ],
+      'supportedEntryTypes returns a new array on every read instead of a cached one',
+    disabledTests: ['supportedEntryTypes caches result'],
   },
   'webtiming-resolution.any.js': {
     comment: 'We intentionally fail on these',
