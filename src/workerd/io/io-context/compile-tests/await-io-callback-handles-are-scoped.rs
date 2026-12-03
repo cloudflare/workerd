@@ -7,7 +7,7 @@
 // handles it creates cannot outlive it.
 use std::cell::RefCell;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::v8;
 
 thread_local! {
@@ -16,7 +16,7 @@ thread_local! {
 
 pub fn captured<'s>(
     lock: &mut jsg::Lock<'s>,
-    context: &IoContext<'s>,
+    context: &IoContextRef<'s>,
 ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
     let object: v8::Local<'s, v8::Value> = lock.new_object().into();
     context.await_io(lock, async {}, move |_lock, ()| Ok(object)) //~ ERROR cannot be sent between threads safely
@@ -24,7 +24,7 @@ pub fn captured<'s>(
 
 pub fn stashed<'s>(
     lock: &mut jsg::Lock<'s>,
-    context: &IoContext<'s>,
+    context: &IoContextRef<'s>,
 ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
     context.await_io(lock, async {}, |lock, ()| {
         let object = lock.new_object();

@@ -12,8 +12,8 @@ use super::*;
 fn outside_a_request_there_is_no_io_context() {
     let harness = Harness::new();
     harness.run_in_context(|lock, _ctx| {
-        assert!(IoContext::try_current(lock).is_none());
-        let Err(err) = IoContext::current(lock) else {
+        assert!(IoContextRef::try_current(lock).is_none());
+        let Err(err) = IoContextRef::current(lock) else {
             panic!("there should be no IoContext outside a request");
         };
         assert_eq!(err.name, jsg::ExceptionType::Error);
@@ -33,7 +33,7 @@ fn registering_reactions_requires_the_io_context_to_be_current() {
     )]
     fn reaction<'a>(
         lock: &mut jsg::Lock<'a>,
-        _context: &IoContext<'a>,
+        _context: &IoContextRef<'a>,
         _data: &(),
         _value: v8::Local<'a, v8::Value>,
     ) -> jsg::Result<v8::Local<'a, v8::Value>> {
@@ -43,7 +43,7 @@ fn registering_reactions_requires_the_io_context_to_be_current() {
     let harness = Harness::new();
     harness.run_in_context(|lock, _ctx| {
         // No request is in progress, so no IoContext is current.
-        let context = IoContext {
+        let context = IoContextRef {
             id: 1,
             _lock: PhantomData,
         };

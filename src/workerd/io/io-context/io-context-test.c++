@@ -828,7 +828,7 @@ KJ_TEST("run_in_wait_until() drops its function unrun when the request is destro
   KJ_EXPECT(run_observation() == AwaitObservation::Dropped);
 }
 
-// Starts a run with io_context::incoming_request_run(), which starts it as it is called, and
+// Starts a run with io_context::IncomingRequest::run(), which starts it as it is called, and
 // returns the promise that it completes.
 kj::Promise<void> runInContext(IoContext::IncomingRequest& request, RunEnding ending) {
   return wait_started_run(start_run_in_context(request, ending));

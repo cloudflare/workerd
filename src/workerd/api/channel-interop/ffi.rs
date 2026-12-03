@@ -12,7 +12,7 @@
 
 use std::marker::PhantomData;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::v8;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
@@ -260,7 +260,7 @@ impl<'s, C: Channel> ScopedChannel<'s, C> {
     /// [`require_allows_transfer`](Self::require_allows_transfer) returned, or one that C++ made
     /// for this request, such as a channel to a Worker Loader's dynamic Worker.
     #[must_use]
-    pub const fn new(_io_context: &IoContext<'s>, channel: C) -> Self {
+    pub const fn new(_io_context: &IoContextRef<'s>, channel: C) -> Self {
         Self {
             channel,
             _lock: PhantomData,
@@ -336,7 +336,7 @@ impl Fetcher {
     pub fn subrequest_channel<'s>(
         &self,
         lock: &mut jsg::Lock<'s>,
-        io_context: &IoContext<'s>,
+        io_context: &IoContextRef<'s>,
     ) -> jsg::Result<ScopedChannel<'s, SubrequestChannel>> {
         let mut slot = KjMaybe::None;
         // SAFETY: `call_cpp` calls the shim with the lock's isolate.
@@ -359,7 +359,7 @@ impl Fetcher {
     /// Fails with an internal error unless `io_context` is the current `IoContext`.
     pub fn from_channel<'s>(
         lock: &mut jsg::Lock<'s>,
-        io_context: &IoContext<'s>,
+        io_context: &IoContextRef<'s>,
         channel: ScopedChannel<'s, SubrequestChannel>,
     ) -> jsg::Result<jsg_cpp::Ref<Self>> {
         let id = io_context.as_ffi();
@@ -431,7 +431,7 @@ impl DurableObjectClass {
     pub fn channel<'s>(
         &self,
         lock: &mut jsg::Lock<'s>,
-        io_context: &IoContext<'s>,
+        io_context: &IoContextRef<'s>,
     ) -> jsg::Result<ScopedChannel<'s, ActorClassChannel>> {
         let mut slot = KjMaybe::None;
         // SAFETY: `call_cpp` calls the shim with the lock's isolate.
@@ -455,7 +455,7 @@ impl DurableObjectClass {
     /// Fails with an internal error unless `io_context` is the current `IoContext`.
     pub fn from_channel<'s>(
         lock: &mut jsg::Lock<'s>,
-        io_context: &IoContext<'s>,
+        io_context: &IoContextRef<'s>,
         channel: ScopedChannel<'s, ActorClassChannel>,
     ) -> jsg::Result<jsg_cpp::Ref<Self>> {
         let id = io_context.as_ffi();

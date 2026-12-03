@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use channel_interop::Fetcher;
 use channel_interop::ScopedChannel;
 use channel_interop::SubrequestChannel;
-use io_context::IoContext;
+use io_context::IoContextRef;
 
 thread_local! {
     static KEPT: RefCell<Option<SubrequestChannel>> = const { RefCell::new(None) };
@@ -17,7 +17,7 @@ thread_local! {
 
 pub fn keep<'s>(
     lock: &mut jsg::Lock<'s>,
-    io_context: &IoContext<'s>,
+    io_context: &IoContextRef<'s>,
     fetcher: &Fetcher,
 ) -> jsg::Result<()> {
     let channel = fetcher
@@ -29,7 +29,7 @@ pub fn keep<'s>(
 
 pub fn rewrap<'s>(
     lock: &mut jsg::Lock<'s>,
-    io_context: &IoContext<'s>,
+    io_context: &IoContextRef<'s>,
 ) -> jsg::Result<Option<jsg_cpp::Ref<Fetcher>>> {
     KEPT.take()
         .map(|channel| {

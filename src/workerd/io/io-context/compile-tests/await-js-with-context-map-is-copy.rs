@@ -6,12 +6,12 @@
 // thread that locks the isolate, so it captures nothing that is not `Copy` and `Send`.
 use std::cell::Cell;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::v8;
 
 pub fn captures(
     lock: &mut jsg::Lock<'_>,
-    context: &IoContext<'_>,
+    context: &IoContextRef<'_>,
     promise: v8::Local<'_, v8::Promise>,
 ) {
     let name = String::from("captured");
@@ -23,7 +23,7 @@ pub fn captures(
 
 pub fn captures_not_send(
     lock: &mut jsg::Lock<'_>,
-    context: &IoContext<'_>,
+    context: &IoContextRef<'_>,
     promise: v8::Local<'_, v8::Promise>,
     counter: &'static Cell<u32>,
 ) {

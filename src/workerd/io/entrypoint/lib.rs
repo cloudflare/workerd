@@ -53,7 +53,7 @@ impl Invocation {
     /// # Errors
     /// Fails with the exception the tracer throws.
     pub fn set_custom_event_info(&mut self) -> Result<(), KjException> {
-        io_context::incoming_request_set_custom_event_info(ffi::request(self.invocation.pin_mut()))
+        ffi::request(self.invocation.pin_mut()).set_custom_event_info()
     }
 
     /// Tells the request's tracer, if it has one, that the event is a scheduled event for
@@ -66,11 +66,7 @@ impl Invocation {
         scheduled_time: KjDate,
         cron: &[u8],
     ) -> Result<(), KjException> {
-        io_context::incoming_request_set_scheduled_event_info(
-            ffi::request(self.invocation.pin_mut()),
-            scheduled_time,
-            cron,
-        )
+        ffi::request(self.invocation.pin_mut()).set_scheduled_event_info(scheduled_time, cron)
     }
 
     /// Delivers the event: `IoContext::IncomingRequest::delivered()`. `event_type`, such as
@@ -84,11 +80,7 @@ impl Invocation {
         event_type: &str,
         location: &'static io_context::DeliveredLocation,
     ) -> Result<Delivered, KjException> {
-        io_context::incoming_request_delivered(
-            ffi::request(self.invocation.pin_mut()),
-            event_type,
-            location,
-        )?;
+        ffi::request(self.invocation.pin_mut()).delivered(event_type, location)?;
         Ok(Delivered(self.invocation))
     }
 }
@@ -114,7 +106,7 @@ pub struct TestHandler<'s> {
 
 impl Delivered {
     /// Runs `f` on the test event's [`TestHandler`] in a waitUntil task of the request, with
-    /// [`io_context::incoming_request_run_in_wait_until`], then waits for the future that `f`
+    /// [`io_context::IncomingRequest::run_in_wait_until`], then waits for the future that `f`
     /// returns. The handler and its `test()` function are found first, in the task, by the C++
     /// function `entrypoint::getTestHandles()`, as the run's C++ prelude, before Rust holds the
     /// lock: the task fails with what finding them throws, as when a class entrypoint's
@@ -132,32 +124,28 @@ impl Delivered {
         F: Future<Output = Result<(), KjException>> + 'static,
     {
         let lookup = bridge::invocation_take_test_handler_lookup(self.0.pin_mut());
-        io_context::incoming_request_run_in_wait_until(
-            ffi::request(self.0.pin_mut()),
-            lookup,
-            move |lock, handles| {
-                let &[test, handler, env, ctx] = handles else {
-                    unreachable!("the test handler lookup returns test(), the handler, env and ctx")
-                };
-                let Ok(test) = v8::Local::<v8::Function>::try_from(test) else {
-                    unreachable!("getTestHandler() returns a function")
-                };
-                f(
-                    lock,
-                    TestHandler {
-                        test,
-                        handler,
-                        env,
-                        ctx,
-                    },
-                )
-            },
-        )?;
+        ffi::request(self.0.pin_mut()).run_in_wait_until(lookup, move |lock, handles| {
+            let &[test, handler, env, ctx] = handles else {
+                unreachable!("the test handler lookup returns test(), the handler, env and ctx")
+            };
+            let Ok(test) = v8::Local::<v8::Function>::try_from(test) else {
+                unreachable!("getTestHandler() returns a function")
+            };
+            f(
+                lock,
+                TestHandler {
+                    test,
+                    handler,
+                    env,
+                    ctx,
+                },
+            )
+        })?;
         Ok(Running(self.0))
     }
 
     /// Starts the bench event's handler with `params`, an encoded `BenchParams` message, in
-    /// `IoContext::run()`, with [`io_context::incoming_request_run`], and returns the future that
+    /// `IoContext::run()`, with [`io_context::IncomingRequest::run`], and returns the future that
     /// runs `f` on the promise for its group, waits for the future that `f` returns, and drains
     /// the request. The handler is found and started first, in the run, by the C++ function
     /// `entrypoint::startBench()`, as the run's C++ prelude, before Rust holds the lock:
@@ -184,23 +172,19 @@ impl Delivered {
         F: Future<Output = Result<(), KjException>> + 'static,
     {
         let start = bridge::invocation_take_bench_start(self.0.pin_mut(), params);
-        let run = io_context::incoming_request_run(
-            ffi::request(self.0.pin_mut()),
-            start,
-            move |lock, handles| {
-                let &[group] = handles else {
-                    return Err(jsg::Error::new_internal_error(format!(
-                        "the bench start returned {} handles, not the group's promise",
-                        handles.len()
-                    ))
-                    .into());
-                };
-                let group = v8::Local::<v8::Promise>::try_from(group).map_err(|_| {
-                    jsg::Error::new_internal_error("Worker::Api::runBench() returned no promise")
-                })?;
-                f(lock, group)
-            },
-        );
+        let run = ffi::request(self.0.pin_mut()).run(start, move |lock, handles| {
+            let &[group] = handles else {
+                return Err(jsg::Error::new_internal_error(format!(
+                    "the bench start returned {} handles, not the group's promise",
+                    handles.len()
+                ))
+                .into());
+            };
+            let group = v8::Local::<v8::Promise>::try_from(group).map_err(|_| {
+                jsg::Error::new_internal_error("Worker::Api::runBench() returned no promise")
+            })?;
+            f(lock, group)
+        });
         DrainAfterRun {
             run: Some(run.map(|run| -> RunFuture { Box::pin(run) })),
             drain: DrainOnDrop(Some(self.0)),
@@ -239,7 +223,7 @@ impl DrainOnDrop {
             return Ok(());
         };
         let request = bridge::invocation_take_request(invocation.pin_mut());
-        io_context::incoming_request_drain(
+        io_context::IncomingRequest::drain(
             request,
             bridge::invocation_wait_until_tasks(invocation.pin_mut()),
         )
@@ -304,7 +288,7 @@ impl Running {
     pub fn finish_scheduled(
         mut self,
     ) -> impl Future<Output = Result<worker::ScheduledResult, KjException>> + 'static {
-        let finished = io_context::incoming_request_finish_scheduled(
+        let finished = io_context::IncomingRequest::finish_scheduled(
             bridge::invocation_take_request(self.0.pin_mut()),
         );
         async move { Ok(finished.await?.into()) }

@@ -51,8 +51,8 @@ wd_cc_library(
     ],
 )
 
-# The IoContext that an `io_context::IoContext` stands for, by its id. A library of its own so that
-# the per-type and per-method shims of API crates, which take that id, need not depend on :ffi.
+# The IoContext that an `io_context::IoContextRef` stands for, by its id. A library of its own so
+# that the per-type and per-method shims of API crates, which take that id, need not depend on :ffi.
 wd_cc_library(
     name = "current-with-id",
     srcs = ["current-with-id.c++"],

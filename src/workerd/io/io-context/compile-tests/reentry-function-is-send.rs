@@ -7,10 +7,10 @@
 // is not `Send`, such as an `std::rc::Rc`.
 use std::rc::Rc;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use io_context::ReentryCallback;
 
-pub fn function(context: &IoContext<'_>, shared: Rc<u32>) -> jsg::Result<ReentryCallback<u32>> {
+pub fn function(context: &IoContextRef<'_>, shared: Rc<u32>) -> jsg::Result<ReentryCallback<u32>> {
     context.make_reentry_callback_weak(move |_lock, _context| {
         //~^ ERROR cannot be sent between threads safely
         let value = *shared;
@@ -18,7 +18,7 @@ pub fn function(context: &IoContext<'_>, shared: Rc<u32>) -> jsg::Result<Reentry
     })
 }
 
-pub fn future(context: &IoContext<'_>) -> jsg::Result<ReentryCallback<u32>> {
+pub fn future(context: &IoContextRef<'_>) -> jsg::Result<ReentryCallback<u32>> {
     context.make_reentry_callback_weak(|_lock, _context| {
         //~^ ERROR cannot be sent between threads safely
         let shared = Rc::new(1_u32);
@@ -26,7 +26,7 @@ pub fn future(context: &IoContext<'_>) -> jsg::Result<ReentryCallback<u32>> {
     })
 }
 
-pub fn output(context: &IoContext<'_>) -> jsg::Result<ReentryCallback<Rc<u32>>> {
+pub fn output(context: &IoContextRef<'_>) -> jsg::Result<ReentryCallback<Rc<u32>>> {
     context.make_reentry_callback_weak(|_lock, _context| Ok(async { Ok(Rc::new(1_u32)) }))
     //~^ ERROR cannot be sent between threads safely
 }

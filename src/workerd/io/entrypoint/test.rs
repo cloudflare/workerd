@@ -12,7 +12,7 @@
 use std::future::Future;
 
 use cxx::KjException;
-use io_context::IoContext;
+use io_context::IoContextRef;
 use outcome_capnp::EventOutcome;
 
 use crate::Invocation;
@@ -40,7 +40,7 @@ pub fn start(
             handler.env,
             handler.ctx,
         )?;
-        Ok(IoContext::current(lock)?.await_js(lock, promise, |_lock, _value| Ok(()))?)
+        Ok(IoContextRef::current(lock)?.await_js(lock, promise, |_lock, _value| Ok(()))?)
     })?;
     // The span covers the whole wait, from finishScheduled() until the request's waitUntil tasks
     // are done, so it is open across the await, on a track of its own. It ends when the wait does,

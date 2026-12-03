@@ -13,11 +13,11 @@ use channel_interop::DurableObjectClass;
 use channel_interop::Fetcher;
 use channel_interop::ScopedChannel;
 use channel_interop::SubrequestChannel;
-use io_context::IoContext;
+use io_context::IoContextRef;
 
 pub fn fetcher<'s>(
     lock: &mut jsg::Lock<'s>,
-    io_context: &IoContext<'s>,
+    io_context: &IoContextRef<'s>,
     fetcher: &Fetcher,
     stash: &Rc<RefCell<Option<ScopedChannel<'static, SubrequestChannel>>>>,
 ) -> jsg::Result<()> {
@@ -28,7 +28,7 @@ pub fn fetcher<'s>(
 
 pub fn class<'s>(
     lock: &mut jsg::Lock<'s>,
-    io_context: &IoContext<'s>,
+    io_context: &IoContextRef<'s>,
     class: &DurableObjectClass,
     stash: &Rc<RefCell<Option<ScopedChannel<'static, ActorClassChannel>>>>,
 ) -> jsg::Result<()> {

@@ -15,7 +15,7 @@ use std::future::Future;
 use std::rc::Rc;
 
 use cxx::KjException;
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::v8;
 
 use crate::Invocation;
@@ -40,7 +40,7 @@ pub fn start(
     // Unlike the test event, the event awaits the handler directly rather than through
     // finishScheduled(), since the report needs the handler's result.
     let ran = delivered.run_bench(params, move |lock, promise| {
-        let encoded = IoContext::current(lock)?.await_js(lock, promise, |lock, value| {
+        let encoded = IoContextRef::current(lock)?.await_js(lock, promise, |lock, value| {
             let buffer = v8::Local::<v8::ArrayBuffer>::try_from(value).map_err(|_| {
                 jsg::Error::new_internal_error("the bench runner resolved with no ArrayBuffer")
             })?;

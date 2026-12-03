@@ -7,7 +7,7 @@
 //! returned with the group, encoded as a `BenchReport.Group` message in an `ArrayBuffer`.
 //!
 //! The runner is a state machine in the controller, which promise reactions and the yields
-//! between batches advance. Its reactions are registered with [`IoContext::then_or_catch`], with
+//! between batches advance. Its reactions are registered with [`IoContextRef::then_or_catch`], with
 //! a [`jsg::Rc`] of the controller as their data, so that a reaction that runs in another request
 //! fails, as the continuations that C++ `IoContext::addFunctor()` wraps do. Each step that can run
 //! JavaScript runs in a [`jsg::Lock::try_catch`]: what a case throws, or a promise of it
@@ -28,7 +28,7 @@ use bench_core::QUICK_MIN_TIME_NS;
 use bench_core::QUICK_SAMPLES;
 use bench_core::Timing;
 use bench_core::clock;
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::FromJS;
 use jsg::ToJS;
 use jsg::v8;
@@ -116,7 +116,7 @@ trait Reaction:
     + 'static
     + for<'a> Fn(
         &mut jsg::Lock<'a>,
-        &IoContext<'a>,
+        &IoContextRef<'a>,
         &jsg::Rc<BenchController>,
         v8::Local<'a, v8::Value>,
     ) -> jsg::Result<v8::Local<'a, v8::Value>>
@@ -128,7 +128,7 @@ impl<F> Reaction for F where
         + 'static
         + for<'a> Fn(
             &mut jsg::Lock<'a>,
-            &IoContext<'a>,
+            &IoContextRef<'a>,
             &jsg::Rc<BenchController>,
             v8::Local<'a, v8::Value>,
         ) -> jsg::Result<v8::Local<'a, v8::Value>>
@@ -197,7 +197,7 @@ fn react_to<'s>(
     on_rejected: impl Reaction,
 ) -> jsg::Result<()> {
     let data = this.clone(lock);
-    IoContext::current(lock)?.then_or_catch(lock, promise, data, on_fulfilled, on_rejected)?;
+    IoContextRef::current(lock)?.then_or_catch(lock, promise, data, on_fulfilled, on_rejected)?;
     Ok(())
 }
 
@@ -245,7 +245,7 @@ fn case_step<'a>(
 
 fn on_handler_fulfilled<'a>(
     lock: &mut jsg::Lock<'a>,
-    _context: &IoContext<'a>,
+    _context: &IoContextRef<'a>,
     this: &jsg::Rc<BenchController>,
     _value: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<v8::Local<'a, v8::Value>> {
@@ -255,7 +255,7 @@ fn on_handler_fulfilled<'a>(
 /// The handler threw, or its promise rejected: the group fails with the exception.
 fn on_handler_rejected<'a>(
     lock: &mut jsg::Lock<'a>,
-    _context: &IoContext<'a>,
+    _context: &IoContextRef<'a>,
     this: &jsg::Rc<BenchController>,
     exception: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<v8::Local<'a, v8::Value>> {
@@ -274,7 +274,7 @@ fn on_handler_rejected<'a>(
 
 fn on_setup_fulfilled<'a>(
     lock: &mut jsg::Lock<'a>,
-    _context: &IoContext<'a>,
+    _context: &IoContextRef<'a>,
     this: &jsg::Rc<BenchController>,
     state: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<v8::Local<'a, v8::Value>> {
@@ -285,7 +285,7 @@ fn on_setup_fulfilled<'a>(
 
 fn on_call_fulfilled<'a>(
     lock: &mut jsg::Lock<'a>,
-    _context: &IoContext<'a>,
+    _context: &IoContextRef<'a>,
     this: &jsg::Rc<BenchController>,
     _value: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<v8::Local<'a, v8::Value>> {
@@ -296,7 +296,7 @@ fn on_call_fulfilled<'a>(
 
 fn on_batch_timed<'a>(
     lock: &mut jsg::Lock<'a>,
-    _context: &IoContext<'a>,
+    _context: &IoContextRef<'a>,
     this: &jsg::Rc<BenchController>,
     _value: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<v8::Local<'a, v8::Value>> {
@@ -307,7 +307,7 @@ fn on_batch_timed<'a>(
 
 fn on_teardown_fulfilled<'a>(
     lock: &mut jsg::Lock<'a>,
-    _context: &IoContext<'a>,
+    _context: &IoContextRef<'a>,
     this: &jsg::Rc<BenchController>,
     _value: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<v8::Local<'a, v8::Value>> {
@@ -319,7 +319,7 @@ fn on_teardown_fulfilled<'a>(
 /// A promise of the case in progress rejected: the case fails with the exception.
 fn on_case_rejected<'a>(
     lock: &mut jsg::Lock<'a>,
-    _context: &IoContext<'a>,
+    _context: &IoContextRef<'a>,
     this: &jsg::Rc<BenchController>,
     exception: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<v8::Local<'a, v8::Value>> {
@@ -522,7 +522,7 @@ fn next_case(lock: &mut jsg::Lock<'_>, this: &jsg::Rc<BenchController>) -> jsg::
 /// Yields to the event loop, so that pending I/O and timers make progress outside the timed
 /// region, then runs the next batch.
 fn step(lock: &mut jsg::Lock<'_>, this: &jsg::Rc<BenchController>) -> jsg::Result<()> {
-    let context = IoContext::current(lock)?;
+    let context = IoContextRef::current(lock)?;
     let this = this.clone(lock);
     context.await_io_and_run(YieldOnce(false), move |lock, ()| {
         drive(lock, &this, |lock| {

@@ -4,13 +4,13 @@
 
 // The future given to `await_io_and_run`, and the callback that runs after it, run after the
 // caller has returned, so neither can borrow from it.
-use io_context::IoContext;
+use io_context::IoContextRef;
 
-pub fn future(context: &IoContext<'_>, data: &[u8]) {
+pub fn future(context: &IoContextRef<'_>, data: &[u8]) {
     let _ = context.await_io_and_run(async { data.len() }, |_lock, _len| Ok(())); //~ ERROR E0521
 }
 
-pub fn callback(context: &IoContext<'_>, data: &[u8]) {
+pub fn callback(context: &IoContextRef<'_>, data: &[u8]) {
     let _ = context.await_io_and_run(async {}, |_lock, ()| {
         //~^ ERROR E0521
         let _ = data.len();

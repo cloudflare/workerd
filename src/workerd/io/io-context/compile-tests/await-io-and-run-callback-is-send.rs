@@ -7,9 +7,9 @@
 // `std::rc::Rc`.
 use std::rc::Rc;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 
-pub fn t(context: &IoContext<'_>, shared: Rc<u32>) {
+pub fn t(context: &IoContextRef<'_>, shared: Rc<u32>) {
     let callback = move |_lock: &mut jsg::Lock<'_>, ()| {
         let _ = *shared;
         Ok(())

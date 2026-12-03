@@ -13,7 +13,7 @@ mod trace;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::MemberRegistry;
 use jsg::Resource;
 use jsg::feature_flags::compatibility_flags;
@@ -70,7 +70,7 @@ impl MemoryCache {
         if key.len() > MAX_KEY_SIZE {
             return Err(jsg::Error::new_range_error("Key too large."));
         }
-        let mut span = trace::start_delete(&IoContext::current(lock)?, &key)?;
+        let mut span = trace::start_delete(&IoContextRef::current(lock)?, &key)?;
         self.binding.0.delete(&key);
         span.set_tag(c"delete_completed", true);
         Ok(())
@@ -109,7 +109,7 @@ impl MemoryCache {
             let err = jsg::Error::new_range_error("Key too large.");
             return v8::Promise::rejected_with_error(lock, &err);
         }
-        let io_context = IoContext::current(lock)?;
+        let io_context = IoContextRef::current(lock)?;
         let mut spans = ReadSpans::start(&io_context)?;
         let now = now_ms(&io_context)?;
 
@@ -150,7 +150,7 @@ fn read_cached<'s>(
 /// produces with its fallback.
 fn read_with_fallback<'s>(
     lock: &mut jsg::Lock<'s>,
-    io_context: &IoContext<'s>,
+    io_context: &IoContextRef<'s>,
     mut decision: ReadDecision,
     fallback: v8::Local<'s, v8::Function>,
     key: Vec<u8>,
@@ -214,7 +214,7 @@ impl Drop for CacheBinding {
         // As memory-cache.c++'s cacheNow(): the request's clock if a request is current, and the
         // system clock otherwise. The clock tells which entries have expired if releasing the
         // binding shrinks the cache.
-        let now = IoContext::now_in_current_request().unwrap_or_else(SystemTime::now);
+        let now = IoContextRef::now_in_current_request().unwrap_or_else(SystemTime::now);
         self.0.release(millis_since_epoch(now));
     }
 }
@@ -261,7 +261,7 @@ impl<'s> jsg::FromJS<'s> for Key {
 }
 
 /// The request's clock in whole milliseconds since the Unix epoch, as C++ `dateNow()`.
-fn now_ms(io_context: &IoContext<'_>) -> jsg::Result<f64> {
+fn now_ms(io_context: &IoContextRef<'_>) -> jsg::Result<f64> {
     Ok(millis_since_epoch(io_context.now()?))
 }
 

@@ -72,7 +72,7 @@ Bazel module, Cargo workspace, toolchain configuration, or external `workerd-cxx
 - An `extern "C++"` function is called through a shim that catches every exception, unless it is
   `#[nothrow]` (README.md, "`#[nothrow]` C++ functions"); keep a `#[nothrow]` shim free of
   exception handling so that LTO can still inline it into Rust.
-- Event-loop-bound values in `Send` futures (such as `IoContext::await_io` / `await_io_and_run`):
+- Event-loop-bound values in `Send` futures (such as `IoContextRef::await_io` / `await_io_and_run`):
   - `extern "C++"` `async fn` requires a current KJ event loop and returns a `!Send`, `!Unpin`
     `kj_rs::KjFuture`; call `.into_send()` to opt into `SendKjFuture` for `Send` futures driven on
     the same KJ event loop.
