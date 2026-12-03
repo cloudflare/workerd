@@ -343,11 +343,20 @@ once.
   address was not passed to `registerExternalReference()`. JSG registers its own callbacks; a new
   `v8::Function::New`/`FunctionTemplate::New` call site with a native callback needs to register
   it too.
-- Without multiple pointer-compression cages every isolate shares one read-only heap, built from
-  the read-only snapshot of the isolate the group starts with. A zygote's read-only snapshot
-  differs from the built-in one only in the SharedFunctionInfo id it records; the V8 patch
-  `Leave-the-SharedFunctionInfo-id-out-of-the-read-only-heap-checksum` leaves that id out of the debug build's read-only-heap checksum and has a restored isolate continue
-  past it, so that isolates of both kinds can share the heap.
+- `--no-extensible-ro-snapshot`, set in every build, keeps the read-only heap sealed while a
+  zygote runs, so a zygote's read-only heap is the built-in snapshot's. What its blob holds
+  depends on the V8:
+  - Stock V8 still writes a read-only snapshot into the blob, differing from the built-in one
+    only in the SharedFunctionInfo id it records. Without multiple pointer-compression cages
+    every isolate shares one read-only heap, built from the read-only snapshot of the isolate
+    the group starts with; the V8 patch
+    `Leave-the-SharedFunctionInfo-id-out-of-the-read-only-heap-checksum` leaves that id out of
+    the debug build's read-only-heap checksum and has a restored isolate continue past it, so
+    that isolates of both kinds can share the heap.
+  - A V8 with `Snapshot::kOmitReadOnlySnapshot` leaves the read-only snapshot out of the blob,
+    and an isolate restored from it uses the built-in one. `CreateBlob()` and the restore must
+    then run against the same built-in snapshot: V8 compares the two read-only checksums and
+    aborts on a mismatch.
 
 ## Tests
 
