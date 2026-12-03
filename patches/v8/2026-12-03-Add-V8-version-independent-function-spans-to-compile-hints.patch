@@ -1,0 +1,971 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Florian Loitsch <floitsch@cloudflare.com>
+Date: Thu, 3 Dec 2026 12:11:05 +0100
+Subject: Add V8-version-independent function spans to compile hints
+
+Allow kProduceCompileHints on ES modules to record JS-spec-derived
+v8::FunctionSpan entries for top-level skippable lazy functions along
+with per-category character parse stats on v8::CompileHintsCollector.
+
+On consumption via ScriptCompiler::kConsumeFunctionSpans and
+ScriptCompiler::Source::SetFunctionSpanCallback, Parser::SkipFunction
+seeks directly to the closing brace without running PreParser, marks
+ModuleScope locals conservatively for context allocation, and grows
+Script::infos() dynamically on first lazy compilation of a skipped
+function with nested inner functions via
+Script::skipped_function_inner_info_bases.
+
+diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
+--- a/include/v8-callbacks.h
++++ b/include/v8-callbacks.h
+@@ -465,6 +465,45 @@ using HostImportModuleWithPhaseDynamicallyCallback = MaybeLocal<Promise> (*)(
+  */
+ using CompileHintCallback = bool (*)(int, void*);
+ 
++/**
++ * Source-derived metadata for a top-level lazy function that allows V8 to skip
++ * preparsing its body during initial module compilation without relying on
++ * V8-internal scope layouts or function literal IDs.
++ */
++struct FunctionSpan {
++  // UTF-16 offset of the opening '(' of the parameter list.
++  int start_position = 0;
++  // UTF-16 offset immediately after the closing '}' of the function body.
++  int end_position = 0;
++  // Number of formal parameters (excluding receiver and rest parameter).
++  uint16_t num_parameters = 0;
++  // Function's `.length` property value.
++  uint16_t function_length = 0;
++  // Bit flags.
++  uint8_t flags = 0;
++
++  static constexpr uint8_t kUsesSuperProperty = 1 << 0;
++  static constexpr uint8_t kCallsEval = 1 << 1;
++};
++
++/**
++ * Character counts by function category recorded during initial module
++ * compilation with kProduceCompileHints.
++ */
++struct CompileHintsParseStats {
++  uint32_t top_level_skippable_chars = 0;
++  uint32_t top_level_arrow_chars = 0;
++  uint32_t top_level_class_method_chars = 0;
++  uint32_t nested_lazy_chars = 0;
++};
++
++/**
++ * Callback for requesting a function skip span from the embedder. The first
++ * parameter is the function's start position (opening '('), the second is
++ * populated with the span if found, and the third is embedder data.
++ */
++using FunctionSpanCallback = bool (*)(int, FunctionSpan*, void*);
++
+ /**
+  * HostInitializeImportMetaObjectCallback is called the first time import.meta
+  * is accessed for a module. Subsequent access will reuse the same value.
+diff --git a/include/v8-script.h b/include/v8-script.h
+--- a/include/v8-script.h
++++ b/include/v8-script.h
+@@ -433,6 +433,18 @@ class V8_EXPORT CompileHintsCollector : public Data {
+    * Returns the positions of lazy functions which were compiled and executed.
+    */
+   std::vector<int> GetCompileHints(Isolate* isolate) const;
++
++  /**
++   * Returns the spans of top-level lazy functions that can be skipped without
++   * preparsing on future compilations of this module.
++   */
++  std::vector<FunctionSpan> GetFunctionSpans(Isolate* isolate) const;
++
++  /**
++   * Returns character counts by function category recorded during initial
++   * module compilation with kProduceCompileHints.
++   */
++  CompileHintsParseStats GetParseStats(Isolate* isolate) const;
+ };
+ 
+ /**
+@@ -598,6 +610,9 @@ class V8_EXPORT ScriptCompiler {
+                      CompileHintCallback callback, void* callback_data);
+     V8_INLINE ~Source() = default;
+ 
++    V8_INLINE void SetFunctionSpanCallback(FunctionSpanCallback callback,
++                                           void* callback_data);
++
+     // Ownership of the CachedData or its buffers is *not* transferred to the
+     // caller. The CachedData object is alive as long as the Source object is
+     // alive.
+@@ -630,6 +645,10 @@ class V8_EXPORT ScriptCompiler {
+     CompileHintCallback compile_hint_callback = nullptr;
+     void* compile_hint_callback_data = nullptr;
+ 
++    // For requesting function skip spans from the embedder.
++    FunctionSpanCallback function_span_callback = nullptr;
++    void* function_span_callback_data = nullptr;
++
+     // V8 writes this data and never reads it. It exists only to be informative
+     // to the embedder.
+     CompilationDetails compilation_details;
+@@ -822,6 +841,7 @@ class V8_EXPORT ScriptCompiler {
+     kConsumeCompileHints = 1 << 3,
+     kFollowCompileHintsMagicComment = 1 << 4,
+     kFollowCompileHintsPerFunctionMagicComment = 1 << 5,
++    kConsumeFunctionSpans = 1 << 6,
+   };
+ 
+   static inline bool CompileOptionsIsValid(CompileOptions compile_options) {
+@@ -834,11 +854,10 @@ class V8_EXPORT ScriptCompiler {
+     if ((compile_options & kEagerCompile) && compile_options != kEagerCompile) {
+       return false;
+     }
+-    // We don't currently support producing and consuming compile hints at the
+-    // same time.
+-    constexpr int produce_and_consume = CompileOptions::kProduceCompileHints |
+-                                        CompileOptions::kConsumeCompileHints;
+-    if ((compile_options & produce_and_consume) == produce_and_consume) {
++    // We don't currently support producing and consuming compile hints or
++    // function spans at the same time.
++    if ((compile_options & kProduceCompileHints) &&
++        (compile_options & (kConsumeCompileHints | kConsumeFunctionSpans))) {
+       return false;
+     }
+     return true;
+@@ -1065,6 +1084,12 @@ ScriptCompiler::Source::Source(Local<String> string, const ScriptOrigin& origin,
+       compile_hint_callback(callback),
+       compile_hint_callback_data(callback_data) {}
+ 
++void ScriptCompiler::Source::SetFunctionSpanCallback(
++    FunctionSpanCallback callback, void* callback_data) {
++  function_span_callback = callback;
++  function_span_callback_data = callback_data;
++}
++
+ const ScriptCompiler::CachedData* ScriptCompiler::Source::GetCachedData()
+     const {
+   return cached_data.get();
+diff --git a/src/api/api.cc b/src/api/api.cc
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -2275,6 +2275,48 @@ std::vector<int> CompileHintsCollector::GetCompileHints(
+   return result;
+ }
+ 
++std::vector<FunctionSpan> CompileHintsCollector::GetFunctionSpans(
++    Isolate* v8_isolate) const {
++  static_assert(std::is_trivially_copyable_v<CompileHintsParseStats>);
++  static_assert(std::is_trivially_copyable_v<FunctionSpan>);
++  i::DisallowGarbageCollection no_gc;
++  auto script = Utils::OpenDirectHandle(this);
++  i::Tagged<i::Object> maybe_byte_array = script->produced_function_spans();
++  std::vector<FunctionSpan> result;
++  if (!IsUndefined(maybe_byte_array)) {
++    i::Tagged<i::ByteArray> byte_array =
++        i::Cast<i::ByteArray>(maybe_byte_array);
++    size_t byte_len = byte_array->ulength().value();
++    if (byte_len > sizeof(CompileHintsParseStats)) {
++      size_t span_bytes = byte_len - sizeof(CompileHintsParseStats);
++      DCHECK_EQ(span_bytes % sizeof(FunctionSpan), 0u);
++      size_t count = span_bytes / sizeof(FunctionSpan);
++      result.resize(count);
++      std::memcpy(result.data(),
++                  byte_array->begin() + sizeof(CompileHintsParseStats),
++                  count * sizeof(FunctionSpan));
++    }
++  }
++  return result;
++}
++
++CompileHintsParseStats CompileHintsCollector::GetParseStats(
++    Isolate* v8_isolate) const {
++  static_assert(std::is_trivially_copyable_v<CompileHintsParseStats>);
++  i::DisallowGarbageCollection no_gc;
++  auto script = Utils::OpenDirectHandle(this);
++  i::Tagged<i::Object> maybe_byte_array = script->produced_function_spans();
++  CompileHintsParseStats stats;
++  if (!IsUndefined(maybe_byte_array)) {
++    i::Tagged<i::ByteArray> byte_array =
++        i::Cast<i::ByteArray>(maybe_byte_array);
++    if (byte_array->ulength().value() >= sizeof(CompileHintsParseStats)) {
++      std::memcpy(&stats, byte_array->begin(), sizeof(CompileHintsParseStats));
++    }
++  }
++  return stats;
++}
++
+ // static
+ Local<PrimitiveArray> PrimitiveArray::New(Isolate* v8_isolate, int length) {
+   i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+@@ -2812,12 +2854,22 @@ MaybeLocal<UnboundScript> ScriptCompiler::CompileUnboundInternal(
+               &source->compilation_details);
+       source->cached_data->rejected = cached_data->rejected();
+     }
+-  } else if (options & kConsumeCompileHints) {
++  } else if (options & (kConsumeCompileHints | kConsumeFunctionSpans)) {
+     maybe_function_info =
+         i::Compiler::GetSharedFunctionInfoForScriptWithCompileHints(
+-            i_isolate, str, script_details, source->compile_hint_callback,
+-            source->compile_hint_callback_data, options, no_cache_reason,
+-            i::NOT_NATIVES_CODE, &source->compilation_details);
++            i_isolate, str, script_details,
++            (options & kConsumeCompileHints) ? source->compile_hint_callback
++                                             : nullptr,
++            (options & kConsumeCompileHints)
++                ? source->compile_hint_callback_data
++                : nullptr,
++            (options & kConsumeFunctionSpans) ? source->function_span_callback
++                                              : nullptr,
++            (options & kConsumeFunctionSpans)
++                ? source->function_span_callback_data
++                : nullptr,
++            options, no_cache_reason, i::NOT_NATIVES_CODE,
++            &source->compilation_details);
+   } else {
+     // Compile without any cache.
+     maybe_function_info = i::Compiler::GetSharedFunctionInfoForScript(
+diff --git a/src/ast/scopes.cc b/src/ast/scopes.cc
+--- a/src/ast/scopes.cc
++++ b/src/ast/scopes.cc
+@@ -2992,9 +2992,16 @@ void DeclarationScope::AllocateScopeInfos(ParseInfo* parse_info,
+                                   : Tagged<ScopeInfo>();
+     // Look at all inner functions whether they have scope infos that we should
+     // reuse. Also look at the compiled function itself, and reuse its function
+-    // scope info if it exists.
+-    for (int i = parse_info->literal()->function_literal_id();
+-         i <= parse_info->max_info_id(); ++i) {
++    // scope info if it exists. When inner_info_id_base is set, the function's
++    // inner infos live at [inner_base, max_id] rather than immediately after
++    // literal_id.
++    const int literal_id = parse_info->literal()->function_literal_id();
++    const int inner_base = parse_info->inner_info_id_base();
++    const int max_id = parse_info->max_info_id();
++    for (int i = literal_id; i == literal_id || i <= max_id;
++         i = (inner_base != kInvalidInfoId && i == literal_id) ? inner_base
++                                                               : i + 1) {
++      if (static_cast<uint32_t>(i) >= infos->ulength().value()) break;
+       Tagged<MaybeObject> maybe_info = infos->get(i, kAcquireLoad);
+       if (maybe_info.IsWeak()) {
+         Tagged<Object> info = maybe_info.GetHeapObjectAssumeWeak();
+diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
+--- a/src/codegen/compiler.cc
++++ b/src/codegen/compiler.cc
+@@ -3903,7 +3903,9 @@ MaybeDirectHandle<SharedFunctionInfo> CompileScriptOnMainThread(
+     v8::Extension* extension, Isolate* isolate,
+     MaybeHandle<Script> maybe_script, IsCompiledScope* is_compiled_scope,
+     CompileHintCallback compile_hint_callback = nullptr,
+-    void* compile_hint_callback_data = nullptr) {
++    void* compile_hint_callback_data = nullptr,
++    FunctionSpanCallback function_span_callback = nullptr,
++    void* function_span_callback_data = nullptr) {
+   NestedTimedHistogramScope main_thread_timer(
+       isolate->counters()->compile_script_main_thread());
+   NestedTimedHistogramScope main_thread_script_type_timer(
+@@ -3921,6 +3923,11 @@ MaybeDirectHandle<SharedFunctionInfo> CompileScriptOnMainThread(
+   if (!maybe_script.ToHandle(&script)) {
+     script = NewScript(isolate, &parse_info, source, script_details, natives);
+   }
++  if (function_span_callback != nullptr &&
++      script->infos()->ulength().value() == 0) {
++    parse_info.SetFunctionSpanCallbackAndData(function_span_callback,
++                                              function_span_callback_data);
++  }
+   DCHECK_EQ(parse_info.flags().is_repl_mode(), script->is_repl_mode());
+ 
+   return Compiler::CompileToplevel(&parse_info, script, isolate,
+@@ -4077,6 +4084,8 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+     AlignedCachedData* cached_data, BackgroundDeserializeTask* deserialize_task,
+     v8::CompileHintCallback compile_hint_callback,
+     void* compile_hint_callback_data,
++    v8::FunctionSpanCallback function_span_callback,
++    void* function_span_callback_data,
+     ScriptCompiler::CompileOptions compile_options,
+     ScriptCompiler::NoCacheReason no_cache_reason, NativesFlag natives,
+     ScriptCompiler::CompilationDetails* compilation_details) {
+@@ -4104,6 +4113,14 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+     DCHECK_NULL(compile_hint_callback_data);
+   }
+ 
++  if (compile_options & ScriptCompiler::kConsumeFunctionSpans) {
++    DCHECK_NOT_NULL(function_span_callback);
++    DCHECK_NOT_NULL(function_span_callback_data);
++  } else {
++    DCHECK_NULL(function_span_callback);
++    DCHECK_NULL(function_span_callback_data);
++  }
++
+   compilation_details->background_time_in_microseconds =
+       deserialize_task ? deserialize_task->background_time_in_microseconds()
+                        : 0;
+@@ -4215,6 +4232,8 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+               script_details.repl_mode, script_type, v8_flags.lazy);
+ 
+       flags.set_is_eager(compile_options & ScriptCompiler::kEagerCompile);
++      flags.set_produce_compile_hints(compile_options &
++                                      ScriptCompiler::kProduceCompileHints);
+       flags.set_compile_hints_magic_enabled(
+           v8_flags.compile_hints_magic ||
+           (compile_options & ScriptCompiler::kFollowCompileHintsMagicComment));
+@@ -4230,7 +4249,8 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+       maybe_result = CompileScriptOnMainThread(
+           flags, source, script_details, natives, extension, isolate,
+           maybe_script, &is_compiled_scope, compile_hint_callback,
+-          compile_hint_callback_data);
++          compile_hint_callback_data, function_span_callback,
++          function_span_callback_data);
+     }
+ 
+     // Add the result to the isolate cache.
+@@ -4261,7 +4281,8 @@ MaybeDirectHandle<SharedFunctionInfo> Compiler::GetSharedFunctionInfoForScript(
+     ScriptCompiler::CompilationDetails* compilation_details) {
+   return GetSharedFunctionInfoForScriptImpl(
+       isolate, source, script_details, nullptr, nullptr, nullptr, nullptr,
+-      nullptr, compile_options, no_cache_reason, natives, compilation_details);
++      nullptr, nullptr, nullptr, compile_options, no_cache_reason, natives,
++      compilation_details);
+ }
+ 
+ MaybeDirectHandle<SharedFunctionInfo>
+@@ -4272,8 +4293,8 @@ Compiler::GetSharedFunctionInfoForScriptWithExtension(
+     ScriptCompiler::CompilationDetails* compilation_details) {
+   return GetSharedFunctionInfoForScriptImpl(
+       isolate, source, script_details, extension, nullptr, nullptr, nullptr,
+-      nullptr, compile_options, ScriptCompiler::kNoCacheBecauseV8Extension,
+-      natives, compilation_details);
++      nullptr, nullptr, nullptr, compile_options,
++      ScriptCompiler::kNoCacheBecauseV8Extension, natives, compilation_details);
+ }
+ 
+ MaybeDirectHandle<SharedFunctionInfo>
+@@ -4285,7 +4306,8 @@ Compiler::GetSharedFunctionInfoForScriptWithCachedData(
+     ScriptCompiler::CompilationDetails* compilation_details) {
+   return GetSharedFunctionInfoForScriptImpl(
+       isolate, source, script_details, nullptr, cached_data, nullptr, nullptr,
+-      nullptr, compile_options, no_cache_reason, natives, compilation_details);
++      nullptr, nullptr, nullptr, compile_options, no_cache_reason, natives,
++      compilation_details);
+ }
+ 
+ MaybeDirectHandle<SharedFunctionInfo>
+@@ -4298,8 +4320,8 @@ Compiler::GetSharedFunctionInfoForScriptWithDeserializeTask(
+     ScriptCompiler::CompilationDetails* compilation_details) {
+   return GetSharedFunctionInfoForScriptImpl(
+       isolate, source, script_details, nullptr, nullptr, deserialize_task,
+-      nullptr, nullptr, compile_options, no_cache_reason, natives,
+-      compilation_details);
++      nullptr, nullptr, nullptr, nullptr, compile_options, no_cache_reason,
++      natives, compilation_details);
+ }
+ 
+ MaybeDirectHandle<SharedFunctionInfo>
+@@ -4308,13 +4330,16 @@ Compiler::GetSharedFunctionInfoForScriptWithCompileHints(
+     const ScriptDetails& script_details,
+     v8::CompileHintCallback compile_hint_callback,
+     void* compile_hint_callback_data,
++    v8::FunctionSpanCallback function_span_callback,
++    void* function_span_callback_data,
+     ScriptCompiler::CompileOptions compile_options,
+     ScriptCompiler::NoCacheReason no_cache_reason, NativesFlag natives,
+     ScriptCompiler::CompilationDetails* compilation_details) {
+   return GetSharedFunctionInfoForScriptImpl(
+       isolate, source, script_details, nullptr, nullptr, nullptr,
+-      compile_hint_callback, compile_hint_callback_data, compile_options,
+-      no_cache_reason, natives, compilation_details);
++      compile_hint_callback, compile_hint_callback_data, function_span_callback,
++      function_span_callback_data, compile_options, no_cache_reason, natives,
++      compilation_details);
+ }
+ 
+ // static
+diff --git a/src/codegen/compiler.h b/src/codegen/compiler.h
+--- a/src/codegen/compiler.h
++++ b/src/codegen/compiler.h
+@@ -248,6 +248,8 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
+       const ScriptDetails& script_details,
+       v8::CompileHintCallback compile_hint_callback,
+       void* compile_hint_callback_data,
++      v8::FunctionSpanCallback function_span_callback,
++      void* function_span_callback_data,
+       ScriptCompiler::CompileOptions compile_options,
+       ScriptCompiler::NoCacheReason no_cache_reason,
+       NativesFlag is_natives_code,
+diff --git a/src/diagnostics/objects-debug.cc b/src/diagnostics/objects-debug.cc
+--- a/src/diagnostics/objects-debug.cc
++++ b/src/diagnostics/objects-debug.cc
+@@ -3799,6 +3799,8 @@ void Script::ScriptVerify(Isolate* isolate) {
+   Object::VerifyPointer(isolate, eval_from_scope_info());
+   Object::VerifyPointer(isolate, infos_.load());
+   Object::VerifyPointer(isolate, compiled_lazy_function_positions());
++  Object::VerifyPointer(isolate, produced_function_spans());
++  Object::VerifyPointer(isolate, skipped_function_inner_info_bases());
+   Object::VerifyPointer(isolate, source_url());
+   Object::VerifyPointer(isolate, source_mapping_url());
+   Object::VerifyPointer(isolate, debug_id());
+diff --git a/src/diagnostics/objects-printer.cc b/src/diagnostics/objects-printer.cc
+--- a/src/diagnostics/objects-printer.cc
++++ b/src/diagnostics/objects-printer.cc
+@@ -3927,6 +3927,9 @@ void Script::ScriptPrint(std::ostream& os) {
+   os << "\n - compilation kind: " << ToString(compilation_kind());
+   os << "\n - compiled lazy function positions: "
+      << compiled_lazy_function_positions();
++  os << "\n - produced function spans: " << Brief(produced_function_spans());
++  os << "\n - skipped function inner info bases: "
++     << Brief(skipped_function_inner_info_bases());
+   bool is_wasm = false;
+ #if V8_ENABLE_WEBASSEMBLY
+   if ((is_wasm = (type() == Type::kWasm))) {
+diff --git a/src/objects/script-inl.h b/src/objects/script-inl.h
+--- a/src/objects/script-inl.h
++++ b/src/objects/script-inl.h
+@@ -37,6 +37,8 @@ Script::Script(const AllocationWitness& witness,
+       eval_from_scope_info_(witness.roots().undefined_value()),
+       infos_(witness.roots().empty_weak_fixed_array()),
+       compiled_lazy_function_positions_(witness.roots().undefined_value()),
++      produced_function_spans_(witness.roots().undefined_value()),
++      skipped_function_inner_info_bases_(witness.roots().undefined_value()),
+       flags_(Flags{}, kRelaxedStore),
+       source_url_(witness.roots().undefined_value()),
+       source_mapping_url_(witness.roots().undefined_value()),
+@@ -69,6 +71,8 @@ Script::Script(const AllocationWitness& witness, Tagged<Script> old_script,
+       eval_from_scope_info_(witness, old_script->eval_from_scope_info_.load()),
+       infos_(witness.roots().empty_weak_fixed_array()),
+       compiled_lazy_function_positions_(witness.roots().undefined_value()),
++      produced_function_spans_(witness.roots().undefined_value()),
++      skipped_function_inner_info_bases_(witness.roots().undefined_value()),
+       flags_(old_script->flags(), kRelaxedStore),
+       source_url_(witness.roots().undefined_value()),
+       source_mapping_url_(witness.roots().undefined_value()),
+@@ -310,6 +314,23 @@ void Script::set_compiled_lazy_function_positions(
+   compiled_lazy_function_positions_.store(this, value, mode);
+ }
+ 
++Tagged<UnionOf<ByteArray, Undefined>> Script::produced_function_spans() const {
++  return produced_function_spans_.load();
++}
++void Script::set_produced_function_spans(
++    Tagged<UnionOf<ByteArray, Undefined>> value, WriteBarrierMode mode) {
++  produced_function_spans_.store(this, value, mode);
++}
++
++Tagged<UnionOf<FixedArray, Undefined>>
++Script::skipped_function_inner_info_bases() const {
++  return skipped_function_inner_info_bases_.load();
++}
++void Script::set_skipped_function_inner_info_bases(
++    Tagged<UnionOf<FixedArray, Undefined>> value, WriteBarrierMode mode) {
++  skipped_function_inner_info_bases_.store(this, value, mode);
++}
++
+ Tagged<UnionOf<String, Undefined>> Script::source_url() const {
+   return source_url_.load();
+ }
+diff --git a/src/objects/script.h b/src/objects/script.h
+--- a/src/objects/script.h
++++ b/src/objects/script.h
+@@ -267,6 +267,17 @@ V8_OBJECT class Script : public Struct {
+       Tagged<UnionOf<ArrayList, Undefined>> value,
+       WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+ 
++  inline Tagged<UnionOf<ByteArray, Undefined>> produced_function_spans() const;
++  inline void set_produced_function_spans(
++      Tagged<UnionOf<ByteArray, Undefined>> value,
++      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
++
++  inline Tagged<UnionOf<FixedArray, Undefined>>
++  skipped_function_inner_info_bases() const;
++  inline void set_skipped_function_inner_info_bases(
++      Tagged<UnionOf<FixedArray, Undefined>> value,
++      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
++
+   inline Tagged<UnionOf<String, Undefined>> source_url() const;
+   inline void set_source_url(Tagged<UnionOf<String, Undefined>> value,
+                              WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+@@ -432,6 +443,9 @@ V8_OBJECT class Script : public Struct {
+   TaggedMember<UnionOf<ScopeInfo, Undefined>> eval_from_scope_info_;
+   TaggedMember<UnionOf<WeakFixedArray, WeakArrayList>> infos_;
+   TaggedMember<UnionOf<ArrayList, Undefined>> compiled_lazy_function_positions_;
++  TaggedMember<UnionOf<ByteArray, Undefined>> produced_function_spans_;
++  TaggedMember<UnionOf<FixedArray, Undefined>>
++      skipped_function_inner_info_bases_;
+   SmiBitFieldMember<Flags> flags_;
+   TaggedMember<UnionOf<String, Undefined>> source_url_;
+   TaggedMember<Object> source_mapping_url_;
+diff --git a/src/objects/script.tq b/src/objects/script.tq
+--- a/src/objects/script.tq
++++ b/src/objects/script.tq
+@@ -57,6 +57,16 @@ extern class Script extends Struct {
+   // the start positions of lazy functions which got compiled.
+   compiled_lazy_function_positions: ArrayList|Undefined;
+ 
++  // [produced_function_spans]: ByteArray storing CompileHintsParseStats
++  // followed by packed FunctionSpan structs when compiled with
++  // kProduceCompileHints.
++  produced_function_spans: ByteArray|Undefined;
++
++  // [skipped_function_inner_info_bases]: FixedArray storing sorted pairs of
++  // Smis (skipped_function_literal_id, base_inner_info_id) for functions
++  // skipped via external function spans without pre-reserving inner info IDs.
++  skipped_function_inner_info_bases: FixedArray|Undefined;
++
+   // [flags]: Holds an exciting bitfield.
+   flags: SmiTagged<ScriptFlags>;
+ 
+diff --git a/src/parsing/parse-info.cc b/src/parsing/parse-info.cc
+--- a/src/parsing/parse-info.cc
++++ b/src/parsing/parse-info.cc
+@@ -214,6 +214,7 @@ ParseInfo::ParseInfo(const UnoptimizedCompileFlags flags,
+       stack_limit_(stack_limit),
+       parameters_end_pos_(kNoSourcePosition),
+       max_info_id_(kInvalidInfoId),
++      inner_info_id_base_(kInvalidInfoId),
+       character_stream_(nullptr),
+       function_name_(nullptr),
+       runtime_call_stats_(runtime_call_stats),
+diff --git a/src/parsing/parse-info.h b/src/parsing/parse-info.h
+--- a/src/parsing/parse-info.h
++++ b/src/parsing/parse-info.h
+@@ -364,6 +364,25 @@ class V8_EXPORT_PRIVATE ParseInfo {
+     return compile_hint_callback_data_;
+   }
+ 
++  void SetFunctionSpanCallbackAndData(FunctionSpanCallback callback,
++                                      void* data) {
++    DCHECK_NULL(function_span_callback_);
++    DCHECK_NULL(function_span_callback_data_);
++    function_span_callback_ = callback;
++    function_span_callback_data_ = data;
++  }
++
++  FunctionSpanCallback function_span_callback() const {
++    return function_span_callback_;
++  }
++
++  void* function_span_callback_data() const {
++    return function_span_callback_data_;
++  }
++
++  int inner_info_id_base() const { return inner_info_id_base_; }
++  void set_inner_info_id_base(int base) { inner_info_id_base_ = base; }
++
+  private:
+   ParseInfo(const UnoptimizedCompileFlags flags, UnoptimizedCompileState* state,
+             ReusableUnoptimizedCompileState* reusable_state,
+@@ -381,10 +400,14 @@ class V8_EXPORT_PRIVATE ParseInfo {
+   uintptr_t stack_limit_;
+   int parameters_end_pos_;
+   int max_info_id_;
++  int inner_info_id_base_;
+ 
+   v8::CompileHintCallback compile_hint_callback_ = nullptr;
+   void* compile_hint_callback_data_ = nullptr;
+ 
++  v8::FunctionSpanCallback function_span_callback_ = nullptr;
++  void* function_span_callback_data_ = nullptr;
++
+   //----------- Inputs+Outputs of parsing and scope analysis -----------------
+   std::unique_ptr<Utf16CharacterStream> character_stream_;
+   std::unique_ptr<ConsumedPreparseData> consumed_preparse_data_;
+diff --git a/src/parsing/parser-base.h b/src/parsing/parser-base.h
+--- a/src/parsing/parser-base.h
++++ b/src/parsing/parser-base.h
+@@ -5192,6 +5192,8 @@ ParserBase<Impl>::ParseArrowFunctionLiteral(
+     }
+ 
+     formal_parameters.scope->set_end_position(end_position());
++    impl()->RecordArrowFunctionForCompileHints(formal_parameters.scope,
++                                               has_braces);
+ 
+     // Validate strict mode.
+     if (is_strict(language_mode())) {
+diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
+--- a/src/parsing/parser.cc
++++ b/src/parsing/parser.cc
+@@ -718,6 +718,18 @@ void MaybeProcessSourceRanges(ParseInfo* parse_info, Expression* root,
+   }
+ }
+ 
++bool IsSimpleTopLevelSkippableScope(const Scope* outer) {
++  while (outer != nullptr && outer->is_block_scope_for_object_literal()) {
++    outer = outer->outer_scope();
++  }
++  return outer != nullptr && outer->is_module_scope();
++}
++
++bool IsTopLevelClassMethodScope(const Scope* outer) {
++  return outer != nullptr && outer->is_class_scope() &&
++         IsSimpleTopLevelSkippableScope(outer->outer_scope());
++}
++
+ }  // namespace
+ 
+ void Parser::ParseProgram(Isolate* isolate, DirectHandle<Script> script,
+@@ -767,6 +779,36 @@ void Parser::ParseProgram(Isolate* isolate, DirectHandle<Script> script,
+   }
+   PostProcessParseResult(isolate, info, result);
+ 
++  if (info->literal() != nullptr && flags().allow_heap_allocation()) {
++    if (flags().produce_compile_hints() && flags().is_module()) {
++      static_assert(std::is_trivially_copyable_v<v8::CompileHintsParseStats>);
++      static_assert(std::is_trivially_copyable_v<v8::FunctionSpan>);
++      size_t stats_bytes = sizeof(v8::CompileHintsParseStats);
++      size_t spans_bytes =
++          produced_function_spans_.size() * sizeof(v8::FunctionSpan);
++      DirectHandle<ByteArray> byte_array = isolate->factory()->NewByteArray(
++          static_cast<uint32_t>(stats_bytes + spans_bytes),
++          AllocationType::kOld);
++      std::memcpy(byte_array->begin(), &parse_stats_, stats_bytes);
++      if (spans_bytes > 0) {
++        std::memcpy(byte_array->begin() + stats_bytes,
++                    produced_function_spans_.data(), spans_bytes);
++      }
++      script->set_produced_function_spans(*byte_array);
++    }
++    if (!skipped_function_literal_ids_.empty()) {
++      uint32_t count =
++          static_cast<uint32_t>(skipped_function_literal_ids_.size());
++      DirectHandle<FixedArray> bases =
++          isolate->factory()->NewFixedArray(count * 2, AllocationType::kOld);
++      for (uint32_t i = 0; i < count; ++i) {
++        bases->set(2 * i, Smi::FromInt(skipped_function_literal_ids_[i]));
++        bases->set(2 * i + 1, Smi::zero());
++      }
++      script->set_skipped_function_inner_info_bases(*bases);
++    }
++  }
++
+   if (V8_UNLIKELY(v8_flags.log_function_events) && !flags().is_reparse()) {
+     double ms = timer.Elapsed().InMillisecondsF();
+     const char* event_name = "parse-eval";
+@@ -930,6 +972,17 @@ void Parser::PostProcessParseResult(IsolateT* isolate, ParseInfo* info,
+           var->SetMaybeAssigned();
+         }
+       }
++    } else if (scope->is_module_scope() &&
++               !skipped_function_literal_ids_.empty()) {
++      // Top-level lazy functions were skipped without preparsing, so any
++      // module-scope variable could be captured or assigned by them.
++      for (Variable* var : *scope->locals()) {
++        if (var->mode() != VariableMode::kTemporary && !var->is_dynamic()) {
++          var->set_is_used();
++          var->ForceContextAllocation();
++          var->SetMaybeAssigned();
++        }
++      }
+     }
+ 
+     bool has_stack_overflow = false;
+@@ -1164,6 +1217,8 @@ FunctionLiteral* Parser::DoParseFunction(Isolate* isolate, ParseInfo* info,
+   fni_.PushEnclosingName(raw_name);
+ 
+   ResetInfoId(function_literal_id - 1);
++  ScopedModification<int> pending_inner_base_scope(&pending_inner_info_id_base_,
++                                                   info->inner_info_id_base());
+ 
+   ScopedModification<Mode> mode_scope(&mode_, PARSE_EAGERLY);
+ 
+@@ -2952,6 +3007,11 @@ FunctionLiteral* Parser::ParseFunctionLiteral(
+   int function_length = -1;
+   bool has_duplicate_parameters = false;
+   int function_literal_id = GetNextInfoId();
++  if (V8_UNLIKELY(pending_inner_info_id_base_ != kInvalidInfoId)) {
++    DCHECK_GT(pending_inner_info_id_base_, function_literal_id);
++    ResetInfoId(pending_inner_info_id_base_ - 1);
++    pending_inner_info_id_base_ = kInvalidInfoId;
++  }
+   ProducedPreparseData* produced_preparse_data = nullptr;
+ 
+   // Inner functions will be parsed using a temporary Zone. After parsing, we
+@@ -2992,6 +3052,11 @@ FunctionLiteral* Parser::ParseFunctionLiteral(
+                    function_syntax_kind, scope, &num_parameters,
+                    &function_length, &produced_preparse_data);
+ 
++  if (did_preparse_successfully && !skipped_function_literal_ids_.empty() &&
++      skipped_function_literal_ids_.back() == function_literal_id) {
++    should_post_parallel_task = false;
++  }
++
+   if (!did_preparse_successfully) {
+     // If skipping aborted, it rewound the scanner until before the lparen.
+     // Consume it in that case.
+@@ -3108,6 +3173,19 @@ bool Parser::SkipFunction(int function_literal_id,
+     return true;
+   }
+ 
++  if (info()->function_span_callback() != nullptr && flags().is_module() &&
++      !IsArrowFunction(kind) && !MaybeParsingArrowhead() &&
++      IsSimpleTopLevelSkippableScope(function_scope->outer_scope())) {
++    v8::FunctionSpan span;
++    if (info()->function_span_callback()(
++            function_scope->start_position(), &span,
++            info()->function_span_callback_data()) &&
++        TrySkipFunctionWithSpan(function_literal_id, kind, function_scope, span,
++                                num_parameters, function_length)) {
++      return true;
++    }
++  }
++
+   Scanner::BookmarkScope bookmark(scanner());
+   bookmark.Set(function_scope->start_position());
+ 
+@@ -3162,6 +3240,31 @@ bool Parser::SkipFunction(int function_literal_id,
+     *num_parameters = logger->num_parameters();
+     *function_length = logger->function_length();
+     SkipInfos(logger->num_inner_infos());
++    if (V8_UNLIKELY(flags().produce_compile_hints() && flags().is_module() &&
++                    !IsArrowFunction(kind))) {
++      uint32_t chars = static_cast<uint32_t>(function_scope->end_position() -
++                                             function_scope->start_position());
++      const Scope* outer = function_scope->outer_scope();
++      if (!MaybeParsingArrowhead() && IsSimpleTopLevelSkippableScope(outer)) {
++        parse_stats_.top_level_skippable_chars += chars;
++        v8::FunctionSpan span;
++        span.start_position = function_scope->start_position();
++        span.end_position = function_scope->end_position();
++        span.num_parameters = static_cast<uint16_t>(*num_parameters);
++        span.function_length = static_cast<uint16_t>(*function_length);
++        if (function_scope->uses_super_property()) {
++          span.flags |= v8::FunctionSpan::kUsesSuperProperty;
++        }
++        if (function_scope->inner_scope_calls_eval()) {
++          span.flags |= v8::FunctionSpan::kCallsEval;
++        }
++        produced_function_spans_.push_back(span);
++      } else if (IsTopLevelClassMethodScope(outer)) {
++        parse_stats_.top_level_class_method_chars += chars;
++      } else {
++        parse_stats_.nested_lazy_chars += chars;
++      }
++    }
+     if (!private_name_scope_iter.Done()) {
+       private_name_scope_iter.GetScope()->MigrateUnresolvedPrivateNameTail(
+           factory(), unresolved_private_tail);
+@@ -3172,6 +3275,68 @@ bool Parser::SkipFunction(int function_literal_id,
+   return true;
+ }
+ 
++bool Parser::TrySkipFunctionWithSpan(int function_literal_id, FunctionKind kind,
++                                     DeclarationScope* function_scope,
++                                     const v8::FunctionSpan& span,
++                                     int* num_parameters,
++                                     int* function_length) {
++  if (span.start_position != function_scope->start_position()) return false;
++  if (span.end_position <= scanner()->peek_location().end_pos + 1) {
++    return false;
++  }
++  if (static_cast<uint32_t>(span.num_parameters) + 1 > Code::kMaxArguments ||
++      span.function_length > span.num_parameters) {
++    return false;
++  }
++  constexpr uint8_t kKnownFlags =
++      v8::FunctionSpan::kUsesSuperProperty | v8::FunctionSpan::kCallsEval;
++  if ((span.flags & ~kKnownFlags) != 0) return false;
++  const bool uses_super =
++      (span.flags & v8::FunctionSpan::kUsesSuperProperty) != 0;
++  if (uses_super && (!(IsConciseMethod(kind) || IsAccessorFunction(kind) ||
++                       IsClassConstructor(kind)) ||
++                     !function_scope->outer_scope()->is_home_object_scope())) {
++    return false;
++  }
++
++  Scanner::BookmarkScope bookmark(scanner());
++  bookmark.Set(function_scope->start_position());
++  scanner()->SeekForward(span.end_position - 1);
++  if (scanner()->peek() != Token::kRightBrace ||
++      scanner()->peek_location().end_pos != span.end_position) {
++    bookmark.Apply();
++    Consume(Token::kLeftParen);
++    return false;
++  }
++
++  Expect(Token::kRightBrace);
++  function_scope->set_is_skipped_function(true);
++  function_scope->set_end_position(span.end_position);
++  SetLanguageMode(function_scope, LanguageMode::kStrict);
++  if (uses_super) {
++    function_scope->RecordSuperPropertyUsage();
++  }
++  if ((span.flags & v8::FunctionSpan::kCallsEval) != 0) {
++    function_scope->RecordInnerScopeEvalCall();
++  }
++  *num_parameters = span.num_parameters;
++  *function_length = span.function_length;
++  total_preparse_skipped_ += span.end_position - span.start_position;
++  skipped_function_literal_ids_.push_back(function_literal_id);
++  function_scope->ResetAfterPreparsing(ast_value_factory_, false);
++  return true;
++}
++
++void Parser::RecordArrowFunctionForCompileHints(
++    DeclarationScope* function_scope, bool has_braces) {
++  if (V8_UNLIKELY(flags().produce_compile_hints() && flags().is_module()) &&
++      has_braces &&
++      IsSimpleTopLevelSkippableScope(function_scope->outer_scope())) {
++    parse_stats_.top_level_arrow_chars += static_cast<uint32_t>(
++        function_scope->end_position() - function_scope->start_position());
++  }
++}
++
+ Block* Parser::BuildParameterInitializationBlock(
+     const ParserFormalParameters& parameters) {
+   DCHECK(!parameters.is_simple);
+diff --git a/src/parsing/parser.h b/src/parsing/parser.h
+--- a/src/parsing/parser.h
++++ b/src/parsing/parser.h
+@@ -474,6 +474,12 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
+                     DeclarationScope* function_scope, int* num_parameters,
+                     int* function_length,
+                     ProducedPreparseData** produced_preparsed_scope_data);
++  bool TrySkipFunctionWithSpan(int function_literal_id, FunctionKind kind,
++                               DeclarationScope* function_scope,
++                               const v8::FunctionSpan& span,
++                               int* num_parameters, int* function_length);
++  void RecordArrowFunctionForCompileHints(DeclarationScope* function_scope,
++                                          bool has_braces);
+ 
+   Block* BuildParameterInitializationBlock(
+       const ParserFormalParameters& parameters);
+@@ -1137,6 +1143,20 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
+   // After that ')' is encountered, this field is reset to kNoSourcePosition.
+   int parameters_end_pos_;
+   bool parsing_dynamic_function_declaration_;
++
++  // When lazily parsing a function that was skipped via external function spans
++  // without pre-reserving inner info IDs, holds the base ID to assign to its
++  // inner functions (or kInvalidInfoId otherwise).
++  int pending_inner_info_id_base_ = kInvalidInfoId;
++
++  // Function literal IDs of functions skipped via external function spans
++  // during this top-level module parse.
++  std::vector<int> skipped_function_literal_ids_;
++
++  // Top-level skippable function spans and parse stats collected during
++  // initial module compilation with kProduceCompileHints.
++  std::vector<v8::FunctionSpan> produced_function_spans_;
++  v8::CompileHintsParseStats parse_stats_;
+ };
+ 
+ }  // namespace internal
+diff --git a/src/parsing/parsing.cc b/src/parsing/parsing.cc
+--- a/src/parsing/parsing.cc
++++ b/src/parsing/parsing.cc
+@@ -30,6 +30,26 @@ void MaybeReportStatistics(ParseInfo* info, DirectHandle<Script> script,
+   }
+ }
+ 
++// Binary-searches `bases` (sorted Smi pairs [skipped_id, base_inner_id]) for
++// `target_id`. Returns the pair index (so `bases->get(2 * idx)` is `target_id`
++// and `bases->get(2 * idx + 1)` is its assigned base), or -1 if not found.
++int FindSkippedFunctionBaseIndex(Tagged<FixedArray> bases, int target_id) {
++  int count = static_cast<int>(bases->ulength().value()) / 2;
++  int lo = 0;
++  int hi = count;
++  while (lo < hi) {
++    int mid = lo + (hi - lo) / 2;
++    int id = Smi::ToInt(bases->get(2 * mid));
++    if (id == target_id) return mid;
++    if (id < target_id) {
++      lo = mid + 1;
++    } else {
++      hi = mid;
++    }
++  }
++  return -1;
++}
++
+ }  // namespace
+ 
+ bool ParseProgram(ParseInfo* info, DirectHandle<Script> script,
+@@ -84,11 +104,46 @@ bool ParseFunction(ParseInfo* info,
+       ScannerStream::For(isolate, source, start_pos, end_pos));
+   info->set_character_stream(std::move(stream));
+ 
++  int skipped_entry_index = -1;
++  if (!IsUndefined(script->skipped_function_inner_info_bases())) {
++    Tagged<FixedArray> bases =
++        Cast<FixedArray>(script->skipped_function_inner_info_bases());
++    int target_id = shared_info->function_literal_id(kRelaxedLoad);
++    skipped_entry_index = FindSkippedFunctionBaseIndex(bases, target_id);
++    if (skipped_entry_index >= 0) {
++      int base = Smi::ToInt(bases->get(2 * skipped_entry_index + 1));
++      if (base > 0) {
++        info->set_inner_info_id_base(base);
++      } else {
++        info->set_inner_info_id_base(
++            static_cast<int>(script->infos()->ulength().value()));
++      }
++    }
++  }
++
+   Parser parser(isolate->main_thread_local_isolate(), info);
+ 
+   // Ok to use Isolate here; this function is only called in the main thread.
+   DCHECK(parser.parsing_on_main_thread_);
+   parser.ParseFunction(isolate, info, shared_info);
++  if (info->literal() != nullptr && skipped_entry_index >= 0 &&
++      info->max_info_id() >= info->inner_info_id_base()) {
++    uint32_t needed_len = static_cast<uint32_t>(info->max_info_id() + 1);
++    uint32_t current_len = script->infos()->ulength().value();
++    if (needed_len > current_len) {
++      DirectHandle<WeakFixedArray> old_infos(script->infos(), isolate);
++      DirectHandle<WeakFixedArray> new_infos =
++          isolate->factory()->CopyWeakFixedArrayAndGrow(
++              old_infos, needed_len - current_len);
++      script->set_infos(*new_infos);
++    }
++    Tagged<FixedArray> bases =
++        Cast<FixedArray>(script->skipped_function_inner_info_bases());
++    if (Smi::ToInt(bases->get(2 * skipped_entry_index + 1)) == 0) {
++      bases->set(2 * skipped_entry_index + 1,
++                 Smi::FromInt(info->inner_info_id_base()));
++    }
++  }
+   MaybeReportStatistics(info, script, isolate, &parser, mode);
+   return info->literal() != nullptr;
+ }
+diff --git a/src/parsing/preparser.h b/src/parsing/preparser.h
+--- a/src/parsing/preparser.h
++++ b/src/parsing/preparser.h
+@@ -1625,6 +1625,9 @@ class PreParser : public ParserBase<PreParser> {
+     return current_compile_hint;
+   }
+ 
++  V8_INLINE void RecordArrowFunctionForCompileHints(
++      DeclarationScope* function_scope, bool has_braces) {}
++
+ // Generate empty functions here as the preparser does not collect source
+ // ranges for block coverage.
+ #define DEFINE_RECORD_SOURCE_RANGE(Name) \
+diff --git a/src/profiler/heap-snapshot-generator.cc b/src/profiler/heap-snapshot-generator.cc
+--- a/src/profiler/heap-snapshot-generator.cc
++++ b/src/profiler/heap-snapshot-generator.cc
+@@ -2321,6 +2321,12 @@ void V8HeapExplorer::ExtractScriptReferences(HeapEntry* entry,
+   SetInternalReference(entry, "compiled_lazy_function_positions",
+                        script->compiled_lazy_function_positions(),
+                        offsetof(Script, compiled_lazy_function_positions_));
++  SetInternalReference(entry, "produced_function_spans",
++                       script->produced_function_spans(),
++                       offsetof(Script, produced_function_spans_));
++  SetInternalReference(entry, "skipped_function_inner_info_bases",
++                       script->skipped_function_inner_info_bases(),
++                       offsetof(Script, skipped_function_inner_info_bases_));
+   SetInternalReference(entry, "source_url", script->source_url(),
+                        offsetof(Script, source_url_));
+   SetInternalReference(entry, "source_mapping_url",
+diff --git a/src/snapshot/serializer.cc b/src/snapshot/serializer.cc
+--- a/src/snapshot/serializer.cc
++++ b/src/snapshot/serializer.cc
+@@ -1005,10 +1005,14 @@ void Serializer::ObjectSerializer::Serialize(SlotType slot_type) {
+     return;
+   }
+   if (InstanceTypeChecker::IsScript(instance_type)) {
+-    // Clear cached line ends & compiled lazy function positions.
++    // Clear cached line ends, compiled lazy function positions, and produced
++    // function spans. Keep skipped_function_inner_info_bases because it is
++    // needed to lazily compile skipped functions after deserialization.
+     Cast<Script>(object_)->set_line_ends(Smi::zero());
+     Cast<Script>(object_)->set_compiled_lazy_function_positions(
+         ReadOnlyRoots(isolate()).undefined_value());
++    Cast<Script>(object_)->set_produced_function_spans(
++        ReadOnlyRoots(isolate()).undefined_value());
+   }
+ 
+   DCHECK(!IsFreeSpaceOrFiller(*object_));
