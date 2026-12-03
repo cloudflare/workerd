@@ -448,6 +448,12 @@ MaybeLocal local_value_to_string(Isolate* isolate, Local value) {
   return maybe_local_to_ffi(v8Value->ToString(isolate->GetCurrentContext()));
 }
 
+MaybeLocal local_value_to_object(Isolate* isolate, const Local& value) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Object>());
+  return maybe_local_to_ffi(
+      local_as_ref_from_ffi<v8::Value>(value)->ToObject(isolate->GetCurrentContext()));
+}
+
 MaybeLocal local_to_detail_string(Isolate* isolate, const Local& val) {
   if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
   return maybe_local_to_ffi(
@@ -808,20 +814,13 @@ MaybeLocal local_object_get_property_by_global_name(
       v8_obj->Get(context, global_as_ref_from_ffi<v8::Name>(name).Get(isolate)));
 }
 
-bool local_object_get_own_property_names(
-    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
-  if (exceptionPending(isolate)) return false;
-  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
-  auto context = isolate->GetCurrentContext();
-  // The filter of GetOwnPropertyNames(context), with the names as strings.
+// Moves the names in `maybeArray`, the result of listing an object's property names, into
+// `names`. Returns false, with `names` empty and the exception left pending, if listing threw.
+static bool namesToFfi(v8::Local<v8::Context> context,
+    v8::MaybeLocal<v8::Array> maybeArray,
+    ::rust::Vec<Local>& names) {
   v8::Local<v8::Array> array;
-  if (!v8_obj
-           ->GetOwnPropertyNames(context,
-               static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
-               v8::KeyConversionMode::kConvertToString)
-           .ToLocal(&array)) {
-    return false;
-  }
+  if (!maybeArray.ToLocal(&array)) return false;
   names.reserve(array->Length());
   for (uint32_t i = 0; i < array->Length(); i++) {
     // The elements are the array's own, so reading them runs no JavaScript.
@@ -833,6 +832,31 @@ bool local_object_get_own_property_names(
     names.push_back(to_ffi(kj::mv(name)));
   }
   return true;
+}
+
+bool local_object_get_own_property_names(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  // The filter of GetOwnPropertyNames(context), with the names as strings.
+  return namesToFfi(context,
+      v8_obj->GetOwnPropertyNames(context,
+          static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
+          v8::KeyConversionMode::kConvertToString),
+      names);
+}
+
+bool local_object_get_property_names_with_prototypes(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  return namesToFfi(context,
+      v8_obj->GetPropertyNames(context, v8::KeyCollectionMode::kIncludePrototypes,
+          static_cast<v8::PropertyFilter>(v8::ALL_PROPERTIES | v8::SKIP_SYMBOLS),
+          v8::IndexFilter::kSkipIndices, v8::KeyConversionMode::kConvertToString),
+      names);
 }
 
 // Local<Promise>

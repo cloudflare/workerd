@@ -314,6 +314,9 @@ bool local_value_integer_value(Isolate* isolate, Local value, int64_t& result);
 // Coerce with ToString (v8::Value::ToString()), or return an empty handle if the coercion threw,
 // leaving the exception pending.
 MaybeLocal local_value_to_string(Isolate* isolate, Local value);
+// The value converted to an object, as v8::Value::ToObject() does, or none with a TypeError
+// pending for null or undefined.
+MaybeLocal local_value_to_object(Isolate* isolate, const Local& value);
 
 // Local<String>
 Local local_string_empty(Isolate* isolate);
@@ -443,6 +446,10 @@ MaybeLocal local_object_get_property_by_global_name(
 // `names` and returns true, or returns false with `names` empty if a Proxy trap threw, leaving
 // the exception pending.
 bool local_object_get_own_property_names(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names);
+// As local_object_get_own_property_names(), for the names of every string-keyed property, own
+// and inherited, enumerable or not, without integer indices.
+bool local_object_get_property_names_with_prototypes(
     Isolate* isolate, const Local& object, ::rust::Vec<Local>& names);
 
 // Local<Promise>

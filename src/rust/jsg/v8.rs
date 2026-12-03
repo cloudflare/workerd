@@ -520,6 +520,9 @@ pub mod ffi {
         // coercion threw, leaving the exception pending; see `call_into_js()`.
         #[nothrow]
         pub unsafe fn local_value_to_string(isolate: *mut Isolate, value: Local) -> MaybeLocal;
+        // Leaves what is pending pending; a TypeError for null or undefined.
+        #[nothrow]
+        pub unsafe fn local_value_to_object(isolate: *mut Isolate, value: &Local) -> MaybeLocal;
         pub unsafe fn local_to_detail_string(isolate: *mut Isolate, value: &Local) -> MaybeLocal;
 
         // Local<String>
@@ -709,6 +712,11 @@ pub mod ffi {
             name: &Global,
         ) -> MaybeLocal;
         pub unsafe fn local_object_get_own_property_names(
+            isolate: *mut Isolate,
+            object: &Local,
+            names: &mut Vec<Local>,
+        ) -> bool;
+        pub unsafe fn local_object_get_property_names_with_prototypes(
             isolate: *mut Isolate,
             object: &Local,
             names: &mut Vec<Local>,
@@ -2152,6 +2160,28 @@ impl<'s, T> Local<'s, T> {
     pub fn is_null_or_undefined(&self) -> bool {
         // SAFETY: handle is valid within the current HandleScope.
         unsafe { ffi::local_is_null_or_undefined(self.raw()) }
+    }
+
+    /// The value as an object, like JS `Object(value)` for anything but `null` and `undefined`:
+    /// an object is itself, and a primitive is wrapped, so that its prototype's properties can be
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// For `null` or `undefined`, a `TypeError` is pending, and the error is one for which
+    /// [`Error::is_pending`] is true, as it is if an exception or a termination is already
+    /// pending.
+    pub fn to_object(self, lock: &mut Lock<'s>) -> crate::Result<Local<'s, Object>> {
+        call_into_js(lock, |lock| {
+            // SAFETY: isolate is valid and locked (guaranteed by Lock); handle is valid. The
+            // result was created in the current HandleScope.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::local_value_to_object(
+                    lock.isolate().as_ffi(),
+                    self.raw(),
+                ))
+            })
+        })
     }
 
     /// Returns true if the value is a JavaScript object.
@@ -4743,16 +4773,35 @@ impl<'s> Local<'s, Object> {
     /// termination is already pending, the exception stays pending and the error is one for
     /// which [`Error::is_pending`] is true, as for [`Local::<Function>::call`].
     pub fn keys(self, lock: &mut Lock<'s>) -> crate::Result<Vec<Local<'s, String>>> {
+        self.property_names(lock, ffi::local_object_get_own_property_names)
+    }
+
+    /// Returns the names of the object's string-keyed properties, own and inherited from its
+    /// prototype chain, enumerable or not, without integer indices: what completing a property
+    /// name after `obj.` offers, as Node's REPL does. A name inherited from more than one
+    /// prototype comes once.
+    ///
+    /// # Errors
+    ///
+    /// As for [`keys`](Self::keys).
+    pub fn property_names_with_prototypes(
+        self,
+        lock: &mut Lock<'s>,
+    ) -> crate::Result<Vec<Local<'s, String>>> {
+        self.property_names(lock, ffi::local_object_get_property_names_with_prototypes)
+    }
+
+    /// Lists the object's property names with `list`, one of the shims that store them in a
+    /// `Vec` and return false, leaving the exception pending, if listing threw.
+    fn property_names(
+        self,
+        lock: &mut Lock<'s>,
+        list: unsafe fn(*mut ffi::Isolate, &ffi::Local, &mut Vec<ffi::Local>) -> bool,
+    ) -> crate::Result<Vec<Local<'s, String>>> {
         let names = call_into_js(lock, |lock| {
             let mut names = Vec::new();
             // SAFETY: isolate is valid and locked (guaranteed by Lock); handle is valid.
-            let ok = unsafe {
-                ffi::local_object_get_own_property_names(
-                    lock.isolate().as_ffi(),
-                    self.raw(),
-                    &mut names,
-                )
-            };
+            let ok = unsafe { list(lock.isolate().as_ffi(), self.raw(), &mut names) };
             Ok(ok.then_some(names))
         })?;
         Ok(names
