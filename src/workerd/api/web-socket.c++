@@ -1310,7 +1310,13 @@ void LegacyWebSocketAdapter::ensurePumping(jsg::Lock& js) {
         .then(js,
             [this, thisHandle = jsg::Ref<WebSocket>(kj::addRef(shell))](jsg::Lock& js) {
       auto& native = *farNative;
-      if (native.outgoingAborted) {
+      // Check for a completed close handshake before `outgoingAborted`. After a peer-initiated
+      // close, the peer may drop the connection as soon as it has our reply Close, before this
+      // continuation runs. For a WebSocket from fetch() that is the normal case: kj::newHttpClient()
+      // completes our close() only once the peer's request has returned and dropped its end. The
+      // close event has already fired, so reporting an error here would only add a spurious
+      // "Network connection lost." after it.
+      if (native.outgoingAborted && !(native.closedIncoming && native.closedOutgoing)) {
         if (awaitingHibernatableRelease()) {
           // We have a hibernatable websocket -- we don't want to dispatch a regular error event.
           tryReleaseNative(js);

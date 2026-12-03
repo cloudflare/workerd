@@ -7,7 +7,10 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker", esModule = embed "websocket-allow-half-open-test.js")
         ],
-        compatibilityFlags = ["nodejs_compat", "web_socket_auto_reply_to_close"]
+        compatibilityFlags = ["nodejs_compat", "web_socket_auto_reply_to_close"],
+        bindings = [
+          (name = "SELF", service = "websocket-allow-half-open-test"),
+        ],
       )
     ),
   ],

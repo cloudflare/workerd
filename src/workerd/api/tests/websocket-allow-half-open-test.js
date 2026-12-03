@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { strictEqual, doesNotThrow } from 'node:assert';
+import { strictEqual, deepStrictEqual, doesNotThrow } from 'node:assert';
 
 // Test that when allowHalfOpen is false (default with compat flag), a server-initiated
 // close sets readyState to CLOSED.
@@ -148,5 +148,56 @@ export const halfOpenCloseKeepsClosingState = {
 
     // The client must manually close to complete the handshake.
     client.close(1000, 'client reply');
+  },
+};
+
+// Test that a peer-initiated close of a WebSocket from fetch() does not fire an 'error' event
+// after the clean 'close' event. Our reply Close completes only once the peer's request has
+// returned, and the peer drops its end of the connection when it does, so the outgoing side is
+// already aborted when the pump that sent the reply settles. That used to be reported as
+// "Network connection lost." even though the close handshake had completed.
+export const peerInitiatedCloseOfFetchedWebSocketHasNoError = {
+  async test(ctrl, env) {
+    const response = await env.SELF.fetch('http://example.com/', {
+      headers: { Upgrade: 'websocket' },
+    });
+    strictEqual(response.status, 101);
+    const ws = response.webSocket;
+
+    const errors = [];
+    ws.addEventListener('error', (event) => {
+      errors.push(event.message);
+    });
+    const closePromise = new Promise((resolve) => {
+      ws.addEventListener('close', (event) => {
+        resolve({
+          readyState: ws.readyState,
+          code: event.code,
+          wasClean: event.wasClean,
+        });
+      });
+    });
+    ws.accept();
+
+    const result = await closePromise;
+    strictEqual(result.readyState, WebSocket.CLOSED);
+    strictEqual(result.code, 1000);
+    strictEqual(result.wasClean, true);
+
+    // A spurious error would be dispatched after the close event, once the pump that sent our
+    // reply settles. Give it time to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    deepStrictEqual(errors, []);
+  },
+};
+
+// The peer for peerInitiatedCloseOfFetchedWebSocketHasNoError, reached through the SELF
+// binding: it accepts a WebSocket and closes it right away.
+export default {
+  fetch() {
+    const [client, server] = Object.values(new WebSocketPair());
+    server.accept();
+    server.close(1000, 'peer closing');
+    return new Response(null, { status: 101, webSocket: client });
   },
 };
