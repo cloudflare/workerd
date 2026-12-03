@@ -312,6 +312,12 @@ wpt_test(
 )
 
 wpt_test(
+    name = "timing-entrytypes-registry",
+    config = "timing-entrytypes-registry-test.ts",
+    wpt_directory = "@wpt//:timing-entrytypes-registry@module",
+)
+
+wpt_test(
     name = "websockets",
     size = "large",
     compat_flags = [
