@@ -447,6 +447,13 @@ IoContext::IncomingRequest::~IoContext_IncomingRequest() noexcept(false) {
   // not be available when the outcome event gets reported. Define the outcome event time as the
   // time when the incoming request shuts down.
   KJ_IF_SOME(w, workerTracer) {
+    if (context->actor != kj::none) {
+      // IoContext::runImpl() only syncs the current (front) request's timer, so in an actor this
+      // request's timer stops advancing as soon as a newer request is delivered. Without a resync
+      // the outcome is stamped with the time the newer request arrived, or with this request's
+      // own start time if it was superseded right away, and the invocation shows up as 0ms.
+      ioChannelFactory->getTimer().syncTime();
+    }
     w->recordTimestamp(now());
   }
 

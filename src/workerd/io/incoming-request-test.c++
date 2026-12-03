@@ -13,6 +13,7 @@
 #include <capnp/message.h>
 #include <kj/async.h>
 #include <kj/test.h>
+#include <kj/vector.h>
 
 namespace workerd {
 namespace {
@@ -60,6 +61,78 @@ class FrozenTimerChannel final: public TimerChannel {
  private:
   kj::Date wallTime = kj::UNIX_EPOCH;
   kj::Date currentTime = kj::UNIX_EPOCH;
+};
+
+// Models a per-request Spectre-mitigated timer: each request has its own channel, which only
+// moves forward when syncTime() is called, but all of them read the same underlying clock.
+class SharedClockTimerChannel final: public TimerChannel {
+ public:
+  explicit SharedClockTimerChannel(const kj::Date& wallTime)
+      : wallTime(wallTime),
+        currentTime(wallTime) {}
+
+  void syncTime() override {
+    currentTime = wallTime;
+  }
+
+  kj::Date now(kj::Maybe<kj::Date>) override {
+    return currentTime;
+  }
+
+  kj::Promise<void> atTime(kj::Date) override {
+    return kj::NEVER_DONE;
+  }
+
+  kj::Promise<void> afterLimitTimeout(kj::Duration) override {
+    return kj::NEVER_DONE;
+  }
+
+ private:
+  const kj::Date& wallTime;
+  kj::Date currentTime;
+};
+
+// Tracer that only records the outcome timestamp the request reports when it shuts down.
+class OutcomeTimestampTracer final: public BaseTracer {
+ public:
+  explicit OutcomeTimestampTracer(kj::Maybe<kj::Date>& outcomeTime): outcomeTime(outcomeTime) {}
+
+  void addLog(const tracing::InvocationSpanContext&,
+      kj::Date,
+      LogLevel,
+      kj::String,
+      tracing::LogErrorInfo = kj::none) override {}
+  void addSpanOpen(tracing::SpanId, tracing::SpanId, kj::ConstString, kj::Date) override {}
+  void addSpanClose(tracing::SpanEndData&&, kj::Maybe<kj::Date>) override {}
+  void addSpanUpdate(tracing::SpanId, tracing::SpanUpdate&&) override {}
+  void addSpanAttribute(
+      const tracing::InvocationSpanContext&, kj::ConstString, tracing::Attribute::Value) override {}
+  void addException(const tracing::InvocationSpanContext&,
+      kj::Date,
+      kj::String,
+      kj::String,
+      kj::Maybe<kj::String>) override {}
+  void addSpanException(tracing::SpanId,
+      kj::Date,
+      kj::Maybe<tracing::Exception::Code>,
+      kj::String,
+      kj::String,
+      kj::Maybe<kj::String>) override {}
+  void addDiagnosticChannelEvent(
+      const tracing::InvocationSpanContext&, kj::Date, kj::String, kj::Array<kj::byte>) override {}
+  void setEventInfo(IoContext::IncomingRequest&, tracing::EventInfo&&) override {}
+  void setReturn(kj::Maybe<kj::Date> = kj::none,
+      kj::Maybe<tracing::FetchResponseInfo> = kj::none) override {}
+  void setOutcome(EventOutcome, kj::Duration, kj::Duration) override {}
+  void recordTimestamp(kj::Date timestamp) override {
+    outcomeTime = timestamp;
+  }
+  void setJsRpcInfo(
+      const tracing::InvocationSpanContext&, kj::Date, const kj::ConstString&) override {}
+  void markUnused() override {}
+
+ private:
+  kj::Maybe<kj::Date>& outcomeTime;
 };
 
 SpanParent traceScopeParent(uint64_t id) {
@@ -166,6 +239,46 @@ KJ_TEST("trace onset synchronizes an idle actor's clock before reading it") {
 
   request->delivered();
   fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("superseded actor request reports its outcome at shutdown, not when it was superseded") {
+  // Each request gets its own timer, as edgeworker's per-request TimeContext does. A request's
+  // timer is only synced while it is the front request, so a superseded request's timer freezes.
+  kj::Date wallTime = kj::UNIX_EPOCH + 1000 * kj::SECONDS;
+  kj::Vector<kj::Own<SharedClockTimerChannel>> timers;
+  kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)> makeChannelFactory =
+      [&](TimerChannel&) -> kj::Rc<IoChannelFactory> {
+    auto& timer = *timers.add(kj::heap<SharedClockTimerChannel>(wallTime));
+    return kj::rc<TestFixture::DummyIoChannelFactory>(timer);
+  };
+  TestFixture fixture({
+    .actorId = Worker::Actor::Id(kj::str("outcome-timing-test")),
+    .useRealTimers = false,
+    .ioChannelFactory = kj::mv(makeChannelFactory),
+  });
+
+  auto context = fixture.newIoContext();
+  kj::Maybe<kj::Date> firstOutcome;
+  auto first = fixture.newUndeliveredIncomingRequest(
+      *context, kj::Rc<BaseTracer>(kj::rc<OutcomeTimestampTracer>(firstOutcome)));
+  first->delivered();
+  auto firstStart = first->now();
+
+  // A second event arrives right away and becomes the front request.
+  auto second = fixture.newIncomingRequest(*context);
+
+  // The first request's handler finishes 250ms later, while the second one is still the front.
+  // drain() on a superseded request returns right away and drops it, which reports its outcome.
+  wallTime += 250 * kj::MILLISECONDS;
+  ErrorHandlerImpl errorHandler;
+  kj::TaskSet waitUntilTasks(errorHandler);
+  first->drain(waitUntilTasks, kj::mv(first));
+
+  auto outcome = KJ_ASSERT_NONNULL(firstOutcome);
+  KJ_EXPECT(outcome == wallTime, outcome - firstStart);
+  KJ_EXPECT(outcome > firstStart, "a superseded request must not be reported as 0ms");
+
+  fixture.drainAndDestroy(kj::mv(second));
 }
 
 KJ_TEST("cloning an incoming request tracer keeps it alive until the clone is dropped") {
