@@ -113,11 +113,7 @@ fn traverse_disambiguous(
     disambiguous: ClangNode,
     fully_qualified_parent_name: &[String],
 ) -> Vec<Parameter> {
-    let disambiguous_name = disambiguous
-        .kind
-        .name()
-        .map(ToOwned::to_owned)
-        .unwrap_or_default();
+    let disambiguous_name = disambiguous.kind.name().map_or_default(ToOwned::to_owned);
 
     disambiguous
         .inner

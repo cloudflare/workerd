@@ -1722,8 +1722,7 @@ fn scan_property_annotations(
             let tokens = attr
                 .meta
                 .require_list()
-                .map(|list| list.tokens.clone())
-                .unwrap_or_default();
+                .map_or_default(|list| list.tokens.clone());
             let (kind, js_name_opt, is_readonly) = parse_jsg_property_args(tokens)?;
             let js_name = js_name_opt.unwrap_or_else(|| derive_js_name(&rust_name_str));
             prop_groups_find_or_insert(&mut groups, (js_name, kind)).push(PropMethod {

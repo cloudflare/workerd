@@ -190,8 +190,7 @@ fn details() {
         let ids = |exception: &cxx::KjError| -> Vec<u64> {
             exception
                 .details()
-                .map(|details| details.iter().map(|(id, _)| *id).collect())
-                .unwrap_or_default()
+                .map_or_default(|details| details.iter().map(|(id, _)| *id).collect())
         };
         let error = assert_same(lock, ctx, "new Error('boom')");
         assert_eq!(ids(&error).len(), 3);

@@ -110,8 +110,7 @@ fn write_data_structures<'a>(out: &mut OutFile<'a>, apis: &'a [Api]) {
                         out.next_section();
                         let methods = methods_for_type
                             .get(&next.name.rust)
-                            .map(Vec::as_slice)
-                            .unwrap_or_default();
+                            .map_or_default(Vec::as_slice);
                         write_struct(out, next, methods);
                     }
                     structs_written.insert(&next.name.rust);
@@ -132,8 +131,7 @@ fn write_data_structures<'a>(out: &mut OutFile<'a>, apis: &'a [Api]) {
                 out.next_section();
                 let methods = methods_for_type
                     .get(&ety.name.rust)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
+                    .map_or_default(Vec::as_slice);
                 write_opaque_type(out, ety, methods);
             }
             _ => {}

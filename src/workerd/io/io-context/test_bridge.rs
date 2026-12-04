@@ -1501,8 +1501,7 @@ fn awaited_js_detail_ids() -> Vec<u64> {
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .and_then(cxx::KjException::details)
-        .map(|details| details.iter().map(|(id, _)| *id).collect())
-        .unwrap_or_default()
+        .map_or_default(|details| details.iter().map(|(id, _)| *id).collect())
 }
 
 /// Takes the exception the wait of the last `await_js_start()` failed with and fails with it,

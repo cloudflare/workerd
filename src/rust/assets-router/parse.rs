@@ -443,7 +443,7 @@ fn warn_invalid(warn: &mut dyn FnMut(String), kind: &str, file: &str, invalid: &
              message,
          }| match line {
             Some(line) => {
-                let n = line_number.map(|n| format!(":{n}")).unwrap_or_default();
+                let n = line_number.map_or_default(|n| format!(":{n}"));
                 format!("  {message}\n    at {file}{n} | {line}")
             }
             None => format!("  {message}"),

@@ -36,7 +36,6 @@ fn column_names(db: &Database, table: &str) -> Vec<String> {
 }
 
 #[test]
-#[expect(clippy::float_cmp, reason = "a stored value reads back exactly")]
 fn params_round_trip() {
     checked(|| {
         let db = open_memory();
