@@ -12,6 +12,7 @@ import {
   isUtf8,
   transcode,
   INSPECT_MAX_BYTES,
+  setInspectMaxBytes,
   resolveObjectURL,
 } from 'node-internal:internal_buffer';
 
@@ -50,6 +51,13 @@ export default {
   isAscii,
   isUtf8,
   transcode,
-  INSPECT_MAX_BYTES,
+  // As in Node.js, assigning buffer.INSPECT_MAX_BYTES changes how many
+  // bytes util.inspect() prints for a Buffer.
+  get INSPECT_MAX_BYTES(): number {
+    return INSPECT_MAX_BYTES;
+  },
+  set INSPECT_MAX_BYTES(val: unknown) {
+    setInspectMaxBytes(val);
+  },
   resolveObjectURL,
 };
