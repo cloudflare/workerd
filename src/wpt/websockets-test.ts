@@ -4,29 +4,13 @@
 
 import { type TestRunnerConfig } from 'harness/harness';
 
-// The WPT WebSocket tests use addEventListener with useCapture=true, which workerd
-// doesn't support. This function removes the useCapture argument from those calls.
-// Pattern: addEventListener('event', handler, true) -> addEventListener('event', handler)
-function removeUseCapture(code: string): string {
-  return code.replace(/,\s*true\s*\)/g, ')');
-}
-
 export default {
-  'Close-1000-reason.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-1000-verify-code.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-1000.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-1005-verify-code.any.js': {
-    replace: removeUseCapture,
-  },
+  'Close-1000-reason.any.js': {},
+  'Close-1000-verify-code.any.js': {},
+  'Close-1000.any.js': {},
+  'Close-1005-verify-code.any.js': {},
   'Close-1005.any.js': {
     replace: (code: string): string => {
-      code = removeUseCapture(code);
       // The test expects close(1005) to throw, leaving the WebSocket open.
       // In workerd, the open connection's read loop is registered as a
       // waitUntil task that keeps the IoContext alive indefinitely.
@@ -40,7 +24,6 @@ export default {
   },
   'Close-2999-reason.any.js': {
     replace: (code: string): string => {
-      code = removeUseCapture(code);
       // The test expects close(2999) to throw, leaving the WebSocket open.
       // Add a cleanup to close the WebSocket when the test completes so the
       // connection is properly shut down.
@@ -50,18 +33,11 @@ export default {
       );
     },
   },
-  'Close-3000-reason.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-3000-verify-code.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-4999-reason.any.js': {
-    replace: removeUseCapture,
-  },
+  'Close-3000-reason.any.js': {},
+  'Close-3000-verify-code.any.js': {},
+  'Close-4999-reason.any.js': {},
   'Close-Reason-124Bytes.any.js': {
     replace: (code: string): string => {
-      code = removeUseCapture(code);
       // The test expects close(1000, longReason) to throw SYNTAX_ERR, leaving
       // the WebSocket still open. Add a cleanup to close the WebSocket when the
       // test completes so the connection is properly shut down.
@@ -71,12 +47,9 @@ export default {
       );
     },
   },
-  'Close-delayed.any.js': {
-    replace: removeUseCapture,
-  },
+  'Close-delayed.any.js': {},
   'Close-onlyReason.any.js': {
     replace: (code: string): string => {
-      code = removeUseCapture(code);
       // The test expects close("reason") to throw, leaving the WebSocket open.
       // Add a cleanup to close the WebSocket when the test completes so the
       // connection is properly shut down.
@@ -86,29 +59,17 @@ export default {
       );
     },
   },
-  'Close-readyState-Closed.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-readyState-Closing.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-reason-unpaired-surrogates.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-server-initiated-close.any.js': {
-    replace: removeUseCapture,
-  },
-  'Close-undefined.any.js': {
-    replace: removeUseCapture,
-  },
+  'Close-readyState-Closed.any.js': {},
+  'Close-readyState-Closing.any.js': {},
+  'Close-reason-unpaired-surrogates.any.js': {},
+  'Close-server-initiated-close.any.js': {},
+  'Close-undefined.any.js': {},
   'Create-asciiSep-protocol-string.any.js': {},
   'Create-blocked-port.any.js': {
     comment: 'Port blocking works differently in workerd',
     disabledTests: true,
   },
-  'Create-extensions-empty.any.js': {
-    replace: removeUseCapture,
-  },
+  'Create-extensions-empty.any.js': {},
   'Create-http-urls.any.js': {},
   'Create-invalid-urls.any.js': {},
   'Create-non-absolute-url.any.js': {
@@ -132,97 +93,44 @@ export default {
   'Create-protocols-repeated-case-insensitive.any.js': {},
   'Create-protocols-repeated.any.js': {},
   'Create-url-with-space.any.js': {},
-  'Create-valid-url-array-protocols.any.js': {
-    replace: removeUseCapture,
-  },
-  'Create-valid-url-binaryType-blob.any.js': {
-    replace: removeUseCapture,
-  },
-  'Create-valid-url-protocol-empty.any.js': {
-    replace: removeUseCapture,
-  },
-  'Create-valid-url-protocol-setCorrectly.any.js': {
-    replace: removeUseCapture,
-  },
-  'Create-valid-url-protocol-string.any.js': {
-    replace: removeUseCapture,
-  },
-  'Create-valid-url-protocol.any.js': {
-    replace: removeUseCapture,
-  },
-  'Create-valid-url.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-0byte-data.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-65K-data.any.js': {
-    replace: removeUseCapture,
-  },
+  'Create-valid-url-array-protocols.any.js': {},
+  'Create-valid-url-binaryType-blob.any.js': {},
+  'Create-valid-url-protocol-empty.any.js': {},
+  'Create-valid-url-protocol-setCorrectly.any.js': {},
+  'Create-valid-url-protocol-string.any.js': {},
+  'Create-valid-url-protocol.any.js': {},
+  'Create-valid-url.any.js': {},
+  'Send-0byte-data.any.js': {},
+  'Send-65K-data.any.js': {},
   'Send-before-open.any.js': {},
-  'Send-binary-65K-arraybuffer.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybuffer.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-float16.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-float32.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-float64.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-int16-offset.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-int32.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-int8.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-uint16-offset-length.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-uint32-offset.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-uint8-offset-length.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-arraybufferview-uint8-offset.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-binary-blob.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-data.any.js': {
-    replace: removeUseCapture,
-  },
+  'Send-binary-65K-arraybuffer.any.js': {},
+  'Send-binary-arraybuffer.any.js': {},
+  'Send-binary-arraybufferview-float16.any.js': {},
+  'Send-binary-arraybufferview-float32.any.js': {},
+  'Send-binary-arraybufferview-float64.any.js': {},
+  'Send-binary-arraybufferview-int16-offset.any.js': {},
+  'Send-binary-arraybufferview-int32.any.js': {},
+  'Send-binary-arraybufferview-int8.any.js': {},
+  'Send-binary-arraybufferview-uint16-offset-length.any.js': {},
+  'Send-binary-arraybufferview-uint32-offset.any.js': {},
+  'Send-binary-arraybufferview-uint8-offset-length.any.js': {},
+  'Send-binary-arraybufferview-uint8-offset.any.js': {},
+  'Send-binary-blob.any.js': {},
+  'Send-data.any.js': {},
   'Send-data.worker.js': {
     comment:
       'Loads its helpers with importScripts(), which is not available in workerd; Send-data.any.js covers the same case',
     omittedTests: true,
   },
-  'Send-null.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-paired-surrogates.any.js': {
-    replace: removeUseCapture,
-  },
-  'Send-unicode-data.any.js': {
-    replace: removeUseCapture,
-  },
+  'Send-null.any.js': {},
+  'Send-paired-surrogates.any.js': {},
+  'Send-unicode-data.any.js': {},
   'Send-unpaired-surrogates.any.js': {
     comment:
       'send() does not replace an unpaired surrogate with U+FFFD as the standard requires, so the echo server never sends the message back',
     expectedFailures: [
       'Send unpaired surrogates on a WebSocket - Connection should be closed',
     ],
-    replace: removeUseCapture,
   },
   'back-forward-cache-with-closed-websocket-connection.window.js': {
     comment: 'Back/forward cache tests are browser-specific',
@@ -241,16 +149,12 @@ export default {
     comment: 'Basic authentication for WebSockets is not supported',
     disabledTests: true,
   },
-  'binaryType-wrong-value.any.js': {
-    replace: removeUseCapture,
-  },
+  'binaryType-wrong-value.any.js': {},
   'bufferedAmount-unchanged-by-sync-xhr.any.js': {
     comment: 'Synchronous XHR is not supported in Workers',
     omittedTests: true,
   },
-  'close-invalid.any.js': {
-    replace: removeUseCapture,
-  },
+  'close-invalid.any.js': {},
   'constants.sub.js': {},
   'constructor.any.js': {},
   'constructor/option-bag.any.js': {
@@ -308,7 +212,5 @@ export default {
     comment: 'iframe tests are browser-specific',
     omittedTests: true,
   },
-  'send-many-64K-messages-with-backpressure.any.js': {
-    replace: removeUseCapture,
-  },
+  'send-many-64K-messages-with-backpressure.any.js': {},
 } satisfies TestRunnerConfig;

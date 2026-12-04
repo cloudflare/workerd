@@ -418,6 +418,7 @@ class EventTarget: public jsg::Object {
     v8::Local<v8::Value> receiver;
     bool once;
     bool passive;
+    bool capture;
   };
 
   // Enumerates JS-registered listeners for the startup snapshot's PREPARE pass, in per-type
@@ -434,6 +435,7 @@ class EventTarget: public jsg::Object {
   struct SnapshotListenerOptions {
     bool once = false;
     bool passive = false;
+    bool capture = false;
   };
   void restoreSnapshotListener(jsg::Lock& js,
       kj::StringPtr type,
@@ -504,6 +506,12 @@ class EventTarget: public jsg::Object {
     // with a different passive value is a no-op that keeps the original registration.
     bool passive = false;
 
+    // Per the spec, capture is part of the listener's identity: the same callback registered
+    // with capture true and false is two listeners, and removeEventListener() only removes the
+    // one whose capture matches. With no event path, both fire at the target, capture
+    // listeners first.
+    bool capture = false;
+
     // If the event handler is registered with an AbortSignal (the {signal} option), this
     // holds the RAII registration for the signal's abort algorithm that removes this
     // listener, so that if this entry goes away before the signal aborts, the algorithm is
@@ -525,11 +533,16 @@ class EventTarget: public jsg::Object {
     void jsgGetMemoryInfo(jsg::MemoryTracker& tracker) const;
   };
 
+  // What identifies a listener within its type's EventHandlerSet.
+  struct ListenerKey {
+    const jsg::HashableV8Ref<v8::Object>& identity;
+    bool capture;
+  };
+
   struct EventHandlerHashCallbacks {
-    const jsg::HashableV8Ref<v8::Object>& keyForRow(const jsg::TracedOwn<EventHandler>& row) const;
-    bool matches(
-        const jsg::TracedOwn<EventHandler>& a, const jsg::HashableV8Ref<v8::Object>& b) const;
-    uint hashCode(const jsg::HashableV8Ref<v8::Object>& obj) const;
+    ListenerKey keyForRow(const jsg::TracedOwn<EventHandler>& row) const;
+    bool matches(const jsg::TracedOwn<EventHandler>& a, const ListenerKey& b) const;
+    uint hashCode(const ListenerKey& key) const;
   };
 
   struct EventHandlerSet {
@@ -548,6 +561,9 @@ class EventTarget: public jsg::Object {
   };
 
   EventHandlerSet& getOrCreate(kj::StringPtr str) KJ_LIFETIMEBOUND;
+
+  // Removes the listener registered for `type` under `key`, if any.
+  void removeListener(jsg::Lock& js, kj::StringPtr type, ListenerKey key);
 
   jsg::PropertyReflection<kj::OneOf<HandlerFunction, jsg::Value>> onEvents;
 

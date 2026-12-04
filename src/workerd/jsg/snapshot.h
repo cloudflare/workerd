@@ -143,6 +143,7 @@ struct SnapshotArtifact: public kj::AtomicRefcounted {
     size_t receiverIndex;
     bool once;
     bool passive;
+    bool capture;
   };
   kj::Vector<ListenerRecord> listenerRecords;
 
