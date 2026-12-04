@@ -13,6 +13,9 @@
 //!   recovers, at or past that epoch's last acknowledged commit;
 //! - no commit is acknowledged once leader.json names a later epoch;
 //! - once faults stop, the object is taken over again.
+//!
+//! The WAL frames are written by hand, as `capture-test.rs` writes them;
+//! `log_tests.rs` checks those write patterns against SQLite itself.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

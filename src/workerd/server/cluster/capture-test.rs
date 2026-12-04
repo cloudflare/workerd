@@ -10,6 +10,10 @@
 //! session from a snapshot of the restored databases. Whatever a seed
 //! does, a restore must be every lane exactly as of the last frame the
 //! bucket holds contiguously.
+//!
+//! The frames are written by hand, so that a seed controls how they split
+//! and where a rolled-back transaction's spill lands. `log_tests.rs` checks
+//! the same write patterns against SQLite itself.
 
 use std::collections::BTreeMap;
 use std::path::Path;
