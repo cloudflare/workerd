@@ -886,6 +886,12 @@ wd_test(
 )
 
 wd_test(
+    src = "events-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["events-nodejs-test.js"],
+)
+
+wd_test(
     src = "domain-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["domain-nodejs-test.js"],
