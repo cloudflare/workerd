@@ -22,6 +22,7 @@
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/ser.h>
+#include <workerd/util/autogate.h>
 
 #include <capnp/message.h>
 
@@ -759,20 +760,24 @@ kj::Exception disconnectRetryClaimRejection(kj::Exception e);
 
 // `jsRpcSession` returns a capability that provides the client a way to call remote methods
 // over RPC. We drain the IncomingRequest after the capability is used to run the relevant JS.
-class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent {
+class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
  public:
-  JsRpcSessionCustomEvent(uint16_t typeId,
-      kj::Maybe<kj::String> wrapperModule = kj::none,
-      kj::PromiseFulfillerPair<rpc::JsRpcTarget::Client> paf =
-          kj::newPromiseAndFulfiller<rpc::JsRpcTarget::Client>())
-      : capFulfiller(kj::mv(paf.fulfiller)),
-        clientCap(kj::mv(paf.promise)),
-        typeId(typeId),
-        wrapperModule(kj::mv(wrapperModule)) {}
+  JsRpcSessionCustomEvent(uint16_t typeId, kj::Maybe<kj::String> wrapperModule = kj::none)
+      : typeId(typeId),
+        wrapperModule(kj::mv(wrapperModule)) {
+    if (!util::Autogate::isEnabled(util::AutogateKey::JSRPC_SESSION_DIRECT_CAPABILITY)) {
+      // Without the autogate, the capability is a promise capability that exists before the event
+      // is dispatched. When it is made decides how many turns of the event loop it takes to pass
+      // its calls on, so it is made here rather than in `getCap()`.
+      auto paf = kj::newPromiseAndFulfiller<rpc::JsRpcTarget::Client>();
+      capFulfiller = kj::mv(paf.fulfiller);
+      untakenCap = rpc::JsRpcTarget::Client(kj::mv(paf.promise));
+    }
+  }
 
   ~JsRpcSessionCustomEvent() noexcept(false) {
-    if (capFulfiller->isWaiting()) {
-      capFulfiller->reject(
+    KJ_IF_SOME(fulfiller, capFulfiller) {
+      fulfiller->reject(
           KJ_EXCEPTION(DISCONNECTED, "JsRpcSessionCustomEvent was destroyed before completion"));
     }
   }
@@ -815,10 +820,31 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent {
     return tracing::JsRpcEventInfo(nullptr);
   }
 
+  // Returns the session's top-level capability. Can only be called once.
+  //
+  // Keep a reference to the event and call this after passing the event to `customEvent()`.
+  //
+  // If the session was set up before `customEvent()` returned, this returns the capability
+  // itself, so a call made on it right away is sent before anything the caller sends afterwards.
+  // That is the case when the event is sent to an RPC peer, and when it is delivered to a Worker
+  // in the same process with nothing in between that defers it. So the first call of nearly every
+  // session is made a few turns of the event loop earlier than through a promise capability.
+  //
+  // Otherwise this returns a promise capability. That one holds calls until the session is set
+  // up, and then takes a few turns of the event loop to pass them on. Without the
+  // JSRPC_SESSION_DIRECT_CAPABILITY autogate it always does, and the promise capability is the
+  // one that the constructor made.
   rpc::JsRpcTarget::Client getCap() {
-    auto result = kj::mv(KJ_ASSERT_NONNULL(clientCap, "can only call getCap() once"));
-    clientCap = kj::none;
-    return result;
+    KJ_ASSERT(!capTaken, "can only call getCap() once");
+    capTaken = true;
+    KJ_IF_SOME(cap, untakenCap) {
+      auto result = kj::mv(cap);
+      untakenCap = kj::none;
+      return result;
+    }
+    auto paf = kj::newPromiseAndFulfiller<rpc::JsRpcTarget::Client>();
+    capFulfiller = kj::mv(paf.fulfiller);
+    return kj::mv(paf.promise);
   }
 
   kj::Promise<Result> notSupported() override {
@@ -826,7 +852,11 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent {
   }
 
   void failed(const kj::Exception& e) override {
-    capFulfiller->reject(disconnectRetryClaimRejection(e.clone()));
+    KJ_IF_SOME(fulfiller, capFulfiller) {
+      fulfiller->reject(disconnectRetryClaimRejection(e.clone()));
+    } else if (!capTaken && untakenCap == kj::none) {
+      untakenCap = rpc::JsRpcTarget::Client(disconnectRetryClaimRejection(e.clone()));
+    }
   }
 
   // Event ID for jsRpcSession.
@@ -837,11 +867,26 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent {
   static constexpr uint16_t WORKER_RPC_EVENT_TYPE = 9;
 
  private:
-  kj::Own<kj::PromiseFulfiller<workerd::rpc::JsRpcTarget::Client>> capFulfiller;
+  // Provides the session's capability to `getCap()`, once the session is set up. Has no effect
+  // on an event that has failed.
+  void setCap(rpc::JsRpcTarget::Client cap) {
+    KJ_IF_SOME(fulfiller, capFulfiller) {
+      fulfiller->fulfill(kj::mv(cap));
+    } else if (!capTaken && untakenCap == kj::none) {
+      untakenCap = kj::mv(cap);
+    }
+  }
 
   // We need to set the client/server capability on the event itself to get around CustomEvent's
-  // limited return type.
-  kj::Maybe<rpc::JsRpcTarget::Client> clientCap;
+  // limited return type. `untakenCap` is what `getCap()` will return, until it is called: the
+  // session's capability once it is known, a broken one if the event failed, or, without the
+  // autogate, the promise capability that the constructor made. `capFulfiller` settles a promise
+  // capability, whether the constructor made it or `getCap()` did because the session's
+  // capability was not known yet.
+  kj::Maybe<rpc::JsRpcTarget::Client> untakenCap;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<rpc::JsRpcTarget::Client>>> capFulfiller;
+  bool capTaken = false;
+
   uint16_t typeId;
 
   kj::Maybe<kj::String> wrapperModule;

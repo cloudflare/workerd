@@ -3635,7 +3635,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
   try {
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
-    capFulfiller->fulfill(capnp::membrane(
+    setCap(capnp::membrane(
         revocableTarget.getClient(), kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller))));
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
@@ -3705,7 +3705,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::sendR
   cap = capnp::membrane(
       kj::mv(cap), kj::refcounted<CompletionMembrane>(kj::mv(completionPaf.fulfiller)));
 
-  this->capFulfiller->fulfill(kj::mv(cap));
+  setCap(kj::mv(cap));
 
   auto session = sent.getSession();
 
@@ -3743,14 +3743,15 @@ kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext contex
   // Client wants to start a JS RPC session, we'll dispatch to the WorkerEntrypoint
   // here and read the capability off the event itself.
   auto customEvent =
-      kj::heap<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule));
+      kj::refcounted<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule));
 
-  auto cap = customEvent->getCap();
-
-  auto promise = worker.customEvent(kj::mv(customEvent));
+  auto promise = worker.customEvent(kj::addRef(*customEvent));
 
   auto results = context.getResults(capnp::MessageSize{4, 2});
-  results.setTopLevel(kj::mv(cap));
+  // If `worker` forwards the session to an RPC peer, then with the JSRPC_SESSION_DIRECT_CAPABILITY
+  // autogate this is the peer's capability itself, so the caller's calls are forwarded as they
+  // arrive rather than a few turns of the event loop later.
+  results.setTopLevel(customEvent->getCap());
 
   // Set the returned session capability to resolve to a null capability when the event is
   // complete. This also neatly arranges that if the session is dropped early, the
