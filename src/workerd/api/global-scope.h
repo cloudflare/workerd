@@ -835,6 +835,12 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   void setDnsOverride(kj::String hostname, kj::String ip);
   kj::Maybe<kj::StringPtr> getDnsOverride(kj::StringPtr hostname);
 
+  // Whether a connect or DNS override is registered. The overrides live in this object, which a
+  // Worker started from a startup snapshot does not get: its global scope is a fresh one.
+  bool hasConnectOrDnsOverrides() const {
+    return connectOverrides.size() > 0 || dnsOverrides.size() > 0;
+  }
+
   // ---------------------------------------------------------------------------
   // JS API
 

@@ -65,7 +65,12 @@ all of these hold:
    no I/O, and it transfers with `env` like any other live object (`snapshotClone()` on
    `Fetcher`, `KvNamespace`, `DurableObjectNamespace`, ...). `supportsStartupSnapshot()` keeps a
    Worker out of the pipeline when one of its bindings is of a kind that cannot transfer
-   (`WorkerdApi::isBindingTransferableThroughSnapshot()`: `cryptoKey`, `memoryCache`, `wrapped`).
+   (`WorkerdApi::isBindingTransferableThroughSnapshot()`: `cryptoKey`, `memoryCache`). A
+   `wrapped` binding is whatever its wrapper module returns for its inner bindings, so its kind
+   says nothing about the object: it qualifies when every inner binding does, the wrapper runs in
+   the zygote, and what it returned is held to the same checks as anything else reachable when
+   the snapshot is created (a JavaScript subclass of `WrappedBinding` transfers with a copy of
+   its `Fetcher`).
 4. The module graph is evaluated: this is where top-level code runs. Console output it produces
    is held back (`Worker::Isolate::deferConsoleLine()`); see [Console output](#console-output).
    The `env` object is pinned into the snapshot right before (`pinIntoSnapshot()`, index
@@ -89,6 +94,9 @@ all of these hold:
    - the global scope's event listeners are recorded (`EventTarget::forEachSnapshotListener()`)
      into `artifact.listenerRecords`: for each, its identity and the callback and receiver its
      registration derived are pinned, with its `once` and `passive` options;
+   - a connect or DNS override registered on the global scope (`ctx.mapVirtualHost()`'s, which
+     an internal module can also reach) fails the zygote: the restored Worker's global scope is a
+     fresh one, and nothing else says that an address the heap carries had an override;
    - the global scope's own state for its JavaScript, the `process` and `Buffer` values the top
      level resolved or assigned (`ServiceWorkerGlobalScope::getSnapshotState()`), is pinned
      (`artifact.globalScopeStateIndex`);
@@ -287,7 +295,8 @@ Two outcomes are possible for a Worker that qualifies:
 
 - **The Worker does not qualify.** `supportsStartupSnapshot()` says no: an inspector, a module
   fallback service, a service-worker script, Wasm modules, Python, or a binding
-  of a kind that cannot transfer (`cryptoKey`, `memoryCache`, `wrapped`, logged at INFO as
+  of a kind that cannot transfer (`cryptoKey`, `memoryCache`, or a `wrapped` binding with such an
+  inner binding, logged at INFO as
   `startup snapshot skipped: a binding of this kind cannot be transferred`), or a dynamically
   loaded Worker. No zygote runs.
 - **The zygote fails.** A KJ exception while compiling, evaluating, recording or serializing: a
@@ -299,7 +308,10 @@ Two outcomes are possible for a Worker that qualifies:
   their callbacks as external references while a snapshot is prepared, so that the serializer
   reports the continuation's opaque data instead of aborting on an unknown address), a
   restore-time global the top level
-  redefined, a listener registered with a `signal` option, FinalizationRegistry cleanups that
+  redefined, a listener registered with a `signal` option, a connect or DNS override registered
+  on the global scope (the Hyperdrive wrapper maps a virtual host when it is built; the override
+  lives in the zygote's `ServiceWorkerGlobalScope` while its address may be all the heap keeps),
+  FinalizationRegistry cleanups that
   keep dooming new objects or that become due only once the zygote's objects are destroyed, ...
   Or an error reported to the zygote's `ErrorReporter` without an exception (a module that does
   not transpile, for example). `factory_new_worker()` logs it at INFO (`startup snapshot
@@ -362,7 +374,7 @@ once.
 | `src/workerd/api/tests/startup-snapshot-new-module-registry-test`    | the same with the new module registry: re-importing modules the top level imported (also under a query or a fragment, and `import()` from inside those) and builtins, importing one it never loaded, and `import.meta`, including an `import.meta.resolve` the top level kept |
 | `src/workerd/api/tests/startup-snapshot-node-test`                   | Node.js API objects (`AsyncLocalStorage`, a root-frame `AsyncResource`, `node:diagnostics_channel`, and the Rust resources behind `node:url` and `node:dns`) across the snapshot; an `AsyncLocalStorage` with a default value and an `AsyncResource` created inside a frame fall back |
 | `src/workerd/api/tests/startup-snapshot-wrappables-test`             | live objects (Headers, URL, TextEncoder, TextDecoder, crypto, navigator, performance, tracing spans started outside a request, file system handles to a `/tmp` file and to a bundle file, `node:fs`, bindings) and the identity of `crypto`, `crypto.subtle` and `navigator`, GC and a FinalizationRegistry cleanup across the snapshot; unclonable, `URLSearchParams`, a mid-stream `TextDecoder`, `performance` with a recorded entry and C++ streams left awaiting a `pull()` or `cancel()` fall back; a Worker on C++ streams otherwise transfers |
-| `src/workerd/api/tests/startup-snapshot-bindings-test`               | bindings captured at module scope (service stub, Durable Object namespace and ID) used at request time; an RPC method taken off a stub, `wrapped` and `cryptoKey` fall back |
+| `src/workerd/api/tests/startup-snapshot-bindings-test`               | bindings captured at module scope (service stub, Durable Object namespace and ID, wrapped bindings) used at request time; an RPC method taken off a stub, `cryptoKey`, and a wrapped binding with a `cryptoKey` inside, an unclonable result or a connect override fall back |
 | `src/workerd/server/tests/startup-snapshot-console`                  | console output printed once; no zygote under an inspector; a top level that throws gets no snapshot and its startup error is reported once |
 
 Each `wd_test` runs the pipeline in its `@all-autogates` variant and the plain Worker in the `@`

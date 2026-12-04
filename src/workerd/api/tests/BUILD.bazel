@@ -1606,7 +1606,11 @@ wd_test(
 wd_test(
     src = "startup-snapshot-bindings-test.wd-test",
     args = ["--experimental"],
-    data = ["startup-snapshot-bindings-test.js"],
+    data = [
+        "startup-snapshot-bindings-extension.capnp",
+        "startup-snapshot-bindings-test.js",
+        "startup-snapshot-bindings-wrapper.js",
+    ],
 )
 
 # Functions implemented in C++ across a startup snapshot. Only the @all-autogates variant runs the

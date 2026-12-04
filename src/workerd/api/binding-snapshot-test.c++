@@ -4,9 +4,11 @@
 
 // Startup-snapshot copies of the binding objects an embedder may put in `env` that workerd's own
 // config never does, so that no .wd-test reaches them: loopback Durable Object namespaces, an
-// ExtendedFetcher, a Fetcher on a CrossContextOutgoingFactory, and a WrappedBinding. Each test
-// copies an object as the zygote does (snapshotClone() on the original), then copies the copy as
-// each Worker started from the snapshot does. See docs/startup-snapshot.md.
+// ExtendedFetcher, a Fetcher on a CrossContextOutgoingFactory, and a WrappedBinding around a
+// fetcher that does not transfer as itself (startup-snapshot-bindings-test has the wrapped
+// bindings a config produces). Each test copies an object as the zygote does (snapshotClone() on
+// the original), then copies the copy as each Worker started from the snapshot does. See
+// docs/startup-snapshot.md.
 
 #include <workerd/api/export-loopback.h>
 #include <workerd/api/http.h>
