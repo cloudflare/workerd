@@ -15,8 +15,6 @@
 #include <kj-rs-tokio/tokio-event-port.h>
 #include <kj-rs/kj-rs.h>
 
-#include <cstring>
-
 using namespace kj_rs;
 
 namespace workerd::server::repl {
@@ -110,23 +108,6 @@ const ProcessState& replProcess(const ReplOptions& options) {
   return process->get(options);
 }
 
-// The files a config was loaded from, watched by the CLI's watcher (cli/watch.rs).
-class ConfigWatch final: public ReplConfigWatch {
- public:
-  explicit ConfigWatch(::rust::Box<ReplWatch> watch): watch(kj::mv(watch)) {}
-
-  kj::Promise<void> whenChanged() override {
-    return watch->changed();
-  }
-
-  ReplWatch& getRust() {
-    return *watch;
-  }
-
- private:
-  ::rust::Box<ReplWatch> watch;
-};
-
 kj::Array<ReplEnvironment::Candidate> toCandidates(::rust::Vec<ReplCandidate> candidates) {
   return KJ_MAP(candidate, candidates) {
     return ReplEnvironment::Candidate{
@@ -145,56 +126,22 @@ class CandidateSource final: public ReplEnvironment::CandidateSource {
   }
 };
 
-// Loads configs as `workerd serve` does (cli/repl/session.rs), with the session's `features`.
-class ConfigLoader final: public ReplConfigLoader {
- public:
-  explicit ConfigLoader(Features features): features(features) {}
-
-  kj::Array<capnp::word> load(kj::StringPtr path,
-      kj::Maybe<kj::StringPtr> constName,
-      kj::Maybe<ReplConfigWatch&> watch) override {
-    auto rustPath = path.as<RustUncheckedUtf8>();
-    auto rustConstName = constName.orDefault(""_kj).as<RustUncheckedUtf8>();
-    ::rust::Vec<uint64_t> words;
-    KJ_IF_SOME(e, kj::runCatchingExceptions([&]() {
-      KJ_IF_SOME(w, watch) {
-        // Every watch this loader is given came from its newWatch().
-        words =
-            kj::downcast<ConfigWatch>(w).getRust().load_config(rustPath, rustConstName, features);
-      } else {
-        words = repl_load_config(rustPath, rustConstName, features);
-      }
-    })) {
-      JSG_FAIL_REQUIRE(Error, e.getDescription());
-    }
-    auto config = kj::heapArray<capnp::word>(words.size());
-    memcpy(config.begin(), words.data(), words.size() * sizeof(uint64_t));
-    return config;
-  }
-
-  kj::Own<ReplConfigWatch> newWatch() override {
-    return kj::heap<ConfigWatch>(repl_watch_new());
-  }
-
- private:
-  Features features;
-};
-
 }  // namespace
 
 // What a session sets up, in construction order.
 class ReplSession::Impl {
  public:
-  Impl(kj_rs_tokio::TokioAsyncIoContext& loop, const ReplOptions& options)
+  Impl(kj_rs_tokio::TokioAsyncIoContext& loop,
+      const ReplOptions& options,
+      ::rust::Box<ServerRegistry> registryParam)
       : loopIo(LoopIo::start(loop)),
-        configLoader(options.experimental ? Features::Experimental : Features::Stable),
+        registry(kj::mv(registryParam)),
         environment(
             ReplServerResources{
               .process = replProcess(options),
               .loopIo = loopIo,
-              .claims = serverClaims,
             },
-            configLoader,
+            *registry,
             candidateSource,
             toEnvironmentOptions(options)) {}
 
@@ -206,18 +153,18 @@ class ReplSession::Impl {
   // The I/O of the session's event loop, which its worker and the factories of the configs it
   // loads run on. Outlives the environment.
   kj::Rc<LoopIo> loopIo;
-  ConfigLoader configLoader;
+  ::rust::Box<ServerRegistry> registry;
   CandidateSource candidateSource;
-  ReplServerClaims serverClaims;
   ReplEnvironment environment;
 };
 
 ReplSession::ReplSession(kj::Own<Impl> impl): impl(kj::mv(impl)) {}
 ReplSession::~ReplSession() noexcept(false) {}
 
-kj::Own<ReplSession> repl_session_new(
-    kj_rs_tokio::TokioAsyncIoContext& loop, const ReplOptions& options) {
-  return kj::heap<ReplSession>(kj::heap<ReplSession::Impl>(loop, options));
+kj::Own<ReplSession> repl_session_new(kj_rs_tokio::TokioAsyncIoContext& loop,
+    const ReplOptions& options,
+    ::rust::Box<ServerRegistry> registry) {
+  return kj::heap<ReplSession>(kj::heap<ReplSession::Impl>(loop, options, kj::mv(registry)));
 }
 
 kj::Promise<ReplEvaluation> repl_evaluate(
