@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "zlib-no-new-warning-process-v2",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "zlib-no-new-warning-nodejs-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "nodejs_zlib", "enable_nodejs_process_v2"],
+        bindings = [ (name = "expectWarning", json = "true") ],
+      )
+    ),
+    ( name = "zlib-no-new-warning-process-v1",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "zlib-no-new-warning-nodejs-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "nodejs_zlib", "disable_nodejs_process_v2"],
+        bindings = [ (name = "expectWarning", json = "false") ],
+      )
+    ),
+  ],
+);
