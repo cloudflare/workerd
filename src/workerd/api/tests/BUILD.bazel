@@ -1296,6 +1296,16 @@ wd_test(
 )
 
 wd_test(
+    src = "js-rpc-forwarded-result-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "js-rpc-forwarded-result-test.js",
+        "js-rpc-forwarded-result-test-forwarder.js",
+        "js-rpc-rejected-pipeline-test-tail.js",
+    ],
+)
+
+wd_test(
     src = "js-rpc-params-transfer-ownership-test.wd-test",
     args = ["--experimental"],
     data = ["js-rpc-params-transfer-ownership-test.js"],
