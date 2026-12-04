@@ -231,6 +231,12 @@ wd_test(
 )
 
 wd_test(
+    src = "events-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["events-nodejs-test.js"],
+)
+
+wd_test(
     src = "punycode-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["punycode-nodejs-test.js"],
