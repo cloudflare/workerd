@@ -174,7 +174,11 @@ class TextEncoder final: public jsg::Object {
       JSG_READONLY_INSTANCE_PROPERTY(encoding, getEncoding);
     }
 
+    // `encode()` always returns a view over a fresh, non-shared `ArrayBuffer`, so declare the
+    // precise `Uint8Array<ArrayBuffer>`, as TypeScript's lib.dom.d.ts does, instead of the bare
+    // `Uint8Array`, which since TypeScript 5.7 means `Uint8Array<ArrayBufferLike>`.
     JSG_TS_OVERRIDE({
+      encode(input?: string): Uint8Array<ArrayBuffer>;
       encodeInto(input: string, buffer: Uint8Array): TextEncoderEncodeIntoResult;
     });
   }
