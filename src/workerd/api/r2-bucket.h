@@ -516,7 +516,7 @@ class R2Bucket: public jsg::Object {
       JSG_METHOD(blob);
       JSG_TS_OVERRIDE(R2ObjectBody {
         json<T>(): Promise<T>;
-        bytes(): Promise<Uint8Array>;
+        bytes(): Promise<Uint8Array<ArrayBuffer>>;
         arrayBuffer(): Promise<ArrayBuffer>;
       });
     }
