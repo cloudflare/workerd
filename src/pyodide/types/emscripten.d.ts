@@ -46,6 +46,7 @@ interface API {
   // Callback invoked when Pyodide encounters a fatal error. Setting this allows
   // the runtime to handle fatal errors (e.g., by condemning the isolate).
   on_fatal?: (error: any) => void;
+  fatal_error: (error: any) => void;
   // exists from 314.0.0
   initializeNodeSockFS?: (connect: unknown) => void | Promise<void>;
 }

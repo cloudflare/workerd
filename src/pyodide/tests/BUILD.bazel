@@ -207,3 +207,31 @@ wd_sh_test(
         "//conditions:default": [],
     }),
 )
+
+# Like python-abort-isolate-on-fatal-test, but Pyodide's fatal error handling throws before it
+# calls on_fatal, and the isolate must still be aborted.
+wd_sh_test(
+    name = "python-abort-isolate-on-fatal-skipped-test",
+    size = "enormous",
+    srcs = ["python-abort-isolate-on-fatal/python-abort-isolate-on-fatal.sh"],
+    args = [
+        "$(location //src/workerd/server:workerd)",
+        "$(location python-abort-isolate-on-fatal/python-abort-isolate-on-fatal-skipped.wd-test)",
+        "$(location //src/pyodide/tests:pyodide_dev.capnp.bin@rule)",
+        "Another error occurred while handling the fatal error",
+    ],
+    data = [
+        "python-abort-isolate-on-fatal/python-abort-isolate-on-fatal-skipped.wd-test",
+        "python-abort-isolate-on-fatal/worker_on_fatal_skipped.py",
+        "//src/pyodide/tests:pyodide_dev.capnp.bin@rule",
+        "//src/workerd/server:workerd",
+    ],
+    tags = [
+        "no-coverage",
+        "python",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)

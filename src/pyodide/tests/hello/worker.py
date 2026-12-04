@@ -24,6 +24,7 @@ except JsException as e:
     check_fetch_error(e)
 else:
     from pyodide.ffi import run_sync
+
     run_sync(fetch_result.catch(check_fetch_error))
     del fetch_result
 
