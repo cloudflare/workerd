@@ -26,7 +26,7 @@ class TextEncoderStream: public TransformStream {
 
     JSG_READONLY_PROTOTYPE_PROPERTY(encoding, getEncoding);
 
-    JSG_TS_OVERRIDE(extends TransformStream<string, Uint8Array>);
+    JSG_TS_OVERRIDE(extends TransformStream<string, Uint8Array<ArrayBuffer>>);
   }
 };
 

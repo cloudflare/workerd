@@ -82,7 +82,7 @@ class Blob: public jsg::Object {
     JSG_METHOD(stream);
 
     JSG_TS_OVERRIDE({
-      bytes(): Promise<Uint8Array>;
+      bytes(): Promise<Uint8Array<ArrayBuffer>>;
       arrayBuffer(): Promise<ArrayBuffer>;
     });
   }
