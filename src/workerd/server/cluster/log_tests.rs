@@ -415,6 +415,26 @@ fn a_rolled_back_transaction_leaves_nothing() {
     });
 }
 
+/// A transaction that changes a page it spilled overwrites the page in
+/// place, and rewrites its frames' headers after its commit frame
+/// (cloudflare/workerd#8275).
+#[test]
+fn a_spilled_page_changed_again_commits() {
+    checked(|| {
+        let dir = scratch("respill");
+        let app = open_app(&dir.join("app.db"));
+        let store = Bucket::memory("");
+        let mut sql = String::from("PRAGMA cache_size=2; BEGIN;");
+        for id in 0..200 {
+            sql += &format!("INSERT INTO t VALUES ({id}, hex(randomblob(100)));");
+        }
+        app.execute(&(sql + "UPDATE t SET v = 'y' WHERE id = 0; COMMIT;"));
+        insert(&app, 200, 210);
+        upload(&store, 0, last());
+        assert_eq!(restored_rows(&store, &dir.join("restored.db")), rows(&app));
+    });
+}
+
 #[test]
 fn checkpoints_and_a_restart_keep_the_log_whole() {
     checked(|| {
