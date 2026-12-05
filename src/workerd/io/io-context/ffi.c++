@@ -74,6 +74,17 @@ kj::Promise<::workerd::rust::worker::ScheduledResult> incoming_request_finish_sc
   });
 }
 
+const IoContext& incoming_request_get_context(const IncomingRequest& request) {
+  return const_cast<IncomingRequest&>(request).getContext();
+}
+
+kj::Promise<void> io_context_wait_for_output_locks(const IoContext& context) {
+  // waitForOutputLocks() reports a broken output gate by rejecting the promise. kj::evalNow()
+  // guards against a synchronous throw all the same, which cxx couldn't carry from an async
+  // function to Rust.
+  return kj::evalNow([&]() { return const_cast<IoContext&>(context).waitForOutputLocks(); });
+}
+
 namespace {
 
 // IoContext::Id holds only the process-unique uint64_t that Rust stores.

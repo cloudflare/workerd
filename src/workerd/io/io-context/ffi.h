@@ -15,10 +15,11 @@ namespace workerd::rust::worker {
 struct ScheduledResult;
 }  // namespace workerd::rust::worker
 
-// The IoContext calls `ffi.rs` makes. Rust identifies an IoContext by its IoContext::Id, as a
-// uint64_t, and holds no reference to it. Each call below that takes an `id` uses the current
-// IoContext, and fails unless `id` identifies it: ids are never reused, so a stale id cannot
-// reach another request's IoContext, or one that has been destroyed.
+// The IoContext calls `ffi.rs` makes. Code running in the isolate identifies an IoContext by its
+// IoContext::Id, as a uint64_t, and holds no reference to it. Each call below that takes an `id`
+// uses the current IoContext, and fails unless `id` identifies it: ids are never reused, so a
+// stale id cannot reach another request's IoContext, or one that has been destroyed. Code that
+// holds no isolate lock holds the IoContext itself, by reference.
 namespace workerd::io_context {
 
 // IoContext::IncomingRequest, and the calls on it that Rust makes, as C++ has them.
@@ -95,6 +96,16 @@ void incoming_request_drain(kj::Own<IncomingRequest> request, kj::TaskSet& waitU
 // promise.
 kj::Promise<::workerd::rust::worker::ScheduledResult> incoming_request_finish_scheduled(
     kj::Own<IncomingRequest> request);
+
+// The IoContext itself, for Rust code that holds no isolate lock. Rust's `&T` of an opaque type is
+// interior-mutable, so the shims take it by const reference and may call non-const methods.
+using ::workerd::IoContext;
+
+// IoContext::IncomingRequest::getContext().
+const IoContext& incoming_request_get_context(const IncomingRequest& request);
+
+// IoContext::waitForOutputLocks().
+kj::Promise<void> io_context_wait_for_output_locks(const IoContext& context);
 
 // The message of the error IoContext::current() throws outside a request.
 ::rust::Str io_context_no_request_message();

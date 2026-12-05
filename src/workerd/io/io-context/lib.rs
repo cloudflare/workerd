@@ -8,8 +8,20 @@
 //! running on behalf of. This crate is a package of its own because `//src/workerd/io` depends on
 //! `jsg`.
 //!
+//! Two Rust types stand for the one C++ `IoContext`:
+//!
+//! - [`IoContextRef`] is the handle of code running in the isolate, such as an API that
+//!   JavaScript calls, to the current `IoContext`, as C++ `IoContext::current()` returns it. It
+//!   identifies the C++ object by its id and is used with the [`jsg::Lock`] it was obtained with;
+//!   each method checks that its `IoContext` is the current one.
+//! - [`IoContext`] is the C++ object itself, for code that holds no isolate lock, such as the code
+//!   that delivers an event and waits for it, as C++ `WorkerEntrypoint` does with
+//!   `incomingRequest->getContext()`. It is reached by reference, from
+//!   [`IncomingRequest::get_context`], and the reference borrows from the request.
+//!
 //! It also binds `IoContext::IncomingRequest` ([`IncomingRequest`]), for the code that delivers an
-//! event. Its methods are the calls on it, made as C++ makes them.
+//! event. Its methods, such as [`IncomingRequest::get_context`], are the calls on it, made as C++
+//! makes them.
 
 mod ffi;
 mod trace;
@@ -36,6 +48,7 @@ pub use ffi::DeliveredLocation;
 pub use ffi::RunError;
 use ffi::bridge;
 pub use ffi::bridge::IncomingRequest;
+pub use ffi::bridge::IoContext;
 pub use ffi::bridge::RunPrelude;
 pub use ffi::bridge::TaskSet;
 use jsg::v8;
@@ -917,6 +930,24 @@ impl<'s> IoContextRef<'s> {
     /// Fails with an internal error if this `IoContext` is no longer the current one.
     pub fn make_user_trace_span(&self, name: &'static CStr) -> jsg::Result<TraceContext> {
         TraceContext::start(self.id, name)
+    }
+}
+
+impl IoContext {
+    /// Waits until the output locks held now are released, as C++
+    /// `IoContext::waitForOutputLocks()` does: in a Durable Object, until the storage writes made
+    /// so far are confirmed. A lock taken after this call doesn't delay the wait. Outside a
+    /// Durable Object there are no output locks, and the future is ready at once.
+    ///
+    /// The future fails if the output gate is broken, with the exception that broke it. It is
+    /// not `Send`, as KJ promises are not. It borrows the `IoContext` (`use<'_>`) only because
+    /// the cxx async function that binds the call takes a reference: the C++ promise doesn't
+    /// reference the `IoContext`, as `OutputGate::wait()` returns a promise that can outlive the
+    /// gate.
+    pub fn wait_for_output_locks(
+        &self,
+    ) -> impl Future<Output = Result<(), cxx::KjException>> + use<'_> {
+        bridge::io_context_wait_for_output_locks(self)
     }
 }
 

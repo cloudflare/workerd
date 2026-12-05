@@ -244,6 +244,12 @@ mod ffi {
             ending: RunEnding,
         ) -> Result<Box<StartedRun>>;
         async fn wait_started_run(run: Box<StartedRun>) -> Result<()>;
+        fn context_of_request(request: &IncomingRequest) -> usize;
+        /// # Safety
+        /// `request` must outlive the returned promise.
+        async unsafe fn wait_for_output_locks_of_request<'a>(
+            request: &'a IncomingRequest,
+        ) -> Result<()>;
         fn run_observation() -> AwaitObservation;
         fn run_future_done() -> bool;
         fn run_future_dropped() -> bool;
@@ -344,6 +350,20 @@ mod ffi {
         fn channel_conversion_context() -> u64;
 
     }
+}
+
+/// The address of the `IoContext` of `request`, from `IncomingRequest::get_context()`.
+fn context_of_request(request: &ffi::IncomingRequest) -> usize {
+    std::ptr::from_ref(request.get_context()).addr()
+}
+
+/// `wait_for_output_locks()` on the `IoContext` of `request`, from
+/// `IncomingRequest::get_context()`. It is called when this function is, and the returned future
+/// fails with its exception, unchanged.
+fn wait_for_output_locks_of_request(
+    request: &ffi::IncomingRequest,
+) -> impl Future<Output = std::result::Result<(), cxx::KjException>> + use<'_> {
+    request.get_context().wait_for_output_locks()
 }
 
 /// Delivers `request` from Rust, as an event's code does, and returns the location it records as

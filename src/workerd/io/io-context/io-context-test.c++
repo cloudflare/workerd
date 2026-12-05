@@ -299,6 +299,73 @@ KJ_TEST("an IoContext id works only while its IoContext is current") {
   fixture.drainAndDestroy(kj::mv(first));
 }
 
+uintptr_t addressOf(const IoContext& context) {
+  return reinterpret_cast<uintptr_t>(&context);
+}
+
+KJ_TEST("a request's IoContext is the C++ IoContext") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  KJ_EXPECT(context_of_request(*request) == addressOf(*context));
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("outside a Durable Object, wait_for_output_locks() is ready at once") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto wait = wait_for_output_locks_of_request(*request);
+  KJ_EXPECT(wait.poll(fixture.getWaitScope()));
+  wait.wait(fixture.getWaitScope());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("in a Durable Object, wait_for_output_locks() waits for the output locks held when it is "
+        "called") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("output-locks-actor"))});
+  auto& gate = fixture.getActor().getOutputGate();
+  auto first = kj::newPromiseAndFulfiller<void>();
+  auto firstLock = gate.lockWhile(kj::mv(first.promise), nullptr);
+
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto wait = wait_for_output_locks_of_request(*request);
+
+  // Taken after the call, so the wait doesn't include it: C++ waitForOutputLocks() ran when Rust
+  // called wait_for_output_locks(), not when the future was first polled.
+  auto second = kj::newPromiseAndFulfiller<void>();
+  auto secondLock = gate.lockWhile(kj::mv(second.promise), nullptr);
+  KJ_EXPECT(!wait.poll(fixture.getWaitScope()));
+
+  first.fulfiller->fulfill();
+  firstLock.wait(fixture.getWaitScope());
+  KJ_EXPECT(wait.poll(fixture.getWaitScope()));
+  wait.wait(fixture.getWaitScope());
+
+  second.fulfiller->fulfill();
+  secondLock.wait(fixture.getWaitScope());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("in a Durable Object, wait_for_output_locks() fails with the exception that broke the "
+        "output gate") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("broken-output-gate-actor"))});
+  auto& gate = fixture.getActor().getOutputGate();
+  auto locked = kj::newPromiseAndFulfiller<void>();
+  auto lock = gate.lockWhile(kj::mv(locked.promise), nullptr);
+
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto wait = wait_for_output_locks_of_request(*request);
+  KJ_EXPECT(!wait.poll(fixture.getWaitScope()));
+
+  locked.fulfiller->reject(KJ_EXCEPTION(FAILED, "the storage write failed"));
+  KJ_EXPECT_THROW_MESSAGE("the storage write failed", lock.wait(fixture.getWaitScope()));
+  KJ_EXPECT_THROW_MESSAGE("the storage write failed", wait.wait(fixture.getWaitScope()));
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
 KJ_TEST("await_io_and_run() runs its callback in the async context frame that was current") {
   TestFixture fixture;
   auto request = fixture.newIncomingRequest();

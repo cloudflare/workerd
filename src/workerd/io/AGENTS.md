@@ -27,7 +27,7 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 | ------------------------------- | --------------------------------------------------------------------------------- |
 | Promise bridging KJ↔JS         | `io-context.h` — `awaitIo()`, `awaitJs()`                                         |
 | Request lifecycle / subrequests | `io-context.{h,c++}`, `worker-entrypoint.{h,c++}`                                 |
-| `IoContext` from Rust           | `io-context/` — the `io-context` crate; identifies an `IoContext` by its `Id`     |
+| `IoContext` from Rust           | `io-context/` — `IoContextRef<'s>` under the lock; `IoContext` without it         |
 | Events delivered from Rust      | `entrypoint/` — the `entrypoint` crate; `WorkerEntrypoint` hands it an `Invocation` |
 | Channels from Rust              | `io-channels/` — the one binding of `IoChannelFactory`'s channel classes          |
 | Actor storage ops               | `actor-cache.h` (`ActorCacheOps`), `actor-sqlite.h`, `actor-storage.capnp`        |

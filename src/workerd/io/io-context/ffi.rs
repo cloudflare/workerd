@@ -8,7 +8,8 @@
     unsafe_code,
     reason = "the cxx bridge expands to unsafe FFI glue, io_callback_run(), reentry_fn_run() and \
               run_in_context_start() open a scope C++ has set up, the inspector call takes V8 \
-              handles, the trace span calls take literals that C++ does not copy, and IsolateWeakRef and AsyncResource are declared Send"
+              handles, the trace span calls take literals that C++ does not copy, and \
+              IsolateWeakRef and AsyncResource are declared Send"
 )]
 
 use std::any::Any;
@@ -273,6 +274,26 @@ pub mod bridge {
         async fn incoming_request_finish_scheduled(
             request: KjOwn<IncomingRequest>,
         ) -> Result<ScheduledResult>;
+    }
+
+    // `IoContext` (`io/io-context.h`) itself, which Rust reaches without the isolate lock, and the
+    // calls on it that Rust makes, as C++ has them.
+    unsafe extern "C++" {
+        include!("workerd/io/io-context/ffi.h");
+
+        /// The C++ `IoContext` itself (`src/workerd/io/io-context.h`), for code that holds no
+        /// isolate lock. Rust holds it only by reference, from `IncomingRequest::get_context()`,
+        /// which borrows from the request. Like the C++ object, it belongs to its thread, and is
+        /// neither `Send` nor `Sync`.
+        ///
+        /// Each method calls C++ when it is called. A method that waits returns a future for the
+        /// wait only, which borrows the `IoContext`.
+        type IoContext;
+
+        /// `IncomingRequest::getContext()`.
+        fn incoming_request_get_context<'a>(request: &'a IncomingRequest) -> &'a IoContext;
+        /// `IoContext::waitForOutputLocks()`.
+        async fn io_context_wait_for_output_locks(context: &IoContext) -> Result<()>;
     }
 
     // Dropping a `KjOwn` of them is generated here, where they are declared.
@@ -641,6 +662,12 @@ macro_rules! delivered_location {
 }
 
 impl bridge::IncomingRequest {
+    /// The `IoContext` the request runs in, as C++ `IncomingRequest::getContext()` returns it. The
+    /// reference borrows the request.
+    pub fn get_context(&self) -> &bridge::IoContext {
+        bridge::incoming_request_get_context(self)
+    }
+
     /// `IoContext::IncomingRequest::delivered(eventType)`, for `event_type`, such as `"scheduled"`.
     ///
     /// The event type names the request's async trace resource, and `location` is recorded as where
