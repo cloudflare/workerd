@@ -57,7 +57,7 @@ pub fn reexec_without_glibc_rseq() {
     }
     if secure_mode()
         || !glibc_registered_rseq()
-        || kernel_has_arm64_rseq_bug(std::env::consts::ARCH, &release())
+        || kernel_has_rseq_bug(std::env::consts::ARCH, &release())
     {
         return;
     }
@@ -101,25 +101,27 @@ fn release() -> String {
     std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default()
 }
 
-/// Whether this is a kernel on which arm64 does not abort an rseq critical section that is
-/// preempted, so that two threads sharing a CPU can both commit to a tcmalloc per-CPU free list
-/// and corrupt the heap. Such a process keeps per-thread caches.
+/// Whether this is a kernel on which tcmalloc's per-CPU caches are unsafe, so that the process
+/// keeps per-thread caches.
 ///
-/// The v6.19 rseq rework made the exit-to-user fixup depend on `rseq_event::user_irq`, which
-/// arm64's entry code never set. Fixed by 411c1cf43039 ("arm64/entry: Fix arm64-specific rseq
-/// brokenness") in v7.1-rc2 and v7.0.14; the 6.19.y series ended without it. Other architectures
-/// use the generic entry code.
-fn kernel_has_arm64_rseq_bug(arch: &str, release: &str) -> bool {
-    if arch != "aarch64" {
-        return false;
-    }
+/// On arm64, a preempted rseq critical section is not aborted, so two threads sharing a CPU can
+/// both commit to a tcmalloc per-CPU free list and corrupt the heap. The v6.19 rseq rework made
+/// the exit-to-user fixup depend on `rseq_event::user_irq`, which arm64's entry code never set.
+/// Fixed by 411c1cf43039 ("arm64/entry: Fix arm64-specific rseq brokenness") in v7.1-rc2 and
+/// v7.0.14; the 6.19.y series ended without it.
+///
+/// On every architecture, the same rework stopped republishing `rseq->cpu_id_start` after
+/// `membarrier`, which tcmalloc's cross-CPU fencing relies on, so per-CPU caches corrupt the
+/// heap there too. Fixed in v7.1 and backported to v7.0.10; the 6.19.y series ended without it.
+/// Other architectures use the generic entry code, so only the second bug applies to them.
+fn kernel_has_rseq_bug(arch: &str, release: &str) -> bool {
     let Some((major, minor, patch)) = parse_kernel_version(release) else {
         return false;
     };
     match (major, minor) {
         (6, 19) => true,
-        (7, 0) => patch < 14,
-        (7, 1) => patch == 0 && release.contains("-rc1"),
+        (7, 0) => patch < 10 || (arch == "aarch64" && patch < 14),
+        (7, 1) => arch == "aarch64" && patch == 0 && release.contains("-rc1"),
         _ => false,
     }
 }
