@@ -723,7 +723,7 @@ kj_test(
     src = "async-trace-test.c++",
     deps = [
         ":async-trace",
-        "@capnp-cpp//src/kj:kj-async",
+        "@capnp-cpp//src/kj:kj-async-core",
     ],
 )
 
