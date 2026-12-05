@@ -102,6 +102,17 @@ export class WebSocketLimitObject extends DurableObject {
     assert.doesNotThrow(() => this.#pair().server.accept());
     assert.throws(() => extra.server.accept(), { message: LIMIT_MESSAGE });
   }
+
+  checkTagLimit() {
+    const tags = Array.from({ length: 10 }, (_, i) => `tag-${i}`);
+    const { server } = this.#pair();
+
+    assert.throws(() => this.ctx.acceptWebSocket(server, [...tags, 'tag-10']), {
+      message: 'a Hibernatable WebSocket cannot have more than 10 tags',
+    });
+    this.ctx.acceptWebSocket(server, [...tags, tags[0], tags[1]]);
+    assert.deepStrictEqual(this.ctx.getTags(server).sort(), tags);
+  }
 }
 
 // The remote end of every `new WebSocket(url)` connection the test opens, which echoes back each
@@ -138,5 +149,12 @@ export const acceptLimit = {
   async test(ctrl, env) {
     const stub = env.ns.get(env.ns.idFromName('accept-limit'));
     await stub.run();
+  },
+};
+
+export const acceptTagLimit = {
+  async test(ctrl, env) {
+    const stub = env.ns.get(env.ns.idFromName('accept-tag-limit'));
+    await stub.checkTagLimit();
   },
 };
