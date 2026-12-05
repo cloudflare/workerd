@@ -273,9 +273,9 @@ UDP address.
 - The config's HTTP, HTTPS and TCP sockets listen on in-process names instead of their addresses.
   A config whose ports are in use still loads, and nothing outside the process can connect to it.
   Use `socket()` to send it requests.
-- A UDP socket listens on its address, as under `workerd serve`. Two servers on one address would
-  both bind it, and the later would take every datagram. So a config is refused if one of its UDP
-  sockets has the address, as written, of a loaded server's UDP socket:
+- A UDP socket listens on its address, as under `workerd serve`, so a second server on one address
+  would fail to bind it. Rather than load a config whose socket would fail, the REPL refuses a
+  config if one of its UDP sockets has the address, as written, of a loaded server's UDP socket:
   `Error: <path> listens for UDP datagrams on <address>, as the server for <other path> does.`
   An address with port 0, or with no port, binds a port the system chooses, and is never refused.
 - Outbound connections, such as those of a `network` or `external` service, reach the network as

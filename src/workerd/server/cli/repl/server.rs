@@ -117,8 +117,8 @@ impl ServerRegistry {
 ///
 /// - The directory of each of their durable Durable Object namespaces. Two servers over one such
 ///   directory would run two instances of each of its Durable Objects on one database.
-/// - The address of each of their UDP sockets that names a port. Both servers would bind it, and
-///   the later would take every datagram sent to it.
+/// - The address of each of their UDP sockets that names a port. The later server's bind would
+///   fail; the claim refuses its config first, naming the server that has the address.
 #[derive(Default)]
 struct Claims {
     claims: RefCell<Vec<ClaimEntry>>,
