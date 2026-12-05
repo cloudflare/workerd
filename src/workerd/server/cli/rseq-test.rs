@@ -54,12 +54,23 @@ fn kernel_versions_parse_from_their_numeric_prefix() {
 }
 
 #[test]
-fn only_arm64_kernels_without_the_fix_keep_per_thread_caches() {
-    assert!(kernel_has_arm64_rseq_bug("aarch64", "6.19.9"));
-    assert!(kernel_has_arm64_rseq_bug("aarch64", "7.0.12-linuxkit"));
-    assert!(kernel_has_arm64_rseq_bug("aarch64", "7.1.0-rc1"));
-    assert!(!kernel_has_arm64_rseq_bug("aarch64", "7.0.14"));
-    assert!(!kernel_has_arm64_rseq_bug("aarch64", "7.1.0-rc2"));
-    assert!(!kernel_has_arm64_rseq_bug("aarch64", "6.18.3"));
-    assert!(!kernel_has_arm64_rseq_bug("x86_64", "7.0.12"));
+fn kernels_without_the_fix_keep_per_thread_caches() {
+    assert!(kernel_has_rseq_bug("aarch64", "6.19.9"));
+    assert!(kernel_has_rseq_bug("aarch64", "7.0.12-linuxkit"));
+    assert!(kernel_has_rseq_bug("aarch64", "7.1.0-rc1"));
+    assert!(!kernel_has_rseq_bug("aarch64", "7.0.14"));
+    assert!(!kernel_has_rseq_bug("aarch64", "7.1.0-rc2"));
+    assert!(!kernel_has_rseq_bug("aarch64", "6.18.3"));
+    assert!(!kernel_has_rseq_bug("x86_64", "7.0.12"));
+    // The 6.19 rseq rework broke tcmalloc's per-CPU caches on every architecture, and the
+    // fix was backported to 7.0.10, so the x86 range ends there while arm64 keeps the
+    // wider range up to 7.0.14.
+    assert!(kernel_has_rseq_bug("x86_64", "6.19.10"));
+    assert!(kernel_has_rseq_bug("x86_64", "7.0.9"));
+    assert!(!kernel_has_rseq_bug("x86_64", "7.0.10"));
+    assert!(!kernel_has_rseq_bug("x86_64", "7.0.13"));
+    assert!(kernel_has_rseq_bug("aarch64", "7.0.13"));
+    assert!(!kernel_has_rseq_bug("x86_64", "7.1.0-rc1"));
+    assert!(!kernel_has_rseq_bug("x86_64", "6.18.5"));
+    assert!(!kernel_has_rseq_bug("x86_64", "7.1.0"));
 }
