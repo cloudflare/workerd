@@ -1317,11 +1317,11 @@ void DurableObjectState::acceptWebSocket(
       kj::HashSet<kj::String> seen;
       size_t distinctTagCount = 0;
       for (auto tag = t.begin(); tag < t.end(); tag++) {
-        JSG_REQUIRE(distinctTagCount < MAX_TAGS_PER_CONNECTION, Error,
-            "a Hibernatable WebSocket cannot have more than ", MAX_TAGS_PER_CONNECTION, " tags");
         JSG_REQUIRE(tag->size() <= MAX_TAG_LENGTH, Error, "\"", *tag, "\" ",
             "is longer than the max tag length (", MAX_TAG_LENGTH, " characters).");
         if (!seen.contains(*tag)) {
+          JSG_REQUIRE(distinctTagCount < MAX_TAGS_PER_CONNECTION, Error,
+              "a Hibernatable WebSocket cannot have more than ", MAX_TAGS_PER_CONNECTION, " tags");
           seen.insert(kj::mv(*tag));
           distinctTagCount++;
         }
