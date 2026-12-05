@@ -28,6 +28,7 @@ use cluster::Route;
 use cluster_logic::handoff::Budget;
 use cluster_logic::handoff::GRACE_MS;
 use cluster_logic::lease::Timing;
+use cxx::KjException;
 use futures::FutureExt;
 use futures::TryFutureExt;
 use futures::future::LocalBoxFuture;
@@ -883,10 +884,16 @@ pub enum Leader {
 /// retryable, and its details tell it from one: the caller may send the request again to
 /// whichever instance serves the object now.
 pub fn moved(description: &str) -> crate::Error {
-    kj::disconnected!("{description}").with_details(vec![
-        (ffi::request_not_delivered_detail_id(), vec![]),
-        (ffi::actor_predecessor_rejected_detail_id(), vec![]),
-    ])
+    kj::disconnected!("{description}")
+        .with_details(moved_detail_ids().map(|id| (id, vec![])).to_vec())
+}
+
+/// The details that make a failure a `moved` answer, all of which it carries.
+fn moved_detail_ids() -> [u64; 2] {
+    [
+        ffi::request_not_delivered_detail_id(),
+        ffi::actor_predecessor_rejected_detail_id(),
+    ]
 }
 
 /// `error`, marked as a failure before the request reached the object: it may be sent again.
@@ -909,7 +916,14 @@ pub fn is_moved(error: &crate::Error) -> bool {
             .details()
             .is_some_and(|d| d.iter().any(|(k, _)| *k == id))
     };
-    has(ffi::request_not_delivered_detail_id()) && has(ffi::actor_predecessor_rejected_detail_id())
+    moved_detail_ids().into_iter().all(has)
+}
+
+/// Whether `error`, a failure that C++ owns, is a `moved` answer.
+pub fn is_moved_exception(error: &KjException) -> bool {
+    moved_detail_ids()
+        .into_iter()
+        .all(|id| error.detail(id).is_some())
 }
 
 impl RpcConnection {
