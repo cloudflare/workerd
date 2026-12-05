@@ -270,7 +270,8 @@ impl ActorNamespace {
             })
         };
         let unique_key = self.unique_key().unwrap_or_default().to_owned();
-        let route = || cluster.route(&unique_key, &self.service, &self.class_name, &key);
+        let name = ffi::actor_id_name(&id);
+        let route = || cluster.route(&unique_key, &self.service, &self.class_name, &key, &name);
         let mut found = route().await?;
         if let Leader::Releasing(epoch) = found {
             // Led here but not running: this draining instance lets it go, then sends the

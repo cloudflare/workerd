@@ -1356,6 +1356,12 @@ kj::Own<ActorIdHandle> actor_id_clone(const ActorIdHandle& id) {
   }
   KJ_UNREACHABLE;
 }
+::rust::String actor_id_name(const ActorIdHandle& id) {
+  KJ_IF_SOME(obj, id.tryGet<kj::Own<ActorIdFactory::ActorId>>()) {
+    return toRustString(obj->getName().orDefault(""_kj));
+  }
+  return {};
+}
 kj::Own<ActorIdHandle> actor_id_from_name(::rust::Str name) {
   return kj::heap<ActorIdHandle>(kj::str(name));
 }

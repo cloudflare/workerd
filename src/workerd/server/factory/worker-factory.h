@@ -324,6 +324,7 @@ kj::Promise<FacetStartInfo> facet_start_resolve(kj::Own<FacetStart> start);
 
 kj::Own<ActorIdHandle> actor_id_clone(const ActorIdHandle& id);
 ::rust::String actor_id_key(const ActorIdHandle& id);
+::rust::String actor_id_name(const ActorIdHandle& id);
 kj::Own<ActorIdHandle> actor_id_from_name(::rust::Str name);
 kj::Own<ActorIdHandle> actor_id_from_hex(::rust::Str hex);
 kj::Own<ActorIdHandle> actor_id_from_durable_name(::rust::Str uniqueKey, ::rust::Str name);
@@ -477,8 +478,11 @@ class RpcClient final {
 void actor_close_storage(const ActorHandle& actor);
 
 kj::Own<RpcClient> new_rpc_client(const WorkerFactory& factory, kj::Own<kj::AsyncIoStream> stream);
-kj::Own<RpcClient> rpc_client_debug_actor(
-    const RpcClient& session, ::rust::Str service, ::rust::Str className, ::rust::Str actorId);
+kj::Own<RpcClient> rpc_client_debug_actor(const RpcClient& session,
+    ::rust::Str service,
+    ::rust::Str className,
+    ::rust::Str actorId,
+    ::rust::Str actorName);
 kj::Own<RpcClient> rpc_client_debug_entrypoint(const RpcClient& session, ::rust::Str service);
 kj::Promise<rust::worker::CustomEventResult> rpc_client_custom_event(const RpcClient& client,
     kj::Own<WorkerInterface::CustomEvent> event,

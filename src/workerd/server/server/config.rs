@@ -2126,6 +2126,7 @@ impl ServerHandle {
         service_name: &str,
         class_name: &str,
         actor_id: &str,
+        actor_name: &str,
     ) -> Result<Box<SubrequestChannel>> {
         let server = self.server()?;
         let namespace = server
@@ -2139,7 +2140,16 @@ impl ServerHandle {
                      \"{service_name}\""
                 )
             })?;
-        let id = ffi::actor_id_from_hex(actor_id)?;
+        // The name only if it gives this id, so that a peer with a bug cannot rename the object.
+        let named = namespace
+            .unique_key()
+            .filter(|_| !actor_name.is_empty())
+            .map(|key| ffi::actor_id_from_durable_name(key, actor_name))
+            .filter(|id| ffi::actor_id_key(id) == actor_id);
+        let id = match named {
+            Some(id) => id,
+            None => ffi::actor_id_from_hex(actor_id)?,
+        };
         let session = Rc::clone(&session.requests);
         Ok(SubrequestChannel::new(
             namespace.peer_channel(id, Some(session)),

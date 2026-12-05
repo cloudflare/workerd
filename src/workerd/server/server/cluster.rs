@@ -716,6 +716,7 @@ impl ClusterNode {
         service: &str,
         class: &str,
         actor: &str,
+        name: &str,
     ) -> Result<Leader> {
         let now = cluster::now_ms();
         let route = self
@@ -750,7 +751,7 @@ impl ClusterNode {
         })?;
         // A channel per stub, so a stub stays with the instance it reached.
         let connection = RpcConnection {
-            client: ffi::rpc_client_debug_actor(&session.client, service, class, actor)?,
+            client: ffi::rpc_client_debug_actor(&session.client, service, class, actor, name)?,
             down: Rc::clone(&session.down),
         };
         Ok(Leader::Remote(Rc::new(connection), node))

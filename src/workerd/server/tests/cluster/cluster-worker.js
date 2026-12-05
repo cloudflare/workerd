@@ -427,7 +427,7 @@ export class Counter extends DurableObject {
         id: idHex,
       });
     } else if (url.pathname === '/identity') {
-      return Response.json({ nodeId, id: idHex });
+      return Response.json({ nodeId, id: idHex, name: this.state.id.name });
     } else if (url.pathname === '/store-stub') {
       // Only stubs from the ctx.exports self-binding are storable.
       const target = url.searchParams.get('target');

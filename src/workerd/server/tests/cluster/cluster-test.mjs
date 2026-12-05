@@ -886,6 +886,26 @@ test('cluster: requests to non-leader are transparently forwarded', async () => 
   });
 });
 
+test('cluster: a DO started by a forwarded request keeps its name', async () => {
+  await withCluster(2, async ({ nodes }) => {
+    await fetchJson(nodes[0].httpPort, '/increment?name=named');
+    // Breaking it evicts it: dormant on node 0, which still leads it.
+    const broken = await fetchJson(nodes[0].httpPort, '/break?name=named');
+    assert.strictEqual(broken.status, 500, JSON.stringify(broken.body));
+    const forwarded = await fetchJson(
+      nodes[1].httpPort,
+      '/identity?name=named'
+    );
+    // The forwarded request woke it on node 0.
+    await nodes[0].waitForStderr(/epoch 1 resumes at \d+/, 5000);
+    const local = await fetchJson(nodes[0].httpPort, '/identity?name=named');
+    for (const { body } of [forwarded, local]) {
+      assert.strictEqual(body.nodeId, nodes[0].nodeId);
+      assert.strictEqual(body.name, 'named');
+    }
+  });
+});
+
 test('cluster: killing the leader allows another node to take over', async () => {
   await withCluster(2, async ({ nodes }) => {
     // Prime the DO on whichever node ends up leading it.

@@ -611,6 +611,8 @@ pub mod ffi {
         fn actor_id_clone(id: &ActorIdHandle) -> KjOwn<ActorIdHandle>;
         /// The key the server files the actor under: the hex id, or the name.
         fn actor_id_key(id: &ActorIdHandle) -> String;
+        /// The name `idFromName()` was given, or empty.
+        fn actor_id_name(id: &ActorIdHandle) -> String;
         fn actor_id_from_name(name: &str) -> KjOwn<ActorIdHandle>;
         /// The id of a durable namespace, from its hex text (a debug-port request).
         fn actor_id_from_hex(hex: &str) -> Result<KjOwn<ActorIdHandle>>;
@@ -788,6 +790,7 @@ pub mod ffi {
             service: &str,
             class_name: &str,
             actor_id: &str,
+            actor_name: &str,
         ) -> Result<KjOwn<RpcClient>>;
         /// A service on a cluster peer, by `WorkerdDebugPort.getEntrypoint` over `session`: a
         /// worker's default entrypoint, or a service that is not a worker. Pipelined, and it
@@ -1076,14 +1079,15 @@ pub mod ffi {
             class_name: &str,
             actor_id: &str,
         ) -> Result<Box<SubrequestChannel>>;
-        /// A cluster peer's `getActor`: an actor of a clustered namespace, by its hex id, whose
-        /// requests `session` counts.
+        /// A cluster peer's `getActor`: an actor of a clustered namespace, by its hex id and
+        /// name, whose requests `session` counts.
         fn resolve_peer_actor(
             self: &ServerHandle,
             session: &PeerSession,
             service_name: &str,
             class_name: &str,
             actor_id: &str,
+            actor_name: &str,
         ) -> Result<Box<SubrequestChannel>>;
         /// A cluster peer's `getEntrypoint`: a clustered `cache` service, whose requests
         /// `session` counts.
