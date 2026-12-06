@@ -18,6 +18,8 @@ import {
   rmSync,
   rmdirSync,
   readdirSync,
+  renameSync,
+  symlinkSync,
   mkdtemp,
   mkdir,
   rm,
@@ -984,5 +986,60 @@ export const readdirRecursiveNamesAreRelative = {
     deepStrictEqual(readdirSync('/tmp/rd/sub'), ['b.txt']);
 
     rmSync('/tmp/rd', { recursive: true });
+  },
+};
+
+export const readdirRecursiveDeepTree = {
+  test() {
+    const root = '/tmp/readdir-deep';
+    const chunk = 'd/'.repeat(30);
+    const chunks = 10; // 300+ directory levels, well beyond the 48-segment path limit.
+    mkdirSync(`${root}/tree/${chunk}`, { recursive: true });
+    writeFileSync(`${root}/tree/${chunk}leaf`, 'leaf');
+
+    for (let i = 1; i < chunks; i++) {
+      mkdirSync(`${root}/next/${chunk}`, { recursive: true });
+      renameSync(`${root}/tree`, `${root}/next/${chunk}tree`);
+      renameSync(`${root}/next`, `${root}/tree`);
+    }
+    writeFileSync(`${root}/last`, 'last');
+
+    const entries = readdirSync(root, { recursive: true });
+    const leafPath = `${'tree/'.concat(chunk).repeat(chunks)}leaf`;
+    strictEqual(entries.length, leafPath.split('/').length + 1);
+    strictEqual(entries[entries.length - 2], leafPath);
+    strictEqual(entries[entries.length - 1], 'last');
+    rmSync(root, { recursive: true });
+  },
+};
+
+export const readdirRecursiveSymlinkScope = {
+  test() {
+    const root = '/tmp/readdir-links';
+    mkdirSync(`${root}/target/dir`, { recursive: true });
+    writeFileSync(`${root}/target/dir/file`, 'file');
+    symlinkSync('dir', `${root}/target/link`);
+    symlinkSync('target', `${root}/alias`);
+
+    const names = [
+      'target',
+      'target/dir',
+      'target/dir/file',
+      'target/link',
+      'target/link/file',
+      'alias',
+      'alias/dir',
+      'alias/dir/file',
+      'alias/link',
+      'alias/link/file',
+    ];
+    deepStrictEqual(readdirSync(root, { recursive: true }), names);
+
+    const loop = `${root}/target/dir/loop`;
+    symlinkSync(root, loop);
+    throws(() => readdirSync(root, { recursive: true }), { code: 'ELOOP' });
+    rmSync(loop);
+    deepStrictEqual(readdirSync(root, { recursive: true }), names);
+    rmSync(root, { recursive: true });
   },
 };
