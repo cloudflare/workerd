@@ -447,6 +447,31 @@ export const truncateTest = {
   },
 };
 
+export const readOnlyFdTest = {
+  test() {
+    const path = '/tmp/read-only-fd.txt';
+    writeFileSync(path, 'original');
+    const fd = openSync(path, 'r');
+    try {
+      throws(() => writeSync(fd, 'x'), kErrEBadf);
+      throws(() => writevSync(fd, [Buffer.from('x')]), kErrEBadf);
+      throws(() => ftruncateSync(fd, 1), { code: 'EINVAL' });
+      strictEqual(readFileSync(path, 'utf8'), 'original');
+    } finally {
+      closeSync(fd);
+    }
+
+    const dirFd = openSync('/tmp', 'r');
+    try {
+      throws(() => writeSync(dirFd, 'x'), kErrEBadf);
+      throws(() => writevSync(dirFd, [Buffer.from('x')]), kErrEBadf);
+      throws(() => ftruncateSync(dirFd, 1), { code: 'EINVAL' });
+    } finally {
+      closeSync(dirFd);
+    }
+  },
+};
+
 export const writeSyncTest = {
   test() {
     const fd = openSync('/tmp/test.txt', 'w+');
