@@ -892,30 +892,30 @@ kj::Promise<void> LegacyWebSocketAdapter::Accepted::createAbortTask(
   try {
     // whenAborted() is theoretically not supposed to throw, but some code paths, like
     // AbortableWebSocket and Cap'n Proto disconnects, may end up throwing DISCONNECTED. Treat
-    // exceptions the same as if `whenAborted()` finished normally -- but log in catch catch
+    // exceptions the same as if `whenAborted()` finished normally -- but log in catch
     // block if it's not DISCONNECTED.
     co_await ws->whenAborted();
-
-    // Other end disconnected prematurely. We may be able to clean up our state.
-    native.outgoingAborted = true;
-    if (!native.isPumping && native.closedIncoming) {
-      // We can safely destroy the underlying WebSocket as it is no longer in use.
-      // HACK: Replacing the state will delete `whenAbortedTask`, which is the task that is
-      //   currently executing, which will crash. We know we're at the end of the task here
-      //   so detach it as a work-around.
-      whenAbortedTask.detach([](auto&&) {});
-      native.state.init<Released>();
-    } else {
-      // Either we haven't received the incoming disconnect yet, or there are writes
-      // in-flight. In either case, we need to wait for those to happen before we destroy the
-      // underlying object, or we might have a UAF situation. Those other operations should
-      // fail shortly and notice the `outgoingAborted` flag when they do.
-    }
   } catch (...) {
     auto ex = kj::getCaughtExceptionAsKj();
     if (ex.getType() != kj::Exception::Type::DISCONNECTED) {
       LOG_EXCEPTION_IF_INTERNAL("webSocketWhenAborted", ex);
     }
+  }
+
+  // Other end disconnected prematurely. We may be able to clean up our state.
+  native.outgoingAborted = true;
+  if (!native.isPumping && native.closedIncoming) {
+    // We can safely destroy the underlying WebSocket as it is no longer in use.
+    // HACK: Replacing the state will delete `whenAbortedTask`, which is the task that is
+    //   currently executing, which will crash. We know we're at the end of the task here
+    //   so detach it as a work-around.
+    whenAbortedTask.detach([](auto&&) {});
+    native.state.init<Released>();
+  } else {
+    // Either we haven't received the incoming disconnect yet, or there are writes
+    // in-flight. In either case, we need to wait for those to happen before we destroy the
+    // underlying object, or we might have a UAF situation. Those other operations should
+    // fail shortly and notice the `outgoingAborted` flag when they do.
   }
 }
 
