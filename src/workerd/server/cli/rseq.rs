@@ -55,10 +55,7 @@ pub fn reexec_without_glibc_rseq() {
         }
         return;
     }
-    if secure_mode()
-        || !glibc_registered_rseq()
-        || kernel_has_arm64_rseq_bug(std::env::consts::ARCH, &release())
-    {
+    if secure_mode() || !glibc_registered_rseq() || kernel_has_rseq_bug(&release()) {
         return;
     }
 
@@ -96,32 +93,55 @@ fn glibc_registered_rseq() -> bool {
     }
 }
 
-/// The kernel's release string, such as `6.12.107+deb13-amd64`.
+/// The kernel's release string, such as `6.12.107+deb13-amd64`; on Ubuntu, its upstream version.
 fn release() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default()
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    match upstream_release(&read("/proc/version_signature")) {
+        Some(upstream) => upstream.to_owned(),
+        None => read("/proc/sys/kernel/osrelease"),
+    }
 }
 
-/// Whether this is a kernel on which arm64 does not abort an rseq critical section that is
-/// preempted, so that two threads sharing a CPU can both commit to a tcmalloc per-CPU free list
-/// and corrupt the heap. Such a process keeps per-thread caches.
+/// The upstream version in Ubuntu's `/proc/version_signature`, such as `6.5.13` in `Ubuntu
+/// 6.5.0-1022.22~22.04.1-aws 6.5.13`. Ubuntu's releases name the version they branched from
+/// (`7.0.0-31-generic`), not the upstream version their fixes come from.
+fn upstream_release(signature: &str) -> Option<&str> {
+    signature.strip_prefix("Ubuntu ")?.split_whitespace().nth(1)
+}
+
+/// Whether this kernel's rseq breaks tcmalloc's per-CPU caches, so that the process keeps
+/// per-thread caches. The v6.19 rseq rework broke them, and the 6.19.y series ended without the
+/// fixes:
 ///
-/// The v6.19 rseq rework made the exit-to-user fixup depend on `rseq_event::user_irq`, which
-/// arm64's entry code never set. Fixed by 411c1cf43039 ("arm64/entry: Fix arm64-specific rseq
-/// brokenness") in v7.1-rc2 and v7.0.14; the 6.19.y series ended without it. Other architectures
-/// use the generic entry code.
-fn kernel_has_arm64_rseq_bug(arch: &str, release: &str) -> bool {
-    if arch != "aarch64" {
-        return false;
-    }
+/// - `membarrier` stopped republishing `rseq->cpu_id_start`, which tcmalloc's cross-CPU fences
+///   rely on (<https://github.com/google/tcmalloc/issues/292>). Fixed by b9eac6a9d93c ("rseq:
+///   Revert to historical performance killing behaviour") in v7.1-rc3 and v7.0.10; v7.0.13 fixed
+///   an uninitialized `node_id` that it brought (6d99479799c6).
+/// - On arm64, the exit-to-user fixup depends on `rseq_event::user_irq`, which arm64's entry code
+///   never set, so a preempted critical section is not aborted, and two threads sharing a CPU can
+///   both commit to a per-CPU free list. Fixed by 411c1cf43039 ("arm64/entry: Fix arm64-specific
+///   rseq brokenness") in v7.1-rc4 and v7.0.14.
+///
+/// Every architecture waits for all of them, as MongoDB does.
+fn kernel_has_rseq_bug(release: &str) -> bool {
     let Some((major, minor, patch)) = parse_kernel_version(release) else {
         return false;
     };
     match (major, minor) {
         (6, 19) => true,
         (7, 0) => patch < 14,
-        (7, 1) => patch == 0 && release.contains("-rc1"),
+        (7, 1) => patch == 0 && release_candidate(release).is_some_and(|rc| rc < 4),
         _ => false,
     }
+}
+
+/// The release candidate of a release such as `7.1.0-rc2`, or Fedora's `7.1.0-0.rc2.fc45`.
+fn release_candidate(release: &str) -> Option<u32> {
+    let (_, rest) = release.split_once("rc")?;
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// The numeric prefix of a kernel release, such as `7.0.12-linuxkit`, as (major, minor, patch).

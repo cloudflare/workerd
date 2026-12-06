@@ -54,12 +54,23 @@ fn kernel_versions_parse_from_their_numeric_prefix() {
 }
 
 #[test]
-fn only_arm64_kernels_without_the_fix_keep_per_thread_caches() {
-    assert!(kernel_has_arm64_rseq_bug("aarch64", "6.19.9"));
-    assert!(kernel_has_arm64_rseq_bug("aarch64", "7.0.12-linuxkit"));
-    assert!(kernel_has_arm64_rseq_bug("aarch64", "7.1.0-rc1"));
-    assert!(!kernel_has_arm64_rseq_bug("aarch64", "7.0.14"));
-    assert!(!kernel_has_arm64_rseq_bug("aarch64", "7.1.0-rc2"));
-    assert!(!kernel_has_arm64_rseq_bug("aarch64", "6.18.3"));
-    assert!(!kernel_has_arm64_rseq_bug("x86_64", "7.0.12"));
+fn only_kernels_without_the_fixes_keep_per_thread_caches() {
+    assert!(kernel_has_rseq_bug("6.19.10-300.fc44.x86_64"));
+    assert!(kernel_has_rseq_bug("7.0.12-linuxkit"));
+    assert!(kernel_has_rseq_bug("7.0.13"));
+    assert!(kernel_has_rseq_bug("7.1.0-rc3"));
+    assert!(kernel_has_rseq_bug("7.1.0-0.rc2.fc45.x86_64"));
+    assert!(!kernel_has_rseq_bug("7.0.14"));
+    assert!(!kernel_has_rseq_bug("7.1.0-rc4"));
+    assert!(!kernel_has_rseq_bug("7.1.0"));
+    assert!(!kernel_has_rseq_bug("6.18.3"));
+    assert!(!kernel_has_rseq_bug("7.3.6-200.fc44.x86_64"));
+}
+
+#[test]
+fn ubuntu_gives_its_upstream_version() {
+    let signature = "Ubuntu 6.5.0-1022.22~22.04.1-aws 6.5.13\n";
+    assert_eq!(upstream_release(signature), Some("6.5.13"));
+    assert_eq!(upstream_release(""), None);
+    assert_eq!(upstream_release("Debian 6.12.107 6.12.107"), None);
 }
