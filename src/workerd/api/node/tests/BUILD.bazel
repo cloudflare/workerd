@@ -892,6 +892,12 @@ wd_test(
 )
 
 wd_test(
+    src = "events-listener-count-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["events-listener-count-nodejs-test.js"],
+)
+
+wd_test(
     src = "v8-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["v8-nodejs-test.js"],

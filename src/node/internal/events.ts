@@ -73,7 +73,7 @@ export type EventCallback = ((...args: any[]) => unknown) & {
 // @ts-expect-error TS2417 Unrelated error.
 export declare class EventEmitter extends _EventEmitter {
   constructor(opts?: EventEmitterOptions);
-  listenerCount(eventName: EventName): number;
+  listenerCount(eventName: EventName, listener?: Function): number;
   emit(eventName: EventName, ...args: any[]): boolean;
   on(eventName: EventName, listener: EventCallback): this;
   once(eventName: EventName, listener: EventCallback): this;
@@ -739,7 +739,8 @@ EventEmitter.prototype.rawListeners = function rawListeners(
 
 const _listenerCount = function listenerCount(
   this: any,
-  type: string | symbol
+  type: string | symbol,
+  listener?: Function | null
 ) {
   const events = this._events;
 
@@ -747,8 +748,25 @@ const _listenerCount = function listenerCount(
     const evlistener = events[type];
 
     if (typeof evlistener === 'function') {
+      if (listener != null) {
+        return listener === evlistener || listener === evlistener.listener
+          ? 1
+          : 0;
+      }
       return 1;
     } else if (evlistener !== undefined) {
+      if (listener != null) {
+        let matching = 0;
+        for (let i = 0, l = evlistener.length; i < l; i++) {
+          if (
+            evlistener[i] === listener ||
+            evlistener[i].listener === listener
+          ) {
+            matching++;
+          }
+        }
+        return matching;
+      }
       return evlistener.length;
     }
   }
