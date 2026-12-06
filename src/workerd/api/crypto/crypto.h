@@ -923,7 +923,7 @@ class DigestContextHandle final: public jsg::Object {
   // Feeds a chunk into the digest and returns the number of bytes consumed. The
   // return value is what lets the caller track a byte count for strings, whose
   // UTF-8 length is not observable from JavaScript.
-  uint32_t update(jsg::Lock& js, kj::OneOf<jsg::JsBufferSource, jsg::JsString> chunk);
+  double update(jsg::Lock& js, kj::OneOf<jsg::JsBufferSource, jsg::JsString> chunk);
 
   // Feeds in any bytes owed at end of stream and returns how many there were,
   // so the caller can finish its byte count. See DigestStringEncoder::flush();
