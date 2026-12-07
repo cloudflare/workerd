@@ -291,6 +291,7 @@ struct Options {
     compat_date: &'static str,
     compat_flags: &'static [&'static str],
     experimental: bool,
+    colors: bool,
 }
 
 /// How the close hook holds the next close.
@@ -375,7 +376,7 @@ impl Fixture {
             experimental: options.experimental,
             autogates: Vec::new(),
             v8_flags: Vec::new(),
-            colors: false,
+            colors: options.colors,
         };
         let mut runtime = kj_rs_tokio::Runtime::new()?;
         let session = bridge::ffi::repl_session_new(runtime.context(), &options, registry)?;
@@ -817,6 +818,93 @@ fn rejects_invalid_compatibility_settings() {
 }
 
 #[test]
+fn names_every_problem_with_the_compatibility_settings() {
+    let Err(error) = Fixture::try_with(Options {
+        compat_flags: &[
+            "no_such_flag",
+            "legacy_module_registry",
+            "new_module_registry",
+        ],
+        ..Options::default()
+    }) else {
+        panic!("the session started");
+    };
+    assert_eq!(
+        error.description(),
+        "Invalid compatibility flags:\n  Compatibility flags are mutually contradictory: \
+         new_module_registry vs legacy_module_registry\n  No such compatibility flag: no_such_flag"
+    );
+}
+
+#[test]
+fn renders_with_the_new_module_registry_whatever_the_flags_say() {
+    let mut fixture = Fixture::with(Options {
+        compat_flags: &["legacy_module_registry"],
+        ..Options::default()
+    });
+    assert_eq!(fixture.eval("({ a: 1 })"), "{ a: 1 }");
+}
+
+#[test]
+fn has_no_network_cache_or_bindings_of_its_own() {
+    let mut fixture = Fixture::new();
+    assert_starts_with(
+        &fixture.eval_await("await fetch('http://example.com/')"),
+        "Uncaught Error: The REPL has no network of its own. Load a config with \
+         workerd.loadConfig() and fetch() through one of its services.\n",
+    );
+    assert_starts_with(
+        &fixture.eval_await("await caches.default.match('http://example.com/')"),
+        "Uncaught Error: The REPL has no cache.",
+    );
+    fixture.eval_await("workers = await import('cloudflare:workers'), 0");
+    assert_eq!(
+        fixture.eval("[Object.keys(workers.env), Object.keys(workers.exports)]"),
+        "[ [], [] ]"
+    );
+}
+
+#[test]
+fn renders_with_colors_when_asked() {
+    let mut fixture = Fixture::with(Options {
+        colors: true,
+        ..Options::default()
+    });
+    assert_eq!(fixture.eval("1"), "\u{1b}[33m1\u{1b}[39m");
+    assert_eq!(fixture.eval("'a'"), "\u{1b}[32m'a'\u{1b}[39m");
+}
+
+#[test]
+fn renders_as_a_detail_string_what_inspect_throws_for() {
+    let mut fixture = Fixture::new();
+    assert_eq!(
+        fixture.eval("({ [Symbol.for('nodejs.util.inspect.custom')]() { throw 1; } })"),
+        "#<Object>"
+    );
+    // The fallback runs no JavaScript: not even a toString() that would throw.
+    assert_eq!(
+        fixture.eval(
+            "({ [Symbol.for('nodejs.util.inspect.custom')]() { throw 1; }, \
+             toString() { throw 2; } })"
+        ),
+        "[object Object]"
+    );
+}
+
+#[test]
+fn describes_an_exception_without_running_javascript() {
+    let mut fixture = Fixture::new();
+    assert_eq!(
+        fixture.eval("throw Symbol('thrown')"),
+        "Uncaught Symbol(thrown)"
+    );
+    assert_eq!(
+        fixture.eval("throw { toString() { throw 2; } }"),
+        "Uncaught [object Object]"
+    );
+}
+
+#[test]
 fn lists_property_names_for_completion() {
     let mut fixture = Fixture::new();
     let globals = fixture.property_names("");
@@ -1009,6 +1097,18 @@ fn reaches_a_configs_durable_objects_and_evicts_them() {
     assert_starts_with(
         &fixture.eval_await("await workerd.evict(alice)"),
         "Uncaught Error:",
+    );
+    // An option that isn't valid rejects, as `cloudflare:unsafe`'s evict() does.
+    assert_eq!(
+        fixture.eval(
+            "evicting = workerd.evict(alice, { webSockets: 'bogus' }), evicting.catch(() => {}), \
+             evicting instanceof Promise"
+        ),
+        "true"
+    );
+    assert_eq!(
+        fixture.eval_await("await evicting"),
+        "Uncaught TypeError: options.webSockets must be \"hibernate\" or \"close\"."
     );
     assert_starts_with(
         &fixture.eval_await("await workerd.evict(s.service('main'))"),
@@ -1481,4 +1581,26 @@ fn drains_an_environment_whose_close_a_later_start_found_still_under_way() {
     // A start lets go of the environments that have closed.
     fixture.eval_await("f = await workerd.environment()");
     fixture.expect_drain_waits_for(close.release, close.finished);
+}
+
+#[test]
+fn drains_the_environments_started_and_their_servers() {
+    let mut fixture = Fixture::new();
+    fixture.eval_await("e = await workerd.environment()");
+    assert_eq!(
+        fixture.eval_await(
+            "await e.eval(\"(s = await workerd.loadConfig('worker.capnp'), 'loaded')\")"
+        ),
+        "\"'loaded'\""
+    );
+    // Neither is closed: the drain closes the environment, whose own drain closes the server.
+    let HeldClose {
+        mut waiting,
+        release,
+        finished,
+    } = fixture.hold_next_close();
+    fixture.expect_drain_waits_for(release, finished);
+    waiting
+        .try_recv()
+        .expect("the drain did not close the environment's server");
 }
