@@ -1056,26 +1056,14 @@ kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarmImpl(
       });
 
       KJ_TRY {
-        auto result = co_await context.run(
-            [scheduledTime, retryCount, &incomingRequest = *incomingRequest,
-                entrypointName = entrypointName.clone(), versionInfo = kj::mv(versionInfo),
-                props = kj::mv(props)](Worker::Lock& lock, IoContext& context) mutable {
-          auto traceScope = context.makeRequestTraceScope(lock);
-
-          // If we have an invalid timeout, set it to the default value of 15 minutes.
-          auto timeout = context.getLimitEnforcer().getAlarmLimit();
-          if (timeout == 0 * kj::MILLISECONDS) {
-            LOG_NOSENTRY(WARNING, "Invalid alarm timeout value. Using 15 minutes", timeout);
-            timeout = 15 * kj::MINUTES;
-          }
-
-          auto handler = lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
-              context.getActor(), incomingRequest.getAccess());
-          // runAlarm()'s continuation refers to the handler, which may be a per-event heap copy.
-          return lock.getGlobalScope()
-              .runAlarm(scheduledTime, timeout, retryCount, incomingRequest, lock, handler)
-              .attach(kj::mv(handler));
-        });
+        auto result =
+            co_await entrypoint::runAlarmHandler(*incomingRequest, scheduledTime, retryCount,
+                entrypoint::HandlerLookup{
+                  .entrypointName = entrypointName.clone(),
+                  .versionInfo = kj::mv(versionInfo),
+                  .props = kj::mv(props),
+                  .access = incomingRequest->getAccess(),
+                });
 
         // The alarm handler was successfully complete. We must guarantee this same alarm does not
         // run again.

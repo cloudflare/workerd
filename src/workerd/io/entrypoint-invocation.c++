@@ -5,6 +5,7 @@
 #include "entrypoint-invocation.h"
 
 #include <workerd/api/global-scope.h>
+#include <workerd/util/sentry.h>
 #include <workerd/util/use-perfetto-categories.h>
 
 namespace workerd::entrypoint {
@@ -69,6 +70,30 @@ v8::Local<v8::Promise> startBench(Worker::Lock& lock,
   }
   return lock.getWorker().getIsolate().getApi().runBench(
       js, h.self.getHandle(js), h.env.getHandle(js), ctx, params);
+}
+
+kj::Promise<WorkerInterface::AlarmResult> runAlarmHandler(IoContext::IncomingRequest& request,
+    kj::Date scheduledTime,
+    uint32_t retryCount,
+    HandlerLookup lookup) {
+  return request.getContext().run([scheduledTime, retryCount, &request, lookup = kj::mv(lookup)](
+                                      Worker::Lock& lock, IoContext& context) mutable {
+    auto traceScope = context.makeRequestTraceScope(lock);
+
+    // If we have an invalid timeout, set it to the default value of 15 minutes.
+    auto timeout = context.getLimitEnforcer().getAlarmLimit();
+    if (timeout == 0 * kj::MILLISECONDS) {
+      LOG_NOSENTRY(WARNING, "Invalid alarm timeout value. Using 15 minutes", timeout);
+      timeout = 15 * kj::MINUTES;
+    }
+
+    auto handler = lock.getExportedHandler(lookup.entrypointName, kj::mv(lookup.versionInfo),
+        kj::mv(lookup.props), context.getActor(), kj::mv(lookup.access));
+    // runAlarm()'s continuation refers to the handler, which may be a per-event heap copy.
+    return lock.getGlobalScope()
+        .runAlarm(scheduledTime, timeout, retryCount, request, lock, handler)
+        .attach(kj::mv(handler));
+  });
 }
 
 }  // namespace workerd::entrypoint

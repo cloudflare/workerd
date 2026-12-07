@@ -987,6 +987,7 @@ kj_test(
     src = "worker-entrypoint-test.c++",
     deps = [
         ":bench_capnp",
+        ":timer-test-fixture",
         ":worker-entrypoint",
         "//src/workerd/tests:test-fixture",
         "@capnp-cpp//src/kj:kj-async-io",

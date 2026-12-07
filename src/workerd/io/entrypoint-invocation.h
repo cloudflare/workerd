@@ -78,4 +78,14 @@ v8::Local<v8::Promise> startBench(Worker::Lock& lock,
     HandlerLookup lookup,
     kj::ArrayPtr<const capnp::word> params);
 
+// Runs the alarm handler of the exported handler that `lookup` names, for `scheduledTime` and
+// `retryCount`, in IoContext::run() for the context of `request`, the alarm's own request, which
+// must outlive the returned promise: ServiceWorkerGlobalScope::runAlarm() calls its alarm(), with
+// the alarm time limit of the context's LimitEnforcer, or 15 minutes if that is zero. Resolves
+// with the alarm's result, and fails with what the run throws.
+kj::Promise<WorkerInterface::AlarmResult> runAlarmHandler(IoContext::IncomingRequest& request,
+    kj::Date scheduledTime,
+    uint32_t retryCount,
+    HandlerLookup lookup);
+
 }  // namespace workerd::entrypoint
