@@ -616,6 +616,12 @@ wd_test(
 )
 
 wd_test(
+    src = "service-stub-shape-test.wd-test",
+    args = ["--experimental"],
+    data = ["service-stub-shape-test.js"],
+)
+
+wd_test(
     src = "ctx-shape-test.wd-test",
     args = ["--experimental"],
     data = [

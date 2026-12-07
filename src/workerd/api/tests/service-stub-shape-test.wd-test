@@ -1,0 +1,75 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# The same module in services whose compat flags differ; see service-stub-shape-test.js. Each
+# service binds a service stub to its own Target entrypoint and a namespace of its own Counter
+# class. "extra" keeps get()/put()/delete() alongside queue()/scheduled() at every compat date.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "bare",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = ["nodejs_compat"],
+        bindings = [
+          (name = "PLAIN", service = (name = "bare", entrypoint = "Target")),
+          (name = "NS", durableObjectNamespace = "Counter"),
+        ],
+        durableObjectNamespaces = [(className = "Counter", uniqueKey = "bare-counter")],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+    ( name = "rpc",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = ["nodejs_compat", "rpc", "enable_ctx_exports"],
+        bindings = [
+          (name = "PLAIN", service = (name = "rpc", entrypoint = "Target")),
+          (name = "NS", durableObjectNamespace = "Counter"),
+        ],
+        durableObjectNamespaces = [(className = "Counter", uniqueKey = "rpc-counter")],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+    ( name = "extra",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "rpc",
+          "service_binding_extra_handlers",
+          "fetcher_has_get_put_delete",
+        ],
+        bindings = [
+          (name = "PLAIN", service = (name = "extra", entrypoint = "Target")),
+          (name = "NS", durableObjectNamespace = "Counter"),
+        ],
+        durableObjectNamespaces = [(className = "Counter", uniqueKey = "extra-counter")],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+    ( name = "flagged",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "rpc",
+          "enable_ctx_exports",
+          "experimental",
+          "service_binding_extra_handlers",
+          "fetcher_no_get_put_delete",
+          "enable_version_api",
+        ],
+        bindings = [
+          (name = "PLAIN", service = (name = "flagged", entrypoint = "Target")),
+          (name = "NS", durableObjectNamespace = "Counter"),
+        ],
+        durableObjectNamespaces = [(className = "Counter", uniqueKey = "flagged-counter")],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+  ],
+);
+
+const modules :List(Workerd.Worker.Module) = [
+  (name = "worker", esModule = embed "service-stub-shape-test.js"),
+];
