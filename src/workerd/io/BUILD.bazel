@@ -286,12 +286,10 @@ kj_test(
 wd_cc_library(
     name = "features",
     hdrs = ["features.h"],
-    implementation_deps = [
-        "//src/workerd/jsg",
-    ],
     visibility = ["//visibility:public"],
     deps = [
         ":compatibility-date_capnp",
+        "//src/workerd/jsg",
     ],
 )
 
