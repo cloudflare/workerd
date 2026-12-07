@@ -1461,7 +1461,7 @@ class SpanObserver: public kj::Refcounted {
 
   // Allocate a child for a span initiated directly by user JavaScript (via
   // `ctx.tracing.enterSpan`). Allows implementations to apply different policies than for
-  // runtime-issued spans (notably, edgeworker bypasses its operation-name allowlist here).
+  // runtime-issued spans (e.g., an embedder may bypass an operation-name allowlist here).
   [[nodiscard]] virtual kj::Rc<SpanObserver> newChildFromUserCode() {
     return newChild();
   }

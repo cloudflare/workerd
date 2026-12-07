@@ -17,11 +17,11 @@ struct shmem_data {
   unsigned char edges[];
 };
 
-// NOLINTBEGIN(edgeworker-mutable-globals)
+// NOLINTBEGIN(custom-mutable-globals)
 extern struct shmem_data* __shmem;
 extern uint32_t* __edges_start;
 extern uint32_t* __edges_stop;
-// NOLINTEND(edgeworker-mutable-globals)
+// NOLINTEND(custom-mutable-globals)
 
 void __sanitizer_cov_reset_edgeguards();
 

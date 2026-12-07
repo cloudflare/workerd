@@ -349,8 +349,7 @@ jobs:
             "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || rc=$?
             echo "$rc $((SECONDS - start))" > "$RUNNER_TEMP/$name.result"
           }
-          # Skip Wrangler's ConfigController tests, which are flaky
-          # (https://jira.cfdata.org/browse/DEVX-2309).
+          # Skip Wrangler's ConfigController tests, which are flaky.
           suite wrangler-unit pnpm test:ci --filter wrangler --only -- -t '^((?!(ConfigController)).)*$' &
           suite miniflare-unit pnpm test:ci --filter miniflare --only &
           suite vite-unit pnpm test:ci --filter @cloudflare/vite-plugin --only -- --maxWorkers=4 &

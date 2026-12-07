@@ -73,7 +73,7 @@ void deleteWeakRefGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context) 
 // back to CurrentClockTimeMillisecondsHighResolution(), which no platform of ours
 // overrides, so V8 forwards it to CurrentClockTimeMillis() and thus dateNow(). A V8 bump
 // that breaks any link restores sub-millisecond precision without failing to compile.
-// temporal-test.js and edgeworker's temporal.ew-test are what catch it.
+// temporal-test.js is what catches it.
 void deleteTemporalGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context) {
   auto global = context->Global();
 

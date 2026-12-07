@@ -49,8 +49,8 @@ export class PythonUserError extends Error {
 }
 
 // Split the stack into lines and print them individually.
-// We do this because edgeworker's test runner will put a multiline log all on one line. This is
-// very hard to read.
+// We do this because some test runners put a multiline log all on one line, which is very hard to
+// read.
 export function reportError(e: Error): never {
   e.stack?.split('\n').forEach((s: string) => {
     console.warn(s);

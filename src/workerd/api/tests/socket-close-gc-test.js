@@ -2,8 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 //
-// Regression test for AUTOVULN-EW-EDGEWORKER-17:
-// Socket::close() bare-this UAF in jsg::Promise .then()/.catch_() continuations.
+// Regression test for a Socket::close() bare-this UAF in jsg::Promise
+// .then()/.catch_() continuations.
 //
 // Strategy: write a large buffer to the socket WITHOUT awaiting, then immediately
 // call close(). The WritableStream's internal queue still holds the data, so the

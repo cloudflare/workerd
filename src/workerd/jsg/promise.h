@@ -717,7 +717,7 @@ class PromiseWrapper {
         // resolved to `undefined`, you'd just throw away whatever it resolved to.
         //
         // It's possible to argue that we should actually allow only `undefined` here but
-        // changing it now could break existing users, e.g. html-rewriter.ew-test is broken
+        // changing it now could break existing users, e.g. an existing HTMLRewriter test breaks
         // because it writes `() => someExpression()` for a callback that's supposed to
         // optionally return Promise<void> -- it seems like the callback isn't actually intending
         // to return the result of `someExpression()` but does so by accident since the braces

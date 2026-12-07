@@ -104,7 +104,7 @@ static const llvm::StringRef kBuiltinAsyncSinks[] = {
   "workerd::IoContext::afterLimitTimeout",
   // Note: kj::TaskSet::add takes a kj::Promise<void>, not a callable,
   // so a lambda cannot be a direct argument. Removed.
-  // Note: edgeworker-specific sinks (e.g. edgeworker::PromiseCache::findOrCreate)
+  // Note: project-specific sinks (e.g. a project's own promise cache)
   // should be configured via the AsyncSinks option in .clang-tidy.
 };
 
@@ -146,8 +146,8 @@ static const llvm::StringRef kBuiltinSynchronousSinks[] = {
   // See `deps/capnproto/c++/src/kj/async.h` (declaration) and
   // `async-inl.h` (definition).
   "kj::Executor::executeSync",
-  // Note: project-specific synchronous sinks (e.g.
-  // edgeworker::api::TestFixture::runInIoContext) should be configured
+  // Note: project-specific synchronous sinks (e.g. a test fixture's
+  // runInIoContext()) should be configured
   // via the SynchronousSinks option in .clang-tidy.
 };
 

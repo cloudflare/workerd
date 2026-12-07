@@ -754,8 +754,8 @@ struct JsValue {
       # Opaque capability for a Durable Object storage snapshot.
 
       emailFwdr @25 :EmailFwdr;
-      # The capability an inbound email event carries for forward() and reply(). Defined in
-      # edgeworker, so the capability is opaque here.
+      # The capability an inbound email event carries for forward() and reply(). Defined by the
+      # embedder, so the capability is opaque here.
 
       # TODO(soon): WebSocket, Request, Response
     }

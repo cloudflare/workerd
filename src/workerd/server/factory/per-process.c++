@@ -32,9 +32,9 @@ namespace {
 // tcmalloc sizes its per-CPU slabs and transfer caches at startup, and only
 // ProcessBackgroundActions() grows them toward the size classes that miss. Without that thread,
 // the caches keep their startup sizes, and a server's allocation-heavy request loop keeps falling
-// through to the central free lists and the page heap. edgeworker runs the same thread
-// (setupBackgroundTcmalloc()). ProcessBackgroundActions() never returns, so the thread is detached
-// and lives as long as the process. A start that failed and is tried again does not start another.
+// through to the central free lists and the page heap. ProcessBackgroundActions() never returns,
+// so the thread is detached and lives as long as the process. A start that failed and is tried
+// again does not start another.
 void startTcmallocBackgroundThread() {
 #ifdef WORKERD_USE_TCMALLOC
   static std::once_flag once;

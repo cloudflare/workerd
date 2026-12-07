@@ -1216,7 +1216,7 @@ class Isolate: public IsolateBase {
   }
 
   // Legacy isolate constructor that creates a new IsolateGroup for the new
-  // Isolate.  Currently used by non-sandboxing edgeworker, but deprecated.
+  // Isolate.  Still used by some embedders that don't sandbox isolates, but deprecated.
   template <typename MetaConfiguration>
   explicit Isolate(V8System& system,
       MetaConfiguration&& configuration,

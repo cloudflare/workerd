@@ -1017,7 +1017,6 @@ export const sameToken = {
           // The HTMLRewriter creates a fresh new Element/Doctype/Text
           // object for each handler, thus `e.hi` will yield undefined even if we
           // assigned it in the first handler.
-          // See https://jira.cfdata.org/browse/EW-2200.
           e.replace(e.hi);
         },
       })

@@ -399,7 +399,7 @@ KJ_TEST("storage op without alarm change does not wait on scheduler") {
 KJ_TEST("alarm scheduling starts synchronously before implicit local db commit") {
   ActorSqliteTest test;
 
-  // In workerd (unlike edgeworker), there is no remote storage, so there is no work done in
+  // workerd has no remote storage, so there is no work done in
   // commitCallback(); the local db is considered durably stored after the synchronous sqlite
   // commit() call returns.  If a commit includes an alarm state change that requires scheduling
   // before the commit call, it needs to happen synchronously.  Since workerd synchronously

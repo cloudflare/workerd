@@ -242,9 +242,8 @@ class RestoredServiceEventDispatcher final: public rpc::EventDispatcher::Server 
     IoChannelFactory::SubrequestMetadata metadata;
     metadata.cfBlobJson = kj::mv(cfBlobJson);
     // Set when the restore chain continues *through* the restored service (see the comment in the
-    // sending code, e.g. edgeworker's `RestoredSubrequestChannel::startRequest()`): the next hop's
-    // `[restore]()` params came from storage, so the target worker's opt-in to stub storage must
-    // be re-verified.
+    // sending code): the next hop's `[restore]()` params came from storage, so the target worker's
+    // opt-in to stub storage must be re-verified.
     metadata.fromPersistentStub = fromPersistentStub;
     auto worker = movedService->startRequest(kj::mv(metadata));
 

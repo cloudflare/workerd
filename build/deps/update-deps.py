@@ -782,8 +782,8 @@ def process_config(deps_file):
 def lockfile_is_committed():
     """Whether the workspace commits MODULE.bazel.lock.
 
-    workerd does, so its generated files and its lockfile change together. Edgeworker, which shares
-    this script, ignores its lockfile.
+    workerd does, so its generated files and its lockfile change together. A downstream workspace
+    that shares this script may ignore its lockfile.
     """
     result = subprocess.run(
         ["git", "ls-files", "--error-unmatch", "MODULE.bazel.lock"],

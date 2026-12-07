@@ -13,7 +13,7 @@
 //!
 //! glibc skips its registration under `GLIBC_TUNABLES=glibc.pthread.rseq=0`, but it reads that
 //! while loading the program, before any code of ours runs, so the process re-executes itself
-//! with the tunable set. Edgeworker's main does the same.
+//! with the tunable set.
 
 #![allow(
     unsafe_code,

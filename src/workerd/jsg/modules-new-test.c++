@@ -3650,7 +3650,7 @@ KJ_TEST("Using a deferred eval callback works") {
 
 // ======================================================================================
 KJ_TEST("A shared registry's eval callback can be called from many threads at once") {
-  // Edgeworker builds one registry per script and shares it among all of the script's replicas,
+  // An embedder may build one registry per script and share it among all of the script's replicas,
   // each an isolate with its own lock, possibly on its own thread. Every replica calls the eval
   // callback for each ES module it evaluates, so the calls overlap.
   constexpr size_t kThreads = 4;

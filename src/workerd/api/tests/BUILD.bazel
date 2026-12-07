@@ -332,7 +332,7 @@ wd_test(
     data = ["connect-half-open-test.js"],
 )
 
-# Regression test for AUTOVULN-EW-EDGEWORKER-17: Socket::close() bare-this UAF.
+# Regression test for a Socket::close() bare-this UAF.
 wd_test(
     src = "socket-close-gc-test.wd-test",
     args = ["--experimental"],
@@ -1408,7 +1408,7 @@ wd_test(
     all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["streams-consumer-reentry-gc-test.js"],
-    # This test exercises a SIGSEGV regression (EDGEWORKER-RUNTIME-H40) by
+    # This test exercises a SIGSEGV regression by
     # forcing reentrant controller.error() during the ReadableStream close
     # drain. Predictable mode triggers an extra GC pass after every worker
     # entrypoint in KJ_DEBUG builds (see maybeAddGcPassForTest), which
@@ -1422,7 +1422,7 @@ wd_test(
     src = "streams-byob-close-reentry-test.wd-test",
     args = ["--experimental"],
     data = ["streams-byob-close-reentry-test.js"],
-    # This test exercises a SIGSEGV regression (EDGEWORKER-RUNTIME-H40) by
+    # This test exercises a SIGSEGV regression by
     # forcing reentrant controller.error() during the ReadableStream close
     # drain. Predictable mode triggers an extra GC pass after every worker
     # entrypoint in KJ_DEBUG builds (see maybeAddGcPassForTest), which

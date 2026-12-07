@@ -4871,8 +4871,7 @@ KJ_TEST("Server: Durable Objects websocket close() persists across hibernations"
 }
 
 KJ_TEST("Server: Durable Objects websocket constructor throws after send") {
-  // This is a regression test for https://jira.cfdata.org/browse/VULN-146323,
-  // It should be run under ASAN.
+  // This is a regression test for a memory-safety bug. It should be run under ASAN.
   TestServer test(R"((
     services = [(
       name = "main",

@@ -88,7 +88,7 @@ struct FetchTargetIoChannelFactory final: public TestFixture::DummyIoChannelFact
   }
 };
 
-// fetchImplNoOutputLock forwards payload and target retryability to RequestObserver so edgeworker
+// fetchImplNoOutputLock forwards payload and target retryability to RequestObserver so an embedder
 // can classify disconnected outgoing actor calls. The stashed signal is per-call, not sticky: one
 // RequestObserver is shared across every outgoing subrequest in an IoContext, so the value set for
 // one call must not carry over into the next. Two fetches exercise consecutive values.

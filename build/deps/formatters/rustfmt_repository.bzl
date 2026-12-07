@@ -2,8 +2,9 @@
 Repository rule that downloads a standalone rustfmt binary along with the rustc shared libraries it
 depends on.
 
-This avoids needing `bazel run @rules_rust//:rustfmt`, which triggers C++ toolchain resolution and
-(in edgeworker) the V8 build cache download — a large fetch that is unnecessary for code formatting.
+This avoids needing `bazel run @rules_rust//:rustfmt`, which triggers C++ toolchain resolution and,
+in a downstream workspace, possibly large fetches (such as a V8 build cache) that code formatting
+doesn't need.
 """
 
 load("@@//:build/http_proxy_config.bzl", "PROXY_URL")

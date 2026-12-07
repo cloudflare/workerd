@@ -1294,7 +1294,7 @@ v8::ModifyCodeGenerationFromStringsResult IsolateBase::modifyCodeGenCallback(
   // which contains no user-provided code. Compiling it produces only an empty function.
   //
   // isCodeLike is true for `new Function()` and false for `eval()` and calls with string
-  // arguments (edgeworker patches V8 to restore this for V8 >= 15.6, where upstream sets
+  // arguments (workerd patches V8 to restore this for V8 >= 15.6, where upstream sets
   // isCodeLike = false for no-argument calls). We guard on isCodeLike to prevent
   // `eval('(function anonymous(\\n) {\\n\\n})')` and `new Function('')` from matching.
   //

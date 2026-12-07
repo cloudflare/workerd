@@ -37,7 +37,7 @@ class OtlpExportQueue final: private kj::TaskSet::ErrorHandler {
   void unlink();
 
  private:
-  // Shared across the server's workers, with the same bounds as edgeworker's otlp-receptor.
+  // Shared across the server's workers.
   static constexpr size_t QUEUE_SIZE = 4096;
   static constexpr uint MAX_CONCURRENT_REQUESTS = 16;
   static constexpr size_t BATCH_SIZE_BYTES = 1024 * 1024;

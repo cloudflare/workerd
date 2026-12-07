@@ -1,8 +1,8 @@
 load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
 
 # MemoryCache, the JavaScript API of the memory cache, in Rust. workerd creates it for every memory
-# cache binding; edgeworker creates it when the RUST_MEMORY_CACHE autogate is on, and
-# memory-cache.c++ otherwise.
+# cache binding. An embedder that also has memory-cache.c++ may create this one only when the
+# RUST_MEMORY_CACHE autogate is on.
 wd_rust_crate(
     name = "memory-cache-api",
     cxx_bridge_deps = [

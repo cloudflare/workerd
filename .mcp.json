@@ -4,7 +4,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "exec node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON \"$(git rev-parse --show-toplevel)/.opencode/lib/mcp-server.ts\""
+        "d=$(pwd -P); until [ -f \"$d/.opencode/lib/mcp-server.ts\" ]; do p=$(dirname -- \"$d\"); [ \"$p\" = \"$d\" ] && { echo '.opencode/lib/mcp-server.ts not found' >&2; exit 1; }; d=$p; done; exec node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON \"$d/.opencode/lib/mcp-server.ts\""
       ]
     }
   }

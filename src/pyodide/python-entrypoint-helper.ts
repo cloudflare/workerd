@@ -341,8 +341,8 @@ async function preparePython(): Promise<PyModule> {
     beforeRequest(pyodide._module);
     return mainModule;
   } catch (e) {
-    // In edgeworker test suite, without this we get the file name and line number of the exception
-    // but no traceback. This gives us a full traceback.
+    // In some embedders' test suites, without this we get the file name and line number of the
+    // exception but no traceback. This gives us a full traceback.
     reportError(e as Error);
   }
 }

@@ -169,7 +169,7 @@ function makeSetTimeout(Module: Module): typeof setTimeout {
     function wrappedHandler(): void {
       // In case an Exceeded CPU occurred just as Python was exiting, there may be one waiting that
       // will interrupt the wrong task. Clear signals before entering the task.
-      // This is covered by cpu-limit-exceeded.ew-test "async_trip" test.
+      // An embedder's CPU limit tests cover this.
       clearSignals(Module);
       handler();
     }
@@ -381,8 +381,8 @@ export async function loadPyodide(
       return pyodide;
     });
   } catch (e) {
-    // In edgeworker test suite, without this we get the file name and line number of the exception
-    // but no traceback. This gives us a full traceback.
+    // In some embedders' test suites, without this we get the file name and line number of the
+    // exception but no traceback. This gives us a full traceback.
     reportError(e as Error);
   }
 }

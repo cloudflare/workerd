@@ -131,9 +131,9 @@ namespace workerd::util {
      opening one more fails with an Error. Enabling this gate removes that limit, making them      \
      unlimited. It doesn't affect Hibernatable WebSockets, which have their own limit. */          \
   V(DURABLE_OBJECT_WEBSOCKET_LIMIT_KILLSWITCH)                                                     \
-  /* When enabled, edgeworker creates volatile cache bindings as the Rust MemoryCache             \
-     (src/workerd/api/memory-cache-api) instead of the C++ one (api/memory-cache.c++). Only        \
-     edgeworker checks it: workerd always creates the Rust MemoryCache. */                         \
+  /* When enabled, an embedder creates volatile cache bindings as the Rust MemoryCache             \
+     (src/workerd/api/memory-cache-api) instead of the C++ one (api/memory-cache.c++). workerd     \
+     itself doesn't check it: it always creates the Rust MemoryCache. */                           \
   V(RUST_MEMORY_CACHE)                                                                             \
   /* When enabled, Analytics Engine bindings are the Rust AnalyticsEngine                         \
      (src/workerd/api/analytics-engine-api) instead of the C++ one (api/analytics-engine.c++). */ \

@@ -1,6 +1,7 @@
 # Standalone rustfmt binary + shared libraries, downloaded from static.rust-lang.org.
 # This avoids going through `bazel run @rules_rust//:rustfmt` which would trigger
-# full Rust toolchain resolution (and, in edgeworker, the V8 build cache download).
+# full Rust toolchain resolution (and, in a downstream workspace, possibly large downloads such as
+# a V8 build cache).
 #
 # To get sha256 values when adding a platform or updating the version:
 #   curl -sL "https://static.rust-lang.org/dist/<DATE>/rustfmt-nightly-<TRIPLE>.tar.xz" | sha256sum

@@ -567,8 +567,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
     $experimental;
   # Enables Python Workers and uses the bundle from the Pyodide source directory directly. For testing only.
   #
-  # Note that the baseline snapshot hash here refers to the one used in
-  # `baseline-from-gcs.ew-test-bin.c++`. We don't intend to ever load it in production.
+  # Note that the baseline snapshot hash here refers to one used only in tests. We don't intend to
+  # ever load it in production.
 
   nodeJsZlib @59 :Bool
       $compatEnableFlag("nodejs_zlib")
@@ -878,7 +878,7 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
       $compatEnableFlag("set_forwardable_email_full_headers")
       $compatDisableFlag("set_forwardable_email_single_headers")
       $compatEnableDate("2025-08-01");
-  # The original version of the headers sent to edgeworker were truncated to a single
+  # The original version of the headers sent to the runtime were truncated to a single
   # value for specific header names, such as To and Cc. With this compat flag we will send
   # the full header values to the worker script.
 

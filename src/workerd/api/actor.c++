@@ -70,7 +70,7 @@ IoChannelFactory::ActorChannel& LocalActorOutgoingFactory::getOrCreateActorChann
     actorChannel = context.getColoLocalActorChannel(channelId, actorId, kj::mv(parentSpan));
 
     // The ActorChannelImpl we just created holds a Cap'n Proto Pipeline::Client representing an
-    // open connection to the target DO's routing supervisor. Register external memory to pressure
+    // open connection toward the target DO. Register external memory to pressure
     // V8 into collecting this factory's owning stub promptly when it becomes unreachable,
     // preventing connection/FD accumulation from stubs that are created and discarded in a loop.
     jsg::Lock& js = context.getCurrentLock();
