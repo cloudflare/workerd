@@ -1136,6 +1136,8 @@ kj_test(
 
 kj_test(
     src = "jsrpc-call-retry-test.c++",
+    # Most cases start two isolates. Running them all in one process can exceed 15s on ARM64.
+    shard_count = 2,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
