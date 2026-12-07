@@ -799,8 +799,9 @@ class TestServer final: private kj::EntropySource {
   // ---------------------------------------------------------------------------
   // implements Network
   //
-  // The network the factory's own clients dial through (Docker, the debug port): every address
-  // is a name the server or the test listens on.
+  // The network the factory's own clients dial through (Docker, the debug port) and its
+  // containers' egress listeners listen on: every address is a name the server or the test
+  // listens on.
 
   class MockAddress final: public kj::NetworkAddress {
    public:
@@ -810,7 +811,7 @@ class TestServer final: private kj::EntropySource {
       return test.server.connect(address);
     }
     kj::Own<kj::ConnectionReceiver> listen() override {
-      KJ_UNIMPLEMENTED("unused");
+      return kj::heap<MockReceiver>(test, kj::str(address));
     }
     kj::Own<kj::NetworkAddress> clone() override {
       return kj::heap<MockAddress>(test, kj::str(address));
@@ -822,6 +823,29 @@ class TestServer final: private kj::EntropySource {
    private:
     TestServer& test;
     kj::String address;
+  };
+
+  // A listener on an address the factory chose, which the test can connect to by that name.
+  // Port 0 gets a port of its own, which the address keeps naming.
+  class MockReceiver final: public kj::ConnectionReceiver {
+   public:
+    MockReceiver(TestServer& test, kj::String address): test(test), address(kj::mv(address)) {
+      auto colon = KJ_ASSERT_NONNULL(this->address.findLast(':'), this->address);
+      port = KJ_ASSERT_NONNULL(this->address.slice(colon + 1).tryParseAs<uint>(), this->address);
+      if (port == 0) port = test.nextListenPort++;
+    }
+
+    kj::Promise<kj::Own<kj::AsyncIoStream>> accept() override {
+      return test.server.accept(address);
+    }
+    uint getPort() override {
+      return port;
+    }
+
+   private:
+    TestServer& test;
+    kj::String address;
+    uint port;
   };
 
   class MockNetwork final: public kj::Network {
@@ -845,6 +869,8 @@ class TestServer final: private kj::EntropySource {
   };
 
   MockNetwork mockNetwork;
+  // The port the next MockReceiver on port 0 gets.
+  uint nextListenPort = 40000;
 
   // ---------------------------------------------------------------------------
   // implements EntropySource
@@ -3138,6 +3164,595 @@ KJ_TEST("Server: named images and directory snapshots are not startup sources") 
   test.start();
   auto conn = test.connect("test-addr");
   conn.httpGet200("/", "Container failed to start; Docker requests: 0");
+}
+
+// A Docker Engine the test plays, for the container client's handling of what Docker answers:
+// the test answers each request the client sends to `docker-addr`, and serves the networking
+// sidecar's API at the address of the port Docker reports the sidecar published.
+class FakeDocker {
+ public:
+  explicit FakeDocker(TestServer& test): test(test) {}
+
+  // An HTTP message's start line, head and body.
+  struct Message {
+    kj::String line;
+    kj::String head;
+    kj::String body;
+
+    // The value of header `name`, if the head has it.
+    kj::Maybe<kj::String> header(kj::StringPtr name) const {
+      std::cmatch match;
+      if (!std::regex_search(head.cStr(), match,
+              std::regex(kj::str("\r\n", name, ": *([^\r]*)").cStr(), std::regex::icase))) {
+        return kj::none;
+      }
+      return kj::str(match[1].str().c_str());
+    }
+
+    void expectBody(kj::StringPtr pattern, kj::SourceLocation loc = {}) const {
+      KJ_EXPECT_AT(
+          std::regex_match(body.cStr(), std::regex(pattern.cStr())), loc, line, body, pattern);
+    }
+  };
+
+  struct Request: Message {
+    TestStream stream;
+
+    void respond(kj::StringPtr status, kj::StringPtr content = ""_kj) {
+      stream.send(kj::str(
+          "HTTP/1.1 ", status, "\r\nContent-Length: ", content.size(), "\r\n\r\n", content));
+    }
+  };
+
+  // The next request to Docker, whose request line must match `expected`; `{name}` stands for
+  // the container's name. The process-wide stale-volume scan a client may send first is
+  // answered on the way.
+  Request receive(kj::StringPtr expected, kj::SourceLocation loc = {}) {
+    for (;;) {
+      auto request = accept(test.server.accept("docker-addr"), "Docker request", loc);
+      if (!answeredScan(request)) {
+        check(request, expected, loc);
+        return request;
+      }
+    }
+  }
+
+  // The next request to the sidecar's API.
+  Request receiveSidecar(kj::StringPtr expected, kj::SourceLocation loc = {}) {
+    auto request = accept(test.server.accept(SIDECAR_ADDRESS), "sidecar request", loc);
+    check(request, expected, loc);
+    return request;
+  }
+
+  // Fails if a request to Docker, or to the sidecar, is waiting, saying `why` it should not be.
+  void expectNoRequest(kj::StringPtr why = "unexpected request"_kj, kj::SourceLocation loc = {}) {
+    for (;;) {
+      auto promise = test.server.accept("docker-addr");
+      if (!promise.poll(test.ws)) return;
+      auto request = read(TestStream(test.ws, promise.wait(test.ws)));
+      if (!answeredScan(request)) {
+        KJ_FAIL_EXPECT_AT(loc, why, request.line);
+        return;
+      }
+    }
+  }
+  void expectNoSidecarRequest(kj::StringPtr why, kj::SourceLocation loc = {}) {
+    auto promise = test.server.accept(SIDECAR_ADDRESS);
+    if (promise.poll(test.ws)) {
+      KJ_FAIL_EXPECT_AT(loc, why, read(TestStream(test.ws, promise.wait(test.ws))).line);
+    }
+  }
+
+  // The result of `promise`, which may wait on the kernel. The bound only matters to a failing
+  // test.
+  template <typename T>
+  T within(kj::Promise<T> promise, kj::StringPtr what, kj::SourceLocation loc = {}) {
+    return promise
+        .exclusiveJoin(test.io.getTimer().afterDelay(10 * kj::SECONDS).then([what, loc]() -> T {
+      KJ_FAIL_REQUIRE_AT(loc, "never came", what);
+    })).wait(test.ws);
+  }
+
+  // Reads one HTTP message, its head and its body (by `Content-Length` or chunked), from
+  // `stream`.
+  Message readMessage(kj::AsyncIoStream& stream, kj::SourceLocation loc = {}) {
+    auto text = readLine(stream, "\r\n\r\n", loc);
+    auto line = kj::str(text.first(KJ_ASSERT_NONNULL(text.find("\r\n"_kj))));
+    Message message{kj::mv(line), kj::mv(text), nullptr};
+    KJ_IF_SOME(encoding, message.header("Transfer-Encoding")) {
+      KJ_REQUIRE_AT(encoding == "chunked", loc, encoding);
+      kj::Vector<kj::String> chunks;
+      for (;;) {
+        auto size = readLine(stream, "\r\n", loc);
+        auto length = KJ_ASSERT_NONNULL(
+            kj::str("0x", size.first(size.size() - 2)).tryParseAs<size_t>(), size);
+        auto chunk = kj::heapString(length + 2);
+        within(stream.read(chunk.asBytes()), "chunk", loc);
+        if (length == 0) break;
+        chunks.add(kj::str(chunk.first(length)));
+      }
+      message.body = kj::strArray(chunks, "");
+      return message;
+    }
+    size_t length = 0;
+    KJ_IF_SOME(value, message.header("Content-Length")) {
+      length = KJ_ASSERT_NONNULL(value.tryParseAs<size_t>());
+    }
+    message.body = kj::heapString(length);
+    if (length > 0) within(stream.read(message.body.asBytes()), "message body", loc);
+    return message;
+  }
+
+  // Reads from `stream` up to and including `end`.
+  kj::String readLine(kj::AsyncIoStream& stream, kj::StringPtr end, kj::SourceLocation loc) {
+    kj::Vector<char> text;
+    while (
+        text.size() < end.size() || memcmp(text.end() - end.size(), end.begin(), end.size()) != 0) {
+      char c;
+      KJ_REQUIRE_AT(within(stream.tryRead(&c, 1, 1), "message", loc) == 1, loc,
+          "message ended early", kj::str(text.asPtr()));
+      text.add(c);
+    }
+    return kj::str(text.asPtr());
+  }
+
+  // The actor's question, when it starts, whether its container is running: not, unless
+  // `status` gives Docker's state.
+  void actorStarts(kj::StringPtr status = nullptr, kj::SourceLocation loc = {}) {
+    auto request = receive("GET /containers/[^/ ]+/json HTTP/1.1", loc);
+    auto path = request.line.slice("GET /containers/"_kj.size());
+    name = kj::str(path.first(KJ_ASSERT_NONNULL(path.findFirst('/'))));
+    if (status == nullptr) {
+      request.respond("404 Not Found");
+    } else {
+      request.respond("200 OK", kj::str(R"({"State":{"Status":")", status, R"("}})"));
+    }
+  }
+
+  // Answers a start() that succeeds: the egress listener, a fresh sidecar, the egress config,
+  // and the container.
+  void start(kj::SourceLocation loc = {}) {
+    sidecarStarts(loc);
+    sidecarConfigured(FULL_EGRESS_CONFIG, loc);
+    egressConfigUpdated(loc);
+    containerStarts(loc);
+  }
+
+  // The egress listener, then a fresh sidecar up to its inspection.
+  void sidecarStarts(kj::SourceLocation loc = {}) {
+    receive("GET /networks/bridge HTTP/1.1", loc).respond("200 OK", BRIDGE);
+    receive("DELETE /containers/{name}-proxy\\?force=true HTTP/1.1", loc).respond("404 Not Found");
+    receive("GET /networks/bridge HTTP/1.1", loc).respond("200 OK", BRIDGE);
+    receive("GET /networks/bridge HTTP/1.1", loc).respond("200 OK", BRIDGE);
+    auto create = receive("POST /containers/create\\?name={name}-proxy HTTP/1.1", loc);
+    create.respond("201 Created", R"({"Id":"sidecar"})");
+    sidecarCreate = kj::mv(create.body);
+    receive("POST /containers/{name}-proxy/start HTTP/1.1", loc).respond("204 No Content");
+    sidecarInspected(loc);
+  }
+
+  // The sidecar's inspection, which finds it running.
+  void sidecarInspected(kj::SourceLocation loc = {}) {
+    receive("GET /containers/{name}-proxy/json HTTP/1.1", loc)
+        .respond("200 OK",
+            kj::str(R"({"State":{"Status":"running"},"NetworkSettings":{"Ports":{"39001/tcp":)",
+                R"([{"HostIp":"0.0.0.0","HostPort":")", SIDECAR_PORT, R"("}]}}})"));
+  }
+
+  // The sidecar's egress config, `pattern` its body, then the sidecar's CA certificate.
+  void sidecarConfigured(kj::StringPtr pattern = FULL_EGRESS_CONFIG, kj::SourceLocation loc = {}) {
+    auto config = receiveSidecar("PUT /egress HTTP/1.1", loc);
+    config.expectBody(pattern, loc);
+    config.respond("200 OK");
+    egressConfigs.add(kj::mv(config.body));
+    receiveSidecar("GET /ca HTTP/1.1", loc).respond("200 OK", "CERT");
+  }
+
+  // The egress config every start() pushes.
+  void egressConfigUpdated(kj::SourceLocation loc = {}) {
+    auto config = receiveSidecar("PUT /egress HTTP/1.1", loc);
+    config.expectBody(FULL_EGRESS_CONFIG, loc);
+    config.respond("200 OK");
+    egressConfigs.add(kj::mv(config.body));
+  }
+
+  // The container's creation and start.
+  void containerStarts(kj::SourceLocation loc = {}) {
+    auto create = receive("POST /containers/create\\?name={name} HTTP/1.1", loc);
+    create.respond("201 Created", R"({"Id":"container"})");
+    containerCreate = kj::mv(create.body);
+    receive("POST /containers/{name}/start HTTP/1.1", loc).respond("204 No Content");
+  }
+
+  // A container's removal: by a failed start(), destroy() or the client's shutdown.
+  void containerRemoved(kj::StringPtr suffix = ""_kj, kj::SourceLocation loc = {}) {
+    receive(kj::str("DELETE /containers/{name}", suffix, "\\?force=true HTTP/1.1"), loc)
+        .respond("204 No Content");
+    receive(kj::str("POST /containers/{name}", suffix, "/wait\\?condition=removed HTTP/1.1"), loc)
+        .respond("200 OK", R"({"StatusCode":0})");
+  }
+
+  // The runtime's own wait for the container, which it sends once the container is started or
+  // recovered. Hold it unanswered to keep the container running.
+  Request monitored(kj::SourceLocation loc = {}) {
+    return receive("POST /containers/{name}/wait HTTP/1.1", loc);
+  }
+
+  // The name Docker knows the container by, once the actor has started.
+  kj::String name;
+  // The bodies of the last creates of the sidecar and the container, and of each egress config.
+  kj::String sidecarCreate;
+  kj::String containerCreate;
+  kj::Vector<kj::String> egressConfigs;
+
+  // The port Docker reports the sidecar's API published on, and where the client reaches it.
+  static constexpr uint SIDECAR_PORT = 39999;
+  static constexpr kj::StringPtr SIDECAR_ADDRESS = "127.0.0.1:39999"_kj;
+  // The bridge network, whose gateway the egress listener binds.
+  static constexpr kj::StringPtr BRIDGE =
+      R"({"IPAM":{"Config":[{"Gateway":"127.0.0.1","Subnet":"172.17.0.0/16"}]}})"_kj;
+  // What a start() tells the sidecar: the egress listener's port, the DNS allow-list and
+  // whether the container may reach the internet.
+  static constexpr kj::StringPtr FULL_EGRESS_CONFIG =
+      R"(\{"port":[1-9][0-9]*,"dns":\{"allowHostnames":\[\]\},"internet":\{"enabled":false\}\})"_kj;
+  // What a recovered sidecar is told: only the egress listener's port.
+  static constexpr kj::StringPtr PORT_ONLY_EGRESS_CONFIG = R"(\{"port":[1-9][0-9]*\})"_kj;
+
+ private:
+  TestServer& test;
+
+  Request accept(
+      kj::Promise<kj::Own<kj::AsyncIoStream>> promise, kj::StringPtr what, kj::SourceLocation loc) {
+    return read(TestStream(test.ws, within(kj::mv(promise), what, loc)), loc);
+  }
+
+  Request read(TestStream stream, kj::SourceLocation loc = {}) {
+    auto message = readMessage(stream.getStream(), loc);
+    return {kj::mv(message), kj::mv(stream)};
+  }
+
+  bool answeredScan(Request& request) {
+    if (!request.line.startsWith("GET /volumes?")) return false;
+    request.respond("404 Not Found");
+    return true;
+  }
+
+  // Stops the test at the first request that is not the one expected: what follows would only
+  // repeat the failure.
+  void check(const Message& request, kj::StringPtr expected, kj::SourceLocation loc) {
+    // A name is `workerd-` and a URI-encoded key, so it has no character a regex treats as
+    // special.
+    auto pattern = std::regex_replace(std::string(expected.cStr()), std::regex("\\{name\\}"),
+        std::string(name == nullptr ? "[^/ ]+" : name.cStr()));
+    KJ_REQUIRE_AT(
+        std::regex_match(request.line.cStr(), std::regex(pattern)), loc, request.line, expected);
+  }
+};
+
+// Durable Objects with containers on the Docker the test plays (FakeDocker). The request's path
+// names the scenario `Scenarios` runs; the response is what the scenario returns, or the error
+// it threw, marked if it is retryable.
+const kj::StringPtr FAKE_DOCKER_CONFIG = R"CONFIG((
+  services = [
+    ( name = "hello",
+      worker = (
+        compatibilityDate = "2026-08-01",
+        modules = [
+          ( name = "main.js",
+            esModule =
+              `import { DurableObject } from "cloudflare:workers";
+              `const settle = (promise) => promise.then((value) => `ok ${value}`, (error) =>
+              `    `${error.name}${error.retryable ? " (retryable)" : ""}: ${error.message}`);
+              `export default {
+              `  async fetch(request, env) {
+              `    return new Response(await settle(
+              `        env.ns.get(env.ns.idFromName("test")).fetch(request).then((r) => r.text())));
+              `  }
+              `}
+              `export class Scenarios extends DurableObject {
+              `  async fetch(request) {
+              `    const scenario = new URL(request.url).pathname.slice(1);
+              `    return new Response(await settle(this[scenario](this.ctx.container)));
+              `  }
+              `  async running(container) {
+              `    return container.running;
+              `  }
+              `  async abort(container) {
+              `    this.ctx.abort(new Error("stopped"));
+              `  }
+              `  async startAndMonitor(container) {
+              `    container.start();
+              `    return container.monitor();
+              `  }
+              `  async restartAfterDestroy(container) {
+              `    container.start();
+              `    const monitor = settle(container.monitor());
+              `    await container.destroy();
+              `    const first = await monitor;
+              `    container.start();
+              `    return `${first}; ${await settle(container.monitor())}`;
+              `  }
+              `  async exec(container) {
+              `    container.start();
+              `    const process = await container.exec(["true"], {stdout: "ignore", stderr: "ignore"});
+              `    // exitCode is asked for later, so that the process's stdin ends without it.
+              `    await scheduler.wait(1000);
+              `    return `pid ${process.pid}, exit ${await process.exitCode}`;
+              `  }
+              `  async fetchPort(container) {
+              `    container.start();
+              `    const response = await container.getTcpPort(8080).fetch("http://container/");
+              `    return response.status;
+              `  }
+              `}
+          )
+        ],
+        bindings = [(name = "ns", durableObjectNamespace = "Scenarios")],
+        durableObjectNamespaces = [
+          ( className = "Scenarios",
+            uniqueKey = "scenarios",
+            container = (imageName = "app"),
+          ),
+        ],
+        durableObjectStorage = (inMemory = void),
+        containerEngine = (localDocker = (
+          socketPath = "docker-addr",
+          containerEgressInterceptorImage = "interceptor",
+        )),
+      )
+    ),
+  ],
+  sockets = [
+    ( name = "main", address = "test-addr", service = "hello" ),
+  ],
+))CONFIG"_kj;
+
+// A server on FAKE_DOCKER_CONFIG, running `scenario`. The server closes without the client's
+// shutdown cleanup having run, so the test need not answer it.
+struct FakeDockerTest {
+  explicit FakeDockerTest(kj::StringPtr scenario): test(FAKE_DOCKER_CONFIG), docker(test) {
+    test.server.allowExperimental();
+    test.start();
+    run(scenario);
+  }
+
+  // Runs `scenario` on a new connection, which becomes `conn`.
+  void run(kj::StringPtr scenario) {
+    conn = test.connect("test-addr");
+    KJ_ASSERT_NONNULL(conn).sendHttpGet(kj::str("/", scenario));
+  }
+
+  // The scenario's result, `expected`.
+  void expectResult(kj::StringPtr expected, kj::SourceLocation loc = {}) {
+    auto response = docker.readMessage(KJ_ASSERT_NONNULL(conn).getStream(), loc);
+    KJ_EXPECT_AT(response.line == "HTTP/1.1 200 OK", loc, response.line);
+    KJ_EXPECT_AT(response.body == expected, loc, response.body, expected);
+  }
+
+  TestServer test;
+  FakeDocker docker;
+  kj::Maybe<TestStream> conn;
+};
+
+KJ_TEST(
+    "Server: a container's start asks Docker in order, and wires the container to its sidecar") {
+  FakeDockerTest t("startAndMonitor");
+  t.docker.actorStarts();
+  t.docker.start();
+  // The sidecar sends the container's connections to the egress listener, whose port it is told,
+  // and the container shares the sidecar's network.
+  auto port = kj::str(t.docker.egressConfigs[0].slice(8).first(
+      KJ_ASSERT_NONNULL(t.docker.egressConfigs[0].findFirst(',')) - 8));
+  KJ_EXPECT(t.docker.sidecarCreate.contains(kj::str(R"("--http-egress-port",")", port, R"(")")),
+      t.docker.sidecarCreate, port);
+  KJ_EXPECT(t.docker.containerCreate.contains(R"("Image":"app")"), t.docker.containerCreate);
+  KJ_EXPECT(t.docker.containerCreate.contains(
+                kj::str(R"("NetworkMode":"container:)", t.docker.name, R"(-proxy")")),
+      t.docker.containerCreate);
+  t.docker.monitored().respond("200 OK", R"({"StatusCode":3})");
+  t.expectResult("ok Error: Container exited with unexpected exit code: 3");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a container Docker restarts is running, and gets its sidecar back") {
+  FakeDockerTest t("running");
+  t.docker.actorStarts("restarting");
+  // A container that outlived the last server keeps its sidecar, which is pointed at this
+  // server's egress listener.
+  t.docker.sidecarInspected();
+  t.docker.receive("GET /networks/bridge HTTP/1.1").respond("200 OK", FakeDocker::BRIDGE);
+  t.docker.sidecarConfigured(FakeDocker::PORT_ONLY_EGRESS_CONFIG);
+  t.expectResult("ok ok true");
+  auto monitor = t.docker.monitored();
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a container's create retries while Docker still has the name") {
+  FakeDockerTest t("startAndMonitor");
+  t.docker.actorStarts();
+  t.docker.sidecarStarts();
+  t.docker.sidecarConfigured();
+  t.docker.egressConfigUpdated();
+  t.docker.receive("POST /containers/create\\?name={name} HTTP/1.1").respond("409 Conflict");
+  t.docker.containerRemoved();
+  t.docker.expectNoRequest("the retry waits 100 ms for Docker to release the name");
+  t.test.wait(1);
+  t.docker.containerStarts();
+  t.docker.monitored().respond("200 OK", R"({"StatusCode":0})");
+  t.expectResult("ok ok undefined");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a container's create gives up after three retries") {
+  FakeDockerTest t("startAndMonitor");
+  t.docker.actorStarts();
+  t.docker.sidecarStarts();
+  t.docker.sidecarConfigured();
+  t.docker.egressConfigUpdated();
+  t.docker.receive("POST /containers/create\\?name={name} HTTP/1.1").respond("409 Conflict");
+  for (auto i KJ_UNUSED: kj::zeroTo(3)) {
+    t.docker.containerRemoved();
+    t.test.wait(1);
+    t.docker.receive("POST /containers/create\\?name={name} HTTP/1.1").respond("409 Conflict");
+  }
+  // The failed start removes the container.
+  t.docker.containerRemoved();
+  t.expectResult("ok Error: Container failed to start");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a container Docker reports as already started fails to start") {
+  FakeDockerTest t("startAndMonitor");
+  t.docker.actorStarts();
+  t.docker.sidecarStarts();
+  t.docker.sidecarConfigured();
+  t.docker.egressConfigUpdated();
+  t.docker.receive("POST /containers/create\\?name={name} HTTP/1.1")
+      .respond("201 Created", R"({"Id":"container"})");
+  t.docker.receive("POST /containers/{name}/start HTTP/1.1").respond("304 Not Modified");
+  t.docker.containerRemoved();
+  t.expectResult("ok Error: Container failed to start");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a new sidecar gets its egress config again until it takes it") {
+  FakeDockerTest t("startAndMonitor");
+  t.docker.actorStarts();
+  t.docker.sidecarStarts();
+  // The sidecar's HTTP server may not be up yet: the config is sent again 200 ms later.
+  t.docker.receiveSidecar("PUT /egress HTTP/1.1").respond("503 Service Unavailable", "starting");
+  t.docker.expectNoSidecarRequest("the config is sent again only after a pause");
+  t.test.wait(1);
+  t.docker.sidecarConfigured();
+  t.docker.egressConfigUpdated();
+  t.docker.containerStarts();
+  t.docker.monitored().respond("200 OK", R"({"StatusCode":0})");
+  t.expectResult("ok ok undefined");
+}
+
+KJ_TEST("Server: a new sidecar that never takes its egress config fails the start") {
+  FakeDockerTest t("startAndMonitor");
+  t.docker.actorStarts();
+  t.docker.sidecarStarts();
+  // Each attempt gets 2 s, and the next comes 200 ms after it; the tenth's failure is the
+  // start's, which the runtime logs. The attempts' requests stay unanswered, as a sidecar that
+  // hangs leaves them.
+  KJ_EXPECT_LOG(ERROR, "operation timed out");
+  kj::Vector<FakeDocker::Request> attempts;
+  for (auto i KJ_UNUSED: kj::zeroTo(10)) {
+    attempts.add(t.docker.receiveSidecar("PUT /egress HTTP/1.1"));
+    t.test.wait(3);
+  }
+  t.docker.expectNoSidecarRequest("ten attempts are all a sidecar gets");
+  // No container was created, so its removal finds none.
+  t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1").respond("404 Not Found");
+  t.expectResult("ok Error: Container failed to start");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a destroyed container's sidecar serves the next start") {
+  FakeDockerTest t("restartAfterDestroy");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  t.docker.containerRemoved();
+  monitor.respond("200 OK", R"({"StatusCode":137})");
+  // The next start only tells the sidecar the egress config, then creates the container.
+  t.docker.egressConfigUpdated();
+  t.docker.containerStarts();
+  t.docker.monitored().respond("200 OK", R"({"StatusCode":0})");
+  t.expectResult("ok ok Error: Container exited with unexpected exit code: 137; ok undefined");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a stopped actor's container is removed, then its sidecar") {
+  FakeDockerTest t("abort");
+  t.docker.actorStarts();
+  t.expectResult("Error: Error: stopped");
+  t.docker.containerRemoved();
+  t.docker.receive("DELETE /containers/{name}-proxy\\?force=true HTTP/1.1")
+      .respond("404 Not Found");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: the next actor of a container cancels the last one's cleanup") {
+  FakeDockerTest t("abort");
+  t.docker.actorStarts();
+  t.expectResult("Error: Error: stopped");
+  auto removal = t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1");
+  // The next actor's client cancels the removal rather than waiting for it, and asks whether
+  // the container is running.
+  t.run("running");
+  t.docker.actorStarts();
+  char c;
+  KJ_EXPECT(t.docker.within(removal.stream.getStream().tryRead(&c, 1, 1), "cancellation") == 0);
+  t.expectResult("ok ok false");
+  t.docker.expectNoRequest("the cancelled cleanup does not go on to the sidecar");
+}
+
+KJ_TEST("Server: a monitored container whose wait fails rejects with Docker's answer") {
+  FakeDockerTest t("startAndMonitor");
+  t.docker.actorStarts();
+  t.docker.start();
+  t.docker.monitored().respond("500 Internal Server Error", "boom");
+  t.expectResult("ok Error: Monitoring container failed with: 500 boom");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST(
+    "Server: a process without stdin sees it end, and its state is polled until Docker has it") {
+  FakeDockerTest t("exec");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  t.docker.receive("POST /containers/{name}/exec HTTP/1.1")
+      .respond("201 Created", R"({"Id":"exec"})");
+  auto attach = t.docker.receive("POST /exec/exec/start HTTP/1.1");
+  attach.stream.send("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
+  // Docker may report the exec before it has spawned the process: exec() asks again.
+  t.docker.receive("GET /exec/exec/json HTTP/1.1").respond("200 OK", R"({"Running":true,"Pid":0})");
+  t.docker.expectNoRequest("exec() asks again only after a pause");
+  t.test.wait(1);
+  t.docker.receive("GET /exec/exec/json HTTP/1.1")
+      .respond("200 OK", R"({"Running":true,"Pid":42})");
+  // Without a stdin option, the process's stdin ends at once, before the Worker asks for its
+  // exit code (a second later).
+  char c;
+  KJ_EXPECT(t.docker.within(attach.stream.getStream().tryRead(&c, 1, 1), "stdin's end") == 0);
+  attach.stream.getStream().shutdownWrite();
+  t.docker.expectNoRequest("nothing asks for the exit code yet");
+  // Then the exit code waits for Docker, whose state may lag behind the stream's end.
+  t.test.wait(1);
+  t.docker.receive("GET /exec/exec/json HTTP/1.1")
+      .respond("200 OK", R"({"Running":true,"Pid":42})");
+  t.docker.expectNoRequest("the exit code is asked for again only after a pause");
+  t.test.wait(1);
+  t.docker.receive("GET /exec/exec/json HTTP/1.1")
+      .respond("200 OK", R"({"Running":false,"Pid":42,"ExitCode":7})");
+  t.expectResult("ok ok pid 42, exit 7");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a port the container does not listen on is a retryable disconnection") {
+  FakeDockerTest t("fetchPort");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  auto connect = t.docker.receiveSidecar("CONNECT 127.0.0.1:8080 HTTP/1.1");
+  KJ_EXPECT(KJ_ASSERT_NONNULL(connect.header("X-Dst-Addr")) == "127.0.0.1:8080");
+  connect.respond("400 Bad Request");
+  t.expectResult("ok Error (retryable): Container is not listening to port 8080");
+}
+
+KJ_TEST("Server: a port the sidecar cannot reach fails with the sidecar's answer") {
+  FakeDockerTest t("fetchPort");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  t.docker.receiveSidecar("CONNECT 127.0.0.1:8080 HTTP/1.1").respond("502 Bad Gateway", "nope");
+  t.expectResult(
+      "ok Error: Connecting to container port through proxy-everything failed: [502] Bad Gateway "
+      "nope");
 }
 
 KJ_TEST("Server: call queue handler on service binding") {
