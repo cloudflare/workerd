@@ -46,7 +46,7 @@ jobs:
             {
               name: macOS,
               arch: ARM64,
-              image: macos-26-xlarge,
+              image: xcode-27-xlarge,
               description: macos-15-xlarge,
               use_lld: true,
             },
@@ -84,7 +84,7 @@ jobs:
           # due to resource constraints, exclude the macOS and x64 Linux debug runners for now.
           # linux-asan and arm64 linux-debug should provide sufficient coverage for building in the
           # debug configuration.
-          - os: { name: macOS, arch: ARM64, image: macos-26-xlarge }
+          - os: { name: macOS, arch: ARM64, image: xcode-27-xlarge }
             config: { suffix: -debug }
       fail-fast: false
     name: test (${{ matrix.os.name }}, ${{ matrix.os.description || matrix.os.image }}${{matrix.config.suffix != '' && format(', {0}', matrix.config.suffix) || ''}})

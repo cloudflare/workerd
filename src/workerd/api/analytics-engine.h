@@ -25,7 +25,7 @@ namespace workerd::api {
 class AnalyticsEngine: public jsg::Object {
  public:
   explicit AnalyticsEngine(
-      uint logfwdrChannel, kj::String dataset, int64_t version, uint32_t ownerId)
+      uint logfwdrChannel, kj::String dataset, int64_t version, uint64_t ownerId)
       : logfwdrChannel(logfwdrChannel),
         dataset(kj::mv(dataset)),
         version(version),
@@ -78,7 +78,7 @@ class AnalyticsEngine: public jsg::Object {
   uint logfwdrChannel;
   kj::String dataset;
   int64_t version;
-  uint32_t ownerId;
+  uint64_t ownerId;
 
   uint64_t now() {
     return millisToNanos(dateNow());

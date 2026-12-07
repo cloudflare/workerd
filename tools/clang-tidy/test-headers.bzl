@@ -14,9 +14,19 @@ cc_test_headers = rule(
 )
 
 # The C++ compile flags that locate headers, each with its argument when it takes one: the target, and
-# the toolchain's standard library, resource and sysroot directories.
+# the toolchain's standard library, resource and sysroot directories. A toolchain may pass an
+# argument as the next flag, as in `-isystem <dir>`, or joined to it, as in `-isystem<dir>`.
 _HEADER_FLAGS = ["-target", "-resource-dir", "-isysroot", "-isystem", "-cxx-isystem", "-idirafter"]
-_HEADER_FLAG_PREFIXES = ["--target=", "--sysroot=", "-nostdinc"]
+_HEADER_FLAG_PREFIXES = [
+    "--target=",
+    "--sysroot=",
+    "-resource-dir=",
+    "-isystem",
+    "-nostdinc",
+    # Macros that configure libc++, for toolchains that set them on the command line rather than in
+    # its __config_site header.
+    "-D_LIBCPP_",
+]
 
 def _header_flags(flags):
     out = []

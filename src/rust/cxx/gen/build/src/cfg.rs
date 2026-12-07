@@ -370,8 +370,7 @@ mod r#impl {
     impl CurrentCfg {
         fn default() -> Self {
             let include_prefix = crate::env_os("CARGO_PKG_NAME")
-                .map(|pkg| intern(&pkg.to_string_lossy()))
-                .unwrap_or_default();
+                .map_or_default(|pkg| intern(&pkg.to_string_lossy()));
             let exported_header_dirs = Vec::new();
             let exported_header_prefixes = Vec::new();
             let exported_header_links = Vec::new();

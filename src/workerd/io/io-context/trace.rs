@@ -3,8 +3,8 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! Trace spans of the current request, from
-//! [`IoContext::make_trace_span`](crate::IoContext::make_trace_span) and
-//! [`IoContext::make_user_trace_span`](crate::IoContext::make_user_trace_span).
+//! [`IoContextRef::make_trace_span`](crate::IoContextRef::make_trace_span) and
+//! [`IoContextRef::make_user_trace_span`](crate::IoContextRef::make_user_trace_span).
 //!
 //! Span names and tag keys are `&'static CStr`s, written as `c"..."` literals, which C++ uses
 //! without copying, as it does its own string literals.
@@ -100,7 +100,7 @@ impl Drop for SpanBuilder {
 }
 
 impl SpanBuilder {
-    /// [`IoContext::make_trace_span`](crate::IoContext::make_trace_span), for the `IoContext`
+    /// [`IoContextRef::make_trace_span`](crate::IoContextRef::make_trace_span), for the `IoContext`
     /// with id `context_id`.
     pub(crate) fn start(context_id: u64, name: &'static CStr) -> jsg::Result<Self> {
         // SAFETY: `name` is `'static`.
@@ -187,7 +187,7 @@ impl Drop for TraceContext {
 }
 
 impl TraceContext {
-    /// [`IoContext::make_user_trace_span`](crate::IoContext::make_user_trace_span), for the
+    /// [`IoContextRef::make_user_trace_span`](crate::IoContextRef::make_user_trace_span), for the
     /// `IoContext` with id `context_id`.
     pub(crate) fn start(context_id: u64, name: &'static CStr) -> jsg::Result<Self> {
         // SAFETY: `name` is `'static`.
@@ -241,8 +241,8 @@ impl TraceContext {
         });
     }
 
-    /// Stops the next [`IoContext::await_io_and_run`](crate::IoContext::await_io_and_run) in this
-    /// turn from reporting its wait under the span's operation, as C++
+    /// Stops the next [`IoContextRef::await_io_and_run`](crate::IoContextRef::await_io_and_run) in
+    /// this turn from reporting its wait under the span's operation, as C++
     /// `TraceContext::detachAsync()` does. Call it when this outlives the current call without
     /// being moved into the callback of the next `await_io_and_run()`, such as when it is stored
     /// for later; otherwise an unrelated wait later in the turn could take over the operation.

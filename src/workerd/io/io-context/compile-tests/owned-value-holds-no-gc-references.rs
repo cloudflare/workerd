@@ -4,11 +4,11 @@
 
 // Nothing traces a value an `IoContext` owns, so it holds no JavaScript handles: a
 // `TracedGlobal` in it would stay strong, and a cycle through it would never be collected.
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::v8;
 
 pub fn traced_global(
-    context: &IoContext<'_>,
+    context: &IoContextRef<'_>,
     value: v8::TracedGlobal<v8::Value>,
 ) -> jsg::Result<()> {
     let _ = context.add_object(value)?;
@@ -16,7 +16,7 @@ pub fn traced_global(
     Ok(())
 }
 
-pub fn plain(context: &IoContext<'_>) -> jsg::Result<()> {
+pub fn plain(context: &IoContextRef<'_>) -> jsg::Result<()> {
     let _ = context.add_object(String::from("plain"))?;
     Ok(())
 }

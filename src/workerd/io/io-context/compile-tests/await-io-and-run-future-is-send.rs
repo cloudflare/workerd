@@ -6,8 +6,8 @@
 // value that is not `Send`, such as an `std::rc::Rc`.
 use std::rc::Rc;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 
-pub fn t(context: &IoContext<'_>, shared: Rc<u32>) {
+pub fn t(context: &IoContextRef<'_>, shared: Rc<u32>) {
     let _ = context.await_io_and_run(async move { *shared }, |_lock, _value| Ok(())); //~ ERROR future cannot be sent between threads safely
 }

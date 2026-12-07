@@ -398,6 +398,15 @@ pub mod ffi {
         pub unsafe fn local_wasm_module_object_get_compiled_module(
             module: &Local,
         ) -> KjOwn<CompiledWasmModule>;
+        // Leaves what is pending pending. An empty `imported_string_constants_module` or
+        // `source_url` is none.
+        pub unsafe fn wasm_module_object_compile(
+            isolate: *mut Isolate,
+            bytes: &[u8],
+            builtins: u32,
+            imported_string_constants_module: &str,
+            source_url: &str,
+        ) -> MaybeLocal;
 
         // CompiledWasmModule
         #[nothrow]
@@ -484,6 +493,8 @@ pub mod ffi {
         #[nothrow]
         pub unsafe fn local_is_function(value: &Local) -> bool;
         #[nothrow]
+        pub unsafe fn local_is_async_function(value: &Local) -> bool;
+        #[nothrow]
         pub unsafe fn local_is_promise(value: &Local) -> bool;
         #[nothrow]
         pub unsafe fn local_is_symbol(value: &Local) -> bool;
@@ -520,6 +531,9 @@ pub mod ffi {
         // coercion threw, leaving the exception pending; see `call_into_js()`.
         #[nothrow]
         pub unsafe fn local_value_to_string(isolate: *mut Isolate, value: Local) -> MaybeLocal;
+        // Leaves what is pending pending; a TypeError for null or undefined.
+        #[nothrow]
+        pub unsafe fn local_value_to_object(isolate: *mut Isolate, value: &Local) -> MaybeLocal;
         pub unsafe fn local_to_detail_string(isolate: *mut Isolate, value: &Local) -> MaybeLocal;
 
         // Local<String>
@@ -651,6 +665,22 @@ pub mod ffi {
             data: &Local,
             behavior: ConstructorBehavior,
         ) -> MaybeLocal;
+        pub unsafe fn function_compile(
+            isolate: *mut Isolate,
+            source: &Local,
+            resource_name: &Local,
+            params: &[Local],
+        ) -> MaybeLocal;
+        #[nothrow]
+        pub unsafe fn local_function_set_name(function: &Local, name: &Local);
+
+        // Local<Script>
+        pub unsafe fn script_compile(
+            isolate: *mut Isolate,
+            source: &Local,
+            resource_name: &Local,
+        ) -> MaybeLocal;
+        pub unsafe fn local_script_run(isolate: *mut Isolate, script: &Local) -> MaybeLocal;
 
         // Struct shapes; see `structs.rs`.
         pub unsafe fn dictionary_template_new(isolate: *mut Isolate, keys: &[&str]) -> Global;
@@ -709,6 +739,11 @@ pub mod ffi {
             name: &Global,
         ) -> MaybeLocal;
         pub unsafe fn local_object_get_own_property_names(
+            isolate: *mut Isolate,
+            object: &Local,
+            names: &mut Vec<Local>,
+        ) -> bool;
+        pub unsafe fn local_object_get_property_names_with_prototypes(
             isolate: *mut Isolate,
             object: &Local,
             names: &mut Vec<Local>,
@@ -1112,6 +1147,12 @@ pub mod ffi {
         #[nothrow]
         pub unsafe fn isolate_has_pending_exception(isolate: *mut Isolate) -> bool;
         pub unsafe fn isolate_captures_throws_as_rejections(isolate: *mut Isolate) -> bool;
+        #[nothrow]
+        pub unsafe fn isolate_is_eval_allowed(isolate: *mut Isolate) -> bool;
+        #[nothrow]
+        pub unsafe fn isolate_set_allow_eval(isolate: *mut Isolate, allow: bool);
+        #[nothrow]
+        pub unsafe fn isolate_is_starting_from_snapshot(isolate: *mut Isolate) -> bool;
         pub unsafe fn isolate_get_continuation_preserved_embedder_data(
             isolate: *mut Isolate,
         ) -> Local;
@@ -1449,7 +1490,7 @@ impl ffi::ExceptionType {
 // - NumberObject, BooleanObject, StringObject, SymbolObject, BigIntObject
 // - Map, Set, Proxy, RegExp, External, DataView, SharedArrayBuffer, Float16Array
 // - WasmMemoryObject
-// - Context, Template, ObjectTemplate, Signature, Module, Script, Private, PrimitiveArray
+// - Context, Template, ObjectTemplate, Signature, Module, Private, PrimitiveArray
 //
 // `Promise` and `PromiseResolver` (`v8::Promise::Resolver`) are in `promise.rs`.
 #[derive(Debug)]
@@ -1751,6 +1792,8 @@ pub struct ArrayBufferView;
 pub struct SharedArrayBuffer;
 /// Marker for `v8::WasmModuleObject` handles: a `WebAssembly.Module`.
 pub struct WasmModuleObject;
+/// Marker for `v8::Script` handles: a classic script, compiled and bound to a context.
+pub struct Script;
 
 // =============================================================================
 // `BackingStore` — owned handle to a heap-allocated `std::shared_ptr<v8::BackingStore>`
@@ -2154,6 +2197,28 @@ impl<'s, T> Local<'s, T> {
         unsafe { ffi::local_is_null_or_undefined(self.raw()) }
     }
 
+    /// The value as an object, like JS `Object(value)` for anything but `null` and `undefined`:
+    /// an object is itself, and a primitive is wrapped, so that its prototype's properties can be
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// For `null` or `undefined`, a `TypeError` is pending, and the error is one for which
+    /// [`Error::is_pending`] is true, as it is if an exception or a termination is already
+    /// pending.
+    pub fn to_object(self, lock: &mut Lock<'s>) -> crate::Result<Local<'s, Object>> {
+        call_into_js(lock, |lock| {
+            // SAFETY: isolate is valid and locked (guaranteed by Lock); handle is valid. The
+            // result was created in the current HandleScope.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::local_value_to_object(
+                    lock.isolate().as_ffi(),
+                    self.raw(),
+                ))
+            })
+        })
+    }
+
     /// Returns true if the value is a JavaScript object.
     ///
     /// Note: Unlike JavaScript's `typeof` operator which returns "object" for `null`,
@@ -2283,6 +2348,12 @@ impl<'s, T> Local<'s, T> {
     pub fn is_function(&self) -> bool {
         // SAFETY: handle is valid within the current HandleScope.
         unsafe { ffi::local_is_function(self.raw()) }
+    }
+
+    /// Returns true if the value is an async function (`v8::Value::IsAsyncFunction`).
+    pub fn is_async_function(&self) -> bool {
+        // SAFETY: handle is valid within the current HandleScope.
+        unsafe { ffi::local_is_async_function(self.raw()) }
     }
 
     /// Returns true if the value is a JavaScript Promise.
@@ -2638,7 +2709,52 @@ where
     }
 }
 
+impl Function {
+    /// Compiles `source` as the body of a function whose parameters are named `params`, with
+    /// `resource_name` as the script origin that stack traces show. The function captures
+    /// nothing but the global scope.
+    ///
+    /// Corresponds to `v8::ScriptCompiler::CompileFunction()`, without the code cache.
+    ///
+    /// # Errors
+    ///
+    /// If `source` does not compile, or an exception or a termination is already pending (then
+    /// without compiling), the exception stays pending and this returns an error for which
+    /// [`Error::is_pending`] is true.
+    pub fn compile<'s>(
+        lock: &mut Lock<'s>,
+        source: Local<'s, String>,
+        resource_name: Local<'s, String>,
+        params: &[Local<'s, String>],
+    ) -> Result<Local<'s, Self>, Error> {
+        source.debug_assert_isolate(lock);
+        resource_name.debug_assert_isolate(lock);
+        for param in params {
+            param.debug_assert_isolate(lock);
+        }
+        call_into_js(lock, |lock| {
+            // SAFETY: lock guarantees the isolate is locked and a HandleScope is active; the
+            // handles are valid strings in its scope, and a non-empty result is a function in it.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::function_compile(
+                    lock.isolate().as_ffi(),
+                    source.raw(),
+                    resource_name.raw(),
+                    Local::raw_slice(params),
+                ))
+            })
+        })
+    }
+}
+
 impl<'s> Local<'s, Function> {
+    /// Sets the function's `name`, as `v8::Function::SetName()` does.
+    pub fn set_name(&self, name: Local<'s, String>) {
+        // SAFETY: both handles are valid within the current HandleScope; `self` is a function
+        // and `name` a string.
+        unsafe { ffi::local_function_set_name(self.raw(), name.raw()) }
+    }
+
     /// Calls this function and returns what it returns, as a handle.
     ///
     /// `receiver` is the `this` value; pass `None` for `undefined`.
@@ -3227,6 +3343,131 @@ impl<'s> Local<'s, ArrayBuffer> {
         let ptr = unsafe { ffi::local_array_buffer_get_backing_store(self.raw()) };
         // SAFETY: the FFI guarantees a non-null pointer on success.
         unsafe { BackingStore::from_raw(ptr) }
+    }
+}
+
+/// Builtin compile-time imports for [`WasmModuleObject::compile`].
+///
+/// Values combine with `|`. They are the `builtins` of the JS `WebAssembly.Module` constructor's
+/// options (`v8::WasmModuleObject::CompileOptions::Builtins`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WasmBuiltins(u32);
+
+impl WasmBuiltins {
+    /// No builtins.
+    pub const NONE: Self = Self(0);
+    /// `"js-string"`: the JS string builtins, imported from `wasm:js-string`.
+    pub const JS_STRING: Self = Self(1);
+}
+
+impl std::ops::BitOr for WasmBuiltins {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// How [`WasmModuleObject::compile`] compiles: `v8::WasmModuleObject::CompileOptions`.
+///
+/// C++ JSG's `compileWasmModule()` sets these from the `wasm_esm_integration_builtins` and
+/// `wasm_source_url_support` compatibility flags; the default sets none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WasmCompileOptions<'a> {
+    /// The builtins the module can import at compile time.
+    pub builtins: WasmBuiltins,
+    /// The module that imported string constants come from, such as
+    /// `"wasm:js/string-constants"`: a global the module imports from it is the string of the
+    /// import's name. `None`, or an empty name, imports none.
+    pub imported_string_constants_module: Option<&'a str>,
+    /// The URL that stack traces and developer tools show for the module's code. `None`, or an
+    /// empty URL, leaves V8's own `wasm://` URL.
+    pub source_url: Option<&'a str>,
+}
+
+impl WasmModuleObject {
+    /// Compiles `bytes`, a WebAssembly binary, into a `WebAssembly.Module`, as `options` say.
+    ///
+    /// Corresponds to `v8::WasmModuleObject::Compile()` with `CompileOptions`, which compiles
+    /// whether or not the isolate allows code generation from strings: unlike
+    /// `WebAssembly.compile()` called from JavaScript, it doesn't check.
+    ///
+    /// # Errors
+    ///
+    /// If `bytes` do not compile, or an exception or a termination is already pending (then
+    /// without compiling), the exception stays pending and this returns an error for which
+    /// [`Error::is_pending`] is true.
+    pub fn compile<'s>(
+        lock: &mut Lock<'s>,
+        bytes: &[u8],
+        options: &WasmCompileOptions<'_>,
+    ) -> Result<Local<'s, Self>, Error> {
+        call_into_js(lock, |lock| {
+            // SAFETY: lock guarantees the isolate is locked and a HandleScope is active; a
+            // non-empty result is a `WasmModuleObject` in the lock's scope.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::wasm_module_object_compile(
+                    lock.isolate().as_ffi(),
+                    bytes,
+                    options.builtins.0,
+                    options.imported_string_constants_module.unwrap_or_default(),
+                    options.source_url.unwrap_or_default(),
+                ))
+            })
+        })
+    }
+}
+
+impl Script {
+    /// Compiles `source` as a classic script bound to the current context, with
+    /// `resource_name` as the script origin that stack traces show.
+    ///
+    /// Corresponds to `v8::ScriptCompiler::Compile()`, without the code cache, as C++ JSG's
+    /// `NonModuleScript::compile()` compiles.
+    ///
+    /// # Errors
+    ///
+    /// If `source` does not compile, or an exception or a termination is already pending (then
+    /// without compiling), the exception stays pending and this returns an error for which
+    /// [`Error::is_pending`] is true.
+    pub fn compile<'s>(
+        lock: &mut Lock<'s>,
+        source: Local<'s, String>,
+        resource_name: Local<'s, String>,
+    ) -> Result<Local<'s, Self>, Error> {
+        source.debug_assert_isolate(lock);
+        resource_name.debug_assert_isolate(lock);
+        call_into_js(lock, |lock| {
+            // SAFETY: lock guarantees the isolate is locked and a HandleScope is active; the
+            // handles are valid strings in its scope, and a non-empty result is a script in it.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::script_compile(
+                    lock.isolate().as_ffi(),
+                    source.raw(),
+                    resource_name.raw(),
+                ))
+            })
+        })
+    }
+}
+
+impl<'s> Local<'s, Script> {
+    /// Runs the script and returns its completion value, as `v8::Script::Run()` does.
+    ///
+    /// # Errors
+    ///
+    /// If the script throws, or an exception or a termination is already pending (then without
+    /// running it), the exception stays pending and this returns an error for which
+    /// [`Error::is_pending`] is true.
+    pub fn run(&self, lock: &mut Lock<'s>) -> Result<Local<'s, Value>, Error> {
+        self.debug_assert_isolate(lock);
+        call_into_js(lock, |lock| {
+            // SAFETY: lock guarantees the isolate is locked and a HandleScope is active; `self`
+            // is a script in its scope, and a non-empty result is a value in it.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::local_script_run(lock.isolate().as_ffi(), self.raw()))
+            })
+        })
     }
 }
 
@@ -4743,16 +4984,35 @@ impl<'s> Local<'s, Object> {
     /// termination is already pending, the exception stays pending and the error is one for
     /// which [`Error::is_pending`] is true, as for [`Local::<Function>::call`].
     pub fn keys(self, lock: &mut Lock<'s>) -> crate::Result<Vec<Local<'s, String>>> {
+        self.property_names(lock, ffi::local_object_get_own_property_names)
+    }
+
+    /// Returns the names of the object's string-keyed properties, own and inherited from its
+    /// prototype chain, enumerable or not, without integer indices: what completing a property
+    /// name after `obj.` offers, as Node's REPL does. A name inherited from more than one
+    /// prototype comes once.
+    ///
+    /// # Errors
+    ///
+    /// As for [`keys`](Self::keys).
+    pub fn property_names_with_prototypes(
+        self,
+        lock: &mut Lock<'s>,
+    ) -> crate::Result<Vec<Local<'s, String>>> {
+        self.property_names(lock, ffi::local_object_get_property_names_with_prototypes)
+    }
+
+    /// Lists the object's property names with `list`, one of the shims that store them in a
+    /// `Vec` and return false, leaving the exception pending, if listing threw.
+    fn property_names(
+        self,
+        lock: &mut Lock<'s>,
+        list: unsafe fn(*mut ffi::Isolate, &ffi::Local, &mut Vec<ffi::Local>) -> bool,
+    ) -> crate::Result<Vec<Local<'s, String>>> {
         let names = call_into_js(lock, |lock| {
             let mut names = Vec::new();
             // SAFETY: isolate is valid and locked (guaranteed by Lock); handle is valid.
-            let ok = unsafe {
-                ffi::local_object_get_own_property_names(
-                    lock.isolate().as_ffi(),
-                    self.raw(),
-                    &mut names,
-                )
-            };
+            let ok = unsafe { list(lock.isolate().as_ffi(), self.raw(), &mut names) };
             Ok(ok.then_some(names))
         })?;
         Ok(names

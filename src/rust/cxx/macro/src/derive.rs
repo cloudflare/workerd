@@ -132,7 +132,8 @@ fn struct_clone(strct: &Struct, span: Span) -> TokenStream {
 
     quote_spanned! {span=>
         #[automatically_derived]
-        #[allow(clippy::expl_impl_clone_on_copy)]
+        // Like #[derive(Clone)], clones every field, including Copy ones.
+        #[allow(clippy::expl_impl_clone_on_copy, clippy::clone_on_copy)]
         impl #generics ::cxx::core::clone::Clone for #ident #generics {
             fn clone(&self) -> Self {
                 #body

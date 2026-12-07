@@ -14,7 +14,7 @@ To build `workerd`, you need:
   `lld`, and `libc++`) and a Debian sysroot (see
   [`build/deps/llvm.MODULE.bazel`](../build/deps/llvm.MODULE.bazel)), and uses
   no compiler or libraries from the host.
-- **macOS:** Xcode 26.6 (available on macOS 26 and higher). Building with only
+- **macOS:** Xcode 27 (available on macOS 26 and higher). Building with only
   the Xcode Command Line Tools is not tested, though it should work.
 - **Windows:**
   - Install

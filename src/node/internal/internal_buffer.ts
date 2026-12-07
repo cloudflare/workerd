@@ -34,7 +34,10 @@ import {
   getEncodingOps,
 } from 'node-internal:internal_utils';
 
-import { validateString } from 'node-internal:validators';
+import {
+  validateNumber as validateNumberInRange,
+  validateString,
+} from 'node-internal:validators';
 
 import internalUtil from 'node-internal:util';
 import {
@@ -68,9 +71,15 @@ const customInspectSymbol =
     ? Symbol['for']('nodejs.util.inspect.custom')
     : null;
 
-// One difference between Node.js and workerd is that, workerd
-// doesn't expose a setter for this, whereas Node.js does.
-export const INSPECT_MAX_BYTES = 50;
+// How many bytes Buffer.prototype.inspect prints. Node.js lets
+// applications change it by assigning buffer.INSPECT_MAX_BYTES; the
+// accessor on node:buffer's default export calls setInspectMaxBytes().
+export let INSPECT_MAX_BYTES = 50;
+
+export function setInspectMaxBytes(val: unknown): void {
+  validateNumberInRange(val, 'INSPECT_MAX_BYTES', 0);
+  INSPECT_MAX_BYTES = val;
+}
 
 export const constants = {
   MAX_LENGTH: kMaxLength,
@@ -2734,7 +2743,6 @@ export default {
   SlowBuffer,
   isAscii,
   isUtf8,
-  INSPECT_MAX_BYTES,
   transcode,
   resolveObjectURL,
 };

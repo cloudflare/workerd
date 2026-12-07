@@ -1,0 +1,38 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# An entrypoint that returns the result of its own RPC call must not stay open until its caller
+# disposes that result, unless the result carried the original callee's own disposer. The
+# "results" tail worker reports the outcome of each forwarder invocation.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "js-rpc-forwarded-result-test",
+      worker = (
+        modules = [(name = "worker", esModule = embed "js-rpc-forwarded-result-test.js")],
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+        bindings = [
+          (name = "FORWARDER", service = (name = "forwarder", entrypoint = "Forwarder")),
+          (name = "RESULTS", service = (name = "results", entrypoint = "Results")),
+          (name = "SOURCE", durableObjectNamespace = (className = "Source", serviceName = "forwarder")),
+        ],
+      )
+    ),
+    ( name = "forwarder",
+      worker = (
+        modules = [(name = "worker", esModule = embed "js-rpc-forwarded-result-test-forwarder.js")],
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+        bindings = [
+          (name = "SOURCE", durableObjectNamespace = "Source"),
+        ],
+        durableObjectNamespaces = [(className = "Source", uniqueKey = "forwarded-result-source")],
+        durableObjectStorage = (inMemory = void),
+        tails = ["results"],
+      )
+    ),
+    ( name = "results",
+      worker = (
+        modules = [(name = "worker", esModule = embed "js-rpc-rejected-pipeline-test-tail.js")],
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+      )
+    ),
+  ],
+);

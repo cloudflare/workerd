@@ -48,11 +48,12 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 - `awaitIo(js, kjPromise, func)` bridges KJ→JS; `func` runs under V8 lock. `awaitIo(js, kjPromise)` for identity
 - `awaitJs(js, jsPromise)` bridges JS→KJ
 - `addObject(kj::Own<T>)` returns `IoOwn<T>` — the **only** safe way to store KJ I/O objects reachable from JS heap
-- `promise.then(js, ioctx.addFunctor(func))` runs a continuation only in its own request. Rust's counterpart is `IoContext::then()` / `catch()` / `then_or_catch()` in the `io-context` crate; use them rather than `v8::Local<v8::Promise>::then()` for reactions that must run in the request that registered them
+- `promise.then(js, ioctx.addFunctor(func))` runs a continuation only in its own request. Rust's counterpart is `IoContextRef::then()` / `catch()` / `then_or_catch()` in the `io-context` crate; use them rather than `v8::Local<v8::Promise>::then()` for reactions that must run in the request that registered them
 - Cross-context actions (`IoCrossContextExecutor::tryExecute()`, `DeleteQueue::scheduleAction()`) can wait in the owning IoContext's queue, keeping what they capture alive: coalesce actions holding just a weak reference, and count native copies of JS data as external memory. See `scheduleAction()` in `io-own.h`.
 - Two-phase locking: `Worker::AsyncLock` (fair queue) → `Worker::Lock` (V8 isolate lock)
 - `ActorCacheOps` methods return `kj::OneOf<Result, kj::Promise<Result>>` — sync when cached, async otherwise
 - `OutputGate::lockWhile(promise)` blocks outgoing responses until the promise resolves
+- `OutputGate::lockWhile()` and `wait()` promises can outlive the gate (`Worker::Actor` destroys the gate and its hooks before the storage layer holding `lockWhile()` promises, and callers own `wait()` promises): code running when either promise settles or is destroyed must check the gate's weak reference before touching the gate or its hooks
 - `InputGate::CriticalSection` must succeed or permanently breaks the gate
 - Timer callbacks serialize per input-gate scope; `IoContext::finishCriticalSection()` completes the section and merges its timer queue into the parent. Already-fired callbacks retain input-gate waiter order across adoption and can run before earlier parent deadlines that have not yet been armed.
 - `TimerQueue` (`timer-queue.{h,c++}`) owns deadline ordering and timer rearming and is nonmovable because its timer task captures its address. Section records retain their critical section only while they have timers. Clock reads and cancellation never allocate section records.

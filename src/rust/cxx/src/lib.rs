@@ -381,6 +381,7 @@
 #![allow(
     clippy::cast_possible_truncation,
     clippy::doc_markdown,
+    clippy::empty_enums,
     clippy::items_after_statements,
     clippy::len_without_is_empty,
     clippy::missing_errors_doc,

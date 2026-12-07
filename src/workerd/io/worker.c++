@@ -1677,10 +1677,10 @@ Worker::Script::Script(kj::Own<const Isolate> isolateParam,
 
           // Re-register the zygote's top-level event listeners on the fresh global scope, in
           // C++ and as they were registered: the callback and receiver the zygote's registration
-          // derived, with its once and passive options. Nothing here runs JavaScript or reads
-          // the global's (possibly replaced) addEventListener. The identities and callbacks live
-          // in the snapshot heap, so their closures and module state stay shared with the baked
-          // module graph.
+          // derived, with its once, passive and capture options. Nothing here runs JavaScript or
+          // reads the global's (possibly replaced) addEventListener. The identities and callbacks
+          // live in the snapshot heap, so their closures and module state stay shared with the
+          // baked module graph.
           if (!artifact.listenerRecords.empty()) {
             auto& callbackHandler = KJ_ASSERT_NONNULL(
                 isolate->getApi().tryGetEventListenerCallbackTypeHandler(lock),
@@ -1697,7 +1697,7 @@ Worker::Script::Script(kj::Own<const Isolate> isolateParam,
                     rec.type);
                 callback.setReceiver(js.v8Ref(receiver));
                 mContext->restoreSnapshotListener(js, rec.type, identity, kj::mv(callback),
-                    {.once = rec.once, .passive = rec.passive});
+                    {.once = rec.once, .passive = rec.passive, .capture = rec.capture});
               }
             }));
           }
@@ -2774,6 +2774,7 @@ Worker::Worker(kj::Own<const Script> scriptParam,
             .receiverIndex = isolateBase.pinIntoSnapshot(context, listener.receiver),
             .once = listener.once,
             .passive = listener.passive,
+            .capture = listener.capture,
           });
         });
 
@@ -4641,7 +4642,8 @@ kj::Promise<void> Worker::Actor::ensureConstructedImpl(IoContext& context, Actor
 
       impl->classInstance = kj::mv(handler);
 
-      impl->metrics->constructorCompleted();
+      impl->metrics->constructorCompleted(
+          HasOnHibernateHandler(impl->onHibernateHandler != kj::none));
     }, inputLock.addRef(context.getCurrentTraceSpan()));
     // We addRef() the inputLock above rather than kj::mv() it so that the lock remains held
     // through the catch block below, if an exception is thrown. This is important since we

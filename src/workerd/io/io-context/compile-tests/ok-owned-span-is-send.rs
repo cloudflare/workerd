@@ -4,7 +4,7 @@
 
 // What the garbage collector owns, such as the data of a promise's reaction, holds a span through
 // the handle the IoContext gives for it, which is `Send` and `Traced`, as such data must be.
-use io_context::IoContext;
+use io_context::IoContextRef;
 use io_context::IoOwnedSpan;
 
 #[jsg_macros::jsg_traced]
@@ -13,7 +13,7 @@ struct Reaction {
 }
 
 pub fn t(lock: &mut jsg::Lock<'_>) -> jsg::Result<()> {
-    let context = IoContext::current(lock)?;
+    let context = IoContextRef::current(lock)?;
     let span = context.make_trace_span(c"span")?;
     let reaction = Reaction {
         span: context.add_span(span)?,

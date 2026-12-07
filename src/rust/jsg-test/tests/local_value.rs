@@ -5,6 +5,8 @@
 //! `Local<Value>` converts like C++ JSG's `v8::Local<v8::Value>`: any value passes through
 //! unchanged in both directions.
 
+use std::cell::Cell;
+
 use jsg::FromJS;
 use jsg::ToJS;
 use jsg::v8;
@@ -188,6 +190,160 @@ fn to_detail_string_describes_a_dom_exception_by_its_name_and_message() {
             let value = ctx.eval_raw(lock, code).unwrap();
             assert_eq!(value.to_detail_string(lock)?, expected, "{code}");
         }
+        Ok(())
+    });
+}
+
+#[test]
+fn to_object_wraps_primitives_and_rejects_null_and_undefined() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let object = ctx.eval_raw(lock, "({ a: 1 })").unwrap();
+        let converted: v8::Local<'_, v8::Value> = object.to_object(lock).unwrap().into();
+        assert_eq!(converted, object);
+
+        let string = ctx.eval_raw(lock, "'abc'").unwrap();
+        let wrapped = string.to_object(lock).unwrap();
+        let length = wrapped.get(lock, "length").unwrap();
+        assert_eq!(u32::from_js(lock, length).unwrap(), 3);
+
+        for code in ["null", "undefined"] {
+            let value = ctx.eval_raw(lock, code).unwrap();
+            let caught = lock
+                .try_catch(|lock| value.to_object(lock))
+                .unwrap()
+                .unwrap_err();
+            let message = String::from_js(lock, caught).unwrap();
+            assert!(message.starts_with("TypeError"), "{code}: {message}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn property_names_with_prototypes_include_inherited_and_skip_indices_and_symbols() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let value = ctx
+            .eval_raw(
+                lock,
+                "class Base { inherited() {} }
+                 const o = Object.assign(new Base(), { own: 1, 0: 'index', [Symbol('s')]: 2 });
+                 Object.defineProperty(o, 'hidden', { value: 3, enumerable: false });
+                 o",
+            )
+            .unwrap();
+        let object = v8::Local::<v8::Object>::try_from(value).unwrap();
+        let names: Vec<String> = object
+            .property_names_with_prototypes(lock)
+            .unwrap()
+            .into_iter()
+            .map(|name| String::from_js(lock, name.into()).unwrap())
+            .collect();
+        for expected in [
+            "own",
+            "hidden",
+            "inherited",
+            "constructor",
+            "hasOwnProperty",
+        ] {
+            assert!(
+                names.iter().any(|name| name == expected),
+                "{expected}: {names:?}"
+            );
+        }
+        assert!(!names.iter().any(|name| name == "0"), "{names:?}");
+        assert_eq!(
+            names.iter().filter(|name| *name == "constructor").count(),
+            1,
+            "{names:?}"
+        );
+        Ok(())
+    });
+}
+
+/// While an exception is pending, listing names and converting to an object do nothing and return
+/// a pending error, and the exception reaches the `try_catch` unchanged.
+#[test]
+fn property_names_and_to_object_do_nothing_while_an_exception_is_pending() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let value = ctx.eval_raw(lock, "({ own: 1 })").unwrap();
+        let object = v8::Local::<v8::Object>::try_from(value).unwrap();
+        let caught = lock
+            .try_catch(|lock| {
+                lock.throw_error("already pending");
+                let err = object
+                    .property_names_with_prototypes(lock)
+                    .expect_err("listed names");
+                assert!(err.is_pending(), "not pending: {err}");
+                let err = value.to_object(lock).expect_err("converted to an object");
+                assert!(err.is_pending(), "not pending: {err}");
+                Err::<(), _>(err)
+            })
+            .expect("execution should not be terminating")
+            .expect_err("should have caught an exception");
+        assert_eq!(
+            String::from_js(lock, caught).unwrap(),
+            "Error: already pending"
+        );
+        Ok(())
+    });
+}
+
+#[jsg_resource]
+struct Terminator {
+    /// Whether both calls failed with the termination still pending.
+    saw_pending: Cell<bool>,
+}
+
+#[jsg_resource]
+impl Terminator {
+    /// Is terminated, then lists `object`'s names and converts it to an object, which must do
+    /// nothing and leave the termination pending.
+    #[jsg_method]
+    fn inspect_while_terminating<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        object: v8::Local<'s, v8::Value>,
+    ) -> Result<(), jsg::Error> {
+        let names_of: v8::Local<'s, v8::Object> = object.try_into().unwrap();
+        crate::Harness::terminate_and_deliver(lock);
+        let names = names_of
+            .property_names_with_prototypes(lock)
+            .expect_err("listed names while terminating");
+        let err = object
+            .to_object(lock)
+            .expect_err("converted to an object while terminating");
+        self.saw_pending
+            .set(names.is_pending() && err.is_pending() && lock.is_execution_terminating());
+        Err(err)
+    }
+}
+
+/// While execution is terminating, listing names and converting to an object do nothing and
+/// return a pending error, and returning it keeps the termination: JavaScript cannot catch it or
+/// run on, and no Proxy trap runs.
+#[test]
+fn property_names_and_to_object_do_nothing_while_execution_is_terminating() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let terminator = jsg::Rc::new(
+            lock,
+            Terminator {
+                saw_pending: Cell::new(false),
+            },
+        );
+        ctx.set_global(lock, "terminator", terminator.clone(lock));
+        let result = ctx.eval_raw(
+            lock,
+            "globalThis.trapped = false; globalThis.caught = false; globalThis.after = false;
+             const proxy = new Proxy({}, { ownKeys() { globalThis.trapped = true; return []; } });
+             try { terminator.inspectWhileTerminating(proxy); }
+             catch (e) { globalThis.caught = true; }
+             globalThis.after = true;",
+        );
+        assert!(result.is_err(), "the script was not terminated");
+        assert!(terminator.get(lock).saw_pending.get());
+        assert!(!ctx.eval::<bool>(lock, "globalThis.trapped").unwrap());
+        assert!(!ctx.eval::<bool>(lock, "globalThis.caught").unwrap());
+        assert!(!ctx.eval::<bool>(lock, "globalThis.after").unwrap());
         Ok(())
     });
 }

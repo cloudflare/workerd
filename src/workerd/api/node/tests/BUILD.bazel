@@ -275,6 +275,12 @@ wd_test(
 )
 
 wd_test(
+    src = "zlib-no-new-warning-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["zlib-no-new-warning-nodejs-test.js"],
+)
+
+wd_test(
     src = "gc-tracing-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["gc-tracing-nodejs-test.js"],
@@ -883,6 +889,12 @@ wd_test(
     src = "vm-test.wd-test",
     args = ["--experimental"],
     data = ["vm-test.js"],
+)
+
+wd_test(
+    src = "events-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["events-nodejs-test.js"],
 )
 
 wd_test(

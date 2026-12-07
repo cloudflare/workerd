@@ -153,8 +153,7 @@ fn normalize_compat_date(date: &[u8]) -> String {
     std::str::from_utf8(date)
         .ok()
         .and_then(CompatDate::parse)
-        .map(|d| d.to_string())
-        .unwrap_or_default()
+        .map_or_default(|d| d.to_string())
 }
 
 fn current_date_str() -> String {

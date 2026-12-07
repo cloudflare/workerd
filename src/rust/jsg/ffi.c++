@@ -381,6 +381,10 @@ bool local_is_function(const Local& val) {
   return local_as_ref_from_ffi<v8::Value>(val)->IsFunction();
 }
 
+bool local_is_async_function(const Local& val) {
+  return local_as_ref_from_ffi<v8::Value>(val)->IsAsyncFunction();
+}
+
 bool local_is_promise(const Local& val) {
   return local_as_ref_from_ffi<v8::Value>(val)->IsPromise();
 }
@@ -446,6 +450,12 @@ MaybeLocal local_value_to_string(Isolate* isolate, Local value) {
     return maybe_local_to_ffi(v8::MaybeLocal<v8::String>(v8Value.As<v8::String>()));
   }
   return maybe_local_to_ffi(v8Value->ToString(isolate->GetCurrentContext()));
+}
+
+MaybeLocal local_value_to_object(Isolate* isolate, const Local& value) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Object>());
+  return maybe_local_to_ffi(
+      local_as_ref_from_ffi<v8::Value>(value)->ToObject(isolate->GetCurrentContext()));
 }
 
 MaybeLocal local_to_detail_string(Isolate* isolate, const Local& val) {
@@ -698,6 +708,40 @@ MaybeLocal function_new(
       local_as_ref_from_ffi<v8::Value>(data), 0, static_cast<v8::ConstructorBehavior>(behavior)));
 }
 
+MaybeLocal function_compile(Isolate* isolate,
+    const Local& source,
+    const Local& resourceName,
+    ::rust::Slice<const Local> params) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Function>());
+  v8::ScriptOrigin origin(local_as_ref_from_ffi<v8::String>(resourceName));
+  v8::ScriptCompiler::Source compileSource(local_as_ref_from_ffi<v8::String>(source), origin);
+  v8::LocalVector<v8::String> paramNames(isolate, params.size());
+  for (size_t i = 0; i < params.size(); i++) {
+    paramNames[i] = local_as_ref_from_ffi<v8::String>(params[i]);
+  }
+  return maybe_local_to_ffi(v8::ScriptCompiler::CompileFunction(isolate->GetCurrentContext(),
+      &compileSource, paramNames.size(), paramNames.data(), 0, nullptr));
+}
+
+void local_function_set_name(const Local& function, const Local& name) {
+  local_as_ref_from_ffi<v8::Function>(function)->SetName(local_as_ref_from_ffi<v8::String>(name));
+}
+
+// Local<Script>
+MaybeLocal script_compile(Isolate* isolate, const Local& source, const Local& resourceName) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Script>());
+  v8::ScriptOrigin origin(local_as_ref_from_ffi<v8::String>(resourceName));
+  v8::ScriptCompiler::Source compileSource(local_as_ref_from_ffi<v8::String>(source), origin);
+  return maybe_local_to_ffi(
+      v8::ScriptCompiler::Compile(isolate->GetCurrentContext(), &compileSource));
+}
+
+MaybeLocal local_script_run(Isolate* isolate, const Local& script) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  return maybe_local_to_ffi(
+      local_as_ref_from_ffi<v8::Script>(script)->Run(isolate->GetCurrentContext()));
+}
+
 // Local<Object>
 Global dictionary_template_new(Isolate* isolate, ::rust::Slice<const ::rust::Str> keys) {
   kj::Vector<std::string_view> names(keys.size());
@@ -808,20 +852,13 @@ MaybeLocal local_object_get_property_by_global_name(
       v8_obj->Get(context, global_as_ref_from_ffi<v8::Name>(name).Get(isolate)));
 }
 
-bool local_object_get_own_property_names(
-    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
-  if (exceptionPending(isolate)) return false;
-  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
-  auto context = isolate->GetCurrentContext();
-  // The filter of GetOwnPropertyNames(context), with the names as strings.
+// Moves the names in `maybeArray`, the result of listing an object's property names, into
+// `names`. Returns false, with `names` empty and the exception left pending, if listing threw.
+static bool namesToFfi(v8::Local<v8::Context> context,
+    v8::MaybeLocal<v8::Array> maybeArray,
+    ::rust::Vec<Local>& names) {
   v8::Local<v8::Array> array;
-  if (!v8_obj
-           ->GetOwnPropertyNames(context,
-               static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
-               v8::KeyConversionMode::kConvertToString)
-           .ToLocal(&array)) {
-    return false;
-  }
+  if (!maybeArray.ToLocal(&array)) return false;
   names.reserve(array->Length());
   for (uint32_t i = 0; i < array->Length(); i++) {
     // The elements are the array's own, so reading them runs no JavaScript.
@@ -833,6 +870,31 @@ bool local_object_get_own_property_names(
     names.push_back(to_ffi(kj::mv(name)));
   }
   return true;
+}
+
+bool local_object_get_own_property_names(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  // The filter of GetOwnPropertyNames(context), with the names as strings.
+  return namesToFfi(context,
+      v8_obj->GetOwnPropertyNames(context,
+          static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
+          v8::KeyConversionMode::kConvertToString),
+      names);
+}
+
+bool local_object_get_property_names_with_prototypes(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  return namesToFfi(context,
+      v8_obj->GetPropertyNames(context, v8::KeyCollectionMode::kIncludePrototypes,
+          static_cast<v8::PropertyFilter>(v8::ALL_PROPERTIES | v8::SKIP_SYMBOLS),
+          v8::IndexFilter::kSkipIndices, v8::KeyConversionMode::kConvertToString),
+      names);
 }
 
 // Local<Promise>
@@ -983,6 +1045,31 @@ size_t local_shared_array_buffer_get_backing_store(const Local& buffer) {
 // Local<WasmModuleObject>
 kj::Own<CompiledWasmModule> local_wasm_module_object_get_compiled_module(const Local& module) {
   return kj::heap(local_as_ref_from_ffi<v8::WasmModuleObject>(module)->GetCompiledModule());
+}
+
+static_assert(v8::WasmModuleObject::CompileOptions::Builtins::kJsString == 1,
+    "WasmBuiltins::JS_STRING in v8.rs");
+
+MaybeLocal wasm_module_object_compile(Isolate* isolate,
+    ::rust::Slice<const uint8_t> bytes,
+    uint32_t builtins,
+    ::rust::Str importedStringConstantsModule,
+    ::rust::Str sourceUrl) {
+  // Compile() takes no context, but throws a WebAssembly.CompileError, so it is not entered while
+  // something else is pending.
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::WasmModuleObject>());
+  v8::WasmModuleObject::CompileOptions options;
+  options.builtins = static_cast<int>(builtins);
+  // V8 reads the module name as a C string.
+  kj::String stringConstantsModule;
+  if (importedStringConstantsModule.size() > 0) {
+    stringConstantsModule = kj::str(kj::ArrayPtr<const char>(
+        importedStringConstantsModule.data(), importedStringConstantsModule.size()));
+    options.imported_string_constants_module = stringConstantsModule.cStr();
+  }
+  options.source_url = std::string_view(sourceUrl.data(), sourceUrl.size());
+  return maybe_local_to_ffi(v8::WasmModuleObject::Compile(
+      isolate, std::span<const uint8_t>(bytes.data(), bytes.size()), options));
 }
 
 // CompiledWasmModule
@@ -2377,6 +2464,18 @@ bool isolate_has_pending_exception(Isolate* isolate) {
 
 bool isolate_captures_throws_as_rejections(Isolate* isolate) {
   return workerd::jsg::getCaptureThrowsAsRejections(isolate);
+}
+
+bool isolate_is_eval_allowed(Isolate* isolate) {
+  return ::workerd::jsg::isEvalAllowed(isolate);
+}
+
+void isolate_set_allow_eval(Isolate* isolate, bool allow) {
+  ::workerd::jsg::setAllowEval(isolate, allow);
+}
+
+bool isolate_is_starting_from_snapshot(Isolate* isolate) {
+  return ::workerd::jsg::IsolateBase::from(isolate).isStartingFromSnapshot();
 }
 
 Local isolate_get_continuation_preserved_embedder_data(Isolate* isolate) {

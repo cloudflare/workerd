@@ -1,6 +1,7 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# The same module runs with and without `rpc_dispose_cancels_call`. Each service binds `SELF` to
+# The same module runs with `rpc_dispose_cancels_call` and with `no_rpc_dispose_cancels_call`, which
+# keeps the flag off in the all-compat-flags variant too. Each service binds `SELF` to
 # its own `Callee` entrypoint, so the callee's handlers share the tests' isolate and module
 # globals, and the tests can see whether a handler ran to completion.
 const unitTests :Workerd.Config = (
@@ -20,7 +21,9 @@ const unitTests :Workerd.Config = (
     ( name = "service-binding-dispose-legacy",
       worker = (
         modules = .modules,
-        compatibilityFlags = ["nodejs_compat", "service_binding_extra_handlers"],
+        compatibilityFlags = [
+          "nodejs_compat", "service_binding_extra_handlers", "no_rpc_dispose_cancels_call",
+        ],
         bindings = [
           (name = "SELF",
            service = (name = "service-binding-dispose-legacy", entrypoint = "Callee")),

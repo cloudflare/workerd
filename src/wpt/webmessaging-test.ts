@@ -4,18 +4,10 @@
 
 import { type TestRunnerConfig } from 'harness/harness';
 
-// Several tests call addEventListener('message', handler, true). workerd's EventTarget rejects
-// useCapture=true, and capture is meaningless for a MessagePort, which has no DOM ancestors.
-// Pattern: addEventListener("message", handler, true) -> addEventListener("message", handler)
-function removeUseCapture(code: string): string {
-  return code.replace(/,\s*true\s*\)/g, ')');
-}
-
 export default {
   'Channel_postMessage_Blob.any.js': {
     comment: 'FileReader is not implemented in workerd',
     expectedFailures: ['Test Description: Messages can contain Blobs.'],
-    replace: removeUseCapture,
   },
   'Channel_postMessage_DataCloneErr.any.js': {},
   'Channel_postMessage_clone_port.any.js': {
@@ -32,18 +24,14 @@ export default {
       'Test Description: Throw a DataCloneError if transfer array in postMessage contains source port.',
     ],
   },
-  'Channel_postMessage_event_properties.any.js': {
-    replace: removeUseCapture,
-  },
+  'Channel_postMessage_event_properties.any.js': {},
   'Channel_postMessage_ports_readonly_array.any.js': {
     comment:
       'MessagePort.postMessage() rejects any transfer list, so the top-level postMessage() ' +
       'that transfers a port throws and the file never registers a result',
     disabledTests: true,
   },
-  'Channel_postMessage_target_source.any.js': {
-    replace: removeUseCapture,
-  },
+  'Channel_postMessage_target_source.any.js': {},
   'Channel_postMessage_transfer_target_port.any.js': {
     comment: 'MessagePort.postMessage() rejects any transfer list',
     expectedFailures: [
@@ -90,7 +78,6 @@ export default {
       'via addEventListener(); per spec only start() or setting onmessage enables the port ' +
       'message queue. See src/per_isolate/messagechannel/messagechannel.ts.',
     expectedFailures: [''],
-    replace: removeUseCapture,
   },
   'MessagePort_onmessage_start.any.js': {},
   'broadcastchannel/basics.any.js': {

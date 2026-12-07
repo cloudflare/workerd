@@ -4,7 +4,7 @@
 
 //! The trace spans of a read or a delete, with the names and tags memory-cache.c++ records.
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use io_context::SpanBuilder;
 use io_context::TraceContext;
 use memory_cache::EvictionReason;
@@ -23,7 +23,7 @@ pub struct ReadSpans {
 }
 
 impl ReadSpans {
-    pub fn start(io_context: &IoContext<'_>) -> jsg::Result<Self> {
+    pub fn start(io_context: &IoContextRef<'_>) -> jsg::Result<Self> {
         Ok(Self {
             read: io_context.make_trace_span(c"memory_cache_read")?,
             user: io_context.make_user_trace_span(c"memory_cache_read")?,
@@ -82,7 +82,11 @@ fn tag_cache_size(span: &mut SpanBuilder, trace: &ReadTrace) {
 
 /// Records the write of what a fallback produced, and the evictions it caused, as spans of
 /// their own.
-pub fn record_write(io_context: &IoContext<'_>, key: &str, trace: &WriteTrace) -> jsg::Result<()> {
+pub fn record_write(
+    io_context: &IoContextRef<'_>,
+    key: &str,
+    trace: &WriteTrace,
+) -> jsg::Result<()> {
     let mut span = io_context.make_trace_span(c"memory_cache_write")?;
     span.set_tag(c"key", key);
     span.set_tag(c"value_size", count(trace.value_size));
@@ -126,7 +130,7 @@ pub fn record_write(io_context: &IoContext<'_>, key: &str, trace: &WriteTrace) -
 }
 
 /// Starts the span of a delete of `key`, which ends when the returned span is dropped.
-pub fn start_delete(io_context: &IoContext<'_>, key: &[u8]) -> jsg::Result<SpanBuilder> {
+pub fn start_delete(io_context: &IoContextRef<'_>, key: &[u8]) -> jsg::Result<SpanBuilder> {
     let mut span = io_context.make_trace_span(c"memory_cache_delete")?;
     span.set_tag(c"key", &*String::from_utf8_lossy(key));
     Ok(span)

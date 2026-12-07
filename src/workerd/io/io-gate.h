@@ -24,6 +24,7 @@
 
 #include <kj/async.h>
 #include <kj/list.h>
+#include <kj/map.h>
 #include <kj/memory.h>
 #include <kj/one-of.h>
 #include <kj/sticky-flag.h>
@@ -254,7 +255,7 @@ class InputGate::CriticalSection: private InputGate, public kj::Refcounted {
 
 // An OutputGate blocks outgoing messages from an Actor until writes which they might depend on
 // are confirmed.
-class OutputGate: public kj::PtrTarget {
+class OutputGate final: public kj::PtrTarget, private kj::TaskSet::ErrorHandler {
  public:
   // Hooks that can be used to customize OutputGate behavior.
   //
@@ -309,9 +310,30 @@ class OutputGate: public kj::PtrTarget {
   bool isBroken();
 
  private:
+  // Locks are numbered in acquisition order rather than chained into a single promise: chaining
+  // adds one nesting level per lock taken behind a held lock, so recursive teardown can overflow
+  // the stack. A wait() settles once every lock numbered up to its lockCount has been released.
+  struct Waiter {
+    Waiter(kj::PromiseFulfiller<void>& fulfiller, OutputGate& gate);
+    ~Waiter() noexcept(false);
+
+    kj::PromiseFulfiller<void>& fulfiller;
+    OutputGate& gate;
+    uint64_t lockCount;
+    kj::ListLink<Waiter> link;
+  };
+
   Hooks& hooks;
 
-  kj::ForkedPromise<void> pastLocksPromise;
+  uint64_t locksTaken = 0;
+  uint64_t locksReleasedInOrder = 0;
+  kj::HashMap<uint64_t, kj::Maybe<kj::Exception>> locksReleasedOutOfOrder;
+  // Failure of the earliest failing lock in acquisition order, set once all preceding locks have
+  // been released. Every wait() at or after that lock rejects with it.
+  kj::Maybe<kj::Exception> pastLocksException;
+  // Ordered by non-decreasing lockCount.
+  kj::List<Waiter, &Waiter::link> waiters;
+  kj::TaskSet lockWatchers;
 
   kj::StickyFlag brokenFlag;
   kj::Maybe<kj::Exception> brokenException;
@@ -319,6 +341,8 @@ class OutputGate: public kj::PtrTarget {
   void setBroken(const kj::Exception& e);
 
   kj::Own<kj::PromiseFulfiller<void>> lock();
+  void releaseLock(uint64_t lockNumber, kj::Maybe<kj::Exception> exception);
+  void taskFailed(kj::Exception&& exception) override;
   static kj::Exception makeUnfulfilledException();
 };
 
@@ -337,12 +361,18 @@ kj::Promise<T> OutputGate::lockWhile(kj::Promise<T> promise, SpanParent parentSp
   }
 
   hooks.outputGateLocked();
-  auto rejectIfCanceled = kj::defer([this, &fulfiller]() {
-    hooks.outputGateReleased();
-    if (fulfiller->isWaiting()) {
-      auto e = makeUnfulfilledException();
-      setBroken(e);
-      fulfiller->reject(kj::mv(e));
+  // Worker::Actor destroys the gate and its hooks before the storage layer. This promise can
+  // outlive the gate, either canceled during storage teardown or settling later through a forked
+  // promise such as ActorCache's last flush, so guard all gate and hook accesses with weakThis.
+  auto weakThis = addWeakToThis();
+  auto rejectIfCanceled = kj::defer([&weakThis, &fulfiller]() {
+    KJ_IF_SOME(gate, weakThis.tryGet()) {
+      gate.hooks.outputGateReleased();
+      if (fulfiller->isWaiting()) {
+        auto e = makeUnfulfilledException();
+        gate.setBroken(e);
+        fulfiller->reject(kj::mv(e));
+      }
     }
   });
 
@@ -356,7 +386,9 @@ kj::Promise<T> OutputGate::lockWhile(kj::Promise<T> promise, SpanParent parentSp
       co_return v;
     }
   } catch (kj::Exception& e) {
-    setBroken(e);
+    KJ_IF_SOME(gate, weakThis.tryGet()) {
+      gate.setBroken(e);
+    }
     lockSpan.setTag("error"_kjc, true);
     fulfiller->reject(e.clone());
     kj::throwException(e.clone());

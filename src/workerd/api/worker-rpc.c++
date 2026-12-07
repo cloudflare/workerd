@@ -317,6 +317,11 @@ DeserializeResult deserializeJsValue(jsg::Lock& js,
   };
 }
 
+// Marks a `dispose()` method that deserializeRpcReturnValue() added to a result whose callee had
+// no disposer of its own. Such a method only disposes the result's stubs, so returning the result
+// from another RPC method must not count as returning an application disposer.
+constexpr auto STUBS_ONLY_RESULT_DISPOSER_KEY = "cloudflare:rpc:stubs-only-result-disposer"_kjc;
+
 // Does deserializeJsValue() and then adds a `dispose()` method to the returned object (if it is
 // an object) which disposes all stubs therein.
 jsg::JsValue deserializeRpcReturnValue(jsg::Lock& js,
@@ -329,7 +334,8 @@ jsg::JsValue deserializeRpcReturnValue(jsg::Lock& js,
   // so attach that to the disposal group on the caller side. If the returned object did NOT have
   // a disposer then we should discard callPipeline so that we don't hold open the callee's
   // context for no reason.
-  if (callResults.getHasDisposer()) {
+  bool calleeHasDisposer = callResults.getHasDisposer();
+  if (calleeHasDisposer) {
     disposalGroup->setCallPipeline(
         IoContext::current().addObject(kj::heap(callResults.getCallPipeline())));
   }
@@ -340,9 +346,12 @@ jsg::JsValue deserializeRpcReturnValue(jsg::Lock& js,
       disposalGroup->disownAll();
     } else {
       // Add a dispose method to the return object that disposes the DisposalGroup.
-      v8::Local<v8::Value> func = js.wrapSimpleFunction(js.v8Context(),
+      auto func = js.wrapSimpleFunction(js.v8Context(),
           [disposalGroup = kj::mv(disposalGroup)](jsg::Lock&,
               const v8::FunctionCallbackInfo<v8::Value>&) mutable { disposalGroup->disposeAll(); });
+      if (!calleeHasDisposer) {
+        jsg::JsObject(func).setPrivate(js, STUBS_ONLY_RESULT_DISPOSER_KEY, js.boolean(true));
+      }
       obj.setNonEnumerable(js, js.symbolDispose(), jsg::JsValue(func));
     }
   } else {
@@ -2944,6 +2953,13 @@ MakeCallPipeline::Result serializeJsValueWithPipeline(jsg::Lock& js,
 
       if (disposeProperty.isFunction()) {
         auto localDispose = v8::Local<v8::Value>(disposeProperty).As<v8::Function>();
+        if (jsg::JsObject(localDispose).hasPrivate(js, STUBS_ONLY_RESULT_DISPOSER_KEY)) {
+          // The object is the result of an RPC call, which this call is passing on. Its disposer
+          // would only dispose the stubs in it, and serialization transfers those anyway, so
+          // pass the object on as if it had no disposer. Otherwise the caller would hold this
+          // call open until it disposed the result.
+          return kj::none;
+        }
         return jsg::V8Ref<v8::Function>(js.v8Isolate, localDispose);
       }
     }
@@ -3635,7 +3651,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
   try {
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
-    capFulfiller->fulfill(capnp::membrane(
+    setCap(capnp::membrane(
         revocableTarget.getClient(), kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller))));
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
@@ -3705,7 +3721,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::sendR
   cap = capnp::membrane(
       kj::mv(cap), kj::refcounted<CompletionMembrane>(kj::mv(completionPaf.fulfiller)));
 
-  this->capFulfiller->fulfill(kj::mv(cap));
+  setCap(kj::mv(cap));
 
   auto session = sent.getSession();
 
@@ -3743,14 +3759,15 @@ kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext contex
   // Client wants to start a JS RPC session, we'll dispatch to the WorkerEntrypoint
   // here and read the capability off the event itself.
   auto customEvent =
-      kj::heap<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule));
+      kj::refcounted<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule));
 
-  auto cap = customEvent->getCap();
-
-  auto promise = worker.customEvent(kj::mv(customEvent));
+  auto promise = worker.customEvent(kj::addRef(*customEvent));
 
   auto results = context.getResults(capnp::MessageSize{4, 2});
-  results.setTopLevel(kj::mv(cap));
+  // If `worker` forwards the session to an RPC peer, then with the JSRPC_SESSION_DIRECT_CAPABILITY
+  // autogate this is the peer's capability itself, so the caller's calls are forwarded as they
+  // arrive rather than a few turns of the event loop later.
+  results.setTopLevel(customEvent->getCap());
 
   // Set the returned session capability to resolve to a null capability when the event is
   // complete. This also neatly arranges that if the session is dropped early, the

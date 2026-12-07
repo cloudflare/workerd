@@ -1035,7 +1035,7 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // wrapper injects the current context after the `IoOwn` has verified that it is the context that
   // owns the functor. Callers therefore do not need to capture an IoContext reference themselves.
   //
-  // Rust code registers such continuations with `IoContext::then()`, `catch()` and
+  // Rust code registers such continuations with `IoContextRef::then()`, `catch()` and
   // `then_or_catch()` in the `io-context` crate (`io-context/lib.rs`), which check the context and
   // pass it in the same way.
   template <typename Func>

@@ -1804,7 +1804,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
 
   rpcDisposeCancelsCall @204 :Bool
       $compatEnableFlag("rpc_dispose_cancels_call")
-      $experimental;
+      $compatDisableFlag("no_rpc_dispose_cancels_call")
+      $compatEnableDate("2027-01-12");
   # Disposing the promise returned by a JSRPC call while the call is still in flight cancels the
   # call, and the promise rejects with an `AbortError`. Without the flag, disposing a pending
   # promise only disposes its result once the call completes.
@@ -1819,8 +1820,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # A Durable Object's pending I/O belongs to the object, not to the request that started it, so a
   # canceled call doesn't stop it: the method runs to completion, as a Durable Object's fetch
   # handler does when its client disconnects. To have a Durable Object stop early, pass it an
-  # `AbortSignal` (`enable_abortsignal_rpc`) and abort the signal when disposing the call. The
-  # object still receives the abort after the call is canceled.
+  # `AbortSignal` (experimental, `enable_abortsignal_rpc`) and abort the signal when disposing the
+  # call. The object still receives the abort after the call is canceled.
   #
   # The promises returned by a service binding's `scheduled()` and `queue()` methods, available
   # with `service_binding_extra_handlers`, are disposable the same way: disposing one while the
@@ -1906,4 +1907,12 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # small order. Without the flag, a wrong-length signature rejects with an `OperationError`, and
   # small-order points are accepted, so one signature from a small-order public key can verify for
   # several different messages.
+
+  internalNewHttpClient @213 :Bool
+      $compatEnableFlag("internal_new_http_client")
+      $experimental;
+  # Exposes `internalNewHttpClient()` from `cloudflare:sockets`, which turns a connected Socket
+  # into a single-use Fetcher that sends HTTP requests over that connection. The API is internal
+  # and may change; this flag identifies the Workers that use it. The `experimental` flag also
+  # exposes it.
 }

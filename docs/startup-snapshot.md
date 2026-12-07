@@ -88,7 +88,7 @@ all of these hold:
      or a holder it made non-extensible, fails the zygote here;
    - the global scope's event listeners are recorded (`EventTarget::forEachSnapshotListener()`)
      into `artifact.listenerRecords`: for each, its identity and the callback and receiver its
-     registration derived are pinned, with its `once` and `passive` options;
+     registration derived are pinned, with its `once`, `passive` and `capture` options;
    - the global scope's own state for its JavaScript, the `process` and `Buffer` values the top
      level resolved or assigned (`ServiceWorkerGlobalScope::getSnapshotState()`), is pinned
      (`artifact.globalScopeStateIndex`);
@@ -343,11 +343,20 @@ once.
   address was not passed to `registerExternalReference()`. JSG registers its own callbacks; a new
   `v8::Function::New`/`FunctionTemplate::New` call site with a native callback needs to register
   it too.
-- Without multiple pointer-compression cages every isolate shares one read-only heap, built from
-  the read-only snapshot of the isolate the group starts with. A zygote's read-only snapshot
-  differs from the built-in one only in the SharedFunctionInfo id it records; the V8 patch
-  `Leave-the-SharedFunctionInfo-id-out-of-the-read-only-heap-checksum` leaves that id out of the debug build's read-only-heap checksum and has a restored isolate continue
-  past it, so that isolates of both kinds can share the heap.
+- `--no-extensible-ro-snapshot`, set in every build, keeps the read-only heap sealed while a
+  zygote runs, so a zygote's read-only heap is the built-in snapshot's. What its blob holds
+  depends on the V8:
+  - Stock V8 still writes a read-only snapshot into the blob, differing from the built-in one
+    only in the SharedFunctionInfo id it records. Without multiple pointer-compression cages
+    every isolate shares one read-only heap, built from the read-only snapshot of the isolate
+    the group starts with; the V8 patch
+    `Leave-the-SharedFunctionInfo-id-out-of-the-read-only-heap-checksum` leaves that id out of
+    the debug build's read-only-heap checksum and has a restored isolate continue past it, so
+    that isolates of both kinds can share the heap.
+  - A V8 with `Snapshot::kOmitReadOnlySnapshot` leaves the read-only snapshot out of the blob,
+    and an isolate restored from it uses the built-in one. `CreateBlob()` and the restore must
+    then run against the same built-in snapshot: V8 compares the two read-only checksums and
+    aborts on a mismatch.
 
 ## Tests
 
@@ -356,7 +365,7 @@ once.
 | `src/workerd/jsg/snapshot-test.c++`                                  | restore-time globals: install, removal, rejection cases; live-wrappable round trip (stateless, cloned, dropped and untransferable types), `dropUnreachableWrappables()` and `releaseSlotsWithChecks()` findings; FinalizationRegistry cleanups settled before the record, rejected after it |
 | `src/rust/jsg-test/tests/startup_snapshot.rs`                       | Rust resources: state, shared templates, relinked references, and a type without `SnapshotTransfer` |
 | `src/workerd/api/tests/startup-snapshot-globals-*-test`              | top-level code touching `Error.stackTraceLimit`, `WebAssembly`, `Iterator`, `Temporal` (with and without the flag), a frozen `Date.prototype`, deleted restore-time globals, the `process`/`Buffer` globals, and the lazy `MessageChannel`/`MessagePort` globals, read and unread at the top level |
-| `src/workerd/api/tests/startup-snapshot-listeners-test`              | top-level `addEventListener()` across the snapshot: `once`, `passive`, an object listener's `handleEvent`, a replaced global `addEventListener`; `signal` fallback |
+| `src/workerd/api/tests/startup-snapshot-listeners-test`              | top-level `addEventListener()` across the snapshot: `once`, `passive`, `capture`, an object listener's `handleEvent`, a replaced global `addEventListener`; `signal` fallback |
 | `src/workerd/api/tests/startup-snapshot-functions-test`              | a top-level `createRequire()` function across the snapshot; an `AsyncLocalStorage.bind()` function falls back |
 | `src/workerd/api/tests/startup-snapshot-modules-test`                | module identity across the snapshot (ESM, JSON, CJS, `node:buffer`)        |
 | `src/workerd/api/tests/startup-snapshot-new-module-registry-test`    | the same with the new module registry: re-importing modules the top level imported (also under a query or a fragment, and `import()` from inside those) and builtins, importing one it never loaded, and `import.meta`, including an `import.meta.resolve` the top level kept |

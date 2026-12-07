@@ -14,7 +14,7 @@ mod ffi;
 
 use std::time::UNIX_EPOCH;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg_macros::jsg_method;
 use jsg_macros::jsg_resource;
 
@@ -70,7 +70,7 @@ impl AnalyticsEngine {
         lock: &mut jsg::Lock<'_>,
         event: Option<DataPoint>,
     ) -> jsg::Result<()> {
-        let context = IoContext::current(lock)?;
+        let context = IoContextRef::current(lock)?;
         context.new_analytics_engine_request()?;
         let point = event.unwrap_or_default();
         encode::validate(&point, ERROR_PREFIX)?;
@@ -85,7 +85,7 @@ impl AnalyticsEngine {
 /// the request's clock in whole milliseconds, converted to nanoseconds in double arithmetic, so
 /// not exact above 2^53. Outside a request, it is 0.
 fn timestamp() -> i64 {
-    let millis = IoContext::now_in_current_request()
+    let millis = IoContextRef::now_in_current_request()
         .and_then(|now| now.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_millis());
     #[expect(

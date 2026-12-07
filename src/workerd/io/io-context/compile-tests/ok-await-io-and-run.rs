@@ -4,11 +4,11 @@
 
 // An API starts I/O, gives the request a value, and takes the value back, using JavaScript, when
 // the I/O completes.
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::ToJS;
 
 pub fn start(lock: &mut jsg::Lock<'_>) -> jsg::Result<()> {
-    let context = IoContext::current(lock)?;
+    let context = IoContextRef::current(lock)?;
     let pending = context.add_object(String::from("pending"))?;
     context.await_io_and_run(async { 42_u32 }, move |lock, value| {
         let label = pending.take(lock)?.unwrap_or_default();

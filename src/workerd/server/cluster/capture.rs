@@ -13,7 +13,9 @@
 //! earlier frame into the database file. So the frames since the last
 //! commit are buffered, and the write that completes a commit frame
 //! completes one transaction. A rolled-back transaction's frames start
-//! where the next one's do, which overwrites them.
+//! where the next one's do, which overwrites them. A transaction that
+//! changed a page it spilled rewrites its frames' headers after its commit
+//! frame, to fill in checksums, which the capture doesn't keep.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -67,8 +69,7 @@ impl Wal {
 
 fn file_name(path: &Path) -> String {
     path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|n| n.to_string_lossy().into_owned())
 }
 
 impl Capture {
@@ -222,6 +223,10 @@ impl Capture {
             return;
         }
         if wal.start == 0 || offset < wal.start {
+            let frame = (FRAME_HEADER + wal.page_size) as u64;
+            if data.len() == FRAME_HEADER && offset % frame == WAL_HEADER {
+                return;
+            }
             let why = format!("a WAL write to {file} at {offset}, before {}", wal.start);
             return self.lose(why);
         }

@@ -807,7 +807,7 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
       kj::Own<kj::PromiseFulfiller<void>> doneFulfiller,
       bool isDynamicDispatch)
       : weakIoContext(ioContext.getWeakRef()),
-        entrypointNamePtr(kj::mv(entrypointNamePtr)),
+        entrypointName(entrypointNamePtr.clone()),
         versionInfo(kj::mv(versionInfo)),
         props(kj::mv(props)),
         access(kj::mv(access)),
@@ -951,7 +951,7 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
     auto& event = events[0];
 
     auto handler = KJ_REQUIRE_NONNULL(
-        lock.getExportedHandler(entrypointNamePtr, kj::mv(versionInfo), kj::mv(props),
+        lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
             ioContext.getActor(), kj::mv(access), isDynamicDispatch),
         "Failed to get handler to worker.");
     StringCache stringCache;
@@ -1161,7 +1161,8 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
   }
 
   kj::Own<IoContext::WeakRef> weakIoContext;
-  kj::Maybe<kj::StringPtr> entrypointNamePtr;
+  // A copy, since the capability can outlive the WorkerEntrypoint that owns the caller's string.
+  kj::Maybe<kj::String> entrypointName;
   kj::Maybe<Worker::VersionInfo> versionInfo;
   Frankenvalue props;
   // The Access information of the tail stream session's request, for the handler's `ctx.access`.

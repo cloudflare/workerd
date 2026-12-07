@@ -46,6 +46,8 @@ WD_STRONG_BOOL(ActorCallPayloadReplayable);
 // Whether the handler or method an actor request is about to run was marked with retryable().
 // See RequestObserver::claimRetryTokenBeforeUserCode().
 WD_STRONG_BOOL(IsRetryableHandler);
+// Whether an actor's class instance defines an onHibernate handler.
+WD_STRONG_BOOL(HasOnHibernateHandler);
 
 enum class ActorRetryCallType : uint8_t {
   FETCH,
@@ -445,7 +447,7 @@ class ActorObserver: public kj::Refcounted, public SqliteObserver {
 
   // Called when the actor's JavaScript class constructor has run to completion successfully.
   // Not called for actors that have no class, nor when the constructor throws.
-  virtual void constructorCompleted() {}
+  virtual void constructorCompleted(HasOnHibernateHandler hasOnHibernateHandler) {}
 
   // Called when an attempt to run the actor's onHibernate handler has finished. Not called when the
   // actor has no handler.

@@ -371,25 +371,96 @@ InputGate& InputGate::CriticalSection::parentAsInputGate() {
 
 // =======================================================================================
 
-OutputGate::OutputGate(Hooks& hooks)
-    : hooks(hooks),
-      pastLocksPromise(kj::Promise<void>(kj::READY_NOW).fork()) {}
-OutputGate::~OutputGate() noexcept(false) {}
+OutputGate::OutputGate(Hooks& hooks): hooks(hooks), lockWatchers(*this) {}
+
+OutputGate::~OutputGate() noexcept(false) {
+  // Reject and unlink pending waiters: no further locks can release once the gate is destroyed,
+  // and ~Waiter() relies on being unlinked not to access the destroyed gate.
+  for (auto& waiter: waiters) {
+    waiter.fulfiller.reject(makeUnfulfilledException());
+    waiters.remove(waiter);
+  }
+}
 
 const OutputGate::Hooks OutputGate::Hooks::DEFAULT;
 
+OutputGate::Waiter::Waiter(kj::PromiseFulfiller<void>& fulfiller, OutputGate& gate)
+    : fulfiller(fulfiller),
+      gate(gate),
+      lockCount(gate.locksTaken) {
+  gate.waiters.add(*this);
+}
+
+OutputGate::Waiter::~Waiter() noexcept(false) {
+  if (link.isLinked()) {
+    gate.waiters.remove(*this);
+  }
+}
+
 kj::Own<kj::PromiseFulfiller<void>> OutputGate::lock() {
   auto paf = kj::newPromiseAndFulfiller<void>();
-  auto joined = kj::joinPromises(kj::arr(pastLocksPromise.addBranch(), kj::mv(paf.promise)));
-  pastLocksPromise = joined.fork();
+  auto lockNumber = ++locksTaken;
+  lockWatchers.add(paf.promise.then([this, lockNumber]() { releaseLock(lockNumber, kj::none); },
+      [this, lockNumber](kj::Exception&& e) { releaseLock(lockNumber, kj::mv(e)); }));
   return kj::mv(paf.fulfiller);
+}
+
+void OutputGate::releaseLock(uint64_t lockNumber, kj::Maybe<kj::Exception> exception) {
+  if (lockNumber != locksReleasedInOrder + 1) {
+    locksReleasedOutOfOrder.insert(lockNumber, kj::mv(exception));
+    return;
+  }
+
+  for (;;) {
+    ++locksReleasedInOrder;
+    if (pastLocksException == kj::none) {
+      pastLocksException = kj::mv(exception);
+    }
+
+    for (auto& waiter: waiters) {
+      if (waiter.lockCount > locksReleasedInOrder) break;
+      KJ_IF_SOME(e, pastLocksException) {
+        waiter.fulfiller.reject(e.clone());
+      } else {
+        waiter.fulfiller.fulfill();
+      }
+      waiters.remove(waiter);
+    }
+
+    KJ_IF_SOME(next, locksReleasedOutOfOrder.findEntry(locksReleasedInOrder + 1)) {
+      exception = kj::mv(next.value);
+      locksReleasedOutOfOrder.erase(next);
+    } else {
+      break;
+    }
+  }
+}
+
+void OutputGate::taskFailed(kj::Exception&& exception) {
+  // lock() handles both promise outcomes via releaseLock(), which does not throw.
+  KJ_LOG(ERROR, "output lock release failed", exception);
 }
 
 kj::Promise<void> OutputGate::wait(SpanParent parentSpan) {
   hooks.outputGateWaiterAdded();
   SpanBuilder waitSpan = parentSpan.newChild("output_gate_lock_wait"_kjc);
-  return pastLocksPromise.addBranch().attach(
-      kj::defer([this]() { hooks.outputGateWaiterRemoved(); }), kj::mv(waitSpan));
+  kj::Promise<void> promise = nullptr;
+  if (locksReleasedInOrder < locksTaken) {
+    promise = kj::newAdaptedPromise<void, Waiter>(*this);
+  } else {
+    KJ_IF_SOME(e, pastLocksException) {
+      promise = e.clone();
+    } else {
+      promise = kj::READY_NOW;
+    }
+  }
+  // The returned promise can outlive this gate and its hooks.
+  return promise.attach(kj::defer([weakThis = addWeakToThis()]() {
+    KJ_IF_SOME(gate, weakThis.tryGet()) {
+      gate.hooks.outputGateWaiterRemoved();
+    }
+  }),
+      kj::mv(waitSpan));
 }
 
 kj::Promise<void> OutputGate::onBroken() {
@@ -418,8 +489,8 @@ kj::Exception OutputGate::makeUnfulfilledException() {
 }
 
 void OutputGate::setBroken(const kj::Exception& e) {
-  // We assume the exception is already propagated into `pastLocksPromise`, so all we need to do
-  // is handle onBroken().
+  // The caller also rejects the lock with this exception, and releaseLock() propagates it to
+  // waiters behind the lock, so setBroken() only updates onBroken() state.
   if (brokenException == kj::none) {
     brokenFlag.reject(e.clone());
   }

@@ -97,24 +97,36 @@ export BUILD_STD_EXECROOT
   --release \
   --target "$target_triple" \
   -Zbuild-std=std,panic_unwind,test \
-  -Zbuild-std-features=backtrace,panic-unwind
+  -Zbuild-std-features=backtrace,panic-unwind \
+  --message-format=json-render-diagnostics > "$work/messages.json"
 
-deps="$target_dir/$target_triple/release/deps"
-copy_unique_rlib() {
+# Where Cargo puts intermediate artifacts is an implementation detail; Cargo 1.100 moved them from
+# deps/ to a directory per build unit. Its JSON messages name each artifact it built. Only those
+# under the target triple's directory are for the target; host ones are for build scripts.
+target_artifacts=$(grep -o '"filenames":\[[^]]*\]' "$work/messages.json" \
+  | grep -o '"[^"]*\.r[a-z]*"' | tr -d '"' | grep -F "/$target_triple/release/" || true)
+copy_unique_artifact() {
   local crate=$1
-  local destination=$2
+  local extension=$2
+  local destination=$3
   local sources=()
   while IFS= read -r source; do
     sources+=("$source")
-  done < <(find "$deps" -maxdepth 1 -name "lib$crate-*.rlib" -print)
+  done < <(grep -E "/lib$crate-[^/]*\.$extension$" <<< "$target_artifacts")
   if [[ ${#sources[@]} -ne 1 ]]; then
-    echo "Cargo produced ${#sources[@]} rlibs for $crate; expected exactly one" >&2
-    printf '  %s\n' "${sources[@]}" >&2
+    echo "Cargo produced ${#sources[@]} .$extension files for $crate; expected exactly one" >&2
+    if [[ ${#sources[@]} -gt 0 ]]; then
+      printf '  %s\n' "${sources[@]}" >&2
+    fi
     exit 1
   fi
   cp "${sources[0]}" "$destination"
 }
 
+# Cargo builds these crates with -Zembed-metadata=no, so each rlib holds only a metadata stub.
+# rustc finds a sysroot crate's full metadata in the .rmeta that shares the rlib's file name.
 for crate in "${crates[@]}"; do
-  copy_unique_rlib "$crate" "$output_dir/lib${crate}_${crate}.rlib"
+  for extension in rlib rmeta; do
+    copy_unique_artifact "$crate" "$extension" "$output_dir/lib${crate}_${crate}.$extension"
+  done
 done

@@ -1032,7 +1032,11 @@ function collectSnapshot(
     customSerializedObjects,
     snapshotType
   );
-  entropyAfterSnapshot(Module);
+  // A baseline snapshot is collected before the top level runs, so the top level still needs the
+  // entropy patches that this removes.
+  if (snapshotType === 'dedicated') {
+    entropyAfterSnapshot(Module);
+  }
   if (IS_EW_VALIDATING) {
     ArtifactBundler.storeMemorySnapshot({
       snapshot,

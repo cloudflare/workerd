@@ -1135,6 +1135,16 @@ kj_test(
     ],
 )
 
+kj_test(
+    src = "jsrpc-session-order-test.c++",
+    # The test turns JSRPC_SESSION_DIRECT_CAPABILITY on and off itself.
+    generate_all_autogates_variant = False,
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
+    ],
+)
+
 wd_test(
     src = "streams/streams-test.wd-test",
     args = ["--experimental"],

@@ -1656,7 +1656,9 @@ struct Extension {
 
 # ========================================================================================
 # Fallback Service Request
-#  Used only to define the JSON structure of a request to the fallback service.
+#  Used only to define the JSON structure of a request to the fallback service. The client in
+#  fallback-client/ writes this JSON itself (`encode_v2` in protocol.rs), and its tests fail if
+#  this struct gains a field it does not write.
 
 struct FallbackServiceRequest {
   type @0 :Text;

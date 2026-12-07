@@ -141,7 +141,7 @@ pub trait KjFuture: Future + Sized + sealed::Sealed {
     type Holds;
 
     /// Makes the future `Send`, so that a `Send` future can hold it while its event loop drives
-    /// both, as `IoContext::await_io` does. `'a` is how long the arguments the C++ function
+    /// both, as `IoContextRef::await_io` does. `'a` is how long the arguments the C++ function
     /// borrowed stay borrowed. What the promise holds moves between OS threads with it, so it must
     /// be `Send`.
     fn into_send<'a>(self) -> SendKjFuture<'a, KjFutureValue<Self>>

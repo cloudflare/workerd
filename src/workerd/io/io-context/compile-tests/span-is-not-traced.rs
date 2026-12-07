@@ -4,7 +4,7 @@
 
 // A trace span belongs to its request's event loop, and the garbage collector may drop a resource
 // off it, which would lose the span, so a span is not `Traced`: a resource holds one only through
-// `IoContext::add_span()`.
+// `IoContextRef::add_span()`.
 use io_context::SpanBuilder;
 use jsg_macros::jsg_resource;
 

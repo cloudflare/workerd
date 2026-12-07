@@ -668,7 +668,7 @@ class SocketsModule final: public jsg::Object {
     JSG_METHOD(getWriteFailureCode);
     JSG_METHOD(getInboundListeners);
 
-    if (flags.getWorkerdExperimental()) {
+    if (flags.getInternalNewHttpClient() || flags.getWorkerdExperimental()) {
       JSG_METHOD(internalNewHttpClient);
     }
   }

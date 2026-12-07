@@ -11,6 +11,11 @@ cc_library(
     linkopts = select({
         "@platforms//os:windows": [
             "ntdll.lib",
+            # Since Rust 1.100, std imports WaitOnAddress and WakeByAddress* through
+            # synchronization.lib rather than with raw-dylib. rustc would add it when linking, but
+            # rules_rust's cc_common links pass only the toolchain's stdlib_linkflags, which for
+            # MSVC omit it.
+            "synchronization.lib",
             # System certificate store APIs behind rustls-platform-verifier.
             "crypt32.lib",
         ],

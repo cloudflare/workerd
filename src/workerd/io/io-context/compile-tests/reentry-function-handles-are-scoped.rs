@@ -6,10 +6,10 @@
 // has returned, and the future it returns is polled with none: neither can keep a handle, of the
 // caller's lock or of its own. A `Local` is not `Send`, and the function and its future are, so
 // neither can hold one.
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::v8;
 
-pub fn captured<'s>(lock: &mut jsg::Lock<'s>, context: &IoContext<'s>) {
+pub fn captured<'s>(lock: &mut jsg::Lock<'s>, context: &IoContextRef<'s>) {
     let object: v8::Local<'s, v8::Value> = lock.new_object().into();
     let _ = context.make_reentry_callback_weak(move |_lock, _context| {
         //~^ ERROR cannot be sent between threads safely
@@ -18,7 +18,7 @@ pub fn captured<'s>(lock: &mut jsg::Lock<'s>, context: &IoContext<'s>) {
     });
 }
 
-pub fn returned(context: &IoContext<'_>) {
+pub fn returned(context: &IoContextRef<'_>) {
     let _ = context.make_reentry_callback_weak(|lock, _context| {
         //~^ ERROR future cannot be sent between threads safely
         let object: v8::Local<'_, v8::Value> = lock.new_object().into();

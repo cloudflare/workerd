@@ -143,12 +143,10 @@ impl Config {
         };
         let (static_redirects, dynamic_redirects) = options
             .redirects
-            .map(|text| parse::redirects(&text, html_handling, warn))
-            .unwrap_or_default();
+            .map_or_default(|text| parse::redirects(&text, html_handling, warn));
         let header_rules = options
             .headers
-            .map(|text| parse::headers(&text, warn))
-            .unwrap_or_default();
+            .map_or_default(|text| parse::headers(&text, warn));
         let has_static_routing = rules.is_some();
         let (user, asset) = rules.unwrap_or_default();
         Ok(Self {

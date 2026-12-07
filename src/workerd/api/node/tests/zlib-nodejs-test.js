@@ -531,7 +531,11 @@ export const testCreateRaw = {
 // https://github.com/nodejs/node/blob/561bc87c7607208f0d3db6dcd9231efeb48cfe2f/test/parallel/test-zlib-deflate-constructors.js
 export const testDeflateConstructors = {
   test() {
+    // Work with and without `new` keyword
+    assert(zlib.Deflate() instanceof zlib.Deflate);
     assert(new zlib.Deflate() instanceof zlib.Deflate);
+
+    assert(zlib.DeflateRaw() instanceof zlib.DeflateRaw);
     assert(new zlib.DeflateRaw() instanceof zlib.DeflateRaw);
 
     // Throws if `options.chunkSize` is invalid
@@ -1133,11 +1137,12 @@ export const zlibInvalidInput = {
 
     // zlib.Unzip classes need to get valid data, or else they'll throw.
     const unzips = [
-      new zlib.Unzip(),
-      new zlib.Gunzip(),
-      new zlib.Inflate(),
-      new zlib.InflateRaw(),
-      new zlib.BrotliDecompress(),
+      zlib.Unzip(),
+      zlib.Gunzip(),
+      zlib.Inflate(),
+      zlib.InflateRaw(),
+      zlib.BrotliDecompress(),
+      new zlib.ZstdDecompress(),
     ];
 
     for (const input of nonStringInputs) {
@@ -1160,6 +1165,91 @@ export const zlibInvalidInput = {
       uz.write('this is not valid compressed data.');
       await promise;
     }
+  },
+};
+
+// Tests are taken from:
+// https://github.com/nodejs/node/blob/v26.12.1/test/parallel/test-zlib-deflate-raw-inherits.js
+export const zlibDeflateRawInherits = {
+  async test() {
+    // Validates that zlib.DeflateRaw can be inherited
+    // with Object.setPrototypeOf
+    function NotInitialized(options) {
+      zlib.DeflateRaw.call(this, options);
+      this.prop = true;
+    }
+    Object.setPrototypeOf(NotInitialized.prototype, zlib.DeflateRaw.prototype);
+    Object.setPrototypeOf(NotInitialized, zlib.DeflateRaw);
+
+    const dest = new NotInitialized();
+    assert(dest instanceof zlib.DeflateRaw);
+    assert.strictEqual(dest.prop, true);
+
+    const read = new Readable({
+      read() {
+        this.push(Buffer.from('a test string'));
+        this.push(null);
+      },
+    });
+
+    const chunks = [];
+    const { promise, resolve, reject } = Promise.withResolvers();
+    dest.on('data', (chunk) => chunks.push(chunk));
+    dest.on('end', resolve);
+    dest.on('error', reject);
+    read.pipe(dest);
+    await promise;
+
+    assert.strictEqual(
+      zlib.inflateRawSync(Buffer.concat(chunks)).toString(),
+      'a test string'
+    );
+  },
+};
+
+export const zlibClassesWithoutNew = {
+  async test() {
+    const classes = [
+      zlib.Gzip,
+      zlib.Gunzip,
+      zlib.Deflate,
+      zlib.DeflateRaw,
+      zlib.Inflate,
+      zlib.InflateRaw,
+      zlib.Unzip,
+      zlib.BrotliCompress,
+      zlib.BrotliDecompress,
+    ];
+
+    for (const Class of classes) {
+      const stream = Class();
+      assert(stream instanceof Class, Class.name);
+      assert.strictEqual(stream.constructor, Class);
+      stream.close();
+    }
+
+    // As in Node.js, the zstd classes still need `new`.
+    assert.throws(() => zlib.ZstdCompress(), TypeError);
+    assert.throws(() => zlib.ZstdDecompress(), TypeError);
+
+    // A class that extends one still gets its own prototype.
+    class MyGzip extends zlib.Gzip {
+      method() {
+        return this;
+      }
+    }
+    const myGzip = new MyGzip();
+    assert(myGzip instanceof MyGzip);
+    assert(myGzip instanceof zlib.Gzip);
+    assert.strictEqual(myGzip.method(), myGzip);
+    const compressed = await new Promise((resolve, reject) => {
+      const chunks = [];
+      myGzip.on('data', (chunk) => chunks.push(chunk));
+      myGzip.on('end', () => resolve(Buffer.concat(chunks)));
+      myGzip.on('error', reject);
+      myGzip.end('hello');
+    });
+    assert.strictEqual(zlib.gunzipSync(compressed).toString(), 'hello');
   },
 };
 

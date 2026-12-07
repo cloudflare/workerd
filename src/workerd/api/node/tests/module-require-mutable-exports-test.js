@@ -96,6 +96,22 @@ export const testBufferMutable = {
   },
 };
 
+export const testBufferInspectMaxBytes = {
+  test() {
+    const buffer = require('node:buffer');
+    const util = require('node:util');
+    try {
+      buffer.INSPECT_MAX_BYTES = 1;
+      strictEqual(
+        util.inspect(buffer.Buffer.from('12')),
+        '<Buffer 31 ... 1 more byte>'
+      );
+    } finally {
+      buffer.INSPECT_MAX_BYTES = 50;
+    }
+  },
+};
+
 export const testUtilMutable = {
   test() {
     const util = require('node:util');

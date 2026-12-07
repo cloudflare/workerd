@@ -364,10 +364,12 @@ fn a_lease_thread_that_ends_unasked_fences() {
     assert!(fence.try_recv().is_err());
 }
 
-/// A panic outside the thread's tasks fences as its body unwinds.
+/// A panic outside the thread's tasks fences as its body unwinds. The
+/// lease is long because the fence comes only after the panic hook prints
+/// its backtrace, which a sanitizer's debug build symbolizes slowly.
 #[test]
 fn a_lease_thread_that_panics_fences() {
-    let timing = timing(1000);
+    let timing = timing(10_000);
     let (thread, _, fence) = start(timing);
     block_on(thread.take_lease()).unwrap();
     thread.maintain();

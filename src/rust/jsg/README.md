@@ -277,17 +277,21 @@ in `workerd/jsg/dom-exception.h`, through which Rust creates and reads DOMExcept
 depending on how DOMException is implemented; and `toDetailString` in `workerd/jsg/jsg.h`, through
 which Rust describes a value as `kj::str()` of a handle does. These hooks take and return only V8 and KJ types.
 
-The one exception is `src/rust/jsg-cpp`, the interop between Rust JSG and C++ JSG resources,
-which exists because C++ APIs and Rust APIs have to take, return and hold each other's resources
-until C++ JSG is gone. Its shims (`jsg-cpp.h` and `ffi.c++`) form the interop tier of the
-allowlist, and may use `jsg::Lock`, `jsg::Ref`/`jsg::Optional`/`jsg::Object`, `jsg::V8Ref`,
-`JsExceptionThrown` and `jsg::throwInternalError`: what holding, wrapping and unwrapping a C++
-resource through the isolate's `TypeHandler`s and turning a C++ exception into a pending
-JavaScript one take. Even there, `JSG_TRY`/`tryCatch`, `createTunneledException`,
-`makeInternalError`, `jsg::check`, `liftKj`, `JSG_REQUIRE`, the other `jsg::throw*` functions
+The one exception is `src/rust/jsg-cpp`, the interop between Rust JSG and C++ JSG, which exists
+because C++ APIs and Rust APIs have to take, return and hold each other's resources until C++ JSG
+is gone, and because the module registries resolve modules only for a `jsg::Lock`. Its shims
+(`jsg-cpp.h` and `ffi.c++`) form the interop tier of the allowlist, and may use `jsg::Lock`,
+`jsg::Ref`/`jsg::Optional`/`jsg::Object`, `jsg::V8Ref`, `JsExceptionThrown` and
+`jsg::throwInternalError`: what holding, wrapping and unwrapping a C++ resource through the
+isolate's `TypeHandler`s, resolving a built-in module with `jsg::Lock::resolveInternalModule()`
+(`jsg_cpp::resolve_internal_module`) and turning a C++ exception into a pending JavaScript one
+take. Even there, `JSG_TRY`/`tryCatch`, `createTunneledException`, `makeInternalError`,
+`jsg::check`, `liftKj`, `JSG_REQUIRE`, the other `jsg::throw*` functions
 (`throwTunneledException` included), JavaScript value handles (`jsg::Data`, `jsg::Value`,
-`JsValue`, `JsRef`, ...) and `jsg::Promise`/`jsg::Function`/`jsg::Sequence` are not allowed. The
-containment is:
+`JsValue`, `JsRef`, `JsObject`, ...) and `jsg::Promise`/`jsg::Function`/`jsg::Sequence` are not
+allowed, except for one `jsg::JsObject` in `ffi.c++` that the allowlist counts: the module
+namespace that `resolveInternalModule()` returns, which the shim turns into a V8 handle before
+returning it. The containment is:
 
 - Only files with an `interop` line in the allowlist are in the tier, and the test rejects an
   `interop` line for a file outside `src/rust/jsg-cpp`.
@@ -1286,6 +1290,38 @@ traps) can throw, as can a cycle or a `BigInt`. Both return a pending error then
 `&str` to JavaScript does. A value that JSON can't represent, which
 `JSON.stringify()` returns `undefined` for (such as `undefined`, a function or a symbol), gives
 the string `"undefined"`, as in C++ JSG.
+
+## Compiling JavaScript and WebAssembly
+
+`v8::Script::compile(lock, source, resource_name)` compiles a classic script bound to the current
+context, as C++ JSG's `NonModuleScript::compile()` does, and `run` runs it and returns its
+completion value. `v8::Function::compile(lock, source, resource_name, params)` compiles `source`
+as the body of a function with parameters named `params` (`v8::ScriptCompiler::CompileFunction()`);
+`set_name` sets its `name`. `v8::WasmModuleObject::compile(lock, bytes, options)` compiles a
+WebAssembly binary into a `WebAssembly.Module`. Its `WasmCompileOptions` are V8's
+`CompileOptions`: the builtins the module imports at compile time (`WasmBuiltins::JS_STRING`), the
+module that imported string constants come from, and a source URL for stack traces. C++ JSG's
+`compileWasmModule()` sets them from the `wasm_esm_integration_builtins` and
+`wasm_source_url_support` compatibility flags, so a caller that loads a Worker's modules must set
+them as it does; `WasmCompileOptions::default()` sets none, as C++ `UnsafeEval::newWasmModule()`
+does. None of them uses a code cache.
+
+```rust
+let source = v8::String::new_from_utf8(lock, b"1 + 1").unwrap();
+let name = v8::String::new_from_utf8(lock, b"two.js").unwrap();
+let result = v8::Script::compile(lock, source, name)?.run(lock)?;
+```
+
+Code that does not compile leaves a `SyntaxError` (a `CompileError` for WebAssembly) pending, and
+what a script throws stays pending; both return a pending error (see
+[Errors from JavaScript](#errors-from-javascript)). While an exception or a termination is
+already pending, they compile and run nothing and return a pending error.
+
+These compile whatever the isolate's eval setting: unlike `eval()`, `new Function()` and
+`WebAssembly.compile()` called from JavaScript, they don't check it. `Lock::is_eval_allowed()`
+and `Lock::set_allow_eval()` read and change that setting, as C++ `jsg::Lock::isEvalAllowed()`
+and `setAllowEval()` do. `Value::is_async_function()` tells an async function apart, and
+`Lock::is_starting_from_snapshot()` is true in an isolate started from a startup snapshot.
 
 ## Type Conversions
 

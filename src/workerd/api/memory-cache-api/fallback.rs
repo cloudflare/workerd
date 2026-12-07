@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use io_context::IoOwned;
 use io_context::IoOwnedSpan;
 use io_context::SpanBuilder;
@@ -22,7 +22,7 @@ use crate::now_ms;
 use crate::trace;
 use crate::trace::ReadSpans;
 
-/// What a read needs to finish once the cache lets it. `IoContext::await_io_and_run()` holds it
+/// What a read needs to finish once the cache lets it. `IoContextRef::await_io_and_run()` holds it
 /// outside the garbage collector's view, so its handles are strong.
 pub struct PendingRead {
     resolver: v8::Global<v8::PromiseResolver>,
@@ -191,7 +191,7 @@ impl Fill {
         let key = String::from_utf8_lossy(key).into_owned();
         let mut fallback_span = read_span.new_child(c"memory_cache_fallback");
         fallback_span.set_tag(c"key", &key);
-        let context = IoContext::current(lock)?;
+        let context = IoContextRef::current(lock)?;
         // The parent first, so that the request, which destroys what it owns newest first,
         // ends the child first.
         let read_span = context.add_span(read_span)?;
@@ -250,7 +250,7 @@ impl Fill {
         let Some(Permit(permit)) = self.permit.take(lock)? else {
             return Ok(());
         };
-        let result = IoContext::current(lock).and_then(|context| {
+        let result = IoContextRef::current(lock).and_then(|context| {
             let now = now_ms(&context)?;
             let trace = permit
                 .succeed(bytes, expiration, now)

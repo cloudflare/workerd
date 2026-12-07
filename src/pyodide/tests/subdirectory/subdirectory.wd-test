@@ -1,4 +1,5 @@
 using Workerd = import "/workerd/workerd.capnp";
+%PYTHON_COMPAT_DATES_IMPORT;
 
 # Opts out of python_dedicated_snapshot_keep_import_caches, which later compatibility dates imply,
 # so that the test covers invalidating the import caches a dedicated snapshot restores.
@@ -10,6 +11,7 @@ const unitTests :Workerd.Config = (
   services = [
     ( name = "main",
       worker = (
+        %COMPAT_DATE,
         modules = [
           (name = "a.py", pythonModule = embed "./a.py"),
           (name = "subdir/__init__.py", pythonModule = embed "./subdir/__init__.py"),

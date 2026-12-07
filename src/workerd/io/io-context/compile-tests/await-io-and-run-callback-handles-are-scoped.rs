@@ -6,14 +6,14 @@
 // callback.
 use std::cell::RefCell;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::v8;
 
 thread_local! {
     static STASH: RefCell<Option<v8::Local<'static, v8::Object>>> = const { RefCell::new(None) };
 }
 
-pub fn t(context: &IoContext<'_>) {
+pub fn t(context: &IoContextRef<'_>) {
     let _ = context.await_io_and_run(async {}, |lock, ()| {
         STASH.with(|stash| *stash.borrow_mut() = Some(lock.new_object())); //~ ERROR E0521
         Ok(())

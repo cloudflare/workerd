@@ -7,12 +7,12 @@
 use std::rc::Rc;
 
 use io_context::AwaitJsWithContext;
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::v8;
 
 pub fn output<'s>(
     lock: &mut jsg::Lock<'s>,
-    context: &IoContext<'s>,
+    context: &IoContextRef<'s>,
     promise: v8::Local<'s, v8::Promise>,
 ) -> jsg::Result<AwaitJsWithContext<Rc<u32>>> {
     context.await_js_with_context(lock, promise, |_lock, _context, _value| Ok(Rc::new(1_u32)))

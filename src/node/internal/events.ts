@@ -73,7 +73,7 @@ export type EventCallback = ((...args: any[]) => unknown) & {
 // @ts-expect-error TS2417 Unrelated error.
 export declare class EventEmitter extends _EventEmitter {
   constructor(opts?: EventEmitterOptions);
-  listenerCount(eventName: EventName): number;
+  listenerCount(eventName: EventName, listener?: EventCallback): number;
   emit(eventName: EventName, ...args: any[]): boolean;
   on(eventName: EventName, listener: EventCallback): this;
   once(eventName: EventName, listener: EventCallback): this;
@@ -178,7 +178,7 @@ export default EventEmitter;
 EventEmitter.on = on;
 EventEmitter.once = once;
 EventEmitter.getEventListeners = getEventListeners;
-EventEmitter.getMaxListeners = _getMaxListeners;
+EventEmitter.getMaxListeners = getMaxListeners;
 EventEmitter.setMaxListeners = setMaxListeners;
 EventEmitter.listenerCount = listenerCount;
 EventEmitter.EventEmitter = EventEmitter;
@@ -190,7 +190,6 @@ EventEmitter.EventEmitterAsyncResource = EventEmitterAsyncResource;
 export const captureRejectionSymbol = EventEmitter.captureRejectionSymbol;
 export const captureRejections = false;
 export const errorMonitor = EventEmitter.errorMonitor;
-export const getMaxListeners = _getMaxListeners;
 export const usingDomains = EventEmitter.usingDomains;
 export let defaultMaxListeners = 10;
 
@@ -364,6 +363,18 @@ function _getMaxListeners(that: any) {
     return (EventEmitter as any).defaultMaxListeners;
   }
   return that._maxListeners;
+}
+
+// setMaxListeners() keeps an EventTarget's limit in a symbol property, since
+// EventTarget has no _maxListeners. An EventTarget without one has the default.
+export function getMaxListeners(emitterOrTarget: any): number {
+  if (emitterOrTarget instanceof EventTarget) {
+    return (
+      (emitterOrTarget as any)[kMaxEventTargetListeners] ??
+      (EventEmitter as any).defaultMaxListeners
+    );
+  }
+  return _getMaxListeners(emitterOrTarget);
 }
 
 EventEmitter.prototype.getMaxListeners = function getMaxListeners(
@@ -739,7 +750,8 @@ EventEmitter.prototype.rawListeners = function rawListeners(
 
 const _listenerCount = function listenerCount(
   this: any,
-  type: string | symbol
+  type: string | symbol,
+  listener?: unknown
 ) {
   const events = this._events;
 
@@ -747,8 +759,25 @@ const _listenerCount = function listenerCount(
     const evlistener = events[type];
 
     if (typeof evlistener === 'function') {
+      if (listener != null) {
+        return listener === evlistener || listener === evlistener.listener
+          ? 1
+          : 0;
+      }
       return 1;
     } else if (evlistener !== undefined) {
+      if (listener != null) {
+        let matching = 0;
+        for (let i = 0, l = evlistener.length; i < l; i++) {
+          if (
+            evlistener[i] === listener ||
+            evlistener[i].listener === listener
+          ) {
+            matching++;
+          }
+        }
+        return matching;
+      }
       return evlistener.length;
     }
   }
