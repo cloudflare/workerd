@@ -1,9 +1,9 @@
 --- a/src/header/value.rs
 +++ b/src/header/value.rs
-@@ -561,7 +561,13 @@
- 
+@@ -549,7 +549,13 @@
+ // `HeaderValue::to_str`.
  #[inline]
- fn is_valid(b: u8) -> bool {
+ fn is_valid_ascii_or_opaque_byte(b: u8) -> bool {
 -    b >= 32 && b != 127 || b == b'\t'
 +    // workerd: relaxed to match KJ's HttpHeaders::isValidHeaderValue(), which (following the
 +    // browsers' lead -- see https://github.com/httpwg/http11bis/issues/19) forbids only NUL,
