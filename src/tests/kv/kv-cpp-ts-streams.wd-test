@@ -1,0 +1,26 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Kv = import "kv-modules.capnp";
+
+# Runs the KV suite against the C++ KvNamespace (src/workerd/api/kv.c++) on
+# the TypeScript streams implementation (the TS_WEB_STREAMS autogate), with
+# byte-for-byte the same modules and services as kv-cpp.wd-test.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "kv-cpp-ts-streams",
+      worker = (
+        modules = Kv.modules,
+        compatibilityFlags = Kv.flags,
+        bindings = [
+          (name = "KV", kvNamespace = "kv-mock"),
+          (name = "MOCK", service = "kv-mock"),
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "USING_TS_STREAMS", json = "true"),
+        ],
+      )
+    ),
+    (name = "kv-mock", worker = Kv.mockWorker),
+    (name = "kv-no-experimental", worker = Kv.noExperimentalWorker),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);
