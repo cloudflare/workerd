@@ -1,0 +1,64 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# The tests in abortsignal-rpc-test.js send AbortSignals over JS RPC to the services below, which
+# run abortsignal-rpc-test-callee.js in isolates of their own. The "results" streaming tail
+# worker reports the outcome of every session "callee" serves, which shows whether a signal kept
+# its session open.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "abortsignal-rpc-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "abortsignal-rpc-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "experimental", "enable_abortsignal_rpc",
+                              "rpc_dispose_cancels_call"],
+        bindings = [
+          (name = "CALLEE", service = (name = "callee", entrypoint = "Callee")),
+          (name = "EPHEMERAL", service = (name = "callee", entrypoint = "EphemeralCaller")),
+          (name = "ACTOR",
+           durableObjectNamespace = (className = "CalleeActor", serviceName = "callee")),
+          (name = "UNFLAGGED", service = (name = "unflagged", entrypoint = "UnflaggedSender")),
+          (name = "RESULTS", service = (name = "results", entrypoint = "Results")),
+        ],
+      )
+    ),
+    ( name = "callee",
+      worker = (
+        modules = .calleeModules,
+        compatibilityFlags = ["nodejs_compat", "experimental", "enable_abortsignal_rpc"],
+        bindings = [
+          (name = "SELF", service = (name = "callee", entrypoint = "Callee")),
+          (name = "STALLER", service = "callee"),
+          (name = "ACTOR", durableObjectNamespace = "CalleeActor"),
+        ],
+        durableObjectNamespaces = [(className = "CalleeActor", uniqueKey = "abortsignal-rpc-actor")],
+        durableObjectStorage = (inMemory = void),
+        streamingTails = ["results"],
+      )
+    ),
+    # Sends a signal without `enable_abortsignal_rpc`. The flag has no enable date, so the
+    # all-compat-flags variant leaves it off too.
+    ( name = "unflagged",
+      worker = (
+        modules = .calleeModules,
+        compatibilityFlags = ["nodejs_compat", "experimental"],
+        bindings = [
+          (name = "CALLEE", service = (name = "callee", entrypoint = "Callee")),
+        ],
+      )
+    ),
+    ( name = "results",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "abortsignal-rpc-test-tail.js")
+        ],
+        compatibilityFlags = ["nodejs_compat"],
+      )
+    ),
+  ],
+);
+
+const calleeModules :List(Workerd.Worker.Module) = [
+  (name = "worker", esModule = embed "abortsignal-rpc-test-callee.js")
+];

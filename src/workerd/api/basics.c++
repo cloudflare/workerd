@@ -689,6 +689,30 @@ class SharedAbortPayload final: public kj::AtomicRefcounted {
 
 using SerializedAbortReason = SharedAbortPayload<SerializedBytes>;
 
+// Serializes an abort reason for a signal's RPC clones.
+//
+// Per the DOM spec, signaling abort must never throw. If the reason cannot be structured-cloned
+// (e.g. a function, Symbol, RpcTarget, or an object whose getter throws), the remote clones
+// receive a fresh DataCloneError instead. We construct a new error rather than re-serializing
+// whatever `serialize()` threw, since a user getter can throw an unserializable value too. We
+// also pass an explicit stack string so serializing the fallback does not trigger lazy stack
+// formatting, which would run any Error.prepareStackTrace hook installed by the worker.
+SerializedBytes serializeAbortReason(jsg::Lock& js, kj::Maybe<jsg::JsValue> reason) {
+  auto serialize = [&js](kj::Maybe<jsg::JsValue> value) {
+    jsg::Serializer ser(js);
+    KJ_IF_SOME(v, value) {
+      ser.write(js, v);
+    }
+    auto released = ser.release();
+    return SerializedBytes{.data = kj::mv(released.data), .capacity = released.dataCapacity};
+  };
+  return js.tryCatch([&]() { return serialize(reason); }, [&](jsg::Value) {
+    auto message = "The abort reason could not be serialized."_kj;
+    return serialize(jsg::JsValue(js.domException(
+        kj::str("DataCloneError"), kj::str(message), kj::str("DataCloneError: ", message))));
+  });
+}
+
 kj::Promise<void> abortRpcClientTask(
     IoContext& ioContext, AbortTriggerRpcClient& client, kj::Arc<SerializedAbortReason> reason) {
   KJ_IF_SOME(outputLocks, ioContext.waitForOutputLocksIfNecessary()) {
@@ -1231,13 +1255,9 @@ void AbortSignal::runAbortSteps(jsg::Lock& js) {
     auto regs = kj::mv(rpcRegistrations);
 
     // Serialize the reason once, for all the clones to share.
-    jsg::Serializer ser(js);
-    KJ_IF_SOME(r, reason) {
-      ser.write(js, r.getHandle(js));
-    }
-    auto released = ser.release();
-    auto serialized = kj::arc<SerializedAbortReason>(
-        js, SerializedBytes{.data = kj::mv(released.data), .capacity = released.dataCapacity});
+    auto serialized = kj::arc<SerializedAbortReason>(js,
+        serializeAbortReason(
+            js, reason.map([&](auto& r) -> jsg::JsValue { return r.getHandle(js); })));
 
     for (auto& reg: regs) {
       if (reg->executor.isCurrent()) {
@@ -1283,14 +1303,16 @@ void AbortSignal::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
       externalHandler != nullptr, DOMDataCloneError, "AbortSignal can only be serialized for RPC.");
   externalHandler->markReplayIneligible();
 
-  serializer.writeRawUint32(static_cast<uint>(getAborted(js)));
+  // Read the state once, so the payload's flag and whether it carries an external always agree.
+  bool aborted = getAborted(js);
+  serializer.writeRawUint32(static_cast<uint>(aborted));
   serializer.writeRawUint32(static_cast<uint>(flag));
   // getReason() falls back to a pending (RPC-received but not yet triggered) reason, so a
   // deserialized signal re-serialized before its receiving request processed the abort still
   // carries the reason along; it returns undefined when there is none.
   serializer.write(js, getReason(js));
 
-  if (getAborted(js) || getNeverAborts()) {
+  if (aborted || getNeverAborts()) {
     // This AbortSignal cannot be triggered in the future. No stream is needed.
     return;
   }
@@ -1316,6 +1338,11 @@ void AbortSignal::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
   // If this->triggerAbort(...) is called, each clone will be informed.
   rpcRegistrations.add(kj::arc<RpcRegistration>(ioContext.getCrossContextExecutor(),
       ioContext.createObject<AbortTriggerRpcClient>(kj::mv(triggerCap))));
+
+  // If this signal was itself received over RPC, it only starts listening for remote aborts once
+  // someone observes it. Forwarding or returning it creates a new clone that depends on this
+  // signal to propagate the abort, so start the subscription now just as adding a listener does.
+  subscribeToRpcAbort(js);
 }
 
 jsg::Ref<AbortSignal> AbortSignal::deserialize(

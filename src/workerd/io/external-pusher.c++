@@ -5,6 +5,8 @@
 #include <workerd/io/external-pusher.h>
 #include <workerd/jsg/jsg.h>
 
+#include <capnp/message.h>
+
 namespace workerd {
 
 // =======================================================================================
@@ -259,6 +261,158 @@ kj::Promise<void> ExternalPusherImpl::unwrapAbortSignalImpl(
   }
 
   co_await paf.promise;
+}
+
+namespace {
+
+using PushAbortSignalResults = rpc::JsValue::ExternalPusher::PushAbortSignalResults;
+
+// The target of a pushAbortSignal() call that a membrane redirected. It sends the call on to
+// `target`, on the far side of the membrane, and passes its results back the way
+// redirectPushAbortSignal() describes. Cap'n Proto doesn't wrap the results of a redirected call,
+// so this wraps `signal` itself and leaves `trigger` as it is.
+//
+// It is a ClientHook rather than a Server so that the call goes on synchronously, as an ordinary
+// call through the membrane would. A Server would start the call a turn later, behind the JS RPC
+// call() whose arguments carry the signal. It couldn't tell send() from sendForPipeline() either,
+// so it would wait for the results, adding a Return and a Release on every membrane, and would
+// hand `signal` across still unresolved.
+class PushAbortSignalRedirect final: public capnp::ClientHook, public kj::Refcounted {
+ public:
+  PushAbortSignalRedirect(capnp::Capability::Client target, DetachedMembraneWrapper signalWrapper)
+      : target(capnp::ClientHook::from(kj::mv(target))),
+        signalWrapper(kj::mv(signalWrapper)) {}
+
+  capnp::Request<capnp::AnyPointer, capnp::AnyPointer> newCall(uint64_t interfaceId,
+      uint16_t methodId,
+      kj::Maybe<capnp::MessageSize> sizeHint,
+      CallHints hints) override;
+
+  VoidPromiseAndPipeline call(uint64_t interfaceId,
+      uint16_t methodId,
+      kj::Own<capnp::CallContextHook>&& context,
+      CallHints hints) override {
+    // A call that arrived over RPC. Copy its params into a new call, as RpcClient::call() does,
+    // and let the context take the results from it.
+    auto params = context->getParams();
+    auto request = newCall(interfaceId, methodId, params.targetSize(), hints);
+    request.set(params);
+    context->releaseParams();
+    return context->directTailCall(capnp::RequestHook::from(kj::mv(request)));
+  }
+
+  kj::Maybe<capnp::ClientHook&> getResolved() override {
+    return kj::none;
+  }
+
+  kj::Maybe<kj::Promise<kj::Own<capnp::ClientHook>>> whenMoreResolved() override {
+    return kj::none;
+  }
+
+  kj::Own<capnp::ClientHook> addRef() override {
+    return kj::addRef(*this);
+  }
+
+  kj::Maybe<int> getFd() override {
+    return kj::none;
+  }
+
+ private:
+  class RedirectedRequest;
+
+  kj::Own<capnp::ClientHook> target;
+  DetachedMembraneWrapper signalWrapper;
+
+  // The results the caller sees, as a pipeline.
+  capnp::AnyPointer::Pipeline toPipeline(
+      rpc::JsValue::ExternalPusher::AbortSignal::Client signal, rpc::AbortTrigger::Client trigger) {
+    capnp::PipelineBuilder<PushAbortSignalResults> pipeline;
+    pipeline.setSignal(kj::mv(signal));
+    pipeline.setTrigger(kj::mv(trigger));
+    return capnp::AnyPointer::Pipeline(capnp::PipelineHook::from(pipeline.build()));
+  }
+};
+
+// A pushAbortSignal() call sent through a PushAbortSignalRedirect. It sends the call to the
+// target the same way the caller sent it, with send() or sendForPipeline().
+class PushAbortSignalRedirect::RedirectedRequest final: public capnp::RequestHook {
+ public:
+  RedirectedRequest(capnp::Request<capnp::AnyPointer, capnp::AnyPointer> request,
+      kj::Own<PushAbortSignalRedirect> redirect)
+      : request(kj::mv(request)),
+        redirect(kj::mv(redirect)) {}
+
+  capnp::RemotePromise<capnp::AnyPointer> send() override {
+    auto sent = request.send();
+    PushAbortSignalResults::Pipeline results(
+        kj::mv(static_cast<capnp::AnyPointer::Pipeline&>(sent)));
+    kj::Promise<capnp::Response<capnp::AnyPointer>> response = kj::mv(sent);
+
+    // The response carries the same wrapped signal as the pipeline, so a caller that pipelines on
+    // the call and one that waits for it hold the same capability.
+    auto signal = redirect->signalWrapper.wrap(results.getSignal());
+    auto pipeline = redirect->toPipeline(signal, results.getTrigger());
+    auto wrapped = response.then(
+        [signal = kj::mv(signal)](capnp::Response<capnp::AnyPointer>&& inner) mutable {
+      auto owner = kj::heap<Results>();
+      auto root = owner->message.getRoot<capnp::AnyPointer>();
+      auto builder = root.initAs<PushAbortSignalResults>();
+      builder.setSignal(kj::mv(signal));
+      builder.setTrigger(inner.getAs<PushAbortSignalResults>().getTrigger());
+      return capnp::Response<capnp::AnyPointer>(root.asReader(), kj::mv(owner));
+    });
+    return capnp::RemotePromise<capnp::AnyPointer>(kj::mv(wrapped), kj::mv(pipeline));
+  }
+
+  kj::Promise<void> sendStreaming() override {
+    KJ_FAIL_REQUIRE("ExternalPusher.pushAbortSignal() is not a streaming method");
+  }
+
+  capnp::AnyPointer::Pipeline sendForPipeline() override {
+    PushAbortSignalResults::Pipeline results(request.sendForPipeline());
+    return redirect->toPipeline(
+        redirect->signalWrapper.wrap(results.getSignal()), results.getTrigger());
+  }
+
+ private:
+  // Owns the message that holds the results of a call sent with send().
+  struct Results final: public capnp::ResponseHook {
+    // The results, a struct with two capability pointers, fit in a small first segment.
+    capnp::MallocMessageBuilder message{8};
+  };
+
+  capnp::Request<capnp::AnyPointer, capnp::AnyPointer> request;
+  kj::Own<PushAbortSignalRedirect> redirect;
+};
+
+capnp::Request<capnp::AnyPointer, capnp::AnyPointer> PushAbortSignalRedirect::newCall(
+    uint64_t interfaceId,
+    uint16_t methodId,
+    kj::Maybe<capnp::MessageSize> sizeHint,
+    CallHints hints) {
+  auto inner = target->newCall(interfaceId, methodId, sizeHint, hints);
+  capnp::AnyPointer::Builder params = inner;
+  return capnp::Request<capnp::AnyPointer, capnp::AnyPointer>(
+      params, kj::heap<RedirectedRequest>(kj::mv(inner), kj::addRef(*this)));
+}
+
+}  // namespace
+
+kj::Maybe<capnp::Capability::Client> redirectPushAbortSignal(uint64_t interfaceId,
+    uint16_t methodId,
+    capnp::Capability::Client target,
+    kj::FunctionParam<DetachedMembraneWrapper()> detachResultWrapper) {
+  static const uint16_t PUSH_ABORT_SIGNAL_METHOD_ID =
+      capnp::Schema::from<rpc::JsValue::ExternalPusher>()
+          .getMethodByName("pushAbortSignal")
+          .getOrdinal();
+
+  if (interfaceId != capnp::typeId<rpc::JsValue::ExternalPusher>() ||
+      methodId != PUSH_ABORT_SIGNAL_METHOD_ID) {
+    return kj::none;
+  }
+  return capnp::Capability::Client(
+      kj::refcounted<PushAbortSignalRedirect>(kj::mv(target), detachResultWrapper()));
 }
 
 // =======================================================================================

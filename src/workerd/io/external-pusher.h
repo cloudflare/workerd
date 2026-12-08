@@ -6,6 +6,7 @@
 #pragma once
 
 #include <workerd/io/worker-interface.capnp.h>
+#include <workerd/util/completion-membrane.h>
 
 #include <capnp/compat/byte-stream.h>
 #include <kj/async-io.h>
@@ -77,6 +78,15 @@ class ExternalPusherImpl: public rpc::JsValue::ExternalPusher::Server, public kj
   class AbortSignalImpl;
   class DelayedChannelTokenImpl;
 };
+
+// CallRedirector for JS RPC session membranes. Intercepts ExternalPusher.pushAbortSignal() so
+// `trigger` crosses unwrapped (never keeping sessions open or getting revoked) and `signal` uses
+// `detachResultWrapper()` (so it still unwraps on round-trip for `abortSignalSet.getLocalServer()`
+// without holding a reference to the session membrane).
+kj::Maybe<capnp::Capability::Client> redirectPushAbortSignal(uint64_t interfaceId,
+    uint16_t methodId,
+    capnp::Capability::Client target,
+    kj::FunctionParam<DetachedMembraneWrapper()> detachResultWrapper);
 
 // Returns a capability to write into a `delayed*ChannelToken` External. Once `token` resolves, it
 // is pushed to `pusher`, and the capability resolves to the result.

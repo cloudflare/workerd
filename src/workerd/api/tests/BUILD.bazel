@@ -898,6 +898,16 @@ wd_test(
 )
 
 wd_test(
+    src = "abortsignal-rpc-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "abortsignal-rpc-test.js",
+        "abortsignal-rpc-test-callee.js",
+        "abortsignal-rpc-test-tail.js",
+    ],
+)
+
+wd_test(
     src = "deserialize-pollution-test.wd-test",
     args = ["--experimental"],
     data = ["deserialize-pollution-test.js"],

@@ -6,6 +6,7 @@
 #include <workerd/api/global-scope.h>
 #include <workerd/api/sockets.h>
 #include <workerd/api/worker-rpc.h>
+#include <workerd/io/external-pusher.h>
 #include <workerd/io/features.h>
 #include <workerd/io/stored-value.h>
 #include <workerd/io/tracer.h>
@@ -365,19 +366,11 @@ jsg::JsValue deserializeRpcReturnValue(jsg::Lock& js,
 // A membrane which attaches some object until it is destroyed.
 //
 // TODO(cleanup): This is generally useful, should it be part of capnp?
-class AttachmentMembrane final: public capnp::MembranePolicy, public kj::Refcounted {
+class AttachmentMembrane final: public RedirectingMembranePolicy, public kj::Refcounted {
  public:
-  explicit AttachmentMembrane(kj::Own<void> attachment): attachment(kj::mv(attachment)) {}
-
-  kj::Maybe<capnp::Capability::Client> inboundCall(
-      uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
-    return kj::none;
-  }
-
-  kj::Maybe<capnp::Capability::Client> outboundCall(
-      uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
-    return kj::none;
-  }
+  AttachmentMembrane(kj::Own<void> attachment, CallRedirector redirector)
+      : RedirectingMembranePolicy(redirector),
+        attachment(kj::mv(attachment)) {}
 
   kj::Own<MembranePolicy> addRef() override {
     return kj::addRef(*this);
@@ -621,7 +614,7 @@ class JsRpcCallRetryState final: public kj::Refcounted {
 
   void setPipeline(rpc::JsRpcTarget::CallResults::Pipeline value) {
     auto paf = kj::newPromiseAndFulfiller<void>();
-    auto membrane = kj::refcounted<RevokerMembrane>(kj::mv(paf.promise));
+    auto membrane = kj::refcounted<RevokerMembrane>(kj::mv(paf.promise), redirectPushAbortSignal);
     pipeline = capnp::membranePipeline(kj::mv(value), membrane->addRef());
     pipelineMembrane = kj::mv(membrane);
     pipelineRevoker = kj::mv(paf.fulfiller);
@@ -1894,8 +1887,9 @@ void JsRpcStub::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
       // to getClient() will force it to be created, invoking the restore chain, just so the stub
       // can be sent over RPC. Maybe we should actually leave it null and leave it up to the
       // receiving end to invoke the restore chain if desired?
-      auto cap = capnp::membrane(
-          getClient(), kj::refcounted<AttachmentMembrane>(ioctx.registerPendingEvent()));
+      auto cap = capnp::membrane(getClient(),
+          kj::refcounted<AttachmentMembrane>(
+              ioctx.registerPendingEvent(), redirectPushAbortSignal));
 
       // If a channel is present, send a channel token for it.
       kj::Maybe<kj::OneOf<kj::Array<byte>, kj::Promise<kj::Array<byte>>>> channelToken;
@@ -3651,8 +3645,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
   try {
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
-    setCap(capnp::membrane(
-        revocableTarget.getClient(), kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller))));
+    setCap(capnp::membrane(revocableTarget.getClient(),
+        kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller), redirectPushAbortSignal)));
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
     // and server as part of this session.
@@ -3705,7 +3699,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::sendR
 
   rpc::JsRpcTarget::Client cap = sent.getTopLevel();
 
-  cap = capnp::membrane(kj::mv(cap), kj::refcounted<RevokerMembrane>(kj::mv(revokePaf.promise)));
+  cap = capnp::membrane(kj::mv(cap),
+      kj::refcounted<RevokerMembrane>(kj::mv(revokePaf.promise), redirectPushAbortSignal));
 
   // When no more capabilities exist on the connection, we want to proactively cancel the RPC.
   // This is needed in particular for the case where the client is dropped without making any calls
@@ -3718,8 +3713,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::sendR
   // TODO(cleanup): It feels like there's something wrong with the design here. Can we make this
   //   less ugly?
   auto completionPaf = kj::newPromiseAndFulfiller<void>();
-  cap = capnp::membrane(
-      kj::mv(cap), kj::refcounted<CompletionMembrane>(kj::mv(completionPaf.fulfiller)));
+  cap = capnp::membrane(kj::mv(cap),
+      kj::refcounted<CompletionMembrane>(kj::mv(completionPaf.fulfiller), redirectPushAbortSignal));
 
   setCap(kj::mv(cap));
 
