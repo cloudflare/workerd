@@ -14,10 +14,10 @@ of getting our V8 upgrade unblocked.
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 091e894a4742a1a69c4eb3ceaff72524d6041545..dca72753057c3b2f0d907002a905c95dfcc7cd57 100644
+index 4413363a86a9149781b4478071a374b7b204abbb..d5beb03eab0ba300b316f76a9bd09d81d8864dd1 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -8210,12 +8210,7 @@ v8_source_set("v8_heap_base") {
+@@ -8233,12 +8233,7 @@ v8_source_set("v8_heap_base") {
    ]
  
    if (current_cpu == "x64") {

@@ -9,10 +9,10 @@ it. Gate it on THREAD_SANITIZER instead, which such a build still
 defines.
 
 diff --git a/src/interpreter/bytecode-decoder.cc b/src/interpreter/bytecode-decoder.cc
-index 194a14b47b8e1b4ce4a783422d38efbd0abe05f1..78a6d70cb77338b552d3d6911bd960cb03b1f464 100644
+index 6ee725b64b06ce91c22c76a71f819a52b1fe3699..2aebbe12d6b40e1b1ae7dade695e26b2b5c8ba31 100644
 --- a/src/interpreter/bytecode-decoder.cc
 +++ b/src/interpreter/bytecode-decoder.cc
-@@ -75,7 +75,7 @@ uint32_t BytecodeDecoder::DecodeUnsignedOperand(Address operand_start,
+@@ -76,7 +76,7 @@ uint32_t BytecodeDecoder::DecodeUnsignedOperand(Address operand_start,
  }
  
  // static

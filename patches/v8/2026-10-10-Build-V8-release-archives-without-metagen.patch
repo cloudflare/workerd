@@ -21,10 +21,10 @@ headers.
 Assisted-by: Codex:gpt-5.6-sol
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 41653d6c812eedaac9bd456e98fc6001945ef9a7..b25cf2d4370c1ab52a4f3bb68100eeb7f5b520fe 100644
+index 6d45e30317d346b876d41403f5709f5dd976087f..1ca37fa57ad93ec8a97fcfe3e813f6e471345f68 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -195,9 +195,13 @@ v8_flag(name = "v8_enable_experimental_tq_to_tsa")
+@@ -199,9 +199,13 @@ v8_flag(name = "v8_enable_experimental_tq_to_tsa")
  
  # Mirrors the GN arg of the same name: selects metagen's instance types and
  # object layouts. When off, the metagen action is not part of the build graph.
@@ -39,7 +39,7 @@ index 41653d6c812eedaac9bd456e98fc6001945ef9a7..b25cf2d4370c1ab52a4f3bb68100eeb7
  )
  
  # Empty selects the default for the target OS. Set to "gcc" or "cl" when
-@@ -4649,7 +4653,7 @@ filegroup(
+@@ -4718,7 +4722,7 @@ filegroup(
      name = "metagen_clang_builtin_headers",
      srcs = glob([
          "third_party/llvm-build/Release+Asserts/lib/clang/*/include/**",

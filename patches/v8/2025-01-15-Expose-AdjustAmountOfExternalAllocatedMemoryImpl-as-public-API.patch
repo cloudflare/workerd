@@ -14,10 +14,10 @@ method. This patch simply makes it public for embedder use.
 Signed-off-by: Aditya Tewari <adityaatewari@gmail.com>
 
 diff --git a/include/v8-isolate.h b/include/v8-isolate.h
-index 0d6ce26bb13f39417e229f9cdc70fa73f0648e85..7e9b4e60bdfae4c7593d120cd802b764d27ebc70 100644
+index e8f93807e90f1d2cc2deec08751d18e47f290e98..23577d36948b380ba60098642b4dfa735f1553a0 100644
 --- a/include/v8-isolate.h
 +++ b/include/v8-isolate.h
-@@ -1127,6 +1127,14 @@ class V8_EXPORT Isolate {
+@@ -1129,6 +1129,14 @@ class V8_EXPORT Isolate {
     */
    size_t GetHeapSize();
  
@@ -32,7 +32,7 @@ index 0d6ce26bb13f39417e229f9cdc70fa73f0648e85..7e9b4e60bdfae4c7593d120cd802b764
    /**
     * Returns heap profiler for this isolate. Will return NULL until the isolate
     * is initialized.
-@@ -1953,7 +1961,6 @@ class V8_EXPORT Isolate {
+@@ -1958,7 +1966,6 @@ class V8_EXPORT Isolate {
  
    internal::ValueHelper::InternalRepresentationType GetDataFromSnapshotOnce(
        size_t index);

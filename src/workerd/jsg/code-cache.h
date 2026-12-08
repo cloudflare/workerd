@@ -6,10 +6,11 @@
 
 // V8 code caches for JavaScript, kept in a store that the embedder provides.
 //
-// V8 validates a code cache only against its own version, its flags, its read-only snapshot and
-// the source length; it does not check the source content (see the warning on
-// v8::ScriptCompiler::CachedData). That a cache belongs to the source it is used for therefore
-// rests entirely on the store's key, a SHA-256 of the exact source text (CodeCacheKey). The store
+// V8 validates a code cache against its own version, its flags, its read-only snapshot and a
+// hash of the source. From V8 16.0.51 that is a SHA-256 of the source content by default
+// (`--code-cache-source-hash-sha256`); before, and with the flag off, it covers only the source
+// length. That a cache belongs to the source it is used for therefore doesn't rely on V8: it
+// rests on the store's key, a SHA-256 of the exact source text (CodeCacheKey). The store
 // only holds caches that V8 produced in the same process, and its entries never leave the process.
 // See CodeCacheStore.
 

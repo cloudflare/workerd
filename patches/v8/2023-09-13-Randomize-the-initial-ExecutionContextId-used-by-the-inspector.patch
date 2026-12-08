@@ -10,7 +10,7 @@ live workers (https://chat.google.com/room/AAAAnS2bXT4/GX5-pa8O0ts).
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/src/inspector/v8-inspector-impl.cc b/src/inspector/v8-inspector-impl.cc
-index b299d9617a6b42f9d8feeb61f91ca1ecfb92bb8a..fcc54d0cc83985854066e4bfd051181bdd974e2c 100644
+index d3b4bd55cfbf63e44a901484c58d27d9cbf8785d..70997c1db5ade109f0a63471e0f9d211d082095b 100644
 --- a/src/inspector/v8-inspector-impl.cc
 +++ b/src/inspector/v8-inspector-impl.cc
 @@ -68,7 +68,7 @@ V8InspectorImpl::V8InspectorImpl(v8::Isolate* isolate,

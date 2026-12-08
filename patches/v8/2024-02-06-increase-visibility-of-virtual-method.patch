@@ -9,10 +9,10 @@ v8-platform-wrapper.h implementation.
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/include/v8-platform.h b/include/v8-platform.h
-index 96ed8e66107f14c29615ebfde591d882c9dae5bf..a233257f9d2c56b60d9c7b5d3a2522acda13558d 100644
+index 808a3db57afe6604f55369e1b4515d4fe8c3270e..f5752f91138f876316ee7a8d061916a91ce1f55a 100644
 --- a/include/v8-platform.h
 +++ b/include/v8-platform.h
-@@ -1580,7 +1580,7 @@ class Platform {
+@@ -1589,7 +1589,7 @@ class Platform {
      return &default_observer;
    }
  

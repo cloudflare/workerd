@@ -46,6 +46,8 @@ copy_to_bin(
     visibility = ["//visibility:public"],
 )
 
+exports_files(["build/ssl-shared-libraries-test.sh"])
+
 # Rust formatting and lint configuration for every crate in the repository, wherever it lives.
 exports_files([
     "clippy.toml",

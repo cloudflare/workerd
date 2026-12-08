@@ -17,7 +17,13 @@ namespace workerd {
 
 kj::Own<AsyncTracePromiseHook> AsyncTracePromiseHook::install(v8::Isolate* isolate) {
   auto result = kj::heap<AsyncTracePromiseHook>(isolate);
+  // V8 marks SetPromiseHook() deprecated-soon to announce that its v8_enable_promise_hooks build
+  // flag is planned to default to false in V8 16.4. Without the flag, this call fails a V8
+  // ApiCheck. The API has no replacement and works while the flag is on, so allow the call rather
+  // than fail builds that treat V8's imminent deprecations as errors.
+  START_ALLOW_USE_DEPRECATED()
   isolate->SetPromiseHook(&hook);
+  END_ALLOW_USE_DEPRECATED()
   return result;
 }
 

@@ -1235,7 +1235,7 @@ void consoleLabelDecorator(const v8::FunctionCallbackInfo<v8::Value>& info) {
     args[0] = label;
   }
   v8::Local<v8::Value> result;
-  if (info.DataV2()
+  if (jsg::callbackData(info)
           .As<v8::Value>()
           .As<v8::Function>()
           ->Call(context, info.This(), args.size(), args.data())

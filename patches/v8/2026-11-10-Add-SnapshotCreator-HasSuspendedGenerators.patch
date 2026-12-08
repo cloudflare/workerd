@@ -18,7 +18,7 @@ refrain from creating such a snapshot. Only objects reachable from the
 roots count: CreateBlob() collects all garbage first.
 
 diff --git a/include/v8-snapshot.h b/include/v8-snapshot.h
-index 8c8390bab18f36bb0578c21d123f71c704acc383..a6a9632ae8f3b7f26ca033375e90a3ca632e42af 100644
+index 7593cb3bd81703b65ca4565d9bee55822846c22d..29d0146a65896b4f8239fd2ea54ad0f2b1c6a522 100644
 --- a/include/v8-snapshot.h
 +++ b/include/v8-snapshot.h
 @@ -275,6 +275,15 @@ class V8_EXPORT SnapshotCreator {
@@ -38,10 +38,10 @@ index 8c8390bab18f36bb0578c21d123f71c704acc383..a6a9632ae8f3b7f26ca033375e90a3ca
    SnapshotCreator(const SnapshotCreator&) = delete;
    void operator=(const SnapshotCreator&) = delete;
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 2ccb9e0fdfedd8bc2bce4db74ef970a17bcd2aaa..758a4d6cfd08e86d096b4bbd17b5ff8dd4b2583f 100644
+index b678a671e3f1adcac84687838fc4b7f242d45d65..62f3219aa65c9dc06eca17392eebe9756bf45e93 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -107,6 +107,7 @@
+@@ -106,6 +106,7 @@
  #include "src/objects/js-array-buffer-inl.h"
  #include "src/objects/js-array-inl.h"
  #include "src/objects/js-collection-inl.h"
@@ -49,7 +49,7 @@ index 2ccb9e0fdfedd8bc2bce4db74ef970a17bcd2aaa..758a4d6cfd08e86d096b4bbd17b5ff8d
  #include "src/objects/js-objects.h"
  #include "src/objects/js-promise-inl.h"
  #include "src/objects/js-proxy-inl.h"
-@@ -454,6 +455,21 @@ StartupData SnapshotCreator::CreateBlob(
+@@ -453,6 +454,21 @@ StartupData SnapshotCreator::CreateBlob(
    return impl_->CreateBlob(function_code_handling);
  }
  

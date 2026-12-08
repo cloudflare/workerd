@@ -537,7 +537,8 @@ static void LazyDataPropertyGetter(
     v8::Local<v8::Name> name, const v8::PropertyCallbackInfo<v8::Value>& info) {
   jsg::liftKj(info, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(info.GetIsolate());
-    auto specifier = jsg::JsString(info.DataV2().As<v8::Value>().As<v8::String>()).toString(js);
+    auto specifier =
+        jsg::JsString(jsg::callbackData(info).As<v8::Value>().As<v8::String>()).toString(js);
     auto exports =
         KJ_ASSERT_NONNULL(requireBootstrapExport(js, specifier).tryCast<jsg::JsObject>());
     return exports.get(js, jsg::JsValue(name));
@@ -657,7 +658,8 @@ static v8::CppHeapPointerTagRange unpackTagRange(v8::Local<v8::Data> data) {
 static void PerformanceNow(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
-    return js.num(api::performanceNowForBootstrap(js, args.This(), unpackTagRange(args.DataV2())));
+    return js.num(
+        api::performanceNowForBootstrap(js, args.This(), unpackTagRange(jsg::callbackData(args))));
   });
 }
 
@@ -666,7 +668,14 @@ static double PerformanceNowFastApi(
   auto isolate = options.isolate;
   v8::HandleScope handleScope(isolate);
   auto& js = jsg::Lock::from(isolate);
+  // V8 16.0.51 and later expose the data as the public `data` member and deprecate `DataV2()`;
+  // before that, `data` is private (or deprecated) and `DataV2()` is the accessor.
+#if V8_MAJOR_VERSION > 16 ||                                                                       \
+    (V8_MAJOR_VERSION == 16 && (V8_MINOR_VERSION > 0 || V8_BUILD_NUMBER >= 51))
+  auto tagRange = unpackTagRange(options.data);
+#else
   auto tagRange = unpackTagRange(options.DataV2());
+#endif
   return jsg::liftKj<double>(
       isolate, [&] { return api::performanceNowForBootstrap(js, receiver, tagRange); });
 }

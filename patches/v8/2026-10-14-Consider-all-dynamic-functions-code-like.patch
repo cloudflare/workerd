@@ -8,7 +8,7 @@ Some userland code relies on `new Function("")` throwing to figure out if they c
 create functions, so we need to keep the old behavior of `new Function("")` throwing.
 
 diff --git a/src/builtins/builtins-function.cc b/src/builtins/builtins-function.cc
-index 22926262634542ed2264e5b507ce4da43c3b8f04..2821f301db87e4ed41e90b7c716419449219f3fd 100644
+index fdfecf07f5f996ae962eb9d87b5fa18f6d319e80..3a71e60e0644cf0452a23b067f3252d3c4b61a01 100644
 --- a/src/builtins/builtins-function.cc
 +++ b/src/builtins/builtins-function.cc
 @@ -86,7 +86,7 @@ MaybeDirectHandle<Object> CreateDynamicFunction(Isolate* isolate,

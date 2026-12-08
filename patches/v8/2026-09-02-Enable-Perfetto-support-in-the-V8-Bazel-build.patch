@@ -11,10 +11,10 @@ Use V8's standard v8_flag mechanism so the define, sources, and
 Perfetto dependency are controlled together.
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 555dc05ab54f6ab2a87677aaea89af40e943cd1c..41653d6c812eedaac9bd456e98fc6001945ef9a7 100644
+index 3fdee85427213acdbe46df9ae354c21b20ffc837..6d45e30317d346b876d41403f5709f5dd976087f 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -209,6 +209,8 @@ v8_flag(
+@@ -213,6 +213,8 @@ v8_flag(
      default = True,
  )
  
@@ -23,15 +23,15 @@ index 555dc05ab54f6ab2a87677aaea89af40e943cd1c..41653d6c812eedaac9bd456e98fc6001
  # Default setting for v8_enable_maglev
  selects.config_setting_group(
      name = "maglev_by_default",
-@@ -601,6 +603,7 @@ v8_config(
-         "v8_support_la57": "V8_SUPPORT_LA57",
-         "v8_enable_ecma402_icu4x": "V8_ENABLE_ECMA402_ICU4X",
+@@ -666,6 +668,7 @@ v8_config(
          "v8_enable_descriptor_array_lookup_table": "V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE",
+         "v8_dict_property_const_tracking": "V8_DICT_PROPERTY_CONST_TRACKING",
+         "v8_dict_prototypes": "V8_DICT_PROTOTYPES",
 +        "v8_use_perfetto": "V8_USE_PERFETTO",
          "v8_use_zlib": "V8_USE_ZLIB",
      },
      defines = [
-@@ -1134,16 +1137,22 @@ filegroup(
+@@ -1211,16 +1214,22 @@ filegroup(
          "src/libplatform/task-queue.cc",
          "src/libplatform/task-queue.h",
          "src/libplatform/tracing/recorder.h",
@@ -60,7 +60,7 @@ index 555dc05ab54f6ab2a87677aaea89af40e943cd1c..41653d6c812eedaac9bd456e98fc6001
  )
  
  filegroup(
-@@ -2784,7 +2793,6 @@ filegroup(
+@@ -2849,7 +2858,6 @@ filegroup(
          "src/tracing/perfetto-sdk.h",
          "src/tracing/trace-event.cc",
          "src/tracing/trace-event.h",
@@ -68,10 +68,11 @@ index 555dc05ab54f6ab2a87677aaea89af40e943cd1c..41653d6c812eedaac9bd456e98fc6001
          "src/tracing/trace-id.h",
          "src/tracing/traced-value.cc",
          "src/tracing/traced-value.h",
-@@ -2847,6 +2855,22 @@ filegroup(
-         ":v8_bigint",
-         ":v8_heap_base_files",
-     ] + select({
+@@ -2918,6 +2926,22 @@ filegroup(
+             "src/baseline/baseline-batch-compiler.cc",
+             "src/baseline/baseline-compiler.cc",
+         ],
++    }) + select({
 +        ":is_v8_use_perfetto": [
 +            "include/v8-trace-categories.h",
 +            "src/tracing/code-data-source.cc",
@@ -87,19 +88,16 @@ index 555dc05ab54f6ab2a87677aaea89af40e943cd1c..41653d6c812eedaac9bd456e98fc6001
 +        "//conditions:default": [
 +            "src/tracing/trace-event-no-perfetto.h",
 +        ],
-+    }) + select({
+     }) + select({
          "@v8//bazel/config:v8_target_ia32": [
              "src/baseline/ia32/baseline-assembler-ia32-inl.h",
-             "src/baseline/ia32/baseline-compiler-ia32-inl.h",
-@@ -5015,7 +5039,10 @@ v8_library(
-         "@simdutf",
-         "@zlib",
-         "@zlib//:compression_utils_portable",
--    ],
-+    ] + select({
+@@ -5092,6 +5116,9 @@ v8_library(
+     ] + select({
+         ":enable_openssl": ["@boringssl//:crypto"],
+         "//conditions:default": [],
++    }) + select({
 +        ":is_v8_use_perfetto": ["@perfetto//:libperfetto_client_experimental"],
 +        "//conditions:default": [],
-+    }),
+     }),
  )
  
- v8_library(

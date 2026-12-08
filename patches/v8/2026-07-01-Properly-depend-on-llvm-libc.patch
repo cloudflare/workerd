@@ -6,10 +6,10 @@ Subject: Properly depend on llvm-libc
 Change-Id: I9858b147d027e67704c6ca84e0c42fab39a5c97a
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 980851dda14556b0ceb22526ebde3e5a21082aac..555dc05ab54f6ab2a87677aaea89af40e943cd1c 100644
+index e1e73ce5df1eac8a67223a8e93b592db5bd16bb8..3fdee85427213acdbe46df9ae354c21b20ffc837 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -4899,13 +4899,6 @@ cc_library(
+@@ -4968,13 +4968,6 @@ cc_library(
      strip_include_prefix = "noicu",
  )
  
@@ -23,7 +23,7 @@ index 980851dda14556b0ceb22526ebde3e5a21082aac..555dc05ab54f6ab2a87677aaea89af40
  v8_library(
      name = "v8_libbase",
      srcs = [
-@@ -4914,7 +4907,7 @@ v8_library(
+@@ -4983,7 +4976,7 @@ v8_library(
      ],
      copts = ["-Wno-implicit-fallthrough"],
      deps = [

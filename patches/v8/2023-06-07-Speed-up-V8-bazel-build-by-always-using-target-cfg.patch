@@ -10,7 +10,7 @@ both target and exec configurations as generator tools depend on them.
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index bbc61ce97d682517b57e9399a2a5873c653d8b7d..c9915027d6d7b5cdc85214c4c96a31623911a888 100644
+index 3c5144831d51624109ec6e8eae761a6143693177..967a083af88ad597f76787efae919b181cf56583 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
 @@ -19,6 +19,7 @@ load(
@@ -21,7 +21,7 @@ index bbc61ce97d682517b57e9399a2a5873c653d8b7d..c9915027d6d7b5cdc85214c4c96a3162
  )
  load(":bazel/v8-generators.bzl", "v8_torque_files")
  
-@@ -4817,22 +4818,20 @@ filegroup(
+@@ -4886,22 +4887,20 @@ filegroup(
      ],
  )
  
@@ -50,7 +50,7 @@ index bbc61ce97d682517b57e9399a2a5873c653d8b7d..c9915027d6d7b5cdc85214c4c96a3162
  )
  
  v8_mksnapshot(
-@@ -5085,7 +5084,6 @@ v8_binary(
+@@ -5161,7 +5160,6 @@ v8_binary(
      srcs = [
          "src/regexp/gen-regexp-special-case.cc",
          "src/regexp/special-case.h",
@@ -59,10 +59,10 @@ index bbc61ce97d682517b57e9399a2a5873c653d8b7d..c9915027d6d7b5cdc85214c4c96a3162
      copts = ["-Wno-implicit-fallthrough"],
      defines = [
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index 53146515fa9a267bf206a330d1b4b7ea2848cc6d..1f5ad9511705111f83787b94e983cb3b2ed0a4de 100644
+index ff737ee9e29a9a825d478daee3b36e2e84922ce0..57f84e40bab4c42a03eb8800757711061d70f407 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
-@@ -362,6 +362,15 @@ def v8_library(
+@@ -375,6 +375,15 @@ def v8_library(
              **kwargs
          )
  
@@ -76,9 +76,9 @@ index 53146515fa9a267bf206a330d1b4b7ea2848cc6d..1f5ad9511705111f83787b94e983cb3b
 +    return "target"
 +
  def _mksnapshot_transition_impl(settings, attr):
-     if settings["@v8//bazel/config:v8_target_cpu"] != "none":
-         return {}
-@@ -408,14 +417,17 @@ _v8_mksnapshot = rule(
+     target_cpu = settings["@v8//bazel/config:v8_target_cpu"]
+     if target_cpu == "none":
+@@ -438,7 +447,7 @@ _v8_mksnapshot = rule(
              mandatory = True,
              allow_files = True,
              executable = True,
@@ -86,19 +86,20 @@ index 53146515fa9a267bf206a330d1b4b7ea2848cc6d..1f5ad9511705111f83787b94e983cb3b
 +            cfg = get_cfg(),
          ),
          "default_target_cpu": attr.string(mandatory = True),
-         "target_os": attr.string(mandatory = True),
+         "default_target_os": attr.string(mandatory = True),
+@@ -446,7 +455,10 @@ _v8_mksnapshot = rule(
          "prefix": attr.string(mandatory = True),
          "suffix": attr.string(mandatory = True),
      },
 -    cfg = _mksnapshot_transition,
-+    # This allows specifying a CPU architecture on the command line to be used when compiling
-+    # mksnapshot. Disable this functionality as we do not use it and it makes cfg changes more
-+    # difficult.
++    # This transition sets v8_target_cpu and v8_target_os from the target platform when they are
++    # unset. Disable it: the v8_target_* settings already fall back to the platform's CPU and OS,
++    # and the transition would build mksnapshot and its dependencies in a second configuration.
 +    # cfg = _mksnapshot_transition,
  )
  
  def v8_mksnapshot(name, args, suffix = ""):
-@@ -872,3 +884,34 @@ def v8_build_config(name, arch):
+@@ -913,3 +925,34 @@ def v8_build_config(name, arch):
          outs = ["icu/" + name + ".json"],
          cmd = "echo '" + build_config_content(cpu, "true") + "' > \"$@\"",
      )

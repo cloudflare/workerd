@@ -22,7 +22,7 @@ Keep such a template, and the SharedFunctionInfo of an API function
 created from it, in the context snapshot.
 
 diff --git a/src/snapshot/context-serializer.cc b/src/snapshot/context-serializer.cc
-index 5c1996d0ea2de9bf297bf04ccc789c4a45178b5f..3c2605a3588e8b495a55b59299674da9efc2b061 100644
+index 332f95ee659179a618c9d723c9fcf718496c72c4..f8958b5aae28b2ebf6da77f28f0df41799346ba2 100644
 --- a/src/snapshot/context-serializer.cc
 +++ b/src/snapshot/context-serializer.cc
 @@ -14,7 +14,9 @@
@@ -35,7 +35,7 @@ index 5c1996d0ea2de9bf297bf04ccc789c4a45178b5f..3c2605a3588e8b495a55b59299674da9
  #include "src/snapshot/serializer-deserializer.h"
  #include "src/snapshot/startup-serializer.h"
  
-@@ -149,8 +151,9 @@ void ContextSerializer::SerializeObjectImpl(Handle<HeapObject> obj,
+@@ -145,8 +147,9 @@ void ContextSerializer::SerializeObjectImpl(Handle<HeapObject> obj,
    // All the internalized strings that the context snapshot needs should be
    // either in the root table or in the shared heap object cache.
    DCHECK(!IsInternalizedString(*obj));
@@ -47,7 +47,7 @@ index 5c1996d0ea2de9bf297bf04ccc789c4a45178b5f..3c2605a3588e8b495a55b59299674da9
  
    InstanceType instance_type = obj->map()->instance_type();
    if (InstanceTypeChecker::IsFeedbackVector(instance_type)) {
-@@ -219,7 +222,32 @@ void ContextSerializer::SerializeObjectImpl(Handle<HeapObject> obj,
+@@ -213,7 +216,32 @@ void ContextSerializer::SerializeObjectImpl(Handle<HeapObject> obj,
    }
  }
  
@@ -81,12 +81,12 @@ index 5c1996d0ea2de9bf297bf04ccc789c4a45178b5f..3c2605a3588e8b495a55b59299674da9
    // contain a unique ID, and deserializing several context snapshots containing
    // script would cause dupes.
 diff --git a/src/snapshot/context-serializer.h b/src/snapshot/context-serializer.h
-index df1363a9d311079df90f0e9e7efc8a6d3af51c58..306f07cb8776b1a20f9f8ec5ca24180cf0e0b681 100644
+index 184f2e8e1565867bc990574683b002540881c081..7b359c1af8957827d144df6b00e69a935db05d49 100644
 --- a/src/snapshot/context-serializer.h
 +++ b/src/snapshot/context-serializer.h
-@@ -32,6 +32,8 @@ class V8_EXPORT_PRIVATE ContextSerializer : public Serializer {
-  private:
-   void SerializeObjectImpl(Handle<HeapObject> o, SlotType slot_type) override;
+@@ -38,6 +38,8 @@ class V8_EXPORT_PRIVATE ContextSerializer : public Serializer {
+   bool SerializeUsingObjectCache(SnapshotByteSink* sink,
+                                  Handle<HeapObject> obj) override;
    bool ShouldBeInTheStartupObjectCache(Tagged<HeapObject> o);
 +  // Whether `o` is the template of a function created by v8::Function::New().
 +  static bool IsSingleFunctionTemplate(Tagged<HeapObject> o);

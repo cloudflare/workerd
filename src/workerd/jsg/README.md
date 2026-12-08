@@ -146,15 +146,17 @@ so they remain injection-only.
 | `JSG_LAZY_READONLY_INSTANCE_PROPERTY(name, getter)` | Instance  | No               | No                      |
 | `JSG_LAZY_INSTANCE_PROPERTY(name, getter)`          | Instance  | Yes (after eval) | No                      |
 | `JSG_STATIC_CONSTANT(name)`                         | Class     | No               | N/A                     |
-| `JSG_PRIVATE_SYMBOL(name)`                          | Instance  | No               | No                      |
+| `JSG_PRIVATE_SYMBOL(name)`                          | Instance  | Privileged only  | No                      |
 
 `JSG_PRIVATE_SYMBOL(kName)` marks every instance with a V8-private property whose value is
 `true`, using `v8::Private::ForApi(isolate, "kName")`. C++ reads it with
 `JsObject::getPrivate(js, "kName")`; per-isolate bootstrap code uses
 `utils.getPrivate(object, "kName")`. The slot is not inherited, serialized, or visible to
 JavaScript reflection, including `Object.getOwnPropertySymbols` and `Reflect.ownKeys`.
-An ordinary JavaScript/API symbol with the same label cannot address it. Not represented
-in RTTI/generated types. Keep the native private-property utilities inaccessible to user code.
+An ordinary JavaScript/API symbol with the same label cannot address it. The slot has no
+`ReadOnly` or `DontDelete` attribute, which V8 deprecates for private template properties, so
+code holding the private key can overwrite or delete it. Not represented in RTTI/generated
+types. Keep the native private-property utilities inaccessible to user code.
 
 ### Type Relationships
 

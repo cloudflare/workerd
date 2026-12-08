@@ -3,7 +3,8 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! `#[jsg_callable]` behaves as C++ JSG's `JSG_CALLABLE`. The first test mirrors the
-//! "Test `JSG_CALLABLE`" test in `src/workerd/jsg/jsg-test.c++` case for case.
+//! "Test `JSG_CALLABLE`" test in `src/workerd/jsg/jsg-test.c++` case for case, except for the
+//! one that its comment explains.
 
 use std::cell::Cell;
 
@@ -200,7 +201,11 @@ fn expect_error(
 // jsg-test.c++ "Test JSG_CALLABLE"
 // =============================================================================
 
-// `getCallable` is a global instance here rather than a method returning one.
+// `getCallable` is a global instance here rather than a method returning one. The C++ test's
+// last case, `new` on a callable that returns a primitive, is left out: V8 16.0.66 and later
+// throw a `TypeError` for it, and earlier versions return the primitive, so its result depends on
+// the V8 version. `this_is_always_the_callable` calls a callable that returns an object with
+// `new`.
 #[test]
 fn callable_resource() {
     with_globals(|lock, ctx| {
@@ -212,8 +217,6 @@ fn callable_resource() {
         );
         expect_eval(lock, ctx, "String(getCallable())", "true");
         expect_eval(lock, ctx, "String(new MyCallable()())", "true");
-        // Calling with `new` runs the method too.
-        expect_eval(lock, ctx, "String(new getCallable())", "true");
     });
 }
 

@@ -124,6 +124,9 @@ build:no-perfetto --//src/workerd/util:use_perfetto=False
 build:no-perfetto --@v8//:v8_use_perfetto=False
 build:unix --config=perfetto
 
+# V8's OpenSSL API calls for SHA-256 resolve to workerd's pinned BoringSSL via @ssl//:crypto.
+build --@v8//:v8_use_openssl=True
+
 # Build V8's Temporal implementation on the temporal_capi crate from crates_vendor.
 # NOTE: Temporal is still disabled at runtime for now
 build --@v8//:v8_enable_temporal_support=True

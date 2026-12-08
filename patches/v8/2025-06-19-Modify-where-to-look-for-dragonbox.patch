@@ -5,10 +5,10 @@ Subject: Modify where to look for dragonbox
 
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 7caacefb8377a9124cdf84464d9888306ce8ea12..6aeb47af0be304afada9fbe50ed01731bb2d7524 100644
+index 59b401ba1cc644fe95e36f5d33c0873cbd7422f5..91241876aab305b24f8b3888aeb2b82861df4102 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -4240,13 +4240,8 @@ filegroup(
+@@ -4309,13 +4309,8 @@ filegroup(
  
  v8_library(
      name = "lib_dragonbox",

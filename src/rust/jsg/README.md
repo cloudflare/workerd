@@ -1815,7 +1815,8 @@ A callable resource behaves as in C++ JSG:
   are converted as a method's are. An argument error names the method `(called as function)`.
   A type is callable at most one way, though `custom_members` may choose between several by
   compatibility flag. The method may also be a `#[jsg_method]`, to be callable both ways.
-- The method runs whether the instance is called with or without `new`.
+- The method runs whether the instance is called with or without `new`. With `new`, V8 16.0.66
+  and later throw a `TypeError` after the method returns, unless it returned an object.
 - `this` is always the instance, however the call names it: a callable read from another object
   (`const f = obj.method; f()`), or called with `Reflect.apply()` and another receiver, still runs
   on the instance. The resource cannot tell how it was called.

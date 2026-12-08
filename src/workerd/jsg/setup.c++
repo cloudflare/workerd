@@ -1029,12 +1029,12 @@ kj::StringPtr jsNameOf(RestoreTimeHolder holder) {
 
 void IsolateBase::failClosedGetter(
     v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
-  from(info.GetIsolate()).failClosed(entryOf(info.DataV2()));
+  from(info.GetIsolate()).failClosed(entryOf(callbackData(info)));
 }
 
 void IsolateBase::failClosedSetter(
     v8::Local<v8::Name>, v8::Local<v8::Value>, const v8::PropertyCallbackInfo<v8::Boolean>& info) {
-  from(info.GetIsolate()).failClosed(entryOf(info.DataV2()));
+  from(info.GetIsolate()).failClosed(entryOf(callbackData(info)));
 }
 
 void IsolateBase::failClosed(const RestoreTimeGlobal& entry) {

@@ -9,7 +9,7 @@ without the sandbox, so compile the indirect-pointer handling only when the
 field is present.
 
 diff --git a/src/compiler/backend/x64/code-generator-x64.cc b/src/compiler/backend/x64/code-generator-x64.cc
-index 8d6ba6923fdebb53ffc87a17c193ab06c24f1aaa..ff04a4ef9ab738c135b120c67c580821f4f27e46 100644
+index 95ccff862e16b000a80c7809b8f96e27abe85576..da2e7291e7cbaf86a5f7797e73fc27450d59d0d9 100644
 --- a/src/compiler/backend/x64/code-generator-x64.cc
 +++ b/src/compiler/backend/x64/code-generator-x64.cc
 @@ -889,6 +889,7 @@ Register GetTSANValueRegister(MacroAssembler* masm, Register value,

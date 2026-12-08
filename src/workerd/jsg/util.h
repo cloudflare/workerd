@@ -14,6 +14,7 @@
 #include <v8-local-handle.h>
 #include <v8-primitive.h>
 #include <v8-promise.h>
+#include <v8-version.h>
 
 #include <kj/debug.h>
 #include <kj/exception.h>
@@ -554,6 +555,20 @@ template <typename Ret, typename Func>
 Ret liftKj(v8::Isolate* isolate, Func&& func) {
   return LiftKj_<decltype(func())>::template apply<v8::Isolate*, Func, Ret>(
       isolate, kj::fwd<Func>(func));
+}
+
+// Returns the data that a function or property callback was created with, given its
+// `v8::FunctionCallbackInfo` or `v8::PropertyCallbackInfo`. V8 16.0.61 and later return it from
+// `Data()` and deprecate `DataV2()`; before that, `Data()` returns it as a `v8::Value` and is
+// itself deprecated.
+template <typename Info>
+inline v8::Local<v8::Data> callbackData(const Info& info) {
+#if V8_MAJOR_VERSION > 16 ||                                                                       \
+    (V8_MAJOR_VERSION == 16 && (V8_MINOR_VERSION > 0 || V8_BUILD_NUMBER >= 61))
+  return info.Data();
+#else
+  return info.DataV2();
+#endif
 }
 
 namespace _ {

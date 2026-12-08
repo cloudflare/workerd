@@ -1701,7 +1701,7 @@ void fci_set_return_boolean(FunctionCallbackInfo* args, bool value) {
 }
 
 kj::Maybe<kj::Rc<Wrappable>> fci_get_data_wrappable(FunctionCallbackInfo* args) {
-  auto data = args->DataV2().As<v8::Value>();
+  auto data = ::workerd::jsg::callbackData(*args).As<v8::Value>();
   KJ_IF_SOME(wrappable, ::workerd::jsg::Wrappable::tryUnwrapOpaque(args->GetIsolate(), data)) {
     // C++ JSG's wrapped functions also have an opaque wrapper as their data.
     return asRustWrappable(wrappable);
@@ -1887,7 +1887,8 @@ v8::Intrinsic v8Intrinsic(Intrinsic intrinsic) {
 __attribute__((no_sanitize("cfi-icall"))) void callRustFunctionCallback(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   auto callback = reinterpret_cast<v8::FunctionCallback>(
-      info.DataV2().As<v8::Value>().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
+      ::workerd::jsg::callbackData(info).As<v8::Value>().As<v8::External>()->Value(
+          v8::kExternalPointerTypeTagDefault));
   callback(info);
 }
 

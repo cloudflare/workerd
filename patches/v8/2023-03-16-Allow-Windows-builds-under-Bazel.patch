@@ -6,10 +6,10 @@ Subject: Allow Windows builds under Bazel
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 15f74e3930932287e6858c6c9b9bbdf1f5b1bf55..bbc61ce97d682517b57e9399a2a5873c653d8b7d 100644
+index d872729a1616284f3ac234c7584599277fe6f409..3c5144831d51624109ec6e8eae761a6143693177 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -4218,6 +4218,8 @@ filegroup(
+@@ -4287,6 +4287,8 @@ filegroup(
          "@v8//bazel/config:is_inline_asm_x64": ["src/heap/base/asm/x64/push_registers_asm.cc"],
          "@v8//bazel/config:is_inline_asm_arm": ["src/heap/base/asm/arm/push_registers_asm.cc"],
          "@v8//bazel/config:is_inline_asm_arm64": ["src/heap/base/asm/arm64/push_registers_asm.cc"],
@@ -19,10 +19,10 @@ index 15f74e3930932287e6858c6c9b9bbdf1f5b1bf55..bbc61ce97d682517b57e9399a2a5873c
          "@v8//bazel/config:is_inline_asm_riscv64": ["src/heap/base/asm/riscv64/push_registers_asm.cc"],
          "@v8//bazel/config:is_inline_asm_ppc64le": ["src/heap/base/asm/ppc/push_registers_asm.cc"],
 diff --git a/bazel/config/BUILD.bazel b/bazel/config/BUILD.bazel
-index 4d002e3659aabe48faf357ba07a3f6c689a30e67..c6741a87758ec3c88807800eca9dca17454e7f0c 100644
+index fabe803265abc565c2a565623859f670eaa8f3a7..73ebaddb7068a7eb20155c28cf166e5050978874 100644
 --- a/bazel/config/BUILD.bazel
 +++ b/bazel/config/BUILD.bazel
-@@ -271,6 +271,7 @@ selects.config_setting_group(
+@@ -328,6 +328,7 @@ selects.config_setting_group(
      match_all = [
          ":is_windows",
          ":is_x64",
@@ -30,7 +30,7 @@ index 4d002e3659aabe48faf357ba07a3f6c689a30e67..c6741a87758ec3c88807800eca9dca17
      ],
  )
  
-@@ -279,6 +280,7 @@ selects.config_setting_group(
+@@ -336,6 +337,7 @@ selects.config_setting_group(
      match_all = [
          ":is_windows",
          ":is_ia32",
@@ -38,7 +38,7 @@ index 4d002e3659aabe48faf357ba07a3f6c689a30e67..c6741a87758ec3c88807800eca9dca17
      ],
  )
  
-@@ -287,6 +289,34 @@ selects.config_setting_group(
+@@ -344,6 +346,34 @@ selects.config_setting_group(
      match_all = [
          ":is_windows",
          ":is_arm64",
@@ -73,7 +73,7 @@ index 4d002e3659aabe48faf357ba07a3f6c689a30e67..c6741a87758ec3c88807800eca9dca17
      ],
  )
  
-@@ -320,6 +350,13 @@ config_setting(
+@@ -377,6 +407,13 @@ config_setting(
      },
  )
  
@@ -88,10 +88,10 @@ index 4d002e3659aabe48faf357ba07a3f6c689a30e67..c6741a87758ec3c88807800eca9dca17
      name = "is_clang",
      match_any = [
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index c2f7bf3fc832f69720837e9241b0baedf33c9990..53146515fa9a267bf206a330d1b4b7ea2848cc6d 100644
+index 3e8a5f37a44d3dd75d543d10fcfdf2d9d9ca76aa..ff737ee9e29a9a825d478daee3b36e2e84922ce0 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
-@@ -139,6 +139,24 @@ def _default_args():
+@@ -154,6 +154,24 @@ def _default_args():
                  "-Wno-non-virtual-dtor",
                  "-isystem .",
              ],
@@ -116,7 +116,7 @@ index c2f7bf3fc832f69720837e9241b0baedf33c9990..53146515fa9a267bf206a330d1b4b7ea
              "//conditions:default": [],
          }) + select({
              "@v8//bazel/config:is_clang": [
-@@ -189,13 +207,23 @@ def _default_args():
+@@ -202,13 +220,23 @@ def _default_args():
              ],
              "//conditions:default": [
              ],

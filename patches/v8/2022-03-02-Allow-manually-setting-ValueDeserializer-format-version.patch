@@ -19,10 +19,10 @@ like:
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/include/v8-value-serializer.h b/include/v8-value-serializer.h
-index 731965722fb310fec7aa503c0866f923266f374e..923a13a76f5220cbb106447f84c279b9a1df3079 100644
+index c2288e5785ccb088af52130955f3bafe3dd02386..b19de5021168c71ff978b2945e1494d58fdf3de8 100644
 --- a/include/v8-value-serializer.h
 +++ b/include/v8-value-serializer.h
-@@ -323,6 +323,13 @@ class V8_EXPORT ValueDeserializer {
+@@ -340,6 +340,13 @@ class V8_EXPORT ValueDeserializer {
     */
    uint32_t GetWireFormatVersion() const;
  
@@ -37,10 +37,10 @@ index 731965722fb310fec7aa503c0866f923266f374e..923a13a76f5220cbb106447f84c279b9
     * Reads raw data in various common formats to the buffer.
     * Note that integer types are read in base-128 varint format, not with a
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 2e1fff2dde6945d0cdb2be8ac8e813c62870292b..c848f2f65357144faa9519e9d3863146b1555885 100644
+index cd985f4fb3a60197e993a1317c869f967eb62115..ffb23890e70839c1ddb958c83aa804a8545db1ba 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -3867,6 +3867,10 @@ uint32_t ValueDeserializer::GetWireFormatVersion() const {
+@@ -3812,6 +3812,10 @@ uint32_t ValueDeserializer::GetWireFormatVersion() const {
    return private_->deserializer.GetWireFormatVersion();
  }
  
@@ -52,10 +52,10 @@ index 2e1fff2dde6945d0cdb2be8ac8e813c62870292b..c848f2f65357144faa9519e9d3863146
    PrepareForExecutionScope api_scope{context,
                                       RCCId::kAPI_ValueDeserializer_ReadValue};
 diff --git a/src/objects/value-serializer.h b/src/objects/value-serializer.h
-index 55e3d80e275308060168ee4cadefc0429ba53c08..affdd958b87a96f4f80f90c702f4ce9e434e3d72 100644
+index c760666581177d6088030d34ff5da31ca7c62843..d7564360e064d9a15c9176758511420d5c6463a4 100644
 --- a/src/objects/value-serializer.h
 +++ b/src/objects/value-serializer.h
-@@ -236,6 +236,13 @@ class ValueDeserializer {
+@@ -237,6 +237,13 @@ class ValueDeserializer {
     */
    uint32_t GetWireFormatVersion() const { return version_; }
  

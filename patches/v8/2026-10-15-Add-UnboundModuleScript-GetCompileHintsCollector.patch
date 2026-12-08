@@ -23,7 +23,7 @@ we validate them, and pass them to V8 with kConsumeCompileHints on
 every later first compile of those modules.
 
 diff --git a/include/v8-script.h b/include/v8-script.h
-index 3a67e56cb496e56d271424333b5adc935b8df21d..68fc0fbf4c70fa850f4bba8c38ef3f54080b38a8 100644
+index 529c6aecc7da6c008d5bb7d8994a823e3818141d..a955d75c15dd5977e78f351b52a795715c5efdfd 100644
 --- a/include/v8-script.h
 +++ b/include/v8-script.h
 @@ -97,6 +97,8 @@ class V8_EXPORT UnboundScript : public Data {
@@ -50,10 +50,10 @@ index 3a67e56cb496e56d271424333b5adc935b8df21d..68fc0fbf4c70fa850f4bba8c38ef3f54
  };
  
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 3e4625eee03185190d7cf51fc113f9e48aebc638..37f8d2345aae7e0586ab6312895105909033d0ed 100644
+index 720fcadf456cf908b80958087f845fda274be997..a9af1a024d1c959c8d0c6b25a240b1e2f9d60fd2 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -2067,6 +2067,17 @@ Local<Value> UnboundModuleScript::GetSourceMappingURL() {
+@@ -1994,6 +1994,17 @@ Local<Value> UnboundModuleScript::GetSourceMappingURL() {
    return Utils::ToLocal(i::direct_handle(url, i_isolate));
  }
  

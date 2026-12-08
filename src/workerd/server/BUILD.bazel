@@ -3,11 +3,13 @@ load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("//:build/kj_test.bzl", "kj_test")
 load("//:build/linking.bzl", "CC_LIBRARY_LINKSTATIC")
+load("//:build/ssl_link_check.bzl", "ssl_link_check")
 load("//:build/wd_capnp_library.bzl", "wd_capnp_library")
 load("//:build/wd_cc_embed.bzl", "wd_cc_embed")
 load("//:build/wd_cc_library.bzl", "wd_cc_library")
 load("//:build/wd_rust_binary.bzl", "wd_rust_binary")
 load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
+load("//:build/wd_sh_test.bzl", "wd_sh_test")
 load("//build/bazelflare:exec_properties.bzl", "link_exec_properties")
 
 # Flag that can be used to force-disable tcmalloc. Mainly used for ASAN builds.
@@ -80,6 +82,28 @@ wd_rust_binary(
     tool = True,
     visibility = ["//visibility:public"],
     deps = [":workerd-cli"],
+)
+
+ssl_link_check(
+    name = "ssl-link-check",
+    binary = ":workerd",
+    crypto = "@ssl//:crypto",
+)
+
+wd_sh_test(
+    name = "ssl-shared-libraries-test",
+    srcs = ["//:build/ssl-shared-libraries-test.sh"],
+    args = ["$(rootpath :workerd)"],
+    data = [
+        ":ssl-link-check",
+        ":workerd",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
 )
 
 # The command line (clap), config sources, --watch, and the compiled-binary format. Runs each

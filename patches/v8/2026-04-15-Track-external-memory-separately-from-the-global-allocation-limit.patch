@@ -28,10 +28,10 @@ flag and all of its conditional branches.
 Co-authored-by: Divy Srivastava <divy@cloudflare.com>
 
 diff --git a/src/heap/heap-controller.cc b/src/heap/heap-controller.cc
-index f7671d8a9966b20642711e243d41d346708bd9df..f01563519a02c713c8f4126ac94c5fae1caf8a48 100644
+index 75aa99f5b669c4aadc3febd6b44c38398661602e..7cba6b3c0ad2e356a9cc5ee92f10b8881839eff7 100644
 --- a/src/heap/heap-controller.cc
 +++ b/src/heap/heap-controller.cc
-@@ -280,7 +280,7 @@ Heap::LimitsComputationResult HeapLimits::UpdateAllocationLimits(
+@@ -280,7 +280,7 @@ void HeapLimits::UpdateAllocationLimits(Heap::HeapGrowingMode mode,
  
    const double global_growing_factor =
        std::max(v8_growing_factor, embedder_growing_factor);
@@ -40,7 +40,7 @@ index f7671d8a9966b20642711e243d41d346708bd9df..f01563519a02c713c8f4126ac94c5fae
        std::min(global_growing_factor,
                 v8_flags.external_memory_max_growing_factor.value());
    DCHECK_GT(global_growing_factor, 0);
-@@ -297,9 +297,11 @@ Heap::LimitsComputationResult HeapLimits::UpdateAllocationLimits(
+@@ -297,9 +297,11 @@ void HeapLimits::UpdateAllocationLimits(Heap::HeapGrowingMode mode,
              old_gen_consumed_bytes_at_last_gc, v8_mutator_speed,
              total_size_excluding_external_at_last_gc_, limit_factor);
  
@@ -55,7 +55,7 @@ index f7671d8a9966b20642711e243d41d346708bd9df..f01563519a02c713c8f4126ac94c5fae
      computed_global_allocation_limit =
          MemoryController<GlobalMemoryTrait>::ComputeSqrtLimit(
              global_consumed_bytes_at_last_gc, global_mutator_speed,
-@@ -310,9 +312,10 @@ Heap::LimitsComputationResult HeapLimits::UpdateAllocationLimits(
+@@ -310,9 +312,10 @@ void HeapLimits::UpdateAllocationLimits(Heap::HeapGrowingMode mode,
  
      const size_t global_consumed_bytes_baseline =
          old_gen_consumed_bytes_at_last_gc + embedder_size_at_last_gc_;
@@ -68,7 +68,7 @@ index f7671d8a9966b20642711e243d41d346708bd9df..f01563519a02c713c8f4126ac94c5fae
    }
  
    const size_t preliminary_old_generation_allocation_limit =
-@@ -352,7 +355,8 @@ Heap::LimitsComputationResult HeapLimits::UpdateAllocationLimits(
+@@ -352,7 +355,8 @@ void HeapLimits::UpdateAllocationLimits(Heap::HeapGrowingMode mode,
                   preliminary_old_generation_allocation_limit);
          dict.Add("old_gen_consumed_bytes_at_last_gc",
                   old_gen_consumed_bytes_at_last_gc);
@@ -78,7 +78,7 @@ index f7671d8a9966b20642711e243d41d346708bd9df..f01563519a02c713c8f4126ac94c5fae
          dict.Add("embedder_mutator_speed", embedder_speed);
          dict.Add("global_allocation_limit", global_allocation_limit());
          dict.Add("next_global_allocation_limit", next_global_allocation_limit);
-@@ -496,8 +500,8 @@ size_t HeapLimits::OldGenerationConsumedBytesAtLastGC() const {
+@@ -463,8 +467,8 @@ size_t HeapLimits::OldGenerationConsumedBytesAtLastGC() const {
  }
  
  uint64_t HeapLimits::GlobalConsumedBytesAtLastGC() const {
@@ -90,10 +90,10 @@ index f7671d8a9966b20642711e243d41d346708bd9df..f01563519a02c713c8f4126ac94c5fae
  
  size_t HeapLimits::PromotedSinceLastGC(size_t old_generation_size) const {
 diff --git a/src/heap/heap.cc b/src/heap/heap.cc
-index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53d90db26d 100644
+index 3db714bc36e3159581e9b154b4f73bc15d6c70ff..c8004027f24398b50153e74e92176fef596c594c 100644
 --- a/src/heap/heap.cc
 +++ b/src/heap/heap.cc
-@@ -1371,6 +1371,50 @@ void Heap::PreciseCollectAllGarbage(GCFlags gc_flags,
+@@ -1386,6 +1386,50 @@ void Heap::PreciseCollectAllGarbage(GCFlags gc_flags,
    CollectAllGarbage(gc_flags, gc_reason, gc_callback_flags);
  }
  
@@ -144,7 +144,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
  uint64_t Heap::external_memory_hard_limit() {
    return limits()->external_memory_low_since_last_gc() +
           limits()->max_old_generation_size() / 2;
-@@ -1847,6 +1891,8 @@ void Heap::StartIncrementalMarking(GCFlags gc_flags,
+@@ -1857,6 +1901,8 @@ void Heap::StartIncrementalMarking(GCFlags gc_flags,
          dict.Add("old_gen_allocation_limit",
                   limits()->old_generation_allocation_limit());
          dict.Add("old_gen_consumed_bytes", OldGenerationConsumedBytes());
@@ -153,7 +153,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
          dict.Add("old_gen_space_available", OldGenerationSpaceAvailable());
          dict.Add("global_allocation_limit",
                   limits()->global_allocation_limit());
-@@ -2829,19 +2875,26 @@ void Heap::EnsureMinimumRemainingAllocationLimit(size_t at_least_remaining) {
+@@ -2818,19 +2864,26 @@ void Heap::EnsureMinimumRemainingAllocationLimit(size_t at_least_remaining) {
  
    // At least with ArrayBufferExtensions, external memory could overflow size_t
    // on 32-bit. Use a saturated cast here to defend against this.
@@ -187,7 +187,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
                     HeapLimits::GlobalMemorySizeFromV8Size(at_least_remaining),
                 limits()->global_allocation_limit());
    new_global_allocation_limit = std::clamp(new_global_allocation_limit,
-@@ -3464,7 +3517,7 @@ bool Heap::HasLowAllocationRate() {
+@@ -3459,7 +3512,7 @@ bool Heap::HasLowAllocationRate() {
  }
  
  size_t Heap::OldGenerationSpaceAvailable() {
@@ -196,7 +196,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
    if (limits()->old_generation_allocation_limit() <= bytes) return 0;
    return limits()->old_generation_allocation_limit() -
           static_cast<size_t>(bytes);
-@@ -5274,8 +5327,8 @@ size_t Heap::EmbedderSizeOfObjects() const {
+@@ -5275,8 +5328,8 @@ size_t Heap::EmbedderSizeOfObjects() const {
  }
  
  uint64_t Heap::GlobalSizeOfObjects() const {
@@ -207,7 +207,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
  }
  
  size_t Heap::GlobalWastedBytes() const { return OldGenerationWastedBytes(); }
-@@ -5305,7 +5358,8 @@ uint64_t Heap::AllocatedExternalMemorySinceMarkCompact() const {
+@@ -5306,7 +5359,8 @@ uint64_t Heap::AllocatedExternalMemorySinceMarkCompact() const {
  }
  
  bool Heap::AllocationLimitOvershotByLargeMargin() const {
@@ -217,7 +217,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
    if (incremental_marking()->IsMajorMarking()) {
      // No interleaved GCs, so we count young gen as part of old gen.
      old_generation_consumed += YoungGenerationConsumedBytes();
-@@ -5347,7 +5401,7 @@ uint64_t GetFixedMarginForInputHandlingBytes() {
+@@ -5348,7 +5402,7 @@ uint64_t GetFixedMarginForInputHandlingBytes() {
  
  bool Heap::AllocationLimitOvershotByFixedMargin(
      const uint64_t overshoot_margin) const {
@@ -226,7 +226,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
    if (incremental_marking()->IsMajorMarking()) {
      // No interleaved GCs, so we count young gen as part of old gen.
      old_generation_size += YoungGenerationConsumedBytes();
-@@ -5418,7 +5472,9 @@ bool Heap::ShouldExpandOldGenerationOnSlowAllocation(LocalHeap* local_heap,
+@@ -5419,7 +5473,9 @@ bool Heap::ShouldExpandOldGenerationOnSlowAllocation(LocalHeap* local_heap,
    if (always_allocate()) {
      return true;
    }
@@ -237,7 +237,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
      return true;
    }
    // We reached the old generation or global allocation limit.
-@@ -6961,20 +7017,11 @@ uint64_t Heap::UpdateExternalMemory(int64_t delta) {
+@@ -6966,20 +7022,11 @@ uint64_t Heap::UpdateExternalMemory(int64_t delta) {
    if (ReachedHeapLimit()) {
      CollectGarbageWithRetry(local_heap, space,
                              GarbageCollectionReason::kExternalMemoryPressure);
@@ -263,7 +263,7 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
    }
    return total_after;
  }
-@@ -7515,20 +7562,12 @@ void Heap::FinishSweepingIfOutOfWork(CompleteSweepingReason reason) {
+@@ -7520,20 +7567,12 @@ void Heap::FinishSweepingIfOutOfWork(CompleteSweepingReason reason) {
      DCHECK_IMPLIES(!delay_sweeper_tasks_for_testing_,
                     !sweeper()->HasUnsweptPagesForMajorSweeping());
      EnsureSweepingCompleted(SweepingForcedFinalizationMode::kV8Only, reason);
@@ -291,10 +291,10 @@ index 49a20f24db717eee32173a3c23dc873c1169b53d..00ec2d7dba3099a4fa33789f33987a53
    // Ensure that sweeping is also completed for the C++ managed heap if it's
    // out of work.
 diff --git a/src/heap/heap.h b/src/heap/heap.h
-index 71ed142a0d2726adb05cf1ea970681190102e9de..65798fe275df88c4c6da8838fa06f4d28c4f43c9 100644
+index de35b285d11dd7b7c97a057f7e1d1f8243caf500..26e0c1091d132046004908abe9304b599f4a27fd 100644
 --- a/src/heap/heap.h
 +++ b/src/heap/heap.h
-@@ -1027,6 +1027,10 @@ class Heap final {
+@@ -1022,6 +1022,10 @@ class Heap final {
        LocalHeap* local_heap, AllocationSpace space,
        GarbageCollectionReason gc_reason);
  
@@ -305,7 +305,7 @@ index 71ed142a0d2726adb05cf1ea970681190102e9de..65798fe275df88c4c6da8838fa06f4d2
    using GetExternallyAllocatedMemoryInBytesCallback =
        v8::Isolate::GetExternallyAllocatedMemoryInBytesCallback;
  
-@@ -1956,6 +1960,14 @@ class Heap final {
+@@ -1953,6 +1957,14 @@ class Heap final {
    // GC statistics. ============================================================
    // ===========================================================================
  

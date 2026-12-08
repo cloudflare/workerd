@@ -473,8 +473,18 @@ KJ_TEST("Test JSG_CALLABLE") {
 
   e.expectEval("let obj = new MyCallable(); obj();", "boolean", "true");
 
-  // It's weird, but still accepted.
+  // Calling with `new` runs the method too. V8 16.0.66 and later require a construct call to
+  // produce an object, so they throw when the method returns a primitive; before that, V8 returns
+  // the primitive.
+#if V8_MAJOR_VERSION > 16 ||                                                                       \
+    (V8_MAJOR_VERSION == 16 && (V8_MINOR_VERSION > 0 || V8_BUILD_NUMBER >= 66))
+  e.expectEval("let obj = getCallable(); new obj();", "throws",
+      "TypeError: Illegal invocation: function called with incorrect `this` reference. See "
+      "https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors "
+      "for details.");
+#else
   e.expectEval("let obj = getCallable(); new obj();", "boolean", "true");
+#endif
 }
 
 // ========================================================================================

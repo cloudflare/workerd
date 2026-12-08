@@ -6,10 +6,10 @@ Subject: Enable V8 shared linkage
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index c9915027d6d7b5cdc85214c4c96a31623911a888..5ff81f153fc2fbd5a7f290d019121ea238443ee2 100644
+index 967a083af88ad597f76787efae919b181cf56583..d606bdacf0e640b38dcc45ead36e405986e36b8d 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -1591,6 +1591,7 @@ filegroup(
+@@ -1664,6 +1664,7 @@ filegroup(
          "src/builtins/constants-table-builder.cc",
          "src/builtins/constants-table-builder.h",
          "src/builtins/data-view-ops.h",
@@ -17,7 +17,7 @@ index c9915027d6d7b5cdc85214c4c96a31623911a888..5ff81f153fc2fbd5a7f290d019121ea2
          "src/builtins/profile-data-reader.h",
          "src/builtins/superspread.h",
          "src/codegen/aligned-slot-allocator.cc",
-@@ -1774,7 +1775,6 @@ filegroup(
+@@ -1851,7 +1852,6 @@ filegroup(
          "src/execution/futex-emulation.h",
          "src/execution/interrupts-scope.cc",
          "src/execution/interrupts-scope.h",
@@ -25,7 +25,7 @@ index c9915027d6d7b5cdc85214c4c96a31623911a888..5ff81f153fc2fbd5a7f290d019121ea2
          "src/execution/isolate.h",
          "src/execution/isolate-data.h",
          "src/execution/isolate-data-fields.h",
-@@ -3412,7 +3412,6 @@ filegroup(
+@@ -3484,7 +3484,6 @@ filegroup(
  filegroup(
      name = "v8_compiler_files",
      srcs = [
@@ -33,7 +33,7 @@ index c9915027d6d7b5cdc85214c4c96a31623911a888..5ff81f153fc2fbd5a7f290d019121ea2
          "src/compiler/access-builder.cc",
          "src/compiler/access-builder.h",
          "src/compiler/access-info.cc",
-@@ -4031,8 +4030,6 @@ filegroup(
+@@ -4100,8 +4099,6 @@ filegroup(
          "src/builtins/growable-fixed-array-gen.cc",
          "src/builtins/growable-fixed-array-gen.h",
          "src/builtins/number-builtins-reducer-inl.h",
@@ -42,7 +42,7 @@ index c9915027d6d7b5cdc85214c4c96a31623911a888..5ff81f153fc2fbd5a7f290d019121ea2
          "src/builtins/setup-builtins-internal.cc",
          "src/builtins/torque-csa-header-includes.h",
          "src/codegen/turboshaft-builtins-assembler-inl.h",
-@@ -4298,6 +4295,7 @@ filegroup(
+@@ -4367,6 +4364,7 @@ filegroup(
          "src/snapshot/snapshot-empty.cc",
          "src/snapshot/static-roots-gen.cc",
          "src/snapshot/static-roots-gen.h",
@@ -50,7 +50,7 @@ index c9915027d6d7b5cdc85214c4c96a31623911a888..5ff81f153fc2fbd5a7f290d019121ea2
      ],
  )
  
-@@ -4408,6 +4406,10 @@ filegroup(
+@@ -4477,6 +4475,10 @@ filegroup(
      name = "noicu/snapshot_files",
      srcs = [
          "src/init/setup-isolate-deserialize.cc",
@@ -61,7 +61,7 @@ index c9915027d6d7b5cdc85214c4c96a31623911a888..5ff81f153fc2fbd5a7f290d019121ea2
      ] + select({
          "@v8//bazel/config:v8_target_arm": [
              "google3/snapshots/arm/noicu/embedded.S",
-@@ -4425,6 +4427,7 @@ filegroup(
+@@ -4494,6 +4496,7 @@ filegroup(
      name = "icu/snapshot_files",
      srcs = [
          "src/init/setup-isolate-deserialize.cc",
@@ -70,10 +70,10 @@ index c9915027d6d7b5cdc85214c4c96a31623911a888..5ff81f153fc2fbd5a7f290d019121ea2
          "@v8//bazel/config:v8_target_arm": [
              "google3/snapshots/arm/icu/embedded.S",
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index 1f5ad9511705111f83787b94e983cb3b2ed0a4de..ef9947b61ac81b888d8b4efc997e025efab733dd 100644
+index 57f84e40bab4c42a03eb8800757711061d70f407..5496531c7f6a5490f96ab5fd29eae1ab4f17e327 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
-@@ -319,7 +319,6 @@ def v8_library(
+@@ -332,7 +332,6 @@ def v8_library(
              copts = copts + default.copts,
              linkopts = linkopts + default.linkopts,
              alwayslink = 1,
@@ -81,7 +81,7 @@ index 1f5ad9511705111f83787b94e983cb3b2ed0a4de..ef9947b61ac81b888d8b4efc997e025e
              **kwargs
          )
  
-@@ -338,7 +337,6 @@ def v8_library(
+@@ -351,7 +350,6 @@ def v8_library(
              copts = copts + default.copts + ENABLE_I18N_SUPPORT_DEFINES,
              linkopts = linkopts + default.linkopts,
              alwayslink = 1,
@@ -89,7 +89,7 @@ index 1f5ad9511705111f83787b94e983cb3b2ed0a4de..ef9947b61ac81b888d8b4efc997e025e
              **kwargs
          )
  
-@@ -358,7 +356,6 @@ def v8_library(
+@@ -371,7 +369,6 @@ def v8_library(
              copts = copts + default.copts,
              linkopts = linkopts + default.linkopts,
              alwayslink = 1,

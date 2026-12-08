@@ -7,7 +7,7 @@ Refs: https://bitbucket.cfdata.org/projects/MIRRORS/repos/v8/pull-requests/2/ove
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/include/v8-value-serializer.h b/include/v8-value-serializer.h
-index 923a13a76f5220cbb106447f84c279b9a1df3079..240fd2da3b1eb2c7858b026525a963402bcb5c62 100644
+index b19de5021168c71ff978b2945e1494d58fdf3de8..45a42d7c2f378d10b86b2902577ab80a485381d2 100644
 --- a/include/v8-value-serializer.h
 +++ b/include/v8-value-serializer.h
 @@ -166,6 +166,11 @@ class V8_EXPORT ValueSerializer {
@@ -23,10 +23,10 @@ index 923a13a76f5220cbb106447f84c279b9a1df3079..240fd2da3b1eb2c7858b026525a96340
     * Writes out a header, which includes the format version.
     */
 diff --git a/src/api/api.cc b/src/api/api.cc
-index c848f2f65357144faa9519e9d3863146b1555885..986522f217517c9c646fc9bf664072e9ce4a4ca0 100644
+index ffb23890e70839c1ddb958c83aa804a8545db1ba..1c8a8a7d07f7133cdfe68dad560854e19673a628 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -3727,6 +3727,10 @@ ValueSerializer::ValueSerializer(
+@@ -3672,6 +3672,10 @@ ValueSerializer::ValueSerializer(
  
  ValueSerializer::~ValueSerializer() { delete private_; }
  
@@ -38,10 +38,10 @@ index c848f2f65357144faa9519e9d3863146b1555885..986522f217517c9c646fc9bf664072e9
  
  void ValueSerializer::SetTreatArrayBufferViewsAsHostObjects(bool mode) {
 diff --git a/src/objects/value-serializer.cc b/src/objects/value-serializer.cc
-index 5c42c3ac3fa93cf10ca25c1b4518c7e052ebc79e..d41af9c888b7b658f5b5f7daa6f5dd97a4e16507 100644
+index fb4dcf118b020c4f0aaadcfd9bf25599b56b3545..cdbefc6aa23fa713bc27ebc7c8dd2ce9272c49c9 100644
 --- a/src/objects/value-serializer.cc
 +++ b/src/objects/value-serializer.cc
-@@ -311,6 +311,7 @@ ValueSerializer::ValueSerializer(
+@@ -372,6 +372,7 @@ ValueSerializer::ValueSerializer(
      : isolate_(isolate),
        delegate_(delegate),
        zone_(isolate->allocator(), ZONE_NAME),
@@ -49,7 +49,7 @@ index 5c42c3ac3fa93cf10ca25c1b4518c7e052ebc79e..d41af9c888b7b658f5b5f7daa6f5dd97
        id_map_(isolate->heap(), ZoneAllocationPolicy(&zone_)),
        array_buffer_transfer_map_(isolate->heap(), ZoneAllocationPolicy(&zone_)),
        share_immutable_array_buffer_(share_immutable_array_buffer) {
-@@ -336,9 +337,17 @@ ValueSerializer::~ValueSerializer() {
+@@ -397,9 +398,17 @@ ValueSerializer::~ValueSerializer() {
    }
  }
  
@@ -68,7 +68,7 @@ index 5c42c3ac3fa93cf10ca25c1b4518c7e052ebc79e..d41af9c888b7b658f5b5f7daa6f5dd97
  }
  
  void ValueSerializer::SetTreatArrayBufferViewsAsHostObjects(bool mode) {
-@@ -1142,10 +1151,12 @@ Maybe<bool> ValueSerializer::WriteJSArrayBufferView(
+@@ -1353,10 +1362,12 @@ Maybe<bool> ValueSerializer::WriteJSArrayBufferView(
    WriteVarint(static_cast<uint8_t>(tag));
    WriteVarint<size_t>(view->byte_offset());
    WriteVarint<size_t>(view->byte_length());
@@ -86,10 +86,10 @@ index 5c42c3ac3fa93cf10ca25c1b4518c7e052ebc79e..d41af9c888b7b658f5b5f7daa6f5dd97
  }
  
 diff --git a/src/objects/value-serializer.h b/src/objects/value-serializer.h
-index affdd958b87a96f4f80f90c702f4ce9e434e3d72..b4b46a3502f2a9899b0f995e3a580318452f3fb6 100644
+index d7564360e064d9a15c9176758511420d5c6463a4..fa4133614fc4ba41722b4439cfd95736f8372cb1 100644
 --- a/src/objects/value-serializer.h
 +++ b/src/objects/value-serializer.h
-@@ -63,6 +63,11 @@ class ValueSerializer {
+@@ -64,6 +64,11 @@ class ValueSerializer {
    ValueSerializer(const ValueSerializer&) = delete;
    ValueSerializer& operator=(const ValueSerializer&) = delete;
  
@@ -101,7 +101,7 @@ index affdd958b87a96f4f80f90c702f4ce9e434e3d72..b4b46a3502f2a9899b0f995e3a580318
    /*
     * Writes out a header, which includes the format version.
     */
-@@ -192,6 +197,7 @@ class ValueSerializer {
+@@ -193,6 +198,7 @@ class ValueSerializer {
    bool treat_array_buffer_views_as_host_objects_ = false;
    bool out_of_memory_ = false;
    Zone zone_;

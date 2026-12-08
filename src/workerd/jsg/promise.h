@@ -170,7 +170,7 @@ void promiseContinuation(const v8::FunctionCallbackInfo<v8::Value>& args) {
     // so it's likely to be caught in debug, and we'd like to avoid the extra overhead in releases.
     DISALLOW_KJ_IO_DESTRUCTORS_SCOPE;
 #endif
-    auto funcPair = unwrapOpaque<FuncPairType>(isolate, args.DataV2().As<v8::Value>());
+    auto funcPair = unwrapOpaque<FuncPairType>(isolate, callbackData(args).As<v8::Value>());
 #ifdef KJ_DEBUG
     kj::AllowAsyncDestructorsScope allowAsyncDestructors;
 #endif
@@ -211,7 +211,7 @@ void promiseContinuation(const v8::FunctionCallbackInfo<v8::Value>& args) {
 template <typename FuncPairType, bool isCatch>
 void identityPromiseContinuation(const v8::FunctionCallbackInfo<v8::Value>& args) {
   auto isolate = args.GetIsolate();
-  dropOpaque<FuncPairType>(isolate, args.DataV2().As<v8::Value>());
+  dropOpaque<FuncPairType>(isolate, callbackData(args).As<v8::Value>());
   if constexpr (isCatch) {
     isolate->ThrowException(args[0]);
   } else {

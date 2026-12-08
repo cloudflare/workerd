@@ -22,10 +22,10 @@ checksum, and have an isolate joining an existing read-only heap
 continue past its own snapshot's id.
 
 diff --git a/src/execution/isolate.h b/src/execution/isolate.h
-index 2d98fe5f98a8d2793cd07f90eabb4573f16b6708..eb4b72bcabc60d14192262ddf4ebd7a3a89f75ce 100644
+index e2f41fc3e5f37654f68598a1dabe030ed36feb84..1efc590f9cd886861be78495d6c4d29abcd8688c 100644
 --- a/src/execution/isolate.h
 +++ b/src/execution/isolate.h
-@@ -1908,6 +1908,17 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+@@ -1900,6 +1900,17 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
      CHECK(successfully_exchanged);
    }
  

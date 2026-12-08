@@ -1526,9 +1526,7 @@ struct ResourceTypeBuilder {
   template <const char* name>
   inline void registerPrivateSymbol() {
     auto key = v8::Private::ForApi(isolate, v8StrIntern(isolate, name));
-    instance->SetPrivate(key, v8::True(isolate),
-        static_cast<v8::PropertyAttribute>(v8::PropertyAttribute::ReadOnly |
-            v8::PropertyAttribute::DontEnum | v8::PropertyAttribute::DontDelete));
+    instance->SetPrivate(key, v8::True(isolate));
   }
 
   template <const char* name, typename Getter, Getter getter>
