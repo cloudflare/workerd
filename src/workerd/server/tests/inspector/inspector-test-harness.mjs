@@ -40,10 +40,19 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // A test that called stopWorkerd() has stopped it already.
+  if (workerd === null) return;
   const [code, signal] = await workerd.stop();
   assert(code === 0 || signal === 'SIGTERM');
   workerd = null;
 });
+
+// Stops workerd with SIGTERM within the test, and returns its exit [code, signal].
+export async function stopWorkerd() {
+  const result = await workerd.stop();
+  workerd = null;
+  return result;
+}
 
 // `target` defaults to a service name expected in the `workerdConfig` file.
 export async function connectInspector(port, target = '/main') {

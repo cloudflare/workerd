@@ -60,3 +60,6 @@ peers within `WORKERD_CLUSTER_STOP_TIMEOUT_MS` (8 seconds by default), after
 any `WORKERD_SHUTDOWN_DELAY_MS` delay. Set `TimeoutStopSec` above that total
 (for example `TimeoutStopSec=30`) so `systemd` does not send `SIGKILL` before
 handoff completes. Run `workerd serve --help` for all shutdown options.
+
+`SIGTERM` also closes any DevTools sessions attached with `--inspector-addr`.
+A Worker paused in the debugger resumes, so its request can finish.

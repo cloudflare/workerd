@@ -71,7 +71,8 @@ Stopping:
   for a while; a second SIGTERM drains at once. The supervisor's grace
   period must cover the delay and the drain, in a cluster the delay
   plus stopTimeoutMs. A cluster instance's GET /ready answers 503 from
-  the first SIGTERM on.
+  the first SIGTERM on. SIGTERM also closes DevTools sessions, which
+  resumes a Worker paused in the debugger.
 "
     };
 }

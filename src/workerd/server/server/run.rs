@@ -181,7 +181,9 @@ async fn start(
 
     // The inspector starts before any isolate exists, so that every isolate registers with it.
     if let Some(address) = &options.inspector {
-        let port = ffi::factory_start_inspector(factory.raw(), address)?;
+        // Outside a test, this is `workerd serve`, which drains on SIGTERM (`run`).
+        let stop_on_drain_signal = !for_test;
+        let port = ffi::factory_start_inspector(factory.raw(), address, stop_on_drain_signal)?;
         control.listen_inspector(port);
     }
 
@@ -513,6 +515,9 @@ pub async fn run(
     match futures::future::select(serving.as_mut(), drain).await {
         Either::Left((result, _)) => result?,
         Either::Right(((), _)) => {
+            // DevTools sessions go first: a request paused in the debugger would not finish, and
+            // a session's isolate must not outlive the server.
+            ffi::factory_stop_inspector(server.factory().raw()).await?;
             // A draining instance claims nothing more and hands its clustered objects off,
             // `preventEviction` or not, while it serves on: a request for one waits for it and
             // then goes where it runs next. Then it leaves the cluster, so peers take over what

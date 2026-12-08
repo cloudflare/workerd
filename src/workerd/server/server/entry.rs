@@ -31,6 +31,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use futures::Stream;
+use futures::StreamExt;
 use futures::future::Either;
 use futures::future::LocalBoxFuture;
 use kj_rs::KjOwn;
@@ -263,6 +264,14 @@ fn sigterm() -> impl Stream<Item = ()> {
         let received = signal.recv().await;
         Some(((), received.map(|()| signal)))
     })
+}
+
+/// The next drain signal (`sigterm`), on the inspector's thread (`factory_start_inspector`).
+///
+/// A Worker paused in the debugger blocks the thread that would take the signal and drain, so the
+/// inspector takes it too, and ends its sessions to resume the Worker.
+pub async fn drain_signal() {
+    std::pin::pin!(sigterm()).next().await;
 }
 
 /// `workerd serve`: serves `factory`'s config until SIGTERM drains it (or a `--watch` reload

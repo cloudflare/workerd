@@ -8,7 +8,7 @@
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert';
 import http from 'node:http';
-import { workerd } from './inspector-test-harness.mjs';
+import { workerd, stopWorkerd } from './inspector-test-harness.mjs';
 import { CdpClient, enableRuntime } from './cdp-client.mjs';
 
 // node:test's test(), with a time limit, so that a test that gets stuck fails on its own and is
@@ -17,6 +17,11 @@ function test(name, ...rest) {
   const fn = rest.pop();
   return nodeTest(name, { timeout: 30_000, ...rest[0] }, fn);
 }
+
+// Node's SIGTERM is TerminateProcess on Windows, so workerd cannot drain there.
+const SIGTERM_DRAINS = {
+  skip: process.platform === 'win32' && 'SIGTERM does not drain on Windows',
+};
 
 async function inspectorPort() {
   return await workerd.getListenInspectorPort();
@@ -301,6 +306,41 @@ test('Disconnecting while paused resumes execution, and the request completes', 
   });
   await next.close();
 });
+
+// A paused isolate blocks the thread that takes SIGTERM and drains, so the inspector's thread
+// takes it too and closes the session, which resumes the isolate.
+test(
+  'SIGTERM while paused closes the session, and workerd drains and exits',
+  SIGTERM_DRAINS,
+  async () => {
+    const client = await connect();
+    await enableDebugger(client);
+
+    const text = request('/debugger-statement').then((res) => res.text());
+    await client.waitForEvent('Debugger.paused');
+    const [code, signal] = await stopWorkerd();
+    assert.deepStrictEqual({ code, signal }, { code: 0, signal: null });
+    assert.strictEqual(await text, 'after-debugger local-value');
+    assert.deepStrictEqual(await client.closed, {
+      code: 1000,
+      reason: 'client closed connection',
+    });
+  }
+);
+
+// A session holds its isolate, which must be gone before V8 is.
+test(
+  'SIGTERM with a session attached closes it, and workerd exits',
+  SIGTERM_DRAINS,
+  async () => {
+    const client = await connect();
+    await enableDebugger(client);
+
+    const [code, signal] = await stopWorkerd();
+    assert.deepStrictEqual({ code, signal }, { code: 0, signal: null });
+    await client.closed;
+  }
+);
 
 test('A new session boots the previous one', async () => {
   const first = await connect();

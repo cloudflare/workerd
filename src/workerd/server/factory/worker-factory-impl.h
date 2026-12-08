@@ -15,6 +15,7 @@
 #include <workerd/server/facet-tree-index.h>
 #include <workerd/server/server/bridge.rs.h>
 #include <workerd/server/workerd.capnp.h>
+#include <workerd/util/strong-bool.h>
 
 #include <capnp/rpc-twoparty.h>
 #include <capnp/serialize.h>
@@ -63,6 +64,10 @@ class InspectorServiceIsolateRegistrar final {
 
   void registerIsolate(kj::StringPtr name, Worker::Isolate& isolate);
 
+  // Ends the inspector's sessions and stops it listening (`InspectorService::stop()`); resolves
+  // once the sessions are gone. Called on the isolate thread.
+  kj::Promise<void> stop();
+
  private:
   void attach(InspectorService& service);
   void detach();
@@ -71,8 +76,13 @@ class InspectorServiceIsolateRegistrar final {
   friend class InspectorService;
 };
 
+// Whether the inspector stops on `workerd serve`'s drain signal (`drain_signal()`).
+WD_STRONG_BOOL(StopOnDrainSignal);
+
 // Starts the inspector on `address` on its own thread and returns the port it listens on.
-uint startInspector(kj::String address, InspectorServiceIsolateRegistrar& registrar);
+uint startInspector(kj::String address,
+    InspectorServiceIsolateRegistrar& registrar,
+    StopOnDrainSignal stopOnDrainSignal);
 
 // =======================================================================================
 

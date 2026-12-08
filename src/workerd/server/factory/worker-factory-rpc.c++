@@ -16,6 +16,7 @@
 #include <capnp/serialize-async.h>
 #include <kj/compat/http.h>
 #include <kj/encoding.h>
+#include <kj/sticky-flag.h>
 
 namespace workerd::server {
 
@@ -451,13 +452,62 @@ kj::Promise<void> rpc_client_on_disconnect(const RpcClient& client) {
 // client then opens a WebSocket to. The Cloudflare devtools show only the first service in the
 // config; Chrome's devtools can inspect every one.
 
+// A session's WebSocket, which reports a close from the client once `closing` is signaled. That
+// ends the session as the client closing it does, which also resumes an isolate paused in the
+// debugger: the paused thread waits for the session's next message, and the close wakes it.
+class InspectorWebSocket final: public kj::WebSocket {
+ public:
+  InspectorWebSocket(kj::WebSocket& inner, kj::StickyFlag& closing)
+      : inner(inner),
+        closing(closing) {}
+
+  kj::Promise<Message> receive(size_t maxSize) override {
+    return inner.receive(maxSize).exclusiveJoin(closing.whenSignaled().then([]() -> Message {
+      return kj::WebSocket::Close{1001, kj::str("workerd is shutting down")};
+    }));
+  }
+
+  kj::Promise<void> send(kj::ArrayPtr<const byte> message) override {
+    return inner.send(message);
+  }
+  kj::Promise<void> send(kj::ArrayPtr<const char> message) override {
+    return inner.send(message);
+  }
+  kj::Promise<void> close(uint16_t code, kj::StringPtr reason) override {
+    return inner.close(code, reason);
+  }
+  void disconnect() override {
+    inner.disconnect();
+  }
+  void abort() override {
+    inner.abort();
+  }
+  kj::Promise<void> whenAborted() override {
+    return inner.whenAborted();
+  }
+  uint64_t sentByteCount() override {
+    return inner.sentByteCount();
+  }
+  uint64_t receivedByteCount() override {
+    return inner.receivedByteCount();
+  }
+  kj::Maybe<kj::String> getPreferredExtensions(ExtensionsContext ctx) override {
+    return inner.getPreferredExtensions(ctx);
+  }
+
+ private:
+  kj::WebSocket& inner;
+  kj::StickyFlag& closing;
+};
+
 class InspectorService final: public kj::HttpService, public kj::HttpServerErrorHandler {
  public:
   InspectorService(kj::Own<const kj::Executor> isolateThreadExecutor,
       kj::Timer& timer,
       kj::HttpHeaderTable::Builder& headerTableBuilder,
       InspectorServiceIsolateRegistrar& registrar)
-      : isolateThreadExecutor(kj::mv(isolateThreadExecutor)),
+      : executor(kj::getCurrentThreadExecutor().addRef()),
+        isolateThreadExecutor(kj::mv(isolateThreadExecutor)),
         timer(timer),
         headerTable(headerTableBuilder.getFutureTable()),
         server(timer, headerTable, *this, kj::HttpServerSettings{.errorHandler = *this}),
@@ -515,10 +565,11 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
           KJ_IF_SOME(ref, isolate->tryAddStrongRef()) {
             KJ_LOG(INFO, kj::str("Inspector client attaching [", id, "]"));
             auto webSocket = response.acceptWebSocket(responseHeaders);
+            InspectorWebSocket session(*webSocket, closing);
             kj::Duration timerOffset = 0 * kj::MILLISECONDS;
             try {
               co_return co_await ref->attachInspector(
-                  isolateThreadExecutor->addRef(), timer, timerOffset, *webSocket);
+                  isolateThreadExecutor->addRef(), timer, timerOffset, session);
             } catch (...) {
               auto exception = kj::getCaughtExceptionAsKj();
               if (exception.getType() == kj::Exception::Type::DISCONNECTED) {
@@ -599,13 +650,30 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
     isolates.insert(kj::str(name), isolate.getWeakRef());
   }
 
+  // Ends every session as its client closing it would, and stops listening. Resolves once the
+  // sessions are gone, and with them their references to the isolates.
+  kj::Promise<void> stop() {
+    if (closing.signal()) {
+      stopped = server.drain().fork();
+    }
+    return KJ_ASSERT_NONNULL(stopped).addBranch();
+  }
+
+  // stop(), from another thread.
+  kj::Promise<void> stopFromAnotherThread() {
+    return executor->executeAsync([this]() { return stop(); });
+  }
+
  private:
+  kj::Own<const kj::Executor> executor;
   kj::Own<const kj::Executor> isolateThreadExecutor;
   kj::Timer& timer;
   kj::HttpHeaderTable& headerTable;
   kj::HashMap<kj::String, kj::Own<const Worker::Isolate::WeakIsolateRef>> isolates;
   kj::HttpServer server;
   kj::Maybe<InspectorServiceIsolateRegistrar&> registrar;
+  kj::StickyFlag closing;
+  kj::Maybe<kj::ForkedPromise<void>> stopped;
 };
 
 InspectorServiceIsolateRegistrar::~InspectorServiceIsolateRegistrar() noexcept(true) {
@@ -621,6 +689,13 @@ void InspectorServiceIsolateRegistrar::registerIsolate(
   }
 }
 
+kj::Promise<void> InspectorServiceIsolateRegistrar::stop() {
+  KJ_IF_SOME(service, *inspectorService.lockExclusive()) {
+    return service.stopFromAnotherThread();
+  }
+  return kj::READY_NOW;
+}
+
 void InspectorServiceIsolateRegistrar::attach(InspectorService& service) {
   *inspectorService.lockExclusive() = service;
 }
@@ -629,7 +704,9 @@ void InspectorServiceIsolateRegistrar::detach() {
   *inspectorService.lockExclusive() = kj::none;
 }
 
-uint startInspector(kj::String inspectorAddress, InspectorServiceIsolateRegistrar& registrar) {
+uint startInspector(kj::String inspectorAddress,
+    InspectorServiceIsolateRegistrar& registrar,
+    StopOnDrainSignal stopOnDrainSignal) {
   static constexpr uint UNASSIGNED_PORT = 0;
   static constexpr uint DEFAULT_PORT = 9229;
   kj::MutexGuarded<uint> inspectorPort(UNASSIGNED_PORT);
@@ -639,8 +716,9 @@ uint startInspector(kj::String inspectorAddress, InspectorServiceIsolateRegistra
   // service, which `Isolate::attachInspector()` uses to run its dispatch loop here.
   auto isolateThreadExecutor = kj::getCurrentThreadExecutor().addRef();
 
-  kj::Thread thread([inspectorAddress = kj::mv(inspectorAddress), &inspectorPort, &registrar,
-                        isolateThreadExecutor = kj::mv(isolateThreadExecutor)]() mutable {
+  kj::Thread thread(
+      [inspectorAddress = kj::mv(inspectorAddress), &inspectorPort, &registrar,
+          isolateThreadExecutor = kj::mv(isolateThreadExecutor), stopOnDrainSignal]() mutable {
     kj::AsyncIoContext io = kj::setupAsyncIo();
     kj::HttpHeaderTable::Builder headerTableBuilder;
     auto inspectorService = kj::heap<InspectorService>(
@@ -660,6 +738,15 @@ uint startInspector(kj::String inspectorAddress, InspectorServiceIsolateRegistra
       co_await inspectorService->listen(kj::mv(listener));
     }))();
 
+    // An isolate paused in the debugger blocks its thread, which would take the drain signal and
+    // drain. Stopping the inspector here resumes the isolate, so the drain can go on.
+    kj::Promise<void> stopOnSignal = kj::NEVER_DONE;
+    if (stopOnDrainSignal) {
+      stopOnSignal = drain_signal().then([&inspectorService]() {
+        return inspectorService->stop();
+      }).eagerlyEvaluate(nullptr);
+    }
+
     kj::NEVER_DONE.wait(io.waitScope);
   });
   thread.detach();
@@ -668,11 +755,19 @@ uint startInspector(kj::String inspectorAddress, InspectorServiceIsolateRegistra
       [](const uint& port) { return port; });
 }
 
-uint16_t factory_start_inspector(const WorkerFactory& factory, ::rust::Str address) {
+uint16_t factory_start_inspector(
+    const WorkerFactory& factory, ::rust::Str address, bool stop_on_drain_signal) {
   auto& impl = factory.getImpl();
   KJ_REQUIRE(impl.inspectorRegistrar == kj::none, "the inspector is already running");
   auto& registrar = *impl.inspectorRegistrar.emplace(kj::heap<InspectorServiceIsolateRegistrar>());
-  return startInspector(kj::str(address), registrar);
+  return startInspector(kj::str(address), registrar, StopOnDrainSignal(stop_on_drain_signal));
+}
+
+kj::Promise<void> factory_stop_inspector(const WorkerFactory& factory) {
+  KJ_IF_SOME(registrar, factory.getImpl().inspectorRegistrar) {
+    return registrar->stop();
+  }
+  return kj::READY_NOW;
 }
 
 }  // namespace workerd::server

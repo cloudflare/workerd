@@ -41,6 +41,7 @@ pub use crate::container::handle::ContainerHandle;
 pub use crate::container::handle::ContainerPort;
 pub use crate::container::handle::ContainerProcess;
 pub use crate::entry::PendingCommand;
+pub use crate::entry::drain_signal;
 pub use crate::entry::run_pending_command;
 pub use crate::in_process::InProcessServer;
 pub use crate::in_process::close_in_process_server;
@@ -1004,8 +1005,17 @@ pub mod ffi {
         fn request_delivered_detail_id() -> u64;
 
         /// Starts the inspector on `address` on its own thread; every isolate the factory
-        /// creates afterwards registers with it. Returns the bound port.
-        fn factory_start_inspector(factory: &WorkerFactory, address: &str) -> Result<u16>;
+        /// creates afterwards registers with it. Returns the bound port. With
+        /// `stop_on_drain_signal`, that thread stops the inspector on each `drain_signal`.
+        fn factory_start_inspector(
+            factory: &WorkerFactory,
+            address: &str,
+            stop_on_drain_signal: bool,
+        ) -> Result<u16>;
+        /// Ends the inspector's `DevTools` sessions, as their clients closing them would, and stops
+        /// it listening. Resolves once they are gone, and with them their references to the
+        /// isolates. Resolves at once without an inspector.
+        async fn factory_stop_inspector(factory: &WorkerFactory) -> Result<()>;
 
         // The listeners' shims (worker-factory-listen.c++).
 
@@ -1259,6 +1269,10 @@ pub mod ffi {
         /// fails, and does nothing once the server has unlinked its exporter.
         type OtlpExportHandle;
         fn otlp_export(handle: &OtlpExportHandle, signal: OtlpSignal, request: &[u8], count: u32);
+
+        /// `workerd serve`'s next drain signal (entry.rs), for the inspector's thread to stop the
+        /// inspector on: a Worker paused in the debugger blocks the thread that would drain.
+        async fn drain_signal();
 
         /// A background task of the server, run by the factory's task set (`factory_spawn`);
         /// `task_run` is the promise the task set holds.

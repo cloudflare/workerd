@@ -538,7 +538,9 @@ inline uint64_t request_delivered_detail_id() {
   return jsg::REQUEST_DELIVERED_TO_ACTOR_DETAIL_ID;
 }
 
-uint16_t factory_start_inspector(const WorkerFactory& factory, ::rust::Str address);
+uint16_t factory_start_inspector(
+    const WorkerFactory& factory, ::rust::Str address, bool stop_on_drain_signal);
+kj::Promise<void> factory_stop_inspector(const WorkerFactory& factory);
 
 // The listeners' shims (worker-factory-listen.c++).
 kj::Own<kj::HttpHeaders> edit_headers(const kj::HttpHeaderTable& table,
