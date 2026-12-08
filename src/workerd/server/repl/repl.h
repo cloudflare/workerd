@@ -88,6 +88,7 @@ class ReplSession {
 
 // See the bridge (cli/repl/bridge.rs).
 kj::Own<ReplSession> repl_session_new(kj_rs_tokio::TokioAsyncIoContext& loop,
+    kj::Arc<ProcessState> process,
     const ReplOptions& options,
     ::rust::Box<ServerRegistry> registry);
 kj::Promise<ReplEvaluation> repl_evaluate(

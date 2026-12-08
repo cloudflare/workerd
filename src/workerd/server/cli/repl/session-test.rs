@@ -12,14 +12,18 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::LocalBoxFuture;
+use kj_rs::KjArc;
 use kj_rs::KjOwn;
 use tokio::sync::oneshot;
+use workerd_server::bridge::ffi as server_ffi;
+use workerd_server::bridge::ffi::ProcessState;
 
 use super::bridge;
 use super::bridge::ffi::ReplCandidate;
@@ -28,6 +32,14 @@ use super::bridge::ffi::ReplSession;
 use super::load_config;
 use super::server;
 use super::server::ServerRegistry;
+
+/// The process's state, shared by every test's session, each on a thread of its own: V8 starts
+/// once a process. `workerd repl` runs one session, which holds the process itself (mod.rs).
+/// Never dropped: the process exits with it.
+static PROCESS: LazyLock<KjArc<ProcessState>> = LazyLock::new(|| {
+    server_ffi::process_start(&crate::repl::process_options(Vec::new(), Vec::new()))
+        .expect("starting the process")
+});
 
 /// A config with a worker that answers fetches with what it was asked, takes scheduled and queue
 /// events, has an entrypoint with props, and an http socket in front of it.
@@ -374,12 +386,11 @@ impl Fixture {
             compat_date: options.compat_date.to_owned(),
             compat_flags: options.compat_flags.iter().map(|&f| f.to_owned()).collect(),
             experimental: options.experimental,
-            autogates: Vec::new(),
-            v8_flags: Vec::new(),
             colors: options.colors,
         };
         let mut runtime = kj_rs_tokio::Runtime::new()?;
-        let session = bridge::ffi::repl_session_new(runtime.context(), &options, registry)?;
+        let session =
+            bridge::ffi::repl_session_new(runtime.context(), PROCESS.clone(), &options, registry)?;
         Ok(Self {
             session: Some(session),
             shared,

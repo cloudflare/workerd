@@ -44,6 +44,7 @@ bool fuzzilli_supported();
 // See the bridge (server/bridge.rs).
 int32_t with_process_context(bool verbose, bool structured, ::rust::Box<PendingCommand> command);
 kj::Arc<ProcessState> process_start(const ProcessOptions& options);
+::rust::Vec<::rust::String> autogate_keys();
 kj::Rc<LoopIo> loop_io_new(kj_rs_tokio::TokioAsyncIoContext& loop);
 kj::Own<WorkerFactory> factory_new(const ProcessState& process,
     kj::Rc<LoopIo> io,

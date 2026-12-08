@@ -10,7 +10,6 @@
 #include <workerd/server/cli/repl/bridge.rs.h>
 #include <workerd/server/factory/loop-io.h>
 #include <workerd/server/factory/per-process.h>
-#include <workerd/util/autogate.h>
 
 #include <kj-rs-tokio/tokio-event-port.h>
 #include <kj-rs/kj-rs.h>
@@ -29,83 +28,6 @@ ReplEnvironmentOptions toEnvironmentOptions(const ReplOptions& options) {
     .experimental = options.experimental,
     .colors = options.colors,
   };
-}
-
-bool isAutogate(kj::StringPtr name) {
-  for (auto key: util::getAutogateKeys()) {
-    if (kj::str(key) == name) return true;
-  }
-  return false;
-}
-
-// The process's autogates, as `ProcessState::Options` takes them, for `names`, each a gate's
-// kebab-case name. Throws if one names no gate, which the process would ignore.
-kj::Array<kj::String> autogateNames(kj::ArrayPtr<const kj::String> names) {
-  return KJ_MAP(name, names) {
-    if (!isAutogate(name)) {
-      auto known = KJ_MAP(key, util::getAutogateKeys()) { return kj::str(key); };
-      kj::throwFatalException(KJ_EXCEPTION(FAILED,
-          kj::str("No such autogate: ", name, ". The autogates are: ", kj::strArray(known, ", "))));
-    }
-    return kj::str("workerd-autogate-", name);
-  };
-}
-
-bool sameStrings(kj::ArrayPtr<const kj::String> strings, const ::rust::Vec<::rust::String>& rust) {
-  if (strings.size() != rust.size()) return false;
-  for (auto i: kj::indices(strings)) {
-    if (strings[i].asArray() != rust[i].as<Kj>()) return false;
-  }
-  return true;
-}
-
-// Throws unless a session asks for the `what` the first session started the process with.
-void requireSame(kj::StringPtr what,
-    kj::ArrayPtr<const kj::String> first,
-    const ::rust::Vec<::rust::String>& asked) {
-  if (!sameStrings(first, asked)) {
-    kj::throwFatalException(KJ_EXCEPTION(FAILED,
-        kj::str("This REPL session asks for the ", what, " [",
-            kj::strArray(asked.as<KjCopy>(), ", "), "], but the process has the ", what,
-            " its first session started it with, [", kj::strArray(first, ", "),
-            "], and can't change them.")));
-  }
-}
-
-// The process's state: its autogates and V8 (factory/per-process.h). V8 cannot start again once
-// torn down, so the first session starts the process for the rest of it, and a later one, as in a
-// test that opens many, must ask for the same autogates and V8 flags. The process exits with it.
-class ReplProcess {
- public:
-  ReplProcess(kj::Array<kj::String> autogatesParam, kj::Array<kj::String> v8FlagsParam)
-      : autogates(kj::mv(autogatesParam)),
-        v8Flags(kj::mv(v8FlagsParam)),
-        state(ProcessState::start(ProcessState::Options{
-          .perfettoTracePath = kj::none,
-          .perfettoTraceCategories = kj::String(),
-          .asyncTracePath = kj::none,
-          .autogates = autogateNames(autogates),
-          .v8Flags = KJ_MAP(flag, v8Flags) { return kj::str(flag); },
-        })) {}
-
-  const ProcessState& get(const ReplOptions& options) {
-    requireSame("autogates", autogates, options.autogates);
-    requireSame("V8 flags", v8Flags, options.v8_flags);
-    return *state;
-  }
-
- private:
-  kj::Array<kj::String> autogates;
-  kj::Array<kj::String> v8Flags;
-  kj::Arc<ProcessState> state;
-};
-
-const ProcessState& replProcess(const ReplOptions& options) {
-  // Never destroyed. A failure to start, such as an unknown autogate, leaves it to the next
-  // session to try again.
-  static ReplProcess* process =
-      new ReplProcess(options.autogates.as<KjCopy>(), options.v8_flags.as<KjCopy>());
-  return process->get(options);
 }
 
 kj::Array<ReplEnvironment::Candidate> toCandidates(::rust::Vec<ReplCandidate> candidates) {
@@ -132,13 +54,15 @@ class CandidateSource final: public ReplEnvironment::CandidateSource {
 class ReplSession::Impl {
  public:
   Impl(kj_rs_tokio::TokioAsyncIoContext& loop,
+      kj::Arc<ProcessState> processParam,
       const ReplOptions& options,
       ::rust::Box<ServerRegistry> registryParam)
-      : loopIo(LoopIo::start(loop)),
+      : process(kj::mv(processParam)),
+        loopIo(LoopIo::start(loop)),
         registry(kj::mv(registryParam)),
         environment(
             ReplServerResources{
-              .process = replProcess(options),
+              .process = *process,
               .loopIo = loopIo,
             },
             *registry,
@@ -150,6 +74,8 @@ class ReplSession::Impl {
   }
 
  private:
+  // The process's state, which the worker and the factories of the configs refer to.
+  kj::Arc<ProcessState> process;
   // The I/O of the session's event loop, which its worker and the factories of the configs it
   // loads run on. Outlives the environment.
   kj::Rc<LoopIo> loopIo;
@@ -162,9 +88,11 @@ ReplSession::ReplSession(kj::Own<Impl> impl): impl(kj::mv(impl)) {}
 ReplSession::~ReplSession() noexcept(false) {}
 
 kj::Own<ReplSession> repl_session_new(kj_rs_tokio::TokioAsyncIoContext& loop,
+    kj::Arc<ProcessState> process,
     const ReplOptions& options,
     ::rust::Box<ServerRegistry> registry) {
-  return kj::heap<ReplSession>(kj::heap<ReplSession::Impl>(loop, options, kj::mv(registry)));
+  return kj::heap<ReplSession>(
+      kj::heap<ReplSession::Impl>(loop, kj::mv(process), options, kj::mv(registry)));
 }
 
 kj::Promise<ReplEvaluation> repl_evaluate(

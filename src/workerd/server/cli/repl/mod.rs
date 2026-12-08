@@ -61,18 +61,33 @@ pub fn run(verbose: bool, args: ReplArgs) -> workerd_server::Result<i32> {
     } else {
         console::Reading::Script
     };
+    let (autogates, v8_flags) = (args.autogates, args.v8_flags);
     let options = bridge::ffi::ReplOptions {
         compat_date: args.compat_date.unwrap_or_default(),
         compat_flags: args.compat_flags,
         experimental: args.experimental,
-        autogates: args.autogates,
-        v8_flags: args.v8_flags,
         colors: std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
     };
     entry::without_config(verbose, move || {
         #[cfg(unix)]
         interrupt::keep_ignoring();
         let mut runtime = kj_rs_tokio::Runtime::new()?;
+        // Dropped before the runtime, once the session and its factories are gone, as `workerd
+        // serve` drops it.
+        let autogates = match autogate_config_names(autogates) {
+            Ok(autogates) => autogates,
+            Err(message) => {
+                eprintln!("{message}");
+                return Ok(exit(1));
+            }
+        };
+        let process = match server_ffi::process_start(&process_options(autogates, v8_flags)) {
+            Ok(process) => process,
+            Err(error) => {
+                eprintln!("{}", error.what());
+                return Ok(exit(1));
+            }
+        };
         let registry = server::ServerRegistry::new(
             Box::new(session::CliLoader {
                 features: if options.experimental {
@@ -83,7 +98,12 @@ pub fn run(verbose: bool, args: ReplArgs) -> workerd_server::Result<i32> {
             }),
             None,
         );
-        let session = match bridge::ffi::repl_session_new(runtime.context(), &options, registry) {
+        let session = match bridge::ffi::repl_session_new(
+            runtime.context(),
+            process.clone(),
+            &options,
+            registry,
+        ) {
             Ok(session) => session,
             Err(error) => {
                 eprintln!("{}", error.what());
@@ -113,9 +133,50 @@ pub fn run(verbose: bool, args: ReplArgs) -> workerd_server::Result<i32> {
             }
         };
         let code = exit(code);
+        drop(process);
         drop(runtime);
         Ok(code)
     })
+}
+
+/// `names`, each a gate's kebab-case name as `--autogate` takes it, as the process takes them:
+/// `workerd-autogate-<name>`. An error, listing the gates, if one names no gate, which the
+/// process would ignore.
+fn autogate_config_names(names: Vec<String>) -> Result<Vec<String>, String> {
+    let keys = server_ffi::autogate_keys();
+    names
+        .into_iter()
+        .map(|name| {
+            if keys.contains(&name) {
+                Ok(format!("workerd-autogate-{name}"))
+            } else {
+                Err(format!(
+                    "No such autogate: {name}. The autogates are: {}",
+                    keys.join(", ")
+                ))
+            }
+        })
+        .collect()
+}
+
+/// What the process starts with: `autogates`, `--autogate`'s gates as the process names them
+/// ([`autogate_config_names`]), and `--v8-flag`'s flags.
+fn process_options(autogates: Vec<String>, v8_flags: Vec<String>) -> server_ffi::ProcessOptions {
+    let text = |text: String| server_ffi::ConfigText {
+        bytes: text.into_bytes(),
+    };
+    server_ffi::ProcessOptions {
+        perfetto_trace_path: None.into(),
+        perfetto_trace_categories: None.into(),
+        async_trace_path: None.into(),
+        autogates: autogates.into_iter().map(text).collect(),
+        v8_flags: v8_flags.into_iter().map(text).collect(),
+        all_autogates: false,
+        info_logging: false,
+        predictable: false,
+        gc_stress: false,
+        bench_mode: false,
+    }
 }
 
 /// The input that loads the command line's config into the global `s`.

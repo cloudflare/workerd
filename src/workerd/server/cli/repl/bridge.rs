@@ -33,10 +33,6 @@ pub mod ffi {
         compat_flags: Vec<String>,
         /// `--experimental`, for the compatibility flags and the loaded configs.
         experimental: bool,
-        /// `--autogate`: the process's autogates, by kebab-case name.
-        autogates: Vec<String>,
-        /// `--v8-flag`: the process's V8 flags.
-        v8_flags: Vec<String>,
         /// Render results with ANSI colors.
         colors: bool,
     }
@@ -89,6 +85,7 @@ pub mod ffi {
         include!("workerd/server/server/bridge.rs.h");
 
         type WorkerFactory = workerd_server::bridge::ffi::WorkerFactory;
+        type ProcessState = workerd_server::bridge::ffi::ProcessState;
     }
 
     #[namespace = "workerd::server"]
@@ -102,10 +99,11 @@ pub mod ffi {
         /// V8, the I/O of the loaded configs, and the environment input is evaluated in.
         type ReplSession;
 
-        /// A session on the event loop `event_loop`, which it must not outlive, whose
-        /// environments load configs through `registry`.
+        /// A session in `process` on the event loop `event_loop`, which it must not outlive,
+        /// whose environments load configs through `registry`.
         fn repl_session_new(
             event_loop: Pin<&mut TokioAsyncIoContext>,
+            process: KjArc<ProcessState>,
             options: &ReplOptions,
             registry: Box<ServerRegistry>,
         ) -> Result<KjOwn<ReplSession>>;

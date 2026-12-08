@@ -69,7 +69,6 @@ wd_cc_library(
         "//src/workerd/server:cli/repl/bridge.rs@cxx",
         "//src/workerd/server/factory:loop-io",
         "//src/workerd/server/factory:per-process",
-        "//src/workerd/util:autogate",
     ],
 )
 

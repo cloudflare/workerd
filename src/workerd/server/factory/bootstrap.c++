@@ -13,6 +13,7 @@
 #include <workerd/io/release-version.embed.h>
 #include <workerd/server/json-logger.h>
 #include <workerd/server/server/bridge.rs.h>
+#include <workerd/util/autogate.h>
 
 #include <kj-rs/kj-rs.h>
 #include <v8-initialization.h>
@@ -179,6 +180,15 @@ int32_t with_process_context(bool verbose, bool structured, ::rust::Box<PendingC
     jsonLogger.emplace();
   }
   return run_pending_command(kj::mv(command));
+}
+
+::rust::Vec<::rust::String> autogate_keys() {
+  ::rust::Vec<::rust::String> result;
+  for (auto key: util::getAutogateKeys()) {
+    auto name = kj::str(key);
+    result.push_back(name.asPtr().as<RustCopyUncheckedUtf8>());
+  }
+  return result;
 }
 
 kj::Arc<ProcessState> process_start(const ProcessOptions& options) {

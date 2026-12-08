@@ -12,7 +12,7 @@
 
 #![allow(
     unsafe_code,
-    reason = "holds the cxx bridge, which expands to unsafe FFI glue, the safe wrappers over the bridge's `unsafe fn edit_headers`, `unsafe fn new_*_response` and `unsafe fn image_filter_finish` shims, and `ThreadLogger`'s `Send`"
+    reason = "holds the cxx bridge, which expands to unsafe FFI glue, the safe wrappers over the bridge's `unsafe fn edit_headers`, `unsafe fn new_*_response` and `unsafe fn image_filter_finish` shims, `ThreadLogger`'s `Send` and `ProcessState`'s `Send` and `Sync`"
 )]
 
 pub use assets_router::mitigations::should_block_image_response;
@@ -434,6 +434,10 @@ pub mod ffi {
         /// async trace file ended, the perfetto trace flushed -- once the last factory and this
         /// handle are dropped.
         fn process_start(options: &ProcessOptions) -> Result<KjArc<ProcessState>>;
+
+        /// Every autogate's kebab-case name (util/autogate.h), in the order the gates are
+        /// declared. [`ProcessOptions`] takes each as `workerd-autogate-<name>`.
+        fn autogate_keys() -> Vec<String>;
 
         /// The I/O of the factories on `event_loop`, which must be this thread's. It dies before
         /// the Runtime (the timer and the loop must outlive everything on them), and so does every
@@ -1464,6 +1468,12 @@ pub mod ffi {
 // SAFETY: a thread logger is made to be moved to the thread it is for, as `kj::Thread` moves the
 // initializer it wraps to the thread it starts; it is used there alone.
 unsafe impl Send for ffi::ThreadLogger {}
+
+// SAFETY: the process's state is `kj::AtomicRefcounted` and usable from any thread
+// (factory/per-process.h); the bridge reaches it through `const` references only.
+unsafe impl Send for ffi::ProcessState {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for ffi::ProcessState {}
 
 // =====================================================================================
 /// A KJ object that forwards to another, which it borrows for its life; the type carries the
