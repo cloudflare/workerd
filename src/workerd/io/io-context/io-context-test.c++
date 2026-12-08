@@ -164,6 +164,31 @@ KJ_TEST("in a Durable Object, write_logfwdr() waits for the output gate") {
   fixture.drainAndDestroy(kj::mv(request));
 }
 
+KJ_TEST("in a Durable Object, write_logfwdr_without_output_gate() writes at once") {
+  LogfwdrLog log;
+  TestFixture fixture(recordingParams(log, Worker::Actor::Id(kj::str("logfwdr-actor"))));
+  auto gate = kj::newPromiseAndFulfiller<void>();
+  auto blocker = fixture.getActor().getOutputGate().lockWhile(kj::mv(gate.promise), nullptr);
+
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto message = serialize("before the gate");
+    write_logfwdr_without_output_gate(isolateOf(env), 3, slice(message));
+    KJ_EXPECT(log.writes.size() == 1);
+    KJ_EXPECT_THROW_MESSAGE("the serialized message is empty",
+        write_logfwdr_without_output_gate(isolateOf(env), 3, slice(nullptr)));
+  });
+  KJ_ASSERT(log.writes.size() == 1);
+  KJ_EXPECT(log.writes[0] == "3: before the gate");
+
+  gate.fulfiller->fulfill();
+  blocker.wait(fixture.getWaitScope());
+  fixture.pollEventLoop();
+  KJ_EXPECT(log.writes.size() == 1);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
 KJ_TEST("write_logfwdr_with() builds the message as it writes it") {
   LogfwdrLog log;
   constexpr int64_t fixedNanos = 1'000'000'000'000;

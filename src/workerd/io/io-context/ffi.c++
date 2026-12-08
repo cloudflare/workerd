@@ -245,6 +245,12 @@ void io_context_write_logfwdr(uint64_t id, uint32_t channel, ::rust::Slice<const
   });
 }
 
+void io_context_write_logfwdr_without_output_gate(
+    uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message) {
+  auto& context = currentWithId(id);
+  writeMessage(context, channel, copyMessage(kj::arrayPtr(message.data(), message.size())));
+}
+
 void io_context_write_logfwdr_with(
     uint64_t id, uint32_t channel, ::rust::Box<LogfwdrMessage> message) {
   afterOutputLocks(

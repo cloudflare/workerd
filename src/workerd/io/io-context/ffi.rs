@@ -95,6 +95,11 @@ pub mod bridge {
         fn io_context_require_current(id: u64) -> Result<()>;
         fn io_context_now(id: u64) -> Result<i64>;
         fn io_context_write_logfwdr(id: u64, channel: u32, message: &[u8]) -> Result<()>;
+        fn io_context_write_logfwdr_without_output_gate(
+            id: u64,
+            channel: u32,
+            message: &[u8],
+        ) -> Result<()>;
         fn io_context_write_logfwdr_with(
             id: u64,
             channel: u32,

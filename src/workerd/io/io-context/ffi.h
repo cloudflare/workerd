@@ -200,6 +200,11 @@ int64_t io_context_now(uint64_t id);
 // write waits for the output gate, as AnalyticsEngine::writeDataPoint() does.
 void io_context_write_logfwdr(uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message);
 
+// Like io_context_write_logfwdr(), but writes at once, also in a Durable Object whose output gate
+// is closed, as IoContext::writeLogfwdr() does.
+void io_context_write_logfwdr_without_output_gate(
+    uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message);
+
 // Rust types, defined in ffi.rs.
 struct IoFuture;
 struct IoCallback;

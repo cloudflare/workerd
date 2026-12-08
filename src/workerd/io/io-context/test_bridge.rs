@@ -310,6 +310,11 @@ mod ffi {
         unsafe fn now_nanos(isolate: usize) -> Result<i64>;
         fn now_in_current_request_nanos() -> Result<i64>;
         unsafe fn write_logfwdr(isolate: usize, channel: u32, message: &[u8]) -> Result<()>;
+        unsafe fn write_logfwdr_without_output_gate(
+            isolate: usize,
+            channel: u32,
+            message: &[u8],
+        ) -> Result<()>;
         unsafe fn write_logfwdr_with(
             isolate: usize,
             channel: u32,
@@ -453,6 +458,19 @@ unsafe fn write_logfwdr(isolate: usize, channel: u32, message: &[u8]) -> Result<
     jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
     IoContextRef::current(lock)
         .and_then(|context| context.write_logfwdr(channel, message))
+        .map_err(|err| to_io(&err))
+}
+
+/// `IoContextRef::current()?.write_logfwdr_without_output_gate(channel, message)`.
+unsafe fn write_logfwdr_without_output_gate(
+    isolate: usize,
+    channel: u32,
+    message: &[u8],
+) -> Result<()> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    IoContextRef::current(lock)
+        .and_then(|context| context.write_logfwdr_without_output_gate(channel, message))
         .map_err(|err| to_io(&err))
 }
 

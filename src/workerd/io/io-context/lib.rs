@@ -136,6 +136,24 @@ impl<'s> IoContextRef<'s> {
         Ok(bridge::io_context_write_logfwdr(self.id, channel, message)?)
     }
 
+    /// Like [`IoContextRef::write_logfwdr`], but writes `message` at once, also in a Durable Object
+    /// whose output gate is closed, so it can leave before the storage writes that precede it are
+    /// confirmed, as C++ `IoContext::writeLogfwdr()` writes. For APIs that have always written so.
+    ///
+    /// # Errors
+    /// Fails if `message` is not exactly one valid serialized message, with the error the
+    /// `IoChannelFactory` throws if it cannot write to `channel`, and with an internal error if
+    /// this `IoContext` is no longer the current one.
+    pub fn write_logfwdr_without_output_gate(
+        &self,
+        channel: u32,
+        message: &[u8],
+    ) -> jsg::Result<()> {
+        Ok(bridge::io_context_write_logfwdr_without_output_gate(
+            self.id, channel, message,
+        )?)
+    }
+
     /// Like [`IoContextRef::write_logfwdr`], but calls `build` for the message only when it is
     /// written: at once, or in a Durable Object once the output gate opens. What `build` reads,
     /// such as [`IoContextRef::now_in_current_request`], is then read at that time, with this
