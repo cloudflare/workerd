@@ -18,6 +18,12 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "wire", esModule = embed "wire.js"),
   (name = "serialization", esModule = embed "serialization.js"),
   (name = "arguments", esModule = embed "arguments.js"),
+  (name = "errors", esModule = embed "errors.js"),
+  (name = "get", esModule = embed "get.js"),
+  (name = "bulk", esModule = embed "bulk.js"),
+  (name = "list", esModule = embed "list.js"),
+  (name = "put", esModule = embed "put.js"),
+  (name = "delete", esModule = embed "delete.js"),
 ];
 
 # The suite's flags. `experimental` exposes deleteBulk(), nodejs_compat

@@ -43,17 +43,30 @@ function recordBody(entry, bytes) {
   }
 }
 
-function makeResponse(spec) {
+// zlib writes the host OS into byte 9 of a gzip header (3 on Linux, 19 on
+// macOS, 10 on Windows). Decoders ignore it, but a body that fails to parse
+// shows it in the error message, so it is set to Unix's to make the bytes the
+// same on every platform.
+const GZIP_OS_OFFSET = 9;
+const GZIP_OS_UNIX = 3;
+
+async function gzip(text) {
+  const stream = new Blob([text])
+    .stream()
+    .pipeThrough(new CompressionStream('gzip'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  bytes[GZIP_OS_OFFSET] = GZIP_OS_UNIX;
+  return bytes;
+}
+
+async function makeResponse(spec) {
   const headers = new Headers(spec.headers ?? {});
   const init = { status: spec.status ?? 200, headers };
   if (spec.statusText !== undefined) init.statusText = spec.statusText;
   if (spec.gzip !== undefined) {
     headers.set('Content-Encoding', 'gzip');
     init.encodeBody = 'manual';
-    const body = new Blob([spec.gzip])
-      .stream()
-      .pipeThrough(new CompressionStream('gzip'));
-    return new Response(body, init);
+    return new Response(await gzip(spec.gzip), init);
   }
   return new Response(spec.body ?? null, init);
 }
@@ -90,7 +103,7 @@ export default class KvMock extends WorkerEntrypoint {
     );
     reads.push(read);
     await read;
-    return makeResponse(spec);
+    return await makeResponse(spec);
   }
 
   delete(...args) {

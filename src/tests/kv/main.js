@@ -41,3 +41,34 @@ export {
   listOptionsConversion,
   conversionOrder,
 } from 'arguments';
+
+export { keyValidation, validKeysAccepted, errorStatuses } from 'errors';
+
+export {
+  getBasics,
+  streamImplementation,
+  responseTypes,
+  getWithMetadataResults,
+  getWithMetadataKeyOrder,
+  resultsAreFresh,
+  keyEncoding,
+} from 'get';
+
+export { bulkBasics, bulkResponses, bulkMapIsARealmMap } from 'bulk';
+
+export {
+  listBasics,
+  listResponses,
+  listNonObjectAnswer,
+  listResultKeyOrder,
+} from 'list';
+
+export {
+  putBasics,
+  putStreams,
+  putStreamIsConsumed,
+  putCopiesBytes,
+  putErrorResponseBody,
+} from 'put';
+
+export { deleteBasics, deleteBulk, deleteBulkResultShape } from 'delete';
