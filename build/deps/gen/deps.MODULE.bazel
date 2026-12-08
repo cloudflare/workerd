@@ -37,10 +37,10 @@ bazel_dep(name = "brotli", version = "1.2.1")
 # capnp-cpp
 http.archive(
     name = "capnp-cpp",
-    sha256 = "13355c90077156e0aa4b2ba6d4927e39b725f9e7c42d4015e77ed8c13f9e75cf",
-    strip_prefix = "capnproto-capnproto-50307c3/c++",
+    sha256 = "430e9bb40b5e22e6afaf55b5413127e0a17eb4df004b8cfb1d7cc9aaffe210f8",
+    strip_prefix = "capnproto-capnproto-efb67cb/c++",
     type = "tgz",
-    url = "https://github.com/capnproto/capnproto/tarball/50307c3a7b0b2d332460fbea062dbfd27c7b2559",
+    url = "https://github.com/capnproto/capnproto/tarball/efb67cb70a1703449c83f6a2e8abdd4a001e7112",
 )
 use_repo(http, "capnp-cpp")
 
