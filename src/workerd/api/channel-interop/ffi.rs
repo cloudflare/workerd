@@ -14,6 +14,7 @@ use std::marker::PhantomData;
 
 use io_context::IoContextRef;
 use jsg::v8;
+use kj_rs::KjFuture;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
 
@@ -34,6 +35,12 @@ pub mod bridge {
     unsafe extern "C++" {
         include!("workerd/rust/jsg-cpp/jsg-cpp.h");
         type CppRef = jsg_cpp::CppRef;
+    }
+
+    #[namespace = "workerd::io_context"]
+    unsafe extern "C++" {
+        include!("workerd/io/io-context/ffi.h");
+        type EvictWebSocketMode = io_context::EvictWebSocketMode;
     }
 
     #[namespace = "workerd::api"]
@@ -121,6 +128,10 @@ pub mod bridge {
             isolate: *mut Isolate,
             channel: &SubrequestChannel,
         ) -> bool;
+        async fn subrequest_channel_evict_for_test(
+            channel: KjRc<SubrequestChannel>,
+            web_socket_mode: EvictWebSocketMode,
+        ) -> Result<()>;
         unsafe fn durable_object_class_channel(
             isolate: *mut Isolate,
             durable_object_class: &DurableObjectClass,
@@ -283,6 +294,21 @@ impl<'s, C: Channel> ScopedChannel<'s, C> {
 
     fn into_inner(self) -> C {
         self.channel
+    }
+}
+
+impl ScopedChannel<'_, SubrequestChannel> {
+    /// C++ `evictForTest()`: evicts the Durable Object that the channel reaches, as the runtime
+    /// does when it goes idle, keeping its storage, and returns a future for when it is evicted,
+    /// which can be waited for with `IoContext::await_io()`. The future fails with what C++
+    /// throws, as it does for a channel that reaches no Durable Object, or one that is not
+    /// running.
+    pub fn evict_for_test(
+        &self,
+        web_socket_mode: io_context::EvictWebSocketMode,
+    ) -> impl Future<Output = Result<(), cxx::KjException>> + Send + 'static + use<> {
+        let channel = self.channel.clone().into_kj();
+        bridge::subrequest_channel_evict_for_test(channel, web_socket_mode).into_send()
     }
 }
 

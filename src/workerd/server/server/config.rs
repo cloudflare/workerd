@@ -25,6 +25,7 @@ use futures::future::LocalBoxFuture;
 use hashlink::LinkedHashMap;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
+use kj_rs::KjRc;
 use workerd_capnp::config;
 use workerd_capnp::service;
 use workerd_capnp::service_designator;
@@ -92,6 +93,20 @@ impl Factory {
         &self.containers
     }
 
+    /// A factory over `config` whose workers `host`'s call into ([`ffi::factory_new_hosted`]),
+    /// which rekeys headers between `host`'s header table and its own. It holds `host`.
+    pub fn new_hosted(
+        process: &ffi::ProcessState,
+        io: KjRc<ffi::LoopIo>,
+        config: Vec<u64>,
+        options: &ffi::FactoryOptions,
+        host: Rc<Self>,
+    ) -> Result<Self> {
+        let inner =
+            ffi::factory_new_hosted(process, io, config, options, Box::new(HostFactory(host)))?;
+        Ok(Self::new(inner))
+    }
+
     /// The `loopback:` namespace of this server's sockets and external services.
     #[must_use]
     pub fn loopback(&self) -> &Loopback {
@@ -149,6 +164,14 @@ impl Factory {
         // A timer's delay does not fail.
         let _ = ffi::factory_sleep(&self.inner, nanos).await;
     }
+}
+
+/// The factory that a factory from [`Factory::new_hosted`] rekeys headers against, held by that
+/// factory until after it is destroyed, since it refers to this one's header table.
+pub struct HostFactory(Rc<Factory>);
+
+pub fn host_factory_header_table(host: &HostFactory) -> &ffi::HttpHeaderTable {
+    ffi::factory_header_table(host.0.raw())
 }
 
 /// A malformed config message; the CLI checked the message, so this is a bug.

@@ -34,6 +34,8 @@ pub use crate::cluster::Committer;
 pub use crate::cluster::PeerSession;
 pub use crate::cluster::ResultTask;
 pub use crate::cluster::result_task_run;
+pub use crate::config::HostFactory;
+pub use crate::config::host_factory_header_table;
 pub use crate::container::handle::ContainerHandle;
 pub use crate::container::handle::ContainerPort;
 pub use crate::container::handle::ContainerProcess;
@@ -97,6 +99,12 @@ pub mod ffi {
         type ConnectResponse = kj::http::ffi::ConnectResponse;
     }
 
+    #[namespace = "workerd::io_context"]
+    unsafe extern "C++" {
+        include!("workerd/io/io-context/ffi.h");
+        type IncomingRequest = io_context::IncomingRequest;
+    }
+
     #[namespace = "workerd::rust::worker"]
     unsafe extern "C++" {
         type WorkerInterface = worker::ffi::bridge::WorkerInterface;
@@ -138,6 +146,9 @@ pub mod ffi {
         /// The `allow_irrevocable_stub_storage` compatibility flag: whether channel tokens the
         /// worker hands out may outlive the process.
         persistent_self_tokens: bool,
+        /// The URL of the main module, under which the bundle's modules resolve; empty for a
+        /// script that is not a module.
+        main_module_url: String,
     }
 
     struct WorkerSpec {
@@ -384,6 +395,11 @@ pub mod ffi {
         sync_storage: bool,
         /// Whether requests get tail workers.
         tail_workers: bool,
+        /// Every worker uses the new module registry, whatever its flags say.
+        force_new_module_registry: bool,
+        /// Whether a worker may start from a startup snapshot, under the STARTUP_SNAPSHOT
+        /// autogate.
+        startup_snapshots: bool,
     }
 
     /// What the binary was built from, as `workerd bench`'s report records it.
@@ -474,6 +490,18 @@ pub mod ffi {
             io: KjRc<LoopIo>,
             config: Vec<u64>,
             options: &FactoryOptions,
+        ) -> Result<KjOwn<WorkerFactory>>;
+
+        /// [`factory_new`] for a factory whose workers the factory of `host` calls into: it
+        /// rekeys headers between the header table of `host` and its own
+        /// (`WorkerFactory::Options::hostHeaderTable`), and holds `host` until after it is
+        /// destroyed.
+        fn factory_new_hosted(
+            process: &ProcessState,
+            io: KjRc<LoopIo>,
+            config: Vec<u64>,
+            options: &FactoryOptions,
+            host: Box<HostFactory>,
         ) -> Result<KjOwn<WorkerFactory>>;
 
         fn build_info() -> Result<BuildInfo>;
@@ -616,6 +644,14 @@ pub mod ffi {
             metadata: KjOwn<RequestMetadata>,
             tails: Box<WorkerInterfaceList>,
         ) -> Result<KjOwn<WorkerInterface>>;
+        /// Opens a request on the worker for a host that runs code in it in-process, such as
+        /// `workerd repl`: an `IncomingRequest`, not yet delivered, whose `IoContext` reaches the
+        /// worker's I/O channels through `channels`. It has no entrypoint, props, actor, trace or
+        /// tails.
+        fn worker_new_incoming_request(
+            worker: &CompiledWorker,
+            channels: Box<ChannelFactory>,
+        ) -> Result<KjOwn<IncomingRequest>>;
         /// Runs an idle actor's captured hook and flushes its writes, without starting a request
         /// through the container's retirement gate or counting the actor as active. `tails`
         /// receive the hook's trace, as they would a request's on `class_name`. Only
@@ -633,6 +669,11 @@ pub mod ffi {
             inner: KjOwn<WorkerInterface>,
             keep: Box<KeepAlive>,
         ) -> KjOwn<WorkerInterface>;
+        /// `channel` as the runtime holds it: a C++ channel as itself, and the server's own in a
+        /// `SubrequestChannelHandle`.
+        fn subrequest_channel_into_kj(
+            channel: Box<SubrequestChannel>,
+        ) -> KjRc<CxxSubrequestChannel>;
         /// Runs the `bench()` handler of the request `worker` with `params`, an encoded
         /// `BenchParams` message (bench.capnp) in words. Returns the `BenchReport.Group` the
         /// handler filled in, encoded, without its name. The failures of the handler's code are
@@ -1061,6 +1102,15 @@ pub mod ffi {
         /// The Rust half of a command, run by `with_process_context` (entry.rs).
         type PendingCommand;
         fn run_pending_command(command: Box<PendingCommand>) -> Result<i32>;
+
+        /// The factory that a factory from `factory_new_hosted` rekeys headers against
+        /// (config.rs), and the header table it does that with.
+        type HostFactory;
+        #[expect(
+            clippy::needless_lifetimes,
+            reason = "the bridge exposes a returned reference's lifetime to C++ only by name"
+        )]
+        unsafe fn host_factory_header_table<'a>(host: &'a HostFactory) -> &'a HttpHeaderTable;
 
         /// The server run inside another program's event loop (in_process.rs), on a factory
         /// that program built: a test, or `workerd repl`. After `mock_internet`, connections to

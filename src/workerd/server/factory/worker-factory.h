@@ -149,6 +149,12 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     // must outlive the factory. The `host_*` shims rekey headers between it and the factory's own
     // table.
     kj::Maybe<const kj::HttpHeaderTable&> hostHeaderTable;
+    // Every worker uses the new module registry, whatever its flags say (a Python worker still
+    // never does): for a host that relies on the registry's internal modules, such as
+    // `workerd repl`, which renders results with `node-internal:internal_inspect`.
+    bool forceNewModuleRegistry = false;
+    // Whether a worker may start from a startup snapshot, under the STARTUP_SNAPSHOT autogate.
+    bool startupSnapshots = true;
   };
 
   // `config` is the encoded config message; the factory owns it for the run and reads it with an
@@ -237,6 +243,8 @@ kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
     ::rust::Box<ChannelFactory> channels,
     kj::Own<RequestMetadata> metadata,
     ::rust::Box<WorkerInterfaceList> tails);
+kj::Own<IoContext_IncomingRequest> worker_new_incoming_request(
+    const CompiledWorker& worker, ::rust::Box<ChannelFactory> channels);
 kj::Promise<void> worker_run_actor_on_hibernate(const CompiledWorker& worker,
     const ActorHandle& actor,
     ::rust::Str className,

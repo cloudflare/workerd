@@ -38,8 +38,15 @@ wd_cc_library(
     name = "ffi",
     srcs = ["ffi.c++"],
     hdrs = ["ffi.h"],
-    # The entrypoint crate's shims hand C++ IncomingRequests to Rust.
-    visibility = ["//src/workerd/io/entrypoint:__pkg__"],
+    # A bridge that names one of this bridge's types includes ffi.h, which declares it.
+    visibility = [
+        # EvictWebSocketMode.
+        "//src/workerd/api/channel-interop:__pkg__",
+        # The entrypoint crate's shims hand C++ IncomingRequests to Rust.
+        "//src/workerd/io/entrypoint:__pkg__",
+        # IncomingRequest, which the server opens for a host (worker_new_incoming_request).
+        "//src/workerd/server/server:__pkg__",
+    ],
     deps = [
         ":current-with-id",
         ":ffi.rs@cxx",

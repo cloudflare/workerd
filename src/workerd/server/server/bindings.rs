@@ -317,6 +317,12 @@ fn new_global(name: &str, value: impl FnOnce(global::Builder<'_>)) -> GlobalMess
     message
 }
 
+/// A `Globals` message with no globals, encoded: the `env` and `ctx.exports` of a worker with
+/// neither.
+pub fn no_globals() -> capnp::Result<Vec<u64>> {
+    encode_globals(&[])
+}
+
 /// A `Globals` message of `globals`, encoded.
 fn encode_globals(globals: &[GlobalMessage]) -> capnp::Result<Vec<u64>> {
     let mut message = message::Builder::new_default();

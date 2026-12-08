@@ -441,6 +441,9 @@ class Server: public kj::PtrTarget {
   void setTestCompatibilityDateOverride(kj::String date) {
     options->testCompatibilityDateOverride = kj::mv(date);
   }
+  void forceNewModuleRegistry() {
+    options->forceNewModuleRegistry = true;
+  }
   void enableDebugPort(kj::String addr) {
     debugPort = kj::str("loopback:", addr);
   }
@@ -1159,6 +1162,40 @@ KJ_TEST("Server: module registry enabled by date starts without experimental mod
 
   auto conn = test.connect("test-addr");
   conn.httpGet200("/", "date-default:true");
+}
+
+KJ_TEST("Server: a factory can force the new module registry over the worker's flags") {
+  auto config = [](kj::StringPtr flags) {
+    return singleWorker(kj::str(R"((
+    compatibilityDate = "2022-08-17",
+    compatibilityFlags = [)",
+        flags, R"(],
+    modules = [
+      ( name = "worker",
+        esModule =
+          `export default {
+          `  fetch() { return new Response("main:" + import.meta.main); }
+          `}
+      )
+    ]
+  ))"));
+  };
+
+  // The original registry has no `import.meta.main`.
+  {
+    TestServer test(config(""));
+    test.start();
+    auto conn = test.connect("test-addr");
+    conn.httpGet200("/", "main:undefined");
+  }
+  // Forced, the new registry is used by default and over the flag that disables it.
+  for (const auto& flags: {""_kj, "\"legacy_module_registry\""_kj}) {
+    TestServer test(config(flags));
+    test.server.forceNewModuleRegistry();
+    test.start();
+    auto conn = test.connect("test-addr");
+    conn.httpGet200("/", "main:true");
+  }
 }
 
 // Note: Python workers ignore the new_module_registry flag entirely — they

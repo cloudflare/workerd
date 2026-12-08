@@ -43,6 +43,11 @@ fn rendered(words: &[u64]) -> Vec<String> {
     globals.iter().map(|global| format!("{global:?}")).collect()
 }
 
+#[test]
+fn no_globals_is_a_globals_message_with_none() {
+    assert!(rendered(&no_globals().unwrap()).is_empty());
+}
+
 fn no_actors() -> ActorConfigs {
     ActorConfigs::from([("main".to_owned(), ActorConfigMap::new())])
 }

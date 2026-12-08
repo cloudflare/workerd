@@ -47,6 +47,7 @@ use std::time::UNIX_EPOCH;
 pub use ffi::DeliveredLocation;
 pub use ffi::RunError;
 use ffi::bridge;
+pub use ffi::bridge::EvictWebSocketMode;
 pub use ffi::bridge::IncomingRequest;
 pub use ffi::bridge::IoContext;
 pub use ffi::bridge::RunPrelude;

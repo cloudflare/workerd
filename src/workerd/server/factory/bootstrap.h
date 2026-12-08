@@ -27,6 +27,7 @@ namespace workerd::server {
 class LoopIo;
 class ProcessState;
 class WorkerFactory;
+struct HostFactory;
 struct PendingCommand;
 struct ThreadBody;
 }  // namespace workerd::server
@@ -50,6 +51,11 @@ kj::Own<WorkerFactory> factory_new(const ProcessState& process,
     kj::Rc<LoopIo> io,
     ::rust::Vec<uint64_t> config,
     const FactoryOptions& options);
+kj::Own<WorkerFactory> factory_new_hosted(const ProcessState& process,
+    kj::Rc<LoopIo> io,
+    ::rust::Vec<uint64_t> config,
+    const FactoryOptions& options,
+    ::rust::Box<HostFactory> host);
 BuildInfo build_info();
 ::rust::String newest_compat_date();
 [[noreturn]] void cli_exit(int32_t code);

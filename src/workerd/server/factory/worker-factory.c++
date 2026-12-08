@@ -1174,6 +1174,17 @@ kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
       kj::mv(channels), kj::mv(tails), kj::none);
 }
 
+kj::Own<IoContext_IncomingRequest> worker_new_incoming_request(
+    const CompiledWorker& worker, ::rust::Box<ChannelFactory> channels) {
+  TRACE_EVENT("workerd", "worker_new_incoming_request()");
+  auto& impl = worker.getImpl();
+  auto context = kj::refcounted<IoContext>(impl.factory.getImpl().threadContext,
+      kj::atomicAddRef(impl.getWorker()), kj::none, kj::refcounted<NullLimitEnforcer>());
+  auto ioChannelFactory = kj::rc<RustIoChannelFactory>(kj::addRef(impl), kj::mv(channels));
+  return kj::heap<IoContext_IncomingRequest>(kj::mv(context), kj::mv(ioChannelFactory),
+      kj::refcounted<RequestObserver>(), kj::none, kj::none);
+}
+
 kj::Promise<void> worker_run_actor_on_hibernate(const CompiledWorker& worker,
     const ActorHandle& actor,
     ::rust::Str className,
@@ -1488,6 +1499,8 @@ CompatibilityFlags::Reader compileFlags(const WorkerFactory::Options& options,
   } else {
     errorReporter.addError(kj::str("Worker must specify compatibilityDate."));
   }
+  // Set after compiling, so that a `legacy_module_registry` flag is overridden, not contradicted.
+  if (options.forceNewModuleRegistry) flags.setNewModuleRegistry(true);
   return flags.asReader();
 }
 
@@ -1659,6 +1672,12 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
 
   // The file system roots use their defaults; the config does not expose mount points.
   auto workerFs = newWorkerFileSystem(kj::heap<FsMap>(), getBundleDirectory(workerSource));
+  kj::String mainModuleUrl;
+  KJ_IF_SOME(modules, workerSource.variant.tryGet<WorkerSource::ModulesSource>()) {
+    KJ_IF_SOME(url, workerFs->getBundleRoot().tryResolve(modules.mainModule)) {
+      mainModuleUrl = kj::str(url.getHref());
+    }
+  }
 
   KJ_REQUIRE(experimental || moduleFallback == kj::none,
       "The module fallback service is an experimental feature. "
@@ -1731,8 +1750,8 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
   kj::Maybe<jsg::SnapshotConfig> snapshotConfig;
   // Not with a module fallback service either: the zygote has none, so a top level that tolerates
   // a failed import (`try { await import(x) } catch {}`) would bake the failure in.
-  if (util::Autogate::isEnabled(util::AutogateKey::STARTUP_SNAPSHOT) && !inspectorConfigured &&
-      moduleFallback == kj::none &&
+  if (options.startupSnapshots && util::Autogate::isEnabled(util::AutogateKey::STARTUP_SNAPSHOT) &&
+      !inspectorConfigured && moduleFallback == kj::none &&
       supportsStartupSnapshot(impl->name, featureFlags, workerSource, envGlobals)) {
     // The zygote reports into a reporter of its own: its failures must never surface as the
     // Worker's.
@@ -1862,6 +1881,7 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
     .errors = ErrorReporter::toRust(errorReporter.errors),
     .warnings = ErrorReporter::toRust(errorReporter.warnings),
     .persistent_self_tokens = featureFlags.getAllowIrrevocableStubStorage(),
+    .main_module_url = toRustString(mainModuleUrl),
   };
   impl->worker = kj::mv(worker);
   co_return kj::heap<CompiledWorker>(kj::mv(impl));

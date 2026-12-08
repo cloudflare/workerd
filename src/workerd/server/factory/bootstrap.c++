@@ -143,6 +143,8 @@ void applyFactoryOptions(
   options.defaultCompatibilityDate = toKj(from.default_compat_date);
   options.syncStorage = from.sync_storage;
   options.tailWorkers = from.tail_workers;
+  options.forceNewModuleRegistry = from.force_new_module_registry;
+  options.startupSnapshots = from.startup_snapshots;
 }
 
 }  // namespace
@@ -223,6 +225,20 @@ kj::Own<WorkerFactory> factory_new(const ProcessState& process,
   options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
   applyFactoryOptions(*options, factoryOptions, io->get().fs);
   return newWorkerFactory(process, kj::mv(io), kj::mv(options), kj::mv(config));
+}
+
+kj::Own<WorkerFactory> factory_new_hosted(const ProcessState& process,
+    kj::Rc<LoopIo> io,
+    ::rust::Vec<uint64_t> config,
+    const FactoryOptions& factoryOptions,
+    ::rust::Box<HostFactory> host) {
+  auto options = kj::heap<WorkerFactory::Options>();
+  options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
+  applyFactoryOptions(*options, factoryOptions, io->get().fs);
+  options->hostHeaderTable = host_factory_header_table(*host);
+  // The factory refers to the host's header table, so the host is destroyed after it.
+  return newWorkerFactory(process, kj::mv(io), kj::mv(options), kj::mv(config))
+      .attach(kj::mv(host));
 }
 
 BuildInfo build_info() {

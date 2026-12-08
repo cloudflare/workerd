@@ -289,6 +289,13 @@ impl SubrequestChannel {
             )),
         }
     }
+    /// This channel as the runtime holds it, for Rust code that hands it to C++, such as a
+    /// `Fetcher`: a C++ channel as itself, and the server's own in a C++ handle, whose
+    /// `tryUnwrap()` gives it back (`subrequest_channel_into_kj()`).
+    #[must_use]
+    pub fn into_io_channel(self) -> io_channels::SubrequestChannel {
+        io_channels::SubrequestChannel::from_kj(ffi::subrequest_channel_into_kj(Box::new(self)))
+    }
     pub(crate) fn start_request(
         &self,
         metadata: KjOwn<RequestMetadata>,

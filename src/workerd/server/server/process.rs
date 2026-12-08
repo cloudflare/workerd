@@ -158,6 +158,8 @@ pub fn command_options(
         default_compat_date: None.into(),
         sync_storage: true,
         tail_workers: true,
+        force_new_module_registry: false,
+        startup_snapshots: true,
     };
     if let Some(test) = test {
         // Info logging so that uncaught exceptions are displayed.
