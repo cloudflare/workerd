@@ -2,7 +2,10 @@
 # Licensed under the Apache 2.0 license found in the LICENSE file or at:
 #     https://opensource.org/licenses/Apache-2.0
 
+from workers import WorkerEntrypoint
 
-async def test(context, env):
-    resp = await env.ai.autorag("my-rag").aiSearch({"query": "example query"})
-    assert resp.response == "this is an example result"
+
+class Default(WorkerEntrypoint):
+    async def test(self):
+        resp = await self.env.ai.autorag("my-rag").aiSearch({"query": "example query"})
+        assert resp.response == "this is an example result"

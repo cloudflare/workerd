@@ -18,7 +18,7 @@ const unitTests :Workerd.Config = (
           (name = "python_modules/extra_dir/extra_module.py",
               pythonModule = embed "extra_module.py"),
         ],
-        compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "disable_python_no_global_handlers", "python_process_pth_files"],
+        compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "python_process_pth_files"],
       )
     ),
   ],

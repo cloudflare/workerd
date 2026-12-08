@@ -9,7 +9,7 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker.py", pythonModule = embed "br-api-test.py")
         ],
-        compatibilityFlags = ["nodejs_compat", %PYTHON_FEATURE_FLAGS, "disable_python_no_global_handlers"],
+        compatibilityFlags = ["nodejs_compat", %PYTHON_FEATURE_FLAGS],
         bindings = [
         (
           name = "browser",

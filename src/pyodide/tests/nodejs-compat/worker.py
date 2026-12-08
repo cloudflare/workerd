@@ -1,4 +1,5 @@
 from js import process
+from workers import WorkerEntrypoint
 
 # Regression test for Python Workers combined with Node.js compat.
 #
@@ -15,5 +16,6 @@ from js import process
 assert process.versions.node is not None
 
 
-def test():
-    assert process.versions.node is not None
+class Default(WorkerEntrypoint):
+    def test(self):
+        assert process.versions.node is not None

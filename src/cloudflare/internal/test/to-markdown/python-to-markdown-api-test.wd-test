@@ -9,7 +9,7 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker.py", pythonModule = embed "to-markdown-api-test.py")
         ],
-        compatibilityFlags = ["nodejs_compat", "disable_python_no_global_handlers", %PYTHON_FEATURE_FLAGS],
+        compatibilityFlags = ["nodejs_compat", %PYTHON_FEATURE_FLAGS],
         bindings = [
         (
           name = "ai",

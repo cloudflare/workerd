@@ -11,7 +11,7 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker.py", pythonModule = embed "worker.py"),
         ],
-        compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "disable_python_no_global_handlers", "python_shared_standard_library"],
+        compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "python_shared_standard_library"],
       )
     ),
   ],

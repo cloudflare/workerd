@@ -9,7 +9,7 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker.py", pythonModule = embed "worker.py")
         ],
-        compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "disable_python_no_global_handlers"],
+        compatibilityFlags = [%PYTHON_FEATURE_FLAGS],
       )
     ),
   ],

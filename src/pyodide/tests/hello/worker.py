@@ -1,5 +1,6 @@
 import js
 from js import console, globalThis
+from workers import WorkerEntrypoint
 
 from pyodide import __version__
 from pyodide.ffi import JsException
@@ -29,12 +30,13 @@ else:
     del fetch_result
 
 
-def test():
-    # js should be correctly restored when restoring snapshot
-    assert js == globalThis
+class Default(WorkerEntrypoint):
+    def test(self):
+        # js should be correctly restored when restoring snapshot
+        assert js == globalThis
 
-    # This just tests that nothing raises when we run this. It isn't great though
-    # because we don't test whether we printed anything.
-    # TODO: update this to test that something happened
-    print("Does this work?")
-    console.log("Does this work?")  # both should print the same output
+        # This just tests that nothing raises when we run this. It isn't great though
+        # because we don't test whether we printed anything.
+        # TODO: update this to test that something happened
+        print("Does this work?")
+        console.log("Does this work?")  # both should print the same output

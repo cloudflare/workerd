@@ -1,5 +1,7 @@
 from asyncio import sleep
 
+from workers import WorkerEntrypoint
+
 from pyodide import __version__
 
 
@@ -21,6 +23,7 @@ def jspi_sleep():
 # jspi_sleep()
 
 
-def test():
-    print("Testing JSPI in handler...")
-    jspi_sleep()
+class Default(WorkerEntrypoint):
+    def test(self):
+        print("Testing JSPI in handler...")
+        jspi_sleep()

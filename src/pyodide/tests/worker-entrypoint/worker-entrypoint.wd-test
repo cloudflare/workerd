@@ -13,7 +13,7 @@ const config :Workerd.Config = (
 const mainWorker :Workerd.Worker = (
   %COMPAT_DATE,
 
-  compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "rpc", "disable_python_no_global_handlers"],
+  compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "rpc"],
 
   modules = [
     (name = "worker.py", pythonModule = embed "worker.py"),

@@ -12,7 +12,7 @@ const unitTests :Workerd.Config = (
           (name = "main.py", pythonModule = embed "scipy.py"),
           %PYTHON_VENDORED_MODULES%
         ],
-        compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "disable_python_no_global_handlers"],
+        compatibilityFlags = [%PYTHON_FEATURE_FLAGS],
       )
     ),
   ],

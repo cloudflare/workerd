@@ -38,19 +38,22 @@ class WorkerEntrypointExample(WorkerEntrypoint):
         return f"hello from python {self.counter}"
 
 
-async def test(ctrl, env, ctx):
-    first_resp = await env.entrypoint.rpc_trigger_func()
-    assert first_resp == "hello from python 1"
+class Default(WorkerEntrypoint):
+    async def test(self):
+        first_resp = await self.env.entrypoint.rpc_trigger_func()
+        assert first_resp == "hello from python 1"
 
-    second_resp = await env.entrypoint.rpc_trigger_func()
-    # We expect the counter to stay the same since this isn't a durable object.
-    assert second_resp == "hello from python 1"
+        second_resp = await self.env.entrypoint.rpc_trigger_func()
+        # We expect the counter to stay the same since this isn't a durable object.
+        assert second_resp == "hello from python 1"
 
-    assert introspection_compiles == 1, introspection_compiles
+        assert introspection_compiles == 1, introspection_compiles
 
-    ((introspection_name, introspection),) = (
-        (name, mod)
-        for name, mod in sys.modules.items()
-        if name.startswith("_cloudflare.introspection_")
-    )
-    assert signal.getsignal(signal.SIGXCPU) is introspection.raise_cpu_limit_exceeded
+        ((introspection_name, introspection),) = (
+            (name, mod)
+            for name, mod in sys.modules.items()
+            if name.startswith("_cloudflare.introspection_")
+        )
+        assert (
+            signal.getsignal(signal.SIGXCPU) is introspection.raise_cpu_limit_exceeded
+        )

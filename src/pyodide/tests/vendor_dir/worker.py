@@ -2,11 +2,13 @@ import sys
 
 import _cloudflare_compat_flags
 from a import A
+from workers import WorkerEntrypoint
 
 
-def test():
-    assert A == 77
-    test_path_ordering()
+class Default(WorkerEntrypoint):
+    def test(self):
+        assert A == 77
+        test_path_ordering()
 
 
 def test_path_ordering():
