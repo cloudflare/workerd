@@ -12,6 +12,7 @@
 #include "headers.h"
 #include "queue.h"
 #include "request-io.h"
+#include "service-target.h"
 #include "url-bridge.h"
 #include "web-socket.h"
 #include "worker-rpc.h"
@@ -23,19 +24,10 @@
 #include <workerd/io/compatibility-date.capnp.h>
 #include <workerd/jsg/async-context.h>
 #include <workerd/jsg/jsg.h>
-#include <workerd/util/strong-bool.h>
 
 #include <kj/compat/http.h>
 
 namespace workerd::api {
-
-// Whether a Fetcher is exempt from the `fetcher_rpc` compatibility gate that Fetcher::getRpcMethod
-// applies, so its JSRPC wildcard resolves regardless of the worker's compatibility date.
-
-// For fetchers a `cloudflare-internal:` wrapper module keeps private. An ungated wildcard makes
-// every otherwise-missing property resolve to an RPC method, which user code can observe.
-WD_STRONG_BOOL(RpcCompatGateBypassed);
-WD_STRONG_BOOL(OmitUserSpan);
 
 // Base class for Request and Response. In JavaScript, this class is a mixin, meaning no one will
 // be instantiating objects of this type -- it exists solely to house body-related functionality
@@ -192,36 +184,18 @@ using AnySocketAddress = kj::OneOf<SocketAddress, kj::String>;
 //   renamed, though I haven't heard any great suggestions for what the name should be.
 class Fetcher: public JsRpcClientProvider {
  public:
-  // Called synchronously while constructing a WorkerInterface, after its outer dispatch span has
-  // been opened but before SubrequestMetadata is consumed. Returning kj::none preserves the
-  // factory's usual user span parent.
-  using MakeUserSpanParent =
-      kj::FunctionParam<kj::Maybe<SpanParent>(TraceContext& outerTraceContext)>;
+  using MakeUserSpanParent = ServiceTarget::MakeUserSpanParent;
+  using RequiresHostAndProtocol = ServiceTarget::RequiresHostAndProtocol;
+  using OutgoingFactory = ServiceTarget::OutgoingFactory;
+  using CrossContextOutgoingFactory = ServiceTarget::CrossContextOutgoingFactory;
+  using ClientWithTracing = ServiceTarget::ClientWithTracing;
 
-  // Should we use a fake https base url if we lack a scheme+authority?
-  enum class RequiresHostAndProtocol { YES, NO };
-
-  // `channel` is what to pass to IoContext::getSubrequestChannel() to get a WorkerInterface
-  // representing this Fetcher. Note that different requests potentially have different client
-  // objects because a WorkerInterface is a KJ I/O object and therefore tied to a thread.
-  // Abstractly, within a worker instance, the same channel always refers to the same Fetcher, even
-  // though the WorkerInterface object changes from request to request.
-  //
-  // If `requiresHost` is false, then requests using this Fetcher are allowed to specify a
-  // URL that has no protocol or host.
-  //
-  // See pipeline.capnp or request-context.h for an explanation of `isInHouse`.
-  //
-  // See RpcCompatGateBypassed for an explanation of `rpcCompatGateBypassed`. It is fixed at
-  // construction so that a fetcher cannot be ungated after user code can already reach it.
+  // See the ServiceTarget constructors for the parameters.
   explicit Fetcher(uint channel,
       RequiresHostAndProtocol requiresHost,
       bool isInHouse = false,
       RpcCompatGateBypassed rpcCompatGateBypassed = RpcCompatGateBypassed::NO)
-      : channelOrClientFactory(channel),
-        requiresHost(requiresHost),
-        isInHouse(isInHouse),
-        rpcCompatGateBypassed(rpcCompatGateBypassed) {}
+      : target(channel, requiresHost, InHouse(isInHouse), rpcCompatGateBypassed) {}
 
   // Create a Fetcher bound to an IoChannelFactory::SubrequestChannel object rather than a numeric
   // channel. This Fetcher will inherently be bound to the current I/O context.
@@ -229,162 +203,86 @@ class Fetcher: public JsRpcClientProvider {
       RequiresHostAndProtocol requiresHost = RequiresHostAndProtocol::YES,
       bool isInHouse = false,
       RpcCompatGateBypassed rpcCompatGateBypassed = RpcCompatGateBypassed::NO)
-      : channelOrClientFactory(kj::mv(subrequestChannel)),
-        requiresHost(requiresHost),
-        isInHouse(isInHouse),
-        rpcCompatGateBypassed(rpcCompatGateBypassed) {}
-
-  // Used by Fetchers that use ad-hoc, single-use WorkerInterface instances, such as ones
-  // created for Actors.
-  //
-  // Implementations that create HTTP connections should route through
-  // IoContext::getSubrequestNoChecks() (or getSubrequest()) internally, to ensure external memory
-  // adjustment and other subrequest accounting are applied.
-  //
-  // TODO(cleanup): Consider removing this in favor of `IoChannelFactory::SubrequestChannel`, which
-  //   is almost the same thing.
-  class OutgoingFactory {
-   public:
-    using MakeUserSpanParent = Fetcher::MakeUserSpanParent;
-
-    struct Result {
-      kj::Own<WorkerInterface> client;
-      // Parents of the dispatch-site span (e.g. durable_object_subrequest) that the
-      // caller can use to nest an inner operation span underneath. SpanParent holds an
-      // owning refcount on the underlying SpanObserver, so these are independently
-      // valid regardless of `client`'s lifetime. kj::none if no span was created.
-      kj::Maybe<TraceContextParent> spanParents;
-    };
-    virtual Result newSingleUseClient(
-        kj::Maybe<kj::String> cfStr, MakeUserSpanParent makeUserSpanParent) = 0;
-
-    // Whether this factory dispatches to a Durable Object, and whether that target can create fresh
-    // retry attempts. Actor calls are observed whether or not the target supports retries.
-    virtual kj::Maybe<ActorCallTargetRetryable> getActorTargetRetryability() const {
-      return kj::none;
-    }
-
-    bool supportsActorCallRetries() const {
-      return getActorTargetRetryability().orDefault(ActorCallTargetRetryable::NO).toBool();
-    }
-
-    virtual void onActorCallRetry() {
-      KJ_FAIL_REQUIRE("actor call retry requested from an unsupported Fetcher");
-    }
-
-    // The retry policy passed to `get()` when this factory's stub was minted, if any. None means
-    // the runtime's default applies.
-    virtual kj::Maybe<UserDefinedRetryPolicy> getUserDefinedRetryPolicy() const {
-      return kj::none;
-    }
-
-    // Factories that support actor call retries override this method. The default rejects the
-    // attempt rather than silently starting a new logical call.
-    virtual Result newActorCallAttempt(kj::Maybe<kj::String> cfStr,
-        ActorCallRetryState::Attempt attempt,
-        MakeUserSpanParent makeUserSpanParent) {
-      KJ_FAIL_REQUIRE("actor call attempt supplied to an unsupported Fetcher");
-    }
-
-    // Get a `SubrequestChannel` representing this Fetcher. This is used especially when the
-    // Fetcher is being passed to another isolate.
-    virtual kj::Rc<IoChannelFactory::SubrequestChannel> getSubrequestChannel() {
-      // TODO(soon): Update all implementations and remove this default implementation.
-      KJ_UNIMPLEMENTED("this Fetcher doesn't yet implement getSubrequestChannel()");
-    }
-  };
-
-  // Used by Fetchers that obtain their HttpClient in a custom way, but which aren't tied
-  // to a specific I/O context. The factory object moves with the isolate across threads and
-  // contexts, and must work from any context.
-  //
-  // Same as OutgoingFactory: implementations that create HTTP connections should route through
-  // IoContext::getSubrequestNoChecks() internally.
-  class CrossContextOutgoingFactory {
-   public:
-    using MakeUserSpanParent = Fetcher::MakeUserSpanParent;
-
-    virtual OutgoingFactory::Result newSingleUseClient(
-        IoContext& context, kj::Maybe<kj::String> cfStr, MakeUserSpanParent makeUserSpanParent) = 0;
-
-    virtual kj::Rc<IoChannelFactory::SubrequestChannel> getSubrequestChannel(IoContext& context) {
-      // TODO(soon): Update all implementations and remove this default implementation.
-      KJ_UNIMPLEMENTED("this Fetcher doesn't yet implement getSubrequestChannel()");
-    }
-
-    // A copy of this factory for the Fetcher's snapshotClone(), made and used outside any isolate
-    // or IoContext. A factory whose state cannot be copied returns none, and the Fetcher does not
-    // transfer through a startup snapshot.
-    virtual kj::Maybe<kj::Own<CrossContextOutgoingFactory>> cloneForSnapshot() const {
-      return kj::none;
-    }
-  };
+      : target(kj::mv(subrequestChannel), requiresHost, InHouse(isInHouse), rpcCompatGateBypassed) {
+  }
 
   // `outgoingFactory` is used for Fetchers that use ad-hoc WorkerInterface instances, such as ones
   // created for Actors.
   Fetcher(IoOwn<OutgoingFactory> outgoingFactory,
       RequiresHostAndProtocol requiresHost,
       bool isInHouse = false)
-      : channelOrClientFactory(kj::mv(outgoingFactory)),
-        requiresHost(requiresHost),
-        isInHouse(isInHouse) {}
+      : target(kj::mv(outgoingFactory), requiresHost, InHouse(isInHouse)) {}
 
   // `outgoingFactory` is used for Fetchers that use ad-hoc WorkerInterface instances, but doesn't
   // require an IoContext
   Fetcher(kj::Own<CrossContextOutgoingFactory> outgoingFactory,
       RequiresHostAndProtocol requiresHost,
       bool isInHouse = false)
-      : channelOrClientFactory(kj::mv(outgoingFactory)),
-        requiresHost(requiresHost),
-        isInHouse(isInHouse) {}
+      : target(kj::mv(outgoingFactory), requiresHost, InHouse(isInHouse)) {}
+
+  explicit Fetcher(ServiceTarget target): target(kj::mv(target)) {}
 
   // Returns a `WorkerInterface` that is only valid for the lifetime of the current
   // `IoContext`.
   kj::Own<WorkerInterface> getClient(
-      IoContext& ioContext, kj::Maybe<kj::String> cfStr, kj::ConstString operationName);
+      IoContext& ioContext, kj::Maybe<kj::String> cfStr, kj::ConstString operationName) {
+    return target.getClient(ioContext, kj::mv(cfStr), kj::mv(operationName));
+  }
 
-  // Result of getClient call that includes optional trace context
-  struct ClientWithTracing {
-    kj::Own<WorkerInterface> client;
-    kj::Maybe<TraceContext> traceContext;
-  };
-
-  // Get client and optionally create trace context, all in one call.
-  //
-  // With `omitUserSpan`, the operation gets only an internal span, and the subrequest's user span
-  // parent is the current user span.
+  // See ServiceTarget::getClientWithTracing().
   [[nodiscard]] ClientWithTracing getClientWithTracing(IoContext& ioContext,
       kj::Maybe<kj::String> cfStr,
       kj::ConstString operationName,
-      OmitUserSpan omitUserSpan = OmitUserSpan::NO);
+      OmitUserSpan omitUserSpan = OmitUserSpan::NO) {
+    return target.getClientWithTracing(
+        ioContext, kj::mv(cfStr), kj::mv(operationName), omitUserSpan);
+  }
 
   [[nodiscard]] ClientWithTracing getClientWithTracing(IoContext& ioContext,
       kj::Maybe<kj::String> cfStr,
       kj::ConstString operationName,
       MakeUserSpanParent makeUserSpanParent,
-      OmitUserSpan omitUserSpan = OmitUserSpan::NO);
+      OmitUserSpan omitUserSpan = OmitUserSpan::NO) {
+    return target.getClientWithTracing(
+        ioContext, kj::mv(cfStr), kj::mv(operationName), kj::mv(makeUserSpanParent), omitUserSpan);
+  }
 
   [[nodiscard]] ClientWithTracing getClientForActorCallAttempt(IoContext& ioContext,
       kj::Maybe<kj::String> cfStr,
       kj::ConstString operationName,
-      ActorCallRetryState::Attempt attempt);
+      ActorCallRetryState::Attempt attempt) {
+    return target.getClientForActorCallAttempt(
+        ioContext, kj::mv(cfStr), kj::mv(operationName), kj::mv(attempt));
+  }
 
   [[nodiscard]] ClientWithTracing getClientForActorCallAttempt(IoContext& ioContext,
       kj::Maybe<kj::String> cfStr,
       kj::ConstString operationName,
       ActorCallRetryState::Attempt attempt,
-      MakeUserSpanParent makeUserSpanParent);
+      MakeUserSpanParent makeUserSpanParent) {
+    return target.getClientForActorCallAttempt(ioContext, kj::mv(cfStr), kj::mv(operationName),
+        kj::mv(attempt), kj::mv(makeUserSpanParent));
+  }
 
-  kj::Maybe<ActorCallTargetRetryable> getActorTargetRetryability() override;
-  kj::Maybe<UserDefinedRetryPolicy> getUserDefinedRetryPolicy() override;
-  void onActorCallRetry() override;
+  kj::Maybe<ActorCallTargetRetryable> getActorTargetRetryability() override {
+    return target.getActorTargetRetryability();
+  }
+  kj::Maybe<UserDefinedRetryPolicy> getUserDefinedRetryPolicy() override {
+    return target.getUserDefinedRetryPolicy();
+  }
+  void onActorCallRetry() override {
+    target.onActorCallRetry();
+  }
 
   // Get a SubrequestChannel representing this Fetcher.
-  kj::Rc<IoChannelFactory::SubrequestChannel> getSubrequestChannel(IoContext& ioContext);
+  kj::Rc<IoChannelFactory::SubrequestChannel> getSubrequestChannel(IoContext& ioContext) {
+    return target.getSubrequestChannel(ioContext);
+  }
 
-  // Wraps kj::Url::parse to take into account whether the Fetcher requires a host to be
-  // specified on URLs, Fetcher-specific URL decoding options, and error handling.
-  kj::Url parseUrl(jsg::Lock& js, kj::StringPtr url);
+  // See ServiceTarget::parseUrl().
+  kj::Url parseUrl(jsg::Lock& js, kj::StringPtr url) {
+    return target.parseUrl(js, url);
+  }
 
   jsg::Ref<Socket> connect(
       jsg::Lock& js, AnySocketAddress address, jsg::Optional<SocketOptions> options);
@@ -582,33 +480,26 @@ class Fetcher: public JsRpcClientProvider {
   kj::String mapVirtualHost(jsg::Lock& js, uint16_t port);
 
   kj::Maybe<uint16_t> getPortInternal() const {
-    return port;
+    return target.getPortInternal();
   }
   kj::Maybe<kj::StringPtr> getHostInternal() const {
-    return host;
+    return target.getHostInternal();
   }
   bool hasConnectOverride() const {
-    return registeredConnectOverride;
+    return target.hasConnectOverride();
   }
 
  protected:
-  // The connection string override is lazily initialized (when ctx.mapVirtualHost is invoked for
-  // the fetcher or when host is accessed for ExtendedFetcher), so the host/port may be none.
-  bool registeredConnectOverride = false;
-  kj::Maybe<kj::String> host;
-  kj::Maybe<uint16_t> port;
-
-  // What a copy of a Fetcher bound to a channel number is built from, for snapshotClone(). None
-  // for one bound to a live channel or factory, or that registered a connect override.
-  struct ChannelSnapshot {
-    uint channel;
-    RequiresHostAndProtocol requiresHost;
-    bool isInHouse;
-    RpcCompatGateBypassed rpcCompatGateBypassed;
-  };
-  kj::Maybe<ChannelSnapshot> channelForSnapshot() const;
+  ServiceTarget& getServiceTarget() {
+    return target;
+  }
+  const ServiceTarget& getServiceTarget() const {
+    return target;
+  }
 
  private:
+  ServiceTarget target;
+
   // The base-type copy behind snapshotClone() and cloneForSnapshot().
   kj::Maybe<kj::Own<Fetcher>> copyForSnapshot() const;
 
@@ -616,35 +507,6 @@ class Fetcher: public JsRpcClientProvider {
       rpc::SerializationTag tag,
       jsg::Deserializer& deserializer,
       RpcCompatGateBypassed rpcCompatGateBypassed);
-
-  [[nodiscard]] ClientWithTracing buildClient(IoContext& ioContext,
-      kj::Maybe<kj::String> cfStr,
-      kj::ConstString operationName,
-      OmitUserSpan omitUserSpan = OmitUserSpan::NO);
-  [[nodiscard]] ClientWithTracing buildClient(IoContext& ioContext,
-      kj::Maybe<kj::String> cfStr,
-      kj::ConstString operationName,
-      MakeUserSpanParent makeUserSpanParent,
-      OmitUserSpan omitUserSpan = OmitUserSpan::NO);
-
-  // Wraps an OutgoingFactory result, nesting an inner operation span under the factory's outer
-  // dispatch span when it created one. Factories that create no dispatch span
-  // (result.spanParents == kj::none) yield no inner span and no trace context.
-  [[nodiscard]] static ClientWithTracing wrapWithInnerSpan(OutgoingFactory::Result result,
-      kj::ConstString operationName,
-      OmitUserSpan omitUserSpan = OmitUserSpan::NO);
-
-  kj::OneOf<uint,
-      IoOwn<IoChannelFactory::SubrequestChannel>,
-      kj::Own<CrossContextOutgoingFactory>,
-      IoOwn<OutgoingFactory>>
-      channelOrClientFactory;
-  RequiresHostAndProtocol requiresHost;
-  bool isInHouse;
-
-  // Generic stubs use the receiving isolate's compat flags. Wrapped bindings explicitly bypass
-  // the gate while rebuilding their private inner fetcher.
-  const RpcCompatGateBypassed rpcCompatGateBypassed = RpcCompatGateBypassed::NO;
 };
 
 // Extended fetcher type that makes the getters for host/port available using the JSG API. Allows
@@ -657,12 +519,12 @@ class ExtendedFetcher final: public Fetcher {
       bool isInHouse = false,
       RpcCompatGateBypassed rpcCompatGateBypassed = RpcCompatGateBypassed::NO)
       : Fetcher(channel, requiresHost, isInHouse, rpcCompatGateBypassed) {
-    port = connectionStringOverridePort;
+    getServiceTarget().setConnectOverridePort(connectionStringOverridePort);
   }
 
   // Get port – this is guaranteed to be present for extended fetchers
   uint16_t getPort() const {
-    return KJ_ASSERT_NONNULL(port);
+    return KJ_ASSERT_NONNULL(getServiceTarget().getPortInternal());
   }
   // Get host and set up override, if needed.
   kj::StringPtr getHost(jsg::Lock& js);
