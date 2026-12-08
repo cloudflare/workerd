@@ -24,20 +24,22 @@ export const test = {
       await (await env.SELF.fetch('http://traced/')).text(),
       'leaf'
     );
-    let lines = [];
-    for (let i = 0; i < 500 && lines.length < 2; i++) {
-      await scheduler.wait(10);
-      const posts = await (await env.COLLECTOR.fetch('http://c/')).json();
-      lines = posts
-        .filter((p) => p.pathname === '/v1/logs')
-        .flatMap((p) => p.body.resourceLogs)
-        .flatMap((r) => r.scopeLogs.flatMap((s) => s.logRecords))
-        .map((r) => r.body.arrayValue.values[0].stringValue);
-      assert.deepStrictEqual(
-        posts.filter((p) => p.pathname === '/v1/traces'),
-        []
-      );
+    const posts = await (
+      await env.COLLECTOR.fetch('http://c/?logRecords=2')
+    ).json();
+    const logs = posts.filter((p) => p.pathname === '/otlp/v1/logs');
+    for (const post of logs) {
+      assert.strictEqual(post.origin, 'http://localhost');
+      assert.strictEqual(post.contentType, 'application/json');
     }
+    const lines = logs
+      .flatMap((p) => p.body.resourceLogs)
+      .flatMap((r) => r.scopeLogs.flatMap((s) => s.logRecords))
+      .map((r) => r.body.arrayValue.values[0].stringValue);
+    assert.deepStrictEqual(
+      posts.filter((p) => p.pathname !== '/otlp/v1/logs'),
+      []
+    );
     assert.deepStrictEqual(lines.sort(), ['from the leaf', 'from the root']);
   },
 };

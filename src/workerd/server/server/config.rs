@@ -60,6 +60,8 @@ use crate::cluster::SessionService;
 use crate::container::registry::Containers;
 use crate::listen::loopback::Loopback;
 use crate::loader::WorkerLoaderNamespace;
+use crate::otlp_export::ExporterOptions;
+use crate::otlp_export::OtlpExporter;
 use crate::services::DiskDirectoryService;
 use crate::services::assets::Assets;
 use crate::services::bucket::Home;
@@ -603,13 +605,13 @@ pub struct Server {
 
 struct OtlpTracing {
     collector: String,
-    exporter: KjOwn<ffi::OtlpExporter>,
+    exporter: OtlpExporter,
 }
 
 impl OtlpTracing {
     /// `node`, in a cluster, is each span's `service.instance.id`.
     fn from_config(
-        factory: &Factory,
+        factory: &Rc<Factory>,
         config: config::Reader<'_>,
         services: &Services,
         node: Option<&Rc<ClusterNode>>,
@@ -632,19 +634,21 @@ impl OtlpTracing {
         let collector = lookup_service(&services.0, report, None, &designator);
         Ok(Some(Self {
             collector: designator.service,
-            exporter: ffi::factory_new_otlp_exporter(
-                factory.raw(),
-                SubrequestChannel::new(collector),
-                text(tracing.get_otlp_path())?.trim_end_matches('/'),
-                tracing.get_export_logs(),
-                matches!(
-                    tracing.get_protocol(),
-                    Ok(tracing_options::Protocol::HttpJson)
-                ),
-                tracing.get_sample_ratio(),
-                tracing.get_batch_delay(),
-                node.map_or("", |n| n.cluster.node()),
-            )?,
+            exporter: OtlpExporter::new(
+                factory,
+                &collector,
+                &ExporterOptions {
+                    path: text(tracing.get_otlp_path())?.trim_end_matches('/'),
+                    export_logs: tracing.get_export_logs(),
+                    json: matches!(
+                        tracing.get_protocol(),
+                        Ok(tracing_options::Protocol::HttpJson)
+                    ),
+                    sample_ratio: tracing.get_sample_ratio(),
+                    batch_delay: Duration::from_millis(u64::from(tracing.get_batch_delay())),
+                    instance_id: node.map_or("", |n| n.cluster.node()),
+                },
+            ),
         }))
     }
 }
@@ -652,7 +656,7 @@ impl OtlpTracing {
 impl Server {
     /// The collector's own worker is excluded across all of its entrypoints. Dynamic workers
     /// have no configured service name and are eligible too.
-    pub fn otlp_exporter(&self, service: Option<&str>) -> Option<&ffi::OtlpExporter> {
+    pub fn otlp_exporter(&self, service: Option<&str>) -> Option<&OtlpExporter> {
         let otlp = self.otlp.as_ref()?;
         if service == Some(otlp.collector.as_str()) {
             return None;
@@ -723,7 +727,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         if let Some(otlp) = &self.otlp {
-            ffi::otlp_exporter_unlink(&otlp.exporter);
+            otlp.exporter.unlink();
         }
         // Actors may have background work, which aborting them cancels. The run's background
         // tasks (tasks.rs) go too: one may hold an actor, and so its class's worker.

@@ -11,6 +11,7 @@
 
 #include <workerd/api/memory-cache.h>
 #include <workerd/io/io-thread-context.h>
+#include <workerd/io/otlp-span-submitter.h>
 #include <workerd/server/alarm-scheduler.h>
 #include <workerd/server/facet-tree-index.h>
 #include <workerd/server/server/bridge.rs.h>

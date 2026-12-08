@@ -278,22 +278,6 @@ StartedInvocationSpan startExportedInvocationSpan(kj::EntropySource& entropySour
   return StartedInvocationSpan(kj::mv(span), kj::mv(logs), options.exportSpans);
 }
 
-kj::Promise<void> postOtlpTraces(kj::HttpClient& client,
-    kj::StringPtr url,
-    kj::HttpHeaders headers,
-    kj::Array<const kj::byte> body,
-    kj::StringPtr contentType) {
-  headers.setPtr(kj::HttpHeaderId::CONTENT_TYPE, contentType);
-  auto request = client.request(kj::HttpMethod::POST, url, headers, body.size());
-  co_await request.body->write(body);
-  request.body = nullptr;
-  auto response = co_await request.response;
-  KJ_REQUIRE(response.statusCode / 100 == 2, "OTLP collector rejected spans", response.statusCode,
-      response.statusText);
-  // Drain the body so the connection can be reused.
-  co_await response.body->readAllBytes();
-}
-
 OtlpSpanSubmitter::OtlpSpanSubmitter(kj::EntropySource& entropySource,
     kj::Rc<OtlpSpanExporter> exporter,
     const tracing::SpanContext& context,

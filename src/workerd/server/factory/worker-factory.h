@@ -20,7 +20,6 @@
 #include <workerd/io/async-trace.h>
 #include <workerd/io/container.capnp.h>
 #include <workerd/io/io-channels.h>
-#include <workerd/io/otlp-span-submitter.h>
 #include <workerd/io/request-tracker.h>
 #include <workerd/io/worker.h>
 #include <workerd/jsg/exception.h>
@@ -59,6 +58,7 @@ struct PeerSession;
 struct KeepAlive;
 struct WorkerInterfaceList;
 struct WorkerStub;
+struct OtlpExportHandle;
 struct UdpFlow;
 struct ContainerHandle;
 
@@ -101,6 +101,7 @@ struct FacetStartInfo;
 struct HttpAnswer;
 struct WorkerStartupTiming;
 struct ActorStorageSpec;
+struct OtlpExportSettings;
 struct HeaderEdit;
 struct UdpDatagram;
 
@@ -197,40 +198,6 @@ kj::Promise<void> factory_settle_tasks(const WorkerFactory& factory);
 uint64_t factory_timer_now(const WorkerFactory& factory);
 kj::Promise<void> factory_sleep(const WorkerFactory& factory, uint64_t nanos);
 
-// The server's owner of the shared span exporter. Destroying this handle unlinks the collector
-// even when spans still hold exporter references.
-class OtlpExporter final {
- public:
-  class Impl;
-  OtlpExporter(kj::Rc<Impl> impl, bool exportsLogs, double sampleRatio, kj::String instanceId);
-  ~OtlpExporter() noexcept(false);
-  KJ_DISALLOW_COPY_AND_MOVE(OtlpExporter);
-
-  Impl& getImpl() const;
-
-  kj::Rc<OtlpSpanExporter> addRef() const;
-
-  // Whether invocations export their logs too, the share of traces without an upstream sampling
-  // decision they export, and their resource's `service.instance.id`, if not empty.
-  const bool exportsLogs;
-  const double sampleRatio;
-  const kj::String instanceId;
-
- private:
-  mutable kj::Rc<Impl> impl;
-};
-
-kj::Own<OtlpExporter> factory_new_otlp_exporter(const WorkerFactory& factory,
-    ::rust::Box<SubrequestChannel> collector,
-    ::rust::Str path,
-    bool exportLogs,
-    bool json,
-    double sampleRatio,
-    uint32_t batchDelayMs,
-    ::rust::Str instanceId);
-kj::Rc<OtlpSpanExporter> otlp_exporter_add_ref(const OtlpExporter& exporter);
-void otlp_exporter_unlink(const OtlpExporter& exporter);
-
 kj::Promise<kj::Own<CompiledWorker>> factory_new_worker(const WorkerFactory& factory,
     const WorkerSpec& spec,
     kj::Maybe<uint32_t> configService,
@@ -259,8 +226,9 @@ bool factory_assets_navigation_prefers_asset_serving(
     const WorkerFactory& factory, uint32_t configService);
 WorkerInfo worker_info(const CompiledWorker& worker);
 void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const uint64_t> globals);
-void worker_set_otlp_exporter(
-    const CompiledWorker& worker, kj::Maybe<const OtlpExporter&> exporter);
+void worker_set_otlp_exporter(const CompiledWorker& worker,
+    ::rust::Box<OtlpExportHandle> exporter,
+    const OtlpExportSettings& settings);
 void worker_unlink(const CompiledWorker& worker);
 kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
     kj::Maybe<::rust::Str> entrypoint,

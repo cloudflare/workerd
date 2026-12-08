@@ -557,7 +557,6 @@ wd_cc_library(
         ":io",
         "//src/rust/otlp",
         "//src/workerd/util:strong-bool",
-        "@capnp-cpp//src/kj/compat:kj-http",
     ],
 )
 

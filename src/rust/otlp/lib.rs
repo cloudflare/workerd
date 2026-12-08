@@ -18,3 +18,5 @@ mod json;
 mod logs;
 mod proto;
 mod rules;
+
+pub use json::encode as encode_json;

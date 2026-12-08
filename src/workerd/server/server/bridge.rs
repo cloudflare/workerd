@@ -45,6 +45,8 @@ pub use crate::in_process::new_in_process_server;
 pub use crate::listen::udp::UdpFlow;
 pub use crate::log::ThreadBody;
 pub use crate::log::thread_body_run;
+pub use crate::otlp_export::OtlpExportHandle;
+pub use crate::otlp_export::otlp_export;
 pub use crate::pyodide::pyodide_bundle_fetch;
 pub use crate::tasks::SpawnedTask;
 pub use crate::tasks::task_run;
@@ -255,10 +257,11 @@ pub mod ffi {
         actor_class: Box<ActorClassChannel>,
     }
 
-    /// A response to an `HttpCall`: its status, the value of the header asked for (empty if it
-    /// has none), and its body.
+    /// A response to an `HttpCall`: its status and status text, the value of the header asked for
+    /// (empty if it has none), and its body.
     struct HttpAnswer {
         status: u32,
+        status_text: String,
         header: String,
         body: KjOwn<AsyncInputStream>,
     }
@@ -292,6 +295,16 @@ pub mod ffi {
         report: Vec<u64>,
     }
 
+    /// How a worker's invocations are exported over OTLP (`worker_set_otlp_exporter`).
+    struct OtlpExportSettings {
+        /// Invocations export their logs too.
+        export_logs: bool,
+        /// The share of traces without an upstream sampling decision that are exported.
+        sample_ratio: f64,
+        /// Each span's `service.instance.id`, unless empty.
+        instance_id: String,
+    }
+
     /// Where an actor keeps its data.
     struct ActorStorageSpec {
         /// Durable: keep state across requests. Ephemeral: no storage at all.
@@ -312,6 +325,14 @@ pub mod ffi {
     enum TokenUsage {
         RPC,
         STORAGE,
+    }
+
+    /// Which OTLP signal an export request carries: an `ExportTraceServiceRequest` of spans, or an
+    /// `ExportLogsServiceRequest` of log records.
+    #[repr(u8)]
+    enum OtlpSignal {
+        TRACES,
+        LOGS,
     }
 
     // =====================================================================================
@@ -526,27 +547,6 @@ pub mod ffi {
         /// The header table every `kj::HttpHeaders` handed to a worker is built against.
         fn factory_header_table<'a>(factory: &'a WorkerFactory) -> &'a HttpHeaderTable;
 
-        /// The server's owner of its shared OTLP exporter. Dropping it cancels outstanding
-        /// exports and releases the collector, even if spans still hold exporter references.
-        type OtlpExporter;
-        /// Spans go to `collector` at `<path>/v1/traces`; with `export_logs`, invocations' logs
-        /// to `<path>/v1/logs`. With `json`, as OTLP/JSON rather than protobuf. Traces without an
-        /// upstream sampling decision are exported at `sample_ratio`. A request waits up to
-        /// `batch_delay_ms` to be batched. A non-empty `instance_id` is each span's
-        /// `service.instance.id`.
-        fn factory_new_otlp_exporter(
-            factory: &WorkerFactory,
-            collector: Box<SubrequestChannel>,
-            path: &str,
-            export_logs: bool,
-            json: bool,
-            sample_ratio: f64,
-            batch_delay_ms: u32,
-            instance_id: &str,
-        ) -> Result<KjOwn<OtlpExporter>>;
-        /// Disables export before the server starts tearing down its workers.
-        fn otlp_exporter_unlink(exporter: &OtlpExporter);
-
         /// Compiles a worker: its script, bindings and exports. Any config error is reported in
         /// the returned info rather than thrown; a worker with errors still exists so that the
         /// server can keep reporting the config's other errors.
@@ -587,9 +587,15 @@ pub mod ffi {
         /// Compiles `ctx.exports` from an encoded `Globals` message. Called once, after the
         /// server has numbered the worker's loopback channels.
         fn worker_set_ctx_exports(worker: &CompiledWorker, globals: &[u64]) -> Result<()>;
-        /// Installs the exporter for this worker's invocation spans; none disables export.
-        /// The server selects eligible workers when it links their services.
-        fn worker_set_otlp_exporter(worker: &CompiledWorker, exporter: KjMaybe<&OtlpExporter>);
+        /// Installs the exporter for this worker's invocation spans, which hands their requests
+        /// to `exporter` (`otlp_export`), with `settings`. Without a call, the worker exports
+        /// nothing. The server selects eligible workers when it links their services, once per
+        /// worker.
+        fn worker_set_otlp_exporter(
+            worker: &CompiledWorker,
+            exporter: Box<OtlpExportHandle>,
+            settings: &OtlpExportSettings,
+        );
         /// Cancels the worker's requests still in flight (background work past the response: a
         /// `waitUntil()`, a tail worker's event), each of which holds the worker and its I/O
         /// channels; and drops a dynamic worker's tails, which may refer back to the worker that
@@ -928,7 +934,7 @@ pub mod ffi {
             url: &str,
             headers: &HttpHeaders,
             length: u64,
-        ) -> KjOwn<HttpCall>;
+        ) -> Result<KjOwn<HttpCall>>;
         /// The request's body, to write all `length` bytes to.
         fn http_call_body<'a>(call: Pin<&'a mut HttpCall>) -> Pin<&'a mut AsyncOutputStream>;
         /// Ends the request's body and awaits the response, with the value of `header`, a
@@ -1184,6 +1190,12 @@ pub mod ffi {
         /// A port of a container, behind `rpc::Container::Port`: `connect()` is a tunnel to it.
         type ContainerPort;
         async unsafe fn connect<'a>(self: &'a ContainerPort) -> Result<KjOwn<AsyncIoStream>>;
+
+        /// A worker's handle on the server's OTLP exporter (otlp_export.rs). `otlp_export`
+        /// queues an encoded request of `signal` holding `count` spans or log records; it never
+        /// fails, and does nothing once the server has unlinked its exporter.
+        type OtlpExportHandle;
+        fn otlp_export(handle: &OtlpExportHandle, signal: OtlpSignal, request: &[u8], count: u32);
 
         /// A background task of the server, run by the factory's task set (`factory_spawn`);
         /// `task_run` is the promise the task set holds.

@@ -430,6 +430,7 @@ kj::Promise<HttpAnswer> http_call_response(kj::Own<HttpCall> call, ::rust::Str h
   });
   co_return HttpAnswer{
     .status = response.statusCode,
+    .status_text = toRustString(response.statusText),
     .header = kj::mv(value),
     .body = response.body.attach(kj::mv(call)),
   };

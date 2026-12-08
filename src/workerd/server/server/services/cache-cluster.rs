@@ -307,7 +307,7 @@ impl Shared {
         let headers = kj_headers(header_table(&self.factory), &headers)?;
         let url = format!("http://cache/{key}");
         let interface = channel.start_request(metadata)?;
-        let mut call = ffi::http_call(interface, method, &url, &headers, length);
+        let mut call = ffi::http_call(interface, method, &url, &headers, length)?;
         if let Some((file, _)) = &mut file {
             let mut body = AsyncOutputStream::from(ffi::http_call_body(call.as_mut()));
             copy_file(file, 0, length, &mut body).await?;

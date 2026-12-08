@@ -775,7 +775,9 @@ impl WorkerService {
         let exporter = server
             .as_ref()
             .and_then(|server| server.otlp_exporter(self.service_name.as_deref()));
-        ffi::worker_set_otlp_exporter(&self.worker, exporter.into());
+        if let Some(exporter) = exporter {
+            ffi::worker_set_otlp_exporter(&self.worker, exporter.handle(), &exporter.settings);
+        }
         *self.channels.borrow_mut() = Some(Rc::new(channels));
         for namespace in self.namespaces.borrow().values() {
             if !namespace.is_linked() {

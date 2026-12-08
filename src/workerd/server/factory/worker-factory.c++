@@ -1943,17 +1943,6 @@ void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const ui
   });
 }
 
-void worker_set_otlp_exporter(
-    const CompiledWorker& worker, kj::Maybe<const OtlpExporter&> exporter) {
-  worker.getImpl().otlpExporter =
-      exporter.map([](const OtlpExporter& e) { return otlp_exporter_add_ref(e); });
-  KJ_IF_SOME(e, exporter) {
-    worker.getImpl().otlpExportsLogs = e.exportsLogs;
-    worker.getImpl().otlpSampleRatio = e.sampleRatio;
-    worker.getImpl().otlpInstanceId = kj::str(e.instanceId);
-  }
-}
-
 void worker_unlink(const CompiledWorker& worker) {
   auto& impl = worker.getImpl();
   impl.waitUntilTasks.clear();
