@@ -38,6 +38,8 @@ macro_rules! jsg_traced_unchecked {
             $t: Send,
         {
             fn trace(&self, _visitor: &mut $crate::v8::GcVisitor) {}
+
+            fn holds_gc_references() -> bool { false }
         }
 
         impl<$($g: $crate::HoldsNoGcReferences $(+ $b)?),+> $crate::HoldsNoGcReferences for $t
@@ -49,6 +51,8 @@ macro_rules! jsg_traced_unchecked {
     ($($t:ty),* $(,)?) => {
         $(impl $crate::Traced for $t {
             fn trace(&self, _visitor: &mut $crate::v8::GcVisitor) {}
+
+            fn holds_gc_references() -> bool { false }
         }
 
         impl $crate::HoldsNoGcReferences for $t {})*

@@ -587,7 +587,8 @@ impl Scheduler {
 references, which the marker trait `jsg::HoldsNoGcReferences` marks; a `jsg::Rc` or a
 `TracedGlobal` in one is a compile error. Wrappers and collections have the marker when their
 contents do, and `#[jsg_struct]` and `#[jsg_oneof]` derive it when every field or variant has it,
-so for them it can't be claimed by hand. So a `jsg::Rc` or `TracedGlobal` that leaves a traced
+so for them it can't be claimed by hand. `Traced::holds_gc_references()` gives the same answer
+where generic code can't ask for the bound. So a `jsg::Rc` or `TracedGlobal` that leaves a traced
 field of a live resource is strong, unless a hand-written `impl Traced` reaches it through a std
 cell; see [Safety rules](#safety-rules), rule 2, for the exceptions.
 
@@ -1137,8 +1138,11 @@ frame.enter(lock, |lock| callback.call(lock, None, &[]))?;
 
 `jsg::Promise<'s, T>` is the counterpart of C++ JSG's `jsg::Promise<T>`: a promise that carries
 a Rust `T`, which need not have a JavaScript form. The JavaScript promise under it is settled
-with an opaque wrapper of the value, which JavaScript never sees, and the value is converted
-only where the promise crosses into or out of JavaScript, where C++ JSG converts it:
+with an opaque wrapper of the value, which JavaScript never sees. As C++ `wrapOpaque()` does,
+the wrapper of a value with no GC references (one whose `Traced::holds_gc_references()` is
+false, as for the built-in and derived `jsg::HoldsNoGcReferences` types) is created with no
+strong reference. The value is converted only where the promise crosses into or out of
+JavaScript, where C++ JSG converts it:
 
 - Returned to JavaScript (`ToJS`), it becomes the promise of a reaction that converts the value,
   as C++ `PromiseWrapper::wrap()` does: it settles one microtask after the typed promise, and is

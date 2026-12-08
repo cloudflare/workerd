@@ -50,10 +50,19 @@ pub fn wrap_opaque<'s, T: Traced + 'static>(
     lock: &Lock<'s>,
     value: T,
 ) -> crate::Result<Local<'s, Value>> {
-    let (mut wrappable, _) = WrappableRc::new(Opaque(RefCell::new(Some(value))));
+    let opaque = Opaque(RefCell::new(Some(value)));
+    if !T::holds_gc_references() {
+        // As C++ JSG's `wrapOpaque()` wraps a value: no strong reference, whose attach would make
+        // a strong handle and visit the value, only to drop both below. There is nothing in the
+        // value for a trace to visit.
+        return WrappableRc::new_unreferenced(opaque).into_unreferenced_opaque_wrapper(lock);
+    }
+    let (mut wrappable, _) = WrappableRc::new(opaque);
     let wrapper = wrappable.attach_opaque_wrapper(lock);
     // A new Wrappable starts with one strong reference, which `jsg::Rc` would hold. Here only the
-    // wrapper owns it, so the reference is dropped and the garbage collector decides.
+    // wrapper owns it, so the reference is dropped and the garbage collector decides. Created
+    // without it, the handles in `value` would stay strong until the first trace, so a cycle
+    // through them could outlive the wrapper.
     wrappable.remove_strong_ref();
     wrapper
 }

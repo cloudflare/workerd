@@ -361,9 +361,8 @@ impl<'s, T: PromiseValue> Promise<'s, T> {
     ///
     /// Fails, leaving an exception pending, if V8 does; see [`v8::Promise`].
     pub fn resolved(lock: &mut Lock<'s>, value: T::Value<'s>) -> crate::Result<Self> {
-        let (promise, resolver) = Self::new_with_resolver(lock)?;
-        resolver.resolve(lock, value)?;
-        Ok(promise)
+        let raw = T::into_raw(lock, value)?;
+        v8::Promise::new_resolved(lock, raw).map(Self::new)
     }
 
     /// A promise rejected with `reason`, like C++ JSG's `Lock::rejectedPromise()`.
@@ -670,10 +669,8 @@ impl<'s, T: PromiseArgument> FromJS<'s> for Promise<'s, T> {
         }
         // As in C++ JSG, behind a flag since existing Workers rely on thenables not being followed.
         if lock.feature_flags().get_unwrap_custom_thenables() && is_thenable(lock, value)? {
-            let resolver = v8::PromiseResolver::new(lock)?;
-            resolver.resolve(lock, value)?;
-            return T::from_promise(lock, resolver.promise())
-                .map(|promise| Some(Self::new(promise)));
+            let promise = v8::Promise::new_resolved(lock, value)?;
+            return T::from_promise(lock, promise).map(|promise| Some(Self::new(promise)));
         }
         T::try_from_value(lock, value).map(|promise| promise.map(Self::new))
     }

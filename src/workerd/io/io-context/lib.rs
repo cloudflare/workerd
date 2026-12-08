@@ -1311,6 +1311,10 @@ struct Untraced<T>(T);
 // `HoldsNoGcReferences`.
 impl<T: Send> jsg::Traced for Untraced<T> {
     fn trace(&self, _visitor: &mut v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<T: Send> jsg::HoldsNoGcReferences for Untraced<T> {}
@@ -1326,6 +1330,10 @@ struct AwaitJsReaction<T, M> {
 // bound `M` by `HoldsNoGcReferences`, which a closure or a function item can't implement.
 impl<T: jsg::HoldsNoGcReferences, M: Copy + Send> jsg::Traced for AwaitJsReaction<T, M> {
     fn trace(&self, _visitor: &mut v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<T: jsg::HoldsNoGcReferences, M: Copy + Send> jsg::HoldsNoGcReferences

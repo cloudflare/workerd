@@ -520,6 +520,10 @@ impl<R: Resource> Traced for Rc<R> {
 // Weak references don't keep the target alive and have no GC edges to trace.
 impl<R: Resource + Send> Traced for Weak<R> {
     fn trace(&self, _visitor: &mut v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<R: Resource + Send> crate::HoldsNoGcReferences for Weak<R> {}

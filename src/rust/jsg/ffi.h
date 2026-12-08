@@ -498,6 +498,9 @@ Local local_promise_resolver_promise(const Local& resolver);
 // throws rejects the promise rather than failing the call.
 bool local_promise_resolver_resolve(Isolate* isolate, const Local& resolver, const Local& value);
 bool local_promise_resolver_reject(Isolate* isolate, const Local& resolver, const Local& reason);
+// A new promise resolved with `value`, as C++ JSG's Lock::resolvedJsPromise() makes one: the
+// resolver shims above in one call. An empty result means an exception is pending.
+MaybeLocal promise_resolved(Isolate* isolate, const Local& value);
 
 // Local<Array>
 uint32_t local_array_length(const Local& array);

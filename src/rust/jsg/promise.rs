@@ -137,9 +137,23 @@ impl Promise {
         if let Ok(promise) = Local::<Self>::try_from(value) {
             return Ok(promise);
         }
-        let resolver = PromiseResolver::new(lock)?;
-        resolver.resolve(lock, value)?;
-        Ok(resolver.promise())
+        Self::new_resolved(lock, value)
+    }
+
+    /// A new promise resolved with `value`, even if `value` is a promise, which it then follows.
+    /// The same as resolving a new [`PromiseResolver`] with `value`, in one call to C++.
+    pub(crate) fn new_resolved<'s>(
+        lock: &Lock<'s>,
+        value: Local<'s, Value>,
+    ) -> crate::Result<Local<'s, Self>> {
+        value.debug_assert_isolate(lock);
+        // SAFETY: lock guarantees the isolate is locked, with a context entered and a HandleScope
+        // open; `value` is a handle in the lock's scope, and a non-empty result is a promise in
+        // that scope.
+        unsafe {
+            Local::from_ffi_maybe(ffi::promise_resolved(lock.isolate().as_ffi(), value.raw()))
+        }
+        .ok_or_else(Error::pending)
     }
 
     /// A promise rejected with `reason`, like `Promise.reject(reason)`.

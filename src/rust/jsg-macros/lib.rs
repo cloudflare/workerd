@@ -280,6 +280,12 @@ fn struct_traced_impl(
                 let _ = visitor;
                 #(#trace_statements)*
             }
+
+            // What the marker says, derived or written by the author.
+            fn holds_gc_references() -> bool {
+                use jsg::DropCheckFallback as _;
+                !jsg::DropCheck::<Self>::HOLDS_NO_GC_REFERENCES
+            }
         }
 
         #marker_impl

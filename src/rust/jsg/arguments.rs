@@ -91,6 +91,10 @@ impl<T: Traced> Traced for Arguments<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
         self.0.trace(visitor);
     }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
+    }
 }
 
 impl<T: crate::HoldsNoGcReferences> crate::HoldsNoGcReferences for Arguments<T> {}

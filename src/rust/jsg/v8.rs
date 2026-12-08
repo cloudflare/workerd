@@ -785,6 +785,7 @@ pub mod ffi {
             resolver: &Local,
             reason: &Local,
         ) -> bool;
+        pub unsafe fn promise_resolved(isolate: *mut Isolate, value: &Local) -> MaybeLocal;
 
         // Local<Array>
         pub unsafe fn local_array_length(array: &Local) -> u32;
@@ -6541,24 +6542,39 @@ impl WrappableRc {
         &self,
         lock: &Lock<'s>,
     ) -> crate::Result<Local<'s, Value>> {
+        Self::attach_opaque(lock, self.handle.clone())
+    }
+
+    /// Like [`attach_opaque_wrapper`](Self::attach_opaque_wrapper), for a Wrappable made with
+    /// [`new_unreferenced`](Self::new_unreferenced): passes the wrapper this reference, which
+    /// then owns the Wrappable, with no strong reference to drop.
+    pub(crate) fn into_unreferenced_opaque_wrapper<'s>(
+        self,
+        lock: &Lock<'s>,
+    ) -> crate::Result<Local<'s, Value>> {
+        Self::attach_opaque(lock, self.handle)
+    }
+
+    fn attach_opaque<'s>(
+        lock: &Lock<'s>,
+        handle: kj_rs::KjRc<ffi::Wrappable>,
+    ) -> crate::Result<Local<'s, Value>> {
         let isolate = lock.isolate().as_ffi();
         // SAFETY: isolate is valid and locked, with a context entered and a HandleScope open
         // (guaranteed by Lock); a non-empty result is a handle in the lock's scope.
         unsafe {
             Local::from_ffi_maybe(
-                ffi::wrappable_attach_opaque_wrapper(isolate, self.handle.clone()).map_err(
-                    |exception| {
-                        // `jsg::check` throws when creating the wrapper leaves an exception
-                        // pending; anything else, such as a failed `KJ_REQUIRE`, is passed on.
-                        if ffi::isolate_has_pending_exception(isolate)
-                            || ffi::isolate_is_execution_terminating(isolate)
-                        {
-                            Error::pending()
-                        } else {
-                            Error::from(exception)
-                        }
-                    },
-                )?,
+                ffi::wrappable_attach_opaque_wrapper(isolate, handle).map_err(|exception| {
+                    // `jsg::check` throws when creating the wrapper leaves an exception
+                    // pending; anything else, such as a failed `KJ_REQUIRE`, is passed on.
+                    if ffi::isolate_has_pending_exception(isolate)
+                        || ffi::isolate_is_execution_terminating(isolate)
+                    {
+                        Error::pending()
+                    } else {
+                        Error::from(exception)
+                    }
+                })?,
             )
         }
         .ok_or_else(Error::pending)

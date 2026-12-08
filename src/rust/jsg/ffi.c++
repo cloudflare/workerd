@@ -964,6 +964,17 @@ bool local_promise_resolver_reject(Isolate* isolate, const Local& resolver, cons
       .IsJust();
 }
 
+MaybeLocal promise_resolved(Isolate* isolate, const Local& value) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  auto context = isolate->GetCurrentContext();
+  v8::Local<v8::Promise::Resolver> resolver;
+  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver) ||
+      resolver->Resolve(context, local_as_ref_from_ffi<v8::Value>(value)).IsNothing()) {
+    return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  }
+  return maybe_local_to_ffi(v8::MaybeLocal<v8::Promise>(resolver->GetPromise()));
+}
+
 // Local<Array>
 uint32_t local_array_length(const Local& array) {
   return local_as_ref_from_ffi<v8::Array>(array)->Length();
