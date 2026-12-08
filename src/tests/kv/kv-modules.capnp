@@ -17,6 +17,7 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "receiver", esModule = embed "receiver.js"),
   (name = "wire", esModule = embed "wire.js"),
   (name = "serialization", esModule = embed "serialization.js"),
+  (name = "arguments", esModule = embed "arguments.js"),
 ];
 
 # The suite's flags. `experimental` exposes deleteBulk(), nodejs_compat
