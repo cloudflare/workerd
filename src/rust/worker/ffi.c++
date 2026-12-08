@@ -111,10 +111,18 @@ kj::Promise<void> RustWorkerInterface::bench(
 
 kj::Promise<CustomEventResult> custom_event_not_supported(kj::Own<CustomEvent> event) {
   // `event` is a coroutine parameter, so it stays alive until the returned promise settles.
-  auto result = co_await event->notSupported();
-  co_return CustomEventResult{
-    .outcome = toRustOutcome(result.outcome),
-  };
+  try {
+    auto result = co_await event->notSupported();
+    co_return CustomEventResult{
+      .outcome = toRustOutcome(result.outcome),
+    };
+  } catch (...) {
+    // An event may throw rather than answer, as that of a JS RPC session does. Nothing may be
+    // watching the promise that this returns, so the event has to be told why it is discarded.
+    auto exception = kj::getCaughtExceptionAsKj();
+    event->failed(exception);
+    kj::throwException(kj::mv(exception));
+  }
 }
 
 void custom_event_failed(kj::Own<CustomEvent> event, kj::Exception exception) {

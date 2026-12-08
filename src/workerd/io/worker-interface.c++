@@ -91,21 +91,24 @@ class PromisedWorkerInterface final: public WorkerInterface {
   }
 
   kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
-    KJ_IF_SOME(w, worker) {
-      co_return co_await w->customEvent(kj::mv(event));
-    } else {
-      try {
-        co_await promise;
-      } catch (...) {
-        // Due to the exception, we're going to discard our CustomEvent. But we should tell it
-        // about why it failed first. This is important for JsRpcSessionCustomEvent in
-        // particular, as it needs to resolve the RPC client to the correct error.
-        auto exception = kj::getCaughtExceptionAsKj();
-        event->failed(exception);
-        kj::throwException(kj::mv(exception));
-      }
-      co_return co_await KJ_ASSERT_NONNULL(worker)->customEvent(kj::mv(event));
+    // The worker throws rather than returns a promise for an event that it doesn't support, and
+    // it has taken the event by then. This keeps a reference until the worker has returned.
+    auto ownEvent = kj::refcountedWrapper(kj::mv(event));
+    kj::Promise<CustomEvent::Result> result = nullptr;
+    try {
+      if (worker == kj::none) co_await promise;
+      result = KJ_ASSERT_NONNULL(worker)->customEvent(ownEvent->addWrappedRef());
+    } catch (...) {
+      // Due to the exception, we're going to discard our CustomEvent. But we should tell it
+      // about why it failed first. This is important for JsRpcSessionCustomEvent in
+      // particular, as it needs to resolve the RPC client to the correct error. Nothing may be
+      // watching the promise that this returns.
+      auto exception = kj::getCaughtExceptionAsKj();
+      ownEvent->getWrapped().failed(exception);
+      kj::throwException(kj::mv(exception));
     }
+    ownEvent = nullptr;
+    co_return co_await result;
   }
 
  private:

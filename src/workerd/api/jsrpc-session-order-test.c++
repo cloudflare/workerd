@@ -338,5 +338,66 @@ KJ_TEST("a session that failed before its capability was taken fails its calls")
   KJ_EXPECT_THROW_MESSAGE("no session for you", callMethod(cap).wait(fixture.waitScope));
 }
 
+// A worker that does not take a JS RPC session, as the port of a container does not. The event
+// throws.
+class UnsupportingWorker final: public WorkerInterface {
+ public:
+  kj::Promise<void> request(kj::HttpMethod,
+      kj::StringPtr,
+      const kj::HttpHeaders&,
+      kj::AsyncInputStream&,
+      Response&) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<void> connect(kj::StringPtr,
+      const kj::HttpHeaders&,
+      kj::AsyncIoStream&,
+      ConnectResponse&,
+      kj::HttpConnectSettings) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<void> prewarm(kj::StringPtr) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<ScheduledResult> runScheduled(kj::Date, kj::StringPtr) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<AlarmResult> runAlarm(kj::Date, uint32_t) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
+    return event->notSupported();
+  }
+};
+
+KJ_TEST("a call on a session that a promised worker does not support fails with its error") {
+  // Without a promise in between, the session fails where it is started, with the same error.
+  // With one, nothing watches the promise that customEvent() returns, so the call learns of the
+  // failure from the event.
+  Fixture fixture;
+  auto paf = kj::newPromiseAndFulfiller<kj::Own<WorkerInterface>>();
+  auto worker = newPromisedWorkerInterface(kj::mv(paf.promise));
+
+  // Started while the worker is still a promise.
+  auto pendingEvent =
+      kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+  auto pendingDone = worker->customEvent(kj::addRef(*pendingEvent));
+  auto pendingCap = pendingEvent->getCap();
+  pendingEvent = nullptr;
+  auto pendingCall = callMethod(pendingCap);
+
+  paf.fulfiller->fulfill(kj::heap<UnsupportingWorker>());
+  KJ_EXPECT_THROW_MESSAGE("The receiver is not an RPC object", pendingCall.wait(fixture.waitScope));
+
+  // Started once the worker is known.
+  auto event =
+      kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+  auto done = worker->customEvent(kj::addRef(*event));
+  auto cap = event->getCap();
+  event = nullptr;
+  KJ_EXPECT_THROW_MESSAGE(
+      "The receiver is not an RPC object", callMethod(cap).wait(fixture.waitScope));
+}
+
 }  // namespace
 }  // namespace workerd::api

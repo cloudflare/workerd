@@ -1021,6 +1021,26 @@ KJ_TEST("promised interface rejects a customEvent with the exception its failed(
   KJ_EXPECT(e.getDescription() == "the event could not be told");
 }
 
+KJ_TEST("ok worker customEvent tells an event that throws from notSupported() why it failed") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  // The event of a JS RPC session throws from notSupported() rather than answering. Nothing may
+  // be watching the promise that customEvent() returns, so the event has to be told as well.
+  auto worker = new_ok_worker().as<Kj>();
+  kj::Maybe<kj::Exception> told;
+
+  auto exception = kj::runCatchingExceptions([&]() {
+    worker->customEvent(kj::heap<RecordingEvent>([&](const kj::Exception& e) {
+      told = e.clone();
+    })).wait(waitScope);
+  });
+
+  auto& e = KJ_ASSERT_NONNULL(exception);
+  KJ_EXPECT(e.getType() == kj::Exception::Type::UNIMPLEMENTED);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(told).getDescription() == e.getDescription());
+}
+
 KJ_TEST("promised interface delegates abandonAlarm before and after its target starts") {
   kj::EventLoop loop;
   kj::WaitScope waitScope(loop);
