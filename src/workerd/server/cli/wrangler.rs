@@ -8,7 +8,10 @@
 //! `node_modules/.bin/esbuild`, else `esbuild` on `PATH`), with the same platform, conditions and
 //! externals; every input esbuild read outside `node_modules` is watched. Under `no_bundle: true`,
 //! `main` must be an ES module and the modules it imports are found by scanning its directory with
-//! wrangler's default module rules. Supported fields: `name`, `main`, `compatibility_date`,
+//! wrangler's default module rules. Served with `--inspector-addr`, a `.wasm` module's relative
+//! `sourceMappingURL` is resolved against the file the module was read from (for a module esbuild
+//! copied, the input the metafile names), so that `DevTools` finds the map relative to it; see
+//! [`wasm::with_absolute_source_map_url`]. Supported fields: `name`, `main`, `compatibility_date`,
 //! `compatibility_flags`, `vars`, `durable_objects`, `exports`, `migrations`, `kv_namespaces`,
 //! `r2_buckets`, `triggers` (`crons`), `queues`, `workflows`, `d1_databases`,
 //! `secrets_store_secrets`, `ratelimits`, `assets`, `no_bundle` and `$schema`. Fields that apply
@@ -86,6 +89,7 @@ use workerd_server::run::RunOptions;
 use crate::config::Config;
 use crate::config::words_from_bytes;
 use crate::process::Process;
+use crate::wasm;
 
 const DEFAULT_ADDRESS: &str = "localhost:8787";
 
@@ -619,7 +623,7 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
     };
     let classes = do_classes(&wrangler)?;
 
-    let sources = match &wrangler.main {
+    let mut sources = match &wrangler.main {
         None if wrangler.assets.is_some() => {
             assets_only(&wrangler)?;
             vec![]
@@ -631,6 +635,17 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
         Some(main) => bundle(&esbuild(root), root, main, &watch)?,
     };
     let workers = u32::from(wrangler.main.is_some());
+    if let Target::Serve { options, .. } = target
+        && options.inspector.is_some()
+    {
+        for source in &mut sources {
+            if let (Kind::Wasm, Some(file)) = (&source.kind, &source.file)
+                && let Some(wasm) = wasm::with_absolute_source_map_url(&source.bytes, file)
+            {
+                source.bytes = wasm;
+            }
+        }
+    }
 
     // Durable Objects and the bundled Workers keep their state here.
     let data_dir = match target {
@@ -773,10 +788,13 @@ fn set_durable_objects(
 
 fn set_modules(worker: worker::Builder<'_>, sources: &[Source]) -> Result<(), String> {
     let mut ms = worker.init_modules(sources.len() as u32);
-    for (i, (module_name, kind, bytes)) in sources.iter().enumerate() {
+    for (i, source) in sources.iter().enumerate() {
+        let Source {
+            name, kind, bytes, ..
+        } = source;
         let mut m = ms.reborrow().get(i as u32);
-        m.set_name(module_name);
-        let text = || std::str::from_utf8(bytes).map_err(|_| format!("{module_name}: not UTF-8"));
+        m.set_name(name);
+        let text = || std::str::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"));
         match kind {
             Kind::EsModule => m.set_es_module(text()?),
             Kind::CommonJs => m.set_common_js_module(text()?),
@@ -1501,7 +1519,14 @@ fn queues_services(
     Ok(())
 }
 
-type Source = (String, Kind, Vec<u8>);
+/// A module.
+struct Source {
+    name: String,
+    kind: Kind,
+    bytes: Vec<u8>,
+    /// The file it was read from, unless esbuild wrote it.
+    file: Option<PathBuf>,
+}
 type Watch<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
 
 /// `main` and the modules beside it, as files (`no_bundle`).
@@ -1521,7 +1546,12 @@ fn unbundled(root: &Path, main: &str, watch: Watch) -> Result<Vec<Source>, Strin
             watch(&m)?;
             let name = m.strip_prefix(base).unwrap_or(&m).to_string_lossy();
             let bytes = fs::read(&m).map_err(|e| format!("{}: {e}", m.display()))?;
-            Ok((name.replace('\\', "/"), kind, bytes))
+            Ok(Source {
+                name: name.replace('\\', "/"),
+                kind,
+                bytes,
+                file: Some(m),
+            })
         })
         .collect()
 }
@@ -1666,11 +1696,24 @@ fn run_esbuild(
     }
 
     let read = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-    let mut sources = vec![(
-        "index.js".to_owned(),
-        Kind::EsModule,
-        read(&out.join("index.js"))?,
-    )];
+    let mut sources = vec![Source {
+        name: "index.js".to_owned(),
+        kind: Kind::EsModule,
+        bytes: read(&out.join("index.js"))?,
+        file: None,
+    }];
+    // The file the `copy` loader copied to the output `name`: the output's one input.
+    let copied_from = |name: &str| {
+        let outputs = meta["outputs"].as_object()?;
+        let (_, output) = outputs
+            .iter()
+            .find(|(output, _)| output.rsplit('/').next() == Some(name))?;
+        let mut inputs = output["inputs"].as_object()?.keys();
+        match (inputs.next(), inputs.next()) {
+            (Some(input), None) => Some(root.join(input)).filter(|p| p.is_file()),
+            _ => None,
+        }
+    };
     let mut emitted: Vec<PathBuf> = fs::read_dir(out)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
@@ -1684,7 +1727,12 @@ fn run_esbuild(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        sources.push((name, Kind::Wasm, read(&p)?));
+        sources.push(Source {
+            file: copied_from(&name),
+            name,
+            kind: Kind::Wasm,
+            bytes: read(&p)?,
+        });
     }
     Ok(sources)
 }

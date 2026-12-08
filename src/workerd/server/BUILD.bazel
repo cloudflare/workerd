@@ -160,6 +160,7 @@ wd_rust_crate(
         "@crates_vendor//serde_json",
         "@crates_vendor//socket2",
         "@crates_vendor//tokio",
+        "@crates_vendor//url",
     ] + select({
         "@platforms//os:windows": [
             "@crates_vendor//libc",

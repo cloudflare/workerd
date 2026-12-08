@@ -7,6 +7,8 @@ use workerd_capnp::service_designator;
 use workerd_capnp::worker;
 
 use super::*;
+use crate::wasm::tests::module;
+use crate::wasm::tests::source_mapping_url;
 
 /// A fresh directory in the test's temp directory holding `files`.
 fn project(files: &[(&str, &str)]) -> PathBuf {
@@ -1899,7 +1901,7 @@ echo '{"inputs":{"index.ts":{},"lib.ts":{},"node_modules/x/index.js":{}}}' > "$m
         Ok(())
     })
     .unwrap();
-    let names: Vec<_> = sources.iter().map(|(n, _, _)| n.as_str()).collect();
+    let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["index.js", "a.wasm"]);
     assert!(watched.borrow().contains(&dir.join("index.ts")));
     // Only the metafile names `lib.ts`.
@@ -1921,6 +1923,94 @@ echo '{"inputs":{"index.ts":{},"lib.ts":{},"node_modules/x/index.js":{}}}' > "$m
     }
     assert!(args.contains("--banner:js=var require"), "{args}");
     assert!(!dir.join(".wrangler/tmp").read_dir().unwrap().any(|_| true));
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_finds_the_files_wasm_was_copied_from() {
+    let _spawn = SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = project(&[("build/index.js", ""), ("build/index_bg.wasm", "")]);
+    // `b.wasm` is not in the metafile's outputs.
+    let esbuild = stub_esbuild(
+        &dir,
+        r#"echo 'export default {}' > "$out/index.js"; echo wasm > "$out/index_bg-ABC.wasm"
+echo wasm > "$out/b.wasm"
+echo '{"inputs":{},"outputs":{".wrangler/tmp/x/index_bg-ABC.wasm":{"inputs":{"build/index_bg.wasm":{}}},
+".wrangler/tmp/x/index.js":{"inputs":{"build/index.js":{}}}}}' > "$meta""#,
+    );
+    let sources = bundle(&esbuild, &dir, "build/index.js", &|_| Ok(())).unwrap();
+    let files: Vec<_> = sources
+        .iter()
+        .map(|s| (s.name.as_str(), s.file.clone()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("index.js", None),
+            ("b.wasm", None),
+            ("index_bg-ABC.wasm", Some(dir.join("build/index_bg.wasm"))),
+        ]
+    );
+}
+
+#[test]
+fn only_a_served_wasm_with_the_inspector_gets_an_absolute_source_map_url() {
+    let wasm = module(&[], &source_mapping_url("index_bg.wasm.map"));
+    let dir = std::path::absolute(project(&[
+        (
+            "wrangler.jsonc",
+            r#"{ "name": "app", "main": "index.js", "compatibility_date": "2026-01-01",
+                 "no_bundle": true }"#,
+        ),
+        ("index.js", ""),
+    ]))
+    .unwrap();
+    fs::write(dir.join("index_bg.wasm"), &wasm).unwrap();
+    let path = dir.join("wrangler.jsonc");
+    let process = Process::new(None, None, Vec::new());
+    let wasm_of = |config: Config| {
+        let message = read(config);
+        let config = message.get_root::<config::Reader>().unwrap();
+        let service::Which::Worker(worker) = config.get_services().unwrap().get(0).which().unwrap()
+        else {
+            panic!("expected a worker service")
+        };
+        let worker::Which::Modules(modules) = worker.unwrap().which().unwrap() else {
+            panic!("expected a modules worker")
+        };
+        let worker::module::Which::Wasm(wasm) = modules.unwrap().get(1).which().unwrap() else {
+            panic!("expected a Wasm module")
+        };
+        wasm.unwrap().to_vec()
+    };
+    let inspected = RunOptions {
+        inspector: Some("127.0.0.1:0".to_owned()),
+        ..RunOptions::default()
+    };
+    let map = url::Url::from_file_path(dir.join("index_bg.wasm.map")).unwrap();
+    assert_eq!(
+        wasm_of(load(path.to_str().unwrap(), &process, &inspected, None, false).unwrap()),
+        module(&[], &source_mapping_url(map.as_str()))
+    );
+    assert_eq!(
+        wasm_of(
+            load(
+                path.to_str().unwrap(),
+                &process,
+                &RunOptions::default(),
+                None,
+                false
+            )
+            .unwrap()
+        ),
+        wasm
+    );
+    let (_, deployment) = load_deployment(path.to_str().unwrap(), None, &process).unwrap();
+    assert_eq!(wasm_of(deployment), wasm);
+    // The file itself is unchanged.
+    assert_eq!(fs::read(dir.join("index_bg.wasm")).unwrap(), wasm);
 }
 
 #[cfg(unix)]

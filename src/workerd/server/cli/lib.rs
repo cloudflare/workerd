@@ -28,6 +28,7 @@ mod rseq;
 #[cfg(target_os = "linux")]
 pub use rseq::reexec_without_glibc_rseq;
 mod socket_fd;
+mod wasm;
 mod watch;
 mod wrangler;
 
