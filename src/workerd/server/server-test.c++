@@ -693,6 +693,12 @@ class TestServer final: private kj::EntropySource {
 
   SentDatagram receiveUdp(kj::StringPtr addr);
 
+  // A TCP listener on a free loopback port, for a peer the server reaches through the kernel
+  // rather than a `loopback:` name.
+  kj::Own<kj::ConnectionReceiver> listenTcp() {
+    return kernelNetwork.parseAddress("127.0.0.1").wait(ws)->listen();
+  }
+
   // Try to connect to the address and return whether or not this connection attempt hangs,
   // i.e. a listener exists but connections are not being accepted. A connection is queued until
   // the listener takes it, so "hangs" is: a request on it gets no answer.
@@ -724,8 +730,9 @@ class TestServer final: private kj::EntropySource {
   void wait(size_t seconds) {
     auto delayPromise = timer.afterDelay(seconds * kj::SECONDS).eagerlyEvaluate(nullptr);
     while (!delayPromise.poll(ws)) {
-      // Since this test has no external I/O at all other than time, we know no events could
-      // possibly occur until the next timer event. So just advance directly to it and continue.
+      // Only virtual time advances here: the loop has run every event that was ready, so jump
+      // to the next timer event. I/O through the kernel that is still in flight is not waited
+      // for.
       timer.advanceTo(KJ_ASSERT_NONNULL(timer.nextEvent()));
     }
     delayPromise.wait(ws);
@@ -740,9 +747,10 @@ class TestServer final: private kj::EntropySource {
   kj::WaitScope& ws = io.getWaitScope();
 
  private:
-  // The sockets the test speaks UDP from. UDP is the one thing here that crosses the kernel.
-  kj_rs_io::TokioAsyncIoProvider udpProvider{io.getTimer()};
-  kj::Network& udpNetwork = udpProvider.getNetwork();
+  // The network the test reaches the server through the kernel on: the UDP sockets it speaks
+  // from, and the TCP listeners of peers the server dials by address (listenTcp()).
+  kj_rs_io::TokioAsyncIoProvider kernelProvider{io.getTimer()};
+  kj::Network& kernelNetwork = kernelProvider.getNetwork();
   // The port of each UDP socket of the config, by its address there.
   kj::HashMap<kj::String, uint> udpPorts;
   struct UdpPeer {
@@ -787,21 +795,26 @@ class TestServer final: private kj::EntropySource {
       if (service.isExternal()) {
         auto external = service.getExternal();
         external.setAddress(kj::str("loopback:", external.getAddress()));
+      } else if (service.isWorker()) {
+        auto engine = service.getWorker().getContainerEngine();
+        if (engine.isLocalDocker()) {
+          auto docker = engine.getLocalDocker();
+          docker.setSocketPath(kj::str("loopback:", docker.getSocketPath()));
+        }
       }
     }
     return capnp::clone(conf.asReader());
   }
 
   kj::Own<kj::DatagramPort> bindUdp() {
-    return udpNetwork.parseAddress("127.0.0.1").wait(ws)->bindDatagramPort();
+    return kernelNetwork.parseAddress("127.0.0.1").wait(ws)->bindDatagramPort();
   }
 
   // ---------------------------------------------------------------------------
   // implements Network
   //
-  // The network the factory's own clients dial through (Docker, the debug port) and its
-  // containers' egress listeners listen on: every address is a name the server or the test
-  // listens on.
+  // The network the factory's own clients dial through (the debug port): every address
+  // is a name the server or the test listens on.
 
   class MockAddress final: public kj::NetworkAddress {
    public:
@@ -811,7 +824,7 @@ class TestServer final: private kj::EntropySource {
       return test.server.connect(address);
     }
     kj::Own<kj::ConnectionReceiver> listen() override {
-      return kj::heap<MockReceiver>(test, kj::str(address));
+      KJ_UNIMPLEMENTED("unused");
     }
     kj::Own<kj::NetworkAddress> clone() override {
       return kj::heap<MockAddress>(test, kj::str(address));
@@ -823,29 +836,6 @@ class TestServer final: private kj::EntropySource {
    private:
     TestServer& test;
     kj::String address;
-  };
-
-  // A listener on an address the factory chose, which the test can connect to by that name.
-  // Port 0 gets a port of its own, which the address keeps naming.
-  class MockReceiver final: public kj::ConnectionReceiver {
-   public:
-    MockReceiver(TestServer& test, kj::String address): test(test), address(kj::mv(address)) {
-      auto colon = KJ_ASSERT_NONNULL(this->address.findLast(':'), this->address);
-      port = KJ_ASSERT_NONNULL(this->address.slice(colon + 1).tryParseAs<uint>(), this->address);
-      if (port == 0) port = test.nextListenPort++;
-    }
-
-    kj::Promise<kj::Own<kj::AsyncIoStream>> accept() override {
-      return test.server.accept(address);
-    }
-    uint getPort() override {
-      return port;
-    }
-
-   private:
-    TestServer& test;
-    kj::String address;
-    uint port;
   };
 
   class MockNetwork final: public kj::Network {
@@ -869,8 +859,6 @@ class TestServer final: private kj::EntropySource {
   };
 
   MockNetwork mockNetwork;
-  // The port the next MockReceiver on port 0 gets.
-  uint nextListenPort = 40000;
 
   // ---------------------------------------------------------------------------
   // implements EntropySource
@@ -903,7 +891,8 @@ void TestServer::sendUdp(
   }
   std::swap(udpPeers[i], udpPeers.back());
   auto destination =
-      udpNetwork.parseAddress("127.0.0.1", KJ_REQUIRE_NONNULL(udpPorts.find(addr), addr)).wait(ws);
+      kernelNetwork.parseAddress("127.0.0.1", KJ_REQUIRE_NONNULL(udpPorts.find(addr), addr))
+          .wait(ws);
   udpPeers.back().port->send(content, *destination).wait(ws);
 }
 
@@ -3168,10 +3157,10 @@ KJ_TEST("Server: named images and directory snapshots are not startup sources") 
 
 // A Docker Engine the test plays, for the container client's handling of what Docker answers:
 // the test answers each request the client sends to `docker-addr`, and serves the networking
-// sidecar's API at the address of the port Docker reports the sidecar published.
+// sidecar's API on a real TCP port, since the client reaches the sidecar through the kernel.
 class FakeDocker {
  public:
-  explicit FakeDocker(TestServer& test): test(test) {}
+  explicit FakeDocker(TestServer& test): test(test), sidecarListener(test.listenTcp()) {}
 
   // An HTTP message's start line, head and body.
   struct Message {
@@ -3217,14 +3206,26 @@ class FakeDocker {
     }
   }
 
+  // Waits for the client to close `request`'s connection, which it does once it has read the
+  // answer. A test that advances virtual time right after answering the sidecar waits for this
+  // first: the answer crosses the kernel, and a timer the client sets on reading it would
+  // otherwise be set only after time has moved on.
+  void expectClosed(Request& request, kj::SourceLocation loc = {}) {
+    char c;
+    KJ_EXPECT_AT(
+        within(request.stream.getStream().tryRead(&c, 1, 1), "close", loc) == 0, loc, request.line);
+  }
+
   // The next request to the sidecar's API.
   Request receiveSidecar(kj::StringPtr expected, kj::SourceLocation loc = {}) {
-    auto request = accept(test.server.accept(SIDECAR_ADDRESS), "sidecar request", loc);
+    auto request = accept(sidecarListener->accept(), "sidecar request", loc);
     check(request, expected, loc);
     return request;
   }
 
-  // Fails if a request to Docker, or to the sidecar, is waiting, saying `why` it should not be.
+  // Fails if a request to Docker is waiting, saying `why` it should not be. A request through
+  // the kernel may still be in flight, so for the sidecar this cannot fail when it should,
+  // though it cannot fail when it should not.
   void expectNoRequest(kj::StringPtr why = "unexpected request"_kj, kj::SourceLocation loc = {}) {
     for (;;) {
       auto promise = test.server.accept("docker-addr");
@@ -3237,7 +3238,7 @@ class FakeDocker {
     }
   }
   void expectNoSidecarRequest(kj::StringPtr why, kj::SourceLocation loc = {}) {
-    auto promise = test.server.accept(SIDECAR_ADDRESS);
+    auto promise = sidecarListener->accept();
     if (promise.poll(test.ws)) {
       KJ_FAIL_EXPECT_AT(loc, why, read(TestStream(test.ws, promise.wait(test.ws))).line);
     }
@@ -3336,7 +3337,7 @@ class FakeDocker {
     receive("GET /containers/{name}-proxy/json HTTP/1.1", loc)
         .respond("200 OK",
             kj::str(R"({"State":{"Status":"running"},"NetworkSettings":{"Ports":{"39001/tcp":)",
-                R"([{"HostIp":"0.0.0.0","HostPort":")", SIDECAR_PORT, R"("}]}}})"));
+                R"([{"HostIp":"0.0.0.0","HostPort":")", sidecarListener->getPort(), R"("}]}}})"));
   }
 
   // The sidecar's egress config, `pattern` its body, then the sidecar's CA certificate.
@@ -3385,10 +3386,8 @@ class FakeDocker {
   kj::String containerCreate;
   kj::Vector<kj::String> egressConfigs;
 
-  // The port Docker reports the sidecar's API published on, and where the client reaches it.
-  static constexpr uint SIDECAR_PORT = 39999;
-  static constexpr kj::StringPtr SIDECAR_ADDRESS = "127.0.0.1:39999"_kj;
-  // The bridge network, whose gateway the egress listener binds.
+  // The bridge network. On Linux the egress listener binds the gateway's address, so it is the
+  // loopback address the test can reach.
   static constexpr kj::StringPtr BRIDGE =
       R"({"IPAM":{"Config":[{"Gateway":"127.0.0.1","Subnet":"172.17.0.0/16"}]}})"_kj;
   // What a start() tells the sidecar: the egress listener's port, the DNS allow-list and
@@ -3400,6 +3399,7 @@ class FakeDocker {
 
  private:
   TestServer& test;
+  kj::Own<kj::ConnectionReceiver> sidecarListener;
 
   Request accept(
       kj::Promise<kj::Own<kj::AsyncIoStream>> promise, kj::StringPtr what, kj::SourceLocation loc) {
@@ -3449,6 +3449,9 @@ const kj::StringPtr FAKE_DOCKER_CONFIG = R"CONFIG((
               `        env.ns.get(env.ns.idFromName("test")).fetch(request).then((r) => r.text())));
               `  }
               `}
+              `const snapshot = (id) => ({
+              `  directorySnapshots: [{snapshot: {id, size: 0, dir: "/data"}}],
+              `});
               `export class Scenarios extends DurableObject {
               `  async fetch(request) {
               `    const scenario = new URL(request.url).pathname.slice(1);
@@ -3459,6 +3462,15 @@ const kj::StringPtr FAKE_DOCKER_CONFIG = R"CONFIG((
               `  }
               `  async abort(container) {
               `    this.ctx.abort(new Error("stopped"));
+              `  }
+              `  async retriedStart(container) {
+              `    const results = [];
+              `    for (const id of ["00000000-0000-4000-8000-00000000000a",
+              `                      "00000000-0000-4000-8000-00000000000b"]) {
+              `      container.start(snapshot(id));
+              `      results.push(await settle(container.monitor()));
+              `    }
+              `    return results.join("; ");
               `  }
               `  async startAndMonitor(container) {
               `    container.start();
@@ -3620,7 +3632,9 @@ KJ_TEST("Server: a new sidecar gets its egress config again until it takes it") 
   t.docker.actorStarts();
   t.docker.sidecarStarts();
   // The sidecar's HTTP server may not be up yet: the config is sent again 200 ms later.
-  t.docker.receiveSidecar("PUT /egress HTTP/1.1").respond("503 Service Unavailable", "starting");
+  auto refused = t.docker.receiveSidecar("PUT /egress HTTP/1.1");
+  refused.respond("503 Service Unavailable", "starting");
+  t.docker.expectClosed(refused);
   t.docker.expectNoSidecarRequest("the config is sent again only after a pause");
   t.test.wait(1);
   t.docker.sidecarConfigured();
@@ -3753,6 +3767,27 @@ KJ_TEST("Server: a port the sidecar cannot reach fails with the sidecar's answer
   t.expectResult(
       "ok Error: Connecting to container port through proxy-everything failed: [502] Bad Gateway "
       "nope");
+}
+
+KJ_TEST("Server: a failed container start keeps the turn while it removes its container") {
+  FakeDockerTest t("retriedStart");
+  t.docker.actorStarts();
+  // Each start fails on its snapshot's missing volume, then removes its container. monitor()
+  // waits for the removal, so the start after it sends nothing while the removal runs.
+  for (auto id: {"a"_kj, "b"_kj}) {
+    t.docker
+        .receive(kj::str(
+            "GET /volumes/workerd-snap-00000000-0000-4000-8000-00000000000", id, " HTTP/1.1"))
+        .respond("404 Not Found");
+    auto removal = t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1");
+    t.docker.expectNoRequest("a Docker request came while a failed start removed its container");
+    removal.respond("204 No Content");
+    auto wait = t.docker.receive("POST /containers/{name}/wait\\?condition=removed HTTP/1.1");
+    t.docker.expectNoRequest("a Docker request came while a failed start removed its container");
+    wait.respond("200 OK", R"({"StatusCode":0})");
+  }
+  t.expectResult("ok ok Error: Container failed to start; Error: Container failed to start");
+  t.docker.expectNoRequest();
 }
 
 KJ_TEST("Server: call queue handler on service binding") {
