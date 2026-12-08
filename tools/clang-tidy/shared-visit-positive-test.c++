@@ -65,6 +65,17 @@ namespace workerd::jsg {
 
 class Value {};
 
+template <typename T>
+class IsolateRc {
+ public:
+  T* operator->() {
+    return ptr;
+  }
+
+ private:
+  T* ptr;
+};
+
 class GcVisitor {
  public:
   template <typename... Args>
@@ -168,5 +179,14 @@ struct VisitsAllThroughRc {
 
   void visitForGc(jsg::GcVisitor& visitor) {
     visitor.visitAll(chunk->value);  // P8
+  }
+};
+
+// P9: visiting a field reached through a jsg::IsolateRc.
+struct VisitsIsolateRcField {
+  jsg::IsolateRc<Chunk> chunk;
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    visitor.visit(chunk->value);  // P9
   }
 };

@@ -38,7 +38,7 @@ Custom Bazel rules (`wd_*` macros) for C++, TypeScript, Rust, Cap'n Proto, and t
 that adds workerd-specific static checks:
 
 - `jsg-shared-visit`: flags visiting through a shared owner (`kj::Rc`,
-  `kj::Arc`, or a `kj::Own` of a refcounted type) from a function handed the
+  `kj::Arc`, `jsg::IsolateRc`, or a `kj::Own` of a refcounted type) from a function handed the
   `jsg::GcVisitor`. A handle visited from two owners is strong or traced
   depending on which visited last. Suppress a deliberate shared visit with
   `// NOLINT(jsg-shared-visit)` plus the reason. Test:
@@ -54,6 +54,18 @@ that adds workerd-specific static checks:
   (`jsg::Ref`, `jsg::JsRef`, `jsg::V8Ref`, `jsg::Function`, `jsg::Promise`,
   `jsg::Value`, etc., plus `kj::Maybe`/`Array`/`Vector`/
   `OneOf` and `jsg::Optional` wrappers thereof) are missing from `visitForGc()`.
+- `jsg-thread-bound-member`: flags members of JSG resource types that only an
+  IoContext's thread may touch: non-atomic shared ownership (`kj::Rc`,
+  `kj::WeakRc`, or a `kj::Own` of a `kj::Refcounted` type, another resource's
+  included) and KJ async or I/O objects not held in an `IoOwn`. It looks
+  through library containers, `workerd::RingBuffer`, `jsg::MemoizedIdentity`,
+  structs held by value, exclusive `kj::Own`s and `jsg::TracedOwn`s, and
+  `jsg::IsolateRc`s, and for async objects only through `kj::Arc`s and owners
+  of atomically counted types, whose last reference may drop on any thread. It
+  stops at `IoOwn`, `IoPtr`, `jsg::Ref` and other jsg handles. Suppress a
+  member known to be safe with `// NOLINT(jsg-thread-bound-member)` plus the
+  reason. Run only this check with `--config=clang-tidy-thread-bound-member`.
+  Test: `//tools/clang-tidy:thread-bound-member-test`.
 - `jsg-traced-own`: flags visiting through a `kj::Own` from a function handed
   the `jsg::GcVisitor`, and moving or swapping a whole container whose elements
   hold a `jsg::TracedOwn`, or a struct holding one; either leaves visited

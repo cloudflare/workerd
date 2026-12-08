@@ -14,6 +14,7 @@
 //   - legacy-stream-alloc.c++: workerd-legacy-stream-alloc check
 //   - promise-ignore-result.c++: workerd-promise-ignore-result check
 //   - shared-visit.c++: jsg-shared-visit check
+//   - thread-bound-member.c++: jsg-thread-bound-member check
 //   - visit-for-gc.c++: jsg-visit-for-gc check
 //   - unsafe-continuation-capture.c++: workerd-unsafe-continuation-capture check
 //   - use-after-move.c++: workerd-use-after-move check
@@ -26,6 +27,7 @@
 #include "legacy-stream-alloc.h"
 #include "promise-ignore-result.h"
 #include "shared-visit.h"
+#include "thread-bound-member.h"
 #include "traced-own.h"
 #include "unsafe-continuation-capture.h"
 #include "use-after-move.h"
@@ -45,6 +47,7 @@ class WorkerdLintModule: public clang::tidy::ClangTidyModule {
     CheckFactories.registerCheck<LegacyStreamAllocCheck>("workerd-legacy-stream-alloc");
     CheckFactories.registerCheck<PromiseIgnoreResultCheck>("workerd-promise-ignore-result");
     CheckFactories.registerCheck<SharedVisitCheck>("jsg-shared-visit");
+    CheckFactories.registerCheck<ThreadBoundMemberCheck>("jsg-thread-bound-member");
     CheckFactories.registerCheck<TracedOwnCheck>("jsg-traced-own");
     CheckFactories.registerCheck<UnsafeContinuationCaptureCheck>(
         "workerd-unsafe-continuation-capture");

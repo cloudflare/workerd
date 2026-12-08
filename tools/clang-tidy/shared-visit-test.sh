@@ -57,9 +57,10 @@ expect_diag ";  // P5" "${MESSAGE}" "P5: visiting kj::Rc elements in a helper"
 expect_diag ";  // P6" "${MESSAGE}" "P6: visit(*arc)"
 expect_diag ";  // P7" "${MESSAGE}" "P7: visit through a kj::Own of an atomically refcounted type"
 expect_diag ";  // P8" "${MESSAGE}" "P8: visitAll through a kj::Rc"
+expect_diag ";  // P9" "${MESSAGE}" "P9: visit through a jsg::IsolateRc"
 
 # Exact-count lock: one diagnostic per positive case, no more, no fewer.
-expected_count=8
+expected_count=9
 actual_count=$(grep -c "\[${CHECK}" <<<"${positive_output}" || true)
 if [[ "${actual_count}" -ne "${expected_count}" ]]; then
   printf 'Expected exactly %s %s diagnostics, got %s\n' "${expected_count}" "${CHECK}" \

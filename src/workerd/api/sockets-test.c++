@@ -381,5 +381,70 @@ KJ_TEST("Proxy-Status error types map to errno names") {
   KJ_EXPECT(connectErrnoName(none) == kj::none);
 }
 
+// A connection whose every write fails with `description`, and whose reads never complete.
+class FailingWriteStream final: public kj::AsyncIoStream {
+ public:
+  explicit FailingWriteStream(kj::StringPtr description): description(description) {}
+
+  kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
+    return kj::NEVER_DONE;
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
+    return KJ_EXCEPTION(DISCONNECTED, description);
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override {
+    return KJ_EXCEPTION(DISCONNECTED, description);
+  }
+  kj::Promise<void> whenWriteDisconnected() override {
+    return kj::NEVER_DONE;
+  }
+  void shutdownWrite() override {}
+  void abortRead() override {}
+
+ private:
+  kj::StringPtr description;
+};
+
+struct StreamErrnos {
+  kj::Maybe<kj::StringPtr> read;
+  kj::Maybe<kj::StringPtr> write;
+};
+
+// The errnos a Socket reports once one write to its connection has failed with `description`.
+StreamErrnos errnosAfterFailedWrite(kj::StringPtr description) {
+  TestFixture fixture;
+  StreamErrnos result;
+  fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
+      [&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto socket = setupSocket(env.js, kj::heap<FailingWriteStream>(description), kj::none, kj::none,
+        kj::none, kj::heap<kj::TlsStarterCallback>(), SecureTransportKind::OFF, kj::none,
+        false /* isDefaultFetchPort */, kj::none);
+    // The connection is already open, as for an inbound socket, so writes go out at once.
+    socket->handleProxyStatus(env.js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
+    socket->trackOpenedState(env.js);
+
+    auto written = socket->getWritable(env.js).writeForTest(
+        env.js, jsg::JsUint8Array::create(env.js, "hi"_kjb));
+    bool failed = co_await env.context.awaitJs(env.js, kj::mv(written)).then([]() {
+      return false;
+    }, [](kj::Exception&&) { return true; });
+    KJ_EXPECT(failed, "the write must fail");
+    result = {.read = socket->getReadErrno(), .write = socket->getWriteErrno()};
+  }));
+  return result;
+}
+
+KJ_TEST("a failed write records its errno name") {
+  auto errnos = errnosAfterFailedWrite("write(): Broken pipe"_kj);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(errnos.write) == "EPIPE"_kj);
+  KJ_EXPECT(errnos.read == kj::none);
+}
+
+KJ_TEST("a failed write with an unrecognized cause records no errno name") {
+  auto errnos = errnosAfterFailedWrite("the peer went away"_kj);
+  KJ_EXPECT(errnos.write == kj::none);
+  KJ_EXPECT(errnos.read == kj::none);
+}
+
 }  // namespace
 }  // namespace workerd::api

@@ -651,10 +651,10 @@ size_t LegacyUrl::memorySize() const {
 // URL
 
 jsg::Ref<URL> URL::constructor(jsg::Lock& js, kj::String url, jsg::Optional<kj::String> base) {
-  return js.alloc<URL>(LegacyUrl::parse(kj::mv(url), kj::mv(base)));
+  return js.alloc<URL>(jsg::IsolateRc<LegacyUrl>(js, LegacyUrl::parse(kj::mv(url), kj::mv(base))));
 }
 
-URL::URL(kj::Rc<LegacyUrl> url): url(kj::mv(url)) {}
+URL::URL(jsg::IsolateRc<LegacyUrl> url): url(kj::mv(url)) {}
 
 kj::String URL::getHref() {
   return url->getHref();
@@ -731,7 +731,7 @@ jsg::Ref<URLSearchParams> URL::getSearchParams(jsg::Lock& js) {
   KJ_IF_SOME(usp, searchParams) {
     return usp.addRef();
   } else {
-    searchParams.emplace(js.alloc<URLSearchParams>(url.addRef()));
+    searchParams.emplace(js.alloc<URLSearchParams>(url.addRef(js)));
     return KJ_ASSERT_NONNULL(searchParams).addRef();
   }
 }
@@ -753,11 +753,11 @@ kj::String URL::toJSON() {
 // =======================================================================================
 // URLSearchParams
 
-URLSearchParams::URLSearchParams(kj::Rc<LegacyUrl> url): url(kj::mv(url)) {}
+URLSearchParams::URLSearchParams(jsg::IsolateRc<LegacyUrl> url): url(kj::mv(url)) {}
 
 jsg::Ref<URLSearchParams> URLSearchParams::constructor(
     jsg::Lock& js, jsg::Optional<URLSearchParams::Initializer> init) {
-  auto searchParams = js.alloc<URLSearchParams>(kj::rc<LegacyUrl>());
+  auto searchParams = js.alloc<URLSearchParams>(jsg::isolateRc<LegacyUrl>(js));
 
   KJ_IF_SOME(i, init) {
     KJ_SWITCH_ONEOF(i) {

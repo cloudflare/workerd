@@ -15,7 +15,8 @@ void SharedVisitCheck::registerMatchers(clang::ast_matchers::MatchFinder* Finder
 
   auto refcounted =
       cxxRecordDecl(isSameOrDerivedFrom(hasAnyName("::kj::Refcounted", "::kj::AtomicRefcounted")));
-  auto sharedOwner = classTemplateSpecializationDecl(anyOf(hasAnyName("::kj::Rc", "::kj::Arc"),
+  auto sharedOwner = classTemplateSpecializationDecl(anyOf(
+      hasAnyName("::kj::Rc", "::kj::Arc", "::workerd::jsg::IsolateRc"),
       allOf(hasName("::kj::Own"),
           hasTemplateArgument(0,
               refersToType(hasUnqualifiedDesugaredType(recordType(hasDeclaration(refcounted))))))));

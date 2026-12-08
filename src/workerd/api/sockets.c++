@@ -115,14 +115,14 @@ class TransferredSocketStream final: public kj::AsyncIoStream {
 // failure so that node:net can report it the way Node.js does.
 class ErrnoRecordingStream final: public kj::AsyncIoStream {
  public:
-  ErrnoRecordingStream(kj::Rc<kj::AsyncIoStream> inner, kj::Rc<SocketStreamErrnos> errnos)
+  ErrnoRecordingStream(kj::Rc<kj::AsyncIoStream> inner, kj::Arc<SocketStreamErrnos> errnos)
       : inner(kj::mv(inner)),
         errnos(kj::mv(errnos)) {}
 
   kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
     return inner->tryRead(buffer, minBytes, maxBytes)
         .catch_([errnos = errnos.addRef()](kj::Exception&& e) mutable -> kj::Promise<size_t> {
-      record(errnos->read, e);
+      record(*errnos, &SocketStreamErrnos::Names::read, e);
       return kj::mv(e);
     });
   }
@@ -131,7 +131,7 @@ class ErrnoRecordingStream final: public kj::AsyncIoStream {
       return inner->tryReadSync(buffer, minBytes);
     } catch (...) {
       auto e = kj::getCaughtExceptionAsKj();
-      record(errnos->read, e);
+      record(*errnos, &SocketStreamErrnos::Names::read, e);
       kj::throwFatalException(kj::mv(e));
     }
   }
@@ -153,7 +153,7 @@ class ErrnoRecordingStream final: public kj::AsyncIoStream {
       return inner->tryWriteSync(buffer);
     } catch (...) {
       auto e = kj::getCaughtExceptionAsKj();
-      record(errnos->write, e);
+      record(*errnos, &SocketStreamErrnos::Names::write, e);
       kj::throwFatalException(kj::mv(e));
     }
   }
@@ -162,7 +162,7 @@ class ErrnoRecordingStream final: public kj::AsyncIoStream {
       return inner->tryWriteSync(pieces);
     } catch (...) {
       auto e = kj::getCaughtExceptionAsKj();
-      record(errnos->write, e);
+      record(*errnos, &SocketStreamErrnos::Names::write, e);
       kj::throwFatalException(kj::mv(e));
     }
   }
@@ -204,18 +204,22 @@ class ErrnoRecordingStream final: public kj::AsyncIoStream {
 
  private:
   kj::Rc<kj::AsyncIoStream> inner;
-  kj::Rc<SocketStreamErrnos> errnos;
+  kj::Arc<SocketStreamErrnos> errnos;
 
-  static void record(kj::Maybe<kj::StringPtr>& slot, const kj::Exception& e) {
-    if (slot == kj::none) {
-      slot = connectErrnoName(e);
+  static void record(const SocketStreamErrnos& errnos,
+      kj::Maybe<kj::StringPtr> SocketStreamErrnos::Names::*slot,
+      const kj::Exception& e) {
+    auto names = errnos.names.lockExclusive();
+    auto& name = (*names).*slot;
+    if (name == kj::none) {
+      name = connectErrnoName(e);
     }
   }
 
   kj::Promise<void> recordWrite(kj::Promise<void> promise) {
     return promise.catch_(
         [errnos = errnos.addRef()](kj::Exception&& e) mutable -> kj::Promise<void> {
-      record(errnos->write, e);
+      record(*errnos, &SocketStreamErrnos::Names::write, e);
       return kj::mv(e);
     });
   }
@@ -755,7 +759,7 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
   closedPrPair.promise.markAsHandled(js);
 
   kj::Rc<kj::AsyncIoStream> refcountedConnection(kj::mv(connection));
-  auto streamErrnos = kj::rc<SocketStreamErrnos>();
+  auto streamErrnos = kj::arc<SocketStreamErrnos>();
   // Initialize the readable/writable streams with the readable/writable sides of an AsyncIoStream.
   auto sysStreams = newSystemMultiStream(
       kj::rc<ErrnoRecordingStream>(refcountedConnection.addRef(), streamErrnos.addRef()),

@@ -9,8 +9,8 @@
 namespace workerd::clang_tidy {
 
 // Flags a function handed the jsg::GcVisitor (visitForGc() or a helper it calls) that visits
-// through a shared owner: kj::Rc<T>, kj::Arc<T>, or a kj::Own<T> whose T is kj::Refcounted or
-// kj::AtomicRefcounted, as in `visitor.visit(*rc)`, `visitor.visit(rc->field)` or
+// through a shared owner: kj::Rc<T>, kj::Arc<T>, jsg::IsolateRc<T>, or a kj::Own<T> whose T is
+// kj::Refcounted or kj::AtomicRefcounted, as in `visitor.visit(*rc)`, `visitor.visit(rc->field)` or
 // `rc->visitForGc(visitor)`.
 //
 // The other owners of the object may visit it too. A V8 handle visited from two owners is strong or

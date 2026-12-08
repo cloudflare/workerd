@@ -1243,7 +1243,7 @@ void ReadableImpl<Self>::doCancel(jsg::Lock& js, jsg::Ref<Self> self, jsg::JsVal
 }
 
 template <typename Self>
-void ReadableImpl<Self>::enqueue(jsg::Lock& js, kj::Rc<Entry> entry, jsg::Ref<Self> self) {
+void ReadableImpl<Self>::enqueue(jsg::Lock& js, jsg::IsolateRc<Entry> entry, jsg::Ref<Self> self) {
   JSG_REQUIRE(canCloseOrEnqueue(), TypeError, "This ReadableStream is closed.");
   auto& queue = state.template getUnsafe<Queue>();
   queue.push(js, kj::mv(entry));
@@ -2469,7 +2469,7 @@ void ReadableStreamDefaultController::enqueue(jsg::Lock& js, jsg::Optional<jsg::
   // throwing (e.g. by calling transformController.error()), in which case
   // `errored` is still false but the impl state has transitioned to Errored.
   if (!errored && impl.canCloseOrEnqueue()) {
-    impl.enqueue(js, kj::rc<ValueQueue::Entry>(value.addRef(js), size), kj::mv(self));
+    impl.enqueue(js, jsg::isolateRc<ValueQueue::Entry>(js, value.addRef(js), size), kj::mv(self));
   }
 }
 
@@ -2506,8 +2506,8 @@ jsg::JsRef<jsg::JsUint8Array> getViewRef(jsg::Lock& js, kj::Maybe<jsg::JsUint8Ar
 
 ReadableStreamBYOBRequest::Impl::Impl(jsg::Lock& js,
     kj::Own<ByteQueue::ByobRequest> readRequest,
-    kj::Rc<WeakRef<ReadableByteStreamController>> controller)
-    : readRequest(kj::mv(readRequest)),
+    jsg::IsolateRc<WeakRef<ReadableByteStreamController>> controller)
+    : readRequest(js, kj::mv(readRequest)),
       controller(kj::mv(controller)),
       view(getViewRef(js, this->readRequest->getView(js))),
       originalBufferByteLength(this->readRequest->getOriginalBufferByteLength(js)),
@@ -2527,7 +2527,7 @@ void ReadableStreamBYOBRequest::visitForGc(jsg::GcVisitor& visitor) {
 
 ReadableStreamBYOBRequest::ReadableStreamBYOBRequest(jsg::Lock& js,
     kj::Own<ByteQueue::ByobRequest> readRequest,
-    kj::Rc<WeakRef<ReadableByteStreamController>> controller)
+    jsg::IsolateRc<WeakRef<ReadableByteStreamController>> controller)
     : maybeImpl(Impl(js, kj::mv(readRequest), kj::mv(controller))) {}
 
 kj::Maybe<int> ReadableStreamBYOBRequest::getAtLeast() {
@@ -2570,8 +2570,8 @@ void ReadableStreamBYOBRequest::respond(jsg::Lock& js, int bytesWritten) {
   JSG_REQUIRE(impl.controller->isValid(), Error, "The ReadableStreamBYOBRequest is invalid.");
   JSG_REQUIRE(impl.view.getHandle(js).size() > 0, TypeError,
       "Cannot respond with a zero-length or detached view");
-  auto readRequest = impl.readRequest.addRef();
-  auto weakController = impl.controller.addRef();
+  auto readRequest = impl.readRequest.addRef(js);
+  auto weakController = impl.controller.addRef(js);
   weakController->runIfAlive([&](ReadableByteStreamController& controller) {
     auto controllerOwner = controller.getSelf();
     if (!controller.canCloseOrEnqueue()) {
@@ -2595,7 +2595,7 @@ void ReadableStreamBYOBRequest::respond(jsg::Lock& js, int bytesWritten) {
 
         view = view.detachAndTake(js).slice(js, 0, bytesWritten);
 
-        auto entry = kj::rc<ByteQueue::Entry>(js, jsg::JsBufferSource(view));
+        auto entry = jsg::isolateRc<ByteQueue::Entry>(js, js, jsg::JsBufferSource(view));
         controller.impl.enqueue(js, kj::mv(entry), controller.getSelf());
       } else {
         JSG_REQUIRE(bytesWritten > 0, TypeError,
@@ -2628,8 +2628,8 @@ void ReadableStreamBYOBRequest::respondWithNewView(jsg::Lock& js, jsg::JsBufferS
   JSG_REQUIRE(
       !impl.readRequest->isResponding(), TypeError, "A BYOB response is already in progress.");
   JSG_REQUIRE(impl.controller->isValid(), Error, "The ReadableStreamBYOBRequest is invalid.");
-  auto readRequest = impl.readRequest.addRef();
-  auto weakController = impl.controller.addRef();
+  auto readRequest = impl.readRequest.addRef(js);
+  auto weakController = impl.controller.addRef(js);
   weakController->runIfAlive([&](ReadableByteStreamController& controller) {
     auto controllerOwner = controller.getSelf();
     if (!controller.canCloseOrEnqueue()) {
@@ -2669,7 +2669,7 @@ void ReadableStreamBYOBRequest::respondWithNewView(jsg::Lock& js, jsg::JsBufferS
         // While this particular request may be invalidated, there are still
         // other branches we can push the data to. Let's do so.
         view = view.detachAndTake(js);
-        auto entry = kj::rc<ByteQueue::Entry>(js, view);
+        auto entry = jsg::isolateRc<ByteQueue::Entry>(js, js, view);
         controller.impl.enqueue(js, kj::mv(entry), controller.getSelf());
       } else {
         JSG_REQUIRE(view.size() > 0, TypeError,
@@ -2715,8 +2715,9 @@ bool ReadableStreamBYOBRequest::isResponding() const {
 
 ReadableByteStreamController::ReadableByteStreamController(
     UnderlyingSource underlyingSource, StreamQueuingStrategy queuingStrategy)
-    : weakSelf(kj::rc<WeakRef<ReadableByteStreamController>>(
-          kj::Badge<ReadableByteStreamController>{}, *this)),
+    : weakSelf(jsg::IsolateRc<WeakRef<ReadableByteStreamController>>::unshared(
+          kj::rc<WeakRef<ReadableByteStreamController>>(
+              kj::Badge<ReadableByteStreamController>{}, *this))),
       impl(kj::mv(underlyingSource), kj::mv(queuingStrategy)) {}
 
 ReadableByteStreamController::~ReadableByteStreamController() noexcept(false) {
@@ -2791,7 +2792,7 @@ void ReadableByteStreamController::enqueue(jsg::Lock& js, jsg::JsBufferSource ch
     byobRequest->invalidate(js);
   }
 
-  impl.enqueue(js, kj::rc<ByteQueue::Entry>(js, chunk.detachAndTake(js)), kj::mv(self));
+  impl.enqueue(js, jsg::isolateRc<ByteQueue::Entry>(js, js, chunk.detachAndTake(js)), kj::mv(self));
 }
 
 void ReadableByteStreamController::error(jsg::Lock& js, jsg::JsValue reason) {
@@ -2806,7 +2807,7 @@ kj::Maybe<jsg::Ref<ReadableStreamBYOBRequest>> ReadableByteStreamController::get
       KJ_IF_SOME(pendingByob, queue.nextPendingByobReadRequest(js)) {
         if (maybeByobRequest == kj::none) {
           maybeByobRequest =
-              js.alloc<ReadableStreamBYOBRequest>(js, kj::mv(pendingByob), weakSelf.addRef());
+              js.alloc<ReadableStreamBYOBRequest>(js, kj::mv(pendingByob), weakSelf.addRef(js));
         }
       }
     } else {

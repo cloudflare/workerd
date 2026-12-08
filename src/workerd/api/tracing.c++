@@ -604,7 +604,7 @@ kj::Maybe<kj::Own<jsg::Wrappable>> Span::snapshotClone() const {
       // A span created outside an IoContext (see Tracing::startSpan()).
       if (dynamic_cast<const user_tracing::NoopSpanState*>(own.get()) == nullptr) return kj::none;
       return ownAsWrappable(
-          kj::refcounted<Span>(kj::Own<SpanState>(kj::refcounted<user_tracing::NoopSpanState>())));
+          kj::refcounted<Span>(kj::Own<SpanState>(kj::heap<user_tracing::NoopSpanState>())));
     }
     KJ_CASE_ONEOF(io, IoOwn<SpanState>) {
       return kj::none;
@@ -900,21 +900,21 @@ CreatedSpan createSpan(jsg::Lock& js, kj::String operationName) {
         // newChildFromUserCode (vs newChild) signals user-origin to the submitter so it can
         // skip the operation-name allowlist that gates runtime spans.
         auto childObserver = observer.newChildFromUserCode();
-        state = kj::refcounted<user_tracing::UserSpanState>(
+        state = kj::heap<user_tracing::UserSpanState>(
             kj::mv(childObserver), kj::ConstString(kj::heapString(operationName)));
         // Capture a SpanParent for the child so startActiveSpan() / enterSpan() can push it onto
         // the AsyncContextFrame. Safe to carry across the request boundary thanks to
         // BaseTracer::WeakRef in the submitter - stale parents cannot pin the tracer.
         childSpanForAsyncContext = state->makeSpanParent();
       } else {
-        state = kj::refcounted<user_tracing::NoopSpanState>();
+        state = kj::heap<user_tracing::NoopSpanState>();
       }
     } else {
-      state = kj::refcounted<user_tracing::NoopSpanState>();
+      state = kj::heap<user_tracing::NoopSpanState>();
     }
   } else {
     // No IoContext: create a no-op span.
-    state = kj::refcounted<user_tracing::NoopSpanState>();
+    state = kj::heap<user_tracing::NoopSpanState>();
   }
 
   // Wrap state in IoOwn (when inside an IoContext) so destruction funnels through the
@@ -1129,17 +1129,16 @@ jsg::Optional<jsg::Ref<user_tracing::Span>> Tracing::getActiveSpan(
   KJ_SWITCH_ONEOF(scopeState) {
     KJ_CASE_ONEOF(id, IoContext::Id) {
       if (!id.isCurrent()) IoContext::throwNotCurrentJsError(typeid(UserTraceAsyncContext));
-      state = kj::refcounted<user_tracing::NoopSpanState>();
+      state = kj::heap<user_tracing::NoopSpanState>();
     }
     KJ_CASE_ONEOF(asyncContext, IoOwn<UserTraceAsyncContext>) {
       kj::Maybe<kj::Own<BaseTracer::WeakRef>> tracer;
       KJ_IF_SOME(value, asyncContext->getTracer()) {
         tracer = value.addRef();
       }
-      state = kj::refcounted<user_tracing::InvocationSpanState>(asyncContext->getSpan(),
-          kj::mv(tracer), asyncContext->getInvocationSpanContext().map([](auto& context) {
-        return context.clone();
-      }));
+      state = kj::heap<user_tracing::InvocationSpanState>(asyncContext->getSpan(), kj::mv(tracer),
+          asyncContext->getInvocationSpanContext().map(
+              [](auto& context) { return context.clone(); }));
     }
   }
   auto span = js.alloc<user_tracing::Span>(ioContext.addObject(kj::mv(state)));

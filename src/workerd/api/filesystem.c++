@@ -2875,7 +2875,7 @@ FileSystemWriteContextHandle::FileSystemWriteContextHandle(jsg::Lock& js,
     jsg::Ref<FileSystemFileHandle> file,
     kj::Rc<workerd::File> temp)
     : vfs(vfs),
-      temp(kj::mv(temp)),
+      temp(jsg::IsolateRc<workerd::File>(js, kj::mv(temp))),
       file(kj::mv(file)),
       lock(vfs.lock(js, this->file->getLocator())) {}
 
@@ -2955,7 +2955,7 @@ jsg::Promise<void> FileSystemWriteContextHandle::commit(jsg::Lock& js) {
             return js.rejectedPromise<void>(kj::mv(ex));
           }
           KJ_CASE_ONEOF(target, kj::Rc<workerd::File>) {
-            KJ_IF_SOME(err, target->replace(js, inner.addRef())) {
+            KJ_IF_SOME(err, target->replace(js, inner.addRefAsRc(js))) {
               return js.rejectedPromise<void>(fsErrorToDomException(js, err));
             }
             return js.resolvedPromise();

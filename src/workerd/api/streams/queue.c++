@@ -57,12 +57,8 @@ void ValueQueue::Entry::visitForGc(jsg::GcVisitor& visitor) {
 
 #pragma region ValueQueue::QueueEntry
 
-kj::Rc<ValueQueue::Entry> ValueQueue::Entry::clone(jsg::Lock& js) {
-  return addRefToThis();
-}
-
 ValueQueue::QueueEntry ValueQueue::QueueEntry::clone(jsg::Lock& js) {
-  return QueueEntry{.entry = entry->clone(js)};
+  return QueueEntry{.entry = entry.addRef(js)};
 }
 
 #pragma endregion ValueQueue::QueueEntry
@@ -97,7 +93,7 @@ void ValueQueue::Consumer::read(jsg::Lock& js, kj::Own<ReadRequest> request) {
   impl.read(js, kj::mv(request));
 }
 
-void ValueQueue::Consumer::push(jsg::Lock& js, kj::Rc<Entry> entry) {
+void ValueQueue::Consumer::push(jsg::Lock& js, jsg::IsolateRc<Entry> entry) {
   impl.push(js, kj::mv(entry));
 }
 
@@ -357,10 +353,11 @@ void ValueQueue::Consumer::visitForGc(jsg::GcVisitor& visitor) {
 
 #pragma endregion ValueQueue::Consumer
 
-ValueQueue::ValueQueue(size_t highWaterMark): impl(kj::rc<QueueImpl>(highWaterMark)) {}
+ValueQueue::ValueQueue(size_t highWaterMark)
+    : impl(jsg::IsolateRc<QueueImpl>::unshared(kj::rc<QueueImpl>(highWaterMark))) {}
 
 void ValueQueue::close(jsg::Lock& js) {
-  auto queue = impl.addRef();
+  auto queue = impl.addRef(js);
   queue->close(js);
 }
 
@@ -369,7 +366,7 @@ ssize_t ValueQueue::desiredSize() const {
 }
 
 void ValueQueue::error(jsg::Lock& js, jsg::JsValue reason) {
-  auto queue = impl.addRef();
+  auto queue = impl.addRef(js);
   queue->error(js, reason);
 }
 
@@ -377,7 +374,7 @@ void ValueQueue::maybeUpdateBackpressure() {
   impl->maybeUpdateBackpressure();
 }
 
-void ValueQueue::push(jsg::Lock& js, kj::Rc<Entry> entry) {
+void ValueQueue::push(jsg::Lock& js, jsg::IsolateRc<Entry> entry) {
   impl->push(js, kj::mv(entry));
 }
 
@@ -388,7 +385,7 @@ size_t ValueQueue::size() const {
 void ValueQueue::handlePush(jsg::Lock& js,
     ConsumerImpl::Ready& state,
     kj::Weak<ConsumerImpl> consumer,
-    kj::Rc<Entry> entry) {
+    jsg::IsolateRc<Entry> entry) {
   // If there are no pending reads, just add the entry to the buffer and return, adjusting
   // the size of the queue in the process.
   if (state.readRequests.empty()) {
@@ -588,10 +585,6 @@ size_t ByteQueue::Entry::getSize() const {
   return size;
 }
 
-kj::Rc<ByteQueue::Entry> ByteQueue::Entry::clone(jsg::Lock& js) {
-  return addRefToThis();
-}
-
 void ByteQueue::Entry::visitForGc(jsg::GcVisitor& visitor) {}
 
 #pragma endregion ByteQueue::Entry
@@ -600,7 +593,7 @@ void ByteQueue::Entry::visitForGc(jsg::GcVisitor& visitor) {}
 
 ByteQueue::QueueEntry ByteQueue::QueueEntry::clone(jsg::Lock& js) {
   return QueueEntry{
-    .entry = entry->clone(js),
+    .entry = entry.addRef(js),
     .offset = offset,
   };
 }
@@ -642,7 +635,7 @@ void ByteQueue::Consumer::read(jsg::Lock& js, kj::Own<ReadRequest> request) {
   impl.read(js, kj::mv(request));
 }
 
-void ByteQueue::Consumer::push(jsg::Lock& js, kj::Rc<Entry> entry) {
+void ByteQueue::Consumer::push(jsg::Lock& js, jsg::IsolateRc<Entry> entry) {
   auto weak = impl.addWeakToThis();
   impl.push(js, kj::mv(entry));
   ByteQueue::drain(js, kj::mv(weak));
@@ -915,15 +908,15 @@ bool ByteQueue::ByobRequest::respond(jsg::Lock& js, size_t amount) {
   JSG_REQUIRE(filled <= view.size() && amount <= view.size() - filled, RangeError,
       kj::str("Too many bytes [", amount, "] in response to a BYOB read request."));
 
-  const auto copyEntry = [&](size_t offset, size_t size) -> kj::Rc<Entry> {
+  const auto copyEntry = [&](size_t offset, size_t size) -> jsg::IsolateRc<Entry> {
     KJ_IF_SOME(store, jsg::JsUint8Array::tryCreate(js, size)) {
-      auto entry = kj::rc<Entry>(js, jsg::JsBufferSource(store));
+      auto entry = jsg::isolateRc<Entry>(js, js, jsg::JsBufferSource(store));
       entry->toArrayPtr(js).write(view.asArrayPtr().slice(offset).first(size));
       return entry;
     }
     js.throwException(js.error("Failed to allocate memory for the byob read response."_kj));
   };
-  kj::Maybe<kj::Rc<Entry>> siblings;
+  kj::Maybe<jsg::IsolateRc<Entry>> siblings;
   if (weakQueue.assertLive().getConsumerCount() > 1) {
     siblings = copyEntry(filled, amount);
   }
@@ -931,7 +924,7 @@ bool ByteQueue::ByobRequest::respond(jsg::Lock& js, size_t amount) {
   const bool complete = amount >= pending.assertLive().pullInto.atLeast;
   const auto unaligned =
       complete ? (filled + amount) % pending.assertLive().pullInto.elementSize : 0;
-  kj::Maybe<kj::Rc<Entry>> excess;
+  kj::Maybe<jsg::IsolateRc<Entry>> excess;
   if (unaligned > 0) {
     excess = copyEntry(filled + amount - unaligned, unaligned);
   }
@@ -1099,7 +1092,8 @@ size_t ByteQueue::ByobRequest::getOriginalByteOffsetPlusBytesFilled() const {
 
 #pragma endregion ByteQueue::ByobRequest
 
-ByteQueue::ByteQueue(size_t highWaterMark): impl(kj::rc<QueueImpl>(highWaterMark)) {}
+ByteQueue::ByteQueue(size_t highWaterMark)
+    : impl(jsg::IsolateRc<QueueImpl>::unshared(kj::rc<QueueImpl>(highWaterMark))) {}
 
 void ByteQueue::invalidateReadRequests(ConsumerImpl& consumer) {
   // Every native handle must be disconnected before the first consumer settles. The JS
@@ -1112,7 +1106,7 @@ void ByteQueue::invalidateReadRequests(ConsumerImpl& consumer) {
 }
 
 void ByteQueue::close(jsg::Lock& js) {
-  auto queue = impl.addRef();
+  auto queue = impl.addRef(js);
   // Pedantic closed-state responses retain the JS wrapper and validate its stored metadata.
   // Native handles are invalidated for every consumer before terminal fan-out.
   if (!FeatureFlags::get(js).getPedanticWpt()) {
@@ -1134,7 +1128,7 @@ ssize_t ByteQueue::desiredSize() const {
 }
 
 void ByteQueue::error(jsg::Lock& js, jsg::JsValue reason) {
-  auto queue = impl.addRef();
+  auto queue = impl.addRef(js);
   if (queue->state.isActive()) {
     queue->allConsumers.forEach([](auto& consumer) { invalidateReadRequests(consumer); });
   }
@@ -1159,7 +1153,7 @@ void ByteQueue::maybeUpdateBackpressure() {
   impl->maybeUpdateBackpressure();
 }
 
-void ByteQueue::push(jsg::Lock& js, kj::Rc<Entry> entry) {
+void ByteQueue::push(jsg::Lock& js, jsg::IsolateRc<Entry> entry) {
   impl->push(js, kj::mv(entry));
 }
 
@@ -1167,8 +1161,10 @@ size_t ByteQueue::size() const {
   return impl->size();
 }
 
-void ByteQueue::handlePush(
-    jsg::Lock&, ConsumerImpl::Ready& state, kj::Weak<ConsumerImpl>, kj::Rc<Entry> newEntry) {
+void ByteQueue::handlePush(jsg::Lock&,
+    ConsumerImpl::Ready& state,
+    kj::Weak<ConsumerImpl>,
+    jsg::IsolateRc<Entry> newEntry) {
   state.queueTotalSize += newEntry->getSize();
   state.buffer.emplace_back(QueueEntry{.entry = kj::mv(newEntry), .offset = 0});
 }
@@ -1285,7 +1281,7 @@ bool ByteQueue::handleMaybeClose(
 
 kj::Maybe<kj::Own<ByteQueue::ByobRequest>> ByteQueue::nextPendingByobReadRequest(jsg::Lock& js) {
   // Preparing a view can settle reads and remove the controller's queue.
-  auto queue = impl.addRef();
+  auto queue = impl.addRef(js);
   while (true) {
     KJ_IF_SOME(state, queue->getState()) {
       if (state.pendingByobReadRequests.empty()) return kj::none;

@@ -156,7 +156,7 @@ class ReadableImpl {
   void close(jsg::Lock& js);
 
   // Push a chunk of data into the queue.
-  void enqueue(jsg::Lock& js, kj::Rc<Entry> entry, jsg::Ref<Self> self);
+  void enqueue(jsg::Lock& js, jsg::IsolateRc<Entry> entry, jsg::Ref<Self> self);
 
   void doClose(jsg::Lock& js);
 
@@ -512,7 +512,7 @@ class ReadableStreamBYOBRequest: public jsg::Object {
  public:
   ReadableStreamBYOBRequest(jsg::Lock& js,
       kj::Own<ByteQueue::ByobRequest> readRequest,
-      kj::Rc<WeakRef<ReadableByteStreamController>> controller);
+      jsg::IsolateRc<WeakRef<ReadableByteStreamController>> controller);
 
   KJ_DISALLOW_COPY_AND_MOVE(ReadableStreamBYOBRequest);
 
@@ -548,8 +548,8 @@ class ReadableStreamBYOBRequest: public jsg::Object {
  private:
   struct Impl {
     // Responses retain a local reference while callbacks can invalidate this wrapper.
-    kj::Rc<ByteQueue::ByobRequest> readRequest;
-    kj::Rc<WeakRef<ReadableByteStreamController>> controller;
+    jsg::IsolateRc<ByteQueue::ByobRequest> readRequest;
+    jsg::IsolateRc<WeakRef<ReadableByteStreamController>> controller;
     jsg::JsRef<jsg::JsUint8Array> view;
 
     size_t originalBufferByteLength;
@@ -557,7 +557,7 @@ class ReadableStreamBYOBRequest: public jsg::Object {
 
     Impl(jsg::Lock& js,
         kj::Own<ByteQueue::ByobRequest> readRequest,
-        kj::Rc<WeakRef<ReadableByteStreamController>> controller);
+        jsg::IsolateRc<WeakRef<ReadableByteStreamController>> controller);
 
     void updateView(jsg::Lock& js);
   };
@@ -627,7 +627,7 @@ class ReadableByteStreamController: public jsg::Object {
   }
 
  private:
-  kj::Rc<WeakRef<ReadableByteStreamController>> weakSelf;
+  jsg::IsolateRc<WeakRef<ReadableByteStreamController>> weakSelf;
   ReadableImpl impl;
   kj::Maybe<jsg::Ref<ReadableStreamBYOBRequest>> maybeByobRequest;
 

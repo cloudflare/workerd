@@ -188,13 +188,13 @@ class URL: public jsg::Object {
   }
 
   // Treat as private -- needs to be public for js.alloc<T>()...
-  explicit URL(kj::Rc<LegacyUrl> url);
+  explicit URL(jsg::IsolateRc<LegacyUrl> url);
 
   // Deep copy for workers started from a snapshot: the LegacyUrl is plain C++ data.
   // `searchParams` shares the same LegacyUrl and is deliberately dropped; it is lazily
   // recreated on first access, same as URL::snapshotClone in url-standard.h.
   kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
-    return ownAsWrappable(kj::refcounted<URL>(url->clone()));
+    return ownAsWrappable(kj::refcounted<URL>(jsg::IsolateRc<LegacyUrl>::unshared(url->clone())));
   }
 
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
@@ -203,7 +203,7 @@ class URL: public jsg::Object {
   }
 
  private:
-  kj::Rc<LegacyUrl> url;
+  jsg::IsolateRc<LegacyUrl> url;
   kj::Maybe<jsg::Ref<URLSearchParams>> searchParams;
 
   void visitForGc(jsg::GcVisitor& visitor) {
@@ -224,7 +224,7 @@ class URLSearchParams: public jsg::Object {
   };
 
  public:
-  explicit URLSearchParams(kj::Rc<LegacyUrl> url);
+  explicit URLSearchParams(jsg::IsolateRc<LegacyUrl> url);
 
   using Initializer = kj::OneOf<jsg::Ref<URLSearchParams>,
       kj::String,
@@ -285,7 +285,7 @@ class URLSearchParams: public jsg::Object {
   }
 
  private:
-  kj::Rc<LegacyUrl> url;
+  jsg::IsolateRc<LegacyUrl> url;
   kj::Maybe<jsg::ExternalMemoryAdjustment> externalMemoryAdjustment;
 
   static kj::Maybe<kj::Array<kj::String>> entryIteratorNext(jsg::Lock& js, IteratorState& state) {
@@ -319,7 +319,7 @@ class URLSearchParams: public jsg::Object {
 // The members are LegacyUrl's. Their string arguments are USVStrings.
 class LegacyUrlHandle final: public jsg::Object {
  public:
-  explicit LegacyUrlHandle(kj::Rc<LegacyUrl> url): url(kj::mv(url)) {}
+  explicit LegacyUrlHandle(jsg::IsolateRc<LegacyUrl> url): url(kj::mv(url)) {}
 
   kj::String getHref();
   bool setHref(jsg::USVString value);
@@ -403,7 +403,8 @@ class LegacyUrlHandle final: public jsg::Object {
   // Deep copy for workers started from a snapshot: the LegacyUrl is plain C++ data. A URL and its
   // searchParams hold this one handle, so they still share a LegacyUrl in the restored worker.
   kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
-    return ownAsWrappable(kj::refcounted<LegacyUrlHandle>(url->clone()));
+    return ownAsWrappable(
+        kj::refcounted<LegacyUrlHandle>(jsg::IsolateRc<LegacyUrl>::unshared(url->clone())));
   }
 
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
@@ -411,7 +412,7 @@ class LegacyUrlHandle final: public jsg::Object {
   }
 
  private:
-  kj::Rc<LegacyUrl> url;
+  jsg::IsolateRc<LegacyUrl> url;
   kj::Maybe<jsg::ExternalMemoryAdjustment> externalMemoryAdjustment;
 };
 

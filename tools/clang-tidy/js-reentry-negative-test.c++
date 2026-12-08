@@ -158,6 +158,14 @@ class Ref {
   Ref addRef();
 };
 
+template <typename T>
+class IsolateRc {
+ public:
+  T& operator*() const;
+  T* operator->() const;
+  __attribute__((annotate("jsg_no_js"))) IsolateRc addRef(Lock& js);
+};
+
 template <typename Signature>
 class Function;
 
@@ -225,6 +233,21 @@ struct ReaderImpl {
   void readThroughLocal(jsg::Lock& js, jsg::Ref<Stream> stream) {
     auto& s = *stream;
     s.controller.pull(js);
+  }
+};
+
+// N1b: a jsg::IsolateRc taken with addRef(), which runs no JavaScript, and held across the call.
+struct LockSharedReaderImpl {
+  struct Attached {
+    jsg::IsolateRc<Stream> stream;
+  };
+  kj::Maybe<Attached> state;
+
+  void readWithIsolateRc(jsg::Lock& js) {
+    KJ_IF_SOME(attached, state) {
+      auto ref = attached.stream.addRef(js);
+      ref->controller.pull(js);
+    }
   }
 };
 

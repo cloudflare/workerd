@@ -998,6 +998,113 @@ class Data {
   friend class MemoryTracker;
 };
 
+namespace _ {
+JSG_NO_JS kj::Arc<const IsolateLiveness> getIsolateLiveness(Lock& js);
+// Drops `ref` at once if this thread holds the lock of the isolate `liveness` refers to, or if
+// that isolate is gone, and otherwise queues it to be dropped the next time a thread takes the
+// lock.
+void releaseUnderIsolateLock(const IsolateLiveness& liveness, kj::Own<void> ref);
+}  // namespace _
+
+// A kj::Rc<T> whose reference count changes only under the isolate lock, for an object that
+// JavaScript heap objects share among themselves.
+//
+// A JSG resource is destroyed on whichever thread holds the isolate lock at the time, which need
+// not be the thread of the IoContext it was made in. A plain kj::Rc that a resource holds is
+// therefore safe only if every reference to the same object is taken and dropped under that
+// lock, and nothing checks that: a reference captured into a KJ continuation and dropped without
+// the lock races with the resource's. IsolateRc makes the rule part of the type. Taking a
+// reference requires a jsg::Lock, and a reference dropped without the lock is released the next
+// time a thread takes it, as the handles of a jsg::Data are.
+//
+// Reading the object requires no lock. If its state needs the lock, its methods should take a
+// jsg::Lock&. Objects that I/O code also holds are shared through kj::Arc or an IoOwn instead.
+//
+// As with a jsg::Data, a reference must not be dropped without the lock while the isolate is
+// being torn down, since its deferred destruction queue is closed then. After the isolate is
+// gone, nothing serializes the count, so the references that outlive it must all be dropped on
+// one thread. References held by resources, which teardown destroys under the lock, and by
+// IoContexts, which keep the isolate alive, meet both rules.
+template <typename T>
+class IsolateRc {
+ public:
+  IsolateRc(decltype(nullptr)) {}
+  // Takes over `rc`, which must hold the only references to its object outside other IsolateRcs.
+  JSG_NO_JS IsolateRc(Lock& js, kj::Rc<T> rc);
+  // Takes over `rc`, which nothing else references, outside of any isolate: for a copy that
+  // snapshotClone() makes, say. It binds to an isolate when it is first referenced again.
+  static IsolateRc unshared(kj::Rc<T> rc) {
+    // kj::Rc exposes its count only for a T derived from kj::Refcounted.
+    if constexpr (kj::canConvert<T&, kj::Refcounted&>()) {
+      KJ_REQUIRE(rc == nullptr || !rc->isShared(), "IsolateRc::unshared() of a shared object");
+    }
+    IsolateRc result(nullptr);
+    result.rc = kj::mv(rc);
+    return result;
+  }
+  IsolateRc(IsolateRc&& other) noexcept = default;
+  IsolateRc& operator=(IsolateRc&& other) {
+    if (this != &other) {
+      // Released only after taking over `other`, which the old object may own.
+      IsolateRc previous(kj::mv(*this));
+      isolateLiveness = kj::mv(other.isolateLiveness);
+      rc = kj::mv(other.rc);
+    }
+    return *this;
+  }
+  KJ_DISALLOW_COPY(IsolateRc);
+  ~IsolateRc() noexcept(false) {
+    release();
+  }
+
+  JSG_NO_JS IsolateRc addRef(Lock& js);
+  // A plain reference, for an API that takes a kj::Rc and keeps to the same rule itself, such as
+  // the virtual file system's. Prefer passing the IsolateRc, which keeps the rule checked.
+  JSG_NO_JS kj::Rc<T> addRefAsRc(Lock& js) {
+    return addRef(js).rc.addRef();
+  }
+
+  T* operator->() {
+    return rc.get();
+  }
+  const T* operator->() const {
+    return rc.get();
+  }
+  T& operator*() {
+    return *rc;
+  }
+  const T& operator*() const {
+    return *rc;
+  }
+  T* get() {
+    return rc.get();
+  }
+  const T* get() const {
+    return rc.get();
+  }
+  bool operator==(decltype(nullptr)) const {
+    return rc == nullptr;
+  }
+
+ private:
+  // The isolate whose lock guards the count. Null when `rc` is, and for an unshared IsolateRc
+  // that hasn't been referenced since.
+  kj::Arc<const IsolateLiveness> isolateLiveness;
+  kj::Rc<T> rc;
+
+  void release() {
+    if (isolateLiveness != nullptr) {
+      _::releaseUnderIsolateLock(*isolateLiveness, rc.toOwn());
+    }
+    rc = nullptr;
+    isolateLiveness = nullptr;
+  }
+};
+
+// Makes a new object shared through an IsolateRc.
+template <typename T, typename... Params>
+JSG_NO_JS IsolateRc<T> isolateRc(Lock& js, Params&&... params);
+
 // A drop-in replacement for v8::Global<T>. Its big feature is that, like jsg::Data, a
 // jsg::V8Ref<T> is safe to destroy outside of the isolate lock.
 //
@@ -3619,6 +3726,27 @@ inline v8::Local<T> WeakV8Ref<T>::getHandle(Lock& js) const {
 template <typename T>
 inline kj::Maybe<V8Ref<T>> WeakV8Ref<T>::tryAddRef(Lock& js) const {
   return tryAddRef(js.v8Isolate);
+}
+
+template <typename T>
+inline IsolateRc<T>::IsolateRc(Lock& js, kj::Rc<T> rc)
+    : isolateLiveness(rc == nullptr ? nullptr : _::getIsolateLiveness(js)),
+      rc(kj::mv(rc)) {}
+
+template <typename T>
+inline IsolateRc<T> IsolateRc<T>::addRef(Lock& js) {
+  if (rc != nullptr && isolateLiveness == nullptr) {
+    // An unshared IsolateRc, now shared under this isolate's lock.
+    isolateLiveness = _::getIsolateLiveness(js);
+  }
+  KJ_DASSERT(rc == nullptr || isolateLiveness->tryGetIsolate() == js.v8Isolate,
+      "IsolateRc referenced under another isolate's lock");
+  return IsolateRc(js, rc.addRef());
+}
+
+template <typename T, typename... Params>
+inline IsolateRc<T> isolateRc(Lock& js, Params&&... params) {
+  return IsolateRc<T>(js, kj::rc<T>(kj::fwd<Params>(params)...));
 }
 
 // RAII scope that forbids executing JavaScript for its lifetime. Any attempt to run JS while in

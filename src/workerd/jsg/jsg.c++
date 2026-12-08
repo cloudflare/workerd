@@ -59,6 +59,19 @@ kj::Arc<const IsolateLiveness> Data::getIsolateLiveness(v8::Isolate* isolate) {
   return IsolateBase::from(isolate).getIsolateLiveness();
 }
 
+kj::Arc<const IsolateLiveness> _::getIsolateLiveness(Lock& js) {
+  return IsolateBase::from(js.v8Isolate).getIsolateLiveness();
+}
+
+void _::releaseUnderIsolateLock(const IsolateLiveness& liveness, kj::Own<void> ref) {
+  v8::Isolate* isolate = liveness.tryGetIsolate();
+  // Once the isolate is gone, no thread can take its lock, so dropping the reference here races
+  // with nothing it guards.
+  if (isolate != nullptr && !v8::Locker::IsLocked(isolate)) {
+    IsolateBase::from(isolate).destroyUnderLock(kj::mv(ref));
+  }
+}
+
 void Data::destroy() {
   assertInvariant();
   if (isolateLiveness != nullptr) {

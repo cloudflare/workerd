@@ -157,7 +157,7 @@ These rules MUST be followed when writing or modifying JSG code:
     must check the same settings. It never reuses a module when either isolate
     has `wasm_source_url_support`, because the URL is the module's name in the
     loaded Worker's bundle.
-14. **Don't visit through a shared owner.** A `kj::Rc`, `kj::Arc`, or `kj::Own` of a
+14. **Don't visit through a shared owner.** A `kj::Rc`, `kj::Arc`, `jsg::IsolateRc`, or `kj::Own` of a
     refcounted type can have other owners that visit the same object, and a handle
     visited from two owners is strong or traced depending on which visited last (a
     `jsg::Ref` asserts instead). The `jsg-shared-visit` clang-tidy check flags such
@@ -197,6 +197,15 @@ These rules MUST be followed when writing or modifying JSG code:
     `jsg-traced-own` clang-tidy check flags both, including moving or swapping a
     struct that holds such a container. Objects shared through `kj::Rc` fall under
     invariant 14.
+
+19. **A resource's members MUST be safe to destroy on any thread holding the lock.** The
+    GC, or whichever thread drains the deferred destruction queue, destroys the resource,
+    possibly while I/O code runs on its IoContext's thread without the lock. Share an object
+    only JavaScript heap objects hold through `jsg::IsolateRc<T>`, one I/O code also holds
+    through `kj::Arc<T>` or an `IoOwn<T>`, and hold KJ promises, streams and clients in an
+    `IoOwn<T>`, never in a plain `kj::Rc` or a `kj::Own` of a `kj::Refcounted` type. The
+    `jsg-thread-bound-member` clang-tidy check flags violations; a field known to be safe
+    carries `// NOLINT(jsg-thread-bound-member)` with the reason.
 
 The `jsg-visit-for-gc` clang-tidy check (`//tools/clang-tidy:workerd-lint`)
 automatically detects missing `visitForGc` implementations and unvisited fields

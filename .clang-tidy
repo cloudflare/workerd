@@ -84,6 +84,7 @@ Checks: >
   readability-use-concise-preprocessor-directives,
   jsg-js-reentry,
   jsg-shared-visit,
+  jsg-thread-bound-member,
   jsg-traced-own,
   jsg-visit-for-gc,
   workerd-angled-includes,

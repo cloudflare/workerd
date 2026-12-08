@@ -140,7 +140,7 @@ TraceItem::TailAttributeValue getTraceTailAttributeValue(const tracing::Attribut
   KJ_UNREACHABLE;
 }
 
-kj::Own<TraceItem::FetchEventInfo::Request::Detail> getFetchRequestDetail(
+jsg::IsolateRc<TraceItem::FetchEventInfo::Request::Detail> getFetchRequestDetail(
     jsg::Lock& js, const Trace& trace, const tracing::FetchEventInfo& eventInfo) {
   const auto getCf = [&]() -> jsg::Optional<jsg::V8Ref<v8::Object>> {
     const auto& cfJson = eventInfo.cfJson;
@@ -156,8 +156,8 @@ kj::Own<TraceItem::FetchEventInfo::Request::Detail> getFetchRequestDetail(
     };
   };
 
-  return kj::refcounted<TraceItem::FetchEventInfo::Request::Detail>(
-      getCf(), getHeaders(), kj::str(eventInfo.method), kj::str(eventInfo.url));
+  return jsg::isolateRc<TraceItem::FetchEventInfo::Request::Detail>(
+      js, getCf(), getHeaders(), kj::str(eventInfo.method), kj::str(eventInfo.url));
 }
 
 kj::Maybe<TraceItem::EventInfo> getTraceEvent(jsg::Lock& js, const Trace& trace) {
@@ -387,9 +387,9 @@ TraceItem::FetchEventInfo::Request::Request(
     jsg::Lock& js, const Trace& trace, const tracing::FetchEventInfo& eventInfo)
     : detail(getFetchRequestDetail(js, trace, eventInfo)) {}
 
-TraceItem::FetchEventInfo::Request::Request(Detail& detail, bool redacted)
+TraceItem::FetchEventInfo::Request::Request(jsg::IsolateRc<Detail> detail, bool redacted)
     : redacted(redacted),
-      detail(kj::addRef(detail)) {}
+      detail(kj::mv(detail)) {}
 
 jsg::Optional<jsg::V8Ref<v8::Object>> TraceItem::FetchEventInfo::Request::getCf(jsg::Lock& js) {
   return detail->cf.map([&](jsg::V8Ref<v8::Object>& obj) { return obj.addRef(js); });
@@ -425,7 +425,7 @@ kj::String TraceItem::FetchEventInfo::Request::getUrl() {
 
 jsg::Ref<TraceItem::FetchEventInfo::Request> TraceItem::FetchEventInfo::Request::getUnredacted(
     jsg::Lock& js) {
-  return js.alloc<Request>(*detail, false /* details are not redacted */);
+  return js.alloc<Request>(detail.addRef(js), false /* details are not redacted */);
 }
 
 TraceItem::FetchEventInfo::Response::Response(

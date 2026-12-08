@@ -641,7 +641,7 @@ class FileSystemWriteContextHandle final: public jsg::Object {
 
   // Cleared by commit() and discard(). kj::none marks the stream as finished, which
   // is what makes a subsequent write/seek/truncate fail.
-  kj::Maybe<kj::Rc<workerd::File>> temp;
+  kj::Maybe<jsg::IsolateRc<workerd::File>> temp;
 
   // The file handle we are writing to.
   jsg::Ref<FileSystemFileHandle> file;

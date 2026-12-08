@@ -89,7 +89,7 @@ struct TracingSpanLink {
 
 // Polymorphic state behind the JS Span wrapper. Concrete states represent recording user spans and
 // no-op spans, while sharing JS-side attribute byte-limit enforcement.
-class SpanState: public kj::Refcounted {
+class SpanState {
  public:
   virtual ~SpanState() noexcept(false) = default;
   KJ_DISALLOW_COPY_AND_MOVE(SpanState);

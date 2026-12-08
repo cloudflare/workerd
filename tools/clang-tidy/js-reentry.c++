@@ -135,8 +135,9 @@ bool isFunctionObjectCall(const CallExpr* call) {
 // An owner whose direct dereference keeps its target alive.
 bool isOwningPointer(QualType type) {
   auto name = recordName(type.getNonReferenceType());
-  return name == "workerd::jsg::Ref" || name == "kj::Own" || name == "kj::Rc" ||
-      name == "kj::Arc" || name == "std::unique_ptr" || name == "std::shared_ptr";
+  return name == "workerd::jsg::Ref" || name == "workerd::jsg::IsolateRc" || name == "kj::Own" ||
+      name == "kj::Rc" || name == "kj::Arc" || name == "std::unique_ptr" ||
+      name == "std::shared_ptr";
 }
 
 // A reference, pointer, iterator or view: a value that does not keep what it points to alive.

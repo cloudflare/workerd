@@ -634,6 +634,26 @@ constructor and initializes it once the whole value has been read, with JavaScri
 Internal fields: slot 0 = `WORKERD_WRAPPABLE_TAG`, slot 1 = `Wrappable*` pointer.
 Check: `jsg::Wrappable::isWorkerdApiObject(object)`.
 
+## Members of Resource Types
+
+A resource is destroyed on whichever thread holds the isolate lock: the garbage collector's,
+or the one that drains the deferred destruction queue. That need not be the thread of the
+IoContext it was made in, where I/O code runs without the lock. So a member must be safe to
+destroy there:
+
+| Member                                      | Hold it in                                  |
+| ------------------------------------------- | ------------------------------------------- |
+| Owned by the resource alone                 | `kj::Own<T>` of a non-refcounted `T`        |
+| Shared only with JavaScript heap objects    | `jsg::IsolateRc<T>`                         |
+| Shared with I/O code                        | `kj::Arc<T>`, or an `IoOwn<T>`              |
+| A KJ promise, stream, client or other async | `IoOwn<T>`, which destroys it on its thread |
+
+`jsg::IsolateRc<T>` is a `kj::Rc<T>` whose count changes only under the lock: taking a
+reference needs a `jsg::Lock`, and a reference dropped without the lock is released the next
+time a thread takes it. A plain `kj::Rc` or a `kj::Own` of a `kj::Refcounted` type is a race
+as soon as I/O code takes a reference. The `jsg-thread-bound-member` clang-tidy check flags
+such members, and KJ async objects held without an `IoOwn`.
+
 ## Startup Snapshot
 
 A zygote isolate (built by a `v8::SnapshotCreator`) evaluates a Worker's top level and

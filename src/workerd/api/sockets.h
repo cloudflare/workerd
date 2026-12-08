@@ -12,6 +12,7 @@
 #include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/url.h>
 
+#include <kj/mutex.h>
 #include <kj/refcount.h>
 #include <kj/sticky-flag.h>
 
@@ -139,10 +140,16 @@ class Datagram: public jsg::Object {
   jsg::JsRef<jsg::JsUint8Array> data;
 };
 
-// The errno names of the first recognized read and write failures on a socket's connection.
-struct SocketStreamErrnos final: public kj::Refcounted {
-  kj::Maybe<kj::StringPtr> read;
-  kj::Maybe<kj::StringPtr> write;
+// The errno names of the first recognized read and write failures on a socket's connection. The
+// connection's stream records them in I/O code, without the isolate lock, and the Socket that
+// reads them may be destroyed on another thread that holds the lock, so the count is atomic and
+// the names are guarded by a mutex.
+struct SocketStreamErrnos final: public kj::AtomicRefcounted {
+  struct Names {
+    kj::Maybe<kj::StringPtr> read;
+    kj::Maybe<kj::StringPtr> write;
+  };
+  kj::MutexGuarded<Names> names;
 };
 
 // The answer to a CONNECT delivered to a connect() handler, when the peer asked for TLS from the
@@ -255,17 +262,17 @@ class Socket: public jsg::Object {
 
   kj::Maybe<kj::StringPtr> getReadErrno() {
     KJ_IF_SOME(e, streamErrnos) {
-      return e->read;
+      return e->names.lockShared()->read;
     }
     return kj::none;
   }
   kj::Maybe<kj::StringPtr> getWriteErrno() {
     KJ_IF_SOME(e, streamErrnos) {
-      return e->write;
+      return e->names.lockShared()->write;
     }
     return kj::none;
   }
-  void setStreamErrnos(kj::Rc<SocketStreamErrnos> errnos) {
+  void setStreamErrnos(kj::Arc<SocketStreamErrnos> errnos) {
     streamErrnos = kj::mv(errnos);
   }
 
@@ -451,7 +458,7 @@ class Socket: public jsg::Object {
   // Whether the port this socket connected to is 80/443. Used for nicer errors.
   bool isDefaultFetchPort;
   kj::Maybe<kj::StringPtr> connectErrno;
-  kj::Maybe<kj::Rc<SocketStreamErrnos>> streamErrnos;
+  kj::Maybe<kj::Arc<SocketStreamErrnos>> streamErrnos;
   // This fulfiller is used to resolve the `openedPromise` below.
   jsg::Promise<SocketInfo>::Resolver openedResolver;
   // Copy kept so that it can be used in `close`.

@@ -103,7 +103,8 @@ jsg::JsValue wrapLegacyUrl(jsg::Lock& js, kj::Rc<LegacyUrl> url) {
   // LegacyUrlHandle is registered in EW_URL_ISOLATE_TYPES.
   auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<LegacyUrlHandle>>(),
       "LegacyUrlHandle is missing from the isolate type list");
-  return jsg::JsValue(handler.wrap(js, js.alloc<LegacyUrlHandle>(kj::mv(url))));
+  return jsg::JsValue(
+      handler.wrap(js, js.alloc<LegacyUrlHandle>(jsg::IsolateRc<LegacyUrl>(js, kj::mv(url)))));
 }
 
 }  // namespace

@@ -296,8 +296,8 @@ class TraceItem::FetchEventInfo::Request final: public jsg::Object {
 
   explicit Request(jsg::Lock& js, const Trace& trace, const tracing::FetchEventInfo& eventInfo);
 
-  // Creates a possibly unredacted instance that shared a ref of the Detail
-  explicit Request(Detail& detail, bool redacted = true);
+  // Creates a possibly unredacted instance that shares the Detail.
+  Request(jsg::IsolateRc<Detail> detail, bool redacted);
 
   jsg::Optional<jsg::V8Ref<v8::Object>> getCf(jsg::Lock& js);
   jsg::Dict<kj::String, kj::String> getHeaders(jsg::Lock& js);
@@ -316,7 +316,7 @@ class TraceItem::FetchEventInfo::Request final: public jsg::Object {
   }
 
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
-    tracker.trackField("detail", detail);
+    tracker.trackField("detail", detail.get());
   }
 
   // getCf() hands out the same mutable cf object, so user code can make it
@@ -330,7 +330,7 @@ class TraceItem::FetchEventInfo::Request final: public jsg::Object {
 
  private:
   bool redacted = true;
-  kj::Own<Detail> detail;
+  jsg::IsolateRc<Detail> detail;
 };
 
 class TraceItem::FetchEventInfo::Response final: public jsg::Object {

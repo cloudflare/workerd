@@ -702,6 +702,84 @@ KJ_TEST("External memory adjustment - decrease under the lock of a pending incre
   });
 }
 
+// Counts its live instances, to show when an IsolateRc releases its object.
+struct IsolateRcTarget final: public kj::Refcounted {
+  explicit IsolateRcTarget(uint& live): live(live) {
+    ++live;
+  }
+  ~IsolateRcTarget() noexcept(false) {
+    --live;
+  }
+  uint& live;
+};
+
+KJ_TEST("IsolateRc releases its last reference at once under the lock") {
+  uint live = 0;
+  IsolateUuidIsolate isolate(v8System, kj::heap<IsolateObserver>());
+  isolate.runInLockScope([&](IsolateUuidIsolate::Lock& lock) {
+    auto first = isolateRc<IsolateRcTarget>(lock, live);
+    auto second = first.addRef(lock);
+    KJ_EXPECT(first.get() == second.get());
+    first = nullptr;
+    KJ_EXPECT(first == nullptr);
+    KJ_EXPECT(live == 1);
+    second = nullptr;
+    KJ_EXPECT(live == 0);
+  });
+}
+
+KJ_TEST("IsolateRc defers a reference dropped without the lock to the next lock") {
+  uint live = 0;
+  IsolateUuidIsolate isolate(v8System, kj::heap<IsolateObserver>());
+  kj::Maybe<IsolateRc<IsolateRcTarget>> onThisThread;
+  kj::Maybe<IsolateRc<IsolateRcTarget>> onAnotherThread;
+  isolate.runInLockScope([&](IsolateUuidIsolate::Lock& lock) {
+    onThisThread = isolateRc<IsolateRcTarget>(lock, live);
+    onAnotherThread = isolateRc<IsolateRcTarget>(lock, live);
+  });
+  KJ_EXPECT(live == 2);
+
+  // Neither drop touches the count: each is queued for the next thread that takes the lock.
+  onThisThread = kj::none;
+  {
+    kj::Thread thread([&]() { onAnotherThread = kj::none; });
+  }
+  KJ_EXPECT(live == 2);
+
+  isolate.runInLockScope([&](IsolateUuidIsolate::Lock&) { KJ_EXPECT(live == 0); });
+}
+
+KJ_TEST("IsolateRc::unshared() binds to the isolate that first references it") {
+  uint live = 0;
+  IsolateUuidIsolate isolate(v8System, kj::heap<IsolateObserver>());
+  auto unshared = IsolateRc<IsolateRcTarget>::unshared(kj::rc<IsolateRcTarget>(live));
+  kj::Maybe<IsolateRc<IsolateRcTarget>> shared;
+  isolate.runInLockScope([&](IsolateUuidIsolate::Lock& lock) { shared = unshared.addRef(lock); });
+  unshared = nullptr;
+  {
+    kj::Thread thread([&]() { shared = kj::none; });
+  }
+  KJ_EXPECT(live == 1);
+  isolate.runInLockScope([&](IsolateUuidIsolate::Lock&) { KJ_EXPECT(live == 0); });
+
+  // One that is never shared is released wherever it is dropped.
+  { auto alone = IsolateRc<IsolateRcTarget>::unshared(kj::rc<IsolateRcTarget>(live)); }
+  KJ_EXPECT(live == 0);
+}
+
+KJ_TEST("IsolateRc that outlives its isolate releases its object when dropped") {
+  uint live = 0;
+  kj::Maybe<IsolateRc<IsolateRcTarget>> outlives;
+  {
+    IsolateUuidIsolate isolate(v8System, kj::heap<IsolateObserver>());
+    isolate.runInLockScope(
+        [&](IsolateUuidIsolate::Lock& lock) { outlives = isolateRc<IsolateRcTarget>(lock, live); });
+  }
+  KJ_EXPECT(live == 1);
+  outlives = kj::none;
+  KJ_EXPECT(live == 0);
+}
+
 KJ_TEST("External memory adjustment - adjustNow() of a destroyed isolate's adjustment") {
   // The adjustment counts against an isolate that is gone, so adjustNow() under another
   // isolate's lock must not report it to that isolate: V8 would see 1 GiB leave a total that
