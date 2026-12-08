@@ -572,9 +572,16 @@ uint8_t* local_array_buffer_data(const Local& buffer);
 // its byte length.
 uintptr_t local_array_buffer_contents(const Local& buffer, size_t& byteLength);
 size_t local_array_buffer_get_backing_store(const Local& buffer);
+// Copies the buffer's bytes into the spare capacity of `out`, which must be empty, and returns how
+// many it copied, which the caller sets as `out`'s length.
+size_t local_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_t>& out);
 
 // Local<SharedArrayBuffer>
 size_t local_shared_array_buffer_get_backing_store(const Local& buffer);
+size_t local_shared_array_buffer_byte_length(const Local& buffer);
+// Copies the buffer's bytes into the spare capacity of `out`, which must be empty, and returns how
+// many it copied, which the caller sets as `out`'s length.
+size_t local_shared_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_t>& out);
 
 // Local<WasmModuleObject>
 kj::Own<CompiledWasmModule> local_wasm_module_object_get_compiled_module(const Local& module);
@@ -600,6 +607,10 @@ uint8_t* local_array_buffer_view_buffer_data(const Local& view);
 // Returns the address of the first byte the view covers and sets `byte_length` to how many it
 // covers, which is zero for a view that is detached or that does not lie within its buffer.
 uintptr_t local_array_buffer_view_data(const Local& view, size_t& byte_length);
+// Copies the bytes the view covers into the spare capacity of `out`, which must be empty, and
+// returns how many it copied, which the caller sets as `out`'s length. A view that is detached or
+// that does not lie within its buffer covers none.
+size_t local_array_buffer_view_copy_to(const Local& view, ::rust::Vec<uint8_t>& out);
 Local local_array_buffer_view_get_buffer(Isolate* isolate, const Local& view);
 size_t local_array_buffer_view_element_size(const Local& view);
 bool local_array_buffer_view_is_integer_type(const Local& view);

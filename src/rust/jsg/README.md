@@ -929,6 +929,12 @@ lock, and can be handed to C++ with `into_ffi()` as a `kj::Own<v8::CompiledWasmM
 which C++ makes another module object without recompiling. As in C++, RTTI describes the module
 as `unknown`; a TypeScript override names it `WebAssembly.Module`.
 
+A `Local<SharedArrayBuffer>` is not a `Local<ArrayBuffer>`, as in V8. `to_vec()` on a
+`Local<SharedArrayBuffer>`, `Local<ArrayBuffer>` or `Local<ArrayBufferView>` copies the bytes in
+C++, so it never borrows memory that another agent may write. As in V8, a view's `buffer()` may
+return a `SharedArrayBuffer` as a `Local<ArrayBuffer>`. The `as_slice()` of an `ArrayBuffer`, an
+`ArrayBufferView` or a typed array does borrow, so use it only on a buffer that isn't shared.
+
 ### `Global<T>`
 
 A persistent handle that outlives `HandleScope`s, for handles that Rust code owns outside

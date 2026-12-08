@@ -56,6 +56,17 @@ static kj::ArrayPtr<uint8_t> viewBytes(v8::Local<v8::ArrayBufferView> view) {
   return kj::arrayPtr(static_cast<uint8_t*>(buffer->Data()) + byteOffset, byteLength);
 }
 
+// Copies `src` into the spare capacity of `out`, which is empty, and returns how many bytes it
+// copied, which the caller sets as `out`'s length. A zero-length backing store has a null Data(),
+// which memcpy must not receive.
+static size_t copyInto(kj::ArrayPtr<const uint8_t> src, ::rust::Vec<uint8_t>& out) {
+  out.reserve(src.size());
+  if (src.size() > 0) {
+    memcpy(out.data(), src.begin(), src.size());
+  }
+  return src.size();
+}
+
 #define DEFINE_TYPED_ARRAY_GET(name, v8_type, elem_type)                                           \
   elem_type local_##name##_get(const Local& array, size_t index) {                                 \
     auto bytes = viewBytes(local_as_ref_from_ffi<v8::v8_type>(array));                             \
@@ -1047,10 +1058,24 @@ size_t local_array_buffer_get_backing_store(const Local& buffer) {
       local_as_ref_from_ffi<v8::ArrayBuffer>(buffer)->GetBackingStore()));
 }
 
+size_t local_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_t>& out) {
+  auto buf = local_as_ref_from_ffi<v8::ArrayBuffer>(buffer);
+  return copyInto(kj::arrayPtr(static_cast<const uint8_t*>(buf->Data()), buf->ByteLength()), out);
+}
+
 // Local<SharedArrayBuffer>
 size_t local_shared_array_buffer_get_backing_store(const Local& buffer) {
   return reinterpret_cast<size_t>(new std::shared_ptr<v8::BackingStore>(
       local_as_ref_from_ffi<v8::SharedArrayBuffer>(buffer)->GetBackingStore()));
+}
+
+size_t local_shared_array_buffer_byte_length(const Local& buffer) {
+  return local_as_ref_from_ffi<v8::SharedArrayBuffer>(buffer)->ByteLength();
+}
+
+size_t local_shared_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_t>& out) {
+  auto buf = local_as_ref_from_ffi<v8::SharedArrayBuffer>(buffer);
+  return copyInto(kj::arrayPtr(static_cast<const uint8_t*>(buf->Data()), buf->ByteLength()), out);
 }
 
 // Local<WasmModuleObject>
@@ -1111,6 +1136,10 @@ uintptr_t local_array_buffer_view_data(const Local& view, size_t& byte_length) {
   auto bytes = viewBytes(local_as_ref_from_ffi<v8::ArrayBufferView>(view));
   byte_length = bytes.size();
   return reinterpret_cast<uintptr_t>(bytes.begin());
+}
+
+size_t local_array_buffer_view_copy_to(const Local& view, ::rust::Vec<uint8_t>& out) {
+  return copyInto(viewBytes(local_as_ref_from_ffi<v8::ArrayBufferView>(view)), out);
 }
 
 Local local_array_buffer_view_get_buffer(Isolate* isolate, const Local& view) {

@@ -390,9 +390,16 @@ pub mod ffi {
         pub unsafe fn local_array_buffer_contents(buffer: &Local, byte_length: &mut usize)
         -> usize;
         pub unsafe fn local_array_buffer_get_backing_store(buffer: &Local) -> usize;
+        #[nothrow]
+        pub unsafe fn local_array_buffer_copy_to(buffer: &Local, out: &mut Vec<u8>) -> usize;
 
         // Local<SharedArrayBuffer>
         pub unsafe fn local_shared_array_buffer_get_backing_store(buffer: &Local) -> usize;
+        #[nothrow]
+        pub unsafe fn local_shared_array_buffer_byte_length(buffer: &Local) -> usize;
+        #[nothrow]
+        pub unsafe fn local_shared_array_buffer_copy_to(buffer: &Local, out: &mut Vec<u8>)
+        -> usize;
 
         // Local<WasmModuleObject>
         pub unsafe fn local_wasm_module_object_get_compiled_module(
@@ -420,6 +427,8 @@ pub mod ffi {
         pub unsafe fn local_array_buffer_view_byte_length(view: &Local) -> usize;
         pub unsafe fn local_array_buffer_view_buffer_data(view: &Local) -> *mut u8;
         pub unsafe fn local_array_buffer_view_data(view: &Local, byte_length: &mut usize) -> usize;
+        #[nothrow]
+        pub unsafe fn local_array_buffer_view_copy_to(view: &Local, out: &mut Vec<u8>) -> usize;
         pub unsafe fn local_array_buffer_view_get_buffer(
             isolate: *mut Isolate,
             view: &Local,
@@ -1489,7 +1498,7 @@ impl ffi::ExceptionType {
 // Deliberately left unimplemented because we didn't need them yet:
 // - Primitive, Numeric
 // - NumberObject, BooleanObject, StringObject, SymbolObject, BigIntObject
-// - Map, Set, Proxy, RegExp, External, DataView, SharedArrayBuffer, Float16Array
+// - Map, Set, Proxy, RegExp, External, DataView, Float16Array
 // - WasmMemoryObject
 // - Context, Template, ObjectTemplate, Signature, Module, Private, PrimitiveArray
 //
@@ -1790,6 +1799,7 @@ pub struct BigUint64Array;
 pub struct Uint8ClampedArray;
 pub struct ArrayBuffer;
 pub struct ArrayBufferView;
+/// Marker for `v8::SharedArrayBuffer` handles, which are not `ArrayBuffer`s.
 pub struct SharedArrayBuffer;
 /// Marker for `v8::WasmModuleObject` handles: a `WebAssembly.Module`.
 pub struct WasmModuleObject;
@@ -3182,7 +3192,44 @@ impl ArrayBuffer {
     }
 }
 
+/// Returns the bytes that `copy` copies, in one FFI call, into the spare capacity of the empty
+/// `Vec` it is given; `copy` returns how many it copied. Rust never borrows the source, which may
+/// be shared memory that another agent writes at any time. C++ reads the source's length once, so
+/// a `SharedArrayBuffer` that another agent grows meanwhile can't make the copy overrun.
+fn copy_to_vec(copy: impl FnOnce(&mut Vec<u8>) -> usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let copied = copy(&mut bytes);
+    assert!(copied <= bytes.capacity());
+    // SAFETY: `copy` reserved room for `copied` bytes and initialized them.
+    unsafe { bytes.set_len(copied) };
+    bytes
+}
+
 impl Local<'_, SharedArrayBuffer> {
+    /// Returns the byte length of this `SharedArrayBuffer`.
+    #[inline]
+    pub fn byte_length(&self) -> usize {
+        // SAFETY: handle is valid within the current HandleScope.
+        unsafe { ffi::local_shared_array_buffer_byte_length(self.raw()) }
+    }
+
+    /// Returns `true` if this `SharedArrayBuffer` has zero bytes.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.byte_length() == 0
+    }
+
+    /// Copies the `SharedArrayBuffer`'s contents into a new `Vec<u8>`.
+    ///
+    /// Another agent may write to shared memory at any time, so Rust never borrows it: C++
+    /// copies the bytes, as C++ JSG reads them.
+    pub fn to_vec(&self) -> Vec<u8> {
+        copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_shared_array_buffer_copy_to(self.raw(), out) }
+        })
+    }
+
     /// Returns the `BackingStore` of this `SharedArrayBuffer`, which keeps its memory alive
     /// independently of this handle. Its bytes are shared: see [`BackingStore::as_slice`].
     pub fn backing_store(&self) -> BackingStore {
@@ -3227,6 +3274,10 @@ impl<'s> Local<'s, ArrayBuffer> {
     /// resize or write to the buffer) needs `&mut Lock`, so none of it can happen while
     /// the slice is live.
     ///
+    /// A view's `buffer()` may return a `SharedArrayBuffer` as a `Local<ArrayBuffer>`, which
+    /// [`is_shared`](Self::is_shared) reports. Another agent may write a shared buffer's bytes
+    /// while the slice is live, so read one with [`to_vec`](Self::to_vec), which doesn't borrow.
+    ///
     /// TODO(soon): When there is a safe aliasing model for Rust mutable access,
     /// integrate this method with that somehow.
     #[inline]
@@ -3264,10 +3315,14 @@ impl<'s> Local<'s, ArrayBuffer> {
     }
 
     /// Copies the `ArrayBuffer` contents into a new `Vec<u8>`.
+    ///
+    /// The buffer may be a `SharedArrayBuffer` (see [`is_shared`](Self::is_shared)), which another
+    /// agent may write to at any time, so C++ copies the bytes and Rust never borrows them.
     pub fn to_vec(&self) -> Vec<u8> {
-        // SAFETY: the FFI returns this region's bytes, and no JavaScript runs
-        // before the copy completes.
-        unsafe { &*self.as_raw_slice() }.to_vec()
+        copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_array_buffer_copy_to(self.raw(), out) }
+        })
     }
 
     /// A raw pointer to the buffer's bytes, read from V8 in one call. It is dangling, with no
@@ -3543,6 +3598,10 @@ impl<'s> Local<'s, ArrayBufferView> {
     }
 
     /// Returns the backing `ArrayBuffer` of this view.
+    ///
+    /// As in V8, the buffer may be a `SharedArrayBuffer` returned as a `Local<ArrayBuffer>`.
+    /// `is_shared()` reports this. Read a shared buffer with `to_vec()`, which doesn't borrow,
+    /// not `as_slice()`.
     pub fn buffer(self, lock: &mut Lock<'s>) -> Local<'s, ArrayBuffer> {
         // SAFETY: lock guarantees the isolate is locked; the new handle is created in the
         // lock's scope.
@@ -3559,6 +3618,9 @@ impl<'s> Local<'s, ArrayBufferView> {
     /// Zero-copy: points directly into V8-managed memory. The slice borrows `lock`, so
     /// no JavaScript (which could detach, resize or write to the buffer) can run while
     /// it is live.
+    ///
+    /// For a view over a `SharedArrayBuffer`, another agent may write the bytes while the slice
+    /// is live; [`to_vec`](Self::to_vec) copies them without borrowing.
     ///
     /// TODO(soon): When there is a safe aliasing model for Rust mutable access,
     /// integrate this method with that somehow.
@@ -3597,9 +3659,14 @@ impl<'s> Local<'s, ArrayBufferView> {
     }
 
     /// Copies the view's visible byte range into a new `Vec<u8>`.
+    ///
+    /// The view's buffer may be a `SharedArrayBuffer`, which another agent may write to at any
+    /// time, so C++ copies the bytes and Rust never borrows them.
     pub fn to_vec(&self) -> Vec<u8> {
-        // SAFETY: the bytes are this view's, and no JavaScript runs before the copy completes.
-        unsafe { &*self.as_raw_slice() }.to_vec()
+        copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_array_buffer_view_copy_to(self.raw(), out) }
+        })
     }
 
     /// A raw pointer to the view's visible bytes, read from V8 in one call. It is dangling, with
@@ -3766,6 +3833,10 @@ macro_rules! impl_typed_array {
             /// Zero-copy: points directly into the V8 `ArrayBuffer`'s backing store.
             /// The slice borrows `lock`, so no JavaScript (which could detach, resize
             /// or write to the buffer) can run while it is live.
+            ///
+            /// For a typed array over a `SharedArrayBuffer`, another agent may write the
+            /// elements while the slice is live. To read one, convert it into a
+            /// `Local<ArrayBufferView>` and call `to_vec()`, which doesn't borrow.
             ///
             /// TODO(soon): When there is a safe aliasing model for Rust mutable access,
             /// integrate this method with that somehow.
