@@ -1,8 +1,9 @@
 load("//:build/wd_capnp_library.bzl", "wd_capnp_library")
 load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
 
-# Durable Objects whose shared state is a bucket, S3-compatible or Cloud
-# Storage. Pure Rust: the server (//src/workerd/server/server) drives it.
+# Durable Objects whose shared state is a bucket: S3-compatible, Cloud
+# Storage or Azure Blob Storage. Pure Rust: the server
+# (//src/workerd/server/server) drives it.
 wd_rust_crate(
     name = "cluster",
     proc_macro_deps = ["@crates_vendor//async-trait"],
@@ -38,6 +39,7 @@ wd_rust_crate(
         "@crates_vendor//hyper",
         "@crates_vendor//hyper-util",
         "@crates_vendor//nix",
+        "@crates_vendor//percent-encoding",
         "@crates_vendor//ring",
         "@crates_vendor//rustls",
         "@crates_vendor//rustls-platform-verifier",

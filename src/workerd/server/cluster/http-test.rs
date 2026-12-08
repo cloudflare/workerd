@@ -401,3 +401,87 @@ fn only_a_request_safe_to_send_twice_is_sent_again() {
         });
     }
 }
+
+#[test]
+fn a_credentials_url_is_https_or_local_and_holds_no_password() {
+    let hosts = ["169.254.170.2"];
+    let check = |url| check_credential_url("u", url, &hosts, " or the metadata server");
+    for allowed in [
+        "https://login.example/t",
+        "HTTPS://Login.EXAMPLE/t",
+        "http://127.0.0.1:9/t",
+        "http://127.8.0.1/t",
+        "http://localhost",
+        "HTTP://LOCALHOST/t",
+        "http://[::1]:9/t",
+        "http://169.254.170.2/v2",
+        // A query is the endpoint's to read, and a fragment is not sent.
+        "https://login.example/t?tenant=x",
+        "http://127.0.0.1:9/t?a=b#f",
+    ] {
+        assert_eq!(check(allowed), Ok(()), "{allowed}");
+    }
+    let cleartext = "must be https, or http on a loopback address or the metadata server";
+    let userinfo = "must not hold a user name or password";
+    let relative = "is not an absolute URL";
+    for (refused, why) in [
+        ("http://169.254.170.3/v2", cleartext),
+        ("http://login.example/t?tenant=x", cleartext),
+        ("http://localhost.evil.example/t", cleartext),
+        ("http://127.0.0.1.evil.example/t", cleartext),
+        ("http://localhost./t", cleartext),
+        ("http://[::2]/t", cleartext),
+        ("http://[::ffff:127.0.0.1]/t", cleartext),
+        ("ftp://localhost/t", cleartext),
+        // The host is attacker.example: what precedes `@` is userinfo.
+        ("http://localhost:80@attacker.example/t", userinfo),
+        ("https://user:secret@login.example/t", userinfo),
+        // A path's `@` may be a password's too, and is not repeated.
+        ("http://login.example/t@secret", cleartext),
+        ("login.example/t", relative),
+        ("", relative),
+    ] {
+        let shown = if refused.contains('@') {
+            "(a URL with a user name or password)".to_owned()
+        } else {
+            format!("{refused:?}")
+        };
+        assert_eq!(check(refused), Err(format!("u {shown} {why}")), "{refused}");
+    }
+}
+
+#[test]
+fn a_storage_endpoint_holds_no_query_and_is_not_repeated_with_one() {
+    assert!(parse_endpoint("http://127.0.0.1:10000/devstoreaccount1").is_ok());
+    let hidden = "(a URL with a user name, a password, a query or a fragment)";
+    for (refused, why) in [
+        (
+            "https://a.example/?sv=1&sig=secret",
+            "must not hold a query or a fragment",
+        ),
+        (
+            "https://a.example/#sig=secret",
+            "must not hold a query or a fragment",
+        ),
+        (
+            "https://u:secret@a.example/",
+            "must not hold a user name or password",
+        ),
+    ] {
+        assert_eq!(
+            parse_endpoint(refused),
+            Err(format!("{hidden} {why}")),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        parse_endpoint("a.example"),
+        Err("\"a.example\" is not an absolute URL".to_owned())
+    );
+    // The client would send any other scheme as plain HTTP.
+    assert!(parse_endpoint("https://a.example/").is_ok());
+    assert_eq!(
+        parse_endpoint("ftp://a.example/"),
+        Err("\"ftp://a.example/\" is not an http or https URL".to_owned())
+    );
+}

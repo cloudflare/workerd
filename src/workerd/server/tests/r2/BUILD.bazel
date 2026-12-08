@@ -13,6 +13,13 @@ wd_test(
     data = ["r2-listing-test.js"],
 )
 
+# r2.js on stores of either listing order, which the test serves.
+wd_test(
+    src = "r2-store-listing-test.wd-test",
+    args = ["--experimental"],
+    data = ["r2-store-listing-test.js"],
+)
+
 # `workerd serve` of a wrangler.jsonc's r2_buckets.
 wd_js_test(
     name = "r2-wrangler-test",

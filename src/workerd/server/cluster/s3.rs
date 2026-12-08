@@ -28,11 +28,15 @@ use crate::bucket::Version;
 use crate::client::Client;
 use crate::client::Dialect;
 use crate::client::Request;
+use crate::client::S3Multipart;
 use crate::client::code;
 use crate::hex;
 use crate::hmac_sha256;
 use crate::http::Http;
 use crate::http::HttpResponse;
+use crate::http::parse_endpoint;
+use crate::options::Options;
+use crate::options::bucket_url;
 use crate::sha256;
 
 /// An S3 bucket's client.
@@ -97,15 +101,25 @@ const REFUSED_KEYS: [&str; 4] = [
     "InvalidAccessKeyId",
 ];
 
+/// The options an `s3://` bucket takes, each with the environment variable
+/// the AWS tools read.
+const OPTIONS: [(&str, &str); 6] = [
+    ("aws_endpoint", "AWS_ENDPOINT_URL"),
+    ("aws_region", "AWS_REGION"),
+    ("aws_access_key_id", "AWS_ACCESS_KEY_ID"),
+    ("aws_secret_access_key", "AWS_SECRET_ACCESS_KEY"),
+    ("aws_token", "AWS_SESSION_TOKEN"),
+    ("aws_credentials_file", "AWS_CREDENTIALS_FILE"),
+];
+
 impl S3 {
     /// `url` is `s3://<bucket>/<prefix>`; answers the client and the prefix.
     /// Options are `aws_endpoint`, `aws_region`, `aws_access_key_id`,
     /// `aws_secret_access_key` and `aws_token`, or in place of the last three
     /// `aws_credentials_file`, so that rotating short-lived credentials
     /// needs no restart. Each defaults to its AWS environment variable
-    /// (`AWS_ENDPOINT_URL`, `AWS_SESSION_TOKEN`, else upper-cased). Without
-    /// keys or a file, the keys come from a container credentials endpoint
-    /// (`aws_auth.rs`).
+    /// (`OPTIONS`); any other is an error. Without keys or a file, the keys
+    /// come from a container credentials endpoint (`aws_auth.rs`).
     pub fn new(url: &str, options: &[(String, String)]) -> Result<(Self, String)> {
         Self::with_env(url, options, &|name| std::env::var(name).ok())
     }
@@ -116,35 +130,15 @@ impl S3 {
         options: &[(String, String)],
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(Self, String)> {
-        let rest = url
-            .strip_prefix("s3://")
-            .ok_or_else(|| Error::Config(format!("{url}: expected s3://<bucket>/<prefix>")))?;
-        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-        // An option missing from the config falls back to the environment
-        // variable the AWS tools read. An empty one is missing, as the AWS
-        // tools take it.
-        let option = |name: &str| {
-            let var = match name {
-                "aws_endpoint" => "AWS_ENDPOINT_URL".to_owned(),
-                "aws_token" => "AWS_SESSION_TOKEN".to_owned(),
-                _ => name.to_uppercase(),
-            };
-            options
-                .iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.clone())
-                .or_else(|| env(&var))
-                .filter(|value| !value.is_empty())
-        };
-        let required = |name: &str| {
-            option(name).ok_or_else(|| {
-                let var = name.to_uppercase();
-                Error::Config(format!("set {name} or {var}"))
-            })
-        };
+        let (bucket, prefix) = bucket_url(url, "s3", "bucket")?;
+        let options = Options::new("s3", &OPTIONS, options, env)?;
+        let option = |name: &str| options.get(name);
+        let required = |name: &str| options.required(name);
         let region = option("aws_region").unwrap_or_else(|| "us-east-1".into());
         let endpoint =
             option("aws_endpoint").unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+        let uri = parse_endpoint(&endpoint)
+            .map_err(|why| Error::Config(format!("aws_endpoint {why}")))?;
         let http = Http::new().map_err(|e| Error::Config(e.to_string()))?;
         let fixed = |credentials, file| KeySource::Fixed {
             credentials: RefCell::new(credentials),
@@ -178,14 +172,12 @@ impl S3 {
             ));
         };
         let signer = SigV4 { region, keys };
-        Ok((
-            Self::with_dialect(signer, http, &endpoint, bucket),
-            prefix.to_owned(),
-        ))
+        Ok((Self::with_dialect(signer, http, &uri, &bucket), prefix))
     }
 }
 
 impl Dialect for SigV4 {
+    type Multipart = S3Multipart;
     const METADATA: &'static str = "x-amz-meta-";
     const VERSION: &'static str = "ETag";
 

@@ -28,10 +28,14 @@ use crate::bucket::Version;
 use crate::client::Client;
 use crate::client::Dialect;
 use crate::client::Request;
+use crate::client::S3Multipart;
 use crate::google_auth;
 use crate::google_auth::Credentials;
 use crate::http::Http;
 use crate::http::HttpResponse;
+use crate::http::parse_endpoint;
+use crate::options::Options;
+use crate::options::bucket_url;
 
 const ENDPOINT: &str = "https://storage.googleapis.com";
 
@@ -62,11 +66,11 @@ impl Gcs {
         env: &dyn Fn(&str) -> Option<String>,
         dmi_product: Option<&str>,
     ) -> Result<(Self, String)> {
-        let (bucket, prefix) = parse_url(url)?;
-        if let Some((name, _)) = options.first() {
+        let (bucket, prefix) = bucket_url(url, "gs", "bucket")?;
+        if let Err(Error::Config(why)) = Options::new("gs", &[], options, env) {
             return Err(Error::Config(format!(
-                "a gs:// bucket takes no bucketOptions, but {name} is set: its credentials come \
-                 from GOOGLE_APPLICATION_CREDENTIALS or the metadata server"
+                "{why}: its credentials come from GOOGLE_APPLICATION_CREDENTIALS or the metadata \
+                 server"
             )));
         }
         let env = |name: &str| env(name).filter(|value| !value.is_empty());
@@ -87,26 +91,15 @@ impl Gcs {
             Some(host) => format!("http://{host}"),
             None => ENDPOINT.to_owned(),
         };
+        let uri = parse_endpoint(&endpoint)
+            .map_err(|why| Error::Config(format!("STORAGE_EMULATOR_HOST {why}")))?;
         let google = Google { credentials };
-        Ok((Self::with_dialect(google, http, &endpoint, &bucket), prefix))
+        Ok((Self::with_dialect(google, http, &uri, &bucket), prefix))
     }
-}
-
-/// `gs://<bucket>/<prefix>` as the bucket and the prefix.
-fn parse_url(url: &str) -> Result<(String, String)> {
-    let rest = url
-        .strip_prefix("gs://")
-        .ok_or_else(|| Error::Config(format!("{url}: expected gs://<bucket>/<prefix>")))?;
-    let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-    if bucket.is_empty() {
-        return Err(Error::Config(format!(
-            "{url}: expected a bucket name in gs://<bucket>/<prefix>"
-        )));
-    }
-    Ok((bucket.to_owned(), prefix.to_owned()))
 }
 
 impl Dialect for Google {
+    type Multipart = S3Multipart;
     const METADATA: &'static str = "x-goog-meta-";
     const VERSION: &'static str = "x-goog-generation";
     /// Cloud Storage serves an object stored with `Content-Encoding: gzip`

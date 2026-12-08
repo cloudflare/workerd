@@ -645,6 +645,77 @@ pub fn is_loopback(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Refuses the URL `text`, which `what` names, that a credential would
+/// reach in the clear: one that is not `https`, unless it is `http` to a
+/// loopback address or to one of `hosts`, which `hosts_named` names for
+/// the error; and one that is not absolute or holds a user name or
+/// password. A query is kept, as a token endpoint may take one. The error
+/// starts with `what` and the URL, unless it may hold a password.
+pub fn check_credential_url(
+    what: &str,
+    text: &str,
+    hosts: &[&str],
+    hosts_named: &str,
+) -> std::result::Result<(), String> {
+    let shown = if text.contains('@') {
+        format!("{what} (a URL with a user name or password)")
+    } else {
+        format!("{what} {text:?}")
+    };
+    let uri = absolute_url(text, &shown)?;
+    let host = uri.host().unwrap_or("");
+    match uri.scheme_str() {
+        Some("https") => Ok(()),
+        Some("http") if is_loopback(host) || hosts.contains(&host) => Ok(()),
+        _ => Err(format!(
+            "{shown} must be https, or http on a loopback address{hosts_named}"
+        )),
+    }
+}
+
+/// A storage endpoint `text` as an absolute `http` or `https` URL, as this
+/// client reads it (`http::Uri`).
+///
+/// Refuses one with a user name or password, a query or a fragment, which
+/// no endpoint needs. The error starts with the URL, unless it may hold a
+/// secret: a password, or a query, such as a SAS's `sig`.
+pub fn parse_endpoint(text: &str) -> std::result::Result<http::Uri, String> {
+    let shown = if text.contains(['@', '?', '#']) {
+        "(a URL with a user name, a password, a query or a fragment)".to_owned()
+    } else {
+        format!("{text:?}")
+    };
+    let refused = || Err(format!("{shown} must not hold a query or a fragment"));
+    if text.contains('#') {
+        return refused();
+    }
+    let uri = absolute_url(text, &shown)?;
+    if uri.query().is_some() {
+        return refused();
+    }
+    // The client would send any other scheme as plain HTTP.
+    if !matches!(uri.scheme_str(), Some("http" | "https")) {
+        return Err(format!("{shown} is not an http or https URL"));
+    }
+    Ok(uri)
+}
+
+/// `text` as an absolute URL without a user name or password, as this
+/// client reads it (`http::Uri`); `shown` names it in the error.
+fn absolute_url(text: &str, shown: &str) -> std::result::Result<http::Uri, String> {
+    let refuse = |why: &str| Err(format!("{shown} {why}"));
+    let Ok(uri) = text.parse::<http::Uri>() else {
+        return refuse("is not an absolute URL");
+    };
+    let (Some(_), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
+        return refuse("is not an absolute URL");
+    };
+    if authority.as_str().contains('@') {
+        return refuse("must not hold a user name or password");
+    }
+    Ok(uri)
+}
+
 #[cfg(test)]
 #[path = "http-test.rs"]
 mod tests;

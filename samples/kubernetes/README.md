@@ -10,8 +10,8 @@ can provision Services of type `LoadBalancer`. The app is served at the load bal
 
 The pods store the cluster's state in an S3-compatible bucket. The sample doesn't use a hosted
 object storage service: a single [RustFS](https://rustfs.com/) instance in the cluster emulates an
-S3 bucket. For production use, use a real bucket, such as R2, S3, or Cloud Storage. For more
-information, see [Use a real bucket](#use-a-real-bucket).
+S3 bucket. For production use, use a real bucket, such as R2, S3, Cloud Storage, or a container of
+Azure Blob Storage. For more information, see [Use a real bucket](#use-a-real-bucket).
 
 Each Durable Object runs on one pod at a time. Any pod can accept a request for any object, and it
 sends the request to the pod that runs the object. When Kubernetes stops a pod for a rollout, a
@@ -311,13 +311,88 @@ To store the cluster's state in a replicated bucket instead of RustFS, do the fo
      pods then get tokens from GKE Workload Identity, or from the service account key file that
      `GOOGLE_APPLICATION_CREDENTIALS` names.
 
+   - For Azure Blob Storage, set `WORKERD_CLUSTER_BUCKET` to
+     <code>az://<var>CONTAINER</var>/<var>PREFIX</var></code>, set `AZURE_STORAGE_ACCOUNT` to the
+     storage account's name, and remove the `AWS_*` variables. On AKS, the pods can get tokens
+     from AKS Workload Identity, as [Use Azure Blob Storage on AKS](#use-azure-blob-storage-on-aks)
+     describes. Elsewhere, put the account's key in `AZURE_STORAGE_KEY`, which takes precedence.
+     workerd doesn't use the managed identity of a VM or an AKS node. An R2 multipart upload keeps
+     its parts on the object's own blob until it completes, so a write or delete of the same key
+     meanwhile discards it, and its completion fails with `InvalidPart`. Give the container a
+     lifecycle management rule that deletes blobs under <code><var>PREFIX</var>/uploads/</code>,
+     the records of uploads, some days after they were last modified.
+
    Replace the following:
    - <code><var>BUCKET</var></code>: the bucket's name
+   - <code><var>CONTAINER</var></code>: the Azure container's name
    - <code><var>PREFIX</var></code>: the prefix of the cluster's objects in the bucket
 
 > **Warning:** Anyone who can write to the bucket can publish code that every pod runs. Protect
 > write access to the bucket as you protect the cluster key, and give write credentials only to the
 > pods and to the people and systems that deploy the app.
+
+### Use Azure Blob Storage on AKS
+
+With AKS Workload Identity, the pods use a user-assigned managed identity, without a key. To set it
+up, do the following:
+
+1. Enable the OIDC issuer and Workload Identity on the AKS cluster, and save the issuer's URL:
+
+   ```sh
+   az aks update -g RESOURCE_GROUP -n AKS_CLUSTER --enable-oidc-issuer --enable-workload-identity
+   issuer=$(az aks show -g RESOURCE_GROUP -n AKS_CLUSTER --query oidcIssuerProfile.issuerUrl -o tsv)
+   ```
+
+1. Create a user-assigned managed identity:
+
+   ```sh
+   az identity create -g RESOURCE_GROUP -n workerd
+   client_id=$(az identity show -g RESOURCE_GROUP -n workerd --query clientId -o tsv)
+   principal_id=$(az identity show -g RESOURCE_GROUP -n workerd --query principalId -o tsv)
+   ```
+
+1. Federate the identity with a Kubernetes service account named `workerd`, in the namespace that
+   you deploy the sample to:
+
+   ```sh
+   az identity federated-credential create -g RESOURCE_GROUP --identity-name workerd -n workerd \
+     --issuer "$issuer" --subject system:serviceaccount:NAMESPACE:workerd \
+     --audiences api://AzureADTokenExchange
+   ```
+
+1. Give the identity the role Storage Blob Data Contributor on the container. The role assignment
+   can take a few minutes to apply. Until then, the pods exit with a 403 when they start, and
+   Kubernetes restarts them.
+
+   ```sh
+   account_id=$(az storage account show -g RESOURCE_GROUP -n ACCOUNT --query id -o tsv)
+   az role assignment create --assignee-object-id "$principal_id" \
+     --assignee-principal-type ServicePrincipal --role "Storage Blob Data Contributor" \
+     --scope "$account_id/blobServices/default/containers/CONTAINER"
+   ```
+
+1. Create the service account, with the identity's client ID in its
+   `azure.workload.identity/client-id` annotation:
+
+   ```sh
+   kubectl create serviceaccount workerd -n NAMESPACE
+   kubectl annotate serviceaccount workerd -n NAMESPACE \
+     azure.workload.identity/client-id="$client_id"
+   ```
+
+1. In the Deployment in `kubernetes.yaml`, set `serviceAccountName: workerd` in the pod spec, and
+   add the label `azure.workload.identity/use: "true"` to the pod template's labels. The Workload
+   Identity webhook then gives each pod the service account token file and the
+   `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE`, and `AZURE_AUTHORITY_HOST`
+   variables, from which workerd requests a token for the container and replaces it before it
+   expires.
+
+Replace the following:
+- `RESOURCE_GROUP`: the resource group of the AKS cluster, the identity, and the storage account
+- `AKS_CLUSTER`: the AKS cluster's name
+- `NAMESPACE`: the namespace of the sample's pods, such as `default`
+- `ACCOUNT`: the storage account's name
+- `CONTAINER`: the container's name
 
 ## Roll out a new version
 

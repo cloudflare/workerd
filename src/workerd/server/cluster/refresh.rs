@@ -3,9 +3,9 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! Short-lived bucket credentials, kept fresh: Cloud Storage's access tokens
-//! (`google_auth.rs`) and AWS's temporary keys (`aws_auth.rs`). A `Source`
-//! says how to request a credential; `Credentials` caches the one in use and
-//! requests the next.
+//! (`google_auth.rs`), AWS's temporary keys (`aws_auth.rs`) and Azure's
+//! Entra ID tokens (`azure_auth.rs`). A `Source` says how to request a
+//! credential; `Credentials` caches the one in use and requests the next.
 //!
 //! A bucket call never waits for a credential while the cached one is valid:
 //! once it is due for replacement, a call starts one request for a new one
@@ -36,7 +36,9 @@ use std::time::Instant;
 
 use crate::Error;
 use crate::Result;
+use crate::client::encode;
 use crate::http::Http;
+use crate::http::Payload;
 
 /// How long before its expiry a credential is replaced, at most: never later
 /// than halfway through its lifetime.
@@ -446,6 +448,67 @@ impl<S: Source> Shared<S> {
         let (noun, what) = (S::NOUN, self.source.describe());
         Error::Http(format!("{noun} from {what}: {detail}"))
     }
+}
+
+/// The body of a source's 200 answer to a `GET` of `url`, or with `form`
+/// a `POST` of it (`form_body`), with `headers`, within `timeout`. Any
+/// other answer fails, with its status and what `detail` reads in its body.
+pub async fn fetch_answer(
+    http: &Http,
+    url: &str,
+    headers: Vec<String>,
+    form: Option<String>,
+    timeout: Duration,
+    detail: impl FnOnce(&[u8]) -> String,
+) -> std::result::Result<Vec<u8>, Failure> {
+    let (method, headers, body) = match form {
+        Some(form) => {
+            let mut headers = headers;
+            headers.extend(["content-type", "application/x-www-form-urlencoded"].map(String::from));
+            ("POST", headers, form.into_bytes())
+        }
+        None => ("GET", headers, Vec::new()),
+    };
+    let body = Payload::Bytes(body.into());
+    let response = http
+        .send(
+            method.into(),
+            url.to_owned(),
+            headers,
+            body,
+            None,
+            (timeout, timeout),
+        )
+        .await
+        .map_err(|error| error.message)?;
+    if response.status != 200 {
+        let text = format!("{} {}", response.status, detail(&response.body));
+        return Err(text.trim_end().to_owned().into());
+    }
+    Ok(response.body)
+}
+
+/// A credential request's `application/x-www-form-urlencoded` body.
+pub fn form_body(fields: &[(&str, &str)]) -> String {
+    let fields = fields
+        .iter()
+        .map(|(name, value)| format!("{}={}", encode(name, true), encode(value, true)));
+    fields.collect::<Vec<_>>().join("&")
+}
+
+/// An error answer's `text` as a message may hold it: without `secret`,
+/// the request's credential, should the endpoint echo it, and without
+/// control characters, such as the line breaks of Entra ID's descriptions
+/// or a terminal's escapes; at most `MAX_ERROR_TEXT` characters.
+pub fn scrubbed(text: &str, secret: Option<&str>) -> String {
+    let text = match secret.filter(|secret| !secret.is_empty()) {
+        Some(secret) => text.replace(secret, "<redacted>"),
+        None => text.to_owned(),
+    };
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_ERROR_TEXT)
+        .collect()
 }
 
 #[cfg(test)]

@@ -10,8 +10,11 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::Bucket;
+use crate::azure::AzureBlob;
 use crate::fake_http::Answer;
+use crate::fake_http::Queue;
 use crate::fake_http::Server;
+use crate::fake_http::queued;
 use crate::gcs::Gcs;
 use crate::gcs::Google;
 use crate::s3::S3;
@@ -62,14 +65,14 @@ fn sigv4_encoding() {
 #[test]
 fn listing_pages() {
     let page = |xml: &str| {
-        let (mut entries, mut prefixes) = (Vec::new(), Vec::new());
-        let next = listing_page("p/", xml.as_bytes(), &mut entries, &mut prefixes);
-        let keys: Vec<_> = entries.into_iter().map(|e| e.key).collect();
-        next.map(|next| (keys, prefixes, next))
+        let page = listing_page("p/", xml.as_bytes())?;
+        let keys: Vec<_> = page.entries.into_iter().map(|e| e.key).collect();
+        Ok::<_, Error>((keys, page.prefixes, page.token))
     };
     let (keys, prefixes, next) = page(
         "<ListBucketResult><IsTruncated>true</IsTruncated>\
-         <Contents><Key>p/a</Key></Contents>\
+         <Contents><Key>p/a</Key><Size>3</Size>\
+         <LastModified>2026-10-12T23:10:55.123Z</LastModified></Contents>\
          <CommonPrefixes><Prefix>p/b/</Prefix></CommonPrefixes>\
          <NextContinuationToken>t&amp;</NextContinuationToken></ListBucketResult>",
     )
@@ -98,6 +101,61 @@ fn listing_pages() {
         };
         assert_eq!(message, "LIST p/: truncated without a continuation token");
     }
+    // An object without a size or a time, or with one S3 would not write,
+    // is a malformed listing rather than an empty object from 1970.
+    let (size, modified) = (
+        "<Size>3</Size>",
+        "<LastModified>2026-10-12T23:10:55.123Z</LastModified>",
+    );
+    for contents in [
+        size.to_owned(),
+        modified.to_owned(),
+        format!("<Size>-1</Size>{modified}"),
+        format!("{size}<LastModified>yesterday</LastModified>"),
+    ] {
+        let xml = format!(
+            "<ListBucketResult><Contents><Key>p/a</Key>{contents}</Contents></ListBucketResult>"
+        );
+        let Err(Error::Http(message)) = page(&xml) else {
+            panic!("{xml} was accepted");
+        };
+        assert_eq!(
+            message,
+            "LIST p/: \"p/a\" without a valid Size and LastModified"
+        );
+    }
+}
+
+#[test]
+fn list_objects_v2_takes_a_listing() {
+    let listing = Listing {
+        prefix: "p/",
+        start_after: Some("p/a"),
+        delimiter: Some("/"),
+        max: Some(5),
+        token: Some("t"),
+        // S3 lists etags as a HEAD answers them anyway.
+        etags: true,
+    };
+    assert_eq!(
+        SigV4::list_query(&listing),
+        [
+            ("list-type", "2".to_owned()),
+            ("prefix", "p/".to_owned()),
+            ("max-keys", "5".to_owned()),
+            ("start-after", "p/a".to_owned()),
+            ("delimiter", "/".to_owned()),
+            ("continuation-token", "t".to_owned()),
+        ]
+    );
+    let all = Listing {
+        prefix: "p/",
+        ..Listing::default()
+    };
+    assert_eq!(
+        Google::list_query(&all),
+        [("list-type", "2".to_owned()), ("prefix", "p/".to_owned())]
+    );
 }
 
 #[test]
@@ -112,7 +170,7 @@ fn error_codes_are_capped() {
         response,
         maybe_applied: false,
     };
-    let Err(error @ Error::Refused { .. }) = written("k", &sent, false) else {
+    let Err(error @ Error::Refused { .. }) = written::<SigV4>("k", &sent, None) else {
         panic!("a 500 was accepted");
     };
     let message = format!("bucket: PUT k: 500 {}", "x".repeat(100));
@@ -122,11 +180,8 @@ fn error_codes_are_capped() {
 // The real client against a fake bucket.
 
 /// A fake bucket that answers each request with the next answer queued.
-async fn fake() -> (Server, Arc<Mutex<VecDeque<Answer>>>) {
-    let queue = Arc::new(Mutex::new(VecDeque::new()));
-    let answers = queue.clone();
-    let server = Server::serving(move |_, _| answers.lock().unwrap().pop_front().unwrap()).await;
-    (server, queue)
+async fn fake() -> (Server, Queue) {
+    queued(|_| None).await
 }
 
 /// The outcome of one bucket call, as a test compares it.
@@ -166,20 +221,30 @@ const CLOSE: u16 = 0;
 
 /// Drives `bucket` as `end_to_end` does, through calls the bucket answers
 /// only after refusing them, or closing their connections, once or more.
+/// A 409 and a 412 carry the codes `conflict` gives, in the header Azure
+/// answers them in, if any.
 async fn retried(
     bucket: &Bucket,
     server: &Server,
     queue: &Mutex<VecDeque<Answer>>,
     version: (&'static str, &str),
+    conflict: [&'static str; 2],
 ) {
+    let code = |status| match status {
+        409 => conflict[0],
+        412 => conflict[1],
+        _ => "",
+    };
     let answer = |status| match status {
         CLOSE => Answer::Close,
         _ => Answer::Reply {
             status,
             headers: if status == 200 {
-                vec![(version.0, version.1.to_owned())]
-            } else {
+                vec![(version.0.to_owned(), version.1.to_owned())]
+            } else if code(status).is_empty() {
                 Vec::new()
+            } else {
+                vec![("x-ms-error-code".to_owned(), code(status).to_owned())]
             },
             body: String::new(),
         },
@@ -199,7 +264,11 @@ async fn retried(
         (Call::PutIfAbsent, &[412], Ok("None".into())),
         // A write without a guard fails no guard.
         (Call::Put, &[503, 200], Ok("written".into())),
-        (Call::Put, &[503, 412], Err("PUT k: 412 ".into())),
+        (
+            Call::Put,
+            &[503, 412],
+            Err(format!("PUT k: 412 {}", code(412))),
+        ),
         // So may a connection that failed with the request on it, which
         // the bucket may have received whole.
         (Call::PutIfAbsent, &[CLOSE, 412], unknown(412)),
@@ -228,8 +297,9 @@ async fn retried(
     let closing = |status| Answer::Reply {
         status,
         headers: vec![
-            ("connection", "close".to_owned()),
-            (version.0, version.1.to_owned()),
+            ("connection".to_owned(), "close".to_owned()),
+            (version.0.to_owned(), version.1.to_owned()),
+            ("x-ms-error-code".to_owned(), code(status).to_owned()),
         ],
         body: String::new(),
     };
@@ -257,7 +327,7 @@ async fn retried(
     assert_eq!(server.hang_ups(), 0);
 
     // Any other failure is the answer: a body cut short after the head.
-    let head = vec![(version.0, version.1.to_owned())];
+    let head = vec![(version.0.to_owned(), version.1.to_owned())];
     queue.lock().unwrap().push_back(Answer::Cut(head));
     let outcome = call(bucket, Call::Get).await;
     assert!(outcome.is_err(), "{outcome:?}");
@@ -277,7 +347,7 @@ async fn end_to_end<D: Dialect>(
     let answer = |status, versioned: bool, body: &str| Answer::Reply {
         status,
         headers: if versioned {
-            vec![(version.0, version.1.to_owned())]
+            vec![(version.0.to_owned(), version.1.to_owned())]
         } else {
             Vec::new()
         },
@@ -316,6 +386,12 @@ async fn end_to_end<D: Dialect>(
     requests.extend(put);
 
     // A listing goes on from the continuation token of a truncated page.
+    let contents = |key| {
+        format!(
+            "<Contents><Key>{key}</Key><Size>0</Size>\
+             <LastModified>2026-10-12T23:10:55.123Z</LastModified></Contents>"
+        )
+    };
     let page = |keys: &str, next: Option<&str>| {
         let truncated = next.map_or(String::new(), |t| {
             format!(
@@ -326,8 +402,8 @@ async fn end_to_end<D: Dialect>(
         answer(200, false, &body)
     };
     queue.lock().unwrap().extend([
-        page("<Contents><Key>a</Key></Contents>", Some("t&amp;1")),
-        page("<Contents><Key>b</Key></Contents>", None),
+        page(&contents("a"), Some("t&amp;1")),
+        page(&contents("b"), None),
     ]);
     let keys: Vec<_> = bucket
         .list("")
@@ -382,7 +458,7 @@ fn an_s3_bucket_end_to_end() {
         let (s3, prefix) = S3::new("s3://b", &options).unwrap();
         let bucket = Bucket::new(s3.backoff(BACKOFF), &prefix);
         let wire = (("etag", "\"e\""), "x-amz-meta-", true);
-        retried(&bucket, &server, &queue, wire.0).await;
+        retried(&bucket, &server, &queue, wire.0, ["", ""]).await;
         end_to_end::<SigV4>(bucket, &server, &queue, wire).await;
     });
 }
@@ -396,8 +472,27 @@ fn an_anonymous_cloud_storage_emulator_end_to_end() {
         let (gcs, prefix) = Gcs::with_env("gs://b", &[], &env, None).unwrap();
         let bucket = Bucket::new(gcs.backoff(BACKOFF), &prefix);
         let wire = (("x-goog-generation", "17"), "x-goog-meta-", false);
-        retried(&bucket, &server, &queue, wire.0).await;
+        retried(&bucket, &server, &queue, wire.0, ["", ""]).await;
         end_to_end::<Google>(bucket, &server, &queue, wire).await;
+    });
+}
+
+/// Azure's retries are the client's: a guard that fails after a refusal
+/// under load, or after a lost connection, may fail against the write.
+#[test]
+fn an_azure_container_retries_as_s3_does() {
+    runtime().block_on(async {
+        let (server, queue) = fake().await;
+        let options = [
+            ("azure_endpoint", format!("http://{}", server.host)),
+            ("azure_storage_account", "acct".into()),
+            ("azure_storage_key", "a2V5".into()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value));
+        let (azure, prefix) = AzureBlob::new("az://b", &options).unwrap();
+        let bucket = Bucket::new(azure.backoff(BACKOFF), &prefix);
+        let conflict = ["BlobAlreadyExists", "ConditionNotMet"];
+        retried(&bucket, &server, &queue, ("etag", "\"0x1\""), conflict).await;
     });
 }
 
@@ -465,7 +560,7 @@ fn a_stalled_cloud_storage_request_is_sent_again() {
             let generation = if guarded { "18" } else { "17" };
             Answer::Reply {
                 status: 200,
-                headers: vec![("x-goog-generation", generation.to_owned())],
+                headers: vec![("x-goog-generation".to_owned(), generation.to_owned())],
                 body: String::new(),
             }
         })
@@ -518,7 +613,7 @@ fn a_copy_refused_its_token_is_sent_again_with_another() {
                 Some("Bearer t1") => crate::fake_http::reply(401, ""),
                 _ => Answer::Reply {
                     status: 200,
-                    headers: vec![("x-goog-generation", "17".to_owned())],
+                    headers: vec![("x-goog-generation".to_owned(), "17".to_owned())],
                     body: String::new(),
                 },
             }
@@ -590,7 +685,7 @@ fn a_guarded_write_refused_beside_another_copy_is_of_unknown_outcome() {
 fn answer(status: u16, headers: &[(&'static str, &str)], body: &str) -> Answer {
     let headers = headers
         .iter()
-        .map(|(name, value)| (*name, (*value).to_owned()));
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
     Answer::Reply {
         status,
         headers: headers.collect(),
@@ -645,13 +740,36 @@ async fn r2_calls(
     assert_eq!(past, (416, "InvalidRange".into()));
     let reads = server.take();
     assert_eq!(reads[2].header("range"), Some("bytes=-0"));
+
+    // A write's content headers go as themselves, its metadata under the
+    // dialect's prefix.
+    push(vec![answer(200, &[version], "")]);
+    let content = crate::bucket::Headers {
+        content_type: Some("text/plain".into()),
+        cache_control: Some("no-cache".into()),
+        ..crate::bucket::Headers::default()
+    };
+    let metadata = [("m".to_owned(), "v".to_owned())];
+    let data = Payload::Bytes("x".into());
+    let written = bucket.write("k", data, None, &content, &metadata).await;
+    assert!(written.unwrap().is_some());
+    let put = server.take().remove(0);
+    assert_eq!(put.header("content-type"), Some("text/plain"));
+    assert_eq!(put.header("cache-control"), Some("no-cache"));
+    let meta: Vec<_> = put
+        .headers
+        .keys()
+        .filter(|n| n.as_str().ends_with("-meta-m"))
+        .collect();
+    assert_eq!(meta.len(), 1, "{:?}", put.headers);
+    sent.push(put);
     for request in &reads {
         assert_eq!(request.header("accept-encoding").is_some(), gzip);
     }
     sent.extend(reads);
 
     // The body streams: its first bytes arrive long before its end.
-    let versioned = || vec![(version.0, version.1.to_owned())];
+    let versioned = || vec![(version.0.to_owned(), version.1.to_owned())];
     push(vec![Answer::Dribble(versioned())]);
     let (object, mut got) = bucket.read("k", None).await.unwrap().unwrap();
     assert_eq!(object.size, 100_000);

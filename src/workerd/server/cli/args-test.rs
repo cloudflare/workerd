@@ -218,10 +218,12 @@ fn bad_values_are_usage_errors() {
         &["serve"],
         &["test", "c.capnp", "a", "b"],
         &["unknown"],
-        // A deploy needs the cluster's bucket, as s3://<bucket>[/<prefix>] or
-        // gs://<bucket>[/<prefix>].
+        // A deploy needs the cluster's bucket, as s3://<bucket>[/<prefix>],
+        // gs://<bucket>[/<prefix>] or az://<container>[/<prefix>].
         &["deploy"],
-        &["deploy", "--bucket=az://cluster"],
+        &["deploy", "--bucket=abfs://cluster"],
+        &["deploy", "--bucket=az://"],
+        &["deploy", "--bucket=az:///prefix"],
         &["deploy", "--bucket=s3://"],
         &["deploy", "--bucket=s3:///prefix"],
         &["deploy", "--bucket=gs://"],
@@ -237,8 +239,9 @@ fn bad_values_are_usage_errors() {
         &[
             "deploy",
             "--bucket=s3://cluster",
-            "--endpoint=http://host/base",
+            "--endpoint=http://host#base",
         ],
+        &["deploy", "--bucket=s3://cluster", "--endpoint=ftp://host"],
         &[
             "deploy",
             "--bucket=s3://cluster",
@@ -330,27 +333,27 @@ fn deploy_invocation() {
 }
 
 #[test]
-fn a_gs_bucket_refuses_s3_flags() {
+fn gs_and_az_buckets_refuse_s3_flags() {
     let options = |args: &[&str]| {
         let Command::Deploy { deploy, .. } = parse(args).command else {
             panic!("expected deploy")
         };
         deploy.bucket_options()
     };
-    assert_eq!(
-        options(&["deploy", "--bucket=gs://cluster"]),
-        Ok(Vec::new())
-    );
-    for (flag, name) in [
-        ("--endpoint=http://127.0.0.1:9000", "--endpoint"),
-        ("--region=auto", "--region"),
-    ] {
-        assert_eq!(
-            options(&["deploy", "--bucket=gs://cluster/prefix", flag]),
-            Err(format!(
-                "{name} is for an s3:// bucket. Remove it for the gs:// bucket."
-            ))
-        );
+    for scheme in ["gs://", "az://"] {
+        let bucket = format!("--bucket={scheme}cluster/prefix");
+        assert_eq!(options(&["deploy", &bucket]), Ok(Vec::new()));
+        for (flag, name) in [
+            ("--endpoint=http://127.0.0.1:9000", "--endpoint"),
+            ("--region=auto", "--region"),
+        ] {
+            assert_eq!(
+                options(&["deploy", &bucket, flag]),
+                Err(format!(
+                    "{name} is for an s3:// bucket. Remove it for the {scheme} bucket."
+                ))
+            );
+        }
     }
 }
 
@@ -368,6 +371,8 @@ fn deploy_bucket_and_endpoint_forms() {
         "s3://cluster/a/b",
         "gs://cluster",
         "gs://cluster/a/b",
+        "az://cluster",
+        "az://cluster/a/b",
     ] {
         let flag = format!("--bucket={bucket}");
         assert_eq!(deploy(&["deploy", &flag]).bucket, bucket);
@@ -376,6 +381,8 @@ fn deploy_bucket_and_endpoint_forms() {
         "http://127.0.0.1:9000",
         "https://s3.example.com/",
         "https://[::1]:9000",
+        // A path comes before the bucket's, as for `aws_endpoint`.
+        "http://127.0.0.1:9000/base",
     ] {
         let flag = format!("--endpoint={endpoint}");
         let parsed = deploy(&["deploy", "--bucket=s3://cluster", &flag]);

@@ -499,3 +499,19 @@ fn a_request_ends_only_itself() {
         assert_eq!((error, retry_at, backoff), (None, None, Duration::ZERO));
     });
 }
+
+#[test]
+fn error_text_is_scrubbed() {
+    // Never the request's credential, should the endpoint echo it; an empty
+    // one is no credential.
+    assert_eq!(
+        scrubbed("bad sa.jwt here", Some("sa.jwt")),
+        "bad <redacted> here"
+    );
+    assert_eq!(scrubbed("bad", Some("")), "bad");
+    // No control characters, which could forge or garble a log line, such
+    // as the line breaks of Entra ID's descriptions or a terminal's escapes.
+    assert_eq!(scrubbed("a\r\nb\u{1b}[2K\tc", None), "ab[2Kc");
+    let long = "x".repeat(10_000);
+    assert_eq!(scrubbed(&long, None).chars().count(), MAX_ERROR_TEXT);
+}

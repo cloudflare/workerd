@@ -7,23 +7,10 @@ use crate::fake_http::Server;
 use crate::fake_http::reply;
 use crate::refresh::Source as _;
 use crate::refresh::Timing;
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
-/// The environment `vars` make.
-fn env(vars: &[(&'static str, String)]) -> impl Fn(&str) -> Option<String> {
-    let vars = vars.to_vec();
-    move |name| {
-        vars.iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.clone())
-    }
-}
+use crate::testing::env;
+use crate::testing::runtime;
+use crate::testing::timing;
+use crate::testing::token_file;
 
 /// An endpoint's answer: keys `k<n>`, valid for an hour from now.
 fn keys_answer(n: usize) -> String {
@@ -41,27 +28,6 @@ fn keys_answer(n: usize) -> String {
 fn unix_ms() -> i64 {
     let since = SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     i64::try_from(since.unwrap().as_millis()).unwrap()
-}
-
-/// A request at most a few seconds, and a pause no test waits through.
-fn timing() -> Timing {
-    Timing {
-        attempt: Duration::from_secs(5),
-        budget: Duration::from_secs(5),
-        pause: Duration::from_millis(1),
-        max_pause: Duration::from_millis(1),
-        backoff: Duration::from_hours(1),
-        max_backoff: Duration::from_hours(1),
-    }
-}
-
-/// A token file named `name`, holding `contents`, in the test's own
-/// temporary directory.
-fn token_file(name: &str, contents: &str) -> PathBuf {
-    let root = std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let path = root.join(format!("aws-auth-{}-{name}", std::process::id()));
-    std::fs::write(&path, contents).unwrap();
-    path
 }
 
 #[test]
@@ -138,43 +104,27 @@ fn the_environment_names_the_endpoint() {
     );
 }
 
+/// The URL is checked as `check_credential_url` checks one, which may be
+/// one of the EKS and ECS endpoints over plain HTTP.
 #[test]
 fn a_full_uri_in_the_clear_must_be_local() {
+    let source = |url: &str| {
+        let vars = [("AWS_CONTAINER_CREDENTIALS_FULL_URI", url)];
+        Source::from_env(&env(&vars))
+    };
     for allowed in [
-        "https://credentials.example.com/v1",
-        "http://169.254.170.2/v2/credentials",
         "http://169.254.170.23/v1/credentials",
         "http://[fd00:ec2::23]/v1/credentials",
-        "http://127.0.0.1:8080/creds",
-        "http://localhost/creds",
-        "http://[::1]:9/creds",
     ] {
-        assert_eq!(check_full_uri(allowed), Ok(()), "{allowed}");
+        assert!(source(allowed).unwrap().is_some(), "{allowed}");
     }
-    for (refused, why) in [
-        ("http://example.com/creds", "must be https"),
-        ("http://169.254.169.254/creds", "must be https"),
-        ("ftp://127.0.0.1/creds", "must be https"),
-        ("https://user:pw@example.com/", "user name or password"),
-        ("/v1/credentials", "is not an absolute URL"),
-        ("not a url", "is not an absolute URL"),
-    ] {
-        let error = check_full_uri(refused).unwrap_err();
-        assert!(error.contains(why), "{refused}: {error}");
-    }
-    // A password is not repeated.
-    let error = check_full_uri("https://user:hunter2@example.com/").unwrap_err();
-    assert!(!error.contains("hunter2"), "{error}");
-    let vars = [(
-        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-        "http://example.com/".to_owned(),
-    )];
-    let Err(Error::Config(message)) = Source::from_env(&env(&vars)) else {
+    let Err(Error::Config(message)) = source("http://169.254.169.254/creds") else {
         panic!("expected a config error");
     };
-    assert!(
-        message.starts_with("AWS_CONTAINER_CREDENTIALS_FULL_URI"),
-        "{message}"
+    assert_eq!(
+        message,
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI \"http://169.254.169.254/creds\" must be https, or \
+         http on a loopback address or the EKS or ECS credentials endpoint"
     );
 }
 
@@ -182,7 +132,13 @@ fn a_full_uri_in_the_clear_must_be_local() {
 fn an_answer_is_keys_until_their_expiration() {
     let now = SystemTime::now();
     let instant = Instant::now();
-    let in_an_hour = crate::s3::format_rfc3339_nano(unix_ms() + 3_600_000);
+    // An hour from `now`, not from a later reading of the clock, which may
+    // be a millisecond on and make the lifetime longer than an hour.
+    let now_ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let in_an_hour = crate::s3::format_rfc3339_nano(i64::try_from(now_ms).unwrap() + 3_600_000);
     let body = format!(
         r#"{{"AccessKeyId": "ASIA", "SecretAccessKey": "s", "Token": "t",
              "Expiration": "{in_an_hour}", "RoleArn": "arn:aws:iam::1:role/r"}}"#
@@ -272,33 +228,20 @@ fn error_answers_name_their_code_and_message() {
         error_text(b"Service account token cannot be empty\nmore\n", None),
         "Service account token cannot be empty"
     );
-    // Never the request's token, should the endpoint echo it.
+    // Scrubbed (`refresh::scrubbed`) of the request's token, should the
+    // endpoint echo it.
     assert_eq!(
         error_text(b"invalid token: pod-token-123", Some("pod-token-123")),
         "invalid token: <redacted>"
     );
-    assert_eq!(
-        error_text(
-            br#"{"message": "bad pod-token-123"}"#,
-            Some("pod-token-123")
-        ),
-        "bad <redacted>"
-    );
-    // No control characters, which could forge or garble a log line.
-    assert_eq!(
-        error_text(br#"{"message": "bad\u001b[2K\rok\ttoken"}"#, None),
-        "bad[2Koktoken"
-    );
     assert_eq!(error_text(b"", None), "");
-    let long = format!(r#"{{"message": "{}"}}"#, "x".repeat(500));
-    assert_eq!(error_text(long.as_bytes(), None).len(), MAX_ERROR_TEXT);
 }
 
 #[test]
 fn keys_come_from_the_endpoint_with_the_token_file() {
     runtime().block_on(async {
         let endpoint = Server::serving(|_, n| reply(200, &keys_answer(n))).await;
-        let path = token_file("rotated", "pod-identity-token-1\n");
+        let path = token_file("aws-rotated", "pod-identity-token-1\n");
         let vars = [
             (
                 "AWS_CONTAINER_CREDENTIALS_FULL_URI",
@@ -385,7 +328,7 @@ fn a_missing_token_file_fails_the_request() {
         assert!(message.contains("/nonexistent/token: "), "{message}");
         assert_eq!(endpoint.requests(), 0);
         // A token with a line break in it is never sent.
-        let path = token_file("line-break", "one\ntwo");
+        let path = token_file("aws-line-break", "one\ntwo");
         let source = Source {
             url: format!("http://{}/", endpoint.host),
             authorization: Authorization::File(path),

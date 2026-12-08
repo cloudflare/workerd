@@ -50,7 +50,10 @@ Cluster (experimental):
   s3:// buckets read AWS_ENDPOINT_URL, AWS_REGION, AWS_ACCESS_KEY_ID,
   AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and AWS_CREDENTIALS_FILE,
   else the credentials endpoint of EKS Pod Identity or ECS;
-  gs:// buckets read GOOGLE_APPLICATION_CREDENTIALS.
+  gs:// buckets read GOOGLE_APPLICATION_CREDENTIALS;
+  az:// buckets read AZURE_STORAGE_ACCOUNT, AZURE_STORAGE_KEY and
+  AZURE_STORAGE_SERVICE_ENDPOINT, else AKS Workload Identity's
+  AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_FEDERATED_TOKEN_FILE.
   WORKERD_CLUSTER_KEY, or the file that WORKERD_CLUSTER_KEY_FILE names,
   overrides the config's cluster key, WORKERD_CLUSTER_BUCKET its bucket.
   On SIGTERM, after any shutdown delay, an instance hands its objects to
@@ -152,7 +155,8 @@ Wrangler configs:
   - kv_namespaces and d1_databases each run in one Durable Object. In a
     cluster, a KV read can be up to its cacheTtl (60 s) stale.
   - r2_buckets store each object in the store; give a cluster's bucket a
-    lifecycle rule that aborts incomplete multipart uploads.
+    lifecycle rule that aborts incomplete multipart uploads (on Azure,
+    one that deletes old upload records under <prefix>/uploads/).
   - caches store entries on disk; without --experimental they throw.
   - secrets_store_secrets read WORKERD_SECRET_<NAME> at startup (upper-
     cased, non-alphanumerics as _, e.g. api-key -> WORKERD_SECRET_API_KEY)
@@ -398,7 +402,7 @@ each instance's disk service `do-storage`, keyed by deployment name and
 class, so deploying under another name starts with empty objects.
 
 Options:
-      --bucket <url>                 s3:// or gs://bucket[/prefix]
+      --bucket <url>                 s3://, gs:// or az://bucket[/prefix]
       --name <name>                  Deployment name; default: the config's
       --endpoint <url>               s3:// endpoint; default AWS_ENDPOINT_URL
       --region <region>              s3:// region; AWS_REGION, or us-east-1

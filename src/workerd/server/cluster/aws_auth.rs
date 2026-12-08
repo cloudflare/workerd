@@ -37,11 +37,10 @@ use crate::Error;
 use crate::Result;
 use crate::client::iso_ms;
 use crate::http::Http;
-use crate::http::Payload;
-use crate::http::is_loopback;
+use crate::http::check_credential_url;
 use crate::refresh;
 use crate::refresh::Failure;
-use crate::refresh::MAX_ERROR_TEXT;
+use crate::refresh::scrubbed;
 
 /// Temporary AWS keys, and where they come from.
 pub type Credentials = refresh::Credentials<Source>;
@@ -116,7 +115,14 @@ impl Source {
                 )));
             }
             (None, Some(url)) => {
-                check_full_uri(&url).map_err(Error::Config)?;
+                let named = " or the EKS or ECS credentials endpoint";
+                check_credential_url(
+                    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                    &url,
+                    &LINK_LOCAL_HOSTS,
+                    named,
+                )
+                .map_err(Error::Config)?;
                 url
             }
             (None, None) => return Ok(None),
@@ -171,60 +177,9 @@ impl refresh::Source for Source {
             Some(value) => vec!["authorization".to_owned(), value.clone()],
             None => Vec::new(),
         };
-        let body = Payload::Bytes(Vec::new().into());
-        let response = http
-            .send(
-                "GET".into(),
-                self.url.clone(),
-                headers,
-                body,
-                None,
-                (timeout, timeout),
-            )
-            .await
-            .map_err(|error| error.message)?;
-        if response.status != 200 {
-            let detail = error_text(&response.body, authorization.as_deref());
-            return Err(format!("{} {detail}", response.status)
-                .trim_end()
-                .to_owned()
-                .into());
-        }
-        Ok(parse_keys(
-            &response.body,
-            SystemTime::now(),
-            Instant::now(),
-        )?)
-    }
-}
-
-/// Refuses a full URL that the authorization token would reach in the clear,
-/// unless on a loopback address or one of `LINK_LOCAL_HOSTS`, or that is not
-/// an absolute `http` or `https` URL, or that holds a user name or password.
-fn check_full_uri(text: &str) -> std::result::Result<(), String> {
-    // A URL with a password in it is not repeated.
-    let shown = if text.contains('@') {
-        "(a URL with a user name or password)".to_owned()
-    } else {
-        format!("{text:?}")
-    };
-    let refuse = |why: &str| Err(format!("AWS_CONTAINER_CREDENTIALS_FULL_URI {shown} {why}"));
-    let Ok(uri) = text.parse::<http::Uri>() else {
-        return refuse("is not an absolute URL");
-    };
-    let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
-        return refuse("is not an absolute URL");
-    };
-    if authority.as_str().contains('@') {
-        return refuse("must not hold a user name or password");
-    }
-    let host = authority.host();
-    match scheme {
-        "https" => Ok(()),
-        "http" if is_loopback(host) || LINK_LOCAL_HOSTS.contains(&host) => Ok(()),
-        _ => refuse(
-            "must be https, or http on a loopback address or the EKS or ECS credentials endpoint",
-        ),
+        let detail = |body: &[u8]| error_text(body, authorization.as_deref());
+        let body = refresh::fetch_answer(http, &self.url, headers, None, timeout, detail).await?;
+        Ok(parse_keys(&body, SystemTime::now(), Instant::now())?)
     }
 }
 
@@ -261,11 +216,10 @@ fn parse_keys(
     Ok(Token::new(keys, instant, lifetime))
 }
 
-/// What an error answer says, at most `MAX_ERROR_TEXT` characters of it: a
-/// JSON answer's `code` and `message`, whatever their case, as ECS answers;
-/// else the first line of the body, as EKS Pod Identity's agent answers in
-/// plain text. Not the request's `authorization` token, should the endpoint
-/// echo it.
+/// What an error answer says (`refresh::scrubbed`): a JSON answer's `code`
+/// and `message`, whatever their case, as ECS answers; else the first line
+/// of the body, as EKS Pod Identity's agent answers in plain text. Not the
+/// request's `authorization` token, should the endpoint echo it.
 fn error_text(body: &[u8], authorization: Option<&str>) -> String {
     let text = if let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(body) {
         let field = |name: &str| {
@@ -280,14 +234,7 @@ fn error_text(body: &[u8], authorization: Option<&str>) -> String {
         let body = String::from_utf8_lossy(body);
         body.lines().next().unwrap_or("").trim().to_owned()
     };
-    let text = match authorization.filter(|token| !token.is_empty()) {
-        Some(token) => text.replace(token, "<redacted>"),
-        None => text,
-    };
-    text.chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_ERROR_TEXT)
-        .collect()
+    scrubbed(&text, authorization)
 }
 
 #[cfg(test)]

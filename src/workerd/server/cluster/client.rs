@@ -3,13 +3,14 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! A bucket's HTTP client, the calls the cluster makes (`Store`), in the
-//! dialect of the bucket's API (`Dialect`): S3's (`s3.rs`) or Cloud
-//! Storage's XML API (`gcs.rs`). Requests use path-style URLs,
-//! `/<bucket>/<key>`. The dialect authorizes each request and names the
-//! headers of versions, preconditions and metadata; the client sends the
-//! requests, retries those the bucket refused under load, bounds how long
-//! each takes, reads `ListObjectsV2` listings and measures this node's
-//! clock against the bucket's.
+//! dialect of the bucket's API (`Dialect`): S3's (`s3.rs`), Cloud Storage's
+//! XML API (`gcs.rs`) or Azure Blob Storage's (`azure.rs`). Requests use
+//! path-style URLs, `/<bucket>/<key>` after the endpoint's own path, if
+//! any. The dialect authorizes each request, names the headers of versions,
+//! preconditions and metadata, reads listings and makes multipart uploads,
+//! S3's unless it has its own; the client sends the requests, retries those
+//! the bucket refused under load, bounds how long each takes and measures
+//! this node's clock against the bucket's.
 
 use std::cell::Cell;
 use std::fmt::Write;
@@ -41,7 +42,7 @@ use crate::http::HttpResponse;
 use crate::http::Payload;
 
 /// What a bucket API's dialect decides about a request.
-pub trait Dialect {
+pub trait Dialect: Sized {
     /// The prefix of the headers that carry an object's user metadata.
     const METADATA: &'static str;
 
@@ -52,13 +53,51 @@ pub trait Dialect {
     /// carries.
     const READ: &'static [(&'static str, &'static str)] = &[];
 
+    /// Headers every write of an object (`Store::put`, `Store::write`)
+    /// carries.
+    const WRITE: &'static [(&'static str, &'static str)] = &[];
+
+    /// What a write puts before the name of each content header it stores
+    /// with the object (`Headers`), such as `content-type`.
+    const CONTENT: &'static str = "";
+
+    /// Whether the store serves a suffix range, `bytes=-<n>`. A read of one
+    /// from a store that does not is a HEAD for the object's size, then a
+    /// read of the range that is its end.
+    const SUFFIX_RANGES: bool = true;
+
+    /// The header that carries the user metadata `name`; why not, for a
+    /// name the store cannot hold.
+    fn metadata_header(name: &str) -> std::result::Result<String, String> {
+        Ok(format!("{}{name}", Self::METADATA))
+    }
+
+    /// The user metadata name a response's header `header`, in lower case,
+    /// carries, if it carries one.
+    fn metadata_name(header: &str) -> Option<String> {
+        header.strip_prefix(Self::METADATA).map(str::to_owned)
+    }
+
     /// The version of the object a successful read or write answers, empty
     /// when the answer has none.
     fn version(response: &HttpResponse) -> &str;
 
+    /// The `Object::etag` a successful read or write answers: by default,
+    /// its `ETag`, unquoted.
+    fn etag(response: &HttpResponse) -> String {
+        unquote(&response.etag)
+    }
+
     /// The header that makes a write conditional on `guard`; an error for a
     /// version this store cannot have answered.
     fn precondition(guard: &Guard) -> std::result::Result<(String, String), String>;
+
+    /// Whether `response` to a write conditional on `guard` says the guard
+    /// failed: by default, a 412, or a 409, which R2 answers to a
+    /// concurrent conditional write to the same key.
+    fn guard_failed(_guard: &Guard, response: &HttpResponse) -> bool {
+        matches!(response.status, 409 | 412)
+    }
 
     /// Adds the headers that authorize `request`; answers the credential
     /// they carry, if `refused` is to hear of it.
@@ -75,6 +114,83 @@ pub trait Dialect {
     fn refused(&self, _credential: &str) -> bool {
         false
     }
+
+    /// The query of a request for one page of `listing`: by default,
+    /// `ListObjectsV2`'s.
+    fn list_query(listing: &Listing<'_>) -> Vec<(&'static str, String)> {
+        let mut query = vec![
+            ("list-type", "2".to_owned()),
+            ("prefix", listing.prefix.to_owned()),
+        ];
+        query.extend(listing.max.map(|max| ("max-keys", max.to_string())));
+        query.extend(
+            listing
+                .start_after
+                .map(|key| ("start-after", key.to_owned())),
+        );
+        query.extend(listing.delimiter.map(|d| ("delimiter", d.to_owned())));
+        query.extend(listing.token.map(|t| ("continuation-token", t.to_owned())));
+        query
+    }
+
+    /// One page of `listing`, from the body of its answer.
+    fn list_page(listing: &Listing<'_>, body: &[u8]) -> Result<Page> {
+        listing_page(listing.prefix, body)
+    }
+
+    /// The multipart calls (`Store::begin` to `Store::parts`): S3's
+    /// (`S3Multipart`), which Cloud Storage's XML API makes too, or Azure's.
+    type Multipart: Multipart<Self>;
+}
+
+/// A dialect's multipart calls, as `Store::begin` to `Store::parts` make
+/// them of `client`.
+pub trait Multipart<D: Dialect> {
+    fn begin(
+        client: &Client<D>,
+        key: &str,
+        headers: &Headers,
+        metadata: &[(String, String)],
+    ) -> impl Future<Output = Result<String>>;
+    fn part(
+        client: &Client<D>,
+        key: &str,
+        upload: &str,
+        n: u32,
+        body: Bytes,
+    ) -> impl Future<Output = Result<String>>;
+    fn complete(
+        client: &Client<D>,
+        key: &str,
+        upload: &str,
+        parts: &[(u32, String)],
+    ) -> impl Future<Output = Result<Written>>;
+    fn abort(client: &Client<D>, key: &str, upload: &str) -> impl Future<Output = Result<()>>;
+    fn parts(
+        client: &Client<D>,
+        key: &str,
+        upload: &str,
+    ) -> impl Future<Output = Result<Vec<(u32, String, u64)>>>;
+}
+
+/// What one page of a listing asks for (`Store::page`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Listing<'a> {
+    /// The keys under this.
+    pub prefix: &'a str,
+    /// Only the keys after this one.
+    pub start_after: Option<&'a str>,
+    /// The keys with this after `prefix` rolled up into a common prefix up
+    /// to it.
+    pub delimiter: Option<&'a str>,
+    /// At most this many keys and common prefixes, else the store's most.
+    pub max: Option<usize>,
+    /// Where the page starts: a page's `token`.
+    pub token: Option<&'a str>,
+    /// Whether each entry's etag must be the one a HEAD answers: a store
+    /// may then read more of each, as Azure reads a multipart object's
+    /// from its metadata. Only R2's listing (`Store::page`) reads etags.
+    pub etags: bool,
 }
 
 /// A request, as its dialect authorizes it.
@@ -82,11 +198,13 @@ pub struct Request<'a> {
     pub method: &'a str,
     /// The endpoint's `host[:port]`.
     pub host: &'a str,
-    /// `/<bucket>/<key>`, URI-encoded.
+    /// `/<bucket>/<key>` after the endpoint's path, URI-encoded.
     pub path: &'a str,
     /// The query's `name=value` pairs, URI-encoded, sorted and joined with
     /// `&`.
     pub query: &'a str,
+    /// The size of the body.
+    pub length: u64,
     /// The headers so far, to which the dialect adds its own.
     pub headers: Vec<(String, String)>,
 }
@@ -96,7 +214,10 @@ pub struct Client<D> {
     dialect: D,
     http: Http,
     /// `<scheme>://<host>[:<port>]`.
-    endpoint: String,
+    origin: String,
+    /// The endpoint's path, without a trailing `/`: empty, or such as
+    /// `/devstoreaccount1` for an Azure Storage emulator's account.
+    base: String,
     bucket: String,
     /// This node's wall clock less the bucket's, at the last response.
     skew_ms: Cell<Option<i64>>,
@@ -105,11 +226,16 @@ pub struct Client<D> {
 }
 
 impl<D> Client<D> {
-    pub fn with_dialect(dialect: D, http: Http, endpoint: &str, bucket: &str) -> Self {
+    /// `endpoint` is `<scheme>://<host>[:<port>][/<path>]`, as
+    /// `http::parse_endpoint` answers it.
+    pub fn with_dialect(dialect: D, http: Http, endpoint: &http::Uri, bucket: &str) -> Self {
+        let scheme = endpoint.scheme_str().unwrap_or("https");
+        let authority = endpoint.authority().map_or("", |a| a.as_str());
         Self {
             dialect,
             http,
-            endpoint: endpoint.trim_end_matches('/').to_owned(),
+            origin: format!("{scheme}://{authority}"),
+            base: endpoint.path().trim_end_matches('/').to_owned(),
             bucket: bucket.to_owned(),
             skew_ms: Cell::new(None),
             backoff: BACKOFF,
@@ -117,14 +243,27 @@ impl<D> Client<D> {
     }
 }
 
-#[cfg(test)]
 impl<D> Client<D> {
     pub const fn dialect(&self) -> &D {
         &self.dialect
     }
 
-    pub fn endpoint(&self) -> &str {
-        &self.endpoint
+    /// The path of a request for `key`, URI-encoded: `/<bucket>/<key>`
+    /// after the endpoint's path.
+    fn path(&self, key: &str) -> String {
+        format!(
+            "{}/{}/{}",
+            self.base,
+            encode(&self.bucket, false),
+            encode(key, false)
+        )
+    }
+}
+
+#[cfg(test)]
+impl<D> Client<D> {
+    pub fn endpoint(&self) -> String {
+        format!("{}{}", self.origin, self.base)
     }
 
     /// With the 429/503 backoff's first pause `pause` rather than
@@ -162,10 +301,8 @@ impl<D: Dialect> Store for Client<D> {
         guard: Option<Guard>,
         metadata: &[(&str, String)],
     ) -> Result<Option<Version>> {
-        let headers = metadata
-            .iter()
-            .map(|(name, value)| (format!("{}{name}", D::METADATA), value.clone()))
-            .collect();
+        let metadata = metadata.iter().map(|(name, value)| (*name, value.as_str()));
+        let headers = metadata_headers::<D>("PUT", key, metadata)?;
         let Some(sent) = self.put_if(key, body, guard.as_ref(), headers).await? else {
             return Ok(None);
         };
@@ -177,7 +314,7 @@ impl<D: Dialect> Store for Client<D> {
         let delete = call_for("DELETE", false, &empty, None);
         let response = self.send(&delete, key, &[], Vec::new()).await?;
         match response.status {
-            200 | 204 | 404 => Ok(()),
+            200 | 202 | 204 | 404 => Ok(()),
             _ => Err(failure("DELETE", key, &response)),
         }
     }
@@ -219,19 +356,13 @@ impl<D: Dialect> Store for Client<D> {
     }
 
     async fn read(&self, key: &str, range: Option<Range>) -> Result<Option<(Object, Body)>> {
-        let mut headers = reading::<D>();
-        headers.extend(range.map(|range| ("range".to_owned(), range.header())));
-        let empty = none();
-        let get = Call {
-            stream: true,
-            ..call_for("GET", false, &empty, None)
+        let response = match range {
+            Some(Range::Suffix(n)) if !D::SUFFIX_RANGES => self.read_suffix(key, n).await?,
+            range => self.read_range(key, range, None).await?,
         };
-        let mut response = self.send(&get, key, &[], headers).await?;
-        match response.status {
-            200 | 206 => {}
-            404 => return Ok(None),
-            _ => return Err(refused("GET", key, &response)),
-        }
+        let Some(mut response) = response else {
+            return Ok(None);
+        };
         let object = object::<D>("GET", key, &response)?;
         let what = format!("GET {key}");
         let body = futures::stream::iter(response.stream.take()).flatten();
@@ -247,28 +378,22 @@ impl<D: Dialect> Store for Client<D> {
         max: usize,
         token: Option<&str>,
     ) -> Result<Page> {
-        let mut query = vec![
-            ("list-type", "2".to_owned()),
-            ("prefix", prefix.to_owned()),
-            ("max-keys", max.to_string()),
-        ];
-        query.extend(start_after.map(|key| ("start-after", key.to_owned())));
-        query.extend(delimiter.map(|delimiter| ("delimiter", delimiter.to_owned())));
-        query.extend(token.map(|token| ("continuation-token", token.to_owned())));
+        let listing = Listing {
+            prefix,
+            start_after,
+            delimiter,
+            max: Some(max),
+            token,
+            etags: true,
+        };
         let empty = none();
         let list = call_for("GET", false, &empty, None);
+        let query = D::list_query(&listing);
         let response = self.send(&list, "", &query, Vec::new()).await?;
         if response.status != 200 {
             return Err(refused("LIST", prefix, &response));
         }
-        let mut page = Page::default();
-        page.token = listing_page(
-            prefix,
-            &response.body,
-            &mut page.entries,
-            &mut page.prefixes,
-        )?;
-        Ok(page)
+        D::list_page(&listing, &response.body)
     }
 
     async fn write(
@@ -279,14 +404,14 @@ impl<D: Dialect> Store for Client<D> {
         headers: &Headers,
         metadata: &[(String, String)],
     ) -> Result<Option<Written>> {
-        let headers = described::<D>(headers, metadata);
+        let headers = described::<D>("PUT", key, headers, metadata)?;
         let Some(sent) = self.put_if(key, body, guard.as_ref(), headers).await? else {
             return Ok(None);
         };
         let version = version::<D>("PUT", key, &sent.response)?;
         Ok(Some(Written {
             version: Some(version),
-            etag: unquote(&sent.response.etag),
+            etag: D::etag(&sent.response),
             modified_ms: None,
         }))
     }
@@ -297,11 +422,41 @@ impl<D: Dialect> Store for Client<D> {
         headers: &Headers,
         metadata: &[(String, String)],
     ) -> Result<String> {
+        D::Multipart::begin(self, key, headers, metadata).await
+    }
+
+    async fn part(&self, key: &str, upload: &str, n: u32, body: Bytes) -> Result<String> {
+        D::Multipart::part(self, key, upload, n, body).await
+    }
+
+    async fn complete(&self, key: &str, upload: &str, parts: &[(u32, String)]) -> Result<Written> {
+        D::Multipart::complete(self, key, upload, parts).await
+    }
+
+    async fn abort(&self, key: &str, upload: &str) -> Result<()> {
+        D::Multipart::abort(self, key, upload).await
+    }
+
+    async fn parts(&self, key: &str, upload: &str) -> Result<Vec<(u32, String, u64)>> {
+        D::Multipart::parts(self, key, upload).await
+    }
+}
+
+/// S3's multipart calls, which Cloud Storage's XML API makes too.
+pub struct S3Multipart;
+
+impl<D: Dialect> Multipart<D> for S3Multipart {
+    async fn begin(
+        client: &Client<D>,
+        key: &str,
+        headers: &Headers,
+        metadata: &[(String, String)],
+    ) -> Result<String> {
         let empty = none();
         let begin = call_for("POST", false, &empty, None);
         let query = [("uploads", String::new())];
-        let headers = described::<D>(headers, metadata);
-        let response = self.send(&begin, key, &query, headers).await?;
+        let headers = described::<D>("BEGIN", key, headers, metadata)?;
+        let response = client.send(&begin, key, &query, headers).await?;
         if response.status != 200 {
             return Err(refused("BEGIN", key, &response));
         }
@@ -311,14 +466,20 @@ impl<D: Dialect> Store for Client<D> {
             .ok_or_else(|| Error::Http(format!("BEGIN {key}: 200 without an UploadId")))
     }
 
-    async fn part(&self, key: &str, upload: &str, n: u32, body: Bytes) -> Result<String> {
+    async fn part(
+        client: &Client<D>,
+        key: &str,
+        upload: &str,
+        n: u32,
+        body: Bytes,
+    ) -> Result<String> {
         let body = Payload::Bytes(body);
         let part = call_for("PUT", false, &body, None);
         let query = [
             ("partNumber", n.to_string()),
             ("uploadId", upload.to_owned()),
         ];
-        let response = self.send(&part, key, &query, Vec::new()).await?;
+        let response = client.send(&part, key, &query, Vec::new()).await?;
         match (response.status, unquote(&response.etag)) {
             (200, etag) if !etag.is_empty() => Ok(etag),
             (200, _) => Err(Error::Http(format!("PART {key}: 200 without an ETag"))),
@@ -326,7 +487,12 @@ impl<D: Dialect> Store for Client<D> {
         }
     }
 
-    async fn complete(&self, key: &str, upload: &str, parts: &[(u32, String)]) -> Result<Written> {
+    async fn complete(
+        client: &Client<D>,
+        key: &str,
+        upload: &str,
+        parts: &[(u32, String)],
+    ) -> Result<Written> {
         let mut xml = "<CompleteMultipartUpload>".to_owned();
         for (n, etag) in parts {
             let etag = etag.trim_matches('"');
@@ -339,7 +505,7 @@ impl<D: Dialect> Store for Client<D> {
         let body = Payload::Bytes(xml.into());
         let complete = call_for("POST", false, &body, None);
         let query = [("uploadId", upload.to_owned())];
-        let sent = self.exchange(&complete, key, &query, Vec::new()).await?;
+        let sent = client.exchange(&complete, key, &query, Vec::new()).await?;
         let mut response = sent.response;
         let xml = String::from_utf8_lossy(&response.body).into_owned();
         // S3 sends its 200 before it assembles the object: a failure to
@@ -365,11 +531,11 @@ impl<D: Dialect> Store for Client<D> {
         })
     }
 
-    async fn abort(&self, key: &str, upload: &str) -> Result<()> {
+    async fn abort(client: &Client<D>, key: &str, upload: &str) -> Result<()> {
         let empty = none();
         let abort = call_for("DELETE", false, &empty, None);
         let query = [("uploadId", upload.to_owned())];
-        let sent = self.exchange(&abort, key, &query, Vec::new()).await?;
+        let sent = client.exchange(&abort, key, &query, Vec::new()).await?;
         match sent.response.status {
             200 | 204 => Ok(()),
             404 if sent.maybe_applied => Ok(()),
@@ -378,7 +544,7 @@ impl<D: Dialect> Store for Client<D> {
     }
 
     /// `ListParts`, page by page.
-    async fn parts(&self, key: &str, upload: &str) -> Result<Vec<(u32, String, u64)>> {
+    async fn parts(client: &Client<D>, key: &str, upload: &str) -> Result<Vec<(u32, String, u64)>> {
         let mut parts = Vec::new();
         let mut marker = None;
         loop {
@@ -386,7 +552,7 @@ impl<D: Dialect> Store for Client<D> {
             query.extend(marker.take().map(|m| ("part-number-marker", m)));
             let empty = none();
             let list = call_for("GET", false, &empty, None);
-            let response = self.send(&list, key, &query, Vec::new()).await?;
+            let response = client.send(&list, key, &query, Vec::new()).await?;
             if response.status != 200 {
                 return Err(refused("PARTS", key, &response));
             }
@@ -426,9 +592,10 @@ impl<D: Dialect> Client<D> {
                 D::precondition(guard).map_err(|e| Error::Http(format!("PUT {key}: {e}")))?;
             headers.push(header);
         }
+        headers.extend(writing::<D>());
         let put = call_for("PUT", guard.is_some(), &body, None);
         let sent = self.exchange(&put, key, &[], headers).await?;
-        Ok(written(key, &sent, guard.is_some())?.then_some(sent))
+        Ok(written::<D>(key, &sent, guard)?.then_some(sent))
     }
 
     /// The keys under `prefix`, and with `delimit` the common prefixes
@@ -437,24 +604,99 @@ impl<D: Dialect> Client<D> {
         let (mut entries, mut prefixes) = (Vec::new(), Vec::new());
         let mut token: Option<String> = None;
         loop {
-            let mut query = vec![("list-type", "2".to_owned()), ("prefix", prefix.to_owned())];
-            if delimit {
-                query.push(("delimiter", "/".to_owned()));
-            }
-            if let Some(token) = token.take() {
-                query.push(("continuation-token", token));
-            }
+            let listing = Listing {
+                prefix,
+                delimiter: delimit.then_some("/"),
+                token: token.as_deref(),
+                ..Listing::default()
+            };
             let empty = none();
             let list = call_for("GET", false, &empty, None);
+            let query = D::list_query(&listing);
             let response = self.send(&list, "", &query, Vec::new()).await?;
             if response.status != 200 {
                 return Err(failure("LIST", prefix, &response));
             }
-            token = listing_page(prefix, &response.body, &mut entries, &mut prefixes)?;
+            let page = D::list_page(&listing, &response.body)?;
+            entries.extend(page.entries);
+            prefixes.extend(page.prefixes);
+            token = page.token;
             if token.is_none() {
                 return Ok((entries, prefixes));
             }
         }
+    }
+
+    /// The last `n` bytes of `key`, from a store without suffix ranges
+    /// (`Dialect::SUFFIX_RANGES`): a HEAD for its size, then a read of the
+    /// range that is its end, of the version the HEAD answered, again if
+    /// the object changed between the two. `None` when the object does not
+    /// exist, and a refusal with 416 when the range holds none of it, as a
+    /// store with suffix ranges answers.
+    async fn read_suffix(&self, key: &str, n: u64) -> Result<Option<HttpResponse>> {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let Some(object) = self.head(key).await? else {
+                return Ok(None);
+            };
+            let Some((offset, length)) = Range::Suffix(n).of(object.size) else {
+                let what = format!("GET {key}");
+                return Err(crate::bucket::refused(what, 416, "InvalidRange"));
+            };
+            let range = Range::From {
+                offset,
+                length: Some(length),
+            };
+            match self
+                .read_range(key, Some(range), Some(object.version))
+                .await
+            {
+                // The object changed since the HEAD that sized its end.
+                Err(Error::Refused { status: 412, .. }) if attempts < END_ATTEMPTS => {}
+                read => return read,
+            }
+        }
+    }
+
+    /// A GET of `range` of `key`, and with `version` only of that version,
+    /// whose body is left to read: `None` when the object does not exist.
+    async fn read_range(
+        &self,
+        key: &str,
+        range: Option<Range>,
+        version: Option<Version>,
+    ) -> Result<Option<HttpResponse>> {
+        let mut headers = reading::<D>();
+        headers.extend(range.map(|range| ("range".to_owned(), range.header())));
+        headers.extend(version.map(|Version(v)| ("if-match".to_owned(), v)));
+        let empty = none();
+        let get = Call {
+            stream: true,
+            ..call_for("GET", false, &empty, None)
+        };
+        let response = self.send(&get, key, &[], headers).await?;
+        match response.status {
+            200 | 206 => Ok(Some(response)),
+            404 => Ok(None),
+            _ => Err(refused("GET", key, &response)),
+        }
+    }
+
+    /// Authorizes and sends one request of a dialect's own (`exchange`):
+    /// `method` on `key`, empty for the bucket, with `query`, `headers`
+    /// and `body`.
+    pub async fn request(
+        &self,
+        method: &str,
+        key: &str,
+        query: &[(&str, String)],
+        headers: Vec<(String, String)>,
+        body: Bytes,
+    ) -> Result<Sent> {
+        let body = Payload::Bytes(body);
+        let call = call_for(method, false, &body, None);
+        self.exchange(&call, key, query, headers).await
     }
 
     /// Authorize and send one request (`exchange`), answering its response.
@@ -503,7 +745,7 @@ impl<D: Dialect> Client<D> {
             Some((_, prefix)) if key.is_empty() => format!("LIST {prefix}"),
             _ => format!("{method} {key}"),
         };
-        let path = format!("/{}/{}", encode(&self.bucket, false), encode(key, false));
+        let path = self.path(key);
         let mut query: Vec<String> = query
             .iter()
             .map(|(name, value)| format!("{}={}", encode(name, true), encode(value, true)))
@@ -511,14 +753,15 @@ impl<D: Dialect> Client<D> {
         query.sort();
         let query = query.join("&");
         let host = self
-            .endpoint
+            .origin
             .split_once("://")
-            .map_or(self.endpoint.as_str(), |(_, host)| host);
+            .map_or(self.origin.as_str(), |(_, host)| host);
         let url = if query.is_empty() {
-            format!("{}{path}", self.endpoint)
+            format!("{}{path}", self.origin)
         } else {
-            format!("{}{path}?{query}", self.endpoint)
+            format!("{}{path}?{query}", self.origin)
         };
+        let length = payload_size(call.body);
         let mut pause = self.backoff;
         let mut reauthorized = false;
         let mut maybe_applied = false;
@@ -528,6 +771,7 @@ impl<D: Dialect> Client<D> {
                 host,
                 path: &path,
                 query: &query,
+                length,
                 headers: headers.clone(),
             };
             let credential = self.dialect.authorize(&mut request).await?;
@@ -583,11 +827,7 @@ impl<D: Dialect> Client<D> {
         // A hung request would stall whatever waits on it: a tiering pass
         // waits for every object, so one could stop a node's tiering. A
         // large body gets a second per MiB on top, at least.
-        let size = match &body {
-            Payload::Bytes(bytes) => bytes.len() as u64,
-            Payload::File(path) => std::fs::metadata(path).map_or(0, |m| m.len()),
-        };
-        let head = REQUEST_TIMEOUT + Duration::from_secs(size >> 20);
+        let head = REQUEST_TIMEOUT + Duration::from_secs(payload_size(&body) >> 20);
         let sent = SystemTime::now();
         let (url, bounds) = (url.to_owned(), (head, REQUEST_TIMEOUT));
         let response = if call.stream {
@@ -609,8 +849,8 @@ impl<D: Dialect> Client<D> {
 }
 
 /// A request's response, after the attempts `Client::exchange` made of it.
-struct Sent {
-    response: HttpResponse,
+pub struct Sent {
+    pub response: HttpResponse,
     /// Whether an attempt before the one answered may have been applied, so
     /// that the bucket may have answered this one against it. One answered
     /// 429 or 503 may have been: a 503 may come from anywhere on the way,
@@ -625,11 +865,19 @@ struct Sent {
     /// (`http::Attempt::sent_twice`), before that one's guard was checked
     /// or after: its own answer is dropped when the other's comes first, a
     /// 401 among them.
-    maybe_applied: bool,
+    pub maybe_applied: bool,
 }
 
 fn none() -> Payload {
     Payload::Bytes(bytes::Bytes::new())
+}
+
+/// The size of `body`; of a file, as it is now.
+fn payload_size(body: &Payload) -> u64 {
+    match body {
+        Payload::Bytes(bytes) => bytes.len() as u64,
+        Payload::File(path) => std::fs::metadata(path).map_or(0, |m| m.len()),
+    }
 }
 
 /// A `method` request with `body`, a write with a precondition if `guarded`,
@@ -672,6 +920,10 @@ const fn settles(guarded: bool, response: &HttpResponse) -> bool {
 const BACKOFF: Duration = Duration::from_millis(250);
 const MAX_BACKOFF: u32 = 8;
 
+/// The most reads of an object's end (`Client::read_suffix`) one read
+/// makes, each after the object changed since the HEAD before it.
+const END_ATTEMPTS: u32 = 3;
+
 /// How long one bucket request may take. R2 answers in 0.1-1 s from the
 /// lab, with spikes of a few seconds.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -682,14 +934,18 @@ fn failure(call: &str, key: &str, response: &HttpResponse) -> Error {
 }
 
 /// `failure`, as `Error::Refused`.
-fn refused(call: &str, key: &str, response: &HttpResponse) -> Error {
+pub fn refused(call: &str, key: &str, response: &HttpResponse) -> Error {
     crate::bucket::refused(format!("{call} {key}"), response.status, &code(response))
 }
 
-/// The error answer's `Code`, at most `MAX_CODE` of it.
+/// The error answer's `Code`, at most `MAX_CODE` of it. Azure answers it
+/// in the header `x-ms-error-code` too, the only place an answer to a HEAD
+/// has it.
 pub fn code(response: &HttpResponse) -> String {
     let body = String::from_utf8_lossy(&response.body);
-    let code = elements(&body, "Code").next().unwrap_or("");
+    let header = response.headers.get("x-ms-error-code");
+    let header = header.and_then(|value| value.to_str().ok());
+    let code = elements(&body, "Code").next().or(header).unwrap_or("");
     code.chars().take(MAX_CODE).collect()
 }
 
@@ -697,21 +953,22 @@ pub fn code(response: &HttpResponse) -> String {
 const MAX_CODE: usize = 100;
 
 /// Whether a PUT's answer says it wrote the object, `false` when its guard
-/// failed and it wrote nothing. A guard that failed after an earlier attempt,
-/// or a copy sent beside it, may have been applied may have failed against
-/// that one's write: `Error::OutcomeUnknown`. A 409 or 412 to a write without
-/// a guard is an error: `Store::put` answers `Ok(None)` only for a failed
-/// guard.
-fn written(key: &str, sent: &Sent, guarded: bool) -> Result<bool> {
+/// failed (`Dialect::guard_failed`) and it wrote nothing. A guard that
+/// failed after an earlier attempt, or a copy sent beside it, may have been
+/// applied may have failed against that one's write: `Error::OutcomeUnknown`.
+/// Any other answer, and a 409 or 412 to a write without a guard, is an
+/// error: `Store::put` answers `Ok(None)` only for a failed guard.
+fn written<D: Dialect>(key: &str, sent: &Sent, guard: Option<&Guard>) -> Result<bool> {
     let response = &sent.response;
-    match response.status {
-        200 => Ok(true),
-        // 412: the guard failed. 409: a concurrent conditional write to the
-        // same key won the race, which is the same answer.
-        status @ (409 | 412) if guarded && sent.maybe_applied => Err(Error::OutcomeUnknown(
-            format!("PUT {key}: {status} to a retry"),
-        )),
-        409 | 412 if guarded => Ok(false),
+    if matches!(response.status, 200 | 201) {
+        // Azure answers a write with 201.
+        return Ok(true);
+    }
+    match guard {
+        Some(guard) if D::guard_failed(guard, response) && sent.maybe_applied => Err(
+            Error::OutcomeUnknown(format!("PUT {key}: {} to a retry", response.status)),
+        ),
+        Some(guard) if D::guard_failed(guard, response) => Ok(false),
         _ => Err(refused("PUT", key, response)),
     }
 }
@@ -723,7 +980,7 @@ fn written(key: &str, sent: &Sent, guarded: bool) -> Result<bool> {
 /// fence nothing, and refusing every such answer has a node refuse it when
 /// it joins (`check_conditional_writes` fails), not partway through, at its
 /// first conditional write.
-fn version<D: Dialect>(call: &str, key: &str, response: &HttpResponse) -> Result<Version> {
+pub fn version<D: Dialect>(call: &str, key: &str, response: &HttpResponse) -> Result<Version> {
     match D::version(response) {
         "" => Err(Error::Http(format!(
             "{call} {key}: {} without a version ({})",
@@ -732,6 +989,14 @@ fn version<D: Dialect>(call: &str, key: &str, response: &HttpResponse) -> Result
         ))),
         version => Ok(Version(version.to_owned())),
     }
+}
+
+/// The error of a listing of `prefix` that names `key` without a valid
+/// `size` or `modified`, the names of its elements.
+pub fn malformed_entry(prefix: &str, key: &str, size: &str, modified: &str) -> Error {
+    Error::Http(format!(
+        "LIST {prefix}: {key:?} without a valid {size} and {modified}"
+    ))
 }
 
 /// `SigV4` URI encoding: everything but unreserved characters, and `/` too
@@ -747,43 +1012,50 @@ pub fn encode(value: &str, slash: bool) -> String {
     })
 }
 
-/// Adds a `ListObjectsV2` answer's keys to `entries` and its common prefixes to
-/// `prefixes`; answers the continuation token when the listing of `prefix`
-/// goes on. A truncated answer without a token is an error: a listing that
-/// stopped there would look complete.
-fn listing_page(
-    prefix: &str,
-    body: &[u8],
-    entries: &mut Vec<Entry>,
-    prefixes: &mut Vec<String>,
-) -> Result<Option<String>> {
+/// A `ListObjectsV2` answer's page of the listing of `prefix`: its keys,
+/// its common prefixes, and the continuation token when the listing goes
+/// on. A truncated answer without a token is an error: a listing that
+/// stopped there would look complete. So is an object without a size or
+/// a time, which would read as empty or as written in 1970.
+fn listing_page(prefix: &str, body: &[u8]) -> Result<Page> {
     let xml = String::from_utf8_lossy(body);
+    let mut page = Page::default();
     for contents in elements(&xml, "Contents") {
         let text = |name| elements(contents, name).next().map(unescape);
-        entries.extend(text("Key").map(|key| {
-            Entry {
-                key,
-                size: text("Size").and_then(|size| size.parse().ok()).unwrap_or(0),
-                etag: unquote(&text("ETag").unwrap_or_default()),
-                // Cloud Storage lists each object's generation; on S3 the
-                // `ETag` is the version.
-                version: Version(
-                    text("Generation")
-                        .or_else(|| text("ETag"))
-                        .unwrap_or_default(),
-                ),
-                modified_ms: text("LastModified").and_then(|t| iso_ms(&t)).unwrap_or(0),
-            }
-        }));
+        let Some(key) = text("Key") else {
+            continue;
+        };
+        let size = text("Size").and_then(|size| size.parse().ok());
+        let modified_ms = text("LastModified").and_then(|t| iso_ms(&t));
+        let (Some(size), Some(modified_ms)) = (size, modified_ms) else {
+            return Err(malformed_entry(prefix, &key, "Size", "LastModified"));
+        };
+        page.entries.push(Entry {
+            key,
+            size,
+            etag: unquote(&text("ETag").unwrap_or_default()),
+            // Cloud Storage lists each object's generation; on S3 the
+            // `ETag` is the version.
+            version: Version(
+                text("Generation")
+                    .or_else(|| text("ETag"))
+                    .unwrap_or_default(),
+            ),
+            modified_ms,
+        });
     }
     for common in elements(&xml, "CommonPrefixes") {
-        prefixes.extend(elements(common, "Prefix").next().map(unescape));
+        page.prefixes
+            .extend(elements(common, "Prefix").next().map(unescape));
     }
     if elements(&xml, "IsTruncated").next() != Some("true") {
-        return Ok(None);
+        return Ok(page);
     }
     match elements(&xml, "NextContinuationToken").next() {
-        Some(next) if !next.is_empty() => Ok(Some(unescape(next))),
+        Some(next) if !next.is_empty() => {
+            page.token = Some(unescape(next));
+            Ok(page)
+        }
         _ => Err(Error::Http(format!(
             "LIST {prefix}: truncated without a continuation token"
         ))),
@@ -808,19 +1080,78 @@ fn skew_ms(sent: SystemTime, received: SystemTime, date: &str) -> Option<i64> {
     })
 }
 
-/// The text of each `<name>…</name>` element, in order. S3's listing XML has
-/// no attributes on the elements read here and no nesting of equal names.
-fn elements<'a>(xml: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
-    let open = format!("<{name}>");
-    let close = format!("</{name}>");
+/// The text of each `<name …>…</name>` element, in order, at any depth;
+/// an empty one, `<name/>`, has none. This reads flat documents, such as
+/// those of S3 and Cloud Storage; `children` reads those that nest user
+/// data, such as Azure's listings. The XML read here has no `>` in an
+/// attribute and no `<` in text, which escapes it.
+pub fn elements<'a>(xml: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
+    let open = format!("<{name}");
     let mut rest = xml;
     std::iter::from_fn(move || {
-        let start = rest.find(&open)? + open.len();
-        let end = start + rest[start..].find(&close)?;
-        let text = &rest[start..end];
-        rest = &rest[end + close.len()..];
-        Some(text)
+        loop {
+            let (attributes, after) = rest.split_once(open.as_str())?.1.split_once('>')?;
+            rest = after;
+            // Another element whose name starts with `name`.
+            if !(attributes.is_empty() || attributes.starts_with([' ', '/'])) {
+                continue;
+            }
+            if attributes.ends_with('/') {
+                return Some("");
+            }
+            let (text, after) = content(rest)?;
+            rest = after;
+            return Some(text);
+        }
     })
+}
+
+/// The name, the attributes and the text of each element of `xml` that no
+/// other holds, in order. Elements a store copies from user data, such as
+/// Azure's metadata, nest in theirs, so are not mistaken for its own.
+pub fn children(xml: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    let mut rest = xml;
+    std::iter::from_fn(move || {
+        loop {
+            let (tag, after) = rest.split_once('<')?.1.split_once('>')?;
+            rest = after;
+            // A declaration, or the end of the element `xml` is the text of.
+            if tag.starts_with(['?', '!', '/']) {
+                continue;
+            }
+            let (tag, empty) = tag
+                .strip_suffix('/')
+                .map_or((tag, false), |tag| (tag, true));
+            let (name, attributes) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+            if empty {
+                return Some((name, attributes, ""));
+            }
+            let (text, after) = content(rest)?;
+            rest = after;
+            return Some((name, attributes, text));
+        }
+    })
+}
+
+/// The text of the element whose start tag `rest` follows, and what comes
+/// after its end tag: tags are matched by their nesting, not their names.
+fn content(rest: &str) -> Option<(&str, &str)> {
+    let mut depth = 0_usize;
+    let mut at = 0;
+    loop {
+        let start = at + rest.get(at..)?.find('<')?;
+        let end = start + rest.get(start..)?.find('>')? + 1;
+        let tag = rest.get(start..end)?;
+        if tag.starts_with("</") {
+            if depth == 0 {
+                return Some((rest.get(..start)?, rest.get(end..)?));
+            }
+            depth -= 1;
+        } else if !tag.ends_with("/>") && !tag.starts_with("<?") && !tag.starts_with("<!") {
+            depth += 1;
+        }
+        at = end;
+    }
 }
 
 /// The object a HEAD or a GET answered. Its size is the whole object's: of a
@@ -843,9 +1174,8 @@ fn object<D: Dialect>(call: &str, key: &str, response: &HttpResponse) -> Result<
     let size = size
         .ok_or_else(|| Error::Http(format!("{call} {key}: {} without a size", response.status)))?;
     let metadata = response.headers.iter().filter_map(|(name, value)| {
-        let name = name.as_str().strip_prefix(D::METADATA)?;
         Some((
-            name.to_owned(),
+            D::metadata_name(name.as_str())?,
             String::from_utf8_lossy(value.as_bytes()).into_owned(),
         ))
     });
@@ -853,7 +1183,7 @@ fn object<D: Dialect>(call: &str, key: &str, response: &HttpResponse) -> Result<
     Ok(Object {
         size,
         version: version::<D>(call, key, response)?,
-        etag: unquote(&response.etag),
+        etag: D::etag(response),
         modified_ms: modified.and_then(|ms| u64::try_from(ms).ok()).unwrap_or(0),
         headers: Headers::from_fn(header),
         metadata: metadata.collect(),
@@ -870,17 +1200,55 @@ fn content_range(range: &str) -> Option<(u64, u64, u64)> {
     Some((first, len, size.parse().ok()?))
 }
 
-/// The headers of a write's content headers and user metadata.
-fn described<D: Dialect>(
+/// The headers every write of an object carries (`Dialect::WRITE`).
+pub fn writing<D: Dialect>() -> impl Iterator<Item = (String, String)> {
+    D::WRITE
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+}
+
+/// The headers of `call`'s write of `key`'s content headers and user
+/// metadata.
+pub fn described<D: Dialect>(
+    call: &str,
+    key: &str,
     headers: &Headers,
     metadata: &[(String, String)],
-) -> Vec<(String, String)> {
+) -> Result<Vec<(String, String)>> {
     let content = headers.named().into_iter();
-    let content = content.filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())));
+    let content = content
+        .filter_map(|(name, value)| Some((format!("{}{name}", D::CONTENT), value?.to_owned())));
     let metadata = metadata
         .iter()
-        .map(|(name, value)| (format!("{}{name}", D::METADATA), value.clone()));
-    content.chain(metadata).collect()
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    Ok(content
+        .chain(metadata_headers::<D>(call, key, metadata)?)
+        .collect())
+}
+
+/// The headers of `call`'s write of `key`'s user `metadata`. Metadata the
+/// store cannot hold (`Dialect::metadata_header`), or that names one header
+/// twice, as names that differ only in case do, is refused unsent with 400
+/// `InvalidArgument`: the store would refuse it, or keep one of the two, or
+/// join them.
+fn metadata_headers<'a, D: Dialect>(
+    call: &str,
+    key: &str,
+    metadata: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<Vec<(String, String)>> {
+    let invalid = |why: String| {
+        let what = format!("{call} {key}: metadata {why}");
+        crate::bucket::refused(what, 400, "InvalidArgument")
+    };
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for (name, value) in metadata {
+        let header = D::metadata_header(name).map_err(invalid)?;
+        if headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(&header)) {
+            return Err(invalid(format!("{name:?} given twice")));
+        }
+        headers.push((header, value.to_owned()));
+    }
+    Ok(headers)
 }
 
 /// `Dialect::READ`, as headers.
@@ -892,7 +1260,7 @@ fn reading<D: Dialect>() -> Vec<(String, String)> {
 }
 
 /// An `ETag` without its quotes.
-fn unquote(etag: &str) -> String {
+pub fn unquote(etag: &str) -> String {
     etag.trim_matches('"').to_owned()
 }
 
@@ -918,7 +1286,7 @@ pub fn iso_ms(time: &str) -> Option<u64> {
 
 /// `text` with its XML entities decoded, numeric ones too: S3 writes a key's
 /// control characters as `&#13;`.
-fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
@@ -958,7 +1326,7 @@ fn unix_ms(t: SystemTime) -> i64 {
 }
 
 /// An RFC 7231 date, `Mon, 12 Oct 2026 23:10:55 GMT`, in ms since the epoch.
-fn http_date_ms(date: &str) -> Option<i64> {
+pub fn http_date_ms(date: &str) -> Option<i64> {
     httpdate::parse_http_date(date).ok().map(unix_ms)
 }
 

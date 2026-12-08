@@ -5,10 +5,12 @@
 import assert from 'node:assert';
 
 // Every page of a listing under `prefix`, with its objects' custom metadata.
+// One that does not end within 100 pages fails.
 async function pages(bucket, options) {
   const out = [];
   let cursor;
   do {
+    assert.ok(out.length < 100, 'the listing does not end');
     const page = await bucket.list({
       ...options,
       include: ['customMetadata'],
@@ -20,58 +22,60 @@ async function pages(bucket, options) {
   return out;
 }
 
-// A listing whose reply would pass r2.js's budget of 512 KiB (the binding
-// refuses over 1 MiB) stops short, with a cursor that resumes after its
-// last key. Each object's metadata is near the 8 KiB limit, so a few dozen
-// pass the budget; every object is a round trip, slow in debug builds.
+// The objects the cases below list, under `w/`: each of `NAMES` with 16 KB
+// of UTF-8 metadata in 8,000 characters, and after each a key under a
+// prefix of almost 1 KB. Together they pass r2.js's budget of 512 KiB (the
+// binding refuses over 1 MiB) only in bytes, delimited or not. Every object
+// is a round trip, slow in debug builds, so they are written once.
+const NAMES = Array.from(
+  { length: 34 },
+  (_, i) => `w/${String(i).padStart(3, '0')}`
+);
+const long = (n) => `${n}${'x'.repeat(900)}/`;
+let written = false;
+
+// Writes the objects above to `bucket`, once.
+async function write(bucket) {
+  if (written) return;
+  const wide = { customMetadata: { m: 'é'.repeat(8000) } };
+  await Promise.all(
+    NAMES.flatMap((n) => [
+      bucket.put(n, '', wide),
+      bucket.put(`${long(n)}k`, ''),
+    ])
+  );
+  written = true;
+}
+
+// A listing whose reply would pass the budget stops short, with a cursor
+// that resumes after its last key.
 export const largeListings = {
   async test(ctrl, env) {
-    const customMetadata = { m: 'x'.repeat(8000) };
-    const keys = Array.from(
-      { length: 70 },
-      (_, i) => `l/${String(i).padStart(3, '0')}`
-    );
-    await Promise.all(
-      keys.map((k) => env.BUCKET.put(k, '', { customMetadata }))
-    );
-    const listed = await pages(env.BUCKET, { prefix: 'l/' });
+    await write(env.BUCKET);
+    const listed = await pages(env.BUCKET, { prefix: 'w/' });
     assert.ok(listed.length > 1, `${listed.length} page`);
     assert.deepStrictEqual(
       listed.flatMap((p) => p.objects.map((o) => o.key)),
-      keys.toSorted()
+      NAMES.flatMap((n) => [n, `${long(n)}k`])
     );
-    await env.BUCKET.delete(keys);
   },
 };
 
 // The budget is bytes, not characters, and counts prefixes, which a page
-// may stop at: here each object is 12 KB of UTF-8 in 4,000 characters, and
-// is followed by a prefix of almost 1 KB. The listing passes the budget
-// only in bytes, so it takes more than one page only if bytes are counted.
+// may stop at: the listing takes more than one page only if bytes are
+// counted.
 export const listingBudgetInBytes = {
   async test(ctrl, env) {
-    const wide = { customMetadata: { m: '字'.repeat(4000) } };
-    const names = Array.from(
-      { length: 50 },
-      (_, i) => `w/${String(i).padStart(3, '0')}`
-    );
-    const long = (n) => `${n}${'x'.repeat(900)}/`;
-    await Promise.all(
-      names.flatMap((n) => [
-        env.BUCKET.put(n, '', wide),
-        env.BUCKET.put(`${long(n)}k`, ''),
-      ])
-    );
+    await write(env.BUCKET);
     const seen = await pages(env.BUCKET, { prefix: 'w/', delimiter: '/' });
     assert.ok(seen.length > 1, `${seen.length} page`);
     assert.deepStrictEqual(
       seen.flatMap((p) => p.objects.map((o) => o.key)),
-      names
+      NAMES
     );
     assert.deepStrictEqual(
       seen.flatMap((p) => p.delimitedPrefixes),
-      names.map(long)
+      NAMES.map(long)
     );
-    await env.BUCKET.delete([...names, ...names.map((n) => `${long(n)}k`)]);
   },
 };

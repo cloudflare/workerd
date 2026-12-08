@@ -17,8 +17,8 @@ pub use crate::http::Payload;
 pub const SETTLE_WRITES: u32 = 3;
 
 /// The identity of one stored version of an object: what a conditional
-/// write names to replace exactly that version: an S3 `ETag`, a Cloud
-/// Storage generation.
+/// write names to replace exactly that version: an S3 or Azure `ETag`, a
+/// Cloud Storage generation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Version(pub(crate) String);
 
@@ -63,6 +63,12 @@ pub struct Page {
     pub prefixes: Vec<String>,
     /// Where the next page starts, if the listing goes on.
     pub token: Option<String>,
+    /// Whether the store lists names in the order of their UTF-16 code
+    /// units, as Azure Blob Storage does, rather than of their UTF-8 bytes,
+    /// as S3, Cloud Storage and the local store do: the order a listing
+    /// resumed after a name is in. The two differ only between a character
+    /// beyond U+FFFF and one from U+E000 to U+FFFF.
+    pub utf16_order: bool,
 }
 
 /// The content headers a write stores with an object and a read answers.
@@ -107,8 +113,10 @@ pub struct Object {
     /// What a write names to replace exactly this object (`Guard::Match`).
     pub version: Version,
     /// The store's `ETag`, unquoted: the MD5 of an object written in one
-    /// request; on S3 `<MD5 of the parts' MD5s>-<parts>` for a multipart
-    /// one. Only S3 fences on it, as its version: a write conditional on an
+    /// request; on S3, and on Azure, which keeps it in metadata, `<MD5 of
+    /// the parts' MD5s>-<parts>` for a multipart one. Azure's `ETag` is no
+    /// MD5, so this is otherwise the blob's MD5 there, as Azure answers it.
+    /// Only S3 fences on it, as its version: a write conditional on an
     /// `ETag` on every store HEADs for the version first.
     pub etag: String,
     pub modified_ms: u64,
@@ -176,8 +184,8 @@ impl Range {
 /// partway ends with the error.
 pub type Body = futures::stream::LocalBoxStream<'static, Result<Bytes>>;
 
-/// An object store: the calls the cluster makes, with the semantics S3 and
-/// Cloud Storage share.
+/// An object store: the calls the cluster makes, with the semantics S3,
+/// Cloud Storage and Azure Blob Storage share.
 #[async_trait::async_trait(?Send)]
 pub trait Store {
     /// The object and its version; with `to`, the body goes to that file
@@ -266,9 +274,9 @@ pub trait Store {
     ) -> Result<String> {
         Err(unsupported("BEGIN", key))
     }
-    /// Uploads part `n` (1 to 10,000) of `upload`, replacing any before:
-    /// answers its `ETag`, unquoted. Every part but the last is at least 5
-    /// MiB.
+    /// Uploads part `n` (1 to 10,000) of `upload`, replacing any before,
+    /// but on Azure one of other bytes, which it keeps beside: answers its
+    /// `ETag`, unquoted. Every part but the last is at least 5 MiB.
     async fn part(&self, key: &str, _upload: &str, _n: u32, _body: Bytes) -> Result<String> {
         Err(unsupported("PART", key))
     }
@@ -287,14 +295,18 @@ pub trait Store {
         Err(unsupported("ABORT", key))
     }
     /// The parts of `upload` so far, ascending: number, `ETag` unquoted,
-    /// size.
+    /// size. On Azure, a number may be listed once for each body uploaded
+    /// under it.
     async fn parts(&self, key: &str, _upload: &str) -> Result<Vec<(u32, String, u64)>> {
         Err(unsupported("PARTS", key))
     }
 }
 
-fn unsupported(call: &str, key: &str) -> Error {
-    Error::Http(format!("{call} {key}: not supported by this store"))
+/// The refusal of `call` on `key` by a store that does not make that call,
+/// before anything is sent: 501 `NotImplemented`, as the `bucket` service
+/// answers it.
+pub fn unsupported(call: &str, key: &str) -> Error {
+    refused(format!("{call} {key}"), 501, "NotImplemented")
 }
 
 /// A store's answer `status` and error `code` to the request `what`.
@@ -505,6 +517,7 @@ impl Bucket {
             entries: entries.collect(),
             prefixes: prefixes.map(str::to_owned).collect(),
             token: page.token,
+            utf16_order: page.utf16_order,
         })
     }
 

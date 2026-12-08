@@ -211,6 +211,8 @@ export const listing = {
       keys
     );
     assert.strictEqual(all.token, null);
+    // The local store's order, of UTF-8 bytes, which r2.js resumes in.
+    assert.strictEqual(all.order, 'utf-8');
     const [b1] = all.objects.filter((o) => o.key === 'l/b/1');
     assert.strictEqual(b1.size, 5);
     assert.match(b1.etag, /^[0-9a-f]{32}$/);

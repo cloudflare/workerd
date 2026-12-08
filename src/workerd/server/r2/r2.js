@@ -40,7 +40,15 @@
 //   - a put over `PART` bytes has the etag `md5(md5s)-N` of a multipart
 //     upload, and its `onlyIf` is checked when it starts, not fenced;
 //   - a part's etag is its MD5, so the same bytes uploaded twice under one
-//     part number have one etag, and either is accepted at completion;
+//     part number have one etag, and either is accepted at completion; on
+//     Azure Blob Storage, a part uploaded again with other bytes keeps the
+//     first too, and a completion may name either;
+//   - on Azure Blob Storage an upload's parts are uncommitted blocks of the
+//     object's blob, which a put, a delete or the completion of another
+//     upload of the key discards: the upload's completion then fails with
+//     InvalidPart. A put over `PART` bytes is such an upload, so it throws
+//     InvalidPart when the key is written or deleted while it streams,
+//     where R2 keeps the last write;
 //   - aborting an upload the store doesn't know, finished or never begun,
 //     succeeds;
 //   - completing an upload with no parts writes an empty object without the
@@ -49,6 +57,9 @@
 //     refused;
 //   - the record is user metadata, which S3 caps at 2 KB, so on S3 a put
 //     with more customMetadata than fits is refused as MetadataTooLarge;
+//   - on Azure Blob Storage a listing is in the order of the keys' UTF-16
+//     code units, not of their UTF-8 bytes, as R2's is; the two differ
+//     between a character beyond U+FFFF and one from U+E000 to U+FFFF;
 //   - a listing that includes metadata is a HEAD of each object listed;
 //     one that doesn't gives the store's time, not the put's, and says
 //     every object's storage class is Standard;
@@ -296,14 +307,19 @@ function blobs(bucket, k, { method = 'GET', query, headers, body } = {}) {
   });
 }
 
-// A store answer's JSON body, or its error as an R2 one.
-async function answer(r, what) {
+// A store answer's JSON body, or its error as an R2 one. A precondition
+// fails only for a write that sent one (`guarded`), whose guard the
+// `bucket` service refuses with 412 `PreconditionFailed`: another 412,
+// such as Azure's `LeaseIdMissing` to a write of a leased blob, is the
+// store's error.
+async function answer(r, what, guarded = false) {
   if (r.ok) {
     const text = await r.text();
     return text === '' ? null : JSON.parse(text);
   }
   const c = await code(r);
-  if (c in ERRORS) throw new Fail(c);
+  const failed = guarded && r.status === 412 && c === 'PreconditionFailed';
+  if (c in ERRORS && (c !== 'PreconditionFailed' || failed)) throw new Fail(c);
   throw new Error(`${what}: ${r.status} ${c}`);
 }
 
@@ -610,27 +626,41 @@ async function list(bucket, req) {
   const r = await blobs(bucket, null, { query: query.toString() });
   const page = await answer(r, `list ${bucket.name}`);
   const strip = (k) => k.slice(root.length);
-  const entries = page.objects.map((e) => ({
-    key: strip(e.key),
-    size: e.size,
-    etag: e.etag,
-    version: e.version,
-    uploaded: e.modified,
-  }));
+  // The store's order: of UTF-8 bytes, as R2's, or of UTF-16 code units,
+  // as Azure Blob Storage's, where U+10000 comes before U+E000. Its
+  // greatest character is U+10FFFF, or U+FFFF.
+  const utf16 = page.order === 'utf-16';
+  const order = utf16 ? compareUtf16 : compare;
+  // Only what comes after the start in that order is listed, as the local
+  // store lists. A store may answer more: a prefix that a key after the
+  // start rolls up into, with the start inside it, such as the prefix a
+  // page stopped at; or, on a store's token, what comes before a later
+  // `startAfter`, which S3 and Azure ignore beside a token.
+  const listed = (k) => !startAfter || order(k, startAfter) > 0;
+  const entries = page.objects
+    .map((e) => ({
+      key: strip(e.key),
+      size: e.size,
+      etag: e.etag,
+      version: e.version,
+      uploaded: e.modified,
+    }))
+    .filter((e) => listed(e.key));
   // Metadata the listing doesn't carry is a HEAD of each object.
   let objects = await parallel(entries, async (e) => {
     if (!wanted.http && !wanted.custom) return describe(e, undefined, wanted);
     return describe((await head(bucket, e.key)) ?? e, undefined, wanted);
   });
-  let delimitedPrefixes = page.prefixes.map(strip);
+  let delimitedPrefixes = page.prefixes.map(strip).filter(listed);
   let next = page.token == null ? undefined : CURSOR + page.token;
   // Fewer than `limit` when the reply would be too large, as R2 does: the
   // objects and prefixes in the store's order, until their JSON's bytes
-  // pass the budget.
+  // pass the budget. The store resumes after the last of them in its
+  // order.
   const items = [
     ...objects.map((o) => [o.name, o]),
     ...delimitedPrefixes.map((p) => [p, null]),
-  ].sort(([a], [b]) => compare(a, b));
+  ].sort(([a], [b]) => order(a, b));
   let size = 0;
   const over = items.findIndex(
     ([p, o]) => (size += utf8Bytes(JSON.stringify(o ?? p)).length) > MAX_REPLY
@@ -639,9 +669,10 @@ async function list(bucket, req) {
   if (over !== -1 && kept.length < items.length) {
     objects = kept.filter(([, o]) => o).map(([, o]) => o);
     delimitedPrefixes = kept.filter(([, o]) => !o).map(([p]) => p);
-    // After a prefix is after every key in it.
+    // After a prefix is after its keys up to the greatest character. One
+    // beyond rolls up into the prefix again, which the next reply drops.
     const [last, o] = kept.at(-1);
-    next = AFTER + (o ? last : last + '\u{10FFFF}');
+    next = AFTER + (o ? last : last + (utf16 ? '\uFFFF' : '\u{10FFFF}'));
   }
   const result = { objects, truncated: next !== undefined, delimitedPrefixes };
   if (next !== undefined) result.cursor = next;
@@ -689,9 +720,8 @@ async function put(bucket, req, take, size) {
     throw bad() ?? e;
   }
   if (bad()) throw bad();
-  if (r.status === 412) throw new Fail('PreconditionFailed');
   // A store's refusal, such as S3's limit on user metadata, is R2's error.
-  if (!r.ok) await answer(r, `PUT ${k}`);
+  if (!r.ok) await answer(r, `PUT ${k}`, Object.keys(guard).length > 0);
   return describe(written(k, r.headers, size, record), undefined);
 }
 
@@ -765,9 +795,7 @@ async function complete(bucket, req) {
   }
   let uploaded;
   try {
-    uploaded = new Map(
-      (await parts(bucket, k, req.uploadId)).map((p) => [p.part, p])
-    );
+    uploaded = await parts(bucket, k, req.uploadId);
   } catch (e) {
     // An upload this key never had, as Miniflare answers it.
     if (e instanceof Fail && e.code === 'NoSuchUpload' && chosen.length === 0) {
@@ -775,9 +803,12 @@ async function complete(bucket, req) {
     }
     throw e;
   }
+  // A store may list a part once for each body uploaded under its number.
+  const named = (part, etag) => JSON.stringify([part, etag]);
+  const byName = new Map(uploaded.map((u) => [named(u.part, u.etag), u]));
   const picked = chosen.map(({ part, etag }) => {
-    const p = uploaded.get(part);
-    if (p === undefined || p.etag !== etag) throw new Fail('InvalidPart');
+    const p = byName.get(named(part, etag));
+    if (p === undefined) throw new Fail('InvalidPart');
     return p;
   });
   const min = bucket.env.TEST ? TEST_MIN_PART : MIN_PART;
@@ -897,7 +928,12 @@ const utf8 = (bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 
 const utf8Bytes = (s) => new TextEncoder().encode(s);
 
-// `a` against `b` in UTF-8 byte order, as stores sort keys.
+// `a` against `b` in the order of their UTF-16 code units, JavaScript's.
+function compareUtf16(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// `a` against `b` in UTF-8 byte order, as most stores sort keys.
 function compare(a, b) {
   const [x, y] = [utf8Bytes(a), utf8Bytes(b)];
   const i = x.findIndex((c, i) => c !== y[i]);

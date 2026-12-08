@@ -12,6 +12,7 @@
 //! metadata server, connects over TCP.
 
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -67,13 +68,13 @@ pub enum Answer {
     AfterNextAnswered(Box<Self>),
     /// The head of a 200 answer with these headers, then a byte of its body
     /// every 20 ms.
-    Dribble(Vec<(&'static str, String)>),
+    Dribble(Vec<(String, String)>),
     /// As `Dribble`, but the body ends after its first byte, short of its
     /// length.
-    Cut(Vec<(&'static str, String)>),
+    Cut(Vec<(String, String)>),
     Reply {
         status: u16,
-        headers: Vec<(&'static str, String)>,
+        headers: Vec<(String, String)>,
         body: String,
     },
 }
@@ -88,6 +89,23 @@ pub fn reply(status: u16, body: &str) -> Answer {
 }
 
 type Handler = dyn Fn(&Request, usize) -> Answer + Send + Sync;
+
+/// The answers a `queued` server gives, in order.
+pub type Queue = Arc<Mutex<VecDeque<Answer>>>;
+
+/// A server that answers each request with the next answer of its queue,
+/// unless `check` answers it instead, as a server that refuses it would.
+pub async fn queued(
+    check: impl Fn(&Request) -> Option<Answer> + Send + Sync + 'static,
+) -> (Server, Queue) {
+    let queue = Queue::default();
+    let answers = queue.clone();
+    let server = Server::serving(move |request, _| {
+        check(request).unwrap_or_else(|| answers.lock().unwrap().pop_front().unwrap())
+    })
+    .await;
+    (server, queue)
+}
 
 /// How long a test waits for what the server should see promptly before it
 /// fails: far longer than any stall of a busy machine.
@@ -413,7 +431,7 @@ async fn answer(
             Answer::Dribble(ref headers) | Answer::Cut(ref headers) => {
                 let mut response = http::Response::builder().header("content-length", "100000");
                 for (name, value) in headers {
-                    response = response.header(*name, value);
+                    response = response.header(name, value);
                 }
                 let interval = tokio::time::interval(Duration::from_millis(20));
                 let left = if matches!(answer, Answer::Cut(_)) {

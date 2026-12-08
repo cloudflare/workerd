@@ -103,10 +103,10 @@ device).
 ## Clustering (experimental)
 
 Point several `workerd` processes at one object store bucket (`s3://`, such as
-Cloudflare R2, or `gs://`) to form a cluster. Each Durable Object has one leader
-at a time, any instance forwards requests to the leader, and when a leader stops
-or loses its lease, another instance picks its objects up from the bucket—no
-external consensus service.
+Cloudflare R2, `gs://` or `az://`) to form a cluster. Each Durable Object has
+one leader at a time, any instance forwards requests to the leader, and when a
+leader stops or loses its lease, another instance picks its objects up from the
+bucket—no external consensus service.
 
 Start each instance with the same 32-byte key (`openssl rand -hex 32`), bucket,
 and that machine's private address:

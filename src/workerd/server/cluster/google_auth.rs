@@ -46,13 +46,14 @@ use serde::Deserialize;
 
 use crate::Error;
 use crate::Result;
-use crate::client::encode;
 use crate::http::Http;
 use crate::http::Payload;
-use crate::http::is_loopback;
+use crate::http::check_credential_url;
+use crate::oauth::error_text;
+use crate::oauth::parse_token;
 use crate::refresh;
 use crate::refresh::Failure;
-use crate::refresh::MAX_ERROR_TEXT;
+use crate::refresh::form_body;
 
 /// Cloud Storage's access tokens, and where they come from.
 pub type Credentials = refresh::Credentials<Source>;
@@ -97,13 +98,6 @@ struct File {
     private_key: Option<String>,
     private_key_id: Option<String>,
     token_uri: Option<String>,
-}
-
-/// A token endpoint's answer.
-#[derive(Deserialize)]
-struct Answer {
-    access_token: String,
-    expires_in: u64,
 }
 
 impl Credentials {
@@ -162,7 +156,7 @@ impl refresh::Source for Source {
             let content_type = "application/x-www-form-urlencoded";
             vec!["content-type".to_owned(), content_type.to_owned()]
         };
-        let (method, url, headers, body) = match self {
+        let (method, url, headers, body, assertion) = match self {
             Self::ServiceAccount {
                 email,
                 key_id,
@@ -174,13 +168,14 @@ impl refresh::Source for Source {
                     ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                     ("assertion", &jwt),
                 ]);
-                ("POST", token_uri.clone(), form(), body)
+                ("POST", token_uri.clone(), form(), body, Some(jwt))
             }
             Self::Metadata { url, .. } => (
                 "GET",
                 url.clone(),
                 vec!["metadata-flavor".into(), "Google".into()],
                 String::new(),
+                None,
             ),
         };
         let body = Payload::Bytes(body.into_bytes().into());
@@ -201,7 +196,7 @@ impl refresh::Source for Source {
             });
         }
         if response.status != 200 {
-            let detail = error_text(&response.body);
+            let detail = error_text(&response.body, assertion.as_deref());
             return Err(format!("{} {detail}", response.status).into());
         }
         Ok(parse_token(&response.body, Instant::now())?)
@@ -224,7 +219,7 @@ fn parse_file(text: &str) -> std::result::Result<Source, String> {
             file.kind
         ));
     }
-    check_token_uri(&token_uri)?;
+    check_credential_url("token_uri", &token_uri, &[], "")?;
     let pem = required(file.private_key.clone(), "private_key")?;
     let der = PrivatePkcs8KeyDer::from_pem_slice(pem.as_bytes())
         .map_err(|e| format!("private_key: {e}"))?;
@@ -236,32 +231,6 @@ fn parse_file(text: &str) -> std::result::Result<Source, String> {
         key: Box::new(key),
         token_uri,
     })
-}
-
-/// Refuses a token endpoint that a credential would reach in the clear: one
-/// that is not `https`, unless its host is a loopback address. Reads the URL
-/// as the HTTP client does (`http::Uri`), and refuses one with a user name or
-/// password, which no token endpoint needs.
-fn check_token_uri(text: &str) -> std::result::Result<(), String> {
-    let refuse = |why: &str| Err(format!("token_uri {text:?} {why}"));
-    let Some(uri) = text
-        .parse::<http::Uri>()
-        .ok()
-        .filter(|u| u.host().is_some())
-    else {
-        return refuse("is not an absolute URL");
-    };
-    let Some(authority) = uri.authority() else {
-        return refuse("is not an absolute URL");
-    };
-    if authority.as_str().contains('@') {
-        return refuse("must not hold a user name or password");
-    }
-    match uri.scheme_str() {
-        Some("https") => Ok(()),
-        Some("http") if is_loopback(authority.host()) => Ok(()),
-        _ => refuse("must be https, or http on a loopback address"),
-    }
 }
 
 /// The metadata server at `named`, which `GCE_METADATA_HOST` names, else at
@@ -343,20 +312,6 @@ pub fn dmi_product() -> Option<String> {
     std::fs::read_to_string("/sys/class/dmi/id/product_name").ok()
 }
 
-/// A token endpoint's answer, received at `now`.
-pub fn parse_token(body: &[u8], now: Instant) -> std::result::Result<Token, String> {
-    let answer: Answer =
-        serde_json::from_slice(body).map_err(|e| format!("unexpected answer: {e}"))?;
-    if answer.access_token.is_empty() {
-        return Err("the answer has an empty access_token".into());
-    }
-    if answer.expires_in == 0 {
-        return Err("the answer's token has expired".into());
-    }
-    let lifetime = Duration::from_secs(answer.expires_in);
-    Ok(Token::new(answer.access_token, now, lifetime))
-}
-
 /// The JWT a service account signs to ask `audience` for a token at
 /// `now_s`, in seconds since the epoch.
 pub fn assertion(
@@ -391,48 +346,6 @@ pub fn assertion(
     )
     .map_err(|_| "could not sign the JWT".to_owned())?;
     Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
-}
-
-/// `application/x-www-form-urlencoded`.
-fn form_body(fields: &[(&str, &str)]) -> String {
-    let fields = fields
-        .iter()
-        .map(|(name, value)| format!("{}={}", encode(name, true), encode(value, true)));
-    fields.collect::<Vec<_>>().join("&")
-}
-
-/// What an error answer says, at most `MAX_ERROR_TEXT` characters of it:
-/// OAuth's `error` and `error_description`, or a Google API error's `status`
-/// and `message`. Nothing else of the body: an endpoint may echo a request's
-/// credentials in it.
-fn error_text(body: &[u8]) -> String {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Detail {
-        OAuth(String),
-        Api {
-            status: Option<String>,
-            message: Option<String>,
-        },
-    }
-    #[derive(Deserialize)]
-    struct ErrorAnswer {
-        error: Detail,
-        error_description: Option<String>,
-    }
-    let Ok(ErrorAnswer {
-        error,
-        error_description,
-    }) = serde_json::from_slice(body)
-    else {
-        return String::new();
-    };
-    let parts = match error {
-        Detail::OAuth(error) => [Some(error), error_description],
-        Detail::Api { status, message } => [status, message],
-    };
-    let text = parts.into_iter().flatten().collect::<Vec<_>>().join(": ");
-    text.chars().take(MAX_ERROR_TEXT).collect()
 }
 
 fn unix_s() -> u64 {

@@ -2,7 +2,6 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -10,37 +9,18 @@ use super::*;
 use crate::Bucket;
 use crate::fake_http::Server;
 use crate::fake_http::reply;
-
-fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
-    let vars: Vec<(String, String)> = vars
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    move |name| vars.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
-}
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
-#[test]
-fn urls() {
-    let parse = |url| parse_url(url).ok();
-    assert_eq!(parse("gs://b/p/q"), Some(("b".into(), "p/q".into())));
-    assert_eq!(parse("gs://b"), Some(("b".into(), String::new())));
-    assert_eq!(parse("gs:///p"), None);
-    assert_eq!(parse("gs://"), None);
-    assert_eq!(parse("s3://b/p"), None);
-}
+use crate::testing::Tokens;
+use crate::testing::bearer;
+use crate::testing::env;
+use crate::testing::no_env;
+use crate::testing::runtime;
+use crate::testing::sent;
 
 #[test]
 fn a_gs_bucket_takes_no_options() {
     for option in ["aws_endpoint", "aws_region", "aws_access_key_id"] {
         let options = [(option.to_owned(), "x".to_owned())];
-        let Err(Error::Config(message)) = Gcs::with_env("gs://b/p", &options, &env(&[]), None)
+        let Err(Error::Config(message)) = Gcs::with_env("gs://b/p", &options, &no_env(), None)
         else {
             panic!("{option} was accepted");
         };
@@ -89,6 +69,17 @@ fn where_requests_and_tokens_go() {
     assert_eq!(gcs.endpoint(), "https://storage.googleapis.com");
     assert_eq!(describe(&gcs), metadata("169.254.169.254"));
 
+    // An emulator's address is a host or an http URL, without a query.
+    let vars = env(&[("STORAGE_EMULATOR_HOST", "localhost:9023/?x=1")]);
+    let Err(Error::Config(message)) = Gcs::with_env("gs://b/p", &[], &vars, None) else {
+        panic!("an emulator address with a query was accepted");
+    };
+    assert_eq!(
+        message,
+        "STORAGE_EMULATOR_HOST (a URL with a user name, a password, a query or a fragment) must \
+         not hold a query or a fragment"
+    );
+
     let vars = env(&[("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/key.json")]);
     assert!(matches!(
         Gcs::with_env("gs://b/p", &[], &vars, None),
@@ -129,13 +120,11 @@ fn versions_are_generations() {
     assert_eq!(Google::version(&response("x")), "");
 }
 
-/// A bucket `bkt` behind tokens from the metadata server: each request for
-/// one answers `t<n>`, and the bucket takes the tokens in `accepted`, unless
-/// it `refuse`s all. It answers a request it takes with `status`, 404 if 0.
+/// A bucket `bkt` behind `tokens` from the metadata server, unless it
+/// `refuse`s all. It answers a request it takes with `status`, 404 if 0.
 #[derive(Default)]
 struct Fake {
-    issued: usize,
-    accepted: BTreeSet<String>,
+    tokens: Tokens,
     refuse: bool,
     status: u16,
 }
@@ -148,16 +137,11 @@ async fn client(fake: &Arc<Mutex<Fake>>) -> (Bucket, Server) {
     let server = Server::serving(move |request, _| {
         let mut fake = state.lock().unwrap();
         if request.path == METADATA {
-            fake.issued += 1;
-            let token = format!("t{}", fake.issued);
-            fake.accepted.insert(token.clone());
+            let token = fake.tokens.issue();
             let body = serde_json::json!({ "access_token": token, "expires_in": 3600 });
             return reply(200, &body.to_string());
         }
-        let token = request
-            .header("authorization")
-            .and_then(|v| v.strip_prefix("Bearer "));
-        if !fake.refuse && token.is_some_and(|token| fake.accepted.contains(token)) {
+        if !fake.refuse && fake.tokens.takes(request) {
             reply(if fake.status == 0 { 404 } else { fake.status }, "")
         } else {
             reply(401, "")
@@ -172,20 +156,6 @@ async fn client(fake: &Arc<Mutex<Fake>>) -> (Bucket, Server) {
     (Bucket::new(gcs, &prefix), server)
 }
 
-/// The path and the `authorization` header of each request.
-fn sent(server: &Server) -> Vec<(String, String)> {
-    let header = |r: &crate::fake_http::Request| r.header("authorization").unwrap_or("").to_owned();
-    server
-        .take()
-        .iter()
-        .map(|r| (r.path.clone(), header(r)))
-        .collect()
-}
-
-fn bearer(token: &str) -> String {
-    format!("Bearer {token}")
-}
-
 #[test]
 fn a_refused_token_is_replaced_once() {
     runtime().block_on(async {
@@ -193,7 +163,7 @@ fn a_refused_token_is_replaced_once() {
         let (bucket, server) = client(&fake).await;
         assert!(bucket.get("k").await.unwrap().is_none());
         // The bucket stops taking the token: the call fetches another.
-        fake.lock().unwrap().accepted.clear();
+        fake.lock().unwrap().tokens.accepted.clear();
         assert!(bucket.get("k").await.unwrap().is_none());
         let object = "/bkt/pre/k".to_owned();
         assert_eq!(
@@ -207,7 +177,7 @@ fn a_refused_token_is_replaced_once() {
             ]
         );
         // A second token refused soon after fails the call, without a third.
-        fake.lock().unwrap().accepted.clear();
+        fake.lock().unwrap().tokens.accepted.clear();
         let Err(Error::Http(message)) = bucket.get("k").await else {
             panic!("expected an error");
         };
@@ -263,7 +233,7 @@ fn a_guard_that_fails_after_a_refused_token_failed() {
         server.take();
         {
             let mut state = fake.lock().unwrap();
-            state.accepted.clear();
+            state.tokens.accepted.clear();
             state.status = 412;
         }
         let put = bucket.put_if("k", Vec::new(), crate::Guard::Absent).await;
@@ -297,7 +267,7 @@ fn r2s_calls_carry_the_token() {
             404
         );
         // A multipart call refused its token goes again with another.
-        fake.lock().unwrap().accepted.clear();
+        fake.lock().unwrap().tokens.accepted.clear();
         assert_eq!(gone(bucket.begin("k", &none, &[]).await.map(drop)), 404);
         assert_eq!(
             gone(bucket.part("k", "u", 1, "x".into()).await.map(drop)),

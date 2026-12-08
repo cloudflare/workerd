@@ -12,7 +12,11 @@
 //! so `%2Fa%2F%2Fb` is `/a//b`. Requests:
 //!
 //! - `HEAD`, `GET /<key>` (with `Range`), `PUT /<key>`, `DELETE /<key>`.
-//! - `GET /?list&prefix=&start-after=&delimiter=&max=&token=`.
+//! - `GET /?list&prefix=&start-after=&delimiter=&max=&token=`: JSON
+//!   `{objects, prefixes, token, order}`, the objects and the prefixes each
+//!   in the store's order, which `order` names: `utf-8`, of the names'
+//!   UTF-8 bytes, or `utf-16`, of their UTF-16 code units, as Azure Blob
+//!   Storage lists them. A listing resumed after a key is in that order.
 //! - `POST /<key>?uploads`; `PUT /<key>?part=<n>&upload=<id>`; `GET`,
 //!   `POST` and `DELETE /<key>?upload=<id>`: list, complete, abort.
 //!
@@ -592,7 +596,13 @@ impl BucketRequest {
             })
         });
         let objects: Vec<_> = objects.collect();
-        let listed = json!({ "objects": objects, "prefixes": page.prefixes, "token": page.token });
+        let order = if page.utf16_order { "utf-16" } else { "utf-8" };
+        let listed = json!({
+            "objects": objects,
+            "prefixes": page.prefixes,
+            "token": page.token,
+            "order": order,
+        });
         Ok(Reply::Json(200, listed))
     }
 

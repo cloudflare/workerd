@@ -309,7 +309,7 @@ fn sent((status, etag, body): Answer, delivery: Delivery) -> crate::fake_http::A
     let headers = if etag.is_empty() {
         Vec::new()
     } else {
-        vec![("etag", etag)]
+        vec![("etag".to_owned(), etag)]
     };
     let body = String::from_utf8(body).unwrap();
     let reply = crate::fake_http::Answer::Reply {
@@ -349,7 +349,10 @@ impl FakeState {
                 let keys = self.objects.keys().filter(|k| k.starts_with(prefix));
                 let mut xml = "<ListBucketResult>".to_owned();
                 for key in keys {
-                    xml += &format!("<Contents><Key>{key}</Key></Contents>");
+                    xml += &format!(
+                        "<Contents><Key>{key}</Key><Size>0</Size>\
+                         <LastModified>2026-10-12T23:10:55.123Z</LastModified></Contents>"
+                    );
                 }
                 xml += "</ListBucketResult>";
                 (200, String::new(), xml.into_bytes())
