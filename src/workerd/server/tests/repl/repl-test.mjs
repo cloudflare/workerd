@@ -2,9 +2,10 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import { spawn } from 'node:child_process';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as absolutePath } from 'node:path';
 import { env, platform } from 'node:process';
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert';
@@ -32,16 +33,19 @@ function test(...args) {
 const COMPILE_CACHE_WARNING =
   /^.*per-isolate bootstrap compile cache failed its compatibility check.*\n/gm;
 
-// Runs `workerd repl --experimental ...args` with `input` as its stdin; its exit status, what it
-// wrote to stdout, as text and as lines, and what it wrote to stderr.
-function run(args, input) {
+// Runs `workerd repl --experimental ...args` with `input` as its stdin, in the directory `cwd`
+// and with the environment variables `vars` added; its exit status, what it wrote to stdout, as
+// text and as lines, and what it wrote to stderr.
+function run(args, input, { cwd, vars = {} } = {}) {
   return new Promise((resolve, reject) => {
+    // Absolute, as Bazel's path is relative and `cwd` can change the directory.
     const child = spawn(
-      env.WORKERD_BINARY,
+      absolutePath(env.WORKERD_BINARY),
       ['repl', '--experimental', ...args],
       {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...env, WORKERD_REPL_HISTORY: '' },
+        env: { ...env, WORKERD_REPL_HISTORY: '', ...vars },
+        cwd,
       }
     );
     let stdout = '';
@@ -68,11 +72,12 @@ function run(args, input) {
 
 // Runs `workerd repl --experimental --interactive ...args`, which reads `lines` an input at a
 // time; `results` are the lines of stdout, where the results go. A result can take several lines,
-// as an object or an exception's stack does.
-function repl(args, lines) {
+// as an object or an exception's stack does. `options` are run()'s.
+function repl(args, lines, options) {
   return run(
     ['--interactive', ...args],
-    lines.map((line) => `${line}\n`).join('')
+    lines.map((line) => `${line}\n`).join(''),
+    options
   );
 }
 
@@ -565,3 +570,68 @@ test('an environment evaluates input as the console does', async () => {
     results.join('\n')
   );
 });
+
+// A config whose worker stores the Durable Objects of its namespace `counter` on the disk service
+// at `path`.
+function durableObjectsConfig(path) {
+  return `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    ( name = "main",
+      worker = (
+        compatibilityDate = "2025-01-01",
+        modules = [
+          ( name = "worker.js",
+            esModule = "import { DurableObject } from 'cloudflare:workers'; export class Counter extends DurableObject {} export default { fetch() { return new Response('ok'); } };" ),
+        ],
+        durableObjectNamespaces = [(className = "Counter", uniqueKey = "counter")],
+        durableObjectStorage = (localDisk = "storage"),
+      ),
+    ),
+    (name = "storage", disk = (path = ${JSON.stringify(path)}, writable = true)),
+  ],
+);
+`;
+}
+
+test(
+  'a Durable Object directory is claimed where the server opens it, whatever $PWD names',
+  { skip: platform === 'win32' && 'the case needs a symlink' },
+  async () => {
+    // The server opens a relative path from the working directory as the kernel has it, which
+    // $PWD doesn't change, even where KJ would take $PWD: when it names the directory through a
+    // symlink above it.
+    const base = realpathSync(
+      await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'repl-pwd-'))
+    );
+    const work = join(base, 'real', 'work');
+    await mkdir(join(work, 'store'), { recursive: true });
+    await symlink(join(base, 'real'), join(base, 'link'));
+    const throughLink = join(base, 'link', 'work');
+    await writeFile(
+      join(work, 'relative.capnp'),
+      durableObjectsConfig('store')
+    );
+    await writeFile(
+      join(work, 'absolute.capnp'),
+      durableObjectsConfig(join(work, 'store'))
+    );
+    const { code, results, stderr } = await repl(
+      [],
+      [
+        "await workerd.loadConfig('relative.capnp'), 'loaded'",
+        "await workerd.loadConfig('absolute.capnp')",
+      ],
+      { cwd: throughLink, vars: { PWD: throughLink } }
+    );
+    assert.strictEqual(code, 1, stderr);
+    assert.strictEqual(results[0], "'loaded'", results.join('\n'));
+    assert(
+      results[1].startsWith(
+        `Uncaught Error: absolute.capnp stores Durable Objects in ${work}/store/counter, as ` +
+          'the server for relative.capnp does.'
+      ),
+      results.join('\n')
+    );
+  }
+);

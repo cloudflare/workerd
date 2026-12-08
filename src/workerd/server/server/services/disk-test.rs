@@ -74,3 +74,74 @@ fn one_range_is_served_and_several_get_everything() {
     assert_eq!(parse_range("items=0-1", 1000), Range::Unsatisfiable);
     assert_eq!(parse_range("bytes=0-1", 0), Range::Unsatisfiable);
 }
+
+fn storage(root: &str) -> Option<String> {
+    storage_root(Path::new(root)).map(|root| root.to_string_lossy().into_owned())
+}
+
+#[test]
+fn a_disk_root_is_its_path_from_the_working_directory() {
+    let current = std::env::current_dir().expect("the working directory");
+    assert_eq!(disk_root("store").expect("a root"), current.join("store"));
+    assert_eq!(
+        disk_root("../store").expect("a root"),
+        current.join("../store")
+    );
+    let absolute = current.join("elsewhere");
+    assert_eq!(
+        disk_root(&absolute.to_string_lossy()).expect("a root"),
+        absolute
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_storage_root_takes_dots_lexically() {
+    assert_eq!(storage("/a/b"), Some("/a/b".to_owned()));
+    assert_eq!(storage("/"), Some("/".to_owned()));
+    assert_eq!(storage("/a/./b/"), Some("/a/b".to_owned()));
+    assert_eq!(storage("/a//b"), Some("/a/b".to_owned()));
+    assert_eq!(storage("/a/b/../c"), Some("/a/c".to_owned()));
+    assert_eq!(storage("/a/b/../../c/."), Some("/c".to_owned()));
+    // As KJ does, without asking the filesystem whether `b` is a symlink.
+    assert_eq!(storage("/a/b/.."), Some("/a".to_owned()));
+    // KJ refuses a `..` above the root.
+    assert_eq!(storage("/.."), None);
+    assert_eq!(storage("/a/../.."), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_storage_root_does_not_follow_symlinks() {
+    let base = std::path::PathBuf::from(
+        std::env::var_os("TEST_TMPDIR").unwrap_or_else(|| std::env::temp_dir().into()),
+    )
+    .join("disk-storage-root");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("real/inner")).expect("creating the directories");
+    std::os::unix::fs::symlink(base.join("real/inner"), base.join("link"))
+        .expect("creating the symlink");
+    // Through the symlink, `link/..` is `real`; lexically, it's `base`.
+    assert_eq!(
+        storage_root(&base.join("link/../store")),
+        Some(base.join("store"))
+    );
+    std::fs::remove_dir_all(&base).expect("removing the directories");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_storage_root_takes_dots_lexically() {
+    assert_eq!(storage(r"C:\a\b"), Some(r"C:\a\b".to_owned()));
+    assert_eq!(storage("C:/a/b"), Some(r"C:\a\b".to_owned()));
+    assert_eq!(storage(r"C:\"), Some(r"C:\".to_owned()));
+    assert_eq!(storage(r"C:\a\.\b\"), Some(r"C:\a\b".to_owned()));
+    assert_eq!(storage(r"C:\a\b\..\c"), Some(r"C:\a\c".to_owned()));
+    assert_eq!(
+        storage(r"\\server\share\a\..\b"),
+        Some(r"\\server\share\b".to_owned())
+    );
+    // KJ refuses a `..` above the drive or the share.
+    assert_eq!(storage(r"C:\.."), None);
+    assert_eq!(storage(r"\\server\share\.."), None);
+}

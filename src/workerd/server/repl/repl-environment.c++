@@ -179,18 +179,6 @@ kj::Own<WorkerFactory> repl_new_factory(
       resources.process, resources.loopIo.addRef(), kj::mv(options), kj::mv(config));
 }
 
-::rust::Vec<uint8_t> repl_from_working_directory(
-    const ReplFactorySource& source, ::rust::Str path) {
-  auto& fs = source.resources.loopIo->get().fs;
-  auto resolved = fs.getCurrentPath().evalNative(path.as<kj_rs::KjCopy>()).toNativeString(true);
-  ::rust::Vec<uint8_t> bytes;
-  bytes.reserve(resolved.size());
-  for (char c: resolved) {
-    bytes.push_back(static_cast<uint8_t>(c));
-  }
-  return bytes;
-}
-
 }  // namespace repl
 
 // A config this environment loaded, as the JavaScript API holds it: the Rust server

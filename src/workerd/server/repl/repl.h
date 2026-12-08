@@ -98,6 +98,5 @@ kj::Promise<::rust::Vec<::rust::String>> repl_property_names(
 kj::Promise<bool> repl_drain(ReplSession& session);
 kj::Own<WorkerFactory> repl_new_factory(
     const ReplFactorySource& source, ::rust::Vec<uint64_t> config);
-::rust::Vec<uint8_t> repl_from_working_directory(const ReplFactorySource& source, ::rust::Str path);
 
 }  // namespace workerd::server::repl

@@ -136,9 +136,6 @@ pub mod ffi {
             source: &ReplFactorySource,
             config: Vec<u64>,
         ) -> Result<KjOwn<WorkerFactory>>;
-        /// `path`, a native path, from the working directory of the session's filesystem, as
-        /// `kj::Path::evalNative()` resolves it; fails if it is not one.
-        fn repl_from_working_directory(source: &ReplFactorySource, path: &str) -> Result<Vec<u8>>;
     }
 
     extern "Rust" {

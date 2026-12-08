@@ -206,6 +206,35 @@ impl Channel for DiskDirectoryService {
     }
 }
 
+/// The directory a `disk` service's `path` names: `path` from the process's working directory,
+/// as the kernel reports it, which `$PWD` doesn't change.
+pub fn disk_root(path: &str) -> std::io::Result<PathBuf> {
+    Ok(std::env::current_dir()?.join(path))
+}
+
+/// The directory Durable Object storage on the disk service at `root` ([`disk_root`]) opens.
+///
+/// The worker factory opens `root` through KJ (`kj::Path::evalNative()` in
+/// `factory_new_actor_storage`), which takes `.` and `..` lexically, without following symlinks.
+/// None for a `..` above the root, which KJ refuses.
+#[must_use]
+pub fn storage_root(root: &Path) -> Option<PathBuf> {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for part in root.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                _ => return None,
+            },
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => parts.push(part),
+        }
+    }
+    Some(parts.iter().collect())
+}
+
 /// `path_override` is the CLI's `--directory-path` for this service.
 pub fn make_disk_directory_service(
     name: &str,
@@ -223,9 +252,7 @@ pub fn make_disk_directory_service(
             ));
         }
     };
-    let root = std::env::current_dir()
-        .map_err(|e| io_kj_error(&e))?
-        .join(&path);
+    let root = disk_root(&path).map_err(|e| io_kj_error(&e))?;
     if !root.is_dir() {
         return Err(kj::failed!("Directory named \"{name}\" not found: {path}"));
     }

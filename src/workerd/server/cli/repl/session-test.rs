@@ -1427,6 +1427,33 @@ fn refuses_a_config_whose_durable_objects_another_server_stores() {
 }
 
 #[test]
+fn refuses_a_config_that_names_the_same_durable_object_directory_another_way() {
+    let mut fixture = Fixture::with(Options {
+        experimental: true,
+        ..Options::default()
+    });
+    let storage_dir = empty_directory("repl-claimed-another-way");
+    fixture.set_config(
+        "durable-objects.capnp",
+        &durable_objects_config(&storage_dir, ""),
+    );
+    // The server opens this directory too: KJ takes `.` and `..` lexically.
+    fixture.set_config(
+        "again.capnp",
+        &durable_objects_config(&format!("{storage_dir}/../repl-claimed-another-way/."), ""),
+    );
+    fixture.eval_await("s = await workerd.loadConfig('durable-objects.capnp')");
+    assert_starts_with(
+        &fixture.eval_await("await workerd.loadConfig('again.capnp')"),
+        &format!(
+            "Uncaught Error: again.capnp stores Durable Objects in {}/counter, as the server for \
+             durable-objects.capnp does. Close that server first.",
+            native_path(&storage_dir)
+        ),
+    );
+}
+
+#[test]
 fn refuses_a_config_a_udp_address_another_server_listens_on() {
     let mut fixture = Fixture::new();
     // A port that was free a moment ago.

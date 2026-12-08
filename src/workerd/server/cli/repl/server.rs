@@ -57,6 +57,7 @@ use workerd_capnp::worker;
 use workerd_server::channels::SubrequestChannel;
 use workerd_server::config::capnp_error;
 use workerd_server::in_process::InProcessServer;
+use workerd_server::services::disk;
 
 use super::bridge::ffi;
 
@@ -682,7 +683,7 @@ fn prepare(
         None => session.loader.load(path, const_name),
     }
     .map_err(js_error)?;
-    let claim = session.claim(path, exclusive_resources(factory_source, &words)?, except)?;
+    let claim = session.claim(path, exclusive_resources(&words)?, except)?;
     // The server owns the factory for as long as it runs.
     let factory = ffi::repl_new_factory(factory_source, words)?;
     Ok(Prepared {
@@ -728,14 +729,11 @@ async fn serve_or_close(path: &str, server: Box<InProcessServer>) -> Result<Star
 
 /// What a server of the config `words` would hold that no other server may ([`Claims`]):
 ///
-/// - The directory of each durable Durable Object namespace, as the server finds it: the path of
-///   the worker's `localDisk` service from the working directory, then the namespace's
-///   `uniqueKey`.
+/// - The directory of each durable Durable Object namespace, as the server opens it: the path of
+///   the worker's `localDisk` service from the working directory ([`disk::storage_root`]), then
+///   the namespace's `uniqueKey`.
 /// - The address of each UDP socket that names a port, as the config writes it.
-fn exclusive_resources(
-    factory_source: &ffi::ReplFactorySource,
-    words: &[u64],
-) -> Result<Vec<String>> {
+fn exclusive_resources(words: &[u64]) -> Result<Vec<String>> {
     let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     let message = capnp::serialize::read_message(
         bytes.as_slice(),
@@ -772,7 +770,11 @@ fn exclusive_resources(
         let Some(path) = disk_path(&lossy(text_bytes(disk)?))? else {
             continue;
         };
-        let Some(directory) = from_working_directory(factory_source, &path) else {
+        // None if it is not one, which the server reports.
+        let Some(directory) = disk::disk_root(&path)
+            .ok()
+            .and_then(|root| disk::storage_root(&root))
+        else {
             continue;
         };
         for namespace in worker
@@ -781,7 +783,8 @@ fn exclusive_resources(
         {
             if let Ok(worker::durable_object_namespace::Which::UniqueKey(key)) = namespace.which() {
                 held.push(format!(
-                    "stores Durable Objects in {directory}/{}",
+                    "stores Durable Objects in {}/{}",
+                    directory.display(),
                     lossy(text_bytes(key)?)
                 ));
             }
@@ -798,15 +801,6 @@ fn exclusive_resources(
         }
     }
     Ok(held)
-}
-
-/// `path`, a native path, from the working directory, as the server finds it: as KJ resolves it
-/// against the current path of the session's filesystem (which follows `$PWD` when that is the
-/// working directory). None if it is not one, which the server reports.
-fn from_working_directory(factory_source: &ffi::ReplFactorySource, path: &str) -> Option<String> {
-    ffi::repl_from_working_directory(factory_source, path)
-        .ok()
-        .map(lossy)
 }
 
 /// A text field's bytes, as C++ compares and copies them: without requiring UTF-8.
