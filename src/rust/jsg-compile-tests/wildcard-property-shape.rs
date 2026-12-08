@@ -62,6 +62,18 @@ impl NotOptional {
 }
 
 #[jsg_resource]
+pub struct NoReturn;
+
+#[jsg_resource]
+impl NoReturn {
+    #[jsg_wildcard_property]
+    pub fn get(&self, name: String) {
+        //~^ ERROR returns `Option<T>` or `Result<Option<T>, E>`
+        let _ = name;
+    }
+}
+
+#[jsg_resource]
 pub struct ByValue;
 
 #[jsg_resource]

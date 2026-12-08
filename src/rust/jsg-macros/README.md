@@ -489,11 +489,12 @@ Registers a method as the wildcard property of a `#[jsg_resource]` type. Equival
 prototypes have calls the method with the name; `None` means there is no such property.
 
 The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String` or
-`&str`, and returns `Option<T>` or `Result<Option<T>, E>` with `T: ToJS`. The attribute takes
-no arguments. A type has at most one; with automatic registration a second is a compile error,
-and a custom `members` list that includes two fails at runtime. `name in obj` and assignment
-call the method as well, so it must not have side effects. See [Wildcard properties](../jsg/README.md#wildcard-properties) for how they
-behave.
+`&str`, and returns `Option<T>` or `Result<Option<T>, E>` with `T: ToJS` and
+`E: Into<jsg::Error>`, or an alias of either. The attribute takes no arguments. A type has at
+most one; with automatic registration a second is a compile error, and a custom `members`
+list that includes two fails at runtime. `name in obj` and assignment call the method as
+well, so it must not have side effects. See
+[Wildcard properties](../jsg/README.md#wildcard-properties) for how they behave.
 
 ```rust
 use jsg_macros::{jsg_resource, jsg_wildcard_property};

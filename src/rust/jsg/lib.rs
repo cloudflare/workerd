@@ -98,6 +98,7 @@ pub use scope::RawSetterCallback;
 pub use scope::RawWildcardGetterCallback;
 pub use scope::RawWildcardQueryCallback;
 pub use scope::UnitType;
+pub use scope::WildcardLookup;
 pub use scope::allow_scopes_of_another_isolate;
 pub use scope::function_callback;
 pub use scope::getter_callback;

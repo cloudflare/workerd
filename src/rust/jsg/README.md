@@ -1708,8 +1708,8 @@ impl Headers {
 A wildcard property behaves as in C++ JSG:
 
 - The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String` or
-  `&str`, and returns `Option<T>` or `Result<Option<T>, E>`. A type has at most one, though
-  `custom_members` may choose between several by compatibility flag.
+  `&str`, and returns `Option<T>` or `Result<Option<T>, E>`, or an alias of either. A type
+  has at most one, though `custom_members` may choose between several by compatibility flag.
 - Properties of the object and its prototypes, such as methods and `toString`, take precedence;
   the method is called only for names that neither has.
 - Only string names reach it. A symbol, or an integer key such as `obj[1]`, is looked up as

@@ -6,11 +6,12 @@
 
 use proc_macro::TokenStream;
 use quote::quote;
+use quote::quote_spanned;
 use syn::FnArg;
 use syn::ItemFn;
+use syn::spanned::Spanned;
 
 use crate::utils::is_lock_ref;
-use crate::utils::is_result_type;
 
 /// The name of the getter callback that `#[jsg_wildcard_property]` generates for `fn_name`.
 pub fn getter_callback_name(fn_name: &syn::Ident) -> syn::Ident {
@@ -121,7 +122,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 struct Signature {
     has_lock_param: bool,
     name_is_ref: bool,
-    returns_result: bool,
+    /// Where a return type that is not `Option<T>` or `Result<Option<T>, E>` is reported.
+    return_span: proc_macro2::Span,
 }
 
 impl Signature {
@@ -165,12 +167,13 @@ impl Signature {
             }
         };
 
-        let returns_result = match &sig.output {
-            syn::ReturnType::Type(_, ty) if is_result_type(ty) => true,
-            syn::ReturnType::Type(_, ty) if last_segment_is(ty, "Option") => false,
-            _ => {
+        // The callbacks check the return type with `jsg::WildcardLookup`, so an alias of
+        // `Option<T>` or `Result<Option<T>, E>` is accepted.
+        let return_span = match &sig.output {
+            syn::ReturnType::Type(_, ty) => ty.span(),
+            syn::ReturnType::Default => {
                 return Err(syn::Error::new_spanned(
-                    &sig.output,
+                    sig,
                     "a #[jsg_wildcard_property] method returns `Option<T>` or \
                      `Result<Option<T>, E>`: `None` if there is no such property",
                 ));
@@ -180,12 +183,13 @@ impl Signature {
         Ok(Self {
             has_lock_param,
             name_is_ref,
-            returns_result,
+            return_span,
         })
     }
 
     /// Statements that resolve the resource from `this`, convert `name`, call the method and
-    /// bind `result: Result<Option<T>, jsg::Error>`, or throw and return `Intercepted::Yes`.
+    /// bind `result: Result<Option<T>, jsg::Error>` through `jsg::WildcardLookup`, or throw and
+    /// return `Intercepted::Yes`.
     fn lookup(&self, fn_name: &syn::Ident) -> proc_macro2::TokenStream {
         let lock_arg = if self.has_lock_param {
             quote! { &mut *lock, }
@@ -197,10 +201,9 @@ impl Signature {
         } else {
             quote! { name }
         };
-        let to_result = if self.returns_result {
-            quote! { result.map_err(Into::into) }
-        } else {
-            quote! { Ok(result) }
+        // Spanned at the return type, so that a type `WildcardLookup` rejects is reported there.
+        let into_lookup = quote_spanned! {self.return_span=>
+            jsg::WildcardLookup::into_lookup(result)
         };
         quote! {
             // V8 calls an interceptor only on objects made from the resource's instance
@@ -225,18 +228,14 @@ impl Signature {
             // Resources are only ever borrowed shared.
             let self_: &Self = unsafe { jsg::v8::borrow_receiver(resource, &this) };
             let result = self_.#fn_name(#lock_arg #name_arg);
-            let result: Result<_, jsg::Error> = #to_result;
+            let result = #into_lookup;
         }
     }
 }
 
-fn last_segment_is(ty: &syn::Type, name: &str) -> bool {
-    matches!(ty, syn::Type::Path(p)
-        if p.qself.is_none() && p.path.segments.last().is_some_and(|s| s.ident == name))
-}
-
 fn is_string(ty: &syn::Type) -> bool {
-    last_segment_is(ty, "String")
+    matches!(ty, syn::Type::Path(p)
+        if p.qself.is_none() && p.path.segments.last().is_some_and(|s| s.ident == "String"))
 }
 
 fn is_str(ty: &syn::Type) -> bool {

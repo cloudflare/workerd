@@ -41,6 +41,7 @@ use std::pin::Pin;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use crate::Error;
 use crate::isolate_state::IsolateState;
 use crate::v8;
 
@@ -806,6 +807,41 @@ impl Intercepted {
             Self::Yes => 0,
             Self::No => 1,
         }
+    }
+}
+
+/// The return type of a `#[jsg_wildcard_property]` method: `Option<T>`, or `Result<Option<T>, E>`
+/// with `E: Into<Error>`. `None` means there is no such property.
+///
+/// The macro checks the return type through this trait rather than by its name, so an alias of
+/// either type is accepted.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a #[jsg_wildcard_property] method returns `Option<T>` or `Result<Option<T>, E>`: \
+               `None` if there is no such property, not `{Self}`",
+    label = "returns `{Self}`"
+)]
+pub trait WildcardLookup {
+    /// The value of a property that exists.
+    type Value;
+
+    /// The property's value, `None` if there is no such property, or the method's error.
+    fn into_lookup(self) -> Result<Option<Self::Value>, Error>;
+}
+
+impl<T> WildcardLookup for Option<T> {
+    type Value = T;
+
+    fn into_lookup(self) -> Result<Self, Error> {
+        Ok(self)
+    }
+}
+
+impl<T, E: Into<Error>> WildcardLookup for Result<Option<T>, E> {
+    type Value = T;
+
+    fn into_lookup(self) -> Result<Option<T>, Error> {
+        self.map_err(Into::into)
     }
 }
 
