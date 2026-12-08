@@ -256,7 +256,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
-  self: ServiceWorkerGlobalScope;
   crypto: Crypto;
   caches: CacheStorage;
   scheduler: Scheduler;
@@ -289,7 +288,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   TransformStreamDefaultController: typeof TransformStreamDefaultController;
   Buffer: any;
   process: any;
-  global: ServiceWorkerGlobalScope;
   setImmediate(
     $function: (...param0: any[]) => void,
     ...args: any[]
@@ -337,6 +335,8 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   MessageChannel: typeof MessageChannel;
   MessagePort: typeof MessagePort;
   EventSource: typeof EventSource;
+  self: ServiceWorkerGlobalScope;
+  global: ServiceWorkerGlobalScope;
 }
 declare function addEventListener<Type extends keyof WorkerGlobalScopeEventMap>(
   type: Type,
@@ -397,7 +397,6 @@ declare function fetch(
   input: RequestInfo | URL,
   init?: RequestInit<RequestInitCfProperties>,
 ): Promise<Response>;
-declare const self: ServiceWorkerGlobalScope;
 /**
  * The Web Crypto API provides a set of low-level functions for common cryptographic tasks.
  * The Workers runtime implements the full surface of this API, but with some differences in
@@ -426,13 +425,14 @@ declare const Cloudflare: Cloudflare;
 declare const origin: string;
 declare var Buffer: any;
 declare var process: any;
-declare var global: ServiceWorkerGlobalScope;
 declare function setImmediate(
   $function: (...param0: any[]) => void,
   ...args: any[]
 ): Immediate;
 declare function clearImmediate(immediate: Immediate | null): void;
 declare const navigator: Navigator;
+declare const self: ServiceWorkerGlobalScope;
+declare var global: ServiceWorkerGlobalScope;
 interface TestController {}
 interface ExecutionContext<Props = unknown> {
   waitUntil(promise: Promise<any>): void;

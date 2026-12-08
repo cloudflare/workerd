@@ -256,7 +256,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
-  self: ServiceWorkerGlobalScope;
   crypto: Crypto;
   caches: CacheStorage;
   scheduler: Scheduler;
@@ -289,7 +288,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   TransformStreamDefaultController: typeof TransformStreamDefaultController;
   Buffer: any;
   process: any;
-  global: ServiceWorkerGlobalScope;
   setImmediate(
     $function: (...param0: any[]) => void,
     ...args: any[]
@@ -337,6 +335,8 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   MessageChannel: typeof MessageChannel;
   MessagePort: typeof MessagePort;
   EventSource: typeof EventSource;
+  self: ServiceWorkerGlobalScope;
+  global: ServiceWorkerGlobalScope;
 }
 export declare function addEventListener<
   Type extends keyof WorkerGlobalScopeEventMap,
@@ -399,7 +399,6 @@ export declare function fetch(
   input: RequestInfo | URL,
   init?: RequestInit<RequestInitCfProperties>,
 ): Promise<Response>;
-export declare const self: ServiceWorkerGlobalScope;
 /**
  * The Web Crypto API provides a set of low-level functions for common cryptographic tasks.
  * The Workers runtime implements the full surface of this API, but with some differences in
@@ -428,13 +427,14 @@ export declare const Cloudflare: Cloudflare;
 export declare const origin: string;
 export declare var Buffer: any;
 export declare var process: any;
-export declare var global: ServiceWorkerGlobalScope;
 export declare function setImmediate(
   $function: (...param0: any[]) => void,
   ...args: any[]
 ): Immediate;
 export declare function clearImmediate(immediate: Immediate | null): void;
 export declare const navigator: Navigator;
+export declare const self: ServiceWorkerGlobalScope;
+export declare var global: ServiceWorkerGlobalScope;
 export interface TestController {}
 export interface ExecutionContext<Props = unknown> {
   waitUntil(promise: Promise<any>): void;

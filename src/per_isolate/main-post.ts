@@ -223,3 +223,16 @@ if (compatFlags['expose_serialization_test_class']) {
     },
   });
 }
+
+if (compatFlags['nodejs_compat_v2']) {
+  ObjectDefineProperties(globalThis, {
+    __proto__: null,
+    global: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: globalThis,
+    },
+  });
+}

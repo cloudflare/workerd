@@ -877,10 +877,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       kj::OneOf<jsg::Ref<Request>, kj::String> request,
       jsg::Optional<Request::Initializer> requestInitr);
 
-  jsg::Ref<ServiceWorkerGlobalScope> getSelf() {
-    return JSG_THIS;
-  }
-
   // Implemented in global-scope.c++ to avoid including crypto.h
   jsg::Ref<Crypto> getCrypto(jsg::Lock& js);
 
@@ -997,7 +993,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // We make an exception for origin, and define it as a readonly instance
     // property, because we currently do not provide any implementation for it.
 
-    JSG_LAZY_INSTANCE_PROPERTY(self, getSelf);
     JSG_LAZY_INSTANCE_PROPERTY(crypto, getCrypto);
     JSG_LAZY_INSTANCE_PROPERTY(caches, getCaches);
     JSG_LAZY_INSTANCE_PROPERTY(scheduler, getScheduler);
@@ -1067,7 +1062,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     if (flags.getNodeJsCompatV2()) {
       JSG_INSTANCE_PROPERTY(Buffer, getBuffer, setBuffer);
       JSG_INSTANCE_PROPERTY(process, getProcess, setProcess);
-      JSG_LAZY_INSTANCE_PROPERTY(global, getSelf);
       JSG_METHOD(setImmediate);
       JSG_METHOD(clearImmediate);
     }
@@ -1274,22 +1268,50 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // `Module` is also declared `abstract` to disable its `BufferSource` constructor.
 
     // structuredClone() is declared in types/defines/structured-clone.d.ts.
-    JSG_TS_OVERRIDE({
-      setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
-      setTimeout<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
+    //
+    // The per-isolate bootstrap installs `self` (src/per_isolate/main.ts) and, under
+    // nodejs_compat_v2, `global` (src/per_isolate/main-post.ts), so the override declares them.
+    // The two overrides differ only in `global`.
+    if (flags.getNodeJsCompatV2()) {
+      JSG_TS_OVERRIDE({
+        setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
+        setTimeout<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
 
-      setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
-      setInterval<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
+        setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
+        setInterval<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
 
-      structuredClone: never;
-      queueMicrotask(task: Function): void;
+        structuredClone: never;
+        queueMicrotask(task: Function): void;
 
-      fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
+        fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
 
-      MessageChannel: typeof MessageChannel;
-      MessagePort: typeof MessagePort;
-      EventSource: typeof EventSource;
-    });
+        MessageChannel: typeof MessageChannel;
+        MessagePort: typeof MessagePort;
+        EventSource: typeof EventSource;
+
+        self: ServiceWorkerGlobalScope;
+        global: ServiceWorkerGlobalScope;
+      });
+    } else {
+      JSG_TS_OVERRIDE({
+        setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
+        setTimeout<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
+
+        setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
+        setInterval<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
+
+        structuredClone: never;
+        queueMicrotask(task: Function): void;
+
+        fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
+
+        MessageChannel: typeof MessageChannel;
+        MessagePort: typeof MessagePort;
+        EventSource: typeof EventSource;
+
+        self: ServiceWorkerGlobalScope;
+      });
+    }
   }
 
   TimeoutId::Generator timeoutIdGenerator;

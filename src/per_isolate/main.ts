@@ -69,3 +69,14 @@ if (autogates['ts-structured-clone']) {
     },
   });
 }
+
+ObjectDefineProperties(globalThis, {
+  __proto__: null,
+  self: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value: globalThis,
+  },
+});
