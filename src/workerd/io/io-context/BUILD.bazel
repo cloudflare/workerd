@@ -21,8 +21,11 @@ wd_rust_crate(
     ],
     cxx_bridge_hdrs = ["ffi.h"],
     cxx_bridge_src = "ffi.rs",
-    # The entrypoint crate's bridge names IncomingRequest.
-    cxx_bridge_visibility = ["//src/workerd/io/entrypoint:__pkg__"],
+    # The entrypoint crate's bridge names IncomingRequest, and the worker-actor crate's IoContext.
+    cxx_bridge_visibility = [
+        "//src/workerd/io/entrypoint:__pkg__",
+        "//src/workerd/io/worker-actor:__pkg__",
+    ],
     link_deps = [":ffi"],
     proc_macro_deps = ["//src/rust/jsg-macros"],
     test_deps = ["//src/rust/jsg-test"],
@@ -44,6 +47,8 @@ wd_cc_library(
         "//src/workerd/api/channel-interop:__pkg__",
         # The entrypoint crate's shims hand C++ IncomingRequests to Rust.
         "//src/workerd/io/entrypoint:__pkg__",
+        # The worker-actor crate's shims take the IoContexts that Rust holds.
+        "//src/workerd/io/worker-actor:__pkg__",
         # IncomingRequest, which the server opens for a host (worker_new_incoming_request).
         "//src/workerd/server/server:__pkg__",
     ],

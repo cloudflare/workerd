@@ -258,6 +258,12 @@ pub mod bridge {
         /// Tells the request's tracer, if it has one, that the event is a custom event.
         fn incoming_request_set_custom_event_info(request: Pin<&mut IncomingRequest>)
         -> Result<()>;
+        /// Tells the request's tracer, if it has one, that the event is an alarm for
+        /// `scheduled_time`.
+        fn incoming_request_set_alarm_event_info(
+            request: Pin<&mut IncomingRequest>,
+            scheduled_time: KjDate,
+        ) -> Result<()>;
         /// The C++ work that a run does before it calls Rust.
         type RunPrelude;
 
@@ -729,6 +735,18 @@ impl bridge::IncomingRequest {
     /// Fails with the exception that the tracer throws.
     pub fn set_custom_event_info(self: Pin<&mut Self>) -> Result<(), cxx::KjException> {
         bridge::incoming_request_set_custom_event_info(self)
+    }
+
+    /// Tells the request's tracer, if it has one, that the event is an alarm for
+    /// `scheduled_time`.
+    ///
+    /// # Errors
+    /// Fails with the exception that the tracer throws.
+    pub fn set_alarm_event_info(
+        self: Pin<&mut Self>,
+        scheduled_time: kj_rs::KjDate,
+    ) -> Result<(), cxx::KjException> {
+        bridge::incoming_request_set_alarm_event_info(self, scheduled_time)
     }
 
     /// `IncomingRequest::drain(waitUntilTasks, self)`, which consumes the request, as C++'s takes

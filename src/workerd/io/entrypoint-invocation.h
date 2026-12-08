@@ -83,6 +83,8 @@ v8::Local<v8::Promise> startBench(Worker::Lock& lock,
 // must outlive the returned promise: ServiceWorkerGlobalScope::runAlarm() calls its alarm(), with
 // the alarm time limit of the context's LimitEnforcer, or 15 minutes if that is zero. Resolves
 // with the alarm's result, and fails with what the run throws.
+// WorkerEntrypoint::runAlarmImpl() calls it, and so does Rust, through
+// `invocation_run_alarm_handler()` in `entrypoint/ffi.h`.
 kj::Promise<WorkerInterface::AlarmResult> runAlarmHandler(IoContext::IncomingRequest& request,
     kj::Date scheduledTime,
     uint32_t retryCount,

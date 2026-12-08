@@ -29,6 +29,7 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 | Request lifecycle / subrequests | `io-context.{h,c++}`, `worker-entrypoint.{h,c++}`                                 |
 | `IoContext` from Rust           | `io-context/` — `IoContextRef<'s>` under the lock; `IoContext` without it         |
 | Events delivered from Rust      | `entrypoint/` — the `entrypoint` crate; `WorkerEntrypoint` hands it an `Invocation` |
+| `Worker::Actor` from Rust       | `worker-actor/` — the `worker_actor` crate; the actor's alarm calls, and `IoContext::getActor()` as the `IoContextActor` trait |
 | Channels from Rust              | `io-channels/` — the one binding of `IoChannelFactory`'s channel classes          |
 | Actor storage ops               | `actor-cache.h` (`ActorCacheOps`), `actor-sqlite.h`, `actor-storage.capnp`        |
 | DO gate semantics               | `io-gate.{h,c++}` — `InputGate::CriticalSection`, `OutputGate::lockWhile()`       |
@@ -66,7 +67,7 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 
 **Keep the shape, write Rust.** A port moves a component to Rust without redesigning the architecture around it in the same step: neither a line-by-line translation nor a rewrite.
 
-- Keep the C++ boundaries: which component owns which state, which types cross between components, and where each C++ type is bound. A C++ type gets one Rust binding, in the crate matching its header (`io/io-context.h` → `io-context/`, KJ types → `src/rust/kj`), and other crates reuse it through a cxx type alias rather than shimming its methods again. `IoContext::IncomingRequest` is bound in `io-context/`, and `entrypoint/` calls those bindings.
+- Keep the C++ boundaries: which component owns which state, which types cross between components, and where each C++ type is bound. A C++ type gets one Rust binding, in the crate matching its header (`io/io-context.h` → `io-context/`, KJ types → `src/rust/kj`), and other crates reuse it through a cxx type alias rather than shimming its methods again. `IoContext::IncomingRequest` is bound in `io-context/`, and `entrypoint/` calls those bindings. `Worker::Actor`, whose header is to be `worker-actor.h` once it moves out of `worker.h`, is bound in `worker-actor/`, and so is `IoContext::getActor()`, which returns one: it is an extension trait there, since io-context would otherwise have to bind the actor.
 - Inside those boundaries, write idiomatic Rust: ownership and typestates instead of "can only be called once" runtime checks, enums for state, `Result` for failure.
 - Don't build for callers that don't exist yet. Add holder types, traits or generic layers when a second user needs them.
 - A port that crosses the runtime's boundary with its embedders follows the ground rules of the [Rust seam](../../../docs/reference/rust-seam.md).

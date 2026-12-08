@@ -1004,6 +1004,20 @@ kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarmImpl(
 
   TRACE_EVENT("workerd", "WorkerEntrypoint::runAlarmImpl()");
 
+  if (util::Autogate::isEnabled(util::AutogateKey::RUST_ENTRYPOINT_ALARM)) {
+    // WorkerEntrypoint::runAlarm() still wraps the promise with the canceler and reports the
+    // return event.
+    co_return co_await entrypoint::runAlarm(
+        kj::heap(entrypoint::Invocation{
+          .request = kj::mv(incomingRequest),
+          .waitUntilTasks = waitUntilTasks,
+          .entrypointName = entrypointName.map([](kj::String& name) { return kj::str(name); }),
+          .versionInfo = kj::mv(versionInfo),
+          .props = kj::mv(props),
+        }),
+        scheduledTime, retryCount);
+  }
+
   auto& context = incomingRequest->getContext();
   auto& actor = KJ_REQUIRE_NONNULL(context.getActor(), "alarm() should only work with actors");
 

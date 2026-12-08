@@ -1,0 +1,22 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    (name = "main", worker = .mainWorker),
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+  ],
+);
+
+const mainWorker :Workerd.Worker = (
+  compatibilityDate = "2026-01-01",
+  modules = [
+    (name = "worker", esModule = embed "alarm.js"),
+  ],
+  durableObjectNamespaces = [
+    (className = "AlarmObject", uniqueKey = "6a1c3f0e2b9d4c58a7e1f3b2d4c6e8a0"),
+  ],
+  durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+  bindings = [
+    (name = "ns", durableObjectNamespace = "AlarmObject"),
+  ],
+);

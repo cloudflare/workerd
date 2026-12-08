@@ -47,6 +47,14 @@ kj::Promise<AlarmResult> worker_run_alarm(
   };
 }
 
+void alarm_fulfiller_fulfill(AlarmFulfiller& fulfiller, AlarmOutcome outcome) {
+  fulfiller.fulfill(outcome.as<kj_rs::Kj>());
+}
+
+AlarmOutcome schedule_alarm_result_outcome(const ScheduleAlarmResult& result) {
+  return toRustAlarmOutcome(result.get<WorkerInterface::AlarmOutcome>());
+}
+
 kj::Promise<CustomEventResult> worker_custom_event(
     WorkerInterface& worker, kj::Own<CustomEvent> event) {
   auto result = co_await worker.customEvent(kj::mv(event));

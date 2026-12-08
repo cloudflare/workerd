@@ -44,6 +44,9 @@ void incoming_request_set_scheduled_event_info(
 // Tells the request's tracer, if it has one, that the event is a custom event.
 void incoming_request_set_custom_event_info(IncomingRequest& request);
 
+// Tells the request's tracer, if it has one, that the event is an alarm for `scheduledTime`.
+void incoming_request_set_alarm_event_info(IncomingRequest& request, kj::Date scheduledTime);
+
 // Rust type, defined in ffi.rs.
 struct RunInContext;
 

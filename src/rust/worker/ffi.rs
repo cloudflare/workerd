@@ -70,6 +70,14 @@ pub mod bridge {
         pub error_description: KjMaybe<String>,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    // keep in sync with `src/workerd/io/worker-interface.h`
+    pub struct AlarmOutcome {
+        pub retry: bool,
+        pub retry_counts_against_limit: bool,
+        pub outcome: EventOutcome,
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     // keep in sync with `src/workerd/io/worker-interface.h`
     pub struct CustomEventResult {
@@ -160,6 +168,29 @@ pub mod bridge {
 
     unsafe extern "C++" {
         type CustomEvent;
+    }
+
+    // `WorkerInterface::AlarmFulfiller` and `WorkerInterface::ScheduleAlarmResult`, which
+    // `Worker::Actor::scheduleAlarm()` resolves to. See `crate::AlarmFulfiller`.
+    unsafe extern "C++" {
+        type AlarmFulfiller;
+        type ScheduleAlarmResult;
+
+        /// `AlarmFulfiller::fulfill()`.
+        fn alarm_fulfiller_fulfill(fulfiller: Pin<&mut AlarmFulfiller>, outcome: AlarmOutcome);
+        /// `AlarmFulfiller::reject()`.
+        fn alarm_fulfiller_reject(fulfiller: Pin<&mut AlarmFulfiller>, exception: KjException);
+        /// `AlarmFulfiller::cancel()`.
+        fn alarm_fulfiller_cancel(fulfiller: Pin<&mut AlarmFulfiller>);
+
+        /// Whether `result` holds an `AlarmOutcome` rather than an `AlarmFulfiller`.
+        fn schedule_alarm_result_is_outcome(result: &ScheduleAlarmResult) -> bool;
+        /// The `AlarmOutcome` that `result` holds.
+        fn schedule_alarm_result_outcome(result: &ScheduleAlarmResult) -> AlarmOutcome;
+        /// The `AlarmFulfiller` that `result` holds.
+        fn schedule_alarm_result_into_fulfiller(
+            result: KjOwn<ScheduleAlarmResult>,
+        ) -> KjOwn<AlarmFulfiller>;
     }
 
     // Reverse direction: call a C++ `workerd::WorkerInterface` from Rust. Lets a Rust
@@ -367,6 +398,16 @@ impl From<crate::AlarmResult> for bridge::AlarmResult {
             retry_counts_against_limit: value.retry_counts_against_limit,
             outcome: value.outcome.into(),
             error_description: value.error_description.into(),
+        }
+    }
+}
+
+impl From<crate::AlarmOutcome> for bridge::AlarmOutcome {
+    fn from(value: crate::AlarmOutcome) -> Self {
+        Self {
+            retry: value.retry,
+            retry_counts_against_limit: value.retry_counts_against_limit,
+            outcome: value.outcome.into(),
         }
     }
 }

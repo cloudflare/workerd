@@ -177,6 +177,12 @@ namespace workerd::util {
      the request to finish, rather than doing all of that in C++. The handler is still started by  \
      C++ ServiceWorkerGlobalScope::startScheduled(). */                                            \
   V(RUST_ENTRYPOINT_SCHEDULED)                                                                     \
+  /* WorkerEntrypoint::runAlarmImpl() hands the alarm event to Rust (io/entrypoint), which       \
+     deduplicates it against the actor's other alarms, reports it to the tracer, delivers it,      \
+     runs the handler, waits for the actor's output gate and settles the alarms that wait for it,  \
+     rather than doing all of that in C++. The handler is still run by C++                         \
+     entrypoint::runAlarmHandler(). */                                                             \
+  V(RUST_ENTRYPOINT_ALARM)                                                                         \
   /* MIME types are parsed and serialized by the Rust crate in util/mimetype/ rather than the      \
      C++ code in util/mimetype-legacy.c++. See util/mimetype.c++. */                               \
   V(RUST_MIMETYPE)                                                                                 \

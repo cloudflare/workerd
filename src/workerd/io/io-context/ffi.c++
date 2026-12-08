@@ -50,6 +50,12 @@ void incoming_request_set_custom_event_info(IncomingRequest& request) {
   }
 }
 
+void incoming_request_set_alarm_event_info(IncomingRequest& request, kj::Date scheduledTime) {
+  KJ_IF_SOME(tracer, request.getWorkerTracer()) {
+    tracer.setEventInfo(request, tracing::AlarmEventInfo(scheduledTime));
+  }
+}
+
 void incoming_request_set_scheduled_event_info(
     IncomingRequest& request, kj::Date scheduledTime, ::rust::Slice<const kj::byte> cron) {
   KJ_IF_SOME(tracer, request.getWorkerTracer()) {

@@ -12,6 +12,7 @@ The `worker` crate: the requests-in side of the [Rust seam](../../../docs/refere
 | `ffi.rs`                  | The cxx bridge. `Wrapper` boxes a `dyn Interface` for C++; the `worker_*` functions call a C++ `WorkerInterface` from Rust                                                    |
 | `bridge.h`                | `RustWorkerInterface`, the `Rust*` adapter: a C++ `WorkerInterface` over a `Wrapper`. `asImpl()` makes one from a `Box<Wrapper>` (`kj::mv(box).as<kj_rs::Kj>()`); `newPromisedInterface()` wraps a starting worker |
 | `ffi.h/c++`               | The C++ side of the `worker_*` functions, and `RustWorkerInterface::bench()`                                                                                                  |
+| `alarm.rs`                | `AlarmFulfiller` and `ScheduleAlarmResult`, bindings of the C++ types that `Worker::Actor::scheduleAlarm()` deduplicates alarms with |
 | `cxx_worker.rs`           | `CxxWorkerInterface`, the `Cxx*` adapter: a Rust `Interface` that forwards every event to an owned C++ `WorkerInterface`                                                     |
 | `promised.rs`             | `PromisedInterface`: an `Interface` whose target is still starting, as C++ `PromisedWorkerInterface`                                                                           |
 | `failure.rs`              | The worker that `WorkerInterface::fromException()` makes, behind `RUST_FAILURE_WORKER_INTERFACE`                                                                               |

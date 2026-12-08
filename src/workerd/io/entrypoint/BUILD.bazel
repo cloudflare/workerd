@@ -6,6 +6,7 @@ load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
 wd_rust_crate(
     name = "entrypoint",
     srcs = [
+        "alarm.rs",
         "bench.rs",
         "ffi.rs",
         "lib.rs",
@@ -31,6 +32,7 @@ wd_rust_crate(
         "//src/workerd/api/test-api",
         "//src/workerd/io:outcome_capnp_rust",
         "//src/workerd/io/io-context",
+        "//src/workerd/io/worker-actor",
         "//src/workerd/util/perfetto",
         "@crates_vendor//tracing",
     ],

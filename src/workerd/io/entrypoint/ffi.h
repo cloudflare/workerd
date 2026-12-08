@@ -15,6 +15,7 @@
 #include <kj/time.h>
 
 namespace workerd::rust::worker {
+struct AlarmOutcome;
 struct ScheduledResult;
 }  // namespace workerd::rust::worker
 
@@ -45,6 +46,26 @@ kj::Own<io_context::RunPrelude> invocation_take_bench_start(
 // The task set in which draining the event's request waits for its waitUntil tasks.
 kj::TaskSet& invocation_wait_until_tasks(Invocation& invocation);
 
+// The C++ result of an alarm, which Rust reads the outcome of and hands back to C++ unchanged, so
+// that its error description, which a KJ exception's description fills in and need not be UTF-8,
+// never becomes a Rust string.
+using AlarmResult = WorkerInterface::AlarmResult;
+
+// runAlarmHandler() (`io/entrypoint-invocation.h`), which WorkerEntrypoint::runAlarmImpl() also
+// calls, for the event's request, for `scheduledTime` and `retryCount`. Takes the event's
+// entrypoint name, version info and props. The promise refers to the request, which the
+// invocation must keep until the promise is destroyed. An exception that runAlarmHandler() throws
+// when it is called rejects the promise.
+kj::Promise<kj::Own<AlarmResult>> invocation_run_alarm_handler(
+    Invocation& invocation, kj::Date scheduledTime, uint32_t retryCount);
+
+// AlarmResult::asOutcome().
+::workerd::rust::worker::AlarmOutcome alarm_result_outcome(const AlarmResult& result);
+
+// The result of an alarm that got `outcome` from another alarm, with no error description, as
+// WorkerEntrypoint::runAlarmImpl() makes it.
+kj::Own<AlarmResult> alarm_result_from_outcome(::workerd::rust::worker::AlarmOutcome outcome);
+
 // startScheduledInWaitUntil() (`io/entrypoint-invocation.h`), which
 // WorkerEntrypoint::runScheduled() also calls, for the event's request, for `scheduledTime` and
 // the cron pattern `cron`. Takes the event's entrypoint name, version info and props.
@@ -58,6 +79,15 @@ void invocation_start_scheduled_in_wait_until(
 // with before then is thrown, as in C++. Dropping the promise cancels the request.
 kj::Promise<WorkerInterface::ScheduledResult> runScheduled(
     kj::Own<Invocation> invocation, kj::Date scheduledTime, kj::StringPtr cron);
+
+// Delivers the alarm event of `invocation` to its actor's handler from Rust, for `scheduledTime`
+// and `retryCount`, as WorkerEntrypoint::runAlarmImpl() does in C++: waits for the actor's alarm
+// for the same time if there is one, and otherwise reports it to the tracer, delivers it,
+// schedules it on the actor, runs the handler if it is to run, waits for the actor's output gate
+// and settles the alarms that wait for it, and drains the request (see `alarm.rs`). What C++ does
+// before its first wait happens before this returns. Dropping the promise cancels the alarm.
+kj::Promise<WorkerInterface::AlarmResult> runAlarm(
+    kj::Own<Invocation> invocation, kj::Date scheduledTime, uint32_t retryCount);
 
 // Delivers the test event `invocation` to its handler's test() from Rust: reports it to the
 // tracer, delivers it, calls the handler in a waitUntil task and waits for the request to finish

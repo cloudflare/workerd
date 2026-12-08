@@ -98,12 +98,48 @@ void invocation_start_scheduled_in_wait_until(
       kj::mv(invocation.versionInfo), kj::mv(invocation.props), invocation.request->getAccess());
 }
 
+kj::Promise<kj::Own<AlarmResult>> invocation_run_alarm_handler(
+    Invocation& invocation, kj::Date scheduledTime, uint32_t retryCount) {
+  // kj::evalNow() makes an exception that runAlarmHandler() throws reject the promise: cxx has no
+  // way to carry a synchronous throw from an async function to Rust.
+  return kj::evalNow([&]() {
+    return runAlarmHandler(*invocation.request, scheduledTime, retryCount,
+        HandlerLookup{
+          .entrypointName = kj::mv(invocation.entrypointName),
+          .versionInfo = kj::mv(invocation.versionInfo),
+          .props = kj::mv(invocation.props),
+          .access = invocation.request->getAccess(),
+        });
+  }).then([](AlarmResult result) { return kj::heap(kj::mv(result)); });
+}
+
+::workerd::rust::worker::AlarmOutcome alarm_result_outcome(const AlarmResult& result) {
+  return ::workerd::rust::worker::toRustAlarmOutcome(result.asOutcome());
+}
+
+kj::Own<AlarmResult> alarm_result_from_outcome(::workerd::rust::worker::AlarmOutcome outcome) {
+  auto kjOutcome = outcome.as<Kj>();
+  return kj::heap(AlarmResult{
+    .retry = kjOutcome.retry,
+    .retryCountsAgainstLimit = kjOutcome.retryCountsAgainstLimit,
+    .outcome = kjOutcome.outcome,
+  });
+}
+
 kj::Promise<WorkerInterface::ScheduledResult> runScheduled(
     kj::Own<Invocation> invocation, kj::Date scheduledTime, kj::StringPtr cron) {
   auto scheduled =
       scheduled_event_start(kj::mv(invocation), scheduledTime, cron.asBytes().as<Rust>());
   return scheduled_event_finish(kj::mv(scheduled))
       .then([](::workerd::rust::worker::ScheduledResult result) { return result.as<Kj>(); });
+}
+
+kj::Promise<WorkerInterface::AlarmResult> runAlarm(
+    kj::Own<Invocation> invocation, kj::Date scheduledTime, uint32_t retryCount) {
+  auto alarm = alarm_event_start(kj::mv(invocation), scheduledTime, retryCount);
+  return alarm_event_finish(kj::mv(alarm)).then([](kj::Own<AlarmResult> result) {
+    return kj::mv(*result);
+  });
 }
 
 kj::Promise<bool> runTest(kj::Own<Invocation> invocation) {

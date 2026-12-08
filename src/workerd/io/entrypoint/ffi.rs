@@ -11,8 +11,8 @@
 
 #![allow(
     unsafe_code,
-    reason = "the cxx bridge expands to unsafe FFI glue, and invocation_request() returns a \
-              reference"
+    reason = "the cxx bridge expands to unsafe FFI glue, invocation_request() returns a reference, \
+              and invocation_run_alarm_handler() returns a future that refers to the request"
 )]
 
 use std::future::Future;
@@ -28,6 +28,7 @@ pub mod bridge {
     unsafe extern "C++" {
         include!("workerd/rust/worker/ffi.rs.h");
 
+        type AlarmOutcome = worker::ffi::bridge::AlarmOutcome;
         type ScheduledResult = worker::ffi::bridge::ScheduledResult;
     }
 
@@ -63,6 +64,24 @@ pub mod bridge {
             cron: &[u8],
         ) -> Result<()>;
 
+        /// The C++ result of an alarm, which Rust hands back to C++ unchanged: see `AlarmResult`
+        /// in `ffi.h`.
+        type AlarmResult;
+
+        /// Runs the alarm handler: see `invocation_run_alarm_handler()` in `ffi.h`.
+        ///
+        /// # Safety
+        /// The request has not been taken out of `invocation`.
+        async unsafe fn invocation_run_alarm_handler<'a>(
+            invocation: Pin<&'a mut Invocation>,
+            scheduled_time: KjDate,
+            retry_count: u32,
+        ) -> Result<KjOwn<AlarmResult>>;
+        /// `AlarmResult::asOutcome()`.
+        fn alarm_result_outcome(result: &AlarmResult) -> AlarmOutcome;
+        /// The result of an alarm that got `outcome` from another alarm.
+        fn alarm_result_from_outcome(outcome: AlarmOutcome) -> KjOwn<AlarmResult>;
+
         fn invocation_take_test_handler_lookup(
             invocation: Pin<&mut Invocation>,
         ) -> KjOwn<RunPrelude>;
@@ -85,6 +104,16 @@ pub mod bridge {
             cron: &[u8],
         ) -> Result<Box<ScheduledEvent>>;
         async fn scheduled_event_finish(event: Box<ScheduledEvent>) -> Result<ScheduledResult>;
+
+        type AlarmEvent;
+
+        /// Starts the alarm event of `invocation`: see `runAlarm()` in `ffi.h`.
+        fn alarm_event_start(
+            invocation: KjOwn<Invocation>,
+            scheduled_time: KjDate,
+            retry_count: u32,
+        ) -> Result<Box<AlarmEvent>>;
+        async fn alarm_event_finish(event: Box<AlarmEvent>) -> Result<KjOwn<AlarmResult>>;
 
         type TestEvent;
 
@@ -131,6 +160,39 @@ fn scheduled_event_start(
 async fn scheduled_event_finish(
     event: Box<ScheduledEvent>,
 ) -> Result<bridge::ScheduledResult, KjException> {
+    event.0.await
+}
+
+/// The alarm handler's run for `invocation`: see `invocation_run_alarm_handler()` in `ffi.h`.
+pub fn run_alarm_handler(
+    invocation: Pin<&mut bridge::Invocation>,
+    scheduled_time: KjDate,
+    retry_count: u32,
+) -> impl Future<Output = Result<KjOwn<bridge::AlarmResult>, KjException>> {
+    // SAFETY: the alarm event takes the request out of the invocation only to drain it, which it
+    // does after the run's future, which borrows the invocation, is gone.
+    unsafe { bridge::invocation_run_alarm_handler(invocation, scheduled_time, retry_count) }
+}
+
+/// An alarm event that Rust has started, until it finishes.
+pub struct AlarmEvent(crate::alarm::AlarmFuture);
+
+fn alarm_event_start(
+    invocation: KjOwn<bridge::Invocation>,
+    scheduled_time: KjDate,
+    retry_count: u32,
+) -> Result<Box<AlarmEvent>, KjException> {
+    let finished = crate::alarm::start(
+        crate::Invocation::new(invocation),
+        scheduled_time,
+        retry_count,
+    )?;
+    Ok(Box::new(AlarmEvent(finished)))
+}
+
+async fn alarm_event_finish(
+    event: Box<AlarmEvent>,
+) -> Result<KjOwn<bridge::AlarmResult>, KjException> {
     event.0.await
 }
 

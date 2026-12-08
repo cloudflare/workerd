@@ -17,6 +17,7 @@
 //!
 //! See `AGENTS.md` for how the crate fits together and what is left to port.
 
+mod alarm;
 mod bench;
 mod ffi;
 mod scheduled;
@@ -69,6 +70,27 @@ impl Invocation {
         ffi::request(self.invocation.pin_mut()).set_scheduled_event_info(scheduled_time, cron)
     }
 
+    /// The invocation, for an event that reaches through its request, as the alarm event reaches
+    /// the actor.
+    fn ffi(&mut self) -> Pin<&mut bridge::Invocation> {
+        self.invocation.pin_mut()
+    }
+
+    /// Takes the invocation undelivered, for an event that keeps the request without delivering
+    /// it, as an alarm that waits for another alarm does. Dropping it destroys the request.
+    fn into_ffi(self) -> KjOwn<bridge::Invocation> {
+        self.invocation
+    }
+
+    /// Tells the request's tracer, if it has one, that the event is an alarm for
+    /// `scheduled_time`.
+    ///
+    /// # Errors
+    /// Fails with the exception the tracer throws.
+    pub fn set_alarm_event_info(&mut self, scheduled_time: KjDate) -> Result<(), KjException> {
+        ffi::request(self.invocation.pin_mut()).set_alarm_event_info(scheduled_time)
+    }
+
     /// Delivers the event: `IoContext::IncomingRequest::delivered()`. `event_type`, such as
     /// `"scheduled"`, names the request's async trace resource, and `location`, from
     /// [`io_context::delivered_location!`], is recorded as where the event's code delivered it.
@@ -105,6 +127,12 @@ pub struct TestHandler<'s> {
 }
 
 impl Delivered {
+    /// The event as one that drains its request when it is dropped, for an event that finishes
+    /// its request itself, as the alarm event does.
+    fn into_drain_on_drop(self) -> DrainOnDrop {
+        DrainOnDrop(Some(self.0))
+    }
+
     /// Runs `f` on the test event's [`TestHandler`] in a waitUntil task of the request, with
     /// [`io_context::IncomingRequest::run_in_wait_until`], then waits for the future that `f`
     /// returns. The handler and its `test()` function are found first, in the task, by the C++
@@ -217,6 +245,11 @@ impl Delivered {
 struct DrainOnDrop(Option<KjOwn<bridge::Invocation>>);
 
 impl DrainOnDrop {
+    /// The invocation, unless the request has been drained.
+    fn invocation(&mut self) -> Option<Pin<&mut bridge::Invocation>> {
+        self.0.as_mut().map(KjOwn::pin_mut)
+    }
+
     /// Drains the request, unless it has been drained.
     fn drain(&mut self) -> Result<(), KjException> {
         let Some(mut invocation) = self.0.take() else {

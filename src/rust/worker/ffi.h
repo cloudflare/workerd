@@ -29,6 +29,7 @@ using WorkerPromise = kj::Promise<kj::Own<WorkerInterface>>;
 // declared here so the out-of-line shim declarations below can name them.
 struct ScheduledResult;
 struct AlarmResult;
+struct AlarmOutcome;
 struct CustomEventResult;
 struct Wrapper;
 
@@ -80,6 +81,30 @@ inline kj::Promise<kj::Maybe<int64_t>> worker_abandon_alarm(
 
 inline kj::Promise<kj::Own<WorkerInterface>> worker_promise_await(kj::Own<WorkerPromise> promise) {
   return kj::mv(*promise);
+}
+
+using AlarmFulfiller = workerd::WorkerInterface::AlarmFulfiller;
+using ScheduleAlarmResult = workerd::WorkerInterface::ScheduleAlarmResult;
+
+void alarm_fulfiller_fulfill(AlarmFulfiller& fulfiller, AlarmOutcome outcome);
+
+inline void alarm_fulfiller_reject(AlarmFulfiller& fulfiller, kj::Exception exception) {
+  fulfiller.reject(exception);
+}
+
+inline void alarm_fulfiller_cancel(AlarmFulfiller& fulfiller) {
+  fulfiller.cancel();
+}
+
+inline bool schedule_alarm_result_is_outcome(const ScheduleAlarmResult& result) {
+  return result.is<WorkerInterface::AlarmOutcome>();
+}
+
+AlarmOutcome schedule_alarm_result_outcome(const ScheduleAlarmResult& result);
+
+inline kj::Own<AlarmFulfiller> schedule_alarm_result_into_fulfiller(
+    kj::Own<ScheduleAlarmResult> result) {
+  return kj::heap(kj::mv(result->get<AlarmFulfiller>()));
 }
 
 kj::Promise<ScheduledResult> worker_run_scheduled(

@@ -37,6 +37,9 @@ wd_rust_crate(
     proc_macro_deps = [
         "@crates_vendor//async-trait",
     ],
+    # The bridge calls WorkerInterface::AlarmFulfiller, which io:worker-interface defines; a binary
+    # with the crate links io, as the runtime does.
+    test_deps = ["@workerd//src/workerd/io:worker-interface"],
     visibility = ["//visibility:public"],
     deps = [
         "@crates_vendor//futures",

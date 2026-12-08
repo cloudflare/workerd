@@ -1,0 +1,22 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# Checks the Perfetto spans of an actor's alarm with the autogates off and on, and that with them
+# on the Rust path delivers the alarm.
+sh_test(
+    name = "alarm-perfetto-test",
+    size = "medium",
+    srcs = ["alarm-perfetto-test.sh"],
+    args = [
+        "$(location //src/workerd/server:workerd)",
+        "$(location alarm.wd-test)",
+    ],
+    data = [
+        "alarm.js",
+        "alarm.wd-test",
+        "//src/workerd/server:workerd",
+    ],
+    target_compatible_with = select({
+        "//src/workerd/util:really_use_perfetto": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
