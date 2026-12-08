@@ -215,9 +215,10 @@ class ClusterPeerPortImpl final: public rpc::WorkerdDebugPort::Server {
 
   kj::Promise<void> getActor(GetActorContext context) override {
     auto params = context.getParams();
+    auto name = params.getActorName();
     auto target = subrequest_channel_into_kj(server->resolve_peer_actor(*session,
         toRust(params.getService()), toRust(params.getEntrypoint()), toRust(params.getActorId()),
-        toRust(params.getActorName())));
+        ::rust::Slice<const uint8_t>(name.asBytes().begin(), name.size())));
     context.initResults(capnp::MessageSize{4, 1})
         .setActor(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
     return kj::READY_NOW;
@@ -359,14 +360,16 @@ kj::Own<RpcClient> rpc_client_debug_actor(const RpcClient& session,
     ::rust::Str service,
     ::rust::Str className,
     ::rust::Str actorId,
-    ::rust::Str actorName) {
+    ::rust::Slice<const uint8_t> actorName) {
   auto& impl = session.getImpl();
   auto peer = impl.session->bootstrap.castAs<rpc::WorkerdDebugPort>();
   auto request = peer.getActorRequest();
   request.setService(kj::str(service));
   request.setEntrypoint(kj::str(className));
   request.setActorId(kj::str(actorId));
-  request.setActorName(kj::str(actorName));
+  // `Text` carries the name's bytes as they are, UTF-8 or not.
+  request.setActorName(
+      kj::heapString(reinterpret_cast<const char*>(actorName.data()), actorName.size()));
   return kj::heap<RpcClient>(kj::heap<RpcClient::Impl>(
       impl.factory, kj::addRef(*impl.session), request.send().getActor()));
 }

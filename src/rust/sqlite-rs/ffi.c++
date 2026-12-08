@@ -108,6 +108,11 @@ void Bindings::addText(::rust::Str value) {
   values.add(kj::StringPtr(texts.add(kj::str(value))));
 }
 
+void Bindings::addTextBytes(::rust::Slice<const uint8_t> value) {
+  values.add(kj::StringPtr(
+      texts.add(kj::heapString(reinterpret_cast<const char*>(value.data()), value.size()))));
+}
+
 void Bindings::addBlob(::rust::Slice<const uint8_t> value) {
   if (value.empty()) {
     values.add(kj::ArrayPtr<const kj::byte>(EMPTY_BLOB).first(0));
@@ -195,6 +200,10 @@ void bindings_add_f64(Bindings& bindings, double value) {
 
 void bindings_add_text(Bindings& bindings, ::rust::Str value) {
   bindings.addText(value);
+}
+
+void bindings_add_text_bytes(Bindings& bindings, ::rust::Slice<const uint8_t> value) {
+  bindings.addTextBytes(value);
 }
 
 void bindings_add_blob(Bindings& bindings, ::rust::Slice<const uint8_t> value) {

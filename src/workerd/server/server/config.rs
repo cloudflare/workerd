@@ -2118,7 +2118,7 @@ impl ServerHandle {
         let namespace = self.actor_namespace(service_name, class_name)?;
         let id = match (namespace.unique_key(), key) {
             (Some(unique_key), ActorKey::Name(name)) => {
-                ffi::actor_id_from_durable_name(unique_key, name)
+                ffi::actor_id_from_durable_name(unique_key, name.as_bytes())
             }
             (Some(unique_key), ActorKey::Id(id)) => {
                 ffi::actor_id_from_durable_string(unique_key, id)?
@@ -2164,7 +2164,7 @@ impl ServerHandle {
         service_name: &str,
         class_name: &str,
         actor_id: &str,
-        actor_name: &str,
+        actor_name: &[u8],
     ) -> Result<Box<SubrequestChannel>> {
         let server = self.server()?;
         let namespace = server

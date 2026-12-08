@@ -21,6 +21,18 @@ export class AlarmNameObject {
         await this.ctx.storage.setAlarm(Date.now() + 1000);
         return new Response('ok');
       }
+      case '/set': {
+        // Far enough ahead that the alarm never runs during the test.
+        const time = Date.now() + 60 * 60 * 1000;
+        await this.ctx.storage.setAlarm(time);
+        const scheduled = await this.ctx.storage.getAlarm();
+        return Response.json({ time, scheduled });
+      }
+      case '/delete': {
+        await this.ctx.storage.deleteAlarm();
+        const deleted = await this.ctx.storage.getAlarm();
+        return Response.json({ deleted });
+      }
       case '/read': {
         const seen = await this.ctx.storage.get('nameSeenInAlarm');
         return Response.json({ seen: seen ?? null });
@@ -68,5 +80,22 @@ export const test = {
       name,
       `ctx.id.name inside the alarm handler should be "${name}", but was ${JSON.stringify(seen)}`
     );
+  },
+};
+
+// A name with a lone surrogate is not valid UTF-8 once it is a C++ string; the alarm scheduler
+// keeps its bytes as they are, so an actor with such a name sets and deletes alarms like any other.
+export const loneSurrogateName = {
+  async test(ctrl, env, ctx) {
+    // Separate requests, so that setting and deleting the alarm are separate commits, each of
+    // which reaches the scheduler.
+    const stub = env.NS.getByName('lone \uD800 surrogate');
+    const set = await stub.fetch('http://foo/set');
+    assert.strictEqual(set.status, 200, await set.clone().text());
+    const { time, scheduled } = await set.json();
+    assert.strictEqual(scheduled, time);
+    const del = await stub.fetch('http://foo/delete');
+    assert.strictEqual(del.status, 200, await del.clone().text());
+    assert.strictEqual((await del.json()).deleted, null);
   },
 };

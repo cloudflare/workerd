@@ -35,9 +35,11 @@ use futures::future::LocalBoxFuture;
 use futures::future::RemoteHandle;
 use futures::future::Shared;
 use hashlink::LinkedHashMap;
+use kj_rs::KjDate;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
 use kj_rs::KjRc;
+use sqlite_rs::Vfs;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -45,10 +47,16 @@ use worker::Interface;
 use worker::PromisedInterface;
 
 use crate::Result;
+use crate::actor_alarms;
+use crate::actor_alarms::NamespaceAlarmEnv;
 use crate::alarm_elsewhere::AlarmElsewhere;
 use crate::alarm_elsewhere::AlarmLedElsewhere;
+use crate::alarm_scheduler::AlarmScheduler;
+use crate::alarm_scheduler::AlarmStorage;
+use crate::alarm_store::AlarmStore;
 use crate::bindings::ActorConfig;
 use crate::bridge::ffi;
+use crate::channels::ActorAlarms;
 use crate::channels::ActorClass;
 use crate::channels::ActorHooks;
 use crate::channels::ActorIdHandle;
@@ -116,6 +124,10 @@ pub struct ActorNamespace {
     /// Opened by `link`; every actor of the namespace shares it. An ephemeral namespace gets
     /// in-memory storage that its actors, being ephemeral, never use.
     storage: OnceCell<KjOwn<ffi::ActorStorage>>,
+    /// The root actors' alarms, kept in `alarm_store`; started by `link`.
+    alarms: OnceCell<AlarmScheduler>,
+    /// The persisted alarms, in `storage`'s `metadata.sqlite`; opened by `link`.
+    alarm_store: OnceCell<Rc<AlarmStore>>,
     /// A broken actor removes its container; an idle one keeps it, minus the actor, so that the
     /// next request rebuilds the actor in place. The cleanup loop drops long-idle, clientless
     /// containers.
@@ -172,6 +184,8 @@ impl ActorNamespace {
             actor_class,
             persistent_self_tokens,
             storage: OnceCell::new(),
+            alarms: OnceCell::new(),
+            alarm_store: OnceCell::new(),
             actors: RefCell::new(LinkedHashMap::new()),
             cleanup_task: RefCell::new(None),
             cluster: OnceCell::new(),
@@ -197,14 +211,13 @@ impl ActorNamespace {
     }
 
     /// Schedules an alarm adopted from a dead peer: it claims the object when it fires.
-    pub fn adopt_alarm(&self, actor: &str, name: Option<&str>, at_ms: u64) -> Result<()> {
+    pub fn adopt_alarm(&self, actor: &str, name: Option<&[u8]>, at_ms: u64) -> Result<()> {
         if self.broken.get() {
             return Err(kj::failed!(
                 "the namespace cannot adopt alarms because its worker cannot handle requests"
             ));
         }
-        ffi::actor_storage_set_alarm(self.storage()?, actor, name.unwrap_or_default(), at_ms)?;
-        Ok(())
+        actor_alarms::adopt_alarm(self.alarms()?, actor, name, at_ms)
     }
 
     /// The cluster, for a namespace linked on disk; in-memory namespaces stay local.
@@ -271,7 +284,7 @@ impl ActorNamespace {
             })
         };
         let unique_key = self.unique_key().unwrap_or_default().to_owned();
-        let name = ffi::actor_id_name(&id);
+        let name = ffi::actor_id_name(&id).to_vec();
         let route = || cluster.route(&unique_key, &self.service, &self.class_name, &key, &name);
         let mut found = route().await?;
         if let Leader::Releasing(epoch) = found {
@@ -355,6 +368,15 @@ impl ActorNamespace {
 
     fn storage(&self) -> Result<&ffi::ActorStorage> {
         self.storage.get().map(|storage| &**storage).ok_or_else(|| {
+            kj::failed!(
+                "Durable Object class \"{}\": link() has not been called",
+                self.class_name
+            )
+        })
+    }
+
+    fn alarms(&self) -> Result<&AlarmScheduler> {
+        self.alarms.get().ok_or_else(|| {
             kj::failed!(
                 "Durable Object class \"{}\": link() has not been called",
                 self.class_name
@@ -548,10 +570,7 @@ impl ActorNamespace {
             container.reset_storage();
         }
         self.abort_all(reason);
-        match self.storage.get() {
-            Some(storage) => Ok(ffi::actor_storage_delete_all(storage)?),
-            None => Ok(()),
-        }
+        self.alarms.get().map_or(Ok(()), AlarmScheduler::delete_all)
     }
 
     /// Test hook: shuts down every running actor of the namespace (hibernating or closing its
@@ -611,13 +630,23 @@ impl ActorNamespace {
             unique_key,
             Box::new(ActorNamespaceHandle(Weak::clone(&self.this))),
         )?;
+        let vfs = Vfs::from_kj(ffi::actor_storage_vfs(&storage));
+        let store = Rc::new(AlarmStore::open(&vfs, "metadata.sqlite")?);
         if self.cluster().is_some() {
             // An earlier process's alarms: its objects may live elsewhere now, and peers adopt
             // its alarms from the bucket.
-            ffi::actor_storage_delete_all(&storage)?;
+            store.clear()?;
         }
-        // Checked above; nothing else sets it.
+        let env = NamespaceAlarmEnv {
+            factory: Rc::clone(&self.factory),
+            namespace: Weak::clone(&self.this),
+            unique_key: unique_key.to_owned(),
+        };
+        let alarms = AlarmScheduler::new(Rc::new(env), Box::new(Rc::clone(&store)))?;
+        // Checked above; nothing else sets them.
         let _ = self.storage.set(storage);
+        let _ = self.alarm_store.set(store);
+        let _ = self.alarms.set(alarms);
         Ok(())
     }
 
@@ -697,7 +726,27 @@ fn claim_directory(directory: &str) -> Result<()> {
         .map_err(|e| kj::failed!("{}: {e}", marker.display()))
 }
 
+impl ActorAlarms {
+    pub fn schedule(
+        &self,
+        actor: &str,
+        name: KjMaybe<&[u8]>,
+        scheduled_time_ns: KjMaybe<i64>,
+    ) -> Result<()> {
+        let namespace = self.namespace.upgrade();
+        actor_alarms::schedule_alarm(
+            namespace.as_ref().and_then(|ns| ns.alarms.get()),
+            &self.store,
+            actor,
+            name.into(),
+            Option::from(scheduled_time_ns).map(|ns: i64| KjDate::from(ns).into()),
+        )
+    }
+}
+
 impl ActorNamespaceHandle {
+    /// The actor to run an alarm on, started if needed. The id carries the name the actor was
+    /// created with, when the scheduler persisted one.
     pub(crate) fn actor_for_alarm(
         &self,
         id: KjOwn<ActorIdHandle>,
@@ -742,19 +791,33 @@ impl ActorNamespaceHandle {
         .into_kj())
     }
 
-    pub fn alarm_set(&self, actor: &str, name: &str, at_ms: u64) -> Box<ResultTask> {
+    pub fn alarms(&self) -> Result<Box<ActorAlarms>> {
+        let namespace = self
+            .namespace()
+            .ok_or_else(|| kj::disconnected!("the Durable Object namespace is gone"))?;
+        let store = namespace
+            .alarm_store
+            .get()
+            .ok_or_else(|| kj::failed!("the Durable Object namespace is not linked"))?;
+        Ok(Box::new(ActorAlarms {
+            namespace: Weak::clone(&self.0),
+            store: Rc::clone(store),
+        }))
+    }
+
+    pub fn alarm_set(&self, actor: &str, name: &[u8], at_ms: u64) -> Box<ResultTask> {
         let (actor, name) = (actor.to_owned(), name.to_owned());
         Box::new(self.index_alarm(move |cluster, unique_key| async move {
-            let name = (!name.is_empty()).then_some(name.as_str());
+            let name = (!name.is_empty()).then_some(name.as_slice());
             let at_ms = (at_ms != 0).then_some(at_ms);
             cluster.arm_alarm(&unique_key, &actor, name, at_ms).await
         }))
     }
 
-    pub fn alarm_opened(&self, actor: &str, name: &str, at_ms: u64) -> Box<ResultTask> {
+    pub fn alarm_opened(&self, actor: &str, name: &[u8], at_ms: u64) -> Box<ResultTask> {
         let (actor, name) = (actor.to_owned(), name.to_owned());
         Box::new(self.index_alarm(move |cluster, unique_key| async move {
-            let name = (!name.is_empty()).then_some(name.as_str());
+            let name = (!name.is_empty()).then_some(name.as_slice());
             cluster.opened_alarm(&unique_key, &actor, name, at_ms).await
         }))
     }

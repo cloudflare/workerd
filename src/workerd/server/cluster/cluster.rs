@@ -388,7 +388,7 @@ impl Cluster {
         &self,
         ns: &str,
         actor: &str,
-        name: Option<&str>,
+        name: Option<&[u8]>,
         at_ms: Option<u64>,
     ) -> Result<()> {
         self.alarms
@@ -402,7 +402,7 @@ impl Cluster {
         &self,
         ns: &str,
         actor: &str,
-        name: Option<&str>,
+        name: Option<&[u8]>,
         at_ms: u64,
     ) -> Result<()> {
         self.alarms

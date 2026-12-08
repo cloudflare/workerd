@@ -49,6 +49,7 @@ class Bindings {
   void addInt64(int64_t value);
   void addDouble(double value);
   void addText(::rust::Str value);
+  void addTextBytes(::rust::Slice<const uint8_t> value);
   void addBlob(::rust::Slice<const uint8_t> value);
 
   kj::ArrayPtr<const SqliteDatabase::Query::ValuePtr> asPtr() const {
@@ -132,6 +133,7 @@ void bindings_add_null(Bindings& bindings);
 void bindings_add_i64(Bindings& bindings, int64_t value);
 void bindings_add_f64(Bindings& bindings, double value);
 void bindings_add_text(Bindings& bindings, ::rust::Str value);
+void bindings_add_text_bytes(Bindings& bindings, ::rust::Slice<const uint8_t> value);
 void bindings_add_blob(Bindings& bindings, ::rust::Slice<const uint8_t> value);
 
 // Query

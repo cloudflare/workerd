@@ -86,6 +86,7 @@ pub mod bridge {
         fn bindings_add_i64(bindings: Pin<&mut Bindings>, value: i64);
         fn bindings_add_f64(bindings: Pin<&mut Bindings>, value: f64);
         fn bindings_add_text(bindings: Pin<&mut Bindings>, value: &str);
+        fn bindings_add_text_bytes(bindings: Pin<&mut Bindings>, value: &[u8]);
         fn bindings_add_blob(bindings: Pin<&mut Bindings>, value: &[u8]);
 
         // Query

@@ -522,6 +522,37 @@ fn error_context_is_appended_to_errors() {
     });
 }
 
+/// The bytes a JavaScript string with a lone surrogate (U+D800) becomes in C++: not UTF-8.
+const LONE_SURROGATE: &[u8] = b"a\xED\xA0\x80b";
+
+#[test]
+fn text_that_is_not_utf8_is_stored_as_given() {
+    checked(|| {
+        let db = open_memory();
+        db.run("CREATE TABLE t (v TEXT);", &[]).unwrap();
+        db.run(
+            "INSERT INTO t VALUES (?);",
+            &[Param::TextBytes(LONE_SURROGATE)],
+        )
+        .unwrap()
+        .finish()
+        .unwrap();
+        let rows = db.run("SELECT v, hex(v), typeof(v) FROM t;", &[]).unwrap();
+        assert_eq!(rows.text_bytes(0).unwrap(), LONE_SURROGATE);
+        assert_eq!(
+            rows.maybe_text_bytes(0).unwrap().as_deref(),
+            Some(LONE_SURROGATE)
+        );
+        assert_eq!(rows.text(1).unwrap(), "61EDA08062");
+        assert_eq!(rows.text(2).unwrap(), "text");
+        let error = rows.text(0).unwrap_err();
+        assert!(error.description().contains("not UTF-8"), "{error:?}");
+
+        let rows = db.run("SELECT NULL;", &[]).unwrap();
+        assert_eq!(rows.maybe_text_bytes(0).unwrap(), None);
+    });
+}
+
 #[test]
 fn text_with_an_embedded_nul() {
     checked(|| {

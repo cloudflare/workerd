@@ -9,7 +9,8 @@
 //! objects idle. An entry `alarms/<node>/<time>/<namespace>/<actor>/<seq>`
 //! says `node` wakes `actor` no later than `time`: it may be early or stale,
 //! but never late, since waking an object whose alarm moved or went is a
-//! no-op. Its body is the actor's name, if it has one, for `ctx.id.name`.
+//! no-op. Its body is the actor's name, if it has one, for `ctx.id.name`:
+//! its bytes, which need not be UTF-8 (a name with a lone surrogate).
 //! `seq` numbers a node's entries, so that deleting a stale one never
 //! deletes a later one for the same object and time.
 
@@ -53,8 +54,8 @@ impl Alarms {
         Self { bucket }
     }
 
-    pub async fn put(&self, node: &str, entry: &Entry, name: Option<&str>) -> Result<()> {
-        let body = name.unwrap_or_default().as_bytes().to_vec();
+    pub async fn put(&self, node: &str, entry: &Entry, name: Option<&[u8]>) -> Result<()> {
+        let body = name.unwrap_or_default().to_vec();
         self.bucket.put(&entry.key(node), body, &[]).await
     }
 
@@ -95,11 +96,9 @@ impl Alarms {
 
     /// The name `node`'s entry carries: none without one, or once it is
     /// gone.
-    pub async fn name(&self, node: &str, entry: &Entry) -> Result<Option<String>> {
+    pub async fn name(&self, node: &str, entry: &Entry) -> Result<Option<Vec<u8>>> {
         let got = self.bucket.get(&entry.key(node)).await?;
-        Ok(got
-            .map(|(body, _)| String::from_utf8_lossy(&body).into_owned())
-            .filter(|name| !name.is_empty()))
+        Ok(got.map(|(body, _)| body).filter(|name| !name.is_empty()))
     }
 }
 
@@ -115,7 +114,7 @@ type Key = (String, String);
 struct Armed {
     indexed: Option<Entry>,
     want: Option<u64>,
-    name: Option<String>,
+    name: Option<Vec<u8>>,
 }
 
 /// An alarm this node took over from a dead one, to schedule here.
@@ -123,7 +122,7 @@ struct Armed {
 pub struct Adopted {
     pub namespace: String,
     pub actor: String,
-    pub name: Option<String>,
+    pub name: Option<Vec<u8>>,
     pub at_ms: u64,
 }
 
@@ -231,7 +230,7 @@ impl Index {
         &self,
         namespace: &str,
         actor: &str,
-        name: Option<&str>,
+        name: Option<&[u8]>,
         at_ms: Option<u64>,
     ) -> Result<()> {
         self.arm_with(namespace, actor, name, |_| at_ms).await
@@ -244,7 +243,7 @@ impl Index {
         &self,
         namespace: &str,
         actor: &str,
-        name: Option<&str>,
+        name: Option<&[u8]>,
         at_ms: u64,
     ) -> Result<()> {
         let earlier = |want: Option<u64>| Some(want.map_or(at_ms, |w| w.min(at_ms)));
@@ -256,7 +255,7 @@ impl Index {
         &self,
         namespace: &str,
         actor: &str,
-        name: Option<&str>,
+        name: Option<&[u8]>,
         want: impl FnOnce(Option<u64>) -> Option<u64>,
     ) -> Result<()> {
         let key = (namespace.to_owned(), actor.to_owned());
@@ -265,7 +264,7 @@ impl Index {
             let mut armed = self.armed.borrow_mut();
             let armed = armed.entry(key.clone()).or_default();
             armed.want = want(armed.want);
-            armed.name = name.map(str::to_owned);
+            armed.name = name.map(<[u8]>::to_vec);
             (armed.want, armed.indexed.as_ref().map(|i| i.at_ms))
         };
         let Some(at_ms) = at_ms.filter(|&at| indexed.is_none_or(|i| at < i)) else {
@@ -276,7 +275,7 @@ impl Index {
 
     /// Put this node's entry for `key` at `at_ms`, and keep it unless an
     /// earlier one landed meanwhile.
-    async fn put(&self, key: Key, at_ms: u64, name: Option<&str>) -> Result<()> {
+    async fn put(&self, key: Key, at_ms: u64, name: Option<&[u8]>) -> Result<()> {
         let entry = self.entry(&key, at_ms);
         self.alarms.put(&self.node, &entry, name).await?;
         let mut armed = self.armed.borrow_mut();
@@ -323,7 +322,7 @@ impl Index {
         key: Key,
         indexed: Option<Entry>,
         want: Option<u64>,
-        name: Option<String>,
+        name: Option<Vec<u8>>,
     ) {
         let next = want.map(|want| self.entry(&key, want));
         if let Some(next) = &next

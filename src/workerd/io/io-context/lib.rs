@@ -40,9 +40,7 @@ use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::task::Poll;
 use std::task::Waker;
-use std::time::Duration;
 use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 pub use ffi::DeliveredLocation;
 pub use ffi::RunError;
@@ -53,6 +51,7 @@ pub use ffi::bridge::IoContext;
 pub use ffi::bridge::RunPrelude;
 pub use ffi::bridge::TaskSet;
 use jsg::v8;
+use kj_rs::KjDate;
 use kj_rs::KjOwn;
 pub use trace::SpanBuilder;
 pub use trace::TagValue;
@@ -109,7 +108,7 @@ impl<'s> IoContextRef<'s> {
     /// Fails with an internal error if this `IoContext` is no longer the current one, or is
     /// handling no request, which only happens while it is not running JavaScript.
     pub fn now(&self) -> jsg::Result<SystemTime> {
-        Ok(time_from_unix_nanos(bridge::io_context_now(self.id)?))
+        Ok(KjDate::from(bridge::io_context_now(self.id)?).into())
     }
 
     /// The current request's clock, as [`IoContextRef::now`] reads it, or `None` outside a request,
@@ -121,7 +120,9 @@ impl<'s> IoContextRef<'s> {
     #[must_use]
     pub fn now_in_current_request() -> Option<SystemTime> {
         let id = Option::from(bridge::io_context_try_current_id())?;
-        bridge::io_context_now(id).ok().map(time_from_unix_nanos)
+        bridge::io_context_now(id)
+            .ok()
+            .map(|now| KjDate::from(now).into())
     }
 
     /// Sends `message`, one serialized Cap'n Proto message (as `capnp::serialize::write_message()`
@@ -1708,16 +1709,6 @@ fn start_reentry(
 fn lock_slot<T>(slot: &Mutex<Option<T>>) -> MutexGuard<'_, Option<T>> {
     // Nothing panics while holding the lock: the value is taken out of it and dropped after.
     slot.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The time `nanos` nanoseconds from the Unix epoch, before it if negative.
-fn time_from_unix_nanos(nanos: i64) -> SystemTime {
-    let offset = Duration::from_nanos(nanos.unsigned_abs());
-    if nanos < 0 {
-        UNIX_EPOCH - offset
-    } else {
-        UNIX_EPOCH + offset
-    }
 }
 
 #[cfg(test)]

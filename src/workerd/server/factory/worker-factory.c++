@@ -1366,9 +1366,11 @@ kj::Own<ActorIdHandle> actor_id_clone(const ActorIdHandle& id) {
   }
   KJ_UNREACHABLE;
 }
-::rust::String actor_id_name(const ActorIdHandle& id) {
+::rust::Slice<const uint8_t> actor_id_name(const ActorIdHandle& id) {
   KJ_IF_SOME(obj, id.tryGet<kj::Own<ActorIdFactory::ActorId>>()) {
-    return toRustString(obj->getName().orDefault(""_kj));
+    KJ_IF_SOME(name, obj->getName()) {
+      return ::rust::Slice<const uint8_t>(name.asBytes().begin(), name.size());
+    }
   }
   return {};
 }
@@ -1382,9 +1384,22 @@ kj::Own<ActorIdHandle> actor_id_from_hex(::rust::Str hex) {
   return kj::heap<ActorIdHandle>(kj::Own<ActorIdFactory::ActorId>(
       kj::heap<ActorIdFactoryImpl::ActorIdImpl>(decoded.begin(), kj::none)));
 }
+kj::Own<ActorIdHandle> actor_id_for_alarm(
+    ::rust::Str uniqueKey, ::rust::Str actor, kj::Maybe<::rust::Slice<const uint8_t>> name) {
+  // The id carries the persisted name so that `ctx.id.name` is set when the alarm runs. Its
+  // bytes are the ones `idFromName()` was given, UTF-8 or not.
+  auto nameString = name.map([](::rust::Slice<const uint8_t> bytes) {
+    return kj::heapString(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  });
+  return kj::heap<ActorIdHandle>(
+      ActorIdFactoryImpl(kj::str(uniqueKey)).idFromStringNamed(kj::str(actor), kj::mv(nameString)));
+}
 
-kj::Own<ActorIdHandle> actor_id_from_durable_name(::rust::Str uniqueKey, ::rust::Str name) {
-  return kj::heap<ActorIdHandle>(ActorIdFactoryImpl(kj::str(uniqueKey)).idFromName(kj::str(name)));
+kj::Own<ActorIdHandle> actor_id_from_durable_name(
+    ::rust::Str uniqueKey, ::rust::Slice<const uint8_t> name) {
+  auto nameString = kj::heapString(reinterpret_cast<const char*>(name.data()), name.size());
+  return kj::heap<ActorIdHandle>(
+      ActorIdFactoryImpl(kj::str(uniqueKey)).idFromName(kj::mv(nameString)));
 }
 kj::Own<ActorIdHandle> actor_id_from_durable_string(::rust::Str uniqueKey, ::rust::Str hex) {
   return kj::heap<ActorIdHandle>(ActorIdFactoryImpl(kj::str(uniqueKey)).idFromString(kj::str(hex)));

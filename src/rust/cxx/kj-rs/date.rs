@@ -77,8 +77,7 @@ impl From<SystemTime> for KjDate {
 
 impl From<KjDate> for SystemTime {
     fn from(date: KjDate) -> Self {
-        let duration =
-            Duration::from_nanos(u64::try_from(date.nanoseconds.abs()).unwrap_or(u64::MAX));
+        let duration = Duration::from_nanos(date.nanoseconds.unsigned_abs());
 
         if date.nanoseconds >= 0 {
             std::time::UNIX_EPOCH + duration

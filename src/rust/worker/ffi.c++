@@ -33,9 +33,11 @@ kj::Promise<ScheduledResult> worker_run_scheduled(
 kj::Promise<AlarmResult> worker_run_alarm(
     WorkerInterface& worker, int64_t scheduledTimeNanos, uint32_t retryCount) {
   auto result = co_await worker.runAlarm(kj_rs::repr::fromNanos(scheduledTimeNanos), retryCount);
+  // A description need not be UTF-8 (a JS exception's message with a lone surrogate), so what is
+  // not becomes U+FFFD, rather than throwing and losing the result.
   kj::Maybe<::rust::String> errorDescription;
   KJ_IF_SOME(desc, result.errorDescription) {
-    errorDescription = ::rust::String(desc.begin(), desc.size());
+    errorDescription = ::rust::String::lossy(desc.begin(), desc.size());
   }
   co_return AlarmResult{
     .retry = result.retry,

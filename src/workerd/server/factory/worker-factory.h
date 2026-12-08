@@ -26,6 +26,7 @@
 #include <workerd/rust/kj/ffi.h>
 #include <workerd/rust/worker/ffi.rs.h>
 #include <workerd/server/channel-token.h>
+#include <workerd/util/sqlite.h>
 
 #include <capnp/compat/byte-stream.h>
 #include <kj/async-io.h>
@@ -306,14 +307,24 @@ kj::Promise<FacetStartInfo> facet_start_resolve(kj::Own<FacetStart> start);
 
 kj::Own<ActorIdHandle> actor_id_clone(const ActorIdHandle& id);
 ::rust::String actor_id_key(const ActorIdHandle& id);
-::rust::String actor_id_name(const ActorIdHandle& id);
+::rust::Slice<const uint8_t> actor_id_name(const ActorIdHandle& id);
 kj::Own<ActorIdHandle> actor_id_from_name(::rust::Str name);
 kj::Own<ActorIdHandle> actor_id_from_hex(::rust::Str hex);
-kj::Own<ActorIdHandle> actor_id_from_durable_name(::rust::Str uniqueKey, ::rust::Str name);
+kj::Own<ActorIdHandle> actor_id_from_durable_name(
+    ::rust::Str uniqueKey, ::rust::Slice<const uint8_t> name);
 kj::Own<ActorIdHandle> actor_id_from_durable_string(::rust::Str uniqueKey, ::rust::Str hex);
+kj::Own<ActorIdHandle> actor_id_for_alarm(
+    ::rust::Str uniqueKey, ::rust::Str actor, kj::Maybe<::rust::Slice<const uint8_t>> name);
 
-// The storage of one Durable Object namespace: its directory (or none, for in-memory storage),
-// the SQLite VFS over it, and the alarm scheduler.
+inline uint64_t alarm_retry_start_seconds() {
+  return WorkerInterface::ALARM_RETRY_START_SECONDS;
+}
+inline uint32_t alarm_retry_max_tries() {
+  return WorkerInterface::ALARM_RETRY_MAX_TRIES;
+}
+
+// The storage of one Durable Object namespace: its directory (or none, for in-memory storage)
+// and the SQLite VFS over it.
 class ActorStorage final {
  public:
   class Impl;
@@ -331,9 +342,8 @@ kj::Own<ActorStorage> factory_new_actor_storage(const WorkerFactory& factory,
     ::rust::Str path,
     ::rust::Str uniqueKey,
     ::rust::Box<ActorNamespaceHandle> actors);
-void actor_storage_set_alarm(
-    const ActorStorage& storage, ::rust::Str actor, ::rust::Str name, uint64_t atMs);
-void actor_storage_delete_all(const ActorStorage& storage);
+// The storage's SQLite VFS, holding a reference to the storage.
+kj::Own<SqliteDatabase::Vfs> actor_storage_vfs(const ActorStorage& storage);
 // Facets have numbers only in a directory (SQLite storage). In-memory storage is an ActorCache per
 // actor, in which they have none, and nothing to delete or clone.
 void actor_storage_delete_facet(const ActorStorage& storage,
@@ -496,7 +506,7 @@ kj::Own<RpcClient> rpc_client_debug_actor(const RpcClient& session,
     ::rust::Str service,
     ::rust::Str className,
     ::rust::Str actorId,
-    ::rust::Str actorName);
+    ::rust::Slice<const uint8_t> actorName);
 kj::Own<RpcClient> rpc_client_debug_entrypoint(const RpcClient& session, ::rust::Str service);
 kj::Promise<rust::worker::CustomEventResult> rpc_client_custom_event(const RpcClient& client,
     kj::Own<WorkerInterface::CustomEvent> event,

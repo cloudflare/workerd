@@ -67,12 +67,17 @@ fn an_entry_carries_the_actors_name() {
     block_on(async {
         let alarms = Alarms::new(Bucket::memory(""));
         alarms
-            .put("n1", &entry(1, "a"), Some("room"))
+            .put("n1", &entry(1, "a"), Some(b"room".as_slice()))
             .await
             .unwrap();
         alarms.put("n1", &entry(1, "b"), None).await.unwrap();
+        // A name with a lone surrogate, whose bytes are not UTF-8.
+        let lone: &[u8] = b"lone \xED\xA0\x80 surrogate";
+        alarms.put("n1", &entry(1, "c"), Some(lone)).await.unwrap();
         let name = alarms.name("n1", &entry(1, "a")).await.unwrap();
-        assert_eq!(name.as_deref(), Some("room"));
+        assert_eq!(name.as_deref(), Some(b"room".as_slice()));
+        let name = alarms.name("n1", &entry(1, "c")).await.unwrap();
+        assert_eq!(name.as_deref(), Some(lone));
         assert_eq!(alarms.name("n1", &entry(1, "b")).await.unwrap(), None);
         assert_eq!(alarms.name("n1", &entry(2, "a")).await.unwrap(), None);
     });
@@ -105,21 +110,30 @@ fn arming_waits_only_for_new_or_earlier_alarms() {
         let bucket = Bucket::memory("");
         let alarms = Alarms::new(bucket.clone());
         let index = Index::new(bucket, "n1", 0, 0);
-        index.arm("ns", "a", Some("room"), Some(20)).await.unwrap();
+        index
+            .arm("ns", "a", Some(b"room".as_slice()), Some(20))
+            .await
+            .unwrap();
         assert_eq!(listed(&alarms, "n1").await, [at(20, "a")]);
         // Earlier: indexed before arm resolves, the old entry gone on tidy.
-        index.arm("ns", "a", Some("room"), Some(10)).await.unwrap();
+        index
+            .arm("ns", "a", Some(b"room".as_slice()), Some(10))
+            .await
+            .unwrap();
         assert_eq!(listed(&alarms, "n1").await, [at(10, "a"), at(20, "a")]);
         index.tidy().await;
         assert_eq!(listed(&alarms, "n1").await, [at(10, "a")]);
         // Later: the early entry stays until tidy moves it.
-        index.arm("ns", "a", Some("room"), Some(30)).await.unwrap();
+        index
+            .arm("ns", "a", Some(b"room".as_slice()), Some(30))
+            .await
+            .unwrap();
         assert_eq!(listed(&alarms, "n1").await, [at(10, "a")]);
         index.tidy().await;
         assert_eq!(listed(&alarms, "n1").await, [at(30, "a")]);
         let entry = alarms.list("n1").await.unwrap().remove(0);
         let name = alarms.name("n1", &entry).await.unwrap();
-        assert_eq!(name.as_deref(), Some("room"));
+        assert_eq!(name.as_deref(), Some(b"room".as_slice()));
         // Cleared.
         index.arm("ns", "a", None, None).await.unwrap();
         index.tidy().await;
@@ -167,7 +181,9 @@ fn survivors_split_a_dead_nodes_alarms() {
         let alarms = Alarms::new(bucket.clone());
         let dead = Index::new(bucket.clone(), "d", 0, 0);
         for i in 0..40 {
-            let name = (i % 2 == 0).then(|| format!("name{i}"));
+            // Each name ends with a lone surrogate's bytes, which are not UTF-8.
+            let name =
+                (i % 2 == 0).then(|| [format!("name{i}").as_bytes(), b"\xED\xA0\x80"].concat());
             dead.arm("ns", &format!("{i:x}"), name.as_deref(), Some(100 + i))
                 .await
                 .unwrap();
@@ -179,7 +195,9 @@ fn survivors_split_a_dead_nodes_alarms() {
         );
         // `a` already leads object 0 with a later alarm: its index keeps
         // that, and the adopted one only wakes the object early.
-        a.arm("ns", "0", Some("name0"), Some(500)).await.unwrap();
+        a.arm("ns", "0", Some(b"name0".as_slice()), Some(500))
+            .await
+            .unwrap();
         let dead_nodes = ["d".to_owned()];
         let (mut by_a, mut by_b) = (Vec::new(), Vec::new());
         a.adopt(&live, &dead_nodes, |x| by_a.push(x)).await;
@@ -193,7 +211,7 @@ fn survivors_split_a_dead_nodes_alarms() {
         assert_eq!(in_a.len() + in_b.len(), 41);
         assert!(!by_a.is_empty() && !by_b.is_empty());
         let named = by_a.iter().chain(&by_b).find(|x| x.actor == "2").unwrap();
-        assert_eq!(named.name.as_deref(), Some("name2"));
+        assert_eq!(named.name.as_deref(), Some(b"name2\xED\xA0\x80".as_slice()));
         assert_eq!(named.at_ms, 102);
     });
 }

@@ -888,20 +888,30 @@ test('cluster: requests to non-leader are transparently forwarded', async () => 
 
 test('cluster: a DO started by a forwarded request keeps its name', async () => {
   await withCluster(2, async ({ nodes }) => {
-    await fetchJson(nodes[0].httpPort, '/increment?name=named');
+    // The name ends with a lone surrogate, whose bytes are not UTF-8: the
+    // forwarded request carries them as they are.
+    const started = await fetchJson(
+      nodes[0].httpPort,
+      '/identity?name=named&lone'
+    );
+    assert.strictEqual(started.body.nodeId, nodes[0].nodeId);
+    assert(started.body.name.startsWith('named'), started.body.name);
     // Breaking it evicts it: dormant on node 0, which still leads it.
-    const broken = await fetchJson(nodes[0].httpPort, '/break?name=named');
+    const broken = await fetchJson(nodes[0].httpPort, '/break?name=named&lone');
     assert.strictEqual(broken.status, 500, JSON.stringify(broken.body));
     const forwarded = await fetchJson(
       nodes[1].httpPort,
-      '/identity?name=named'
+      '/identity?name=named&lone'
     );
     // The forwarded request woke it on node 0.
     await nodes[0].waitForStderr(/epoch 1 resumes at \d+/, 5000);
-    const local = await fetchJson(nodes[0].httpPort, '/identity?name=named');
+    const local = await fetchJson(
+      nodes[0].httpPort,
+      '/identity?name=named&lone'
+    );
     for (const { body } of [forwarded, local]) {
       assert.strictEqual(body.nodeId, nodes[0].nodeId);
-      assert.strictEqual(body.name, 'named');
+      assert.strictEqual(body.name, started.body.name);
     }
   });
 });
@@ -2236,13 +2246,20 @@ test("cluster: an alarm runs once on its object's leader", async () => {
 
 test("cluster: a killed leader's alarm runs once on a survivor", async () => {
   await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
+    // The object's name ends with a lone surrogate, whose bytes are not UTF-8:
+    // the index keeps them, for the survivor's `ctx.id.name`.
     const set = await fetchJson(
       nodes[0].httpPort,
-      '/set-alarm?name=orphan&ms=5000'
+      '/set-alarm?name=orphan&lone&ms=5000'
     );
     assert.strictEqual(set.status, 200, JSON.stringify(set.body));
     const leaderIndex = nodes.findIndex((n) => n.nodeId === set.body.nodeId);
     const survivor = nodes[1 - leaderIndex];
+    const named = await fetchJson(
+      nodes[leaderIndex].httpPort,
+      '/identity?name=orphan&lone'
+    );
+    assert.strictEqual(named.body.nodeId, set.body.nodeId);
     await nodes[leaderIndex].stop({ signal: 'SIGKILL', timeoutMs: 2000 });
     // No request touches the object: the survivor finds the alarm in the
     // dead leader's index once its lease lapses, and claims the object when
@@ -2253,7 +2270,7 @@ test("cluster: a killed leader's alarm runs once on a survivor", async () => {
       if (
         (await bucket.leader(set.body.id)) === nodeKeys.get(survivor.nodeId)
       ) {
-        res = await fetchJson(survivor.httpPort, '/alarms?name=orphan', {
+        res = await fetchJson(survivor.httpPort, '/alarms?name=orphan&lone', {
           timeoutMs: 10_000,
         });
         if (res.body.fired.length > 0) break;
@@ -2263,6 +2280,11 @@ test("cluster: a killed leader's alarm runs once on a survivor", async () => {
     }
     assert.strictEqual(res.body.nodeId, survivor.nodeId);
     assert.deepStrictEqual(res.body.fired, [survivor.nodeId]);
+    const identity = await fetchJson(
+      survivor.httpPort,
+      '/identity?name=orphan&lone'
+    );
+    assert.strictEqual(identity.body.name, named.body.name);
   });
 });
 

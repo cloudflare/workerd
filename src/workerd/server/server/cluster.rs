@@ -716,7 +716,7 @@ impl ClusterNode {
         service: &str,
         class: &str,
         actor: &str,
-        name: &str,
+        name: &[u8],
     ) -> Result<Leader> {
         let now = cluster::now_ms();
         let route = self

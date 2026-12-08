@@ -102,6 +102,9 @@ pub enum Param<'a> {
     Integer(i64),
     Real(f64),
     Text(&'a str),
+    /// Text that need not be UTF-8, which SQLite stores as given, as it does a C++
+    /// `kj::StringPtr`'s bytes: a string from JavaScript, say, with a lone surrogate.
+    TextBytes(&'a [u8]),
     Blob(&'a [u8]),
 }
 
@@ -294,7 +297,7 @@ impl Rows<'_> {
 
     /// The text of `column`. Fails when it is not UTF-8.
     pub fn text(&self, column: u32) -> Result<String> {
-        let bytes = bridge::query_text(&self.inner, column)?;
+        let bytes = self.text_bytes(column)?;
         String::from_utf8(bytes).map_err(|error| {
             KjError::new(
                 KjExceptionType::Failed,
@@ -309,6 +312,20 @@ impl Rows<'_> {
             Ok(None)
         } else {
             self.text(column).map(Some)
+        }
+    }
+
+    /// The bytes of the text of `column`, UTF-8 or not.
+    pub fn text_bytes(&self, column: u32) -> Result<Vec<u8>> {
+        Ok(bridge::query_text(&self.inner, column)?)
+    }
+
+    /// The bytes of the text of `column`, or `None` when it is NULL.
+    pub fn maybe_text_bytes(&self, column: u32) -> Result<Option<Vec<u8>>> {
+        if self.is_null(column)? {
+            Ok(None)
+        } else {
+            self.text_bytes(column).map(Some)
         }
     }
 
@@ -348,6 +365,10 @@ fn bindings(params: &[Param<'_>]) -> Result<KjOwn<bridge::Bindings>> {
             Param::Text(value) => {
                 check_param_length(index, value.len())?;
                 bridge::bindings_add_text(target, value);
+            }
+            Param::TextBytes(value) => {
+                check_param_length(index, value.len())?;
+                bridge::bindings_add_text_bytes(target, value);
             }
             Param::Blob(value) => {
                 check_param_length(index, value.len())?;

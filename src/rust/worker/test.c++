@@ -426,9 +426,18 @@ class StubWorker final: public WorkerInterface {
 
   kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override {
     runAlarmCalled = true;
+    KJ_IF_SOME(description, alarmError) {
+      return AlarmResult{.retry = true,
+        .retryCountsAgainstLimit = true,
+        .outcome = workerd::EventOutcome::EXCEPTION,
+        .errorDescription = kj::str(description)};
+    }
     return AlarmResult{
       .retry = true, .retryCountsAgainstLimit = false, .outcome = workerd::EventOutcome::OK};
   }
+
+  // The error description of a failed alarm run, if `runAlarm()` is to fail.
+  kj::Maybe<kj::StringPtr> alarmError;
 
   kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) override {
     abandonAlarmCalled = true;
@@ -553,6 +562,23 @@ KJ_TEST("cxx_worker delegates non-HTTP events to the wrapped C++ worker") {
 
   KJ_ASSERT(worker->test().wait(waitScope));
   KJ_ASSERT(stubRef.testCalled);
+}
+
+KJ_TEST("cxx_worker keeps an alarm's result whose error description is not UTF-8") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  // A handler that threw `new Error('a\uD800b')` reports its message's WTF-8 bytes.
+  auto stub = kj::heap<StubWorker>();
+  stub->alarmError = "a\xED\xA0\x80"
+                     "b"_kj;
+  auto worker = new_cxx_worker(kj::mv(stub)).as<Kj>();
+
+  auto alarm = worker->runAlarm(kj::UNIX_EPOCH, 0).wait(waitScope);
+  KJ_ASSERT(alarm.retry == true);
+  KJ_ASSERT(alarm.retryCountsAgainstLimit == true);
+  KJ_ASSERT(alarm.outcome == workerd::EventOutcome::EXCEPTION);
+  KJ_ASSERT(KJ_ASSERT_NONNULL(alarm.errorDescription) == "a\uFFFD\uFFFD\uFFFDb");
 }
 
 KJ_TEST("cxx_worker delegates customEvent (ownership transfer) to the wrapped C++ worker") {

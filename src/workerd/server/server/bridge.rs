@@ -17,6 +17,7 @@
 
 pub use assets_router::mitigations::should_block_image_response;
 
+pub use crate::channels::ActorAlarms;
 pub use crate::channels::ActorClassChannel;
 pub use crate::channels::ActorHooks;
 pub use crate::channels::ActorNamespaceHandle;
@@ -85,6 +86,13 @@ pub mod ffi {
         type CxxActorClassChannel = io_channels::ffi::ActorClassChannel;
         #[cxx_name = "RpcChannel"]
         type CxxRpcChannel = io_channels::ffi::RpcChannel;
+    }
+
+    // workerd's C++ `SqliteDatabase::Vfs`, which the sqlite-rs crate's bridge declares.
+    #[namespace = "workerd::rust::sqlite_rs"]
+    unsafe extern "C++" {
+        include!("workerd/rust/sqlite-rs/ffi.h");
+        type SqliteVfs = sqlite_rs::SqliteVfs;
     }
 
     #[namespace = "kj::rust"]
@@ -744,41 +752,46 @@ pub mod ffi {
         fn actor_id_clone(id: &ActorIdHandle) -> KjOwn<ActorIdHandle>;
         /// The key the server files the actor under: the hex id, or the name.
         fn actor_id_key(id: &ActorIdHandle) -> String;
-        /// The name `idFromName()` was given, or empty.
-        fn actor_id_name(id: &ActorIdHandle) -> String;
+        /// The name `idFromName()` was given, or empty: its bytes, which need not be UTF-8.
+        fn actor_id_name<'a>(id: &'a ActorIdHandle) -> &'a [u8];
         fn actor_id_from_name(name: &str) -> KjOwn<ActorIdHandle>;
         /// The id of a durable namespace, from its hex text (a debug-port request).
         fn actor_id_from_hex(hex: &str) -> Result<KjOwn<ActorIdHandle>>;
-        /// The id `idFromName(name)` gives in the durable namespace `unique_key`.
-        fn actor_id_from_durable_name(unique_key: &str, name: &str) -> KjOwn<ActorIdHandle>;
+        /// The id `idFromName(name)` gives in the durable namespace `unique_key`, `name` being
+        /// its bytes, which need not be UTF-8.
+        fn actor_id_from_durable_name(unique_key: &str, name: &[u8]) -> KjOwn<ActorIdHandle>;
         /// The id `idFromString(hex)` gives in the durable namespace `unique_key`: an error if
         /// `hex` is not an id of that namespace.
         fn actor_id_from_durable_string(
             unique_key: &str,
             hex: &str,
         ) -> Result<KjOwn<ActorIdHandle>>;
+        /// The id of root actor `actor` (its hex) of the namespace `unique_key`, for running its
+        /// alarm: checked against the namespace, and carrying the name the actor was created with
+        /// (its bytes, which need not be UTF-8).
+        fn actor_id_for_alarm(
+            unique_key: &str,
+            actor: &str,
+            name: KjMaybe<&[u8]>,
+        ) -> Result<KjOwn<ActorIdHandle>>;
+        /// `WorkerInterface::ALARM_RETRY_START_SECONDS` and `ALARM_RETRY_MAX_TRIES`, which the
+        /// alarm scheduler's retry constants copy; a test checks that they are equal.
+        fn alarm_retry_start_seconds() -> u64;
+        fn alarm_retry_max_tries() -> u32;
 
         /// The storage of one actor namespace: its directory on disk (or none for in-memory
-        /// storage), the SQLite VFS over it, and its alarm scheduler.
+        /// storage) and the SQLite VFS over it.
         type ActorStorage;
-        /// `path` is the namespace's directory; empty for in-memory storage. `actors` answers
-        /// the scheduler's requests for an actor to run an alarm on.
+        /// `path` is the namespace's directory; empty for in-memory storage. `actors` is told of
+        /// the actors' alarms and the writes SQLite makes.
         fn factory_new_actor_storage(
             factory: &WorkerFactory,
             path: &str,
             unique_key: &str,
             actors: Box<ActorNamespaceHandle>,
         ) -> Result<KjOwn<ActorStorage>>;
-        /// Deletes every actor's storage and every alarm. Callers abort the actors first.
-        fn actor_storage_delete_all(storage: &ActorStorage) -> Result<()>;
-        /// Schedules the alarm of root actor `actor` (its id's hex), whose `idFromName()` name
-        /// is `name`, empty for none, unless one is scheduled no later.
-        fn actor_storage_set_alarm(
-            storage: &ActorStorage,
-            actor: &str,
-            name: &str,
-            at_ms: u64,
-        ) -> Result<()>;
+        /// The storage's SQLite VFS, which keeps the storage alive.
+        fn actor_storage_vfs(storage: &ActorStorage) -> KjOwn<SqliteVfs>;
         /// Deletes the storage of the facet `name` of the actor numbered `parent_facet_id` (none
         /// for the root), and its descendants'. Nothing for a root actor that never had facets.
         fn actor_storage_delete_facet(
@@ -937,13 +950,13 @@ pub mod ffi {
         ) -> KjOwn<RpcClient>;
         /// An actor on a cluster peer, by `WorkerdDebugPort.getActor` over `session`, a peer
         /// session from `new_rpc_client`. Pipelined: no round trip until its first event. It
-        /// keeps the session alive.
+        /// keeps the session alive. `actor_name` is as `actor_id_name` gives it.
         fn rpc_client_debug_actor(
             session: &RpcClient,
             service: &str,
             class_name: &str,
             actor_id: &str,
-            actor_name: &str,
+            actor_name: &[u8],
         ) -> Result<KjOwn<RpcClient>>;
         /// A service on a cluster peer, by `WorkerdDebugPort.getEntrypoint` over `session`: a
         /// worker's default entrypoint, or a service that is not a worker. Pipelined, and it
@@ -1306,14 +1319,14 @@ pub mod ffi {
             actor_id: &str,
         ) -> Result<Box<SubrequestChannel>>;
         /// A cluster peer's `getActor`: an actor of a clustered namespace, by its hex id and
-        /// name, whose requests `session` counts.
+        /// name (its bytes, which need not be UTF-8), whose requests `session` counts.
         fn resolve_peer_actor(
             self: &ServerHandle,
             session: &PeerSession,
             service_name: &str,
             class_name: &str,
             actor_id: &str,
-            actor_name: &str,
+            actor_name: &[u8],
         ) -> Result<Box<SubrequestChannel>>;
         /// A cluster peer's `getEntrypoint`: a clustered `cache` service, whose requests
         /// `session` counts.
@@ -1434,14 +1447,10 @@ pub mod ffi {
         fn add_actor_class(self: &mut ChannelTable, channel: Box<ActorClassChannel>) -> u32;
         fn add_rpc(self: &mut ChannelTable, channel: KjRc<CxxRpcChannel>) -> u32;
 
-        /// A Durable Object namespace, for its alarm scheduler.
+        /// A Durable Object namespace, for its storage.
         type ActorNamespaceHandle;
-        /// The actor to run an alarm on, started if needed. The id carries the name the actor was
-        /// created with, when the scheduler persisted one.
-        fn actor_for_alarm(
-            self: &ActorNamespaceHandle,
-            id: KjOwn<ActorIdHandle>,
-        ) -> Result<KjOwn<WorkerInterface>>;
+        /// The namespace's alarms, for a root actor's storage to set its alarm in.
+        fn alarms(self: &ActorNamespaceHandle) -> Result<Box<ActorAlarms>>;
         /// Whether the cluster replicates the namespace's actors.
         fn replicated(self: &ActorNamespaceHandle) -> bool;
         /// Called as SQLite opens one of the namespace's files: fails once this instance's
@@ -1453,21 +1462,34 @@ pub mod ffi {
         /// descendants.
         fn database_reset(self: &ActorNamespaceHandle, file: &str);
         /// Indexes root actor `actor`'s alarm at `at_ms` (0: cleared) in the cluster: done once
-        /// a peer would find it.
+        /// a peer would find it. `name` is the one the actor was created with by
+        /// `idFromName()`, or empty: its bytes, which need not be UTF-8.
         fn alarm_set(
             self: &ActorNamespaceHandle,
             actor: &str,
-            name: &str,
+            name: &[u8],
             at_ms: u64,
         ) -> Box<ResultTask>;
         /// Indexes the alarm at `at_ms` that root actor `actor` came with as it opened here,
-        /// unless one is indexed no later.
+        /// unless one is indexed no later. `name` is as for `alarm_set`.
         fn alarm_opened(
             self: &ActorNamespaceHandle,
             actor: &str,
-            name: &str,
+            name: &[u8],
             at_ms: u64,
         ) -> Box<ResultTask>;
+
+        /// A namespace's alarms, as a root actor's storage sets them: in the namespace's
+        /// scheduler, or once the namespace is gone in the store it kept them in.
+        type ActorAlarms;
+        /// Sets root actor `actor`'s alarm (none: deletes it). `name` is the one the actor was
+        /// created with by `idFromName()`, if any: its bytes, which need not be UTF-8.
+        fn schedule(
+            self: &ActorAlarms,
+            actor: &str,
+            name: KjMaybe<&[u8]>,
+            scheduled_time_ns: KjMaybe<i64>,
+        ) -> Result<()>;
 
         /// An actor's way back to the server: the requests it raises for itself, its facets
         /// (named child actors sharing its storage), and its transitions between idle and active.

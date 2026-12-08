@@ -159,8 +159,11 @@ export default {
 
     // The DO name to act on is given via the `name` query parameter (defaults
     // to "default"). All instances using the same name will route to the same
-    // DO id.
-    const name = url.searchParams.get('name') ?? 'default';
+    // DO id. With `lone` set the name ends with a lone surrogate, which a URL
+    // cannot carry.
+    const name =
+      (url.searchParams.get('name') ?? 'default') +
+      (url.searchParams.has('lone') ? '\uD800' : '');
 
     // Synthesize a stub URL for the DO.
     const id = env.COUNTER.idFromName(name);
