@@ -32,11 +32,13 @@ The sample contains the following files:
   that creates the bucket, and a NetworkPolicy.
 
 > **Caution:** The demo bucket has no redundancy. If you lose its volume, you lose the cluster's
-> state. The bucket's objects survive a restart of the RustFS pod, but while the pod is down,
-> requests for Durable Objects fail, and the workerd pods exit and restart until RustFS responds
-> again. After that, the workerd pods recover without intervention. A restart that takes a few
-> seconds causes few or no failed requests. An outage of a minute fails every request until RustFS
-> is back.
+> state. The bucket's objects survive a restart of the RustFS pod. While the pod is down, requests
+> that start or write to a Durable Object can stall for a few seconds or fail with a 500 error,
+> and a request that fails can still have changed the object. A workerd pod renews its lease in
+> the bucket every 3 seconds, and it exits about 12 seconds after its last successful renewal. An
+> outage of about 8 seconds or less stops no workerd pod. An outage of more than about 12 seconds
+> stops all of them, and they restart until RustFS responds. They then recover without
+> intervention, though Kubernetes's restart back-off can delay them by up to 5 minutes.
 
 ## Before you begin
 
@@ -53,6 +55,11 @@ Managed Kubernetes services and k3s provide a default StorageClass and a load ba
 [cloud-provider-kind](https://github.com/kubernetes-sigs/cloud-provider-kind) for the load balancer.
 
 ## Run the sample
+
+The commands use the current namespace of `kubectl`. The manifest names no namespace, so to run the
+sample in another one, run
+<code>kubectl config set-context --current --namespace=<var>NAMESPACE</var></code> first, or add
+<code>-n <var>NAMESPACE</var></code> to each `kubectl` command that lacks one.
 
 To run the sample, do the following from the repository root:
 
@@ -96,9 +103,9 @@ To run the sample, do the following from the repository root:
    kubectl rollout status deployment/workerd
    ```
 
-   After RustFS responds, the Job creates the bucket `cluster`. A workerd pod exits if it can't read
-   the bucket when it starts, so a pod that starts before the bucket exists restarts until the
-   bucket is there.
+   After RustFS responds, the Job creates the bucket `cluster`. A workerd pod exits if it can't
+   reach the bucket when it starts, so the pods restart until the `rustfs` Service's name resolves
+   and the bucket exists.
 
 1. Wait for the load balancer's address, and save it in the `lb` shell variable:
 
@@ -271,7 +278,8 @@ The sample uses the following parts of workerd and Kubernetes:
   objects. The scheduler prefers to spread the pods across nodes, so each node holds few of them.
   Scaling down by more than one pod stops several pods at the same time. If you drain the node that
   runs the RustFS pod, the bucket is unavailable until the pod runs again on a node that its volume
-  can attach to.
+  can attach to. If that takes more than about 8 seconds, the workerd pods can exit and restart,
+  as the caution in [What's in the sample](#whats-in-the-sample) describes.
 - **Calls to objects.** When an object moves, a `fetch()` call to it goes to its new pod. A
   JavaScript RPC call through a stub that reaches a stopping pod can fail once with a retryable
   error, and the stub's next call finds the object. `app/src/index.js` uses `fetch()`.

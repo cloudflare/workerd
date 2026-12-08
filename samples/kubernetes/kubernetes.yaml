@@ -176,7 +176,8 @@ spec:
         - port: 7000
 ---
 # The demo bucket: one RustFS instance, which keeps its objects on a persistent volume. It has no
-# redundancy: while its pod is down, requests for Durable Objects fail.
+# redundancy: while its pod is down, requests for Durable Objects can stall or fail, and an outage
+# of more than about 8 s can make the workerd pods exit.
 # Use a replicated store or a cloud bucket for anything else; see README.md.
 apiVersion: apps/v1
 kind: StatefulSet
