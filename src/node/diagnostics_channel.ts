@@ -173,6 +173,12 @@ export class Channel {
     diagnosticsChannel.publishToTracer(this.#name, message);
   }
 
+  // Node has a writable data property; a getter keeps the name read-only.
+  get name(): ChannelName {
+    Channel.#check(this);
+    return this.#name;
+  }
+
   // A getter instead, when the diagnostics_channel_has_subscribers_getter flag is on. See the
   // static block below.
   hasSubscribers(): boolean {
