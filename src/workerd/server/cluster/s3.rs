@@ -6,7 +6,8 @@
 //!
 //! Requests are signed with `SigV4`, versions are `ETag`s, and preconditions
 //! are `If-None-Match` and `If-Match`. S3, R2 and `MinIO` all accept the
-//! client's path-style URLs.
+//! client's path-style URLs; `aws_virtual_hosted_style_request=true` names
+//! the bucket in the host instead, for stores that accept only that style.
 //!
 //! The keys that sign requests are, in this order of precedence: those of
 //! the file `aws_credentials_file` names, reread when it changes; those the
@@ -102,10 +103,11 @@ impl S3 {
     /// Options are `aws_endpoint`, `aws_region`, `aws_access_key_id`,
     /// `aws_secret_access_key` and `aws_token`, or in place of the last three
     /// `aws_credentials_file`, so that rotating short-lived credentials
-    /// needs no restart. Each defaults to its AWS environment variable
-    /// (`AWS_ENDPOINT_URL`, `AWS_SESSION_TOKEN`, else upper-cased). Without
-    /// keys or a file, the keys come from a container credentials endpoint
-    /// (`aws_auth.rs`).
+    /// needs no restart; and `aws_virtual_hosted_style_request`, `true` or
+    /// `false` (the default), for virtual-hosted-style URLs. Each defaults to
+    /// its AWS environment variable (`AWS_ENDPOINT_URL`, `AWS_SESSION_TOKEN`,
+    /// else upper-cased). Without keys or a file, the keys come from a
+    /// container credentials endpoint (`aws_auth.rs`).
     pub fn new(url: &str, options: &[(String, String)]) -> Result<(Self, String)> {
         Self::with_env(url, options, &|name| std::env::var(name).ok())
     }
@@ -145,6 +147,22 @@ impl S3 {
         let region = option("aws_region").unwrap_or_else(|| "us-east-1".into());
         let endpoint =
             option("aws_endpoint").unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+        // The name Rust's `object_store` reads, with its values.
+        let virtual_hosted = match option("aws_virtual_hosted_style_request") {
+            None => false,
+            Some(value) if value.eq_ignore_ascii_case("true") => true,
+            Some(value) if value.eq_ignore_ascii_case("false") => false,
+            Some(value) => {
+                return Err(Error::Config(format!(
+                    "aws_virtual_hosted_style_request={value}: expected true or false"
+                )));
+            }
+        };
+        if virtual_hosted && bucket.is_empty() {
+            return Err(Error::Config(format!(
+                "{url}: a virtual-hosted bucket needs a name"
+            )));
+        }
         let http = Http::new().map_err(|e| Error::Config(e.to_string()))?;
         let fixed = |credentials, file| KeySource::Fixed {
             credentials: RefCell::new(credentials),
@@ -178,10 +196,13 @@ impl S3 {
             ));
         };
         let signer = SigV4 { region, keys };
-        Ok((
-            Self::with_dialect(signer, http, &endpoint, bucket),
-            prefix.to_owned(),
-        ))
+        let client = Self::with_dialect(signer, http, &endpoint, bucket);
+        let client = if virtual_hosted {
+            client.virtual_hosted()
+        } else {
+            client
+        };
+        Ok((client, prefix.to_owned()))
     }
 }
 

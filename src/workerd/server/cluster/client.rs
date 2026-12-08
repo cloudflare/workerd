@@ -5,7 +5,9 @@
 //! A bucket's HTTP client, the calls the cluster makes (`Store`), in the
 //! dialect of the bucket's API (`Dialect`): S3's (`s3.rs`) or Cloud
 //! Storage's XML API (`gcs.rs`). Requests use path-style URLs,
-//! `/<bucket>/<key>`. The dialect authorizes each request and names the
+//! `/<bucket>/<key>`, unless the client is virtual-hosted
+//! (`Client::virtual_hosted`), when they name the bucket in the host and use
+//! `/<key>`. The dialect authorizes each request and names the
 //! headers of versions, preconditions and metadata; the client sends the
 //! requests, retries those the bucket refused under load, bounds how long
 //! each takes, reads `ListObjectsV2` listings and measures this node's
@@ -80,9 +82,11 @@ pub trait Dialect {
 /// A request, as its dialect authorizes it.
 pub struct Request<'a> {
     pub method: &'a str,
-    /// The endpoint's `host[:port]`.
+    /// The endpoint's `host[:port]`: `<bucket>.<host>[:<port>]` for a
+    /// virtual-hosted client.
     pub host: &'a str,
-    /// `/<bucket>/<key>`, URI-encoded.
+    /// `/<bucket>/<key>`, or `/<key>` for a virtual-hosted client,
+    /// URI-encoded.
     pub path: &'a str,
     /// The query's `name=value` pairs, URI-encoded, sorted and joined with
     /// `&`.
@@ -95,9 +99,13 @@ pub struct Request<'a> {
 pub struct Client<D> {
     dialect: D,
     http: Http,
-    /// `<scheme>://<host>[:<port>]`.
+    /// `<scheme>://<host>[:<port>]`; for a virtual-hosted client the host
+    /// starts with the bucket.
     endpoint: String,
     bucket: String,
+    /// Whether the bucket is in the endpoint's host rather than in each
+    /// request's path (`virtual_hosted`).
+    virtual_hosted: bool,
     /// This node's wall clock less the bucket's, at the last response.
     skew_ms: Cell<Option<i64>>,
     /// The first pause of the 429/503 backoff (`BACKOFF`).
@@ -111,9 +119,26 @@ impl<D> Client<D> {
             http,
             endpoint: endpoint.trim_end_matches('/').to_owned(),
             bucket: bucket.to_owned(),
+            virtual_hosted: false,
             skew_ms: Cell::new(None),
             backoff: BACKOFF,
         }
+    }
+
+    /// With virtual-hosted-style URLs: the bucket becomes the first label of
+    /// the endpoint's host, `<scheme>://<bucket>.<host>[:<port>]`, and leaves
+    /// the path, which is `/<key>`. Some S3-compatible stores accept no
+    /// other style. The host the request is signed for is that host.
+    #[must_use]
+    pub fn virtual_hosted(mut self) -> Self {
+        // `with_dialect` takes endpoints of the form `<scheme>://<host>`; one
+        // without a scheme is taken as all host.
+        self.endpoint = match self.endpoint.split_once("://") {
+            Some((scheme, host)) => format!("{scheme}://{}.{host}", self.bucket),
+            None => format!("{}.{}", self.bucket, self.endpoint),
+        };
+        self.virtual_hosted = true;
+        self
     }
 }
 
@@ -503,7 +528,13 @@ impl<D: Dialect> Client<D> {
             Some((_, prefix)) if key.is_empty() => format!("LIST {prefix}"),
             _ => format!("{method} {key}"),
         };
-        let path = format!("/{}/{}", encode(&self.bucket, false), encode(key, false));
+        // A virtual-hosted endpoint names the bucket in its host, so the path
+        // is the key alone. A listing's key is empty: its path is `/`.
+        let path = if self.virtual_hosted {
+            format!("/{}", encode(key, false))
+        } else {
+            format!("/{}/{}", encode(&self.bucket, false), encode(key, false))
+        };
         let mut query: Vec<String> = query
             .iter()
             .map(|(name, value)| format!("{}={}", encode(name, true), encode(value, true)))

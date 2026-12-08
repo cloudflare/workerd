@@ -84,6 +84,47 @@ fn a_missing_credential_names_its_variable() {
 }
 
 #[test]
+fn virtual_hosting_puts_the_bucket_in_the_endpoint() {
+    let endpoint = |pairs: &[(&str, &str)], vars: &[(&'static str, String)]| {
+        let mut all = vec![
+            ("aws_endpoint", "https://s3.example.com/"),
+            ("aws_access_key_id", "k"),
+            ("aws_secret_access_key", "s"),
+        ];
+        all.extend_from_slice(pairs);
+        let (s3, _) = S3::with_env("s3://b/p", &options(&all), &env(vars)).unwrap();
+        s3.endpoint().to_owned()
+    };
+    assert_eq!(endpoint(&[], &[]), "https://s3.example.com");
+    let on = [("aws_virtual_hosted_style_request", "true")];
+    assert_eq!(endpoint(&on, &[]), "https://b.s3.example.com");
+    let off = [("aws_virtual_hosted_style_request", "FALSE")];
+    assert_eq!(endpoint(&off, &[]), "https://s3.example.com");
+    let var = [("AWS_VIRTUAL_HOSTED_STYLE_REQUEST", "True".to_owned())];
+    assert_eq!(endpoint(&[], &var), "https://b.s3.example.com");
+    // An option takes precedence over its variable.
+    assert_eq!(endpoint(&off, &var), "https://s3.example.com");
+
+    let keys = [("aws_access_key_id", "k"), ("aws_secret_access_key", "s")];
+    let config_error = |url: &str, value: &str| {
+        let mut all = keys.to_vec();
+        all.push(("aws_virtual_hosted_style_request", value));
+        match S3::with_env(url, &options(&all), &env(&[])) {
+            Err(Error::Config(message)) => message,
+            _ => panic!("expected a config error"),
+        }
+    };
+    assert_eq!(
+        config_error("s3://b/p", "yes"),
+        "aws_virtual_hosted_style_request=yes: expected true or false"
+    );
+    assert_eq!(
+        config_error("s3:///p", "true"),
+        "s3:///p: a virtual-hosted bucket needs a name"
+    );
+}
+
+#[test]
 fn keys_and_files_take_precedence_over_a_container_endpoint() {
     let container = pod_identity("169.254.170.23");
     let source = |options: &[(String, String)], vars: &[(&'static str, String)]| {

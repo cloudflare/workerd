@@ -259,6 +259,16 @@ impl Server {
         }
     }
 
+    /// Serves in-memory connections to `host` too, `name:port`, as to its
+    /// own: for a client that derives the host it connects to, such as a
+    /// virtual-hosted bucket's `<bucket>.<host>`. Keep `host` unique to the
+    /// test, by its port: the entry outlives the server.
+    pub fn alias(&self, host: &str) {
+        let mut servers = IN_MEMORY.lock().unwrap();
+        let entry = servers.get(&self.host).unwrap().clone();
+        servers.insert(host.to_owned(), entry);
+    }
+
     /// The next `n` in-memory connections to the server close as they open,
     /// before the client can send anything on them. They are not accepted,
     /// nor counted in `connections`.

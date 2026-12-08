@@ -291,7 +291,10 @@ To store the cluster's state in a replicated bucket instead of RustFS, do the fo
      <code>s3://<var>BUCKET</var>/<var>PREFIX</var></code>. Set `AWS_ENDPOINT_URL` and `AWS_REGION`
      for your provider. Put the provider's access key ID and secret access key in the `access-key`
      and `secret-key` entries of the `bucket-credentials` Secret. All pods in a cluster must use the
-     same region.
+     same region. If your provider accepts only virtual-hosted-style URLs, such as
+     <code>https://<var>BUCKET</var>.<var>HOST</var>/<var>KEY</var></code>, also set
+     `AWS_VIRTUAL_HOSTED_STYLE_REQUEST=true`, and set `AWS_ENDPOINT_URL` to the endpoint without
+     the bucket.
 
      Alternatively, mount a credentials file and set `AWS_CREDENTIALS_FILE` to its path. The file
      contains `AWS_ACCESS_KEY_ID=`, `AWS_SECRET_ACCESS_KEY=`, and, optionally,

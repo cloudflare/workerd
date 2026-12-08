@@ -48,7 +48,8 @@ Cluster (experimental):
       --cluster-advertise <addr>     Address peers reach this instance at
   s3:// buckets read AWS_ENDPOINT_URL, AWS_REGION, AWS_ACCESS_KEY_ID,
   AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and AWS_CREDENTIALS_FILE,
-  else the credentials endpoint of EKS Pod Identity or ECS;
+  else the credentials endpoint of EKS Pod Identity or ECS, and
+  AWS_VIRTUAL_HOSTED_STYLE_REQUEST=true for <bucket>.<host> URLs;
   gs:// buckets read GOOGLE_APPLICATION_CREDENTIALS.
   WORKERD_CLUSTER_KEY, or the file that WORKERD_CLUSTER_KEY_FILE names,
   overrides the config's cluster key, WORKERD_CLUSTER_BUCKET its bucket.

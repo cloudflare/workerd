@@ -274,6 +274,12 @@ struct ClusterConfig {
   # ECS task role's (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`). It replaces them before they
   # expire. A full URI over plain HTTP must be on a loopback address or the EKS or ECS endpoint.
   #
+  # Requests use path-style URLs, `<endpoint>/<bucket>/<key>`, which S3, R2 and MinIO accept.
+  # `aws_virtual_hosted_style_request=true` (or `AWS_VIRTUAL_HOSTED_STYLE_REQUEST`) uses
+  # virtual-hosted-style URLs instead, for stores that accept only those: the bucket becomes the
+  # first label of the endpoint's host, `https://<bucket>.<host>/<key>`, so give the endpoint
+  # without the bucket. `false` is the default; any other value is an error.
+  #
   # A `gs://` bucket takes no settings: any setting is an error that stops the instance, as
   # `workerd deploy --endpoint` or `--region` is for the command. The `AWS_*` environment
   # variables do not apply to it.

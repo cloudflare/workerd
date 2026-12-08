@@ -388,6 +388,69 @@ fn an_s3_bucket_end_to_end() {
 }
 
 #[test]
+fn a_virtual_hosted_s3_bucket_is_named_in_the_host() {
+    runtime().block_on(async {
+        let (server, queue) = fake().await;
+        // The endpoint's name serves nothing: the client connects only to
+        // the bucket's.
+        let port = server.host.rsplit_once(':').unwrap().1;
+        server.alias(&format!("b.virtual-hosted.test:{port}"));
+        let options = [
+            ("aws_endpoint", format!("http://virtual-hosted.test:{port}")),
+            ("aws_access_key_id", "k".into()),
+            ("aws_secret_access_key", "s".into()),
+            ("aws_virtual_hosted_style_request", "true".into()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value));
+        let (s3, prefix) = S3::new("s3://b/p", &options).unwrap();
+        let bucket = Bucket::new(s3.backoff(BACKOFF), &prefix);
+        let etag = || Answer::Reply {
+            status: 200,
+            headers: vec![("etag", "\"e\"".to_owned())],
+            body: String::new(),
+        };
+        let listing = Answer::Reply {
+            status: 200,
+            headers: Vec::new(),
+            body: "<ListBucketResult><Contents><Key>p/k</Key></Contents></ListBucketResult>".into(),
+        };
+        queue.lock().unwrap().extend([etag(), etag(), listing]);
+
+        let written = bucket.put_if("k", b"v".to_vec(), Guard::Absent).await;
+        assert_eq!(written.unwrap().map(|v| v.0), Some("\"e\"".to_owned()));
+        assert!(bucket.get("k").await.unwrap().is_some());
+        let keys: Vec<_> = bucket.list("").await.unwrap();
+        assert_eq!(keys.len(), 1);
+
+        let requests = server.take();
+        let sent: Vec<_> = requests
+            .iter()
+            .map(|r| (r.method.as_str(), r.path.as_str(), r.header("host")))
+            .collect();
+        let host = format!("b.virtual-hosted.test:{port}");
+        assert_eq!(
+            sent,
+            [
+                ("PUT", "/p/k", Some(host.as_str())),
+                ("GET", "/p/k", Some(host.as_str())),
+                ("GET", "/", Some(host.as_str())),
+            ]
+        );
+        assert!(
+            requests[2].query.contains("list-type=2"),
+            "{}",
+            requests[2].query
+        );
+        // The signature covers the host the request went to.
+        let authorization = requests[0].header("authorization").unwrap();
+        assert!(
+            authorization.contains("SignedHeaders=host;"),
+            "{authorization}"
+        );
+    });
+}
+
+#[test]
 fn an_anonymous_cloud_storage_emulator_end_to_end() {
     runtime().block_on(async {
         let (server, queue) = fake().await;
