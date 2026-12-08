@@ -136,12 +136,12 @@ led to it.
 
 ### Operations and adoption
 
-Binding calls (`fetch`, KV, Durable Object storage, R2, ...) are made within a trace span. Each
-span created for a traced context also creates an `operation` resource, named after the span and
-annotated with the span's tags. The JavaScript side of the call then waits for the result through
-an `awaitIo()` bridge. That bridge _adopts_ the operation instead of creating a generic `awaitIo`
-resource, so when the result arrives, the turn's cause is `kv_get` or `fetch` rather than
-`awaitIo`.
+Binding calls that wait on I/O (`fetch`, KV, asynchronous Durable Object storage, R2, ...) are made
+within a trace span; synchronous calls such as `sql.exec()` have none. Each span created for a
+traced context also creates an `operation` resource, named after the span and annotated with the
+span's tags. The JavaScript side of the call then waits for the result through an `awaitIo()`
+bridge. That bridge _adopts_ the operation instead of creating a generic `awaitIo` resource, so when
+the result arrives, the turn's cause is `kv_get` or `fetch` rather than `awaitIo`.
 
 An `awaitIo()` bridge adopts the most recently created operation of the current turn that is
 still pending. Operations that have settled, or that were explicitly detached, don't

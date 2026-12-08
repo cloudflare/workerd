@@ -10,176 +10,21 @@ import {
 
 export default testTailHandler;
 
+// The sync KV API does no I/O, so it emits no spans. Only the RPC call into the Durable Object
+// that drives the test shows up.
 export const test = {
   async test() {
     await Promise.allSettled(invocationPromises);
-    // filter out non-KV spans including jsRpc calls
-    let received = Array.from(spans.values()).filter((span) =>
-      span.name.match('kv')
-    );
-
-    assert.deepStrictEqual(received, expectedSpans);
+    const counts = {};
+    for (const span of spans.values()) {
+      counts[span.name] = (counts[span.name] ?? 0) + 1;
+    }
+    assert.deepStrictEqual(counts, {
+      durable_object_subrequest: 1,
+      jsRpcSession: 1,
+      // One client-side and one server-side.
+      jsRpcCall: 2,
+      run: 1,
+    });
   },
 };
-
-const expectedSpans = [
-  {
-    name: 'durable_object_storage_kv_get',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'get',
-    'cloudflare.durable_object.kv.query.keys': 'foo',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_put',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'put',
-    'cloudflare.durable_object.kv.query.keys': 'foo',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_get',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'get',
-    'cloudflare.durable_object.kv.query.keys': 'foo',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_get',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'get',
-    'cloudflare.durable_object.kv.query.keys': 'bar',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_put',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'put',
-    'cloudflare.durable_object.kv.query.keys': 'bar',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_get',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'get',
-    'cloudflare.durable_object.kv.query.keys': 'bar',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    'cloudflare.durable_object.kv.query.reverse': true,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_put',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'put',
-    'cloudflare.durable_object.kv.query.keys': 'baz',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    'cloudflare.durable_object.kv.query.prefix': 'ba',
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    'cloudflare.durable_object.kv.query.limit': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    'cloudflare.durable_object.kv.query.reverse': true,
-    'cloudflare.durable_object.kv.query.limit': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    'cloudflare.durable_object.kv.query.start': 'b',
-    'cloudflare.durable_object.kv.query.end': 'c',
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    'cloudflare.durable_object.kv.query.start': 'b',
-    'cloudflare.durable_object.kv.query.end': 'baz',
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    'cloudflare.durable_object.kv.query.start': 'bar',
-    'cloudflare.durable_object.kv.query.end': 'c',
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    'cloudflare.durable_object.kv.query.startAfter': 'bar',
-    'cloudflare.durable_object.kv.query.end': 'c',
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_delete',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'delete',
-    'cloudflare.durable_object.kv.query.keys': 'qux',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    'cloudflare.durable_object.kv.response.deleted_count': 0n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_delete',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'delete',
-    'cloudflare.durable_object.kv.query.keys': 'bar',
-    'cloudflare.durable_object.kv.query.keys.count': 1n,
-    'cloudflare.durable_object.kv.response.deleted_count': 1n,
-    closed: true,
-  },
-  {
-    name: 'durable_object_storage_kv_list',
-    'db.system.name': 'cloudflare-durable-object-sql',
-    'db.operation.name': 'list',
-    closed: true,
-  },
-];

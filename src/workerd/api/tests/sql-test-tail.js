@@ -22,9 +22,6 @@ export const test = {
       return acc;
     }, {});
     assert.deepStrictEqual(reduced, {
-      durable_object_storage_exec: 341,
-      durable_object_storage_ingest: 1030,
-      durable_object_storage_getDatabaseSize: 3,
       durable_object_storage_put: 18,
       durable_object_storage_get: 18,
       durable_object_storage_transaction: 8,
