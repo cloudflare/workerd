@@ -1863,7 +1863,7 @@ fn missing_esbuild_is_explained() {
 }
 
 /// A stand-in for esbuild: a shell script running `body` with `$out` and `$meta` set from
-/// `--outdir=` and `--metafile=`, and its arguments in `args.txt`.
+/// `--entry-names=` (its directory) and `--metafile=`, and its arguments in `args.txt`.
 #[cfg(unix)]
 fn stub_esbuild(dir: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -1871,7 +1871,8 @@ fn stub_esbuild(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("esbuild.sh");
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > {args}\nfor a; do case $a in \
-         --outdir=*) out=${{a#*=}};; --metafile=*) meta=${{a#*=}};; esac; done\n{body}\n",
+         --entry-names=*) out=${{a#*=}}; out=${{out%/*}};; \
+         --metafile=*) meta=${{a#*=}};; esac; done\n{body}\n",
         args = dir.join("args.txt").display()
     );
     fs::write(&path, script).unwrap();
@@ -1955,6 +1956,101 @@ echo '{"inputs":{},"outputs":{".wrangler/tmp/x/index_bg-ABC.wasm":{"inputs":{"bu
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn bundle_serves_the_projects_wasm_files_as_they_are_imported() {
+    let _spawn = SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = project(&[("build/index.js", ""), ("build/index_bg.wasm", "wasm")]);
+    // esbuild matches external files by their real path.
+    let link = dir.with_extension("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let esbuild = stub_esbuild(
+        &dir,
+        r#"echo 'import source m from "./build/index_bg.wasm"' > "$out/index.js"
+echo '{"inputs":{"build/index.js":{}},"outputs":{".wrangler/tmp/x/index.js":{"imports":[
+{"path":"./build/index_bg.wasm","kind":"import-statement","external":true},
+{"path":"./build/index_bg.wasm","kind":"dynamic-import","external":true},
+{"path":"node:fs","kind":"import-statement","external":true}]}}}' > "$meta""#,
+    );
+    let watched = std::cell::RefCell::new(Vec::new());
+    let sources = bundle(&esbuild, &link, "build/index.js", &|p| {
+        watched.borrow_mut().push(p.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    let wasm = link.join("build/index_bg.wasm");
+    let files: Vec<_> = sources
+        .iter()
+        .map(|s| (s.name.as_str(), s.file.clone()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("index.js", None),
+            ("build/index_bg.wasm", Some(wasm.clone()))
+        ]
+    );
+    assert_eq!(sources[1].bytes, b"wasm");
+    assert!(watched.borrow().contains(&wasm));
+    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
+    let external = format!(
+        "--external:{}/*.wasm",
+        fs::canonicalize(&dir).unwrap().display()
+    );
+    for arg in ["--supported:import-source=true", &external, "--outdir=."] {
+        assert!(args.lines().any(|l| l == arg), "{arg} not in {args}");
+    }
+}
+
+/// A stand-in for esbuild before 0.25, which does not know `import source`, running `body` when
+/// not asked for it.
+#[cfg(unix)]
+fn stub_old_esbuild(dir: &Path, body: &str) -> PathBuf {
+    stub_esbuild(
+        dir,
+        &format!(
+            r#"for a; do [ "$a" = --supported:import-source=true ] && {{
+echo '✘ [ERROR] "import-source" is not a valid feature name for the "supported" setting' >&2
+exit 1; }}; done
+{body}"#
+        ),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn esbuild_before_0_25_bundles_as_without_import_source() {
+    let _spawn = SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = project(&[("index.js", ""), ("a.wasm", "wasm")]);
+    let esbuild = stub_old_esbuild(
+        &dir,
+        r#"echo 'export default {}' > "$out/index.js"; echo wasm > "$out/a-ABC.wasm"
+echo '{"inputs":{"index.js":{}}}' > "$meta""#,
+    );
+    let sources = bundle(&esbuild, &dir, "index.js", &|_| Ok(())).unwrap();
+    let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["index.js", "a-ABC.wasm"]);
+    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
+    assert!(
+        !args
+            .lines()
+            .any(|l| l.starts_with("--supported:") || l.ends_with("*.wasm")),
+        "{args}"
+    );
+
+    let esbuild = stub_old_esbuild(&dir, r#"echo 'Expected "from" but found "m"' >&2; exit 1"#);
+    let error = bundle(&esbuild, &dir, "index.js", &|_| Ok(()))
+        .err()
+        .unwrap();
+    assert!(error.contains(r#"Expected "from""#), "{error}");
+    assert!(error.contains("older than 0.25"), "{error}");
+    assert!(error.contains("WORKERD_ESBUILD"), "{error}");
+}
+
 #[test]
 fn only_a_served_wasm_with_the_inspector_gets_an_absolute_source_map_url() {
     let wasm = module(&[], &source_mapping_url("index_bg.wasm.map"));
@@ -2029,6 +2125,7 @@ fn failed_bundle_watches_sources_and_missing_main() {
     .err()
     .unwrap();
     assert!(error.contains("syntax error"), "{error}");
+    assert!(!error.contains("older than 0.25"), "{error}");
     watched.borrow_mut().sort();
     assert_eq!(
         *watched.borrow(),

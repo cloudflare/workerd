@@ -6,7 +6,10 @@
 //!
 //! As wrangler does, `main` is bundled with esbuild (`WORKERD_ESBUILD`, else the project's
 //! `node_modules/.bin/esbuild`, else `esbuild` on `PATH`), with the same platform, conditions and
-//! externals; every input esbuild read outside `node_modules` is watched. Under `no_bundle: true`,
+//! externals; every input esbuild read outside `node_modules` is watched. The project's `.wasm`
+//! files stay external, as `import source` needs, each a module named by its path from the
+//! project root; esbuild copies the others. esbuild before 0.25, which has no `import source`,
+//! copies them all. Under `no_bundle: true`,
 //! `main` must be an ES module and the modules it imports are found by scanning its directory with
 //! wrangler's default module rules. Served with `--inspector-addr`, a `.wasm` module's relative
 //! `sourceMappingURL` is resolved against the file the module was read from (for a module esbuild
@@ -1592,8 +1595,8 @@ const REQUIRE_BRIDGE: &str = r#"var require = (id) => {
   return builtin;
 };"#;
 
-/// Bundles `main` with esbuild into an ES module plus the files its `copy` loader emits
-/// (`.wasm`), watching every input esbuild read outside `node_modules`.
+/// Bundles `main` with esbuild into an ES module plus the `.wasm` files it imports, watching every
+/// input esbuild read outside `node_modules`.
 fn bundle(esbuild: &Path, root: &Path, main: &str, watch: Watch) -> Result<Vec<Source>, String> {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -1627,43 +1630,16 @@ fn run_esbuild(
     // Watched up front: if `main` is missing, creating it reloads.
     watch(&root.join(main))?;
     let metafile = out.join("meta.json");
-    let output = std::process::Command::new(esbuild)
-        .current_dir(root)
-        .arg(main)
-        .args([
-            "--bundle",
-            "--format=esm",
-            "--platform=browser",
-            "--target=es2024",
-            "--conditions=workerd,worker,browser",
-            "--entry-names=index",
-            "--log-level=warning",
-            "--external:node:*",
-            "--external:cloudflare:*",
-            "--external:workerd:*",
-            "--loader:.wasm=copy",
-            "--loader:.txt=text",
-            "--loader:.html=text",
-            "--loader:.sql=text",
-            "--loader:.bin=binary",
-        ])
-        .args(
-            NODE_BUILTINS
-                .iter()
-                .flat_map(|m| [format!("--external:{m}"), format!("--external:{m}/*")]),
-        )
-        .arg(format!("--banner:js={REQUIRE_BRIDGE}"))
-        .arg(format!("--outdir={}", out.display()))
-        .arg(format!("--metafile={}", metafile.display()))
-        .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => format!(
-                "esbuild not found ({}). wrangler configs are bundled with esbuild: install it \
-                 (`npm i -D esbuild`), set WORKERD_ESBUILD to its path, or set \"no_bundle\": true.",
-                esbuild.display()
-            ),
-            _ => format!("{}: {e}", esbuild.display()),
-        })?;
+    let command = || esbuild_command(esbuild, root, main, out, &metafile);
+    let mut output = esbuild_output(esbuild, command().args(import_source_args(root)?))?;
+    // esbuild before 0.25 has no `import source` and rejects the feature's name. Without the
+    // feature it bundles as it does for a Worker without `import source`.
+    let old_esbuild = !output.status.success()
+        && String::from_utf8_lossy(&output.stderr)
+            .contains(r#""import-source" is not a valid feature name"#);
+    if old_esbuild {
+        output = esbuild_output(esbuild, &mut command())?;
+    }
     if !output.status.success() {
         // No metafile names the inputs, so watch the project's sources: fixing the error reloads.
         const SOURCES: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "json"];
@@ -1675,8 +1651,15 @@ fn run_esbuild(
                 watch(&p)?;
             }
         }
+        let old = if old_esbuild {
+            "\nThis esbuild is older than 0.25, which bundling `import source` needs: install a \
+             newer one (`npm i -D esbuild@latest`), set WORKERD_ESBUILD to its path, or set \
+             \"no_bundle\": true."
+        } else {
+            ""
+        };
         return Err(format!(
-            "esbuild failed:\n{}",
+            "esbuild failed:\n{}{old}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -1734,7 +1717,118 @@ fn run_esbuild(
             bytes: read(&p)?,
         });
     }
+    sources.extend(external_wasm(&meta, root, watch)?);
     Ok(sources)
+}
+
+/// esbuild bundling `main` into `out`, as wrangler does.
+fn esbuild_command(
+    esbuild: &Path,
+    root: &Path,
+    main: &str,
+    out: &Path,
+    metafile: &Path,
+) -> std::process::Command {
+    // esbuild rewrites an import of an external file to the file's path from `--outdir`, so that
+    // is the project, and the output names put the output in `out`.
+    let out_name = out
+        .strip_prefix(root)
+        .unwrap_or(out)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut command = std::process::Command::new(esbuild);
+    command
+        .current_dir(root)
+        .arg(main)
+        .args([
+            "--bundle",
+            "--format=esm",
+            "--platform=browser",
+            "--target=es2024",
+            "--conditions=workerd,worker,browser",
+            "--log-level=warning",
+            "--external:node:*",
+            "--external:cloudflare:*",
+            "--external:workerd:*",
+            "--loader:.wasm=copy",
+            "--loader:.txt=text",
+            "--loader:.html=text",
+            "--loader:.sql=text",
+            "--loader:.bin=binary",
+        ])
+        .args(
+            NODE_BUILTINS
+                .iter()
+                .flat_map(|m| [format!("--external:{m}"), format!("--external:{m}/*")]),
+        )
+        .arg(format!("--banner:js={REQUIRE_BRIDGE}"))
+        .arg("--outdir=.")
+        .arg(format!("--entry-names={out_name}/index"))
+        .arg(format!("--asset-names={out_name}/[name]-[hash]"))
+        .arg(format!("--metafile={}", metafile.display()));
+    command
+}
+
+/// What `import source` of the project's `.wasm` files needs: the feature, which esbuild 0.25
+/// added, and the files external. esbuild matches external files by their real path, which on
+/// Windows is not `canonicalize`'s `\\?\` one.
+fn import_source_args(root: &Path) -> Result<[String; 2], String> {
+    let real_root = if cfg!(windows) {
+        root.to_owned()
+    } else {
+        fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?
+    };
+    Ok([
+        "--supported:import-source=true".to_owned(),
+        format!("--external:{}/*.wasm", real_root.display()),
+    ])
+}
+
+/// Runs `command`, explaining a missing esbuild.
+fn esbuild_output(
+    esbuild: &Path,
+    command: &mut std::process::Command,
+) -> Result<std::process::Output, String> {
+    command.output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!(
+            "esbuild not found ({}). wrangler configs are bundled with esbuild: install it \
+             (`npm i -D esbuild`), set WORKERD_ESBUILD to its path, or set \"no_bundle\": true.",
+            esbuild.display()
+        ),
+        _ => format!("{}: {e}", esbuild.display()),
+    })
+}
+
+/// The project's `.wasm` files that the bundle imports, as externals, by their paths from the
+/// project root. Those outside `node_modules` are watched.
+fn external_wasm(meta: &Value, root: &Path, watch: Watch) -> Result<Vec<Source>, String> {
+    let mut names: Vec<&str> = meta["outputs"]
+        .as_object()
+        .into_iter()
+        .flat_map(|outputs| outputs.values())
+        .flat_map(|output| output["imports"].as_array().into_iter().flatten())
+        .filter(|import| import["external"] == true)
+        .filter_map(|import| import["path"].as_str()?.strip_prefix("./"))
+        .filter(|name| matches!(kind_of(Path::new(name)), Some(Kind::Wasm)))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| {
+            let file = root.join(name);
+            if !name.contains("node_modules/") {
+                watch(&file)?;
+            }
+            let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            Ok(Source {
+                name: name.to_owned(),
+                kind: Kind::Wasm,
+                bytes,
+                file: Some(file),
+            })
+        })
+        .collect()
 }
 
 /// Every file under `dir`, outside `node_modules` and dot-directories, in a stable order.

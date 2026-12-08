@@ -69,14 +69,15 @@ curl http://localhost:8787/alice
 ```
 
 `"no_bundle": true` skips esbuild; without it, `workerd` bundles `main` with
-esbuild as Wrangler does. State persists in `.wrangler/state/workerd/` (or
-`--data-dir`). Pass `--watch` to reload on edits, `-s http=*:8080` to change
-the listen address, or `npx workerd --help` for all commands (`serve`, `test`,
-`bench`, `compile`, and experimental [`repl`](docs/repl.md)). With
-`--inspector-addr`, a `.wasm` module's relative source map URL is made
-absolute, resolved against the `.wasm` file's location, so DevTools finds the
-map. Only a `sourceMappingURL` section after the code section is rewritten,
-since code offsets must not move.
+esbuild as Wrangler does. Bundling a `.wasm` imported with `import source`, as
+worker-build's output does, needs esbuild 0.25 or later. State persists in
+`.wrangler/state/workerd/` (or `--data-dir`). Pass `--watch` to reload on
+edits, `-s http=*:8080` to change the listen address, or `npx workerd --help`
+for all commands (`serve`, `test`, `bench`, `compile`, and experimental
+[`repl`](docs/repl.md)). With `--inspector-addr`, a `.wasm` module's relative
+source map URL is made absolute, resolved against the `.wasm` file's location,
+so DevTools finds the map. Only a `sourceMappingURL` section after the code
+section is rewritten, since code offsets must not move.
 
 ## What is a Durable Object?
 
