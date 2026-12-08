@@ -37,6 +37,7 @@ constexpr FlagSetter FLAG_SETTERS[] = {
   &CompatibilityFlags::Builder::setFastJsgStruct,
   &CompatibilityFlags::Builder::setWasmEsmIntegrationBuiltins,
   &CompatibilityFlags::Builder::setWasmSourceUrlSupport,
+  &CompatibilityFlags::Builder::setImportDefer,
 };
 
 void checkSettings(CompatibilityFlags::Reader flags) {
@@ -62,6 +63,8 @@ void checkSettings(CompatibilityFlags::Reader flags) {
     KJ_EXPECT(js.isUsingFastJsgStruct() == flags.getFastJsgStruct());
     KJ_EXPECT(js.isWasmEsmIntegrationBuiltinsEnabled() == flags.getWasmEsmIntegrationBuiltins());
     KJ_EXPECT(js.isWasmSourceUrlSupportEnabled() == flags.getWasmSourceUrlSupport());
+    KJ_EXPECT(
+        js.isImportDeferEnabled() == (flags.getImportDefer() && isNewModuleRegistryEnabled(flags)));
   });
 }
 

@@ -1,0 +1,50 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Deferred module namespaces across a startup snapshot; see startup-snapshot-import-defer-test.js.
+# The @all-autogates variant turns the startup-snapshot autogate on, so every service goes through
+# the zygote; the other variants run them as plain Workers.
+
+const runnerCompatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "typescript_implemented_streams",
+  "experimental",
+  "unsafe_module",
+];
+
+const newRegistryCompatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "typescript_implemented_streams",
+  "experimental",
+  "unsafe_module",
+  "import_defer",
+  "new_module_registry",
+];
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "runner",
+      worker = (
+        modules = [
+          (name = "worker.js", esModule = embed "startup-snapshot-import-defer-test.js"),
+        ],
+        compatibilityFlags = .runnerCompatibilityFlags,
+        bindings = [
+          (name = "case", service = "case-new-registry"),
+        ],
+      )
+    ),
+    ( name = "case-new-registry",
+      worker = (
+        modules = [
+          (name = "worker.js", esModule = embed "startup-snapshot-import-defer-case-test.js"),
+          (name = "lazy.js", esModule = "globalThis.evaluated.push('lazy'); export const value = 1;"),
+          (name = "lazy-dynamic.js",
+           esModule = "globalThis.evaluated.push('lazy-dynamic'); export const value = 2;"),
+        ],
+        compatibilityFlags = .newRegistryCompatibilityFlags,
+      )
+    ),
+  ],
+  # typescript_implemented_streams needs the per-isolate bootstrap in every variant.
+  autogates = ["workerd-autogate-per-isolate-javascript-bootstrap"],
+);

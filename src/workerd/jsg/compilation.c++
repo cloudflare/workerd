@@ -88,6 +88,20 @@ v8::MaybeLocal<v8::Module> compileModuleWithHints(jsg::Lock& js,
   return module;
 }
 
+// V8's defer flag is process-wide, so a Worker without import_defer rejects the syntax here.
+bool checkImportDeferAllowed(Lock& js, v8::Local<v8::Module> module) {
+  if (js.isImportDeferEnabled()) return true;
+  auto requests = module->GetModuleRequests();
+  for (int i = 0; i < requests->Length(); i++) {
+    auto request = requests->Get(i).As<v8::ModuleRequest>();
+    if (request->GetPhase() == v8::ModuleImportPhase::kDefer) {
+      js.v8Isolate->ThrowException(importDeferNotEnabledError(js));
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 void IsolateCompileHints::record(Lock& js, kj::StringPtr name, v8::Local<v8::Module> module) {
@@ -116,6 +130,12 @@ void IsolateCompileHints::discard() {
   modules.clear();
 }
 
+v8::Local<v8::Value> importDeferNotEnabledError(Lock& js) {
+  return v8::Exception::SyntaxError(
+      js.str("import defer requires the \"import_defer\" compatibility flag and the new module "
+             "registry"_kj));
+}
+
 kj::Array<ProducedCompileHints> getProducedCompileHints(Lock& js) {
   KJ_IF_SOME(hints, IsolateBase::from(js.v8Isolate).tryGetCompileHints()) {
     return js.withinHandleScope([&]() { return hints.collect(js); });
@@ -131,7 +151,9 @@ kj::Array<int> getProducedCompileHints(Lock& js, v8::Local<v8::Module> module) {
   return kj::heapArray<int>(positions.data(), positions.size());
 }
 
-v8::MaybeLocal<v8::Module> compileModule(Lock& js,
+namespace {
+
+v8::MaybeLocal<v8::Module> compileModuleImpl(Lock& js,
     v8::Local<v8::String> source,
     const v8::ScriptOrigin& origin,
     const CompilationObserver& observer,
@@ -167,6 +189,22 @@ v8::MaybeLocal<v8::Module> compileModule(Lock& js,
   }
   v8::ScriptCompiler::Source compileSource(source, origin);
   return v8::ScriptCompiler::CompileModule(js.v8Isolate, &compileSource);
+}
+
+}  // namespace
+
+v8::MaybeLocal<v8::Module> compileModule(Lock& js,
+    v8::Local<v8::String> source,
+    const v8::ScriptOrigin& origin,
+    const CompilationObserver& observer,
+    kj::FunctionParam<kj::Maybe<CodeCacheKey>(IsolateCodeCache&)> getCacheKey,
+    const ModuleCompilationOptions& options) {
+  v8::Local<v8::Module> module;
+  if (!compileModuleImpl(js, source, origin, observer, getCacheKey, options).ToLocal(&module) ||
+      !checkImportDeferAllowed(js, module)) {
+    return {};
+  }
+  return module;
 }
 
 v8::MaybeLocal<v8::Module> SharedModuleCompilationCache::compile(Lock& js,

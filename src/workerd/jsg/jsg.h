@@ -861,6 +861,13 @@ class IsolateLiveness: public kj::AtomicRefcounted {
 class Lock;
 WD_STRONG_BOOL(RequireEsm);
 
+// Whether loading a module may drain the microtask queue to settle the module's top-level await.
+// Draining is only safe with no JavaScript on the stack, so only the evaluation of a Worker's main
+// module passes YES. With import defer, nothing else drains: V8 evaluates a deferred module when
+// its namespace is first read, so any JavaScript caller may be inside a module evaluation we didn't
+// start. Only the new module registry reads it.
+WD_STRONG_BOOL(SettleTopLevelAwait);
+
 template <typename T>
 class WeakV8Ref;
 
@@ -3398,6 +3405,8 @@ class Lock {
   bool isWasmEsmIntegrationBuiltinsEnabled() const;
   void setWasmSourceUrlSupportEnabled();
   bool isWasmSourceUrlSupportEnabled() const;
+  void setImportDeferEnabled();
+  bool isImportDeferEnabled() const;
   void setToStringTag();
   void setImmutablePrototype();
   void setSpecCompliantPropertyAttributes();
@@ -3653,8 +3662,9 @@ class Lock {
 
   // Resolve a module namespace from the given specifier.
   // This variation includes modules from the worker bundle.
-  kj::Maybe<JsObject> resolveModule(
-      kj::StringPtr specifier, RequireEsm requireEsm = RequireEsm::NO);
+  kj::Maybe<JsObject> resolveModule(kj::StringPtr specifier,
+      RequireEsm requireEsm = RequireEsm::NO,
+      SettleTopLevelAwait settle = SettleTopLevelAwait::NO);
 
   // Returns the capnp::SchemaLoader for this isolate/context
   template <typename T>

@@ -140,7 +140,10 @@ These rules MUST be followed when writing or modifying JSG code:
     embedder-supplied evaluation callbacks (`ModuleRegistry::Builder::setEvalCallback`),
     or the guard is silently bypassed. Callers that can return a promise to their own
     caller may pass `InstantiateModuleOptions::ALLOW_PENDING_EVALUATION` to receive the
-    pending evaluation promise instead of an error.
+    pending evaluation promise instead of an error. With `import_defer`, V8 evaluates a
+    deferred module on a namespace property read, outside any `ModuleEvaluationScope`,
+    so the depth no longer proves the stack is clear: the new registry then drains only
+    for the Worker's main module, which passes `SettleTopLevelAwait::YES`.
 
 13. **Compiled Wasm reuse MUST preserve compilation settings.** Compatibility flags
     that change Wasm compilation options or compile-time imports must be included

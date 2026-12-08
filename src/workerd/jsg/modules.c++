@@ -330,6 +330,24 @@ v8::Local<v8::Promise> deferInstantiation(Lock& js, v8::Local<v8::Module> module
 
 }  // namespace
 
+v8::MaybeLocal<v8::Promise> rejectDynamicImportWithPhase(v8::Local<v8::Context> context,
+    v8::Local<v8::Data> host_defined_options,
+    v8::Local<v8::Value> resource_name,
+    v8::Local<v8::String> specifier,
+    v8::ModuleImportPhase phase,
+    v8::Local<v8::FixedArray> import_attributes) {
+  auto& js = Lock::current();
+  // As V8 rejects import.source() when the embedder registers no phase callback.
+  auto error = phase == v8::ModuleImportPhase::kDefer ? importDeferNotEnabledError(js)
+                                                      : js.v8Error("Not supported"_kj);
+  v8::Local<v8::Promise::Resolver> resolver;
+  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver) ||
+      resolver->Reject(context, error).IsNothing()) {
+    return {};
+  }
+  return resolver->GetPromise();
+}
+
 ModuleRegistry* getModulesForResolveCallback(v8::Isolate* isolate) {
   return &KJ_ASSERT_NONNULL(jsg::getAlignedPointerFromEmbedderData<ModuleRegistry>(
       isolate->GetCurrentContext(), jsg::ContextPointerSlot::MODULE_REGISTRY));

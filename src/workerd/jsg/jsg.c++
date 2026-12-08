@@ -354,6 +354,14 @@ bool Lock::isWasmSourceUrlSupportEnabled() const {
   return IsolateBase::from(v8Isolate).isWasmSourceUrlSupportEnabled();
 }
 
+void Lock::setImportDeferEnabled() {
+  IsolateBase::from(v8Isolate).setImportDeferEnabled();
+}
+
+bool Lock::isImportDeferEnabled() const {
+  return IsolateBase::from(v8Isolate).isImportDeferEnabled();
+}
+
 void Lock::disableTopLevelAwait() {
   IsolateBase::from(v8Isolate).disableTopLevelAwait();
 }
@@ -514,12 +522,13 @@ kj::Maybe<JsObject> Lock::resolvePublicBuiltinModule(kj::StringPtr specifier) {
       .map([](JsValue val) { return KJ_ASSERT_NONNULL(val.tryCast<JsObject>()); });
 }
 
-kj::Maybe<JsObject> Lock::resolveModule(kj::StringPtr specifier, RequireEsm requireEsm) {
+kj::Maybe<JsObject> Lock::resolveModule(
+    kj::StringPtr specifier, RequireEsm requireEsm, SettleTopLevelAwait settle) {
   auto& isolate = IsolateBase::from(v8Isolate);
   if (isolate.isUsingNewModuleRegistry()) {
     return jsg::modules::ModuleRegistry::tryResolveModuleNamespace(*this, specifier,
         jsg::modules::ResolveContext::Type::BUNDLE, jsg::modules::ResolveContext::Source::INTERNAL,
-        kj::none, jsg::modules::UnwrapDefault::NO, requireEsm)
+        kj::none, jsg::modules::UnwrapDefault::NO, requireEsm, settle)
         .map([](JsValue val) { return KJ_ASSERT_NONNULL(val.tryCast<JsObject>()); });
   }
 

@@ -1606,6 +1606,18 @@ wd_test(
     data = ["startup-snapshot-listeners-test.js"],
 )
 
+# Deferred module namespaces across a startup snapshot. Only the @all-autogates variant runs the
+# pipeline.
+wd_test(
+    src = "startup-snapshot-import-defer-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "startup-snapshot-import-defer-case-test.js",
+        "startup-snapshot-import-defer-test.js",
+    ],
+    lint = False,
+)
+
 # Module identity across a startup snapshot. Only the @all-autogates variant runs the pipeline.
 wd_test(
     src = "startup-snapshot-modules-test.wd-test",
@@ -1854,6 +1866,16 @@ wd_test(
     src = "http-test-ts.ts-wd-test",
     args = ["--experimental"],
     data = ["http-test-ts.ts"],
+    lint = False,
+)
+
+wd_test(
+    src = "import-defer-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "import-defer-gate-test.js",
+        "import-defer-test.js",
+    ],
     lint = False,
 )
 

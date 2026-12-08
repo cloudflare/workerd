@@ -584,6 +584,14 @@ class IsolateBase {
     return wasmSourceUrlSupportEnabled;
   }
 
+  void setImportDeferEnabled() {
+    importDeferEnabled = true;
+  }
+
+  bool isImportDeferEnabled() const {
+    return importDeferEnabled;
+  }
+
   bool getUsingFastJsgStruct() const {
     return usingFastJsgStruct;
   }
@@ -912,6 +920,7 @@ class IsolateBase {
   bool usingFastJsgStruct = false;
   bool wasmEsmIntegrationBuiltinsEnabled = false;
   bool wasmSourceUrlSupportEnabled = false;
+  bool importDeferEnabled = false;
   bool extraMicrotaskCheckpointRequested = false;
 
   uint moduleEvaluationDepth = 0;

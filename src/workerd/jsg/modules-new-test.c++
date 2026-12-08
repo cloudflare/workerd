@@ -3629,7 +3629,7 @@ KJ_TEST("Using a deferred eval callback works") {
   auto registry = ModuleRegistry::Builder(BASE)
                       .add(builder.finish())
                       .setEvalCallback([&called](Lock& js, const Module& module, auto v8Module,
-                                           const auto& observer) {
+                                           const auto& observer, v8::ModuleImportPhase) {
     called = true;
     return js.resolvedJsPromise(js.num(123));
   }).finish();
@@ -3666,10 +3666,11 @@ KJ_TEST("A shared registry's eval callback can be called from many threads at on
   // Captures nothing, like the callback worker-modules.h installs; the count is static.
   static std::atomic<size_t> evaluations{0};
   evaluations = 0;
-  auto registry = ModuleRegistry::Builder(BASE)
-                      .add(bundleBuilder.finish())
-                      .setEvalCallback([](Lock& js, const Module&, v8::Local<v8::Module> v8Module,
-                                           const CompilationObserver&) -> JsPromise {
+  auto registry =
+      ModuleRegistry::Builder(BASE)
+          .add(bundleBuilder.finish())
+          .setEvalCallback([](Lock& js, const Module&, v8::Local<v8::Module> v8Module,
+                               const CompilationObserver&, v8::ModuleImportPhase) -> JsPromise {
     evaluations.fetch_add(1, std::memory_order_relaxed);
     return JsPromise(check(v8Module->Evaluate(js.v8Context())).As<v8::Promise>());
   }).finish();

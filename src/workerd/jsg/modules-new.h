@@ -290,7 +290,8 @@ class Module {
     kj::Maybe<jsg::JsPromise> operator()(jsg::Lock& js,
         const Module& module,
         v8::Local<v8::Module> v8Module,
-        const CompilationObserver& observer) const;
+        const CompilationObserver& observer,
+        v8::ModuleImportPhase phase = v8::ModuleImportPhase::kEvaluation) const;
 
    private:
     Evaluator(const ModuleRegistry& registry): registry(registry) {}
@@ -358,6 +359,14 @@ class Module {
       v8::Local<v8::Module> module,
       const CompilationObserver& observer,
       const Evaluator& maybeEvaluate) const KJ_WARN_UNUSED_RESULT = 0;
+
+  // Like evaluate(), for `import.defer()`: evaluates only the module's asynchronous transitive
+  // dependencies, leaving the module itself to be evaluated by V8 when a property of its deferred
+  // namespace is first read. Resolves to undefined or an array, not the namespace.
+  v8::MaybeLocal<v8::Value> evaluateForImportDefer(Lock& js,
+      v8::Local<v8::Module> module,
+      const CompilationObserver& observer,
+      const Evaluator& maybeEvaluate) const KJ_WARN_UNUSED_RESULT;
 
   virtual v8::MaybeLocal<v8::Value> actuallyEvaluate(Lock& js,
       v8::Local<v8::Module> module,
@@ -725,10 +734,14 @@ class ModuleRegistry final: public kj::AtomicRefcounted, public ModuleRegistryBa
   // A shared registry serves multiple isolates, each with its own lock, so the callback may be
   // called concurrently from different threads. It is a kj::ConstFunction, not a jsg::Function:
   // calling a jsg::Function adds and drops a reference to it, which is not thread-safe.
+  //
+  // `phase` is kDefer for `import.defer()`, which calls v8Module->EvaluateForImportDefer() rather
+  // than Evaluate().
   using EvalCallback = kj::ConstFunction<jsg::JsPromise(Lock& js,
       const Module& module,
       v8::Local<v8::Module> v8Module,
-      const CompilationObserver& observer)>;
+      const CompilationObserver& observer,
+      v8::ModuleImportPhase phase)>;
 
   class Builder final {
    public:
@@ -809,7 +822,8 @@ class ModuleRegistry final: public kj::AtomicRefcounted, public ModuleRegistryBa
       ResolveContext::Source source = ResolveContext::Source::INTERNAL,
       kj::Maybe<const Url&> maybeReferrer = kj::none,
       UnwrapDefault unwrapDefault = UnwrapDefault::NO,
-      RequireEsm requireEsm = RequireEsm::NO);
+      RequireEsm requireEsm = RequireEsm::NO,
+      SettleTopLevelAwait settle = SettleTopLevelAwait::NO);
 
   // The constructor is public because kj::heap requires is to be. Do not
   // use the constructor directly. Use the ModuleRegistry::Builder
@@ -878,7 +892,8 @@ class ModuleRegistry final: public kj::AtomicRefcounted, public ModuleRegistryBa
   kj::Maybe<jsg::JsPromise> evaluateImpl(jsg::Lock& js,
       const Module& module,
       v8::Local<v8::Module> v8Module,
-      const CompilationObserver& observer) const;
+      const CompilationObserver& observer,
+      v8::ModuleImportPhase phase) const;
 
   friend class Module::Evaluator;
 };

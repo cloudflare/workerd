@@ -118,14 +118,16 @@ kj::Arc<jsg::modules::ModuleRegistry> newWorkerModuleRegistry(
 
   // This callback is used when a module is being loaded to arrange evaluating the
   // module outside of the current IoContext.
-  builder.setEvalCallback(
-      [](jsg::Lock& js, const auto& module, auto v8Module, const auto& observer) -> jsg::JsPromise {
+  builder.setEvalCallback([](jsg::Lock& js, const auto& module, auto v8Module, const auto& observer,
+                              v8::ModuleImportPhase phase) -> jsg::JsPromise {
     // Creating the SuppressIoContextScope here ensures that the current IoContext,
     // if any, is moved out of the way while we are evaluating.
     SuppressIoContextScope suppressIoContextScope;
     KJ_DASSERT(!IoContext::hasCurrent(), "Module evaluation must not be in an IoContext");
     JSG_TRY(js) {
-      auto ret = jsg::check(v8Module->Evaluate(js.v8Context()));
+      auto ret = jsg::check(phase == v8::ModuleImportPhase::kDefer
+              ? v8Module->EvaluateForImportDefer(js.v8Context())
+              : v8Module->Evaluate(js.v8Context()));
       KJ_ASSERT(ret->IsPromise());
       return jsg::JsPromise(ret.template As<v8::Promise>());
     }

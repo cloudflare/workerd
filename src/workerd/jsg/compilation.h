@@ -79,6 +79,10 @@ struct ModuleCompilationOptions {
   kj::Maybe<const SharedModuleCompilationCache&> sharedCache;
 };
 
+// The SyntaxError for `import defer` or `import.defer()` in a Worker without the import_defer
+// compatibility flag. compileModule() throws it for the static form.
+v8::Local<v8::Value> importDeferNotEnabledError(Lock& js);
+
 // The compilation boundary for both module registries. Chooses hint production, embedded
 // bytecode, the process-wide store, a shared definition's slot, then hints or ordinary source
 // compilation, in that order. The key callback runs only when a store is installed and needed;

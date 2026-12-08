@@ -49,6 +49,14 @@ kj::Maybe<v8::Local<v8::Promise>> instantiateModule(jsg::Lock& js,
     v8::Local<v8::Module>& module,
     InstantiateModuleOptions options = InstantiateModuleOptions::DEFAULT);
 
+// Rejects import.defer() and import.source(), which the original registry supports neither of.
+v8::MaybeLocal<v8::Promise> rejectDynamicImportWithPhase(v8::Local<v8::Context> context,
+    v8::Local<v8::Data> host_defined_options,
+    v8::Local<v8::Value> resource_name,
+    v8::Local<v8::String> specifier,
+    v8::ModuleImportPhase phase,
+    v8::Local<v8::FixedArray> import_attributes);
+
 // Returns the address of the synthetic-module SyntheticModuleEvaluationSteps callback so it can
 // be registered in the V8 external_references array for snapshot SAVE/LOAD. The callback itself
 // lives in an anonymous namespace in modules.c++, hence this accessor.
@@ -446,6 +454,14 @@ v8::MaybeLocal<v8::Promise> dynamicImportCallback(v8::Local<v8::Context> context
     v8::Local<v8::String> specifier,
     v8::Local<v8::FixedArray> import_attributes);
 
+template <typename TypeWrapper>
+v8::MaybeLocal<v8::Promise> dynamicImportWithPhaseCallback(v8::Local<v8::Context> context,
+    v8::Local<v8::Data> host_defined_options,
+    v8::Local<v8::Value> resource_name,
+    v8::Local<v8::String> specifier,
+    v8::ModuleImportPhase phase,
+    v8::Local<v8::FixedArray> import_attributes);
+
 kj::Maybe<kj::OneOf<kj::String, ModuleRegistry::ModuleInfo>> tryResolveFromFallbackService(Lock& js,
     const kj::Path& specifier,
     kj::Maybe<const kj::Path&>& referrer,
@@ -485,6 +501,10 @@ class ModuleRegistryImpl final: public ModuleRegistry {
     jsg::setAlignedPointerInEmbedderData(
         context, jsg::ContextPointerSlot::MODULE_REGISTRY, registry.get());
     isolate->SetHostImportModuleDynamicallyCallback(dynamicImportCallback<TypeWrapper>);
+    // Without a phase callback, V8 passes import.defer() to the phaseless one, which would import
+    // the module eagerly. With one, V8 passes it every dynamic import.
+    isolate->SetHostImportModuleWithPhaseDynamicallyCallback(
+        dynamicImportWithPhaseCallback<TypeWrapper>);
     return kj::mv(registry);
   }
 
@@ -1355,6 +1375,21 @@ v8::MaybeLocal<v8::Promise> dynamicImportCallback(v8::Local<v8::Context> context
     return makeRejected(exceptionToJs(js.v8Isolate, kj::mv(ex)));
   }
   KJ_UNREACHABLE;
+}
+
+template <typename TypeWrapper>
+v8::MaybeLocal<v8::Promise> dynamicImportWithPhaseCallback(v8::Local<v8::Context> context,
+    v8::Local<v8::Data> host_defined_options,
+    v8::Local<v8::Value> resource_name,
+    v8::Local<v8::String> specifier,
+    v8::ModuleImportPhase phase,
+    v8::Local<v8::FixedArray> import_attributes) {
+  if (phase == v8::ModuleImportPhase::kEvaluation) {
+    return dynamicImportCallback<TypeWrapper>(
+        context, host_defined_options, resource_name, specifier, import_attributes);
+  }
+  return rejectDynamicImportWithPhase(
+      context, host_defined_options, resource_name, specifier, phase, import_attributes);
 }
 
 ModuleRegistry* getModulesForResolveCallback(v8::Isolate* isolate);

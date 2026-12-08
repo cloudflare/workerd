@@ -1,0 +1,55 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "import-defer-new-registry",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "import-defer-test.js"),
+          (name = "deferred-eval", esModule = "export const foo = 42; (globalThis.evaluated ??= []).push('deferred-eval');"),
+          (name = "tree", esModule = "import 'tree-leaf'; (globalThis.evaluated ??= []).push('tree'); export const bar = 64;"),
+          (name = "tree-leaf", esModule = "(globalThis.evaluated ??= []).push('tree-leaf');"),
+          (name = "tree-with-defer", esModule = "import defer * as imported from 'shared'; export { imported }; export const bar = 64;"),
+          (name = "shared", esModule = "export const foo = 42; (globalThis.evaluated ??= []).push('shared');"),
+          (name = "tla", esModule = "export const foo = 42; await Promise.resolve(); (globalThis.evaluated ??= []).push('tla');"),
+          (name = "cjs", commonJsModule = "const assert = require('node:assert'); module.exports.foo = 42; module.exports.identifier = 'package-type-commonjs'; (globalThis.evaluated ??= []).push('cjs');"),
+          (name = "stub.json", json = "{\"rocko\": \"artischocko\"}"),
+          (name = "text.txt", text = "abc\ndef\nghi\n"),
+          (name = "builtin-intermediate", esModule = "import defer * as http from 'node:http'; export { http };"),
+          (name = "dynamic", esModule = "(globalThis.evaluated ??= []).push('dynamic'); export const value = 2;"),
+          (name = "tla-parent", esModule = "import 'tla-leaf'; (globalThis.evaluated ??= []).push('tla-parent'); export const value = 3;"),
+          (name = "tla-leaf", esModule = "await Promise.resolve(); (globalThis.evaluated ??= []).push('tla-leaf');"),
+          (name = "lazy-cjs", commonJsModule = "module.exports = require('cjs-dep');"),
+          (name = "cjs-dep", esModule = "export const value = 4;"),
+          (name = "io-deferred", esModule = "export const timer = setTimeout(() => {}, 0); clearTimeout(timer);"),
+          (name = "io-eager", esModule = "export const timer = setTimeout(() => {}, 0); clearTimeout(timer);"),
+          (name = "io-tla-parent", esModule = "import 'io-tla-leaf'; export const value = 1;"),
+          (name = "io-tla-leaf", esModule = "clearTimeout(setTimeout(() => {}, 0)); await Promise.resolve();"),
+          (name = "throws-deferred", esModule = "throw new Error('boom'); export const value = 1;"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "enable_nodejs_http_modules", "new_module_registry", "import_defer"],
+      ),
+    ),
+    # The original module registry doesn't implement import defer, even with the flag.
+    ( name = "import-defer-gate-legacy-registry",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "import-defer-gate-test.js"),
+          (name = "plain", esModule = "export const value = 1;"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "legacy_module_registry", "import_defer"],
+      ),
+    ),
+    ( name = "import-defer-gate-new-registry",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "import-defer-gate-test.js"),
+          (name = "plain", esModule = "export const value = 1;"),
+          (name = "uses-defer", esModule = "import defer * as ns from 'plain';"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "new_module_registry"],
+        bindings = [(name = "lazyCompile", json = "true")],
+      ),
+    ),
+  ],
+);

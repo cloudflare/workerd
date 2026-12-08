@@ -2405,7 +2405,8 @@ kj::Maybe<jsg::JsObject> tryResolveMainModule(jsg::Lock& js,
         Error, "Failed to initialize node-internal:internal_timers_global_override module");
   }
 
-  return js.resolveModule(mainModule.toString(false), jsg::RequireEsm::YES);
+  return js.resolveModule(
+      mainModule.toString(false), jsg::RequireEsm::YES, jsg::SettleTopLevelAwait::YES);
 }
 }  // anonymous namespace
 

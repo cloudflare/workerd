@@ -1915,4 +1915,20 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # into a single-use Fetcher that sends HTTP requests over that connection. The API is internal
   # and may change; this flag identifies the Workers that use it. The `experimental` flag also
   # exposes it.
+
+  importDefer @214 :Bool
+      $compatEnableFlag("import_defer")
+      $experimental;
+  # Enables `import defer * as ns from "..."` and `import.defer("...")`, from the TC39 Deferred
+  # Module Evaluation proposal, with the new module registry; with the original registry the flag
+  # has no effect. A deferred module is linked, but its code runs only when a property of its
+  # namespace is first read, which can be while handling a request. Without the flag, a module
+  # using either form fails to compile or import with a SyntaxError.
+  #
+  # With the flag, only the evaluation of the Worker's main module drains the microtask queue to
+  # settle a top-level await. Modules the runtime loads afterwards, such as built-ins, are not
+  # drained, which is safe because they are synchronous.
+  #
+  # A Worker whose top level leaves a deferred module unevaluated starts without a startup
+  # snapshot: the module stays suspended in V8 until it is evaluated.
 }

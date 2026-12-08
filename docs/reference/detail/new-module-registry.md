@@ -537,8 +537,10 @@ CJS code: const foo = require('./bar.js')
       (wrapped in Lock::ModuleEvaluationScope, which tracks evaluation depth)
    e. If nested inside another module's evaluation (js.isEvaluatingModule()), do
       not drain microtasks -- doing so could trip a fatal V8 CHECK
-      (status() >= kEvaluatingAsync). Otherwise (evaluation depth 0) run
-      microtasks.
+      (status() >= kEvaluatingAsync). With `import_defer`, also skip the drain
+      unless the caller passed `SETTLE_TOP_LEVEL_AWAIT`, which only the main
+      module's resolve does (see item 10 of Key Characteristics). Otherwise
+      (evaluation depth 0) run microtasks.
    f. Check promise state:
       - kFulfilled -> return module namespace
       - kRejected -> throw rejection reason
@@ -559,14 +561,23 @@ implementation (from `worker-modules.h`) creates a `SuppressIoContextScope`:
 
 ```cpp
 builder.setEvalCallback([](Lock& js, const auto& module, auto v8Module,
-                            const auto& observer) -> Promise<Value> {
+                            const auto& observer, v8::ModuleImportPhase phase) -> Promise<Value> {
   return js.tryOrReject<Value>([&] {
     SuppressIoContextScope suppressIoContextScope;
     KJ_DASSERT(!IoContext::hasCurrent());
-    return check(v8Module->Evaluate(js.v8Context()));
+    auto context = js.v8Context();
+    return check(phase == v8::ModuleImportPhase::kDefer
+            ? v8Module->EvaluateForImportDefer(context)
+            : v8Module->Evaluate(context));
   });
 });
 ```
+
+`phase` is `kDefer` only for `import.defer()`, which goes through
+`Module::evaluateForImportDefer()`. `EvaluateForImportDefer()` evaluates just the
+module's asynchronous dependencies, and the caller then reads the deferred
+namespace with `GetModuleNamespace(kDefer)`. V8 evaluates the rest itself on the
+first property read, without calling back into the registry.
 
 ### How it flows
 
@@ -575,8 +586,9 @@ builder.setEvalCallback([](Lock& js, const auto& module, auto v8Module,
    - The `evaluator(js, module, v8Module, observer)` is invoked.
    - The evaluator calls `ModuleRegistry::evaluateImpl` which invokes the
      `EvalCallback` (wrapping evaluation in `SuppressIoContextScope`).
-   - The `EvalCallback` calls `v8Module->Evaluate()`. V8 evaluates the
-     source text directly.
+   - The `EvalCallback` calls `v8Module->Evaluate()`, or
+     `v8Module->EvaluateForImportDefer()` when the phase is `kDefer`. V8
+     evaluates the source text directly.
 3. For Synthetic modules (dynamic import and require paths):
    - If `Flags::EVAL` is set, the evaluator is invoked first (same as ESM).
    - Otherwise, `module->Evaluate()` is called directly.
@@ -1008,7 +1020,12 @@ returning a rejected promise with the cached exception.
     tracked by `Lock::ModuleEvaluationScope`, queried via
     `js.isEvaluatingModule()`). Draining while an ancestor module is still
     `kEvaluating` could fire an async module's fulfillment callback early and trip
-    a fatal V8 CHECK (`status() >= kEvaluatingAsync`). If the returned Promise is
+    a fatal V8 CHECK (`status() >= kEvaluatingAsync`). With `import_defer`, V8
+    evaluates a deferred module on a namespace property read, outside any
+    `ModuleEvaluationScope`, so the depth no longer proves the stack is clear;
+    only the main module's evaluation drains, as `tryResolveMainModule()` passes
+    `SettleTopLevelAwait::YES`. `require()` is unaffected, since it already
+    rejects asynchronous graphs (`NO_TOP_LEVEL_AWAIT`). If the returned Promise is
     still pending, a "top-level await" error is thrown. Workers must fully
     initialize synchronously.
 

@@ -273,6 +273,13 @@ Flow:
    - Calls `instantiateModule(js, module)` and returns `module->GetModuleNamespace()`.
 8. Returns a Promise that resolves to the module namespace.
 
+`install()` also registers `dynamicImportWithPhaseCallback<TypeWrapper>` via
+`SetHostImportModuleWithPhaseDynamicallyCallback`. Once that is set, V8 hands it
+every dynamic import. It forwards `import()` to
+`dynamicImportCallback` and rejects `import.defer()` and `import.source()`,
+which this registry doesn't support. Without it, V8 would pass `import.defer()`
+to the phaseless callback and import the module eagerly.
+
 ## Module Instantiation — `instantiateModule`
 
 ```cpp
