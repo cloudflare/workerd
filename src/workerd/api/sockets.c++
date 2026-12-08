@@ -1592,22 +1592,26 @@ void Socket::trackOpenedState(jsg::Lock& js) {
 
 void Socket::wireClosedToDisconnect(jsg::Lock& js, kj::Promise<bool> disconnected) {
   auto& context = IoContext::current();
-  // The reference to the Socket must be weak. A strong one would keep the Socket alive until the
-  // peer disconnects, which for a long-lived connection means it is never collected and the
-  // connection is never closed by GC.
+  // The continuations hold `closed`'s resolver, not the Socket. Holding the Socket would keep it
+  // alive until the peer disconnects, which for a long-lived connection means it is never
+  // collected and the connection is never closed by GC.
+  //
+  // The resolver, on the other hand, must be held strongly: it keeps `closed` alive, and with it
+  // whatever awaits `closed`. An application that awaits `closed` and refers to the Socket keeps
+  // the Socket alive until the peer disconnects, as it expects, while a Socket that nothing
+  // awaits can still be collected, since nothing `closed` leads to refers back to it. If nothing
+  // held the resolver, the Socket, `closed` and its awaiter would form a cycle that nothing
+  // roots: GC would collect it, cancel the watch for the disconnect, and the awaiter would never
+  // resume.
   IoContext::AwaitIoOperation traceOperation(context, "socket_disconnect"_kj);
   context.awaitIo(js, kj::mv(disconnected))
-      .then(js, [self = JSG_THIS_WEAK(js)](jsg::Lock& js, bool canceled) mutable {
+      .then(js, [resolver = closedResolver.addRef(js)](jsg::Lock& js, bool canceled) mutable {
     // Silently ignore the canceled case without resolving anything: the Socket was GC'd or closed,
     // or maybeCloseWriteSide() has already settled `closed`.
     if (canceled) return;
-    KJ_IF_SOME(socket, self.tryAddRef(js)) {
-      socket->closedResolver.resolve(js);
-    }
-  }, [self = JSG_THIS_WEAK(js)](jsg::Lock& js, jsg::Value exception) mutable {
-    KJ_IF_SOME(socket, self.tryAddRef(js)) {
-      socket->closedResolver.reject(js, exception.getHandle(js));
-    }
+    resolver.resolve(js);
+  }, [resolver = closedResolver.addRef(js)](jsg::Lock& js, jsg::Value exception) mutable {
+    resolver.reject(js, exception.getHandle(js));
   }).markAsHandled(js);
 }
 
