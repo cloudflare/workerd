@@ -1406,9 +1406,12 @@ TimeoutId::NumberType ServiceWorkerGlobalScope::setTimeout(jsg::Lock& js,
 void ServiceWorkerGlobalScope::clearTimeout(jsg::Lock& js, kj::Maybe<jsg::JsNumber> timeoutId) {
   KJ_IF_SOME(rawId, timeoutId) {
     // Browsers does not throw an error when "unsafe" integers are passed to the clearTimeout method.
-    // Let's make sure we ignore those values, just like browsers and other runtimes.
+    // Let's make sure we ignore those values, just like browsers and other runtimes. Ids are
+    // positive, and TimeoutId can't represent a negative number.
     KJ_IF_SOME(id, rawId.toSafeInteger(js)) {
-      IoContext::current().clearTimeoutImpl(TimeoutId::fromNumber(id));
+      if (id > 0) {
+        IoContext::current().clearTimeoutImpl(TimeoutId::fromNumber(id));
+      }
     }
   }
 }

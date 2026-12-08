@@ -1134,6 +1134,10 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
 
   size_t getTimeoutCount();
 
+  // The number of timers whose state the context still holds, including those canceled while
+  // their callback runs. Tests use it to check that cleared timers release their state.
+  size_t getTimeoutEntryCountForTest();
+
   // Access the event loop's current time point. This will remain constant between ticks.
   kj::Date now(IncomingRequest& incomingRequest);
 

@@ -78,6 +78,11 @@ class IoContext::TimeoutManagerImpl final: public TimeoutManager, public kj::Ptr
     return timeoutsStarted - timeoutsFinished;
   }
 
+  // Timers whose state is still held, including canceled ones whose callback hasn't returned.
+  size_t getTimeoutEntryCount() const {
+    return timeouts.size();
+  }
+
   // Earliest deadline on the active input-gate scope, including fired timers whose callbacks
   // have not completed.
   kj::Maybe<kj::Date> getClockClamp(IoContext& context) const {
@@ -1329,8 +1334,13 @@ void IoContext::TimeoutManagerImpl::clearTimeout(IoContext& context, TimeoutId t
     return;
   }
 
-  // Cancel the timeout.
-  timeout->second.cancel();
+  auto& state = timeout->second;
+  state.cancel();
+  // A running callback's state guard erases its entry once the callback returns. Otherwise the
+  // timer's promise is gone, so nothing else would.
+  if (!state.isRunning) {
+    timeouts.erase(timeout);
+  }
 }
 
 TimeoutId IoContext::setTimeoutImpl(TimeoutId::Generator& generator,
@@ -1356,6 +1366,10 @@ void IoContext::clearTimeoutImpl(TimeoutId id) {
 
 size_t IoContext::getTimeoutCount() {
   return timeoutManager->getTimeoutCount();
+}
+
+size_t IoContext::getTimeoutEntryCountForTest() {
+  return timeoutManager->getTimeoutEntryCount();
 }
 
 kj::Date IoContext::now(IncomingRequest& incomingRequest) {

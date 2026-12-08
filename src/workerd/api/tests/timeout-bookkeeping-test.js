@@ -51,6 +51,8 @@ export const clearingIdsThatNameNoActiveTimerIsANoOp = {
       undefined,
       null,
       0,
+      -1,
+      -Number.MAX_SAFE_INTEGER,
       1.5,
       NaN,
       Infinity,

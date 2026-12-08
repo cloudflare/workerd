@@ -42,5 +42,13 @@ KJ_TEST("TimeoutId converts to and from a double without changing the value") {
   KJ_EXPECT(TimeoutId::fromNumber(1) < TimeoutId::fromNumber(2));
 }
 
+KJ_TEST("TimeoutId::fromNumber rejects negative and NaN ids") {
+  KJ_EXPECT_THROW_MESSAGE("TimeoutId must be a non-negative number", TimeoutId::fromNumber(-1));
+  KJ_EXPECT_THROW_MESSAGE("TimeoutId must be a non-negative number",
+      TimeoutId::fromNumber(-static_cast<double>(MAX_SAFE_INTEGER)));
+  KJ_EXPECT_THROW_MESSAGE(
+      "TimeoutId must be a non-negative number", TimeoutId::fromNumber(kj::nan()));
+}
+
 }  // namespace
 }  // namespace workerd

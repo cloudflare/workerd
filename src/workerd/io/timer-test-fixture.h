@@ -198,6 +198,12 @@ class TimerTest {
     KJ_EXPECT(context.getTimeoutCount() == expected);
   }
 
+  void expectTimeoutEntryCount(size_t expected) {
+    auto& context = KJ_ASSERT_NONNULL(fixture.getActor().getIoContext());
+    auto actual = context.getTimeoutEntryCountForTest();
+    KJ_EXPECT(actual == expected, actual, expected);
+  }
+
  private:
   class Response final: public kj::HttpService::Response {
    public:

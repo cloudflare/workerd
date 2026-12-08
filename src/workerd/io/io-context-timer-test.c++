@@ -1043,5 +1043,39 @@ KJ_TEST("an interval is rescheduled after its callback throws") {
   test.expectTimeoutCount(0);
 }
 
+KJ_TEST("cleared timers release their state") {
+  TimerTest test(R"JS(
+    import { DurableObject } from 'cloudflare:workers';
+    globalThis.events = '';
+    export default class extends DurableObject {
+      async fetch() {
+        clearTimeout(setTimeout(() => events += 'timeout;', 10));
+        clearInterval(setInterval(() => events += 'interval;', 10));
+        const outer = setTimeout(() => events += 'outer;', 10);
+        await this.ctx.blockConcurrencyWhile(async () => {
+          await scheduler.wait(20);
+          clearTimeout(outer);
+        });
+        await scheduler.wait(10);
+        return new Response('OK');
+      }
+    }
+  )JS"_kj);
+
+  // The outer timer and the critical section's wait.
+  test.expectTimeoutEntryCount(2);
+  // The outer timer has fired, but its callback waits for the critical section.
+  test.advanceTo(10);
+  test.expectTimeoutEntryCount(2);
+  // Clearing it releases its state although its callback never ran.
+  test.advanceTo(20);
+  test.expectTimeoutEntryCount(1);
+  test.advanceTo(30);
+  test.expectDone();
+  test.expectTimeoutEntryCount(0);
+  test.expectTimeoutCount(0);
+  test.expectEvents("");
+}
+
 }  // namespace
 }  // namespace workerd

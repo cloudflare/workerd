@@ -7,10 +7,6 @@
 // inside blockConcurrencyWhile(), where timers are queued per critical section; each of them
 // makes one RPC call, so they loop over many operations per call.
 //
-// A timer cleared before it fires keeps its entry in the IoContext's timeout map until the
-// context is destroyed, and both contexts here live for the whole run, so later cases run with
-// more dead entries than earlier ones. Compare a case across runs, not with other cases.
-//
 // The Durable Object clock cases run first: after the other Durable Object cases they made a
 // debug build's run take about 25 times as long, for a reason not yet understood.
 import { DurableObject } from 'cloudflare:workers';

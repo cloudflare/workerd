@@ -25,8 +25,10 @@ class TimeoutId {
   class Generator;
 
   // Convert an externally provided double into a TimeoutId. If you are making a new TimeoutId,
-  // use a Generator instead.
+  // use a Generator instead. `id` must not be negative or NaN, as casting such a value to
+  // ValueType is undefined behaviour.
   inline static TimeoutId fromNumber(NumberType id) {
+    KJ_REQUIRE(id >= 0, "TimeoutId must be a non-negative number", id);
     return TimeoutId(static_cast<ValueType>(id));
   }
 
