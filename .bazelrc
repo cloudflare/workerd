@@ -22,9 +22,6 @@ build --test_size_filters=-enormous
 # Run Python tests without snapshots while snapshot artifacts are being regenerated.
 build:regenerate-snapshots --test_size_filters=small,medium,large,enormous
 build:regenerate-snapshots --//build/config:python_snapshots=false
-# Tests that start a wptserve sidecar (wpt_test with start_server = True) are tagged
-# "resources:wptserve:1", so that at most one wptserve runs at a time.
-test --local_resources=wptserve=1
 
 # use lower test timeouts: https://bazel.build/reference/test-encyclopedia#role-test-runner
 # corresponds to small,medium,large,enormous tests (medium is default). No test gets more than 60 s,
@@ -434,6 +431,13 @@ build:macos --host_macos_minimum_os=13.5
 # is easier than adding the flag only on x86. See https://reviews.llvm.org/D122258 for detailed
 # information on the flag.
 build:macos --copt='-femit-dwarf-unwind=no-compact-unwind'
+
+# rules_cc estimates macOS CppLink memory as `15 + 0.05 * inputs` MB (~115 MB here), so Bazel
+# schedules as many concurrent links as there are cores and pushes 14 GB runners into swap when
+# linking statically. Declare a realistic memory requirement so Bazel's local resource scheduler
+# caps concurrent links to what fits in RAM (0.67 * HOST_RAM by default), without affecting remote
+# cache keys or colliding with per-target `cpu:<n>` tags.
+build:macos --modify_execution_info=CppLink=+resources:memory:4096
 
 # Cross-Compilation
 # Only cross-compiling on macOS from Apple Silicon to x86_64 is supported – using apple_support

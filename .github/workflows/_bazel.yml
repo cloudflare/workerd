@@ -99,6 +99,17 @@ on:
         type: string
         required: false
         default: ''
+      # Save and restore ~/bazel-disk-cache with actions/cache. Disable when a shared remote cache
+      # already covers the build and branches do not share GitHub Actions' cache scope.
+      use_disk_cache:
+        type: boolean
+        required: false
+        default: true
+      # Cap job duration so a wedged build or test cannot hold a runner for GitHub's 6-hour default.
+      timeout_minutes:
+        type: number
+        required: false
+        default: 120
     secrets:
       BAZEL_CACHE_KEY:
         required: true
@@ -118,6 +129,7 @@ permissions:
 jobs:
   bazel:
     runs-on: ${{ inputs.image }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -127,6 +139,7 @@ jobs:
         shell: bash
         env:
           WANTS_BAZELFLARE: ${{ inputs.bazelflare }}
+          USE_DISK_CACHE: ${{ inputs.use_disk_cache }}
           DEVELOPER_FLAGS: ${{ inputs.developer_flags }}
           EXTRA_BAZEL_ARGS: ${{ inputs.extra_bazel_args }}
           RUNNER_DEVELOPER_FLAGS: ${{ inputs.runner_developer_flags }}
@@ -144,12 +157,18 @@ jobs:
               EXTRA_BAZEL_ARGS=$RUNNER_EXTRA_BAZEL_ARGS
             fi
           fi
+          mkdir -p .local
+          : > .local/bazelrc
           if [ "$BAZELFLARE" = false ]; then
             # The remote repo contents cache crashes Bazel when the remote cache has evicted one of
             # its files (bazelbuild/bazel#31197), and the devprod cache evicts. .bazelrc turns it on
             # for bazelflare's sake; turn it off here, where .bazelrc imports runner settings.
-            mkdir -p .local
-            echo "startup --noexperimental_remote_repo_contents_cache" > .local/bazelrc
+            echo "startup --noexperimental_remote_repo_contents_cache" >> .local/bazelrc
+          fi
+          if [ "$USE_DISK_CACHE" = false ]; then
+            # Override build:ci --disk_cache so Bazel does not write gigabytes of local cache
+            # entries that will neither be restored nor uploaded.
+            echo "build:ci --disk_cache=" >> .local/bazelrc
           fi
           {
             echo "BAZELFLARE=$BAZELFLARE"
@@ -161,7 +180,7 @@ jobs:
         id: cache
         # Not for a bazelflare job building on its runner: its disk cache would take gigabytes of
         # the repository's GitHub Actions cache for every fork's pull request.
-        if: ${{ !inputs.bazelflare }}
+        if: ${{ !inputs.bazelflare && inputs.use_disk_cache }}
         uses: actions/cache@v5
         with:
           path: ~/bazel-disk-cache

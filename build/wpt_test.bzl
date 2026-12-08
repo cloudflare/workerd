@@ -125,8 +125,7 @@ def wpt_test(name, wpt_directory, config, compat_date = "", compat_flags = [], a
         data = data,
         # The harness runs a shard's share of the test units when the target has `shard_count`.
         supports_sharding = True,
-        # The "wptserve" resource (see .bazelrc) runs at most one wptserve sidecar at a time.
-        tags = tags + (["resources:wptserve:1"] if start_server else []),
+        tags = tags,
         **kwargs
     )
 
@@ -599,7 +598,8 @@ WPT_ENTRYPOINT_SCRIPT_TEMPLATE = """
 export PATH="$PATH:/usr/sbin"
 
 cd $(dirname $0)
-{python} wpt.py serve --no-h2 --config /dev/stdin <<EOF
+# -B keeps concurrent wptserve processes from writing __pycache__/*.pyc into the shared tree.
+{python} -B wpt.py serve --no-h2 --config /dev/stdin <<EOF
 {{
   "server_host": "$SIDECAR_HOSTNAME",
   "check_subdomains": false,
