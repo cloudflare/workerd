@@ -219,6 +219,9 @@ pub struct ServeArgs {
 
     #[arg(long, value_name = "addr")]
     pub debug_port: Option<String>,
+
+    #[arg(long = "env-file", value_name = "path")]
+    pub env_files: Vec<String>,
 }
 
 #[derive(Args, Debug)]

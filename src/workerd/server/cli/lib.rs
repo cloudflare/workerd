@@ -9,17 +9,19 @@
 //! `repl` evaluates JavaScript typed at a console ([`repl`]).
 //! [`process::Process`] is the `--watch` half: the files to watch, and the reload.
 
-// Six modules allow `unsafe`: bridge.rs and repl/bridge.rs, whose `cxx::bridge` macros expand
+// Seven modules allow `unsafe`: bridge.rs and repl/bridge.rs, whose `cxx::bridge` macros expand
 // to FFI declarations; socket_fd.rs, where a descriptor number from the command line becomes an
 // owned descriptor; rseq.rs, which reads a glibc symbol and edits the environment before any
-// thread starts; repl/terminal.rs, which puts the terminal in raw mode; and repl/interrupt.rs,
-// which takes SIGINT. Everything else is safe code over std, socket2 and the bridges.
+// thread starts; dotenv.rs, which adds `--env-file` variables to it then; repl/terminal.rs,
+// which puts the terminal in raw mode; and repl/interrupt.rs, which takes SIGINT. Everything else
+// is safe code over std, socket2 and the bridges.
 
 mod args;
 mod bridge;
 mod config;
 mod deploy;
 mod deployments;
+mod dotenv;
 mod help;
 mod process;
 mod repl;
@@ -51,6 +53,7 @@ use crate::config::ClusterError;
 use crate::config::ClusterFlags;
 use crate::config::Config;
 use crate::config::Env;
+use crate::dotenv::Vars;
 use crate::process::Executable;
 use crate::process::Process;
 use crate::socket_fd::InheritedSocket;
@@ -116,9 +119,11 @@ fn run_compiled(
     let config = Config::from_words(embedded_config).unwrap_or_else(|error| {
         usage_error::<T>(format!("the config compiled into this executable: {error}"))
     });
+    let (_, env_read) = env_files::<T>(&args.serve.env_files);
     let watcher = watcher::<T>(&args.serve_or_test, executable.as_ref());
     let (options, inherited_sockets) = serve_options::<T>(args.serve, &args.serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
+    watch_env_files::<T>(&process, &env_read);
     let config = with_environment(config);
     let (config, options) =
         with_cluster::<T>(config, &args.serve_or_test, options, &process, false);
@@ -143,32 +148,14 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
             const_name,
             serve_or_test,
             serve,
-        } => {
-            check_serve_or_test::<T>(&serve_or_test);
-            let watcher = watcher::<T>(&serve_or_test, executable.as_ref());
-            let (options, inherited_sockets) = serve_options::<T>(serve, &serve_or_test);
-            let process = Process::new(executable, watcher, inherited_sockets);
-            let state = state_dir(&config, serve_or_test.data_dir.as_deref());
-            let config = load_config::<T>(
-                config,
-                const_name.const_name,
-                &process,
-                &options,
-                serve_or_test.data_dir.as_deref(),
-                serve_or_test.experimental,
-            );
-            let config = with_environment(config);
-            let (config, options) =
-                with_cluster::<T>(config, &serve_or_test, options, &process, true);
-            let config = with_telemetry(config, state.as_deref(), serve_or_test.experimental);
-            entry::serve(
-                verbose,
-                config.into_words(),
-                (&serve_or_test).into(),
-                options,
-                watching(process),
-            )
-        }
+        } => run_serve(
+            verbose,
+            config,
+            const_name.const_name,
+            &serve_or_test,
+            serve,
+            executable,
+        ),
         args::Command::Compile {
             config,
             const_name,
@@ -198,6 +185,7 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
                 &options,
                 serve_or_test.data_dir.as_deref(),
                 serve_or_test.experimental,
+                &Vars::default(),
             );
             entry::test(
                 verbose,
@@ -298,6 +286,7 @@ fn run_deploy(
                 &RunOptions::default(),
                 None,
                 true,
+                &Vars::default(),
             );
             (name, config)
         }
@@ -344,13 +333,60 @@ fn run_compile(
     let process = Process::new(executable, None, Vec::new());
     // The binary checks `--experimental` when it runs (the server, for bundled modules).
     let options = RunOptions::default();
-    let config = load_config::<T>(config, const_name, &process, &options, None, true);
+    let config = load_config::<T>(
+        config,
+        const_name,
+        &process,
+        &options,
+        None,
+        true,
+        &Vars::default(),
+    );
     let written = if config_only {
         config.write_to_stdout()
     } else {
         process.write_compiled_binary(&config.into_words())
     };
     written.unwrap_or_else(|error| usage_error::<T>(format!("writing to stdout: {error}")));
+}
+
+/// `workerd serve`: serves the config.
+fn run_serve(
+    verbose: bool,
+    config: args::ConfigFileArgs,
+    const_name: Option<String>,
+    serve_or_test: &args::ServeOrTestArgs,
+    serve: args::ServeArgs,
+    executable: Option<Executable>,
+) -> workerd_server::Result<i32> {
+    type T = args::Main;
+
+    check_serve_or_test::<T>(serve_or_test);
+    let (env, env_read) = env_files::<T>(&serve.env_files);
+    let watcher = watcher::<T>(serve_or_test, executable.as_ref());
+    let (options, inherited_sockets) = serve_options::<T>(serve, serve_or_test);
+    let process = Process::new(executable, watcher, inherited_sockets);
+    watch_env_files::<T>(&process, &env_read);
+    let state = state_dir(&config, serve_or_test.data_dir.as_deref());
+    let config = load_config::<T>(
+        config,
+        const_name,
+        &process,
+        &options,
+        serve_or_test.data_dir.as_deref(),
+        serve_or_test.experimental,
+        &env,
+    );
+    let config = with_environment(config);
+    let (config, options) = with_cluster::<T>(config, serve_or_test, options, &process, true);
+    let config = with_telemetry(config, state.as_deref(), serve_or_test.experimental);
+    entry::serve(
+        verbose,
+        config.into_words(),
+        serve_or_test.into(),
+        options,
+        watching(process),
+    )
 }
 
 /// `workerd test`: the tests of the config.
@@ -378,6 +414,7 @@ fn run_test(
         &options,
         serve_or_test.data_dir.as_deref(),
         serve_or_test.experimental,
+        &Vars::default(),
     );
     entry::test(
         verbose,
@@ -412,6 +449,7 @@ fn run_bench(
         &options,
         serve_or_test.data_dir.as_deref(),
         serve_or_test.experimental,
+        &Vars::default(),
     );
     entry::bench(
         verbose,
@@ -473,6 +511,7 @@ fn load_config<T: CommandFactory>(
     options: &RunOptions,
     data_dir: Option<&str>,
     experimental: bool,
+    env: &Vars,
 ) -> Config {
     let args::ConfigFileArgs {
         import_paths,
@@ -517,7 +556,7 @@ fn load_config<T: CommandFactory>(
         }
         let path = path.to_string_lossy();
         let data_dir = data_dir.map(std::path::Path::new);
-        return wrangler::load(&path, process, options, data_dir, experimental)
+        return wrangler::load(&path, process, options, data_dir, experimental, env)
             .unwrap_or_else(|error| config_errors(&[format!("{path}: {error}")], process));
     }
 
@@ -657,6 +696,26 @@ fn config_errors(errors: &[impl Display], process: &Process) -> ! {
         std::process::exit(1);
     }
     process.reload()
+}
+
+/// The `--env-file` files `paths`, added to this process's environment: their variables for a
+/// wrangler config's bindings, and the files read. Exits with a usage error on a file it cannot
+/// read. Call it before any thread starts.
+fn env_files<T: CommandFactory>(paths: &[String]) -> (Vars, Vec<PathBuf>) {
+    let (parsed, read) = dotenv::read(paths).unwrap_or_else(|error| usage_error::<T>(error));
+    dotenv::load_into_process(&parsed);
+    (dotenv::expand(&parsed, Vars::default()), read)
+}
+
+/// Watches the `--env-file` files `read` under `--watch`.
+fn watch_env_files<T: CommandFactory>(process: &Process, read: &[PathBuf]) {
+    for path in read {
+        process
+            .watch_file(path.as_os_str().as_encoded_bytes())
+            .unwrap_or_else(|e| {
+                usage_error::<T>(format!("{}: {}", path.display(), e.description()))
+            });
+    }
 }
 
 /// Starts watching for `--watch`, exiting with a usage error where it cannot work.

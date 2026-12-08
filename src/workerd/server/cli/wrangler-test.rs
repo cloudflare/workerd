@@ -10,6 +10,24 @@ use super::*;
 use crate::wasm::tests::module;
 use crate::wasm::tests::source_mapping_url;
 
+/// [`super::load`] without `--env-file` variables.
+fn load(
+    path: &str,
+    process: &Process,
+    options: &RunOptions,
+    data_dir: Option<&Path>,
+    experimental: bool,
+) -> Result<Config, String> {
+    super::load(
+        path,
+        process,
+        options,
+        data_dir,
+        experimental,
+        &Vars::default(),
+    )
+}
+
 /// A fresh directory in the test's temp directory holding `files`.
 fn project(files: &[(&str, &str)]) -> PathBuf {
     use std::sync::atomic::AtomicUsize;
@@ -2272,4 +2290,44 @@ fn assets_without_main_serve_only_files() {
         let error = load_project(&[("wrangler.jsonc", wrangler)]).err().unwrap();
         assert!(error.contains(expected), "{error}");
     }
+}
+
+#[test]
+fn env_files_bind_strings_over_vars() {
+    let wrangler = r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+        "vars": { "A": 1, "B": "b" } }"#;
+    let dir = project(&[("wrangler.jsonc", wrangler), ("index.js", "")]);
+    let process = Process::new(None, None, Vec::new());
+    let options = RunOptions::default();
+    let env = Vars(vec![
+        ("A".to_owned(), "env".to_owned()),
+        ("C".to_owned(), "c".to_owned()),
+        ("WORKERD_CLUSTER_KEY".to_owned(), "k".to_owned()),
+    ]);
+    let path = dir.join("wrangler.jsonc");
+    let path = path.to_str().unwrap();
+    let message = read(super::load(path, &process, &options, None, false, &env).unwrap());
+    let services = message
+        .get_root::<config::Reader>()
+        .unwrap()
+        .get_services()
+        .unwrap();
+    let service::Which::Worker(w) = services.get(0).which().unwrap() else {
+        panic!("not a worker");
+    };
+    let bound: Vec<_> = (w.unwrap().get_bindings().unwrap().iter())
+        .map(|b| {
+            let worker::binding::Which::Text(t) = b.which().unwrap() else {
+                panic!("not text");
+            };
+            let name = b.get_name().unwrap().to_str().unwrap();
+            format!("{name}={}", t.unwrap().to_str().unwrap())
+        })
+        .collect();
+    assert_eq!(bound, ["A=env", "B=b", "C=c"]);
+    // Assets alone have no Worker to bind them to.
+    let wrangler = r#"{ "compatibility_date": "2026-01-01", "assets": { "directory": "." } }"#;
+    let dir = project(&[("wrangler.jsonc", wrangler)]);
+    let path = dir.join("wrangler.jsonc");
+    super::load(path.to_str().unwrap(), &process, &options, None, true, &env).unwrap();
 }

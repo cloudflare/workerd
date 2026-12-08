@@ -36,6 +36,7 @@ macro_rules! socket_options {
     () => {
         "  -s, --socket-addr <name>=<addr>    Serve on addr, as in -s http=*:8080
   -S, --socket-fd <name>=<fd>        Serve on an inherited fd (systemd)
+      --env-file <path>              Read variables from a .env file
 "
     };
 }
@@ -145,6 +146,8 @@ Wrangler configs:
   one. main is bundled with esbuild (WORKERD_ESBUILD, node_modules or
   PATH) unless no_bundle is set; with assets, main may be omitted to
   serve files only. State lives in .wrangler/state/workerd/ or --data-dir.
+  --env-file variables, except WORKERD_*, are also string bindings, over
+  vars, so the Worker can read every other variable of the files.
   With --experimental:
   - kv_namespaces and d1_databases each run in one Durable Object. In a
     cluster, a KV read can be up to its cacheTtl (60 s) stale.

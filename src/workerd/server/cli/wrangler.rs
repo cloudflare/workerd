@@ -19,7 +19,9 @@
 //! `r2_buckets`, `triggers` (`crons`), `queues`, `workflows`, `d1_databases`,
 //! `secrets_store_secrets`, `ratelimits`, `assets`, `no_bundle` and `$schema`. Fields that apply
 //! only to deploys to Cloudflare ([`deploy_only`]) are ignored with a warning. Any other field is
-//! an error rather than silently ignored.
+//! an error rather than silently ignored. Under `--env-file`, the Worker also gets a string
+//! binding, over `vars`, for each variable of the files (see `dotenv.rs`) except the `WORKERD_*`
+//! ones, which configure workerd: the cluster key and Secrets Store values stay out of its reach.
 //!
 //! Durable Objects are stored on disk in the state directory, `.wrangler/state/workerd/` next to
 //! the config unless `--data-dir` names another, one directory per class, named `<name>-<key>` by
@@ -91,6 +93,7 @@ use workerd_server::run::RunOptions;
 
 use crate::config::Config;
 use crate::config::words_from_bytes;
+use crate::dotenv::Vars;
 use crate::process::Process;
 use crate::wasm;
 
@@ -510,11 +513,13 @@ fn missing_config(path: &str) -> String {
 enum Target<'a> {
     /// A config to serve with `options`: the worker named after the config's `name`, else `main`,
     /// a socket, and a disk service for Durable Objects (see [`served_storage`]). Its state is
-    /// under `data_dir` (`--data-dir`), else under `.wrangler/state/workerd` in the project.
+    /// under `data_dir` (`--data-dir`), else under `.wrangler/state/workerd` in the project. Its
+    /// Worker also gets `env`, the `--env-file` variables, but not the `WORKERD_*` ones.
     Serve {
         options: &'a RunOptions,
         data_dir: Option<&'a Path>,
         experimental: bool,
+        env: &'a Vars,
     },
     /// A cluster deployment, services only: the worker named `name`, else after the config's
     /// `name`, and its Durable Objects stored on the node's [`CLUSTER_STORAGE`].
@@ -560,18 +565,20 @@ fn served_storage(
 }
 
 /// The config `workerd serve` runs with `options` for the wrangler config at `path`, its state
-/// under `data_dir` if given.
+/// under `data_dir` if given, its Worker also bound to `env`.
 pub fn load(
     path: &str,
     process: &Process,
     options: &RunOptions,
     data_dir: Option<&Path>,
     experimental: bool,
+    env: &Vars,
 ) -> Result<Config, String> {
     let target = Target::Serve {
         options,
         data_dir,
         experimental,
+        env,
     };
     translate(path, process, &target).map(|(_, config)| config)
 }
@@ -606,8 +613,15 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
     let file = std::path::absolute(path).map_err(|e| e.to_string())?;
     watch(&file)?;
     let source = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let wrangler: Wrangler =
+    let mut wrangler: Wrangler =
         serde_json::from_str(&strip_jsonc(&source)).map_err(|e| e.to_string())?;
+    if let Target::Serve { env, .. } = target
+        && wrangler.main.is_some()
+    {
+        for (k, v) in env.0.iter().filter(|(k, _)| !k.starts_with("WORKERD_")) {
+            wrangler.vars.insert(k.clone(), Value::String(v.clone()));
+        }
+    }
     for field in deploy_only(&wrangler) {
         eprintln!("{path}: ignoring \"{field}\", which applies only to deploys to Cloudflare");
     }

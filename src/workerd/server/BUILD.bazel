@@ -156,6 +156,7 @@ wd_rust_crate(
         "@crates_vendor//capnp",
         "@crates_vendor//clap",
         "@crates_vendor//futures",
+        "@crates_vendor//regex",
         "@crates_vendor//serde",
         "@crates_vendor//serde_json",
         "@crates_vendor//socket2",

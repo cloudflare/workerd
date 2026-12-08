@@ -26,6 +26,7 @@ use super::input;
 use super::server;
 use crate::bridge::ffi;
 use crate::config::Config;
+use crate::dotenv::Vars;
 use crate::process::Process;
 use crate::watch::Watcher;
 use crate::wrangler;
@@ -227,9 +228,16 @@ fn load_config(
             return Err(format!("{path}: A wrangler config has no named constants."));
         }
         let experimental = features == Features::Experimental;
-        return wrangler::load(path, &process, &RunOptions::default(), None, experimental)
-            .map(Config::into_words)
-            .map_err(|error| format!("{path}: {error}"));
+        return wrangler::load(
+            path,
+            &process,
+            &RunOptions::default(),
+            None,
+            experimental,
+            &Vars::default(),
+        )
+        .map(Config::into_words)
+        .map_err(|error| format!("{path}: {error}"));
     }
     let compiled = ffi::compile_config(path, &[], const_name.into(), &process)
         .map_err(|error| format!("{path}: {}", error.what()))?;
