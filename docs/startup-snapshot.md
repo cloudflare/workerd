@@ -136,10 +136,12 @@ all of these hold:
       again (the V8 patch `Share-kept-bytecode-between-the-startup-and-context-snapshots` lets
       the context snapshot share that bytecode with the startup snapshot, for instance through
       an error's captured stack frames). V8 calls
-      `serializeInternalFields()` for each wrapper's tag field and `serializeApiWrapperCallback()`
-      for each wrapper's shim pointer; the latter writes the object's `liveWrappables` index as
-      the payload. Afterwards `WrappablesSerializeMetadata::dropUnreachableWrappables()` raises
-      what the callbacks found (an unknown shim, a type with no transfer) and drops the clones of
+      `serializeApiWrapperCallback()` for each wrapper's shim pointer, which writes the object's
+      `liveWrappables` index as the payload. A wrapper's internal field holds undefined, which V8
+      serializes itself; `serializeInternalFields()` only counts aligned pointers, which the
+      snapshot doesn't carry. V8 reports only pointers stored with the default tag, so a pointer
+      stored with another tag is cleared from the snapshot without being counted. Afterwards
+      `WrappablesSerializeMetadata::dropUnreachableWrappables()` raises what the callbacks found (an unknown shim, a type with no transfer) and drops the clones of
       objects that were recorded but not reachable at `CreateBlob()`.
 7. Back in `factory_new_worker()`: if the zygote threw or reported errors, the artifact is
    discarded. Otherwise `extractSnapshotArtifact()` hands it over, the deferred console lines are
@@ -160,9 +162,8 @@ long as the isolate does. In order:
    builds the object the restored wrapper will be attached to (a stateless type's constructor,
    or a second `snapshotClone()` of the stored clone) and pre-allocates its CppgcShim, since the
    deserializer callback runs under V8's `DisallowGarbageCollection` and may not allocate.
-3. `v8::Context::New()` deserializes the context. `deserializeInternalFields()` restores the
-   wrapper-tag marker of every wrapper; `deserializeApiWrapperCallback()` links each wrapper to
-   the shim pre-allocated for its payload's slot (`HeapTracer::linkRestoredWrapper()`). Then
+3. `v8::Context::New()` deserializes the context. `deserializeApiWrapperCallback()` links each
+   wrapper to the shim pre-allocated for its payload's slot (`HeapTracer::linkRestoredWrapper()`). Then
    `relinkReferences()` hands each restored object that referred to other transferred objects
    (`Wrappable::snapshotReferences()`, such as `Crypto`'s `subtle`) their restored instances
    (`snapshotRelink()`), `releaseSlotsWithChecks()` verifies every serialized slot was linked

@@ -467,6 +467,98 @@ KJ_TEST("allocating short-lived wrappers eventually triggers a major GC") {
   KJ_EXPECT(majorGcCount > 0);
 }
 
+KJ_TEST("shim freelist stops reusing once the per-major-GC cap is hit") {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+  constexpr uint32_t kCap = 500;
+
+  e.run([&](TraceTestIsolate::Lock& lock) {
+    auto& tracer = HeapTracer::getTracer(lock.v8Isolate);
+    tracer.setMaxShimReusesPerMajorGcForTest(kCap);
+    // The isolate is shared by every test in this file, so the cap is restored afterwards.
+    KJ_DEFER(tracer.setMaxShimReusesPerMajorGcForTest(HeapTracer::kMaxShimReusesPerMajorGc));
+
+    auto eval = [&](kj::StringPtr code) {
+      v8::HandleScope scope(lock.v8Isolate);
+      auto script = check(v8::Script::Compile(lock.v8Context(), v8Str(lock.v8Isolate, code)));
+      check(script->Run(lock.v8Context()));
+    };
+    auto allocateBatch = [&]() {
+      eval("(() => { for (let i = 0; i < 500; ++i) makeGcDetectorPair(); })(); "
+           "gc({type: 'minor'});"_kj);
+    };
+
+    // Start from an empty freelist and zero reuse count.
+    eval("gc()"_kj);
+    KJ_EXPECT(tracer.getShimReusesSinceMajorGcForTest() == 0);
+
+    // Batch 1: freelist is empty, so all 1000 wrappers allocate fresh shims; minor GC freelists
+    // them.
+    uint64_t fresh0 = tracer.getFreshShimAllocationsForTest();
+    allocateBatch();
+    KJ_EXPECT(tracer.getShimReusesSinceMajorGcForTest() == 0);
+    uint64_t fresh1 = tracer.getFreshShimAllocationsForTest();
+    KJ_EXPECT(fresh1 - fresh0 == 1000);
+
+    // Batch 2: the first kCap wrappers reuse freelisted shims, and the rest allocate fresh ones.
+    allocateBatch();
+    KJ_EXPECT(tracer.getShimReusesSinceMajorGcForTest() == kCap);
+    uint64_t fresh2 = tracer.getFreshShimAllocationsForTest();
+    KJ_EXPECT(fresh2 - fresh1 == 1000 - kCap);
+
+    // Batch 3: at the cap, allocateShim() stops reusing and every wrapper allocates a fresh shim.
+    allocateBatch();
+    KJ_EXPECT(tracer.getShimReusesSinceMajorGcForTest() == kCap);
+    uint64_t fresh3 = tracer.getFreshShimAllocationsForTest();
+    KJ_EXPECT(fresh3 - fresh2 == 1000);
+
+    // A major GC resets the reuse counter so the freelist serves again afterwards.
+    eval("gc()"_kj);
+    KJ_EXPECT(tracer.getShimReusesSinceMajorGcForTest() == 0);
+    allocateBatch();
+    allocateBatch();
+    KJ_EXPECT(tracer.getShimReusesSinceMajorGcForTest() == kCap);
+  });
+}
+
+KJ_TEST("short-lived wrappers trigger a major GC while the freelist serves their shims") {
+  // The test above verifies directly that allocateShim() stops reusing shims at the cap. This
+  // checks end-to-end that the fresh shim allocations past the cap drive V8 to run a major GC
+  // within 1M short-lived wrappers.
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+  uint majorGcCount = 0;
+  auto countMajorGc = [](v8::Isolate*, v8::GCType, v8::GCCallbackFlags, void* data) {
+    ++*static_cast<uint*>(data);
+  };
+
+  e.run([&](TraceTestIsolate::Lock& lock) {
+    auto& tracer = HeapTracer::getTracer(lock.v8Isolate);
+    tracer.setMaxShimReusesPerMajorGcForTest(1000);
+    lock.v8Isolate->AddGCEpilogueCallback(countMajorGc, &majorGcCount, v8::kGCTypeMarkSweepCompact);
+    // The isolate is shared by every test in this file, so the cap is restored afterwards.
+    KJ_DEFER({
+      lock.v8Isolate->RemoveGCEpilogueCallback(countMajorGc, &majorGcCount);
+      tracer.setMaxShimReusesPerMajorGcForTest(HeapTracer::kMaxShimReusesPerMajorGc);
+    });
+
+    auto allocate = [&](uint wrappers) {
+      v8::HandleScope scope(lock.v8Isolate);
+      auto code = kj::str("(() => { for (let b = 0; b < ", wrappers / 1000,
+          "; ++b) { for (let i = 0; i < 500; ++i) makeGcDetectorPair(); "
+          "gc({type: 'minor'}); } })()");
+      auto script = check(v8::Script::Compile(lock.v8Context(), v8Str(lock.v8Isolate, code)));
+      check(script->Run(lock.v8Context()));
+    };
+
+    allocate(20000);
+    majorGcCount = 0;
+    constexpr uint kChunk = 50000;
+    for (uint done = 0; done < 1000000 && majorGcCount == 0; done += kChunk) {
+      allocate(kChunk);
+    }
+  });
+  KJ_EXPECT(majorGcCount >= 1);
+}
+
 // Wrappable bytes charged in this isolate, reported to V8 or not.
 int64_t wrappableBytes(Evaluator<TraceTestContext, TraceTestIsolate>& e) {
   return e.getIsolate().runInLockScope([&](TraceTestIsolate::Lock& lock) {

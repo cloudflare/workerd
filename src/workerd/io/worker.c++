@@ -2459,7 +2459,7 @@ Worker::Worker(kj::Own<const Script> scriptParam,
     // the handle scope below because createSnapshotBlob() checks them after that scope closes.
     // Unused unless the isolate is preparing a snapshot.
     // * The counter serializeInternalFields() writes through while V8 runs CreateBlob().
-    uint32_t snapshotBadTagFieldsCount = 0;
+    uint32_t snapshotUnexpectedFieldsCount = 0;
     // * The API-wrapper serializer's metadata.
     jsg::WrappablesSerializeMetadata wrappablesMetadata;
 
@@ -2494,7 +2494,7 @@ Worker::Worker(kj::Own<const Script> scriptParam,
       if (auto& isolateBase = jsg::IsolateBase::from(lock.v8Isolate);
           isolateBase.isPreparingSnapshot()) {
         isolateBase.setSnapshotDefaultContext(
-            context, &snapshotBadTagFieldsCount, &wrappablesMetadata);
+            context, &snapshotUnexpectedFieldsCount, &wrappablesMetadata);
       }
 
       // Run per-isolate bootstrap for freshly created service worker contexts.
@@ -2819,7 +2819,7 @@ Worker::Worker(kj::Own<const Script> scriptParam,
       const_cast<Script&>(*script).impl->moduleContext = kj::none;
       impl->context = kj::none;
       isolateBase.createSnapshotBlob(kj::mv(contextGlobal), kj::mv(rustTemplateHandles),
-          &snapshotBadTagFieldsCount, &wrappablesMetadata, kj::mv(listenerRecords));
+          &snapshotUnexpectedFieldsCount, &wrappablesMetadata, kj::mv(listenerRecords));
     }
   });
 }

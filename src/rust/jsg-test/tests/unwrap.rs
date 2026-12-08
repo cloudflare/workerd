@@ -118,13 +118,13 @@ fn v8_unwrap_string_returns_correct_values() {
     });
 }
 
-/// Tests that `unwrap_resource` rejects an object that carries C++ JSG's internal-field marker but
-/// was never wrapped, so has no `CppHeap` pointer to unwrap.
+/// Tests that `unwrap_resource` rejects an object with C++ JSG's internal field count that was
+/// never wrapped, so has no `CppHeap` pointer to unwrap.
 #[test]
-fn unwrap_resource_rejects_cpp_tagged_object() {
+fn unwrap_resource_rejects_unwrapped_jsg_shaped_object() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, _ctx| {
-        let cpp_obj = crate::Harness::create_cpp_tagged_object(lock);
+        let cpp_obj = crate::Harness::create_unwrapped_jsg_shaped_object(lock);
 
         let result: Option<kj_rs::KjRc<jsg::v8::ffi::Wrappable>> =
             // SAFETY: isolate is valid and locked, value is a valid Local.
@@ -132,7 +132,7 @@ fn unwrap_resource_rejects_cpp_tagged_object() {
                 .into();
         assert!(
             result.is_none(),
-            "unwrap_resource should return None for a C++ tagged object"
+            "unwrap_resource should return None for an unwrapped JSG-shaped object"
         );
 
         Ok(())

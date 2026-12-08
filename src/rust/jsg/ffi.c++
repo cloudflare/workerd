@@ -1256,8 +1256,8 @@ MaybeLocal wrap_resource(Isolate* isolate, Wrappable& wrappable, const Global& t
     return MaybeLocal{.ptr = 0};
   }
 
-  // attachWrapper sets up CppgcShim, TracedReference, internal fields, etc. For this tag, it
-  // marks the object as a Rust resource, which tryUnwrapRustWrappable() checks.
+  // attachWrapper sets up the CppgcShim and the TracedReference. The Rust resource tag on the
+  // object's CppHeap pointer is what marks it as a Rust resource for tryUnwrapRustWrappable().
   wrappable.attachWrapper(isolate, object, true,
       static_cast<v8::CppHeapPointerTag>(::workerd::jsg::kRustResourceWrappableTag));
 
@@ -1277,8 +1277,8 @@ void wrappable_attach_wrapper(kj::Rc<Wrappable> wrappable, FunctionCallbackInfo&
   KJ_REQUIRE(::workerd::jsg::Wrappable::unwrapFromShimAnyType(isolate, object) == nullptr,
       "`this` already wraps a resource");
 
-  // attachWrapper sets up CppgcShim, TracedReference, internal fields, etc. For this tag, it
-  // marks the object as a Rust resource, which tryUnwrapRustWrappable() checks.
+  // attachWrapper sets up the CppgcShim and the TracedReference. The Rust resource tag on the
+  // object's CppHeap pointer is what marks it as a Rust resource for tryUnwrapRustWrappable().
   wrappable->attachWrapper(isolate, object, true,
       static_cast<v8::CppHeapPointerTag>(::workerd::jsg::kRustResourceWrappableTag));
 }

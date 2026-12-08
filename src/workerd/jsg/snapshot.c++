@@ -20,8 +20,6 @@ SnapshotArtifact::~SnapshotArtifact() noexcept(false) {
   delete[] blob.data;
 }
 
-constexpr size_t internalFieldTagSizeInBytes = sizeof(Wrappable::WORKERD_WRAPPABLE_TAG);
-
 // The zygote's half of the live-wrappable transfer, under the isolate lock and before
 // destroyLiveWrappableInstances(). A snapshotClone() that throws propagates out of
 // IsolateBase::createSnapshotBlob() and fails the zygote; the Worker then starts without a
@@ -264,53 +262,20 @@ void deserializeApiWrapperCallback(
 }
 
 v8::StartupData serializeInternalFields(v8::Local<v8::Object> holder, int index, void* data) {
-  auto& badTagFieldsCount = *static_cast<uint32_t*>(data);
-  const void* field = holder->GetAlignedPointerFromInternalField(
-      index, static_cast<v8::EmbedderDataTypeTag>(index));
-  if (field == nullptr) return {nullptr, 0};
-
-  if (index != Wrappable::WRAPPABLE_TAG_FIELD_INDEX ||
-      (field != &Wrappable::WORKERD_WRAPPABLE_TAG &&
-          field != &Wrappable::WORKERD_RUST_WRAPPABLE_TAG)) {
-    ++badTagFieldsCount;
-    return {nullptr, 0};
+  auto& unexpectedFieldsCount = *static_cast<uint32_t*>(data);
+  // workerd stores no pointers in internal fields. V8 only reports a pointer stored with the tag
+  // it is read with, so this catches pointers stored with the default tag, at any index, and misses
+  // ones stored with another tag, though V8 still clears those from the snapshot.
+  if (holder->GetAlignedPointerFromInternalField(index, v8::kEmbedderDataTypeTagDefault) !=
+      nullptr) {
+    ++unexpectedFieldsCount;
   }
-
-  // Encode the type = wrappable tag | rust wrappable tag.
-  auto* payload = new char[internalFieldTagSizeInBytes];
-  memcpy(payload, field, internalFieldTagSizeInBytes);
-  return {payload, internalFieldTagSizeInBytes};
+  return {nullptr, 0};
 }
 
 void deserializeInternalFields(
     v8::Local<v8::Object> holder, int index, v8::StartupData payload, void* data) {
-  auto& metadata = *static_cast<WrappableDeserializeMetadata*>(data);
-  metadata.inCallback = true;
-  KJ_DEFER(metadata.inCallback = false);
-  if (index != Wrappable::WRAPPABLE_TAG_FIELD_INDEX ||
-      payload.raw_size != internalFieldTagSizeInBytes) {
-    ++metadata.badTagFieldsCount;
-    return;
-  }
-
-  using TagType = kj::RemoveConst<decltype(Wrappable::WORKERD_WRAPPABLE_TAG)>;
-  TagType marker = 0;
-  memcpy(&marker, payload.data, internalFieldTagSizeInBytes);
-  TagType* tagPtr = nullptr;
-  switch (marker) {
-    case Wrappable::WORKERD_WRAPPABLE_TAG:
-      tagPtr = const_cast<TagType*>(&Wrappable::WORKERD_WRAPPABLE_TAG);
-      break;
-    case Wrappable::WORKERD_RUST_WRAPPABLE_TAG:
-      tagPtr = const_cast<TagType*>(&Wrappable::WORKERD_RUST_WRAPPABLE_TAG);
-      break;
-    default:
-      ++metadata.badTagFieldsCount;
-      return;
-  }
-
-  holder->SetAlignedPointerInInternalField(
-      index, tagPtr, static_cast<v8::EmbedderDataTypeTag>(index));
+  ++static_cast<WrappableDeserializeMetadata*>(data)->unexpectedFieldsCount;
 }
 
 }  // namespace workerd::jsg

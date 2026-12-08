@@ -19,7 +19,7 @@ Macro-driven C++/V8 binding layer: declares C++ types as JS-visible resources/st
 | `modules.h`       | Legacy `ModuleRegistry`: ESM/CJS module resolution, evaluation, top-level await handling                                                                                                                                                                                  |
 | `modules-new.h`   | New module registry (`jsg::modules::ModuleRegistry`): URL-based specifiers, shareable across isolate replicas, gated by the `new_module_registry` compat flag via `workerd::isNewModuleRegistryEnabled()`. Full reference: `docs/reference/detail/new-module-registry.md` |
 | `setup.h`         | `V8System`, `IsolateBase`, `JsgConfig`; process-level V8 init; `JSG_DECLARE_ISOLATE_TYPE`; the startup-snapshot pipeline (`IsolateBase::createSnapshotBlob`, restore-time globals, wrappable restore)                                                                     |
-| `snapshot.{h,c++}` | Startup snapshots: `SnapshotArtifact` (everything a zygote hands a worker started from its snapshot besides the blob) and the V8 (de)serializer callbacks for wrapper internal fields and API wrappers. Guide: `docs/startup-snapshot.md`                                 |
+| `snapshot.{h,c++}` | Startup snapshots: `SnapshotArtifact` (everything a zygote hands a worker started from its snapshot besides the blob) and the V8 (de)serializer callbacks for API wrappers (and checks that internal fields stay empty). Guide: `docs/startup-snapshot.md`                                 |
 | `sandbox.{h,c++}` | Cage-relative byte views for ArrayBuffer-backed native objects                                                                                                                                                                                                            |
 | `function.h`      | `jsg::Function<Sig>` wrapping C++ callables ↔ JS functions                                                                                                                                                                                                                |
 | `memory.h`        | `MemoryTracker`, `JSG_MEMORY_INFO` macro; heap snapshot support; `pushRetainer`/`pushContainer`/`popNode`/`depth` for non-C++ objects (Rust JSG)                                                                                                                                |
@@ -206,6 +206,13 @@ These rules MUST be followed when writing or modifying JSG code:
     `IoOwn<T>`, never in a plain `kj::Rc` or a `kj::Own` of a `kj::Refcounted` type. The
     `jsg-thread-bound-member` clang-tidy check flags violations; a field known to be safe
     carries `// NOLINT(jsg-thread-bound-member)` with the reason.
+
+20. **MUST NOT store a pointer in a wrapper's internal field.** A wrapper has one internal
+    field, which stays undefined; serializers use the field count to tell API objects from
+    plain ones. Recognize a JSG wrapper by its CppHeap pointer tag
+    (`Wrappable::tryUnwrapWorkerdApiObject()`). Every non-null aligned pointer V8 stores allocates on
+    the CppHeap, which can start a GC, and V8 runs the snapshot deserializer callbacks under
+    `DisallowGarbageCollection`.
 
 The `jsg-visit-for-gc` clang-tidy check (`//tools/clang-tidy:workerd-lint`)
 automatically detects missing `visitForGc` implementations and unvisited fields

@@ -200,37 +200,29 @@ class Wrappable: public kj::Refcounted {
     }
   }
 
-  enum InternalFields : int {
-    // Field must contain a pointer to `WORKERD_WRAPPABLE_TAG`, or to `WORKERD_RUST_WRAPPABLE_TAG`
-    // for the wrapper of a Rust JSG resource. This is a workerd-specific tag that helps us to
-    // identify a v8 API object as one of our own.
-    WRAPPABLE_TAG_FIELD_INDEX,
-
-    // Number of internal fields in a wrapper object.
-    //
-    // The pointer back to the C++ Wrappable is NOT stored in an internal field: it lives only in
-    // V8's CppHeap pointer table, reached via the CppgcShim (see attachWrapper / unwrapFromShim).
-    // Keeping a single tagged handle, rather than a second internal field, keeps dispatch and GC
-    // lifetime tied to the same pointer.
-    INTERNAL_FIELD_COUNT,
-  };
+  // Number of internal fields in a wrapper object. The one field is never written, so it holds
+  // undefined. It is there because V8's ValueSerializer hands objects with internal fields to the
+  // serializer delegate, and the C++ and Rust serializers tell API objects from plain ones by
+  // InternalFieldCount().
+  //
+  // Nothing is stored in an internal field. The pointer back to the C++ Wrappable lives only in
+  // V8's CppHeap pointer table, reached via the CppgcShim (see attachWrapper / unwrapFromShim), so
+  // dispatch and GC lifetime are tied to the same pointer. A wrapper is recognized by that
+  // pointer's tag (see tryUnwrapWorkerdApiObject()). An aligned pointer in an internal field would
+  // also cost a CppHeap allocation and a CppHeap pointer table entry per wrapper.
+  static constexpr int INTERNAL_FIELD_COUNT = 1;
 
   // kFirstObjectWrappableTag is the first embedder-assignable wrappable tag. It is valid in both
   // sandbox configurations (workerd uses a single tag consistently for all of its objects).
   static constexpr v8::CppHeapPointerTag WRAPPABLE_TAG =
       v8::CppHeapPointerTag::kFirstObjectWrappableTag;
 
-  // The value pointed to by the internal field field `WRAPPABLE_TAG_FIELD_INDEX`.
-  //
-  // This value was chosen randomly.
-  static constexpr uint16_t WORKERD_WRAPPABLE_TAG = 0xeb04;
-  static constexpr uint16_t WORKERD_RUST_WRAPPABLE_TAG = 0xeb05;
-
-  static bool isWorkerdApiObject(v8::Local<v8::Object> object) {
-    return object->GetAlignedPointerFromInternalField(WRAPPABLE_TAG_FIELD_INDEX,
-               static_cast<v8::EmbedderDataTypeTag>(WRAPPABLE_TAG_FIELD_INDEX)) ==
-        &WORKERD_WRAPPABLE_TAG;
-  }
+  // The C++ JSG Wrappable that `object` wraps, or nullptr if `object` is not a JSG-shaped API
+  // wrapper or wraps a Rust resource. For call sites that don't know the object's type; see
+  // unwrapFromShim() for the ones that do. Aborts if `object` is an API wrapper with
+  // INTERNAL_FIELD_COUNT internal fields but no CppHeap handle (in-sandbox corruption or a JSG
+  // bug; every production path that builds such a wrapper attaches it before JS can reach it).
+  static Wrappable* tryUnwrapWorkerdApiObject(v8::Isolate* isolate, v8::Local<v8::Object> object);
 
   // Does a live JS wrapper currently exist for this Wrappable?
   //
@@ -313,10 +305,8 @@ class Wrappable: public kj::Refcounted {
   // Attach to a JavaScript object. This increments the Wrappable's refcount until `object`
   // is garbage-collected (or unlink() is called).
   //
-  // The object MUST have exactly INTERNAL_FIELD_COUNT internal field slots. Internal field 0 holds
-  // the workerd-API marker (see isWorkerdApiObject), or WORKERD_RUST_WRAPPABLE_TAG if `tag` is
-  // kRustResourceWrappableTag; the C++ object pointer itself is stored in V8's CppHeap pointer
-  // table rather than an internal field.
+  // The object MUST have exactly INTERNAL_FIELD_COUNT internal field slots, which stay empty; the
+  // C++ object pointer is stored in V8's CppHeap pointer table rather than an internal field.
   //
   // If `needsGcTracing` is true, then the virtual method jsgVisitForGc() will be called to
   // perform GC tracing. If false, the method is never called (may be more efficient, if the
@@ -399,8 +389,8 @@ class Wrappable: public kj::Refcounted {
       v8::Isolate* isolate, v8::Local<v8::Object> object, v8::CppHeapPointerTagRange tagRange);
 
   // Like unwrapFromShim(), but accepts any JSG wrappable tag. For call sites that have already
-  // established the object's type by another means (a prototype-chain check, or an
-  // isWorkerdApiObject() marker check plus a dynamic-type lookup) and only need the pointer.
+  // established the object's type by another means (a prototype-chain check, or a dynamic-type
+  // lookup) and only need the pointer.
   // Returns nullptr if the object was never wrapped.
   static Wrappable* unwrapFromShimAnyType(v8::Isolate* isolate, v8::Local<v8::Object> object);
 
@@ -640,6 +630,9 @@ class HeapTracer: public v8::EmbedderRootsHandler {
   // jsg::Function, raw v8::Global) that CreateBlob's global-handle check would otherwise reject.
   void destroyLiveWrappableInstances();
 
+  // Whether allocateShim() may take a shim from the freelist: not under gc-stress, and not once it
+  // has reused kMaxShimReusesPerMajorGc since the last major GC.
+  bool mayReuseShims() const;
   void addToFreelist(Wrappable::CppgcShim& shim);
   Wrappable::CppgcShim* allocateShim(Wrappable& wrappable, v8::CppHeapPointerTag tag);
   void clearFreelistedShims();
@@ -697,6 +690,26 @@ class HeapTracer: public v8::EmbedderRootsHandler {
 
   int64_t getUnreportedWrappableBytesForTest() const {
     return unreportedWrappableBytes;
+  }
+
+  // Every wrapper takes an entry in V8's CppHeap pointer table, and only a major GC frees the entry
+  // of a wrapper collected since. A fresh shim is a cppgc allocation, which moves V8 towards that
+  // major GC; a freelisted one is not. So that a loop of wrappers that die young cannot reuse shims
+  // until the table fills and the process aborts, allocateShim() reuses at most this many shims
+  // between two major GCs, and allocates fresh ones after that. A million dead entries are 8 MB of
+  // a table that holds tens of millions.
+  static constexpr uint32_t kMaxShimReusesPerMajorGc = 1u << 20;
+
+  void setMaxShimReusesPerMajorGcForTest(uint32_t max) {
+    maxShimReusesPerMajorGc = max;
+  }
+
+  uint32_t getShimReusesSinceMajorGcForTest() const {
+    return shimReusesSinceMajorGc;
+  }
+
+  uint64_t getFreshShimAllocationsForTest() const {
+    return freshShimAllocations;
   }
 
  private:
@@ -778,6 +791,12 @@ class HeapTracer: public v8::EmbedderRootsHandler {
   // static_assert in TypeWrapper::wrappableTag<T>().
   kj::Maybe<Wrappable::CppgcShim&> freelistedShimsByTag[kMaxWrappableTags] = {};
 
+  // Shims allocateShim() has reused since the last major GC, how many it may, and total fresh
+  // shims allocated. See kMaxShimReusesPerMajorGc.
+  uint32_t shimReusesSinceMajorGc = 0;
+  uint32_t maxShimReusesPerMajorGc = kMaxShimReusesPerMajorGc;
+  uint64_t freshShimAllocations = 0;
+
   // See getCondemnedWrapperCount(). Plain (non-atomic) because it is only ever touched from
   // Wrappable::condemn(), which runs under the isolate lock.
   uint64_t condemnedWrapperCount = 0;
@@ -827,8 +846,8 @@ bool sharesCppgcShimForTest(
 template <typename T>
 T& downcastObject(Object& object);
 
-// Cast a `Wrappable` taken from a wrapper's internal field to the type the
-// callsite expects, aborting if the object is not of that type.
+// Cast a `Wrappable` reached through a wrapper's CppHeap pointer to the type
+// the callsite expects, aborting if the object is not of that type.
 template <typename T>
 T& downcastWrappable(Wrappable& wrappable) {
   if constexpr (kj::canConvert<T&, Object&>()) {

@@ -631,8 +631,8 @@ constructor and initializes it once the whole value has been read, with JavaScri
    detachWrapper(); JS wrapper = empty shell
 ```
 
-Internal fields: slot 0 = `WORKERD_WRAPPABLE_TAG`, slot 1 = `Wrappable*` pointer.
-Check: `jsg::Wrappable::isWorkerdApiObject(object)`.
+Internal fields: one, never written; the `Wrappable` is reached through the tagged CppHeap pointer.
+Check: `jsg::Wrappable::tryUnwrapWorkerdApiObject(isolate, object)`.
 
 ## Members of Resource Types
 

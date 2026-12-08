@@ -697,10 +697,10 @@ class IsolateBase {
   }
 
   // Registers the context the snapshot is built around. It takes a v8::Local, so the caller is
-  // inside a handle scope. `badTagFieldsCount` and `wrappablesMetadata` are the data of the
+  // inside a handle scope. `unexpectedFieldsCount` and `wrappablesMetadata` are the data of the
   // serializer callbacks; both must stay alive until createSnapshotBlob() has checked them.
   void setSnapshotDefaultContext(v8::Local<v8::Context> defaultContext,
-      uint32_t* badTagFieldsCount,
+      uint32_t* unexpectedFieldsCount,
       WrappablesSerializeMetadata* wrappablesMetadata);
 
   // Zygote only, right after its top level has run and before anything of the context is
@@ -720,7 +720,7 @@ class IsolateBase {
   void settleFinalizationRegistriesForSnapshot(Lock& js);
 
   // Serializes the isolate into the SnapshotArtifact passed at isolate creation.
-  // `badTagFieldsCount` and `wrappablesMetadata` are the objects given to
+  // `unexpectedFieldsCount` and `wrappablesMetadata` are the objects given to
   // setSnapshotDefaultContext(); the metadata records the live wrappers right before CreateBlob()
   // and both are checked afterwards. No JavaScript runs from the moment the metadata records the
   // wrappers until CreateBlob() returns; the caller runs
@@ -734,7 +734,7 @@ class IsolateBase {
   // replay. Collected at the io layer because jsg cannot see api::EventTarget.
   void createSnapshotBlob(v8::Global<v8::Context> defaultContextHandle,
       kj::Vector<v8::Global<v8::FunctionTemplate>> extraTemplateHandles,
-      const uint32_t* badTagFieldsCount,
+      const uint32_t* unexpectedFieldsCount,
       WrappablesSerializeMetadata* wrappablesMetadata,
       kj::Vector<SnapshotArtifact::ListenerRecord> listenerRecords = {});
 
@@ -1465,10 +1465,10 @@ class Isolate: public IsolateBase {
       abortOnGc = kj::none;
       jsg::setAlignedPointerInEmbedderData(
           context.getHandle(v8Isolate), jsg::ContextPointerSlot::EXTENDED_CONTEXT_WRAPPER, wrapper);
-      KJ_REQUIRE(metadata.badTagFieldsCount == 0,
-          "START_FROM_SNAPSHOT: internal fields in the deserialized context are not workerd "
-          "wrapper markers",
-          metadata.badTagFieldsCount);
+      KJ_REQUIRE(metadata.unexpectedFieldsCount == 0,
+          "START_FROM_SNAPSHOT: the deserialized context has internal fields with serialized "
+          "values, which workerd never writes",
+          metadata.unexpectedFieldsCount);
       if (jsgIsolate.isStartingFromSnapshot()) {
         {
           // snapshotRelink() runs with the new context entered.

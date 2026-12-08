@@ -1182,7 +1182,7 @@ fn resolve_receiver_rejects_everything_but_the_resource_type() {
                 "resolved {source}"
             );
         }
-        let cpp_obj = crate::Harness::create_cpp_tagged_object(lock);
+        let cpp_obj = crate::Harness::create_unwrapped_jsg_shaped_object(lock);
         assert!(v8::resolve_receiver::<EchoResource>(lock, cpp_obj).is_none());
 
         let value = ctx.eval_raw(lock, "obj").unwrap();

@@ -363,10 +363,23 @@ kj::Maybe<JSGWrappable::CppgcShim&>& HeapTracer::freelistHeadFor(v8::CppHeapPoin
   return freelistedShimsByTag[index];
 }
 
+bool HeapTracer::mayReuseShims() const {
+  // Under gc-stress (either turn-boundary or alloc mode), skip freelist reuse so each freed shim
+  // keeps a unique address and ASAN poisoning sticks, giving cleaner use-after-free reports.
+  return !isGcStressModeForTest() && !isAllocGcStressModeForTest() &&
+      shimReusesSinceMajorGc < maxShimReusesPerMajorGc;
+}
+
 void HeapTracer::addToFreelist(JSGWrappable::CppgcShim& shim) {
   // Trace() deliberately ignores the handle once a shim is no longer Active, so a freelisted shim
   // holding one would silently drop a live edge. detachFromShim() clears it before we get here.
   KJ_DASSERT(shim.wrapper == kj::none);
+  if (!mayReuseShims()) {
+    // allocateShim() would not take it before the next major GC, which collects it; listing it
+    // would only lengthen the walk in clearFreelistedShims().
+    shim.state = JSGWrappable::CppgcShim::Dead{};
+    return;
+  }
   auto& head = freelistHeadFor(shim.tag);
   auto& freelisted = shim.state.init<JSGWrappable::CppgcShim::Freelisted>();
   freelisted.next = head;
@@ -379,9 +392,7 @@ void HeapTracer::addToFreelist(JSGWrappable::CppgcShim& shim) {
 
 JSGWrappable::CppgcShim* HeapTracer::allocateShim(
     JSGWrappable& wrappable, v8::CppHeapPointerTag tag) {
-  // Under gc-stress (either turn-boundary or alloc mode), skip freelist reuse so each freed shim
-  // keeps a unique address and ASAN poisoning sticks, giving cleaner use-after-free reports.
-  if (!isGcStressModeForTest() && !isAllocGcStressModeForTest()) {
+  if (mayReuseShims()) {
     // Only reuse a shim from the bucket for this exact tag, so a recycled shim's table-entry tag
     // never changes and a stale wrapper handle can't be confused across types.
     auto& head = freelistHeadFor(tag);
@@ -391,12 +402,14 @@ JSGWrappable::CppgcShim* HeapTracer::allocateShim(
         next.state.get<JSGWrappable::CppgcShim::Freelisted>().prev = &head;
       }
       KJ_DASSERT(shim.tag == tag);
+      ++shimReusesSinceMajorGc;
       shim.state = JSGWrappable::CppgcShim::Active{kj::addRef(wrappable)};
       KJ_DASSERT(!wrappable.hasWrapper());
       wrappable.weakShim = &shim;
       return &shim;
     }
   }
+  ++freshShimAllocations;
   auto& cppgcAllocHandle = isolate->GetCppHeap()->GetAllocationHandle();
   auto* shim =
       cppgc::MakeGarbageCollected<JSGWrappable::CppgcShim>(cppgcAllocHandle, wrappable, tag);
@@ -450,6 +463,9 @@ void HeapTracer::linkRestoredWrapper(
 }
 
 void HeapTracer::clearFreelistedShims() {
+  // Called before each major GC, which frees the table entries of the wrappers collected since the
+  // last one, and at teardown.
+  shimReusesSinceMajorGc = 0;
   for (auto& head: freelistedShimsByTag) {
     for (;;) {
       KJ_IF_SOME(shim, head) {
@@ -553,6 +569,29 @@ Wrappable* Wrappable::unwrapFromShim(
     return nullptr;
   }
 
+  return &shim->resolve(object);
+}
+
+Wrappable* Wrappable::tryUnwrapWorkerdApiObject(
+    v8::Isolate* isolate, v8::Local<v8::Object> object) {
+  // Object::Unwrap reads the CppHeap pointer slot only an API wrapper has. Unwrapping with the
+  // full JSG range is safe as long as every API wrapper carries a JSG tag, as workerd's do: a
+  // checked V8 build treats any other tag as fatal.
+  if (!object->IsApiWrapper() || object->InternalFieldCount() != Wrappable::INTERNAL_FIELD_COUNT) {
+    return nullptr;
+  }
+  auto* shim = static_cast<CppgcShim*>(
+      v8::Object::Unwrap<v8::Object::Wrappable>(isolate, object, kJsgWrappableTagRange));
+  if (shim == nullptr) {
+    // JSG attaches every wrapper of this shape before JS can reach it (resource templates, opaque
+    // wrappers, capnp, and Rust resources). Reaching here with no CppHeap handle means in-sandbox
+    // corruption or a JSG bug, so abort rather than returning null.
+    KJ_LOG(FATAL, "JSG-shaped API wrapper has no CppHeap handle");
+    abort();
+  }
+  if (static_cast<uint16_t>(shim->tag) == kRustResourceWrappableTag) {
+    return nullptr;
+  }
   return &shim->resolve(object);
 }
 
@@ -748,17 +787,7 @@ void Wrappable::attachWrapper(v8::Isolate* isolate,
   // A bound Wrappable is in its isolate's HeapTracer lists, so it can't be wrapped in another.
   KJ_ASSERT(this->isolate == nullptr || this->isolate == isolate);
 
-  // Set up internal fields for a newly-allocated object.
   KJ_REQUIRE(object->InternalFieldCount() == Wrappable::INTERNAL_FIELD_COUNT);
-  // Internal field 0 holds a marker identifying this as a workerd API object (see
-  // isWorkerdApiObject()), or as a Rust resource. The marker's address is a small integer
-  // type-tagged by slot index. The field is stored only once, as V8 allocates a new cppgc object
-  // for every store of a non-null pointer.
-  auto tagAddress = const_cast<uint16_t*>(static_cast<uint16_t>(tag) == kRustResourceWrappableTag
-          ? &WORKERD_RUST_WRAPPABLE_TAG
-          : &WORKERD_WRAPPABLE_TAG);
-  object->SetAlignedPointerInInternalField(WRAPPABLE_TAG_FIELD_INDEX, tagAddress,
-      static_cast<v8::EmbedderDataTypeTag>(WRAPPABLE_TAG_FIELD_INDEX));
 
   // The C++ object is reached only through the CppgcShim, stored in V8's CppHeap pointer table
   // with a per-type tag. There is deliberately no second pointer to the object in an internal
@@ -777,13 +806,12 @@ void Wrappable::attachWrapper(v8::Isolate* isolate,
   // alive. Marking cannot save the node either: constructing a TracedReference is an initializing
   // store, which V8 deliberately does not black-allocate.
   //
-  // Both cppgc allocations above (allocateShim(), and the slot wrapper V8 allocates for
-  // SetAlignedPointerInInternalField()) must stay outside this scope. cppgc reports allocations
-  // to V8 only when GC is allowed, and nothing reports them when the scope closes. If they were
-  // inside it, a loop creating short-lived API objects would never trigger a major GC. Every
-  // wrapper also takes two entries in V8's CppHeap pointer table, and only a major GC frees
-  // them, so the table would fill and the process would abort with "ExternalEntityTable::
-  // AllocateEntry: allocation failed".
+  // The cppgc allocation above (allocateShim()) must stay outside this scope. cppgc reports
+  // allocations to V8 only when GC is allowed, and nothing reports them when the scope closes. If
+  // it were inside, a loop creating short-lived API objects would never trigger a major GC. Every
+  // wrapper also takes an entry in V8's CppHeap pointer table, and only a major GC frees it, so
+  // the table would fill and the process would abort with "ExternalEntityTable::AllocateEntry:
+  // allocation failed".
   cppgc::subtle::NoGarbageCollectionScope noGcScope(isolate->GetCppHeap()->GetHeapHandle());
 
   // The C++ Wrappable object must hold a TracedReference to its own JavaScript wrapper, while
@@ -901,7 +929,7 @@ kj::Maybe<Wrappable&> Wrappable::tryUnwrapOpaque(
 }
 
 void reportWrapperTypeMismatch(const std::type_info& expected, const std::type_info& actual) {
-  // Only reachable if the wrapper's internal field has been made to point at an object of the
+  // Only reachable if the wrapper's CppHeap handle has been made to point at an object of the
   // wrong type, which means memory outside this process's control has already been corrupted.
   // Abort: memory is already corrupted, so it isn't safe to go on.
   KJ_LOG(FATAL, "JS wrapper's C++ object is not of the expected type", typeName(expected),

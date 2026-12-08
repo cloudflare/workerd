@@ -525,8 +525,24 @@ struct HolderThing: public Object {
   }
 };
 
+// What makeAlignedPointerHolder() points at. Aligned, as SetAlignedPointerInInternalField()
+// requires.
+alignas(8) int alignedPointerTarget = 0;
+
 struct SnapshotTransferContext: public Object, public ContextGlobal {
+  // An object whose internal field holds an aligned pointer, as an embedder other than JSG might
+  // store one. The snapshot cannot carry it.
+  JsObject makeAlignedPointerHolder(Lock& js) {
+    auto tmpl = v8::ObjectTemplate::New(js.v8Isolate);
+    tmpl->SetInternalFieldCount(1);
+    auto object = check(tmpl->NewInstance(js.v8Context()));
+    object->SetAlignedPointerInInternalField(
+        0, &alignedPointerTarget, v8::kEmbedderDataTypeTagDefault);
+    return JsObject(object);
+  }
+
   JSG_RESOURCE_TYPE(SnapshotTransferContext) {
+    JSG_METHOD(makeAlignedPointerHolder);
     JSG_NESTED_TYPE(StatelessThing);
     JSG_NESTED_TYPE(StatefulThing);
     JSG_NESTED_TYPE(StatefulSubThing);
@@ -550,7 +566,7 @@ kj::Own<SnapshotArtifact> bakeSnapshot(kj::StringPtr topLevel) {
   auto zygote = kj::heap<SnapshotTransferIsolate>(v8System, newIsolateGroup(), nullptr,
       kj::heap<IsolateObserver>(), defaultExternalStringAllocator(), v8::Isolate::CreateParams{},
       true, SnapshotConfig(MutableSnapshot{.artifact = kj::atomicRefcounted<SnapshotArtifact>()}));
-  uint32_t badTagFieldsCount = 0;
+  uint32_t unexpectedFieldsCount = 0;
   zygote->runInLockScope([&](SnapshotTransferIsolate::Lock& lock) {
     // Inside the lock, as in Worker::Worker: its entries root cppgc shims, and a cppgc::Persistent
     // must be released by the thread holding the isolate lock.
@@ -563,14 +579,14 @@ kj::Own<SnapshotArtifact> bakeSnapshot(kj::StringPtr topLevel) {
           lock.newContext<SnapshotTransferContext>(NewContextOptions{.enableWeakRef = true});
       auto context = jsContext.getHandle(lock);
       JSG_WITHIN_CONTEXT_SCOPE(lock, context, [&](Lock& js) {
-        isolateBase.setSnapshotDefaultContext(context, &badTagFieldsCount, &metadata);
+        isolateBase.setSnapshotDefaultContext(context, &unexpectedFieldsCount, &metadata);
         eval(js, topLevel);
         isolateBase.settleFinalizationRegistriesForSnapshot(js);
         isolateBase.removeRestoreTimeGlobalsBeforeSnapshot(js, context);
       });
       contextHandle = jsContext.extractContextGlobalForSnapshot();
     });
-    isolateBase.createSnapshotBlob(kj::mv(contextHandle), {}, &badTagFieldsCount, &metadata);
+    isolateBase.createSnapshotBlob(kj::mv(contextHandle), {}, &unexpectedFieldsCount, &metadata);
   });
   return zygote->extractSnapshotArtifact();
 }
@@ -658,6 +674,11 @@ KJ_TEST(
     "a subclass that inherits snapshotClone() fails the zygote instead of transferring as its base") {
   KJ_EXPECT_THROW_MESSAGE("snapshotClone() returned an instance of another type",
       bakeSnapshot("globalThis.sub = new StatefulSubThing(4)"_kj));
+}
+
+KJ_TEST("an internal field holding an aligned pointer fails the zygote") {
+  KJ_EXPECT_THROW_MESSAGE(
+      "hold aligned pointers", bakeSnapshot("globalThis.holder = makeAlignedPointerHolder();"_kj));
 }
 
 KJ_TEST("a type with no snapshot transfer does not matter once unreachable") {

@@ -590,13 +590,13 @@ IsolateBase::IsolateBase(V8System& system,
 }
 
 void IsolateBase::setSnapshotDefaultContext(v8::Local<v8::Context> defaultContext,
-    uint32_t* badTagFieldsCount,
+    uint32_t* unexpectedFieldsCount,
     WrappablesSerializeMetadata* wrappablesMetadata) {
   KJ_REQUIRE(isPreparingSnapshot());
-  *badTagFieldsCount = 0;
+  *unexpectedFieldsCount = 0;
   KJ_ASSERT_NONNULL(snapshotCreator)
       ->SetDefaultContext(defaultContext,
-          v8::SerializeInternalFieldsCallback(&serializeInternalFields, badTagFieldsCount),
+          v8::SerializeInternalFieldsCallback(&serializeInternalFields, unexpectedFieldsCount),
           v8::SerializeContextDataCallback(),
           v8::SerializeAPIWrapperCallback(&serializeApiWrapperCallback, wrappablesMetadata));
 }
@@ -682,7 +682,7 @@ void IsolateBase::settleFinalizationRegistriesForSnapshot(Lock& js) {
 
 void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandle,
     kj::Vector<v8::Global<v8::FunctionTemplate>> extraTemplateHandles,
-    const uint32_t* badTagFieldsCount,
+    const uint32_t* unexpectedFieldsCount,
     WrappablesSerializeMetadata* wrappablesMetadata,
     kj::Vector<SnapshotArtifact::ListenerRecord> listenerRecords) {
   KJ_REQUIRE(isPreparingSnapshot());
@@ -795,10 +795,10 @@ void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandl
   artifact.blob =
       getSnapshotCreator()->CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
 
-  KJ_REQUIRE(*badTagFieldsCount == 0,
-      "PREPARE_SNAPSHOT: aligned-pointer internal fields reachable from the context are not "
-      "workerd wrapper markers",
-      *badTagFieldsCount);
+  KJ_REQUIRE(*unexpectedFieldsCount == 0,
+      "PREPARE_SNAPSHOT: internal fields reachable from the context hold aligned pointers, which "
+      "the snapshot does not carry",
+      *unexpectedFieldsCount);
 
   wrappablesMetadata->checkCallbackFindings();
   wrappablesMetadata->dropUnreachableWrappables(artifact);

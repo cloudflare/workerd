@@ -436,8 +436,8 @@ void Serializer::writeApiObject(Lock& js, v8::Local<v8::Object> object) {
     return;
   }
 
-  if (object->InternalFieldCount() != Wrappable::INTERNAL_FIELD_COUNT ||
-      !Wrappable::isWorkerdApiObject(object)) {
+  Wrappable* wrappable = Wrappable::tryUnwrapWorkerdApiObject(js.v8Isolate, object);
+  if (wrappable == nullptr) {
     KJ_IF_SOME(eh, externalHandler) {
       if (object->IsProxy()) {
         eh.serializeProxy(js, *this, object.As<v8::Proxy>());
@@ -449,7 +449,7 @@ void Serializer::writeApiObject(Lock& js, v8::Local<v8::Object> object) {
     }
 
     // v8::ValueSerializer by default will send us anything that has internal fields, but this
-    // object doesn't appear to match the internal fields expected on a JSG object.
+    // object doesn't wrap a C++ JSG object.
     //
     // We also get here if treatClassInstancesAsPlainObjects is false, and the object is an
     // application-defined class. We don't currently support serializing class instances. An
@@ -458,18 +458,8 @@ void Serializer::writeApiObject(Lock& js, v8::Local<v8::Object> object) {
     throwDataCloneErrorForObject(js, object);
   }
 
-  // The InternalFieldCount + isWorkerdApiObject() checks above established that this is one of
-  // our wrapped objects; the serializer is then selected by the object's dynamic type, so we
-  // only need the pointer here.
-  Wrappable* wrappable = Wrappable::unwrapFromShimAnyType(js.v8Isolate, object);
-  if (wrappable == nullptr) {
-    // The object carries our marker (isWorkerdApiObject() passed) yet its CppHeap handle resolves
-    // to no live wrappable. That should be unreachable.
-    KJ_LOG(FATAL, "wrapper type mismatch: marked object's CppHeap handle resolves to no wrappable");
-    abort();
-  }
-
-  // Only subclasses of `Object` register serializers, so anything else is not serializable.
+  // The serializer is selected by the object's dynamic type. Only subclasses of `Object` register
+  // serializers, so anything else is not serializable.
   Object* obj = wrappable->jsgTryGetObject();
   if (obj == nullptr) {
     throwDataCloneErrorForObject(js, object);

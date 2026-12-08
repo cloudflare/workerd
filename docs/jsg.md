@@ -2461,16 +2461,14 @@ connection between a C++ object and its JavaScript "wrapper" object.
 
 #### Internal Fields
 
-JavaScript wrapper objects have one internal marker field:
+JavaScript wrapper objects have one internal field (`Wrappable::INTERNAL_FIELD_COUNT`), which is
+never written. It is there because V8's `ValueSerializer` and JSG's serializers treat objects with
+internal fields as API objects. Storing a pointer in an internal field would cost a CppHeap
+allocation per wrapper.
 
-```cpp
-enum InternalFields : int {
-  WRAPPABLE_TAG_FIELD_INDEX = 0,  // Contains WORKERD_WRAPPABLE_TAG
-  INTERNAL_FIELD_COUNT = 1,
-};
-```
-
-Check if an object is a workerd API object: `jsg::Wrappable::isWorkerdApiObject(object)`
+Get the C++ object behind a workerd API object, or nullptr for any other object:
+`jsg::Wrappable::tryUnwrapWorkerdApiObject(isolate, object)`, which looks for a JSG tag on the
+object's CppHeap pointer.
 
 The native `Wrappable` is owned by a cppgc shim reached through V8's tagged CppHeap pointer table.
 Unwrapping validates the resource tag range, exact JavaScript wrapper identity, and native RTTI
