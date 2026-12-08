@@ -72,6 +72,9 @@ wd_rust_binary(
     name = "workerd",
     srcs = ["workerd.rs"],
     exec_properties = link_exec_properties(),
+    # Links with the toolchain's options for shipped binaries, where it defines them. Bazel ignores
+    # a feature the toolchain doesn't know.
+    features = ["shipped_binary"],
     malloc = ":malloc",
     # Tells main() it has tcmalloc, whose per-CPU caches it re-executes to enable.
     rustc_env = select({
