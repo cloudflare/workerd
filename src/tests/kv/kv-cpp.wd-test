@@ -8,6 +8,9 @@ using Kv = import "kv-modules.capnp";
 #
 # No compatibilityDate: the wd_test variants supply the date axis, and the
 # flags that matter to KV are pinned (see kv-modules.capnp).
+#
+# kv-spans-tail comes last, so that its test starts after every kv-spans
+# test has run; it then waits for their tail events.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -25,5 +28,7 @@ const unitTests :Workerd.Config = (
     ),
     (name = "kv-mock", worker = Kv.mockWorker),
     (name = "kv-no-experimental", worker = Kv.noExperimentalWorker),
+    (name = "kv-spans", worker = Kv.spansWorker),
+    (name = "kv-spans-tail", worker = Kv.spansTailWorker),
   ],
 );

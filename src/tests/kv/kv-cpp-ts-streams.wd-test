@@ -4,6 +4,9 @@ using Kv = import "kv-modules.capnp";
 # Runs the KV suite against the C++ KvNamespace (src/workerd/api/kv.c++) on
 # the TypeScript streams implementation (the TS_WEB_STREAMS autogate), with
 # byte-for-byte the same modules and services as kv-cpp.wd-test.
+#
+# kv-spans-tail comes last, so that its test starts after every kv-spans
+# test has run; it then waits for their tail events.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -21,6 +24,8 @@ const unitTests :Workerd.Config = (
     ),
     (name = "kv-mock", worker = Kv.mockWorker),
     (name = "kv-no-experimental", worker = Kv.noExperimentalWorker),
+    (name = "kv-spans", worker = Kv.spansWorker),
+    (name = "kv-spans-tail", worker = Kv.spansTailWorker),
   ],
   autogates = ["workerd-autogate-ts-web-streams"],
 );

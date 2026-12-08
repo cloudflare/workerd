@@ -5,6 +5,9 @@ using Kv = import "kv-modules.capnp";
 # date-gated flags KV behaviour depends on turned off by their disable flags
 # (Kv.legacyFlags), as for a Worker with a compatibility date before them.
 # Tests branch on the LEGACY_FLAGS binding where the behaviour differs.
+#
+# kv-spans-tail comes last, so that its test starts after every kv-spans
+# test has run; it then waits for their tail events.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -23,5 +26,7 @@ const unitTests :Workerd.Config = (
     ),
     (name = "kv-mock", worker = Kv.mockWorker),
     (name = "kv-no-experimental", worker = Kv.noExperimentalLegacyWorker),
+    (name = "kv-spans", worker = Kv.spansWorker),
+    (name = "kv-spans-tail", worker = Kv.spansTailWorker),
   ],
 );

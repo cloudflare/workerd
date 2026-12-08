@@ -81,3 +81,27 @@ const noExperimentalLegacyWorker :Workerd.Worker = (
     (name = "LEGACY_FLAGS", json = "true"),
   ],
 );
+
+# Makes the KV calls whose spans spansTailWorker checks.
+const spansWorker :Workerd.Worker = (
+  modules = [
+    (name = "spans", esModule = embed "spans.js"),
+    (name = "harness", esModule = embed "harness.js"),
+    (name = "which-impl", esModule = embed "which-impl.js"),
+  ],
+  compatibilityFlags = .flags,
+  bindings = [
+    (name = "KV", kvNamespace = "kv-mock"),
+    (name = "MOCK", service = "kv-mock"),
+  ],
+  streamingTails = ["kv-spans-tail"],
+);
+
+const spansTailWorker :Workerd.Worker = (
+  modules = [
+    (name = "spans-tail", esModule = embed "spans-tail.js"),
+    (name = "harness", esModule = embed "harness.js"),
+    (name = "which-impl", esModule = embed "which-impl.js"),
+  ],
+  compatibilityFlags = ["nodejs_compat"],
+);
