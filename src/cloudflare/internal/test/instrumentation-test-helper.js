@@ -49,6 +49,7 @@ export function createTailStreamHandler(state) {
       onset: onset.event,
       attributes: [],
       attributeEvents: [],
+      spans: new Map(),
     };
     state.invocations.set(onset.invocationId, invocation);
 
@@ -56,10 +57,13 @@ export function createTailStreamHandler(state) {
     return (event) => {
       let spanKey = `${event.invocationId}#${event.event.spanId || event.spanContext.spanId}`;
       switch (event.event.type) {
-        case 'spanOpen':
+        case 'spanOpen': {
           // The span ids will change between tests, but Map preserves insertion order
-          state.spans.set(spanKey, { name: event.event.name });
+          const span = { name: event.event.name };
+          state.spans.set(spanKey, span);
+          invocation.spans.set(spanKey, span);
           break;
+        }
         case 'attributes': {
           for (const { name, value } of event.event.info) {
             invocation.attributeEvents.push({
@@ -222,9 +226,14 @@ export async function runInstrumentationTest(
   // Wait for all the tailStream executions to finish
   await Promise.allSettled(state.invocationPromises);
 
-  // Recorded streaming tail worker events, in insertion order,
-  // mapping and filtering spans not associated with the test
-  let received = Array.from(state.spans.values()).map(mapFn).filter(filterFn);
+  // Recorded streaming tail worker events, grouped by invocation onset order
+  // and spanOpen order within each invocation so independent tail streams from
+  // consecutive tests cannot interleave, mapping and filtering spans not
+  // associated with the test.
+  let received = Array.from(state.invocations.values())
+    .flatMap((invocation) => Array.from(invocation.spans.values()))
+    .map(mapFn)
+    .filter(filterFn);
 
   // Log received spans for debugging/updating tests
   if (logReceived) {

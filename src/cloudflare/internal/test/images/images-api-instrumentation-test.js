@@ -319,12 +319,12 @@ const expectedSpans = [
   {
     name: 'images_output',
     'cloudflare.binding.type': 'Images',
-    'cloudflare.images.canvas.type': 'image',
     closed: true,
   },
   {
     name: 'images_output',
     'cloudflare.binding.type': 'Images',
+    'cloudflare.images.canvas.type': 'image',
     closed: true,
   },
 ];
