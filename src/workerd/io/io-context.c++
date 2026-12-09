@@ -251,6 +251,7 @@ IoContext::IoContext(ThreadContext& thread,
       timeoutManager(kj::heap<TimeoutManagerImpl>()),
       waitUntilTasks(*this),
       tasks(*this),
+      webSocketPumpTasks(*this),
       deleteQueueSignalTask(startDeleteQueueSignalTask(this)) {
   // Arrange to complain if execution resource limits (CPU/memory) are exceeded.
   auto makeLimitsPromise = [this]() {
@@ -520,6 +521,7 @@ kj::Maybe<kj::Exception> IoContext::cancelPendingWork(
   runStep([&]() { timeoutManager->cancelAll(); });
   if (clearTasks) {
     runStep([&]() { tasks.clear(); });
+    runStep([&]() { webSocketPumpTasks.clear(); });
   }
   runStep([&]() { waitUntilTasks.clear(); });
   return firstException;
@@ -837,6 +839,10 @@ void IoContext::addTask(kj::Promise<void> promise) {
   }
 
   tasks.add(kj::mv(promise));
+}
+
+void IoContext::addWebSocketPumpTask(kj::Promise<void> promise) {
+  webSocketPumpTasks.add(kj::mv(promise));
 }
 
 void IoContext::addWaitUntil(kj::Promise<void> promise) {

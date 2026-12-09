@@ -7,6 +7,7 @@
 #include "readable.h"
 #include "writable.h"
 
+#include <workerd/api/util.h>
 #include <workerd/io/features.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/setup.h>
@@ -3653,25 +3654,6 @@ class AllReader final: public jsg::Wrappable {
     KJ_ASSERT(out.size() == 0);
   }
 };
-
-// Hands `promise` off to a holder that outlives the caller, reporting its outcome
-// through `fulfiller`. Fulfilling or rejecting a fulfiller whose promise is already
-// gone is a no-op, so the caller is free to stop listening at any point.
-template <typename T>
-kj::Promise<void> forwardToFulfiller(
-    kj::Promise<T> promise, kj::Own<kj::PromiseFulfiller<T>> fulfiller) {
-  KJ_TRY {
-    if constexpr (jsg::isVoid<T>()) {
-      co_await promise;
-      fulfiller->fulfill();
-    } else {
-      fulfiller->fulfill(co_await promise);
-    }
-  }
-  KJ_CATCH(exception) {
-    fulfiller->reject(kj::mv(exception));
-  }
-}
 
 // Owns the pump's DrainingReader, which must be destroyed under the isolate lock (see
 // DrainingReader). pumpToImpl's frame can be torn down without the lock, on the request's thread,

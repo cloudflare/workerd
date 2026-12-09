@@ -230,16 +230,15 @@ class TestStream {
     }
   }
 
-  void upgradeToWebSocket() {
-    send(R"(
-      GET / HTTP/1.1
-      Host: foo
-      Upgrade: websocket
-      Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==
-      Sec-WebSocket-Version: 13
-
-    )"_blockquote,
-        {});
+  void upgradeToWebSocket(kj::StringPtr path = "/"_kj, kj::SourceLocation loc = {}) {
+    send(kj::str("GET ", path,
+             " HTTP/1.1\n"
+             "Host: foo\n"
+             "Upgrade: websocket\n"
+             "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\n"
+             "Sec-WebSocket-Version: 13\n"
+             "\n"),
+        loc);
 
     recv(R"(
       HTTP/1.1 101 Switching Protocols
@@ -248,7 +247,7 @@ class TestStream {
       Sec-WebSocket-Accept: ICX+Yqv66kxgM0FcWaLWlFLwTAI=
 
     )"_blockquote,
-        {});
+        loc);
   }
 
   kj::AsyncIoStream& getStream() {
@@ -4905,6 +4904,193 @@ KJ_TEST("Server: a stub that onHibernate restores reaches the actor's next insta
   // Waits for the retirement, then starts the next instance.
   test.connect("test-addr").httpGet200("/", "OK");
   test.connect("test-addr").httpGet200("/call", "2:report");
+}
+
+KJ_TEST("Server: onHibernate flushes ws.send() and ws.close() after storage writes") {
+  TestServer test(R"((
+    services = [
+      (name = "main", worker = (
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["experimental"],
+        modules = [(name = "main.js", esModule =
+          `import { DurableObject } from "cloudflare:workers";
+          `import { onHibernate } from "cloudflare:durable-objects";
+          `let nextInstance = 0;
+          `export class Actor extends DurableObject {
+          `  instance = ++nextInstance;
+          `  async fetch(request) {
+          `    const path = new URL(request.url).pathname;
+          `    if (path === "/ws-send" || path === "/ws-close") {
+          `      const [client, server] = Object.values(new WebSocketPair());
+          `      this.ctx.acceptWebSocket(server, [path.slice(1)]);
+          `      return new Response(null, { status: 101, webSocket: client });
+          `    }
+          `    const checkpoint = await this.ctx.storage.get("checkpoint") ?? "none";
+          `    return new Response(`${this.instance}:${checkpoint}`);
+          `  }
+          `  webSocketMessage(ws, message) {
+          `    ws.send(`echo:${this.instance}:${message}`);
+          `  }
+          `  [onHibernate]() {
+          `    this.ctx.storage.put("checkpoint", `saved-${this.instance}`);
+          `    for (const ws of this.ctx.getWebSockets("ws-send")) {
+          `      ws.send(`hibernating-${this.instance}`);
+          `    }
+          `    for (const ws of this.ctx.getWebSockets("ws-close")) {
+          `      ws.send(`goodbye-${this.instance}`);
+          `      ws.close(1000, "hibernating");
+          `    }
+          `  }
+          `}
+          `export default {
+          `  fetch(request, env) {
+          `    return env.NS.getByName("test").fetch(request);
+          `  }
+          `};
+        )],
+        bindings = [(name = "NS", durableObjectNamespace = "Actor")],
+        durableObjectNamespaces = [(className = "Actor", uniqueKey = "on-hibernate-ws")],
+        durableObjectStorage = (localDisk = "my-disk"),
+      )),
+      (name = "my-disk", disk = (path = "../../do-storage", writable = true)),
+    ],
+    sockets = [(name = "http", address = "test-addr", service = "main")],
+  ))"_kj);
+  test.root->openSubdir(kj::Path({"do-storage"_kj}), kj::WriteMode::CREATE);
+  test.server.allowExperimental();
+  test.start();
+
+  auto sendWs = test.connect("test-addr");
+  sendWs.upgradeToWebSocket("/ws-send");
+
+  auto closeWs = test.connect("test-addr");
+  closeWs.upgradeToWebSocket("/ws-close");
+
+  test.wait(10);
+
+  sendWs.recvWebSocket("hibernating-1");
+  closeWs.recvWebSocket("goodbye-1");
+  closeWs.recvWebSocketClose(1000);
+
+  // The non-closed WebSocket stayed hibernated and wakes a fresh instance when it sends a message.
+  sendWs.send(kj::str("\x81\x04", "ping"_kj));
+  sendWs.recvWebSocket("echo:2:ping");
+
+  // Storage write from onHibernate was flushed and is visible to instance 2.
+  test.connect("test-addr").httpGet200("/state", "2:saved-1");
+}
+
+KJ_TEST("Server: onHibernate gives up on a stalled WebSocket drain after its timeout") {
+  TestServer test(R"((
+    services = [
+      (name = "main", worker = (
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["experimental"],
+        modules = [(name = "main.js", esModule =
+          `import { DurableObject } from "cloudflare:workers";
+          `import { onHibernate } from "cloudflare:durable-objects";
+          `let nextInstance = 0;
+          `export class Actor extends DurableObject {
+          `  instance = ++nextInstance;
+          `  fetch() { return new Response(`${this.instance}`); }
+          `  [onHibernate]() {
+          `    // Sending to a WebSocketPair whose peer never accepts stalls pump() indefinitely.
+          `    const [client, server] = Object.values(new WebSocketPair());
+          `    this.stalledPeer = client;
+          `    server.accept();
+          `    server.send("stalled");
+          `  }
+          `}
+          `export default {
+          `  fetch(request, env) {
+          `    return env.NS.getByName("test").fetch(request);
+          `  }
+          `};
+        )],
+        bindings = [(name = "NS", durableObjectNamespace = "Actor")],
+        durableObjectNamespaces = [(className = "Actor", uniqueKey = "on-hibernate-ws-stall")],
+        durableObjectStorage = (localDisk = "my-disk"),
+      )),
+      (name = "my-disk", disk = (path = "../../do-storage", writable = true)),
+    ],
+    sockets = [(name = "http", address = "test-addr", service = "main")],
+  ))"_kj);
+  test.root->openSubdir(kj::Path({"do-storage"_kj}), kj::WriteMode::CREATE);
+  test.server.allowExperimental();
+  test.start();
+
+  test.connect("test-addr").httpGet200("/", "1");
+
+  // Idle timeout runs onHibernate, then flushAfterOnHibernate() waits up to 2s on the stalled pump.
+  test.wait(10);
+  KJ_EXPECT_LOG(WARNING, "onHibernate WebSocket drain exceeded its allowed time");
+  test.wait(2);
+
+  // The timeout is best-effort: hibernation finishes and the next request reaches a fresh instance.
+  test.connect("test-addr").httpGet200("/", "2");
+}
+
+KJ_TEST("Server: aborted onHibernate drops queued ws.send()") {
+  TestServer test(R"((
+    services = [
+      (name = "main", worker = (
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["experimental", "unsafe_module"],
+        modules = [(name = "main.js", esModule =
+          `import { DurableObject } from "cloudflare:workers";
+          `import { onHibernate } from "cloudflare:durable-objects";
+          `import unsafe from "workerd:unsafe";
+          `export class Actor extends DurableObject {
+          `  async fetch(request) {
+          `    const path = new URL(request.url).pathname;
+          `    if (path === "/ws") {
+          `      const [client, server] = Object.values(new WebSocketPair());
+          `      this.ctx.acceptWebSocket(server);
+          `      return new Response(null, { status: 101, webSocket: client });
+          `    }
+          `    return new Response(await this.ctx.storage.get("checkpoint") ?? "none");
+          `  }
+          `  [onHibernate]() {
+          `    this.ctx.storage.put("checkpoint", "should-not-flush");
+          `    for (const ws of this.ctx.getWebSockets()) {
+          `      ws.send("should-not-deliver");
+          `    }
+          `    this.ctx.abort("boom");
+          `  }
+          `}
+          `export default {
+          `  async fetch(request, env) {
+          `    const path = new URL(request.url).pathname;
+          `    if (path === "/evict") {
+          `      try {
+          `        await unsafe.evict(env.NS.getByName("test"));
+          `        return new Response("evicted");
+          `      } catch {
+          `        return new Response("aborted");
+          `      }
+          `    }
+          `    return env.NS.getByName("test").fetch(request);
+          `  }
+          `};
+        )],
+        bindings = [(name = "NS", durableObjectNamespace = "Actor")],
+        durableObjectNamespaces = [(className = "Actor", uniqueKey = "on-hibernate-ws-abort")],
+        durableObjectStorage = (localDisk = "my-disk"),
+      )),
+      (name = "my-disk", disk = (path = "../../do-storage", writable = true)),
+    ],
+    sockets = [(name = "http", address = "test-addr", service = "main")],
+  ))"_kj);
+  test.root->openSubdir(kj::Path({"do-storage"_kj}), kj::WriteMode::CREATE);
+  test.server.allowExperimental();
+  test.start();
+
+  auto wsConn = test.connect("test-addr");
+  wsConn.upgradeToWebSocket("/ws");
+
+  test.connect("test-addr").httpGet200("/evict", "aborted");
+  KJ_EXPECT(wsConn.isEof());
+  test.connect("test-addr").httpGet200("/state", "none");
 }
 
 KJ_TEST("Server: Durable Objects (ephemeral) eviction") {

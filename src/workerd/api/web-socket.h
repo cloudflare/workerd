@@ -776,8 +776,6 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   };
 
   struct Native {
-    NativeState state;
-
     // Is there currently a task running to pump outgoing messages?
     bool isPumping = false;
 
@@ -808,6 +806,14 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     //   type alone cannot, since JSG converts a retryable Error to DISCONNECTED.) The request would
     //   then fail with the listener's own exception rather than the pipe's DISCONNECTED.
     kj::Pin<bool> dispatchFailed;
+
+    // Lives inside `IoOwn<Native>` so `pump()` has no references into the V8-heap adapter when it
+    // continues draining after `cancelPendingWorkForHibernation()`.
+    kj::Maybe<kj::Own<WebSocketObserver>> observer;
+
+    // Declared last so `Accepted::canceler` cancels any active `pump()` / `receive()` before the
+    // fields above are destroyed.
+    NativeState state;
   };
 
   struct GatedMessage {
@@ -871,15 +877,13 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   // Drains queued outgoing messages (and any auto-responses) onto the wire. Runs without
   // an isolate lock on the IoContext's thread. Started via `Accepted::wrapIo()`, which supplies
   // `ws` and cancels the pump when the active state is torn down. The function is `static`
-  // (taking `outgoingMessages`/`autoResponse`/`observer`/`native` by reference) to make
+  // (taking `outgoingMessages`/`autoResponse`/`native` by reference, all `IoOwn`-backed) to make
   // it explicit that the pump must not touch JSG-owned state without the isolate lock.
   static kj::Promise<void> pump(IoContext& context,
       OutgoingMessagesMap& outgoingMessages,
       kj::Rc<kj::WebSocket> ws,
       Native& native,
-      AutoResponse& autoResponse,
-      kj::Maybe<kj::Own<WebSocketObserver>>& observer,
-      kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> pumpCompletion);
+      AutoResponse& autoResponse);
 
   kj::Promise<kj::Maybe<kj::Exception>> readLoop(
       kj::Maybe<kj::Rc<InputGate::CriticalSection>> cs, size_t maxMessageSize);
@@ -931,21 +935,6 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   // fires.
   AllowHalfOpen allowHalfOpen = AllowHalfOpen::YES;
 
-  // The underlying native WebSocket (or a promise that will emplace one). State
-  // transition diagram:
-  //   - Starts as AwaitingConnection if the `WebSocket(url)` ctor is used.
-  //   - Starts as AwaitingAcceptanceOrCoupling if the `WebSocket(native)` ctor is used.
-  //   - Transitions from AwaitingConnection to AwaitingAcceptanceOrCoupling when the
-  //     native connection is established and to Accepted once the read loop starts.
-  //   - Transitions from AwaitingConnection to Released when connection establishment
-  //     fails.
-  //   - Transitions from AwaitingAcceptanceOrCoupling to Accepted when it is accepted.
-  //   - Transitions from AwaitingAcceptanceOrCoupling to Released when it is coupled to
-  //     another web socket.
-  //   - Transitions from Accepted to Released when outgoing pump is done and either both
-  //     directions have seen "close" messages or an error has occurred.
-  IoOwn<Native> farNative;
-
   // If any error has occurred.
   kj::Maybe<jsg::JsRef<jsg::JsValue>> error;
 
@@ -962,7 +951,21 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   // must use `tryGetWithoutCurrentContext()`.
   IoOwn<AutoResponse> autoResponseStatus;
 
-  kj::Maybe<kj::Own<WebSocketObserver>> observer;
+  // The underlying native WebSocket (or a promise that will emplace one). Declared after
+  // `outgoingMessages` and `autoResponseStatus` so destroying `farNative` cancels `pump()` via
+  // `Accepted::canceler` before those `IoOwn`s are released. State transition diagram:
+  //   - Starts as AwaitingConnection if the `WebSocket(url)` ctor is used.
+  //   - Starts as AwaitingAcceptanceOrCoupling if the `WebSocket(native)` ctor is used.
+  //   - Transitions from AwaitingConnection to AwaitingAcceptanceOrCoupling when the
+  //     native connection is established and to Accepted once the read loop starts.
+  //   - Transitions from AwaitingConnection to Released when connection establishment
+  //     fails.
+  //   - Transitions from AwaitingAcceptanceOrCoupling to Accepted when it is accepted.
+  //   - Transitions from AwaitingAcceptanceOrCoupling to Released when it is coupled to
+  //     another web socket.
+  //   - Transitions from Accepted to Released when outgoing pump is done and either both
+  //     directions have seen "close" messages or an error has occurred.
+  IoOwn<Native> farNative;
 
   // The other end of a WebSocketPair, when applicable. Held as a WeakRef to avoid a
   // strong-ref cycle that would prevent GC of either end.

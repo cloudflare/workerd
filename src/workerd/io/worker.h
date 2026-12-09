@@ -1196,8 +1196,9 @@ class Worker::Actor final: public kj::Refcounted {
   kj::Promise<EventOutcome> runOnHibernate(
       kj::Own<IoContext_IncomingRequest> incomingRequest, HibernationReason reason);
 
-  // Waits for the storage writes that the onHibernate handler made to be flushed. Rejects if the
-  // actor is broken: its IoContext was aborted, its output gate is broken, or the flush failed.
+  // Waits for the storage writes that the onHibernate handler made to be flushed, then best-effort
+  // drains any queued outgoing WebSocket frames (bounded by a short timeout). Rejects if the actor
+  // is broken: its IoContext was aborted, its output gate is broken, or the storage flush failed.
   kj::Promise<void> flushAfterOnHibernate();
 
   // Forces cancellation of all "background work" this actor is executing, i.e. work that is not

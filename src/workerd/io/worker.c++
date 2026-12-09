@@ -5163,6 +5163,10 @@ kj::Own<Worker::Actor> Worker::Actor::addRef() {
 
 namespace {
 
+// Best-effort bound on draining queued WebSocket outgoing pumps after `onHibernate` finishes and
+// storage writes flush, so a stalled peer cannot hold up hibernation or waiting requests.
+constexpr kj::Duration ON_HIBERNATE_WS_DRAIN_TIMEOUT = 2 * kj::SECONDS;
+
 // Calls the actor's onHibernate handler and waits for it to settle, up to the handler's budget.
 kj::Promise<EventOutcome> callOnHibernateHandler(Worker::Lock& lock,
     IoContext& context,
@@ -5268,7 +5272,7 @@ kj::Promise<void> Worker::Actor::flushAfterOnHibernate() {
   // broken. `self` keeps the actor alive without the request tracking that addRef() adds.
   return impl->abortCanceler.wrap(
       kj::coCapture([self = kj::addRef(*this)]() mutable -> kj::Promise<void> {
-    auto requireNotAborted = [&self]() {
+    auto requireNotAborted = [&self]() -> IoContext& {
       IoContext& context = KJ_UNWRAP_OR(self->getIoContext(), {
         kj::throwFatalException(
             KJ_EXCEPTION(DISCONNECTED, "actor was shut down after its onHibernate handler ran"));
@@ -5276,6 +5280,7 @@ kj::Promise<void> Worker::Actor::flushAfterOnHibernate() {
       KJ_IF_SOME(e, context.getAbortReason()) {
         kj::throwFatalException(kj::mv(e));
       }
+      return context;
     };
     // The canceler doesn't cancel this for an abort() that came before it. An in-flight flush
     // outlives the abort, and might never complete.
@@ -5288,7 +5293,18 @@ kj::Promise<void> Worker::Actor::flushAfterOnHibernate() {
     if (self->impl->outputGate.isBroken()) {
       co_await self->impl->outputGate.onBroken();
     }
-    requireNotAborted();
+    IoContext& context = requireNotAborted();
+    if (context.hasPendingWebSocketPumps()) {
+      // Storage flush above released the output gate, so any ws.send() / ws.close() queued by
+      // onHibernate can now write to the wire. Drain them best-effort so a stalled peer cannot
+      // hold up hibernation or waiting requests indefinitely.
+      auto timeout =
+          self->impl->timerChannel.afterLimitTimeout(ON_HIBERNATE_WS_DRAIN_TIMEOUT).then([]() {
+        LOG_NOSENTRY(WARNING, "onHibernate WebSocket drain exceeded its allowed time");
+      });
+      co_await context.drainWebSocketPumps().exclusiveJoin(kj::mv(timeout));
+      requireNotAborted();
+    }
   })());
 }
 

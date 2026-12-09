@@ -756,6 +756,18 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // request is canceled.
   void addTask(kj::Promise<void> promise);
 
+  // Runs a WebSocket outgoing pump task that does not re-enter JavaScript. Unlike `waitUntilTasks`,
+  // these tasks survive `IncomingRequest::cancelPendingWorkForHibernation()` so messages queued by
+  // `onHibernate` can be flushed in `Worker::Actor::flushAfterOnHibernate()`. They are still
+  // canceled on `abort()` or context destruction.
+  void addWebSocketPumpTask(kj::Promise<void> promise);
+  bool hasPendingWebSocketPumps() {
+    return !webSocketPumpTasks.isEmpty();
+  }
+  kj::Promise<void> drainWebSocketPumps() {
+    return webSocketPumpTasks.onEmpty();
+  }
+
   template <typename T, typename Func>
   jsg::PromiseForResult<Func, T, true> awaitIo(jsg::Lock& js, kj::Promise<T> promise, Func&& func);
 
@@ -1541,6 +1553,7 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
 
   uint addTaskCounter = 0;
   kj::TaskSet tasks;
+  kj::TaskSet webSocketPumpTasks;
 
   // This canceler will be canceled when the IoContext is destroyed. Use it to wrap promises that
   // need to be held externally but which should error if the IoContext is canceled. This is used
@@ -1548,10 +1561,10 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   kj::Canceler canceler;
 
   // Cancels the work that could still run JavaScript: reentry callbacks, timers, wait-until tasks
-  // and, if `clearTasks`, `tasks`. A canceled promise's destructor may throw; this keeps canceling
-  // and returns the first exception, so the caller decides whether to rethrow, log or ignore it.
-  // `makeReason` is only called if there are reentry callbacks to cancel, so that the common case
-  // doesn't allocate an exception.
+  // and, if `clearTasks`, `tasks` and `webSocketPumpTasks`. A canceled promise's destructor may
+  // throw; this keeps canceling and returns the first exception, so the caller decides whether to
+  // rethrow, log or ignore it. `makeReason` is only called if there are reentry callbacks to
+  // cancel, so that the common case doesn't allocate an exception.
   kj::Maybe<kj::Exception> cancelPendingWork(
       kj::FunctionParam<kj::Exception()> makeReason, ClearTasks clearTasks);
 

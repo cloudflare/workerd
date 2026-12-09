@@ -903,6 +903,39 @@ KJ_TEST("flushAfterOnHibernate() rejects if the actor was aborted while a flush 
   }, {.flushActorStorage = true, .blockActorStoragePuts = true});
 }
 
+KJ_TEST("flushAfterOnHibernate() drains pending WebSocket pump tasks") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async [onHibernate]() {}
+    }
+  )SCRIPT"_kj;
+  bool pumpCanceled = false;
+  withOnHibernateActor(source, "on-hibernate-ws-drain-test"_kj,
+      [&](TestFixture& fixture, IoContext& context, Worker::Actor& actor) {
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    context.addWebSocketPumpTask(
+        kj::mv(paf.promise).attach(kj::defer([&]() { pumpCanceled = true; })));
+    KJ_EXPECT(context.hasPendingWebSocketPumps());
+
+    auto outcome = runOnHibernate(fixture, actor).wait(fixture.getWaitScope());
+    KJ_EXPECT(outcome == EventOutcome::OK);
+    // cancelPendingWorkForHibernation() must preserve pending WebSocket pumps so
+    // flushAfterOnHibernate() can drain them.
+    KJ_EXPECT(!pumpCanceled);
+    KJ_EXPECT(context.hasPendingWebSocketPumps());
+
+    auto flush = actor.flushAfterOnHibernate();
+    KJ_EXPECT(!flush.poll(fixture.getWaitScope()));
+
+    paf.fulfiller->fulfill();
+    flush.wait(fixture.getWaitScope());
+    KJ_EXPECT(!context.hasPendingWebSocketPumps());
+  });
+}
+
 KJ_TEST("canceling runOnHibernate() cancels pending work but keeps abort watchers armed") {
   // These outlive the fixture, whose actor owns the context that holds the task and watcher.
   bool taskCanceled = false;
@@ -924,13 +957,20 @@ KJ_TEST("canceling runOnHibernate() cancels pending work but keeps abort watcher
 }
 
 KJ_TEST("aborting the actor cancels a pending runOnHibernate()") {
+  bool pumpCanceled = false;
   withPendingOnHibernate("on-hibernate-abort-test"_kj,
-      [](TestFixture& fixture, IoContext& context, Worker::Actor& actor,
+      [&](TestFixture& fixture, IoContext& context, Worker::Actor& actor,
           kj::Promise<EventOutcome>& promise) {
+    context.addWebSocketPumpTask(
+        kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([&]() { pumpCanceled = true; })));
+    KJ_EXPECT(context.hasPendingWebSocketPumps());
+
     actor.abort(KJ_EXCEPTION(FAILED, "test abort"));
     // abort() destroys the handler's IncomingRequest synchronously, so it can tear down the
     // IoContext.
     KJ_EXPECT(!context.hasCurrentIncomingRequest());
+    KJ_EXPECT(pumpCanceled);
+    KJ_EXPECT(!context.hasPendingWebSocketPumps());
     KJ_EXPECT_THROW_MESSAGE("test abort", promise.wait(fixture.getWaitScope()));
     // Without its IoContext, the actor can't run the handler again.
     KJ_EXPECT(!actor.hasOnHibernateHandler());
