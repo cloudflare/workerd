@@ -97,40 +97,47 @@ def matches_any_glob(globs: tuple[str, ...], file: Path) -> bool:
     return any(file.match(glob) for glob in globs)
 
 
-def _ensure_bazel_tool(
-    tool_name: str, build_target: str | None = None, verify_version: bool = False
-) -> Path:
-    """Ensure a bazel-built formatter tool exists and return its path."""
-    tool_suffix = Path("build") / "deps" / "formatters" / tool_name
-    internal_tool_path = (
-        BAZEL_BIN / "external" / "+local_repository+workerd" / tool_suffix
-    )
-    workerd_tool_path = BAZEL_BIN / tool_suffix
+def _formatter_path(name: str) -> Path:
+    """Locate a formatter in either the edgeworker or standalone workerd build."""
+    if name == "prettier":
+        return BAZEL_BIN / "node_modules/prettier/bin/prettier.cjs"
 
-    if not verify_version:
-        if internal_tool_path.exists():
-            return internal_tool_path
-        if workerd_tool_path.exists():
-            return workerd_tool_path
-
-    # Build the tool. When verify_version is set this ensures we pick up tool
-    # version changes instead of silently reusing a stale cached binary.
-    if build_target is None:
-        build_target = f"@workerd//build/deps/formatters:{tool_name}@rule"
-    download_result = subprocess.run(["bazel", "build", build_target])
-    if download_result.returncode != 0:
-        raise RuntimeError(f"Failed to download {tool_name}")
-
+    tool_suffix = Path("build/deps/formatters") / name
+    internal_tool_path = BAZEL_BIN / "external/+local_repository+workerd" / tool_suffix
     if internal_tool_path.exists():
         return internal_tool_path
-    return workerd_tool_path
+    return BAZEL_BIN / tool_suffix
 
 
-def run_bazel_tool(
-    tool_name: str, args: list[str], build_target: str | None = None
-) -> subprocess.CompletedProcess:
-    tool_path = _ensure_bazel_tool(tool_name, build_target)
-    return subprocess.run([tool_path, *args], cwd=ROOT)
+def _prepare_formatters(names: set[str], verify_version: bool) -> None:
+    """Materialize required tools together, before starting formatter subprocesses."""
+    if not names or (
+        not verify_version and all(_formatter_path(name).is_file() for name in names)
+    ):
+        return
+
+    # Build all needed tools: Bazel may repoint bazel-bin to a different configuration.
+    targets = [
+        "//:node_modules/prettier"
+        if name == "prettier"
+        else f"@workerd//build/deps/formatters:{name}@rule"
+        for name in sorted(names)
+    ]
+    # The formatters run locally even when bazelflare leaves build outputs remote by default.
+    subprocess.run(
+        ["bazel", "build", "--remote_download_toplevel", *targets],
+        cwd=ROOT,
+        check=True,
+    )
+    for name in sorted(names):
+        path = _formatter_path(name)
+        if not path.is_file():
+            raise FileNotFoundError(f"Formatter {name} is missing: {path}")
+
+
+def run_bazel_tool(tool_name: str, args: list[str]) -> subprocess.CompletedProcess:
+    """Run a prepared native formatter with paths relative to the workspace."""
+    return subprocess.run([_formatter_path(tool_name), *args], cwd=ROOT)
 
 
 def _run_parallel(
@@ -149,7 +156,7 @@ def _run_parallel(
 
 def clang_format(files: list[Path], check: bool = False) -> bool:
     cmd = ["--dry-run", "--Werror"] if check else ["-i"]
-    tool = _ensure_bazel_tool("clang-format")
+    tool = _formatter_path("clang-format")
     return _run_parallel(
         lambda args: subprocess.run([tool, *args], cwd=ROOT), files, cmd
     )
@@ -170,12 +177,8 @@ def node() -> str:
 
 
 def prettier(files: list[Path], check: bool = False) -> bool:
-    PRETTIER = BAZEL_BIN / "node_modules/prettier/bin/prettier.cjs"
-
-    if not PRETTIER.exists():
-        subprocess.run(["bazel", "build", "//:node_modules/prettier"])
     mode = "--check" if check else "--write"
-    cmd = [node(), PRETTIER, "--log-level=warn", mode]
+    cmd = [node(), _formatter_path("prettier"), "--log-level=warn", mode]
     return _run_parallel(
         lambda args: subprocess.run(args, cwd=ROOT), files, cmd, max_workers=8
     )
@@ -301,38 +304,21 @@ def main() -> None:
     with (Path(__file__).parent / "format.json").open() as fp:
         configs = json.load(fp, object_hook=lambda o: FormatConfig(**o))
 
-    # Ensure all required tools are downloaded before running formatters in
-    # parallel.  Otherwise a slow `bazel build` for a missing tool races with
-    # the other formatters and its output gets interleaved.
-    needed_formatters = set()
-    for config in configs:
-        matched = filter_files_by_globs(
+    needed_formatters = {
+        config.formatter
+        for config in configs
+        if filter_files_by_globs(
             files, Path(config.directory), config.globs, config.excludes
         )
-        if matched:
-            needed_formatters.add(config.formatter)
-    # When formatting the full repo (no git subcommand), always rebuild tools
-    # via bazel to pick up version changes.  For the git/--staged path (used by
-    # the pre-commit hook) skip the rebuild to avoid bazel startup latency on
-    # every commit.
-    verify_version = options.subcommand != "git"
-    if verify_version:
-        # Batch all targets into a single bazel build to avoid repeated JVM
-        # startup overhead.
-        targets = []
-        for name in needed_formatters:
-            if name in ("clang-format", "buildifier", "ruff", "rustfmt"):
-                targets.append(f"@workerd//build/deps/formatters:{name}@rule")
-            elif name == "prettier":
-                targets.append("//:node_modules/prettier")
-        if targets:
-            result = subprocess.run(["bazel", "build", *targets])
-            if result.returncode != 0:
-                raise RuntimeError("Failed to download formatter tools")
-    else:
-        for name in needed_formatters:
-            if name in ("clang-format", "buildifier", "ruff", "rustfmt"):
-                _ensure_bazel_tool(name)
+    }
+    # Explicit formatting commands pick up tool version changes; hooks reuse tools already on disk.
+    try:
+        _prepare_formatters(
+            needed_formatters, verify_version=options.subcommand != "git"
+        )
+    except (OSError, subprocess.CalledProcessError):
+        logging.exception("Formatter setup failed")
+        exit(2)
 
     all_ok = True
 
