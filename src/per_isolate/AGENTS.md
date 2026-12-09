@@ -64,7 +64,8 @@ at context creation, before any user code. C++ entry point:
   `performance/AGENTS.md`.
 - Under the `TS_ATOB_BTOA` autogate, `main-post.ts` installs the TypeScript
   `atob()` and `btoa()` (`atob-btoa.ts`), which replace the C++ methods of
-  the global scope; see `src/tests/atob-btoa/AGENTS.md`.
+  the global scope; see `src/tests/atob-btoa/AGENTS.md`. Their types are in
+  `types/defines/atob-btoa.d.ts`.
 - EventTarget subclasses reach the (still C++) EventTarget they extend only
   through `events/event-target-internals`; see `events/AGENTS.md`.
 - Files are auto-discovered (`BUILD.bazel` and `tsconfig.json` both glob

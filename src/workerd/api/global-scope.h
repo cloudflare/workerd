@@ -952,7 +952,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     }
 
     // Under the TS_ATOB_BTOA autogate, the per-isolate bootstrap (src/per_isolate/main-post.ts)
-    // installs the TypeScript atob() and btoa() instead.
+    // installs the TypeScript atob() and btoa() instead. Their types come from
+    // types/defines/atob-btoa.d.ts, not from these methods (the JSG_TS_OVERRIDE below omits them),
+    // so they do not depend on whether these methods are registered.
     if (!util::Autogate::isEnabled(util::AutogateKey::TS_ATOB_BTOA)) {
       JSG_METHOD(btoa);
       JSG_METHOD(atob);
@@ -1267,13 +1269,17 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // `instantiate()` override taking a `BufferSource` and `instantiateStreaming()` are omitted.
     // `Module` is also declared `abstract` to disable its `BufferSource` constructor.
 
-    // structuredClone() is declared in types/defines/structured-clone.d.ts.
+    // atob() and btoa() are declared in types/defines/atob-btoa.d.ts, and structuredClone() in
+    // types/defines/structured-clone.d.ts.
     //
     // The per-isolate bootstrap installs `self` (src/per_isolate/main.ts) and, under
     // nodejs_compat_v2, `global` (src/per_isolate/main-post.ts), so the override declares them.
     // The two overrides differ only in `global`.
     if (flags.getNodeJsCompatV2()) {
       JSG_TS_OVERRIDE({
+        btoa: never;
+        atob: never;
+
         setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
         setTimeout<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
 
@@ -1294,6 +1300,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       });
     } else {
       JSG_TS_OVERRIDE({
+        btoa: never;
+        atob: never;
+
         setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
         setTimeout<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
 

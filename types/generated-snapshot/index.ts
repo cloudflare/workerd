@@ -234,8 +234,6 @@ export declare namespace WebAssembly {
 export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   DOMException: typeof DOMException;
   WorkerGlobalScope: typeof WorkerGlobalScope;
-  btoa(data: string): string;
-  atob(data: string): string;
   setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
   setTimeout<Args extends any[]>(
     callback: (...args: Args) => void,
@@ -360,10 +358,6 @@ export declare function removeEventListener<
 export declare function dispatchEvent(
   event: WorkerGlobalScopeEventMap[keyof WorkerGlobalScopeEventMap],
 ): boolean;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/btoa) */
-export declare function btoa(data: string): string;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/atob) */
-export declare function atob(data: string): string;
 /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setTimeout) */
 export declare function setTimeout(
   callback: (...args: any[]) => void,
@@ -12855,6 +12849,14 @@ export interface Artifacts {
    */
   delete(name: string): Promise<boolean>;
 }
+export interface ServiceWorkerGlobalScope {
+  btoa(data: string): string;
+  atob(data: string): string;
+}
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/btoa) */
+export declare function btoa(data: string): string;
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/atob) */
+export declare function atob(data: string): string;
 /**
  * @deprecated Use the standalone AI Search Workers binding instead.
  * See https://developers.cloudflare.com/ai-search/usage/workers-binding/
