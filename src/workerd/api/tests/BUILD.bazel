@@ -1009,6 +1009,11 @@ wd_test(
 )
 
 wd_test(
+    src = "crypto-jwk-strict-test.wd-test",
+    data = ["crypto-jwk-strict-test.js"],
+)
+
+wd_test(
     src = "crypto-sha3-test.wd-test",
     data = ["crypto-sha3-test.js"],
 )

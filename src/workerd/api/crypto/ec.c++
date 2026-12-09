@@ -9,6 +9,7 @@
 
 #include <workerd/api/util.h>
 #include <workerd/io/features.h>
+#include <workerd/util/strong-bool.h>
 
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
@@ -131,6 +132,10 @@ kj::Maybe<Ec> Ec::tryGetEc(const EVP_PKEY* key) {
 
 // =====================================================================================
 // ECDSA & ECDH
+
+// Spec-required JWK checks that Workers might already rely on skipping, gated on pedantic_wpt:
+// an EC key's "crv" must match namedCurve, and an OKP private key's "x" must match "d".
+WD_STRONG_BOOL(StrictJwk);
 
 namespace {
 
@@ -556,8 +561,16 @@ AsymmetricKeyData importEllipticRaw(jsg::Lock& js,
   return AsymmetricKeyData{kj::mv(evpPkey), KeyType::PUBLIC, usages};
 }
 
-kj::Own<EVP_PKEY> ellipticJwkReader(
-    int curveId, SubtleCrypto::JsonWebKey&& keyDataJwk, kj::StringPtr normalizedName) {
+StrictJwk isStrictJwk(jsg::Lock& js) {
+  return StrictJwk(FeatureFlags::get(js).getPedanticWpt());
+}
+
+// `namedCurve` is the JWK "crv" name of an EC curve; it is unused for OKP curves.
+kj::Own<EVP_PKEY> ellipticJwkReader(int curveId,
+    kj::StringPtr namedCurve,
+    SubtleCrypto::JsonWebKey&& keyDataJwk,
+    kj::StringPtr normalizedName,
+    StrictJwk strict) {
   if (curveId == NID_ED25519 || curveId == NID_X25519) {
     auto evpId = curveId == NID_X25519 ? EVP_PKEY_X25519 : EVP_PKEY_ED25519;
     auto curveName = curveId == NID_X25519 ? "X25519" : "Ed25519";
@@ -595,22 +608,41 @@ kj::Own<EVP_PKEY> ellipticJwkReader(
     // >  The parameter "x" MUST be present and contain the public key encoded using the base64url
     // >  [RFC4648] encoding.
     // https://tools.ietf.org/html/draft-ietf-jose-cfrg-curves-06
-    // ... but there's nothing really to do beside enforce that it's set? The NodeJS implementation
-    // seems to throw it away when a private key is provided.
+    // Under pedantic_wpt, Web Crypto's check that "x" matches the public key derived from "d" is
+    // enforced below. Otherwise "x" is only required to be present, as Node.js does.
 
     auto d = UNWRAP_JWK_BIGNUM(kj::mv(keyDataJwk.d), DOMDataError, "Invalid ", curveName,
         " key in JSON Web Key; missing or invalid private key component (\"d\").");
     JSG_REQUIRE(d.size() == 32, DOMDataError, "Invalid length ", d.size(), " for private key");
 
-    return OSSLCALL_OWN(EVP_PKEY, EVP_PKEY_new_raw_private_key(evpId, nullptr, d.begin(), d.size()),
-        InternalDOMOperationError, "Failed to construct ", crv, " private key",
-        internalDescribeOpensslErrors());
+    auto privateKey =
+        OSSLCALL_OWN(EVP_PKEY, EVP_PKEY_new_raw_private_key(evpId, nullptr, d.begin(), d.size()),
+            InternalDOMOperationError, "Failed to construct ", crv, " private key",
+            internalDescribeOpensslErrors());
+
+    if (strict) {
+      kj::byte derived[32]{};
+      size_t derivedLen = sizeof(derived);
+      OSSLCALL(EVP_PKEY_get_raw_public_key(privateKey.get(), derived, &derivedLen));
+      JSG_REQUIRE(kj::arrayPtr(derived, derivedLen) == x.asPtr(), DOMDataError, "Invalid ", crv,
+          " key in JSON Web Key; public key component (\"x\") does not match the private key "
+          "component (\"d\").");
+    }
+
+    return privateKey;
   }
 
   JSG_REQUIRE(keyDataJwk.kty == "EC", DOMDataError,
       "Elliptic curve \"jwk\" key import requires a JSON Web Key with Key Type parameter "
       "\"kty\" (\"",
       keyDataJwk.kty, "\") equal to \"EC\".");
+
+  if (strict) {
+    auto& crv = JSG_REQUIRE_NONNULL(
+        keyDataJwk.crv, DOMDataError, "Missing field \"crv\" for ", namedCurve, " key.");
+    JSG_REQUIRE(crv == namedCurve, DOMDataError, "JSON Web Key curve parameter \"crv\" (\"", crv,
+        "\") does not match requested curve \"", namedCurve, "\".");
+  }
 
   if (normalizedName == "ECDSA") {
     KJ_IF_SOME(alg, keyDataJwk.alg) {
@@ -712,9 +744,11 @@ kj::Own<CryptoKey::Impl> CryptoKey::Impl::importEcdsa(jsg::Lock& js,
       return importAsymmetricForWebCrypto(js, format, kj::mv(keyData), normalizedName, extractable,
           keyUsages,
           // Verbose lambda capture needed because: https://bugs.llvm.org/show_bug.cgi?id=35984
-          [curveId = curveId, normalizedName = kj::str(normalizedName)](
-              SubtleCrypto::JsonWebKey keyDataJwk) -> kj::Own<EVP_PKEY> {
-        return ellipticJwkReader(curveId, kj::mv(keyDataJwk), normalizedName);
+          [curveId = curveId, normalizedNamedCurve = normalizedNamedCurve,
+              normalizedName = kj::str(normalizedName),
+              strict = isStrictJwk(js)](SubtleCrypto::JsonWebKey keyDataJwk) -> kj::Own<EVP_PKEY> {
+        return ellipticJwkReader(
+            curveId, normalizedNamedCurve, kj::mv(keyDataJwk), normalizedName, strict);
       },
           CryptoKeyUsageSet::sign() | CryptoKeyUsageSet::verify());
     } else {
@@ -773,9 +807,11 @@ kj::Own<CryptoKey::Impl> CryptoKey::Impl::importEcdh(jsg::Lock& js,
       return importAsymmetricForWebCrypto(js, format, kj::mv(keyData), normalizedName, extractable,
           keyUsages,
           // Verbose lambda capture needed because: https://bugs.llvm.org/show_bug.cgi?id=35984
-          [curveId = curveId, normalizedName = kj::str(normalizedName)](
-              SubtleCrypto::JsonWebKey keyDataJwk) -> kj::Own<EVP_PKEY> {
-        return ellipticJwkReader(curveId, kj::mv(keyDataJwk), normalizedName);
+          [curveId = curveId, normalizedNamedCurve = normalizedNamedCurve,
+              normalizedName = kj::str(normalizedName),
+              strict = isStrictJwk(js)](SubtleCrypto::JsonWebKey keyDataJwk) -> kj::Own<EVP_PKEY> {
+        return ellipticJwkReader(
+            curveId, normalizedNamedCurve, kj::mv(keyDataJwk), normalizedName, strict);
       },
           CryptoKeyUsageSet::derivationKeyMask());
     } else {
@@ -1246,9 +1282,9 @@ kj::Own<CryptoKey::Impl> CryptoKey::Impl::importEddsa(jsg::Lock& js,
     if (format != "raw" && format != "raw-public") {
       return importAsymmetricForWebCrypto(js, format, kj::mv(keyData), normalizedName, extractable,
           keyUsages,
-          [nid, normalizedName = kj::str(normalizedName)](
+          [nid, normalizedName = kj::str(normalizedName), strict = isStrictJwk(js)](
               SubtleCrypto::JsonWebKey keyDataJwk) -> kj::Own<EVP_PKEY> {
-        return ellipticJwkReader(nid, kj::mv(keyDataJwk), normalizedName);
+        return ellipticJwkReader(nid, normalizedName, kj::mv(keyDataJwk), normalizedName, strict);
       },
           normalizedName == "X25519" ? CryptoKeyUsageSet::derivationKeyMask()
                                      : CryptoKeyUsageSet::sign() | CryptoKeyUsageSet::verify());
