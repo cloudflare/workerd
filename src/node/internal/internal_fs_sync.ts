@@ -510,6 +510,33 @@ export function mkdtempSync(
   return ret;
 }
 
+type MkdtempDisposableSyncResult = {
+  path: string;
+  remove: () => void;
+  [Symbol.dispose](): void;
+};
+
+export function mkdtempDisposableSync(
+  prefix: FilePath,
+  options: ValidEncoding | MkdirTempSyncOptions = {}
+): MkdtempDisposableSyncResult {
+  // mkdtempSync returns an absolute path, so a later process.chdir()
+  // doesn't change which directory remove() deletes.
+  const path = mkdtempSync(prefix, options);
+  const remove = (): void => {
+    // Like Node.js, a directory that is already gone, or whose parent is
+    // gone, isn't an error. This could be rmSync()'s force option, but the
+    // file system doesn't implement force yet and throws for a missing parent.
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return;
+    rmSync(path, { recursive: true });
+  };
+  return {
+    path,
+    remove,
+    [Symbol.dispose]: remove,
+  };
+}
+
 export function opendirSync(path: FilePath, options: OpenDirOptions = {}): Dir {
   const {
     path: validatedPath,
@@ -1024,6 +1051,7 @@ export function openAsBlob(
 // [x][x][2][x][x] fs.unlinkSync(path)
 // [x][x][2][x][x] fs.mkdirSync(path[, options])
 // [x][x][2][x][x] fs.mkdtempSync(prefix[, options])
+// [x][x][2][x][x] fs.mkdtempDisposableSync(prefix[, options])
 // [x][x][2][x][x] fs.rmdirSync(path[, options])
 // [x][x][2][x][x] fs.rmSync(path[, options])
 // [x][x][2][x][x] fs.ftruncateSync(fd[, len])

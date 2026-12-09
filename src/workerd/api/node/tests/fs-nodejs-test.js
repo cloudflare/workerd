@@ -59,6 +59,7 @@ import {
   copyFile,
   realpathSync,
   mkdtempSync,
+  mkdtempDisposableSync,
   constants,
   promises,
   createWriteStream,
@@ -1408,6 +1409,31 @@ export const fsRelativeSymlinkIgnoresCwdTest = {
     }
     strictEqual(readlinkSync('/tmp/cwd-link/sub/rel'), 'x.txt');
     strictEqual(readFileSync('/tmp/cwd-link/sub/rel', 'utf8'), 'x');
+  },
+};
+
+export const mkdtempDisposableChdirTest = {
+  async test() {
+    // The directory is removed by the path it was created at, even after the
+    // working directory changes.
+    mkdirSync('/tmp/disposable-cwd', { recursive: true });
+    process.chdir('/tmp/disposable-cwd');
+    let first, second;
+    try {
+      first = mkdtempDisposableSync('first.');
+      second = await promises.mkdtempDisposable('second.');
+      ok(existsSync(first.path));
+      ok(existsSync(second.path));
+      process.chdir(first.path);
+      await second.remove();
+      ok(!existsSync(second.path));
+      process.chdir('/tmp');
+      first.remove();
+      ok(!existsSync(first.path));
+      ok(existsSync('/tmp/disposable-cwd'));
+    } finally {
+      process.chdir('/bundle');
+    }
   },
 };
 

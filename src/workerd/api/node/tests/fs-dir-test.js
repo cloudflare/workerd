@@ -16,6 +16,7 @@ import {
   writeFileSync,
   mkdirSync,
   mkdtempSync,
+  mkdtempDisposableSync,
   rmSync,
   rmdirSync,
   readdirSync,
@@ -33,6 +34,7 @@ strictEqual(typeof existsSync, 'function');
 strictEqual(typeof writeFileSync, 'function');
 strictEqual(typeof mkdirSync, 'function');
 strictEqual(typeof mkdtempSync, 'function');
+strictEqual(typeof mkdtempDisposableSync, 'function');
 strictEqual(typeof rmSync, 'function');
 strictEqual(typeof rmdirSync, 'function');
 strictEqual(typeof readdirSync, 'function');
@@ -45,6 +47,7 @@ strictEqual(typeof opendirSync, 'function');
 strictEqual(typeof opendir, 'function');
 strictEqual(typeof promises.mkdir, 'function');
 strictEqual(typeof promises.mkdtemp, 'function');
+strictEqual(typeof promises.mkdtempDisposable, 'function');
 strictEqual(typeof promises.rm, 'function');
 strictEqual(typeof promises.rmdir, 'function');
 strictEqual(typeof promises.readdir, 'function');
@@ -265,6 +268,90 @@ export const mkdtempSyncTest = {
     ok(existsSync(ret1));
     ok(existsSync(ret2));
     throws(() => mkdtempSync('/bundle/testdir-'), kEPermError);
+  },
+};
+
+export const mkdtempDisposableSyncTest = {
+  test() {
+    throws(() => mkdtempDisposableSync(), kInvalidArgTypeError);
+    throws(() => mkdtempDisposableSync('/bundle/testdir-'), kEPermError);
+
+    const result = mkdtempDisposableSync('/tmp/disposable-');
+    deepStrictEqual(Object.keys(result), ['path', 'remove']);
+    strictEqual(Object.getPrototypeOf(result), Object.prototype);
+    match(result.path, /^\/tmp\/disposable-\d+$/);
+    ok(existsSync(result.path));
+
+    // remove() deletes the directory with everything in it.
+    mkdirSync(`${result.path}/sub`);
+    writeFileSync(`${result.path}/sub/file.txt`, 'hello');
+    strictEqual(result.remove(), undefined);
+    ok(!existsSync(result.path));
+    // A second removal does not throw.
+    result.remove();
+
+    let path;
+    {
+      using disposable = mkdtempDisposableSync('/tmp/disposable-');
+      path = disposable.path;
+      writeFileSync(`${path}/file.txt`, 'hello');
+      ok(existsSync(path));
+    }
+    ok(!existsSync(path));
+
+    const other = mkdtempDisposableSync('/tmp/disposable-');
+    other[Symbol.dispose]();
+    ok(!existsSync(other.path));
+    other[Symbol.dispose]();
+
+    // Removing a directory whose parent is already gone does not throw.
+    const base = mkdtempDisposableSync('/tmp/disposable-');
+    const child = mkdtempDisposableSync(`${base.path}/child-`);
+    base.remove();
+    ok(!existsSync(child.path));
+    child.remove();
+  },
+};
+
+export const mkdtempDisposableAsyncTest = {
+  async test() {
+    await rejects(promises.mkdtempDisposable(), kInvalidArgTypeError);
+    await rejects(promises.mkdtempDisposable('/bundle/testdir-'), kEPermError);
+
+    const result = await promises.mkdtempDisposable('/tmp/disposable-');
+    deepStrictEqual(Object.keys(result), ['path', 'remove']);
+    strictEqual(Object.getPrototypeOf(result).toString, undefined);
+    match(result.path, /^\/tmp\/disposable-\d+$/);
+    ok(existsSync(result.path));
+
+    mkdirSync(`${result.path}/sub`);
+    writeFileSync(`${result.path}/sub/file.txt`, 'hello');
+    const removed = result.remove();
+    ok(removed instanceof Promise);
+    strictEqual(await removed, undefined);
+    ok(!existsSync(result.path));
+    await result.remove();
+
+    let path;
+    {
+      await using disposable =
+        await promises.mkdtempDisposable('/tmp/disposable-');
+      path = disposable.path;
+      writeFileSync(`${path}/file.txt`, 'hello');
+      ok(existsSync(path));
+    }
+    ok(!existsSync(path));
+
+    const other = await promises.mkdtempDisposable('/tmp/disposable-');
+    await other[Symbol.asyncDispose]();
+    ok(!existsSync(other.path));
+    await other[Symbol.asyncDispose]();
+
+    const base = await promises.mkdtempDisposable('/tmp/disposable-');
+    const child = await promises.mkdtempDisposable(`${base.path}/child-`);
+    await base.remove();
+    ok(!existsSync(child.path));
+    await child.remove();
   },
 };
 

@@ -58,6 +58,7 @@ import type { Dirent } from 'node-internal:internal_fs';
 import { Buffer } from 'node-internal:internal_buffer';
 import { type Dir } from 'node-internal:internal_fs';
 import { ERR_EBADF } from 'node-internal:internal_errors';
+import { kNullProtoObject } from 'node-internal:internal_utils';
 import {
   validateBoolean,
   validateObject,
@@ -548,6 +549,31 @@ export function mkdtemp(
   options: MkdirTempSyncOptions = {}
 ): Promise<string> {
   return Promise.try(() => fssync.mkdtempSync(prefix, options));
+}
+
+type MkdtempDisposableResult = {
+  path: string;
+  remove(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+};
+
+export function mkdtempDisposable(
+  prefix: FilePath,
+  options: MkdirTempSyncOptions = {}
+): Promise<MkdtempDisposableResult> {
+  return Promise.try(() => {
+    const { path, remove: removeSync } = fssync.mkdtempDisposableSync(
+      prefix,
+      options
+    );
+    const remove = (): Promise<void> => Promise.try(removeSync);
+    return {
+      __proto__: kNullProtoObject,
+      path,
+      remove,
+      [Symbol.asyncDispose]: remove,
+    };
+  });
 }
 
 export function open(
