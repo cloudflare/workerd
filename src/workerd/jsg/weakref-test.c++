@@ -271,6 +271,51 @@ KJ_TEST("WeakRef: safe to destroy after the isolate is gone") {
   weak = kj::none;
 }
 
+KJ_TEST("WeakRef: tryGetUncondemned respects lock and lifetime") {
+  // Null-constructed WeakRef returns kj::none.
+  WeakRef<NumberBox> nullWeak(nullptr);
+  KJ_ASSERT(nullWeak.tryGetUncondemned() == kj::none);
+
+  Evaluator<WeakRefContext, WeakRefIsolate> e(v8System);
+  kj::Maybe<jsg::Ref<NumberBox>> strong;
+  kj::Maybe<jsg::WeakRef<NumberBox>> weak;
+
+  e.run([&](Lock& js) {
+    strong = js.alloc<NumberBox>(42);
+    weak = KJ_ASSERT_NONNULL(strong).getWeakRef(js);
+
+    // Alive and under the isolate lock: returns the target.
+    auto& ref = KJ_ASSERT_NONNULL(KJ_ASSERT_NONNULL(weak).tryGetUncondemned());
+    KJ_ASSERT(&ref == KJ_ASSERT_NONNULL(strong).get());
+    KJ_ASSERT(ref.value == 42);
+  });
+
+  // Outside the isolate lock (target still alive): refuses access.
+  KJ_ASSERT(KJ_ASSERT_NONNULL(weak).isAlive());
+  KJ_ASSERT(KJ_ASSERT_NONNULL(weak).tryGetUncondemned() == kj::none);
+
+  e.run([&](Lock& js) {
+    // Re-entering the lock restores access until the strong ref is dropped.
+    KJ_ASSERT(KJ_ASSERT_NONNULL(KJ_ASSERT_NONNULL(weak).tryGetUncondemned()).value == 42);
+    strong = kj::none;
+    KJ_ASSERT(KJ_ASSERT_NONNULL(weak).tryGetUncondemned() == kj::none);
+    weak = kj::none;
+  });
+
+  // After the isolate is torn down: returns kj::none without touching the freed isolate.
+  kj::Maybe<jsg::WeakRef<NumberBox>> orphanedWeak;
+  {
+    WeakRefIsolate isolate(v8System, kj::heap<IsolateObserver>());
+    isolate.runInLockScope([&](WeakRefIsolate::Lock& lock) {
+      auto localStrong = lock.alloc<NumberBox>(7);
+      orphanedWeak = localStrong.getWeakRef(lock);
+      KJ_ASSERT(KJ_ASSERT_NONNULL(KJ_ASSERT_NONNULL(orphanedWeak).tryGetUncondemned()).value == 7);
+    });
+  }
+  KJ_ASSERT(KJ_ASSERT_NONNULL(orphanedWeak).tryGetUncondemned() == kj::none);
+  orphanedWeak = kj::none;
+}
+
 // ========================================================================================
 // jsg::WeakV8Ref<T> tests
 

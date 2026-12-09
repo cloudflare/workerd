@@ -237,8 +237,8 @@ void EventTarget::addEventListener(jsg::Lock& js,
         auto func = JSG_VISITABLE_LAMBDA((self = JSG_THIS_WEAK(js), type = type.clone(),
                                              handler = handler.identity.addRef(js), capture),
             (handler), (jsg::Lock& js) {
-              KJ_IF_SOME(target, self.tryGet()) {
-              target.removeListener(js, type, {.identity = handler, .capture = capture});
+              KJ_IF_SOME(target, self.tryAddRef(js)) {
+              target->removeListener(js, type, {.identity = handler, .capture = capture});
               } else {
               }
             });
@@ -403,8 +403,8 @@ void EventTarget::activateEventHandlerAttribute(
   // attribute holds at dispatch time, so reassignment need not (and must not) move it.
   auto trampoline = JSG_VISITABLE_LAMBDA((self = JSG_THIS_WEAK(js), type = kj::str(type)), (),
       (jsg::Lock & js, jsg::Ref<Event> event)->jsg::Optional<jsg::Value> {
-        KJ_IF_SOME(target, self.tryGet()) {
-        KJ_IF_SOME(attribute, target.eventHandlerAttributes.find(type)) {
+        KJ_IF_SOME(target, self.tryAddRef(js)) {
+        KJ_IF_SOME(attribute, target->eventHandlerAttributes.find(type)) {
         KJ_IF_SOME(handler, attribute.handler) {
         KJ_IF_SOME(fn, handler.fn) {
         return fn(js, kj::mv(event));
@@ -875,8 +875,8 @@ jsg::Ref<AbortSignal> AbortSignal::any(jsg::Lock& js, kj::Array<jsg::Ref<AbortSi
       linkToSource(*sig);
     } else {
       for (auto& weakSource: sig->sourceSignals) {
-        KJ_IF_SOME(source, weakSource.tryGet()) {
-          linkToSource(source);
+        KJ_IF_SOME(source, weakSource.tryAddRef(js)) {
+          linkToSource(*source);
         }
       }
     }
@@ -984,7 +984,7 @@ kj::Own<void> AbortSignal::addAbortAlgorithm(jsg::Lock& js, jsg::Function<void()
         : signal(kj::mv(signal)),
           token(token) {}
     ~Registration() noexcept(false) {
-      KJ_IF_SOME(s, signal.tryGet()) {
+      KJ_IF_SOME(s, signal.tryGetUncondemned()) {
         s.removeAbortAlgorithm(token);
       }
     }
@@ -1092,8 +1092,8 @@ void AbortSignal::setAbortState(
 void AbortSignal::severSources(jsg::Lock& js) {
   auto sources = kj::mv(sourceSignals);
   for (auto& weakSource: sources) {
-    KJ_IF_SOME(source, weakSource.tryGet()) {
-      auto& deps = source.dependentSignals;
+    KJ_IF_SOME(source, weakSource.tryAddRef(js)) {
+      auto& deps = source->dependentSignals;
       for (size_t i = 0; i < deps.size(); i++) {
         if (deps[i].get() == this) {
           for (size_t j = i; j + 1 < deps.size(); j++) {

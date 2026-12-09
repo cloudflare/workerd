@@ -1721,6 +1721,22 @@ kj::Maybe<Ref<T>> WeakRef<T>::tryAddRef(Lock&) const {
 }
 
 template <typename T>
+kj::Maybe<T&> WeakRef<T>::tryGetUncondemned() const {
+  KJ_IF_SOME(i, impl) {
+    if (!i.anchor->isAlive()) return kj::none;
+    v8::Isolate* isolate = i.isolateLiveness->tryGetIsolate();
+    if (isolate == nullptr || !v8::Locker::IsLocked(isolate)) return kj::none;
+    auto& target = static_cast<Wrappable&>(i.target);
+    if (target.isCondemned()) {
+      target.condemn();
+      return kj::none;
+    }
+    return i.target;
+  }
+  return kj::none;
+}
+
+template <typename T>
 void WeakRef<T>::destroy() {
   KJ_IF_SOME(i, impl) {
     v8::Isolate* isolate = i.isolateLiveness->tryGetIsolate();
