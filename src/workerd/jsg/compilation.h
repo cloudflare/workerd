@@ -85,8 +85,9 @@ v8::Local<v8::Value> importDeferNotEnabledError(Lock& js);
 
 // The compilation boundary for both module registries. Chooses hint production, embedded
 // bytecode, the process-wide store, a shared definition's slot, then hints or ordinary source
-// compilation, in that order. The key callback runs only when a store is installed and needed;
-// it may return none for sources that must use their shared slot instead.
+// compilation, in that order. A store miss compiles with the hints. The key callback runs only
+// when a store is installed and needed; it may return none for sources that must use their shared
+// slot instead.
 v8::MaybeLocal<v8::Module> compileModule(Lock& js,
     v8::Local<v8::String> source,
     const v8::ScriptOrigin& origin,

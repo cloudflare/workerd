@@ -213,13 +213,16 @@ across isolate replicas. Both registries pass hints to `jsg::compileModule`, whi
 uses one sorted-position callback for V8's `kConsumeCompileHints` and reports actual
 consumption through `CompilationObserver::onCompileHintsConsumed`.
 
-Embedded bytecode takes precedence. For bundle modules with a `codeCacheKey`, an
-installed isolate code cache takes precedence on both misses and hits. Modules
-without an applicable store use the definition-local shared slot: existing bytecode
-takes precedence, while an empty slot compiles with hints and, from the second
-compile on, caches the result for subsequent isolates. Hint production bypasses
-caches and supplied hints. Missing hints preserve ordinary source compilation, and
-builtins do not consume bundle hints.
+Embedded bytecode takes precedence. For bundle modules with a `codeCacheKey`, a
+store miss or a failed compatibility check compiles with the supplied hints.
+On a compatible hit, V8 tries to consume the cached bytes. If deserialization
+fails, V8 compiles from source without hints in the same call.
+
+Modules without an applicable store use the definition-local shared slot. An
+existing entry takes precedence. An empty slot compiles with hints and, from the
+second compile on, caches the result for subsequent isolates. Hint production
+bypasses caches and supplied hints. Missing hints preserve ordinary source
+compilation, and builtins do not consume bundle hints.
 
 #### Source Encoding (`EncodedSource`)
 

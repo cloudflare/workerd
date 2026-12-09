@@ -172,9 +172,15 @@ v8::MaybeLocal<v8::Module> compileModuleImpl(Lock& js,
       return module;
     }
   }
-  auto compile = [&](v8::ScriptCompiler::Source* source,
-                     v8::ScriptCompiler::CompileOptions options) {
-    return v8::ScriptCompiler::CompileModule(js.v8Isolate, source, options);
+  auto compile = [&](v8::ScriptCompiler::Source* compileSource,
+                     v8::ScriptCompiler::CompileOptions compileOptions) {
+    // A store miss compiles as it would without a store, with the module's hints. V8 cannot
+    // consume hints together with a code cache, so a hit ignores them.
+    if (compileOptions == v8::ScriptCompiler::kNoCompileOptions &&
+        options.compileHints.size() > 0) {
+      return compileModuleWithHints(js, source, origin, options.compileHints, observer);
+    }
+    return v8::ScriptCompiler::CompileModule(js.v8Isolate, compileSource, compileOptions);
   };
   KJ_IF_SOME(result,
       tryCompileWithCache<v8::Module>(

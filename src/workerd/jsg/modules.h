@@ -257,8 +257,8 @@ class ModuleRegistry {
     // parameter list), in UTF-16 code units of the source, as reported by
     // v8::CompileHintsCollector for a compilation with kProduceCompileHints.
     // Hints are read only during this call and need not be sorted. Positions at which no function
-    // starts are ignored. The isolate's code cache takes precedence when installed, since V8
-    // cannot consume a code cache and compile hints in one compilation.
+    // starts are ignored. Store misses and entries that fail the compatibility check compile
+    // with hints. V8 attempts to consume compatible entries without hints.
     //
     // IsolateBase::enableCompileHints() records hints instead of consuming bytecode or hints.
     ModuleInfo(jsg::Lock& js,
@@ -267,9 +267,8 @@ class ModuleRegistry {
         const CompilationObserver& observer,
         kj::ArrayPtr<const int> compileHints = nullptr);
 
-    // Compiles UTF-8 source with an embedded cache, read only during this call. An empty cache
-    // uses the isolate's code cache store, if installed. `compileHints` is used only when neither
-    // cache is present, with the same semantics as the bundle constructor above.
+    // Compiles UTF-8 source with an embedded cache, read only during this call. An empty embedded
+    // cache follows the same store and compile hint policy as the bundle constructor above.
     ModuleInfo(jsg::Lock& js,
         kj::StringPtr name,
         kj::ArrayPtr<const char> content,
