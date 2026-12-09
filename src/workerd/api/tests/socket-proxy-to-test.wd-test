@@ -7,12 +7,28 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker", esModule = embed "socket-proxy-to-test.js"),
         ],
-        compatibilityFlags = ["nodejs_compat_v2", "experimental", "connect_handler_starttls"],
+        compatibilityFlags = ["nodejs_compat_v2", "experimental", "connect_handler_starttls",
+          "handle_cross_request_promise_resolution"],
         bindings = [
           (name = "ECHO", service = (name = "socket-proxy-to-test", entrypoint = "Echo")),
           (name = "GREETER", service = (name = "socket-proxy-to-test", entrypoint = "Greeter")),
           (name = "SILENT", service = (name = "socket-proxy-to-test", entrypoint = "Silent")),
+          (name = "RELAY", service = (name = "socket-proxy-to-test", entrypoint = "Relay")),
+          (name = "ABORTED_RELAY",
+            service = (name = "socket-proxy-to-test", entrypoint = "AbortedRelay")),
+          (name = "HANGUP", service = (name = "socket-proxy-to-test", entrypoint = "Hangup")),
+          (name = "NO_CONNECT",
+            service = (name = "socket-proxy-to-test", entrypoint = "NoConnect")),
+          (name = "THROWING_HANDLER",
+            service = (name = "socket-proxy-to-test", entrypoint = "ThrowingHandler")),
+          (name = "FETCH_RELAY",
+            service = (name = "socket-proxy-to-test", entrypoint = "FetchRelay")),
+          (name = "GREETING_RECORDER",
+            service = (name = "socket-proxy-to-test", entrypoint = "GreetingRecorder")),
         ],
+        # Reports each request to this worker's default export, so that a test can check the
+        # outcome of a connect() handler's request.
+        tails = ["socket-proxy-to-test"],
       )
     ),
   ],
