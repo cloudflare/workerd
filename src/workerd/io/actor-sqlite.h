@@ -328,6 +328,10 @@ class ActorSqlite final: public ActorCacheInterface, private kj::TaskSet::ErrorH
   // Some state only used for tracking calling invariants.
   bool inAlarmHandler = false;
 
+  // The alarm state as of the last local SQLite commit (or wipe by deleteAll()). Unlike
+  // metadata.getAlarm(), this excludes uncommitted writes in open transactions and savepoints.
+  kj::Maybe<kj::Date> committedAlarm;
+
   // The alarm state for which we last received confirmation that the db was durably stored.
   kj::Maybe<kj::Date> lastConfirmedAlarmDbState;
 
@@ -349,12 +353,20 @@ class ActorSqlite final: public ActorCacheInterface, private kj::TaskSet::ErrorH
   // for the output gate lock hold trace when a non-allowUnconfirmed write occurs.
   SpanParent currentCommitSpan = nullptr;
 
-  // Promise for the currently in-flight "move alarm later" operation, if any.
-  // Used to serialize move-earlier operations against any pending move-later operation.
+  // Promise for the latest tracked "move alarm later" operation (and every earlier one), resolving
+  // once it finishes and laterAlarmRequestsFinished has counted it. Used to serialize move-earlier
+  // and later move-later operations, and waited on by sync().
   kj::ForkedPromise<void> alarmLaterInFlight = kj::Promise<void>(kj::READY_NOW).fork();
 
   // True when a "move alarm later" request is currently in-flight via scheduleLaterAlarm().
   bool alarmLaterIsInFlight = false;
+
+  // How many move-later requests scheduleLaterAlarm() and armAlarmHandler() have started, and
+  // how many of them have finished, successfully or not. sync() counts these rather than waiting
+  // for alarmLaterIsInFlight to clear, which may never happen while commits keep moving the alarm
+  // later, and can clear while an armAlarmHandler() request is still in flight.
+  uint64_t laterAlarmRequestsStarted = 0;
+  uint64_t laterAlarmRequestsFinished = 0;
 
   // When a "move alarm later" request is already in-flight and we need to schedule
   // another one, we store the desired alarm time here. When the in-flight request
@@ -363,9 +375,9 @@ class ActorSqlite final: public ActorCacheInterface, private kj::TaskSet::ErrorH
   // the alarm time to set (where kj::none means "clear the alarm").
   kj::Maybe<kj::Maybe<kj::Date>> pendingLaterAlarmTime;
 
-  // Version counter that increments on every alarm change. Used to detect if another commit
-  // modified the alarm while we were async, allowing us to skip redundant post-commit alarm
-  // syncs. This provides automatic coalescing of rapid alarm changes.
+  // Version counter that increments on every locally committed alarm change. Used to detect if
+  // another commit modified the alarm while we were async, allowing us to skip redundant
+  // post-commit alarm syncs and avoid overwriting a newer commit's alarm.
   uint64_t alarmVersion = 0;
 
   // Debug flag for tracing alarm synchronization issues for specific namespaces
@@ -392,14 +404,29 @@ class ActorSqlite final: public ActorCacheInterface, private kj::TaskSet::ErrorH
   // so it will be picked up when the current in-flight operation completes.
   void scheduleLaterAlarm(kj::Maybe<kj::Date> newAlarmTime, SpanParent parentSpan);
 
+  // Tracks a settled move-later request so sync() can wait for it and later requests serialize
+  // behind it through alarmLaterInFlight.
+  void trackLaterAlarmRequest(kj::Promise<void> settled);
+
+  // Resolves once any currently in-flight move-later request — and any pending one coalesced
+  // behind it — has finished, without waiting for requests queued by later commits.
+  kj::Promise<void> whenCurrentLaterAlarmRequestsFinished();
+
+  // Resolves once `count` tracked move-later requests have finished, or once none is in flight.
+  kj::Promise<void> whenLaterAlarmRequestsFinished(uint64_t count);
+
   struct PrecommitAlarmState {
     // Promise for the completion of precommit alarm scheduling
     kj::Maybe<kj::Promise<void>> schedulingPromise;
   };
 
   // To be called just before committing the local sqlite db, to synchronously start any necessary
-  // alarm scheduling:
-  PrecommitAlarmState startPrecommitAlarmScheduling();
+  // alarm scheduling for `alarmToCommit`:
+  PrecommitAlarmState startPrecommitAlarmScheduling(kj::Maybe<kj::Date> alarmToCommit);
+
+  // Updates committedAlarm from the database after a local SQLite commit or deleteAll(), and
+  // increments alarmVersion if it changed.
+  void recordCommittedAlarm();
 
   // Performs the rest of the asynchronous commit, to be waited on after committing the local
   // sqlite db.  Should be called in the same turn of the event loop as
