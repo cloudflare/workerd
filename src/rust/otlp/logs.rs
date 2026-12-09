@@ -288,10 +288,50 @@ fn error_info_value(error_info: Vec<Option<ErrorInfo>>) -> Value {
     Value::Array(proto::ArrayValue { values })
 }
 
-/// `text` as an OTLP value, or `None` when it is not JSON. `serde_json`'s default recursion limit
-/// bounds how deeply nested it may be.
+/// The deepest a message may sit in a request. Decoders such as prost's and C++ protobuf's refuse
+/// to go deeper by default, and so reject the whole request.
+const MAX_NESTING: usize = 100;
+
+/// How deep a log record's body sits: under its `ResourceLogs`, `ScopeLogs` and `LogRecord`.
+const BODY_NESTING: usize = 3;
+
+/// `text` as an OTLP value, or `None` when it is not JSON, or when as a body it would nest more
+/// than `MAX_NESTING` messages deep. `serde_json`'s default recursion limit bounds how deeply
+/// nested it may be while it is read.
 fn parse_json(text: &str) -> Option<Value> {
-    serde_json::from_str::<JsonValue>(text).ok().map(|v| v.0)
+    let value = serde_json::from_str::<JsonValue>(text).ok()?.0;
+    (BODY_NESTING + nesting(Some(&value)) <= MAX_NESTING).then_some(value)
+}
+
+/// How many messages deep an `AnyValue` holding `value` goes, itself included.
+fn nesting(value: Option<&Value>) -> usize {
+    let inner = match value {
+        // An `ArrayValue` of `AnyValue`s.
+        Some(Value::Array(array)) => {
+            1 + array
+                .values
+                .iter()
+                .map(|value| nesting(value.value.as_ref()))
+                .max()
+                .unwrap_or(0)
+        }
+        // A `KeyValueList` of `KeyValue`s, each holding an `AnyValue`.
+        Some(Value::KvList(list)) => {
+            1 + list
+                .values
+                .iter()
+                .map(|kv| {
+                    1 + kv
+                        .value
+                        .as_ref()
+                        .map_or(0, |value| nesting(value.value.as_ref()))
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        _ => 0,
+    };
+    1 + inner
 }
 
 /// A JSON value read straight into its OTLP form, so object keys keep their order. `null` is a

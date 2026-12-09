@@ -367,3 +367,73 @@ fn timestamps_can_be_omitted() {
     assert_eq!(record.observed_time_unix_nano, 0);
     assert!(record.span_id.is_empty());
 }
+
+/// A log of `depth` nested JSON arrays, as a batch of its own.
+fn nested_arrays(depth: usize) -> Batch {
+    let mut buffer = buffer();
+    let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(
+        buffer
+            .add_log(SPAN, T0, Level::Log, &text, false, Vec::new())
+            .is_none()
+    );
+    buffer.flush().unwrap()
+}
+
+#[test]
+fn deeply_nested_json_is_kept_as_a_string() {
+    // Each array adds an `ArrayValue` and an `AnyValue`, under the body's own `AnyValue` and the
+    // three messages above it: 48 arrays put the innermost `ArrayValue` 99 deep.
+    let deepest = nested_arrays(48);
+    assert!(matches!(body(&decode(&deepest)[0]), Value::Array(_)));
+
+    // 49 would put it 101 deep, which the decoder refuses...
+    let mut value = Value::Array(proto::ArrayValue { values: Vec::new() });
+    for _ in 1..49 {
+        value = Value::Array(proto::ArrayValue {
+            values: vec![any_value(Some(value))],
+        });
+    }
+    let too_deep = proto::ExportLogsServiceRequest {
+        resource_logs: vec![proto::ResourceLogs {
+            resource: None,
+            scope_logs: vec![proto::ScopeLogs {
+                scope: None,
+                log_records: vec![proto::LogRecord {
+                    body: Some(any_value(Some(value))),
+                    ..Default::default()
+                }],
+            }],
+        }],
+    };
+    assert!(proto::ExportLogsServiceRequest::decode(too_deep.encode_to_vec().as_slice()).is_err());
+
+    // ...so the body stays the text it was.
+    let records = decode(&nested_arrays(49));
+    assert_eq!(
+        body(&records[0]),
+        &Value::String(format!("{}{}", "[".repeat(49), "]".repeat(49)))
+    );
+}
+
+#[test]
+fn nesting_counts_every_message() {
+    assert_eq!(1, nesting(None));
+    assert_eq!(1, nesting(Some(&Value::Int(1))));
+    // `[]`: the `AnyValue` and its `ArrayValue`.
+    let empty = Value::Array(proto::ArrayValue { values: Vec::new() });
+    assert_eq!(2, nesting(Some(&empty)));
+    // `[null]`: an element is an `AnyValue` even when it holds nothing.
+    let null = Value::Array(proto::ArrayValue {
+        values: vec![any_value(None)],
+    });
+    assert_eq!(3, nesting(Some(&null)));
+    // `{"a": []}`: a `KeyValueList`, a `KeyValue`, then the `[]` it holds.
+    let object = Value::KvList(proto::KeyValueList {
+        values: vec![proto::KeyValue {
+            key: "a".to_owned(),
+            value: Some(any_value(Some(empty))),
+        }],
+    });
+    assert_eq!(5, nesting(Some(&object)));
+}
