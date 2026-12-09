@@ -480,8 +480,11 @@ export const hmac_correctness_tests = {
       },
     ];
 
-    for (const { key, data, hmac } of rfc2202_sha1)
-      testHmac('sha1', key, data, hmac);
+    // Like Node, 'dss1' and 'DSS1' are aliases of SHA-1.
+    for (const algo of ['sha1', 'dss1', 'DSS1']) {
+      for (const { key, data, hmac } of rfc2202_sha1)
+        testHmac(algo, key, data, hmac);
+    }
   },
 };
 
@@ -536,6 +539,11 @@ export const hmac_misc_tests = {
     {
       assert.throws(
         () => crypto.createHmac('sha7', 'key'),
+        /Digest method not supported/
+      );
+      // Only 'dss1' and 'DSS1' alias SHA-1, not other casings.
+      assert.throws(
+        () => crypto.createHmac('Dss1', 'key'),
         /Digest method not supported/
       );
     }

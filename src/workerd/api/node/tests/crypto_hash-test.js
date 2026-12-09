@@ -342,3 +342,21 @@ export const HashCopyAfterDigest = {
     }
   },
 };
+
+export const hashDss1Alias = {
+  test() {
+    // Like Node, 'dss1' and 'DSS1' are aliases of SHA-1.
+    const expected = crypto.createHash('sha1').update('Test123').digest('hex');
+    for (const name of ['dss1', 'DSS1']) {
+      assert.strictEqual(
+        crypto.createHash(name).update('Test123').digest('hex'),
+        expected
+      );
+      assert.strictEqual(crypto.hash(name, 'Test123'), expected);
+    }
+    // Only those two spellings are aliases.
+    assert.throws(() => crypto.createHash('Dss1'), {
+      message: /Digest method not supported/,
+    });
+  },
+};

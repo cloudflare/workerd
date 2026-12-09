@@ -10,6 +10,7 @@
 #include <workerd/api/crypto/crypto.h>
 #include <workerd/io/io-context.h>
 
+#include <ncrypto.h>
 #include <openssl/hmac.h>
 #include <openssl/mem.h>
 
@@ -142,7 +143,7 @@ kj::Own<HMAC_CTX> initHmacContext(
   static constexpr auto handle = [](kj::StringPtr algorithm, kj::ArrayPtr<kj::byte> key) {
     ClearErrorOnReturn clearErrorOnReturn;
     JSG_REQUIRE(key.size() <= INT_MAX, RangeError, "key is too long");
-    const EVP_MD* md = EVP_get_digestbyname(algorithm.begin());
+    const EVP_MD* md = ncrypto::getDigestByName(algorithm.cStr());
     JSG_REQUIRE(md != nullptr, Error, "Digest method not supported");
     static constexpr auto mt = ""_kjc;
     auto hmac_ctx = OSSL_NEW(HMAC_CTX);
@@ -332,7 +333,7 @@ kj::Own<CryptoKey::Impl> CryptoKey::Impl::importHmac(jsg::Lock& js,
 
 namespace {
 kj::Own<EVP_MD_CTX> initDigestCtx(kj::StringPtr algorithm) {
-  const EVP_MD* md = EVP_get_digestbyname(algorithm.begin());
+  const EVP_MD* md = ncrypto::getDigestByName(algorithm.cStr());
   JSG_REQUIRE(md != nullptr, Error, "Digest method not supported");
   auto ctx = OSSL_NEW(EVP_MD_CTX);
   OSSLCALL(EVP_DigestInit(ctx.get(), md));

@@ -98,6 +98,22 @@ export const rsaSignVerifyOneshot = {
   },
 };
 
+export const rsaSignVerifyDss1Alias = {
+  test(_, env) {
+    // Sign and Verify accept Node's 'dss1' alias of SHA-1.
+    const key = createPrivateKey(env['rsa_private.pem']);
+    const data = Buffer.from('hello world');
+    const sig = sign('dss1', data, key);
+    strictEqual(sig.toString('hex'), sign('sha1', data, key).toString('hex'));
+    strictEqual(verify('DSS1', data, env['rsa_public.pem'], sig), true);
+    const objSig = createSign('DSS1').update(data).sign(key);
+    strictEqual(
+      createVerify('dss1').update(data).verify(env['rsa_public.pem'], objSig),
+      true
+    );
+  },
+};
+
 export const ed25519SignVerifyObjects = {
   test(_, env) {
     // Sign object is not allowed with ed25519
