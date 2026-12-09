@@ -37,7 +37,11 @@ type ArrayLike = cryptoImpl.ArrayLike;
 
 import { kMaxLength } from 'node-internal:internal_buffer';
 
-import { toBuf, validateByteSource } from 'node-internal:crypto_util';
+import {
+  toBuf,
+  validateByteSource,
+  viewSharedArrayBuffer,
+} from 'node-internal:crypto_util';
 
 import {
   isAnyArrayBuffer,
@@ -108,7 +112,7 @@ function prepareKey(key: ArrayLike): ArrayLike {
     );
   }
 
-  return key;
+  return viewSharedArrayBuffer(key);
 }
 
 export function hkdf(

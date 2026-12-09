@@ -777,3 +777,74 @@ export const gcmSetAuthTagAfterUpdate = {
     }
   },
 };
+
+function toSharedArrayBuffer(bytes) {
+  const sab = new SharedArrayBuffer(bytes.length);
+  new Uint8Array(sab).set(bytes);
+  return sab;
+}
+
+export const cipherSharedArrayBuffer = {
+  test(_, env) {
+    // A SharedArrayBuffer is accepted wherever an ArrayBuffer is: the IV,
+    // update() data and setAAD().
+    const key = Buffer.alloc(32, 1);
+    const iv = Buffer.alloc(12, 2);
+    const data = Buffer.from('hello world');
+    const aad = Buffer.from('aad');
+
+    const encrypt = (iv, data, aad) => {
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      cipher.setAAD(aad);
+      const out = Buffer.concat([cipher.update(data), cipher.final()]);
+      return [out.toString('hex'), cipher.getAuthTag().toString('hex')];
+    };
+    deepStrictEqual(
+      encrypt(
+        toSharedArrayBuffer(iv),
+        toSharedArrayBuffer(data),
+        toSharedArrayBuffer(aad)
+      ),
+      encrypt(iv, data, aad)
+    );
+
+    const [ciphertext, tag] = encrypt(iv, data, aad);
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      key,
+      toSharedArrayBuffer(iv)
+    );
+    decipher.setAAD(toSharedArrayBuffer(aad));
+    decipher.setAuthTag(Buffer.from(tag, 'hex'));
+    const plain = Buffer.concat([
+      decipher.update(toSharedArrayBuffer(Buffer.from(ciphertext, 'hex'))),
+      decipher.final(),
+    ]);
+    strictEqual(plain.toString(), 'hello world');
+
+    // And as an RSA-OAEP label.
+    const pub = createPublicKey(env['rsa_public.pem']);
+    const pvt = createPrivateKey(env['rsa_private.pem']);
+    const encrypted = publicEncrypt(
+      {
+        key: pub,
+        padding: constants.RSA_PKCS1_OAEP_PADDING,
+        oaepHash: 'sha256',
+        oaepLabel: toSharedArrayBuffer(Buffer.from('test')),
+      },
+      Buffer.from('hello')
+    );
+    strictEqual(
+      privateDecrypt(
+        {
+          key: pvt,
+          padding: constants.RSA_PKCS1_OAEP_PADDING,
+          oaepHash: 'sha256',
+          oaepLabel: 'test',
+        },
+        encrypted
+      ).toString(),
+      'hello'
+    );
+  },
+};

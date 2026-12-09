@@ -281,3 +281,40 @@ export const hkdf_secret_key = {
     assert.strictEqual(await promise, check);
   },
 };
+
+function toSharedArrayBuffer(bytes) {
+  const sab = new SharedArrayBuffer(bytes.length);
+  new Uint8Array(sab).set(bytes);
+  return sab;
+}
+
+export const hkdf_shared_array_buffer = {
+  async test() {
+    // Node accepts a SharedArrayBuffer ikm, salt and info, like an ArrayBuffer.
+    const ikm = toSharedArrayBuffer(Buffer.from('key'));
+    const salt = toSharedArrayBuffer(Buffer.from('salt'));
+    const info = toSharedArrayBuffer(Buffer.from('info'));
+    const expected = Buffer.from(
+      hkdfSync('sha256', 'key', 'salt', 'info', 20)
+    ).toString('hex');
+
+    for (const args of [
+      [ikm, salt, info],
+      [ikm, 'salt', 'info'],
+      ['key', salt, 'info'],
+      ['key', 'salt', info],
+    ]) {
+      assert.strictEqual(
+        Buffer.from(hkdfSync('sha256', ...args, 20)).toString('hex'),
+        expected
+      );
+    }
+
+    const { promise, resolve, reject } = Promise.withResolvers();
+    hkdf('sha256', ikm, salt, info, 20, (err, result) => {
+      if (err) return reject(err);
+      resolve(Buffer.from(result).toString('hex'));
+    });
+    assert.strictEqual(await promise, expected);
+  },
+};

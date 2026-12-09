@@ -615,3 +615,33 @@ export const dhPubKeyValidation = {
     assert.deepStrictEqual(secret1, secret2);
   },
 };
+
+function toSharedArrayBuffer(bytes) {
+  const sab = new SharedArrayBuffer(bytes.length);
+  new Uint8Array(sab).set(bytes);
+  return sab;
+}
+
+export const dhSharedArrayBuffer = {
+  test() {
+    // A SharedArrayBuffer prime and generator are accepted, like an
+    // ArrayBuffer.
+    const group = crypto.getDiffieHellman('modp14');
+    const prime = group.getPrime();
+    const generator = group.getGenerator();
+    const dh = crypto.createDiffieHellman(
+      toSharedArrayBuffer(prime),
+      toSharedArrayBuffer(generator)
+    );
+    assert.deepStrictEqual(dh.getPrime(), prime);
+    assert.deepStrictEqual(dh.getGenerator(), generator);
+
+    dh.generateKeys();
+    const peer = crypto.createDiffieHellman(prime, generator);
+    peer.generateKeys();
+    assert.deepStrictEqual(
+      dh.computeSecret(peer.getPublicKey()),
+      peer.computeSecret(dh.getPublicKey())
+    );
+  },
+};

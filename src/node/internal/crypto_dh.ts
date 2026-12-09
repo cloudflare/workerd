@@ -57,6 +57,7 @@ import {
   getArrayBufferOrView,
   toBuf,
   kHandle,
+  viewSharedArrayBuffer,
 } from 'node-internal:crypto_util';
 
 const DH_GENERATOR = 2;
@@ -142,7 +143,10 @@ function DiffieHellman(
     );
   }
 
-  this[kHandle] = new cryptoImpl.DiffieHellmanHandle(sizeOrKey, generator);
+  this[kHandle] = new cryptoImpl.DiffieHellmanHandle(
+    viewSharedArrayBuffer(sizeOrKey),
+    viewSharedArrayBuffer(generator)
+  );
   Object.defineProperty(DiffieHellman.prototype, 'verifyError', {
     get: function (this: DiffieHellman) {
       return this[kHandle].getVerifyError();

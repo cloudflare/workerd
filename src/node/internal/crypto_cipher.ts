@@ -74,6 +74,8 @@ import {
 
 import { Buffer } from 'node-internal:internal_buffer';
 
+import { viewSharedArrayBuffer } from 'node-internal:crypto_util';
+
 export interface AADOptions {
   plaintextLength?: number;
   encoding?: string;
@@ -157,7 +159,7 @@ function getIv(
     // such as ECB modes.
     return new Uint8Array(0);
   } else if (isAnyArrayBuffer(iv) || isArrayBufferView(iv)) {
-    return iv;
+    return viewSharedArrayBuffer(iv);
   } else if (typeof iv === 'string') {
     return Buffer.from(iv, 'utf8');
   }
@@ -221,7 +223,7 @@ Cipheriv.prototype.update = function (
     }
     ret = this[kHandle].update(Buffer.from(data, inputEncoding));
   } else if (isAnyArrayBuffer(data)) {
-    ret = this[kHandle].update(data);
+    ret = this[kHandle].update(viewSharedArrayBuffer(data));
   } else if (isArrayBufferView(data)) {
     ret = this[kHandle].update(data);
   } else {
@@ -269,7 +271,7 @@ Cipheriv.prototype.setAAD = function (
   if (typeof buffer === 'string') {
     this[kHandle].setAAD(Buffer.from(buffer, encoding), plaintextLength);
   } else if (isAnyArrayBuffer(buffer) || isArrayBufferView(buffer)) {
-    this[kHandle].setAAD(buffer, plaintextLength);
+    this[kHandle].setAAD(viewSharedArrayBuffer(buffer), plaintextLength);
   }
   return this;
 };
@@ -368,7 +370,7 @@ Decipheriv.prototype.update = function (
     }
     ret = this[kHandle].update(Buffer.from(data, inputEncoding));
   } else if (isAnyArrayBuffer(data)) {
-    ret = this[kHandle].update(data);
+    ret = this[kHandle].update(viewSharedArrayBuffer(data));
   } else if (isArrayBufferView(data)) {
     ret = this[kHandle].update(data);
   } else {
@@ -416,7 +418,7 @@ Decipheriv.prototype.setAAD = function (
   if (typeof buffer === 'string') {
     this[kHandle].setAAD(Buffer.from(buffer, encoding), plaintextLength);
   } else if (isAnyArrayBuffer(buffer) || isArrayBufferView(buffer)) {
-    this[kHandle].setAAD(buffer, plaintextLength);
+    this[kHandle].setAAD(viewSharedArrayBuffer(buffer), plaintextLength);
   }
   return this;
 };
@@ -509,7 +511,7 @@ function getPaddingAndHash(options: HashOptions): PublicPrivateCipherOptions {
     if (typeof oaepLabel === 'string') {
       label = Buffer.from(oaepLabel, encoding);
     } else if (isAnyArrayBuffer(oaepLabel) || isArrayBufferView(oaepLabel)) {
-      label = oaepLabel;
+      label = viewSharedArrayBuffer(oaepLabel);
     } else {
       throw new ERR_INVALID_ARG_TYPE(
         'options.oaepLabel',

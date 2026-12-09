@@ -119,3 +119,21 @@ function stripLineEndings(obj) {
 function copyArrayBuffer(buf) {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
+
+export const spkacSharedArrayBuffer = {
+  test() {
+    // Node accepts a SharedArrayBuffer spkac, like an ArrayBuffer. verifySpkac
+    // of the valid spkac is false here for the same FIPS reason as above.
+    const sab = new SharedArrayBuffer(valid.length);
+    new Uint8Array(sab).set(valid);
+    assert.strictEqual(Certificate.verifySpkac(sab), false);
+    assert.strictEqual(
+      stripLineEndings(Certificate.exportPublicKey(sab).toString('utf8')),
+      stripLineEndings(key.toString('utf8'))
+    );
+    assert.strictEqual(
+      Certificate.exportChallenge(sab).toString('utf8'),
+      challenge
+    );
+  },
+};

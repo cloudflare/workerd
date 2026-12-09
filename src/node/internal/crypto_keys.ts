@@ -49,6 +49,7 @@ import {
   arrayBufferToUnsignedBigInt,
   getArrayBufferOrView,
   kHandle,
+  viewSharedArrayBuffer,
 } from 'node-internal:crypto_util';
 
 import {
@@ -991,7 +992,7 @@ export function generateKeyPairSync(
       if (prime) {
         return handleKeyEncoding(
           cryptoImpl.generateDhKeyPair({
-            primeOrGroup: prime as BufferSource,
+            primeOrGroup: viewSharedArrayBuffer(prime) as BufferSource,
             generator: generator as number,
           })
         ) as KeyObjectPair;

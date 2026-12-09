@@ -536,3 +536,26 @@ export const generate_prime_size_cap = {
     ok(generatePrimeSync(512).byteLength > 0);
   },
 };
+
+function toSharedArrayBuffer(bytes) {
+  const sab = new SharedArrayBuffer(bytes.length);
+  new Uint8Array(sab).set(bytes);
+  return sab;
+}
+
+export const primeSharedArrayBuffer = {
+  test() {
+    // A SharedArrayBuffer is accepted wherever an ArrayBuffer is: the
+    // checkPrime candidate and the generatePrime add and rem options.
+    ok(checkPrimeSync(toSharedArrayBuffer(Buffer.from([0x0b]))));
+    ok(!checkPrimeSync(toSharedArrayBuffer(Buffer.from([0x0c]))));
+
+    const prime = generatePrimeSync(32, {
+      add: toSharedArrayBuffer(Buffer.from([12])),
+      rem: toSharedArrayBuffer(Buffer.from([11])),
+      bigint: true,
+    });
+    strictEqual(prime % 12n, 11n);
+    ok(checkPrimeSync(prime));
+  },
+};

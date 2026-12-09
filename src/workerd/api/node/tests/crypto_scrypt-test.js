@@ -25,6 +25,7 @@
 
 'use strict';
 
+import { Buffer } from 'node:buffer';
 import { strictEqual, throws, rejects } from 'node:assert';
 
 import { scrypt, scryptSync } from 'node:crypto';
@@ -253,5 +254,29 @@ export const badArgsTest = {
     throws(() => scrypt('', '', 42, {}, null));
     throws(() => scrypt('', '', 42, {}));
     throws(() => scrypt('', '', 42, {}, {}));
+  },
+};
+
+function toSharedArrayBuffer(bytes) {
+  const sab = new SharedArrayBuffer(bytes.length);
+  new Uint8Array(sab).set(bytes);
+  return sab;
+}
+
+export const sharedArrayBufferTest = {
+  async test() {
+    // Node accepts a SharedArrayBuffer password and salt, like an ArrayBuffer.
+    const password = toSharedArrayBuffer(Buffer.from('password'));
+    const salt = toSharedArrayBuffer(Buffer.from('salt'));
+    const expected = scryptSync('password', 'salt', 16).toString('hex');
+
+    strictEqual(scryptSync(password, salt, 16).toString('hex'), expected);
+
+    const { promise, resolve, reject } = Promise.withResolvers();
+    scrypt(password, salt, 16, (err, result) => {
+      if (err) return reject(err);
+      resolve(result.toString('hex'));
+    });
+    strictEqual(await promise, expected);
   },
 };

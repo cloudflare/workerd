@@ -28,6 +28,7 @@ import { Buffer } from 'node-internal:internal_buffer';
 import {
   isAnyArrayBuffer,
   isArrayBufferView,
+  isSharedArrayBuffer,
 } from 'node-internal:internal_types';
 
 import { ERR_INVALID_ARG_TYPE } from 'node-internal:internal_errors';
@@ -50,12 +51,19 @@ export function getStringOption(options: any, key: string): string | undefined {
   return value;
 }
 
+// The CryptoImpl methods take a BufferSource, which a SharedArrayBuffer is not, but
+// a view onto one is. Node accepts a SharedArrayBuffer wherever it accepts an
+// ArrayBuffer, so pass it on as a Uint8Array over the same memory.
+export function viewSharedArrayBuffer<T>(buffer: T): T | Uint8Array {
+  return isSharedArrayBuffer(buffer) ? new Uint8Array(buffer) : buffer;
+}
+
 export function getArrayBufferOrView(
   buffer: CryptoKey | Buffer | ArrayBuffer | ArrayBufferView | string,
   name: string,
   encoding?: string
 ): Buffer | ArrayBuffer | ArrayBufferView {
-  if (isAnyArrayBuffer(buffer)) return buffer;
+  if (isAnyArrayBuffer(buffer)) return viewSharedArrayBuffer(buffer);
   if (typeof buffer === 'string') {
     if (encoding === undefined || encoding === 'buffer') {
       encoding = 'utf8';
@@ -122,7 +130,7 @@ export function validateByteSource(
   val = toBuf(val);
 
   if (isAnyArrayBuffer(val) || isArrayBufferView(val)) {
-    return val;
+    return viewSharedArrayBuffer(val);
   }
 
   throw new ERR_INVALID_ARG_TYPE(

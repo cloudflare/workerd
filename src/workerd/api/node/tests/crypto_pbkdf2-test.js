@@ -25,6 +25,7 @@
 
 'use strict';
 
+import { Buffer } from 'node:buffer';
 import * as assert from 'node:assert';
 import * as crypto from 'node:crypto';
 
@@ -343,5 +344,34 @@ export const pbkdf2_keylen_cap = {
     });
     const r2 = crypto.pbkdf2Sync('p', 's', 1000, 8160, 'sha256');
     assert.strictEqual(r2.length, 8160);
+  },
+};
+
+function toSharedArrayBuffer(bytes) {
+  const sab = new SharedArrayBuffer(bytes.length);
+  new Uint8Array(sab).set(bytes);
+  return sab;
+}
+
+export const pbkdf2_shared_array_buffer = {
+  async test() {
+    // Node accepts a SharedArrayBuffer password and salt, like an ArrayBuffer.
+    const password = toSharedArrayBuffer(Buffer.from('password'));
+    const salt = toSharedArrayBuffer(Buffer.from('salt'));
+    const expected = crypto
+      .pbkdf2Sync('password', 'salt', 2, 20, 'sha256')
+      .toString('hex');
+
+    assert.strictEqual(
+      crypto.pbkdf2Sync(password, salt, 2, 20, 'sha256').toString('hex'),
+      expected
+    );
+
+    const { promise, resolve, reject } = Promise.withResolvers();
+    crypto.pbkdf2(password, salt, 2, 20, 'sha256', (err, result) => {
+      if (err) return reject(err);
+      resolve(result.toString('hex'));
+    });
+    assert.strictEqual(await promise, expected);
   },
 };

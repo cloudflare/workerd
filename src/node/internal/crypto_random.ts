@@ -46,7 +46,10 @@ import {
 
 import { Buffer, kMaxLength } from 'node-internal:internal_buffer';
 
-import { arrayBufferToUnsignedBigInt } from 'node-internal:crypto_util';
+import {
+  arrayBufferToUnsignedBigInt,
+  viewSharedArrayBuffer,
+} from 'node-internal:crypto_util';
 import type { RandomUUIDOptions } from 'node:crypto';
 
 export type RandomBytesCallback = (
@@ -348,8 +351,8 @@ function processGeneratePrimeOptions(options: GeneratePrimeOptions): {
   return {
     safe,
     bigint,
-    add: add as ArrayBufferView,
-    rem: rem as ArrayBufferView,
+    add: viewSharedArrayBuffer(add) as ArrayBufferView,
+    rem: viewSharedArrayBuffer(rem) as ArrayBufferView,
   };
 }
 
@@ -424,7 +427,7 @@ function validateCandidate(candidate: PrimeNum): Buffer {
       candidate
     );
   }
-  return candidate as Buffer;
+  return viewSharedArrayBuffer(candidate) as Buffer;
 }
 
 function validateChecks(options: CheckPrimeOptions): number {

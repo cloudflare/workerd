@@ -573,3 +573,19 @@ export const hmacDigestAfterStreamEnd = {
     assert.strictEqual(hmac.digest('hex'), '');
   },
 };
+
+export const hmacSharedArrayBufferKey = {
+  test() {
+    // Node accepts a SharedArrayBuffer key, like an ArrayBuffer.
+    const sab = new SharedArrayBuffer(3);
+    new Uint8Array(sab).set(Buffer.from('key'));
+    const expected = crypto
+      .createHmac('sha256', 'key')
+      .update('abc')
+      .digest('hex');
+    assert.strictEqual(
+      crypto.createHmac('sha256', sab).update('abc').digest('hex'),
+      expected
+    );
+  },
+};
