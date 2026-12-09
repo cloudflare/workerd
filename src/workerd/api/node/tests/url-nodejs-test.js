@@ -30,14 +30,16 @@ import {
   match,
   deepStrictEqual,
 } from 'node:assert';
-import {
+import url, {
   domainToASCII,
   domainToUnicode,
   URL as URLImpl,
   URLSearchParams as URLSearchParamsImpl,
   fileURLToPath,
+  fileURLToPathBuffer,
   pathToFileURL,
 } from 'node:url';
+import { Buffer } from 'node:buffer';
 
 // Tests are taken from:
 // https://github.com/nodejs/node/blob/321a14b36d6b3304aedfd183e12ddba35dc704bd/test/parallel/test-url-domain-ascii-unicode.js
@@ -552,6 +554,91 @@ export const testPathToFileURL = {
         });
       }
     }
+  },
+};
+
+// Adapted from Node.js test/parallel/test-fileurltopathbuffer.js
+export const testFileURLToPathBuffer = {
+  test() {
+    strictEqual(url.fileURLToPathBuffer, fileURLToPathBuffer);
+
+    // A Shift-JIS name isn't valid UTF-8, so only the Buffer variant can
+    // decode it.
+    const shiftJis = new URL('file:///tmp/%82%A0%82%A2%82%A4');
+    throws(() => fileURLToPath(shiftJis), { name: 'URIError' });
+    const shiftJisPath = fileURLToPathBuffer(shiftJis);
+    assert(Buffer.isBuffer(shiftJisPath));
+    deepStrictEqual(
+      shiftJisPath,
+      Buffer.concat([
+        Buffer.from('/tmp/'),
+        Buffer.from([0x82, 0xa0, 0x82, 0xa2, 0x82, 0xa4]),
+      ])
+    );
+
+    // Valid UTF-8 gives the same bytes as fileURLToPath, for a string or a
+    // URL.
+    for (const input of [
+      'file:///foo/bar%20baz',
+      'file:///%E2%82%AC/caf%C3%A9',
+      'file:///f%C3%B6%C3%B6/',
+      new URL('file:///a/b'),
+    ]) {
+      deepStrictEqual(
+        fileURLToPathBuffer(input),
+        Buffer.from(fileURLToPath(input))
+      );
+    }
+
+    // An invalid escape is kept as is, also at the end of the path.
+    deepStrictEqual(
+      fileURLToPathBuffer('file:///a%ZZ/%4'),
+      Buffer.from('/a%ZZ/%4')
+    );
+    deepStrictEqual(fileURLToPathBuffer('file:///a%'), Buffer.from('/a%'));
+
+    // Unlike fileURLToPath, an encoded '/' is decoded rather than rejected.
+    throws(() => fileURLToPath('file:///a%2Fb'), {
+      code: 'ERR_INVALID_FILE_URL_PATH',
+    });
+    deepStrictEqual(fileURLToPathBuffer('file:///a%2fb'), Buffer.from('/a/b'));
+
+    for (const arg of [null, undefined, 1, {}, true]) {
+      throws(() => fileURLToPathBuffer(arg), {
+        code: 'ERR_INVALID_ARG_TYPE',
+      });
+    }
+    throws(() => fileURLToPathBuffer('https://a/b/c'), {
+      name: 'TypeError',
+      code: 'ERR_INVALID_URL_SCHEME',
+    });
+    throws(() => fileURLToPathBuffer('file://host/a'), {
+      name: 'TypeError',
+      code: 'ERR_INVALID_FILE_URL_HOST',
+    });
+
+    // Windows paths need a drive letter, or a host for a UNC path.
+    for (const input of ['file:///x', 'file:///', 'file:///1:/a']) {
+      throws(() => fileURLToPathBuffer(input, { windows: true }), {
+        name: 'TypeError',
+        code: 'ERR_INVALID_FILE_URL_PATH',
+      });
+    }
+    deepStrictEqual(
+      fileURLToPathBuffer('file:///C:/dir/%82%A0', { windows: true }),
+      Buffer.concat([Buffer.from('C:\\dir\\'), Buffer.from([0x82, 0xa0])])
+    );
+    // Like the Buffer variant in Node.js, an encoded backslash isn't rejected.
+    deepStrictEqual(
+      fileURLToPathBuffer('file:///C:/a%5Cb', { windows: true }),
+      Buffer.from('C:\\a\\b')
+    );
+    deepStrictEqual(
+      fileURLToPathBuffer('file://xn--mnchen-3ya.de/share/f', {
+        windows: true,
+      }),
+      Buffer.from('\\\\münchen.de\\share\\f')
+    );
   },
 };
 

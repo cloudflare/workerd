@@ -5,6 +5,7 @@ import { default as urlUtil } from 'node-internal:url';
 import { ERR_MISSING_ARGS } from 'node-internal:internal_errors';
 import {
   fileURLToPath,
+  fileURLToPathBuffer,
   pathToFileURL,
   toPathIfFileURL,
   urlToHttpOptions,
@@ -37,6 +38,7 @@ export function domainToUnicode(domain?: unknown): string {
 
 export {
   fileURLToPath,
+  fileURLToPathBuffer,
   pathToFileURL,
   toPathIfFileURL,
   urlToHttpOptions,
@@ -56,6 +58,7 @@ export default {
   URL,
   URLSearchParams,
   fileURLToPath,
+  fileURLToPathBuffer,
   pathToFileURL,
   toPathIfFileURL,
   urlToHttpOptions,

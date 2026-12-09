@@ -17,7 +17,10 @@ import {
   CHAR_LOWERCASE_Z,
   CHAR_FORWARD_SLASH,
   CHAR_BACKWARD_SLASH,
+  CHAR_COLON,
 } from 'node-internal:constants';
+import { Buffer } from 'node-internal:internal_buffer';
+import { unescapeBuffer } from 'node-internal:internal_querystring';
 import {
   win32 as pathWin32,
   posix as pathPosix,
@@ -183,11 +186,7 @@ export function getPathFromURLWin32(url: URL): string {
   return pathname.slice(1);
 }
 
-export function fileURLToPath(
-  input: string | URL,
-  options?: { windows?: boolean }
-): string {
-  const windows = options?.windows;
+function toFileURL(input: string | URL): URL {
   let path: URL;
   if (typeof input === 'string') {
     path = new URL(input);
@@ -199,7 +198,78 @@ export function fileURLToPath(
   if (path.protocol !== 'file:') {
     throw new ERR_INVALID_URL_SCHEME('file');
   }
-  return windows ? getPathFromURLWin32(path) : getPathFromURLPosix(path);
+  return path;
+}
+
+export function fileURLToPath(
+  input: string | URL,
+  options?: { windows?: boolean }
+): string {
+  const path = toFileURL(input);
+  return options?.windows
+    ? getPathFromURLWin32(path)
+    : getPathFromURLPosix(path);
+}
+
+// Percent-decodes a URL pathname into its raw bytes, which may not be valid
+// UTF-8. A '%' that isn't followed by two hex digits is kept as is. Decoding
+// char codes is enough because a pathname is ASCII: the URL parser
+// percent-encodes everything else.
+function percentDecodePathname(pathname: string): Buffer {
+  return unescapeBuffer(pathname, false);
+}
+
+// Unlike getPathFromURLPosix, this doesn't reject an encoded '/': in a
+// non-UTF-8 path, the byte 0x2F can be part of another character.
+function getPathBufferFromURLPosix(url: URL): Buffer {
+  if (url.hostname !== '') {
+    // Note: Node.js uses `process.platform` here; workerd hard codes linux.
+    throw new ERR_INVALID_FILE_URL_HOST('linux');
+  }
+  return percentDecodePathname(url.pathname);
+}
+
+// Unlike getPathFromURLWin32, this doesn't reject an encoded '/' or '\': in
+// Shift-JIS, for example, 0x5C is the yen sign.
+function getPathBufferFromURLWin32(url: URL): Buffer {
+  const hostname = url.hostname;
+  const pathname = percentDecodePathname(
+    url.pathname.replace(FORWARD_SLASH, '\\')
+  );
+  if (hostname !== '') {
+    // A UNC path. See getPathFromURLWin32 for why domainToUnicode is used.
+    const prefix = Buffer.from(`\\\\${urlUtil.domainToUnicode(hostname)}`);
+    const out = Buffer.allocUnsafe(prefix.length + pathname.length);
+    out.set(prefix);
+    out.set(pathname, prefix.length);
+    return out;
+  }
+  // Otherwise, it's a local path that requires a drive letter.
+  const letter = (pathname[1] ?? 0) | 0x20;
+  if (
+    letter < CHAR_LOWERCASE_A ||
+    letter > CHAR_LOWERCASE_Z ||
+    pathname[2] !== CHAR_COLON
+  ) {
+    throw new ERR_INVALID_FILE_URL_PATH('must be absolute');
+  }
+  return Buffer.from(
+    pathname.buffer,
+    pathname.byteOffset + 1,
+    pathname.length - 1
+  );
+}
+
+// Like fileURLToPath, but returns the path's raw bytes as a Buffer, so a path
+// with percent-encoded bytes that aren't valid UTF-8 doesn't throw.
+export function fileURLToPathBuffer(
+  input: string | URL,
+  options?: { windows?: boolean }
+): Buffer {
+  const path = toFileURL(input);
+  return options?.windows
+    ? getPathBufferFromURLWin32(path)
+    : getPathBufferFromURLPosix(path);
 }
 
 export function pathToFileURL(

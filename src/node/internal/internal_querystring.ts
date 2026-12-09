@@ -124,10 +124,7 @@ const unhexTable = new Int8Array([
   -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  // ... 255
 ]);
 
-export function unescapeBuffer(
-  s: string,
-  decodeSpaces: boolean
-): Buffer | Uint8Array {
+export function unescapeBuffer(s: string, decodeSpaces: boolean): Buffer {
   const out = Buffer.allocUnsafe(s.length);
   let index: number = 0;
   let outIndex: number = 0;
@@ -166,7 +163,7 @@ export function unescapeBuffer(
     out[outIndex++] = currentChar;
     index++;
   }
-  return hasHex ? out.slice(0, outIndex) : out;
+  return hasHex ? Buffer.from(out.buffer, out.byteOffset, outIndex) : out;
 }
 
 /**
