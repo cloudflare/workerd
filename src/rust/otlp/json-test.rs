@@ -37,6 +37,21 @@ fn spans_take_otlp_json_form() {
                     start_time_unix_nano: 1,
                     end_time_unix_nano: u64::MAX,
                     attributes: vec![kv("n", any_value::Value::Int(-3))],
+                    links: vec![
+                        proto::Link {
+                            trace_id: (17..=32).collect(),
+                            span_id: vec![0xcd; 8],
+                            attributes: vec![kv("source", any_value::Value::String("q".into()))],
+                            dropped_attributes_count: 2,
+                            flags: 1,
+                        },
+                        // A link whose attributes carry the relationship keeps its zero ids.
+                        proto::Link {
+                            trace_id: vec![0; 16],
+                            span_id: vec![0; 8],
+                            ..Default::default()
+                        },
+                    ],
                     status: Some(proto::Status {
                         message: String::new(),
                         code: 2,
@@ -60,6 +75,19 @@ fn spans_take_otlp_json_form() {
                     "startTimeUnixNano": "1",
                     "endTimeUnixNano": "18446744073709551615",
                     "attributes": [{ "key": "n", "value": { "intValue": "-3" } }],
+                    "links": [
+                        {
+                            "traceId": "1112131415161718191a1b1c1d1e1f20",
+                            "spanId": "cdcdcdcdcdcdcdcd",
+                            "attributes": [{ "key": "source", "value": { "stringValue": "q" } }],
+                            "droppedAttributesCount": 2,
+                            "flags": 1,
+                        },
+                        {
+                            "traceId": "00000000000000000000000000000000",
+                            "spanId": "0000000000000000",
+                        },
+                    ],
                     "status": { "code": 2 },
                 }],
             }],

@@ -178,6 +178,9 @@ fn span(j: &mut Json, s: &proto::Span) {
     if !s.events.is_empty() {
         array(o.key("events"), &s.events, event);
     }
+    if !s.links.is_empty() {
+        array(o.key("links"), &s.links, link);
+    }
     if let Some(status) = &s.status {
         let mut o = Object::new(o.key("status"));
         o.text("message", &status.message);
@@ -193,6 +196,16 @@ fn event(j: &mut Json, e: &proto::Event) {
     o.key("timeUnixNano").quoted(e.time_unix_nano);
     o.key("name").str(&e.name);
     o.attributes("attributes", &e.attributes);
+    o.end();
+}
+
+fn link(j: &mut Json, l: &proto::Link) {
+    let mut o = Object::new(j);
+    o.hex("traceId", &l.trace_id);
+    o.hex("spanId", &l.span_id);
+    o.attributes("attributes", &l.attributes);
+    o.int("droppedAttributesCount", l.dropped_attributes_count.into());
+    o.int("flags", l.flags.into());
     o.end();
 }
 

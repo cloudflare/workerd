@@ -67,6 +67,8 @@ pub struct Span {
     pub attributes: Vec<KeyValue>,
     #[prost(message, repeated, tag = "11")]
     pub events: Vec<Event>,
+    #[prost(message, repeated, tag = "13")]
+    pub links: Vec<Link>,
     #[prost(message, optional, tag = "15")]
     pub status: Option<Status>,
     #[prost(fixed32, tag = "16")]
@@ -92,6 +94,21 @@ pub struct Event {
     pub name: String,
     #[prost(message, repeated, tag = "3")]
     pub attributes: Vec<KeyValue>,
+}
+
+/// `Span.Link`. `trace_state` is left out: the runtime does not keep a linked span's.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Link {
+    #[prost(bytes = "vec", tag = "1")]
+    pub trace_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub span_id: Vec<u8>,
+    #[prost(message, repeated, tag = "4")]
+    pub attributes: Vec<KeyValue>,
+    #[prost(uint32, tag = "5")]
+    pub dropped_attributes_count: u32,
+    #[prost(fixed32, tag = "6")]
+    pub flags: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

@@ -84,10 +84,11 @@ kj::Array<Span::Tag> makeOtlpIdentityTags(const OtlpServiceInfo& service);
 // may wait for a garbage collection. It holds no tracer or request state, so stale SpanParents
 // held in async context storage are safe.
 //
-// At close each span gets URL attributes derived from `url.full`, the default tags, and
-// `cloudflare.invocation.sequence.number`, counted in open order so the root is 1. `fetch` spans
-// to a binding's internal host are not exported. Spans still open when the submitter is destroyed
-// are closed then and flagged with `cloudflare.warning.type` of `span_not_ended`.
+// A span carries the links added while it was open. At close it gets URL attributes derived from
+// `url.full`, the default tags, and `cloudflare.invocation.sequence.number`, counted in open order
+// so the root is 1. `fetch` spans to a binding's internal host are not exported. Spans still open
+// when the submitter is destroyed are closed then and flagged with `cloudflare.warning.type` of
+// `span_not_ended`.
 //
 // With ExportLogs::YES it also takes the invocation's logs and exceptions as log records carrying
 // the same resource and default tags. They are batched like spans, go out when the root span
@@ -140,6 +141,8 @@ class OtlpSpanSubmitter final: public SpanSubmitter, public InvocationLogSubmitt
   void submitSpanClose(
       tracing::SpanId spanId, kj::Date startTime, kj::Date endTime, Span::TagMap&& tags) override;
   void submitSpanUpdate(tracing::SpanId spanId, tracing::SpanUpdate&& update) override;
+  // Links accumulate on the span, in order and duplicates included, until it closes.
+  void submitSpanLinks(tracing::SpanId spanId, tracing::SpanLinks links) override;
   void submitSpanException(tracing::SpanId spanId,
       kj::Date timestamp,
       kj::Maybe<tracing::Exception::Code> code,

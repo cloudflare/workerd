@@ -603,3 +603,78 @@ fn empty_exception_attributes_are_omitted() {
         vec![key_value("exception.stacktrace", "at x")]
     );
 }
+
+fn link(trace_byte: u8, span_id: u64, trace_flags: u32, attributes: Attributes) -> Link {
+    Link {
+        trace_id: vec![trace_byte; 16],
+        span_id,
+        trace_flags,
+        attributes,
+        dropped_attributes_count: 0,
+    }
+}
+
+#[test]
+fn links_accumulate_in_order_until_the_span_closes() {
+    let mut buffer = buffer();
+    assert!(buffer.open(ROOT, 0, "GET".to_owned(), T0));
+    assert!(buffer.open(1, ROOT, "linked".to_owned(), T0));
+    buffer.add_link(
+        1,
+        Link {
+            dropped_attributes_count: 2,
+            ..link(
+                0xaa,
+                0x0102,
+                0x81,
+                attributes(&[("source", string("queue"))]),
+            )
+        },
+    );
+    // Later links follow, and duplicates are kept.
+    buffer.add_link(1, link(0xbb, 0x0304, 0, Attributes::default()));
+    buffer.add_link(1, link(0xbb, 0x0304, 0, Attributes::default()));
+    // A link for a span that is not open is ignored.
+    buffer.add_link(2, link(0xcc, 5, 1, Attributes::default()));
+    // So is one for a span that has closed.
+    assert!(buffer.close(1, T0 + 1, Attributes::default()).is_none());
+    buffer.add_link(1, link(0xdd, 6, 1, Attributes::default()));
+
+    let request = decode(&buffer.close(ROOT, T0 + 2, Attributes::default()).unwrap());
+    assert!(named(&request, "GET").links.is_empty());
+    let links = &named(&request, "linked").links;
+    assert_eq!(links.len(), 3);
+    let first = &links[0];
+    assert_eq!(first.trace_id, vec![0xaa; 16]);
+    assert_eq!(first.span_id, 0x0102_u64.to_be_bytes().to_vec());
+    assert_eq!(
+        attribute(&first.attributes, "source"),
+        Some(&string("queue"))
+    );
+    assert_eq!(first.dropped_attributes_count, 2);
+    // The W3C flags, with the is-remote bits clear: whether the linked span is remote is unknown.
+    assert_eq!(first.flags, 0x81);
+    assert_eq!(links[1].trace_id, vec![0xbb; 16]);
+    assert_eq!(links[1].flags, 0);
+    assert_eq!(links[1], links[2]);
+}
+
+#[test]
+fn link_flags_carry_only_the_w3c_trace_flags() {
+    let mut buffer = buffer();
+    assert!(buffer.open(ROOT, 0, "GET".to_owned(), T0));
+    buffer.add_link(ROOT, link(1, 1, 0x3ff, Attributes::default()));
+    let request = decode(&buffer.close(ROOT, T0 + 1, Attributes::default()).unwrap());
+    assert_eq!(named(&request, "GET").links[0].flags, 0xff);
+}
+
+#[test]
+fn a_span_closed_by_finish_keeps_its_links() {
+    let mut buffer = buffer();
+    assert!(buffer.open(ROOT, 0, "GET".to_owned(), T0));
+    assert!(buffer.close(ROOT, T0 + 1, Attributes::default()).is_some());
+    assert!(buffer.open(1, ROOT, "late".to_owned(), T0));
+    buffer.add_link(1, link(1, 1, 1, Attributes::default()));
+    let request = decode(&buffer.finish(T0 + 2).unwrap());
+    assert_eq!(named(&request, "late").links.len(), 1);
+}

@@ -135,6 +135,18 @@ mod ffi {
             message: &[u8],
             stack: KjMaybe<&[u8]>,
         );
+        /// Adds a link to the span, after those it already has. `trace_id` and `linked_span_id`
+        /// are the linked span's ids, `trace_flags` its W3C trace flags, and
+        /// `dropped_attributes_count` the attributes it was given that are not in `attributes`.
+        fn add_span_link(
+            buffer: &mut SpanBuffer,
+            span_id: u64,
+            trace_id: &[u8],
+            linked_span_id: u64,
+            trace_flags: u32,
+            attributes: Box<Attributes>,
+            dropped_attributes_count: u32,
+        );
         /// `attributes` are the ones the span ended up with.
         fn close_span(
             buffer: &mut SpanBuffer,
@@ -311,6 +323,25 @@ fn add_span_exception(
 ) {
     let stack = Option::from(stack).map(text);
     buffer.add_exception(span_id, time, text(name), text(message), stack);
+}
+
+fn add_span_link(
+    buffer: &mut SpanBuffer,
+    span_id: u64,
+    trace_id: &[u8],
+    linked_span_id: u64,
+    trace_flags: u32,
+    attributes: Box<Attributes>,
+    dropped_attributes_count: u32,
+) {
+    let link = buffer::Link {
+        trace_id: trace_id.to_vec(),
+        span_id: linked_span_id,
+        trace_flags,
+        attributes: *attributes,
+        dropped_attributes_count,
+    };
+    buffer.add_link(span_id, link);
 }
 
 fn close_span(

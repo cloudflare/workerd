@@ -289,6 +289,7 @@ void WorkerTracer::addSpanUpdate(tracing::SpanId spanId, tracing::SpanUpdate&& u
 }
 
 void WorkerTracer::addSpanLinks(tracing::SpanId spanId, tracing::SpanLinks links) {
+  addInvocationSpanLinks(spanId, links);
   if (maybeTailStreamWriter == kj::none) return;
   addSpanLinksInternal(spanId, kj::mv(links), getTime());
 }
@@ -762,6 +763,16 @@ void BaseTracer::recordInvocationSpanException(const kj::Maybe<tracing::Exceptio
   }
   invocationSpan.recordException(kj::mv(codeCopy), kj::str(name), kj::str(message),
       stack.map([](kj::StringPtr s) { return kj::str(s); }));
+}
+
+void BaseTracer::addInvocationSpanLinks(tracing::SpanId spanId, const tracing::SpanLinks& links) {
+  // Without exported spans the invocation span only feeds the invocation's log record, which has
+  // no links.
+  if (!invocationExportsSpans || !invocationSpan.isObserved() ||
+      spanId != SpanParent(invocationSpan).getSpanId()) {
+    return;
+  }
+  invocationSpan.addLinks(links.clone());
 }
 
 void BaseTracer::recordInvocationLevelException(const tracing::InvocationSpanContext& context,

@@ -46,6 +46,23 @@ pub struct Batch {
     pub span_count: usize,
 }
 
+/// A link from a span to another, as the worker added it.
+pub struct Link {
+    /// The linked span's 16-byte trace id and its span id. Either may be zero when the link's
+    /// attributes carry the relationship.
+    pub trace_id: Vec<u8>,
+    pub span_id: u64,
+    /// The linked span's W3C trace flags.
+    pub trace_flags: u32,
+    pub attributes: Attributes,
+    /// Attributes the worker gave that are not in `attributes`.
+    pub dropped_attributes_count: u32,
+}
+
+/// The W3C trace flags in OTLP's `flags`. Bits 8 and 9, whether the linked span is remote, are
+/// left clear, which OTLP reads as unknown: the runtime does not know where a linked span ran.
+const W3C_TRACE_FLAGS: u32 = 0xff;
+
 struct OpenSpan {
     parent_span_id: u64,
     name: String,
@@ -53,6 +70,7 @@ struct OpenSpan {
     sequence_number: i64,
     status: Option<proto::Status>,
     events: Vec<proto::Event>,
+    links: Vec<proto::Link>,
 }
 
 /// One invocation's spans on their way to an OTLP collector.
@@ -119,6 +137,7 @@ impl SpanBuffer {
                 sequence_number: self.last_sequence_number,
                 status: None,
                 events: Vec::new(),
+                links: Vec::new(),
             },
         );
         true
@@ -176,6 +195,20 @@ impl SpanBuffer {
             time_unix_nano,
             name: "exception".to_owned(),
             attributes,
+        });
+    }
+
+    /// Adds a link to an open span, after the links it already has. Duplicates are kept.
+    pub fn add_link(&mut self, span_id: u64, link: Link) {
+        let Some(span) = self.open.get_mut(&span_id) else {
+            return;
+        };
+        span.links.push(proto::Link {
+            trace_id: link.trace_id,
+            span_id: link.span_id.to_be_bytes().to_vec(),
+            attributes: link.attributes.into_proto(),
+            dropped_attributes_count: link.dropped_attributes_count,
+            flags: link.trace_flags & W3C_TRACE_FLAGS,
         });
     }
 
@@ -238,6 +271,7 @@ impl SpanBuffer {
             end_time_unix_nano: self.timestamp(end.max(span.start)),
             attributes,
             events: span.events,
+            links: span.links,
             status,
             flags: self.options.trace_flags,
         };

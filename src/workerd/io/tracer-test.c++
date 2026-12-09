@@ -10,6 +10,7 @@
 #include <workerd/tests/test-fixture.h>
 
 #include <opentelemetry/proto/collector/logs/v1/logs_service.pb.h>
+#include <opentelemetry/proto/collector/trace/v1/trace_service.pb.h>
 
 #include <kj/test.h>
 
@@ -65,9 +66,11 @@ class RecordingExporter final: public OtlpSpanExporter {
   uint spanCount = 0;
   uint logCount = 0;
   kj::Vector<otlp::collector::logs::v1::ExportLogsServiceRequest> logRequests;
+  kj::Vector<otlp::collector::trace::v1::ExportTraceServiceRequest> spanRequests;
 
   void exportSpans(kj::Array<const kj::byte> request, uint count) override {
     spanCount += count;
+    KJ_ASSERT(spanRequests.add().ParseFromArray(request.begin(), request.size()));
   }
   void exportLogs(kj::Array<const kj::byte> request, uint count) override {
     logCount += count;
@@ -348,6 +351,41 @@ KJ_TEST("an exported invocation has no record of its own unless asked to") {
 KJ_TEST("an exported invocation exports no logs unless asked to") {
   auto exporter = exportInvocation(ExportLogs::NO);
   KJ_EXPECT(exporter->logCount == 0);
+}
+
+KJ_TEST("links the worker reports for the invocation's span reach its exported span") {
+  TestFixture fixture;
+  TestEntropySource entropy;
+  auto exporter = kj::rc<RecordingExporter>();
+  auto trace = kj::refcounted<Trace>(kj::none, kj::none, kj::none, kj::none, kj::none,
+      kj::Array<kj::String>(), kj::none, ExecutionModel::STATELESS);
+  auto tracer =
+      kj::rc<WorkerTracer>(kj::none, kj::mv(trace), PipelineLogLevel::FULL, kj::none, kj::none);
+  tracer->setStartInvocationSpanFunc([&](tracing::InvocationSpanContext& context) {
+    return startExportedInvocationSpan(entropy, exporter.addRef(),
+        tracing::SpanContext(context.getTraceId(), kj::none, context.getTraceFlags()),
+        {.serviceName = "link-test"}, context.getSpanId());
+  });
+  auto context = fixture.newIoContext();
+  auto request = fixture.newUndeliveredIncomingRequest(*context, tracer.addRef());
+  tracer->setEventInfo(*request, tracing::CustomEventInfo());
+  request->delivered();
+  auto invocationSpanId = request->getInvocationSpanContext().getSpanId();
+  auto link = [](uint64_t spanId) {
+    return tracing::SpanLinks(kj::arr(tracing::SpanLink(
+        tracing::SpanContext(tracing::TraceId(1, 2), tracing::SpanId(spanId)), nullptr)));
+  };
+  tracer->addSpanLinks(invocationSpanId, link(7));
+  // Another span's links are the streaming tail's alone.
+  tracer->addSpanLinks(tracing::SpanId(invocationSpanId.getId() + 1), link(8));
+  tracer->setOutcome(EventOutcome::OK, 0 * kj::MILLISECONDS, 0 * kj::MILLISECONDS);
+  fixture.drainAndDestroy(kj::mv(request));
+  tracer = nullptr;
+  KJ_ASSERT(exporter->spanRequests.size() == 1);
+  auto& spans = exporter->spanRequests[0].resource_spans(0).scope_spans(0).spans();
+  KJ_ASSERT(spans.size() == 1);
+  KJ_ASSERT(spans[0].links_size() == 1);
+  KJ_EXPECT(spans[0].links(0).span_id() == std::string("\0\0\0\0\0\0\0\x07", 8));
 }
 
 }  // namespace

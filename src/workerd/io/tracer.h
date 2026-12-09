@@ -202,6 +202,9 @@ class BaseTracer: public kj::Refcounted {
       kj::StringPtr name,
       kj::StringPtr message,
       kj::Maybe<kj::StringPtr> stack);
+  // Adds links the worker reported for `spanId` when that is the invocation's span. The streaming
+  // tail reports every span's links under its id, so links for other spans are left to it.
+  void addInvocationSpanLinks(tracing::SpanId spanId, const tracing::SpanLinks& links);
   // Records an exception reported at the invocation level (an uncaught exception, for example),
   // unless `context` names a user span other than the invocation's: such an exception belongs to
   // that span.

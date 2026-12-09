@@ -36,9 +36,10 @@ rust::otlp::StatusCode toRust(tracing::SpanStatusCode code) {
   KJ_UNREACHABLE;
 }
 
-void addTag(rust::otlp::Attributes& attributes, const Span::Tag& tag) {
-  auto key = toRust(tag.key);
-  KJ_SWITCH_ONEOF(tag.value) {
+void addAttribute(
+    rust::otlp::Attributes& attributes, kj::StringPtr name, const Span::TagValue& value) {
+  auto key = toRust(name);
+  KJ_SWITCH_ONEOF(value) {
     KJ_CASE_ONEOF(b, bool) {
       rust::otlp::add_bool(attributes, key, b);
     }
@@ -85,6 +86,10 @@ void addTag(rust::otlp::Attributes& attributes, const Span::Tag& tag) {
       rust::otlp::add_array(attributes, key, kj::mv(array));
     }
   }
+}
+
+void addTag(rust::otlp::Attributes& attributes, const Span::Tag& tag) {
+  addAttribute(attributes, tag.key, tag.value);
 }
 
 // `Tags` is a Span::TagMap or an array of Span::Tag.
@@ -354,6 +359,25 @@ void OtlpSpanSubmitter::submitSpanUpdate(tracing::SpanId spanId, tracing::SpanUp
       rust::otlp::set_span_status(
           *buffer, spanId.getId(), toRust(status.getCode()), toRust(message));
     }
+  }
+}
+
+void OtlpSpanSubmitter::submitSpanLinks(tracing::SpanId spanId, tracing::SpanLinks links) {
+  for (auto& link: links.links) {
+    auto attributes = rust::otlp::new_attributes();
+    auto dropped = link.droppedAttributesCount;
+    for (auto& attribute: link.attributes) {
+      // Only the legacy multi-value form has other than one value, and links never take it.
+      if (attribute.value.size() == 1) {
+        addAttribute(*attributes, attribute.name, attribute.value[0]);
+      } else {
+        ++dropped;
+      }
+    }
+    auto traceId = link.context.getTraceId().toProtobuf();
+    rust::otlp::add_span_link(*buffer, spanId.getId(), traceId.as<Rust>(),
+        link.context.getSpanId().orDefault(tracing::SpanId::nullId).getId(),
+        toRust(link.context.getTraceFlags()), kj::mv(attributes), dropped);
   }
 }
 
