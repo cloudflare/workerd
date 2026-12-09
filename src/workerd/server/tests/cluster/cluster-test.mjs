@@ -53,6 +53,11 @@
 //      large value in the bucket, and tokens come from the metadata server,
 //      replaced before they expire, or from a service account key's signed
 //      JWT.
+//  15a. A cluster in a Blob Storage container (az://, fake-s3.mjs in its
+//      Azure dialect), each request signed with the account's key: requests
+//      are forwarded, a lease renewal refused by an ETag precondition renews
+//      over the new ETag, and a survivor restores a killed leader's DO from
+//      the container.
 //  16. The Cache API is one cache across the nodes (services/cache-cluster.rs,
 //      over `ClusterNode::peer_service`): a write is seen at once on the
 //      other node, named caches are apart, a large value crosses, and a
@@ -102,7 +107,7 @@ import { env } from 'node:process';
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { FakeS3Server } from './fake-s3.mjs';
+import { AZURE_ACCOUNT, AZURE_KEY, FakeS3Server } from './fake-s3.mjs';
 
 assert(
   env.WORKERD_BINARY !== undefined,
@@ -136,6 +141,7 @@ const COSTS = new Map([
   ['cluster: the nodes share one Cache API cache', 11],
   ['cluster: a rolling restart under load loses and replays no request', 9],
   ['cluster: killing the leader allows another node to take over', 9],
+  ['cluster: an az:// container holds the cluster, through a takeover', 9],
   [
     'cluster: a node serves its DOs through its shutdown delay, then hands them off',
     8,
@@ -552,14 +558,15 @@ async function fetchJson(port, path, { timeoutMs } = {}) {
 
 // The fake S3 the cluster's state lives in (fake-s3.mjs), or in its "gcs"
 // dialect the fake Cloud Storage, which the test's own requests reach without
-// a token. The tests share one of each, emptied for each.
+// a token, or in its "azure" dialect the fake Blob Storage, which they reach
+// without a signature. The tests share one of each, emptied for each.
 const fakeServers = new Map();
 
 class FakeS3 {
   #server;
   #headers;
 
-  // An empty bucket of `dialect`, "s3" or "gcs".
+  // An empty bucket of `dialect`, "s3", "gcs" or "azure".
   static async fresh(dialect = 's3') {
     let server = fakeServers.get(dialect);
     if (server === undefined) {
@@ -568,7 +575,7 @@ class FakeS3 {
       fakeServers.set(dialect, server);
     }
     server.reset();
-    return new FakeS3(server, dialect === 'gcs' ? { 'x-fake-admin': '1' } : {});
+    return new FakeS3(server, dialect === 's3' ? {} : { 'x-fake-admin': '1' });
   }
 
   constructor(server, headers) {
@@ -584,6 +591,16 @@ class FakeS3 {
       STORAGE_EMULATOR_HOST: host,
       GCE_METADATA_HOST: host,
       GOOGLE_APPLICATION_CREDENTIALS: undefined,
+    };
+  }
+
+  // The account, its key and where a node's bucket client sends its
+  // requests, for a fake Blob Storage.
+  get azureEnv() {
+    return {
+      AZURE_STORAGE_ACCOUNT_NAME: AZURE_ACCOUNT,
+      AZURE_STORAGE_ACCOUNT_KEY: AZURE_KEY,
+      AZURE_STORAGE_ENDPOINT: `http://127.0.0.1:${this.port}`,
     };
   }
 
@@ -725,8 +742,8 @@ class FakeS3 {
 //              what leader records name
 // The nodes run the config constant `configName` of `config`, whose disk
 // service `disk` (with null, the --data-dir) is a directory of each node's
-// own, once `before` has prepared the bucket, of `dialect` ("s3" or "gcs",
-// FakeS3.fresh). Node `i` gets the
+// own, once `before` has prepared the bucket, of `dialect` ("s3", "gcs" or
+// "azure", FakeS3.fresh). Node `i` gets the
 // extra environment variables `nodeEnv(i, root, bucket)`, where `root` is the
 // test's temporary directory, and runs the binary that `nodeBinary(i, root)`
 // names (`compiled` when `workerd compile` built it).
@@ -4280,6 +4297,80 @@ test('cluster: a gs:// bucket holds the cluster, with tokens from the metadata s
       before: (bucket) => bucket.gcs({ expiresIn: 8 }),
       nodeEnv: (_i, _root, bucket) => bucket.gcsEnv,
     }
+  );
+});
+
+// A cluster on the fake Blob Storage, whose state is in the config constant
+// `azure`.
+const AZURE = {
+  configName: 'azure',
+  dialect: 'azure',
+  nodeEnv: (_i, _root, bucket) => bucket.azureEnv,
+};
+
+test('cluster: an az:// container holds the cluster, through a takeover', async () => {
+  await withCluster(
+    2,
+    async ({ nodes, bucket, nodeKeys }) => {
+      const first = await fetchJson(nodes[0].httpPort, '/increment?name=azure');
+      assert.strictEqual(first.status, 200, JSON.stringify(first.body));
+      assert.strictEqual(first.body.count, 1);
+      const leader = nodes.find((n) => n.nodeId === first.body.nodeId);
+      const record = await bucket.get(
+        `${objectPrefix(first.body.id)}/leader.json`
+      );
+      assert.strictEqual(JSON.parse(record).node, nodeKeys.get(leader.nodeId));
+      const other = nodes.find((n) => n !== leader);
+      const second = await fetchJson(other.httpPort, '/increment?name=azure');
+      assert.strictEqual(second.status, 200, JSON.stringify(second.body));
+      assert.strictEqual(second.body.count, 2);
+      assert.strictEqual(
+        second.body.nodeId,
+        leader.nodeId,
+        'forwarded to the leader'
+      );
+
+      // Another writer rewrites a node's lease record as it was, which gives
+      // it another ETag: the node's next renewal fails its If-Match, rereads
+      // the record, finds its own, and renews over the new ETag.
+      const key = `nodes/${nodeKeys.get(other.nodeId)}.json`;
+      const text = await bucket.get(key);
+      await bucket.put(key, text);
+      const lease = JSON.parse(text);
+      await until(
+        async () =>
+          (await bucket.rejected(key)) > 0 &&
+          JSON.parse(await bucket.get(key)).expires_ms > lease.expires_ms,
+        15_000,
+        `${other.nodeId} did not renew over its rewritten lease record`
+      );
+
+      // The leader dies with its lease record in place. Once that lease
+      // ends, the other node restores the DO from the container: its log's
+      // listing, snapshot and frames all come through Blob Storage's API.
+      await leader.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
+      let response = null;
+      let lastErr = null;
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        try {
+          response = await fetchJson(other.httpPort, '/get?name=azure', {
+            timeoutMs: 10_000,
+          });
+          if (response.status === 200) break;
+        } catch (err) {
+          lastErr = err;
+        }
+        await sleep(200);
+      }
+      assert(
+        response !== null && response.status === 200,
+        `the survivor never succeeded; last error: ${lastErr}`
+      );
+      assert.strictEqual(response.body.nodeId, other.nodeId);
+      assert.strictEqual(response.body.count, 2, 'the DO keeps its state');
+    },
+    AZURE
   );
 });
 

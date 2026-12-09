@@ -29,6 +29,21 @@ const gcs :Workerd.Config = (
   ),
 );
 
+# As `config`, with the cluster's state in a Blob Storage container: a fake (fake-s3.mjs in its
+# Azure dialect) whose address the test passes in AZURE_STORAGE_ENDPOINT, as it passes the account
+# and its key.
+const azure :Workerd.Config = (
+  services = .services,
+  sockets = .sockets,
+  cluster = (
+    bucket = "az://wdtest/cluster",
+    address = "127.0.0.1:0",
+    key = "test-cluster-shared-secret-of-32-bytes",
+    stopTimeoutMs = 10000,
+    unsafeTimeDivisor = 4,
+  ),
+);
+
 # As `config`, its log JSON on stdout.
 const structuredLogging :Workerd.Config = (
   services = .services,
