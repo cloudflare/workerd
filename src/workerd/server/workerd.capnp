@@ -136,10 +136,11 @@ struct ClusterConfig {
   # Each Durable Object runs on one instance at a time, its leader; any instance routes requests
   # for it there.
   #
-  # The cluster's shared state lives in a bucket, S3-compatible or Google Cloud Storage (`bucket`):
-  # each instance renews a lease record naming its address, and each Durable Object's leader is a
-  # record claimed by a conditional write. Taking an object over from a leader whose lease expired
-  # bumps its leadership epoch. Instances need no shared filesystem:
+  # The cluster's shared state lives in a bucket, S3-compatible or Google Cloud Storage, or in an
+  # Azure Blob Storage container (`bucket`): each instance renews a lease record naming its
+  # address, and each Durable Object's leader is a record claimed by a conditional write. Taking an
+  # object over from a leader whose lease expired bumps its leadership epoch. Instances need no
+  # shared filesystem:
   # `durableObjectStorage.localDisk` is each instance's own disk. Durable Objects stored in memory
   # stay local to each instance. The bucket's copy of an object replaces the instance's, so a
   # `localDisk` already holding Durable Objects from before cluster mode is refused at startup; they
@@ -224,7 +225,8 @@ struct ClusterConfig {
 
   bucket @0 :Text;
   # The bucket that holds the cluster's shared state: `s3://bucket/prefix` for S3 or an
-  # S3-compatible store (R2, MinIO), or `gs://bucket/prefix` for Google Cloud Storage. Give the
+  # S3-compatible store (R2, MinIO), `gs://bucket/prefix` for Google Cloud Storage, or
+  # `az://container/prefix` for Azure Blob Storage. Give the
   # bucket a lifecycle rule that aborts incomplete multipart uploads: a `bucket` service's upload
   # that is never completed or aborted, such as an R2 put cut off mid-stream, otherwise keeps its
   # parts, and their storage, forever.
@@ -259,6 +261,14 @@ struct ClusterConfig {
   # For tests, `STORAGE_EMULATOR_HOST` (`host:port` or a URL) sends the requests to an emulator
   # instead, without a token unless `GOOGLE_APPLICATION_CREDENTIALS` or `GCE_METADATA_HOST` is
   # set.
+  #
+  # An `az://` bucket names a container of a storage account, whose name and key `bucketOptions`
+  # or the environment give. Its writes are conditional on blob `ETag`s, and its requests are
+  # signed with the account's key (Shared Key), so the account must allow Shared Key access. A
+  # signed request carries this instance's time, and Blob Storage refuses one more than 15
+  # minutes from its own. A `bucket` service's requests are not supported on an `az://` bucket
+  # and answer an error: R2 buckets, and the KV values kept in a `bucket` service, do not work
+  # on one.
 
   bucketOptions @1 :List(Text);
   # `key=value` settings for an `s3://` bucket: `aws_endpoint=https://...`, `aws_region=auto`,
@@ -278,7 +288,15 @@ struct ClusterConfig {
   # `workerd deploy --endpoint` or `--region` is for the command. The `AWS_*` environment
   # variables do not apply to it.
   #
-  # For either scheme, an entry without `=` is ignored.
+  # An `az://` bucket takes `azure_storage_account_name=...`, `azure_storage_account_key=...`
+  # (the account's key, in base64 as Azure gives it) and `azure_storage_endpoint=https://...`,
+  # which defaults to `https://<account>.blob.core.windows.net`; an emulator's endpoint has the
+  # account in its path, as Azurite's `http://127.0.0.1:10000/devstoreaccount1` does. Each
+  # setting not given falls back to an environment variable: `AZURE_STORAGE_ACCOUNT_NAME`,
+  # `AZURE_STORAGE_ACCOUNT_KEY`, `AZURE_STORAGE_ENDPOINT`. Any other setting is an error that
+  # stops the instance, as `workerd deploy --endpoint` or `--region` is for the command.
+  #
+  # For every scheme, an entry without `=` is ignored.
 
   address @2 :Text;
   # Where this instance listens for other instances: `host:port`, a port of 0 for an ephemeral

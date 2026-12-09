@@ -3,8 +3,9 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! A Durable Object cluster whose shared state is a bucket instead of a
-//! shared filesystem: an S3-compatible one (S3, R2, `MinIO`; `s3.rs`) or a
-//! Google Cloud Storage one (`gcs.rs`).
+//! shared filesystem: an S3-compatible one (S3, R2, `MinIO`; `s3.rs`), a
+//! Google Cloud Storage one (`gcs.rs`) or an Azure Blob Storage container
+//! (`azure.rs`).
 //!
 //! Everything lives under `v1/` in the configured prefix, so a later format
 //! can tell an old bucket from its own:
@@ -41,6 +42,7 @@
 
 mod alarms;
 mod aws_auth;
+pub mod azure;
 mod bucket;
 mod capture;
 mod client;

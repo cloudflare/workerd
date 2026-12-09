@@ -31,6 +31,7 @@ use crate::Result;
 use crate::Version;
 use crate::alarms::Adopted;
 use crate::alarms::Index;
+use crate::azure::Azure;
 use crate::gcs::Gcs;
 use crate::hmac_sha256;
 use crate::http::Repeat;
@@ -58,9 +59,11 @@ const FRESH_ATTEMPTS: usize = 3;
 const ORPHANS_EVERY_MS: u64 = 60 * 60 * 1000;
 
 pub struct Setup {
-    /// `s3://<bucket>/<prefix>` or `gs://<bucket>/<prefix>`.
+    /// `s3://<bucket>/<prefix>`, `gs://<bucket>/<prefix>` or
+    /// `az://<container>/<prefix>`.
     pub url: String,
-    /// `name=value` bucket options (see `S3::new` and `Gcs::new`).
+    /// `name=value` bucket options (see `S3::new`, `Gcs::new` and
+    /// `Azure::new`).
     pub options: Vec<String>,
     /// This instance's identity, fresh per process.
     pub node: String,
@@ -577,9 +580,10 @@ const BUSY_POLL: Duration = Duration::from_millis(10);
 
 /// The cluster's part of the bucket `url` names, under the layout's version.
 ///
-/// `url` is `s3://<bucket>/<prefix>` (`s3.rs`) or `gs://<bucket>/<prefix>`
-/// (`gcs.rs`); every key of the layout is relative to what this answers.
-/// `options` are `name=value` (see `S3::new` and `Gcs::new`).
+/// `url` is `s3://<bucket>/<prefix>` (`s3.rs`), `gs://<bucket>/<prefix>`
+/// (`gcs.rs`) or `az://<container>/<prefix>` (`azure.rs`); every key of the
+/// layout is relative to what this answers. `options` are `name=value` (see
+/// `S3::new`, `Gcs::new` and `Azure::new`).
 pub fn open_bucket(url: &str, options: &[String]) -> Result<Bucket> {
     let options: Vec<_> = options
         .iter()
@@ -590,9 +594,14 @@ pub fn open_bucket(url: &str, options: &[String]) -> Result<Bucket> {
         let (gcs, prefix) = Gcs::new(url, &options)?;
         return Ok(Bucket::new(gcs, &format!("{prefix}/{FORMAT}")));
     }
+    if url.starts_with("az://") {
+        let (azure, prefix) = Azure::new(url, &options)?;
+        return Ok(Bucket::new(azure, &format!("{prefix}/{FORMAT}")));
+    }
     if !url.starts_with("s3://") {
         return Err(Error::Config(format!(
-            "{url}: expected s3://<bucket>/<prefix> or gs://<bucket>/<prefix>"
+            "{url}: expected s3://<bucket>/<prefix>, gs://<bucket>/<prefix> or \
+             az://<container>/<prefix>"
         )));
     }
     let (s3, prefix) = S3::new(url, &options)?;
@@ -648,8 +657,8 @@ pub(crate) async fn check_conditional_writes(
     bucket.delete(key).await?;
     if again.is_some() || stale.is_some() {
         return Err(Error::Config(
-            "the bucket ignores conditional writes (If-None-Match and If-Match on S3, \
-             x-goog-if-generation-match on Cloud Storage)"
+            "the bucket ignores conditional writes (If-None-Match and If-Match on S3 and Blob \
+             Storage, x-goog-if-generation-match on Cloud Storage)"
                 .into(),
         ));
     }

@@ -10,6 +10,10 @@
 //! requests, retries those the bucket refused under load, bounds how long
 //! each takes, reads `ListObjectsV2` listings and measures this node's
 //! clock against the bucket's.
+//!
+//! Azure Blob Storage's API is not S3's, so its store (`azure.rs`) makes
+//! calls of its own, through this client's `exchange`: authorized by a
+//! dialect, retried, bounded and measured as the calls here are.
 
 use std::cell::Cell;
 use std::fmt::Write;

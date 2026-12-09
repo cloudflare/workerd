@@ -277,16 +277,20 @@ pub struct ReplArgs {
 
 impl DeployArgs {
     /// Build the bucket options used by the instances' `cluster.bucketOptions` setting. A gs://
-    /// bucket takes none, so it refuses `--endpoint` and `--region`.
+    /// bucket takes none and an az:// bucket takes its own from the environment, so both refuse
+    /// `--endpoint` and `--region`.
     pub fn bucket_options(&self) -> Result<Vec<String>, String> {
-        if self.bucket.starts_with("gs://") {
+        let other = ["gs://", "az://"]
+            .into_iter()
+            .find(|scheme| self.bucket.starts_with(scheme));
+        if let Some(scheme) = other {
             let set = [
                 ("--endpoint", self.endpoint.is_some()),
                 ("--region", self.region.is_some()),
             ];
             if let Some((flag, _)) = set.iter().find(|(_, set)| *set) {
                 return Err(format!(
-                    "{flag} is for an s3:// bucket. Remove it for the gs:// bucket."
+                    "{flag} is for an s3:// bucket. Remove it for the {scheme} bucket."
                 ));
             }
         }
@@ -306,17 +310,22 @@ fn parse_seconds(param: &str) -> Result<Duration, &'static str> {
     }
 }
 
-/// Parse `--bucket` as `s3://<bucket>[/<prefix>]` or `gs://<bucket>[/<prefix>]`. The bucket
-/// client uses the same format for `cluster.bucket`.
+/// Parse `--bucket` as `s3://<bucket>[/<prefix>]`, `gs://<bucket>[/<prefix>]` or
+/// `az://<container>[/<prefix>]`. The bucket client uses the same format for `cluster.bucket`.
 fn parse_bucket(param: &str) -> Result<String, &'static str> {
     let rest = param
         .strip_prefix("s3://")
         .or_else(|| param.strip_prefix("gs://"))
-        .ok_or("expected s3://<bucket>[/<prefix>] or gs://<bucket>[/<prefix>]")?;
+        .or_else(|| param.strip_prefix("az://"))
+        .ok_or(
+            "expected s3://<bucket>[/<prefix>], gs://<bucket>[/<prefix>] or \
+             az://<container>[/<prefix>]",
+        )?;
     let (bucket, _) = rest.split_once('/').unwrap_or((rest, ""));
     if bucket.is_empty() || bucket.contains(char::is_whitespace) {
         return Err(
-            "expected a bucket name in s3://<bucket>[/<prefix>] or gs://<bucket>[/<prefix>]",
+            "expected a bucket name in s3://<bucket>[/<prefix>], gs://<bucket>[/<prefix>] or \
+             az://<container>[/<prefix>]",
         );
     }
     Ok(param.to_owned())
