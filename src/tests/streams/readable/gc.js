@@ -8,6 +8,7 @@
 
 import { strictEqual, ok, throws } from 'node:assert';
 import { usingTsImpl } from 'which-impl';
+import { rejectionOf } from 'helpers';
 
 async function collectGarbage() {
   for (let i = 0; i < 3; i++) {
@@ -385,5 +386,80 @@ export const sourceReleasedOnceEnded = {
         strictEqual(stream.locked, false, label);
       }
     }
+  },
+};
+
+// Starts reads on a stream whose only references the caller can keep are
+// the controller, the first reader and the read promises. The reads stay
+// pending across gc().
+function pendingReadsOnDroppedStream({ tee = false } = {}) {
+  let controller;
+  let cancelReason;
+  const rs = new ReadableStream({
+    start(c) {
+      controller = c;
+    },
+    cancel(reason) {
+      cancelReason = reason;
+    },
+  });
+  const branches = tee ? rs.tee() : [rs];
+  const readers = branches.map((b) => b.getReader());
+  return {
+    controller,
+    reads: readers.map((r) => r.read()),
+    reader: readers[0],
+    cancelReason: () => cancelReason,
+  };
+}
+
+// A pending read collected over, then errored by the held controller,
+// rejects with the error (parity), for a lone reader and for both tee
+// branches.
+export const pendingReadRejectsOnErrorAfterGc = {
+  async test() {
+    for (const tee of [false, true]) {
+      const { controller, reads } = pendingReadsOnDroppedStream({ tee });
+      await collectGarbage();
+      const boom = new Error('boom');
+      controller.error(boom);
+      for (const read of reads) {
+        strictEqual(await rejectionOf(read), boom, `tee=${tee}`);
+      }
+    }
+  },
+};
+
+// A pending read collected over, then canceled through its held reader,
+// resolves done, and the source sees the reason (parity).
+export const pendingReadSettlesOnCancelAfterGc = {
+  async test() {
+    const { reads, reader, cancelReason } = pendingReadsOnDroppedStream();
+    await collectGarbage();
+    await reader.cancel('bye');
+    const { value, done } = await reads[0];
+    ok(done);
+    strictEqual(value, undefined);
+    strictEqual(cancelReason(), 'bye');
+  },
+};
+
+// A body read (Response.text()) pending across gc() rejects when the held
+// controller errors the stream (parity).
+export const responseTextRejectsOnErrorAfterGc = {
+  async test() {
+    let controller;
+    const text = new Response(
+      new ReadableStream({
+        start(c) {
+          controller = c;
+        },
+      })
+    ).text();
+    await collectGarbage();
+    controller.enqueue(new TextEncoder().encode('partial'));
+    const boom = new Error('boom');
+    controller.error(boom);
+    strictEqual(await rejectionOf(text), boom);
   },
 };

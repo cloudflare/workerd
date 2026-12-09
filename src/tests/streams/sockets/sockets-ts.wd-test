@@ -13,6 +13,8 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = [
           "nodejs_compat",
           "experimental",
+          # For gc.js.
+          "enable_weak_ref",
         ],
         bindings = [
           (name = "SIDECAR_HOSTNAME", fromEnvironment = "SIDECAR_HOSTNAME"),
@@ -31,4 +33,6 @@ const unitTests :Workerd.Config = (
     ),
   ],
   autogates = ["workerd-autogate-ts-web-streams"],
+  # For gc.js.
+  v8Flags = ["--expose-gc"],
 );

@@ -266,6 +266,8 @@ export {
   pendingByobReadSurvivesGc,
   byobRequestSurvivesGc,
   sourceReleasedOnceEnded,
+  pendingByobReadRejectsOnErrorAfterGc,
+  pendingByobReadSettlesOnCancelAfterGc,
 } from 'gc';
 
 export {

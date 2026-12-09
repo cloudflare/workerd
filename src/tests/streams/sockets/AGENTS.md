@@ -28,7 +28,7 @@ service allowing `private`. The suite's `.wd-test` files take no
 
 ## Coverage
 
-Three implementation divergences are pinned:
+Four implementation divergences are pinned:
 
 1. `cancelReadableSettlesSocket`: canceling a pending read rejects with a
    re-created `Error` carrying the cancel reason under C++, while
@@ -48,6 +48,9 @@ Three implementation divergences are pinned:
    when the pipe is aborted or the source fails, and with an
    already-aborted signal touches neither endpoint. The spec leaves a
    failed source errored, as C++ does.
+4. `closeSettlesPendingRead`: `socket.close()` with a read
+   pending rejects the read with the socket's `TypeError` ("This socket
+   has been closed.") under C++, while TypeScript resolves it done.
 
 | Test | Shape |
 | --- | --- |
@@ -67,6 +70,10 @@ Three implementation divergences are pinned:
 | `pipeBehindWriteBeforeStart` | the same within connect()'s turn, with the header still queued before the writable starts |
 | `pipeOptionGetterLocksNativeEndpoint` | an option getter that takes a reader on a Response body, or a writer on the socket writable, fails the native-to-native pipe with a TypeError and leaves both endpoints as they were: the reader still reads the whole body, the body piped toward the locked writable still reads in full, and the writer's write is echoed |
 | `cancelReadableSettlesSocket` | reader.cancel settles a pending peer read (C++ rejects; TS resolves done), then socket.close()/closed settle |
+| `closeSettlesPendingRead` | socket.close() settles a pending peer read (C++ rejects with the socket's TypeError; TS resolves done), then closed resolves |
 | `detachRejectsPendingWrites` | writes pending at startTls()'s detach (one in flight to the stall server, two queued) all reject with the same `Network connection lost.` error; the writable stays locked and (TS, via the interop closed-promise) is closed |
 | `detachClosesIdleWritable` | startTls() with nothing pending: the writable is locked and (TS, via the interop closed-promise taken before the detach) closed at the detach |
 | `largeEchoVolume` | 256 KiB continuous pattern, concurrent producer/consumer, byte-exact |
+| `pendingSocketReadSettlesOnCloseAfterGc` | a pending read whose reader is unreachable, collected over by gc(), then socket.close(): settles as in divergence 4 |
+| `pendingSocketReadSettlesOnCancelAfterGc` | a pending read with only its reader held (the socket unreachable), collected over by gc(), then reader.cancel(): settles as in divergence 1 |
+| `pendingSocketReadSettlesOnPeerEofAfterGc` | a pending read with only the writer held, collected over by gc(), then writer.close(): the echo server's EOF resolves the read done |

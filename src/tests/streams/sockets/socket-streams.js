@@ -10,6 +10,10 @@
 // Canceling a pending read diverges: C++ rejects with a re-created Error
 // carrying the cancel reason, while TypeScript resolves the read done.
 //
+// Closing the socket with a read pending diverges: C++ rejects the read
+// with the socket's TypeError, while TypeScript resolves it done
+// (closeSettlesPendingRead).
+//
 // The order in which a startTls() detach settles things diverges: TypeScript
 // rejects the pending writes inside the detach, before the old socket's
 // closed promise resolves; C++ resolves closed first and rejects the writes
@@ -37,7 +41,7 @@ function patternChunk(offset, length) {
   return chunk;
 }
 
-function echoAddress(env) {
+export function echoAddress(env) {
   return `${env.SIDECAR_HOSTNAME}:${env.STREAMS_ECHO_PORT}`;
 }
 
@@ -524,6 +528,27 @@ export const cancelReadableSettlesSocket = {
       await rejects(pendingRead, { name: 'Error', message: 'done' });
     }
     await socket.close();
+    await socket.closed;
+  },
+};
+
+// Close the socket while a read is pending and the peer is still open.
+export const closeSettlesPendingRead = {
+  async test(ctrl, env) {
+    const socket = connect(echoAddress(env));
+    await socket.opened;
+    const pendingRead = socket.readable.getReader().read();
+    await socket.close();
+    if (usingTsImpl) {
+      const { value, done } = await pendingRead;
+      strictEqual(done, true);
+      strictEqual(value, undefined);
+    } else {
+      await rejects(pendingRead, {
+        name: 'TypeError',
+        message: 'This socket has been closed.',
+      });
+    }
     await socket.closed;
   },
 };

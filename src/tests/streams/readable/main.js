@@ -269,6 +269,9 @@ export {
   teeCollectedBranchReleasesWhatSiblingRead,
   teeBranchesCollectedPullStops,
   sourceReleasedOnceEnded,
+  pendingReadRejectsOnErrorAfterGc,
+  pendingReadSettlesOnCancelAfterGc,
+  responseTextRejectsOnErrorAfterGc,
 } from 'gc';
 
 export {
