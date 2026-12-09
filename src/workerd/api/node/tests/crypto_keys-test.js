@@ -2870,3 +2870,17 @@ export const to_crypto_key_invalid_arguments = {
     );
   },
 };
+
+// Node lets generateKeyPair() take the callback in place of options.
+export const generate_key_pair_callback_without_options = {
+  async test() {
+    for (const type of ['ed25519', 'x25519']) {
+      // promisify() calls generateKeyPair(type, callback).
+      const { publicKey, privateKey } = await promisify(generateKeyPair)(type);
+      strictEqual(publicKey.type, 'public');
+      strictEqual(publicKey.asymmetricKeyType, type);
+      strictEqual(privateKey.type, 'private');
+      strictEqual(privateKey.asymmetricKeyType, type);
+    }
+  },
+};

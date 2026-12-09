@@ -703,9 +703,13 @@ export function generateKey(
 
 export function generateKeyPair(
   _type: AsymmetricKeyType,
-  _options: GenerateKeyPairOptions,
-  callback: GenerateKeyPairCallback
+  _options: GenerateKeyPairOptions | GenerateKeyPairCallback | undefined,
+  callback?: GenerateKeyPairCallback
 ): void {
+  if (typeof _options === 'function') {
+    callback = _options;
+    _options = undefined;
+  }
   validateFunction(callback, 'callback');
   try {
     // Unlike Node.js, which implements async crypto functions using the
