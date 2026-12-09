@@ -1827,7 +1827,19 @@ Worker::Script::Script(kj::Own<const Isolate> isolateParam,
                     });
                   }
                 }
-                impl->unboundScriptOrMainModule = kj::Path::parse(modulesSource.mainModule);
+                // The main module name comes from the uploaded bundle, so a name that is not a
+                // relative path is the user's error rather than an internal one.
+                KJ_TRY {
+                  impl->unboundScriptOrMainModule = kj::Path::parse(modulesSource.mainModule);
+                }
+                KJ_CATCH(e) {
+                  // The parse error is about kj::Path, so it would not help the user.
+                  (void)e;
+                  JSG_FAIL_REQUIRE(TypeError, "Invalid main module name \"",
+                      kj::encodeCEscape(modulesSource.mainModule),
+                      "\": it must be a relative path that stays within the bundle and contains "
+                      "no NUL characters.");
+                }
               }
             }
 
