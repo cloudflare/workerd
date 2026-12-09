@@ -17,12 +17,16 @@ fn unused_visitor() -> v8::GcVisitor {
     }
 }
 
-/// `HoldsNoGcReferences` follows the contents. (That a `jsg::Rc` or a `TracedGlobal` does not
-/// qualify is checked by the `gc-reference-in-std-cell-is-not-traced`
-/// compile test.)
+/// `HoldsNoGcReferences` follows the contents, and `Traced::holds_gc_references` agrees with it.
+/// (That a `jsg::Rc` or a `TracedGlobal` does not qualify is checked by the
+/// `gc-reference-in-std-cell-is-not-traced` compile test.)
 #[test]
 fn holds_no_gc_references_follows_the_contents() {
-    fn holds_no_gc_references<T: HoldsNoGcReferences>() {}
+    fn holds_no_gc_references<T: HoldsNoGcReferences>() {
+        assert!(!T::holds_gc_references());
+    }
+    holds_no_gc_references::<f64>();
+    holds_no_gc_references::<()>();
     holds_no_gc_references::<String>();
     holds_no_gc_references::<Option<String>>();
     holds_no_gc_references::<crate::LenientOption<String>>();
@@ -32,6 +36,21 @@ fn holds_no_gc_references_follows_the_contents() {
     holds_no_gc_references::<BTreeSet<String>>();
     holds_no_gc_references::<crate::Cell<NonCoercible<String>>>();
     holds_no_gc_references::<crate::RefCell<Vec<String>>>();
+}
+
+/// `Traced::holds_gc_references` is true for a type that may hold a reference, and by default.
+#[test]
+fn holds_gc_references_follows_the_contents() {
+    struct Custom;
+    impl Traced for Custom {
+        fn trace(&self, _visitor: &mut v8::GcVisitor) {}
+    }
+
+    assert!(<Custom as Traced>::holds_gc_references());
+    assert!(<v8::TracedGlobal<v8::Value> as Traced>::holds_gc_references());
+    assert!(<Option<v8::TracedGlobal<v8::Value>> as Traced>::holds_gc_references());
+    assert!(<Vec<Option<v8::TracedGlobal<v8::Value>>> as Traced>::holds_gc_references());
+    assert!(<crate::Cell<Vec<v8::TracedGlobal<v8::Value>>> as Traced>::holds_gc_references());
 }
 
 #[test]

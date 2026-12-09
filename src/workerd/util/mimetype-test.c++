@@ -389,6 +389,9 @@ KJ_TEST("WHATWG tests") {
   KJ_ASSERT(MimeType::isText(MimeType::JSON));
   KJ_ASSERT(MimeType::isText(MimeType::JAVASCRIPT));
   KJ_ASSERT(MimeType::isText(MimeType::XJAVASCRIPT));
+  KJ_ASSERT(MimeType::isText(MimeType::FORM_URLENCODED));
+  KJ_ASSERT(MimeType::isText(KJ_ASSERT_NONNULL(
+      MimeType::tryParse("application/x-www-form-urlencoded; charset=utf-8"_kj))));
   KJ_ASSERT(MimeType::isText(
       KJ_ASSERT_NONNULL(MimeType::tryParse("application/json; charset=\"utf-8\""_kj))));
 
@@ -493,6 +496,24 @@ KJ_TEST("Backslash escaping in serialization round-trips") {
   auto reparsed = KJ_ASSERT_NONNULL(MimeType::tryParse(serialized));
   auto& val = KJ_ASSERT_NONNULL(reparsed.params().find("x"_kj));
   KJ_ASSERT(val == "a\\;b");
+}
+
+KJ_TEST("MimeType validates tokens and parameter values") {
+  KJ_EXPECT(MimeType::isToken("text"_kj));
+  KJ_EXPECT(MimeType::isToken("vnd.a+b-c_d!#$%&'*^`|~\\"_kj));
+  KJ_EXPECT(!MimeType::isToken(""_kj));
+  KJ_EXPECT(!MimeType::isToken("a b"_kj));
+  KJ_EXPECT(!MimeType::isToken("a/b"_kj));
+  KJ_EXPECT(!MimeType::isToken("\xc3\xa9"_kj));
+  KJ_EXPECT(!MimeType::isToken(kj::StringPtr("a\0b", 3)));
+
+  KJ_EXPECT(MimeType::isParamValue(""_kj));
+  KJ_EXPECT(MimeType::isParamValue("a b\t\"\\;=~"_kj));
+  KJ_EXPECT(MimeType::isParamValue("\xc3\xa9"_kj));
+  KJ_EXPECT(!MimeType::isParamValue("a\nb"_kj));
+  KJ_EXPECT(!MimeType::isParamValue("\x7f"_kj));
+  KJ_EXPECT(!MimeType::isParamValue("\xff"_kj));
+  KJ_EXPECT(!MimeType::isParamValue(kj::StringPtr("a\0b", 3)));
 }
 
 KJ_TEST("Extract Mime Type") {

@@ -43,13 +43,14 @@ measures what a newly created worker gets. `@all-compat-flags` runs at
 2999-12-31. (The test suites pin those flags because their default variant
 runs at 2000-01-01.)
 
-The TS cell adds only what selects the implementation: the
-`typescript_implemented_streams` flag, `--experimental` in its
-`wd_bench()` (the flag is experimental). The flag alone
-selects the implementation: the C++ cell's `@all-autogates` variant enables
-the autogate too and still runs C++ streams. Unlike the test suites' TS
-cells, the TS cells don't set the catch-all `experimental` flag, which would
-give them in-development APIs that the C++ cells lack.
+The TS cell adds only what selects the implementation: the `TS_WEB_STREAMS`
+autogate, in its config's `autogates` list. The autogate applies to the
+whole process, so the C++ cell's `wd_bench()` sets
+`all_autogates_variant_excludes = ["ts-web-streams"]`, so that its
+`@all-autogates` variant enables every other autogate without swapping in
+the TypeScript implementation. Unlike the test suites' TS cells, the
+TS cells don't set the catch-all `experimental` flag, which would give them
+in-development APIs that the C++ cells lack.
 
 ## Writing cases
 
@@ -102,9 +103,13 @@ reports from the same build on the same machine. A cell's groups run in
 `main.js` order in one isolate, so a filtered run gives the JIT different
 feedback from a full one: compare runs made with the same filter.
 
-`bazel test //src/bench/...` runs each cell's `@smoke` variants, which run
-every case briefly (`--quick`) to check that it works, and the lint. CI runs
-them; it doesn't run the benchmarks themselves.
+`bazel test --test_tag_filters= //src/bench/...` runs each cell's `@smoke`
+variants, which run every case briefly (`--quick`) to check that it works, and
+the lint. The `@smoke` variants are tagged `off-by-default`, so CI runs only the
+lint. A `@smoke` test runs each case a few times, so a case that takes tenths
+of a second a call in an optimized build takes seconds in sanitizer and debug
+builds: such a case moves less data or fewer chunks when `b.options.quick` is
+set, and its name shows the amounts the run used.
 
 ## Suites
 

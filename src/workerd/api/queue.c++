@@ -162,11 +162,7 @@ Serialized serialize(jsg::Lock& js,
       // can detach the ArrayBuffer. Mutations before batch encoding remain visible.
       v8::Local<v8::ArrayBufferView> view = source;
       Serialized result;
-#if V8_MAJOR_VERSION > 15 || V8_MINOR_VERSION >= 8
       result.own = view->GetBuffer()->GetBackingStore();
-#else
-      result.own = view->Buffer()->GetBackingStore();
-#endif
       result.data = source.asArrayPtr();
       return kj::mv(result);
     } else {
@@ -641,7 +637,7 @@ StartQueueEventResponse startQueueEvent(EventTarget& globalEventTarget,
     KJ_IF_SOME(f, queueHandler.queue) {
       auto promise =
           f(lock, js.alloc<QueueController>(event.addRef()),
-              jsg::JsValue(h.env.getHandle(js)).addRef(js), h.getCtx())
+              jsg::JsValue(h.env.getHandle(js)).addRef(js), h.getCtx(js))
               .then([event = event.addRef(), weakContext = context.getWeakRef()]() mutable {
         event->setCompletionStatus(QueueEvent::CompletedSuccessfully{});
         auto& context = KJ_REQUIRE_NONNULL(
@@ -719,11 +715,11 @@ kj::Promise<WorkerInterface::CustomEvent::Result> QueueCustomEvent::run(
   auto queueEventHolder = kj::refcounted<QueueEventHolder>();
 
   // 2. This is where we call into the worker's queue event handler
-  auto runProm =
-      context.run([self = kj::addRef(*this), entrypointName = entrypointName,
-                      queueEvent = kj::addRef(*queueEventHolder), versionInfo = kj::mv(versionInfo),
-                      props = kj::mv(props), isDynamicDispatch](
-                      Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
+  auto runProm = context.run(
+      [self = kj::addRef(*this), entrypointName = entrypointName,
+          queueEvent = kj::addRef(*queueEventHolder), versionInfo = kj::mv(versionInfo),
+          props = kj::mv(props), access = incomingRequest->getAccess(),
+          isDynamicDispatch](Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
     jsg::AsyncContextFrame::StorageScope traceScope = context.makeAsyncTraceScope(lock);
     jsg::AsyncContextFrame::StorageScope userTraceScope = context.makeUserAsyncTraceScope(lock);
 
@@ -735,7 +731,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> QueueCustomEvent::run(
     auto startResp = startQueueEvent(lock.getGlobalScope(), context, kj::mv(self->params),
         context.addObject(kj::addRef(*self->result)), lock,
         lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
-            context.getActor(), isDynamicDispatch),
+            context.getActor(), kj::mv(access), isDynamicDispatch),
         typeHandler);
     queueEvent->isServiceWorkerHandler = startResp.isServiceWorkerHandler;
 

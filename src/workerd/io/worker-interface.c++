@@ -4,12 +4,17 @@
 
 #include "worker-interface.h"
 
+#include <workerd/rust/worker/bridge.h>
+#include <workerd/rust/worker/failure.rs.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/stream-utils.h>
 
 #include <kj/debug.h>
 
 using kj::byte;
 using kj::uint;
+
+using namespace kj_rs;
 
 namespace workerd {
 
@@ -412,6 +417,9 @@ class ErrorWorkerInterface final: public WorkerInterface {
 }  // namespace
 
 kj::Own<WorkerInterface> WorkerInterface::fromException(kj::Exception&& e) {
+  if (util::Autogate::isEnabled(util::AutogateKey::RUST_FAILURE_WORKER_INTERFACE)) {
+    return rust::worker::new_failure_worker(kj::mv(e)).as<Kj>();
+  }
   return kj::heap<ErrorWorkerInterface>(kj::mv(e));
 }
 
@@ -431,7 +439,10 @@ kj::Promise<void> RpcWorkerInterface::request(kj::HttpMethod method,
     const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody,
     Response& response) {
-  auto inner = httpOverCapnpFactory.capnpToKj(dispatcher.getHttpServiceRequest().send().getHttp());
+  // The HttpService is used for this one request and then dropped, so the call that fetches it
+  // is sent for pipelining only: the dispatcher need not send its result back.
+  auto inner = httpOverCapnpFactory.capnpToKj(
+      dispatcher.getHttpServiceRequest().sendForPipeline().getHttp());
   auto promise = inner->request(method, url, headers, requestBody, response);
   return promise.attach(kj::mv(inner));
 }
@@ -441,7 +452,8 @@ kj::Promise<void> RpcWorkerInterface::connect(kj::StringPtr host,
     kj::AsyncIoStream& connection,
     ConnectResponse& tunnel,
     kj::HttpConnectSettings settings) {
-  auto inner = httpOverCapnpFactory.capnpToKj(dispatcher.getHttpServiceRequest().send().getHttp());
+  auto inner = httpOverCapnpFactory.capnpToKj(
+      dispatcher.getHttpServiceRequest().sendForPipeline().getHttp());
   auto promise = inner->connect(host, headers, connection, tunnel, kj::mv(settings));
   return promise.attach(kj::mv(inner));
 }

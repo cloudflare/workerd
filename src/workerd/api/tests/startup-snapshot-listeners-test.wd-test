@@ -26,6 +26,7 @@ const unitTests :Workerd.Config = (
           (name = "listeners", service = "listeners"),
           (name = "signal", service = "signal"),
           (name = "passive", service = "passive"),
+          (name = "capture", service = "capture"),
           (name = "replaced", service = "replaced"),
           (name = "handleEvent", service = "handleEvent"),
         ],
@@ -82,6 +83,15 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = .compatibilityFlags,
         bindings = [
           (name = "MODE", json = "\"passive\""),
+        ],
+      )
+    ),
+    ( name = "capture",
+      worker = (
+        modules = [(name = "worker", esModule = embed "startup-snapshot-listeners-test.js")],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"capture\""),
         ],
       )
     ),

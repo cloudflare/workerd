@@ -9,7 +9,13 @@
 // jsg inheritance wires the instance prototype chain but not the static
 // constructor chain.
 
-import { strictEqual, notStrictEqual, ok, throws } from 'node:assert';
+import {
+  deepStrictEqual,
+  strictEqual,
+  notStrictEqual,
+  ok,
+  throws,
+} from 'node:assert';
 import { usingTsImpl } from 'which-impl';
 
 export const isRealWritableStreamSubclass = {
@@ -77,5 +83,26 @@ export const constructorIsSubclassable = {
     await writer.write('hello');
     await writer.close();
     strictEqual((await stream.digest).byteLength, 16);
+  },
+};
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript class
+// carry the same mark (parity).
+export const runtimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    for (const cls of [crypto.DigestStream]) {
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(cls.prototype, kInternalClass),
+        {
+          value: kInternalClass,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        },
+        cls.name
+      );
+    }
   },
 };

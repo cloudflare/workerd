@@ -1241,7 +1241,7 @@ class ContainerPortNetworkAddress final: public kj::NetworkAddress {
   //
   // We deliberately do not impose our own timeout on the connect. The Workers runtime relies on a
   // higher-level bound -- the enclosing request's lifetime -- to cap how long any subrequest can
-  // wait, and historically edgeworker has not layered its own timeouts underneath that. Timeout
+  // wait, and historically the runtime has not layered its own timeouts underneath that. Timeout
   // policy is the application's to choose: the Worker (or the code driving the container) is best
   // placed to decide an appropriate deadline for its own traffic, so we surface the connection as
   // it completes or fails rather than second-guessing it here.

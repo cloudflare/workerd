@@ -40,7 +40,8 @@ patch that no longer applies to the new archive reports
 `CONTENT_DOES_NOT_MATCH_TARGET`. Rebase it onto the new upstream file and keep
 its intent. If you add, remove, or rename a patch, update the patch list and
 regenerate `build/deps/gen/shared_deps.MODULE.bazel` with
-`./build/deps/update-deps.py wpt`, which keeps the pinned `freeze_version`.
+`./build/deps/update-deps.py wpt`, which keeps the pinned `freeze_version`
+and refreshes `MODULE.bazel.lock`.
 
 Bazel deletes the extracted repository when a patch fails, but the archive
 remains in the repository cache at
@@ -59,8 +60,8 @@ final report.
 
 ## Preflight
 
-1. Determine whether workerd is standalone or a submodule and read all
-   applicable `AGENTS.md` files.
+1. Determine whether workerd is standalone or a directory of a parent
+   repository and read all applicable `AGENTS.md` files.
 2. Inspect the worktree and preserve unrelated changes.
 3. Load `ts-style` before editing TypeScript config files.
 
@@ -73,10 +74,12 @@ From the workerd root, run:
 ```
 
 The updater selects the newest published `wpt-*` release from
-`cloudflare/workerd-tools`. A normal update changes only:
+`cloudflare/workerd-tools` and refreshes `MODULE.bazel.lock`. A normal update
+changes only:
 
 * `build/deps/shared_deps.jsonc`
 * `build/deps/gen/shared_deps.MODULE.bazel`
+* `MODULE.bazel.lock`
 
 Verify that the new tag appears consistently in `freeze_version`,
 `strip_prefix`, and the archive URL, and that a new SHA-256 was generated. Do
@@ -124,7 +127,7 @@ For standalone workerd, run from the workerd root:
 bazel test //src/wpt/... --test_size_filters=
 ```
 
-For a submodule checkout, run from the parent repository root:
+For workerd in a parent repository, run from the parent repository root:
 
 ```bash
 bazel test @workerd//src/wpt/... --test_size_filters=
@@ -145,7 +148,7 @@ bazel test //src/wpt:<suite>@ \
   --test_output=errors
 ```
 
-For a submodule checkout:
+For workerd in a parent repository:
 
 ```bash
 bazel test @workerd//src/wpt:<suite>@ \

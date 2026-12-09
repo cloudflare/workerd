@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// Regression test for EDGEWORKER-RUNTIME-H40: SIGSEGV during ConsumerImpl
+// Regression test for a SIGSEGV during ConsumerImpl
 // close drain when re-entrant controller.error() destroys the consumer
 // mid-iteration.
 //

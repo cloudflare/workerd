@@ -381,7 +381,8 @@ kj::Maybe<kj::String> tryGetMappedIpv4(kj::ArrayPtr<const char> host) {
 // the peer disconnects, or rejects on error.
 kj::Promise<void> handleDisconnected(
     kj::AsyncIoStream& connection, kj::Own<kj::PromiseFulfiller<bool>> fulfiller) {
-  // If this coroutine is canceled before it settles the fulfiller -- i.e. the Socket was GC'd before
+  // If this coroutine is canceled before it settles the fulfiller -- i.e. the Socket was GC'd or
+  // closed, or the watcher was canceled by cancelDisconnectWatcher(), before
   // whenWriteDisconnected() resolved -- fulfill with true so wireClosedToDisconnect() knows not to
   // resolve `closed`. On the normal paths below the fulfiller is already settled by the time this
   // runs, so `isWaiting()` is false and it becomes a no-op.
@@ -401,9 +402,9 @@ kj::Promise<void> handleDisconnected(
 
 struct DisconnectWatcher {
   // Resolves false when the connection reports write-disconnect, or true if the watch task is
-  // canceled (i.e. the Socket is GC'd) before that happens. Feed this to
-  // Socket::wireClosedToDisconnect() to resolve the `closed` promise. Awaiting it requires a
-  // JS-executing context.
+  // canceled first: the Socket was GC'd or closed, or the watcher was canceled by
+  // cancelDisconnectWatcher(). Feed this to Socket::wireClosedToDisconnect() to resolve the
+  // `closed` promise. Awaiting it requires a JS-executing context.
   kj::Promise<bool> disconnected;
   // The kj task that watches for disconnect. It must be stored in the Socket so that it is canceled
   // before the connection stream is destroyed, as required by KJ.
@@ -852,15 +853,17 @@ kj::Promise<WorkerInterface::CustomEvent::Result> UdpConnectCustomEvent::run(
 
   auto outcome = EventOutcome::OK;
   KJ_TRY {
-    co_await context.run([this, entrypointName, versionInfo = kj::mv(versionInfo),
-                             props = kj::mv(props), isDynamicDispatch](
-                             Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
+    co_await context.run(
+        [this, entrypointName, clientAddress = kj::mv(incomingRequest->clientAddress),
+            versionInfo = kj::mv(versionInfo), props = kj::mv(props),
+            access = incomingRequest->getAccess(), isDynamicDispatch](
+            Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
       jsg::AsyncContextFrame::StorageScope traceScope = context.makeAsyncTraceScope(lock);
       jsg::AsyncContextFrame::StorageScope userTraceScope = context.makeUserAsyncTraceScope(lock);
 
-      return lock.getGlobalScope().connectUdp(kj::mv(host), channel, lock,
+      return lock.getGlobalScope().connectUdp(kj::mv(host), kj::mv(clientAddress), channel, lock,
           lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
-              context.getActor(), isDynamicDispatch));
+              context.getActor(), kj::mv(access), isDynamicDispatch));
     });
   }
   KJ_CATCH(e) {
@@ -1226,8 +1229,7 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
               (self, openedResolver), (jsg::Lock & js) mutable {
                 auto& context = IoContext::current();
 
-                self->writable.detach(js);
-                self->readable.detach(js, IgnoreDisturbed::YES);
+                self->detachStreams(js);
 
                 // We should set this before closedResolver.resolve() in order to give the user
                 // the option to check if the closed promise is resolved due to upgrade or not.
@@ -1592,8 +1594,8 @@ void Socket::wireClosedToDisconnect(jsg::Lock& js, kj::Promise<bool> disconnecte
   IoContext::AwaitIoOperation traceOperation(context, "socket_disconnect"_kj);
   context.awaitIo(js, kj::mv(disconnected))
       .then(js, [self = JSG_THIS_WEAK(js)](jsg::Lock& js, bool canceled) mutable {
-    // Silently ignore the canceled case (the Socket was GC'd before disconnect) without resolving
-    // anything.
+    // Silently ignore the canceled case without resolving anything: the Socket was GC'd or closed,
+    // or maybeCloseWriteSide() has already settled `closed`.
     if (canceled) return;
     KJ_IF_SOME(socket, self.tryAddRef(js)) {
       socket->closedResolver.resolve(js);
@@ -1622,9 +1624,12 @@ jsg::Promise<void> Socket::maybeCloseWriteSide(jsg::Lock& js) {
   // `allowHalfOpen` is false.
   KJ_ASSERT(!getAllowHalfOpen(options));
 
-  // Do not call `close` on a stream that has already been closed or is in the process
-  // of closing. Both sides are done at this point, so `closed` settles here as it does below.
+  // The writable is closed, or has a close() or a flush() (from startTls() or
+  // internalNewHttpClient()) queued, so don't close it again. In the last two cases its write side
+  // hasn't been shut down yet. The readable has reached the peer's EOF, so resolve `closed`, and
+  // cancel the disconnect watcher, whose only job is to settle it.
   if (writable.isClosedOrClosing(js)) {
+    cancelDisconnectWatcher();
     closedResolver.resolve(js);
     return js.resolvedPromise();
   }
@@ -1640,8 +1645,21 @@ jsg::Promise<void> Socket::maybeCloseWriteSide(jsg::Lock& js) {
                 ref->closedResolver.reject(js, exc.getHandle(js));
               }))
       .then(js, JSG_VISITABLE_LAMBDA((ref = JSG_THIS), (ref), (jsg::Lock& js) {
+        ref->cancelDisconnectWatcher();
         ref->closedResolver.resolve(js);
       }));
+}
+
+void Socket::cancelDisconnectWatcher() {
+  // The watcher can't be left to finish on its own: on an in-process pipe, whenWriteDisconnected()
+  // never resolves once the local write side has been shut down. Canceling it resolves
+  // `disconnected` as canceled (see handleDisconnected()), so the task that awaits it in
+  // wireClosedToDisconnect() finishes. The connection itself stays open until close() or garbage
+  // collection, so a write or close still queued on the writable completes, and the peer sees it
+  // before the connection goes away.
+  KJ_IF_SOME(data, connectionData) {
+    data->watchForDisconnectTask = kj::none;
+  }
 }
 
 void Socket::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
@@ -1931,6 +1949,18 @@ kj::Array<SocketsModule::InboundListener> SocketsModule::getInboundListeners(jsg
   };
 }
 
+void Socket::detachStreams(jsg::Lock& js) {
+  writable.detach(js);
+
+  // Detaching leaves this socket's readable neutralized, which is all we want: nothing reads the
+  // detached copy. Cancel it rather than just dropping it. Under the TypeScript streams
+  // implementation the copy is a JavaScript object, and until it is garbage-collected its native
+  // source would hold a reference to the connection, so the connection would stay open after its
+  // new owner closes it. Canceling the source only abandons this socket's own reads; it does not
+  // touch the connection.
+  readable.detach(js, IgnoreDisturbed::YES).forceCancel(js, kj::none).markAsHandled(js);
+}
+
 kj::Own<kj::AsyncIoStream> Socket::takeConnectionStream(jsg::Lock& js) {
   // Set this so that if `close` is called after this, that no closure steps are taken and instead
   // the `close` is a no-op.
@@ -1938,8 +1968,7 @@ kj::Own<kj::AsyncIoStream> Socket::takeConnectionStream(jsg::Lock& js) {
 
   // We do not care if the socket was disturbed, we require the user to ensure the socket is not
   // being used.
-  writable.detach(js);
-  readable.detach(js, IgnoreDisturbed::YES);
+  detachStreams(js);
 
   // Move the stream out of the socket, to ensure the stream is properly destroyed when the
   // caller is done with it.

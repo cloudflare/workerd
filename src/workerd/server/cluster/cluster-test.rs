@@ -2,6 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -14,7 +16,13 @@ use super::Cluster;
 use super::Setup;
 use super::check_conditional_writes;
 use crate::Bucket;
+use crate::Entry;
 use crate::Error;
+use crate::Guard;
+use crate::Payload;
+use crate::Result;
+use crate::Store;
+use crate::Version;
 use crate::bucket::memory::Memory;
 
 /// Linking, after `join`, opens storage, which on a slow disk takes longer
@@ -77,13 +85,13 @@ fn the_lease_holds_however_long_startup_takes_after_join() {
 fn a_bucket_that_ignores_preconditions_is_refused() {
     block_on(async {
         assert!(
-            check_conditional_writes(&Bucket::memory(""), "n.probe")
+            check_conditional_writes(&Bucket::memory(""), "n.probe", Duration::ZERO)
                 .await
                 .is_ok()
         );
         let message = |store: Memory| async {
             let bucket = Bucket::new(store, "");
-            match check_conditional_writes(&bucket, "n.probe").await {
+            match check_conditional_writes(&bucket, "n.probe", Duration::ZERO).await {
                 Err(Error::Config(message)) => message,
                 other => panic!("expected a config error, not {other:?}"),
             }
@@ -105,35 +113,54 @@ fn a_bucket_that_ignores_preconditions_is_refused() {
     });
 }
 
-/// Each probe write's outcome unknown: what the object holds says which
+/// Every probe write's outcome unknown: what the object holds says which
 /// landed, so a store that keeps preconditions passes and one that ignores
-/// them does not.
+/// them does not. A store whose versions never match is refused even so:
+/// its refusals of a write whose guard held read as a copy still in
+/// progress, which the write waits out, `PAUSE` at a time, and is refused.
 #[test]
 fn probe_writes_of_unknown_outcome_are_settled_by_reading_the_probe() {
-    block_on(async {
+    const PAUSE: Duration = Duration::from_millis(1);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        // More unknown outcomes than the probe's writes take, so that none
+        // ends because they ran out; `check` counts the writes.
+        const INJECTED: usize = 32;
         let check = |store: Memory| async {
             store
                 .unknown
                 .borrow_mut()
-                .extend(["n.probe"; 4].map(str::to_owned));
+                .extend(["n.probe"; INJECTED].map(str::to_owned));
             let unknown = store.unknown.clone();
-            let checked = check_conditional_writes(&Bucket::new(store, ""), "n.probe").await;
-            assert!(unknown.borrow().is_empty());
-            checked
+            let checked = check_conditional_writes(&Bucket::new(store, ""), "n.probe", PAUSE).await;
+            let writes = INJECTED - unknown.borrow().len();
+            (checked, writes)
         };
-        check(Memory::default()).await.unwrap();
+        let refused = |checked: &crate::Result<()>| match checked {
+            Err(Error::Config(message)) => message.clone(),
+            other => panic!("expected a config error, not {other:?}"),
+        };
+        let (checked, writes) = check(Memory::default()).await;
+        checked.unwrap();
+        assert_eq!(writes, 4);
         let lax = Memory::default();
         lax.ignores_guards.set(true);
-        let Err(Error::Config(message)) = check(lax).await else {
-            panic!("a store that ignores preconditions passed");
-        };
-        assert!(message.starts_with("the bucket ignores conditional writes"));
+        let (checked, writes) = check(lax).await;
+        assert!(refused(&checked).starts_with("the bucket ignores conditional writes"));
+        assert_eq!(writes, 4);
+        // Each write whose guard held, the replacement and the stale one,
+        // is written three times.
         let weak = Memory::default();
         weak.never_matches.set(true);
-        let Err(Error::Config(message)) = check(weak).await else {
-            panic!("a store whose versions never match passed");
-        };
-        assert!(message.starts_with("the bucket refused a conditional write whose condition held"));
+        let (checked, writes) = check(weak).await;
+        assert!(
+            refused(&checked)
+                .starts_with("the bucket refused a conditional write whose condition held")
+        );
+        assert_eq!(writes, 8);
     });
 }
 
@@ -208,5 +235,74 @@ fn the_cache_view_is_the_simulations() {
         assert_eq!(view(r + 36_000), (alone.clone(), true, false));
         a.deregister().await.unwrap();
         assert_eq!(view(r + 36_000), (alone, false, false));
+    });
+}
+
+/// A `list_round` that times out marks `registry.stalled()` so cached routes
+/// stand while the bucket is blackholed, and a subsequent round clears it.
+#[test]
+fn a_timed_out_list_round_stalls_routes() {
+    struct HangList {
+        inner: Memory,
+        hang: Rc<Cell<bool>>,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl Store for HangList {
+        async fn get(&self, key: &str, to: Option<&Path>) -> Result<Option<(Vec<u8>, Version)>> {
+            self.inner.get(key, to).await
+        }
+
+        async fn put(
+            &self,
+            key: &str,
+            body: Payload,
+            guard: Option<Guard>,
+            metadata: &[(&str, String)],
+        ) -> Result<Option<Version>> {
+            self.inner.put(key, body, guard, metadata).await
+        }
+
+        async fn list(&self, prefix: &str) -> Result<Vec<Entry>> {
+            if self.hang.get() {
+                std::future::pending::<()>().await;
+            }
+            self.inner.list(prefix).await
+        }
+
+        async fn delete(&self, key: &str) -> Result<()> {
+            self.inner.delete(key).await
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let hang = Rc::new(Cell::new(false));
+        let bucket = Bucket::new(
+            HangList {
+                inner: Memory::default(),
+                hang: Rc::clone(&hang),
+            },
+            "",
+        );
+        let a = cluster(&bucket, "a");
+        let timing = Timing {
+            list_timeout_ms: 1,
+            list_attempt_ms: 1,
+            ..Timing::DEFAULT
+        };
+        assert!(a.list_round(&timing).await.unwrap().is_ok());
+        assert!(!a.registry.stalled());
+
+        hang.set(true);
+        assert!(a.list_round(&timing).await.is_err());
+        assert!(a.registry.stalled());
+
+        hang.set(false);
+        assert!(a.list_round(&timing).await.unwrap().is_ok());
+        assert!(!a.registry.stalled());
     });
 }

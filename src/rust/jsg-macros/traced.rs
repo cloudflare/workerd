@@ -39,6 +39,8 @@ pub fn generate_traced_impl(item: TokenStream) -> TokenStream {
         #[automatically_derived]
         impl #impl_generics jsg::Traced for #name #type_generics where #bounds {
             fn trace(&self, _visitor: &mut jsg::GcVisitor) {}
+
+            fn holds_gc_references() -> bool { false }
         }
 
         #[automatically_derived]

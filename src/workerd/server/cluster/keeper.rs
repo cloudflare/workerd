@@ -9,7 +9,7 @@
 //! its own tokio runtime and its own bucket client, so that a renewal waits
 //! on the bucket alone. The server's event loop runs JavaScript, SQLite and
 //! file work in turns of any length, and a renewal that waited for a turn
-//! to end would lose the lease, and with it every object the node owns, to
+//! to end would lose the lease, and with it every object the node leads, to
 //! one long turn.
 //!
 //! The lease thread shares two things with the loop thread: the lease's
@@ -173,17 +173,20 @@ impl Keeper {
             };
             let mut step = self.lease.borrow().before_renew(&observed);
             if step == Step::Renew {
-                let renew = timeout(ms(timing.renew_timeout_ms), self.renew_round());
-                let result = match renew.await {
-                    Ok(Ok(until)) => Ok(until),
-                    Ok(Err(e)) => Err(e.to_string()),
-                    Err(_) => Err("renewal timed out".into()),
-                };
+                let renew = timeout(ms(timing.renew_timeout_ms), self.renew_round()).await;
                 // The instance left meanwhile, which may have failed this
                 // renewal: what it found no longer matters.
                 if self.lease.borrow().left {
                     continue;
                 }
+                let result = match renew {
+                    Ok(Ok(until)) => Ok(until),
+                    // Its record replaced or deleted: fence at once rather
+                    // than retrying until the lease runs out.
+                    Ok(Err(e @ Error::Fenced(_))) => return lease_lost(e.to_string()),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(_) => Err("renewal timed out".into()),
+                };
                 step = self.renewed(result);
             }
             let delay = match step {

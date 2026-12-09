@@ -126,7 +126,7 @@ impl Timing {
     }
 
     /// Peers judge a lease by their own clocks, each within `max_skew_ms`
-    /// of the bucket's, so the owner stops serving this long before it
+    /// of the bucket's, so the leader stops serving this long before it
     /// expires.
     const fn safety_ms(&self) -> u64 {
         2 * self.max_skew_ms

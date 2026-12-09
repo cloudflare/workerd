@@ -62,10 +62,6 @@ on:
         type: boolean
         required: false
         default: false
-      run_coverage:
-        type: boolean
-        required: false
-        default: false
       fetch_depth:
         type: number
         required: false
@@ -78,7 +74,8 @@ on:
         type: boolean
         required: false
         default: false
-      check_io_backend_graph:
+      # Run tools/cross/lint.sh in place of the build.
+      lint:
         type: boolean
         required: false
         default: false
@@ -107,8 +104,6 @@ on:
         required: true
       WORKERS_MIRROR_URL:
         required: true
-      CODECOV_TOKEN:
-        required: false
       GOOGLESOURCE_COOKIE:
         required: true
 
@@ -136,7 +131,7 @@ jobs:
           EXTRA_BAZEL_ARGS: ${{ inputs.extra_bazel_args }}
           RUNNER_DEVELOPER_FLAGS: ${{ inputs.runner_developer_flags }}
           RUNNER_EXTRA_BAZEL_ARGS: ${{ inputs.runner_extra_bazel_args }}
-          REMOTE_CACHE: https://bazel:${{ secrets.BAZEL_CACHE_KEY }}@bazel-remote-cache.devprod.cloudflare.dev
+          REMOTE_CACHE: https://bazel:${{ secrets.BAZEL_CACHE_KEY }}@${{ vars.BAZEL_CACHE_HOST || 'bazel-remote-cache.devprod.cloudflare.dev' }}
         run: |
           # bazelflare is cache and executor in one, so it takes no separate remote cache.
           BAZELFLARE=false BAZEL_REMOTE_ARGS=--remote_cache=$REMOTE_CACHE
@@ -148,6 +143,13 @@ jobs:
               DEVELOPER_FLAGS=$RUNNER_DEVELOPER_FLAGS
               EXTRA_BAZEL_ARGS=$RUNNER_EXTRA_BAZEL_ARGS
             fi
+          fi
+          if [ "$BAZELFLARE" = false ]; then
+            # The remote repo contents cache crashes Bazel when the remote cache has evicted one of
+            # its files (bazelbuild/bazel#31197), and the devprod cache evicts. .bazelrc turns it on
+            # for bazelflare's sake; turn it off here, where .bazelrc imports runner settings.
+            mkdir -p .local
+            echo "startup --noexperimental_remote_repo_contents_cache" > .local/bazelrc
           fi
           {
             echo "BAZELFLARE=$BAZELFLARE"
@@ -180,8 +182,8 @@ jobs:
           # Install lld and link it to /usr/local/bin. We overwrite any existing link, which may
           # exist from an older pre-installed LLVM version on the runner image.
           brew update
-          brew install lld
-          sudo ln -s -f $(brew --prefix lld)/bin/ld64.lld /usr/local/bin/ld64.lld
+          brew install lld@23
+          sudo ln -s -f $(brew --prefix lld@23)/bin/ld64.lld /usr/local/bin/ld64.lld
           # Enable lld identical code folding to significantly reduce binary size.
           echo "build:macos --config=macos_lld_icf" >> .bazelrc
       - name: Configure download mirrors
@@ -198,49 +200,27 @@ jobs:
           echo '{"ipv6": true, "fixed-cidr-v6": "fd00::/80"}' | sudo tee /etc/docker/daemon.json
           sudo systemctl restart docker
       - name: Bazel build
-        # `bazel test` and `bazel coverage` build the targets they run, so a job testing the targets
+        # `bazel test` builds the targets it runs, so a job testing the targets
         # it builds skips this step. Each test then starts as soon as its own dependencies are
         # built, rather than after the whole build.
-        if: ${{ !(inputs.run_tests || inputs.run_coverage) || inputs.build_target != inputs.test_target }}
+        if: ${{ !inputs.lint && (!inputs.run_tests || inputs.build_target != inputs.test_target) }}
         run: |
           bazel build ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.build_target }}
-      - name: Check I/O backend dependency graph
-        # One cquery: the workerd binary must not reach kj-async-os (kj's own event loop).
-        if: inputs.check_io_backend_graph
+      - name: Lint
+        if: inputs.lint
         run: |
-          bash build/rust_io_graph_check.sh ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }}
+          bash tools/cross/lint.sh ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }}
       - name: Bazel test
         if: inputs.run_tests
         run: |
           bazel test ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.test_target }}
-      - name: Bazel coverage
-        if: inputs.run_coverage
-        run: |
-          bazel coverage ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.test_target }}
-      - name: Upload coverage to Codecov
-        if: inputs.run_coverage
-        uses: codecov/codecov-action@v5
-        with:
-          # Use bazel info to get the actual output path, avoiding symlink issues
-          files: ${{ github.workspace }}/bazel-out/_coverage/_coverage_report.dat
-          fail_ci_if_error: true
-          verbose: true
-          disable_search: true
-          root_dir: ${{ github.workspace }}
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       - name: Parse headers
-        # TODO(cleanup): Bazel does not allow for only parsing headers in non-recursive targets, so
-        # we can't widely enable header parsing for now (dependencies like V8 do not specify
-        # dependencies of header targets properly).
+        # The parse_headers config adds an aspect that only parses the headers of the requested
+        # targets, so dependencies need no header parsing support. Only the parsing actions run.
         if: inputs.parse_headers
         run: |
           bazel build --config=parse_headers ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} \
-            //src/workerd/util \
-            //src/workerd/util:abortable \
-            //src/workerd/util:canceler \
-            //src/workerd/util:http-util \
-            //src/workerd/util:stream-utils
+            --output_groups=parsed_headers //src/...
       - name: Upload test logs
         if: always() && inputs.upload_test_logs
         uses: actions/upload-artifact@v7

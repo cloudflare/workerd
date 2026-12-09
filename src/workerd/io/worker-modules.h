@@ -166,8 +166,8 @@ kj::Arc<jsg::modules::ModuleRegistry> newWorkerModuleRegistry(
             flags = flags | jsg::modules::Module::Flags::MAIN;
           }
           // Worker bundle storage is not necessarily static: transpiled source
-          // can be backed by a temporary rust::String, and edgeworker source is
-          // backed by a script-fetcher response. Copy it once into shared storage
+          // can be backed by a temporary rust::String, and an embedder's source
+          // may be backed by a fetched response. Copy it once into shared storage
           // so V8 external strings can safely outlive the registry.
           bundleBuilder.addEsmModule(def.name, jsg::copyToArc(content.body), flags,
               builder.newCodeCacheKey(content.body), content.compileHints);
@@ -480,18 +480,18 @@ kj::Own<api::pyodide::PyodideMetadataReader::State> createPyodideMetadataState(
     api::pyodide::SnapshotToDisk snapshotToDisk,
     api::pyodide::CreateBaselineSnapshot createBaselineSnapshot,
     PythonSnapshotRelease::Reader pythonRelease,
-    kj::Maybe<kj::Array<kj::byte>> maybeSnapshot,
+    kj::Maybe<kj::Own<api::pyodide::MemorySnapshotSource>> maybeSnapshot,
     CompatibilityFlags::Reader featureFlags);
 
 jsg::Bundle::Reader retrievePyodideBundle(
     const api::pyodide::PythonConfig& pyConfig, kj::StringPtr version);
 
-// Registers all the modules that are common to both workerd and edgeworker.
-// Specialised modules like the Jaeger tracing module are registered in edgeworker only, if they
-// are not specified in the arguments to this function then they get injected as "disabled"
-// variants.
+// Registers all the modules that are common to workerd and its embedders.
+// Specialised modules like the Jaeger tracing module are registered only by embedders that
+// implement them; if they are not specified in the arguments to this function then they get
+// injected as "disabled" variants.
 //
-// This function is used by both workerd and edgeworker.
+// This function is used by both workerd and its embedders.
 //
 // `pyodideWasmModuleHolder`, if given, must outlive the registry. Pyodide's pyodide.asm.wasm is
 // then instantiated from it: once a Python isolate has stored a compilation there, later Python
@@ -505,7 +505,7 @@ void registerPythonCommonModules(jsg::Lock& lock,
     CompatibilityFlags::Reader featureFlags,
     jsg::Bundle::Reader pyodideBundle,
     const workerd::WorkerSource::ModulesSource& source,
-    kj::Maybe<kj::Array<kj::byte>> maybeSnapshot,
+    kj::Maybe<kj::Own<api::pyodide::MemorySnapshotSource>> maybeSnapshot,
     api::pyodide::IsWorkerd isWorkerd,
     api::pyodide::IsTracing isTracing,
     api::pyodide::SnapshotToDisk snapshotToDisk,
@@ -560,7 +560,7 @@ void registerPythonCommonModules(jsg::Lock& lock,
       kj::mv(diskCache).orDefault([&lock]() { return lock.alloc<DiskCache>(); }),
       jsg::ModuleRegistry::Type::INTERNAL);
 
-  // Inject the internal jaeger tracer (only implemented in Edgeworker)
+  // Inject the internal jaeger tracer (only implemented by embedders)
   KJ_IF_SOME(tracer, internalJaeger) {
     modules.addBuiltinModule(
         "pyodide-internal:internalJaeger", kj::mv(tracer), jsg::ModuleRegistry::Type::INTERNAL);
@@ -619,7 +619,7 @@ void registerPythonWorkerdModules(jsg::Lock& lockParam,
   api::pyodide::CreateBaselineSnapshot createBaselineSnapshot(pythonConfig.createBaselineSnapshot);
   api::pyodide::SnapshotToDisk snapshotToDisk(
       pythonConfig.createSnapshot || createBaselineSnapshot);
-  kj::Maybe<kj::Array<kj::byte>> snapshot = kj::none;
+  kj::Maybe<kj::Own<api::pyodide::MemorySnapshotSource>> snapshot = kj::none;
   KJ_IF_SOME(snapshotName, pythonConfig.loadSnapshotFromDisk) {
     auto& root = KJ_REQUIRE_NONNULL(pythonConfig.snapshotDirectory);
     kj::Path path(snapshotName);
@@ -627,7 +627,8 @@ void registerPythonWorkerdModules(jsg::Lock& lockParam,
     if (maybeFile == kj::none) {
       KJ_FAIL_REQUIRE("Expected to find", snapshotName, "in the package cache directory");
     }
-    snapshot = KJ_REQUIRE_NONNULL(maybeFile)->readAllBytes();
+    snapshot = api::pyodide::MemorySnapshotSource::fromBytes(
+        KJ_REQUIRE_NONNULL(maybeFile)->readAllBytes());
   }
 
   // Create disk cache module

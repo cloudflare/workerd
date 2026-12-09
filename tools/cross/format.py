@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 from argparse import ArgumentParser, Namespace
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -154,12 +155,27 @@ def clang_format(files: list[Path], check: bool = False) -> bool:
     )
 
 
+def node() -> str:
+    """node from PATH, else Bazel's, as an embedder's CI may have none."""
+    if path := shutil.which("node"):
+        return path
+
+    def bazel(*args: str) -> str:
+        return subprocess.check_output(
+            ["bazel", *args], cwd=ROOT, encoding="utf-8"
+        ).strip()
+
+    file = bazel("cquery", "--output=files", "@nodejs//:node_bin")
+    return str(Path(bazel("info", "output_base")) / file)
+
+
 def prettier(files: list[Path], check: bool = False) -> bool:
     PRETTIER = BAZEL_BIN / "node_modules/prettier/bin/prettier.cjs"
 
     if not PRETTIER.exists():
         subprocess.run(["bazel", "build", "//:node_modules/prettier"])
-    cmd = [PRETTIER, "--log-level=warn", "--check" if check else "--write"]
+    mode = "--check" if check else "--write"
+    cmd = [node(), PRETTIER, "--log-level=warn", mode]
     return _run_parallel(
         lambda args: subprocess.run(args, cwd=ROOT), files, cmd, max_workers=8
     )
@@ -204,7 +220,7 @@ def git_get_modified_files(
 ) -> list[Path]:
     if staged:
         files_in_diff = subprocess.check_output(
-            ["git", "diff", "--diff-filter=d", "--name-only", "--cached"],
+            ["git", "diff", "--diff-filter=d", "--name-only", "--relative", "--cached"],
             encoding="utf-8",
             cwd=ROOT,
         ).splitlines()
@@ -216,7 +232,7 @@ def git_get_modified_files(
             cwd=ROOT,
         ).strip()
         files_in_diff = subprocess.check_output(
-            ["git", "diff", "--diff-filter=d", "--name-only", merge_base]
+            ["git", "diff", "--diff-filter=d", "--name-only", "--relative", merge_base]
             + ([source] if source else []),
             encoding="utf-8",
             cwd=ROOT,
@@ -230,7 +246,8 @@ def git_get_all_files() -> list[Path]:
         encoding="utf-8",
         cwd=ROOT,
     ).splitlines()
-    return [Path(file) for file in files]
+    # The index can list files the worktree no longer has.
+    return [Path(file) for file in files if (ROOT / file).exists()]
 
 
 @dataclass

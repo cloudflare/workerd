@@ -47,7 +47,7 @@ export const regExpExecIsNotCalled = {
     } finally {
       RegExp.prototype.exec = exec;
     }
-    // Ledger #5: the C++ calls it for each component its fast paths do not
+    // Ledger #4: the C++ calls it for each component its fast paths do not
     // cover, which for the legacy parser is all eight.
     let expected;
     if (usingTsImpl) expected = [0, 0, 0];
@@ -144,7 +144,7 @@ export const groupsIgnoreObjectPrototypeSetters = {
           Reflect.deleteProperty(Object.prototype, name);
         }
       }
-      // Ledger #10.
+      // Ledger #9.
       for (const name of names) {
         strictEqual(Object.hasOwn(groups, name), usingTsImpl, name);
       }
@@ -160,7 +160,7 @@ export const resultsIgnoreObjectPrototypeSetters = {
       ['pathname', 'inputs', 'input', 'groups'],
       () => new URLPattern({ pathname: '/:a' }).exec({ pathname: '/x' })
     );
-    // Ledger #10: without enable_fast_jsg_struct, the C++ assigns each
+    // Ledger #9: without enable_fast_jsg_struct, the C++ assigns each
     // member of a result.
     if (usingTsImpl || fastJsgStruct) {
       deepStrictEqual(log, []);

@@ -1,6 +1,7 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("//:build/linking.bzl", "CC_TEST_LINKSTATIC")
-load("//build/bazelflare:exec_properties.bzl", "test_exec_properties")
+load("//:build/test_attrs.bzl", "test_attrs")
+load("//:build/wd_test.bzl", "all_autogates_except_env")
 load("//build/tools/llvm:coverage.bzl", "COVERAGE_TOOLCHAINS", "coverage_llvm_tools")
 
 def kj_test(
@@ -9,8 +10,18 @@ def kj_test(
         deps = [],
         tags = [],
         size = "medium",
+        shard_count = None,
         target_compatible_with = None,
+        generate_all_autogates_variant = True,
+        all_autogates_variant_excludes = [],
         **kwargs):
+    """Defines a KJ test as `name@` and, unless generate_all_autogates_variant is False, as
+    `name@all-autogates`, which runs with every autogate on but those named, without the
+    `workerd-autogate-` prefix, in all_autogates_variant_excludes.
+
+    Pass generate_all_autogates_variant = False for a test that sets the autogates itself, where
+    the second variant would only repeat the first.
+    """
     test_name = src.removesuffix(".c++")
     binary_name = test_name + "_binary"
     cc_binary(
@@ -36,22 +47,23 @@ def kj_test(
         name = test_name + "@",
         binary = binary_name,
         data = data,
-        tags = tags,
         size = size,
-        exec_properties = test_exec_properties(size, tags),
-        target_compatible_with = target_compatible_with,
+        shard_count = shard_count,
+        **test_attrs(tags, size, target_compatible_with)
     )
+
+    if not generate_all_autogates_variant:
+        return
 
     _kj_test(
         name = test_name + "@all-autogates",
         binary = binary_name,
         data = data,
-        env = {"WORKERD_ALL_AUTOGATES": "1"},
+        env = {"WORKERD_ALL_AUTOGATES": "1"} | all_autogates_except_env(all_autogates_variant_excludes),
         # Tag with no-coverage to reduce coverage CI time
-        tags = tags + ["no-coverage"],
         size = size,
-        exec_properties = test_exec_properties(size, tags),
-        target_compatible_with = target_compatible_with,
+        shard_count = shard_count,
+        **test_attrs(tags + ["no-coverage"], size, target_compatible_with)
     )
 
 def _kj_test_impl(ctx):

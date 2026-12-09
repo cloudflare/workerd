@@ -1,0 +1,17 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    ( name = "python-abort-isolate-on-fatal-skipped",
+      worker = (
+        modules = [
+          (name = "worker.py", pythonModule = embed "worker_on_fatal_skipped.py"),
+        ],
+        compatibilityFlags = [
+          "python_workers",
+          "python_workers_development",
+        ],
+      )
+    ),
+  ],
+);

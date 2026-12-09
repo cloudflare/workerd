@@ -52,6 +52,7 @@ enum class BackingStoreInitializationMode : ::std::uint8_t;
 enum class ExceptionType : ::std::uint8_t;
 enum class JsErrorType : ::std::uint8_t;
 enum class PromiseState : ::std::uint8_t;
+enum class ConstructorBehavior : ::std::uint8_t;
 enum class ArrayIterateUntil : ::std::uint8_t;
 enum class InternalErrorLog : ::std::uint8_t;
 enum class FastApiType : ::std::uint8_t;
@@ -74,14 +75,6 @@ struct TraitObjectPtr {
   uintptr_t vtable_ptr = 0;
   uintptr_t type_id_lo = 0;
   uintptr_t type_id_hi = 0;
-};
-#endif
-
-#ifndef CXXBRIDGE1_STRUCT_workerd$rust$jsg$WrappableWeakRc
-#define CXXBRIDGE1_STRUCT_workerd$rust$jsg$WrappableWeakRc
-struct WrappableWeakRc {
-  uintptr_t cell;
-  uintptr_t ptr;
 };
 #endif
 
@@ -117,10 +110,10 @@ class Wrappable: public ::workerd::jsg::Wrappable {
     return addRefToThis();
   }
 
-  // Returns a new kj::WeakRc reference to this Wrappable, which expires when the last kj::Rc
-  // reference is dropped, before the Wrappable and its Rust object are destroyed.
-  kj::WeakRc<Wrappable> toWeakRc() {
-    return addWeakToThis();
+  // Records the object Rust moved into the storage, and adds the first strong reference.
+  void init(TraitObjectPtr ptr) {
+    trait_object = ptr;
+    addFirstStrongRef();
   }
 
   // Frees the allocation of allocate(). Being the only usual deallocation function of the class,
@@ -166,17 +159,11 @@ void wrappable_init(Wrappable& wrappable, TraitObjectPtr ptr);
 void wrappable_init_unreferenced(Wrappable& wrappable, TraitObjectPtr ptr);
 kj::Rc<Wrappable> wrappable_to_rc(Wrappable& wrappable);
 
-// A jsg::Weak holds a kj::WeakRc<Wrappable> as a WrappableWeakRc, which has its layout. Like the
-// kj::Rc of a jsg::Rc, its count is not atomic, and Rust's IsolateState serializes its release.
-WrappableWeakRc wrappable_downgrade(Wrappable& wrappable);
-WrappableWeakRc wrappable_weak_clone(const WrappableWeakRc& weak);
-bool wrappable_weak_is_alive(const WrappableWeakRc& weak);
-kj::Maybe<kj::Rc<Wrappable>> wrappable_weak_upgrade(const WrappableWeakRc& weak);
-void wrappable_weak_drop(WrappableWeakRc& weak);
 void wrappable_add_strong_ref(Wrappable& wrappable);
 // Whether a collection found the Wrappable unreachable and is sweeping it (see
-// jsg::Wrappable::isCondemned()). wrappable_weak_is_alive() and Weak::upgrade refuse such a
-// Wrappable; wrappable_try_condemn also condemns it, as C++ WeakRef::tryAddRef() does.
+// jsg::Wrappable::isCondemned()). A jsg::Weak, which holds a kj::WeakRc<Wrappable>, refuses such a
+// Wrappable in is_alive and upgrade; wrappable_try_condemn also condemns it, as C++
+// WeakRef::tryAddRef() does.
 bool wrappable_is_condemned(const Wrappable& wrappable);
 bool wrappable_try_condemn(Wrappable& wrappable);
 void wrappable_remove_strong_ref(Wrappable& wrappable);
@@ -310,6 +297,7 @@ bool local_is_array_buffer(const Local& val);
 bool local_is_array_buffer_view(const Local& val);
 bool local_is_shared_array_buffer(const Local& val);
 bool local_is_function(const Local& val);
+bool local_is_async_function(const Local& val);
 bool local_is_promise(const Local& val);
 bool local_is_symbol(const Local& val);
 bool local_is_name(const Local& val);
@@ -327,6 +315,9 @@ bool local_value_integer_value(Isolate* isolate, Local value, int64_t& result);
 // Coerce with ToString (v8::Value::ToString()), or return an empty handle if the coercion threw,
 // leaving the exception pending.
 MaybeLocal local_value_to_string(Isolate* isolate, Local value);
+// The value converted to an object, as v8::Value::ToObject() does, or none with a TypeError
+// pending for null or undefined.
+MaybeLocal local_value_to_object(Isolate* isolate, const Local& value);
 
 // Local<String>
 Local local_string_empty(Isolate* isolate);
@@ -340,6 +331,12 @@ void local_string_write_v2(Isolate* isolate,
     uint32_t length,
     uint16_t* buffer,
     int32_t flags);
+// Calls `callback(data, characters, length, oneByte)` with the address of the string's
+// characters, from within a v8::String::ValueView, which flattens the string first.
+void local_string_value_view(Isolate* isolate,
+    const Local& value,
+    size_t data,
+    ::rust::Fn<void(size_t, size_t, uint32_t, bool)> callback);
 void local_string_write_one_byte_v2(Isolate* isolate,
     const Local& value,
     uint32_t offset,
@@ -405,7 +402,25 @@ MaybeLocal local_function_call(
 // Creates a function that calls `callback` with `data`, an opaque wrapper that
 // wrappable_attach_opaque_wrapper() returned, as its data. Returns empty if an exception or a
 // termination is pending, or if V8 could not create the function.
-MaybeLocal function_new(Isolate* isolate, size_t callback, const Local& data);
+MaybeLocal function_new(
+    Isolate* isolate, size_t callback, const Local& data, ConstructorBehavior behavior);
+// Compiles `source` as the body of a function whose parameters are named by `params`, with
+// `resourceName` as its script origin, as v8::ScriptCompiler::CompileFunction() does. Returns
+// none if it does not compile, with the SyntaxError pending.
+MaybeLocal function_compile(Isolate* isolate,
+    const Local& source,
+    const Local& resourceName,
+    ::rust::Slice<const Local> params);
+void local_function_set_name(const Local& function, const Local& name);
+
+// Local<Script>
+// Compiles `source` as a classic script bound to the current context, with `resourceName` as its
+// script origin, as v8::ScriptCompiler::Compile() does, without the code cache. Returns none if
+// it does not compile, with the SyntaxError pending.
+MaybeLocal script_compile(Isolate* isolate, const Local& source, const Local& resourceName);
+// Runs the script and returns its completion value, or none if it threw, leaving the exception
+// pending.
+MaybeLocal local_script_run(Isolate* isolate, const Local& script);
 
 // Struct shapes
 // Returns a `v8::Global<v8::DictionaryTemplate>` declaring `keys` as data properties, in order.
@@ -429,6 +444,10 @@ bool local_object_set_property(Isolate* isolate, Local& object, ::rust::Str key,
 // The same for a key held in a `v8::Global<v8::Name>`, such as a cached struct field name.
 bool local_object_set_property_by_global_name(
     Isolate* isolate, const Local& object, const Global& name, Local value);
+// `Object::SetPrototype`: true if the prototype changed, false if the object refused the change
+// (a cycle, a non-extensible object, or a Proxy whose trap refused or threw), or none if an
+// exception or a termination is pending. `prototype` is an object or null.
+kj::Maybe<bool> local_object_set_prototype(Isolate* isolate, const Local& object, Local prototype);
 // Stores in `has` whether `key` is in the object, and returns true, or returns false if a Proxy
 // trap threw, leaving the exception pending.
 bool local_object_has_property(Isolate* isolate, const Local& object, ::rust::Str key, bool& has);
@@ -446,6 +465,10 @@ MaybeLocal local_object_get_property_by_global_name(
 // the exception pending.
 bool local_object_get_own_property_names(
     Isolate* isolate, const Local& object, ::rust::Vec<Local>& names);
+// As local_object_get_own_property_names(), for the names of every string-keyed property, own
+// and inherited, enumerable or not, without integer indices.
+bool local_object_get_property_names_with_prototypes(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names);
 
 // Local<Promise>
 PromiseState local_promise_state(const Local& promise);
@@ -456,10 +479,16 @@ void local_promise_mark_as_handled(const Local& promise);
 bool local_promise_has_handler(const Local& promise);
 // `promise.then(on_fulfilled, on_rejected)`, without looking up `then` or the species
 // constructor. An empty result means an exception is pending (one that a promise hook threw, or a
-// termination), as local_function_call() leaves it. While one is pending this, and the
+// termination), as local_function_call() leaves it. While one is pending these, and the
 // PromiseResolver shims, call nothing in V8, which would clear it.
 MaybeLocal local_promise_then_or_catch(
     Isolate* isolate, const Local& promise, const Local& on_fulfilled, const Local& on_rejected);
+// `promise.then(f)`, where `f` is a new function that V8 calls `callback` for, with `data` as its
+// V8 data, as C++ JSG's PromiseWrapper adds the reactions that convert a promise's value: not a
+// constructor, so that V8 creates no prototype object for it. A rejection passes through without
+// a reaction.
+MaybeLocal local_promise_then_callback(
+    Isolate* isolate, const Local& promise, size_t callback, const Local& data);
 
 // Local<PromiseResolver>
 // An empty result, or false, means an exception is pending, as for local_promise_then_or_catch().
@@ -469,6 +498,9 @@ Local local_promise_resolver_promise(const Local& resolver);
 // throws rejects the promise rather than failing the call.
 bool local_promise_resolver_resolve(Isolate* isolate, const Local& resolver, const Local& value);
 bool local_promise_resolver_reject(Isolate* isolate, const Local& resolver, const Local& reason);
+// A new promise resolved with `value`, as C++ JSG's Lock::resolvedJsPromise() makes one: the
+// resolver shims above in one call. An empty result means an exception is pending.
+MaybeLocal promise_resolved(Isolate* isolate, const Local& value);
 
 // Local<Array>
 uint32_t local_array_length(const Local& array);
@@ -540,9 +572,27 @@ uint8_t* local_array_buffer_data(const Local& buffer);
 // its byte length.
 uintptr_t local_array_buffer_contents(const Local& buffer, size_t& byteLength);
 size_t local_array_buffer_get_backing_store(const Local& buffer);
+// Copies the buffer's bytes into the spare capacity of `out`, which must be empty, and returns how
+// many it copied, which the caller sets as `out`'s length.
+size_t local_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_t>& out);
+
+// Local<SharedArrayBuffer>
+size_t local_shared_array_buffer_get_backing_store(const Local& buffer);
+size_t local_shared_array_buffer_byte_length(const Local& buffer);
+// Copies the buffer's bytes into the spare capacity of `out`, which must be empty, and returns how
+// many it copied, which the caller sets as `out`'s length.
+size_t local_shared_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_t>& out);
 
 // Local<WasmModuleObject>
 kj::Own<CompiledWasmModule> local_wasm_module_object_get_compiled_module(const Local& module);
+// Compiles `bytes` as v8::WasmModuleObject::Compile() does with the CompileOptions that the
+// other arguments give, where an empty string is none. Returns none if they do not compile, with
+// the WebAssembly.CompileError pending.
+MaybeLocal wasm_module_object_compile(Isolate* isolate,
+    ::rust::Slice<const uint8_t> bytes,
+    uint32_t builtins,
+    ::rust::Str importedStringConstantsModule,
+    ::rust::Str sourceUrl);
 
 // CompiledWasmModule
 // Returns the address of the bytes the module was compiled from, which the module owns, and sets
@@ -557,6 +607,10 @@ uint8_t* local_array_buffer_view_buffer_data(const Local& view);
 // Returns the address of the first byte the view covers and sets `byte_length` to how many it
 // covers, which is zero for a view that is detached or that does not lie within its buffer.
 uintptr_t local_array_buffer_view_data(const Local& view, size_t& byte_length);
+// Copies the bytes the view covers into the spare capacity of `out`, which must be empty, and
+// returns how many it copied, which the caller sets as `out`'s length. A view that is detached or
+// that does not lie within its buffer covers none.
+size_t local_array_buffer_view_copy_to(const Local& view, ::rust::Vec<uint8_t>& out);
 Local local_array_buffer_view_get_buffer(Isolate* isolate, const Local& view);
 size_t local_array_buffer_view_element_size(const Local& view);
 bool local_array_buffer_view_is_integer_type(const Local& view);
@@ -581,22 +635,20 @@ void wrappable_clear_trait_object(Wrappable& wrappable);
 kj::uint wrappable_strong_refcount(const Wrappable& wrappable);
 
 // Wrappers
-// Returns the Wrappable's wrapper in `isolate`, creating it if needed, or an empty handle in one
-// of two cases, which `wrappedElsewhere` tells apart:
+// Returns the Wrappable's existing wrapper in `isolate`, or an empty handle when it has none, or
+// when an exception or a termination is pending: an existing wrapper isn't read then, so that
+// wrapping fails the same way whether or not the wrapper exists.
 //
-// - true: the Wrappable already has a wrapper in another isolate. That is a bug in the caller,
-//   which panics. This does not assert, because unwinding would drop the caller's reference to
-//   the Wrappable, and releasing it needs the other isolate's lock.
-// - false: an exception or a termination is pending, or creating the wrapper failed and the
-//   exception is left pending. Creating the wrapper (`ObjectTemplate::NewInstance`) prepares to
-//   run JavaScript, so it is not created while one is pending. An existing wrapper isn't read
-//   then either, so that wrapping fails the same way whether or not the wrapper exists.
-MaybeLocal wrap_resource(
-    Isolate* isolate, kj::Rc<Wrappable> wrappable, const Global& tmpl, bool& wrappedElsewhere);
-// The Wrappable's existing wrapper in `isolate`, as wrap_resource() returns it, without creating
-// one: empty also when the Wrappable has no wrapper yet, and `wrappedElsewhere` and a pending
-// exception or termination are as for wrap_resource().
+// Sets `wrappedElsewhere` when the Wrappable already has a wrapper in another isolate. That is a
+// bug in the caller, which panics. This does not assert, because unwinding would drop the caller's
+// reference to the Wrappable, and releasing it needs the other isolate's lock.
 MaybeLocal wrappable_get_wrapper(Isolate* isolate, Wrappable& wrappable, bool& wrappedElsewhere);
+// Creates the wrapper of a Wrappable that wrappable_get_wrapper() returned none for, from the
+// resource's function template `tmpl`. Empty when an exception or a termination is pending, since
+// wrappable_get_wrapper() also returns none then, or when creating the wrapper failed, with the
+// exception left pending. Creating the wrapper (`ObjectTemplate::NewInstance`) prepares to run
+// JavaScript, so it is not created while one is pending.
+MaybeLocal wrap_resource(Isolate* isolate, Wrappable& wrappable, const Global& tmpl);
 void wrappable_attach_wrapper(kj::Rc<Wrappable> wrappable, FunctionCallbackInfo& args);
 // Attaches an opaque wrapper to `wrappable` and returns it, to be the data of the functions that
 // function_new() creates, or the value of a typed promise: the wrapper keeps the Wrappable alive,
@@ -829,6 +881,12 @@ bool isolate_has_pending_exception(Isolate* isolate);
 // Whether a method that returns a promise rejects it with what it throws
 // (jsg::getCaptureThrowsAsRejections()).
 bool isolate_captures_throws_as_rejections(Isolate* isolate);
+// Whether code may be generated from strings (eval(), new Function(), WebAssembly compilation),
+// and setting it, as jsg::Lock::isEvalAllowed() and setAllowEval() do.
+bool isolate_is_eval_allowed(Isolate* isolate);
+void isolate_set_allow_eval(Isolate* isolate, bool allow);
+// Whether the isolate is starting from a startup snapshot (IsolateBase::isStartingFromSnapshot()).
+bool isolate_is_starting_from_snapshot(Isolate* isolate);
 // The isolate's continuation-preserved embedder data, which holds the current async context
 // frame: `undefined` for the root frame, otherwise the frame's opaque JS wrapper (see
 // workerd/jsg/async-context.h). V8 carries it into promise reactions. Neither runs JavaScript.

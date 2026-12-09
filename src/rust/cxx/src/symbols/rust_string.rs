@@ -42,20 +42,29 @@ unsafe extern "C" fn string_from_latin1(
     ptr: *const u8,
     len: usize,
 ) {
-    // Safety: the bridge representation and ownership invariants satisfy this operation.
-    let slice = unsafe { slice::from_raw_parts(ptr, len) };
+    // Read the input once and measure and convert the copy, since another thread may rewrite the
+    // input (see String::latin1 in cxx.h). For ASCII, the copy is the result.
+    // The copy goes through a raw pointer, not a `&[u8]`, because a shared reference must not
+    // point at bytes that change while it exists.
+    let mut copy = Vec::<u8>::with_capacity(len);
+    // Safety: `ptr` is valid for reads of `len` bytes, `copy` has room for them, and the two don't
+    // overlap.
+    unsafe {
+        ptr::copy_nonoverlapping(ptr, copy.as_mut_ptr(), len);
+        copy.set_len(len);
+    }
     let this = this.as_mut_ptr();
-    // Safety: `ptr` is valid for reads of `len` bytes.
-    let owned = if unsafe { latin1_validate_ascii(ptr, len) } {
+    // Safety: `copy` is valid for reads of `len` bytes.
+    let owned = if unsafe { latin1_validate_ascii(copy.as_ptr(), len) } {
         // Safety: ASCII is valid UTF-8.
-        unsafe { String::from_utf8_unchecked(slice.to_vec()) }
+        unsafe { String::from_utf8_unchecked(copy) }
     } else {
-        // Safety: `ptr` is valid for reads of `len` bytes.
-        let utf8_len = unsafe { latin1_utf8_length(ptr, len) };
+        // Safety: `copy` is valid for reads of `len` bytes.
+        let utf8_len = unsafe { latin1_utf8_length(copy.as_ptr(), len) };
         let mut utf8 = Vec::<u8>::with_capacity(utf8_len);
         // Safety: Latin-1 converts to exactly `utf8_len` bytes of UTF-8, which `utf8` has room
-        // for.
-        let written = unsafe { latin1_convert_to_utf8(ptr, len, utf8.as_mut_ptr()) };
+        // for, and nothing else can change `copy`.
+        let written = unsafe { latin1_convert_to_utf8(copy.as_ptr(), len, utf8.as_mut_ptr()) };
         debug_assert_eq!(written, utf8_len);
         // Safety: simdutf initialized the first `written` bytes.
         unsafe { utf8.set_len(written) };

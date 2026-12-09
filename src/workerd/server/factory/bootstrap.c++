@@ -4,28 +4,20 @@
 
 #include "bootstrap.h"
 
+#include "loop-io.h"
+#include "per-process.h"
 #include "worker-factory.h"
 
-#include <workerd/io/async-trace.h>
 #include <workerd/io/compatibility-date.capnp.h>
 #include <workerd/io/compatibility-date.h>
 #include <workerd/io/release-version.embed.h>
-#include <workerd/jsg/setup.h>
 #include <workerd/server/json-logger.h>
 #include <workerd/server/server/bridge.rs.h>
-#include <workerd/server/v8-platform-impl.h>
-#include <workerd/server/workerd.capnp.h>
 #include <workerd/util/autogate.h>
-#include <workerd/util/entropy.h>
-#include <workerd/util/perfetto-tracing.h>
-#include <workerd/util/thread-scopes.h>
 
-#include <kj-rs-io/async-io.h>
 #include <kj-rs/kj-rs.h>
 #include <v8-initialization.h>
 
-#include <capnp/message.h>
-#include <capnp/serialize.h>
 #include <kj/encoding.h>
 #include <kj/filesystem.h>
 #include <kj/io.h>
@@ -46,8 +38,6 @@
 #include <kj/win32-api-version.h>
 #include <kj/windows-sanity.h>
 #endif
-
-#include <workerd/util/use-perfetto-categories.h>
 
 // since kj installs their global signal handlers
 // and exits with 1 Fuzzilli doesn't realize that an application crashed due to the signo.
@@ -106,15 +96,6 @@ __lsan_default_suppressions() {
 
 // =======================================================================================
 
-class EntropySourceImpl: public kj::EntropySource {
- public:
-  void generate(kj::ArrayPtr<kj::byte> buffer) override {
-    getEntropy(buffer);
-  }
-};
-
-// =======================================================================================
-
 // How the binary was built, for `workerd bench`'s report: a sanitizer's instrumentation and a
 // debug build's checks make code slower than in a release build.
 kj::StringPtr buildMode() {
@@ -128,192 +109,41 @@ kj::StringPtr buildMode() {
 #endif
 }
 
-bool structuredLogging(const ::rust::Vec<uint64_t>& configWords) {
-  capnp::FlatArrayMessageReader reader(asWords(kj::from<Rust>(configWords)), CONFIG_READER_OPTIONS);
-  auto config = reader.getRoot<config::Config>();
-  return config.hasLogging() ? config.getLogging().getStructuredLogging()
-                             : config.getStructuredLogging();
+kj::Maybe<kj::String> toKj(const kj::Maybe<::rust::String>& string) {
+  return string.map([](const ::rust::String& string) { return kj::str(string); });
 }
 
-// What the process needs around the Rust server (see the bridge), attached to the factory it
-// builds. Members are declared in construction order, which is the reverse of destruction: V8 goes
-// before the providers.
-class Bootstrap {
- public:
-  Bootstrap(kj_rs_tokio::TokioAsyncIoContext& loop,
-      const ::rust::Vec<uint64_t>& configWords,
-      const ServeOrTestOptions& serveOrTest,
-      kj::Maybe<const TestOptions&> test,
-      kj::Maybe<const BenchOptions&> bench)
-      : timer(loop.getTimer()),
-        monotonicClock(kj::systemPreciseMonotonicClock()),
-        provider(loop.getTimer()) {
-    KJ_IF_SOME(path, serveOrTest.perfetto_trace_path) {
-#ifdef WORKERD_USE_PERFETTO
-      perfettoSession = PerfettoSession(kj::str(path),
-          serveOrTest.perfetto_trace_categories
-              .map([](const ::rust::String& categories) {
-        return kj::str(categories);
-      }).orDefault(kj::String()));
-#else
-      KJ_UNIMPLEMENTED("perfetto tracing is not supported by this build", kj::str(path));
-#endif
-    }
-    KJ_IF_SOME(path, serveOrTest.async_trace_path) {
-      asyncTraceWriter = AsyncTraceWriter::open(kj::str(path), RELEASE_VERSION);
-    }
-    TRACE_EVENT("workerd", "Bootstrap()");
-
-    // The process is set up for this config and these options: autogates, the test and bench
-    // modes, and V8 with its flags (V8 reads the test modes as it starts).
-    capnp::FlatArrayMessageReader reader(
-        asWords(kj::from<Rust>(configWords)), CONFIG_READER_OPTIONS);
-    auto config = reader.getRoot<config::Config>();
-    util::Autogate::initAutogate(config.getAutogates());
-    KJ_IF_SOME(t, test) {
-      setUpTestProcess(t);
-    }
-    KJ_IF_SOME(b, bench) {
-      setUpBenchProcess(b);
-    }
-
-    platform = jsg::defaultPlatform(0);
-    v8Platform = kj::heap<WorkerdPlatform>(*platform);
-    v8System = kj::heap<jsg::V8System>(*v8Platform,
-        KJ_MAP(flag, config.getV8Flags()) -> kj::StringPtr { return flag; }, platform.get());
+// The command line's factory options, applied to the factory's `options`. Paths resolve against
+// `fs`'s working directory.
+void applyFactoryOptions(
+    WorkerFactory::Options& options, const FactoryOptions& from, kj::Filesystem& fs) {
+  KJ_IF_SOME(frames, from.async_trace_stacks) {
+    options.asyncTraceStackDepth = frames;
   }
-
-  // Ends the --async-trace file. The factory is destroyed first, ending every context, so the exit
-  // line follows their ends.
-  ~Bootstrap() noexcept(false) {
-    KJ_IF_SOME(writer, asyncTraceWriter) {
-      writer->finish();
-    }
+  options.asyncTracePromises = from.async_trace_promises;
+  options.experimental = from.experimental;
+  auto& python = options.pythonConfig;
+  KJ_IF_SOME(path, from.pyodide_bundle_disk_cache_dir) {
+    // Resolved as kj resolves paths, so `..` is taken lexically (`file/..` names the file's
+    // directory).
+    auto dir = fs.getCurrentPath().eval(kj::str(path)).toNativeString(true);
+    // The server takes the directory as UTF-8, which the working directory need not be.
+    KJ_REQUIRE(!kj::encodeUtf16(dir).hadErrors,
+        "--pyodide-bundle-disk-cache-dir does not resolve to a UTF-8 path", dir);
+    options.pyodideBundleDiskCacheDir = kj::mv(dir);
   }
-
-  KJ_DISALLOW_COPY_AND_MOVE(Bootstrap);
-
-  // A factory over `configWords`, which it owns for its run.
-  kj::Own<WorkerFactory> makeFactory(::rust::Vec<uint64_t> configWords,
-      const ServeOrTestOptions& serveOrTest,
-      kj::Maybe<const TestOptions&> test,
-      kj::Maybe<const BenchOptions&> bench) {
-    auto options = kj::heap<WorkerFactory::Options>();
-    options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
-    applyServeOrTestOptions(*options, serveOrTest);
-    KJ_IF_SOME(t, test) {
-      applyTestOptions(*options, t);
-    }
-    KJ_IF_SOME(b, bench) {
-      applyBenchOptions(*options, b);
-    }
-    return kj::heap<WorkerFactory>(*v8System, timer, monotonicClock, provider.getNetwork(),
-        entropySource, *fs, kj::mv(options), kj::mv(configWords));
+  python.createSnapshot = from.python_save_snapshot;
+  python.createBaselineSnapshot = from.python_save_baseline_snapshot;
+  python.loadSnapshotFromDisk = toKj(from.python_load_snapshot);
+  KJ_IF_SOME(path, from.python_snapshot_dir) {
+    python.snapshotDirectory =
+        fs.getRoot().tryOpenSubdir(fs.getCurrentPath().eval(kj::str(path)), kj::WriteMode::MODIFY);
   }
-
- private:
-  kj::Own<kj::Filesystem> fs = kj::newDiskFilesystem();
-  EntropySourceImpl entropySource;
-  kj::Timer& timer;
-  // The loop's monotonic clock, consistent with `timer`.
-  const kj::MonotonicClock& monotonicClock;
-  // The tokio-backed kj::Network over the Runtime's loop, for the factory.
-  kj_rs_io::TokioAsyncIoProvider provider;
-
-#ifdef WORKERD_USE_PERFETTO
-  kj::Maybe<PerfettoSession> perfettoSession;
-#endif
-
-  // Set by --async-trace. The factory's isolates write to it, so it outlives them.
-  kj::Maybe<kj::Own<AsyncTraceWriter>> asyncTraceWriter;
-
-  kj::Own<v8::Platform> platform;
-  kj::Own<WorkerdPlatform> v8Platform;
-  kj::Own<jsg::V8System> v8System;
-
-  kj::Maybe<kj::Own<const kj::Directory>> openWritableDirectory(kj::StringPtr pathStr) {
-    return fs->getRoot().tryOpenSubdir(fs->getCurrentPath().eval(pathStr), kj::WriteMode::MODIFY);
-  }
-
-  void applyServeOrTestOptions(
-      WorkerFactory::Options& options, const ServeOrTestOptions& serveOrTest) {
-    KJ_IF_SOME(writer, asyncTraceWriter) {
-      options.asyncTraceWriter = *writer;
-    }
-    KJ_IF_SOME(frames, serveOrTest.async_trace_stacks) {
-      options.asyncTraceStackDepth = frames;
-    }
-    options.asyncTracePromises = serveOrTest.async_trace_promises;
-    options.experimental = serveOrTest.experimental;
-    auto& python = options.pythonConfig;
-    KJ_IF_SOME(path, serveOrTest.pyodide_bundle_disk_cache_dir) {
-      // Resolved as kj resolves paths, so `..` is taken lexically (`file/..` names the file's
-      // directory).
-      auto dir = fs->getCurrentPath().eval(kj::str(path)).toNativeString(true);
-      // The server takes the directory as UTF-8, which the working directory need not be.
-      KJ_REQUIRE(!kj::encodeUtf16(dir).hadErrors,
-          "--pyodide-bundle-disk-cache-dir does not resolve to a UTF-8 path", dir);
-      options.pyodideBundleDiskCacheDir = kj::mv(dir);
-    }
-    python.createSnapshot = serveOrTest.python_save_snapshot;
-    python.createBaselineSnapshot = serveOrTest.python_save_baseline_snapshot;
-    KJ_IF_SOME(path, serveOrTest.python_load_snapshot) {
-      python.loadSnapshotFromDisk = kj::str(path);
-    }
-    KJ_IF_SOME(path, serveOrTest.python_snapshot_dir) {
-      python.snapshotDirectory = openWritableDirectory(kj::str(path));
-    }
-  }
-
-  // The `test` options that apply to the process.
-  static void setUpTestProcess(const TestOptions& testOptions) {
-    if (!testOptions.no_verbose) {
-      // Always turn on info logging when running tests so that uncaught exceptions are displayed.
-      // TODO(beta): This can be removed once we improve our error logging story.
-      kj::_::Debug::setLogLevel(kj::LogSeverity::INFO);
-    }
-    if (testOptions.predictable) {
-      setPredictableModeForTest();
-    }
-    if (testOptions.gc_stress) {
-      setGcStressModeForTest();
-    }
-    if (testOptions.all_autogates) {
-      util::Autogate::initAllAutogates();
-    }
-  }
-
-  // The `test` options that apply to a factory.
-  static void applyTestOptions(WorkerFactory::Options& options, const TestOptions& testOptions) {
-    KJ_IF_SOME(compatDate, testOptions.compat_date) {
-      options.testCompatibilityDateOverride = kj::str(compatDate);
-    }
-    options.syncStorage = false;
-  }
-
-  // The `bench` options that apply to the process. Bench mode is on before any worker compiles.
-  static void setUpBenchProcess(const BenchOptions& benchOptions) {
-    setBenchMode();
-    if (!benchOptions.no_verbose) {
-      // As for tests, so that uncaught exceptions are displayed.
-      kj::_::Debug::setLogLevel(kj::LogSeverity::INFO);
-    }
-    if (benchOptions.all_autogates) {
-      util::Autogate::initAllAutogates();
-    }
-  }
-
-  // The `bench` options that apply to a factory.
-  static void applyBenchOptions(WorkerFactory::Options& options, const BenchOptions& benchOptions) {
-    KJ_IF_SOME(compatDate, benchOptions.compat_date) {
-      options.testCompatibilityDateOverride = kj::str(compatDate);
-    }
-    KJ_IF_SOME(compatDate, benchOptions.default_compat_date) {
-      options.defaultCompatibilityDate = kj::str(compatDate);
-    }
-    options.tailWorkers = benchOptions.trace;
-  }
-};
+  options.testCompatibilityDateOverride = toKj(from.compat_date_override);
+  options.defaultCompatibilityDate = toKj(from.default_compat_date);
+  options.syncStorage = from.sync_storage;
+  options.tailWorkers = from.tail_workers;
+}
 
 }  // namespace
 
@@ -337,8 +167,7 @@ bool fuzzilli_supported() {
 #endif
 }
 
-int32_t with_process_context(
-    bool verbose, ::rust::Vec<uint64_t> config, ::rust::Box<PendingCommand> command) {
+int32_t with_process_context(bool verbose, bool structured, ::rust::Box<PendingCommand> command) {
   kj::printStackTraceOnCrash();
 #if defined(WORKERD_FUZZILLI) && defined(__linux__)
   initSignalHandlers();
@@ -347,21 +176,53 @@ int32_t with_process_context(
     kj::_::Debug::setLogLevel(kj::LogSeverity::INFO);
   }
   kj::Maybe<JsonLogger> jsonLogger;
-  bool structured = structuredLogging(config);
   if (structured) {
     jsonLogger.emplace();
   }
-  return run_pending_command(kj::mv(command), kj::mv(config), structured);
+  return run_pending_command(kj::mv(command));
 }
 
-kj::Own<WorkerFactory> bootstrap(kj_rs_tokio::TokioAsyncIoContext& loop,
+::rust::Vec<::rust::String> autogate_keys() {
+  ::rust::Vec<::rust::String> result;
+  for (auto key: util::getAutogateKeys()) {
+    auto name = kj::str(key);
+    result.push_back(name.asPtr().as<RustCopyUncheckedUtf8>());
+  }
+  return result;
+}
+
+kj::Arc<ProcessState> process_start(const ProcessOptions& options) {
+  auto strings = [](const ::rust::Vec<ConfigText>& texts) {
+    return KJ_MAP(text, texts) {
+      return kj::str(kj::arrayPtr(text.bytes.data(), text.bytes.size()).asChars());
+    };
+  };
+  return ProcessState::start(ProcessState::Options{
+    .perfettoTracePath = toKj(options.perfetto_trace_path),
+    .perfettoTraceCategories = toKj(options.perfetto_trace_categories).orDefault(kj::String()),
+    .asyncTracePath = toKj(options.async_trace_path),
+    .autogates = strings(options.autogates),
+    .v8Flags = strings(options.v8_flags),
+    .allAutogates = options.all_autogates,
+    .infoLogging = options.info_logging,
+    .predictable = options.predictable,
+    .gcStress = options.gc_stress,
+    .benchMode = options.bench_mode,
+  });
+}
+
+kj::Rc<LoopIo> loop_io_new(kj_rs_tokio::TokioAsyncIoContext& loop) {
+  return LoopIo::start(loop);
+}
+
+kj::Own<WorkerFactory> factory_new(const ProcessState& process,
+    kj::Rc<LoopIo> io,
     ::rust::Vec<uint64_t> config,
-    const ServeOrTestOptions& options,
-    kj::Maybe<const TestOptions&> test,
-    kj::Maybe<const BenchOptions&> bench) {
-  auto bootstrap = kj::heap<Bootstrap>(loop, config, options, test, bench);
-  auto factory = bootstrap->makeFactory(kj::mv(config), options, test, bench);
-  return factory.attach(kj::mv(bootstrap));
+    const FactoryOptions& factoryOptions) {
+  auto options = kj::heap<WorkerFactory::Options>();
+  options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
+  applyFactoryOptions(*options, factoryOptions, io->get().fs);
+  return newWorkerFactory(process, kj::mv(io), kj::mv(options), kj::mv(config));
 }
 
 BuildInfo build_info() {
@@ -399,7 +260,7 @@ void run_with_logger(kj::Own<ThreadLogger> logger, ::rust::Box<ThreadBody> body)
 void json_log_to_stderr(uint8_t severity, ::rust::Str file, uint32_t line, ::rust::Str message) {
   auto json = buildJsonLogMessage(static_cast<kj::LogSeverity>(severity), kj::str(file).cStr(),
       static_cast<int>(line), 0, kj::str(message));
-  kj::FdOutputStream(STDERR_FILENO).write({json.asBytes(), "\n"_kj.asBytes()});
+  writeJsonLogLine(stderr, json);
 }
 
 void write_stderr_nonblocking(::rust::Str text) {

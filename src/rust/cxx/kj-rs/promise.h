@@ -1,5 +1,7 @@
 #pragma once
 
+#include "kj-rs/loop-checked.h"
+
 #include <rust/cxx.h>
 
 #include <kj/async.h>
@@ -8,7 +10,7 @@
 // These types are shared with rust
 namespace kj_rs {
 
-using OwnPromiseNode = kj::_::OwnPromiseNode;
+using kj::_::OwnPromiseNode;
 
 void own_promise_node_drop_in_place(OwnPromiseNode*);
 
@@ -17,7 +19,7 @@ namespace repr {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 
-using Result = ::rust::repr::Result;
+using ::rust::repr::Result;
 
 // ::kj_rs::promise::UnwrapCallback
 using UnwrapCallback = Result (*)(void /* kj::_::PromiseNode */* node, void /* T */* ret);
@@ -27,8 +29,13 @@ struct KjPromiseNodeImpl {
   template <typename T>
   inline KjPromiseNodeImpl(kj::Promise<T>&& p);
 
+  template <typename T>
+  inline KjPromiseNodeImpl(EventLoopId loopId, kj::Promise<T>&& p);
+
   kj::_::PromiseNode* node;
   repr::UnwrapCallback unwrap;
+  // The id of the event loop `node` belongs to.
+  EventLoopId loopId;
 };
 
 #pragma GCC diagnostic pop
@@ -59,10 +66,17 @@ repr::Result unwrapCallback(void* nodePtr, void* ret) noexcept {
 
 namespace repr {
 
+// Gets the event loop's id before taking `p`, so that if there is no event loop, `p` still owns
+// its node.
 template <typename T>
 inline KjPromiseNodeImpl::KjPromiseNodeImpl(kj::Promise<T>&& p)
+    : KjPromiseNodeImpl(kj::EventLoop::Id::current(), kj::mv(p)) {}
+
+template <typename T>
+inline KjPromiseNodeImpl::KjPromiseNodeImpl(EventLoopId loopIdParam, kj::Promise<T>&& p)
     : node(kj::_::PromiseNode::from(kj::mv(p)).template disown<kj::_::PromiseDisposer>()),
-      unwrap(::kj_rs::_::unwrapCallback<T>) {}
+      unwrap(::kj_rs::_::unwrapCallback<T>),
+      loopId(loopIdParam) {}
 
 }  // namespace repr
 

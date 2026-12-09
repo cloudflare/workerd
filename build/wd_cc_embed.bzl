@@ -16,13 +16,7 @@ def wd_cc_embed_name(src):
 # Generates a ${name} library target and a ${base_name}.embed.h header for accessing the variable name as a const char array.
 def wd_cc_embed(name, src, base_name = "", is_text = None, **kwargs):
     embed_filename = native.package_relative_label(src).name
-    embed_package = native.package_relative_label(src).package
     embed_name = normalize_embed_name(embed_filename)
-
-    # construct a usable workspace root, e.g. external/workerd/
-    repo_root = native.package_relative_label(src).repo_root
-    if (repo_root != ""):
-        repo_root += "/"
 
     # Heuristically determine if file is intended to be used as text or binary.
     if is_text == None:
@@ -53,10 +47,10 @@ def wd_cc_embed(name, src, base_name = "", is_text = None, **kwargs):
         content = ["""#include <stddef.h>
 // Some data (including ICU embed) requires 8-byte alignment
 __attribute__ ((aligned (8))) const {pod_data_type} {embed_name}_begin[] = {{
-  #embed <{embed}>{suffix}
+  #embed WD_EMBED_PATH{suffix}
 }};
 size_t {embed_name}_size = sizeof({embed_name}_begin){size_adjust};
-""".format(embed_name = embed_name, embed = embed_filename, pod_data_type = pod_data_type, suffix = suffix, size_adjust = size_adjust)],
+""".format(embed_name = embed_name, pod_data_type = pod_data_type, suffix = suffix, size_adjust = size_adjust)],
     )
     write_file(
         name = embed_filename + "@h",
@@ -81,14 +75,14 @@ extern size_t {embed_name}_size;
         srcs = [base_name + ".embed.c"],
         hdrs = [base_name + ".embed.h"],
         additional_compiler_inputs = [src],
+        # The file's path from the execroot, where clang looks for it whether it is checked in or
+        # generated. --embed-dir would also reach ThinLTO backends, which defines don't, and a path
+        # relative to the including file is reported as absolute on bazelflare, which Bazel
+        # rejects.
+        local_defines = ["'WD_EMBED_PATH=\"$(execpath " + src + ")\"'"],
         conlyopts = select({
             "@platforms//os:windows": [
-                # Windows doesn't recognize C23 yet, and complains about C23 extensions even with clatest.
-                "/std:clatest",
-                "-Wno-c23-extensions",
-                "-Wno-unused-command-line-argument",
-                "/clang:--embed-dir=" + repo_root + embed_package,
-                "/clang:--embed-dir=$(GENDIR)/" + repo_root + embed_package,
+                "/clang:-std=c23",
             ],
             "//conditions:default": [
                 # no need to have debug info for the embed
@@ -96,14 +90,6 @@ extern size_t {embed_name}_size;
                 # C23 is needed for N3017 #embed. Clang also supports it in C++26 mode but it is not
                 # officially part of that standard so far; no harm in using C on a per-file basis.
                 "-std=c23",
-                # Hack: We need to provide the path to the embed file directory here. We can access
-                # the embed file easily by adding it to additional_compiler_inputs but can't easily
-                # get its directory within a macro – provide both the path of the package and its
-                # output directory to support both pre-existing and generated files.
-                # To support using the macro with external repositories, we also add the file's
-                # workspace root.
-                "--embed-dir=" + repo_root + embed_package,
-                "--embed-dir=$(GENDIR)/" + repo_root + embed_package,
             ],
         }),
         deps = [

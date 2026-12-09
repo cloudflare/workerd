@@ -174,13 +174,21 @@ class TextEncoder final: public jsg::Object {
       JSG_READONLY_INSTANCE_PROPERTY(encoding, getEncoding);
     }
 
+    // `encode()` always returns a view over a fresh, non-shared `ArrayBuffer`, so declare the
+    // precise `Uint8Array<ArrayBuffer>`, as TypeScript's lib.dom.d.ts does, instead of the bare
+    // `Uint8Array`, which since TypeScript 5.7 means `Uint8Array<ArrayBufferLike>`.
     JSG_TS_OVERRIDE({
+      encode(input?: string): Uint8Array<ArrayBuffer>;
       encodeInto(input: string, buffer: Uint8Array): TextEncoderEncodeIntoResult;
     });
   }
 };
 
 jsg::JsUint8Array encodeUtf8Chunk(jsg::Lock& js, jsg::JsString str);
+
+// The Rust TextEncoderUtil class (src/rust/encoding/text_encoder.rs), whose static encode() and
+// encodeInto() the TypeScript TextEncoder (src/per_isolate/text-encoder.ts) calls.
+jsg::JsValue getTextEncoderUtil(jsg::Lock& js);
 
 #define EW_ENCODING_ISOLATE_TYPES                                                                  \
   api::TextDecoder, api::TextEncoder, api::TextDecoder::ConstructorOptions,                        \

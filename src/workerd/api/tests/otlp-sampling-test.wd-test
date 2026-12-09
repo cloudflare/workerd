@@ -1,0 +1,30 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    (name = "traced", worker = .tracedWorker),
+    (name = "collector", worker = .collectorWorker),
+  ],
+  tracing = (
+    otlp = "collector",
+    otlpPath = "/otlp/",
+    exportLogs = true,
+    protocol = httpJson,
+    sampleRatio = 0,
+  ),
+);
+
+const tracedWorker :Workerd.Worker = (
+  modules = [(name = "worker", esModule = embed "otlp-sampling-test.js")],
+  compatibilityFlags = ["nodejs_compat"],
+  bindings = [
+    (name = "SELF", service = "traced"),
+    (name = "COLLECTOR", service = "collector"),
+  ],
+);
+
+# Records the OTLP/JSON requests POSTed to it. A POST settles the promise a waiting GET created.
+const collectorWorker :Workerd.Worker = (
+  modules = [(name = "worker", esModule = embed "otlp-sampling-test-collector.js")],
+  compatibilityFlags = ["handle_cross_request_promise_resolution"],
+);

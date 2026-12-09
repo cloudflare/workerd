@@ -1,0 +1,7 @@
+load("//:build/wd_bench.bzl", "wd_bench")
+
+wd_bench(
+    src = "memory-cache.wd-bench",
+    args = ["--experimental"],
+    data = ["memory-cache.js"],
+)

@@ -8,14 +8,17 @@
 
 pub mod test_date;
 mod test_futures;
+mod test_loop_checked;
 mod test_maybe;
 pub mod test_own;
 mod test_refcount;
+mod test_send_kj_future;
 
 use kj_rs::KjOwn;
 use test_futures::clear_retained_waker;
 use test_futures::complete_joined_waker_future;
 use test_futures::join_retained_wake;
+use test_futures::new_awaiting_then_panicking_future_void;
 use test_futures::new_drop_cancellable_promise_without_polling;
 use test_futures::new_error_handling_future_void_infallible;
 use test_futures::new_errored_future_void;
@@ -24,6 +27,9 @@ use test_futures::new_joined_waker_future_void;
 use test_futures::new_kj_errored_future_void;
 use test_futures::new_layered_ready_future_void;
 use test_futures::new_naive_select_future_void;
+use test_futures::new_panicking_future_i32;
+use test_futures::new_panicking_future_void;
+use test_futures::new_panicking_on_drop_future_void;
 use test_futures::new_pending_future_void;
 use test_futures::new_promise_i32_awaiting_future_void;
 use test_futures::new_ready_future_i32;
@@ -41,6 +47,19 @@ use test_futures::stashed_future_poll_count;
 use test_futures::unstash_and_await_promise_future;
 use test_futures::wake_retained_waker_from_background_thread;
 use test_futures::wake_stashed_waker;
+use test_loop_checked::LendingFuture;
+use test_loop_checked::LoopCheckedFuture;
+use test_loop_checked::LoopCheckedSlot;
+use test_loop_checked::loop_checked_drops;
+use test_loop_checked::loop_checked_get;
+use test_loop_checked::loop_checked_lend;
+use test_loop_checked::loop_checked_set;
+use test_loop_checked::loop_checked_take;
+use test_loop_checked::new_lending_future;
+use test_loop_checked::new_loop_checked_future;
+use test_loop_checked::new_loop_checked_slot;
+use test_loop_checked::poll_lending_future;
+use test_loop_checked::poll_loop_checked_future;
 use test_maybe::take_maybe_own;
 use test_maybe::take_maybe_own_ret;
 use test_maybe::take_maybe_ref;
@@ -50,6 +69,11 @@ use test_maybe::take_maybe_shared_ret;
 use test_refcount::modify_own_ret_arc;
 use test_refcount::modify_own_ret_rc;
 use test_refcount::take_maybe_rc_ret;
+use test_send_kj_future::SendKjFutureBox;
+use test_send_kj_future::new_fulfillable_send_kj_future;
+use test_send_kj_future::new_pending_send_kj_future;
+use test_send_kj_future::new_ready_send_kj_future;
+use test_send_kj_future::poll_send_kj_future;
 
 type Result<T> = std::io::Result<T>;
 type Error = std::io::Error;
@@ -69,6 +93,8 @@ pub mod ffi {
 
         async fn new_errored_promise_void();
         async fn new_ready_promise_i32(value: i32) -> i32;
+        /// Reads `value` on a later turn of the event loop.
+        async fn new_promise_reading_u32(value: &u32) -> u32;
         async fn new_ready_promise_shared_type() -> Shared;
 
         // Cancellation testing helpers.
@@ -319,6 +345,12 @@ pub mod ffi {
 
         async fn new_error_handling_future_void_infallible();
 
+        // Panic test helpers.
+        async fn new_panicking_future_void() -> Result<()>;
+        async fn new_panicking_future_i32() -> i32;
+        async fn new_awaiting_then_panicking_future_void();
+        async fn new_panicking_on_drop_future_void() -> Result<()>;
+
         async fn new_promise_i32_awaiting_future_void() -> Result<()>;
         async fn new_ready_future_i32(value: i32) -> Result<i32>;
         async fn new_pass_through_feature_shared() -> Shared;
@@ -334,6 +366,52 @@ pub mod ffi {
         // NaughtyFuture test helpers.
         async fn poll_and_stash_promise_future() -> Result<()>;
         async fn unstash_and_await_promise_future() -> Result<()>;
+    }
+
+    extern "Rust" {
+        type LoopCheckedSlot;
+        /// A `LoopChecked` value that counts its drops.
+        #[expect(clippy::unnecessary_box_returns)]
+        fn new_loop_checked_slot(value: u32) -> Box<LoopCheckedSlot>;
+        fn loop_checked_get(slot: &LoopCheckedSlot) -> Result<u32>;
+        fn loop_checked_set(slot: &mut LoopCheckedSlot, value: u32) -> Result<()>;
+        /// Takes the value out of its `LoopChecked`, leaving it in `slot` if that fails.
+        fn loop_checked_take(slot: &mut LoopCheckedSlot) -> Result<u32>;
+        /// How many `LoopChecked` values have been dropped.
+        fn loop_checked_drops() -> usize;
+
+        /// Lends the value to a KJ promise, and drops the promise's future at once.
+        fn loop_checked_lend(slot: &LoopCheckedSlot) -> Result<()>;
+
+        type LendingFuture;
+        /// A future that lends a `LoopChecked` value to a KJ promise and awaits it.
+        #[expect(clippy::unnecessary_box_returns)]
+        fn new_lending_future(value: u32) -> Box<LendingFuture>;
+        /// Polls `future` once, returning the value its promise read, or `u32::MAX` if it is
+        /// pending.
+        fn poll_lending_future(future: &mut LendingFuture) -> Result<u32>;
+
+        type LoopCheckedFuture;
+        /// A ready KJ promise's future, wrapped to be `Send`.
+        #[expect(clippy::unnecessary_box_returns)]
+        fn new_loop_checked_future(value: i32) -> Box<LoopCheckedFuture>;
+        /// Polls `future` once, returning its value, or -1 if it is pending.
+        fn poll_loop_checked_future(future: &mut LoopCheckedFuture) -> Result<i32>;
+    }
+
+    extern "Rust" {
+        type SendKjFutureBox;
+        /// The `Send` future of a ready KJ promise.
+        #[expect(clippy::unnecessary_box_returns)]
+        fn new_ready_send_kj_future() -> Box<SendKjFutureBox>;
+        /// The `Send` future of a KJ promise that never settles.
+        #[expect(clippy::unnecessary_box_returns)]
+        fn new_pending_send_kj_future() -> Box<SendKjFutureBox>;
+        /// The `Send` future of a KJ promise that `fulfill_stored_promise()` fulfills.
+        #[expect(clippy::unnecessary_box_returns)]
+        fn new_fulfillable_send_kj_future() -> Box<SendKjFutureBox>;
+        /// Polls `future` once and returns whether it is ready.
+        fn poll_send_kj_future(future: &mut SendKjFutureBox) -> Result<bool>;
     }
 
     // these are used to check compilation only
@@ -415,10 +493,21 @@ mod tests {
     use crate::ffi;
 
     #[test]
-    fn compilation() {
-        // These promises can't be driven by the Rust side, so just check that they compile.
-        drop(ffi::new_ready_promise_void());
-        drop(ffi::new_ready_promise_i32(42));
-        drop(ffi::new_ready_promise_shared_type());
+    fn async_fn_requires_event_loop() {
+        // C++ makes each promise, but the bridge then fails to get the event loop's id and must
+        // destroy the promise, which LSan checks.
+        let calls: [fn(); 3] = [
+            || drop(ffi::new_ready_promise_void()),
+            || drop(ffi::new_ready_promise_i32(42)),
+            || drop(ffi::new_ready_promise_shared_type()),
+        ];
+        for call in calls {
+            let panic = std::panic::catch_unwind(call).expect_err("no event loop should panic");
+            let message = panic.downcast_ref::<String>().map(String::as_str);
+            assert!(
+                message.is_some_and(|m| m.contains("No event loop is running on this thread")),
+                "{message:?}"
+            );
+        }
     }
 }

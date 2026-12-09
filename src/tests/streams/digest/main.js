@@ -11,6 +11,7 @@ export {
   toStringTagBranding,
   accessorsAreBrandChecked,
   constructorIsSubclassable,
+  runtimeClassMark,
 } from 'api-surface';
 
 export {
@@ -91,7 +92,6 @@ export { largeChunksDigest } from 'large-payload';
 export {
   abandonedDigestNotSettledByGc,
   writerRemainsOperableAcrossGc,
-  gcDuringCloseOfDroppedStream,
 } from 'gc-interplay';
 
 export {

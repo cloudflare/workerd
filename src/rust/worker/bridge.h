@@ -8,7 +8,10 @@
 
 namespace workerd::rust::worker {
 
-inline workerd::EventOutcome fromImpl(kj_rs::Rust*, workerd::rust::worker::EventOutcome outcome) {
+// Converts the bridge's shared EventOutcome enum to a C++ EventOutcome. A named function
+// rather than an `as<>()` conversion because cxx shared enums are `enum class`es, which cannot
+// carry the member.
+inline workerd::EventOutcome toKjOutcome(EventOutcome outcome) {
   switch (outcome) {
     case workerd::rust::worker::EventOutcome::Unknown:
       return workerd::EventOutcome::UNKNOWN;
@@ -39,6 +42,7 @@ inline workerd::EventOutcome fromImpl(kj_rs::Rust*, workerd::rust::worker::Event
     case workerd::rust::worker::EventOutcome::Aborted:
       return workerd::EventOutcome::ABORTED;
   }
+  KJ_UNREACHABLE;
 }
 
 // Converts a C++ EventOutcome to the bridge's shared EventOutcome enum.
@@ -76,29 +80,29 @@ inline EventOutcome toRustOutcome(workerd::EventOutcome outcome) {
   KJ_UNREACHABLE;
 }
 
-inline workerd::WorkerInterface::ScheduledResult fromImpl(
-    kj_rs::Rust*, workerd::rust::worker::ScheduledResult result) {
+inline workerd::WorkerInterface::ScheduledResult asImpl(
+    kj_rs::Kj*, workerd::rust::worker::ScheduledResult result) {
   return workerd::WorkerInterface::ScheduledResult{
     .retry = result.retry,
-    .outcome = kj::from<kj_rs::Rust>(result.outcome),
+    .outcome = toKjOutcome(result.outcome),
   };
 }
 
-inline workerd::WorkerInterface::AlarmResult fromImpl(
-    kj_rs::Rust*, workerd::rust::worker::AlarmResult result) {
+inline workerd::WorkerInterface::AlarmResult asImpl(
+    kj_rs::Kj*, workerd::rust::worker::AlarmResult result) {
   return workerd::WorkerInterface::AlarmResult{
     .retry = result.retry,
     .retryCountsAgainstLimit = result.retry_counts_against_limit,
-    .outcome = kj::from<kj_rs::Rust>(result.outcome),
+    .outcome = toKjOutcome(result.outcome),
     .errorDescription =
         result.error_description.map([](const ::rust::String& desc) { return kj::str(desc); }),
   };
 }
 
-inline workerd::WorkerInterface::CustomEvent::Result fromImpl(
-    kj_rs::Rust*, workerd::rust::worker::CustomEventResult result) {
+inline workerd::WorkerInterface::CustomEvent::Result asImpl(
+    kj_rs::Kj*, workerd::rust::worker::CustomEventResult result) {
   return workerd::WorkerInterface::CustomEvent::Result{
-    .outcome = kj::from<kj_rs::Rust>(result.outcome),
+    .outcome = toKjOutcome(result.outcome),
   };
 }
 
@@ -112,7 +116,10 @@ class RustWorkerInterface final: public workerd::WorkerInterface {
       const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody,
       Response& response) override {
-    return impl->request(method, url.asBytes().as<kj_rs::Rust>(), headers, requestBody, response);
+    // The Rust bridge carries only the methods kj lists.
+    KJ_REQUIRE(method.known() != kj::HttpMethod::Known::OTHER, "unknown method", method);
+    return impl->request(
+        method.known(), url.asBytes().as<kj_rs::Rust>(), headers, requestBody, response);
   }
 
   kj::Promise<void> connect(kj::StringPtr host,
@@ -132,12 +139,12 @@ class RustWorkerInterface final: public workerd::WorkerInterface {
   }
 
   kj::Promise<ScheduledResult> runScheduled(kj::Date scheduledTime, kj::StringPtr cron) override {
-    co_return kj::from<kj_rs::Rust>(
-        co_await impl->run_scheduled(scheduledTime, cron.asBytes().as<kj_rs::Rust>()));
+    co_return (co_await impl->run_scheduled(scheduledTime, cron.asBytes().as<kj_rs::Rust>()))
+        .as<kj_rs::Kj>();
   }
 
   kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override {
-    co_return kj::from<kj_rs::Rust>(co_await impl->run_alarm(scheduledTime, retryCount));
+    co_return (co_await impl->run_alarm(scheduledTime, retryCount)).as<kj_rs::Kj>();
   }
 
   kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) override {
@@ -146,19 +153,22 @@ class RustWorkerInterface final: public workerd::WorkerInterface {
   }
 
   kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
-    co_return kj::from<kj_rs::Rust>(co_await impl->custom_event(kj::mv(event)));
+    co_return (co_await impl->custom_event(kj::mv(event))).as<kj_rs::Kj>();
   }
 
   kj::Promise<bool> test() override {
     return impl->test();
   }
 
+  kj::Promise<void> bench(workerd::bench::BenchParams::Reader params,
+      workerd::bench::BenchReport::Group::Builder report) override;
+
  private:
   ::rust::Box<Impl> impl;
 };
 
-inline kj::Own<workerd::WorkerInterface> fromImpl(
-    kj_rs::Rust*, ::rust::Box<RustWorkerInterface::Impl> impl) {
+inline kj::Own<workerd::WorkerInterface> asImpl(
+    kj_rs::Kj*, ::rust::Box<RustWorkerInterface::Impl> impl) {
   return kj::heap<RustWorkerInterface>(kj::mv(impl));
 }
 
@@ -166,7 +176,7 @@ inline kj::Own<workerd::WorkerInterface> fromImpl(
 // `newPromisedWorkerInterface`. Every event waits for `start`, then runs on the worker it
 // resolves to.
 inline kj::Own<workerd::WorkerInterface> newPromisedInterface(WorkerPromise start) {
-  return kj::from<kj_rs::Rust>(new_promised_interface(kj::heap<WorkerPromise>(kj::mv(start))));
+  return new_promised_interface(kj::heap<WorkerPromise>(kj::mv(start))).as<kj_rs::Kj>();
 }
 
 }  // namespace workerd::rust::worker

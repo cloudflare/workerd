@@ -15,7 +15,14 @@
 //   inheritance divergence pinned by identityBrandChecks in construction.js:
 //   only the C++ IdentityTransformStream is a TransformStream subclass.
 
-import { ok, strictEqual, throws, match, doesNotMatch } from 'node:assert';
+import {
+  deepStrictEqual,
+  ok,
+  strictEqual,
+  throws,
+  match,
+  doesNotMatch,
+} from 'node:assert';
 import { usingTsImpl } from 'which-impl';
 
 // Walks the prototype chain and returns the first descriptor found for key,
@@ -118,5 +125,26 @@ export const prototypeAccessorBrandChecks = {
     // The accessor must brand-check its receiver.
     throws(() => desc.get.call({}), TypeError);
     throws(() => desc.get.call(null), TypeError);
+  },
+};
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript classes
+// carry the same mark (parity).
+export const runtimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    for (const cls of [IdentityTransformStream, FixedLengthStream]) {
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(cls.prototype, kInternalClass),
+        {
+          value: kInternalClass,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        },
+        cls.name
+      );
+    }
   },
 };

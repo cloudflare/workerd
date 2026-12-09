@@ -189,6 +189,72 @@ export const textEncoderTest = {
   },
 };
 
+export const textEncoderInterfaceTest = {
+  test() {
+    const encoder = new TextEncoder();
+    ok(encoder instanceof TextEncoder);
+
+    // `encoding` is an accessor on the prototype under jsg_property_on_prototype_template and
+    // an own property of each instance before it; either way it is in exactly one place.
+    strictEqual(
+      Object.hasOwn(encoder, 'encoding'),
+      !Object.hasOwn(TextEncoder.prototype, 'encoding')
+    );
+
+    // JSG's and the language's messages differ.
+    throws(() => TextEncoder(), TypeError);
+    throws(() => TextEncoder.prototype.encode.call({}, 'a'), TypeError);
+    throws(
+      () => TextEncoder.prototype.encodeInto.call({}, 'a', new Uint8Array(1)),
+      TypeError
+    );
+
+    // `optional USVString input = ""`: only undefined is missing; anything else is
+    // stringified, null included.
+    const decoder = new TextDecoder();
+    strictEqual(decoder.decode(encoder.encode(undefined)), '');
+    strictEqual(decoder.decode(encoder.encode(null)), 'null');
+    strictEqual(decoder.decode(encoder.encode(123)), '123');
+    strictEqual(
+      decoder.decode(encoder.encode({ toString: () => 'obj' })),
+      'obj'
+    );
+    throws(() => encoder.encode(Symbol()), TypeError);
+
+    throws(() => encoder.encodeInto('a', new Uint16Array(1)), TypeError);
+    throws(() => encoder.encodeInto('a'), TypeError);
+    throws(() => encoder.encodeInto(), {
+      name: 'TypeError',
+      message:
+        "Failed to execute 'encodeInto' on 'TextEncoder': parameter 1 is not of type 'String'.",
+    });
+    // The arguments are converted in order, so the source is converted to a string, which can
+    // run JavaScript or throw, before the destination is checked.
+    let sourceConverted = false;
+    const source = {
+      toString() {
+        sourceConverted = true;
+        return 'a';
+      },
+    };
+    throws(() => encoder.encodeInto(source, new Uint16Array(1)), TypeError);
+    ok(sourceConverted);
+    throws(() => encoder.encodeInto(Symbol(), new Uint16Array(1)), {
+      name: 'TypeError',
+      message: 'Cannot convert a Symbol value to a string',
+    });
+    deepStrictEqual(encoder.encodeInto(null, new Uint8Array(8)), {
+      read: 4,
+      written: 4,
+    });
+    // Only a missing source is an error; `undefined` converts to "undefined".
+    deepStrictEqual(encoder.encodeInto(undefined, new Uint8Array(16)), {
+      read: 9,
+      written: 9,
+    });
+  },
+};
+
 export const encodeWptTest = {
   test() {
     w3cTestEncode();
@@ -420,7 +486,27 @@ function referenceEncodeInto(input) {
   return { bytes, ends };
 }
 
-// Every buffer size, across string lengths that are converted in one piece and in several.
+// Buffer sizes to check for an input of `length` code units that encodes to `byteLength` bytes.
+// A bounded conversion converts chunks that shrink with the space left, then finishes the last
+// few code points one at a time, so every size up to 1024 covers each way a chunk can end, and
+// every size near the end covers the last code points. Between those, a stride that is coprime
+// with every UTF-8 sequence length still ends some buffers inside each kind of sequence; checking
+// every size there would make the test quadratic in the input length. The largest two cover both
+// sides of the size above which any input fits.
+function encodeIntoSizes(length, byteLength) {
+  const sizes = new Set();
+  for (let size = 0; size <= byteLength + 2; size++) {
+    if (size <= 1024 || size >= byteLength - 64 || size % 61 === 0) {
+      sizes.add(size);
+    }
+  }
+  sizes.add(length * 3 - 1);
+  sizes.add(length * 3);
+  return [...sizes].sort((a, b) => a - b);
+}
+
+// encodeInto() at the sizes from encodeIntoSizes(), across string lengths that are converted in
+// one chunk and in several.
 export const encodeIntoMatchesTheStandard = {
   test() {
     const enc = new TextEncoder();
@@ -447,11 +533,8 @@ export const encodeIntoMatchesTheStandard = {
       )) {
         const input = pattern.repeat(repeats);
         const { bytes, ends } = referenceEncodeInto(input);
-        const sizes = [];
-        for (let size = 0; size <= bytes.length + 2; size++) sizes.push(size);
-        sizes.push(input.length * 3);
         let fit = 0;
-        for (const size of sizes) {
+        for (const size of encodeIntoSizes(input.length, bytes.length)) {
           while (fit + 1 < ends.length && ends[fit + 1].written <= size) fit++;
           while (ends[fit].written > size) fit--;
           const buffer = new Uint8Array(size + 8).fill(SENTINEL);
@@ -1239,6 +1322,52 @@ export const decodeBufferKinds = {
       u8.buffer.transfer();
       strictEqual(dec.decode(u8), '', `${label}: detached view`);
       strictEqual(dec.decode(u8.buffer), '', `${label}: detached buffer`);
+    }
+  },
+};
+
+export const utf8StreamBomAfterAscii = {
+  test() {
+    const bomB = new Uint8Array([0xef, 0xbb, 0xbf, 0x62]);
+    for (const fatal of [false, true]) {
+      const dec = new TextDecoder('utf-8', { fatal });
+
+      // An initial pure-ASCII streaming chunk starts the stream, so a BOM
+      // arriving in a later chunk must be preserved as U+FEFF.
+      let out = dec.decode(Uint8Array.of(0x61), { stream: true });
+      out += dec.decode(bomB);
+      strictEqual(out, 'a\uFEFFb', `fatal=${fatal}: BOM after ASCII chunk`);
+
+      // After flush, the next stream still strips a leading BOM.
+      strictEqual(
+        dec.decode(bomB),
+        'b',
+        `fatal=${fatal}: leading BOM stripped after flush`
+      );
+
+      // A split BOM arriving after an ASCII chunk must also be preserved.
+      out = dec.decode(Uint8Array.of(0x61), { stream: true });
+      out += dec.decode(new Uint8Array([0xef, 0xbb]), { stream: true });
+      out += dec.decode(new Uint8Array([0xbf, 0x62]));
+      strictEqual(out, 'a\uFEFFb', `fatal=${fatal}: split BOM after ASCII`);
+
+      // Non-streaming ASCII decode resets the decoder, so a subsequent decode
+      // strips its leading BOM.
+      strictEqual(dec.decode(Uint8Array.of(0x61)), 'a');
+      strictEqual(
+        dec.decode(bomB),
+        'b',
+        `fatal=${fatal}: leading BOM stripped after non-streaming ASCII`
+      );
+
+      // An empty streaming chunk does not mark the stream as started.
+      out = dec.decode(new Uint8Array(0), { stream: true });
+      out += dec.decode(bomB);
+      strictEqual(
+        out,
+        'b',
+        `fatal=${fatal}: leading BOM stripped after empty stream chunk`
+      );
     }
   },
 };

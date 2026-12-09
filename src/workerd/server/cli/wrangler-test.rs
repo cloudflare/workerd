@@ -33,6 +33,8 @@ fn load_project(files: &[(&str, &str)]) -> Result<Config, String> {
     load(
         dir.join("wrangler.jsonc").to_str().unwrap(),
         &Process::new(None, None, Vec::new()),
+        &RunOptions::default(),
+        None,
         true,
     )
 }
@@ -100,6 +102,121 @@ fn hello() {
     let socket = config.get_sockets().unwrap().get(0);
     assert_eq!(socket.get_address().unwrap(), "localhost:8787");
     assert_eq!(socket.get_service().unwrap().get_name().unwrap(), "hello");
+}
+
+#[test]
+fn a_project_directory_names_its_config() {
+    const MAIN: (&str, &str) = (
+        "index.js",
+        "export default { fetch() { return new Response('hi') } }",
+    );
+    let wrangler_json = |name: &str| {
+        format!(
+            r#"{{ "name": "{name}", "main": "index.js", "compatibility_date": "2026-01-01",
+                  "no_bundle": true }}"#
+        )
+    };
+    let served = |dir: &Path| {
+        let path = named_config(dir.to_str().unwrap()).unwrap().unwrap();
+        let message = read(
+            load(
+                path.to_str().unwrap(),
+                &Process::new(None, None, Vec::new()),
+                &RunOptions::default(),
+                None,
+                false,
+            )
+            .unwrap(),
+        );
+        let config = message.get_root::<config::Reader>().unwrap();
+        let service = config.get_services().unwrap().get(0);
+        (path, service.get_name().unwrap().to_string().unwrap())
+    };
+
+    // wrangler.json comes first, as in wrangler.
+    let json = wrangler_json("from-json");
+    let jsonc = wrangler_json("from-jsonc");
+    let dir = project(&[("wrangler.json", &json), ("wrangler.jsonc", &jsonc), MAIN]);
+    assert_eq!(
+        served(&dir),
+        (dir.join("wrangler.json"), "from-json".to_owned())
+    );
+
+    let dir = project(&[("wrangler.jsonc", &jsonc), MAIN]);
+    assert_eq!(
+        served(&dir),
+        (dir.join("wrangler.jsonc"), "from-jsonc".to_owned())
+    );
+
+    let dir = project(&[MAIN]);
+    let error = named_config(dir.to_str().unwrap()).unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "{} does not contain wrangler.json or wrangler.jsonc.",
+            dir.display()
+        )
+    );
+}
+
+#[test]
+fn a_file_names_a_wrangler_config_by_its_extension() {
+    let dir = project(&[
+        ("app.jsonc", "{}"),
+        ("config.capnp", ""),
+        ("toml/wrangler.toml", ""),
+    ]);
+    let app = dir.join("app.jsonc");
+    assert_eq!(named_config(app.to_str().unwrap()), Ok(Some(app.clone())));
+    let capnp = dir.join("config.capnp");
+    assert_eq!(named_config(capnp.to_str().unwrap()), Ok(None));
+    let toml = dir.join("toml/wrangler.toml");
+    let toml = toml.to_str().unwrap();
+    assert_eq!(
+        named_config(toml),
+        Err(format!(
+            "{toml}: wrangler.toml is not supported. Convert it to wrangler.jsonc."
+        ))
+    );
+    let missing = dir.join("missing.json");
+    let missing = missing.to_str().unwrap();
+    assert_eq!(
+        named_config(missing),
+        Err(format!("{missing}: No such file."))
+    );
+}
+
+#[test]
+fn deploy_only_fields_are_ignored_and_other_fields_are_errors() {
+    const MAIN: (&str, &str) = (
+        "index.js",
+        "export default { fetch() { return new Response('hi') } }",
+    );
+    let config = r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+        "observability": { "enabled": true }, "account_id": "a", "workers_dev": false,
+        "preview_urls": false, "routes": [{ "pattern": "example.com", "custom_domain": true }],
+        "route": "example.com/*", "upload_source_maps": true, "logpush": true }"#;
+    load_project(&[("wrangler.jsonc", config), MAIN]).unwrap();
+    let wrangler: Wrangler = serde_json::from_str(config).unwrap();
+    assert_eq!(
+        deploy_only(&wrangler),
+        [
+            "observability",
+            "account_id",
+            "workers_dev",
+            "preview_urls",
+            "routes",
+            "route",
+            "upload_source_maps",
+            "logpush"
+        ]
+    );
+    let containers = r#"{ "main": "index.js", "compatibility_date": "2026-01-01",
+        "no_bundle": true, "containers": [] }"#;
+    let Err(error) = load_project(&[("wrangler.jsonc", containers), MAIN]) else {
+        panic!("containers loaded");
+    };
+    assert!(error.contains("unknown field `containers`"), "{error}");
 }
 
 #[test]
@@ -191,7 +308,7 @@ fn a_deployment_holds_only_the_worker() {
         else {
             panic!("expected local disk storage")
         };
-        assert_eq!(disk.unwrap(), DEPLOYMENT_STORAGE);
+        assert_eq!(disk.unwrap(), CLUSTER_STORAGE);
     }
     assert!(!dir.join(".wrangler/state").exists());
 
@@ -209,6 +326,378 @@ fn a_deployment_holds_only_the_worker() {
     assert!(error.contains("--name"), "{error}");
     let (name, _) = load_deployment(path.to_str().unwrap(), Some("app"), &process).unwrap();
     assert_eq!(name, "app");
+}
+
+/// A project named `name` with a Counter Durable Object.
+fn counter_project(name: &str) -> PathBuf {
+    project(&[
+        (
+            "wrangler.jsonc",
+            &format!(
+                r#"{{ "name": "{name}", "main": "index.js", "compatibility_date": "2026-01-01",
+                     "no_bundle": true,
+                     "durable_objects": {{ "bindings": [{{ "name": "C", "class_name": "Counter" }}] }} }}"#
+            ),
+        ),
+        ("index.js", "export class Counter {}"),
+    ])
+}
+
+/// The options of `serve --cluster-addr`.
+fn joining() -> RunOptions {
+    RunOptions {
+        cluster_address: Some("127.0.0.1:0".to_owned()),
+        ..RunOptions::default()
+    }
+}
+
+/// A directory for `--data-dir`, not yet created, outside any project.
+fn data_dir() -> PathBuf {
+    std::path::absolute(project(&[]).join("data")).unwrap()
+}
+
+/// The name and path of the disk service that the worker in `config` stores Durable Objects on.
+fn storage_of(config: Config) -> (String, String) {
+    let message = read(config);
+    let config = message.get_root::<config::Reader>().unwrap();
+    let services = config.get_services().unwrap();
+    let service::Which::Worker(worker) = services.get(0).which().unwrap() else {
+        panic!("expected a worker service")
+    };
+    let worker::durable_object_storage::Which::LocalDisk(disk) = worker
+        .unwrap()
+        .get_durable_object_storage()
+        .which()
+        .unwrap()
+    else {
+        panic!("expected local disk storage")
+    };
+    let storage = services.get(1);
+    assert_eq!(storage.get_name().unwrap(), disk.unwrap());
+    let service::Which::Disk(path) = storage.which().unwrap() else {
+        panic!("expected a disk service")
+    };
+    (
+        storage.get_name().unwrap().to_string().unwrap(),
+        path.unwrap().get_path().unwrap().to_string().unwrap(),
+    )
+}
+
+#[test]
+fn durable_objects_in_a_cluster_are_stored_on_do_storage() {
+    let dir = counter_project("counter");
+    let path = dir.join("wrangler.jsonc");
+    let process = Process::new(None, None, Vec::new());
+    let config = load(path.to_str().unwrap(), &process, &joining(), None, true).unwrap();
+    // As the translation makes it: absolute, not canonical, so on Windows not `\\?\`.
+    let state = std::path::absolute(&dir)
+        .unwrap()
+        .join(".wrangler/state/workerd");
+    assert_eq!(
+        storage_of(config),
+        (
+            CLUSTER_STORAGE.to_owned(),
+            state.join("do").to_string_lossy().into_owned()
+        )
+    );
+    assert!(state.join("do").is_dir());
+}
+
+#[test]
+fn a_data_dir_holds_durable_objects_outside_the_project() {
+    let process = Process::new(None, None, Vec::new());
+    // Joined, apart from the bundled services' directories, which a deployment's storage key could
+    // name.
+    for (options, service, dir) in [
+        (joining(), CLUSTER_STORAGE, Some("do")),
+        (RunOptions::default(), "counter-do-storage", None),
+    ] {
+        let project = counter_project("counter");
+        let path = project.join("wrangler.jsonc");
+        let data = data_dir();
+        let config = load(
+            path.to_str().unwrap(),
+            &process,
+            &options,
+            Some(&data),
+            true,
+        )
+        .unwrap();
+        let disk = dir.map_or_else(|| data.clone(), |dir| data.join(dir));
+        assert_eq!(
+            storage_of(config),
+            (service.to_owned(), disk.to_string_lossy().into_owned())
+        );
+        assert!(disk.is_dir());
+        assert!(!project.join(".wrangler").exists());
+    }
+}
+
+#[test]
+fn a_relative_data_dir_is_made_absolute() {
+    let project = std::path::absolute(counter_project("counter")).unwrap();
+    let path = project.join("wrangler.jsonc");
+    let process = Process::new(None, None, Vec::new());
+    // Relative to the working directory, which the crate's tests, run one at a time, may change.
+    let cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&project).unwrap();
+    let config = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        Some(Path::new("data")),
+        true,
+    );
+    std::env::set_current_dir(cwd).unwrap();
+    assert_eq!(
+        storage_of(config.unwrap()).1,
+        project.join("data").to_string_lossy().into_owned()
+    );
+}
+
+#[test]
+fn a_project_in_a_cluster_cannot_be_named_after_its_storage() {
+    let path = counter_project(CLUSTER_STORAGE).join("wrangler.jsonc");
+    let process = Process::new(None, None, Vec::new());
+    let Err(error) = load(path.to_str().unwrap(), &process, &joining(), None, true) else {
+        panic!("expected an error")
+    };
+    assert_eq!(
+        error,
+        "name: \"do-storage\" is the name of the disk service that holds the Durable Objects in a \
+         cluster. Choose another name."
+    );
+    // Outside a cluster, the disk is named after the worker.
+    let config = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(storage_of(config).0, "do-storage-do-storage");
+}
+
+/// A project named `name` without Durable Objects, with `files` besides its config and module.
+fn plain_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let config = format!(
+        r#"{{ "name": "{name}", "main": "index.js", "compatibility_date": "2026-01-01",
+             "no_bundle": true }}"#
+    );
+    let mut all = vec![
+        ("wrangler.jsonc", config.as_str()),
+        ("index.js", "export default {}"),
+    ];
+    all.extend_from_slice(files);
+    project(&all)
+}
+
+/// The names and paths of the disk services in `config`.
+fn disks_of(config: Config) -> Vec<(String, String)> {
+    let message = read(config);
+    let config = message.get_root::<config::Reader>().unwrap();
+    let services = config.get_services().unwrap();
+    services
+        .iter()
+        .filter_map(|service| match service.which().unwrap() {
+            service::Which::Disk(disk) => Some((
+                service.get_name().unwrap().to_string().unwrap(),
+                disk.unwrap().get_path().unwrap().to_string().unwrap(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_project_without_durable_objects_in_a_cluster_defines_do_storage() {
+    let process = Process::new(None, None, Vec::new());
+    let dir = plain_project("hello", &[]);
+    let path = dir.join("wrangler.jsonc");
+    let path = path.to_str().unwrap();
+    // Outside a cluster, there is no disk. Without --experimental there is no Cache API either,
+    // which would keep its entries in the state directory.
+    let config = load(path, &process, &RunOptions::default(), None, false).unwrap();
+    assert_eq!(disks_of(config), []);
+    assert!(!dir.join(".wrangler").exists());
+    // In one, the disk holds deployments' Durable Objects, in the --data-dir if given.
+    let data = data_dir();
+    let config = load(path, &process, &joining(), Some(&data), true).unwrap();
+    assert_eq!(
+        disks_of(config),
+        [(
+            CLUSTER_STORAGE.to_owned(),
+            data.join("do").to_string_lossy().into_owned()
+        )]
+    );
+    assert!(!dir.join(".wrangler").exists());
+    let config = load(path, &process, &joining(), None, true).unwrap();
+    // As the translation makes it: absolute, not canonical, so on Windows not `\\?\`.
+    let state = std::path::absolute(&dir)
+        .unwrap()
+        .join(".wrangler/state/workerd");
+    assert_eq!(
+        disks_of(config),
+        [(
+            CLUSTER_STORAGE.to_owned(),
+            state.join("do").to_string_lossy().into_owned()
+        )]
+    );
+    assert!(state.join("do").is_dir());
+    // So the worker cannot take its name.
+    let path = plain_project(CLUSTER_STORAGE, &[]).join("wrangler.jsonc");
+    let Err(error) = load(path.to_str().unwrap(), &process, &joining(), None, true) else {
+        panic!("expected an error")
+    };
+    assert!(
+        error.starts_with("name: \"do-storage\" is the name"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_state_directory_that_cannot_be_created_is_an_error() {
+    let process = Process::new(None, None, Vec::new());
+    for dir in [plain_project("hello", &[]), counter_project("counter")] {
+        // A file where the directory would be.
+        fs::write(dir.join(".wrangler"), "").unwrap();
+        let path = dir.join("wrangler.jsonc");
+        let Err(error) = load(path.to_str().unwrap(), &process, &joining(), None, true) else {
+            panic!("expected an error")
+        };
+        assert!(
+            error.ends_with(". Pass --data-dir <dir> to keep state elsewhere."),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_data_dir_holds_the_state_of_every_bundled_service() {
+    let dir = project(&[
+        (
+            "wrangler.jsonc",
+            r#"{ "name": "app", "main": "index.js", "compatibility_date": "2026-01-01",
+                 "no_bundle": true, "kv_namespaces": [{ "binding": "KV" }],
+                 "r2_buckets": [{ "binding": "R2", "bucket_name": "files" }],
+                 "triggers": { "crons": ["0 * * * *"] },
+                 "queues": { "consumers": [{ "queue": "jobs" }] },
+                 "workflows": [{ "binding": "R", "name": "reports", "class_name": "Report" }],
+                 "d1_databases": [{ "binding": "DB", "database_id": "db" }] }"#,
+        ),
+        ("index.js", "export default {}"),
+    ]);
+    let path = dir.join("wrangler.jsonc");
+    let data = data_dir();
+    let process = Process::new(None, None, Vec::new());
+    let config = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        Some(&data),
+        true,
+    )
+    .unwrap();
+    let message = read(config);
+    let services = message
+        .get_root::<config::Reader>()
+        .unwrap()
+        .get_services()
+        .unwrap();
+    let mut paths = Vec::new();
+    for service in services {
+        match service.which().unwrap() {
+            service::Which::Disk(disk) => paths.push(disk.unwrap().get_path().unwrap()),
+            service::Which::Cache(cache) => paths.push(cache.unwrap().get_path().unwrap()),
+            _ => {}
+        }
+    }
+    // KV's two, R2, cron, Queues, Workflows, D1, and the Cache API.
+    assert_eq!(paths.len(), 8);
+    for path in paths {
+        let path = path.to_str().unwrap();
+        assert!(Path::new(path).starts_with(&data), "{path}");
+        assert!(Path::new(path).is_dir(), "{path}");
+    }
+    assert!(!dir.join(".wrangler").exists());
+}
+
+#[test]
+fn a_project_in_a_cluster_keeps_kv_blobs_in_the_bucket() {
+    let dir = project(&[
+        (
+            "wrangler.jsonc",
+            r#"{ "name": "app", "main": "index.js", "compatibility_date": "2026-01-01",
+                 "no_bundle": true, "kv_namespaces": [{ "binding": "KV" }],
+                 "queues": { "producers": [{ "binding": "Q", "queue": "jobs" }] },
+                 "triggers": { "crons": ["0 * * * *"] } }"#,
+        ),
+        ("index.js", "export default {}"),
+    ]);
+    let path = dir.join("wrangler.jsonc");
+    let process = Process::new(None, None, Vec::new());
+    let data = data_dir();
+    let load = |options: &RunOptions| {
+        load(path.to_str().unwrap(), &process, options, Some(&data), true).unwrap()
+    };
+    let disks = disks_of(load(&joining()));
+    let names: Vec<_> = disks.iter().map(|d| &d.0).collect();
+    assert_eq!(
+        names,
+        [
+            CLUSTER_STORAGE,
+            "app-kv-storage",
+            "app-kv-blob-cache",
+            "app-cron-storage",
+            "app-queues-storage"
+        ]
+    );
+    let message = read(load(&joining()));
+    let conf = message.get_root::<config::Reader>().unwrap();
+    let services = conf.get_services().unwrap();
+    let service::Which::Bucket(bucket) = services.get(5).which().unwrap() else {
+        panic!("app-kv-blobs is not a bucket");
+    };
+    assert_eq!(bucket.unwrap().get_path().unwrap(), "kv");
+    // The bundled Workers that know they are in a cluster. Outside one, KV's
+    // row cache would hide `wrangler kv key put --local` writes.
+    let clustered = |options: &RunOptions| {
+        let message = read(load(options));
+        let conf = message.get_root::<config::Reader>().unwrap();
+        (conf.get_services().unwrap().iter())
+            .filter(|s| match s.which().unwrap() {
+                service::Which::Worker(w) => (w.unwrap().get_bindings().unwrap().iter())
+                    .any(|b| b.get_name().unwrap() == "CLUSTERED"),
+                _ => false,
+            })
+            .map(|s| s.get_name().unwrap().to_string().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(clustered(&joining()), ["app-kv", "app-queues"]);
+    assert!(clustered(&RunOptions::default()).is_empty());
+    assert!(!dir.join(".wrangler").exists());
+}
+
+#[test]
+fn a_bundle_directory_that_cannot_be_created_suggests_no_bundle() {
+    let error = load_project(&[
+        (
+            "wrangler.jsonc",
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01" }"#,
+        ),
+        ("index.js", "export default {}"),
+        (".wrangler", ""),
+    ])
+    .err()
+    .unwrap();
+    assert!(
+        error.ends_with(
+            ". esbuild bundles `main` there. Set \"no_bundle\": true in the wrangler config to \
+             serve the modules as they are."
+        ),
+        "{error}"
+    );
 }
 
 #[test]
@@ -348,6 +837,80 @@ fn sample_parses() {
     );
 }
 
+/// The kubernetes sample's app translates for the flags that `kubernetes.yaml` passes: it stores
+/// its Durable Objects under the `--data-dir`, and writes nothing to its project, which is
+/// read-only in the image.
+#[test]
+fn kubernetes_sample_translates() {
+    let process = Process::new(None, None, Vec::new());
+    let app = project(&[
+        (
+            "wrangler.json",
+            include_str!("../../../../samples/kubernetes/app/wrangler.json"),
+        ),
+        (
+            "src/index.js",
+            include_str!("../../../../samples/kubernetes/app/src/index.js"),
+        ),
+    ]);
+    // Served from its directory, as the workerd image serves `/app`, joined to a cluster.
+    let path = named_config(app.to_str().unwrap()).unwrap().unwrap();
+    let data = data_dir();
+    let config = load(
+        path.to_str().unwrap(),
+        &process,
+        &joining(),
+        Some(&data),
+        true,
+    )
+    .unwrap();
+    let message = read(config);
+    let names: Vec<String> = message
+        .get_root::<config::Reader>()
+        .unwrap()
+        .get_services()
+        .unwrap()
+        .iter()
+        .map(|service| service.get_name().unwrap().to_string().unwrap())
+        .collect();
+    // With a data directory, the Cache API keeps its entries in `<name>-cache`.
+    assert_eq!(names, ["counter", CLUSTER_STORAGE, "counter-cache"]);
+    assert!(data.join("do").is_dir(), "{}", data.display());
+    assert!(!app.join(".wrangler").exists());
+}
+
+#[test]
+fn a_missing_config_names_the_one_next_to_it() {
+    let dir = project(&[("wrangler.jsonc", "{}")]);
+    let missing = dir.join("wrangler.json");
+    let missing = missing.to_str().unwrap();
+    assert_eq!(
+        named_config(missing).unwrap_err(),
+        format!(
+            "{missing}: No such file. Did you mean {}?",
+            dir.join("wrangler.jsonc").display()
+        )
+    );
+    let dir = project(&[("wrangler.toml", "")]);
+    let missing = dir.join("wrangler.json");
+    let missing = missing.to_str().unwrap();
+    assert_eq!(
+        named_config(missing).unwrap_err(),
+        format!(
+            "{missing}: No such file. There is a {}, but wrangler.toml is not supported. Convert \
+             it to wrangler.jsonc.",
+            dir.join("wrangler.toml").display()
+        )
+    );
+    let dir = project(&[("index.js", "")]);
+    let missing = dir.join("wrangler.json");
+    let missing = missing.to_str().unwrap();
+    assert_eq!(
+        named_config(missing).unwrap_err(),
+        format!("{missing}: No such file.")
+    );
+}
+
 #[test]
 fn unsupported_field_is_an_error() {
     let error = load_project(&[
@@ -375,7 +938,15 @@ fn kv_namespaces_require_experimental() {
     ]);
     let process = Process::new(None, None, Vec::new());
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        false,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("kv_namespaces"), "{error}");
     assert!(error.contains("--experimental"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
@@ -399,6 +970,8 @@ fn kv_namespaces_bind_the_kv_worker() {
     let config = load(
         dir.join("wrangler.jsonc").to_str().unwrap(),
         &Process::new(None, None, Vec::new()),
+        &RunOptions::default(),
+        None,
         true,
     )
     .unwrap();
@@ -478,7 +1051,16 @@ fn caches_are_served_by_the_cache_service() {
     let process = Process::new(None, None, Vec::new());
     let path = dir.join("wrangler.jsonc");
     let names = |experimental| {
-        let message = read(load(path.to_str().unwrap(), &process, experimental).unwrap());
+        let message = read(
+            load(
+                path.to_str().unwrap(),
+                &process,
+                &RunOptions::default(),
+                None,
+                experimental,
+            )
+            .unwrap(),
+        );
         let conf = message.get_root::<config::Reader>().unwrap();
         let services = conf.get_services().unwrap();
         let service::Which::Worker(w) = services.get(0).which().unwrap() else {
@@ -523,10 +1105,25 @@ fn r2_buckets_bind_the_r2_worker() {
     ]);
     let path = dir.join("wrangler.jsonc");
     let process = Process::new(None, None, Vec::new());
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        false,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("r2_buckets"), "{error}");
     assert!(error.contains("--experimental"), "{error}");
-    let config = load(path.to_str().unwrap(), &process, true).unwrap();
+    let config = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        true,
+    )
+    .unwrap();
     let message = read(config);
     let conf = message.get_root::<config::Reader>().unwrap();
     let services = conf.get_services().unwrap();
@@ -596,13 +1193,30 @@ fn d1_databases_bind_the_d1_worker() {
     ]);
     let process = Process::new(None, None, Vec::new());
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        false,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("d1_databases"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
         .err()
         .unwrap();
     assert!(error.contains("d1_databases"), "{error}");
-    let message = read(load(path.to_str().unwrap(), &process, true).unwrap());
+    let message = read(
+        load(
+            path.to_str().unwrap(),
+            &process,
+            &RunOptions::default(),
+            None,
+            true,
+        )
+        .unwrap(),
+    );
     let services = message
         .get_root::<config::Reader>()
         .unwrap()
@@ -666,13 +1280,30 @@ fn secrets_store_secrets_bind_the_secrets_store_worker() {
     let dir = project(&[("wrangler.jsonc", wrangler), ("index.js", "")]);
     let process = Process::new(None, None, Vec::new());
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        false,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("secrets_store_secrets"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
         .err()
         .unwrap();
     assert!(error.contains("secrets_store_secrets"), "{error}");
-    let message = read(load(path.to_str().unwrap(), &process, true).unwrap());
+    let message = read(
+        load(
+            path.to_str().unwrap(),
+            &process,
+            &RunOptions::default(),
+            None,
+            true,
+        )
+        .unwrap(),
+    );
     let services = message
         .get_root::<config::Reader>()
         .unwrap()
@@ -816,13 +1447,30 @@ fn ratelimits_bind_the_ratelimit_worker() {
     let dir = project(&[("wrangler.jsonc", wrangler), ("index.js", "")]);
     let process = Process::new(None, None, Vec::new());
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        false,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("ratelimits"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
         .err()
         .unwrap();
     assert!(error.contains("ratelimits"), "{error}");
-    let message = read(load(path.to_str().unwrap(), &process, true).unwrap());
+    let message = read(
+        load(
+            path.to_str().unwrap(),
+            &process,
+            &RunOptions::default(),
+            None,
+            true,
+        )
+        .unwrap(),
+    );
     let services = message
         .get_root::<config::Reader>()
         .unwrap()
@@ -890,7 +1538,15 @@ fn triggers_crons_require_experimental() {
     ]);
     let process = Process::new(None, None, Vec::new());
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        false,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("triggers.crons"), "{error}");
     assert!(error.contains("--experimental"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
@@ -911,7 +1567,15 @@ fn triggers_crons_refuse_a_worker_named_like_their_bindings() {
     ]);
     let process = Process::new(None, None, Vec::new());
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, true).err().unwrap();
+    let error = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        true,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("named CRONS"), "{error}");
 }
 
@@ -928,6 +1592,8 @@ fn triggers_crons_run_on_the_cron_worker() {
     let config = load(
         dir.join("wrangler.jsonc").to_str().unwrap(),
         &Process::new(None, None, Vec::new()),
+        &RunOptions::default(),
+        None,
         true,
     )
     .unwrap();
@@ -971,10 +1637,13 @@ fn queues_run_on_the_queues_worker() {
         ("index.js", ""),
     ]);
     let process = Process::new(None, None, Vec::new());
+    let options = RunOptions::default();
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(path.to_str().unwrap(), &process, &options, None, false)
+        .err()
+        .unwrap();
     assert!(error.contains("queues"), "{error}");
-    let message = read(load(path.to_str().unwrap(), &process, true).unwrap());
+    let message = read(load(path.to_str().unwrap(), &process, &options, None, true).unwrap());
     let services = message
         .get_root::<config::Reader>()
         .unwrap()
@@ -1040,10 +1709,13 @@ fn workflows_run_on_the_workflows_worker() {
         ("index.js", ""),
     ]);
     let process = Process::new(None, None, Vec::new());
+    let options = RunOptions::default();
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(path.to_str().unwrap(), &process, &options, None, false)
+        .err()
+        .unwrap();
     assert!(error.contains("workflows"), "{error}");
-    let message = read(load(path.to_str().unwrap(), &process, true).unwrap());
+    let message = read(load(path.to_str().unwrap(), &process, &options, None, true).unwrap());
     let services = message
         .get_root::<config::Reader>()
         .unwrap()
@@ -1285,7 +1957,15 @@ fn assets_require_experimental() {
     ]);
     let process = Process::new(None, None, Vec::new());
     let path = dir.join("wrangler.jsonc");
-    let error = load(path.to_str().unwrap(), &process, false).err().unwrap();
+    let error = load(
+        path.to_str().unwrap(),
+        &process,
+        &RunOptions::default(),
+        None,
+        false,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("assets"), "{error}");
     assert!(error.contains("--experimental"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)

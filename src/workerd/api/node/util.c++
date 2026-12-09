@@ -3,16 +3,28 @@
 //     https://opensource.org/licenses/Apache-2.0
 #include "util.h"
 
+#include <workerd/api/mimetype-js.h>
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/tracer.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/jsg/ser.h>
+#include <workerd/util/mimetype.h>
 
 #include <kj/vector.h>
 
 namespace workerd::api::node {
 
 jsg::JsArray UtilModule::getOwnNonIndexProperties(jsg::Lock& js, jsg::JsObject value, int filter) {
+  // `filter` is an untrusted bitmask from JS. V8's internal PropertyFilter has bits beyond the
+  // public jsg::PropertyFilter set (notably PRIVATE_NAMES_ONLY); selecting those would expose an
+  // object's private-name symbols (#fields), which must stay unobservable. Reject any bit that is
+  // not part of the public filter.
+  constexpr int kValidFilterBits = jsg::PropertyFilter::ONLY_WRITABLE |
+      jsg::PropertyFilter::ONLY_ENUMERABLE | jsg::PropertyFilter::ONLY_CONFIGURABLE |
+      jsg::PropertyFilter::SKIP_STRINGS | jsg::PropertyFilter::SKIP_SYMBOLS;
+  JSG_REQUIRE((filter & ~kValidFilterBits) == 0, TypeError,
+      "Invalid property filter for getOwnNonIndexProperties");
   auto propertyFilter = static_cast<jsg::PropertyFilter>(filter);
   return value.getPropertyNames(
       js, jsg::KeyCollectionFilter::OWN_ONLY, propertyFilter, jsg::IndexFilter::SKIP_INDICES);
@@ -60,6 +72,39 @@ jsg::Optional<UtilModule::PreviewedEntries> UtilModule::previewEntries(
 
 jsg::JsString UtilModule::getConstructorName(jsg::Lock& js, jsg::JsObject value) {
   return js.str(value.getConstructorName());
+}
+
+jsg::JsValue UtilModule::parseMimeType(jsg::Lock& js, jsg::JsString input) {
+  KJ_IF_SOME(parts, parseMimeTypeToJs(js, input)) {
+    return parts;
+  }
+  return js.undefined();
+}
+
+jsg::JsString UtilModule::serializeMimeType(jsg::Lock& js,
+    jsg::JsString type,
+    jsg::JsString subtype,
+    jsg::JsObject params,
+    int paramCount) {
+  KJ_REQUIRE(paramCount >= 0);
+  return serializeMimeTypeFromJs(js, type, subtype, params, paramCount);
+}
+
+jsg::JsString UtilModule::serializeMimeParams(jsg::Lock& js, jsg::JsObject params, int paramCount) {
+  KJ_REQUIRE(paramCount >= 0);
+  return serializeMimeParamsFromJs(js, params, paramCount);
+}
+
+bool UtilModule::isMimeToken(kj::String s) {
+  return MimeType::isToken(s);
+}
+
+bool UtilModule::isMimeParamValue(kj::String s) {
+  return MimeType::isParamValue(s);
+}
+
+void UtilModule::markUncloneable(jsg::Lock& js, jsg::JsObject value) {
+  value.setPrivate(js, jsg::JS_SERIALIZE_MODE_KEY, js.num(jsg::JS_SERIALIZE_MODE_UNCLONEABLE));
 }
 
 #define V(Type)                                                                                    \

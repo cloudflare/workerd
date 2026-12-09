@@ -268,6 +268,46 @@ export const test_channel_names = {
   },
 };
 
+export const test_channel_name = {
+  test() {
+    // From Node's test-diagnostics-channel-pub-sub.js and
+    // test-diagnostics-channel-tracing-channel-args-types.js.
+    const ch = channel('named');
+    strictEqual(ch.name, 'named');
+    let seen;
+    ch.subscribe((_, name) => {
+      seen = name;
+    });
+    ch.publish(0);
+    strictEqual(seen, ch.name);
+
+    const sym = Symbol('named');
+    strictEqual(channel(sym).name, sym);
+    strictEqual(channel(1).name, '1');
+
+    const tc = tracingChannel('named');
+    strictEqual(tc.start.name, 'tracing:named:start');
+    strictEqual(tc.end.name, 'tracing:named:end');
+    strictEqual(tc.asyncStart.name, 'tracing:named:asyncStart');
+    strictEqual(tc.asyncEnd.name, 'tracing:named:asyncEnd');
+    strictEqual(tc.error.name, 'tracing:named:error');
+
+    const desc = Object.getOwnPropertyDescriptor(Channel.prototype, 'name');
+    strictEqual(typeof desc.get, 'function');
+    strictEqual(desc.set, undefined);
+    strictEqual(desc.enumerable, false);
+    deepStrictEqual(Object.keys(ch), []);
+    throws(() => {
+      ch.name = 'other';
+    }, TypeError);
+    strictEqual(ch.name, 'named');
+    throws(() => desc.get.call({}), {
+      name: 'TypeError',
+      message: /^Illegal invocation/,
+    });
+  },
+};
+
 export const test_argument_errors = {
   test() {
     const ch = channel('errors');

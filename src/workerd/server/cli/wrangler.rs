@@ -11,11 +11,17 @@
 //! wrangler's default module rules. Supported fields: `name`, `main`, `compatibility_date`,
 //! `compatibility_flags`, `vars`, `durable_objects`, `exports`, `migrations`, `kv_namespaces`,
 //! `r2_buckets`, `triggers` (`crons`), `queues`, `workflows`, `d1_databases`,
-//! `secrets_store_secrets`, `ratelimits`, `assets`, `no_bundle` and `$schema`. Any other field is
+//! `secrets_store_secrets`, `ratelimits`, `assets`, `no_bundle` and `$schema`. Fields that apply
+//! only to deploys to Cloudflare ([`deploy_only`]) are ignored with a warning. Any other field is
 //! an error rather than silently ignored.
 //!
-//! Durable Objects are stored on disk under `.wrangler/state/workerd/` next to the config, one
-//! directory per class, named `<name>-<key>` by its storage key (see [`do_classes`]).
+//! Durable Objects are stored on disk in the state directory, `.wrangler/state/workerd/` next to
+//! the config unless `--data-dir` names another, one directory per class, named `<name>-<key>` by
+//! its storage key (see [`do_classes`]). The disk service is named `<name>-do-storage`, or
+//! [`CLUSTER_STORAGE`] when `--cluster-addr` joins the config to a cluster, which defines it even
+//! for a project without Durable Objects, in the state directory's `do/`. The bundled Workers'
+//! disks and the Cache API's entries are in the state directory too. `workerd compile` translates
+//! for a server that joins no cluster. Joined, KV keeps its large values in the cluster's bucket.
 //! `kv_namespaces` need `--experimental`. Each is a binding to the Worker `<name>-kv`
 //! (the bundled module `/workerd/kv.js`), with the namespace's `id` (else its binding name) in
 //! its props; `preview_id` and `remote` are ignored. Its objects are in
@@ -55,8 +61,8 @@
 //!
 //! For `workerd deploy`, [`load_deployment`] translates the same fields into a cluster deployment
 //! (`cluster::compose`), which holds only services: the worker, named after the deployment, with
-//! no socket, and its Durable Objects stored on the disk service [`DEPLOYMENT_STORAGE`], which
-//! each node's own config defines. A deployment cannot have `kv_namespaces`, `r2_buckets`,
+//! no socket, and its Durable Objects stored on the disk service [`CLUSTER_STORAGE`], which each
+//! node's own config defines. A deployment cannot have `kv_namespaces`, `r2_buckets`,
 //! `triggers.crons`, `queues`, `workflows`, `d1_databases`, `secrets_store_secrets`, `ratelimits`
 //! or `assets` yet.
 
@@ -69,11 +75,13 @@ use std::path::PathBuf;
 use cluster::compose::workflow_namespace_key;
 use serde::Deserialize;
 use serde::Serialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use workerd_capnp::config;
 use workerd_capnp::service;
 use workerd_capnp::service_designator;
 use workerd_capnp::worker;
+use workerd_server::run::RunOptions;
 
 use crate::config::Config;
 use crate::config::words_from_bytes;
@@ -81,10 +89,17 @@ use crate::process::Process;
 
 const DEFAULT_ADDRESS: &str = "localhost:8787";
 
-/// The disk service a deployment's Durable Objects are stored on: a node's, since a deployment
-/// may define no disk. Each class's objects are in a directory of their own on it, named by the
-/// class's storage key, which names the deployment.
-pub const DEPLOYMENT_STORAGE: &str = "do-storage";
+/// The disk service that holds Durable Objects in a cluster. A deployment's are stored on the
+/// node's, since a deployment may define no disk. A node that serves a wrangler config and joins a
+/// cluster with `--cluster-addr` defines it, so that the node can serve deployments with Durable
+/// Objects too. Each class's objects are in a directory of their own on it, named by the class's
+/// storage key, which names the worker.
+pub const CLUSTER_STORAGE: &str = "do-storage";
+
+/// The directory of [`CLUSTER_STORAGE`] in the state directory. It is apart from the bundled
+/// services' directories, such as `cache/` and `d1/`, which a deployment's storage key could
+/// otherwise name.
+const CLUSTER_STORAGE_DIR: &str = "do";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,6 +137,31 @@ struct Wrangler {
     #[serde(default)]
     no_bundle: bool,
     assets: Option<Assets>,
+    observability: Option<IgnoredAny>,
+    account_id: Option<IgnoredAny>,
+    workers_dev: Option<IgnoredAny>,
+    preview_urls: Option<IgnoredAny>,
+    routes: Option<IgnoredAny>,
+    route: Option<IgnoredAny>,
+    upload_source_maps: Option<IgnoredAny>,
+    logpush: Option<IgnoredAny>,
+}
+
+/// The fields of `wrangler` that apply only to deploys to Cloudflare, which workerd ignores.
+fn deploy_only(wrangler: &Wrangler) -> Vec<&'static str> {
+    [
+        ("observability", &wrangler.observability),
+        ("account_id", &wrangler.account_id),
+        ("workers_dev", &wrangler.workers_dev),
+        ("preview_urls", &wrangler.preview_urls),
+        ("routes", &wrangler.routes),
+        ("route", &wrangler.route),
+        ("upload_source_maps", &wrangler.upload_source_maps),
+        ("logpush", &wrangler.logpush),
+    ]
+    .into_iter()
+    .filter_map(|(field, value)| value.is_some().then_some(field))
+    .collect()
 }
 
 #[derive(Deserialize)]
@@ -414,19 +454,128 @@ pub fn project_config(dir: &Path) -> Result<PathBuf, String> {
     ))
 }
 
+/// The wrangler config that `<config-file>` names for `serve`, `test`, `bench`, `compile` and
+/// `fuzzilli`: a directory's [`project_config`], or a `.json` / `.jsonc` file. A `.toml` file is an
+/// error; `None` for any other path, which is a Cap'n Proto config.
+pub fn named_config(path: &str) -> Result<Option<PathBuf>, String> {
+    let given = Path::new(path);
+    if given.is_dir() {
+        return project_config(given).map(Some);
+    }
+    if given
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+    {
+        return Err(format!(
+            "{path}: wrangler.toml is not supported. Convert it to wrangler.jsonc."
+        ));
+    }
+    if !is_wrangler_config(path) {
+        return Ok(None);
+    }
+    if !given.is_file() {
+        return Err(missing_config(path));
+    }
+    Ok(Some(given.to_owned()))
+}
+
+/// The error for a wrangler config at `path` that does not exist, naming a wrangler config next to
+/// it under another of the names wrangler looks for, if there is one.
+fn missing_config(path: &str) -> String {
+    let given = Path::new(path);
+    let dir = given.parent().unwrap_or_else(|| Path::new(""));
+    let other = ["wrangler.json", "wrangler.jsonc", "wrangler.toml"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|candidate| candidate.as_path() != given && candidate.is_file());
+    match other {
+        Some(other) if other.extension().is_some_and(|ext| ext == "toml") => format!(
+            "{path}: No such file. There is a {}, but wrangler.toml is not supported. Convert it \
+             to wrangler.jsonc.",
+            other.display()
+        ),
+        Some(other) => format!("{path}: No such file. Did you mean {}?", other.display()),
+        None => format!("{path}: No such file."),
+    }
+}
+
 /// What a wrangler config is translated into.
 enum Target<'a> {
-    /// A config to serve: the worker named after the config's `name`, else `main`, a socket, and
-    /// a disk service for its Durable Objects under `.wrangler/state/workerd`.
-    Serve { experimental: bool },
+    /// A config to serve with `options`: the worker named after the config's `name`, else `main`,
+    /// a socket, and a disk service for Durable Objects (see [`served_storage`]). Its state is
+    /// under `data_dir` (`--data-dir`), else under `.wrangler/state/workerd` in the project.
+    Serve {
+        options: &'a RunOptions,
+        data_dir: Option<&'a Path>,
+        experimental: bool,
+    },
     /// A cluster deployment, services only: the worker named `name`, else after the config's
-    /// `name`, and its Durable Objects stored on the node's [`DEPLOYMENT_STORAGE`].
+    /// `name`, and its Durable Objects stored on the node's [`CLUSTER_STORAGE`].
     Deployment { name: Option<&'a str> },
 }
 
-/// The config `workerd serve` runs for the wrangler config at `path`.
-pub fn load(path: &str, process: &Process, experimental: bool) -> Result<Config, String> {
-    translate(path, process, &Target::Serve { experimental }).map(|(_, config)| config)
+/// The disk service that holds the Durable Objects of the worker `name`, with `classes`, in a
+/// served config, and the directory of that service if the config defines it.
+///
+/// If `joining` a cluster with `--cluster-addr`, the config defines [`CLUSTER_STORAGE`] even
+/// without Durable Objects of its own, for deployments' ones. Otherwise the config defines
+/// `<name>-do-storage` if it has Durable Objects. The directory, created here, is
+/// [`CLUSTER_STORAGE_DIR`] in `storage`, the state directory, or for `<name>-do-storage` the
+/// state directory itself, whose classes' directories are named `<name>-<key>`.
+fn served_storage(
+    storage: &Path,
+    name: &str,
+    classes: &[(String, String, bool)],
+    joining: bool,
+) -> Result<(String, Option<PathBuf>), String> {
+    let service = if joining {
+        CLUSTER_STORAGE.to_owned()
+    } else {
+        // Named after the worker, so it cannot collide with it.
+        format!("{name}-do-storage")
+    };
+    if name == service {
+        return Err(format!(
+            "name: \"{name}\" is the name of the disk service that holds the Durable Objects in a \
+             cluster. Choose another name."
+        ));
+    }
+    if !joining && classes.is_empty() {
+        return Ok((service, None));
+    }
+    let dir = if joining {
+        storage.join(CLUSTER_STORAGE_DIR)
+    } else {
+        storage.to_owned()
+    };
+    create_state_dir(&dir)?;
+    Ok((service, Some(dir)))
+}
+
+/// The config `workerd serve` runs with `options` for the wrangler config at `path`, its state
+/// under `data_dir` if given.
+pub fn load(
+    path: &str,
+    process: &Process,
+    options: &RunOptions,
+    data_dir: Option<&Path>,
+    experimental: bool,
+) -> Result<Config, String> {
+    let target = Target::Serve {
+        options,
+        data_dir,
+        experimental,
+    };
+    translate(path, process, &target).map(|(_, config)| config)
+}
+
+/// The state directory of the wrangler config in `root`: `data_dir` (`--data-dir`) if given, else
+/// `.wrangler/state/workerd` there.
+pub fn state_dir(root: &Path, data_dir: Option<&Path>) -> Result<PathBuf, String> {
+    match data_dir {
+        Some(dir) => std::path::absolute(dir).map_err(|e| format!("--data-dir: {e}")),
+        None => Ok(root.join(".wrangler/state/workerd")),
+    }
 }
 
 /// The deployment `workerd deploy` publishes for the wrangler config at `path`, and its name:
@@ -452,6 +601,9 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
     let source = fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let wrangler: Wrangler =
         serde_json::from_str(&strip_jsonc(&source)).map_err(|e| e.to_string())?;
+    for field in deploy_only(&wrangler) {
+        eprintln!("{path}: ignoring \"{field}\", which applies only to deploys to Cloudflare");
+    }
     check_experimental(&wrangler, target)?;
     check_bindings(&wrangler)?;
     let root = file.parent().unwrap_or(&file);
@@ -480,20 +632,36 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
     };
     let workers = u32::from(wrangler.main.is_some());
 
-    let serving = matches!(target, Target::Serve { .. });
-    let storage = root.join(".wrangler/state/workerd");
-    if serving && !classes.is_empty() {
-        fs::create_dir_all(&storage).map_err(|e| format!("{}: {e}", storage.display()))?;
-    }
+    // Durable Objects and the bundled Workers keep their state here.
+    let data_dir = match target {
+        Target::Serve { data_dir, .. } => *data_dir,
+        Target::Deployment { .. } => None,
+    };
+    let storage = state_dir(root, data_dir)?;
+    let joining =
+        matches!(target, Target::Serve { options, .. } if options.cluster_address.is_some());
+    let (storage_service, disk) = match target {
+        Target::Serve { .. } => served_storage(&storage, &name, &classes, joining)?,
+        Target::Deployment { .. } => (CLUSTER_STORAGE.to_owned(), None),
+    };
     let mut message = capnp::message::Builder::new_default();
     let mut conf = message.init_root::<config::Builder>();
-    let do_storage = u32::from(serving && !classes.is_empty());
-    let cache = u32::from(workers == 1 && matches!(target, Target::Serve { experimental: true }));
+    let do_storage = u32::from(disk.is_some());
+    let cache = u32::from(
+        workers == 1
+            && matches!(
+                target,
+                Target::Serve {
+                    experimental: true,
+                    ..
+                }
+            ),
+    );
     let mut services = conf.reborrow().init_services(
         workers
             + do_storage
             + cache
-            + 3 * u32::from(!wrangler.kv_namespaces.is_empty())
+            + (3 + u32::from(joining)) * u32::from(!wrangler.kv_namespaces.is_empty())
             + 3 * u32::from(!wrangler.r2_buckets.is_empty())
             + u32::from(!wrangler.secrets_store_secrets.is_empty())
             + 2 * u32::from(!wrangler.triggers.crons.is_empty())
@@ -504,7 +672,10 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
             + u32::from(wrangler.assets.is_some()),
     );
     let at = workers + do_storage;
-    bundled_services(&mut services, at, &name, root, &storage, &wrangler, &watch)?;
+    let at = bundled_services(&mut services, at, &name, &storage, &wrangler, joining)?;
+    if let Some(assets) = &wrangler.assets {
+        assets_services(&mut services, at, &name, root, assets, &wrangler, &watch)?;
+    }
 
     if workers == 1 {
         let mut service = services.reborrow().get(0);
@@ -519,20 +690,16 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
         if !wrangler.workflows.is_empty() {
             set_workflows_engine(worker.reborrow(), &name, &wrangler.workflows);
         }
-        set_durable_objects(worker, &classes, &name, serving);
+        set_durable_objects(worker, &classes, &name, &storage_service);
     }
     if cache == 1 {
         cache_service(&mut services, &name, &storage)?;
     }
-    if do_storage == 1 {
-        disk_service(
-            services.get(workers),
-            &format!("{name}-do-storage"),
-            &storage,
-        );
+    if let Some(path) = disk {
+        disk_service(services.get(workers), &storage_service, &path);
     }
 
-    if serving {
+    if matches!(target, Target::Serve { .. }) {
         let mut socket = conf.init_sockets(1).get(0);
         socket.set_name("http");
         socket.set_address(DEFAULT_ADDRESS);
@@ -583,13 +750,12 @@ fn assets_only(wrangler: &Wrangler) -> Result<(), String> {
     }
 }
 
-/// The Durable Object namespaces of `classes`, stored on `<name>-do-storage` when `serving`, else
-/// on [`DEPLOYMENT_STORAGE`].
+/// The Durable Object namespaces of `classes`, stored on the disk service `storage`.
 fn set_durable_objects(
     mut worker: worker::Builder<'_>,
     classes: &[(String, String, bool)],
     name: &str,
-    serving: bool,
+    storage: &str,
 ) {
     if !classes.is_empty() {
         let mut ns = worker
@@ -601,12 +767,6 @@ fn set_durable_objects(
             n.set_unique_key(format!("{name}-{key}"));
             n.set_enable_sql(*sql);
         }
-        // Named after the worker, so it cannot collide with it.
-        let storage = if serving {
-            format!("{name}-do-storage")
-        } else {
-            DEPLOYMENT_STORAGE.to_owned()
-        };
         worker.init_durable_object_storage().set_local_disk(storage);
     }
 }
@@ -648,7 +808,9 @@ fn check_experimental(wrangler: &Wrangler, target: &Target) -> Result<(), String
     ] {
         match target {
             _ if !used => {}
-            Target::Serve { experimental: true } => {}
+            Target::Serve {
+                experimental: true, ..
+            } => {}
             Target::Serve { .. } => {
                 return Err(format!(
                     "{field} is an experimental feature which may change or go away in the \
@@ -708,21 +870,22 @@ fn check_bindings(wrangler: &Wrangler) -> Result<(), String> {
     Ok(())
 }
 
-/// The KV, R2, Secrets Store, cron, Queues, Workflows, D1, rate-limiting and assets services
-/// `wrangler` asks for, with their disks under `storage`, from `services[at]`. Each is named after
-/// the worker, `<name>-<kind>`, so it cannot collide with it.
+/// The KV, R2, Secrets Store, cron, Queues, Workflows, D1 and rate-limiting services `wrangler`
+/// asks for, with their disks under `storage`, from `services[at]`, set up for a cluster if
+/// `joining`, and the index after them. Each is named after the worker, `<name>-<kind>`, so it
+/// cannot collide with it.
 fn bundled_services(
     services: &mut capnp::struct_list::Builder<'_, service::Owned>,
     mut at: u32,
     name: &str,
-    root: &Path,
     storage: &Path,
     wrangler: &Wrangler,
-    watch: Watch,
-) -> Result<(), String> {
+    joining: bool,
+) -> Result<u32, String> {
     if !wrangler.kv_namespaces.is_empty() {
-        kv_services(services, at, &format!("{name}-kv"), &storage.join("kv"))?;
-        at += 3;
+        let dir = storage.join("kv");
+        kv_services(services, at, &format!("{name}-kv"), &dir, joining)?;
+        at += 3 + u32::from(joining);
     }
     if !wrangler.r2_buckets.is_empty() {
         r2_services(services, at, &format!("{name}-r2"), storage)?;
@@ -740,7 +903,7 @@ fn bundled_services(
     }
     if !wrangler.queues.is_empty() {
         let dir = storage.join("queues");
-        queues_services(services, at, name, &dir, &wrangler.queues)?;
+        queues_services(services, at, name, &dir, &wrangler.queues, joining)?;
         at += 2;
     }
     if !wrangler.workflows.is_empty() {
@@ -749,7 +912,8 @@ fn bundled_services(
         at += 2;
     }
     if !wrangler.d1_databases.is_empty() {
-        d1_services(services, at, &format!("{name}-d1"), &storage.join("d1"))?;
+        let dir = storage.join("d1");
+        d1_services(services, at, &format!("{name}-d1"), &dir)?;
         at += 2;
     }
     if !wrangler.ratelimits.is_empty() {
@@ -757,10 +921,7 @@ fn bundled_services(
         stateless_worker(service, &format!("{name}-ratelimit"), "ratelimit.js", 0);
         at += 1;
     }
-    if let Some(assets) = &wrangler.assets {
-        assets_services(services, at, name, root, assets, wrangler, watch)?;
-    }
-    Ok(())
+    Ok(at)
 }
 
 /// The assets service `<target>-assets` at `services[at]`, which the socket serves: the files
@@ -823,50 +984,66 @@ fn d1_services(
     name: &str,
     dir: &Path,
 ) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    disk_service(
-        services.reborrow().get(at + 1),
-        &format!("{name}-storage"),
-        dir,
-    );
+    let disk = format!("{name}-storage");
+    create_state_dir(dir)?;
+    disk_service(services.reborrow().get(at + 1), &disk, dir);
     let service = services.reborrow().get(at);
     let class = Some(("DATABASE", "D1Database"));
     bundled_worker(service, name, "d1.js", &[], class, 1);
     Ok(())
 }
 
-/// The KV Worker `name` at `services[at]`, then its disks under `dir`.
+/// Creates `dir`, a directory of the state directory.
+fn create_state_dir(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| {
+        format!(
+            "{}: {e}. Pass --data-dir <dir> to keep state elsewhere.",
+            dir.display()
+        )
+    })
+}
+
+/// The KV Worker `name` at `services[at]`, then its disks under `dir`. If `joining` a cluster,
+/// its large values are in the cluster's bucket, cached on the disk `<name>-blob-cache`.
 fn kv_services(
     services: &mut capnp::struct_list::Builder<'_, service::Owned>,
     at: u32,
     name: &str,
     dir: &Path,
+    joining: bool,
 ) -> Result<(), String> {
-    let blobs = dir.join("blobs");
-    fs::create_dir_all(&blobs).map_err(|e| format!("{}: {e}", blobs.display()))?;
-    disk_service(
-        services.reborrow().get(at + 1),
-        &format!("{name}-storage"),
-        dir,
-    );
-    disk_service(
-        services.reborrow().get(at + 2),
-        &format!("{name}-blobs"),
-        &blobs,
-    );
+    let what = if joining { "blob-cache" } else { "blobs" };
+    let blobs = dir.join(what);
+    for (i, what, path) in [(at + 1, "storage", dir), (at + 2, what, &blobs)] {
+        let service = format!("{name}-{what}");
+        create_state_dir(path)?;
+        disk_service(services.reborrow().get(i), &service, path);
+    }
+    if joining {
+        let mut service = services.reborrow().get(at + 3);
+        service.set_name(format!("{name}-blobs"));
+        service.init_bucket().set_path("kv");
+    }
     let service = services.reborrow().get(at);
-    let bindings = bundled_worker(
-        service,
-        name,
-        "kv.js",
-        &[],
-        Some(("SHARD", "KVNamespace")),
-        2,
-    );
-    let mut blobs = bindings.get(1);
+    let n = 2 + 2 * u32::from(joining);
+    let class = Some(("SHARD", "KVNamespace"));
+    let mut bindings = bundled_worker(service, name, "kv.js", &[], class, n);
+    let mut blobs = bindings.reborrow().get(1);
     blobs.set_name("BLOBS");
     blobs.init_service().set_name(format!("{name}-blobs"));
+    if joining {
+        let mut cache = bindings.reborrow().get(2);
+        cache.set_name("BLOB_CACHE");
+        cache.init_service().set_name(format!("{name}-blob-cache"));
+        clustered(bindings.get(3));
+    }
     Ok(())
+}
+
+/// The binding `CLUSTERED`, which tells a bundled Worker that it runs in a cluster.
+fn clustered(mut binding: worker::binding::Builder<'_>) {
+    binding.set_name("CLUSTERED");
+    binding.set_json("true");
 }
 
 /// The Worker `name` of the bundled module `/workerd/<module>`, without Durable Objects or a
@@ -901,15 +1078,15 @@ fn secrets_service(service: service::Builder<'_>, name: &str, secrets: &[Secrets
 }
 
 /// The R2 Worker `name` at `services[at]`, then its disk, `storage`, and its `BLOBS`, a bucket
-/// service storing the objects in `storage/r2/`.
+/// service storing the objects in `storage/r2/`, or in a cluster in the cluster's bucket.
 fn r2_services(
     services: &mut capnp::struct_list::Builder<'_, service::Owned>,
     at: u32,
     name: &str,
     storage: &Path,
 ) -> Result<(), String> {
-    fs::create_dir_all(storage).map_err(|e| format!("{}: {e}", storage.display()))?;
     let disk = format!("{name}-storage");
+    create_state_dir(storage)?;
     disk_service(services.reborrow().get(at + 1), &disk, storage);
     let mut service = services.reborrow().get(at + 2);
     service.set_name(format!("{name}-blobs"));
@@ -939,8 +1116,8 @@ fn cache_service(
     storage: &Path,
 ) -> Result<(), String> {
     let dir = storage.join("cache");
-    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let cache = format!("{name}-cache");
+    create_state_dir(&dir)?;
     let last = services.len() - 1;
     let mut service = services.reborrow().get(last);
     service.set_name(&cache);
@@ -1006,8 +1183,8 @@ fn cron_services(
             "A Worker named {target} cannot have triggers.crons."
         ));
     }
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let name = format!("{target}-cron");
+    create_state_dir(dir)?;
     disk_service(
         services.reborrow().get(at + 1),
         &format!("{name}-storage"),
@@ -1195,8 +1372,8 @@ fn workflows_services(
     wrangler: &Wrangler,
 ) -> Result<(), String> {
     let workflows = &wrangler.workflows;
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let name = format!("{target}-workflows");
+    create_state_dir(dir)?;
     disk_service(
         services.reborrow().get(at + 1),
         &format!("{name}-storage"),
@@ -1263,16 +1440,18 @@ fn workflows_services(
 }
 
 /// The Queues Worker `<target>-queues` at `services[at]`, then its disk under `dir`. Its
-/// consumers deliver to `target`, bound as `worker`.
+/// consumers deliver to `target`, bound as `worker`. If `joining` a cluster, each instance's
+/// producers send to shards of their own (`CLUSTERED`).
 fn queues_services(
     services: &mut capnp::struct_list::Builder<'_, service::Owned>,
     at: u32,
     target: &str,
     dir: &Path,
     queues: &Queues,
+    joining: bool,
 ) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let name = format!("{target}-queues");
+    create_state_dir(dir)?;
     disk_service(
         services.reborrow().get(at + 1),
         &format!("{name}-storage"),
@@ -1306,15 +1485,18 @@ fn queues_services(
     let flags = ["service_binding_extra_handlers"];
     let service = services.reborrow().get(at);
     let class = Some(("SHARD", "QueueShard"));
-    let n = 2 + u32::from(consumed);
+    let n = 2 + u32::from(consumed) + u32::from(joining);
     let mut bindings = bundled_worker(service, &name, "queues.js", &flags, class, n);
     let mut list = bindings.reborrow().get(1);
     list.set_name("CONSUMERS");
     list.set_json(serde_json::Value::Object(consumers).to_string());
     if consumed {
-        let mut binding = bindings.get(2);
+        let mut binding = bindings.reborrow().get(2);
         binding.set_name("worker");
         binding.init_service().set_name(target);
+    }
+    if joining {
+        clustered(bindings.get(n - 1));
     }
     Ok(())
 }
@@ -1393,7 +1575,13 @@ fn bundle(esbuild: &Path, root: &Path, main: &str, watch: Watch) -> Result<Vec<S
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     let _ = fs::remove_dir_all(&out);
-    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::create_dir_all(&out).map_err(|e| {
+        format!(
+            "{}: {e}. esbuild bundles `main` there. Set \"no_bundle\": true in the wrangler config \
+             to serve the modules as they are.",
+            out.display()
+        )
+    })?;
     let result = run_esbuild(esbuild, root, main, &out, watch);
     let _ = fs::remove_dir_all(&out);
     result

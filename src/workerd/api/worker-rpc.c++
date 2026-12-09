@@ -95,6 +95,7 @@ RpcSerializerExternalHandler::Replayability classifyExternalReplayability(
     case External::DELAYED_ACTOR_CLASS_CHANNEL_TOKEN:
     case External::SOCKET:
     case External::DURABLE_OBJECT_SNAPSHOT:
+    case External::EMAIL_FWDR:
       return Replayability::INELIGIBLE;
   }
   // A discriminant outside the known range, e.g. from a newer schema.
@@ -303,13 +304,8 @@ DeserializeResult deserializeJsValue(jsg::Lock& js,
       jsg::Deserializer::Options{
         .version = 15,
         .readHeader = true,
-        // Previously, while these are passing over an RPC boundary, we preserved stack
-        // traces in errors that happened to get passed through rather than thrown.
-        // This was mainly due, I believe, to a misunderstanding about whether or not
-        // v8 serialization preserved the stacks or not. When enhanced error serialization
-        // is disabled, stacks are preserved and this flag has no effect. When enhanced
-        // error serialization is enabled, then we'll switch to not preserving stacks in
-        // passed-through errors.
+        // Errors passed through rather than thrown drop the received stack and use the local
+        // one; see preserveStackInErrors for which errors this applies to.
         .preserveStackInErrors = false,
         .externalHandler = externalHandler,
         .diagnosticContext = diagnosticContext,
@@ -320,6 +316,11 @@ DeserializeResult deserializeJsValue(jsg::Lock& js,
     .disposalGroup = kj::mv(disposalGroup),
   };
 }
+
+// Marks a `dispose()` method that deserializeRpcReturnValue() added to a result whose callee had
+// no disposer of its own. Such a method only disposes the result's stubs, so returning the result
+// from another RPC method must not count as returning an application disposer.
+constexpr auto STUBS_ONLY_RESULT_DISPOSER_KEY = "cloudflare:rpc:stubs-only-result-disposer"_kjc;
 
 // Does deserializeJsValue() and then adds a `dispose()` method to the returned object (if it is
 // an object) which disposes all stubs therein.
@@ -333,7 +334,8 @@ jsg::JsValue deserializeRpcReturnValue(jsg::Lock& js,
   // so attach that to the disposal group on the caller side. If the returned object did NOT have
   // a disposer then we should discard callPipeline so that we don't hold open the callee's
   // context for no reason.
-  if (callResults.getHasDisposer()) {
+  bool calleeHasDisposer = callResults.getHasDisposer();
+  if (calleeHasDisposer) {
     disposalGroup->setCallPipeline(
         IoContext::current().addObject(kj::heap(callResults.getCallPipeline())));
   }
@@ -344,9 +346,12 @@ jsg::JsValue deserializeRpcReturnValue(jsg::Lock& js,
       disposalGroup->disownAll();
     } else {
       // Add a dispose method to the return object that disposes the DisposalGroup.
-      v8::Local<v8::Value> func = js.wrapSimpleFunction(js.v8Context(),
+      auto func = js.wrapSimpleFunction(js.v8Context(),
           [disposalGroup = kj::mv(disposalGroup)](jsg::Lock&,
               const v8::FunctionCallbackInfo<v8::Value>&) mutable { disposalGroup->disposeAll(); });
+      if (!calleeHasDisposer) {
+        jsg::JsObject(func).setPrivate(js, STUBS_ONLY_RESULT_DISPOSER_KEY, js.boolean(true));
+      }
       obj.setNonEnumerable(js, js.symbolDispose(), jsg::JsValue(func));
     }
   } else {
@@ -1041,9 +1046,8 @@ JsRpcCallRetryState::StartedAttempt JsRpcCallRetryState::startAttempt(
   attemptCanceler = kj::mv(oneCall.attemptCanceler);
   kj::Vector<kj::StringPtr> pathViews;
   parent->appendPath(pathViews);
-  auto nameRef = name.map([](kj::String& value) -> const kj::String& { return value; });
   auto callSpan =
-      prepareJsRpcCallAttempt(ioContext, *parent, nameRef, pathViews.asPtr(), operation, oneCall);
+      prepareJsRpcCallAttempt(ioContext, *parent, name, pathViews.asPtr(), operation, oneCall);
 
   auto dispatch = dispatchJsRpcCall(ioContext, kj::mv(oneCall.client), KJ_ASSERT_NONNULL(callPlan),
       callSpan, parent->getActorTargetRetryability(), DeferActorRpcFailure::YES);
@@ -2215,8 +2219,7 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
 
     // Try to execute the requested method.
     co_return co_await enterIsolateAndCall(callContext).catch_([this](kj::Exception&& e) {
-      maybeAddDurableObjectId(
-          e, durableObjectId.map([](const kj::String& id) { return id.asPtr(); }));
+      maybeAddDurableObjectId(e, durableObjectId);
       if (jsg::isTunneledException(e.getDescription())) {
         // Annotate exceptions in RPC worker calls as remote exceptions.
         auto description = jsg::stripRemoteExceptionPrefix(e.getDescription());
@@ -2398,8 +2401,7 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
       }),
                   ctx.addFunctor([durableObjectId = getCurrentDurableObjectId()](
                                      jsg::Lock& js, jsg::Value&& error) {
-        maybeAddDurableObjectId(
-            js, error, durableObjectId.map([](const kj::String& id) { return id.asPtr(); }));
+        maybeAddDurableObjectId(js, error, durableObjectId);
         js.throwException(kj::mv(error));
       })));
       result = awaitCancelableIncomingCall(
@@ -2951,6 +2953,13 @@ MakeCallPipeline::Result serializeJsValueWithPipeline(jsg::Lock& js,
 
       if (disposeProperty.isFunction()) {
         auto localDispose = v8::Local<v8::Value>(disposeProperty).As<v8::Function>();
+        if (jsg::JsObject(localDispose).hasPrivate(js, STUBS_ONLY_RESULT_DISPOSER_KEY)) {
+          // The object is the result of an RPC call, which this call is passing on. Its disposer
+          // would only dispose the stubs in it, and serialization transfers those anyway, so
+          // pass the object on as if it had no disposer. Otherwise the caller would hold this
+          // call open until it disposed the result.
+          return kj::none;
+        }
         return jsg::V8Ref<v8::Function>(js.v8Isolate, localDispose);
       }
     }
@@ -3424,8 +3433,9 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
   TargetInfo getTargetInfo(Worker::Lock& lock, IoContext& ioCtx) override {
     jsg::Lock& js = lock;
 
-    auto handler = KJ_REQUIRE_NONNULL(lock.getExportedHandler(entrypointName, kj::mv(versionInfo),
-                                          kj::mv(props), ioCtx.getActor(), isDynamicDispatch),
+    auto handler = KJ_REQUIRE_NONNULL(
+        lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
+            ioCtx.getActor(), incomingRequest.getAccess(), isDynamicDispatch),
         "Failed to get handler to worker.");
 
     if (handler->missingSuperclass && wrapperModule == kj::none) {
@@ -3467,10 +3477,10 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
     // clang-format off
     TargetInfo targetInfo{
       .target = target,
-      .envCtx = handler->ctx.map([&](jsg::Ref<ExecutionContext>& execCtx) -> EnvCtx {
+      .envCtx = handler->ctx.map([&](exportedhandler::ExecutionContext& execCtx) -> EnvCtx {
         return {
           .env = handler->env.getHandle(js),
-          .ctx = lock.getWorker().getIsolate().getApi().wrapExecutionContext(js, execCtx.addRef()),
+          .ctx = execCtx.getHandle(js),
         };
       })
     };
@@ -3641,7 +3651,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
   try {
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
-    capFulfiller->fulfill(capnp::membrane(
+    setCap(capnp::membrane(
         revocableTarget.getClient(), kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller))));
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
@@ -3711,7 +3721,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::sendR
   cap = capnp::membrane(
       kj::mv(cap), kj::refcounted<CompletionMembrane>(kj::mv(completionPaf.fulfiller)));
 
-  this->capFulfiller->fulfill(kj::mv(cap));
+  setCap(kj::mv(cap));
 
   auto session = sent.getSession();
 
@@ -3749,14 +3759,15 @@ kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext contex
   // Client wants to start a JS RPC session, we'll dispatch to the WorkerEntrypoint
   // here and read the capability off the event itself.
   auto customEvent =
-      kj::heap<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule));
+      kj::refcounted<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule));
 
-  auto cap = customEvent->getCap();
-
-  auto promise = worker.customEvent(kj::mv(customEvent));
+  auto promise = worker.customEvent(kj::addRef(*customEvent));
 
   auto results = context.getResults(capnp::MessageSize{4, 2});
-  results.setTopLevel(kj::mv(cap));
+  // If `worker` forwards the session to an RPC peer, then with the JSRPC_SESSION_DIRECT_CAPABILITY
+  // autogate this is the peer's capability itself, so the caller's calls are forwarded as they
+  // arrive rather than a few turns of the event loop later.
+  results.setTopLevel(customEvent->getCap());
 
   // Set the returned session capability to resolve to a null capability when the event is
   // complete. This also neatly arranges that if the session is dropped early, the

@@ -64,13 +64,11 @@ TokioEventPort::~TokioEventPort() noexcept(false) {
     KJ_LOG(FATAL, "TokioEventPort destroyed on a thread other than its owner");
     std::abort();
   }
+  KJ_DEFER(if (activePort == this) { activePort = nullptr; });
   // Cancel spawned tasks while the loop and timer -- our members, destroyed after this body --
   // are still alive: a cancelled task's destructors may unlink an armed kj::_::Event from the
   // loop or deregister a kj::TimerImpl timer.
   cancelSpawnedTasks();
-  if (activePort == this) {
-    activePort = nullptr;
-  }
 }
 
 void TokioEventPort::assertOwnerThread() const {
@@ -80,6 +78,16 @@ void TokioEventPort::assertOwnerThread() const {
 
 void TokioEventPort::cancelSpawnedTasks() {
   assertOwnerThread();
+  // A task may hold a `kj_rs::SendKjFuture` or `kj_rs::LoopChecked`, which must be dropped with its
+  // loop current, but the port's owner may already have left the loop's scope, e.g. by destroying
+  // its WaitScope.
+  kj::Maybe<kj::WaitScope> scope;
+  KJ_IF_SOME(current, kj::EventLoop::Id::tryCurrent()) {
+    KJ_REQUIRE(current == loop->id(),
+        "TokioEventPort's tasks canceled while another event loop is current on its thread");
+  } else {
+    scope.emplace(*loop);
+  }
   // Guarded so a task-drop panic (surfaced as a kj::Exception by the cxx fork) does not
   // std::terminate if the caller is already unwinding (this runs from destructors).
   unwindDetector.catchExceptionsIfUnwinding([this]() { rustPort->cancel_spawned_tasks(); });

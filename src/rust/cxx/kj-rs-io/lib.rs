@@ -59,7 +59,8 @@
 //! `acceptAuthenticated` identities, unix peer credentials, `whenWriteDisconnected` (at one
 //! extra descriptor per stream; stream.rs), `getSockaddr`, `wrapListenSocketFd` with KJ's fd
 //! flags, `getaddrinfo` with KJ's hints and service names, `unix:` and
-//! `unix-abstract:` addresses, `SO_REUSEADDR`, `TCP_NODELAY`, the accept retry set, SIGPIPE.
+//! `unix-abstract:` addresses, `SO_REUSEADDR` on TCP listeners, `TCP_NODELAY`, the accept retry
+//! set, SIGPIPE. Datagram sockets differ from KJ's in having no `SO_REUSEADDR` (see `bind_udp`).
 //!
 //! # Objects
 //!

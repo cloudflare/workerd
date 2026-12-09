@@ -7,7 +7,7 @@
 // prototype, constructor.length 0, native source text); TypeScript is
 // standalone (own accessors, length 1, non-native source).
 
-import { strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import {
   CompressionStream as NodeCS,
   DecompressionStream as NodeDS,
@@ -119,6 +119,27 @@ export const accessorBrandChecks = {
         strictEqual(typeof desc.get, 'function');
         throws(() => desc.get.call({}), TypeError);
       }
+    }
+  },
+};
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript classes
+// carry the same mark (parity).
+export const runtimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    for (const cls of [CompressionStream, DecompressionStream]) {
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(cls.prototype, kInternalClass),
+        {
+          value: kInternalClass,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        },
+        cls.name
+      );
     }
   },
 };

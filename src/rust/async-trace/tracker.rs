@@ -614,8 +614,8 @@ impl Tracker {
         self.stats.unused_operation_names = self.stats.unused_operation_names.saturating_add(1);
     }
 
-    /// Adds `count` events that the C++ wrapper dropped because they came from a thread other
-    /// than the context's.
+    /// Adds `count` events that the C++ wrapper dropped because they came from off the context's
+    /// event loop.
     pub const fn count_foreign_thread(&mut self, count: u64) {
         self.stats.foreign_thread = self.stats.foreign_thread.saturating_add(count);
     }

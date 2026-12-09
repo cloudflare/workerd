@@ -1,9 +1,12 @@
 using Workerd = import "/workerd/workerd.capnp";
+%PYTHON_COMPAT_DATES_IMPORT;
 
 # The legacy dependency resolution of Python workflows, which passes dependencies in the order of
 # the `depends` parameter. See workflow-entrypoint.wd-test for why this is a separate test.
 
 const config :Workerd.Config = (
+  # Tiering Pyodide up to TurboFan costs these short tests more CPU than it saves.
+  v8Flags = ["--liftoff-only"],
   services = [
     (name = "pyOld", worker = .pyWorkerOld),
     (name = "js", worker = .jsWorker),
@@ -11,6 +14,7 @@ const config :Workerd.Config = (
 );
 
 const pyWorkerOld :Workerd.Worker = (
+  %COMPAT_DATE,
   compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "python_workflows", "no_python_workflows_implicit_dependencies"],
 
   modules = [
@@ -23,6 +27,7 @@ const pyWorkerOld :Workerd.Worker = (
 );
 
 const jsWorker :Workerd.Worker = (
+  %COMPAT_DATE,
   compatibilityFlags = ["nodejs_compat", "rpc"],
 
   modules = [

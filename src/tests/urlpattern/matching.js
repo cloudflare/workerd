@@ -7,7 +7,7 @@
 // does not process.
 
 import { throws, strictEqual, deepStrictEqual, ok } from 'node:assert';
-import { usingTsImpl, urlPatternStandard } from 'which-impl';
+import { urlPatternStandard } from 'which-impl';
 import { kComponents } from 'helpers';
 
 function inputs(result) {
@@ -84,19 +84,13 @@ export const unparseableStringInputs = {
       strictEqual(pattern.exec('http://[', 'https://a/'), null);
       strictEqual(pattern.test('http://[', 'https://a/'), false);
     }
-    // Ledger #1: with no baseURL, ada resolves an unparseable input
-    // against an empty URL instead of failing.
+    // A relative string with no baseURL is not a valid URL, so it does not
+    // match.
     const pattern = new URLPattern({});
-    const adaBug = urlPatternStandard && !usingTsImpl;
-    strictEqual(pattern.test('nope'), adaBug);
-    strictEqual(pattern.test(''), adaBug);
-    strictEqual(pattern.test(5), adaBug);
-    const result = pattern.exec('nope');
-    if (adaBug) {
-      deepStrictEqual(inputs(result), ['', '', '', '', '', '/nope', '', '']);
-    } else {
-      strictEqual(result, null);
-    }
+    strictEqual(pattern.test('nope'), false);
+    strictEqual(pattern.test(''), false);
+    strictEqual(pattern.test(5), false);
+    strictEqual(pattern.exec('nope'), null);
   },
 };
 

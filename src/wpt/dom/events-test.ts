@@ -6,16 +6,8 @@ import { type TestRunnerConfig } from 'harness/harness';
 
 export default {
   'AddEventListenerOptions-once.any.js': {},
-  'AddEventListenerOptions-passive.any.js': {
-    comment: 'capture is not relevant outside of the DOM',
-    expectedFailures: ['Equivalence of option values'],
-  },
-  'AddEventListenerOptions-signal.any.js': {
-    comment: 'capture is not relevant outside of the DOM',
-    omittedTests: [
-      'Passing an AbortSignal to addEventListener works with the capture flag',
-    ],
-  },
+  'AddEventListenerOptions-passive.any.js': {},
+  'AddEventListenerOptions-signal.any.js': {},
   'Event-constructors.any.js': {
     comment: 'We force timeStamp to 0.0 to avoid timing side-channels',
     expectedFailures: [/^$/],
@@ -43,10 +35,7 @@ export default {
   'EventTarget-add-remove-listener.any.js': {},
   'EventTarget-addEventListener.any.js': {},
   'EventTarget-constructible.any.js': {},
-  'EventTarget-removeEventListener.any.js': {
-    comment: 'capture is not relevant outside of the DOM',
-    expectedFailures: ['removing a null event listener should succeed'],
-  },
+  'EventTarget-removeEventListener.any.js': {},
   'event-global-extra.window.js': {
     comment: 'Test is DOM-specific',
     disabledTests: true,

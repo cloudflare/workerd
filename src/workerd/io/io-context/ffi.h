@@ -11,11 +11,101 @@
 
 #include <cstdint>
 
-// The IoContext calls `ffi.rs` makes. Rust identifies an IoContext by its IoContext::Id, as a
-// uint64_t, and holds no reference to it. Each call below that takes an `id` uses the current
-// IoContext, and fails unless `id` identifies it: ids are never reused, so a stale id cannot
-// reach another request's IoContext, or one that has been destroyed.
+namespace workerd::rust::worker {
+struct ScheduledResult;
+}  // namespace workerd::rust::worker
+
+// The IoContext calls `ffi.rs` makes. Code running in the isolate identifies an IoContext by its
+// IoContext::Id, as a uint64_t, and holds no reference to it. Each call below that takes an `id`
+// uses the current IoContext, and fails unless `id` identifies it: ids are never reused, so a
+// stale id cannot reach another request's IoContext, or one that has been destroyed. Code that
+// holds no isolate lock holds the IoContext itself, by reference.
 namespace workerd::io_context {
+
+// IoContext::IncomingRequest, and the calls on it that Rust makes, as C++ has them.
+using IncomingRequest = ::workerd::IoContext_IncomingRequest;
+
+// IoContext::IncomingRequest::delivered(eventType), recording the location in `file`,
+// `function`, `line` and `column` as where the request was delivered. `eventType` is copied;
+// `file` and `function` are the bytes of static NUL-terminated strings, with their NUL, which the
+// request keeps.
+void incoming_request_delivered(IncomingRequest& request,
+    ::rust::Slice<const kj::byte> eventType,
+    ::rust::Slice<const kj::byte> file,
+    ::rust::Slice<const kj::byte> function,
+    uint32_t line,
+    uint32_t column);
+
+// Tells the request's tracer, if it has one, that the event is a scheduled event for
+// `scheduledTime` and the cron pattern `cron`.
+void incoming_request_set_scheduled_event_info(
+    IncomingRequest& request, kj::Date scheduledTime, ::rust::Slice<const kj::byte> cron);
+
+// Tells the request's tracer, if it has one, that the event is a custom event.
+void incoming_request_set_custom_event_info(IncomingRequest& request);
+
+// Rust type, defined in ffi.rs.
+struct RunInContext;
+
+// The C++ work that a run does in IoContext::run() before it calls Rust, as a
+// C++ event's lambda finds the exported handler before it calls it. run() returns the handles that
+// the Rust function receives, in the lock's HandleScope. An exception that it throws fails the run
+// as one that C++ code run() runs throws: a JavaScript exception, left pending, is logged as
+// uncaught. Rust holds no lock while it runs.
+class RunPrelude {
+ public:
+  virtual ~RunPrelude() noexcept(false) = default;
+  virtual kj::Array<v8::Local<v8::Value>> run(Worker::Lock& lock, IoContext& context) = 0;
+
+  // The name of the run's Perfetto span, which covers the prelude and the Rust function. Perfetto
+  // keeps it, so it must have static storage, as a string literal does.
+  virtual kj::StringPtr spanName() const = 0;
+};
+
+// context.addWaitUntil(context.run(...)) on the request's IoContext, as C++ starts an event's
+// handler: in IoContext::run(), under the Perfetto span that `prelude` names and in the request's
+// trace scope, runs `prelude`, then the function of `run` on the handles that `prelude` returned,
+// then waits for the future that the function returned. The task fails with the exception that
+// `prelude` throws, with the exception that the function leaves pending, which run() logs as
+// uncaught, with the KJ exception it fails with, unchanged, or with the exception of its future. If
+// the function panics, the task fails with a KJ exception.
+void incoming_request_run_in_wait_until(
+    IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run);
+
+// The promise of a run that incoming_request_run() started, which Rust waits for with
+// run_promise_wait().
+struct RunPromise {
+  kj::Promise<void> promise;
+};
+
+// context.run(...) on the request's IoContext, as C++ runs an event's handler whose result it waits
+// for: runs `prelude` and the function of `run` as incoming_request_run_in_wait_until() does.
+// Returns the run's promise, which resolves once the function's future has and fails as that task
+// does. Throws what run() throws when it is called, as when the request is not current.
+kj::Own<RunPromise> incoming_request_run(
+    IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run);
+
+// Waits for the run of `promise`.
+kj::Promise<void> run_promise_wait(kj::Own<RunPromise> promise);
+
+// IoContext::IncomingRequest::drain(waitUntilTasks, request): the request's waitUntil tasks keep
+// running in `waitUntilTasks` until they finish.
+void incoming_request_drain(kj::Own<IncomingRequest> request, kj::TaskSet& waitUntilTasks);
+
+// IoContext::IncomingRequest::finishScheduled(request). An exception that it throws rejects the
+// promise.
+kj::Promise<::workerd::rust::worker::ScheduledResult> incoming_request_finish_scheduled(
+    kj::Own<IncomingRequest> request);
+
+// The IoContext itself, for Rust code that holds no isolate lock. Rust's `&T` of an opaque type is
+// interior-mutable, so the shims take it by const reference and may call non-const methods.
+using ::workerd::IoContext;
+
+// IoContext::IncomingRequest::getContext().
+const IoContext& incoming_request_get_context(const IncomingRequest& request);
+
+// IoContext::waitForOutputLocks().
+kj::Promise<void> io_context_wait_for_output_locks(const IoContext& context);
 
 // The message of the error IoContext::current() throws outside a request.
 ::rust::Str io_context_no_request_message();
@@ -50,8 +140,8 @@ bool isolate_weak_ref_has_excessively_exceeded_heap_limit(const IsolateWeakRef& 
 // IoContext::makeAwaitJsResource(), or kj::none if it would be inert, as when the IoContext is not
 // traced, so that an untraced wait allocates nothing for it. The resource may outlive the
 // IoContext, and may be settled and destroyed on any thread without the isolate lock:
-// AsyncResource holds an atomically refcounted AsyncTracker, whose methods drop a call made on a
-// thread other than its own (see AsyncTracker).
+// AsyncResource holds an atomically refcounted AsyncTracker, whose methods drop a call made off
+// its event loop (see AsyncTracker).
 kj::Maybe<kj::Own<AsyncResource>> io_context_make_await_js_resource(uint64_t id);
 
 // Rust type, defined in ffi.rs.
@@ -110,11 +200,28 @@ int64_t io_context_now(uint64_t id);
 // write waits for the output gate, as AnalyticsEngine::writeDataPoint() does.
 void io_context_write_logfwdr(uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message);
 
+// Like io_context_write_logfwdr(), but writes at once, also in a Durable Object whose output gate
+// is closed, as IoContext::writeLogfwdr() does.
+void io_context_write_logfwdr_without_output_gate(
+    uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message);
+
 // Rust types, defined in ffi.rs.
 struct IoFuture;
 struct IoCallback;
 struct IoOwnedSlot;
 struct WaitUntilFuture;
+struct LogfwdrMessage;
+
+// Like io_context_write_logfwdr(), but builds the serialized message with `message` only when it
+// is written: in a Durable Object, once the output gate opens, in IoContext::run(), so that what
+// it reads, such as the time, is read then. A message that fails to build, or is not exactly one
+// serialized message, then fails a waitUntil task rather than this call.
+void io_context_write_logfwdr_with(
+    uint64_t id, uint32_t channel, ::rust::Box<LogfwdrMessage> message);
+
+// LimitEnforcer::newAnalyticsEngineRequest(), which throws a JSG error if the write is over a
+// limit.
+void io_context_new_analytics_engine_request(uint64_t id);
 
 // IoContext::awaitIoAndRun(): waits for `future` as a task of the IoContext, holding a pending
 // event, then runs `callback` with its output in IoContext::run(), in the critical section and

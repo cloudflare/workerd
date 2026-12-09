@@ -8,11 +8,14 @@
 #include <workerd/api/global-scope.h>
 #include <workerd/api/util.h>
 #include <workerd/io/access-info.h>
+#include <workerd/io/entrypoint-invocation.h>
+#include <workerd/io/entrypoint/ffi.h>
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/limit-enforcer.h>
 #include <workerd/io/tracer.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/sentry.h>
 #include <workerd/util/strings.h>
 #include <workerd/util/thread-scopes.h>
@@ -20,15 +23,12 @@
 #include <workerd/util/use-perfetto-categories.h>
 
 #include <capnp/message.h>
+#include <capnp/serialize.h>
 #include <kj/compat/http.h>
 
 namespace workerd {
 
 namespace {
-
-kj::Maybe<kj::StringPtr> asPtr(kj::Maybe<kj::String>& value) {
-  return value.map([](kj::String& text) -> kj::StringPtr { return text; });
-}
 
 // Wrapper around a Worker that handles receiving a new event from the outside. In particular,
 // this handles:
@@ -107,7 +107,6 @@ class WorkerEntrypoint final: public WorkerInterface, public kj::PtrTarget {
   Frankenvalue props;
   kj::Maybe<kj::String> cfBlobJson;
   kj::Maybe<Worker::VersionInfo> versionInfo;
-  kj::Maybe<kj::String> clientAddress;
 
   // Hacky members used to hold some temporary state while processing a request.
   // See gory details in WorkerEntrypoint::request().
@@ -126,7 +125,8 @@ class WorkerEntrypoint final: public WorkerInterface, public kj::PtrTarget {
       kj::Maybe<kj::Rc<BaseTracer>> workerTracer,
       kj::Maybe<tracing::InvocationSpanContext> maybeTriggerInvocationSpan,
       kj::Maybe<kj::Own<AccessInfo>> accessInfo,
-      kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory);
+      kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
+      kj::Maybe<kj::String> clientAddress);
 
   kj::Promise<void> requestImpl(kj::HttpMethod method,
       kj::StringPtr url,
@@ -158,8 +158,7 @@ class WorkerEntrypoint final: public WorkerInterface, public kj::PtrTarget {
       kj::Maybe<kj::String> entrypointName,
       Frankenvalue props,
       kj::Maybe<kj::String> cfBlobJson,
-      kj::Maybe<Worker::VersionInfo> versionInfo,
-      kj::Maybe<kj::String> clientAddress);
+      kj::Maybe<Worker::VersionInfo> versionInfo);
 };
 
 // Simple wrapper around `HttpService::Response` to let us know if the response was sent
@@ -274,10 +273,11 @@ kj::Own<WorkerInterface> WorkerEntrypoint::construct(ThreadContext& threadContex
 
   auto obj = kj::heap<WorkerEntrypoint>(kj::Badge<WorkerEntrypoint>(), threadContext,
       waitUntilTasks, canceler, tunnelExceptions, isDynamicDispatch, kj::mv(entrypointName),
-      kj::mv(props), kj::mv(cfBlobJson), kj::mv(versionInfo), kj::mv(clientAddress));
+      kj::mv(props), kj::mv(cfBlobJson), kj::mv(versionInfo));
   obj->init(kj::mv(worker), kj::mv(actor), kj::mv(limitEnforcer), kj::mv(ioContextDependency),
       kj::mv(ioChannelFactory), kj::addRef(*metrics), kj::mv(workerTracer),
-      kj::mv(maybeTriggerInvocationSpan), kj::mv(accessInfo), kj::mv(selfTokenFactory));
+      kj::mv(maybeTriggerInvocationSpan), kj::mv(accessInfo), kj::mv(selfTokenFactory),
+      kj::mv(clientAddress));
   auto& wrapper = metrics->wrapWorkerInterface(*obj);
   return kj::attachRef(wrapper, kj::mv(obj), kj::mv(metrics));
 }
@@ -291,8 +291,7 @@ WorkerEntrypoint::WorkerEntrypoint(kj::Badge<WorkerEntrypoint> badge,
     kj::Maybe<kj::String> entrypointName,
     Frankenvalue props,
     kj::Maybe<kj::String> cfBlobJson,
-    kj::Maybe<Worker::VersionInfo> versionInfo,
-    kj::Maybe<kj::String> clientAddress)
+    kj::Maybe<Worker::VersionInfo> versionInfo)
     : threadContext(threadContext),
       waitUntilTasks(waitUntilTasks),
       canceler(canceler),
@@ -301,8 +300,7 @@ WorkerEntrypoint::WorkerEntrypoint(kj::Badge<WorkerEntrypoint> badge,
       entrypointName(kj::mv(entrypointName)),
       props(kj::mv(props)),
       cfBlobJson(kj::mv(cfBlobJson)),
-      versionInfo(kj::mv(versionInfo)),
-      clientAddress(kj::mv(clientAddress)) {}
+      versionInfo(kj::mv(versionInfo)) {}
 
 void WorkerEntrypoint::init(kj::Own<const Worker> worker,
     kj::Maybe<kj::Own<Worker::Actor>> actor,
@@ -313,7 +311,8 @@ void WorkerEntrypoint::init(kj::Own<const Worker> worker,
     kj::Maybe<kj::Rc<BaseTracer>> workerTracer,
     kj::Maybe<tracing::InvocationSpanContext> maybeTriggerInvocationSpan,
     kj::Maybe<kj::Own<AccessInfo>> accessInfo,
-    kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory) {
+    kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
+    kj::Maybe<kj::String> clientAddress) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::init()");
   // We need to construct the IoContext -- unless this is an actor and it already has a
   // IoContext, in which case we reuse it.
@@ -344,7 +343,7 @@ void WorkerEntrypoint::init(kj::Own<const Worker> worker,
 
   incomingRequest = kj::heap<IoContext::IncomingRequest>(kj::mv(context), kj::mv(ioChannelFactory),
       kj::mv(metrics), kj::mv(workerTracer), kj::mv(maybeTriggerInvocationSpan), kj::mv(accessInfo),
-      kj::mv(selfTokenFactory))
+      kj::mv(selfTokenFactory), kj::mv(clientAddress))
                         .attach(kj::mv(actor));
 }
 
@@ -510,7 +509,7 @@ kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
       KJ_TRY {
         api::DeferredProxy<void> deferredProxy = co_await context.run(
             [this, method, url, &headers, &requestBody, &wrappedResponse = *wrappedResponse,
-                entrypointName = entrypointName.clone(),
+                entrypointName = entrypointName.clone(), access = incomingRequest->getAccess(),
                 metrics = kj::addRef(incomingRequest->getMetrics())](
                 Worker::Lock& lock, IoContext& context) mutable {
           TRACE_EVENT_END("workerd", PERFETTO_TRACK_FROM_POINTER(&context));
@@ -532,8 +531,8 @@ kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
 
           // Getting the handler finishes actor construction, so the claim sees a constructed actor
           // but still precedes the choice and invocation of the fetch handler.
-          auto handler = lock.getExportedHandler(asPtr(entrypointName), kj::mv(versionInfo),
-              kj::mv(props), context.getActor(), isDynamicDispatch);
+          auto handler = lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
+              context.getActor(), kj::mv(access), isDynamicDispatch);
           auto retryable = IsRetryableHandler::NO;
           KJ_IF_SOME(h, handler) {
             retryable = h->isFetchRetryable(lock);
@@ -805,7 +804,8 @@ kj::Promise<void> WorkerEntrypoint::connect(kj::StringPtr host,
           .run([weakThis = addWeakToThis(), &headers, &connection,
                    weakResponse = wrappedResponse->addWeak(),
                    entrypointName = entrypointName.clone(), versionInfo = kj::mv(versionInfo),
-                   host = kj::str(host), clientAddress = kj::mv(clientAddress),
+                   host = kj::str(host), clientAddress = kj::mv(incomingRequestRef.clientAddress),
+                   access = incomingRequestRef.getAccess(),
                    settings = kj::mv(settings)](Worker::Lock& lock, IoContext& context) mutable {
     auto traceScope = context.makeRequestTraceScope(lock);
 
@@ -813,8 +813,8 @@ kj::Promise<void> WorkerEntrypoint::connect(kj::StringPtr host,
     auto& response = KJ_REQUIRE_NONNULL(weakResponse.tryGet(), "response destroyed before connect");
     return lock.getGlobalScope().connect(kj::mv(host), kj::mv(clientAddress), headers, connection,
         response, kj::mv(settings), lock,
-        lock.getExportedHandler(asPtr(entrypointName), kj::mv(versionInfo), kj::mv(self.props),
-            context.getActor(), self.isDynamicDispatch));
+        lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(self.props),
+            context.getActor(), kj::mv(access), self.isDynamicDispatch));
   })
           .then([weakContext = context.getWeakRef(), workerTracer]() {
     KJ_IF_SOME(t, workerTracer) {
@@ -954,6 +954,21 @@ kj::Promise<WorkerInterface::ScheduledResult> WorkerEntrypoint::runScheduled(
   // calling context->drain(). We don't ever send scheduled events to actors. If we do, we'll have
   // to think more about this.
 
+  if (util::Autogate::isEnabled(util::AutogateKey::RUST_ENTRYPOINT_SCHEDULED)) {
+    // Not wrapped with the canceler, which is set only for an actor's events. The event is
+    // cancelled by dropping the promise: that drops the Rust future, then the promise of
+    // finishScheduled(), which owns the IncomingRequest.
+    return entrypoint::runScheduled(
+        kj::heap(entrypoint::Invocation{
+          .request = kj::mv(incomingRequest),
+          .waitUntilTasks = waitUntilTasks,
+          .entrypointName = entrypointName.map([](kj::String& name) { return kj::str(name); }),
+          .versionInfo = kj::mv(versionInfo),
+          .props = kj::mv(props),
+        }),
+        scheduledTime, cron);
+  }
+
   double eventTime = (scheduledTime - kj::UNIX_EPOCH) / kj::MILLISECONDS;
 
   KJ_IF_SOME(t, incomingRequest->getWorkerTracer()) {
@@ -962,18 +977,8 @@ kj::Promise<WorkerInterface::ScheduledResult> WorkerEntrypoint::runScheduled(
 
   incomingRequest->delivered("scheduled"_kj);
 
-  // Scheduled handlers run entirely in waitUntil() tasks.
-  context.addWaitUntil(
-      context.run([scheduledTime, cron = kj::str(cron), entrypointName = entrypointName.clone(),
-                      versionInfo = kj::mv(versionInfo),
-                      props = kj::mv(props)](Worker::Lock& lock, IoContext& context) mutable {
-    TRACE_EVENT("workerd", "WorkerEntrypoint::runScheduled() run");
-    auto traceScope = context.makeRequestTraceScope(lock);
-
-    lock.getGlobalScope().startScheduled(scheduledTime, cron, lock,
-        lock.getExportedHandler(
-            asPtr(entrypointName), kj::mv(versionInfo), kj::mv(props), context.getActor()));
-  }));
+  entrypoint::startScheduledInWaitUntil(context, scheduledTime, kj::str(cron),
+      entrypointName.clone(), kj::mv(versionInfo), kj::mv(props), incomingRequest->getAccess());
 
   static auto constexpr waitForFinished = [](kj::Own<IoContext::IncomingRequest> request)
       -> kj::Promise<WorkerInterface::ScheduledResult> {
@@ -1051,26 +1056,14 @@ kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarmImpl(
       });
 
       KJ_TRY {
-        auto result = co_await context.run(
-            [scheduledTime, retryCount, &incomingRequest = *incomingRequest,
-                entrypointName = entrypointName.clone(), versionInfo = kj::mv(versionInfo),
-                props = kj::mv(props)](Worker::Lock& lock, IoContext& context) mutable {
-          auto traceScope = context.makeRequestTraceScope(lock);
-
-          // If we have an invalid timeout, set it to the default value of 15 minutes.
-          auto timeout = context.getLimitEnforcer().getAlarmLimit();
-          if (timeout == 0 * kj::MILLISECONDS) {
-            LOG_NOSENTRY(WARNING, "Invalid alarm timeout value. Using 15 minutes", timeout);
-            timeout = 15 * kj::MINUTES;
-          }
-
-          auto handler = lock.getExportedHandler(
-              asPtr(entrypointName), kj::mv(versionInfo), kj::mv(props), context.getActor());
-          // runAlarm()'s continuation refers to the handler, which may be a per-event heap copy.
-          return lock.getGlobalScope()
-              .runAlarm(scheduledTime, timeout, retryCount, incomingRequest, lock, handler)
-              .attach(kj::mv(handler));
-        });
+        auto result =
+            co_await entrypoint::runAlarmHandler(*incomingRequest, scheduledTime, retryCount,
+                entrypoint::HandlerLookup{
+                  .entrypointName = entrypointName.clone(),
+                  .versionInfo = kj::mv(versionInfo),
+                  .props = kj::mv(props),
+                  .access = incomingRequest->getAccess(),
+                });
 
         // The alarm handler was successfully complete. We must guarantee this same alarm does not
         // run again.
@@ -1145,31 +1138,33 @@ kj::Promise<void> WorkerEntrypoint::bench(
   auto incomingRequest =
       kj::mv(KJ_REQUIRE_NONNULL(this->incomingRequest, "bench() can only be called once"));
   this->incomingRequest = kj::none;
-  auto& context = incomingRequest->getContext();
-  KJ_IF_SOME(t, incomingRequest->getWorkerTracer()) {
-    t.setEventInfo(*incomingRequest, tracing::CustomEventInfo());
-  }
 
-  incomingRequest->delivered();
+  // Rust reports the event to the tracer, delivers it, calls the handler's bench() in
+  // IoContext::run() and waits for its group, then drains the request (see entrypoint/bench.rs).
   // Background work that the cases leave behind may continue; it isn't waited for.
-  KJ_DEFER(incomingRequest->drain(waitUntilTasks, kj::mv(incomingRequest)));
-
-  // Unlike test(), this awaits the handler directly rather than through finishScheduled(), since
-  // the report needs the handler's result.
-  auto result = co_await context.run(
-      [params, entrypointName = entrypointName.clone(), versionInfo = kj::mv(versionInfo),
-          props = kj::mv(props)](Worker::Lock& lock, IoContext& context) mutable {
-    TRACE_EVENT("workerd", "WorkerEntrypoint::bench() run");
-    jsg::AsyncContextFrame::StorageScope traceScope = context.makeAsyncTraceScope(lock);
-    jsg::AsyncContextFrame::StorageScope userTraceScope = context.makeUserAsyncTraceScope(lock);
-
-    return context.awaitJs(lock,
-        lock.getGlobalScope().bench(lock,
-            lock.getExportedHandler(
-                asPtr(entrypointName), kj::mv(versionInfo), kj::mv(props), context.getActor()),
-            params));
-  });
-  api::fillBenchReport(result, report);
+  capnp::MallocMessageBuilder paramsMessage;
+  paramsMessage.setRoot(params);
+  auto result = co_await entrypoint::runBench(
+      kj::heap(entrypoint::Invocation{
+        .request = kj::mv(incomingRequest),
+        .waitUntilTasks = waitUntilTasks,
+        .entrypointName = entrypointName.map([](kj::String& name) { return kj::str(name); }),
+        .versionInfo = kj::mv(versionInfo),
+        .props = kj::mv(props),
+      }),
+      capnp::messageToFlatArray(paramsMessage));
+  // A group holds up to MAX_SAMPLES wall and CPU samples per case, which can be more than the
+  // default traversal limit.
+  capnp::FlatArrayMessageReader message(
+      result, capnp::ReaderOptions{.traversalLimitInWords = kj::maxValue});
+  auto group = message.getRoot<bench::BenchReport::Group>();
+  if (group.hasError()) {
+    report.setError(group.getError());
+  }
+  if (group.hasOverhead()) {
+    report.setOverhead(group.getOverhead());
+  }
+  report.setCases(group.getCases());
 }
 
 kj::Promise<bool> WorkerEntrypoint::test() {
@@ -1177,40 +1172,16 @@ kj::Promise<bool> WorkerEntrypoint::test() {
   auto incomingRequest =
       kj::mv(KJ_REQUIRE_NONNULL(this->incomingRequest, "test() can only be called once"));
   this->incomingRequest = kj::none;
-  auto& context = incomingRequest->getContext();
-  KJ_IF_SOME(t, incomingRequest->getWorkerTracer()) {
-    t.setEventInfo(*incomingRequest, tracing::CustomEventInfo());
-  }
 
-  incomingRequest->delivered("test"_kj);
-
-  context.addWaitUntil(
-      context.run([entrypointName = entrypointName.clone(), versionInfo = kj::mv(versionInfo),
-                      props = kj::mv(props)](
-                      Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
-    TRACE_EVENT("workerd", "WorkerEntrypoint::test() run");
-    auto traceScope = context.makeRequestTraceScope(lock);
-
-    return context.awaitJs(lock,
-        lock.getGlobalScope().test(lock,
-            lock.getExportedHandler(
-                asPtr(entrypointName), kj::mv(versionInfo), kj::mv(props), context.getActor())));
-  }));
-
-  static auto constexpr waitForFinished =
-      [](kj::Own<IoContext::IncomingRequest> request) -> kj::Promise<bool> {
-    TRACE_EVENT("workerd", "WorkerEntrypoint::test() waitForFinished()");
-
-    auto scheduledResult = co_await request->finishScheduled(kj::mv(request));
-
-    // Not adding a return event here – we only provide rudimentary tracing support for test events
-    // (enough so that we can get logs/spans from them in wd-tests), so this is not needed in
-    // practice.
-
-    co_return scheduledResult.outcome == EventOutcome::OK;
-  };
-
-  return wrapWithCanceler(waitForFinished(kj::mv(incomingRequest)));
+  // Rust reports the event to the tracer, delivers it, calls the handler's test() in a waitUntil
+  // task and waits for the request to finish (see entrypoint/test.rs).
+  return wrapWithCanceler(entrypoint::runTest(kj::heap(entrypoint::Invocation{
+    .request = kj::mv(incomingRequest),
+    .waitUntilTasks = waitUntilTasks,
+    .entrypointName = entrypointName.map([](kj::String& name) { return kj::str(name); }),
+    .versionInfo = kj::mv(versionInfo),
+    .props = kj::mv(props),
+  })));
 }
 
 kj::Promise<WorkerInterface::CustomEvent::Result> WorkerEntrypoint::customEvent(
@@ -1228,11 +1199,10 @@ kj::Promise<WorkerInterface::CustomEvent::Result> WorkerEntrypoint::customEvent(
   }
 
   KJ_TRY {
-    return wrapWithCanceler(
-        event
-            ->run(kj::mv(incomingRequest), asPtr(entrypointName), kj::mv(versionInfo),
-                kj::mv(props), waitUntilTasks, isDynamicDispatch)
-            .attach(kj::mv(event)));
+    return wrapWithCanceler(event
+                                ->run(kj::mv(incomingRequest), entrypointName, kj::mv(versionInfo),
+                                    kj::mv(props), waitUntilTasks, isDynamicDispatch)
+                                .attach(kj::mv(event)));
   }
   KJ_CATCH(exception) {
     markExceptionAsDelivered(exception);

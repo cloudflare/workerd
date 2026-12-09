@@ -7,7 +7,7 @@ use syntax::{self};
 use crate::out::Content;
 use crate::out::OutFile;
 
-/// The complete contents of the "rust/cxx.h" header.
+/// The complete contents of the "rust/cxx.h" header, which every generated file includes.
 pub static HEADER: &str = include_str!("../../include/cxx.h");
 
 /// A header to #include.
@@ -23,30 +23,18 @@ pub struct Include {
     pub kind: IncludeKind,
 }
 
+/// The includes of a generated file: the bridge's own `include!`s, and the headers its
+/// generated code needs beyond "rust/cxx.h", which every generated file includes.
+///
+/// The standard headers that "rust/cxx.h" already includes aren't tracked.
+/// The flags are for the headers that only some bridges need: the heavier standard headers, and
+/// the kj-rs and JSG headers, which also need dependencies that not every bridge has.
 #[derive(Default, PartialEq)]
 pub struct Includes<'a> {
     pub custom: Vec<Include>,
-    pub algorithm: bool,
-    pub array: bool,
-    pub cassert: bool,
-    pub cstddef: bool,
-    pub cstdint: bool,
-    pub cstring: bool,
-    pub exception: bool,
     pub functional: bool,
-    pub initializer_list: bool,
-    pub iterator: bool,
     pub memory: bool,
-    pub new: bool,
-    pub ranges: bool,
-    pub stdexcept: bool,
-    pub string: bool,
-    pub string_view: bool,
-    pub type_traits: bool,
-    pub utility: bool,
     pub vector: bool,
-    pub basetsd: bool,
-    pub sys_types: bool,
     pub content: Content<'a>,
     pub kj_date: bool,
     pub kj_rs: bool,
@@ -61,18 +49,11 @@ impl Includes<'_> {
     pub fn insert(&mut self, include: impl Into<Include>) {
         self.custom.push(include.into());
     }
-
-    pub fn has_cxx_header(&self) -> bool {
-        self.custom
-            .iter()
-            .any(|header| header.path == "rust/cxx.h" || header.path == "rust\\cxx.h")
-    }
 }
 
 pub fn write(out: &mut OutFile) {
     let header = out.header;
     let include = &mut out.include;
-    let cxx_header = include.has_cxx_header();
     let out = &mut include.content;
 
     if header {
@@ -92,120 +73,34 @@ pub fn write(out: &mut OutFile) {
 
     let Includes {
         custom: _,
-        algorithm,
-        array,
-        cassert,
-        cstddef,
-        cstdint,
-        cstring,
-        exception,
         functional,
-        initializer_list,
-        iterator,
         memory,
-        new,
-        ranges,
-        stdexcept,
-        string,
-        string_view,
-        type_traits,
-        utility,
         vector,
-        basetsd,
-        sys_types,
         kj_date,
         kj_rs,
         jsg,
         content: _,
     } = *include;
 
-    if algorithm && !cxx_header {
-        writeln!(out, "#include <algorithm>");
-    }
-    if array && !cxx_header {
-        writeln!(out, "#include <array>");
-    }
-    if cassert && !cxx_header {
-        writeln!(out, "#include <cassert>");
-    }
-    if cstddef && !cxx_header {
-        writeln!(out, "#include <cstddef>");
-    }
-    if cstdint && !cxx_header {
-        writeln!(out, "#include <cstdint>");
-    }
-    if cstring {
-        writeln!(out, "#include <cstring>");
-    }
-    if exception && !cxx_header {
-        writeln!(out, "#include <exception>");
-    }
     if functional {
         writeln!(out, "#include <functional>");
-    }
-    if initializer_list && !cxx_header {
-        writeln!(out, "#include <initializer_list>");
-    }
-    if iterator && !cxx_header {
-        writeln!(out, "#include <iterator>");
     }
     if memory {
         writeln!(out, "#include <memory>");
     }
-    if new && !cxx_header {
-        writeln!(out, "#include <new>");
-    }
-    if stdexcept && !cxx_header {
-        writeln!(out, "#include <stdexcept>");
-    }
-    if string && !cxx_header {
-        writeln!(out, "#include <string>");
-    }
-    if type_traits && !cxx_header {
-        writeln!(out, "#include <type_traits>");
-    }
-    if utility && !cxx_header {
-        writeln!(out, "#include <utility>");
-    }
-    if vector && !cxx_header {
+    if vector {
         writeln!(out, "#include <vector>");
     }
-    if basetsd && !cxx_header {
-        writeln!(out, "#if defined(_WIN32)");
-        writeln!(out, "#include <basetsd.h>");
-    }
-    if sys_types && !cxx_header {
-        if basetsd {
-            writeln!(out, "#else");
-        } else {
-            writeln!(out, "#if not defined(_WIN32)");
-        }
-    }
-    if sys_types && !cxx_header {
-        writeln!(out, "#include <sys/types.h>");
-    }
-    if (basetsd || sys_types) && !cxx_header {
-        writeln!(out, "#endif");
-    }
-    if string_view && !cxx_header {
-        writeln!(out, "#if __cplusplus >= 201703L");
-        writeln!(out, "#include <string_view>");
-        writeln!(out, "#endif");
-    }
-    if ranges && !cxx_header {
-        writeln!(out, "#if __cplusplus >= 202002L");
-        writeln!(out, "#include <ranges>");
-        writeln!(out, "#endif");
-    }
-    if kj_date && !cxx_header {
+    if kj_date {
         writeln!(out, "#include \"kj-rs/date.h\"");
     }
-    if kj_rs && !cxx_header {
+    if kj_rs {
         writeln!(out, "#include \"kj-rs/kj-rs.h\"");
     }
-    if jsg && !cxx_header {
+    if jsg {
         writeln!(out, "#include <workerd/jsg/jsg.h>");
     }
+    writeln!(out, "#include \"rust/cxx.h\"");
 }
 
 impl<'i> Extend<&'i Include> for Includes<'_> {

@@ -5,12 +5,13 @@
 #pragma once
 
 #include "basics.h"
-#include "bench.h"
+#include "cache-context-ref.h"
 #include "filesystem.h"
 #include "http.h"
 #include "performance.h"
 
 #include <workerd/api/hibernation-event-params.h>
+#include <workerd/api/streams/common.h>
 #ifdef WORKERD_FUZZILLI
 #include "unsafe.h"
 
@@ -86,7 +87,7 @@ class URLSearchParams;
 }  // namespace url
 
 // We need access to DOMException within this namespace so JSG_NESTED_TYPE can name it correctly.
-using DOMException = jsg::DOMException;
+using jsg::DOMException;
 
 // A subset of the standard Navigator API.
 class Navigator final: public jsg::Object {
@@ -204,15 +205,6 @@ class WorkerGlobalScope: public EventTarget, public jsg::ContextGlobal {
   static jsg::Ref<WorkerGlobalScope> constructor() = delete;
 };
 
-// Controller type for test handler.
-//
-// At present, this has no methods. It is defined for consistency with other handlers and on the
-// assumption that we'll probably want to put something here someday.
-class TestController: public jsg::Object {
- public:
-  JSG_RESOURCE_TYPE(TestController) {}
-};
-
 // Structured types for the cache purge APIs (ctx.cache.purge() and ctx.cache.invalidate()).
 // These match the coreless-purge-ingest WorkersCachePurgeEntrypoint types.
 // NOTE: TypeScript stubs for CachePurgeError, CachePurgeResult, CachePurgeOptions, and
@@ -274,12 +266,24 @@ class CacheContext: public jsg::Object {
 // `workerd::AccessInfo`, which is plumbed through `newWorkerEntrypoint()` onto
 // `IoContext::IncomingRequest`.
 //
-// Standalone workerd never constructs one of these (no `AccessInfo` is supplied), so
-// `ctx.access` is `undefined`. Embedders construct a concrete `AccessInfo` subclass and pass it
-// through the entrypoint; `ExecutionContext::getAccess()` lazily wraps it in this class.
+// An AccessContext belongs to one IncomingRequest, and nothing about it depends on which request
+// of the IoContext is current when it is used: an actor's IoContext serves interleaved requests,
+// and its current request is the one that arrived last, not the one whose code is running. So it
+// holds the request's AccessInfo, and reaches the identity service through the request's own
+// IoChannelFactory, which identifies that request to it.
+//
+// Embedders that supply no `AccessInfo`, such as standalone workerd without an
+// `accessBlobHeader`, never construct one of these, so `ctx.access` is `undefined`.
 class AccessContext: public jsg::Object {
  public:
-  explicit AccessContext(IoOwn<AccessInfo> info): info(kj::mv(info)) {}
+  AccessContext(IoOwn<AccessInfo> info, IoOwn<IoChannelFactory> channels)
+      : info(kj::mv(info)),
+        channels(kj::mv(channels)) {}
+
+  // The AccessContext for a request's Access information, in the current IoContext, if the
+  // request has any.
+  static kj::Maybe<jsg::Ref<AccessContext>> forRequest(
+      jsg::Lock& js, kj::Maybe<IncomingRequestAccess> access);
 
   // Returns the audience claim from the Access JWT.
   kj::StringPtr getAud();
@@ -322,29 +326,30 @@ class AccessContext: public jsg::Object {
 
  private:
   IoOwn<AccessInfo> info;
+  // The channels of the request `info` belongs to.
+  IoOwn<IoChannelFactory> channels;
 };
 
 class ExecutionContext: public jsg::Object {
  public:
   ExecutionContext(jsg::Lock& js, jsg::JsValue exports)
-      : ExecutionContext(js, kj::mv(exports), /*props=*/js.obj(), /*versionInfo=*/kj::none) {}
+      : ExecutionContext(js,
+            kj::mv(exports),
+            /*props=*/js.obj(),
+            /*versionInfo=*/kj::none,
+            /*access=*/kj::none) {}
 
+  // `access` is the Access information of the request this `ctx` belongs to, if it has any.
   ExecutionContext(jsg::Lock& js,
       jsg::JsValue exports,
       jsg::JsValue props,
-      kj::Maybe<Worker::VersionInfo> versionInfo)
-      : exports(js, exports),
-        props(js, props) {
-    auto featureFlags = FeatureFlags::get(js);
-    if (featureFlags.getEnableVersionApi()) {
-      version = kj::mv(versionInfo).map([&js, &featureFlags](auto v) {
-        return jsg::JsRef{js,
-          v.toJs(js,
-              featureFlags.getEnableCtxVersionMetadata() ? PopulateVersionInfoMetadata::YES
-                                                         : PopulateVersionInfoMetadata::NO)};
-      });
-    }
-  }
+      kj::Maybe<Worker::VersionInfo> versionInfo,
+      kj::Maybe<IncomingRequestAccess> access);
+
+  // The value of `ctx.version` for `versionInfo`: none unless the `enable_version_api`
+  // compatibility flag is on and there is version information.
+  static kj::Maybe<jsg::JsValue> versionToJs(
+      jsg::Lock& js, kj::Maybe<Worker::VersionInfo> versionInfo);
 
   void waitUntil(kj::Promise<void> promise);
   void passThroughOnException();
@@ -377,7 +382,7 @@ class ExecutionContext: public jsg::Object {
   // Returns a CacheContext for cache-enabled workers, or empty jsg::Optional otherwise.
   // However, by default this always returns undefined unless the embedding application overrides
   // the IoContext.
-  jsg::Optional<jsg::Ref<CacheContext>> getCache(jsg::Lock& js);
+  jsg::Optional<CacheContextRef> getCache(jsg::Lock& js);
 
   jsg::JsValue getVersion(jsg::Lock& js) {
     // TODO(soon): We should be able to assert for `version != kj::none` in the constructor when the
@@ -392,8 +397,11 @@ class ExecutionContext: public jsg::Object {
 
   jsg::Ref<Tracing> getTracing(jsg::Lock& js);
 
-  // Returns an AccessContext for the current request, or empty jsg::Optional otherwise.
-  // Called by the runtime to provide Cloudflare Access authentication context.
+  // Returns the AccessContext of the request this `ctx` was created for, whichever request reads
+  // it, or empty jsg::Optional if Access did not run on that request, or if this `ctx` was
+  // created outside any request (as the `ctx` shared by every request under
+  // `nonclass_entrypoint_reuses_ctx_across_invocations` is). Like other I/O objects, its members
+  // throw when used under another IoContext.
   jsg::Optional<jsg::Ref<AccessContext>> getAccess(jsg::Lock& js);
 
   // Maps a virtual host to the given fetcher on the specified port. This is a no-op if an override
@@ -422,6 +430,12 @@ class ExecutionContext: public jsg::Object {
     JSG_LAZY_INSTANCE_PROPERTY(tracing, getTracing);
 
     JSG_METHOD(abort);
+
+    // TestController, the first argument of a test() handler, is a Rust resource (api/test-api).
+    // Rust RTTI reaches the type generator only through module registration, so it can't join
+    // the global scope's types and is declared by hand. It sits here, before ExecutionContext,
+    // where the generated declarations had it.
+    JSG_TS_DEFINE(interface TestController {});
 
     // TODO(soon): This is getting unwieldy.
     if (flags.getEnableCtxExports()) {
@@ -468,17 +482,21 @@ class ExecutionContext: public jsg::Object {
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
     tracker.trackField("props", props);
     tracker.trackField("version", version);
+    tracker.trackField("access", access);
   }
 
  private:
   jsg::JsRef<jsg::JsValue> exports;
   jsg::JsRef<jsg::JsValue> props;
   kj::Maybe<jsg::JsRef<jsg::JsValue>> version;
+  // The AccessContext of the request the `ctx` belongs to.
+  kj::Maybe<jsg::Ref<AccessContext>> access;
 
   void visitForGc(jsg::GcVisitor& visitor) {
     visitor.visit(exports);
     visitor.visit(props);
     visitor.visit(version);
+    visitor.visit(access);
   }
 };
 
@@ -518,36 +536,37 @@ class AlarmInvocationInfo: public jsg::Object {
 struct ExportedHandler {
   using FetchHandler = jsg::Promise<jsg::Ref<api::Response>>(jsg::Ref<api::Request> request,
       jsg::Value env,
-      jsg::Optional<jsg::Ref<ExecutionContext>> ctx);
+      jsg::Optional<exportedhandler::ExecutionContext> ctx);
   jsg::LenientOptional<jsg::Function<FetchHandler>> fetch;
 
-  using ConnectHandler = jsg::Promise<void>(
-      jsg::Ref<Socket> socket, jsg::Value env, jsg::Optional<jsg::Ref<ExecutionContext>> ctx);
+  using ConnectHandler = jsg::Promise<void>(jsg::Ref<Socket> socket,
+      jsg::Value env,
+      jsg::Optional<exportedhandler::ExecutionContext> ctx);
   jsg::LenientOptional<jsg::Function<ConnectHandler>> connect;
 
   using TailHandler = kj::Promise<void>(kj::Array<jsg::Ref<TraceItem>> events,
       jsg::Value env,
-      jsg::Optional<jsg::Ref<ExecutionContext>> ctx);
+      jsg::Optional<exportedhandler::ExecutionContext> ctx);
   jsg::LenientOptional<jsg::Function<TailHandler>> tail;
   jsg::LenientOptional<jsg::Function<TailHandler>> trace;
 
   using TailStreamHandler = kj::Promise<void>(
-      jsg::JsObject obj, jsg::Value env, jsg::Optional<jsg::Ref<ExecutionContext>> ctx);
+      jsg::JsObject obj, jsg::Value env, jsg::Optional<exportedhandler::ExecutionContext> ctx);
   jsg::LenientOptional<jsg::Function<TailStreamHandler>> tailStream;
 
   using ScheduledHandler = kj::Promise<void>(jsg::Ref<ScheduledController> controller,
       jsg::Value env,
-      jsg::Optional<jsg::Ref<ExecutionContext>> ctx);
+      jsg::Optional<exportedhandler::ExecutionContext> ctx);
   jsg::LenientOptional<jsg::Function<ScheduledHandler>> scheduled;
 
   using AlarmHandler = kj::Promise<void>(jsg::Ref<AlarmInvocationInfo> alarmInfo);
   // Alarms are only exported on DOs, which receive env bindings from the constructor
   jsg::LenientOptional<jsg::Function<AlarmHandler>> alarm;
 
-  using TestHandler = jsg::Promise<void>(jsg::Ref<TestController> controller,
-      jsg::Value env,
-      jsg::Optional<jsg::Ref<ExecutionContext>> ctx);
-  jsg::LenientOptional<jsg::Function<TestHandler>> test;
+  // A test event calls it with a TestController, which is a Rust resource (api/test-api) that a
+  // jsg::Function signature can't name, so it is held untyped and called from Rust
+  // (src/workerd/io/entrypoint/test.rs). See ServiceWorkerGlobalScope::getTestHandler().
+  jsg::LenientOptional<jsg::V8Ref<v8::Function>> test;
 
   using HibernatableWebSocketMessageHandler = kj::Promise<void>(
       jsg::Ref<WebSocket>, kj::OneOf<kj::String, kj::Array<byte>> message);
@@ -616,7 +635,7 @@ struct ExportedHandler {
   // TODO(cleanup): Why isn't `env` a `jsg::Optional` too? Or maybe the pair should be wrapped in
   //   a struct that is `Maybe`?
   jsg::Value env = nullptr;
-  jsg::Optional<jsg::Ref<ExecutionContext>> ctx = kj::none;
+  jsg::Optional<exportedhandler::ExecutionContext> ctx = kj::none;
   // TODO(cleanup): These are shoved here as a bit of a hack. At present, this is convenient and
   //   works for all use cases. If we have bindings or things on ctx that vary on a per-request basis,
   //   this won't work as well, I guess, but we can cross that bridge when we come to it.
@@ -625,28 +644,14 @@ struct ExportedHandler {
   // permit RPC to this class.
   bool missingSuperclass = false;
 
-  jsg::Optional<jsg::Ref<ExecutionContext>> getCtx() {
-    return ctx.map([&](jsg::Ref<ExecutionContext>& p) { return p.addRef(); });
+  jsg::Optional<exportedhandler::ExecutionContext> getCtx(jsg::Lock& js) {
+    return ctx.map([&](exportedhandler::ExecutionContext& p) { return p.addRef(js); });
   }
 
   ExportedHandler clone(jsg::Lock& js);
 
   // YES if `fetch` was marked with retryable().
   IsRetryableHandler isFetchRetryable(jsg::Lock& js);
-};
-
-// The `bench` handler of an exported object. It isn't a member of ExportedHandler, which is
-// unwrapped from the export for every event, reading each of its handlers: reading another name
-// there would break exports that reject unknown properties, such as a Proxy. Instead,
-// ServiceWorkerGlobalScope::bench() unwraps this from ExportedHandler::self, only when a
-// benchmark runs.
-struct BenchExportedHandler {
-  using BenchHandler = jsg::Promise<void>(jsg::Ref<BenchController> controller,
-      jsg::Value env,
-      jsg::Optional<jsg::Ref<ExecutionContext>> ctx);
-  jsg::LenientOptional<jsg::Function<BenchHandler>> bench;
-
-  JSG_STRUCT(bench);
 };
 
 // V8 private key set on functions marked with retryable() from "cloudflare:durable-objects".
@@ -753,6 +758,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   //
   // `channel` is borrowed, not owned.
   kj::Promise<void> connectUdp(kj::String host,
+      kj::Maybe<kj::String> clientAddress,
       DatagramChannel& channel,
       Worker::Lock& lock,
       kj::Maybe<ExportedHandler&> exportedHandler);
@@ -778,17 +784,12 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       Worker::Lock& lock,
       kj::Maybe<ExportedHandler&> exportedHandler);
 
-  // Received test() (called from C++, not JS). See WorkerInterface::test(). This version returns
-  // a jsg::Promise<void>; it fails if an exception is thrown. WorkerEntrypoint will catch these
-  // and report them.
-  jsg::Promise<void> test(Worker::Lock& lock, kj::Maybe<ExportedHandler&> exportedHandler);
-
-  // Received bench() (called from C++, not JS). See WorkerInterface::bench(). Runs the handler to
-  // register cases, then runs them. Failures, of the handler or of a case, are recorded in the
-  // result rather than rejecting.
-  jsg::Promise<BenchGroupResult> bench(Worker::Lock& lock,
-      kj::Maybe<ExportedHandler&> exportedHandler,
-      bench::BenchParams::Reader params);
+  // The test() function of `exportedHandler`, which a test event calls (called from C++, not JS).
+  // See WorkerInterface::test(). Throws a JavaScript Error, as a KJ exception, under Service
+  // Workers syntax and when the export has no test() function; WorkerEntrypoint reports it as the
+  // test's failure.
+  v8::Local<v8::Function> getTestHandler(
+      jsg::Lock& js, kj::Maybe<ExportedHandler&> exportedHandler);
 
   kj::Promise<void> eventTimeoutPromise(uint32_t timeoutMs);
   kj::Promise<void> setHibernatableEventTimeout(
@@ -942,9 +943,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // that should be exported on globalThis should be standardized web APIs or
     // Node.js compat mode globals.
 
-    // Under the TS_DOM_EXCEPTION autogate, the per-isolate bootstrap (src/per_isolate/main.ts)
-    // installs the TypeScript DOMException instead.
-    if (!util::Autogate::isEnabled(util::AutogateKey::TS_DOM_EXCEPTION)) {
+    // Under the V8_DOM_EXCEPTION autogate, the global is V8's own DOMException instead.
+    if (!util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION)) {
       JSG_NESTED_TYPE(DOMException);
     }
     JSG_NESTED_TYPE(WorkerGlobalScope);
@@ -955,8 +955,12 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_NESTED_TYPE(EventTarget);
     }
 
-    JSG_METHOD(btoa);
-    JSG_METHOD(atob);
+    // Under the TS_ATOB_BTOA autogate, the per-isolate bootstrap (src/per_isolate/main-post.ts)
+    // installs the TypeScript atob() and btoa() instead.
+    if (!util::Autogate::isEnabled(util::AutogateKey::TS_ATOB_BTOA)) {
+      JSG_METHOD(btoa);
+      JSG_METHOD(atob);
+    }
 
     JSG_METHOD(setTimeout);
     JSG_METHOD(clearTimeout);
@@ -1017,14 +1021,14 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     JSG_NESTED_TYPE(ScheduledEvent);
     JSG_NESTED_TYPE(MessageEvent);
     JSG_NESTED_TYPE(CloseEvent);
-    // Under typescript_implemented_streams, the per-isolate bootstrap (src/per_isolate/main.ts)
-    // installs the TypeScript implementations of every Web Streams global, so the C++ classes
-    // are not exposed here. Type generation forces the flag off (see
-    // clearImplementationOnlyFlags() in api/rtti.c++), so the generated declarations still come
-    // from these C++ classes.
+    // When isTypeScriptStreamsEnabled(), the per-isolate bootstrap
+    // (src/per_isolate/webstreams/installer.ts) installs the TypeScript implementations of every
+    // Web Streams global, so the C++ classes are not exposed here. Type generation forces the
+    // flag off (see clearImplementationOnlyFlags() in api/rtti.c++), so the generated declarations
+    // still come from these C++ classes.
     // TODO(soon): Since the goal is to remove the C++ implementation, we will eventually need
     // to replace the type generation with a fixed type definition.
-    if (!flags.getTypeScriptImplementedStreams()) {
+    if (!isTypeScriptStreamsEnabled(flags)) {
       JSG_NESTED_TYPE(ReadableStreamDefaultReader);
       JSG_NESTED_TYPE(ReadableStreamBYOBReader);
       JSG_NESTED_TYPE(ReadableStream);
@@ -1036,9 +1040,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     }
     JSG_NESTED_TYPE(ErrorEvent);
 
-    // Under expose_global_message_channel, the per-isolate bootstrap (src/per_isolate/main.ts)
-    // defines MessageChannel and MessagePort, loaded on first use; the TypeScript override below
-    // declares them.
+    // Under expose_global_message_channel, the per-isolate bootstrap
+    // (src/per_isolate/main-post.ts) defines MessageChannel and MessagePort, loaded on first use;
+    // the TypeScript override below declares them.
 
     if (flags.getWebFileSystem()) {
       JSG_NESTED_TYPE(FileSystemHandle);
@@ -1048,11 +1052,11 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_NESTED_TYPE(StorageManager);
     }
 
-    // The per-isolate bootstrap (src/per_isolate/main.ts) defines EventSource; the TypeScript
+    // The per-isolate bootstrap (src/per_isolate/main-post.ts) defines EventSource; the TypeScript
     // override below declares it.
 
     // The bootstrap installs the TypeScript controllers regardless of streams_enable_constructors.
-    if (flags.getStreamsJavaScriptControllers() && !flags.getTypeScriptImplementedStreams()) {
+    if (flags.getStreamsJavaScriptControllers() && !isTypeScriptStreamsEnabled(flags)) {
       JSG_NESTED_TYPE(ReadableStreamBYOBRequest);
       JSG_NESTED_TYPE(ReadableStreamDefaultController);
       JSG_NESTED_TYPE(ReadableByteStreamController);
@@ -1068,7 +1072,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_METHOD(clearImmediate);
     }
 
-    if (!flags.getTypeScriptImplementedStreams()) {
+    if (!isTypeScriptStreamsEnabled(flags)) {
       JSG_NESTED_TYPE(CompressionStream);
       JSG_NESTED_TYPE(DecompressionStream);
       JSG_NESTED_TYPE(TextEncoderStream);
@@ -1094,8 +1098,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_NESTED_TYPE(Navigator);
     }
 
-    // Under the TS_URL autogate, the per-isolate bootstrap (src/per_isolate/main.ts) installs the
-    // TypeScript URL and URLSearchParams instead.
+    // Under the TS_URL autogate, the per-isolate bootstrap (src/per_isolate/main-post.ts)
+    // installs the TypeScript URL and URLSearchParams instead.
     if (!util::Autogate::isEnabled(util::AutogateKey::TS_URL)) {
       if (flags.getSpecCompliantUrl()) {
         JSG_NESTED_TYPE_NAMED(url::URL, URL);
@@ -1128,12 +1132,12 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     JSG_NESTED_TYPE(Cache);
 
     // Off-spec extensions.
-    if (!flags.getTypeScriptImplementedStreams()) {
+    if (!isTypeScriptStreamsEnabled(flags)) {
       JSG_NESTED_TYPE(FixedLengthStream);
       JSG_NESTED_TYPE(IdentityTransformStream);
     }
     JSG_NESTED_TYPE(HTMLRewriter);
-    if (flags.getWorkerdExperimental()) {
+    if (isUdpIngressEnabled(flags)) {
       JSG_NESTED_TYPE(Datagram);
     }
 
@@ -1317,11 +1321,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 };
 
 #define EW_GLOBAL_SCOPE_ISOLATE_TYPES                                                              \
-  api::WorkerGlobalScope, api::ServiceWorkerGlobalScope, api::TestController,                      \
-      EW_BENCH_ISOLATE_TYPES, api::ExecutionContext, api::ExportedHandler,                         \
-      api::BenchExportedHandler, api::ServiceWorkerGlobalScope::StructuredCloneOptions,            \
-      api::Navigator, api::AlarmInvocationInfo, api::Immediate, api::Cloudflare,                   \
-      api::CachePurgeError, api::CachePurgeResult, api::CachePurgeOptions, api::CacheContext,      \
-      api::AccessContext
+  api::WorkerGlobalScope, api::ServiceWorkerGlobalScope, api::ExecutionContext,                    \
+      api::ExportedHandler, api::ServiceWorkerGlobalScope::StructuredCloneOptions, api::Navigator, \
+      api::AlarmInvocationInfo, api::Immediate, api::Cloudflare, api::CachePurgeError,             \
+      api::CachePurgeResult, api::CachePurgeOptions, api::CacheContext, api::AccessContext
 // The list of global-scope.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 }  // namespace workerd::api

@@ -178,16 +178,27 @@ struct PlainStruct {
 #[jsg_traced]
 struct PlainData;
 
-/// `jsg::Weak`, `#[jsg_traced]` types and a `#[jsg_struct]` of plain data hold no GC references.
-/// (That a `#[jsg_struct]` with a `jsg::Rc` field does is checked by the
-/// `gc-reference-in-std-cell-is-not-traced` compile test.)
+/// `jsg::Weak`, `#[jsg_traced]` types and a `#[jsg_struct]` of plain data hold no GC references,
+/// and `Traced::holds_gc_references` agrees. (That a `#[jsg_struct]` with a `jsg::Rc` field does
+/// is checked by the `gc-reference-in-std-cell-is-not-traced` compile test.)
 #[test]
 fn holds_no_gc_references_of_jsg_types() {
-    fn holds_no_gc_references<T: jsg::HoldsNoGcReferences>() {}
+    fn holds_no_gc_references<T: jsg::HoldsNoGcReferences>() {
+        assert!(!T::holds_gc_references());
+    }
     holds_no_gc_references::<jsg::Weak<Leaf>>();
     holds_no_gc_references::<PlainStruct>();
     holds_no_gc_references::<std::cell::Cell<Option<PlainStruct>>>();
     holds_no_gc_references::<PlainData>();
+}
+
+/// `Traced::holds_gc_references` is true for a `#[jsg_struct]` with a `jsg::Rc` field, and for a
+/// `jsg::Rc`.
+#[test]
+fn holds_gc_references_of_jsg_types() {
+    use jsg::Traced;
+    assert!(<Link as Traced>::holds_gc_references());
+    assert!(<jsg::Rc<Leaf> as Traced>::holds_gc_references());
 }
 
 // =============================================================================

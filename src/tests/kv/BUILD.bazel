@@ -1,0 +1,44 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The KV suite runs the same test modules under every cell:
+#   kv-cpp: the C++ KvNamespace on C++ streams;
+#   kv-cpp-ts-streams: the C++ KvNamespace on TypeScript streams (the
+#     TS_WEB_STREAMS autogate);
+#   kv-cpp-legacy: the C++ KvNamespace on C++ streams, with the date-gated
+#     flags KV depends on turned off.
+#
+# The C++-streams cells' @all-autogates variants leave out the ts-web-streams
+# autogate, which would swap in TypeScript streams under a cell whose
+# USING_TS_STREAMS binding says C++.
+#
+# The cells are "large": a run takes 3 to 6 s on an idle bazelflare executor
+# in a debug build, but loaded executors took up to 13.7 s (kv-cpp-ts-streams),
+# 9.7 s (kv-cpp-legacy) and 7.7 s (kv-cpp) of the 15 s "medium" timeout.
+#
+# kv-cpp-legacy has no @all-autogates variant: its point is the flags, which
+# kv-cpp's @all-autogates variant already crosses with the autogates.
+
+kv_suite_srcs = glob(["*.js"]) + ["kv-modules.capnp"]
+
+wd_test(
+    size = "large",
+    src = "kv-cpp.wd-test",
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    args = ["--experimental"],
+    data = kv_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "kv-cpp-ts-streams.wd-test",
+    args = ["--experimental"],
+    data = kv_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "kv-cpp-legacy.wd-test",
+    args = ["--experimental"],
+    data = kv_suite_srcs,
+    generate_all_autogates_variant = False,
+)

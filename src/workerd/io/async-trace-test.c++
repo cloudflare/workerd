@@ -4,6 +4,7 @@
 
 #include "async-trace.h"
 
+#include <kj/async.h>
 #include <kj/filesystem.h>
 #include <kj/test.h>
 #include <kj/thread.h>
@@ -88,11 +89,17 @@ class ThrowingListener final: public AsyncTraceListener {
 };
 
 struct Fixture {
+  kj::Maybe<kj::EventLoop> loop;
+  kj::Maybe<kj::WaitScope> waitScope;
   AsyncTraceIsolate isolate;
   kj::Vector<kj::String> events;
   kj::Own<OwnedAsyncTracker> owned;
 
-  Fixture(): owned(kj::heap<OwnedAsyncTracker>(makeTracker())) {
+  Fixture() {
+    if (kj::EventLoop::Id::tryCurrent() == kj::none) {
+      waitScope.emplace(loop.emplace());
+    }
+    owned = kj::heap<OwnedAsyncTracker>(makeTracker());
     takeEvents();  // Discard context_begin.
   }
 
@@ -147,7 +154,23 @@ KJ_TEST("no sinks means no tracker") {
   KJ_EXPECT(AsyncTracker::tryCreate(isolate, AsyncTraceSinks(), "w"_kj, kj::none) == kj::none);
 }
 
+KJ_TEST("creating a tracker with sinks requires an active event loop") {
+  AsyncTraceIsolate isolate;
+  kj::Vector<kj::String> events;
+  {
+    AsyncTraceSinks sinks;
+    sinks.add(kj::heap<RecordingListener>(events));
+    KJ_EXPECT_THROW_MESSAGE("No event loop is running on this thread.",
+        AsyncTracker::tryCreate(isolate, kj::mv(sinks), "w"_kj, kj::none));
+    // Failed before taking sinks, so onContextBegin() was not called.
+    KJ_EXPECT(events.size() == 0, joined(events));
+  }
+  KJ_EXPECT(joined(events) == "listener destroyed", joined(events));
+}
+
 KJ_TEST("context begin is reported when the tracker is created") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
   AsyncTraceIsolate isolate;
   kj::Vector<kj::String> events;
   AsyncTraceSinks sinks;
@@ -301,6 +324,8 @@ class FakeStackCapturer final: public AsyncStackCapturer {
 };
 
 KJ_TEST("creation stacks are captured, deduplicated, and reported once per tracker") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
   uint captures = 0;
   AsyncTraceIsolate isolate(kj::arc<FakeStackCapturer>(captures));
   kj::Vector<kj::String> events;
@@ -369,6 +394,8 @@ class PositionsFirstStackCapturer final: public AsyncStackCapturer {
 };
 
 KJ_TEST("a capturer that asks first adds the frames of a new stack only") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
   uint framings = 0;
   AsyncTraceIsolate isolate(kj::arc<PositionsFirstStackCapturer>(framings));
   kj::Vector<kj::String> events;
@@ -439,6 +466,8 @@ class NestingStackListener final: public AsyncTraceListener {
 };
 
 KJ_TEST("a stack stays valid while its listener causes another tracker to report one") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
   AsyncTraceIsolate isolate(kj::arc<SequenceStackCapturer>());
   kj::Vector<kj::String> outerEvents;
   kj::Vector<kj::String> innerEvents;
@@ -485,6 +514,8 @@ KJ_TEST("a resource created during another context's turn links to it") {
 }
 
 KJ_TEST("closing reports stats and makes later events no-ops") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
   AsyncTraceIsolate isolate;
   kj::Vector<kj::String> events;
   AsyncResource survivor;
@@ -506,31 +537,323 @@ KJ_TEST("closing reports stats and makes later events no-ops") {
   KJ_EXPECT(events.size() == 2);
 }
 
-KJ_TEST("calls from another thread are dropped and counted") {
-  Fixture f;
-  auto resource = f.tracker().create(AsyncKind::TIMER, "t"_kj);
-  f.takeEvents();
-  auto& tracker = f.tracker();
-  AsyncId fromOtherThread = 1;
+KJ_TEST("calls off the tracker's event loop are dropped and counted") {
+  kj::EventLoop loop;
+  AsyncTraceIsolate isolate;
+  kj::Vector<kj::String> events;
+  kj::Own<OwnedAsyncTracker> owned;
+  AsyncResource resource;
+  {
+    kj::WaitScope waitScope(loop);
+    AsyncTraceSinks sinks;
+    sinks.add(kj::heap<RecordingListener>(events));
+    owned = kj::heap<OwnedAsyncTracker>(
+        AsyncTracker::tryCreate(isolate, kj::mv(sinks), "worker"_kj, kj::none));
+    resource = KJ_ASSERT_NONNULL(owned->get()).create(AsyncKind::TIMER, "t"_kj);
+    events.clear();
+  }
+
+  auto& tracker = KJ_ASSERT_NONNULL(owned->get());
+  auto attemptOffLoopCalls = [&]() {
+    KJ_EXPECT(tracker.create(AsyncKind::TIMER, "elsewhere"_kj).getId() == 0);
+    resource.settle(AsyncOutcome::OK);
+    KJ_EXPECT(tracker.current() == 0);
+  };
+
+  // Same OS thread, no event loop.
+  attemptOffLoopCalls();
+
+  // Same OS thread, different event loop.
+  {
+    kj::EventLoop otherLoop;
+    kj::WaitScope otherWaitScope(otherLoop);
+    attemptOffLoopCalls();
+  }
+
+  // Different OS thread, no event loop.
+  {
+    kj::Thread thread([&]() { attemptOffLoopCalls(); });
+  }
+
+  // Different OS thread, different event loop.
   {
     kj::Thread thread([&]() {
-      fromOtherThread = tracker.create(AsyncKind::TIMER, "elsewhere"_kj).getId();
-      resource.settle(AsyncOutcome::OK);
-      tracker.current();
+      kj::EventLoop otherLoop;
+      kj::WaitScope otherWaitScope(otherLoop);
+      attemptOffLoopCalls();
     });
   }
-  KJ_EXPECT(fromOtherThread == 0);
-  KJ_EXPECT(f.takeEvents().size() == 0);
-  resource.release();
-  f.closeTracker();
-  auto events = f.takeEvents();
+
+  KJ_EXPECT(events.size() == 0, joined(events));
+
+  {
+    kj::WaitScope waitScope(loop);
+    resource.release();
+    owned = nullptr;
+  }
   // destroy, release, context_end, listener destroyed.
   KJ_EXPECT(events.size() == 4, joined(events));
   KJ_EXPECT(
-      events[2] == "context_end created=1 dropped=0 unknown=0 unbalanced=0 ambiguous=0 foreign=3");
+      events[2] == "context_end created=1 dropped=0 unknown=0 unbalanced=0 ambiguous=0 foreign=12",
+      events[2]);
+}
+
+KJ_TEST("tracker follows its event loop across OS threads") {
+  kj::EventLoop loop;
+  AsyncTraceIsolate isolate;
+  kj::Vector<kj::String> events;
+  kj::Own<OwnedAsyncTracker> owned;
+  AsyncResource resource;
+  AsyncResource droppedOnOldThread;
+  AsyncResource survivor;
+
+  {
+    kj::WaitScope waitScope(loop);
+    AsyncTraceSinks sinks;
+    sinks.add(kj::heap<RecordingListener>(events));
+    owned = kj::heap<OwnedAsyncTracker>(
+        AsyncTracker::tryCreate(isolate, kj::mv(sinks), "worker"_kj, kj::none));
+    auto& tracker = KJ_ASSERT_NONNULL(owned->get());
+    resource = tracker.create(AsyncKind::TIMER, "t"_kj);
+    droppedOnOldThread = tracker.create(AsyncKind::TIMER, "old"_kj);
+    survivor = tracker.create(AsyncKind::TIMER, "survivor"_kj);
+    events.clear();
+  }
+
+  // Original OS thread after leaving the loop: calls (including dropping a resource) are dropped
+  // and counted rather than touching the tracker.
+  {
+    auto& tracker = KJ_ASSERT_NONNULL(owned->get());
+    KJ_EXPECT(tracker.create(AsyncKind::TIMER, "stale"_kj).getId() == 0);
+    resource.settle(AsyncOutcome::OK);
+    droppedOnOldThread.release();
+  }
+  {
+    kj::EventLoop otherLoop;
+    kj::WaitScope otherWaitScope(otherLoop);
+    auto& tracker = KJ_ASSERT_NONNULL(owned->get());
+    KJ_EXPECT(tracker.create(AsyncKind::TIMER, "other-loop"_kj).getId() == 0);
+  }
+  KJ_EXPECT(events.size() == 0, joined(events));
+
+  // New OS thread running the same event loop: tracing works and OwnedAsyncTracker closes the
+  // tracker and destroys its sinks even while `survivor` keeps the Arc alive.
+  AsyncId resourceId = resource.getId();
+  AsyncId onNewThreadId = 0;
+  {
+    kj::Thread thread([&]() {
+      kj::WaitScope waitScope(loop);
+      auto& tracker = KJ_ASSERT_NONNULL(owned->get());
+      {
+        AsyncTracker::TurnScope turn(tracker, resourceId);
+        KJ_EXPECT(&KJ_ASSERT_NONNULL(AsyncTracker::inTurn()) == &tracker);
+        auto created = tracker.create(AsyncKind::TIMER, "migrated"_kj);
+        onNewThreadId = created.getId();
+        KJ_EXPECT(onNewThreadId != 0);
+        created.settle(AsyncOutcome::OK);
+      }
+      resource.settle(AsyncOutcome::OK);
+      resource.release();
+      owned = nullptr;
+    });
+  }
+
+  kj::String expected[] = {
+    kj::str("before ", resourceId),
+    kj::str(
+        "init ", onNewThreadId, " kind=3 name=migrated trigger=", resourceId, " exec=", resourceId),
+    kj::str("settle ", onNewThreadId, " 0"),
+    kj::str("release ", onNewThreadId),
+    kj::str("after ", resourceId),
+    kj::str("turn cause=", resourceId, " locked=false"),
+    kj::str("settle ", resourceId, " 0"),
+    kj::str("release ", resourceId),
+    kj::str("context_end created=4 dropped=0 unknown=0 unbalanced=0 ambiguous=0 foreign=4"),
+    kj::str("listener destroyed"),
+  };
+  KJ_EXPECT(joined(events.asPtr()) == joined(expected), joined(events.asPtr()));
+
+  // Releasing the last AsyncResource off-loop after close is a no-op.
+  survivor.settle(AsyncOutcome::OK);
+  survivor.release();
+  KJ_EXPECT(events.size() == 10, joined(events));
+}
+
+KJ_TEST("off-loop TurnScope and linkFromCallerTurn do not read another loop's tracker") {
+  kj::EventLoop loopA;
+  kj::EventLoop loopB;
+  AsyncTraceIsolate isolate;
+  kj::Vector<kj::String> callerEvents;
+  kj::Vector<kj::String> calleeEvents;
+  kj::Own<OwnedAsyncTracker> callerOwned;
+  kj::Own<OwnedAsyncTracker> calleeOwned;
+  AsyncResource calleeRequest;
+
+  {
+    kj::WaitScope waitScopeA(loopA);
+    AsyncTraceSinks sinks;
+    sinks.add(kj::heap<RecordingListener>(callerEvents));
+    callerOwned = kj::heap<OwnedAsyncTracker>(
+        AsyncTracker::tryCreate(isolate, kj::mv(sinks), "caller"_kj, kj::none));
+    callerEvents.clear();
+  }
+  {
+    kj::WaitScope waitScopeB(loopB);
+    AsyncTraceSinks sinks;
+    sinks.add(kj::heap<RecordingListener>(calleeEvents));
+    calleeOwned = kj::heap<OwnedAsyncTracker>(
+        AsyncTracker::tryCreate(isolate, kj::mv(sinks), "callee"_kj, kj::none));
+    calleeRequest = KJ_ASSERT_NONNULL(calleeOwned->get()).create(AsyncKind::REQUEST, "fetch"_kj);
+    calleeEvents.clear();
+  }
+
+  auto& caller = KJ_ASSERT_NONNULL(callerOwned->get());
+  auto& callee = KJ_ASSERT_NONNULL(calleeOwned->get());
+
+  // Opening a TurnScope for loopA's tracker while running loopB drops the turnBegin and does not
+  // publish loopA's tracker to inTurn().
+  {
+    kj::WaitScope waitScopeB(loopB);
+    AsyncTracker::TurnScope turn(caller);
+    KJ_EXPECT(AsyncTracker::inTurn() == kj::none);
+    callee.linkFromCallerTurn(calleeRequest.getId());
+    KJ_EXPECT(calleeEvents.size() == 0, joined(calleeEvents));
+  }
+
+  // Even if inTurn() already holds loopA's tracker when loopB becomes current, linkFromCallerTurn
+  // checks the caller's owning loop before reading its state.
+  {
+    kj::Maybe<kj::WaitScope> scopeA;
+    scopeA.emplace(loopA);
+    AsyncTracker::TurnScope turn(caller);
+    auto op = caller.create(AsyncKind::OPERATION, "fetch"_kj);
+    KJ_EXPECT(op.getId() != 0);
+    scopeA = kj::none;
+    {
+      kj::WaitScope scopeB(loopB);
+      KJ_EXPECT(&KJ_ASSERT_NONNULL(AsyncTracker::inTurn()) == &caller);
+      callee.linkFromCallerTurn(calleeRequest.getId());
+      KJ_EXPECT(calleeEvents.size() == 0, joined(calleeEvents));
+    }
+    scopeA.emplace(loopA);
+  }
+
+  {
+    kj::WaitScope waitScopeA(loopA);
+    callerOwned = nullptr;
+  }
+  {
+    kj::WaitScope waitScopeB(loopB);
+    calleeRequest.release();
+    calleeOwned = nullptr;
+  }
+  // Only the off-loop TurnScope counts against caller; linkFromCallerTurn checks
+  // caller.isOwnerLoopCurrent() without charging caller's foreignThread stat.
+  KJ_EXPECT(
+      joined(callerEvents)
+          .contains("context_end created=1 dropped=0 unknown=0 unbalanced=0 ambiguous=0 foreign=1"),
+      joined(callerEvents));
+}
+
+KJ_TEST("closing or destroying a tracker off its event loop logs and leaks without calling sinks") {
+  kj::EventLoop loop;
+  AsyncTraceIsolate isolate;
+
+  // Case 1: OwnedAsyncTracker destroyed off-loop while an AsyncResource survives. Neither the
+  // off-loop close nor dropping the surviving handle (even back on the owning loop) may call or
+  // destroy the listener.
+  {
+    kj::Vector<kj::String> events;
+    kj::Own<OwnedAsyncTracker> owned;
+    AsyncResource survivor;
+    {
+      kj::WaitScope waitScope(loop);
+      AsyncTraceSinks sinks;
+      sinks.add(kj::heap<RecordingListener>(events));
+      owned = kj::heap<OwnedAsyncTracker>(
+          AsyncTracker::tryCreate(isolate, kj::mv(sinks), "worker"_kj, kj::none));
+      survivor = KJ_ASSERT_NONNULL(owned->get()).create(AsyncKind::TIMER, "t"_kj);
+      events.clear();
+    }
+
+    {
+      kj::Thread thread([&]() {
+        KJ_EXPECT_LOG(ERROR, "AsyncTracker closed off its event loop; leaking tracker");
+        owned = nullptr;
+      });
+    }
+    KJ_EXPECT(events.size() == 0, joined(events));
+
+    // Even back on the owning loop, the abandoned tracker must not touch its sinks (the context
+    // that owned the sinks' references may already be gone).
+    {
+      kj::WaitScope waitScope(loop);
+      survivor.settle(AsyncOutcome::OK);
+      survivor.release();
+    }
+    KJ_EXPECT(events.size() == 0, joined(events));
+  }
+
+  // Case 2: OwnedAsyncTracker holds the last reference and is destroyed off-loop.
+  {
+    kj::Vector<kj::String> events;
+    kj::Own<OwnedAsyncTracker> owned;
+    {
+      kj::WaitScope waitScope(loop);
+      AsyncTraceSinks sinks;
+      sinks.add(kj::heap<RecordingListener>(events));
+      owned = kj::heap<OwnedAsyncTracker>(
+          AsyncTracker::tryCreate(isolate, kj::mv(sinks), "worker"_kj, kj::none));
+      events.clear();
+    }
+
+    {
+      KJ_EXPECT_LOG(ERROR, "AsyncTracker closed off its event loop; leaking tracker");
+      owned = nullptr;
+    }
+    KJ_EXPECT(events.size() == 0, joined(events));
+  }
+
+  // Case 3: Unowned Arc dropped unclosed off-loop.
+  {
+    kj::Vector<kj::String> events;
+    kj::Arc<AsyncTracker> tracker;
+    {
+      kj::WaitScope waitScope(loop);
+      AsyncTraceSinks sinks;
+      sinks.add(kj::heap<RecordingListener>(events));
+      tracker =
+          KJ_ASSERT_NONNULL(AsyncTracker::tryCreate(isolate, kj::mv(sinks), "worker"_kj, kj::none));
+      events.clear();
+    }
+
+    {
+      KJ_EXPECT_LOG(ERROR, "AsyncTracker destroyed unclosed off its event loop; leaking tracker");
+      tracker = nullptr;
+    }
+    KJ_EXPECT(events.size() == 0, joined(events));
+  }
+}
+
+KJ_TEST("using AsyncTracker leaves a port-less event loop without an executor") {
+  // The loop check must use EventLoop::Id rather than getCurrentThreadExecutor() /
+  // tryGetCurrentThreadExecutor(): allocating an executor on a port-less loop changes how
+  // EventLoop::wait() behaves (a wait that can never finish would block instead of failing).
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+  AsyncTraceIsolate isolate;
+  kj::Vector<kj::String> events;
+  AsyncTraceSinks sinks;
+  sinks.add(kj::heap<RecordingListener>(events));
+  OwnedAsyncTracker owned(AsyncTracker::tryCreate(isolate, kj::mv(sinks), "w"_kj, kj::none));
+  auto r = KJ_ASSERT_NONNULL(owned.get()).create(AsyncKind::TIMER, "t"_kj);
+  KJ_EXPECT(r.getId() != 0);
+  KJ_EXPECT_THROW_MESSAGE("Nothing to wait for", kj::Promise<void>(kj::NEVER_DONE).wait(waitScope));
 }
 
 KJ_TEST("a throwing listener does not stop other sinks") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
   AsyncTraceIsolate isolate;
   kj::Vector<kj::String> events;
   uint throwingCalls = 0;
@@ -566,6 +889,8 @@ kj::String tempPath(kj::StringPtr name) {
 }
 
 KJ_TEST("NDJSON sink writes the event log") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
   auto pathStr = tempPath("async-trace-test.ndjson");
   {
     auto writer = AsyncTraceWriter::open(pathStr, "test-version"_kj);

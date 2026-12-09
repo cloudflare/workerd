@@ -4,7 +4,9 @@
 
 #include "worker-entrypoint.h"
 
+#include <workerd/io/bench.capnp.h>
 #include <workerd/io/legacy-hibernation-manager.h>
+#include <workerd/io/timer-test-fixture.h>
 #include <workerd/jsg/util.h>
 #include <workerd/tests/test-fixture.h>
 #include <workerd/util/exception.h>
@@ -989,6 +991,298 @@ KJ_TEST("an alarm canceled while it waits for its scheduled time drains its requ
   fixture.pollEventLoop();
   KJ_EXPECT(ran == 1, ran);
   KJ_EXPECT(context->getAbortReason() == kj::none, context->getAbortReason());
+}
+
+// Starts a bench event on an idle actor with an action queued, holds the run up on the input gate,
+// lets `cancel` drop the event's promise, and checks that the request drains: the queued action,
+// which runs as a waitUntil task of the request, still runs once the gate opens.
+template <typename Cancel>
+void expectCanceledBenchDrains(kj::StringPtr actorId, Cancel&& cancel) {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str(actorId))});
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+  auto context = fixture.newIoContext();
+  actor.setIoContext(kj::addRef(*context));
+
+  uint ran = 0;
+  KJ_ASSERT(context->getCrossContextExecutor().tryExecute([&ran](jsg::Lock&) { ++ran; }));
+  fixture.pollEventLoop();
+  auto inputLock = actor.getInputGate().wait(nullptr).wait(waitScope);
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  capnp::MallocMessageBuilder params;
+  capnp::MallocMessageBuilder report;
+  auto bench = entrypoint->bench(params.initRoot<bench::BenchParams>().asReader(),
+      report.initRoot<bench::BenchReport::Group>());
+  cancel(bench, waitScope);
+  KJ_EXPECT(ran == 0, ran);
+
+  { auto released = kj::mv(inputLock); }
+  fixture.pollEventLoop();
+  KJ_EXPECT(ran == 1, ran);
+  KJ_EXPECT(context->getAbortReason() == kj::none, context->getAbortReason());
+}
+
+KJ_TEST("a bench event dropped before it is polled drains its request") {
+  expectCanceledBenchDrains("bench-drop-drain-test"_kj,
+      [](kj::Promise<void>& bench, kj::WaitScope&) { bench = nullptr; });
+}
+
+KJ_TEST("a bench event canceled while its run waits for the input gate drains its request") {
+  expectCanceledBenchDrains(
+      "bench-cancel-drain-test"_kj, [](kj::Promise<void>& bench, kj::WaitScope& waitScope) {
+    KJ_EXPECT(!bench.poll(waitScope));
+    bench = nullptr;
+  });
+}
+
+// An actor whose alarm handler records that it ran.
+constexpr kj::StringPtr ALARM_ACTOR_SOURCE = R"SCRIPT(
+  import { DurableObject } from "cloudflare:workers";
+  globalThis.events = "";
+  export default class extends DurableObject {
+    async alarm() {
+      globalThis.events += "alarm;";
+    }
+  }
+)SCRIPT"_kj;
+
+// Like ALARM_ACTOR_SOURCE, but the handler then sets the actor's alarm to ALARM_TIME_3, so that
+// the alarm for that time runs its handler rather than being canceled by the actor's storage.
+constexpr kj::StringPtr REARMING_ALARM_ACTOR_SOURCE = R"SCRIPT(
+  import { DurableObject } from "cloudflare:workers";
+  globalThis.events = "";
+  export default class extends DurableObject {
+    async alarm() {
+      globalThis.events += "alarm;";
+      await this.ctx.storage.setAlarm(3000);
+    }
+  }
+)SCRIPT"_kj;
+
+// Delivers alarms to an actor whose alarm handler records that it ran, on a timer that only the
+// test advances.
+struct AlarmFixture {
+  explicit AlarmFixture(kj::StringPtr actorId, kj::StringPtr source = ALARM_ACTOR_SOURCE)
+      : fixture(TestFixture::SetupParams{
+          .mainModuleSource = source,
+          .actorId = Worker::Actor::Id(kj::str(actorId)),
+          .actorClassName = "default"_kj,
+          .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+              [this](TimerChannel&) -> kj::Rc<IoChannelFactory> {
+                return kj::rc<TestFixture::DummyIoChannelFactory>(timer);
+              }),
+        }) {}
+
+  // The result of an alarm that `entrypoint` delivers for `scheduledTime`, which must be pending.
+  struct Alarm {
+    kj::Own<WorkerInterface> entrypoint;
+    kj::Promise<WorkerInterface::AlarmResult> result;
+  };
+  Alarm runAlarm(kj::Date scheduledTime) {
+    auto entrypoint = fixture.makeWorkerEntrypoint();
+    auto result = entrypoint->runAlarm(scheduledTime, 0);
+    return Alarm{.entrypoint = kj::mv(entrypoint), .result = kj::mv(result)};
+  }
+
+  // Holds the actor's input lock, so that an alarm that has started running waits to call its
+  // handler until the lock is released.
+  InputGate::Lock lockInput() {
+    return fixture.getActor().getInputGate().wait(nullptr).wait(fixture.getWaitScope());
+  }
+
+  // Advances the actor's clock to `time`, which fires the alarm timers then due.
+  void advanceTo(kj::Date time) {
+    timer.advanceTo((time - kj::UNIX_EPOCH) / kj::MILLISECONDS);
+  }
+
+  test::TestTimerChannel timer{test::TimerClock::CLAMPED};
+  TestFixture fixture;
+};
+
+constexpr kj::Date ALARM_TIME_1 = kj::UNIX_EPOCH + 1 * kj::SECONDS;
+constexpr kj::Date ALARM_TIME_2 = kj::UNIX_EPOCH + 2 * kj::SECONDS;
+constexpr kj::Date ALARM_TIME_3 = kj::UNIX_EPOCH + 3 * kj::SECONDS;
+
+void expectRan(WorkerInterface::AlarmResult result) {
+  KJ_EXPECT(result.outcome == EventOutcome::OK, result.outcome);
+  KJ_EXPECT(!result.retry);
+}
+
+// What an alarm gets when another alarm displaced it or the alarm it waited for was canceled.
+void expectCanceled(WorkerInterface::AlarmResult result) {
+  KJ_EXPECT(result.outcome == EventOutcome::CANCELED, result.outcome);
+  KJ_EXPECT(!result.retry);
+}
+
+KJ_TEST("an alarm for the time of a scheduled alarm waits for its result") {
+  AlarmFixture test("alarm-dedup-scheduled-test");
+  auto& waitScope = test.fixture.getWaitScope();
+
+  auto first = test.runAlarm(ALARM_TIME_1);
+  auto second = test.runAlarm(ALARM_TIME_1);
+  KJ_EXPECT(!first.result.poll(waitScope));
+  KJ_EXPECT(!second.result.poll(waitScope));
+  KJ_EXPECT(test.fixture.getActor().getRunningAlarmTime() == kj::none);
+
+  test.advanceTo(ALARM_TIME_1);
+  expectRan(first.result.wait(waitScope));
+  expectRan(second.result.wait(waitScope));
+  KJ_EXPECT(getJsEvents(test.fixture) == "alarm;", getJsEvents(test.fixture));
+}
+
+KJ_TEST("an alarm for the time of a running alarm waits for its result") {
+  AlarmFixture test("alarm-dedup-running-test");
+  auto& waitScope = test.fixture.getWaitScope();
+
+  auto inputLock = test.lockInput();
+  auto first = test.runAlarm(ALARM_TIME_1);
+  test.advanceTo(ALARM_TIME_1);
+  KJ_EXPECT(!first.result.poll(waitScope));
+  KJ_EXPECT(test.fixture.getActor().getRunningAlarmTime() == ALARM_TIME_1);
+
+  auto second = test.runAlarm(ALARM_TIME_1);
+  KJ_EXPECT(!second.result.poll(waitScope));
+
+  { auto released = kj::mv(inputLock); }
+  expectRan(first.result.wait(waitScope));
+  expectRan(second.result.wait(waitScope));
+  KJ_EXPECT(getJsEvents(test.fixture) == "alarm;", getJsEvents(test.fixture));
+}
+
+KJ_TEST("rescheduling an alarm cancels the scheduled alarm and its waiters") {
+  AlarmFixture test("alarm-dedup-reschedule-test");
+  auto& waitScope = test.fixture.getWaitScope();
+
+  auto first = test.runAlarm(ALARM_TIME_1);
+  auto waiter = test.runAlarm(ALARM_TIME_1);
+  KJ_EXPECT(!first.result.poll(waitScope));
+  KJ_EXPECT(!waiter.result.poll(waitScope));
+
+  auto second = test.runAlarm(ALARM_TIME_2);
+  expectCanceled(first.result.wait(waitScope));
+  expectCanceled(waiter.result.wait(waitScope));
+  KJ_EXPECT(!second.result.poll(waitScope));
+
+  test.advanceTo(ALARM_TIME_2);
+  expectRan(second.result.wait(waitScope));
+  KJ_EXPECT(getJsEvents(test.fixture) == "alarm;", getJsEvents(test.fixture));
+}
+
+KJ_TEST("an alarm for a third time discards the alarm scheduled after the running one") {
+  AlarmFixture test("alarm-dedup-third-time-test", REARMING_ALARM_ACTOR_SOURCE);
+  auto& waitScope = test.fixture.getWaitScope();
+
+  auto inputLock = test.lockInput();
+  auto first = test.runAlarm(ALARM_TIME_1);
+  test.advanceTo(ALARM_TIME_1);
+  KJ_EXPECT(!first.result.poll(waitScope));
+  KJ_EXPECT(test.fixture.getActor().getRunningAlarmTime() == ALARM_TIME_1);
+
+  auto second = test.runAlarm(ALARM_TIME_2);
+  KJ_EXPECT(!second.result.poll(waitScope));
+  auto third = test.runAlarm(ALARM_TIME_3);
+  expectCanceled(second.result.wait(waitScope));
+  KJ_EXPECT(!third.result.poll(waitScope));
+
+  { auto released = kj::mv(inputLock); }
+  expectRan(first.result.wait(waitScope));
+  KJ_EXPECT(!third.result.poll(waitScope));
+  test.advanceTo(ALARM_TIME_3);
+  expectRan(third.result.wait(waitScope));
+  KJ_EXPECT(getJsEvents(test.fixture) == "alarm;alarm;", getJsEvents(test.fixture));
+}
+
+KJ_TEST("canceling a running alarm cancels the alarms waiting for it") {
+  AlarmFixture test("alarm-dedup-cancel-runner-test");
+  auto& waitScope = test.fixture.getWaitScope();
+
+  auto inputLock = test.lockInput();
+  auto first = test.runAlarm(ALARM_TIME_1);
+  test.advanceTo(ALARM_TIME_1);
+  KJ_EXPECT(!first.result.poll(waitScope));
+  KJ_EXPECT(test.fixture.getActor().getRunningAlarmTime() == ALARM_TIME_1);
+
+  auto waiter = test.runAlarm(ALARM_TIME_1);
+  KJ_EXPECT(!waiter.result.poll(waitScope));
+
+  first.result = nullptr;
+  expectCanceled(waiter.result.wait(waitScope));
+
+  { auto released = kj::mv(inputLock); }
+  test.fixture.pollEventLoop();
+  KJ_EXPECT(test.fixture.getActor().getRunningAlarmTime() == kj::none);
+  KJ_EXPECT(getJsEvents(test.fixture) == "", getJsEvents(test.fixture));
+}
+
+// Like ALARM_ACTOR_SOURCE, but constructing the actor throws, so that the alarm's run fails rather
+// than resolving with the handler's outcome.
+constexpr kj::StringPtr THROWING_CONSTRUCTOR_ALARM_ACTOR_SOURCE = R"SCRIPT(
+  import { DurableObject } from "cloudflare:workers";
+  globalThis.events = "";
+  export default class extends DurableObject {
+    constructor(ctx, env) {
+      super(ctx, env);
+      throw new Error("constructor failed");
+    }
+    async alarm() {
+      globalThis.events += "alarm;";
+    }
+  }
+)SCRIPT"_kj;
+
+KJ_TEST("an alarm whose run fails rejects the alarms waiting for it") {
+  AlarmFixture test("alarm-run-fails-test", THROWING_CONSTRUCTOR_ALARM_ACTOR_SOURCE);
+  auto& waitScope = test.fixture.getWaitScope();
+
+  auto first = test.runAlarm(ALARM_TIME_1);
+  auto waiter = test.runAlarm(ALARM_TIME_1);
+  test.advanceTo(ALARM_TIME_1);
+
+  auto e = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { first.result.wait(waitScope); }));
+  KJ_EXPECT(e.getDescription().contains("constructor failed"), e);
+  KJ_EXPECT(e.getDetail(WORKER_REQUEST_DELIVERED_DETAIL_ID) != kj::none, e);
+
+  // The waiter gets the exception the alarm rejected it with, which was marked first.
+  auto waited =
+      KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { waiter.result.wait(waitScope); }));
+  KJ_EXPECT(waited.getDescription().contains("constructor failed"), waited);
+  KJ_EXPECT(waited.getDetail(WORKER_REQUEST_DELIVERED_DETAIL_ID) != kj::none, waited);
+  KJ_EXPECT(getJsEvents(test.fixture) == "", getJsEvents(test.fixture));
+}
+
+// Queues an action on the idle actor of `test`, so that delivering the next alarm starts a run of
+// it as a waitUntil task of the alarm's request, and holds the actor's input lock, so that the run
+// waits until the returned lock is released. The run then counts in `ran` only if the request was
+// drained, since destroying it undrained cancels the run, unless another request of the actor is
+// alive or draining then, which keeps the run going: an alarm that another displaces can't be
+// checked this way.
+InputGate::Lock queueActionAndLockInput(AlarmFixture& test, uint& ran) {
+  auto& actor = test.fixture.getActor();
+  auto context = test.fixture.newIoContext();
+  actor.setIoContext(kj::addRef(*context));
+  KJ_ASSERT(context->getCrossContextExecutor().tryExecute([&ran](jsg::Lock&) { ++ran; }));
+  test.fixture.pollEventLoop();
+  return test.lockInput();
+}
+
+KJ_TEST("canceling a running alarm drains its request") {
+  AlarmFixture test("alarm-cancel-running-drain-test");
+  auto& waitScope = test.fixture.getWaitScope();
+  uint ran = 0;
+  auto inputLock = queueActionAndLockInput(test, ran);
+
+  auto first = test.runAlarm(ALARM_TIME_1);
+  test.advanceTo(ALARM_TIME_1);
+  KJ_EXPECT(!first.result.poll(waitScope));
+  KJ_EXPECT(test.fixture.getActor().getRunningAlarmTime() == ALARM_TIME_1);
+
+  first.result = nullptr;
+  KJ_EXPECT(ran == 0, ran);
+
+  { auto released = kj::mv(inputLock); }
+  test.fixture.pollEventLoop();
+  KJ_EXPECT(ran == 1, ran);
+  KJ_EXPECT(getJsEvents(test.fixture) == "", getJsEvents(test.fixture));
 }
 
 KJ_TEST("custom events tag failures after delivery") {

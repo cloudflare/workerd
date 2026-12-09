@@ -5,12 +5,14 @@
 //! they depended on (e.g. `--watch` and `--binary` must take effect before `<config>` is
 //! parsed).
 
+use std::time::Duration;
+
 use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
 use workerd_server::bench;
-use workerd_server::bridge::ffi as server;
+use workerd_server::process as server;
 
 use crate::help;
 
@@ -116,6 +118,12 @@ pub enum Command {
         #[command(flatten)]
         deploy: DeployArgs,
     },
+
+    #[command(override_help = help::REPL)]
+    Repl {
+        #[command(flatten)]
+        repl: ReplArgs,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -144,6 +152,9 @@ pub struct ConstNameArg {
 pub struct ServeOrTestArgs {
     #[arg(short = 'd', long = "directory-path", value_name = "name>=<dir", value_parser = parse_override)]
     pub directory_overrides: Vec<Override>,
+
+    #[arg(long, value_name = "dir")]
+    pub data_dir: Option<String>,
 
     #[arg(short = 'e', long = "external-addr", value_name = "name>=<addr", value_parser = parse_override)]
     pub external_overrides: Vec<Override>,
@@ -234,6 +245,36 @@ pub struct DeployArgs {
     pub experimental: bool,
 }
 
+#[derive(Args, Debug)]
+pub struct ReplArgs {
+    #[arg(value_name = "config")]
+    pub config_file: Option<String>,
+
+    #[arg(value_name = "const", requires = "config_file")]
+    pub const_name: Option<String>,
+
+    #[arg(long, value_name = "date")]
+    pub compat_date: Option<String>,
+
+    #[arg(long = "compat-flag", value_name = "flag")]
+    pub compat_flags: Vec<String>,
+
+    #[arg(long = "autogate", value_name = "name")]
+    pub autogates: Vec<String>,
+
+    #[arg(long = "v8-flag", value_name = "flag", allow_hyphen_values = true)]
+    pub v8_flags: Vec<String>,
+
+    #[arg(long, value_name = "seconds", value_parser = parse_seconds)]
+    pub input_timeout: Option<Duration>,
+
+    #[arg(short = 'i', long)]
+    pub interactive: bool,
+
+    #[arg(long)]
+    pub experimental: bool,
+}
+
 impl DeployArgs {
     /// Build the bucket options used by the instances' `cluster.bucketOptions` setting. A gs://
     /// bucket takes none, so it refuses `--endpoint` and `--region`.
@@ -252,6 +293,16 @@ impl DeployArgs {
         let endpoint = self.endpoint.iter().map(|e| format!("aws_endpoint={e}"));
         let region = self.region.iter().map(|r| format!("aws_region={r}"));
         Ok(endpoint.chain(region).collect())
+    }
+}
+
+/// Parse a positive number of seconds, such as `30` or `0.5`.
+fn parse_seconds(param: &str) -> Result<Duration, &'static str> {
+    let expected = "expected a positive number of seconds, such as 30 or 0.5";
+    let seconds: f64 = param.parse().map_err(|_| expected)?;
+    match Duration::try_from_secs_f64(seconds) {
+        Ok(duration) if !duration.is_zero() => Ok(duration),
+        _ => Err(expected),
     }
 }
 
@@ -461,17 +512,17 @@ impl From<&ServeOrTestArgs> for server::ServeOrTestOptions {
             .map(|Override { name, value }| (name, value))
             .unzip();
         Self {
-            perfetto_trace_path: perfetto_trace_path.into(),
-            perfetto_trace_categories: perfetto_trace_categories.into(),
-            async_trace_path: args.async_trace.clone().into(),
-            async_trace_stacks: args.async_trace_stacks.into(),
+            perfetto_trace_path,
+            perfetto_trace_categories,
+            async_trace_path: args.async_trace.clone(),
+            async_trace_stacks: args.async_trace_stacks,
             async_trace_promises: args.async_trace_promises,
             experimental: args.experimental,
-            pyodide_bundle_disk_cache_dir: args.pyodide_bundle_disk_cache_dir.clone().into(),
+            pyodide_bundle_disk_cache_dir: args.pyodide_bundle_disk_cache_dir.clone(),
             python_save_snapshot: args.python_save_snapshot,
             python_save_baseline_snapshot: args.python_save_baseline_snapshot,
-            python_load_snapshot: args.python_load_snapshot.clone().into(),
-            python_snapshot_dir: args.python_snapshot_dir.clone().into(),
+            python_load_snapshot: args.python_load_snapshot.clone(),
+            python_snapshot_dir: args.python_snapshot_dir.clone(),
         }
     }
 }
@@ -498,7 +549,7 @@ impl From<&TestArgs> for server::TestOptions {
             predictable: args.predictable,
             gc_stress: args.gc_stress,
             all_autogates: args.all_autogates,
-            compat_date: args.compat_date.clone().into(),
+            compat_date: args.compat_date.clone(),
         }
     }
 }

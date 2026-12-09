@@ -595,9 +595,16 @@ enum SerializationTag {
 
   jsSerializable @23;
   # An instance of a class implemented in JavaScript by the runtime: its "module:Export"
-  # deserializeInfo, flags and, for an error, stack, with its data following the top-level value.
+  # deserializeInfo, with its data following the top-level value.
   # Keep in sync with jsg::SERIALIZATION_TAG_JS_SERIALIZABLE in /src/workerd/jsg/ser.h, which
   # describes the format.
+
+  domExceptionV3 @24;
+  quotaExceededError @25;
+  # V8's DOMException and QuotaExceededError: their name, message, stack, a QuotaExceededError's
+  # amounts, and, with enhanced error serialization, their other own properties. Keep in sync with
+  # jsg::SERIALIZATION_TAG_DOM_EXCEPTION_V3 and jsg::SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR in
+  # /src/workerd/jsg/ser.h, which describes the format.
 }
 
 enum StreamEncoding {
@@ -630,6 +637,10 @@ struct JsValue {
 
   struct External {
     struct DurableObjectSnapshot {
+      capability @0 :Capability;
+    }
+
+    struct EmailFwdr {
       capability @0 :Capability;
     }
 
@@ -741,6 +752,10 @@ struct JsValue {
 
       durableObjectSnapshot @22 :DurableObjectSnapshot;
       # Opaque capability for a Durable Object storage snapshot.
+
+      emailFwdr @25 :EmailFwdr;
+      # The capability an inbound email event carries for forward() and reply(). Defined by the
+      # embedder, so the capability is opaque here.
 
       # TODO(soon): WebSocket, Request, Response
     }
@@ -1097,6 +1112,12 @@ interface EventDispatcher @0xf20697475ec1752d {
   # carries datagrams sent by the Worker back toward the peer. The call remains pending until the
   # Worker's connect() handler completes.
 
+  onHibernate @15 (reason :Trace.OnHibernateEventInfo.Reason) -> (result :EventOutcome)
+      $Cxx.allowCancellation;
+  # Runs a Durable Object's onHibernate handler, and returns its outcome. Only the actor's own
+  # runtime sends this, for an instance that is retiring. In C++, we use
+  # `WorkerInterface::customEvent()` with an OnHibernateCustomEvent to dispatch this event.
+
   # Other methods might be added to handle other kinds of events, e.g. TCP connections, or maybe
   # even native Cap'n Proto RPC eventually.
 }
@@ -1135,7 +1156,10 @@ interface WorkerdDebugPort {
               -> (entrypoint :WorkerdBootstrap);
   # Get direct access to a stateless entrypoint.
 
-  getActor @1 (service :Text, entrypoint :Text, actorId :Text) -> (actor :WorkerdBootstrap);
+  getActor @1 (service :Text, entrypoint :Text, actorId :Text, actorName :Text)
+           -> (actor :WorkerdBootstrap);
   # Get an actor (Durable Object) stub.
   # The actorId should be a hex string for Durable Objects or a plain string for ephemeral actors.
+  # A cluster peer also sends the name `idFromName()` was given, if any, as `ctx.id.name`. The
+  # receiver keeps it only if it gives `actorId`, and takes an empty name as none.
 }

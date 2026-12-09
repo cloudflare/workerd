@@ -34,19 +34,18 @@ constexpr bool isSpecialEventType(kj::StringPtr type) {
 }
 }  // namespace
 
-const jsg::HashableV8Ref<v8::Object>& EventTarget::EventHandlerHashCallbacks::keyForRow(
+EventTarget::ListenerKey EventTarget::EventHandlerHashCallbacks::keyForRow(
     const jsg::TracedOwn<EventHandler>& row) const {
-  return row->identity;
+  return {.identity = row->identity, .capture = row->capture};
 }
 
 bool EventTarget::EventHandlerHashCallbacks::matches(
-    const jsg::TracedOwn<EventHandler>& a, const jsg::HashableV8Ref<v8::Object>& b) const {
-  return a->identity == b;
+    const jsg::TracedOwn<EventHandler>& a, const ListenerKey& b) const {
+  return a->capture == b.capture && a->identity == b.identity;
 }
 
-uint EventTarget::EventHandlerHashCallbacks::hashCode(
-    const jsg::HashableV8Ref<v8::Object>& obj) const {
-  return obj.hashCode();
+uint EventTarget::EventHandlerHashCallbacks::hashCode(const ListenerKey& key) const {
+  return kj::hashCode(key.identity.hashCode(), key.capture);
 }
 
 jsg::Ref<Event> Event::constructor(jsg::Lock& js, kj::String type, jsg::Optional<Init> init) {
@@ -140,6 +139,7 @@ void EventTarget::forEachSnapshotListener(
         .receiver = receiver,
         .once = handler->once,
         .passive = handler->passive,
+        .capture = handler->capture,
       });
     }
   }
@@ -157,6 +157,7 @@ void EventTarget::restoreSnapshotListener(jsg::Lock& js,
                                .callback = kj::mv(callback),
                                .once = options.once,
                                .passive = options.passive,
+                               .capture = options.capture,
                              }),
       [&](auto&&...) {});
   if (handlerSet.handlers.size() != sizeBefore) {
@@ -200,15 +201,15 @@ void EventTarget::addEventListener(jsg::Lock& js,
 
       bool once = false;
       bool passive = false;
+      bool capture = false;
       kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
       KJ_IF_SOME(value, maybeOptions) {
         KJ_SWITCH_ONEOF(value) {
           KJ_CASE_ONEOF(b, bool) {
-            JSG_REQUIRE(!b, TypeError, "addEventListener(): useCapture must be false.");
+            capture = b;
           }
           KJ_CASE_ONEOF(opts, AddEventListenerOptions) {
-            JSG_REQUIRE(!opts.capture.orDefault(false), TypeError,
-                "addEventListener(): options.capture must be false.");
+            capture = opts.capture.orDefault(false);
             once = opts.once.orDefault(false);
             passive = opts.passive.orDefault(false);
             maybeSignal = kj::mv(opts.signal);
@@ -233,11 +234,11 @@ void EventTarget::addEventListener(jsg::Lock& js,
         // signal aborts, there is nothing left to remove. (The handle is still held by the
         // listener's own entry, so in the common case the algorithm is unregistered as soon
         // as the listener goes away.)
-        auto func = JSG_VISITABLE_LAMBDA(
-            (self = JSG_THIS_WEAK(js), type = type.clone(), handler = handler.identity.addRef(js)),
+        auto func = JSG_VISITABLE_LAMBDA((self = JSG_THIS_WEAK(js), type = type.clone(),
+                                             handler = handler.identity.addRef(js), capture),
             (handler), (jsg::Lock& js) {
               KJ_IF_SOME(target, self.tryGet()) {
-              target.removeEventListener(js, kj::mv(type), kj::mv(handler), kj::none);
+              target.removeListener(js, type, {.identity = handler, .capture = capture});
               } else {
               }
             });
@@ -250,6 +251,7 @@ void EventTarget::addEventListener(jsg::Lock& js,
         .callback = kj::mv(handlerFn),
         .once = once,
         .passive = passive,
+        .capture = capture,
         .abortHandler = kj::mv(maybeAbortHandler),
       });
 
@@ -267,27 +269,31 @@ void EventTarget::removeEventListener(jsg::Lock& js,
     kj::String type,
     kj::Maybe<jsg::HashableV8Ref<v8::Object>> maybeHandler,
     jsg::Optional<EventListenerOpts> maybeOptions) {
+  bool capture = false;
   KJ_IF_SOME(value, maybeOptions) {
     KJ_SWITCH_ONEOF(value) {
       KJ_CASE_ONEOF(b, bool) {
-        JSG_REQUIRE(!b, TypeError, "removeEventListener(): useCapture must be false.");
+        capture = b;
       }
       KJ_CASE_ONEOF(opts, EventListenerOptions) {
-        JSG_REQUIRE(!opts.capture.orDefault(false), TypeError,
-            "removeEventListener(): options.capture must be false.");
+        capture = opts.capture.orDefault(false);
       }
     }
   }
 
   KJ_IF_SOME(handler, maybeHandler) {
-    js.withinHandleScope([&] {
-      KJ_IF_SOME(handlerSet, typeMap.find(type)) {
-        if (handlerSet.handlers.eraseMatch(handler)) {
-          notifyListenerCountChanged(js, type, handlerSet.handlers.size());
-        }
-      }
-    });
+    removeListener(js, type, {.identity = handler, .capture = capture});
   }
+}
+
+void EventTarget::removeListener(jsg::Lock& js, kj::StringPtr type, ListenerKey key) {
+  js.withinHandleScope([&] {
+    KJ_IF_SOME(handlerSet, typeMap.find(type)) {
+      if (handlerSet.handlers.eraseMatch(key)) {
+        notifyListenerCountChanged(js, type, handlerSet.handlers.size());
+      }
+    }
+  });
 }
 
 void EventTarget::notifyListenerCountChanged(jsg::Lock& js, kj::StringPtr type, size_t count) {
@@ -332,9 +338,8 @@ kj::Maybe<jsg::JsValue> EventTarget::getEventHandlerAttribute(jsg::Lock& js, kj:
   return kj::none;
 }
 
-EventTarget::EventHandlerAssignment EventTarget::setEventHandlerAttribute(jsg::Lock& js,
-    kj::StringPtr type,
-    jsg::Optional<kj::OneOf<HandlerFunction, jsg::JsValue>> handler) {
+EventTarget::EventHandlerAssignment EventTarget::setEventHandlerAttribute(
+    jsg::Lock& js, kj::StringPtr type, EventHandlerValue handler) {
   const auto getOrCreateAttribute = [&]() -> EventHandlerAttribute& {
     return eventHandlerAttributes.findOrCreate(
         type, [&] { return decltype(eventHandlerAttributes)::Entry{kj::str(type), {}}; });
@@ -376,7 +381,7 @@ EventTarget::EventHandlerAssignment EventTarget::setEventHandlerAttribute(jsg::L
   KJ_IF_SOME(attribute, eventHandlerAttributes.find(type)) {
     attribute.handler = kj::none;
     KJ_IF_SOME(identity, attribute.listenerIdentity) {
-      removeEventListener(js, kj::str(type), identity.addRef(js), kj::none);
+      removeListener(js, type, {.identity = identity, .capture = false});
     }
     attribute.listenerIdentity = kj::none;
   }
@@ -455,9 +460,32 @@ EventTarget::DispatchResult EventTarget::dispatchEventImpl(
       HandlerFunction callback;
       bool once = false;
       bool passive = false;
+      bool capture = false;
     };
 
     kj::Vector<Callback> callbacks;
+
+    // Per the spec, an event at its target runs the target's listeners twice over: once in the
+    // capturing pass, which invokes only capture listeners, and once in the bubbling pass, which
+    // invokes the rest. Each pass keeps registration order. The set is looked up for each pass
+    // because reading the on<event> property between them can run JavaScript that adds listeners.
+    const auto addListeners = [&](EventHandlerSet& handlerSet, bool capture) {
+      for (auto& handler: handlerSet.handlers.ordered<kj::InsertionOrderIndex>()) {
+        if (handler->capture != capture) continue;
+        callbacks.add(Callback{
+          .identity = handler->identity.addRef(js),
+          .callback = handler->callback.addRef(js),
+          .once = handler->once,
+          .passive = handler->passive,
+          .capture = capture,
+        });
+      }
+    };
+
+    KJ_IF_SOME(handlerSet, typeMap.find(event->getType())) {
+      callbacks.reserve(handlerSet.handlers.size() + 1);
+      addListeners(handlerSet, true);
+    }
 
     // Check if there is an `on<event>` property on this object. If so, we treat that as an event
     // handler, in addition to the ones registered with addEventListener(). This is skipped
@@ -477,25 +505,17 @@ EventTarget::DispatchResult EventTarget::dispatchEventImpl(
     }
 
     KJ_IF_SOME(handlerSet, typeMap.find(event->getType())) {
-      callbacks.reserve(handlerSet.handlers.size());
-      for (auto& handler: handlerSet.handlers.ordered<kj::InsertionOrderIndex>()) {
-        callbacks.add(Callback{
-          .identity = handler->identity.addRef(js),
-          .callback = handler->callback.addRef(js),
-          .once = handler->once,
-          .passive = handler->passive,
-        });
-      }
+      addListeners(handlerSet, false);
     }
 
-    const auto isRemoved = [&](jsg::HashableV8Ref<v8::Object>& identity) {
+    const auto isRemoved = [&](ListenerKey key) {
       // This is not the most efficient way to do this but it's what works right now.
       // Instead of capturing direct references to the handler structs, we copy those
       // into the Callbacks vector, which means we need to look up the actual handler
       // again to see if it still exists in the list. The entire way the storage of the
       // handlers is done here can be improved to make this more efficient.
       KJ_IF_SOME(handlerSet, typeMap.find(event->getType())) {
-        return handlerSet.handlers.find(identity) == kj::none;
+        return handlerSet.handlers.find(key) == kj::none;
       }
       return true;
     };
@@ -507,15 +527,16 @@ EventTarget::DispatchResult EventTarget::dispatchEventImpl(
       }
 
       KJ_IF_SOME(identity, callback.identity) {
+        ListenerKey key{.identity = identity, .capture = callback.capture};
         // If the handler was removed by an earlier-run handler, then we need to
         // make sure we don't run it. Skip over and continue.
-        if (isRemoved(identity)) {
+        if (isRemoved(key)) {
           continue;
         }
 
         // Per spec ("inner invoke" step 5), once-listeners are removed before invocation.
         if (callback.once) {
-          removeEventListener(js, kj::str(event->getType()), identity.addRef(js), kj::none);
+          removeListener(js, event->getType(), key);
         }
       }
 
@@ -711,8 +732,7 @@ kj::Maybe<jsg::JsValue> AbortSignal::getOnAbort(jsg::Lock& js) {
   return getEventHandlerAttribute(js, kAbortEvent);
 }
 
-void AbortSignal::setOnAbort(
-    jsg::Lock& js, jsg::Optional<kj::OneOf<EventTarget::HandlerFunction, jsg::JsValue>> handler) {
+void AbortSignal::setOnAbort(jsg::Lock& js, EventHandlerValue handler) {
   // The trampoline's activation registers a regular 'abort' listener, which arms the RPC
   // abort subscription through listenerCountChanged().
   setEventHandlerAttribute(js, kAbortEvent, kj::mv(handler));
@@ -1311,7 +1331,14 @@ jsg::Ref<AbortSignal> AbortSignal::deserialize(
 
   if (isCanceled) {
     // The signal is already aborted and cannot be triggered again. We don't need to set up RPC.
-    return abort(js, reason);
+    // Its exception is derived from the reason, which can run JavaScript, so that waits until the
+    // value has been read; until then it is the exception of a signal aborted without a reason.
+    auto signal = js.alloc<AbortSignal>(abortException(js, kj::none), reason.addRef(js));
+    deserializer.afterRead(
+        [signal = signal.addRef(), reason = reason.addRef(js)](jsg::Lock& js) mutable {
+      signal->maybeAbortException = abortException(js, reason.getHandle(js));
+    });
+    return signal;
   }
 
   if (flag == Flag::NEVER_ABORTS) {

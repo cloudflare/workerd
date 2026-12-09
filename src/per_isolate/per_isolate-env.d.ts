@@ -28,17 +28,12 @@ declare const module: { exports: any };
 declare const exports: any;
 
 /**
- * Compatibility flags for the current worker configuration.
- * Scripts use these to conditionally install globals.
- */
-declare const compatFlags: {
-  readonly [key: string]: boolean;
-};
-
-/**
- * Autogate flags for the current process. Unlike compatFlags (per-worker),
+ * Autogate flags for the current process. Unlike compatibility flags
+ * (per-worker, from utils.getCompatFlags()),
  * autogates are process-wide and used for gradual rollout of risky changes.
  * Gate names use kebab-case (e.g., "v8-fast-api", "rust-backed-node-dns").
+ * As for the compatibility flags, a gate that is off is absent and the
+ * object has no prototype.
  */
 declare const autogates: {
   readonly [key: string]: boolean;
@@ -91,12 +86,21 @@ declare const primordials: {
   // result then reads.
   readonly captureJsgGetter: <T>(proto: object, name: string) => T;
 
+  // Response's readonly properties, as captureJsgGetter() captures them.
+  readonly ResponseOkGet: (response: Response) => boolean;
+  readonly ResponseStatusGet: (response: Response) => number;
+  readonly ResponseHeadersGet: (response: Response) => Headers;
+  readonly ResponseRedirectedGet: (response: Response) => boolean;
+  readonly ResponseUrlGet: (response: Response) => string;
+  readonly ResponseBodyGet: (response: Response) => ReadableStream | null;
+
   // Promise.resolve and Promise.reject, bound to the captured constructor.
   readonly PromiseResolve: {
     (): Promise<void>;
     <T>(value: T): Promise<Awaited<T>>;
   };
   readonly PromiseReject: <T = never>(reason?: unknown) => Promise<T>;
+  readonly DOMException: typeof DOMException;
 
   // Everything else is loosely typed — add specific entries as needed.
   readonly [key: string]: any;
@@ -116,9 +120,6 @@ declare const utils: {
   // name (jsg::JsObject::getPrivate() and setPrivate()). V8-private
   // properties are neither reflected by JavaScript nor inherited.
   getPrivateSymbol(name: string): symbol;
-  // The constructor the TypeScript DOMException constructs its instances with
-  // (jsg::getBootstrapDomExceptionBase()).
-  DOMExceptionBase: new () => object;
   // The C++ compression codec factory (api/compression.h:
   // newCompressionCodecCallback), consumed by webstreams/compression.
   newCompressionCodec(mode: string, format: string): unknown;
@@ -141,6 +142,19 @@ declare const utils: {
   // surrogate counts the 3 bytes of U+FFFD), without encoding it. Throws a
   // TypeError for a non-string.
   utf8Length(str: string): number;
+  // The three Performance members below exist only under the
+  // ts-performance-now autogate; only performance/now uses them.
+  //
+  // performance.now() on `this`: the Spectre-safe clock plus the native
+  // perf-event accounting. It and requirePerformance() take the Performance as
+  // a signature-checked `this`; call them through uncurryThis. See "THE C++
+  // CONTRACT" in performance/AGENTS.md.
+  performanceNow(this: unknown): number;
+  // The receiver check alone: does nothing for a Performance `this`.
+  requirePerformance(this: unknown): void;
+  // Performance.prototype, without creating the lazy `performance` singleton,
+  // whatever the compat flags.
+  getPerformancePrototype(): object;
   // The EventTarget seam (api/event-target-bootstrap.h). Bootstrap code reaches
   // these only through events/event-target-internals, which documents them.
   setListenerCountHook(
@@ -244,19 +258,43 @@ declare const utils: {
     ignoreCase: boolean
   ): unknown[];
   legacyUrlPatternProcessInit(init: UrlPatternInitList): string[];
-  // The lowercased `type/subtype`, or undefined if not a MIME type.
-  mimeTypeEssence(input: string): string | undefined;
+  // `[type, subtype, name0, value0, ...]`, lowercased but for the values, or
+  // undefined if not a MIME type (api/mimetype-js.h). Use mime/mime-type.
+  mimeTypeParse(input: string): string[] | undefined;
+  // A MIME type serialized; `params` lists names and values as mimeTypeParse()
+  // does after the subtype.
+  mimeTypeSerialize(type: string, subtype: string, params: string[]): string;
   // Undefined for anything but a ReadableStream of either implementation.
   readableStreamState(
     value: unknown
   ): 'locked' | 'disturbed' | 'readable' | undefined;
   encodeUtf8(str: string): Uint8Array;
+  // The Rust TextEncoderUtil (src/rust/encoding/text_encoder.rs), whose static
+  // methods are TextEncoder's encode() and encodeInto() without the argument
+  // conversions. encodeInto() writes the code units read and bytes written to
+  // `counts`. Undefined unless the TS_TEXT_ENCODER autogate is on.
+  TextEncoderUtil:
+    | {
+        encode(input: string): Uint8Array;
+        encodeInto(input: string, dest: Uint8Array, counts: Uint32Array): void;
+      }
+    | undefined;
   // The structured clone of `value` (jsg::structuredClone), transferring the
   // objects in `transfer`, a dense array the caller built. The native
   // serializer's rules apply: an ArrayBuffer or a view's buffer is transferred,
   // any other object throws a TypeError, and an uncloneable value a
   // DataCloneError. Consumed by structured-clone.
   structuredClone(value: unknown, transfer: object[] | undefined): unknown;
+  // The global atob() (`decode` true) or btoa() (`decode` false) for an
+  // argument already converted to a string (api/bootstrap-utils.h): the
+  // result, or undefined where the global throws an InvalidCharacterError.
+  // Throws a TypeError for a non-string.
+  base64(data: string, decode: boolean): string | undefined;
+  // The compatibility flags enabled for the context, each set to true. A flag
+  // that is off is absent, and the object has no prototype, so it reads as
+  // undefined. Throws in the main phase (main.ts and what it loads as it runs),
+  // which must not depend on them; works from main-post.ts onwards.
+  getCompatFlags(): { readonly [key: string]: boolean };
 };
 
 // The I/O of a bootstrap API, bound to the request that created it
@@ -268,6 +306,15 @@ declare interface RequestIo {
   fetch(fetcher: unknown, url: string, init?: RequestInit): Promise<Response>;
   wait(milliseconds: number, signal: AbortSignal): Promise<void>;
   logUncaughtException(error: unknown): void;
+}
+
+// A service binding, as the Workers types' Fetcher declares it in full,
+// which EventSourceInit's `fetcher` names (eventsource.public.d.ts). The
+// bootstrap only checks one with utils.isFetcher() and passes it to
+// RequestIo.fetch(). The Workers types publish their own declaration, not
+// this one.
+declare interface Fetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
 // An abort algorithm registration. Obtained only from

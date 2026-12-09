@@ -216,6 +216,7 @@ uv_errno_map! {
     EPERM => "operation not permitted",
     EMLINK => "too many links",
     EIO => "input/output error",
+    EXDEV => "cross-device link not permitted",
 }
 
 /// Returns the error name for an errno value.

@@ -10,7 +10,7 @@
 // non-standard IdentityTransformStream the unflagged constructor falls
 // back to (see the legacy cell).
 
-import { strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 
 // The transform classes are installed as globals.
 export const transformGlobalsExist = {
@@ -89,5 +89,26 @@ export const savedControllerRetainsStream = {
     const result = await readableStream.getReader().read();
     strictEqual(result.value, 'chunk');
     strictEqual(result.done, false);
+  },
+};
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript classes
+// carry the same mark (parity).
+export const runtimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    for (const cls of [TransformStream, TransformStreamDefaultController]) {
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(cls.prototype, kInternalClass),
+        {
+          value: kInternalClass,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        },
+        cls.name
+      );
+    }
   },
 };

@@ -7,7 +7,7 @@
 // prototype); TypeScript is standalone with own readable/writable
 // accessors. The codec-facing surface (encoding/fatal/ignoreBOM) matches.
 
-import { strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import {
   TextEncoderStream as NodeTES,
   TextDecoderStream as NodeTDS,
@@ -154,5 +154,26 @@ export const constructorSurface = {
       String(TextEncoderStream).includes('native code'),
       !usingTsImpl
     );
+  },
+};
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript classes
+// carry the same mark (parity).
+export const runtimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    for (const cls of [TextEncoderStream, TextDecoderStream]) {
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(cls.prototype, kInternalClass),
+        {
+          value: kInternalClass,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        },
+        cls.name
+      );
+    }
   },
 };

@@ -1,0 +1,32 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Kv = import "kv-modules.capnp";
+
+# Runs the KV suite against the C++ KvNamespace on C++ streams, with the
+# date-gated flags KV behaviour depends on turned off by their disable flags
+# (Kv.legacyFlags), as for a Worker with a compatibility date before them.
+# Tests branch on the LEGACY_FLAGS binding where the behaviour differs.
+#
+# kv-spans-tail comes last, so that its test starts after every kv-spans
+# test has run; it then waits for their tail events.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "kv-cpp-legacy",
+      worker = (
+        modules = Kv.modules,
+        compatibilityFlags = Kv.legacyFlags,
+        bindings = [
+          (name = "KV", kvNamespace = "kv-mock"),
+          (name = "MOCK", service = "kv-mock"),
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "USING_TS_STREAMS", json = "false"),
+          (name = "LEGACY_FLAGS", json = "true"),
+        ],
+      )
+    ),
+    (name = "kv-mock", worker = Kv.mockWorker),
+    (name = "kv-no-experimental", worker = Kv.noExperimentalLegacyWorker),
+    (name = "kv-spans", worker = Kv.spansWorker),
+    (name = "kv-spans-tail", worker = Kv.spansTailWorker),
+  ],
+);

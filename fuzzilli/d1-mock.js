@@ -1,4 +1,4 @@
-// Based on edgeworker D1 mock implementation with chaos
+// A D1 mock, with chaos
 const MOCK_USER_ROWS = {
   1: { user_id: 1, name: 'Albert Ross', home: 'sky', features: 'wingspan' },
   2: { user_id: 2, name: 'Al Dente', home: 'bowl', features: 'mouthfeel' },

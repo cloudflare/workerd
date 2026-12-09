@@ -133,7 +133,7 @@ impl From<SocketAddr> for SocketAddress {
 fn ip_socket_addr(addr: &SocketAddress) -> Result<SocketAddr> {
     match addr.kind {
         AddressKind::Ipv4 => {
-            let octets: [u8; 4] = addr.ip[..4].try_into().map_or([0; 4], |octets| octets);
+            let octets: [u8; 4] = addr.ip[..4].try_into().unwrap_or([0; 4]);
             Ok(SocketAddr::V4(std::net::SocketAddrV4::new(
                 octets.into(),
                 addr.port,
@@ -580,8 +580,8 @@ impl TokioAddress {
         }))
     }
 
-    /// The datagram socket itself, bound KJ style (`SO_REUSEADDR`; a wildcard is one dual-stack
-    /// socket), for a Rust caller to read and write.
+    /// The datagram socket itself, bound KJ style but without `SO_REUSEADDR` (a wildcard is one
+    /// dual-stack socket), for a Rust caller to read and write.
     pub fn bind_udp(&self) -> Result<UdpSocket> {
         ensure_loop_thread()?;
         let (addr, wildcard) = match &self.spec {
@@ -604,12 +604,12 @@ impl TokioAddress {
         } else {
             socket2::Domain::IPV6
         };
+        // Unlike KJ, no SO_REUSEADDR: UDP has no TIME_WAIT for it to skip, and on Linux it lets
+        // two sockets that both set it bind the same address, so that binding port 0 can pick a
+        // port another such socket already has, and the two split its datagrams.
         let socket =
             socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))
                 .map_err(op("socket()"))?;
-        socket
-            .set_reuse_address(true)
-            .map_err(op("setsockopt(SO_REUSEADDR)"))?;
         if wildcard && addr.is_ipv6() {
             socket
                 .set_only_v6(false)

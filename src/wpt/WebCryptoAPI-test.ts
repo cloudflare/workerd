@@ -27,13 +27,7 @@ export default {
   'derive_bits_keys/derive.js': {},
   'derive_bits_keys/derive_key_and_encrypt.https.any.js': {},
   'derive_bits_keys/derive_key_and_encrypt.js': supportFile,
-  'derive_bits_keys/derived_bits_length.https.any.js': {
-    comment:
-      'deriveBits converts non-finite lengths to zero instead of enforcing [EnforceRange]',
-    expectedFailures: [
-      /^(HKDF|PBKDF2|ECDH|X25519) derivation with (NaN|Infinity) as 'length' parameter$/,
-    ],
-  },
+  'derive_bits_keys/derived_bits_length.https.any.js': {},
   'derive_bits_keys/derived_bits_length.js': {},
   'derive_bits_keys/derived_bits_length_testcases.js': {
     comment:
@@ -47,10 +41,7 @@ export default {
   'derive_bits_keys/ecdh_fixtures.js': {},
   'derive_bits_keys/ecdh_keys.https.any.js': {},
   'derive_bits_keys/ecdh_keys.js': supportFile,
-  'derive_bits_keys/hkdf.https.any.js': {
-    comment: 'Cannot cope with this many iterations, keeps timing out',
-    omittedTests: [/with 100000 iterations/],
-  },
+  'derive_bits_keys/hkdf.https.any.js': {},
   'derive_bits_keys/hkdf.js': {},
   'derive_bits_keys/hkdf_vectors.js': {},
   'derive_bits_keys/kdf.js': {},
@@ -240,11 +231,18 @@ export default {
     comment: 'Argon2 is not supported',
     omittedTests: true,
   },
-  'modern-algos/digest/cshake.https.any.js': unsupported('cSHAKE'),
+  'modern-algos/digest/cshake.https.any.js': {
+    comment: 'cSHAKE128 is not supported',
+    expectedFailures: [/^cSHAKE128 /],
+  },
   'modern-algos/digest/kangarootwelve.https.any.js':
     unsupported('KangarooTwelve'),
   'modern-algos/digest/sha3.https.any.js': {},
-  'modern-algos/digest/turboshake.https.any.js': unsupported('TurboSHAKE'),
+  'modern-algos/digest/turboshake.https.any.js': {
+    comment:
+      'TurboSHAKE128 and non-default domain separation are not supported',
+    expectedFailures: [/^TurboSHAKE128 /, /^TurboSHAKE256.*D=0x/],
+  },
   'modern-algos/digest/xof_digest.js': {},
   'modern-algos/encap_decap/encap_decap_bits.https.any.js': {
     comment: 'ML-KEM-512 and the P-256/P-384 hybrid KEMs are not supported',
@@ -437,39 +435,13 @@ export default {
     comment: 'CryptoKey does not support structured cloning',
     expectedFailures: true,
   },
-  'sharedarraybuffer.https.any.js': {
-    comment:
-      'SubtleCrypto BufferSource arguments accept views backed by a SharedArrayBuffer instead of throwing TypeError',
-    expectedFailures: [
-      'digest() data is a Uint8Array(SharedArrayBuffer)',
-      'encrypt() data is a Uint8Array(SharedArrayBuffer)',
-      'encrypt() AesGcmParams.iv is a Uint8Array(SharedArrayBuffer)',
-      'encrypt() AesGcmParams.additionalData is a Uint8Array(SharedArrayBuffer)',
-    ],
-  },
+  'sharedarraybuffer.https.any.js': {},
   'sign_verify/ecdsa.https.any.js': {},
   'sign_verify/ecdsa.js': supportFile,
   'sign_verify/ecdsa_vectors.js': supportFile,
   'sign_verify/eddsa.js': supportFile,
-  'sign_verify/eddsa_curve25519.https.any.js': {
-    comment: 'To be investigated',
-    expectedFailures: [
-      'EdDSA Ed25519 verification failure due to shortened signature',
-      'EdDSA Ed25519 verification with transferred signature during call',
-    ],
-  },
-  'sign_verify/eddsa_small_order_points.https.any.js': {
-    comment: 'To be investigated',
-    expectedFailures: [
-      'Ed25519 Verification checks with small-order key of order - Test 0',
-      'Ed25519 Verification checks with small-order key of order - Test 1',
-      'Ed25519 Verification checks with small-order key of order - Test 2',
-      'Ed25519 Verification checks with small-order key of order - Test 7',
-      'Ed25519 Verification checks with small-order key of order - Test 11',
-      'Ed25519 Verification checks with small-order key of order - Test 12',
-      'Ed25519 Verification checks with small-order key of order - Test 13',
-    ],
-  },
+  'sign_verify/eddsa_curve25519.https.any.js': {},
+  'sign_verify/eddsa_small_order_points.https.any.js': {},
   'sign_verify/eddsa_small_order_points.js': supportFile,
   'sign_verify/eddsa_vectors.js': supportFile,
   'sign_verify/hmac.https.any.js': {},

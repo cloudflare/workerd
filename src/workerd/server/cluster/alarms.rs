@@ -5,7 +5,7 @@
 //! The alarm index: which node wakes which Durable Object, and by when.
 //!
 //! An object's alarm lives in its own database, which moves with it. The
-//! index lets survivors find the alarms of an owner that died with its
+//! index lets survivors find the alarms of a leader that died with its
 //! objects idle. An entry `alarms/<node>/<time>/<namespace>/<actor>/<seq>`
 //! says `node` wakes `actor` no later than `time`: it may be early or stale,
 //! but never late, since waking an object whose alarm moved or went is a
@@ -136,10 +136,10 @@ pub struct Index {
     stale: RefCell<Vec<Entry>>,
     /// The last entry's `seq`.
     seq: Cell<u64>,
-    /// Objects whose alarm fired here while another node owned them: that
-    /// owner, and when this node first found it there.
+    /// Objects whose alarm fired here while another node led them: that
+    /// leader, and when this node first found it there.
     elsewhere: RefCell<BTreeMap<Key, (String, u64)>>,
-    /// How long an owner must outlive that before this node's entry goes:
+    /// How long a leader must outlive that before this node's entry goes:
     /// past its lease, had it died before indexing the alarm itself.
     grace_ms: u64,
     /// How often a round looks for orphaned alarms, and when it next does.
@@ -351,16 +351,16 @@ impl Index {
         }
     }
 
-    /// An alarm of this node's fired for an object `owner` owns. That node
+    /// An alarm of this node's fired for an object `leader` leads. That node
     /// indexed the alarm when it opened the object, unless it died first,
     /// which its lease hides for a while: this node keeps its entry until
-    /// the same owner has outlived the grace since this node first found it
+    /// the same leader has outlived the grace since this node first found it
     /// there. Answers whether to look again later.
     pub async fn elsewhere(
         &self,
         namespace: &str,
         actor: &str,
-        owner: &str,
+        leader: &str,
         now_ms: u64,
     ) -> Result<bool> {
         let key = (namespace.to_owned(), actor.to_owned());
@@ -368,9 +368,9 @@ impl Index {
             let mut elsewhere = self.elsewhere.borrow_mut();
             let seen = elsewhere
                 .entry(key)
-                .or_insert_with(|| (owner.to_owned(), now_ms));
-            if seen.0 != owner {
-                *seen = (owner.to_owned(), now_ms);
+                .or_insert_with(|| (leader.to_owned(), now_ms));
+            if seen.0 != leader {
+                *seen = (leader.to_owned(), now_ms);
             }
             seen.1
         };

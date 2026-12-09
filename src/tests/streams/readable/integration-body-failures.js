@@ -8,7 +8,9 @@
 // stream stays locked (PARITY). DIVERGENCE (ledger #21): a default source
 // or a TransformStream readable declaring `expectedLength` and delivering
 // more, or closing short of it, is such a failure in TypeScript; C++
-// consumption ignores the declaration.
+// consumption ignores the declaration. A body whose receiver goes away
+// mid-upload is another: the source is canceled in both, with a reason
+// that diverges (ledger #38).
 
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import { usingTsImpl } from 'which-impl';
@@ -261,5 +263,43 @@ export const expectedLengthUnderflow = {
     }
     await closed;
     strictEqual(cancelled, false);
+  },
+};
+
+// Served by main.js at /cancel-body: reads the request's body as far as the
+// first chunk, then cancels it.
+export async function cancelBodyResponse(request) {
+  const reader = request.body.getReader();
+  await reader.read();
+  await reader.cancel();
+  return new Response(null);
+}
+
+// DIVERGENCE (ledger #38): the receiver cancels the body mid-upload, so the
+// pump's next write fails, and the source is canceled with the reason each
+// implementation gives a destination that went away.
+export const goneDestinationCancelsSource = {
+  async test(ctrl, env) {
+    const { promise: canceled, resolve } = Promise.withResolvers();
+    const body = new ReadableStream({
+      pull(c) {
+        c.enqueue(enc.encode('chunk'));
+      },
+      cancel: resolve,
+    });
+    const resp = await env.SELF.fetch('http://example.org/cancel-body', {
+      method: 'POST',
+      body,
+    });
+    strictEqual(resp.status, 200);
+    const reason = await canceled;
+    if (usingTsImpl) {
+      ok(reason instanceof DOMException);
+      strictEqual(reason.name, 'AbortError');
+      strictEqual(reason.message, "The stream's destination was disconnected.");
+    } else {
+      strictEqual(reason.constructor, Error);
+      strictEqual(reason.message, 'Network connection lost.');
+    }
   },
 };

@@ -7,6 +7,21 @@
 //! `IoContext` (`src/workerd/io/io-context.h`) holds the state of the request that JavaScript is
 //! running on behalf of. This crate is a package of its own because `//src/workerd/io` depends on
 //! `jsg`.
+//!
+//! Two Rust types stand for the one C++ `IoContext`:
+//!
+//! - [`IoContextRef`] is the handle of code running in the isolate, such as an API that
+//!   JavaScript calls, to the current `IoContext`, as C++ `IoContext::current()` returns it. It
+//!   identifies the C++ object by its id and is used with the [`jsg::Lock`] it was obtained with;
+//!   each method checks that its `IoContext` is the current one.
+//! - [`IoContext`] is the C++ object itself, for code that holds no isolate lock, such as the code
+//!   that delivers an event and waits for it, as C++ `WorkerEntrypoint` does with
+//!   `incomingRequest->getContext()`. It is reached by reference, from
+//!   [`IncomingRequest::get_context`], and the reference borrows from the request.
+//!
+//! It also binds `IoContext::IncomingRequest` ([`IncomingRequest`]), for the code that delivers an
+//! event. Its methods, such as [`IncomingRequest::get_context`], are the calls on it, made as C++
+//! makes them.
 
 mod ffi;
 mod trace;
@@ -29,7 +44,13 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+pub use ffi::DeliveredLocation;
+pub use ffi::RunError;
 use ffi::bridge;
+pub use ffi::bridge::IncomingRequest;
+pub use ffi::bridge::IoContext;
+pub use ffi::bridge::RunPrelude;
+pub use ffi::bridge::TaskSet;
 use jsg::v8;
 use kj_rs::KjOwn;
 pub use trace::SpanBuilder;
@@ -43,12 +64,12 @@ pub use trace::TraceContext;
 /// identifies. Ids are never reused, so a handle can never reach another request's `IoContext`,
 /// or one that has been destroyed. A handle can be used only with the [`jsg::Lock`] it was
 /// obtained with, and is neither `Send` nor `Sync`.
-pub struct IoContext<'s> {
+pub struct IoContextRef<'s> {
     id: u64,
     _lock: PhantomData<(&'s (), *const ())>,
 }
 
-impl<'s> IoContext<'s> {
+impl<'s> IoContextRef<'s> {
     /// Returns the `IoContext` of the current request.
     ///
     /// The closure that `jsg::modules::add_builtin` runs to create a builtin module's exports
@@ -90,12 +111,12 @@ impl<'s> IoContext<'s> {
         Ok(time_from_unix_nanos(bridge::io_context_now(self.id)?))
     }
 
-    /// The current request's clock, as [`IoContext::now`] reads it, or `None` outside a request,
+    /// The current request's clock, as [`IoContextRef::now`] reads it, or `None` outside a request,
     /// as C++ `dateNow()` reads it.
     ///
     /// It needs no lock, for code that holds none, such as a `Drop` impl: the current request
     /// belongs to the thread, as for C++ `IoContext::tryCurrent()`. Where a lock is at hand, use
-    /// [`IoContext::now`], which reports the errors that this turns into `None`.
+    /// [`IoContextRef::now`], which reports the errors that this turns into `None`.
     #[must_use]
     pub fn now_in_current_request() -> Option<SystemTime> {
         let id = Option::from(bridge::io_context_try_current_id())?;
@@ -113,6 +134,56 @@ impl<'s> IoContext<'s> {
     /// if this `IoContext` is no longer the current one.
     pub fn write_logfwdr(&self, channel: u32, message: &[u8]) -> jsg::Result<()> {
         Ok(bridge::io_context_write_logfwdr(self.id, channel, message)?)
+    }
+
+    /// Like [`IoContextRef::write_logfwdr`], but writes `message` at once, also in a Durable Object
+    /// whose output gate is closed, so it can leave before the storage writes that precede it are
+    /// confirmed, as C++ `IoContext::writeLogfwdr()` writes. For APIs that have always written so.
+    ///
+    /// # Errors
+    /// Fails if `message` is not exactly one valid serialized message, with the error the
+    /// `IoChannelFactory` throws if it cannot write to `channel`, and with an internal error if
+    /// this `IoContext` is no longer the current one.
+    pub fn write_logfwdr_without_output_gate(
+        &self,
+        channel: u32,
+        message: &[u8],
+    ) -> jsg::Result<()> {
+        Ok(bridge::io_context_write_logfwdr_without_output_gate(
+            self.id, channel, message,
+        )?)
+    }
+
+    /// Like [`IoContextRef::write_logfwdr`], but calls `build` for the message only when it is
+    /// written: at once, or in a Durable Object once the output gate opens. What `build` reads,
+    /// such as [`IoContextRef::now_in_current_request`], is then read at that time, with this
+    /// `IoContext` current but without a lock. `build` is dropped without being called if the
+    /// `IoContext` is destroyed first, and must not panic when dropped.
+    ///
+    /// # Errors
+    /// Fails with an internal error if this `IoContext` is no longer the current one, or if
+    /// `build` is called now and panics or returns anything but exactly one valid serialized
+    /// message. When `build` is called later, those failures fail a `waitUntil` task instead, so
+    /// whatever can fail should be checked before this call.
+    pub fn write_logfwdr_with(
+        &self,
+        channel: u32,
+        build: impl FnOnce() -> Vec<u8> + 'static,
+    ) -> jsg::Result<()> {
+        let message = Box::new(ffi::LogfwdrMessage(Box::new(build)));
+        Ok(bridge::io_context_write_logfwdr_with(
+            self.id, channel, message,
+        )?)
+    }
+
+    /// Counts a write to Workers Analytics Engine against the request's limits, as C++
+    /// `LimitEnforcer::newAnalyticsEngineRequest()` does.
+    ///
+    /// # Errors
+    /// Fails with the error the limit enforcer throws if the write is over a limit, and with an
+    /// internal error if this `IoContext` is no longer the current one.
+    pub fn new_analytics_engine_request(&self) -> jsg::Result<()> {
+        Ok(bridge::io_context_new_analytics_engine_request(self.id)?)
     }
 
     /// Waits for `future` as part of this request, then calls `callback` with its output in this
@@ -142,7 +213,8 @@ impl<'s> IoContext<'s> {
     /// panic in `callback` also terminates JavaScript execution, as in a `#[jsg_method]`.
     ///
     /// `future` and its output are `Send` because the future's later polls run without the
-    /// isolate lock.
+    /// isolate lock. `future` and `callback` are `Send` because they wait on the event loop, which
+    /// an embedder may run on different OS threads between turns.
     /// A `jsg::Rc` or `jsg::Weak` it holds can only be dropped, since every other use takes a
     /// [`jsg::Lock`], which the future doesn't have.
     ///
@@ -152,7 +224,7 @@ impl<'s> IoContext<'s> {
     where
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
-        C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<()> + 'static,
+        C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<()> + Send + 'static,
     {
         let future = ffi::IoFuture(Box::pin(async move {
             let output: Box<dyn Any + Send> = Box::new(future.await);
@@ -201,7 +273,9 @@ impl<'s> IoContext<'s> {
     where
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
-        C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<v8::Local<'t, v8::Value>> + 'static,
+        C: for<'t> FnOnce(&mut jsg::Lock<'t>, T) -> jsg::Result<v8::Local<'t, v8::Value>>
+            + Send
+            + 'static,
     {
         let resolver = v8::PromiseResolver::new(lock)?;
         let outcome = CallbackOutcome::default();
@@ -210,8 +284,8 @@ impl<'s> IoContext<'s> {
             .then(lock, outcome.clone(), return_or_throw)?;
         let resolver = resolver.to_global(lock);
         // `catch_poll_panic()` turns a panic while polling into an output, so that it rejects the
-        // promise instead of failing the task as `io_future_wait()` would. `io_future_wait()`
-        // still catches a panic while dropping the future when the wait is cancelled.
+        // promise instead of failing the task, as kj-rs does for a panic in the future it polls.
+        // kj-rs still logs a panic while dropping the future when the wait is cancelled.
         self.await_io_and_run(catch_poll_panic(future), move |lock, output| {
             let resolver = resolver.as_local(lock);
             let result = match output {
@@ -267,8 +341,9 @@ impl<'s> IoContext<'s> {
     /// under the isolate lock, and the future resolves with what `map` returns. `map` is `Copy`,
     /// so that what it captures holds no GC references, and `Send`, as the reaction's data must
     /// be. What it returns holds no GC references either ([`jsg::HoldsNoGcReferences`]), since
-    /// nothing traces it while the future holds it. For a conversion that needs the `IoContext`, or
-    /// whose output is not `Send`, use [`await_js_local`](Self::await_js_local).
+    /// nothing traces it while the future holds it. For a conversion that needs the `IoContext`,
+    /// or whose output holds GC references, use
+    /// [`await_js_with_context`](Self::await_js_with_context).
     ///
     /// The future fails with a [`cxx::KjException`], so that an exception C++ created reaches C++
     /// as it is:
@@ -326,7 +401,7 @@ impl<'s> IoContext<'s> {
             shared: Arc::clone(&shared),
             isolate: bridge::io_context_isolate_weak_ref(self.id)?,
             async_trace: bridge::io_context_make_await_js_resource(self.id)?.into(),
-            abort_watcher: ThreadBoundAbortWatcher(bridge::io_context_watch_abort(
+            abort_watcher: LoopBoundAbortWatcher(bridge::io_context_watch_abort(
                 self.id,
                 Box::new(on_abort),
             )?),
@@ -355,12 +430,9 @@ impl<'s> IoContext<'s> {
         self.await_js(lock, promise, |lock, value| T::from_js(lock, value))
     }
 
-    /// [`await_js`](Self::await_js) for a conversion that runs with this `IoContext` and may
-    /// produce a value local to its thread, as the continuation that C++ `awaitJs()` waits for
-    /// does when it is wrapped in `IoContext::addFunctor()`: for example a `KjOwn<Frankenvalue>`,
-    /// a `KjRc<SubrequestChannel>`, or a C++ struct that holds them, which are neither `Send` nor
-    /// `Sync`. Nothing moves to another thread: the conversion, the future and its output all stay
-    /// on this `IoContext`'s.
+    /// [`await_js`](Self::await_js) for a conversion that runs with this `IoContext`, as the
+    /// continuation that C++ `awaitJs()` waits for does when it is wrapped in
+    /// `IoContext::addFunctor()`, and whose output may hold GC references.
     ///
     /// The wait is that of `await_js`, with the same failures and cancellation, and the
     /// conversion runs as `await_js`'s `map` does, with this `IoContext` as well. A reaction that
@@ -369,40 +441,38 @@ impl<'s> IoContext<'s> {
     /// collects the reactions or this `IoContext` is destroyed, as when C++ `awaitJs()` waits for
     /// such a promise.
     ///
-    /// The returned future is neither `Send` nor `Sync`, so it is polled and dropped on this
-    /// `IoContext`'s thread, as the future a reentry callback's function returns is (see
-    /// [`make_reentry_callback_weak`](Self::make_reentry_callback_weak)). The output need only be
-    /// `'static`, as a reentry callback's is. Nothing traces it, so a `jsg::Rc` or `v8::Global` in
-    /// it is a strong reference, held untraced until the future's caller drops it.
+    /// The output is `Send`, as is the future, which may take the output on a later turn of this
+    /// `IoContext`'s event loop, when the loop may run on another OS thread. A C++ object
+    /// that belongs to the event loop, such as a `KjOwn<Frankenvalue>` or a
+    /// `KjRc<SubrequestChannel>`, goes in a [`kj_rs::LoopChecked`]. Nothing traces the output, so
+    /// a `jsg::Rc` or `v8::Global` in it is a strong reference, held untraced until the future's
+    /// caller drops it.
     ///
     /// # Errors
     /// As for `await_js`.
-    pub fn await_js_local<T, M>(
+    pub fn await_js_with_context<T, M>(
         &self,
         lock: &mut jsg::Lock<'s>,
         promise: impl Into<v8::Local<'s, v8::Promise>>,
         map: M,
-    ) -> jsg::Result<AwaitJsLocal<T>>
+    ) -> jsg::Result<AwaitJsWithContext<T>>
     where
-        T: 'static,
+        T: Send + 'static,
         M: Copy
             + Send
             + 'static
             + for<'a> Fn(
                 &mut jsg::Lock<'a>,
-                &IoContext<'a>,
+                &IoContextRef<'a>,
                 v8::Local<'a, v8::Value>,
             ) -> jsg::Result<T>,
     {
         let wait = self.await_js(lock, promise, move |lock, value| {
             // The reaction has taken its sender, which succeeds only in this IoContext.
-            let context = IoContext::current(lock)?;
-            Ok(ThreadBound::new(map(lock, &context, value)?))
+            let context = IoContextRef::current(lock)?;
+            Ok(Untraced(map(lock, &context, value)?))
         })?;
-        Ok(AwaitJsLocal {
-            wait,
-            _thread: PhantomData,
-        })
+        Ok(AwaitJsWithContext { wait })
     }
 
     /// Registers `on_fulfilled` to run in this `IoContext` when `promise` is fulfilled, and
@@ -428,8 +498,8 @@ impl<'s> IoContext<'s> {
     /// reaction that fails, it may be dropped in another request's `IoContext`, or in none.
     /// Otherwise it is dropped when the garbage collector collects the reactions, rather than when
     /// the `IoContext` is destroyed. So an I/O object, which a functor of `addFunctor()` would
-    /// capture, goes in `data` inside an [`IoOwned`] (see [`IoContext::add_object`]), which drops
-    /// it in its `IoContext` wherever the handle is dropped.
+    /// capture, goes in `data` inside an [`IoOwned`] (see [`IoContextRef::add_object`]), which
+    /// drops it in its `IoContext` wherever the handle is dropped.
     ///
     /// # Errors
     /// Fails unless this `IoContext` is the current one, as `addFunctor()` does, or, leaving an
@@ -447,7 +517,7 @@ impl<'s> IoContext<'s> {
             + 'static
             + for<'a> Fn(
                 &mut jsg::Lock<'a>,
-                &IoContext<'a>,
+                &IoContextRef<'a>,
                 &D,
                 v8::Local<'a, v8::Value>,
             ) -> jsg::Result<v8::Local<'a, v8::Value>>,
@@ -471,7 +541,7 @@ impl<'s> IoContext<'s> {
     /// the promise for its result, as C++ `promise.catch_(js, ioctx.addFunctor(func))` does. A
     /// fulfillment passes through without running it, in whatever `IoContext` is current.
     ///
-    /// Like [`IoContext::then`] otherwise, with the rejection reason in place of the value.
+    /// Like [`IoContextRef::then`] otherwise, with the rejection reason in place of the value.
     ///
     /// # Errors
     /// Fails unless this `IoContext` is the current one, as `addFunctor()` does, or, leaving an
@@ -489,7 +559,7 @@ impl<'s> IoContext<'s> {
             + 'static
             + for<'a> Fn(
                 &mut jsg::Lock<'a>,
-                &IoContext<'a>,
+                &IoContextRef<'a>,
                 &D,
                 v8::Local<'a, v8::Value>,
             ) -> jsg::Result<v8::Local<'a, v8::Value>>,
@@ -508,7 +578,7 @@ impl<'s> IoContext<'s> {
     /// settles, and returns the promise for the result of whichever runs, as C++
     /// `promise.then(js, ioctx.addFunctor(func), ioctx.addFunctor(errorFunc))` does.
     ///
-    /// Like [`IoContext::then`] otherwise: either callback gets this `IoContext`, then `data`,
+    /// Like [`IoContextRef::then`] otherwise: either callback gets this `IoContext`, then `data`,
     /// which they share, then the value or the rejection reason, and neither runs while another
     /// `IoContext`, or none, is current.
     ///
@@ -529,7 +599,7 @@ impl<'s> IoContext<'s> {
             + 'static
             + for<'a> Fn(
                 &mut jsg::Lock<'a>,
-                &IoContext<'a>,
+                &IoContextRef<'a>,
                 &D,
                 v8::Local<'a, v8::Value>,
             ) -> jsg::Result<v8::Local<'a, v8::Value>>,
@@ -537,7 +607,7 @@ impl<'s> IoContext<'s> {
             + 'static
             + for<'a> Fn(
                 &mut jsg::Lock<'a>,
-                &IoContext<'a>,
+                &IoContextRef<'a>,
                 &D,
                 v8::Local<'a, v8::Value>,
             ) -> jsg::Result<v8::Local<'a, v8::Value>>,
@@ -600,20 +670,19 @@ impl<'s> IoContext<'s> {
     }
 
     /// Gives this `IoContext` ownership of `span`, a span of its request, as
-    /// [`add_object`](Self::add_object) does for a value that is `Send`. The span then ends no
-    /// later than the `IoContext` does, and on its thread.
+    /// [`add_object`](Self::add_object) does for other values. The span then ends no later than
+    /// the `IoContext` does, and on its event loop.
     ///
     /// Hold a span this way when something whose lifetime the garbage collector decides, such
     /// as the reaction to a promise, keeps it. Such a holder can be dropped on whichever thread
-    /// next locks the isolate, and a span reports to its request's observer, whose state belongs
-    /// to the request's thread. The returned handle is `Send` and `Sync`, so that it can be
-    /// held there, and dropped anywhere, as an [`IoOwned`] can: the span stays behind, for the
-    /// `IoContext` to end.
+    /// next locks the isolate, and a span dropped off its request's event loop is lost. The
+    /// returned handle is `Send` and `Sync`, so that it can be held there, and dropped anywhere,
+    /// as an [`IoOwned`] can: the span stays behind, for the `IoContext` to end.
     ///
     /// # Errors
     /// Fails with an internal error if this `IoContext` is no longer the current one.
     pub fn add_span(&self, span: SpanBuilder) -> jsg::Result<IoOwnedSpan> {
-        Ok(IoOwnedSpan(self.add_object(ThreadBoundSpan(span))?))
+        Ok(IoOwnedSpan(self.add_object(OwnedSpan(span))?))
     }
 
     /// Has the request wait for `promise` after the response, as `ctx.waitUntil()` does through
@@ -675,9 +744,9 @@ impl<'s> IoContext<'s> {
     /// current when this was called, if any, with a new lock and the `IoContext`. What `function`
     /// returns is waited for as part of the request, and the call's future completes with its
     /// output. To wait for a JavaScript promise, return the future of an
-    /// [`await_js_local`](Self::await_js_local), whose conversion runs in this
-    /// `IoContext` or not at all, and can build an output that belongs to its thread, as the
-    /// continuation C++ wraps in `addFunctor()` does; the future can be returned as it is.
+    /// [`await_js_with_context`](Self::await_js_with_context), whose conversion runs in this
+    /// `IoContext` or not at all, as the continuation C++ wraps in `addFunctor()` does; the
+    /// future can be returned as it is.
     ///
     /// If `function` fails, the call fails with a KJ exception, as a C++ function that `run()`
     /// runs does:
@@ -692,22 +761,23 @@ impl<'s> IoContext<'s> {
     /// - If it panics, with an internal error, and execution is terminated, as for
     ///   [`await_io_and_run`](Self::await_io_and_run).
     ///
-    /// Neither `function`, nor the futures it returns, nor their output need be `Send`, so the
-    /// output can hold C++ objects that belong to this `IoContext`'s thread. C++ holds `function`
-    /// in this `IoContext` and runs and drops it only on its thread, KJ polls the futures there,
-    /// and the output reaches only the call's future, which is not `Send` either. The futures are
-    /// polled and dropped without the isolate lock, and are `'static`, as `function` is, so they
-    /// can't hold a `v8::Local` of a lock; a `v8::Global` or `jsg::Rc` they hold can only be
-    /// dropped, which needs no lock.
+    /// `function`, the futures it returns and their output are `Send`. C++ holds `function` in
+    /// this `IoContext` and runs and drops it only on its event loop, KJ polls the futures there,
+    /// and the output reaches only the call's future, but an embedder may run the event loop on
+    /// different OS threads between turns, so none of them can hold a value tied to an OS thread,
+    /// such as a `std::rc::Rc` with a clone in a `thread_local!`. A C++ object that
+    /// belongs to the event loop goes in a [`kj_rs::LoopChecked`], and the future of a bridged C++
+    /// `async fn` through `into_send()`. The futures are polled and dropped without the isolate
+    /// lock, and are `'static`, as `function` is, so they can't hold a `v8::Local` of a lock; a
+    /// `v8::Global` or `jsg::Rc` they hold can only be dropped, which needs no lock.
     ///
     /// # Example
     ///
     /// An API that keeps a JavaScript callback returning a Worker's code, for C++ to call later,
     /// as `WorkerLoader.get()` does. The conversion runs in this `IoContext` when the code's
-    /// promise is fulfilled, and builds an output that is not `Send`, here an `Rc`; for
-    /// `WorkerLoader.get()`, the `DynamicWorkerSource` with the Worker's `env` as a
-    /// `KjOwn<Frankenvalue>` and its outbound channels. The `ok-reentry-callback` compile test
-    /// builds this example.
+    /// promise is fulfilled; for `WorkerLoader.get()`, it would build the `DynamicWorkerSource`,
+    /// with the Worker's `env` as a `KjOwn<Frankenvalue>` and its outbound channels, each in a
+    /// `kj_rs::LoopChecked`. The `ok-reentry-callback` compile test builds this example.
     ///
     /// ```ignore
     /// #[jsg_struct]
@@ -719,13 +789,13 @@ impl<'s> IoContext<'s> {
     /// pub fn keep<'s>(
     ///     lock: &mut jsg::Lock<'s>,
     ///     get_code: v8::Local<'s, v8::Function>,
-    /// ) -> jsg::Result<ReentryCallback<Rc<WorkerCode>>> {
+    /// ) -> jsg::Result<ReentryCallback<WorkerCode>> {
     ///     let get_code = get_code.to_global(lock);
-    ///     IoContext::current(lock)?.make_reentry_callback_weak(move |lock, context| {
+    ///     IoContextRef::current(lock)?.make_reentry_callback_weak(move |lock, context| {
     ///         let code = get_code.as_local(lock).call(lock, None, &[])?;
     ///         let code = v8::Promise::resolved(lock, code)?;
-    ///         context.await_js_local(lock, code, |lock, _context, value| {
-    ///             Ok(Rc::new(WorkerCode::from_js(lock, value)?))
+    ///         context.await_js_with_context(lock, code, |lock, _context, value| {
+    ///             WorkerCode::from_js(lock, value)
     ///         })
     ///     })
     /// }
@@ -738,16 +808,18 @@ impl<'s> IoContext<'s> {
         function: F,
     ) -> jsg::Result<ReentryCallback<T>>
     where
-        T: 'static,
-        Fut: Future<Output = Result<T, cxx::KjException>> + 'static,
-        F: for<'t> FnMut(&mut jsg::Lock<'t>, &IoContext<'t>) -> jsg::Result<Fut> + 'static,
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, cxx::KjException>> + Send + 'static,
+        F: for<'t> FnMut(&mut jsg::Lock<'t>, &IoContextRef<'t>) -> jsg::Result<Fut>
+            + Send
+            + 'static,
     {
         let mut function = function;
         let function = ffi::ReentryFn(Box::new(move |lock| {
-            let context = IoContext::current(lock)?;
+            let context = IoContextRef::current(lock)?;
             let future = function(lock, &context)?;
             let future: ffi::ReentryFuture = Box::pin(async move {
-                let output: Box<dyn Any> = Box::new(future.await?);
+                let output: Box<dyn Any + Send> = Box::new(future.await?);
                 Ok(output)
             });
             Ok(future)
@@ -869,7 +941,7 @@ impl<'s> IoContext<'s> {
 
     /// Starts a span of both internal and user tracing, as C++ `IoContext::makeUserTraceSpan()`
     /// does, which ends when the returned [`TraceContext`] is dropped. If the request has async
-    /// tracing, the span is an operation, which the next [`IoContext::await_io_and_run`] in the
+    /// tracing, the span is an operation, which the next [`IoContextRef::await_io_and_run`] in the
     /// same turn reports its wait under, unless [`TraceContext::detach_async`] is called first.
     ///
     /// # Errors
@@ -879,9 +951,27 @@ impl<'s> IoContext<'s> {
     }
 }
 
+impl IoContext {
+    /// Waits until the output locks held now are released, as C++
+    /// `IoContext::waitForOutputLocks()` does: in a Durable Object, until the storage writes made
+    /// so far are confirmed. A lock taken after this call doesn't delay the wait. Outside a
+    /// Durable Object there are no output locks, and the future is ready at once.
+    ///
+    /// The future fails if the output gate is broken, with the exception that broke it. It is
+    /// not `Send`, as KJ promises are not. It borrows the `IoContext` (`use<'_>`) only because
+    /// the cxx async function that binds the call takes a reference: the C++ promise doesn't
+    /// reference the `IoContext`, as `OutputGate::wait()` returns a promise that can outlive the
+    /// gate.
+    pub fn wait_for_output_locks(
+        &self,
+    ) -> impl Future<Output = Result<(), cxx::KjException>> + use<'_> {
+        bridge::io_context_wait_for_output_locks(self)
+    }
+}
+
 /// Where an uncaught exception comes from, as C++ `UncaughtExceptionSource` says.
 ///
-/// [`IoContext::log_uncaught_exception`] gives the inspector and the log the source's text, such
+/// [`IoContextRef::log_uncaught_exception`] gives the inspector and the log the source's text, such
 /// as `Uncaught (in promise)`.
 ///
 /// C++ has more sources, for the exceptions of handlers and tasks, whose uncaught exceptions it
@@ -892,7 +982,7 @@ pub enum UncaughtExceptionSource {
     /// `INTERNAL`, `Uncaught`.
     Internal,
     /// `INTERNAL_ASYNC`, `Uncaught (in promise)`: a JavaScript promise that the runtime waits
-    /// for rejected, as in [`IoContext::await_js`].
+    /// for rejected, as in [`IoContextRef::await_js`].
     InternalAsync,
 }
 
@@ -918,9 +1008,9 @@ fn describe_for_log<'s>(
     Ok(detail)
 }
 
-/// What the callback of [`IoContext::await_io`] returned, carried to the reaction that returns or
-/// throws it. As in C++, the promise the reaction is registered on resolves with no value, so that
-/// only the promise the reaction returns is resolved with the callback's value: resolving both
+/// What the callback of [`IoContextRef::await_io`] returned, carried to the reaction that returns
+/// or throws it. As in C++, the promise the reaction is registered on resolves with no value, so
+/// that only the promise the reaction returns is resolved with the callback's value: resolving both
 /// would read a thenable's `then` twice. The callback can be dropped on its event loop and the
 /// reaction on any thread that holds the isolate lock, so the outcome is behind an `Arc` and a
 /// mutex.
@@ -941,7 +1031,7 @@ impl CallbackOutcome {
 // which runs in the microtask checkpoint after the callback.
 jsg::jsg_traced_unchecked!(CallbackOutcome);
 
-/// The reaction to the promise that [`IoContext::await_io`] resolves once its callback has
+/// The reaction to the promise that [`IoContextRef::await_io`] resolves once its callback has
 /// returned: returns the callback's value, or throws its error. Throwing in a reaction gives the
 /// exception an async stack trace, as C++ `throwOrReturnResult()` does.
 fn return_or_throw<'a>(
@@ -979,7 +1069,7 @@ async fn catch_poll_panic<F: Future>(future: F) -> Result<F::Output, String> {
     output
 }
 
-/// What a wait of [`IoContext::await_js`] has come to, shared by its [`AwaitJs`] and its
+/// What a wait of [`IoContextRef::await_js`] has come to, shared by its [`AwaitJs`] and its
 /// [`AwaitJsSender`].
 enum AwaitJsState<T> {
     /// Not settled. Holds the waker of the last poll, if any.
@@ -1029,7 +1119,7 @@ impl<T> AwaitJsShared<T> {
     }
 }
 
-/// The half of a wait of [`IoContext::await_js`] that settles it, which the request owns through
+/// The half of a wait of [`IoContextRef::await_js`] that settles it, which the request owns through
 /// an [`IoOwned`].
 struct AwaitJsSender<T> {
     shared: Arc<AwaitJsShared<T>>,
@@ -1050,13 +1140,13 @@ struct AwaitJsSender<T> {
     async_trace: Option<KjOwn<bridge::AsyncResource>>,
     /// The watcher of the request's abort, which settles the wait with the exception the request
     /// is aborted with, as the `onAbort()` branch of C++'s `exclusiveJoin()` does. It holds the
-    /// wait weakly, and is dropped with the sender, on the request's thread: in the reaction that
-    /// settles the wait, when GC collects the reactions, or when the request is destroyed. So it
-    /// is not dropped when the wait is cancelled, unlike C++'s branch, but it then settles nothing.
-    /// It is a plain `KjOwn` rather than an [`IoOwned`]: the request may drop the sender while it
-    /// unlinks the sender from its owned objects, and the sender must not then reentrantly unlink
-    /// another owned object from that list.
-    abort_watcher: ThreadBoundAbortWatcher,
+    /// wait weakly, and is dropped with the sender, on the request's event loop: in the reaction
+    /// that settles the wait, when GC collects the reactions, or when the request is destroyed. So
+    /// it is not dropped when the wait is cancelled, unlike C++'s branch, but it then settles
+    /// nothing. It is a plain `KjOwn` rather than an [`IoOwned`]: the request may drop the sender
+    /// while it unlinks the sender from its owned objects, and the sender must not then
+    /// reentrantly unlink another owned object from that list.
+    abort_watcher: LoopBoundAbortWatcher,
 }
 
 // The sender's own fields are C++ objects and an `Arc` of the wait's state, which holds GC
@@ -1064,23 +1154,23 @@ struct AwaitJsSender<T> {
 jsg::jsg_traced_unchecked!(<T> AwaitJsSender<T>);
 
 /// The abort watcher of an [`AwaitJsSender`].
-struct ThreadBoundAbortWatcher(KjOwn<bridge::AbortWatcher>);
+struct LoopBoundAbortWatcher(KjOwn<bridge::AbortWatcher>);
 
 #[expect(
     unsafe_code,
-    reason = "a sender's abort watcher is touched only on its IoContext's thread; see the SAFETY \
-              comment"
+    reason = "a sender's abort watcher is touched only on its IoContext's event loop; see the \
+              SAFETY comment"
 )]
-// SAFETY: an `AbortWatcher` must be used and destroyed on its `IoContext`'s thread, while the
+// SAFETY: an `AbortWatcher` must be used and destroyed on its `IoContext`'s event loop, while the
 // `IoContext`'s abort exception is alive. Only an `AwaitJsSender` holds one, and the sender is
-// `Send` only because `IoContext::add_object` requires it. `await_js()` creates the watcher on
-// the `IoContext`'s thread, with it current. The sender reaches it only from a reaction that has
-// taken the sender through `IoOwned::take()`, which requires the `IoContext` to be current, or
+// `Send` only because `IoContextRef::add_object` requires it. `await_js()` creates the watcher on
+// the `IoContext`'s event loop, with it current. The sender reaches it only from a reaction that
+// has taken the sender through `IoOwned::take()`, which requires the `IoContext` to be current, or
 // when it is dropped: by that reaction, or by the `IoContext`, through the `SlotRef` it holds, on
-// its thread and before its abort exception. The handle's own reference to the slot may be
+// its event loop and before its abort exception. The handle's own reference to the slot may be
 // dropped on another thread, but if it is the last one, that `SlotRef` has emptied the slot, and
 // dropping `None` touches no watcher.
-unsafe impl Send for ThreadBoundAbortWatcher {}
+unsafe impl Send for LoopBoundAbortWatcher {}
 
 impl<T> AwaitJsSender<T> {
     /// Settles the wait with `state`, then reports `outcome` for async tracing, in that order, as
@@ -1156,10 +1246,10 @@ impl<T> Drop for AwaitJsSender<T> {
     }
 }
 
-/// A future for the outcome of a JavaScript promise, from [`IoContext::await_js`].
+/// A future for the outcome of a JavaScript promise, from [`IoContextRef::await_js`].
 ///
 /// It is `Send`, and is polled without the isolate lock, like the futures that
-/// [`IoContext::await_io_and_run`] waits for. Dropping it before the promise settles cancels the
+/// [`IoContextRef::await_io_and_run`] waits for. Dropping it before the promise settles cancels the
 /// wait: the conversion then does not run.
 pub struct AwaitJs<T> {
     shared: Arc<AwaitJsShared<T>>,
@@ -1209,104 +1299,45 @@ impl<T> Drop for AwaitJs<T> {
 }
 
 /// A future for the outcome of a JavaScript promise, converted in its `IoContext`, from
-/// [`IoContext::await_js_local`].
+/// [`IoContextRef::await_js_with_context`].
 ///
-/// It is an [`AwaitJs`] whose output belongs to the `IoContext`'s thread, so it is neither `Send`
-/// nor `Sync`. It is polled without the isolate lock, and dropping it cancels the wait, as for an
-/// `AwaitJs`.
-pub struct AwaitJsLocal<T> {
-    wait: AwaitJs<ThreadBound<T>>,
-    // Keeps the future, and so the output it takes, on the thread that created it.
-    _thread: PhantomData<*const ()>,
+/// It is an [`AwaitJs`] whose output may hold GC references. It is polled without the isolate
+/// lock, and dropping it cancels the wait, as for an `AwaitJs`.
+pub struct AwaitJsWithContext<T> {
+    wait: AwaitJs<Untraced<T>>,
 }
 
-impl<T> Future for AwaitJsLocal<T> {
+impl<T> Future for AwaitJsWithContext<T> {
     type Output = Result<T, cxx::KjException>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.get_mut().wait)
             .poll(cx)
-            .map(|result| result.map(ThreadBound::into_inner))
+            .map(|result| result.map(|output| output.0))
     }
 }
 
-/// The output of an [`AwaitJsLocal`], while the wait's shared state holds it.
-///
-/// It records the thread that created it, and debug builds assert that it is taken out or
-/// dropped there. The SAFETY comment below does not rely on that check; it catches a change to
-/// `AwaitJs` that breaks what the comment relies on.
-struct ThreadBound<T> {
-    // `None` only once `into_inner()` has taken the value.
-    value: Option<T>,
-    thread: std::thread::ThreadId,
-}
-
-impl<T> ThreadBound<T> {
-    fn new(value: T) -> Self {
-        Self {
-            value: Some(value),
-            thread: std::thread::current().id(),
-        }
-    }
-
-    fn into_inner(mut self) -> T {
-        self.debug_assert_thread();
-        let Some(value) = self.value.take() else {
-            unreachable!("only into_inner() takes the value, and it consumes the ThreadBound")
-        };
-        value
-    }
-
-    fn debug_assert_thread(&self) {
-        debug_assert_eq!(
-            self.thread,
-            std::thread::current().id(),
-            "the output of an AwaitJsLocal is touched only on its IoContext's thread"
-        );
-    }
-}
-
-impl<T> Drop for ThreadBound<T> {
-    fn drop(&mut self) {
-        if self.value.is_some() {
-            self.debug_assert_thread();
-        }
-    }
-}
-
-#[expect(
-    unsafe_code,
-    reason = "the output of an AwaitJsLocal is touched only on its IoContext's thread; see the \
-              SAFETY comment"
-)]
-// SAFETY: the value belongs to its IoContext's thread, and is touched only there. The conversion
-// of `await_js_local()` creates it, in a reaction that has taken its sender through
-// `IoOwned::take()`, which requires the IoContext to be current, so on its thread. It goes into
-// the wait's state, which only the sender, the abort watcher's callback and the `AwaitJsLocal`
-// reach. The `AwaitJsLocal` takes it out or drops it, on the thread that created it, which is
-// the IoContext's, since `await_js_local()` requires the IoContext to be current and the
-// future is neither `Send` nor `Sync`. The other references to the state, through which the last
-// one may drop the value, are those of the sender, which is dropped on the IoContext's thread (see
-// `ThreadBoundAbortWatcher`), and of the abort watcher's callback, which upgrades its weak one
-// only while it runs, on that thread. A value that the wait discards, because it was aborted
-// first, is dropped where it was created, in the reaction. No reaction data holds one, so GC never
-// drops one.
-unsafe impl<T> Send for ThreadBound<T> {}
+/// The output of an [`AwaitJsWithContext`], while the wait's shared state holds it.
+struct Untraced<T>(T);
 
 // These impls exist only so that the wait's state can sit in the data of a reaction, whose sender
-// `IoOwned` holds the state outside any traced value. `ThreadBound` is private, and only the state
-// of an `AwaitJsLocal` wait holds one: never a resource, a reaction's data or anything else
+// `IoOwned` holds the state outside any traced value. `Untraced` is private, and only the state of
+// an `AwaitJsWithContext` wait holds one: never a resource, a reaction's data or anything else
 // that GC traces. So a `T` that holds a `jsg::Rc` or a `TracedGlobal` is never visited, and its
 // references stay strong, as in any untraced Rust value, until the caller of the future drops
 // them. Written out rather than with `jsg_traced_unchecked!`, which would bound `T` by
 // `HoldsNoGcReferences`.
-impl<T> jsg::Traced for ThreadBound<T> {
+impl<T: Send> jsg::Traced for Untraced<T> {
     fn trace(&self, _visitor: &mut v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
-impl<T> jsg::HoldsNoGcReferences for ThreadBound<T> {}
+impl<T: Send> jsg::HoldsNoGcReferences for Untraced<T> {}
 
-/// The data of the reactions [`IoContext::await_js`] registers.
+/// The data of the reactions [`IoContextRef::await_js`] registers.
 struct AwaitJsReaction<T, M> {
     sender: IoOwned<AwaitJsSender<T>>,
     map: M,
@@ -1317,6 +1348,10 @@ struct AwaitJsReaction<T, M> {
 // bound `M` by `HoldsNoGcReferences`, which a closure or a function item can't implement.
 impl<T: jsg::HoldsNoGcReferences, M: Copy + Send> jsg::Traced for AwaitJsReaction<T, M> {
     fn trace(&self, _visitor: &mut v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<T: jsg::HoldsNoGcReferences, M: Copy + Send> jsg::HoldsNoGcReferences
@@ -1324,7 +1359,7 @@ impl<T: jsg::HoldsNoGcReferences, M: Copy + Send> jsg::HoldsNoGcReferences
 {
 }
 
-/// The reaction to the fulfillment of the promise that [`IoContext::await_js`] waits for.
+/// The reaction to the fulfillment of the promise that [`IoContextRef::await_js`] waits for.
 fn await_js_on_fulfilled<'a, T, M>(
     lock: &mut jsg::Lock<'a>,
     reaction: &AwaitJsReaction<T, M>,
@@ -1361,7 +1396,7 @@ where
     Ok(lock.undefined())
 }
 
-/// The reaction to the rejection of the promise that [`IoContext::await_js`] waits for.
+/// The reaction to the rejection of the promise that [`IoContextRef::await_js`] waits for.
 fn await_js_on_rejected<'a, T, M>(
     lock: &mut jsg::Lock<'a>,
     reaction: &AwaitJsReaction<T, M>,
@@ -1378,7 +1413,7 @@ fn await_js_on_rejected<'a, T, M>(
     Ok(lock.undefined())
 }
 
-/// The exception a wait of [`IoContext::await_js`] fails with for `exception`, which the promise
+/// The exception a wait of [`IoContextRef::await_js`] fails with for `exception`, which the promise
 /// rejected with or `map` threw, as C++ `AwaitJsFulfiller::rejectWithJsException()` creates it:
 /// logs `exception` as uncaught, then tunnels it. Fails with what JavaScript that either runs
 /// throws, leaving it pending, before anything is tunneled.
@@ -1386,7 +1421,7 @@ fn reject_with_js_exception<'a>(
     lock: &mut jsg::Lock<'a>,
     exception: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<cxx::KjException> {
-    IoContext::current(lock)?.log_uncaught_exception(
+    IoContextRef::current(lock)?.log_uncaught_exception(
         lock,
         UncaughtExceptionSource::InternalAsync,
         exception,
@@ -1394,7 +1429,7 @@ fn reject_with_js_exception<'a>(
     Ok(lock.exception_to_kj(exception)?.into())
 }
 
-/// A value an `IoContext` owns, from [`IoContext::add_object`].
+/// A value an `IoContext` owns, from [`IoContextRef::add_object`].
 ///
 /// Like C++ `IoOwn<T>`, which `IoContext::addObject()` returns, it ties the value to its
 /// `IoContext`. Compared with `IoOwn`:
@@ -1409,8 +1444,8 @@ fn reject_with_js_exception<'a>(
 /// - **Threads:** the value is shared with the `IoContext`, which drops it, unless it was taken,
 ///   on its own thread and without the isolate lock. The handle, held by a resource, may be
 ///   dropped wherever the resource is, such as by GC on another thread that has locked the
-///   isolate. So a mutex guards the value, which must be `Send`. A span, which is not, has
-///   [`IoOwnedSpan`].
+///   isolate. So a mutex guards the value, which must be `Send`. A span, which a resource must not
+///   hold directly, has [`IoOwnedSpan`].
 pub struct IoOwned<T> {
     slot: Arc<Mutex<Option<T>>>,
     // The id of the IoContext that owns the value.
@@ -1456,14 +1491,14 @@ impl<T> IoOwned<T> {
     }
 }
 
-// Holds no JavaScript handles; see `IoContext::add_object`.
+// Holds no JavaScript handles; see `IoContextRef::add_object`.
 jsg::jsg_traced_unchecked!(<T> IoOwned<T>);
 
 /// The reference to an [`IoOwned`]'s value that its `IoContext` holds.
 struct SlotRef<T>(Arc<Mutex<Option<T>>>);
 
-/// The data of the reactions [`IoContext::then`], [`IoContext::catch`] and
-/// [`IoContext::then_or_catch`] register, with the `IoContext` they run in.
+/// The data of the reactions [`IoContextRef::then`], [`IoContextRef::catch`] and
+/// [`IoContextRef::then_or_catch`] register, with the `IoContext` they run in.
 struct InContext<D> {
     data: D,
     // The id of the IoContext the reactions run in.
@@ -1472,9 +1507,9 @@ struct InContext<D> {
 
 impl<D> InContext<D> {
     /// Returns the `IoContext` the reactions run in, which must be the current one.
-    fn require_current<'a>(&self, _lock: &mut jsg::Lock<'a>) -> jsg::Result<IoContext<'a>> {
+    fn require_current<'a>(&self, _lock: &mut jsg::Lock<'a>) -> jsg::Result<IoContextRef<'a>> {
         bridge::io_context_require_current(self.owner)?;
-        Ok(IoContext {
+        Ok(IoContextRef {
             id: self.owner,
             _lock: PhantomData,
         })
@@ -1487,12 +1522,13 @@ impl<D: jsg::Traced> jsg::Traced for InContext<D> {
     }
 }
 
-/// A span an `IoContext` owns, from [`IoContext::add_span`].
+/// A span an `IoContext` owns, from [`IoContextRef::add_span`].
 ///
-/// It is an [`IoOwned`] for a value that is not `Send`. Unlike the span, the handle is `Send` and
-/// `Sync`, since it reaches the span only on the `IoContext`'s thread.
+/// Unlike the span, the handle is `Sync`, and can be dropped anywhere, since it reaches the span
+/// only while the `IoContext` is current, and otherwise leaves the span for the `IoContext` to
+/// drop.
 #[jsg_macros::jsg_traced]
-pub struct IoOwnedSpan(IoOwned<ThreadBoundSpan>);
+pub struct IoOwnedSpan(IoOwned<OwnedSpan>);
 
 impl IoOwnedSpan {
     /// Takes the span, or returns `None` if it was already taken, as [`IoOwned::take`] does.
@@ -1517,25 +1553,10 @@ impl IoOwnedSpan {
 }
 
 /// The span of an [`IoOwnedSpan`].
-struct ThreadBoundSpan(SpanBuilder);
-
-#[expect(
-    unsafe_code,
-    reason = "a span that its IoContext owns is touched only on its thread; see the SAFETY comment"
-)]
-// SAFETY: a span belongs to its request's thread, which is the only one that touches it here.
-// `add_span()` takes it on that thread, from code that holds it there, with the IoContext
-// current. `IoOwnedSpan` reaches it only through `IoOwned::take()` and `IoOwned::with()`, while
-// that IoContext is current, so on its thread, and `take()` hands out the `SpanBuilder`, which is
-// not `Send`. Otherwise the IoContext drops it, through the `SlotRef` it holds, on its thread:
-// when it is destroyed, or when it next runs after the handle's `IoOwn` is destroyed elsewhere,
-// which only queues the deletion (`DeleteQueue::scheduleDeletion()` in io-own.c++). The handle's
-// own reference to the slot may be dropped on another thread, but if it is the last one, that
-// `SlotRef` has emptied the slot, and dropping `None` touches no span.
-unsafe impl Send for ThreadBoundSpan {}
+struct OwnedSpan(SpanBuilder);
 
 // A span holds no JavaScript handles.
-jsg::jsg_traced_unchecked!(ThreadBoundSpan);
+jsg::jsg_traced_unchecked!(OwnedSpan);
 
 impl<T> Drop for SlotRef<T> {
     fn drop(&mut self) {
@@ -1545,20 +1566,21 @@ impl<T> Drop for SlotRef<T> {
 }
 
 /// A callback that re-enters the `IoContext` that created it, from
-/// [`IoContext::make_reentry_callback_weak`].
+/// [`IoContextRef::make_reentry_callback_weak`].
 ///
 /// It can be called any number of times, and each call returns a future for the output of the
 /// function the callback runs.
 ///
 /// It is the C++ callback that `IoContext::makeReentryCallbackWeak()` returns, which belongs to
-/// its `IoContext`'s thread, so it is neither `Send` nor `Sync`, nor are the futures it returns.
-/// Code that hands it to C++, as a `kj::Function` that returns a `kj::Promise`, wraps it in an
-/// `extern "Rust"` type of its own bridge, with an `async` function that calls it and converts
-/// its output. C++ must then call and destroy that type on the `IoContext`'s thread, as it would
-/// the C++ callback.
+/// its `IoContext`'s event loop. As a plain `KjOwn` of a C++ type, it is neither `Send` nor
+/// `Sync`, nor are the futures it returns, which keeps them out of `Send` futures. Code that hands
+/// it to C++, as a `kj::Function` that returns a `kj::Promise`, wraps it in an `extern "Rust"`
+/// type of its own bridge, with an `async` function that calls it and converts its output. C++
+/// must then call and destroy that type on the `IoContext`'s event loop, as it would the C++
+/// callback.
 pub struct ReentryCallback<T> {
     // Neither `Send` nor `Sync`, as a C++ type the bridge declares is not, which keeps the
-    // callback on its thread (the `reentry-callback-is-not-send` compile test).
+    // callback out of `Send` futures (the `reentry-callback-is-not-send` compile test).
     callback: KjOwn<bridge::ReentryCallback>,
     // The callback holds no `T`.
     _output: PhantomData<fn() -> T>,
@@ -1583,7 +1605,7 @@ impl<T: 'static> ReentryCallback<T> {
     ///   then, before the function runs.
     /// - If the `IoContext` is destroyed or aborted while the call waits, with the exception it
     ///   is cancelled or aborted with.
-    /// - If the function fails, as [`IoContext::make_reentry_callback_weak`] says.
+    /// - If the function fails, as [`IoContextRef::make_reentry_callback_weak`] says.
     #[must_use = "the call is cancelled if its future is dropped"]
     pub fn call(&self) -> ReentryCallFuture<T> {
         let output = Rc::new(Cell::new(None));
@@ -1608,7 +1630,7 @@ impl<T: 'static> ReentryCallback<T> {
 type ReentryWait = Pin<Box<dyn Future<Output = Result<(), cxx::KjException>>>>;
 
 /// The output of a [`ReentryCallFuture`], once the future of the function has completed.
-type ReentryOutput = Rc<Cell<Option<Box<dyn Any>>>>;
+type ReentryOutput = Rc<Cell<Option<Box<dyn Any + Send>>>>;
 
 /// The future of one call of a [`ReentryCallback`], from [`ReentryCallback::call`].
 pub struct ReentryCallFuture<T> {
@@ -1641,7 +1663,7 @@ impl<T: 'static> Future for ReentryCallFuture<T> {
 /// Runs the function of a [`ReentryCallback`], for `reentry_fn_run()`, and returns the future the
 /// call waits for. Fails only while execution is terminating, with an error for which
 /// [`jsg::Error::is_pending`] is true. Otherwise, a failure of `function` becomes the exception
-/// the future fails with; see [`IoContext::make_reentry_callback_weak`].
+/// the future fails with; see [`IoContextRef::make_reentry_callback_weak`].
 fn start_reentry(
     lock: &mut jsg::Lock<'_>,
     function: &mut ffi::ReentryFnBox,
@@ -1661,7 +1683,7 @@ fn start_reentry(
         // As C++ `IoContext::run()` does for an exception that JavaScript threw in the function
         // it runs, before it tunnels it.
         Err(exception) => lock.try_catch(|lock| {
-            IoContext::current(lock)?.log_uncaught_exception(
+            IoContextRef::current(lock)?.log_uncaught_exception(
                 lock,
                 UncaughtExceptionSource::Internal,
                 exception,

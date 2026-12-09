@@ -6,12 +6,13 @@
 
 // The private state behind worker-factory.h, shared by the factory's source files.
 
+#include "single-tenant-policy.h"
 #include "worker-factory.h"
 
 #include <workerd/api/memory-cache.h>
 #include <workerd/io/io-thread-context.h>
+#include <workerd/io/otlp-span-submitter.h>
 #include <workerd/server/alarm-scheduler.h>
-#include <workerd/server/container-client.h>
 #include <workerd/server/facet-tree-index.h>
 #include <workerd/server/server/bridge.rs.h>
 #include <workerd/server/workerd.capnp.h>
@@ -92,8 +93,6 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   kj::Timer& timer;
   const kj::MonotonicClock& monotonicClock;
   kj::Network& network;
-  // Expires with this factory, which owns every container cleanup that uses `network`.
-  WeakOwner<kj::Network&> weakNetwork;
   kj::EntropySource& entropySource;
   kj::Filesystem& fs;
   kj::Own<Options> options;
@@ -114,20 +113,6 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   kj::Maybe<::rust::Box<ServerHandle>> server;
   kj::Maybe<kj::Own<InspectorServiceIsolateRegistrar>> inspectorRegistrar;
 
-  // The Docker client of an actor's container. Actors and `setInactivityTimeout()` timers own the
-  // client; while one lives, the actor's next incarnation takes the same one.
-  struct Container {
-    kj::Maybe<ContainerClient&> client;
-    // Cancels `cleanup` when the next client takes the container over.
-    kj::Canceler canceler;
-    // Docker removing the container, once the last client to hold it has shut down.
-    kj::ForkedPromise<void> cleanup = kj::Promise<void>(kj::READY_NOW).fork();
-  };
-  // By container id. A callback of each client points at its entry.
-  kj::HashMap<kj::String, kj::Own<Container>> containers;
-  // Set by factory_shutdown_containers: no actor may acquire a container client any more.
-  bool containerShutdownStarted = false;
-
   // Background work no request owns: container cleanup, trace delivery, and the Rust server's
   // tasks (factory_spawn). Declared last, so that it is destroyed first: a task may hold anything
   // else here.
@@ -141,33 +126,6 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   void taskFailed(kj::Exception&& exception) override;
 };
 
-// The clock JavaScript sees: the calendar clock for `now()`, timers measured from a fresh
-// monotonic reading so that time spent in JavaScript since the last poll does not shorten them.
-class WorkerTimerChannel final: public TimerChannel {
- public:
-  WorkerTimerChannel(kj::Timer& timer, const kj::MonotonicClock& monotonicClock)
-      : timer(timer),
-        monotonicClock(monotonicClock) {}
-
-  void syncTime() override {}
-  kj::Date now(kj::Maybe<kj::Date>) override {
-    return kj::systemPreciseCalendarClock().now();
-  }
-  kj::Promise<void> atTime(kj::Date when) override {
-    return timer.atTime(monotonicClock.now() + (when - now(kj::none)));
-  }
-  kj::Promise<void> afterLimitTimeout(kj::Duration t) override {
-    return timer.afterDelay(t);
-  }
-  kj::TimePoint nowForLimitTimeout() override {
-    return monotonicClock.now();
-  }
-
- private:
-  kj::Timer& timer;
-  const kj::MonotonicClock& monotonicClock;
-};
-
 // Everything requests on a compiled worker share. Refcounted so that the I/O channel factory of a
 // request in flight keeps it alive after the server drops the worker.
 class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::ErrorHandler {
@@ -178,21 +136,15 @@ class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::Er
   kj::String name;
   WorkerTimerChannel timerChannel;
   kj::Maybe<kj::Rc<OtlpSpanExporter>> otlpExporter;
+  bool otlpExportsLogs = false;
+  double otlpSampleRatio = 1;
+  kj::String otlpInstanceId;
   kj::TaskSet waitUntilTasks;
 
   // The compiled compatibility flags of a config worker; a dynamic worker's live in its source.
   kj::Own<capnp::MallocMessageBuilder> flagsArena;
   // A dynamic worker's source: its `env`, its tails and the content its script points into.
   kj::Maybe<DynamicWorkerSource> dynamicSource;
-  // A dynamic worker's I/O channel tables, numbered as the runtime numbers channels: the
-  // subrequest table starts with `IoContext::SPECIAL_SUBREQUEST_CHANNEL_COUNT` slots for the
-  // global outbound (or a null outbound when the source gave none), then the capabilities the
-  // `env` held in cap-table order; actor classes and RPC channels start from zero. The Rust
-  // channel factory serves the numbers past these tables (the worker's own `ctx.exports`). Empty
-  // for a config worker, whose whole table is the Rust side's.
-  kj::Vector<kj::Rc<IoChannelFactory::SubrequestChannel>> subrequestChannels;
-  kj::Vector<kj::Rc<IoChannelFactory::ActorClassChannel>> actorClassChannels;
-  kj::Vector<kj::Rc<IoChannelFactory::RpcChannel>> rpcChannels;
   kj::Maybe<kj::String> accessBlobHeader;
   bool isDynamic = false;
 

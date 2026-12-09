@@ -35,19 +35,10 @@ struct State {
   CompileCacheIsolate isolate;
 
   explicit State(::rust::Slice<const ::rust::String> v8Flags)
-      : flagStorage(copyFlags(v8Flags)),
+      : flagStorage(v8Flags.as<KjCopy>()),
         flags(KJ_MAP(f, flagStorage) -> kj::StringPtr { return f; }),
         system(flags),
         isolate(system, kj::heap<jsg::IsolateObserver>(), params) {}
-
- private:
-  static kj::Array<kj::String> copyFlags(::rust::Slice<const ::rust::String> v8Flags) {
-    auto builder = kj::heapArrayBuilder<kj::String>(v8Flags.size());
-    for (const auto& f: v8Flags) {
-      builder.add(kj::str(f));
-    }
-    return builder.finish();
-  }
 };
 
 // V8 can only be initialized once per process; created on first use with that call's flags.
@@ -71,7 +62,6 @@ v8::ScriptCompiler::CachedData* compileAsFunction(jsg::Lock& js,
   auto source = v8::ScriptCompiler::Source(contentStr, origin, nullptr);
   static constexpr kj::StringPtr PSEUDO_GLOBAL_NAMES[] = {
     "require"_kj,
-    "compatFlags"_kj,
     "autogates"_kj,
     "module"_kj,
     "exports"_kj,
@@ -116,11 +106,11 @@ v8::ScriptCompiler::CachedData* compileAsModule(jsg::Lock& js,
     return JSG_WITHIN_CONTEXT_SCOPE(isolateLock,
         isolateLock.newContext<CompilerCacheContext>().getHandle(isolateLock), [&](jsg::Lock& js) {
       return js.tryCatch([&]() {
-        auto resourceName = jsg::newExternalOneByteString(js, jsg::copyToArc(kj::from<Rust>(path)));
+        auto resourceName = jsg::newExternalOneByteString(js, jsg::copyToArc(path.as<Kj>()));
         // ESM source is decoded as UTF-8 to match the runtime's transcoded strings. V8's source
         // hash includes the UTF-16 code-unit length. Bootstrap functions use raw one-byte strings.
-        auto contentStr = asFunction ? js.strExtern(jsg::copyToArc(kj::from<Rust>(source)))
-                                     : js.str(kj::from<Rust>(source));
+        auto contentStr =
+            asFunction ? js.strExtern(jsg::copyToArc(source.as<Kj>())) : js.str(source.as<Kj>());
 
         auto codeCache = asFunction
             ? compileAsFunction(js, resourceName, contentStr, compileOptions)

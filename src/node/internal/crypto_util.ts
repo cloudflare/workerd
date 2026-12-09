@@ -37,7 +37,7 @@ import { validateString } from 'node-internal:validators';
 import { default as cryptoImpl } from 'node-internal:crypto';
 type ArrayLike = cryptoImpl.ArrayLike;
 
-export const kHandle = Symbol('kHandle');
+export { kHandle } from 'node-internal:crypto_handle';
 export const kFinalized = Symbol('kFinalized');
 export const kState = Symbol('kState');
 

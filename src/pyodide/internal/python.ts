@@ -169,7 +169,7 @@ function makeSetTimeout(Module: Module): typeof setTimeout {
     function wrappedHandler(): void {
       // In case an Exceeded CPU occurred just as Python was exiting, there may be one waiting that
       // will interrupt the wrong task. Clear signals before entering the task.
-      // This is covered by cpu-limit-exceeded.ew-test "async_trip" test.
+      // An embedder's CPU limit tests cover this.
       clearSignals(Module);
       handler();
     }
@@ -218,6 +218,64 @@ function setupRuntimeSignalHandling(Module: Module): void {
     getSignalClockAddr(Module),
     Module._Py_EMSCRIPTEN_SIGNAL_HANDLING
   );
+}
+
+// Aborts the isolate once Pyodide has failed fatally, so that no further request runs on the broken
+// Pyodide instance. It does two things:
+//
+// 1. Sets `Module.API.on_fatal` to a callback that reports the fatal error and aborts the isolate.
+// 2. Wraps `Module.API.fatal_error` to ensure on_fatal is always called.
+//    Note that (2) is a bugfix for a bug in Pyodide, which is now fixed in newer versions.
+function setupFatalErrorHandling(Module: Module): void {
+  let aborted = false;
+  const abort = (error: unknown): void => {
+    if (aborted) {
+      return;
+    }
+    aborted = true;
+    let errorString: string;
+    try {
+      errorString = String(error);
+    } catch (_e) {
+      errorString = 'Failed to convert fatal error to string';
+    }
+    try {
+      FatalReporter.reportFatal(errorString);
+    } finally {
+      cloudflareWorkers.abortIsolate(
+        `Python worker fatal error: ${errorString}`
+      );
+    }
+  };
+  // on_fatal aborts the isolate in the usual case, and the wrapper below when Pyodide skips it.
+  Module.API.on_fatal = abort;
+
+  const pyodideFatalError = Module.API.fatal_error;
+  Module.API.fatal_error = (error: unknown): void => {
+    try {
+      pyodideFatalError(error);
+    } catch (thrown) {
+      if (isFatal(thrown)) {
+        abort(thrown);
+      }
+      throw thrown;
+    }
+  };
+}
+
+// Whether an error thrown by Pyodide's fatal_error() means Pyodide has failed. fatal_error() marks
+// the errors it throws for fatal errors with pyodide_fatal_error. The only error it throws unmarked
+// is a NoGilError, which isn't fatal.
+function isFatal(thrown: unknown): boolean {
+  try {
+    return Boolean(
+      (thrown as { pyodide_fatal_error?: boolean } | null)?.pyodide_fatal_error
+    );
+  } catch (_e) {
+    // Reading the property threw, so Pyodide didn't create this error. Safer to assume that it is
+    // fatal.
+    return true;
+  }
 }
 
 const SIGXCPU = 24;
@@ -319,21 +377,12 @@ export async function loadPyodide(
         });
       }
       setupRuntimeSignalHandling(Module);
-      Module.API.on_fatal = (error: unknown): void => {
-        try {
-          FatalReporter.reportFatal(String(error));
-        } catch (_e) {
-          FatalReporter.reportFatal('Internal error reporting fatal error');
-        }
-        cloudflareWorkers.abortIsolate(
-          `Python worker fatal error: ${String(error)}`
-        );
-      };
+      setupFatalErrorHandling(Module);
       return pyodide;
     });
   } catch (e) {
-    // In edgeworker test suite, without this we get the file name and line number of the exception
-    // but no traceback. This gives us a full traceback.
+    // In some embedders' test suites, without this we get the file name and line number of the
+    // exception but no traceback. This gives us a full traceback.
     reportError(e as Error);
   }
 }

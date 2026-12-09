@@ -76,6 +76,12 @@ switch (MODE) {
       { passive: true }
     );
     break;
+  case 'capture':
+    // A capture listener fires before the non-capture one registered ahead of it, and only a
+    // removeEventListener() with capture true removes it.
+    addEventListener('ping', () => calls.push('bubble'));
+    addEventListener('ping', first, { capture: true });
+    break;
   case 'replaced': {
     // Code that wraps the global addEventListener, then replaces it with something that is not
     // a function. The restored Worker must not call either.
@@ -122,6 +128,13 @@ async function exercise() {
       removeEventListener('ping', first);
       dispatchEvent(new Event('ping'));
       dispatchEvent(new Event('fired'));
+      break;
+    case 'capture':
+      dispatchEvent(new Event('ping'));
+      removeEventListener('ping', first);
+      dispatchEvent(new Event('ping'));
+      removeEventListener('ping', first, true);
+      dispatchEvent(new Event('ping'));
       break;
     case 'passive':
       calls.push(
@@ -176,6 +189,7 @@ async function test(ctrl, env) {
       'second',
     ],
     passive: ['passive', 'true'],
+    capture: ['first', 'bubble', 'first', 'bubble', 'bubble'],
     replaced: ['wrapper', 'wrapped'],
     handleEvent: ['registered'],
   };

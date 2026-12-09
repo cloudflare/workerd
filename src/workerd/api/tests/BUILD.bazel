@@ -1,10 +1,11 @@
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_config", "ts_project")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//:build/lint_test.bzl", "lint_test")
 load("//:build/wasm_tools_parse.bzl", "wasm_tools_parse")
 load("//:build/wd_bench.bzl", "wd_bench")
+load("//:build/wd_sh_test.bzl", "wd_sh_test")
 load("//:build/wd_test.bzl", "wd_cli_test", "wd_test")
+load("//src/pyodide/tests:py_wd_test.bzl", "PYODIDE_BUNDLE_ARGS", "PYODIDE_BUNDLE_DATA")
 
 wasm_tools_parse(
     name = "compact-imports.wasm",
@@ -45,6 +46,8 @@ wd_test(
 
 wd_test(
     src = "streams-byob-progress-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = [
         "streams-byob-progress-test.js",
@@ -54,6 +57,8 @@ wd_test(
 
 wd_test(
     src = "streams-terminal-state-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = [
         "streams-terminal-state-test.js",
@@ -72,6 +77,8 @@ wd_test(
 
 wd_test(
     src = "streams-consumer-reentry-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = [
         "streams-consumer-reentry-test.js",
@@ -188,6 +195,8 @@ wd_test(
 
 wd_test(
     src = "streams-byte-handlePush-uaf-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["streams-byte-handlePush-uaf-test.js"],
 )
@@ -232,6 +241,11 @@ wd_test(
     src = "settimeout-test.wd-test",
     args = ["--experimental"],
     data = ["settimeout-test.js"],
+)
+
+wd_test(
+    src = "timeout-bookkeeping-test.wd-test",
+    data = ["timeout-bookkeeping-test.js"],
 )
 
 wd_test(
@@ -298,6 +312,12 @@ wd_test(
     data = ["connect-handler-starttls-lifetime-test.js"],
 )
 
+wd_test(
+    src = "connect-handler-starttls-close-test.wd-test",
+    args = ["--experimental"],
+    data = ["connect-handler-starttls-close-test.js"],
+)
+
 # Regression test for AUTOVULN-CLOUDFLARE-WORKERD-334: connect() handler must neuter the
 # NeuterableIoStream when the handler promise resolves, preventing use-after-free.
 wd_test(
@@ -312,7 +332,7 @@ wd_test(
     data = ["connect-half-open-test.js"],
 )
 
-# Regression test for AUTOVULN-EW-EDGEWORKER-17: Socket::close() bare-this UAF.
+# Regression test for a Socket::close() bare-this UAF.
 wd_test(
     src = "socket-close-gc-test.wd-test",
     args = ["--experimental"],
@@ -329,6 +349,16 @@ wd_test(
     src = "socket-proxy-to-test.wd-test",
     args = ["--experimental"],
     data = ["socket-proxy-to-test.js"],
+)
+
+wd_test(
+    src = "test-controller-test.wd-test",
+    data = ["test-controller-test.js"],
+)
+
+wd_test(
+    src = "test-controller-immutable-prototypes-test.wd-test",
+    data = ["test-controller-test.js"],
 )
 
 wd_test(
@@ -354,6 +384,19 @@ wd_test(
 wd_test(
     src = "temporal-test.wd-test",
     data = ["temporal-test.js"],
+)
+
+wd_test(
+    src = "scheduled-test.wd-test",
+    # service_binding_extra_handlers, for the scheduled() of a service binding, is experimental.
+    args = ["--experimental"],
+    data = [
+        "scheduled-test.js",
+        "scheduled-test-handler.js",
+        "scheduled-test-listener.js",
+        "scheduled-test-no-listener.js",
+        "scheduled-test-tail.js",
+    ],
 )
 
 wd_test(
@@ -464,6 +507,12 @@ wd_test(
     data = ["console-format-throw-test.js"],
 )
 
+# console.count/countReset/time/timeLog/timeEnd label conversion.
+wd_test(
+    src = "console-label-conversion-test.wd-test",
+    data = ["console-label-conversion-test.js"],
+)
+
 # Tests for WO-1390: structured errorInfo on TraceLog entries from console.*(Error, ...).
 # Covers both batched tail (`tail(events)`) and streaming tail (`tailStream`) surfaces.
 wd_test(
@@ -476,12 +525,37 @@ wd_test(
     data = ["actor-exception-attribution-tail-test.js"],
 )
 
+# A Durable Object request that connect()s to a service binding finishes once the socket closes.
+# The same module runs against the C++ streams implementation and, in the -ts config, the
+# TypeScript one.
+wd_test(
+    size = "large",
+    src = "connect-actor-drain-test.wd-test",
+    data = ["connect-actor-drain-test.js"],
+)
+
+wd_test(
+    size = "large",
+    src = "connect-actor-drain-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["connect-actor-drain-test.js"],
+)
+
 wd_test(
     src = "otlp-tracing-test.wd-test",
     args = ["--experimental"],
     data = [
         "otlp-tracing-test.js",
         "otlp-tracing-test-collector.js",
+    ],
+)
+
+wd_test(
+    src = "otlp-sampling-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "otlp-sampling-test.js",
+        "otlp-sampling-test-collector.js",
     ],
 )
 
@@ -500,6 +574,15 @@ wd_test(
     src = "analytics-engine-test.wd-test",
     args = ["--experimental"],
     data = ["analytics-engine-test.js"],
+)
+
+wd_test(
+    src = "analytics-engine-rust-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "analytics-engine-test.js",
+        "analytics-engine-test.wd-test",
+    ],
 )
 
 wd_test(
@@ -530,6 +613,22 @@ wd_test(
 wd_test(
     src = "ctx-access-test.wd-test",
     data = ["ctx-access-test.js"],
+)
+
+wd_test(
+    src = "service-stub-shape-test.wd-test",
+    args = ["--experimental"],
+    data = ["service-stub-shape-test.js"],
+)
+
+wd_test(
+    src = "ctx-shape-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "ctx-shape.js",
+        "ctx-shape-flagged.js",
+        "ctx-shape-test.js",
+    ],
 )
 
 wd_test(
@@ -799,6 +898,12 @@ wd_test(
 )
 
 wd_test(
+    src = "deserialize-pollution-test.wd-test",
+    args = ["--experimental"],
+    data = ["deserialize-pollution-test.js"],
+)
+
+wd_test(
     src = "actor-stub-test.wd-test",
     args = ["--experimental"],
     data = ["actor-stub-test.js"],
@@ -864,6 +969,11 @@ wd_test(
 )
 
 wd_test(
+    src = "crypto-ed25519-verify-test.wd-test",
+    data = ["crypto-ed25519-verify-test.js"],
+)
+
+wd_test(
     src = "crypto-extras-test.wd-test",
     args = ["--experimental"],
     data = ["crypto-extras-test.js"],
@@ -875,8 +985,21 @@ wd_test(
 )
 
 wd_test(
+    src = "crypto-shared-buffer-test.wd-test",
+    data = [
+        "crypto-shared-buffer-non-pedantic-test.js",
+        "crypto-shared-buffer-test.js",
+    ],
+)
+
+wd_test(
     src = "crypto-sha3-test.wd-test",
     data = ["crypto-sha3-test.js"],
+)
+
+wd_test(
+    src = "crypto-xof-test.wd-test",
+    data = ["crypto-xof-test.js"],
 )
 
 wd_test(
@@ -910,7 +1033,21 @@ wd_test(
 )
 
 wd_test(
+    src = "encoding-ts-text-encoder-test.wd-test",
+    args = ["--experimental"],
+    data = ["encoding-test.js"],
+)
+
+wd_test(
+    src = "text-encoder-global-test.wd-test",
+    args = ["--experimental"],
+    data = ["text-encoder-global-test.js"],
+)
+
+wd_test(
     src = "autovuln-63-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["autovuln-63-test.js"],
 )
@@ -992,12 +1129,47 @@ wd_test(
 )
 
 wd_test(
+    src = "unhandled-rejection-abort-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "unhandled-rejection-abort-test.js",
+        "unhandled-rejection-abort-test-chain.js",
+    ],
+)
+
+wd_test(
     size = "large",
     src = "htmlrewriter-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["htmlrewriter-test.js"],
     # TODO(soon): Test is excessively flaky under ASan, re-enable once fixed
     tags = ["no-asan"],
+)
+
+wd_test(
+    src = "htmlrewriter-stale-token-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-stale-token-test.js"],
+)
+
+wd_test(
+    src = "htmlrewriter-abort-between-requests-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-abort-between-requests-test.js"],
+)
+
+wd_test(
+    src = "htmlrewriter-security-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-security-test.js"],
+)
+
+wd_test(
+    src = "htmlrewriter-security-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-security-test.js"],
 )
 
 wd_test(
@@ -1028,12 +1200,16 @@ wd_test(
 
 wd_test(
     src = "js-rpc-streams-crossflag-test.wd-test",
+    # Mixes both streams implementations, which ts-web-streams would make both TypeScript.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["js-rpc-streams-crossflag-test.js"],
 )
 
 wd_test(
     src = "js-rpc-streams-crossflag-reverse-test.wd-test",
+    # Mixes both streams implementations, which ts-web-streams would make both TypeScript.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["js-rpc-streams-crossflag-test.js"],
 )
@@ -1058,18 +1234,24 @@ wd_test(
 
 wd_test(
     src = "js-rpc-writable-teardown-crossflag-reverse-test.wd-test",
+    # Mixes both streams implementations, which ts-web-streams would make both TypeScript.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["js-rpc-writable-teardown-test.js"],
 )
 
 wd_test(
     src = "js-rpc-writable-teardown-crossflag-test.wd-test",
+    # Mixes both streams implementations, which ts-web-streams would make both TypeScript.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["js-rpc-writable-teardown-test.js"],
 )
 
 wd_test(
     src = "js-rpc-writable-teardown-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["js-rpc-writable-teardown-test.js"],
 )
@@ -1094,7 +1276,6 @@ wd_test(
 
 wd_test(
     src = "js-rpc-dispose-cancels-test.wd-test",
-    args = ["--experimental"],
     data = [
         "js-rpc-dispose-cancels-test.js",
         "js-rpc-dispose-cancels-test-tail.js",
@@ -1121,6 +1302,16 @@ wd_test(
 )
 
 wd_test(
+    src = "js-rpc-forwarded-result-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "js-rpc-forwarded-result-test.js",
+        "js-rpc-forwarded-result-test-forwarder.js",
+        "js-rpc-rejected-pipeline-test-tail.js",
+    ],
+)
+
+wd_test(
     src = "js-rpc-params-transfer-ownership-test.wd-test",
     args = ["--experimental"],
     data = ["js-rpc-params-transfer-ownership-test.js"],
@@ -1131,16 +1322,6 @@ wd_test(
     args = ["--experimental"],
     data = [
         "memory-cache-test.js",
-        "memory-cache-throws-test.js",
-    ],
-)
-
-wd_test(
-    src = "memory-cache-rust-test.wd-test",
-    args = ["--experimental"],
-    data = [
-        "memory-cache-test.js",
-        "memory-cache-test.wd-test",
         "memory-cache-throws-test.js",
     ],
 )
@@ -1229,9 +1410,11 @@ wd_test(
 
 wd_test(
     src = "streams-consumer-reentry-gc-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["streams-consumer-reentry-gc-test.js"],
-    # This test exercises a SIGSEGV regression (EDGEWORKER-RUNTIME-H40) by
+    # This test exercises a SIGSEGV regression by
     # forcing reentrant controller.error() during the ReadableStream close
     # drain. Predictable mode triggers an extra GC pass after every worker
     # entrypoint in KJ_DEBUG builds (see maybeAddGcPassForTest), which
@@ -1245,7 +1428,7 @@ wd_test(
     src = "streams-byob-close-reentry-test.wd-test",
     args = ["--experimental"],
     data = ["streams-byob-close-reentry-test.js"],
-    # This test exercises a SIGSEGV regression (EDGEWORKER-RUNTIME-H40) by
+    # This test exercises a SIGSEGV regression by
     # forcing reentrant controller.error() during the ReadableStream close
     # drain. Predictable mode triggers an extra GC pass after every worker
     # entrypoint in KJ_DEBUG builds (see maybeAddGcPassForTest), which
@@ -1263,24 +1446,32 @@ wd_test(
 
 wd_test(
     src = "autovuln-132-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["autovuln-132-test.js"],
 )
 
 wd_test(
     src = "autovuln-37-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["autovuln-37-test.js"],
 )
 
 wd_test(
     src = "autovuln-88-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["autovuln-88-test.js"],
 )
 
 wd_test(
     src = "autovuln-131-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["autovuln-131-test.js"],
 )
@@ -1299,6 +1490,8 @@ wd_test(
 
 wd_test(
     src = "autovuln-148-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["autovuln-148-test.js"],
 )
@@ -1339,12 +1532,13 @@ wd_test(
     generate_default_variant = False,
 )
 
-# Test that verifies autogates are DISABLED - only runs in default variant
+# Test that verifies autogates are DISABLED: in the default variant, and in the @all-autogates
+# variant, which leaves the one it checks out.
 wd_test(
     src = "autogate-disabled-test.wd-test",
+    all_autogates_variant_excludes = ["test-workerd"],
     args = ["--experimental"],
     data = ["autogate-disabled-test.js"],
-    generate_all_autogates_variant = False,
 )
 
 # Test that verifies compat flags are ENABLED - only runs in @all-compat-flags variant
@@ -1371,17 +1565,22 @@ wd_test(
     data = ["url-test.js"],
 )
 
-# The @all-compat-flags variant would turn the temporal flag on, which the cases without that flag
-# expect to be off.
-wd_test(
-    # Some 25 Workers, each started from a zygote and then from its snapshot: past the "medium"
-    # timeout in loaded debug builds.
-    size = "large",
-    src = "startup-snapshot-globals-test.wd-test",
+# One config per group of cases, so that their Workers, each started from a zygote and then from
+# its snapshot, start in parallel. The @all-compat-flags variant would turn the temporal flag
+# on, which the cases without that flag expect to be off.
+[wd_test(
+    src = "startup-snapshot-globals-%s-test.wd-test" % group,
     args = ["--experimental"],
-    data = ["startup-snapshot-globals-test.js"],
+    data = [
+        "startup-snapshot-globals-services.capnp",
+        "startup-snapshot-globals-test.js",
+    ],
     generate_all_compat_flags_variant = False,
-)
+) for group in [
+    "fallback",
+    "transferable-runtime",
+    "transferable-v8",
+]]
 
 # Top-level event listeners across a startup snapshot. Only the @all-autogates variant runs the
 # pipeline.
@@ -1474,6 +1673,11 @@ wd_test(
 )
 
 wd_test(
+    src = "websocket-handlers-test.wd-test",
+    data = ["websocket-handlers-test.js"],
+)
+
+wd_test(
     src = "websocket-allow-half-open-test.wd-test",
     args = ["--experimental"],
     data = ["websocket-allow-half-open-test.js"],
@@ -1502,9 +1706,19 @@ wd_test(
 )
 
 wd_test(
+    src = "websocket-send-blob-test.wd-test",
+    data = ["websocket-send-blob-test.js"],
+)
+
+wd_test(
     src = "websocket-constructor-test.wd-test",
     args = ["--experimental"],
     data = ["websocket-constructor-test.js"],
+)
+
+wd_test(
+    src = "websocket-send-before-open-test.wd-test",
+    data = ["websocket-send-before-open-test.js"],
 )
 
 wd_test(
@@ -1680,6 +1894,16 @@ wd_test(
 )
 
 wd_test(
+    src = "new-module-registry-lazy-globals-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "new-module-registry-lazy-globals-request-test.js",
+        "new-module-registry-lazy-globals-top-level-test.js",
+        "new-module-registry-lazy-globals-warning-test.js",
+    ],
+)
+
+wd_test(
     src = "new-module-registry-startup-eval-test.wd-test",
     args = ["--experimental"],
     data = [
@@ -1760,6 +1984,12 @@ wd_test(
 )
 
 wd_test(
+    src = "dynamic-import-authority-test.wd-test",
+    args = ["--experimental"],
+    data = ["dynamic-import-authority-test.js"],
+)
+
+wd_test(
     src = "disable-importable-env-test.wd-test",
     args = ["--experimental"],
     data = ["disable-importable-env-test.js"],
@@ -1787,6 +2017,18 @@ wd_test(
     src = "webfs-ts-test.wd-test",
     args = ["--experimental"],
     data = ["webfs-test.js"],
+)
+
+wd_test(
+    src = "performance-now-test.wd-test",
+    args = ["--experimental"],
+    data = ["performance-now-test.js"],
+)
+
+wd_test(
+    src = "performance-now-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["performance-now-test.js"],
 )
 
 wd_test(
@@ -1831,21 +2073,27 @@ wd_test(
     data = ["worker-loader-test.js"],
 )
 
-# Each case starts Pyodide in a new isolate: 15-20 s of CPU in debug builds, using 1.5-1.8 cores
-# on average. Tagged `python` like the tests under //src/pyodide/tests.
-wd_test(
+# Each case starts Pyodide from scratch in a new isolate, which takes several seconds in debug and
+# sanitizer builds, so each case runs as a test of its own, selected by `workerd test`'s filter.
+# Tagged `python` like the tests under //src/pyodide/tests.
+[wd_test(
+    name = "worker-loader-python-test-" + case,
     size = "enormous",
     src = "worker-loader-python-test.wd-test",
-    args = ["--experimental"],
-    data = ["worker-loader-python-test.js"],
+    args = ["--experimental"] + PYODIDE_BUNDLE_ARGS + ["worker-loader-python-test:" + case],
+    data = ["worker-loader-python-test.js"] + PYODIDE_BUNDLE_DATA,
+    # The cases share one source file, which needs linting once.
+    lint = case == "pythonBasics",
     tags = [
-        "cpu:2",
         "no-coverage",
         "python",
-        # Fetches Pyodide.
-        "requires-network",
     ],
-)
+) for case in [
+    "pythonBasics",
+    "pythonArbitraryModuleExtensions",
+    "pythonImplicitFlagsRespectCompatDate",
+    "minimalPythonPackage",
+]]
 
 wd_test(
     src = "worker-loader-wasm-test.wd-test",
@@ -1937,10 +2185,7 @@ wd_test(
 
 wd_test(
     src = "fetch-redirect-test.wd-test",
-    args = [
-        "--experimental",
-        "fetch-redirect-test",
-    ],
+    args = ["--experimental"],
     data = ["fetch-redirect-test.js"],
 )
 
@@ -1981,6 +2226,8 @@ wd_test(
 
 wd_test(
     src = "identity-transform-stream-uaf-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["identity-transform-stream-uaf-test.js"],
 )
@@ -2011,12 +2258,20 @@ wd_test(
 
 wd_test(
     src = "byob-reader-resize-pending-read-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     data = ["byob-reader-resize-pending-read-test.js"],
 )
 
 wd_test(
     src = "htmlrewriter-transform-cancel-test.wd-test",
     data = ["htmlrewriter-transform-cancel-test.js"],
+)
+
+wd_test(
+    src = "htmlrewriter-deadlock-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-deadlock-test.js"],
 )
 
 wd_test(
@@ -2028,7 +2283,7 @@ wd_test(
     data = ["ts-webstreams-test.js"],
 )
 
-sh_test(
+wd_sh_test(
     name = "abortIsolate",
     size = "medium",
     srcs = ["abortIsolate.sh"],
@@ -2050,6 +2305,11 @@ sh_test(
 
 wd_bench(
     src = "text-encoder-bench.wd-bench",
+    data = ["text-encoder-bench.js"],
+)
+
+wd_bench(
+    src = "text-encoder-ts-bench.wd-bench",
     data = ["text-encoder-bench.js"],
 )
 

@@ -9,6 +9,8 @@
 
 #include <workerd/io/features.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/rust/encoding/text_encoder.rs.h>
+#include <workerd/rust/jsg/ffi-inl.h>
 #include <workerd/util/autogate.h>
 #include <workerd/util/strings.h>
 
@@ -337,10 +339,13 @@ kj::Maybe<jsg::JsString> IcuDecoder::decode(
       // are no buffered inputs and the non-empty input buffer contains only
       // codepoints <= 0x7f. This path is safe because with ASCII range codepoints
       // we know we won't accidentally split a multi-byte encoding. We also don't
-      // have to worry about the BOM here since the BOM bytes are > 0x7f.
+      // have to worry about stripping a BOM here since the BOM bytes are > 0x7f,
+      // though we still mark the stream as started so a BOM in a later chunk is
+      // preserved.
       // Note also that in this case we'll interpret as Latin1 since UTF-8 bytes
       // within this range are identical to Latin1 and v8 allocates these more
       // efficiently.
+      bomSeen = true;
       return js.str(buffer);
     }
 
@@ -547,6 +552,16 @@ kj::Maybe<kj::Own<jsg::Wrappable>> TextDecoder::snapshotClone() const {
 
 // =======================================================================================
 // TextEncoder implementation
+
+jsg::JsValue getTextEncoderUtil(jsg::Lock& js) {
+  v8::Local<v8::Value> util;
+  if (!::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(
+          ::workerd::rust::encoding::text_encoder_util(js.v8Isolate))
+           .ToLocal(&util)) {
+    throw jsg::JsExceptionThrown();
+  }
+  return jsg::JsValue(util);
+}
 
 jsg::Ref<TextEncoder> TextEncoder::constructor(jsg::Lock& js) {
   return js.alloc<TextEncoder>();

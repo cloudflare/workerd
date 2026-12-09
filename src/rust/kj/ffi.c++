@@ -12,6 +12,8 @@ static_assert(sizeof(kj::rust::HttpConnectSettings) == 16, "HttpConnectSettings 
 static_assert(alignof(kj::rust::HttpConnectSettings) == alignof(uint64_t),
     "HttpConnectSettings alignment mismatch");
 
+using namespace kj_rs;
+
 namespace kj::rust {
 
 // This stays out-of-line because HttpConnectSettings is defined in the generated cxx bridge
@@ -24,7 +26,7 @@ kj::Promise<void> connect(HttpService& service,
     HttpConnectSettings settings) {
   // The service may refer to the host until its promise resolves, so the copy lives in the
   // coroutine frame.
-  auto strHost = kj::str(kj::from<kj_rs::Rust>(host).asChars());
+  auto strHost = kj::str(host.as<Kj>().asChars());
   co_await service.connect(strHost, headers, connection, response,
       {
         .useTls = settings.use_tls,

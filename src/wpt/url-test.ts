@@ -12,26 +12,14 @@ const usingTsUrl = !Object.hasOwn(
   'URL'
 );
 
-// The TypeScript DOMException (the TS_DOM_EXCEPTION autogate) brand-checks
-// its attributes, so its prototype is not a valid record for
-// URLSearchParams; the C++ one's are instance properties.
-const usingTsDomException = Error.isError(new DOMException());
+// V8's DOMException (the V8_DOM_EXCEPTION autogate) brand-checks its
+// attributes, so its prototype is not a valid record for URLSearchParams; the
+// C++ one's are instance properties.
+const usingV8DomException = Error.isError(new DOMException());
 
 export default {
   'IdnaTestV2-removed.any.js': {},
-  'IdnaTestV2.any.js': {
-    comment:
-      'ada-url uses IDNA 17.0.0 tables, which do not include code points assigned in Unicode 18.0.0',
-    expectedFailures: [
-      'ToASCII("\u2D0D\u{3F8CD}\uA868\u05AE.\u2D1E")',
-      'ToASCII("\u10AD\u{3F8CD}\uA868\u05AE.\u10BE")',
-      'ToASCII("\u10AD\u{3F8CD}\uA868\u05AE.\u2D1E")',
-      'ToASCII("\u{3E8AC}\u3002\u0729\u3002\uCBD95")',
-      'ToASCII("\u{3E8AC}\u3002\u0729\u3002\u110D\u1173\u11AC5")',
-      'ToASCII("\u{3E8AC}.\u0729.\uCBD95")',
-      'ToASCII("\u{3E8AC}.\u0729.\u110D\u1173\u11AC5")',
-    ],
-  },
+  'IdnaTestV2.any.js': {},
   'historical.any.js': {},
   'idlharness.any.js': {
     comment:
@@ -86,7 +74,7 @@ export default {
   'urlsearchparams-append.any.js': {},
   'urlsearchparams-constructor.any.js': {
     comment: 'The C++ DOMException.prototype converts to a record',
-    expectedFailures: usingTsDomException
+    expectedFailures: usingV8DomException
       ? []
       : ['URLSearchParams constructor, DOMException as argument'],
   },

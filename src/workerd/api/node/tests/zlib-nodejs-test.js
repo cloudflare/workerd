@@ -439,6 +439,37 @@ export const constantsTest = {
   },
 };
 
+export const constantsShapeTest = {
+  test() {
+    const { constants } = zlib;
+    assert.strictEqual(Object.getPrototypeOf(constants), Object.prototype);
+    assert.ok(Object.isExtensible(constants));
+    const keys = Object.keys(constants);
+    assert.strictEqual(keys.length, 172);
+    assert.deepStrictEqual(keys.slice(0, 3), [
+      'Z_NO_FLUSH',
+      'Z_PARTIAL_FLUSH',
+      'Z_SYNC_FLUSH',
+    ]);
+    assert.deepStrictEqual(keys.slice(-2), [
+      'ZSTD_error_noForwardProgress_destFull',
+      'ZSTD_error_noForwardProgress_inputEmpty',
+    ]);
+    for (const key of keys) {
+      const desc = Object.getOwnPropertyDescriptor(constants, key);
+      assert.strictEqual(typeof desc.value, 'number', key);
+      assert.strictEqual(desc.writable, false, key);
+      assert.strictEqual(desc.enumerable, true, key);
+      assert.strictEqual(desc.configurable, false, key);
+    }
+    assert.strictEqual(constants.ZLIB_VERNUM > 0, true);
+    assert.strictEqual(constants.DEFLATE, 1);
+    assert.strictEqual(constants.ZSTD_DECOMPRESS, constants.ZSTD_DECODE);
+    assert.strictEqual(zlib.Z_MAX_CHUNK, 128 * 1024 * 1024);
+    assert.strictEqual(zlib.BROTLI_DECODER_ERROR_UNREACHABLE, -31);
+  },
+};
+
 // This test makes sure constants can be accessed from the zlib module directly
 // This is supported by NodeJS, but is deprecated.
 export const constantsDirectlyUnderZlibTest = {
@@ -500,7 +531,11 @@ export const testCreateRaw = {
 // https://github.com/nodejs/node/blob/561bc87c7607208f0d3db6dcd9231efeb48cfe2f/test/parallel/test-zlib-deflate-constructors.js
 export const testDeflateConstructors = {
   test() {
+    // Work with and without `new` keyword
+    assert(zlib.Deflate() instanceof zlib.Deflate);
     assert(new zlib.Deflate() instanceof zlib.Deflate);
+
+    assert(zlib.DeflateRaw() instanceof zlib.DeflateRaw);
     assert(new zlib.DeflateRaw() instanceof zlib.DeflateRaw);
 
     // Throws if `options.chunkSize` is invalid
@@ -1102,11 +1137,12 @@ export const zlibInvalidInput = {
 
     // zlib.Unzip classes need to get valid data, or else they'll throw.
     const unzips = [
-      new zlib.Unzip(),
-      new zlib.Gunzip(),
-      new zlib.Inflate(),
-      new zlib.InflateRaw(),
-      new zlib.BrotliDecompress(),
+      zlib.Unzip(),
+      zlib.Gunzip(),
+      zlib.Inflate(),
+      zlib.InflateRaw(),
+      zlib.BrotliDecompress(),
+      new zlib.ZstdDecompress(),
     ];
 
     for (const input of nonStringInputs) {
@@ -1129,6 +1165,91 @@ export const zlibInvalidInput = {
       uz.write('this is not valid compressed data.');
       await promise;
     }
+  },
+};
+
+// Tests are taken from:
+// https://github.com/nodejs/node/blob/v26.12.1/test/parallel/test-zlib-deflate-raw-inherits.js
+export const zlibDeflateRawInherits = {
+  async test() {
+    // Validates that zlib.DeflateRaw can be inherited
+    // with Object.setPrototypeOf
+    function NotInitialized(options) {
+      zlib.DeflateRaw.call(this, options);
+      this.prop = true;
+    }
+    Object.setPrototypeOf(NotInitialized.prototype, zlib.DeflateRaw.prototype);
+    Object.setPrototypeOf(NotInitialized, zlib.DeflateRaw);
+
+    const dest = new NotInitialized();
+    assert(dest instanceof zlib.DeflateRaw);
+    assert.strictEqual(dest.prop, true);
+
+    const read = new Readable({
+      read() {
+        this.push(Buffer.from('a test string'));
+        this.push(null);
+      },
+    });
+
+    const chunks = [];
+    const { promise, resolve, reject } = Promise.withResolvers();
+    dest.on('data', (chunk) => chunks.push(chunk));
+    dest.on('end', resolve);
+    dest.on('error', reject);
+    read.pipe(dest);
+    await promise;
+
+    assert.strictEqual(
+      zlib.inflateRawSync(Buffer.concat(chunks)).toString(),
+      'a test string'
+    );
+  },
+};
+
+export const zlibClassesWithoutNew = {
+  async test() {
+    const classes = [
+      zlib.Gzip,
+      zlib.Gunzip,
+      zlib.Deflate,
+      zlib.DeflateRaw,
+      zlib.Inflate,
+      zlib.InflateRaw,
+      zlib.Unzip,
+      zlib.BrotliCompress,
+      zlib.BrotliDecompress,
+    ];
+
+    for (const Class of classes) {
+      const stream = Class();
+      assert(stream instanceof Class, Class.name);
+      assert.strictEqual(stream.constructor, Class);
+      stream.close();
+    }
+
+    // As in Node.js, the zstd classes still need `new`.
+    assert.throws(() => zlib.ZstdCompress(), TypeError);
+    assert.throws(() => zlib.ZstdDecompress(), TypeError);
+
+    // A class that extends one still gets its own prototype.
+    class MyGzip extends zlib.Gzip {
+      method() {
+        return this;
+      }
+    }
+    const myGzip = new MyGzip();
+    assert(myGzip instanceof MyGzip);
+    assert(myGzip instanceof zlib.Gzip);
+    assert.strictEqual(myGzip.method(), myGzip);
+    const compressed = await new Promise((resolve, reject) => {
+      const chunks = [];
+      myGzip.on('data', (chunk) => chunks.push(chunk));
+      myGzip.on('end', () => resolve(Buffer.concat(chunks)));
+      myGzip.on('error', reject);
+      myGzip.end('hello');
+    });
+    assert.strictEqual(zlib.gunzipSync(compressed).toString(), 'hello');
   },
 };
 
@@ -1875,10 +1996,11 @@ export const zipBombTest = {
     const zlib_bomb_1 = zlib.inflateSync(zlib_bomb_2);
 
     // Would be 1 GB, if we let it
-    assert.throws(
-      () => zlib.inflateSync(zlib_bomb_1),
-      new RangeError('Memory limit exceeded')
-    );
+    assert.throws(() => zlib.inflateSync(zlib_bomb_1), {
+      name: 'RangeError',
+      code: 'ERR_BUFFER_TOO_LARGE',
+      message: 'Cannot create a Buffer larger than 134217728 bytes',
+    });
   },
 };
 
@@ -2240,7 +2362,10 @@ export const maxOutputLength = {
       zlib.brotliDecompress(encoded, { maxOutputLength: 64 }, (err) => {
         assert.strictEqual(err.name, 'RangeError');
         assert.strictEqual(err.code, 'ERR_BUFFER_TOO_LARGE');
-        assert.match(err.message, /Memory limit exceeded/);
+        assert.match(
+          err.message,
+          /^Cannot create a Buffer larger than 64 bytes$/
+        );
         resolve();
       });
       await promise;
@@ -3073,5 +3198,51 @@ export const oneShotErrorCodes = {
       name: 'RangeError',
       code: 'ERR_OUT_OF_RANGE',
     });
+  },
+};
+
+// The sync functions write into a buffer that grows 40 KiB at a time up to maxOutputLength. A
+// maxOutputLength the output fits in, but that leaves less than that much room after a full
+// buffer, used to fail with "Memory limit exceeded". adm-zip passes an entry's exact size.
+export const maxOutputLengthAfterBufferGrowth = {
+  test() {
+    for (const size of [40961, 50000, 100000, 200000]) {
+      const original = Buffer.alloc(size);
+      for (let i = 0; i < size; i++) original[i] = (i * 7 + (i >> 9)) & 0xff;
+      for (const [compress, decompress, options] of [
+        [zlib.deflateRawSync, zlib.inflateRawSync, { level: 1 }],
+        [zlib.deflateSync, zlib.inflateSync, { level: 1 }],
+        [zlib.gzipSync, zlib.gunzipSync, { level: 1 }],
+        [
+          zlib.brotliCompressSync,
+          zlib.brotliDecompressSync,
+          { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 1 } },
+        ],
+      ]) {
+        const compressed = compress(original, options);
+        for (const maxOutputLength of [size, size + 1, size + 20000]) {
+          // equals() rather than deepStrictEqual(), which takes about a second per buffer of
+          // this size under TSan.
+          assert(
+            decompress(compressed, { maxOutputLength }).equals(original),
+            `${decompress.name}, ${size} bytes, maxOutputLength ${maxOutputLength}`
+          );
+        }
+        assert.throws(
+          () => decompress(compressed, { maxOutputLength: size - 1 }),
+          { name: 'RangeError', code: 'ERR_BUFFER_TOO_LARGE' },
+          `${decompress.name}, ${size} bytes, maxOutputLength ${size - 1}`
+        );
+      }
+      // Compression output is bounded the same way.
+      const compressed = zlib.deflateSync(original, { level: 0 });
+      assert.strictEqual(
+        zlib.deflateSync(original, {
+          level: 0,
+          maxOutputLength: compressed.length,
+        }).length,
+        compressed.length
+      );
+    }
   },
 };

@@ -7,9 +7,17 @@ at context creation, before any user code. C++ entry point:
 ## EXECUTION MODEL
 
 - Scripts are compiled as functions whose parameters are the
-  pseudo-globals `require`, `module`, `exports`, `compatFlags`,
-  `autogates`, `primordials`, `utils` are in scope but NOT on
-  `globalThis` (see `per_isolate-env.d.ts`).
+  pseudo-globals `require`, `module`, `exports`, `autogates`,
+  `primordials`, `utils` are in scope but NOT on `globalThis` (see
+  `per_isolate-env.d.ts`).
+- Two phases. `main.ts`, and every module it loads as it runs, may depend
+  on autogates but not on compatibility flags, since a startup snapshot
+  shares their effects between Workers with different flags.
+  `runPostSnapshotBootstrap()` then runs `main-post.ts`, which installs
+  what the flags gate. `utils.getCompatFlags()` returns
+  `{ flag_name: true }` for each enabled flag from then on, and throws
+  before: a module loaded in the main phase may call it only in a function
+  that runs later.
 - Module system is bootstrap CommonJS: `require('webstreams/queue')` +
   `module.exports = {...}`. The `src/node/` ESM-only rule does NOT apply
   here. Circular requires are a FATAL startup error — keep modules
@@ -18,24 +26,29 @@ at context creation, before any user code. C++ entry point:
   `view-extent`).
 - TypeScript `import type` / `export type` are used freely for type
   plumbing (fully erased; the loader only sees `module.exports`).
-- `main.ts` installs the real stream globals (ReadableStream et al.) when
-  the `typescript_implemented_streams` compat flag is enabled, plus the
+- `main-post.ts` installs the real stream globals (ReadableStream et al.)
+  when the `typescript_implemented_streams` compat flag is enabled (`main.ts`
+  does under the `TS_WEB_STREAMS` autogate), plus the
   internal-testing `ReadableStreamDrainingReader` under
   `expose_draining_reader`, and the internal-testing cloneable
   `CloneableTestBox` (`testing/cloneable-test-box.ts`, tested over RPC in
   `src/tests/serialization/`) under `expose_serialization_test_class`.
-- Under the `TS_URL` autogate, `main.ts` installs the TypeScript `URL` and
+- Under the `TS_URL` autogate, `main-post.ts` installs the TypeScript `URL` and
   `URLSearchParams` (`url/`), which replace both C++ implementations; see
   `url/AGENTS.md`.
-- Under the `TS_URL_PATTERN` autogate, `main.ts` installs the TypeScript
+- Under the `TS_URL_PATTERN` autogate, `main-post.ts` installs the TypeScript
   `URLPattern` (`urlpattern/`), which replaces both C++ implementations;
   see `urlpattern/AGENTS.md`.
+- Under the `TS_TEXT_ENCODER` autogate, `main-post.ts` installs the TypeScript
+  `TextEncoder` (`text-encoder.ts`), a WebIDL layer over the static methods
+  of the Rust `utils.TextEncoderUtil` (`src/rust/encoding/text_encoder.rs`),
+  which replaces the C++ class.
 - Under the `TS_STRUCTURED_CLONE` autogate, `main.ts` installs the
   TypeScript `structuredClone()` (`structured-clone.ts`, a WebIDL layer over
   the native `utils.structuredClone()`), which replaces the C++ method; its
   parity suite and divergence ledger are in `src/tests/structured-clone/`, and
   its types in `types/defines/structured-clone.d.ts`.
-- `main.ts` defines `MessageChannel` and `MessagePort` (`messagechannel/`)
+- `main-post.ts` defines `MessageChannel` and `MessagePort` (`messagechannel/`)
   under `expose_global_message_channel`, as lazy data properties
   (`utils.defineLazyDataProperty()`): `messagechannel/messagechannel` loads
   on first use, through them or through `cloudflare-internal:messagechannel`
@@ -45,14 +58,29 @@ at context creation, before any user code. C++ entry point:
   must not read what user code can change, such as a constructor's
   `prototype`, which `extends` reads; see `EventTargetHeritage` in
   `messagechannel/messagechannel.ts`.
+- Under the `TS_PERFORMANCE_NOW` autogate, `main.ts` installs the
+  TypeScript `performance.now()`/`timeOrigin`; see `performance/AGENTS.md`.
+- Under the `TS_ATOB_BTOA` autogate, `main-post.ts` installs the TypeScript
+  `atob()` and `btoa()` (`atob-btoa.ts`), which replace the C++ methods of
+  the global scope; see `src/tests/atob-btoa/AGENTS.md`.
 - EventTarget subclasses reach the (still C++) EventTarget they extend only
   through `events/event-target-internals`; see `events/AGENTS.md`.
-- Modules get `DOMException` from `require('dom-exception')`, which
-  `main.ts` loads first, not from the global or `primordials`.
 - Files are auto-discovered (`BUILD.bazel` and `tsconfig.json` both glob
   `**/*.ts`). No registration needed for new files.
 - Local convention: no copyright headers in this directory's bootstrap
   scripts (deviation from the repo-wide new-file rule; keep consistent).
+- `public-types.d.ts` lists the declarations the bootstrap contributes to
+  the Workers types, which `types/` generates from what TypeScript emits
+  here. A published class's signatures are its public declaration, unless
+  the declaration takes a form the class cannot emit, which a
+  `<module>.public.d.ts` beside it then has: see "Per-isolate declarations"
+  in `types/AGENTS.md` for overloads, `@internal`, interfaces merged with a
+  class, and hand-written declarations, and "Porting an API to the
+  bootstrap" there for the steps that move an API's types from C++. The
+  tsconfig sets `stripInternal`, so an `@internal` declaration is missing
+  from every declaration file the bootstrap emits, not only from what the
+  manifest publishes. `types/` is those files' only reader: embedder
+  scripts type-check against `per_isolate-env.d.ts`.
 
 ## EMBEDDER SCRIPTS
 
@@ -61,8 +89,11 @@ An embedder can contribute scripts to the same bootstrap. It builds them with
 in an `EmbedderBootstrap` (`src/workerd/api/per-isolate-bootstrap.h`), and
 returns it from `Worker::Api::getEmbedderBootstrap()`.
 
-- Order: `primordials`, workerd's `main`, then `<prefix>main`, all before
-  the WeakRef globals are removed. A failure is fatal, as for workerd's.
+- Order: `primordials`, workerd's `main` and `main-post`, then
+  `<prefix>main`, all before the WeakRef globals are removed. The
+  embedder's scripts run in the post-snapshot phase
+  (`runPostSnapshotBootstrap()`), so they may call `utils.getCompatFlags()`
+  at the top level. A failure is fatal, as for workerd's.
 - Every embedder script is named under the prefix; `require()` takes the
   full specifier (`require('embedder/foo')`, not `require('./foo')`).
 - Embedder scripts share the require() cache and pseudo-globals and can
@@ -88,8 +119,13 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   function exists anywhere to capture**. Use `captureJsgGetter` in
   the `primordials.ts` : prototype-accessor capture with a plain-read fallback
   (an own data property read never consults the patchable prototype chain).
+  Capture an inherited accessor from the prototype that defines it
+  (Response's `body` from Body.prototype), and export the capture for the
+  modules that need it rather than calling `captureJsgGetter` in them.
   The bootstrap runs for every worker regardless of compat date — both layouts
   must work. JSG *methods* are always on the prototype.
+- A module that keeps a C++ API's Illegal invocation error takes its message
+  from `runtime-class.ts`.
 - Internal cross-module surfaces are exported as a single namespace
   object (`internalsForPipe`, `nativeStreamInternals`), never
   re-exported to users.
@@ -103,14 +139,6 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   The properties are neither reflected nor inherited, and the keys must stay
   in module scope. Ordinary symbols, including `getApiSymbol` results, are
   reflection-visible and are not secrets.
-- An error class whose `name` and `message` are accessors, as WebIDL
-  attributes are, keeps them as strings under the private keys
-  `workerd:errorName` and `workerd:errorMessage` (`ERROR_NAME_KEY` and
-  `ERROR_MESSAGE_KEY`, `jsg/jsg.h`). `kj::str()` and Rust JSG's
-  `to_detail_string()`, which run no JavaScript, then describe an instance
-  as `name: message`; V8's description reads only data properties. Any such
-  class may use the keys, so they are no brand: brand-check with a key of
-  the class's own, as `dom-exception.ts` does.
 - **Structured serialization** (`structuredClone()`, `postMessage()`, RPC,
   Durable Object storage) goes through `serialization.ts`, a leaf module
   modelled on Node.js's js_transferable, which `main.ts` loads whatever the
@@ -135,25 +163,20 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   - The export is a data property of `module.exports = { ... }`. The
     `per_isolate@eslint` test rejects TypeScript value exports, which
     compile to getters the deserializer can't call.
-  - The deserializer makes an instance from `Export.prototype` without
-    calling the constructor (a DOMException with neither brand, name nor
-    message if the prototype inherits from `DOMException.prototype`, and
-    otherwise a native error if it inherits from `Error.prototype`), then
-    calls `deserialize()` once the whole value has been read. So the state `deserialize()` restores lives under V8-private
-    properties, not `#private` fields, which such an instance lacks, and is
-    brand-checked the same way.
+  - The deserializer makes an instance, an ordinary object, from
+    `Export.prototype` without calling the constructor, then calls
+    `deserialize()` once the whole value has been read. So the state
+    `deserialize()` restores lives under V8-private properties, not
+    `#private` fields, which such an instance lacks, and is brand-checked
+    the same way. `makeCloneable()` rejects a class that inherits from
+    `Error`, as it does one that inherits from a built-in that V8 serializes
+    itself.
   - `deserialize()` validates its data completely, with primordials only:
     the data may come from an untrusted peer. It reads the data's
     properties with `getOwnDataProperty()`, never `data.x` or
     destructuring, which read the prototype chain for a property the data
     lacks. It does not use other objects in it, whose own `deserialize()`
     may not have run yet.
-  - An error class leaves `stack` to the runtime: the serializer writes it,
-    and the deserializer restores it or not, as for a native error
-    (`preserveStackInErrors`, which has no effect on an error written
-    without enhanced error serialization). A stack it does not restore
-    begins with the error's name and the writer's message, which the
-    serializer writes for that alone: `deserialize()` still sets `message`.
 - **ASCII runtime text**: the loader (`per-isolate-bootstrap.c++`) hands V8
   each script's bytes as a one-byte (Latin-1) string, without transcoding,
   so a non-ASCII character in a string or template literal reaches users as

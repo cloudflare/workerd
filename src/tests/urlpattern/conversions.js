@@ -26,7 +26,7 @@ function loggingInit(log) {
 
 export const initReadOrder = {
   test() {
-    // Ledger #3.
+    // Ledger #2.
     const expected = usingTsImpl ? kInitMembers : [...kComponents, 'baseURL'];
     for (const use of [
       (init) => new URLPattern(init),
@@ -87,7 +87,7 @@ export const argumentConversionOrder = {
           return false;
         },
       });
-    // Ledger #7: the C++ takes an object second argument as the options,
+    // Ledger #6: the C++ takes an object second argument as the options,
     // reads the third and ignores it, so the relative pattern has no
     // baseURL.
     if (usingTsImpl) {
@@ -119,7 +119,7 @@ export const optionsReadOnlyIgnoreCase = {
 
 export const loneSurrogates = {
   test() {
-    // Ledger #6: the legacy C++ keeps WTF-8 bytes; USVStrings replace the
+    // Ledger #5: the legacy C++ keeps WTF-8 bytes; USVStrings replace the
     // surrogate with U+FFFD, which the pattern percent-encodes.
     const usv = urlPatternStandard || usingTsImpl;
     const replacement = '/%EF%BF%BD';

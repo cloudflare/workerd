@@ -34,8 +34,12 @@ To update the version of V8 used by workerd, the steps are:
 
    ```sh
    git checkout -b workerd-patches
-   git am --keep-non-patch <path_to_workerd>/patches/v8/*
+   export LC_ALL=C
+   git am --keep-non-patch --committer-date-is-author-date <path_to_workerd>/patches/v8/*.patch
    ```
+
+   The patches apply in name order, as Bazel applies them. `LC_ALL=C` makes the shell
+   sort the names the same way, with uppercase letters before lowercase ones.
 
    `--keep-non-patch` is the counterpart of the `-k` in step 7. It keeps subject
    prefixes such as the `[wasm]` that upstream V8 commits carry, so the patches
@@ -56,16 +60,27 @@ To update the version of V8 used by workerd, the steps are:
 7. Re-generate workerd's V8 patches.
 
    ```sh
-   git format-patch --full-index -k --no-signature --no-stat --zero-commit <new_version>
+   git format-patch --full-index -k --no-signature --no-stat --zero-commit \
+     --filename-max-length=200 <new_version>
    ```
+
+   A patch is named `<author date>-<subject>.patch`, so no patch is renamed when another
+   is added or removed. Replace the
+   number that `format-patch` puts at the start of each name with the author date of its
+   commit:
+
+   ```sh
+   paste <(ls 0*.patch) <(git log --reverse --no-merges --format=%as <new_version>..) |
+     while read -r patch date; do mv "$patch" "$date-${patch#*-}"; done
+   ```
+
+   The patches apply in name order, which is author date order. To move a patch in the
+   stack, change its author date (`git commit --amend --date=...`).
 
 8. Remove the existing patches from `<path_to_workerd>/patches/v8` and copy over the latest generated patches
 from the V8 directory.
 
 9. Update the `VERSION` for V8 in `build/deps/v8.MODULE.bazel`.
-
-    The list of patches should be refreshed if new patches are being added or existing
-    patches are being removed.
 
     `INTEGRITY` needs to be updated to the new value. You can get the new value in
     bazel's preferred format just by looking into the mismatch error while trying to compile
@@ -83,6 +98,9 @@ from the V8 directory.
     Note that V8 depends on `perfetto` and `simdutf` via chromium so you can't trivially
     figure out what version of the github code V8 depends on. Instead, it should be safe
     to just bump these dependencies to the latest version on github.
+
+    `llvm-libc` is pinned in `build/deps/v8.MODULE.bazel` instead. Set its commit to the
+    `third_party/llvm-libc/src` revision in V8's `DEPS`; the update helper does not.
 
     If the new `com_googlesource_chromium_icu` commit changes `U_ICU_VERSION_MAJOR_NUM`
     (in `source/common/unicode/uvernum.h`), update `RUST_ICU_MAJOR_VERSION_NUMBER` in
@@ -133,7 +151,7 @@ python3 ci/v8_update.py update <new_version>
 The helper creates a shallow V8 checkout at `/tmp/workerd-v8/v8`, applies and
 rebases the patches, regenerates `patches/v8/*.patch`, and updates:
 
-- V8's `VERSION`, `INTEGRITY`, patch list, and ICU commit in
+- V8's `VERSION`, `INTEGRITY`, and ICU commit in
   `build/deps/v8.MODULE.bazel`;
 - the `dragonbox`, `fast_float`, `fp16`, and `highway` commits in
   `build/deps/deps.jsonc`.
@@ -161,8 +179,8 @@ the update:
 python3 ci/v8_update.py finish <new_version>
 ```
 
-Do not run `finish` until the rebase has completed. It regenerates the patches and
-updates the pins listed above.
+Do not run `finish` until the rebase has completed. It regenerates the patches, named
+as in step 7, and updates the pins listed above.
 
 The helper runs `update-deps.py` only for ICU. Compare the old and new V8 `DEPS` files for
 changes to `dragonbox`, `fast_float`, `fp16`, `highway`, `perfetto`, and `simdutf`, then

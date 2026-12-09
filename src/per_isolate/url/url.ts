@@ -6,9 +6,10 @@
 // the backend the url_standard flag selects (url/backend.ts); everything
 // else follows WHATWG URL and WebIDL for both backends, honoring the dated
 // flags urlsearchparams_delete_has_value_arg,
-// workers_api_getters_setters_on_prototype and set_tostring_tag. Where that
-// departs from the C++ is listed in src/tests/url/AGENTS.md, whose suite
-// runs against both implementations.
+// workers_api_getters_setters_on_prototype and set_tostring_tag, whose tags
+// main-post.ts removes without it. Where that departs from the C++ is listed
+// in src/tests/url/AGENTS.md, whose suite runs against both
+// implementations.
 //
 // Instances are marked uncloneable, so serializing one throws
 // DataCloneError, as it does for the C++ classes.
@@ -53,10 +54,12 @@ const {
   SEARCH,
   HASH,
 } = require('url/backend') as UrlAttributes;
-const { markAsRuntimeClass, setNameAndLength } =
+const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
+
+const compatFlags = utils.getCompatFlags();
 
 // Only the selected backend is loaded.
 const backend = require(
@@ -79,10 +82,6 @@ const { getPrivateSymbol } = utils;
 const kUrlBrand = getPrivateSymbol('workerd:URL');
 const kSearchParamsBrand = getPrivateSymbol('workerd:URLSearchParams');
 
-const kIllegalInvocation =
-  'Illegal invocation: function called with incorrect `this` reference. ' +
-  'See https://developers.cloudflare.com/workers/observability/errors/' +
-  '#illegal-invocation-errors for details.';
 const kInvalidHref =
   "Failed to set the 'href' property on 'URL': the provided value is not " +
   "of type 'valid URL string'.";
@@ -233,10 +232,17 @@ const kAdopt: symbol = Symbol('adopt');
 
 let urlState: (url: unknown) => unknown;
 
+// The overload signatures are the declarations the Workers types publish
+// (public-types.d.ts), as WHATWG URL declares them at every compatibility
+// date; the implementations take any value, which they convert as WebIDL
+// does.
 class URL {
   #state: unknown;
   #searchParams: URLSearchParams | undefined;
 
+  constructor(url: string | URL, base?: string | URL);
+  /** @internal */
+  constructor(adopt: symbol, state: unknown);
   constructor(url: unknown, base?: unknown) {
     let state;
     if (url === kAdopt) {
@@ -359,6 +365,7 @@ class URL {
     return backend.get(urlState(this), HREF);
   }
 
+  static canParse(url: string | URL, base?: string | URL): boolean;
   static canParse(url: unknown, base?: unknown): boolean {
     requireArguments(
       arguments.length,
@@ -369,6 +376,7 @@ class URL {
     return backend.canParse(urlString, toOptionalUSVString(base));
   }
 
+  static parse(url: string | URL, base?: string | URL): URL | null;
   static parse(url: unknown, base?: unknown): URL | null {
     requireArguments(arguments.length, 1, "Failed to execute 'parse' on 'URL'");
     const urlString = toUSVString(url);
@@ -377,6 +385,7 @@ class URL {
     return new URL(kAdopt, state);
   }
 
+  static createObjectURL(object: File | Blob): string;
   static createObjectURL(object: unknown): string {
     const what = "Failed to execute 'createObjectURL' on 'URL'";
     requireArguments(arguments.length, 1, what);
@@ -388,6 +397,7 @@ class URL {
     throw new Error('URL.createObjectURL() is not implemented');
   }
 
+  static revokeObjectURL(object_url: string): void;
   static revokeObjectURL(url: unknown): void {
     requireArguments(
       arguments.length,
@@ -421,9 +431,21 @@ const kHas = "Failed to execute 'has' on 'URLSearchParams'";
 const kSet = "Failed to execute 'set' on 'URLSearchParams'";
 const kForEach = "Failed to execute 'forEach' on 'URLSearchParams'";
 
+// The default iterator, which the prototype's setup below installs. The
+// Workers types fold it into the class's declaration.
+interface URLSearchParams {
+  [Symbol.iterator](): IterableIterator<[key: string, value: string]>;
+}
+
+// Declared as URL is, above.
 class URLSearchParams {
   #store: SearchParamsStore;
 
+  constructor(
+    init?: Iterable<Iterable<string>> | Record<string, string> | string
+  );
+  /** @internal */
+  constructor(adopt: symbol, store: SearchParamsStore);
   constructor(init?: unknown, store?: unknown) {
     this.#store =
       init === kAdopt ? (store as SearchParamsStore) : storeFromInit(init);
@@ -444,6 +466,7 @@ class URLSearchParams {
     return searchParamsStore(this).size();
   }
 
+  append(name: string, value: string): void;
   append(name: unknown, value: unknown): void {
     const store = searchParamsStore(this);
     requireArguments(arguments.length, 2, kAppend);
@@ -451,6 +474,10 @@ class URLSearchParams {
     store.append(nameString, toUSVString(value));
   }
 
+  // delete() and has() declare `value` at every compatibility date, though
+  // without urlsearchparams_delete_has_value_arg (the default from
+  // 2023-07-01) they ignore it.
+  delete(name: string, value?: string): void;
   delete(name: unknown, value?: unknown): void {
     const store = searchParamsStore(this);
     requireArguments(arguments.length, 1, kDelete);
@@ -461,18 +488,21 @@ class URLSearchParams {
     );
   }
 
+  get(name: string): string | null;
   get(name: unknown): string | null {
     const store = searchParamsStore(this);
     requireArguments(arguments.length, 1, kGet);
     return store.get(toUSVString(name));
   }
 
+  getAll(name: string): string[];
   getAll(name: unknown): string[] {
     const store = searchParamsStore(this);
     requireArguments(arguments.length, 1, kGetAll);
     return store.getAll(toUSVString(name));
   }
 
+  has(name: string, value?: string): boolean;
   has(name: unknown, value?: unknown): boolean {
     const store = searchParamsStore(this);
     requireArguments(arguments.length, 1, kHas);
@@ -483,6 +513,7 @@ class URLSearchParams {
     );
   }
 
+  set(name: string, value: string): void;
   set(name: unknown, value: unknown): void {
     const store = searchParamsStore(this);
     requireArguments(arguments.length, 2, kSet);
@@ -494,18 +525,32 @@ class URLSearchParams {
     searchParamsStore(this).sort();
   }
 
-  entries(): URLSearchParamsIterator {
+  // The iterators inherit their own [Symbol.iterator] from
+  // %IteratorPrototype%, which their class's declaration leaves out.
+  entries(): IterableIterator<[key: string, value: string]>;
+  entries(): object {
     return new URLSearchParamsIterator(searchParamsStore(this), kEntries);
   }
 
-  keys(): URLSearchParamsIterator {
+  keys(): IterableIterator<string>;
+  keys(): object {
     return new URLSearchParamsIterator(searchParamsStore(this), kKeys);
   }
 
-  values(): URLSearchParamsIterator {
+  values(): IterableIterator<string>;
+  values(): object {
     return new URLSearchParamsIterator(searchParamsStore(this), kValues);
   }
 
+  forEach<This = unknown>(
+    callback: (
+      this: This,
+      value: string,
+      key: string,
+      parent: URLSearchParams
+    ) => void,
+    thisArg?: This
+  ): void;
   forEach(callback: unknown, thisArg?: unknown): void {
     const store = searchParamsStore(this);
     requireArguments(arguments.length, 1, kForEach);
@@ -595,17 +640,6 @@ function makeEnumerable(object: object, names: readonly PropertyKey[]): void {
   }
 }
 
-// WebIDL makes the tag non-writable; JSG's is writable.
-function markAsWebIdlClass(proto: object, name: string): void {
-  markAsRuntimeClass(proto, name);
-  if (compatFlags['set_tostring_tag'] === true) {
-    ObjectDefineProperty(proto, SymbolToStringTag, {
-      __proto__: null,
-      writable: false,
-    } as PropertyDescriptor);
-  }
-}
-
 const kUrlAttributes = [
   'href',
   'origin',
@@ -631,7 +665,7 @@ makeEnumerable(URL, [
 setNameAndLength(URL, 'URL', 1);
 setNameAndLength(URL.canParse, 'canParse', 1);
 setNameAndLength(URL.parse, 'parse', 1);
-markAsWebIdlClass(URL.prototype, 'URL');
+markAsRuntimeClass(URL.prototype, 'URL');
 
 // The legacy instance layout: the prototype's accessors, again as own
 // properties of each instance, in the order JSG defines them (the reverse
@@ -681,21 +715,19 @@ ObjectDefineProperty(URLSearchParams.prototype, SymbolIterator, {
   enumerable: false,
   configurable: true,
 } as PropertyDescriptor);
-markAsWebIdlClass(URLSearchParams.prototype, 'URLSearchParams');
+markAsRuntimeClass(URLSearchParams.prototype, 'URLSearchParams');
 
 const kIteratorProto = URLSearchParamsIterator.prototype;
 ObjectSetPrototypeOf(kIteratorProto, IteratorPrototype);
 delete (kIteratorProto as { constructor?: unknown }).constructor;
 makeEnumerable(kIteratorProto, ['next']);
-if (compatFlags['set_tostring_tag'] === true) {
-  ObjectDefineProperty(kIteratorProto, SymbolToStringTag, {
-    __proto__: null,
-    value: 'URLSearchParams Iterator',
-    writable: false,
-    enumerable: false,
-    configurable: true,
-  } as PropertyDescriptor);
-}
+ObjectDefineProperty(kIteratorProto, SymbolToStringTag, {
+  __proto__: null,
+  value: 'URLSearchParams Iterator',
+  writable: false,
+  enumerable: false,
+  configurable: true,
+} as PropertyDescriptor);
 
 // For the C++ bridge, through url/cpp_exports: each reads the
 // implementation's own state, whatever the instance's methods have become.
@@ -709,14 +741,19 @@ const cppExports = {
   },
 };
 
+export type { URL, URLSearchParams };
+
 export type UrlExports = {
   URL: typeof URL;
   URLSearchParams: typeof URLSearchParams;
+  URLSearchParamsIteratorPrototype: object;
   cppExports: typeof cppExports;
 };
 
 module.exports = {
   URL,
   URLSearchParams,
+  // For main-post.ts, which removes its tag without set_tostring_tag.
+  URLSearchParamsIteratorPrototype: kIteratorProto,
   cppExports,
 };

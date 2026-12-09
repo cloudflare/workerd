@@ -2,11 +2,6 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-#![expect(
-    clippy::float_cmp,
-    reason = "the expected values are exactly what the report holds"
-)]
-
 use std::cell::Cell;
 use std::future::ready;
 
@@ -23,8 +18,10 @@ fn params(case_filter: &str, samples: u32, quick: bool, min_time_ns: u64) -> Vec
     defaults.set_samples(samples);
     defaults.set_min_time_ns(min_time_ns);
     capnp::serialize::write_message_to_words(message.borrow_inner())
-        .chunks_exact(8)
-        .map(|chunk| u64::from_ne_bytes(chunk.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&word| u64::from_ne_bytes(word))
         .collect()
 }
 
@@ -160,11 +157,11 @@ fn stops_at_the_sampling_budget_once_it_has_enough_samples() {
 fn under_quick_skips_the_warmup_and_caps_the_samples() {
     let starts = Cell::new(0);
     let message = run(&params("startup:total", 1000, true, 0), fake_start(&starts));
-    assert_eq!(starts.get(), 5);
+    assert_eq!(starts.get(), QUICK_SAMPLES);
     let cases = group(&message).get_cases().unwrap();
     assert_eq!(cases.len(), 1);
     let wall = cases.get(0).get_wall_ns().unwrap().get_samples().unwrap();
-    assert_eq!(wall.len(), 5);
+    assert_eq!(wall.len(), QUICK_SAMPLES);
     assert_eq!(wall.get(0), 10000.0);
 }
 

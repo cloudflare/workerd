@@ -24,7 +24,7 @@
 //!
 //! # Threads
 //!
-//! A [`Tracker`] is used by one thread at a time (the `IoContext`'s); the C++ wrapper enforces
+//! A [`Tracker`] is used on one event loop at a time (the `IoContext`'s); the C++ wrapper enforces
 //! that and is the only caller, so `Tracker` does no locking. [`IsolateState`] is shared by the
 //! trackers of one isolate, which may move between threads, so it is `Send + Sync`.
 
@@ -161,7 +161,7 @@ pub struct ContextStats {
     pub ambiguous_bindings: u64,
     /// Names for a bridge's operation (C++ `IoContext::AwaitIoOperation`) that no bridge took.
     pub unused_operation_names: u64,
-    /// Events dropped because they arrived on a thread other than the context's.
+    /// Events dropped because they arrived off the context's event loop.
     pub foreign_thread: u64,
 }
 

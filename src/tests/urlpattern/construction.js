@@ -29,7 +29,7 @@ export const constructorRequiresNew = {
   test() {
     throws(
       () => URLPattern({}),
-      // Ledger #9.
+      // Ledger #8.
       usingTsImpl
         ? { name: 'TypeError' }
         : {
@@ -171,7 +171,7 @@ export const overloads = {
 export const threeArgumentOverload = {
   test() {
     // With three arguments the second is the baseURL, whatever its type
-    // (ledger #7); the C++ makes undefined no baseURL and an object the
+    // (ledger #6); the C++ makes undefined no baseURL and an object the
     // options.
     const make = () =>
       new URLPattern('https://a/x', undefined, { ignoreCase: true });

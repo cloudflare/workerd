@@ -1,5 +1,4 @@
 #pragma once
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -8,6 +7,7 @@
 #include <initializer_list>
 #include <iosfwd>
 #include <iterator>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -22,10 +22,6 @@
 
 #if __cplusplus >= 201703L
 #include <string_view>
-#endif
-
-#if __cplusplus >= 202002L
-#include <ranges>
 #endif
 
 #ifndef __WORKERD_CXX__
@@ -127,8 +123,6 @@ inline kj::Exception *releaseException(kj::Exception &&exception) {
 
 }  // namespace repr
 
-#ifndef CXXBRIDGE1_RUST_STRING
-#define CXXBRIDGE1_RUST_STRING
 // https://cxx.rs/binding/string.html
 class String final {
  public:
@@ -154,6 +148,8 @@ class String final {
   static String lossy(const char16_t *) noexcept;
   static String lossy(const char16_t *, std::size_t) noexcept;
 
+  // Reads the input once, into a copy that it then measures and converts, so the input may be
+  // memory that another thread rewrites, such as a V8 string's characters in the V8 sandbox.
   static String latin1(const char *, std::size_t) noexcept;
 
   String &operator=(const String &) & noexcept;
@@ -189,6 +185,14 @@ class String final {
   bool operator>(const String &) const noexcept;
   bool operator>=(const String &) const noexcept;
 
+  // Conversion customization point, like KJ's as<T>(): ADL finds asImpl(T*, value), where value
+  // keeps the constness and value category of *this. Repeated on each FFI type rather than
+  // inherited from an empty base, which could change their layout and break the Rust ABI.
+  template <typename T, typename Self>
+  auto as(this Self &&self) {
+    return asImpl(static_cast<T *>(nullptr), std::forward<Self>(self));
+  }
+
   void swap(String &) noexcept;
 
   // Internal API only intended for the cxxbridge code generator.
@@ -207,10 +211,7 @@ class String final {
   // Size and alignment statically verified by rust_string.rs.
   std::array<std::uintptr_t, 3> repr;
 };
-#endif  // CXXBRIDGE1_RUST_STRING
 
-#ifndef CXXBRIDGE1_RUST_STR
-#define CXXBRIDGE1_RUST_STR
 // https://cxx.rs/binding/str.html
 class Str final {
  public:
@@ -251,6 +252,11 @@ class Str final {
   bool operator>(const Str &) const noexcept;
   bool operator>=(const Str &) const noexcept;
 
+  template <typename T, typename Self>
+  auto as(this Self &&self) {
+    return asImpl(static_cast<T *>(nullptr), std::forward<Self>(self));
+  }
+
   void swap(Str &) noexcept;
 
  private:
@@ -260,9 +266,7 @@ class Str final {
 
   std::array<std::uintptr_t, 2> repr;
 };
-#endif  // CXXBRIDGE1_RUST_STR
 
-#ifndef CXXBRIDGE1_RUST_SLICE
 namespace detail {
 template <bool>
 struct copy_assignable_if {};
@@ -308,6 +312,11 @@ class Slice final: private detail::copy_assignable_if<std::is_const_v<T>> {
   class iterator;
   iterator begin() const noexcept;
   iterator end() const noexcept;
+
+  template <typename U, typename Self>
+  auto as(this Self &&self) {
+    return asImpl(static_cast<U *>(nullptr), std::forward<Self>(self));
+  }
 
   void swap(Slice &) noexcept;
 
@@ -371,14 +380,6 @@ class Slice<T>::iterator final {
   std::size_t stride;
 };
 
-#if __cplusplus >= 202002L
-static_assert(std::ranges::contiguous_range<rust::Slice<const uint8_t>>);
-static_assert(std::contiguous_iterator<rust::Slice<const uint8_t>::iterator>);
-#endif
-
-#endif  // CXXBRIDGE1_RUST_SLICE
-
-#ifndef CXXBRIDGE1_RUST_BOX
 // https://cxx.rs/binding/box.html
 template <typename T>
 class Box final {
@@ -404,6 +405,11 @@ class Box final {
   template <typename... Fields>
   static Box in_place(Fields &&...);
 
+  template <typename U, typename Self>
+  auto as(this Self &&self) {
+    return asImpl(static_cast<U *>(nullptr), std::forward<Self>(self));
+  }
+
   void swap(Box &) noexcept;
 
   // Important: requires that `raw` came from an into_raw call. Do not pass a
@@ -426,9 +432,7 @@ class Box final {
 
   T *ptr;
 };
-#endif  // CXXBRIDGE1_RUST_BOX
 
-#ifndef CXXBRIDGE1_RUST_VEC
 // https://cxx.rs/binding/vec.html
 template <typename T>
 class Vec final {
@@ -478,6 +482,11 @@ class Vec final {
   const_iterator cbegin() const noexcept;
   const_iterator cend() const noexcept;
 
+  template <typename U, typename Self>
+  auto as(this Self &&self) {
+    return asImpl(static_cast<U *>(nullptr), std::forward<Self>(self));
+  }
+
   void swap(Vec &) noexcept;
 
   // Internal API only intended for the cxxbridge code generator.
@@ -495,9 +504,7 @@ class Vec final {
   // Size and alignment statically verified by rust_vec.rs.
   std::array<std::uintptr_t, 3> repr;
 };
-#endif  // CXXBRIDGE1_RUST_VEC
 
-#ifndef CXXBRIDGE1_RUST_FN
 // https://cxx.rs/binding/fn.html
 template <typename Signature>
 class Fn;
@@ -512,22 +519,16 @@ class Fn<Ret(Args...)> final {
   Ret (*trampoline)(Args..., void *fn) noexcept;
   void *fn;
 };
-#endif  // CXXBRIDGE1_RUST_FN
 
-#ifndef CXXBRIDGE1_RUST_ISIZE
-#define CXXBRIDGE1_RUST_ISIZE
 #ifdef _WIN32
 using isize = SSIZE_T;
 #else
 using isize = ssize_t;
 #endif
-#endif  // CXXBRIDGE1_RUST_ISIZE
 
 std::ostream &operator<<(std::ostream &, const String &);
 std::ostream &operator<<(std::ostream &, const Str &);
 
-#ifndef CXXBRIDGE1_RUST_OPAQUE
-#define CXXBRIDGE1_RUST_OPAQUE
 // Base class of generated opaque Rust types.
 class Opaque {
  public:
@@ -535,7 +536,6 @@ class Opaque {
   Opaque(const Opaque &) = delete;
   ~Opaque() = delete;
 };
-#endif  // CXXBRIDGE1_RUST_OPAQUE
 
 template <typename T>
 std::size_t size_of();
@@ -567,7 +567,7 @@ using u8 = std::uint8_t;
 using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
-using usize = std::size_t;  // see static asserts in cxx.cc
+using usize = std::size_t;  // see static asserts in cxx.c++
 using i8 = std::int8_t;
 using i16 = std::int16_t;
 using i32 = std::int32_t;
@@ -592,14 +592,9 @@ using is_relocatable = IsRelocatable<T>;
 ////////////////////////////////////////////////////////////////////////////////
 /// end public API, begin implementation details
 
-#ifndef CXXBRIDGE1_PANIC
-#define CXXBRIDGE1_PANIC
 template <typename Exception>
 void panic [[noreturn]] (const char *msg);
-#endif  // CXXBRIDGE1_PANIC
 
-#ifndef CXXBRIDGE1_RUST_FN
-#define CXXBRIDGE1_RUST_FN
 template <typename Ret, typename... Args>
 Ret Fn<Ret(Args...)>::operator()(Args... args) const noexcept {
   return (*this->trampoline)(std::forward<Args>(args)..., this->fn);
@@ -609,22 +604,13 @@ template <typename Ret, typename... Args>
 Fn<Ret(Args...)> Fn<Ret(Args...)>::operator*() const noexcept {
   return *this;
 }
-#endif  // CXXBRIDGE1_RUST_FN
 
-#ifndef CXXBRIDGE1_RUST_BITCOPY_T
-#define CXXBRIDGE1_RUST_BITCOPY_T
 struct unsafe_bitcopy_t final {
   explicit unsafe_bitcopy_t() = default;
 };
-#endif  // CXXBRIDGE1_RUST_BITCOPY_T
 
-#ifndef CXXBRIDGE1_RUST_BITCOPY
-#define CXXBRIDGE1_RUST_BITCOPY
 constexpr unsafe_bitcopy_t unsafe_bitcopy{};
-#endif  // CXXBRIDGE1_RUST_BITCOPY
 
-#ifndef CXXBRIDGE1_RUST_SLICE
-#define CXXBRIDGE1_RUST_SLICE
 template <typename T>
 Slice<T>::Slice() noexcept {
   sliceInit(this, reinterpret_cast<void *>(align_of<T>()), 0);
@@ -813,10 +799,7 @@ template <typename T>
 void Slice<T>::swap(Slice &rhs) noexcept {
   std::swap(*this, rhs);
 }
-#endif  // CXXBRIDGE1_RUST_SLICE
 
-#ifndef CXXBRIDGE1_RUST_BOX
-#define CXXBRIDGE1_RUST_BOX
 template <typename T>
 class Box<T>::uninit {};
 
@@ -925,20 +908,21 @@ T *Box<T>::into_raw() noexcept {
 
 template <typename T>
 Box<T>::Box(uninit) noexcept {}
-#endif  // CXXBRIDGE1_RUST_BOX
 
-#ifndef CXXBRIDGE1_RUST_VEC
-#define CXXBRIDGE1_RUST_VEC
 template <typename T>
 Vec<T>::Vec(std::initializer_list<T> init): Vec{} {
   this->reserve_total(init.size());
-  std::move(init.begin(), init.end(), std::back_inserter(*this));
+  for (const T &value: init) {
+    this->push_back(value);
+  }
 }
 
 template <typename T>
 Vec<T>::Vec(const Vec &other): Vec() {
   this->reserve_total(other.size());
-  std::copy(other.begin(), other.end(), std::back_inserter(*this));
+  for (const T &value: other) {
+    this->push_back(value);
+  }
 }
 
 template <typename T>
@@ -1103,10 +1087,7 @@ void Vec<T>::swap(Vec &rhs) noexcept {
 // Internal API only intended for the cxxbridge code generator.
 template <typename T>
 Vec<T>::Vec(unsafe_bitcopy_t, const Vec &bits) noexcept: repr(bits.repr) {}
-#endif  // CXXBRIDGE1_RUST_VEC
 
-#ifndef CXXBRIDGE1_IS_COMPLETE
-#define CXXBRIDGE1_IS_COMPLETE
 namespace detail {
 namespace {
 template <typename T, typename = std::size_t>
@@ -1115,10 +1096,7 @@ template <typename T>
 struct is_complete<T, decltype(sizeof(T))>: std::true_type {};
 }  // namespace
 }  // namespace detail
-#endif  // CXXBRIDGE1_IS_COMPLETE
 
-#ifndef CXXBRIDGE1_LAYOUT
-#define CXXBRIDGE1_LAYOUT
 class layout {
   template <typename T>
   friend std::size_t size_of();
@@ -1165,10 +1143,7 @@ template <typename T>
 std::size_t align_of() {
   return layout::align_of<T>();
 }
-#endif  // CXXBRIDGE1_LAYOUT
 
-#ifndef CXXBRIDGE1_RELOCATABLE
-#define CXXBRIDGE1_RELOCATABLE
 namespace detail {
 template <typename... Ts>
 struct make_void {
@@ -1199,7 +1174,135 @@ struct IsRelocatable
           detail::get_IsRelocatable<T>,
           std::bool_constant<std::is_trivially_move_constructible_v<T> &&
               std::is_trivially_destructible_v<T>>> {};
-#endif  // CXXBRIDGE1_RELOCATABLE
+
+////////////////////////////////////////////////////////////////////////////////
+/// Support code for the C++ that the cxxbridge tool generates. None of it is public API.
+///
+/// Every generated bridge header and source includes this header rather than carrying its own
+/// copy of these definitions, so they are unconditional, whichever of them a bridge uses. Each
+/// is either an inline definition or a template, so a translation unit that doesn't use one gets
+/// no code for it.
+
+// The tag constructors that let generated code create a `Str` or a `Slice` from its Rust
+// representation without initializing it first (see `impl<Str>` and `impl<Slice<T>>` below).
+class Str::uninit {};
+inline Str::Str(uninit) noexcept {}
+
+template <typename T>
+class Slice<T>::uninit {};
+template <typename T>
+inline Slice<T>::Slice(uninit) noexcept {}
+
+namespace repr {
+// The two-word representation of a Rust fat pointer: `&str` or `&[T]`.
+using Fat = std::array<std::uintptr_t, 2>;
+}  // namespace repr
+
+namespace detail {
+// Allocates storage for `MaybeUninit<T>` the way `new T` would: through `T::operator new` if T
+// declares one, otherwise through the global `operator new`, passing the alignment when T is
+// over-aligned. `MaybeUninit` declares its own `operator new`, which hides the aligned global
+// one, so it has to pass the alignment on itself.
+template <typename T, typename = void *>
+struct operator_new {
+  void *operator()(std::size_t sz) {
+    if (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+      return ::operator new(sz, std::align_val_t(alignof(T)));
+    }
+    return ::operator new(sz);
+  }
+};
+
+template <typename T>
+struct operator_new<T, decltype(T::operator new(sizeof(T)))> {
+  void *operator()(std::size_t sz) {
+    return T::operator new(sz);
+  }
+};
+}  // namespace detail
+
+// Holds an argument that C++ passes to Rust by value. Rust takes ownership of the value and
+// drops it, so the C++ side must not run its destructor.
+template <typename T>
+union ManuallyDrop {
+  T value;
+  ManuallyDrop(T &&value): value(std::move(value)) {}
+  ~ManuallyDrop() {}
+};
+
+// Storage for a value that Rust constructs in place, such as a return value of a Rust function.
+// Generated code constructs and destroys `value` itself.
+template <typename T>
+union MaybeUninit {
+  T value;
+  void *operator new(std::size_t sz) {
+    return detail::operator_new<T>{}(sz);
+  }
+  MaybeUninit() {}
+  ~MaybeUninit() {}
+};
+
+// Everything below is in an anonymous namespace, as `impl` is above: each translation unit gets
+// its own, so none of it needs a single definition across the program.
+namespace {
+
+// Converts between a `Str` or a `Slice` and its Rust representation; both classes befriend
+// `impl` for this.
+template <>
+class impl<Str> final {
+ public:
+  static Str new_unchecked(repr::Fat repr) noexcept {
+    Str str = Str::uninit{};
+    str.repr = repr;
+    return str;
+  }
+  static repr::Fat repr(Str str) noexcept {
+    return str.repr;
+  }
+};
+
+template <typename T>
+class impl<Slice<T>> final {
+ public:
+  static Slice<T> slice(repr::Fat repr) noexcept {
+    Slice<T> slice = typename Slice<T>::uninit{};
+    slice.repr = repr;
+    return slice;
+  }
+  static repr::Fat repr(Slice<T> slice) noexcept {
+    return slice.repr;
+  }
+};
+
+template <typename T>
+void destroy(T *ptr) {
+  ptr->~T();
+}
+
+// Destroys a `std::unique_ptr<T>` that Rust drops, given whether T is complete. The generated
+// code also static_asserts that T is complete; `deleter_if<false>` only keeps an incomplete T
+// from adding errors from instantiating `~unique_ptr()` to that assertion's.
+template <bool>
+struct deleter_if {
+  template <typename T>
+  void operator()(T *) {}
+};
+
+template <>
+struct deleter_if<true> {
+  template <typename T>
+  void operator()(T *ptr) {
+    ptr->~T();
+  }
+};
+
+// `IsRelocatable`, extended to arrays of relocatable elements.
+template <typename T>
+struct IsRelocatableOrArray: IsRelocatable<T> {};
+template <typename T, std::size_t N>
+struct IsRelocatableOrArray<T[N]>: IsRelocatableOrArray<T> {};
+
+}  // namespace
 
 }  // namespace cxxbridge1
 }  // namespace rust

@@ -30,30 +30,17 @@ pub enum Project {
     Capnp(String),
 }
 
-/// Reads `<project>`: a directory holds a wrangler config, as does a `.json` or `.jsonc` file;
-/// any other file is a Cap'n Proto config, as it is for `serve`, and so is anything given with
-/// `--binary`, `-` for stdin included.
+/// Reads `<project>`: a wrangler config as [`wrangler::named_config`] finds one for `serve`, else
+/// a Cap'n Proto config, as is anything given with `--binary`, `-` for stdin included.
 pub fn project(path: &str, binary: bool) -> Result<Project, String> {
     if binary {
         return Ok(Project::Capnp(path.to_owned()));
     }
-    let given = Path::new(path);
-    if !given.exists() {
+    if !Path::new(path).exists() {
         return Err(format!("{path}: No such file or directory."));
     }
-    if given.is_dir() {
-        return wrangler::project_config(given).map(Project::Wrangler);
-    }
-    let extension = given.extension().unwrap_or_default();
-    if extension.eq_ignore_ascii_case("toml") {
-        return Err(format!(
-            "{path}: wrangler.toml is not supported. Convert it to wrangler.jsonc."
-        ));
-    }
-    if wrangler::is_wrangler_config(path) {
-        return Ok(Project::Wrangler(given.to_owned()));
-    }
-    Ok(Project::Capnp(path.to_owned()))
+    Ok(wrangler::named_config(path)?
+        .map_or_else(|| Project::Capnp(path.to_owned()), Project::Wrangler))
 }
 
 /// Checks what can be checked of `deployment`, an encoded `Config`, as deployment `name`

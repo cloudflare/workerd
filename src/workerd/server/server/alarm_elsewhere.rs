@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! The worker an alarm runs on when another instance owns its Durable Object.
+//! The worker an alarm runs on when another instance leads its Durable Object.
 
 use std::pin::Pin;
 use std::time::SystemTime;
@@ -23,7 +23,7 @@ use worker::CustomEventResult;
 use worker::Interface;
 use worker::ScheduledResult;
 
-/// What an alarm does when another instance owns its object: runs again later, a retry that
+/// What an alarm does when another instance leads its object: runs again later, a retry that
 /// counts against no limit, or is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlarmElsewhere {
@@ -31,13 +31,13 @@ pub enum AlarmElsewhere {
     Done,
 }
 
-/// An alarm whose object another instance owns now: that instance runs it. The alarm itself
+/// An alarm whose object another instance leads now: that instance runs it. The alarm itself
 /// does nothing here, and every other event is unimplemented.
-pub struct AlarmOwnedElsewhere {
+pub struct AlarmLedElsewhere {
     then: AlarmElsewhere,
 }
 
-impl AlarmOwnedElsewhere {
+impl AlarmLedElsewhere {
     #[must_use]
     pub fn new(then: AlarmElsewhere) -> Self {
         Self { then }
@@ -49,7 +49,7 @@ impl AlarmOwnedElsewhere {
 }
 
 #[async_trait::async_trait(?Send)]
-impl kj::http::Service for AlarmOwnedElsewhere {
+impl kj::http::Service for AlarmLedElsewhere {
     async fn request<'a>(
         &'a mut self,
         _method: Method,
@@ -74,7 +74,7 @@ impl kj::http::Service for AlarmOwnedElsewhere {
 }
 
 #[async_trait::async_trait(?Send)]
-impl Interface for AlarmOwnedElsewhere {
+impl Interface for AlarmLedElsewhere {
     async fn prewarm(&mut self, _url: &str) -> worker::Result<()> {
         Err(Self::unimplemented())
     }
@@ -105,7 +105,7 @@ impl Interface for AlarmOwnedElsewhere {
         })
     }
 
-    // The owning instance holds the alarm state, so there is nothing to clear here.
+    // The leading instance holds the alarm state, so there is nothing to clear here.
     async fn abandon_alarm(
         &mut self,
         _scheduled_time: &SystemTime,

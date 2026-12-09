@@ -13,14 +13,13 @@ mod trace;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-use io_context::IoContext;
+use io_context::IoContextRef;
 use jsg::MemberRegistry;
 use jsg::Resource;
 use jsg::feature_flags::compatibility_flags;
 use jsg::v8;
 use jsg_macros::jsg_method;
 use jsg_macros::jsg_resource;
-use jsg_macros::jsg_traced;
 use memory_cache::CacheError;
 use memory_cache::ReadDecision;
 use memory_cache::ReadKind;
@@ -61,8 +60,7 @@ impl MemoryCache {
         fallback: Option<v8::Local<'s, v8::Value>>,
     ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
         // The promise C++ returns, JSG follows through a reaction of its own.
-        let promise = self.read_promise(lock, key, fallback)?;
-        pass_through(lock, promise)
+        self.read_promise(lock, key, fallback)?.pass_through(lock)
     }
 
     /// `delete(key)`: removes the value cached under `key`, if any.
@@ -72,7 +70,7 @@ impl MemoryCache {
         if key.len() > MAX_KEY_SIZE {
             return Err(jsg::Error::new_range_error("Key too large."));
         }
-        let mut span = trace::start_delete(&IoContext::current(lock)?, &key)?;
+        let mut span = trace::start_delete(&IoContextRef::current(lock)?, &key)?;
         self.binding.0.delete(&key);
         span.set_tag(c"delete_completed", true);
         Ok(())
@@ -111,7 +109,7 @@ impl MemoryCache {
             let err = jsg::Error::new_range_error("Key too large.");
             return v8::Promise::rejected_with_error(lock, &err);
         }
-        let io_context = IoContext::current(lock)?;
+        let io_context = IoContextRef::current(lock)?;
         let mut spans = ReadSpans::start(&io_context)?;
         let now = now_ms(&io_context)?;
 
@@ -152,7 +150,7 @@ fn read_cached<'s>(
 /// produces with its fallback.
 fn read_with_fallback<'s>(
     lock: &mut jsg::Lock<'s>,
-    io_context: &IoContext<'s>,
+    io_context: &IoContextRef<'s>,
     mut decision: ReadDecision,
     fallback: v8::Local<'s, v8::Function>,
     key: Vec<u8>,
@@ -184,8 +182,7 @@ fn read_with_fallback<'s>(
             let waiter = decision.take_waiter().map_err(cache_error)?;
             let (pending, promise) = PendingRead::new(lock, fallback, key, spans)?;
             io_context.await_io_and_run(waiter.wait(), move |lock, mut outcome| {
-                // The span of the wait ends with it. It cannot go in the future, which is `Send`,
-                // so it ends when the callback runs, just after the wait completes.
+                // The span of the wait ends when the callback runs, just after the wait completes.
                 drop(wait_span);
                 match outcome.kind() {
                     // The read it waited for cached a value, or failed to but produced one.
@@ -217,7 +214,7 @@ impl Drop for CacheBinding {
         // As memory-cache.c++'s cacheNow(): the request's clock if a request is current, and the
         // system clock otherwise. The clock tells which entries have expired if releasing the
         // binding shrinks the cache.
-        let now = IoContext::now_in_current_request().unwrap_or_else(SystemTime::now);
+        let now = IoContextRef::now_in_current_request().unwrap_or_else(SystemTime::now);
         self.0.release(millis_since_epoch(now));
     }
 }
@@ -264,7 +261,7 @@ impl<'s> jsg::FromJS<'s> for Key {
 }
 
 /// The request's clock in whole milliseconds since the Unix epoch, as C++ `dateNow()`.
-fn now_ms(io_context: &IoContext<'_>) -> jsg::Result<f64> {
+fn now_ms(io_context: &IoContextRef<'_>) -> jsg::Result<f64> {
     Ok(millis_since_epoch(io_context.now()?))
 }
 
@@ -275,19 +272,6 @@ fn now_ms(io_context: &IoContext<'_>) -> jsg::Result<f64> {
 fn millis_since_epoch(time: SystemTime) -> f64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0.0, |since| since.as_millis() as f64)
-}
-
-/// The data of a reaction that needs none.
-#[jsg_traced]
-pub(crate) struct NoData;
-
-/// A promise that follows `promise` through a reaction that passes on what it settles with, as
-/// C++ JSG follows a promise when it converts it, so that it settles after as many microtasks.
-pub(crate) fn pass_through<'s>(
-    lock: &mut jsg::Lock<'s>,
-    promise: v8::Local<'s, v8::Promise>,
-) -> jsg::Result<v8::Local<'s, v8::Promise>> {
-    promise.then(lock, NoData, |_lock, _: &NoData, value| Ok(value))
 }
 
 /// A cache error, which only a bug causes, so JavaScript sees it as an internal error.

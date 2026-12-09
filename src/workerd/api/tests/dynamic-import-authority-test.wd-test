@@ -1,0 +1,30 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "dynamic-import-authority-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "dynamic-import-authority-test.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat_v2",
+          "allow_eval_during_startup",
+        ],
+      )
+    ),
+    ( name = "dynamic-import-authority-new-registry-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "dynamic-import-authority-test.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat_v2",
+          "allow_eval_during_startup",
+          "new_module_registry",
+          "experimental",
+        ],
+      )
+    ),
+  ],
+);

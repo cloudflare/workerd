@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 import { rejects } from 'assert';
 
-// Ported from the internal respond.ew-test
+// Ported from an internal test
 
 export const abortInternalStreamsTest = {
   async test(_, env) {

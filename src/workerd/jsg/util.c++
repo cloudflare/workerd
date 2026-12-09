@@ -60,6 +60,14 @@ bool getCaptureThrowsAsRejections(v8::Isolate* isolate) {
   return jsgIsolate.getCaptureThrowsAsRejections();
 }
 
+bool isEvalAllowed(v8::Isolate* isolate) {
+  return IsolateBase::from(isolate).evalAllowed;
+}
+
+void setAllowEval(v8::Isolate* isolate, bool allow) {
+  IsolateBase::from(isolate).setAllowEvalImpl(allow);
+}
+
 bool getShouldSetToStringTag(v8::Isolate* isolate) {
   auto& jsgIsolate = *reinterpret_cast<IsolateBase*>(isolate->GetData(SET_DATA_ISOLATE_BASE));
   return jsgIsolate.shouldSetToStringTag();
@@ -134,16 +142,19 @@ kj::String typeName(const std::type_info& type) {
 }
 
 kj::String latin1ToUtf8(kj::ArrayPtr<const char> latin1) {
-  size_t utf8Length = simdutf::utf8_length_from_latin1(latin1.begin(), latin1.size());
-  kj::String out = kj::heapString(utf8Length);
-  if (utf8Length == latin1.size()) {
+  // `latin1` may point into the V8 sandbox, where another thread can rewrite it between measuring
+  // and converting it, and the conversion would then overrun a buffer sized by the measurement.
+  // So measure and convert a copy.
+  kj::String copy = kj::heapString(latin1);
+  size_t utf8Length = simdutf::utf8_length_from_latin1(copy.begin(), copy.size());
+  if (utf8Length == copy.size()) {
     // Pure ASCII, so latin1 and UTF-8 match.
-    out.asArray().copyFrom(latin1);
-  } else {
-    [[maybe_unused]] size_t actualLength =
-        simdutf::convert_latin1_to_utf8(latin1.begin(), latin1.size(), out.begin());
-    KJ_DASSERT(actualLength == utf8Length);
+    return copy;
   }
+  kj::String out = kj::heapString(utf8Length);
+  [[maybe_unused]] size_t actualLength =
+      simdutf::convert_latin1_to_utf8(copy.begin(), copy.size(), out.begin());
+  KJ_DASSERT(actualLength == utf8Length);
   return out;
 }
 
@@ -1017,7 +1028,7 @@ kj::Array<kj::byte> asBytes(v8::Local<v8::ArrayBuffer> arrayBuffer) {
 
 // See the ArrayBuffer overload above for the aliasing contract (MPK + write-through).
 kj::Array<kj::byte> asBytes(v8::Local<v8::ArrayBufferView> arrayBufferView) {
-  auto buffer = arrayBufferView->Buffer();
+  auto buffer = arrayBufferView->GetBuffer();
   if (buffer->IsResizableByUserJavaScript() || buffer->IsImmutable()) {
     // Deep-copy for resizable or immutable ArrayBuffers -- see comment above.
     // CopyContents handles bounds checking internally for out-of-bounds views.

@@ -35,7 +35,10 @@ import {
 } from 'pyodide-internal:util';
 import { PyodideVersion } from 'pyodide-internal:const';
 import { createImportProxy } from 'pyodide-internal:serializeJsModule';
-export { createImportProxy };
+import { default as asgiSource } from 'pyodide-internal:workers-api/src/asgi.py';
+import { default as workersInitSource } from 'pyodide-internal:workers-api/src/workers/__init__.py';
+import { default as workersImplSource } from 'pyodide-internal:workers-api/src/workers/_workers.py';
+import { default as workflowsSource } from 'pyodide-internal:workers-api/src/workers/workflows.py';
 
 type PyFuture<T> = Promise<T> & { copy(): PyFuture<T>; destroy(): void };
 
@@ -122,10 +125,16 @@ async function getCloudflareWorkersModule(
   });
 }
 
-export async function setDoAnImport(
-  doAnImport: (mod: string) => Promise<any>,
+async function setUpEntrypointHelper(
+  importModule: (mod: string) => Promise<any>,
   workerEntrypoint: any
 ): Promise<void> {
+  async function doAnImport(mod: string): Promise<any> {
+    // If we are creating a snapshot, `createImportProxy` wraps imports in a proxy so
+    // that snapshots can record and restore the references. Otherwise it returns module
+    // unchanged.
+    return createImportProxy(mod, await importModule(mod));
+  }
   const cloudflareWorkersModule = await getCloudflareWorkersModule(doAnImport);
   _pyodide_entrypoint_helper = {
     doAnImport,
@@ -206,23 +215,22 @@ async function getPyodide(): Promise<Pyodide> {
 }
 
 /**
- * Import the data from the data module es6 import called jsModName.py into a module called
- * pyModName.py. The site_packages directory is on the path.
+ * Write the contents of a Python data module to pyModName.py in the site_packages directory,
+ * which is on the path.
  */
-async function injectSitePackagesModule(
+function injectSitePackagesModule(
   pyodide: Pyodide,
-  jsModName: string,
+  source: ArrayBuffer,
   pyModName: string
-): Promise<void> {
-  const mod = await import(`pyodide-internal:${jsModName}.py`);
+): void {
   pyodide.FS.writeFile(
     `${pyodide.FS.sitePackages}/${pyModName}.py`,
-    new Uint8Array(mod.default),
+    new Uint8Array(source),
     { canOwn: true }
   );
 }
 
-async function injectWorkersApi(pyodide: Pyodide): Promise<void> {
+function injectWorkersApi(pyodide: Pyodide): void {
   if (EXTERNAL_SDK) {
     pyodide.FS.mkdir(`${pyodide.FS.sitePackages}/workers`);
     const template = [
@@ -245,36 +253,24 @@ async function injectWorkersApi(pyodide: Pyodide): Promise<void> {
   if (pyodide.version === PyodideVersion.V0_26_0a2) {
     // Inject at cloudflare.workers for backwards compatibility
     pyodide.FS.mkdirTree(`${sitePackages}/cloudflare/workers`);
-    await injectSitePackagesModule(
+    injectSitePackagesModule(
       pyodide,
-      'workers-api/src/workers/__init__',
+      workersInitSource,
       'cloudflare/workers/__init__'
     );
-    await injectSitePackagesModule(
+    injectSitePackagesModule(
       pyodide,
-      'workers-api/src/workers/_workers',
+      workersImplSource,
       'cloudflare/workers/_workers'
     );
   }
   // The SDK was moved from `cloudflare.workers` to just `workers`.
   // Create workers package structure with workflows submodule
   pyodide.FS.mkdir(`${sitePackages}/workers`);
-  await injectSitePackagesModule(
-    pyodide,
-    'workers-api/src/workers/__init__',
-    'workers/__init__'
-  );
-  await injectSitePackagesModule(
-    pyodide,
-    'workers-api/src/workers/_workers',
-    'workers/_workers'
-  );
-  await injectSitePackagesModule(
-    pyodide,
-    'workers-api/src/workers/workflows',
-    'workers/workflows'
-  );
-  await injectSitePackagesModule(pyodide, 'workers-api/src/asgi', 'asgi');
+  injectSitePackagesModule(pyodide, workersInitSource, 'workers/__init__');
+  injectSitePackagesModule(pyodide, workersImplSource, 'workers/_workers');
+  injectSitePackagesModule(pyodide, workflowsSource, 'workers/workflows');
+  injectSitePackagesModule(pyodide, asgiSource, 'asgi');
 }
 
 function disabledLoadPackage(): never {
@@ -311,7 +307,7 @@ async function setupPatches(pyodide: Pyodide): Promise<void> {
     await maybeInitializeNodeSockFS(pyodide);
 
     // Inject modules that enable JS features to be used idiomatically from Python.
-    await injectWorkersApi(pyodide);
+    injectWorkersApi(pyodide);
   });
 }
 
@@ -345,8 +341,8 @@ async function preparePython(): Promise<PyModule> {
     beforeRequest(pyodide._module);
     return mainModule;
   } catch (e) {
-    // In edgeworker test suite, without this we get the file name and line number of the exception
-    // but no traceback. This gives us a full traceback.
+    // In some embedders' test suites, without this we get the file name and line number of the
+    // exception but no traceback. This gives us a full traceback.
     reportError(e as Error);
   }
 }
@@ -569,7 +565,6 @@ const SUPPORTED_HANDLER_NAMES = [
   'scheduled',
   'trace',
   'queue',
-  'pubsub',
 ];
 
 type ExporterClassInfo = {
@@ -583,14 +578,29 @@ type PythonEntrypointClasses = {
   workflowEntrypoints: ExporterClassInfo[];
 };
 
+type Handlers = { [handlerName: string]: Handler };
+
+type EntrypointBaseClasses = {
+  [K in keyof PythonEntrypointClasses]: AnyClass;
+};
+
+type PythonInitOptions = {
+  // Imports a module with the visibility of the worker bundle. It has to be defined in
+  // python-entrypoint.js: an import() in this BUILTIN module could only see internal modules.
+  importModule: (mod: string) => Promise<any>;
+  // The cloudflare:workers base classes, which a BUILTIN module can't import.
+  baseClasses: EntrypointBaseClasses;
+};
+
 type PythonInitResult = {
-  handlers: { [handlerName: string]: Handler };
-  pythonEntrypointClasses: PythonEntrypointClasses;
-  makeEntrypointClass: typeof makeEntrypointClass;
+  // The worker's default export: the handlers object, or the `Default` WorkerEntrypoint class.
+  defaultExport: any;
+  // The JS classes for the entrypoint classes the Python main module defines, by class name.
+  pythonEntrypoints: { [className: string]: AnyClass };
 };
 
 function handleDefaultClass(
-  handlers: PythonInitResult['handlers'],
+  handlers: Handlers,
   workerEntrypoints: ExporterClassInfo[]
 ): void {
   const index = workerEntrypoints.findIndex(
@@ -615,10 +625,15 @@ function handleDefaultClass(
   workerEntrypoints.splice(index, 1);
 }
 
-export async function initPython(): Promise<PythonInitResult> {
-  const handlers: {
-    [handlerName: string]: Handler;
-  } = {};
+async function initPythonOnce(
+  options: PythonInitOptions
+): Promise<PythonInitResult> {
+  await setUpEntrypointHelper(
+    options.importModule,
+    options.baseClasses.workerEntrypoints
+  );
+
+  const handlers: Handlers = {};
 
   let pythonEntrypointClasses: PythonEntrypointClasses = {
     durableObjects: [],
@@ -669,5 +684,31 @@ export async function initPython(): Promise<PythonInitResult> {
   };
   maybeCollectDedicatedSnapshot(pyodide._module, customSerializedObjects);
 
-  return { handlers, pythonEntrypointClasses, makeEntrypointClass };
+  const pythonEntrypoints = Object.fromEntries(
+    (
+      Object.keys(options.baseClasses) as (keyof EntrypointBaseClasses)[]
+    ).flatMap((kind) =>
+      pythonEntrypointClasses[kind].map(({ className, methodNames }) => [
+        className,
+        makeEntrypointClass(className, options.baseClasses[kind], methodNames),
+      ])
+    )
+  );
+  const defaultExport = 'default' in handlers ? handlers['default'] : handlers;
+  return { defaultExport, pythonEntrypoints };
+}
+
+let initialized = false;
+/**
+ * Initializes Python and returns the worker's exports. python-entrypoint.js calls this once, at
+ * the top level; a second call would replace the state that the first one set up.
+ */
+export async function initPython(
+  options: PythonInitOptions
+): Promise<PythonInitResult> {
+  if (initialized) {
+    throw new Error('initPython() can only be called once');
+  }
+  initialized = true;
+  return await initPythonOnce(options);
 }

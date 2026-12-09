@@ -58,8 +58,10 @@
 //!
 //! From JavaScript, a `Vec<T>` or `&[T]` parameter reads an `Array` whose elements convert to
 //! `T`. A typed array parameter is a handle, `v8::Local<'s, v8::Uint8Array>` and so on, which
-//! reads its memory in place with `as_slice(lock)`. An `ArrayBuffer` is a
-//! `v8::Local<'s, v8::ArrayBuffer>`, and `v8::Local<'s, v8::ArrayBufferView>` accepts any view.
+//! reads its memory in place with `as_slice(lock)`; for one over a `SharedArrayBuffer`, convert
+//! it into a `Local<ArrayBufferView>` and copy its bytes with `to_vec()` instead. An
+//! `ArrayBuffer` is a `v8::Local<'s, v8::ArrayBuffer>`, and `v8::Local<'s, v8::ArrayBufferView>`
+//! accepts any view.
 //!
 //! ## Integers
 //!
@@ -152,6 +154,22 @@ pub trait Traced: Send {
     /// anything that holds it: a [`crate::Cell`] visits its value in place, so writing into any
     /// `jsg::Cell` during a visit panics.
     fn trace(&self, visitor: &mut crate::v8::GcVisitor);
+
+    /// Whether a value of the type may hold a GC reference: false only if no value does, as for
+    /// a [`HoldsNoGcReferences`] type, which generic code can't ask for as a bound.
+    ///
+    /// The macros that implement [`HoldsNoGcReferences`] answer it, and the containers forward
+    /// it. A hand-written [`HoldsNoGcReferences`] impl should override it to return false too,
+    /// or an opaque wrapper of the type takes a strong reference it doesn't need; the default,
+    /// true, is always correct. (A method, since an associated const would keep `dyn GarbageCollected` from being
+    /// a type.)
+    #[doc(hidden)]
+    fn holds_gc_references() -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
 }
 
 /// Marks a `Traced` type that holds no GC references: no `jsg::Rc` and no `TracedGlobal` that
@@ -172,7 +190,8 @@ pub trait Traced: Send {
 /// `jsg_traced_unchecked!` implements it for the types it covers, and `#[jsg_traced]`,
 /// `#[jsg_struct]` and `#[jsg_oneof]` implement it when every field or variant does, so for those
 /// types it is derived rather than claimed, and an impl by hand conflicts with it. Implement it
-/// for a hand-written `Traced` type only if its `trace` visits nothing.
+/// for a hand-written `Traced` type only if its `trace` visits nothing, and then also override
+/// [`Traced::holds_gc_references`] to return false, as the macros do.
 pub trait HoldsNoGcReferences: Traced {}
 
 /// What `#[jsg_resource]`'s compile-time check that a resource holding GC references has no
@@ -205,6 +224,8 @@ macro_rules! impl_traced_noop {
     ($($t:ty),* $(,)?) => {
         $(impl Traced for $t {
             fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
+
+            fn holds_gc_references() -> bool { false }
         }
 
         impl HoldsNoGcReferences for $t {})*
@@ -242,14 +263,24 @@ impl_traced_noop!(
     std::time::SystemTime,
     crate::v8::BackingStore,
     crate::v8::CompiledWasmModule,
-    str,
 );
+
+// Unsized, so without `holds_gc_references`, which only a sized type has.
+impl Traced for str {
+    fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
+}
+
+impl HoldsNoGcReferences for str {}
 
 impl<T: Traced> Traced for Option<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
         if let Some(inner) = self {
             inner.trace(visitor);
         }
+    }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
     }
 }
 
@@ -258,6 +289,10 @@ impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Option<T> {}
 impl<T: Traced> Traced for LenientOption<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
         self.0.trace(visitor);
+    }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
     }
 }
 
@@ -269,6 +304,10 @@ impl<T: Traced> Traced for Nullable<T> {
             inner.trace(visitor);
         }
     }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
+    }
 }
 
 impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Nullable<T> {}
@@ -279,6 +318,10 @@ impl<T: Traced> Traced for NullOrUndefined<T> {
             inner.trace(visitor);
         }
     }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
+    }
 }
 
 impl<T: HoldsNoGcReferences> HoldsNoGcReferences for NullOrUndefined<T> {}
@@ -286,6 +329,10 @@ impl<T: HoldsNoGcReferences> HoldsNoGcReferences for NullOrUndefined<T> {}
 impl<T: Traced> Traced for NonCoercible<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
         self.as_ref().trace(visitor);
+    }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
     }
 }
 
@@ -297,6 +344,10 @@ impl<T: Traced> Traced for Vec<T> {
             item.trace(visitor);
         }
     }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
+    }
 }
 
 impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Vec<T> {}
@@ -306,6 +357,10 @@ impl<V: Traced> Traced for Dict<V> {
         for (_, value) in self.iter() {
             value.trace(visitor);
         }
+    }
+
+    fn holds_gc_references() -> bool {
+        V::holds_gc_references()
     }
 }
 
@@ -318,6 +373,10 @@ impl<K: HoldsNoGcReferences, V: Traced, S: std::hash::BuildHasher + Send> Traced
         for value in self.values() {
             value.trace(visitor);
         }
+    }
+
+    fn holds_gc_references() -> bool {
+        V::holds_gc_references()
     }
 }
 
@@ -332,6 +391,10 @@ impl<K: HoldsNoGcReferences, V: Traced> Traced for std::collections::BTreeMap<K,
             value.trace(visitor);
         }
     }
+
+    fn holds_gc_references() -> bool {
+        V::holds_gc_references()
+    }
 }
 
 impl<K: HoldsNoGcReferences, V: HoldsNoGcReferences> HoldsNoGcReferences
@@ -344,6 +407,10 @@ impl<T: Traced, S: std::hash::BuildHasher + Send> Traced for std::collections::H
         for item in self {
             item.trace(visitor);
         }
+    }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
     }
 }
 
@@ -358,6 +425,10 @@ impl<T: Traced> Traced for std::collections::BTreeSet<T> {
             item.trace(visitor);
         }
     }
+
+    fn holds_gc_references() -> bool {
+        T::holds_gc_references()
+    }
 }
 
 impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::collections::BTreeSet<T> {}
@@ -367,6 +438,10 @@ impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::collections::BTreeSet<
 /// nothing in it to visit.
 impl<T: HoldsNoGcReferences> Traced for std::cell::Cell<T> {
     fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::cell::Cell<T> {}
@@ -376,6 +451,10 @@ impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::cell::Cell<T> {}
 /// [`crate::RefCell`]. So there is nothing in it to visit.
 impl<T: HoldsNoGcReferences> Traced for std::cell::RefCell<T> {
     fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::cell::RefCell<T> {}
@@ -385,6 +464,10 @@ impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::cell::RefCell<T> {}
 /// `jsg::Weak` to it instead.
 impl<T: HoldsNoGcReferences + Sync> Traced for std::sync::Arc<T> {
     fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<T: HoldsNoGcReferences + Sync> HoldsNoGcReferences for std::sync::Arc<T> {}
@@ -392,6 +475,10 @@ impl<T: HoldsNoGcReferences + Sync> HoldsNoGcReferences for std::sync::Arc<T> {}
 /// Only for `T: HoldsNoGcReferences`, as for `std::cell::RefCell`.
 impl<T: HoldsNoGcReferences> Traced for std::sync::Mutex<T> {
     fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::sync::Mutex<T> {}
@@ -400,6 +487,10 @@ impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::sync::Mutex<T> {}
 /// makes the reference `Send`.
 impl<T: ?Sized + HoldsNoGcReferences + Sync> Traced for &'static T {
     fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
 }
 
 impl<T: ?Sized + HoldsNoGcReferences + Sync> HoldsNoGcReferences for &'static T {}

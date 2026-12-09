@@ -25,6 +25,7 @@
 
 #include <capnp/message.h>
 #include <kj/common.h>
+#include <kj/exception.h>
 #include <kj/map.h>
 
 using namespace kj_rs;
@@ -46,6 +47,8 @@ JSG_DECLARE_ISOLATE_TYPE(TestIsolate,
     cpp_interop_test::TestCppBase,
     cpp_interop_test::TestCppDerived,
     cpp_interop_test::TestCppHolder,
+    cpp_interop_test::TestCppFinisher,
+    cpp_interop_test::TestCppGetter,
     jsg::TypeWrapperExtension<rust::jsg_cpp::RustResourceWrapper>);
 
 namespace rust::jsg_test {
@@ -456,6 +459,14 @@ int64_t external_memory(Isolate* isolate) {
   return ::rust::String(serialized.begin(), serialized.size());
 }
 
+kj::Own<TestAsyncObject> new_test_async_object() {
+  return kj::heap<TestAsyncObject>();
+}
+
+void print_stack_trace_on_crash() {
+  kj::printStackTraceOnCrash();
+}
+
 size_t rust_wrappable_size() {
   return sizeof(::workerd::rust::jsg::Wrappable);
 }
@@ -465,7 +476,7 @@ size_t rust_wrappable_size() {
   tmpl->SetInternalFieldCount(::workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT);
   auto obj = ::workerd::jsg::check(tmpl->NewInstance(isolate->GetCurrentContext()));
 
-  // Set the C++ wrappable tag (NOT the Rust tag) to simulate a C++ JSG object
+  // Set C++ JSG's internal-field marker without wrapping the object.
   auto tagAddress = const_cast<uint16_t*>(&::workerd::jsg::Wrappable::WORKERD_WRAPPABLE_TAG);
   obj->SetAlignedPointerInInternalField(::workerd::jsg::Wrappable::WRAPPABLE_TAG_FIELD_INDEX,
       tagAddress,
@@ -580,36 +591,6 @@ void set_allow_eval(Isolate* isolate, bool allow) {
     Isolate* isolate, kj::Own<::workerd::rust::jsg::CompiledWasmModule> module) {
   return ::workerd::rust::jsg::to_ffi(
       ::workerd::jsg::check(v8::WasmModuleObject::FromCompiledModule(isolate, *module)));
-}
-
-void set_error_slots(
-    Isolate* isolate, ::workerd::rust::jsg::Local object, ::rust::Str name, ::rust::Str message) {
-  auto& js = ::workerd::jsg::Lock::from(isolate);
-  auto handle = ::workerd::rust::jsg::local_from_ffi<v8::Value>(kj::mv(object));
-  KJ_REQUIRE(handle->IsObject());
-  auto jsObject = ::workerd::jsg::JsObject(handle.As<v8::Object>());
-  jsObject.setPrivate(js, ::workerd::jsg::ERROR_NAME_KEY,
-      js.str(kj::ArrayPtr<const char>(name.data(), name.size())));
-  jsObject.setPrivate(js, ::workerd::jsg::ERROR_MESSAGE_KEY,
-      js.str(kj::ArrayPtr<const char>(message.data(), message.size())));
-}
-
-::workerd::rust::jsg::Local new_bootstrap_dom_exception(Isolate* isolate,
-    ::workerd::rust::jsg::Local prototype,
-    ::rust::Str name,
-    ::rust::Str message,
-    ::rust::Str stack) {
-  auto& js = ::workerd::jsg::Lock::from(isolate);
-  auto handle = ::workerd::rust::jsg::local_from_ffi<v8::Value>(kj::mv(prototype));
-  KJ_REQUIRE(handle->IsObject());
-  auto toKj = [](::rust::Str s) { return kj::str(kj::ArrayPtr<const char>(s.data(), s.size())); };
-  auto nameString = toKj(name);
-  auto messageString = toKj(message);
-  auto stackString = toKj(stack);
-  v8::Local<v8::Value> result = ::workerd::jsg::newBootstrapDomException(js,
-      ::workerd::jsg::JsObject(handle.As<v8::Object>()), nameString, messageString,
-      stackString.asPtr());
-  return ::workerd::rust::jsg::to_ffi(kj::mv(result));
 }
 
 bool isolates_share_group(Isolate* a, Isolate* b) {

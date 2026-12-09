@@ -28,6 +28,7 @@ use kj_rs::KjOwn;
 use workerd_capnp::config;
 use workerd_capnp::service;
 use workerd_capnp::service_designator;
+use workerd_capnp::tracing_options;
 use workerd_capnp::worker;
 use workerd_capnp::workflows_engine;
 
@@ -37,10 +38,8 @@ use crate::bindings::ActorConfig;
 use crate::bindings::ActorConfigMap;
 use crate::bindings::ActorConfigs;
 use crate::bindings::Designator;
-use crate::bindings::SPECIAL_SUBREQUEST_CHANNEL_COUNT;
 use crate::bindings::WorkerLoaderDesignator;
 use crate::bindings::Workflow;
-use crate::bindings::len_u32;
 use crate::bindings::workflow_namespace_key;
 use crate::bridge::ffi;
 use crate::channels::ActorClass;
@@ -58,11 +57,15 @@ use crate::channels::WorkerInterface;
 use crate::cluster::ClusterNode;
 use crate::cluster::PeerSession;
 use crate::cluster::SessionService;
+use crate::container::registry::Containers;
 use crate::listen::loopback::Loopback;
 use crate::loader::WorkerLoaderNamespace;
+use crate::otlp_export::ExporterOptions;
+use crate::otlp_export::OtlpExporter;
 use crate::services::DiskDirectoryService;
 use crate::services::assets::Assets;
 use crate::services::bucket::Home;
+use crate::worker::FirstWithProps;
 use crate::worker::LinkedChannels;
 use crate::worker::WorkerService;
 
@@ -70,6 +73,7 @@ use crate::worker::WorkerService;
 pub struct Factory {
     inner: KjOwn<ffi::WorkerFactory>,
     loopback: Loopback,
+    containers: Containers,
 }
 
 impl Factory {
@@ -78,7 +82,14 @@ impl Factory {
         Self {
             inner,
             loopback: Loopback::default(),
+            containers: Containers::default(),
         }
+    }
+
+    /// The clients of the actors' containers.
+    #[must_use]
+    pub fn containers(&self) -> &Containers {
+        &self.containers
     }
 
     /// The `loopback:` namespace of this server's sockets and external services.
@@ -132,16 +143,44 @@ impl Factory {
 
     /// Completes `delay` from now on the factory's `kj::Timer`.
     pub async fn sleep(&self, delay: Duration) {
-        let nanos = u64::try_from(delay.as_nanos()).unwrap_or(u64::MAX);
+        // A longer delay would overflow the timer's `kj::TimePoint`; this one is about 146 years.
+        const MAX_NANOS: u64 = i64::MAX.unsigned_abs() / 2;
+        let nanos = u64::try_from(delay.as_nanos()).map_or(MAX_NANOS, |n| n.min(MAX_NANOS));
         // A timer's delay does not fail.
         let _ = ffi::factory_sleep(&self.inner, nanos).await;
     }
 }
 
 /// A malformed config message; the CLI checked the message, so this is a bug.
+// Callers pass this directly to `map_err`, which hands over the error by value.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "pass by value to support map_err"
+)]
 pub fn capnp_error(error: capnp::Error) -> crate::Error {
-    let capnp::Error { extra, .. } = error;
+    let extra = error.extra();
     kj::failed!("{extra}")
+}
+
+/// `message`, encoded (segment table, then segments) in words.
+pub fn to_words<A: capnp::message::Allocator>(message: &capnp::message::Builder<A>) -> Vec<u64> {
+    capnp::serialize::write_message_to_words(message)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&word| u64::from_ne_bytes(word))
+        .collect()
+}
+
+/// An encoded message (segment table, then segments) in words, read. The messages are the
+/// config and the factory's, which can legitimately be very large and are not malicious: the
+/// traversal limit is off.
+pub fn read_words(
+    words: &[u64],
+) -> capnp::Result<capnp::message::Reader<capnp::serialize::OwnedSegments>> {
+    let bytes = bench_core::words_to_bytes(words);
+    let options = *ReaderOptions::new().traversal_limit_in_words(None);
+    capnp::serialize::read_message(bytes.as_slice(), options)
 }
 
 /// A text field of the config, owned.
@@ -566,14 +605,16 @@ pub struct Server {
 
 struct OtlpTracing {
     collector: String,
-    exporter: KjOwn<ffi::OtlpExporter>,
+    exporter: OtlpExporter,
 }
 
 impl OtlpTracing {
+    /// `node`, in a cluster, is each span's `service.instance.id`.
     fn from_config(
-        factory: &Factory,
+        factory: &Rc<Factory>,
         config: config::Reader<'_>,
         services: &Services,
+        node: Option<&Rc<ClusterNode>>,
         report: &Reporter,
     ) -> Result<Option<Self>> {
         let tracing = config.get_tracing().map_err(capnp_error)?;
@@ -593,10 +634,21 @@ impl OtlpTracing {
         let collector = lookup_service(&services.0, report, None, &designator);
         Ok(Some(Self {
             collector: designator.service,
-            exporter: ffi::factory_new_otlp_exporter(
-                factory.raw(),
-                SubrequestChannel::new(collector),
-            )?,
+            exporter: OtlpExporter::new(
+                factory,
+                &collector,
+                &ExporterOptions {
+                    path: text(tracing.get_otlp_path())?.trim_end_matches('/'),
+                    export_logs: tracing.get_export_logs(),
+                    json: matches!(
+                        tracing.get_protocol(),
+                        Ok(tracing_options::Protocol::HttpJson)
+                    ),
+                    sample_ratio: tracing.get_sample_ratio(),
+                    batch_delay: Duration::from_millis(u64::from(tracing.get_batch_delay())),
+                    instance_id: node.map_or("", |n| n.cluster.node()),
+                },
+            ),
         }))
     }
 }
@@ -604,7 +656,7 @@ impl OtlpTracing {
 impl Server {
     /// The collector's own worker is excluded across all of its entrypoints. Dynamic workers
     /// have no configured service name and are eligible too.
-    pub fn otlp_exporter(&self, service: Option<&str>) -> Option<&ffi::OtlpExporter> {
+    pub fn otlp_exporter(&self, service: Option<&str>) -> Option<&OtlpExporter> {
         let otlp = self.otlp.as_ref()?;
         if service == Some(otlp.collector.as_str()) {
             return None;
@@ -675,7 +727,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         if let Some(otlp) = &self.otlp {
-            ffi::otlp_exporter_unlink(&otlp.exporter);
+            otlp.exporter.unlink();
         }
         // Actors may have background work, which aborting them cancels. The run's background
         // tasks (tasks.rs) go too: one may hold an actor, and so its class's worker.
@@ -1534,7 +1586,7 @@ impl Server {
         if let Some(cluster) = &cluster {
             // Actor databases open only under a lease, which the lease thread keeps from here on,
             // however long linking takes: it watches the event loop only once the node serves
-            // (`ClusterNode::serving`).
+            // (`ClusterNode::ready`).
             cluster
                 .cluster
                 .join()
@@ -1559,7 +1611,7 @@ impl Server {
         let node = cluster.as_ref();
         cluster_services(config, &mut services, node, overrides, &factory, &report)?;
 
-        let otlp = OtlpTracing::from_config(&factory, config, &services, &report)?;
+        let otlp = OtlpTracing::from_config(&factory, config, &services, node, &report)?;
 
         let server = Rc::new(Self {
             report,
@@ -1606,30 +1658,40 @@ impl Server {
             |designator: &Designator| lookup_actor_class(services, report, Some(name), designator);
 
         // Both special channels ("next" and "null") reach the global outbound; the difference is
-        // a legacy artifact.
-        let global = lookup(&pending.global_outbound);
-        let mut subrequest: Vec<Rc<dyn Channel>> = Vec::new();
-        for _ in 0..SPECIAL_SUBREQUEST_CHANNEL_COUNT {
-            subrequest.push(Rc::clone(&global));
+        // a legacy artifact. The bindings, then the loopback channels, are added in the order
+        // they were numbered with, and get those numbers only if compiling the worker added
+        // nothing to the table, as compiling a config worker never does.
+        let mut table = pending.table;
+        if (table.subrequest_len(), table.actor_class_len()) != (0, 0) {
+            return Err(kj::failed!(
+                "bug: compiling config worker \"{name}\" added channels to its table"
+            ));
         }
-        subrequest.extend(pending.bindings.subrequest.iter().map(lookup));
-        // The loopback channels, in the order `ctx.exports` was numbered with.
+        table.set_global_outbound(SubrequestChannel::new(lookup(&pending.global_outbound)));
+        for designator in &pending.bindings.subrequest {
+            table.add_subrequest(SubrequestChannel::new(lookup(designator)));
+        }
         for entrypoint in &pending.loopback.subrequest_entrypoints {
-            subrequest.push(worker.loopback_entrypoint(entrypoint.as_deref())?);
+            table.add_subrequest(SubrequestChannel::new(
+                worker.loopback_entrypoint(entrypoint.as_deref())?,
+            ));
         }
         // The access binding's entrypoint is a template: its props are each request's identity.
-        let mut access_binding_channel = None;
-        if let Some(designator) = &pending.access_binding
+        let access_binding_channel = if let Some(designator) = &pending.access_binding
             && let Some(channel) = self.access_binding(name, designator)?
         {
-            access_binding_channel = Some(len_u32(&subrequest));
-            subrequest.push(channel);
-        }
+            Some(table.add_subrequest(SubrequestChannel::new(channel)))
+        } else {
+            None
+        };
 
-        let mut actor_class: Vec<Rc<dyn ActorClass>> = Vec::new();
-        actor_class.extend(pending.bindings.actor_classes.iter().map(lookup_class));
+        for designator in &pending.bindings.actor_classes {
+            table.add_actor_class(ActorClassChannel::new(lookup_class(designator)));
+        }
         for class_name in &pending.loopback.actor_classes {
-            actor_class.push(worker.loopback_actor_class(class_name)?);
+            table.add_actor_class(ActorClassChannel::new(
+                worker.loopback_actor_class(class_name)?,
+            ));
         }
 
         // A namespace binding whose service or class does not exist was reported by the
@@ -1668,11 +1730,9 @@ impl Server {
 
         worker.link(
             LinkedChannels {
-                first_subrequest: 0,
-                first_actor_class: 0,
-                subrequest,
+                tables: table.finish()?,
                 actor,
-                actor_class,
+                first_with_props: FirstWithProps::default(),
                 cache,
                 tails,
                 streaming_tails,
@@ -1910,7 +1970,7 @@ async fn make_service(
     }
 }
 
-/// Channel tokens and debug-port requests, resolved into the graph.
+/// Channel tokens, debug-port requests and the REPL's Durable Objects, resolved into the graph.
 impl ServerHandle {
     pub(crate) fn resolve_entrypoint(
         &self,
@@ -2017,21 +2077,61 @@ impl ServerHandle {
         class_name: &str,
         actor_id: &str,
     ) -> Result<Box<SubrequestChannel>> {
-        let server = self.server()?;
-        let service = server.debug_service(service_name)?;
-        let worker = service
-            .as_worker()
-            .ok_or_else(|| kj::failed!("jsg.Error: Worker does not support Durable Objects"))?;
-        let namespace = worker.namespace(class_name).ok_or_else(|| {
-            kj::failed!(
-                "jsg.Error: Worker does not export a Durable Object class named \"{class_name}\""
-            )
-        })?;
+        let namespace = self.actor_namespace(service_name, class_name)?;
         Ok(SubrequestChannel::new(match namespace.unique_key() {
             Some(_) => namespace.peer_channel(ffi::actor_id_from_hex(actor_id)?, None),
             None => namespace.channel_by_name(actor_id, false),
         }))
     }
+
+    /// The namespace of service `service_name`'s Durable Object class `class_name`, and the id of
+    /// its object `key` names.
+    pub(crate) fn resolve_actor_key(
+        &self,
+        service_name: &str,
+        class_name: &str,
+        key: ActorKey<'_>,
+    ) -> Result<(Rc<ActorNamespace>, KjOwn<ActorIdHandle>)> {
+        let namespace = self.actor_namespace(service_name, class_name)?;
+        let id = match (namespace.unique_key(), key) {
+            (Some(unique_key), ActorKey::Name(name)) => {
+                ffi::actor_id_from_durable_name(unique_key, name)
+            }
+            (Some(unique_key), ActorKey::Id(id)) => {
+                ffi::actor_id_from_durable_string(unique_key, id)?
+            }
+            (None, ActorKey::Name(name)) => ffi::actor_id_from_name(name),
+            (None, ActorKey::Id(_)) => {
+                return Err(kj::failed!(
+                    "jsg.TypeError: The objects of the ephemeral Durable Object class \
+                     \"{class_name}\" have names, not ids."
+                ));
+            }
+        };
+        Ok((namespace, id))
+    }
+
+    fn actor_namespace(&self, service_name: &str, class_name: &str) -> Result<Rc<ActorNamespace>> {
+        let server = self.server()?;
+        let service = server.debug_service(service_name)?;
+        let worker = service
+            .as_worker()
+            .ok_or_else(|| kj::failed!("jsg.Error: Worker does not support Durable Objects"))?;
+        worker.namespace(class_name).ok_or_else(|| {
+            kj::failed!(
+                "jsg.Error: Worker does not export a Durable Object class named \"{class_name}\""
+            )
+        })
+    }
+}
+
+/// How the REPL names a Durable Object.
+#[derive(Clone, Copy)]
+pub enum ActorKey<'a> {
+    /// The name `idFromName()` takes; an ephemeral object's name.
+    Name(&'a str),
+    /// A durable object's id, as `idFromString()` takes it.
+    Id(&'a str),
 }
 
 impl ServerHandle {
@@ -2041,6 +2141,7 @@ impl ServerHandle {
         service_name: &str,
         class_name: &str,
         actor_id: &str,
+        actor_name: &str,
     ) -> Result<Box<SubrequestChannel>> {
         let server = self.server()?;
         let namespace = server
@@ -2054,7 +2155,16 @@ impl ServerHandle {
                      \"{service_name}\""
                 )
             })?;
-        let id = ffi::actor_id_from_hex(actor_id)?;
+        // The name only if it gives this id, so that a peer with a bug cannot rename the object.
+        let named = namespace
+            .unique_key()
+            .filter(|_| !actor_name.is_empty())
+            .map(|key| ffi::actor_id_from_durable_name(key, actor_name))
+            .filter(|id| ffi::actor_id_key(id) == actor_id);
+        let id = match named {
+            Some(id) => id,
+            None => ffi::actor_id_from_hex(actor_id)?,
+        };
         let session = Rc::clone(&session.requests);
         Ok(SubrequestChannel::new(
             namespace.peer_channel(id, Some(session)),
@@ -2184,7 +2294,11 @@ fn make_cluster(
     let conf = config.get_cluster().map_err(capnp_error)?;
     // The MAC's other inputs cross the wire, so a short key falls to an offline search.
     if text(conf.get_key())?.len() < 32 {
-        report.error("cluster.key must be at least 32 bytes.".to_owned());
+        report.error(
+            "cluster.key must be at least 32 bytes. Fix it in the config, or set \
+             WORKERD_CLUSTER_KEY or a file named by WORKERD_CLUSTER_KEY_FILE, which override it."
+                .to_owned(),
+        );
         return Ok(None);
     }
     Ok(Some(ClusterNode::new(Rc::clone(factory), conf, address)?))

@@ -6,6 +6,12 @@
 
 #include <workerd/rust/async-trace/ffi.rs.h>
 
+#include <kj/debug.h>
+
+#if KJ_HAS_COMPILER_FEATURE(address_sanitizer) || defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/lsan_interface.h>
+#endif
+
 namespace workerd {
 
 namespace _ {
@@ -13,13 +19,6 @@ thread_local const AsyncTracker* trackerInTurn = nullptr;
 }  // namespace _
 
 namespace {
-
-// The address of a thread-local identifies the current thread cheaply.
-thread_local const char threadMarker = 0;
-
-const void* currentThread() {
-  return &threadMarker;
-}
 
 // Strings cross to Rust as bytes; Rust decodes them lossily, so this cannot throw.
 ::rust::Slice<const uint8_t> toRust(kj::StringPtr str) {
@@ -99,6 +98,7 @@ kj::Maybe<kj::Arc<AsyncTracker>> AsyncTracker::tryCreate(const AsyncTraceIsolate
     kj::Maybe<kj::StringPtr> actor) {
   if (sinks.empty()) return kj::none;
 
+  auto ownerLoop = kj::EventLoop::Id::current();
   auto impl =
       rust::async_trace::new_tracker(*isolate.impl, toRust(worker), toRust(actor.orDefault(""_kj)));
   for (auto& listener: sinks.listeners) {
@@ -109,19 +109,51 @@ kj::Maybe<kj::Arc<AsyncTracker>> AsyncTracker::tryCreate(const AsyncTraceIsolate
   }
   return kj::arc<AsyncTracker>(kj::mv(impl),
       isolate.stackCapturer.map(
-          [](const kj::Arc<const AsyncStackCapturer>& c) { return c.addRef(); }));
+          [](const kj::Arc<const AsyncStackCapturer>& c) { return c.addRef(); }),
+      ownerLoop);
 }
 
 AsyncTracker::AsyncTracker(::rust::Box<rust::async_trace::Tracker> impl,
-    kj::Maybe<kj::Arc<const AsyncStackCapturer>> stackCapturer)
+    kj::Maybe<kj::Arc<const AsyncStackCapturer>> stackCapturer,
+    kj::EventLoop::Id ownerLoop)
     : impl(kj::mv(impl)),
       stackCapturer(kj::mv(stackCapturer)),
-      ownerThread(currentThread()) {}
+      ownerLoop(ownerLoop) {}
 
-AsyncTracker::~AsyncTracker() noexcept(false) {}
+AsyncTracker::~AsyncTracker() noexcept(false) {
+  switch (state.load(std::memory_order_acquire)) {
+    case State::CLOSED:
+      return;
+    case State::OPEN:
+      if (isOwnerLoopCurrent()) {
+        close();
+        return;
+      }
+      KJ_LOG(ERROR, "AsyncTracker destroyed unclosed off its event loop; leaking tracker");
+      break;
+    case State::ABANDONED:
+      break;
+  }
+  // Not closed on the owning event loop: dropping `impl` would run its sinks' `context_end` and
+  // destructors off-loop (or after the context's isolate is gone). Leak it instead.
+  auto* leaked = impl.into_raw();
+#if KJ_HAS_COMPILER_FEATURE(address_sanitizer) || defined(__SANITIZE_ADDRESS__)
+  __lsan_ignore_object(leaked);
+#else
+  (void)leaked;
+#endif
+}
 
-bool AsyncTracker::onOwnerThread() const {
-  if (currentThread() == ownerThread) return true;
+bool AsyncTracker::isOwnerLoopCurrent() const {
+  KJ_IF_SOME(current, kj::EventLoop::Id::tryCurrent()) {
+    return current == ownerLoop;
+  }
+  return false;
+}
+
+bool AsyncTracker::onOwnerLoop() const {
+  if (state.load(std::memory_order_acquire) != State::OPEN) return false;
+  if (isOwnerLoopCurrent()) return true;
   foreignThreadCalls.fetch_add(1, std::memory_order_relaxed);
   return false;
 }
@@ -136,7 +168,7 @@ AsyncResource AsyncTracker::createChild(AsyncKind kind, kj::StringPtr name, Asyn
 
 AsyncResource AsyncTracker::createImpl(
     AsyncKind kind, kj::StringPtr name, AsyncId trigger, AsyncId parent) const {
-  if (!onOwnerThread()) return {};
+  if (!onOwnerLoop()) return {};
   uint32_t stack = 0;
   KJ_IF_SOME(capturer, stackCapturer) {
     // Capturing is the expensive part; skip it for a resource that would be dropped.
@@ -153,33 +185,35 @@ AsyncResource AsyncTracker::createImpl(
 }
 
 AsyncId AsyncTracker::current() const {
-  if (!onOwnerThread()) return 0;
+  if (!onOwnerLoop()) return 0;
   return impl->current();
 }
 
 AsyncResource AsyncTracker::adoptOrCreate(AsyncKind kind, kj::StringPtr name) const {
-  if (!onOwnerThread()) return {};
+  if (!onOwnerLoop()) return {};
   AsyncId id = impl->adopt_operation();
   if (id == 0) return create(kind, name);
   return AsyncResource(addRefToThis(), id);
 }
 
 AsyncId AsyncTracker::createPromise(AsyncId parent) const {
-  if (!onOwnerThread()) return 0;
+  if (!onOwnerLoop()) return 0;
   return impl->create_unowned(
       static_cast<uint8_t>(AsyncKind::JS_PROMISE), toRust("Promise"_kj), parent);
 }
 
 bool AsyncTracker::knows(AsyncId id) const {
-  if (!onOwnerThread()) return false;
+  if (!onOwnerLoop()) return false;
   return impl->knows(id);
 }
 
 void AsyncTracker::linkFromCallerTurn(AsyncId id) const {
-  if (id == 0 || !onOwnerThread()) return;
+  if (id == 0 || !onOwnerLoop()) return;
   KJ_IF_SOME(caller, inTurn()) {
-    // Trackers in a turn on this thread are on their owner thread.
-    if (&caller == this) return;
+    if (&caller == this || caller.state.load(std::memory_order_acquire) != State::OPEN ||
+        !caller.isOwnerLoopCurrent()) {
+      return;
+    }
     AsyncId from = caller.impl->link_source();
     if (from == 0) return;
     impl->link(id, caller.impl->isolate_id(), caller.impl->context_id(), from);
@@ -187,63 +221,76 @@ void AsyncTracker::linkFromCallerTurn(AsyncId id) const {
 }
 
 void AsyncTracker::markBound(AsyncId id) const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->mark_bound(id);
 }
 
 void AsyncTracker::countUnusedOperationName() const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->count_unused_operation_name();
 }
 
 void AsyncTracker::close() const {
-  if (!onOwnerThread()) return;
-  impl->count_foreign_thread(foreignThreadCalls.exchange(0, std::memory_order_relaxed));
-  impl->close();
+  if (state.load(std::memory_order_acquire) != State::OPEN) return;
+  if (isOwnerLoopCurrent()) {
+    State expected = State::OPEN;
+    if (!state.compare_exchange_strong(expected, State::CLOSED, std::memory_order_acq_rel)) {
+      return;
+    }
+    impl->count_foreign_thread(foreignThreadCalls.exchange(0, std::memory_order_relaxed));
+    impl->close();
+    return;
+  }
+  foreignThreadCalls.fetch_add(1, std::memory_order_relaxed);
+  State expected = State::OPEN;
+  if (state.compare_exchange_strong(expected, State::ABANDONED, std::memory_order_acq_rel)) {
+    KJ_LOG(ERROR, "AsyncTracker closed off its event loop; leaking tracker");
+  }
 }
 
 void AsyncTracker::settle(AsyncId id, AsyncOutcome outcome) const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->settle(id, static_cast<uint8_t>(outcome));
 }
 
 void AsyncTracker::annotate(AsyncId id, kj::StringPtr key, kj::StringPtr value) const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->annotate(id, toRust(key), toRust(value));
 }
 
 void AsyncTracker::destroy(AsyncId id) const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->destroy(id);
 }
 
 void AsyncTracker::enter(AsyncId id) const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->enter(id);
 }
 
 void AsyncTracker::exit(AsyncId id) const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->exit(id);
 }
 
 void AsyncTracker::setTurnCause(AsyncId id) const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->set_turn_cause(id);
 }
 
-void AsyncTracker::turnBegin(AsyncId defaultCause) const {
-  if (!onOwnerThread()) return;
+bool AsyncTracker::turnBegin(AsyncId defaultCause) const {
+  if (!onOwnerLoop()) return false;
   impl->turn_begin(defaultCause);
+  return true;
 }
 
 void AsyncTracker::turnLocked() const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->turn_locked();
 }
 
 void AsyncTracker::turnEnd() const {
-  if (!onOwnerThread()) return;
+  if (!onOwnerLoop()) return;
   impl->turn_end();
 }
 

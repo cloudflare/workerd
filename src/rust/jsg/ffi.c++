@@ -56,6 +56,17 @@ static kj::ArrayPtr<uint8_t> viewBytes(v8::Local<v8::ArrayBufferView> view) {
   return kj::arrayPtr(static_cast<uint8_t*>(buffer->Data()) + byteOffset, byteLength);
 }
 
+// Copies `src` into the spare capacity of `out`, which is empty, and returns how many bytes it
+// copied, which the caller sets as `out`'s length. A zero-length backing store has a null Data(),
+// which memcpy must not receive.
+static size_t copyInto(kj::ArrayPtr<const uint8_t> src, ::rust::Vec<uint8_t>& out) {
+  out.reserve(src.size());
+  if (src.size() > 0) {
+    memcpy(out.data(), src.begin(), src.size());
+  }
+  return src.size();
+}
+
 #define DEFINE_TYPED_ARRAY_GET(name, v8_type, elem_type)                                           \
   elem_type local_##name##_get(const Local& array, size_t index) {                                 \
     auto bytes = viewBytes(local_as_ref_from_ffi<v8::v8_type>(array));                             \
@@ -84,12 +95,17 @@ static v8::MaybeLocal<v8::String> newUtf8String(
 
 // Copies a V8 string into a Rust one. Lone surrogates become U+FFFD (rust::String::lossy), since
 // a rust::String must be valid UTF-8. Throws a KJ exception if the allocation fails.
+//
+// The view's characters are in the V8 sandbox, where another thread can rewrite them while
+// rust::String measures them and then converts them into a buffer of the measured size. So the
+// two-byte path copies them out first. rust::String::latin1 copies its own input.
 static ::rust::String toRustString(v8::Isolate* isolate, v8::Local<v8::String> str) {
   v8::String::ValueView view(isolate, str);
   if (view.is_one_byte()) {
     return ::rust::String::latin1(reinterpret_cast<const char*>(view.data8()), view.length());
   }
-  return ::rust::String::lossy(reinterpret_cast<const char16_t*>(view.data16()), view.length());
+  auto utf16 = kj::heapArray(reinterpret_cast<const char16_t*>(view.data16()), view.length());
+  return ::rust::String::lossy(utf16.begin(), utf16.size());
 }
 
 // Creates an interned V8 string from a Rust identifier name (rust::String or rust::Str). An
@@ -120,6 +136,12 @@ kj::Rc<Wrappable> Wrappable::allocate(size_t size, size_t align, uintptr_t& stor
 }
 
 Wrappable::~Wrappable() {
+  // A resource is a JavaScript heap object, so as for a C++ JSG object
+  // (workerd::jsg::Wrappable::maybeDeferDestruction()), a KJ I/O object it holds other than
+  // through an IoOwn aborts the process when the resource is destroyed: by a release under the
+  // lock or queued for it, by GC, or at isolate teardown. An IoOwn's destructor allows it.
+  kj::DisallowAsyncDestructorsScope disallow(
+      "JavaScript heap objects must not contain KJ I/O objects without a IoOwn"_kj);
   wrappable_invoke_drop(*this);
 }
 
@@ -370,6 +392,10 @@ bool local_is_function(const Local& val) {
   return local_as_ref_from_ffi<v8::Value>(val)->IsFunction();
 }
 
+bool local_is_async_function(const Local& val) {
+  return local_as_ref_from_ffi<v8::Value>(val)->IsAsyncFunction();
+}
+
 bool local_is_promise(const Local& val) {
   return local_as_ref_from_ffi<v8::Value>(val)->IsPromise();
 }
@@ -435,6 +461,12 @@ MaybeLocal local_value_to_string(Isolate* isolate, Local value) {
     return maybe_local_to_ffi(v8::MaybeLocal<v8::String>(v8Value.As<v8::String>()));
   }
   return maybe_local_to_ffi(v8Value->ToString(isolate->GetCurrentContext()));
+}
+
+MaybeLocal local_value_to_object(Isolate* isolate, const Local& value) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Object>());
+  return maybe_local_to_ffi(
+      local_as_ref_from_ffi<v8::Value>(value)->ToObject(isolate->GetCurrentContext()));
 }
 
 MaybeLocal local_to_detail_string(Isolate* isolate, const Local& val) {
@@ -512,6 +544,16 @@ void local_string_write_one_byte_v2(Isolate* isolate,
     uint8_t* buffer,
     int32_t flags) {
   local_as_ref_from_ffi<v8::String>(value)->WriteOneByte(isolate, offset, length, buffer, flags);
+}
+
+void local_string_value_view(Isolate* isolate,
+    const Local& value,
+    size_t data,
+    ::rust::Fn<void(size_t, size_t, uint32_t, bool)> callback) {
+  v8::String::ValueView view(isolate, local_as_ref_from_ffi<v8::String>(value));
+  auto characters = view.is_one_byte() ? reinterpret_cast<size_t>(view.data8())
+                                       : reinterpret_cast<size_t>(view.data16());
+  callback(data, characters, view.length(), view.is_one_byte());
 }
 
 size_t local_string_write_utf8_v2(
@@ -661,11 +703,54 @@ MaybeLocal local_function_call(
   return maybe_local_to_ffi(fn->Call(context, receiver, static_cast<int>(args.size()), v8Args));
 }
 
-MaybeLocal function_new(Isolate* isolate, size_t callback, const Local& data) {
+static_assert(static_cast<int>(ConstructorBehavior::Throw) ==
+    static_cast<int>(v8::ConstructorBehavior::kThrow));
+static_assert(static_cast<int>(ConstructorBehavior::Allow) ==
+    static_cast<int>(v8::ConstructorBehavior::kAllow));
+
+MaybeLocal function_new(
+    Isolate* isolate, size_t callback, const Local& data, ConstructorBehavior behavior) {
   if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  // The callback ends up in the heap as the function's C++ callback; a startup snapshot can only
+  // serialize it if it is in the isolate's external-reference table.
+  workerd::jsg::isolateRegisterExternalReference(isolate, static_cast<intptr_t>(callback));
   return maybe_local_to_ffi(v8::Function::New(isolate->GetCurrentContext(),
       reinterpret_cast<v8::FunctionCallback>(reinterpret_cast<void*>(callback)),
-      local_as_ref_from_ffi<v8::Value>(data)));
+      local_as_ref_from_ffi<v8::Value>(data), 0, static_cast<v8::ConstructorBehavior>(behavior)));
+}
+
+MaybeLocal function_compile(Isolate* isolate,
+    const Local& source,
+    const Local& resourceName,
+    ::rust::Slice<const Local> params) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Function>());
+  v8::ScriptOrigin origin(local_as_ref_from_ffi<v8::String>(resourceName));
+  v8::ScriptCompiler::Source compileSource(local_as_ref_from_ffi<v8::String>(source), origin);
+  v8::LocalVector<v8::String> paramNames(isolate, params.size());
+  for (size_t i = 0; i < params.size(); i++) {
+    paramNames[i] = local_as_ref_from_ffi<v8::String>(params[i]);
+  }
+  return maybe_local_to_ffi(v8::ScriptCompiler::CompileFunction(isolate->GetCurrentContext(),
+      &compileSource, paramNames.size(), paramNames.data(), 0, nullptr));
+}
+
+void local_function_set_name(const Local& function, const Local& name) {
+  local_as_ref_from_ffi<v8::Function>(function)->SetName(local_as_ref_from_ffi<v8::String>(name));
+}
+
+// Local<Script>
+MaybeLocal script_compile(Isolate* isolate, const Local& source, const Local& resourceName) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Script>());
+  v8::ScriptOrigin origin(local_as_ref_from_ffi<v8::String>(resourceName));
+  v8::ScriptCompiler::Source compileSource(local_as_ref_from_ffi<v8::String>(source), origin);
+  return maybe_local_to_ffi(
+      v8::ScriptCompiler::Compile(isolate->GetCurrentContext(), &compileSource));
+}
+
+MaybeLocal local_script_run(Isolate* isolate, const Local& script) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  return maybe_local_to_ffi(
+      local_as_ref_from_ffi<v8::Script>(script)->Run(isolate->GetCurrentContext()));
 }
 
 // Local<Object>
@@ -732,6 +817,19 @@ bool local_object_set_property_by_global_name(
       .IsJust();
 }
 
+kj::Maybe<bool> local_object_set_prototype(Isolate* isolate, const Local& object, Local prototype) {
+  if (exceptionPending(isolate)) return kj::none;
+  if (local_as_ref_from_ffi<v8::Object>(object)
+          ->SetPrototype(isolate->GetCurrentContext(), local_from_ffi<v8::Value>(kj::mv(prototype)))
+          .IsJust()) {
+    return true;
+  }
+  // V8 reports a refused change as Nothing without an exception, and swallows a Proxy trap's
+  // exception, so Nothing with no exception pending means the object refused the change.
+  if (exceptionPending(isolate)) return kj::none;
+  return false;
+}
+
 bool local_object_has_property(Isolate* isolate, const Local& object, ::rust::Str key, bool& has) {
   if (exceptionPending(isolate)) return false;
   auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
@@ -765,20 +863,13 @@ MaybeLocal local_object_get_property_by_global_name(
       v8_obj->Get(context, global_as_ref_from_ffi<v8::Name>(name).Get(isolate)));
 }
 
-bool local_object_get_own_property_names(
-    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
-  if (exceptionPending(isolate)) return false;
-  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
-  auto context = isolate->GetCurrentContext();
-  // The filter of GetOwnPropertyNames(context), with the names as strings.
+// Moves the names in `maybeArray`, the result of listing an object's property names, into
+// `names`. Returns false, with `names` empty and the exception left pending, if listing threw.
+static bool namesToFfi(v8::Local<v8::Context> context,
+    v8::MaybeLocal<v8::Array> maybeArray,
+    ::rust::Vec<Local>& names) {
   v8::Local<v8::Array> array;
-  if (!v8_obj
-           ->GetOwnPropertyNames(context,
-               static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
-               v8::KeyConversionMode::kConvertToString)
-           .ToLocal(&array)) {
-    return false;
-  }
+  if (!maybeArray.ToLocal(&array)) return false;
   names.reserve(array->Length());
   for (uint32_t i = 0; i < array->Length(); i++) {
     // The elements are the array's own, so reading them runs no JavaScript.
@@ -790,6 +881,31 @@ bool local_object_get_own_property_names(
     names.push_back(to_ffi(kj::mv(name)));
   }
   return true;
+}
+
+bool local_object_get_own_property_names(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  // The filter of GetOwnPropertyNames(context), with the names as strings.
+  return namesToFfi(context,
+      v8_obj->GetOwnPropertyNames(context,
+          static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
+          v8::KeyConversionMode::kConvertToString),
+      names);
+}
+
+bool local_object_get_property_names_with_prototypes(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  return namesToFfi(context,
+      v8_obj->GetPropertyNames(context, v8::KeyCollectionMode::kIncludePrototypes,
+          static_cast<v8::PropertyFilter>(v8::ALL_PROPERTIES | v8::SKIP_SYMBOLS),
+          v8::IndexFilter::kSkipIndices, v8::KeyConversionMode::kConvertToString),
+      names);
 }
 
 // Local<Promise>
@@ -821,6 +937,20 @@ MaybeLocal local_promise_then_or_catch(
       local_as_ref_from_ffi<v8::Function>(on_rejected)));
 }
 
+MaybeLocal local_promise_then_callback(
+    Isolate* isolate, const Local& promise, size_t callback, const Local& data) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  auto context = isolate->GetCurrentContext();
+  v8::Local<v8::Function> function;
+  if (!v8::Function::New(context,
+          reinterpret_cast<v8::FunctionCallback>(reinterpret_cast<void*>(callback)),
+          local_as_ref_from_ffi<v8::Value>(data), 0, v8::ConstructorBehavior::kThrow)
+           .ToLocal(&function)) {
+    return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  }
+  return maybe_local_to_ffi(local_as_ref_from_ffi<v8::Promise>(promise)->Then(context, function));
+}
+
 // Local<PromiseResolver>
 MaybeLocal promise_resolver_new(Isolate* isolate) {
   if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
@@ -843,6 +973,17 @@ bool local_promise_resolver_reject(Isolate* isolate, const Local& resolver, cons
   return local_as_ref_from_ffi<v8::Promise::Resolver>(resolver)
       ->Reject(isolate->GetCurrentContext(), local_as_ref_from_ffi<v8::Value>(reason))
       .IsJust();
+}
+
+MaybeLocal promise_resolved(Isolate* isolate, const Local& value) {
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  auto context = isolate->GetCurrentContext();
+  v8::Local<v8::Promise::Resolver> resolver;
+  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver) ||
+      resolver->Resolve(context, local_as_ref_from_ffi<v8::Value>(value)).IsNothing()) {
+    return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>());
+  }
+  return maybe_local_to_ffi(v8::MaybeLocal<v8::Promise>(resolver->GetPromise()));
 }
 
 // Local<Array>
@@ -917,9 +1058,54 @@ size_t local_array_buffer_get_backing_store(const Local& buffer) {
       local_as_ref_from_ffi<v8::ArrayBuffer>(buffer)->GetBackingStore()));
 }
 
+size_t local_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_t>& out) {
+  auto buf = local_as_ref_from_ffi<v8::ArrayBuffer>(buffer);
+  return copyInto(kj::arrayPtr(static_cast<const uint8_t*>(buf->Data()), buf->ByteLength()), out);
+}
+
+// Local<SharedArrayBuffer>
+size_t local_shared_array_buffer_get_backing_store(const Local& buffer) {
+  return reinterpret_cast<size_t>(new std::shared_ptr<v8::BackingStore>(
+      local_as_ref_from_ffi<v8::SharedArrayBuffer>(buffer)->GetBackingStore()));
+}
+
+size_t local_shared_array_buffer_byte_length(const Local& buffer) {
+  return local_as_ref_from_ffi<v8::SharedArrayBuffer>(buffer)->ByteLength();
+}
+
+size_t local_shared_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_t>& out) {
+  auto buf = local_as_ref_from_ffi<v8::SharedArrayBuffer>(buffer);
+  return copyInto(kj::arrayPtr(static_cast<const uint8_t*>(buf->Data()), buf->ByteLength()), out);
+}
+
 // Local<WasmModuleObject>
 kj::Own<CompiledWasmModule> local_wasm_module_object_get_compiled_module(const Local& module) {
   return kj::heap(local_as_ref_from_ffi<v8::WasmModuleObject>(module)->GetCompiledModule());
+}
+
+static_assert(v8::WasmModuleObject::CompileOptions::Builtins::kJsString == 1,
+    "WasmBuiltins::JS_STRING in v8.rs");
+
+MaybeLocal wasm_module_object_compile(Isolate* isolate,
+    ::rust::Slice<const uint8_t> bytes,
+    uint32_t builtins,
+    ::rust::Str importedStringConstantsModule,
+    ::rust::Str sourceUrl) {
+  // Compile() takes no context, but throws a WebAssembly.CompileError, so it is not entered while
+  // something else is pending.
+  if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::WasmModuleObject>());
+  v8::WasmModuleObject::CompileOptions options;
+  options.builtins = static_cast<int>(builtins);
+  // V8 reads the module name as a C string.
+  kj::String stringConstantsModule;
+  if (importedStringConstantsModule.size() > 0) {
+    stringConstantsModule = kj::str(kj::ArrayPtr<const char>(
+        importedStringConstantsModule.data(), importedStringConstantsModule.size()));
+    options.imported_string_constants_module = stringConstantsModule.cStr();
+  }
+  options.source_url = std::string_view(sourceUrl.data(), sourceUrl.size());
+  return maybe_local_to_ffi(v8::WasmModuleObject::Compile(
+      isolate, std::span<const uint8_t>(bytes.data(), bytes.size()), options));
 }
 
 // CompiledWasmModule
@@ -952,8 +1138,12 @@ uintptr_t local_array_buffer_view_data(const Local& view, size_t& byte_length) {
   return reinterpret_cast<uintptr_t>(bytes.begin());
 }
 
+size_t local_array_buffer_view_copy_to(const Local& view, ::rust::Vec<uint8_t>& out) {
+  return copyInto(viewBytes(local_as_ref_from_ffi<v8::ArrayBufferView>(view)), out);
+}
+
 Local local_array_buffer_view_get_buffer(Isolate* isolate, const Local& view) {
-  return to_ffi(local_as_ref_from_ffi<v8::ArrayBufferView>(view)->Buffer());
+  return to_ffi(local_as_ref_from_ffi<v8::ArrayBufferView>(view)->GetBuffer());
 }
 
 size_t local_array_buffer_view_element_size(const Local& view) {
@@ -1053,11 +1243,9 @@ MaybeLocal wrappable_get_wrapper(Isolate* isolate, Wrappable& wrappable, bool& w
   return MaybeLocal{.ptr = 0};
 }
 
-MaybeLocal wrap_resource(
-    Isolate* isolate, kj::Rc<Wrappable> wrappable, const Global& tmpl, bool& wrappedElsewhere) {
-  auto existing = wrappable_get_wrapper(isolate, *wrappable, wrappedElsewhere);
-  if (existing.ptr != 0 || wrappedElsewhere || exceptionPending(isolate)) {
-    return existing;
+MaybeLocal wrap_resource(Isolate* isolate, Wrappable& wrappable, const Global& tmpl) {
+  if (exceptionPending(isolate)) {
+    return MaybeLocal{.ptr = 0};
   }
 
   auto& global_tmpl = global_as_ref_from_ffi<v8::FunctionTemplate>(tmpl);
@@ -1070,7 +1258,7 @@ MaybeLocal wrap_resource(
 
   // attachWrapper sets up CppgcShim, TracedReference, internal fields, etc. For this tag, it
   // marks the object as a Rust resource, which tryUnwrapRustWrappable() checks.
-  wrappable->attachWrapper(isolate, object, true,
+  wrappable.attachWrapper(isolate, object, true,
       static_cast<v8::CppHeapPointerTag>(::workerd::jsg::kRustResourceWrappableTag));
 
   return maybe_local_to_ffi(v8::MaybeLocal<v8::Value>(object));
@@ -1157,28 +1345,16 @@ bool unwrap_number(Isolate* isolate, Local value, double& result) {
 }
 
 namespace {
-// For an object already known to be a Rust resource wrapper, from the marker.
-// Anything else is an invariant violation and aborts.
-Wrappable& unwrapRustWrapper(Isolate* isolate, v8::Local<v8::Object> object) {
-  return *static_cast<Wrappable*>(::workerd::jsg::Wrappable::unwrapFromShimInRangeOrAbort(
-      isolate, object, ::workerd::jsg::kRustResourceWrappableTagRange));
-}
-
 // Creates no handles, so fast callbacks can use it without a HandleScope.
 kj::Maybe<Wrappable&> tryUnwrapRustWrappable(Isolate* isolate, v8::Local<v8::Value> v8_val) {
   // Non-object values (numbers, strings, booleans, etc.) are never wrapped resources.
   if (!v8_val->IsObject()) return kj::none;
-  auto v8_obj = v8_val.As<v8::Object>();
-  // Plain JS objects have no internal fields; check before reading to avoid V8 fatal error.
-  if (v8_obj->InternalFieldCount() < ::workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT ||
-      v8_obj->GetAlignedPointerFromInternalField(
-          ::workerd::jsg::Wrappable::WRAPPABLE_TAG_FIELD_INDEX,
-          static_cast<v8::EmbedderDataTypeTag>(
-              ::workerd::jsg::Wrappable::WRAPPABLE_TAG_FIELD_INDEX)) !=
-          const_cast<uint16_t*>(&::workerd::jsg::Wrappable::WORKERD_RUST_WRAPPABLE_TAG)) {
-    return kj::none;
+  KJ_IF_SOME(wrappable,
+      ::workerd::jsg::Wrappable::tryUnwrapFromShimWithTag(
+          isolate, v8_val.As<v8::Object>(), ::workerd::jsg::kRustResourceWrappableTag)) {
+    return static_cast<Wrappable&>(wrappable);
   }
-  return unwrapRustWrapper(isolate, v8_obj);
+  return kj::none;
 }
 }  // namespace
 
@@ -1197,19 +1373,12 @@ const TraitObjectPtr* unwrap_resource_trait_object(Isolate* isolate, Local value
 }
 
 const TraitObjectPtr* unwrap_method_receiver(Isolate* isolate, Local value) {
-  // The receiver of a method registered with the type's Signature is a wrapper made from a Rust
-  // resource template, so this skips the marker check. A method callback registered without one
-  // gets any value, which is not found rather than aborting.
-  auto v8Value = local_from_ffi<v8::Value>(kj::mv(value));
-  if (!v8Value->IsObject()) return nullptr;
-  auto object = v8Value.As<v8::Object>();
-  // Object::Unwrap reads the CppHeap pointer slot of an API wrapper without checking that the
-  // object is one (V8 only DCHECKs it), and other objects keep other fields at that offset.
-  if (!object->IsApiWrapper()) return nullptr;
-  auto* wrappable = ::workerd::jsg::Wrappable::unwrapFromShim(
-      isolate, object, ::workerd::jsg::kRustResourceWrappableTagRange);
-  if (wrappable == nullptr) return nullptr;
-  return &static_cast<Wrappable*>(wrappable)->trait_object;
+  // A method callback registered without the type's Signature gets any value, which is not found
+  // rather than aborting.
+  KJ_IF_SOME(wrappable, tryUnwrapRustWrappable(isolate, local_from_ffi<v8::Value>(kj::mv(value)))) {
+    return &wrappable.trait_object;
+  }
+  return nullptr;
 }
 
 // Uses V8's Array::Iterate(), which is faster than indexed access. Iterate() opens HandleScopes of
@@ -1343,8 +1512,7 @@ kj::Rc<Wrappable> wrappable_new(size_t size, size_t align, uintptr_t& storage) {
 }
 
 void wrappable_init(Wrappable& wrappable, TraitObjectPtr ptr) {
-  wrappable.trait_object = kj::mv(ptr);
-  wrappable.addStrongRef();
+  wrappable.init(ptr);
 }
 
 void wrappable_init_unreferenced(Wrappable& wrappable, TraitObjectPtr ptr) {
@@ -1353,48 +1521,6 @@ void wrappable_init_unreferenced(Wrappable& wrappable, TraitObjectPtr ptr) {
 
 kj::Rc<Wrappable> wrappable_to_rc(Wrappable& wrappable) {
   return wrappable.toRc();
-}
-
-namespace {
-
-static_assert(sizeof(WrappableWeakRc) == sizeof(kj::WeakRc<Wrappable>) &&
-    alignof(WrappableWeakRc) == alignof(kj::WeakRc<Wrappable>));
-
-// A kj::WeakRc holds only its cell and referent pointers, so Rust may move its bytes.
-const kj::WeakRc<Wrappable>& weakRcFromFfi(const WrappableWeakRc& weak) {
-  return *reinterpret_cast<const kj::WeakRc<Wrappable>*>(&weak);
-}
-
-WrappableWeakRc weakRcToFfi(kj::WeakRc<Wrappable> weak) {
-  WrappableWeakRc result;
-  new (&result) kj::WeakRc<Wrappable>(kj::mv(weak));
-  return result;
-}
-
-}  // namespace
-
-WrappableWeakRc wrappable_downgrade(Wrappable& wrappable) {
-  return weakRcToFfi(wrappable.toWeakRc());
-}
-
-WrappableWeakRc wrappable_weak_clone(const WrappableWeakRc& weak) {
-  // clone() only adds a reference to the shared cell.
-  return weakRcToFfi(const_cast<kj::WeakRc<Wrappable>&>(weakRcFromFfi(weak)).clone());
-}
-
-bool wrappable_weak_is_alive(const WrappableWeakRc& weak) {
-  KJ_IF_SOME(wrappable, weakRcFromFfi(weak).tryGet()) {
-    return !wrappable.isCondemned();
-  }
-  return false;
-}
-
-kj::Maybe<kj::Rc<Wrappable>> wrappable_weak_upgrade(const WrappableWeakRc& weak) {
-  return weakRcFromFfi(weak).upgrade();
-}
-
-void wrappable_weak_drop(WrappableWeakRc& weak) {
-  reinterpret_cast<kj::WeakRc<Wrappable>*>(&weak)->~WeakRc();
 }
 
 void wrappable_add_strong_ref(Wrappable& wrappable) {
@@ -2204,7 +2330,7 @@ bool dom_exception_try_unwrap(Isolate* isolate,
     bool& isDomException,
     ::rust::String& name,
     ::rust::String& message) {
-  // Recognizing the bootstrap's DOMException reads private symbols, which passes the context.
+  // Recognizing the C++ class's DOMException passes the context to V8.
   if (exceptionPending(isolate)) return false;
   KJ_IF_SOME(exception,
       ::workerd::jsg::tryGetDOMExceptionNameAndMessage(
@@ -2378,6 +2504,18 @@ bool isolate_has_pending_exception(Isolate* isolate) {
 
 bool isolate_captures_throws_as_rejections(Isolate* isolate) {
   return workerd::jsg::getCaptureThrowsAsRejections(isolate);
+}
+
+bool isolate_is_eval_allowed(Isolate* isolate) {
+  return ::workerd::jsg::isEvalAllowed(isolate);
+}
+
+void isolate_set_allow_eval(Isolate* isolate, bool allow) {
+  ::workerd::jsg::setAllowEval(isolate, allow);
+}
+
+bool isolate_is_starting_from_snapshot(Isolate* isolate) {
+  return ::workerd::jsg::IsolateBase::from(isolate).isStartingFromSnapshot();
 }
 
 Local isolate_get_continuation_preserved_embedder_data(Isolate* isolate) {

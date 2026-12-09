@@ -21,6 +21,7 @@ use futures::future::LocalBoxFuture;
 use hashlink::LinkedHashMap;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
+use kj_rs::KjRc;
 use workerd_capnp::service_designator;
 use workerd_capnp::worker;
 
@@ -43,6 +44,7 @@ use crate::channels::ActorClassChannel;
 use crate::channels::ActorIdHandle;
 use crate::channels::Channel;
 use crate::channels::ChannelFactory;
+use crate::channels::ChannelTable;
 use crate::channels::DynamicSource;
 use crate::channels::Frankenvalue;
 use crate::channels::NewActor;
@@ -50,6 +52,7 @@ use crate::channels::PendingToken;
 use crate::channels::Persistent;
 use crate::channels::RequestMetadata;
 use crate::channels::SubrequestChannel;
+use crate::channels::Tables;
 use crate::channels::Tail;
 use crate::channels::TokenUsage;
 use crate::channels::WorkerEntrypoint;
@@ -73,6 +76,8 @@ pub struct PendingLink {
     pub cache_api_outbound: Option<Designator>,
     pub bindings: CompiledBindings,
     pub loopback: LoopbackGlobals,
+    /// The table compiling the worker filled, which a config worker's leaves empty.
+    pub table: ChannelTable,
     pub tails: Vec<Designator>,
     pub streaming_tails: Vec<Designator>,
     /// `durableObjectStorage.localDisk`: the disk service whose directory holds the storage.
@@ -81,23 +86,31 @@ pub struct PendingLink {
     pub access_binding: Option<Designator>,
 }
 
+/// The first subrequest and actor class channels that may take props; see
+/// [`LinkedChannels::first_with_props`].
+#[derive(Clone, Copy, Default)]
+pub struct FirstWithProps {
+    pub subrequest: u32,
+    pub actor_class: u32,
+}
+
 /// The I/O channel table of a linked worker: what each channel number its bindings hold reaches.
 /// One per worker, shared by every request. The runtime's `IoChannelFactory`.
 ///
-/// A dynamic worker's `env` channels are the factory's own (worker-factory-impl.h); its table
-/// here holds only the channels numbered after them, its `ctx.exports`, and `first_subrequest`
-/// / `first_actor_class` say where it starts. A config worker's table starts at zero.
+/// A config worker's bindings are the server's own channels. A dynamic worker's global outbound
+/// and `env` are what its source supplies, C++ channels among them.
 pub struct LinkedChannels {
-    pub first_subrequest: u32,
-    /// Indexed by channel number less `first_subrequest`: the two global-outbound slots, the
-    /// bindings' channels, then the loopback entrypoints (and the access binding's entrypoint,
-    /// if any).
-    pub subrequest: Vec<Rc<dyn Channel>>,
+    /// The subrequest table holds the two global-outbound slots, the bindings' channels (a
+    /// dynamic worker's `env`), then the loopback entrypoints (and the access binding's
+    /// entrypoint, if any); the actor class table, the bindings' classes, then the loopback
+    /// classes; the RPC table, a dynamic worker's `env`'s RPC channels.
+    pub tables: Tables,
     /// Indexed by actor channel; `None` when the binding's config was invalid.
     pub actor: Vec<Option<Rc<ActorNamespace>>>,
-    pub first_actor_class: u32,
-    /// Indexed by actor class channel less `first_actor_class`.
-    pub actor_class: Vec<Rc<dyn ActorClass>>,
+    /// The first subrequest and actor class channels that may take props. A dynamic worker's
+    /// `env` channels come before them and never do, even one that is the server's own: only a
+    /// `ctx.exports` template takes props. Zero for a config worker.
+    pub first_with_props: FirstWithProps,
     pub cache: Option<Rc<dyn Channel>>,
     pub tails: Vec<Rc<dyn Channel>>,
     pub streaming_tails: Vec<Rc<dyn Channel>>,
@@ -195,11 +208,13 @@ impl WorkerService {
             globals: std::mem::take(&mut bindings.globals),
             access_blob_header: access_blob_header.into(),
         };
+        let mut table = ChannelTable::default();
         let compiled = ffi::factory_new_worker(
             factory.raw(),
             &spec,
             KjMaybe::Some(service_index),
             KjMaybe::None,
+            &mut table,
         )
         .await?;
 
@@ -230,7 +245,8 @@ impl WorkerService {
         .map_err(capnp_error)?;
         ffi::worker_set_ctx_exports(&compiled, &loopback.globals)?;
 
-        let pending = pending_link(name, conf, bindings, loopback, report).map_err(capnp_error)?;
+        let pending =
+            pending_link(name, conf, bindings, loopback, table, report).map_err(capnp_error)?;
         let config_spec = ffi::is_bench_mode().then_some((service_index, spec));
 
         let this = Rc::new(Self {
@@ -276,11 +292,11 @@ fn split_entrypoints(entrypoints: Vec<ffi::EntrypointInfo>) -> SplitEntrypoints 
 }
 
 impl WorkerService {
-    /// Compiles a dynamic worker from `source` and links it at once. The factory keeps the
-    /// channels the source's `env`, global outbound and tails supply, and serves their numbers
-    /// itself; the table here is the worker's own `ctx.exports`, numbered after them. A dynamic
-    /// worker has no config, so no namespaces, no pending link and no name a token could carry;
-    /// `name` is for error logs. Compilation errors fail the load rather than being reported.
+    /// Compiles a dynamic worker from `source` and links it at once. Its table holds the
+    /// channels the source's global outbound and `env` supply, then its own `ctx.exports`; the
+    /// factory keeps the source's tails. A dynamic worker has no config, so no namespaces, no
+    /// pending link and no name a token could carry; `name` is for error logs. Compilation
+    /// errors fail the load rather than being reported.
     pub async fn new_dynamic(
         factory: Rc<Factory>,
         name: String,
@@ -294,9 +310,17 @@ impl WorkerService {
             globals: Vec::new(),
             access_blob_header: KjMaybe::None,
         };
-        let compiled =
-            ffi::factory_new_worker(factory.raw(), &spec, KjMaybe::None, KjMaybe::Some(source))
-                .await?;
+        // The source's global outbound, if it gives one, replaces the null one.
+        let mut table = ChannelTable::default();
+        table.set_global_outbound(SubrequestChannel::new(Rc::new(NullGlobalOutbound)));
+        let compiled = ffi::factory_new_worker(
+            factory.raw(),
+            &spec,
+            KjMaybe::None,
+            KjMaybe::Some(source),
+            &mut table,
+        )
+        .await?;
 
         let info = ffi::worker_info(&compiled);
         if !info.errors.is_empty() {
@@ -317,14 +341,18 @@ impl WorkerService {
             workflow_classes: &info.workflow_classes,
             actor_classes: &info.actor_classes,
         };
-        // `ctx.exports` is numbered after the env's channels, which the factory serves.
+        // `ctx.exports` is numbered after the env's channels, which never take props.
+        let first_with_props = FirstWithProps {
+            subrequest: SPECIAL_SUBREQUEST_CHANNEL_COUNT + table.subrequest_len(),
+            actor_class: table.actor_class_len(),
+        };
         let loopback = loopback_globals(
             &exports,
             &ActorConfigMap::new(),
             |_| None,
-            info.env_subrequest_channels,
+            table.subrequest_len(),
             0,
-            info.env_actor_classes,
+            table.actor_class_len(),
         )
         .map_err(capnp_error)?;
         ffi::worker_set_ctx_exports(&compiled, &loopback.globals)?;
@@ -346,23 +374,21 @@ impl WorkerService {
             broken: Cell::new(false),
         });
 
-        let subrequest = loopback
-            .subrequest_entrypoints
-            .iter()
-            .map(|entrypoint| this.loopback_entrypoint(entrypoint.as_deref()))
-            .collect::<Result<Vec<_>>>()?;
-        let actor_class = loopback
-            .actor_classes
-            .iter()
-            .map(|class_name| this.loopback_actor_class(class_name))
-            .collect::<Result<Vec<_>>>()?;
+        for entrypoint in &loopback.subrequest_entrypoints {
+            table.add_subrequest(SubrequestChannel::new(
+                this.loopback_entrypoint(entrypoint.as_deref())?,
+            ));
+        }
+        for class_name in &loopback.actor_classes {
+            table.add_actor_class(ActorClassChannel::new(
+                this.loopback_actor_class(class_name)?,
+            ));
+        }
         this.link(
             LinkedChannels {
-                first_subrequest: info.env_subrequest_channels + SPECIAL_SUBREQUEST_CHANNEL_COUNT,
-                subrequest,
+                tables: table.finish()?,
                 actor: Vec::new(),
-                first_actor_class: info.env_actor_classes,
-                actor_class,
+                first_with_props,
                 cache: None,
                 tails: Vec::new(),
                 streaming_tails: Vec::new(),
@@ -394,6 +420,7 @@ fn pending_link(
     conf: worker::Reader<'_>,
     bindings: CompiledBindings,
     loopback: LoopbackGlobals,
+    table: ChannelTable,
     report: &Reporter,
 ) -> capnp::Result<PendingLink> {
     let mut errors = Vec::new();
@@ -443,6 +470,7 @@ fn pending_link(
         cache_api_outbound,
         bindings,
         loopback,
+        table,
         tails,
         streaming_tails,
         storage,
@@ -747,7 +775,9 @@ impl WorkerService {
         let exporter = server
             .as_ref()
             .and_then(|server| server.otlp_exporter(self.service_name.as_deref()));
-        ffi::worker_set_otlp_exporter(&self.worker, exporter.into());
+        if let Some(exporter) = exporter {
+            ffi::worker_set_otlp_exporter(&self.worker, exporter.handle(), &exporter.settings);
+        }
         *self.channels.borrow_mut() = Some(Rc::new(channels));
         for namespace in self.namespaces.borrow().values() {
             if !namespace.is_linked() {
@@ -757,9 +787,9 @@ impl WorkerService {
         Ok(())
     }
 
-    /// Cancels the worker's background work, then drops the namespaces and the channel table
-    /// (the factory's part of it included), so that the graph's reference cycles are gone before
-    /// the services are. The background work goes first: it holds the channels and the actors.
+    /// Cancels the worker's background work, then drops the namespaces and the channel table, so
+    /// that the graph's reference cycles are gone before the services are. The background work
+    /// goes first: it holds the channels and the actors.
     /// Each is taken out of its cell before it is dropped, so that nothing a destructor reaches
     /// finds the cell borrowed.
     pub fn unlink(&self) {
@@ -972,6 +1002,7 @@ impl ActorClass for ActorClassImpl {
             request.hooks,
             request.hibernation_manager.into(),
             request.container.into(),
+            request.container_client.into(),
         )
         .map_err(Into::into)
     }
@@ -1045,11 +1076,40 @@ impl ActorClass for ActorClassImpl {
     }
 }
 
+/// The global outbound of a dynamic worker whose source gave it none: every request fails.
+///
+/// Nothing normally refers to it, but a `Fetcher` for the `next` outbound pulled off an incoming
+/// `Request` points at it. Transfer is refused because nothing needs it; were it allowed, the
+/// error of `start_request` would mislead once transferred.
+struct NullGlobalOutbound;
+
+fn null_global_outbound_transfer_error() -> crate::Error {
+    kj::failed!("jsg.DOMException(DataCloneError): The null global outbound is not transferrable.")
+}
+
+impl Channel for NullGlobalOutbound {
+    fn start_request(&self, _metadata: KjOwn<RequestMetadata>) -> Result<KjOwn<WorkerInterface>> {
+        Err(kj::failed!(
+            "jsg.Error: This worker is not permitted to access the internet via global functions \
+             like fetch(). It must use capabilities (such as bindings in 'env') to talk to the \
+             outside world."
+        ))
+    }
+
+    fn require_allows_transfer(&self) -> Result<()> {
+        Err(null_global_outbound_transfer_error())
+    }
+
+    fn token(&self, _usage: TokenUsage) -> Result<KjOwn<PendingToken>> {
+        Err(null_global_outbound_transfer_error())
+    }
+}
+
 impl LinkedChannels {
-    fn subrequest(&self, channel: u32) -> Result<&Rc<dyn Channel>> {
-        channel
-            .checked_sub(self.first_subrequest)
-            .and_then(|index| self.subrequest.get(index as usize))
+    fn subrequest(&self, channel: u32) -> Result<&SubrequestChannel> {
+        self.tables
+            .subrequest
+            .get(channel as usize)
             .ok_or_else(|| kj::failed!("invalid subrequest channel number"))
     }
 
@@ -1071,9 +1131,12 @@ impl ChannelFactory {
         persistent: bool,
     ) -> Result<Box<SubrequestChannel>> {
         let target = self.0.subrequest(channel)?;
-        Ok(SubrequestChannel::new(match Option::from(props) {
+        Ok(Box::new(match Option::from(props) {
+            Some(_) if channel < self.0.first_with_props.subrequest => {
+                return Err(kj::failed!("can't override props for this service"));
+            }
             Some(props) => target.for_props(props, persistent)?,
-            None => Rc::clone(target),
+            None => target.clone(),
         }))
     }
 
@@ -1113,14 +1176,28 @@ impl ChannelFactory {
         props: KjMaybe<KjOwn<Frankenvalue>>,
         persistent: bool,
     ) -> Result<Box<ActorClassChannel>> {
-        let class = channel
-            .checked_sub(self.0.first_actor_class)
-            .and_then(|index| self.0.actor_class.get(index as usize))
+        let class = self
+            .0
+            .tables
+            .actor_class
+            .get(channel as usize)
             .ok_or_else(|| kj::failed!("invalid actor class channel number"))?;
-        Ok(ActorClassChannel::new(match Option::from(props) {
+        Ok(Box::new(match Option::from(props) {
+            Some(_) if channel < self.0.first_with_props.actor_class => {
+                return Err(kj::failed!("can't override props for this actor class"));
+            }
             Some(props) => class.for_props(props, persistent)?,
-            None => Rc::clone(class),
+            None => class.clone(),
         }))
+    }
+
+    pub(crate) fn rpc_channel(&self, channel: u32) -> Result<KjRc<ffi::CxxRpcChannel>> {
+        self.0
+            .tables
+            .rpc
+            .get(channel as usize)
+            .map(|channel| channel.as_kj().clone())
+            .ok_or_else(|| kj::failed!("invalid RPC channel number"))
     }
 
     pub(crate) fn cache_channel(&self) -> Result<Box<SubrequestChannel>> {
@@ -1189,9 +1266,18 @@ impl ChannelFactory {
     }
 }
 
+/// See `bench_clock_now` in bridge.rs.
+pub fn bench_clock_now() -> ffi::StartupPhaseTiming {
+    let now = bench_core::clock::now();
+    ffi::StartupPhaseTiming {
+        wall_ns: now.wall_ns,
+        cpu_ns: now.cpu_ns,
+    }
+}
+
 /// The timing of a start, as the factory measured it.
 fn startup_timing(timing: ffi::WorkerStartupTiming) -> bench_core::startup::StartupTiming {
-    let phase = |phase: ffi::StartupPhaseTiming| bench_core::startup::Timing {
+    let phase = |phase: ffi::StartupPhaseTiming| bench_core::Timing {
         wall_ns: phase.wall_ns,
         cpu_ns: phase.cpu_ns,
     };

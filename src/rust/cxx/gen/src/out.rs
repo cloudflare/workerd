@@ -8,7 +8,6 @@ use syntax::namespace::Namespace;
 
 use crate::Opt;
 use crate::block::Block;
-use crate::builtin::Builtins;
 use crate::include::Includes;
 
 #[derive(Copy, Clone)]
@@ -22,7 +21,6 @@ pub struct OutFile<'a> {
     pub opt: &'a Opt,
     pub types: &'a Types<'a>,
     pub include: Includes<'a>,
-    pub builtin: Builtins<'a>,
     content: RefCell<Content<'a>>,
 }
 
@@ -48,7 +46,6 @@ impl<'a> OutFile<'a> {
             opt,
             types,
             include: Includes::new(),
-            builtin: Builtins::new(),
             content: RefCell::new(Content::new()),
         }
     }
@@ -78,28 +75,20 @@ impl<'a> OutFile<'a> {
     pub fn content(&mut self) -> Vec<u8> {
         self.flush();
         let include = &self.include.content.bytes;
-        let builtin = &self.builtin.content.bytes;
         let content = &self.content.get_mut().bytes;
-        let len = include.len() + builtin.len() + content.len() + 2;
+        let len = include.len() + content.len() + 1;
         let mut out = String::with_capacity(len);
         out.push_str(include);
-        if !out.is_empty() && !builtin.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(builtin);
-        if !out.is_empty() && !content.is_empty() {
+        // The includes are never empty: every generated file includes rust/cxx.h.
+        if !content.is_empty() {
             out.push('\n');
         }
         out.push_str(content);
-        if out.is_empty() {
-            out.push_str("// empty\n");
-        }
         out.into_bytes()
     }
 
     fn flush(&mut self) {
         self.include.content.flush();
-        self.builtin.content.flush();
         self.content.get_mut().flush();
     }
 }

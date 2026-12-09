@@ -26,7 +26,9 @@ const MODE = env.MODE;
 
 // Top-level state every case creates. Each object is a JSG resource whose C++ side the snapshot
 // carries either as a snapshotClone() (Headers, URL, TextDecoder) or by recreating a stateless
-// type (TextEncoder, Crypto, SubtleCrypto, Navigator).
+// type (Crypto, SubtleCrypto, Navigator), except the TextEncoder: only @all-autogates runs the
+// pipeline, and the TS_TEXT_ENCODER autogate makes it the bootstrap's TypeScript class there,
+// which has no C++ side.
 const headers = new Headers({ 'x-a': '1', 'content-type': 'text/plain' });
 headers.append('x-a', '2');
 const url = new URL('https://example.com/p/a/t/h?query=string&x=1#hash');
@@ -319,6 +321,12 @@ export async function report(extraChecks = {}) {
   return {
     mode: MODE,
     snapshotUsed: unsafe.startedFromStartupSnapshot(),
+    // Whether this Worker's streams are the TypeScript implementation: under the TS_WEB_STREAMS
+    // autogate they are for every Worker, the cpp-streams cases included. User code cannot read
+    // an autogate, but unlike a JSG class, a TypeScript class's source text is not [native code].
+    tsStreams: !Function.prototype.toString
+      .call(ReadableStream)
+      .includes('[native code]'),
     envKeys: Object.keys(env),
     checks: { ...(await checks()), ...extraChecks },
   };
@@ -341,9 +349,16 @@ export class Counter extends DurableObject {
 }
 
 async function test(ctrl, env) {
-  // The runner went through the same pipeline as the cases: whether it was started from a
-  // snapshot says whether the pipeline is on in this variant.
-  const pipelineOn = unsafe.startedFromStartupSnapshot();
+  // Only the @all-autogates variant runs the pipeline, and TEST_WORKERD is on exactly there. The
+  // runner went through the same pipeline as the cases, so it must have started from the
+  // snapshot exactly when the pipeline is on; otherwise its top level is not transferable, and
+  // every case would be checked against a pipeline that is off.
+  const pipelineOn = unsafe.isTestAutogateEnabled();
+  strictEqual(
+    unsafe.startedFromStartupSnapshot(),
+    pipelineOn,
+    'runner: snapshotUsed'
+  );
   // Whether URL is the TypeScript implementation (the TS_URL autogate), which decides whether the
   // searchparams case can be carried. User code cannot read an autogate, but unlike a JSG class,
   // a TypeScript class's source text is not [native code].
@@ -380,18 +395,30 @@ async function test(ctrl, env) {
     'unclonable',
     ...(tsUrl ? [] : ['searchparams']),
     'midstream-decoder',
-    // C++ streams left awaiting a promise: a C++ continuation the snapshot cannot carry.
-    'cpp-streams-pending-pull',
-    'cpp-streams-pending-cancel',
     // A recorded performance entry is JavaScript state the clone cannot carry.
     'performance-entries',
   ];
+  // Streams the top level leaves awaiting a promise. A C++ stream chains a C++ continuation onto
+  // it, which the snapshot cannot carry, so the case is a plain Worker. Under the TS_WEB_STREAMS
+  // autogate the case gets TypeScript streams, whose continuations are JavaScript reactions the
+  // snapshot carries; the case's report says which it got.
+  const pendingStreams = [
+    'cpp-streams-pending-pull',
+    'cpp-streams-pending-cancel',
+  ];
 
+  // expectedSnapshotUsed is a boolean, or a function of the case's report.
   const run = async (name, expectedSnapshotUsed) => {
     const response = await env[name].fetch('http://case/');
     const r = await response.json();
     strictEqual(r.mode, name);
-    strictEqual(r.snapshotUsed, expectedSnapshotUsed, `${name}: snapshotUsed`);
+    strictEqual(
+      r.snapshotUsed,
+      typeof expectedSnapshotUsed === 'function'
+        ? expectedSnapshotUsed(r)
+        : expectedSnapshotUsed,
+      `${name}: snapshotUsed`
+    );
     for (const [check, value] of Object.entries(r.checks)) {
       strictEqual(value, true, `${name}: ${check}`);
     }
@@ -410,6 +437,9 @@ async function test(ctrl, env) {
   }
   for (const name of fallback) {
     await run(name, false);
+  }
+  for (const name of pendingStreams) {
+    await run(name, (r) => pipelineOn && r.tsStreams);
   }
 }
 

@@ -59,15 +59,7 @@
 //
 // Mangled preprocessor variable arrangements:
 //
-//   (A) One-off internal variable.
-//          pattern:  {CXXBRIDGE} _ {NAME}
-//          examples:
-//             - CXXBRIDGE1_PANIC
-//             - CXXBRIDGE1_RUST_STRING
-//          defining characteristics:
-//             - NAME does not begin with STRUCT or ENUM
-//
-//   (B) Guard around user-defined type.
+//   (A) Guard around user-defined type.
 //          pattern:  {CXXBRIDGE} _ {STRUCT or ENUM} _ {NAMESPACE...} $ {TYPE}
 //          examples:
 //             - CXXBRIDGE1_STRUCT_org$rust$Struct

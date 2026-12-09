@@ -16,13 +16,14 @@ struct HttpConnectSettings;
 
 // --- Async IO
 
-using AsyncInputStream = kj::AsyncInputStream;
-using AsyncOutputStream = kj::AsyncOutputStream;
-using AsyncIoStream = kj::AsyncIoStream;
+using kj::AsyncInputStream;
+using kj::AsyncIoStream;
+using kj::AsyncOutputStream;
+using kj::TaskSet;
 
 inline kj::Promise<void> async_output_stream_write(
     AsyncOutputStream& stream, ::rust::Slice<const kj::byte> buffer) {
-  return stream.write(kj::from<kj_rs::Rust>(buffer));
+  return stream.write(buffer.as<kj_rs::Kj>());
 }
 
 inline kj::Promise<void> async_output_stream_when_write_disconnected(AsyncOutputStream& stream) {
@@ -41,9 +42,9 @@ inline kj::Maybe<uint64_t> async_input_stream_try_get_length(AsyncInputStream& s
 // --- kj::HttpHeaders ffi
 
 using BuiltinIndicesEnum = kj::HttpHeaders::BuiltinIndicesEnum;
-using HttpHeaderTable = kj::HttpHeaderTable;
-using HttpHeaders = kj::HttpHeaders;
-using HttpHeaderId = kj::HttpHeaderId;
+using kj::HttpHeaderId;
+using kj::HttpHeaders;
+using kj::HttpHeaderTable;
 
 inline kj::Own<kj::HttpHeaderTable> new_http_header_table() {
   return kj::heap<kj::HttpHeaderTable>();
@@ -126,7 +127,7 @@ inline kj::Maybe<::rust::Slice<const kj::byte>> get_header_by_id(
 // set will not be found (returns none, matching get_header/get_header_by_id).
 inline kj::Maybe<::rust::Slice<const kj::byte>> get_header_by_name(
     const HttpHeaders& headers, ::rust::Str requestedName) {
-  auto requested = kj::ArrayPtr<const char>(requestedName.data(), requestedName.size());
+  auto requested = requestedName.as<kj_rs::Kj>();
   auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
   kj::Maybe<kj::StringPtr> result;
   headers.forEach([&](kj::StringPtr name, kj::StringPtr value) {
@@ -143,14 +144,14 @@ inline kj::Maybe<::rust::Slice<const kj::byte>> get_header_by_name(
 }
 
 // --- kj::HttpService ffi
-using AsyncInputStream = kj::AsyncInputStream;
-using AsyncIoStream = kj::AsyncIoStream;
+using kj::AsyncInputStream;
+using kj::AsyncIoStream;
 using ConnectResponse = kj::HttpService::ConnectResponse;
-using HttpMethod = kj::HttpMethod;
-using HttpService = kj::HttpService;
+using HttpMethod = kj::HttpMethod::Known;
+using kj::HttpService;
 using HttpServiceResponse = kj::HttpService::Response;
-using TlsStarterCallback = kj::TlsStarterCallback;
-using WebSocket = kj::WebSocket;
+using kj::TlsStarterCallback;
+using kj::WebSocket;
 
 inline kj::Own<AsyncOutputStream> response_send(HttpServiceResponse& response,
     uint32_t statusCode,
@@ -186,8 +187,8 @@ inline kj::Promise<void> request(HttpService& service,
     const HttpHeaders& headers,
     AsyncInputStream& request_body,
     HttpServiceResponse& response) {
-  auto strUrl = kj::str(kj::from<kj_rs::Rust>(url).asChars());
-  co_await service.request(method, strUrl, headers, request_body, response);
+  auto strUrl = kj::str(url.as<kj_rs::Kj>().asChars());
+  co_await service.request(kj::HttpMethod(method), strUrl, headers, request_body, response);
 }
 
 kj::Promise<void> connect(HttpService& service,

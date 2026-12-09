@@ -177,7 +177,7 @@ fn survivors_split_a_dead_nodes_alarms() {
             Index::new(bucket.clone(), "a", 0, 0),
             Index::new(bucket, "b", 0, 0),
         );
-        // `a` already owns object 0 with a later alarm: its index keeps
+        // `a` already leads object 0 with a later alarm: its index keeps
         // that, and the adopted one only wakes the object early.
         a.arm("ns", "0", Some("name0"), Some(500)).await.unwrap();
         let dead_nodes = ["d".to_owned()];
@@ -296,7 +296,7 @@ fn adopting_an_earlier_alarm_of_a_known_object_keeps_it_earlier() {
 
 /// Deterministic simulation (`crate::dst`): the real `Index` and `Registry`
 /// on several nodes, among crashes, lapsed leases, lost records, takeovers,
-/// arming, firing and alarms rounds. The server's part (ownership, the local
+/// arming, firing and alarms rounds. The server's part (leadership, the local
 /// scheduler, commits, opening an object) is modelled here, simply: a claim
 /// always opens the object at once, a restore never fails, and no actor has
 /// a name. After every step, each alarm an object's database holds has an
@@ -344,7 +344,7 @@ mod dst {
     struct World {
         now: u64,
         nodes: Vec<Node>,
-        owner: BTreeMap<String, usize>,
+        leader: BTreeMap<String, usize>,
         log: Vec<String>,
         /// Opens' index writes, for `run` to spawn on their nodes.
         opens: Vec<(usize, Task)>,
@@ -364,7 +364,7 @@ mod dst {
     }
 
     fn route(world: &World, n: usize, o: &str) -> Route {
-        match world.owner.get(o) {
+        match world.leader.get(o) {
             Some(&m) if m == n => Route::Here,
             Some(&m) if world.routable(m) => Route::Remote(m),
             _ => Route::Claim,
@@ -524,11 +524,11 @@ mod dst {
             }
         }
 
-        /// Opening `o` on `n`, its owner now: the alarm its database holds
+        /// Opening `o` on `n`, its leader now: the alarm its database holds
         /// is scheduled and indexed here, the index write detached, so
         /// nothing notices its failure but `tidy`.
         fn open(world: &mut World, store: &Store, index: &Rc<Index>, n: usize, o: &str) {
-            world.owner.insert(o.to_owned(), n);
+            world.leader.insert(o.to_owned(), n);
             let Some(at) = store.peek(&db_key(o)).map(|b| parse_at(&b)) else {
                 return;
             };
@@ -603,7 +603,7 @@ mod dst {
             self.log(&decided);
         }
 
-        /// A request to `o` through `n`: claims it if its owner is gone.
+        /// A request to `o` through `n`: claims it if its leader is gone.
         fn request(&self, n: usize, o: &str) {
             let index = Rc::clone(self.indexes[n].as_ref().unwrap());
             let mut world = self.world.borrow_mut();
@@ -612,7 +612,7 @@ mod dst {
             }
         }
 
-        /// `setAlarm(at)`, or `deleteAlarm()` for `None`, on `o`'s owner as
+        /// `setAlarm(at)`, or `deleteAlarm()` for `None`, on `o`'s leader as
         /// `ActorSqlite` runs it.
         fn set(&mut self, n: usize, o: &str, at: Option<u64>) {
             let index = Rc::clone(self.indexes[n].as_ref().unwrap());
@@ -711,12 +711,12 @@ mod dst {
                     Route::Claim => Self::open(&mut world, &self.dst.store, &index, n, &o),
                     Route::Remote(m) => {
                         world.log.push(format!("fire {o} on n{n}: on n{m}"));
-                        let (now, owner) = (world.now, world.nodes[m].id.clone());
+                        let (now, leader) = (world.now, world.nodes[m].id.clone());
                         drop(world);
                         let world = Rc::clone(&self.world);
                         self.dst.spawn(n, async move {
                             // The scheduler retries it, unless dropped.
-                            if index.elsewhere(NS, &o, &owner, now).await.unwrap_or(true) {
+                            if index.elsewhere(NS, &o, &leader, now).await.unwrap_or(true) {
                                 let mut world = world.borrow_mut();
                                 let local = &mut world.nodes[n].local;
                                 local.entry(o).or_insert(now + 2);

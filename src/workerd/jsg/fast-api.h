@@ -185,8 +185,7 @@ class FastApiPreamble {
 #else
   using EmptyScope = NoHandleScope;
 #endif
-  [[no_unique_address]] std::conditional_t<noScope && !takesLock, EmptyScope, v8::HandleScope>
-      scope;
+  KJ_NO_UNIQUE_ADDRESS std::conditional_t<noScope && !takesLock, EmptyScope, v8::HandleScope> scope;
 };
 
 }  // namespace workerd::jsg

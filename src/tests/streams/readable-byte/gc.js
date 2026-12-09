@@ -61,9 +61,26 @@ export const teeBranchesCollected = {
   },
 };
 
-// One branch cancelled, the other collected, observed in the same job as
-// the gc(), before any finalization callback can run: the controller's own
-// queries notice the collected consumer (the readable suite's
+// Collects the branch teeSurvivorBranchCollected leaves behind, as the
+// readable suite's collectTeeSurvivor() does: a synchronous gc() under
+// TypeScript, whose branch is a V8 heap object, so in the caller's job.
+// Under C++ the GC runs from a V8 task, queued before yielding so that it
+// runs before this test resumes: a synchronous gc() scans the native stack
+// conservatively for C++ heap objects, so a stale stack slot can keep the
+// C++ branch alive.
+async function collectTeeSurvivor() {
+  if (usingTsImpl) {
+    gc();
+    return;
+  }
+  const collected = gc({ type: 'major', execution: 'async' });
+  await scheduler.wait(0);
+  await collected;
+}
+
+// One branch cancelled, the other collected: the controller's own queries
+// notice the collected consumer, under TypeScript in the same job as the
+// gc(), before any finalization callback can run (the readable suite's
 // teeSurvivorBranchCollected). Either branch may be the survivor. enqueue()
 // drops, desiredSize stays at the high-water mark, no byobRequest is minted.
 export const teeSurvivorBranchCollected = {
@@ -85,7 +102,7 @@ export const teeSurvivorBranchCollected = {
         (cancelFirst ? a : b).cancel('bye');
       })();
       await scheduler.wait(1);
-      gc();
+      await collectTeeSurvivor();
       strictEqual(controller.desiredSize, 4, `cancelFirst=${cancelFirst}`);
       for (let i = 0; i < 16; i++) controller.enqueue(new Uint8Array(1024));
       strictEqual(controller.desiredSize, 4, `cancelFirst=${cancelFirst}`);

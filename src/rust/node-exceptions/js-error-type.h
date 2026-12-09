@@ -9,5 +9,5 @@
 // this alias provides it without duplicating the definition. Mirrors the
 // `using HttpMethod = kj::HttpMethod;` pattern in `src/rust/kj/ffi.h`.
 namespace workerd::rust::node_exceptions {
-using JsErrorType = ::workerd::api::node::JsErrorType;
+using ::workerd::api::node::JsErrorType;
 }  // namespace workerd::rust::node_exceptions

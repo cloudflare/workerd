@@ -7,5 +7,5 @@
 use std::future::Future;
 
 pub fn t(node: &kj_rs::KjPromiseNodeImpl) -> impl Future<Output = Result<u64, cxx::KjException>> {
-    kj_rs::new_callbacks_promise_future::<u64>(node) //~ ERROR E0133
+    kj_rs::new_callbacks_promise_future::<u64, ()>(node) //~ ERROR E0133
 }

@@ -10,15 +10,12 @@
 // BaseTracer::setStartInvocationSpanFunc()). OtlpSpanSubmitter is the SpanSubmitter that turns
 // those spans into encoded ExportTraceServiceRequests, and the logs into
 // ExportLogsServiceRequests; how they map onto OTLP and how they are batched is decided in Rust
-// (src/rust/otlp). An OtlpSpanExporter says where the requests go, and postOtlpTraces() is the
-// POST an exporter makes for spans.
+// (src/rust/otlp). An OtlpSpanExporter says where the requests go.
 
 #include <workerd/io/script-version.capnp.h>
 #include <workerd/io/tracer.h>
 #include <workerd/rust/otlp/bridge.rs.h>
 #include <workerd/util/strong-bool.h>
-
-#include <kj/compat/http.h>
 
 namespace workerd {
 
@@ -57,13 +54,6 @@ class OtlpSpanExporter {
   }
 };
 
-// POSTs one request to `url`, a collector's `/v1/traces`, as `application/x-protobuf` along with
-// `headers`. Throws unless the collector answers 2xx. `client` and `url` must outlive the promise.
-kj::Promise<void> postOtlpTraces(kj::HttpClient& client,
-    kj::StringPtr url,
-    kj::HttpHeaders headers,
-    kj::Array<const kj::byte> request);
-
 // What exported spans belong to: `service.name`, followed in the OTLP resource by the rest under
 // the names the streaming tail worker's OTel conversion gives them. The entrypoint and Durable
 // Object id are also set on every span.
@@ -78,6 +68,8 @@ struct OtlpServiceInfo {
   kj::Maybe<const tracing::TracePreview&> preview;
   kj::Maybe<kj::StringPtr> colo;
   kj::Maybe<kj::StringPtr> region;
+  // `service.instance.id`: in a workerd cluster, the node's id.
+  kj::Maybe<kj::StringPtr> instanceId;
 };
 
 // The OTLP resource attributes that follow `service.name`, and the tags set on every span.

@@ -19,7 +19,7 @@ class TestIsolate;
 
 namespace rust::jsg_test {
 
-using Isolate = v8::Isolate;
+using v8::Isolate;
 
 struct EvalResult;
 
@@ -179,6 +179,17 @@ bool cpp_exception_to_kj(Isolate* isolate, ::workerd::rust::jsg::Local value);
 // own guard, or allows it again.
 void set_javascript_execution_disallowed(Isolate* isolate, bool disallowed);
 
+// A KJ async object (kj::AsyncObject), as KJ I/O objects are, whose destruction
+// kj::DisallowAsyncDestructorsScope makes fatal.
+struct TestAsyncObject: kj::AsyncObject {};
+
+kj::Own<TestAsyncObject> new_test_async_object();
+
+// Installs KJ's crash and std::terminate() handlers so an unhandled kj::Exception prints its
+// description to stderr before exiting, even when the C++ runtime's default terminate handler is
+// silent (MSVC, libc++abi built with LIBCXXABI_SILENT_TERMINATE).
+void print_stack_trace_on_crash();
+
 // Allows or disallows eval() and WebAssembly compilation, as jsg::Lock::setAllowEval() does.
 void set_allow_eval(Isolate* isolate, bool allow);
 
@@ -186,21 +197,6 @@ void set_allow_eval(Isolate* isolate, bool allow);
 // compiled module to does. Throws a KJ exception if V8 creates none.
 ::workerd::rust::jsg::Local wasm_module_object_from_compiled_module(
     Isolate* isolate, kj::Own<::workerd::rust::jsg::CompiledWasmModule> module);
-
-// Gives `object` `name` and `message` under jsg::ERROR_NAME_KEY and jsg::ERROR_MESSAGE_KEY, as an
-// error implemented in the per-isolate bootstrap holds them. Throws a KJ exception if it is not
-// an object.
-void set_error_slots(
-    Isolate* isolate, ::workerd::rust::jsg::Local object, ::rust::Str name, ::rust::Str message);
-
-// Creates an instance of the per-isolate bootstrap's DOMException, as
-// jsg::newBootstrapDomException() does, whose prototype is `prototype`, with `name`, `message` and
-// `stack`. Throws a KJ exception if `prototype` is not an object.
-::workerd::rust::jsg::Local new_bootstrap_dom_exception(Isolate* isolate,
-    ::workerd::rust::jsg::Local prototype,
-    ::rust::Str name,
-    ::rust::Str message,
-    ::rust::Str stack);
 
 // Returns whether `a` and `b` belong to the same v8::IsolateGroup.
 bool isolates_share_group(Isolate* a, Isolate* b);

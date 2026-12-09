@@ -14,6 +14,7 @@
 #include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/modules.h>
 #include <workerd/rust/jsg/jsg.h>
+#include <workerd/server/workerd-api.h>
 #include <workerd/tests/test-fixture.h>
 
 #include <v8-inspector.h>
@@ -163,6 +164,141 @@ KJ_TEST("in a Durable Object, write_logfwdr() waits for the output gate") {
   fixture.drainAndDestroy(kj::mv(request));
 }
 
+KJ_TEST("in a Durable Object, write_logfwdr_without_output_gate() writes at once") {
+  LogfwdrLog log;
+  TestFixture fixture(recordingParams(log, Worker::Actor::Id(kj::str("logfwdr-actor"))));
+  auto gate = kj::newPromiseAndFulfiller<void>();
+  auto blocker = fixture.getActor().getOutputGate().lockWhile(kj::mv(gate.promise), nullptr);
+
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto message = serialize("before the gate");
+    write_logfwdr_without_output_gate(isolateOf(env), 3, slice(message));
+    KJ_EXPECT(log.writes.size() == 1);
+    KJ_EXPECT_THROW_MESSAGE("the serialized message is empty",
+        write_logfwdr_without_output_gate(isolateOf(env), 3, slice(nullptr)));
+  });
+  KJ_ASSERT(log.writes.size() == 1);
+  KJ_EXPECT(log.writes[0] == "3: before the gate");
+
+  gate.fulfiller->fulfill();
+  blocker.wait(fixture.getWaitScope());
+  fixture.pollEventLoop();
+  KJ_EXPECT(log.writes.size() == 1);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("write_logfwdr_with() builds the message as it writes it") {
+  LogfwdrLog log;
+  constexpr int64_t fixedNanos = 1'000'000'000'000;
+  auto params = recordingParams(log);
+  params.fixedNow = kj::UNIX_EPOCH + fixedNanos * kj::NANOSECONDS;
+  TestFixture fixture(kj::mv(params));
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    auto message = serialize("built");
+    write_logfwdr_with(isolateOf(env), 7, slice(message), false);
+    KJ_EXPECT(log.writes.size() == 1);
+  });
+  KJ_ASSERT(log.writes.size() == 1);
+  KJ_EXPECT(log.writes[0] == "7: built");
+  auto times = logfwdr_build_times();
+  KJ_ASSERT(times.size() == 1);
+  KJ_EXPECT(times[0] == fixedNanos, times[0]);
+}
+
+KJ_TEST("write_logfwdr_with() fails if the build panics or builds anything but one message") {
+  LogfwdrLog log;
+  TestFixture fixture(recordingParams(log));
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    auto message = serialize("hello");
+    KJ_EXPECT_THROW_MESSAGE("building a logfwdr message panicked: the build was told to panic",
+        write_logfwdr_with(isolateOf(env), 7, slice(message), true));
+    KJ_EXPECT_THROW_MESSAGE("the serialized message is empty",
+        write_logfwdr_with(isolateOf(env), 7, slice(nullptr), false));
+    KJ_EXPECT_THROW_MESSAGE("not a whole number of words",
+        write_logfwdr_with(isolateOf(env), 7, slice(message.first(message.size() - 1)), false));
+  });
+  KJ_EXPECT(log.writes.size() == 0);
+  KJ_EXPECT(logfwdr_build_times().size() == 3);
+}
+
+KJ_TEST("in a Durable Object, write_logfwdr_with() builds the message once the output gate opens") {
+  LogfwdrLog log;
+  TestFixture fixture(recordingParams(log, Worker::Actor::Id(kj::str("logfwdr-with-actor"))));
+  auto gate = kj::newPromiseAndFulfiller<void>();
+  auto blocker = fixture.getActor().getOutputGate().lockWhile(kj::mv(gate.promise), nullptr);
+
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto message = serialize("after the gate");
+    write_logfwdr_with(isolateOf(env), 3, slice(message), false);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(log.writes.size() == 0);
+  KJ_EXPECT(logfwdr_build_times().size() == 0);
+
+  gate.fulfiller->fulfill();
+  blocker.wait(fixture.getWaitScope());
+  fixture.pollEventLoop();
+  KJ_ASSERT(log.writes.size() == 1);
+  KJ_EXPECT(log.writes[0] == "3: after the gate");
+  // The build ran in the IoContext.
+  auto times = logfwdr_build_times();
+  KJ_ASSERT(times.size() == 1);
+  KJ_EXPECT(times[0] >= 0, times[0]);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("in a Durable Object, write_logfwdr_with() drops the build if the IoContext goes first") {
+  LogfwdrLog log;
+  TestFixture fixture(recordingParams(log, Worker::Actor::Id(kj::str("logfwdr-dropped-actor"))));
+  auto gate = kj::newPromiseAndFulfiller<void>();
+  auto blocker = fixture.getActor().getOutputGate().lockWhile(kj::mv(gate.promise), nullptr);
+
+  {
+    auto context = fixture.newIoContext();
+    auto request = fixture.newIncomingRequest(*context);
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      auto message = serialize("never written");
+      write_logfwdr_with(isolateOf(env), 3, slice(message), false);
+    });
+  }
+  gate.fulfiller->fulfill();
+  blocker.wait(fixture.getWaitScope());
+  fixture.pollEventLoop();
+  KJ_EXPECT(log.writes.size() == 0);
+  KJ_EXPECT(logfwdr_build_times().size() == 0);
+}
+
+KJ_TEST("new_analytics_engine_request() asks the request's limit enforcer") {
+  TestFixture fixture;
+  fixture.runInIoContext(
+      [&](const TestFixture::Environment& env) { new_analytics_engine_request(isolateOf(env)); });
+}
+
+KJ_TEST("a request that Rust delivers records the Rust caller's location") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newUndeliveredIncomingRequest(*context);
+  auto delivered = deliver_from_rust(*request);
+  auto location = kj::heapString(delivered.data(), delivered.size());
+  KJ_EXPECT(location.contains("io-context/test_bridge.rs:"), location);
+  KJ_EXPECT(location.endsWith(" in io_context_test_bridge"), location);
+  fixture.drainAndDestroy(kj::mv(request));
+
+  // With no request left, run() fails and reports where the IoContext's last request was
+  // delivered.
+  KJ_EXPECT_LOG(WARNING, location);
+  KJ_IF_SOME(e,
+      kj::runCatchingExceptions([&]() { auto promise = context->run([](Worker::Lock&) {}); })) {
+    KJ_EXPECT(e.getDescription().contains("no request in progress"), e);
+  } else {
+    KJ_FAIL_EXPECT("run() returned a promise without a current IncomingRequest");
+  }
+}
+
 KJ_TEST("an IoContext id works only while its IoContext is current") {
   TestFixture fixture;
   auto first = fixture.newIncomingRequest();
@@ -186,6 +322,73 @@ KJ_TEST("an IoContext id works only while its IoContext is current") {
 
   fixture.drainAndDestroy(kj::mv(second));
   fixture.drainAndDestroy(kj::mv(first));
+}
+
+uintptr_t addressOf(const IoContext& context) {
+  return reinterpret_cast<uintptr_t>(&context);
+}
+
+KJ_TEST("a request's IoContext is the C++ IoContext") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  KJ_EXPECT(context_of_request(*request) == addressOf(*context));
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("outside a Durable Object, wait_for_output_locks() is ready at once") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto wait = wait_for_output_locks_of_request(*request);
+  KJ_EXPECT(wait.poll(fixture.getWaitScope()));
+  wait.wait(fixture.getWaitScope());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("in a Durable Object, wait_for_output_locks() waits for the output locks held when it is "
+        "called") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("output-locks-actor"))});
+  auto& gate = fixture.getActor().getOutputGate();
+  auto first = kj::newPromiseAndFulfiller<void>();
+  auto firstLock = gate.lockWhile(kj::mv(first.promise), nullptr);
+
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto wait = wait_for_output_locks_of_request(*request);
+
+  // Taken after the call, so the wait doesn't include it: C++ waitForOutputLocks() ran when Rust
+  // called wait_for_output_locks(), not when the future was first polled.
+  auto second = kj::newPromiseAndFulfiller<void>();
+  auto secondLock = gate.lockWhile(kj::mv(second.promise), nullptr);
+  KJ_EXPECT(!wait.poll(fixture.getWaitScope()));
+
+  first.fulfiller->fulfill();
+  firstLock.wait(fixture.getWaitScope());
+  KJ_EXPECT(wait.poll(fixture.getWaitScope()));
+  wait.wait(fixture.getWaitScope());
+
+  second.fulfiller->fulfill();
+  secondLock.wait(fixture.getWaitScope());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("in a Durable Object, wait_for_output_locks() fails with the exception that broke the "
+        "output gate") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("broken-output-gate-actor"))});
+  auto& gate = fixture.getActor().getOutputGate();
+  auto locked = kj::newPromiseAndFulfiller<void>();
+  auto lock = gate.lockWhile(kj::mv(locked.promise), nullptr);
+
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto wait = wait_for_output_locks_of_request(*request);
+  KJ_EXPECT(!wait.poll(fixture.getWaitScope()));
+
+  locked.fulfiller->reject(KJ_EXCEPTION(FAILED, "the storage write failed"));
+  KJ_EXPECT_THROW_MESSAGE("the storage write failed", lock.wait(fixture.getWaitScope()));
+  KJ_EXPECT_THROW_MESSAGE("the storage write failed", wait.wait(fixture.getWaitScope()));
+  fixture.drainAndDestroy(kj::mv(request));
 }
 
 KJ_TEST("await_io_and_run() runs its callback in the async context frame that was current") {
@@ -541,13 +744,344 @@ KJ_TEST("an await_io_and_run() future that panics fails the task, and its callba
   });
   release_await(1);
   {
-    KJ_EXPECT_LOG(ERROR, "the future that IoContext::await_io_and_run() waited for panicked");
+    KJ_EXPECT_LOG(ERROR, "panic in Rust future: the future panicked");
     fixture.pollEventLoop();
   }
   KJ_EXPECT(await_observation() == AwaitObservation::Dropped);
   KJ_EXPECT(awaited_future_dropped());
   KJ_EXPECT(context->waitUntilStatus() == EventOutcome::EXCEPTION);
   fixture.drainAndDestroy(kj::mv(request));
+}
+
+// Records the uncaught exceptions the worker logs, which it logs only at INFO level, while it
+// exists, and passes on other messages the log level allowed before, as in request-ops-test.c++.
+// Only INFO messages are recorded, so that a failed KJ_EXPECT that quotes one reaches the test.
+class UncaughtExceptionLog final: public kj::ExceptionCallback {
+ public:
+  UncaughtExceptionLog(): previousLevel(currentLogLevel()) {
+    kj::_::Debug::setLogLevel(kj::LogSeverity::INFO);
+  }
+  ~UncaughtExceptionLog() noexcept(false) {
+    kj::_::Debug::setLogLevel(previousLevel);
+  }
+
+  void logMessage(kj::LogSeverity severity,
+      const char* file,
+      int line,
+      int contextDepth,
+      kj::String&& text) override {
+    if (severity == kj::LogSeverity::INFO && text.contains("uncaught exception")) {
+      messages.add(kj::mv(text));
+    } else if (severity >= previousLevel) {
+      next.logMessage(severity, file, line, contextDepth, kj::mv(text));
+    }
+  }
+
+  // The messages recorded since the last call, separated by " | ".
+  kj::String take() {
+    auto result = kj::strArray(messages, " | ");
+    messages.clear();
+    return result;
+  }
+
+  kj::Vector<kj::String> messages;
+
+ private:
+  kj::LogSeverity previousLevel;
+
+  // KJ has no getter for the log level.
+  static kj::LogSeverity currentLogLevel() {
+    for (auto severity: {kj::LogSeverity::INFO, kj::LogSeverity::WARNING, kj::LogSeverity::ERROR,
+           kj::LogSeverity::FATAL}) {
+      if (kj::_::Debug::shouldLog(severity)) return severity;
+    }
+    return kj::LogSeverity::DBG;
+  }
+};
+
+KJ_TEST("run_in_wait_until() runs its prelude, its function on the handles, then its future") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  awaitContextId = kj::none;
+  run_in_wait_until(*request, RunEnding::Succeed);
+  // The function runs in IoContext::run(), which waits for the isolate lock.
+  KJ_EXPECT(run_observation() == AwaitObservation::Pending);
+  fixture.pollEventLoop();
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(awaitContextId) == idOf(*context));
+  KJ_EXPECT(run_handle() == 42);
+  KJ_EXPECT(run_future_done());
+  KJ_EXPECT(context->waitUntilStatus() == EventOutcome::OK);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run_in_wait_until() prelude that throws fails the task, and the function is dropped") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  run_in_wait_until(*request, RunEnding::PreludeThrows);
+  fixture.pollEventLoop();
+  KJ_EXPECT(run_observation() != AwaitObservation::Ran);
+  KJ_EXPECT(context->waitUntilStatus() == EventOutcome::EXCEPTION);
+  fixture.drainAndDestroy(kj::mv(request));
+  KJ_EXPECT(run_observation() == AwaitObservation::Dropped);
+}
+
+KJ_TEST("a run_in_wait_until() function that throws fails the task") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  UncaughtExceptionLog log;
+  run_in_wait_until(*request, RunEnding::Throw);
+  fixture.pollEventLoop();
+  // run() logs the function's exception as uncaught.
+  auto logged = log.take();
+  KJ_EXPECT(logged.contains("TypeError: the function threw"), logged);
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(!run_future_done());
+  KJ_EXPECT(context->waitUntilStatus() == EventOutcome::EXCEPTION);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run_in_wait_until() function that fails with a KJ exception fails the task") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  UncaughtExceptionLog log;
+  run_in_wait_until(*request, RunEnding::FailWithKj);
+  fixture.pollEventLoop();
+  // The task fails with the KJ exception unchanged.
+  auto logged = log.take();
+  KJ_EXPECT(logged.contains("jsg.Error: the function failed"), logged);
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(!run_future_done());
+  KJ_EXPECT(context->waitUntilStatus() == EventOutcome::EXCEPTION);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run_in_wait_until() function that fails with a KJ exception while a JavaScript "
+        "exception is pending fails the task with the pending exception") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  UncaughtExceptionLog log;
+  run_in_wait_until(*request, RunEnding::FailWithKjWhilePending);
+  fixture.pollEventLoop();
+  auto logged = log.take();
+  KJ_EXPECT(logged.contains("TypeError: the pending exception"), logged);
+  KJ_EXPECT(!logged.contains("the dropped failure"), logged);
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(!run_future_done());
+  KJ_EXPECT(context->waitUntilStatus() == EventOutcome::EXCEPTION);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run_in_wait_until() function that panics terminates execution and fails the task") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  run_in_wait_until(*request, RunEnding::PanicInFunction);
+  {
+    KJ_EXPECT_LOG(
+        ERROR, "the function of IoContext::IncomingRequest::run_in_wait_until() panicked");
+    KJ_EXPECT_LOG(ERROR, "internalMessage = the function panicked");
+    fixture.pollEventLoop();
+  }
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(context->waitUntilStatus() == EventOutcome::EXCEPTION);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run_in_wait_until() future that panics fails the task") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  run_in_wait_until(*request, RunEnding::PanicInFuture);
+  {
+    KJ_EXPECT_LOG(ERROR, "panic in Rust future: the future panicked");
+    fixture.pollEventLoop();
+  }
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(!run_future_done());
+  KJ_EXPECT(context->waitUntilStatus() == EventOutcome::EXCEPTION);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("run_in_wait_until() drops its function unrun when the request is destroyed first") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  run_in_wait_until(*request, RunEnding::Succeed);
+  {
+    KJ_EXPECT_LOG(WARNING, "failed to invoke drain() on IncomingRequest before destroying it");
+    request = nullptr;
+  }
+  KJ_EXPECT(run_observation() == AwaitObservation::Dropped);
+  fixture.pollEventLoop();
+  KJ_EXPECT(run_observation() == AwaitObservation::Dropped);
+}
+
+// Starts a run with io_context::IncomingRequest::run(), which starts it as it is called, and
+// returns the promise that it completes.
+kj::Promise<void> runInContext(IoContext::IncomingRequest& request, RunEnding ending) {
+  return wait_started_run(start_run_in_context(request, ending));
+}
+
+KJ_TEST("run() runs its prelude, its function on the handles, then its future, and resolves") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  awaitContextId = kj::none;
+  runInContext(*request, RunEnding::Succeed).wait(fixture.getWaitScope());
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(awaitContextId) == idOf(*context));
+  KJ_EXPECT(run_handle() == 42);
+  KJ_EXPECT(run_future_done());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run() prelude that throws fails the run, and the function is dropped") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  auto promise = runInContext(*request, RunEnding::PreludeThrows);
+  KJ_EXPECT_THROW_MESSAGE("the prelude threw", promise.wait(fixture.getWaitScope()));
+  KJ_EXPECT(run_observation() == AwaitObservation::Dropped);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run() function that throws fails the run with its exception") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  UncaughtExceptionLog log;
+  auto promise = runInContext(*request, RunEnding::Throw);
+  KJ_EXPECT_THROW_MESSAGE("TypeError: the function threw", promise.wait(fixture.getWaitScope()));
+  // run() logs the exception as uncaught, as for C++ code it runs.
+  auto logged = log.take();
+  KJ_EXPECT(logged.contains("TypeError: the function threw"), logged);
+  KJ_EXPECT(!run_future_done());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run() function that fails with a KJ exception fails the run with it, unchanged") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  UncaughtExceptionLog log;
+  auto promise = runInContext(*request, RunEnding::FailWithKj);
+  KJ_EXPECT_THROW_MESSAGE("jsg.Error: the function failed", promise.wait(fixture.getWaitScope()));
+  // run() doesn't log a KJ exception; it is for its caller to handle.
+  auto logged = log.take();
+  KJ_EXPECT(!logged.contains("the function failed"), logged);
+  KJ_EXPECT(!run_future_done());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run() function that fails with a KJ exception while a JavaScript exception is pending "
+        "fails the run with the pending exception") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  UncaughtExceptionLog log;
+  auto promise = runInContext(*request, RunEnding::FailWithKjWhilePending);
+  KJ_EXPECT_THROW_MESSAGE("TypeError: the pending exception", promise.wait(fixture.getWaitScope()));
+  auto logged = log.take();
+  KJ_EXPECT(logged.contains("TypeError: the pending exception"), logged);
+  KJ_EXPECT(!logged.contains("the dropped failure"), logged);
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(!run_future_done());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run() function that panics terminates execution and fails the run") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  auto promise = runInContext(*request, RunEnding::PanicInFunction);
+  {
+    KJ_EXPECT_LOG(ERROR, "internalMessage = the function panicked");
+    KJ_EXPECT_THROW_MESSAGE("the function of IoContext::IncomingRequest::run() panicked",
+        promise.wait(fixture.getWaitScope()));
+  }
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run() future that panics fails the run") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  auto promise = runInContext(*request, RunEnding::PanicInFuture);
+  KJ_EXPECT_THROW_MESSAGE("the future panicked", promise.wait(fixture.getWaitScope()));
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(!run_future_done());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("run() fails, without running its prelude or function, when IoContext::run() throws as it "
+        "is called") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  // With no request delivered, IoContext::run() throws before it returns a promise.
+  auto request = fixture.newUndeliveredIncomingRequest(*context);
+  KJ_EXPECT_THROW_MESSAGE(
+      "no request in progress", start_run_in_context(*request, RunEnding::Succeed));
+  KJ_EXPECT(run_observation() == AwaitObservation::Dropped);
+  request->delivered();
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run() dropped before its prelude runs drops its function unrun") {
+  TestFixture fixture({
+    .actorId = Worker::Actor::Id(kj::str("run-actor")),
+    .useRealTimers = false,
+  });
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  kj::Maybe<InputGate::Lock> gateLock =
+      fixture.getActor().getInputGate().wait(nullptr).wait(fixture.getWaitScope());
+  auto promise = runInContext(*request, RunEnding::Succeed);
+  // IoContext::run() waits for the input gate.
+  promise.poll(fixture.getWaitScope());
+  KJ_EXPECT(run_observation() == AwaitObservation::Pending);
+  promise = nullptr;
+  KJ_EXPECT(run_observation() == AwaitObservation::Dropped);
+  gateLock = kj::none;
+  fixture.pollEventLoop();
+  KJ_EXPECT(run_observation() == AwaitObservation::Dropped);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("a run() dropped while its future waits drops the future") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  auto promise = runInContext(*request, RunEnding::Pend);
+  promise.poll(fixture.getWaitScope());
+  KJ_EXPECT(run_observation() == AwaitObservation::Ran);
+  KJ_EXPECT(!run_future_dropped());
+  promise = nullptr;
+  KJ_EXPECT(run_future_dropped());
+  KJ_EXPECT(!run_future_done());
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("incoming_request_drain() waits in the task set for the request's waitUntil tasks") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  kj::Pin<bool> ran;
+  context->addWaitUntil(paf.promise.then([ran = ran.addWeak()]() {
+    KJ_REQUIRE_NONNULL(ran.tryGet(), "the flag was destroyed before the task ran") = true;
+  }));
+  struct ErrorHandler final: public kj::TaskSet::ErrorHandler {
+    void taskFailed(kj::Exception&& exception) override {
+      KJ_FAIL_EXPECT("a waitUntil task failed", exception);
+    }
+  } errorHandler;
+  kj::TaskSet tasks(errorHandler);
+  incoming_request_drain(kj::mv(request), tasks);
+  // The drain is a task of `tasks` until the request's waitUntil tasks are done.
+  fixture.pollEventLoop();
+  KJ_EXPECT(!tasks.isEmpty());
+  paf.fulfiller->fulfill();
+  tasks.onEmpty().wait(fixture.getWaitScope());
+  KJ_EXPECT(*ran);
 }
 
 // How the promise of the last await_promise() or await_value() has settled. It is read in a
@@ -769,7 +1303,7 @@ KJ_TEST("a panic while dropping a cancelled future is logged") {
   });
   fixture.pollEventLoop();
   {
-    KJ_EXPECT_LOG(ERROR, "dropping a future that the IoContext waited for panicked");
+    KJ_EXPECT_LOG(ERROR, "panic in Rust future destructor: the future panicked when dropped");
     fixture.drainAndDestroy(kj::mv(request));
   }
   KJ_EXPECT(awaited_future_dropped());
@@ -1918,52 +2452,6 @@ KJ_TEST("in an untraced request, await_js() creates no async trace resource and 
   auto neverSettled = awaitJsUntraced(fixture, AwaitJsStart::DropResolver);
   KJ_EXPECT(neverSettled == NEVER_SETTLED_OUTCOME, neverSettled);
 }
-
-// Records the uncaught exceptions the worker logs, which it logs only at INFO level, while it
-// exists, and passes on other messages the log level allowed before, as in request-ops-test.c++.
-// Only INFO messages are recorded, so that a failed KJ_EXPECT that quotes one reaches the test.
-class UncaughtExceptionLog final: public kj::ExceptionCallback {
- public:
-  UncaughtExceptionLog(): previousLevel(currentLogLevel()) {
-    kj::_::Debug::setLogLevel(kj::LogSeverity::INFO);
-  }
-  ~UncaughtExceptionLog() noexcept(false) {
-    kj::_::Debug::setLogLevel(previousLevel);
-  }
-
-  void logMessage(kj::LogSeverity severity,
-      const char* file,
-      int line,
-      int contextDepth,
-      kj::String&& text) override {
-    if (severity == kj::LogSeverity::INFO && text.contains("uncaught exception")) {
-      messages.add(kj::mv(text));
-    } else if (severity >= previousLevel) {
-      next.logMessage(severity, file, line, contextDepth, kj::mv(text));
-    }
-  }
-
-  // The messages recorded since the last call, separated by " | ".
-  kj::String take() {
-    auto result = kj::strArray(messages, " | ");
-    messages.clear();
-    return result;
-  }
-
-  kj::Vector<kj::String> messages;
-
- private:
-  kj::LogSeverity previousLevel;
-
-  // KJ has no getter for the log level.
-  static kj::LogSeverity currentLogLevel() {
-    for (auto severity: {kj::LogSeverity::INFO, kj::LogSeverity::WARNING, kj::LogSeverity::ERROR,
-           kj::LogSeverity::FATAL}) {
-      if (kj::_::Debug::shouldLog(severity)) return severity;
-    }
-    return kj::LogSeverity::DBG;
-  }
-};
 
 // How an await_js() rejection is logged, up to what follows "stack = " or "exception = ".
 constexpr kj::StringPtr IN_PROMISE = "uncaught exception; source = Uncaught (in promise); "_kj;
@@ -3270,7 +3758,7 @@ kj::Function<kj::Promise<void>()> makeChannelReentryCallback(TestFixture& fixtur
   };
 }
 
-KJ_TEST("a reentry callback converts with await_js_local(), in its IoContext") {
+KJ_TEST("a reentry callback converts with await_js_with_context(), in its IoContext") {
   TestFixture fixture;
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
@@ -3296,7 +3784,7 @@ KJ_TEST("a reentry callback converts with await_js_local(), in its IoContext") {
   fixture.drainAndDestroy(kj::mv(request));
 }
 
-KJ_TEST("await_js_local() fails without converting what another request resolves") {
+KJ_TEST("await_js_with_context() fails without converting what another request resolves") {
   TestFixture fixture;
   auto owner = fixture.newIncomingRequest();
   auto other = fixture.newIncomingRequest();
@@ -3363,6 +3851,214 @@ KJ_TEST("the legacy registry keeps the termination of a terminating Rust module 
 KJ_TEST("the new registry keeps the termination of a terminating Rust module callback") {
   withNewRustRegistry(register_terminating_module, [](const auto& env) {
     KJ_EXPECT(terminates(env, [&] { env.js.resolveInternalModule(TERMINATING_SPECIFIER); }));
+  });
+}
+
+KJ_TEST("a termination in a nested dynamic import stays a termination for the importing graph") {
+  // A module body imports another module dynamically, and the evaluation of that import is
+  // terminated, as when a request's CPU limit expires there. The termination must unwind the
+  // graph that is still evaluating, including the importer's Rust builtin module dependency,
+  // rather than being turned into an "internal error" rejection while evaluation goes on.
+  constexpr auto mainModule = "export function load(specifier) { return import(specifier); }"_kjc;
+  const auto base = "file:///"_url;
+  jsg::modules::ModuleRegistry::Builder registryBuilder(base);
+  jsg::modules::ModuleBundle::BundleBuilder bundleBuilder(base);
+  bundleBuilder.addEsmModule("main"_kj, jsg::copyToArc(mainModule));
+  // Requests termination of whatever JavaScript runs next, like the CPU time limiter does.
+  bundleBuilder.addSyntheticModule("terminate"_kj,
+      [](jsg::Lock& js, const jsg::Url&, const jsg::modules::Module::ModuleNamespace& ns,
+          const jsg::CompilationObserver&) -> bool {
+    js.terminateNextExecution();
+    return ns.setDefault(js, js.num(1));
+  });
+  bundleBuilder.addEsmModule(
+      "terminated"_kj, jsg::copyToArc("import 'terminate'; export default 1;"_kj.asArray()));
+  bundleBuilder.addEsmModule(
+      "importer"_kj, jsg::copyToArc("import('terminated').catch(() => {});"_kj.asArray()));
+  bundleBuilder.addEsmModule(
+      "graph"_kj, jsg::copyToArc("import 'importer'; import 'test:rust-wrapper';"_kj.asArray()));
+  // A public builtin that depends on an internal Rust module, as node:url does on
+  // node-internal:url.
+  jsg::modules::ModuleBundle::BuiltinBuilder publicBuilder(
+      jsg::modules::ModuleBundle::BuiltinBuilder::Type::BUILTIN);
+  publicBuilder.addEsm("test:rust-wrapper"_url,
+      jsg::copyToArc(
+          "import probe from 'test:io-context-probe'; export default probe;"_kj.asArray()));
+  jsg::modules::ModuleBundle::BuiltinBuilder internalBuilder(
+      jsg::modules::ModuleBundle::BuiltinBuilder::Type::BUILTIN_ONLY);
+  ::workerd::rust::jsg::RustBuiltinModuleAdapter<SuppressIoContextScope> adapter(internalBuilder);
+  register_probe_module(adapter);
+  registryBuilder.add(bundleBuilder.finish())
+      .add(publicBuilder.finish())
+      .add(internalBuilder.finish());
+
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setNewModuleRegistry(true);
+  TestFixture fixture({
+    .featureFlags = flags.asReader(),
+    .mainModuleSource = mainModule,
+    .useRealTimers = false,
+    .newModuleRegistry = registryBuilder.finish(),
+  });
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    auto load =
+        jsg::JsValue(jsg::modules::ModuleRegistry::resolve(env.js, "file:///main"_kj, "load"_kjc));
+    auto fn = v8::Local<v8::Value>(load).As<v8::Function>();
+    v8::Local<v8::Value> specifier = env.js.str("file:///graph"_kj);
+    KJ_EXPECT(terminates(env,
+        [&] { jsg::check(fn->Call(env.js.v8Context(), env.js.v8Undefined(), 1, &specifier)); }));
+  });
+}
+
+// What resolved_export_type() describes for `specifier`'s export `exportName`.
+kj::String resolvedExportType(
+    const TestFixture::Environment& env, kj::StringPtr specifier, kj::StringPtr exportName) {
+  return kj::str(
+      resolved_export_type(isolateOf(env), ::rust::Str(specifier.begin(), specifier.size()),
+          ::rust::Str(exportName.begin(), exportName.size())));
+}
+
+// Makes `registry` the module registry of the context `js` is in, as the legacy registry's
+// install() does, until the returned guard is destroyed, which restores the context's own.
+auto useLegacyRegistry(jsg::Lock& js, jsg::ModuleRegistry& registry) {
+  auto context = js.v8Context();
+  auto& own = KJ_ASSERT_NONNULL(jsg::getAlignedPointerFromEmbedderData<jsg::ModuleRegistry>(
+      context, jsg::ContextPointerSlot::MODULE_REGISTRY));
+  jsg::setAlignedPointerInEmbedderData(
+      context, jsg::ContextPointerSlot::MODULE_REGISTRY, &registry);
+  return kj::defer([context, &own]() {
+    jsg::setAlignedPointerInEmbedderData(context, jsg::ContextPointerSlot::MODULE_REGISTRY, &own);
+  });
+}
+
+// Calls `body` inside a request of a worker that uses the new registry with workerd's own built-in
+// modules, as a worker with the new_module_registry flag does, and nodejs_compat, for the
+// public `node:` modules.
+void withNewWorkerdRegistry(auto&& body) {
+  constexpr auto mainModule = "export default {};"_kjc;
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setNewModuleRegistry(true);
+  flags.setNodeJsCompat(true);
+  auto modules = kj::heapArrayBuilder<Worker::Script::Module>(1);
+  modules.add(Worker::Script::Module{
+    .name = "main"_kj,
+    .content = Worker::Script::EsModule{.body = mainModule},
+  });
+  Worker::Script::ModulesSource source{
+    .mainModule = "main"_kj,
+    .modules = modules.finish(),
+    .capnpSchemas = {},
+    .isPython = false,
+  };
+  const server::PythonConfig pythonConfig{.createSnapshot = false, .createBaselineSnapshot = false};
+  auto registry = server::WorkerdApi::newWorkerdModuleRegistry(source, flags.asReader(),
+      pythonConfig, "file:///"_url, capnp::List<server::config::Extension>::Reader{});
+  TestFixture fixture({
+    .featureFlags = flags.asReader(),
+    .mainModuleSource = mainModule,
+    .useRealTimers = false,
+    .newModuleRegistry = kj::mv(registry),
+  });
+  fixture.runInIoContext([&](const TestFixture::Environment& env) { body(env); });
+}
+
+KJ_TEST("jsg_cpp::resolve_internal_module() resolves an internal module of the legacy registry") {
+  TestFixture fixture;
+  fixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto type = resolvedExportType(env, "node-internal:internal_inspect"_kj, "inspect"_kj);
+    KJ_EXPECT(type == "function", type);
+  });
+}
+
+KJ_TEST("jsg_cpp::resolve_internal_module() resolves an internal module of the new registry") {
+  withNewWorkerdRegistry([](const auto& env) {
+    auto type = resolvedExportType(env, "node-internal:internal_inspect"_kj, "inspect"_kj);
+    KJ_EXPECT(type == "function", type);
+  });
+}
+
+// Neither registry finds a public built-in module, though the worker has it (nodejs_compat).
+KJ_TEST("jsg_cpp::resolve_internal_module() finds no public built-in module") {
+  withNewWorkerdRegistry([](const auto& env) {
+    auto type = resolvedExportType(env, "node:buffer"_kj, "Buffer"_kj);
+    KJ_EXPECT(type == "none", type);
+  });
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setNodeJsCompat(true);
+  TestFixture fixture({.featureFlags = flags.asReader()});
+  fixture.runInIoContext([](const TestFixture::Environment& env) {
+    KJ_EXPECT_LOG(ERROR, "No such module");
+    auto type = resolvedExportType(env, "node:buffer"_kj, "Buffer"_kj);
+    KJ_EXPECT(type.startsWith("threw: Error: internal error"), type);
+  });
+}
+
+KJ_TEST("jsg_cpp::resolve_internal_module() fails for a module the legacy registry lacks") {
+  TestFixture fixture;
+  fixture.runInIoContext([](const TestFixture::Environment& env) {
+    KJ_EXPECT_LOG(ERROR, "No such module");
+    auto type = resolvedExportType(env, "node-internal:no-such-module"_kj, "default"_kj);
+    KJ_EXPECT(type.startsWith("threw: Error: internal error"), type);
+  });
+}
+
+KJ_TEST("jsg_cpp::resolve_internal_module() resolves a built-in module of the new registry") {
+  withNewRustRegistry(register_probe_module, [](const auto& env) {
+    auto type = resolvedExportType(env, PROBE_SPECIFIER, "default"_kj);
+    KJ_EXPECT(type == "object", type);
+  });
+  KJ_EXPECT(take_probe_observation() == ProbeObservation::NoRequest);
+}
+
+KJ_TEST("jsg_cpp::resolve_internal_module() is none for a module the new registry lacks") {
+  withNewRustRegistry(register_probe_module, [](const auto& env) {
+    auto missing = resolvedExportType(env, "test:no-such-module"_kj, "default"_kj);
+    KJ_EXPECT(missing == "none", missing);
+    // The worker's main module is not built in.
+    auto main = resolvedExportType(env, "file:///main"_kj, "default"_kj);
+    KJ_EXPECT(main == "none", main);
+  });
+  KJ_EXPECT(take_probe_observation() == ProbeObservation::NotRun);
+}
+
+KJ_TEST(
+    "jsg_cpp::resolve_internal_module() throws the error of a failing module of the new registry") {
+  withNewRustRegistry(register_failing_module, [](const auto& env) {
+    auto type = resolvedExportType(env, FAILING_SPECIFIER, "default"_kj);
+    KJ_EXPECT(type == "threw: TypeError: the module failed", type);
+  });
+}
+
+KJ_TEST(
+    "jsg_cpp::resolve_internal_module() throws the error of a failing module of the legacy registry") {
+  withLegacyRustRegistry(register_failing_module, [](const auto& env, auto& registry) {
+    auto restore = useLegacyRegistry(env.js, registry);
+    auto type = resolvedExportType(env, FAILING_SPECIFIER, "default"_kj);
+    KJ_EXPECT(type == "threw: TypeError: the module failed", type);
+  });
+}
+
+KJ_TEST("jsg_cpp::resolve_internal_module() keeps the termination of a terminating module of the "
+        "new registry") {
+  withNewRustRegistry(register_terminating_module, [](const auto& env) {
+    KJ_EXPECT(resolve_leaves_termination(
+        isolateOf(env), ::rust::Str(TERMINATING_SPECIFIER.begin(), TERMINATING_SPECIFIER.size())));
+    KJ_EXPECT(env.isolate->IsExecutionTerminating());
+    env.isolate->CancelTerminateExecution();
+  });
+}
+
+KJ_TEST("jsg_cpp::resolve_internal_module() keeps the termination of a terminating module of the "
+        "legacy registry") {
+  withLegacyRustRegistry(register_terminating_module, [](const auto& env, auto& registry) {
+    auto restore = useLegacyRegistry(env.js, registry);
+    KJ_EXPECT(resolve_leaves_termination(
+        isolateOf(env), ::rust::Str(TERMINATING_SPECIFIER.begin(), TERMINATING_SPECIFIER.size())));
+    KJ_EXPECT(env.isolate->IsExecutionTerminating());
+    env.isolate->CancelTerminateExecution();
   });
 }
 

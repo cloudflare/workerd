@@ -1,6 +1,9 @@
 using Workerd = import "/workerd/workerd.capnp";
+%PYTHON_COMPAT_DATES_IMPORT;
 
 const config :Workerd.Config = (
+  # Tiering Pyodide up to TurboFan costs these short tests more CPU than it saves.
+  v8Flags = ["--liftoff-only"],
   services = [
     (name = "main", worker = .mainWorker),
     (name = "tester", worker = .testerWorker),
@@ -9,6 +12,7 @@ const config :Workerd.Config = (
 );
 
 const mainWorker :Workerd.Worker = (
+  %COMPAT_DATE,
 
   compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "python_no_global_handlers"],
 
@@ -31,6 +35,7 @@ const mainWorker :Workerd.Worker = (
 
 
 const testerWorker :Workerd.Worker = (
+  %COMPAT_DATE,
 
   compatibilityFlags = [%PYTHON_FEATURE_FLAGS, "python_no_global_handlers"],
 

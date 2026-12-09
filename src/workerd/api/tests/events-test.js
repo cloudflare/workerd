@@ -320,25 +320,144 @@ export const cancelableListenerAbortPropagation = {
 
 export const captureListener = {
   test() {
+    // Per DOM, capture is part of a listener's identity. With no event path, capture and
+    // non-capture listeners both fire at the target, capture listeners first.
     const target = new EventTarget();
-    // capture must be false. We do not support it but we allow it to be set
-    // for code portability reasons.
-    throws(() => {
-      target.addEventListener('foo', () => {}, {
+    const calls = [];
+    const fn = (event) => {
+      calls.push(['fn', event.eventPhase]);
+    };
+    target.addEventListener('foo', () => {
+      calls.push('bubble');
+    });
+    target.addEventListener('foo', fn);
+    target.addEventListener('foo', fn, { capture: true });
+    target.addEventListener(
+      'foo',
+      () => {
+        calls.push('capture');
+      },
+      true
+    );
+    // Re-adding with the same capture value is a no-op.
+    target.addEventListener('foo', fn, true);
+    target.addEventListener('foo', fn, { capture: false });
+    target.dispatchEvent(new Event('foo'));
+    deepStrictEqual(calls, [
+      ['fn', Event.AT_TARGET],
+      'capture',
+      'bubble',
+      ['fn', Event.AT_TARGET],
+    ]);
+
+    // removeEventListener() only removes the listener whose capture matches.
+    calls.length = 0;
+    target.removeEventListener('foo', fn, true);
+    target.dispatchEvent(new Event('foo'));
+    deepStrictEqual(calls, ['capture', 'bubble', ['fn', Event.AT_TARGET]]);
+    calls.length = 0;
+    // Re-adding the capture registration puts it last among the capture listeners.
+    target.addEventListener('foo', fn, true);
+    target.removeEventListener('foo', fn);
+    target.dispatchEvent(new Event('foo'));
+    deepStrictEqual(calls, ['capture', ['fn', Event.AT_TARGET], 'bubble']);
+    calls.length = 0;
+    target.removeEventListener('foo', fn, { capture: true });
+    target.dispatchEvent(new Event('foo'));
+    deepStrictEqual(calls, ['capture', 'bubble']);
+  },
+};
+
+export const captureListenerOnce = {
+  test() {
+    const target = new EventTarget();
+    let captureCalls = 0;
+    let bubbleCalls = 0;
+    target.addEventListener(
+      'foo',
+      () => {
+        captureCalls++;
+      },
+      {
         capture: true,
-      });
+        once: true,
+      }
+    );
+    target.addEventListener('foo', () => {
+      bubbleCalls++;
     });
-    throws(() => {
-      target.addEventListener('foo', () => {}, true);
+    target.dispatchEvent(new Event('foo'));
+    target.dispatchEvent(new Event('foo'));
+    strictEqual(captureCalls, 1);
+    strictEqual(bubbleCalls, 2);
+
+    // A once listener removes only its own registration, not the same callback registered
+    // with the other capture value.
+    const calls = [];
+    const g = () => {
+      calls.push(calls.length);
+    };
+    target.addEventListener('baz', g, { capture: true, once: true });
+    target.addEventListener('baz', g);
+    target.dispatchEvent(new Event('baz'));
+    target.dispatchEvent(new Event('baz'));
+    deepStrictEqual(calls, [0, 1, 2]);
+  },
+};
+
+export const captureListenerSignal = {
+  test() {
+    const target = new EventTarget();
+    const calls = [];
+    const fn = () => {
+      calls.push(calls.length);
+    };
+    const controller = new AbortController();
+    target.addEventListener('foo', fn, {
+      capture: true,
+      signal: controller.signal,
     });
-    throws(() => {
-      target.removeEventListener('foo', () => {}, {
-        capture: true,
-      });
-    });
-    throws(() => {
-      target.removeEventListener('foo', () => {}, true);
-    });
+    target.addEventListener('foo', fn);
+    controller.abort();
+    // Aborting removes the capture registration only.
+    target.dispatchEvent(new Event('foo'));
+    deepStrictEqual(calls, [0]);
+  },
+};
+
+export const captureListenerRemovedDuringDispatch = {
+  test() {
+    // A capture listener that removes a not-yet-run non-capture listener stops it from
+    // running, but removing the same callback's capture registration does not.
+    const target = new EventTarget();
+    const calls = [];
+    const fn = () => {
+      calls.push('fn');
+    };
+    target.addEventListener(
+      'foo',
+      () => {
+        calls.push('remover');
+        target.removeEventListener('foo', fn, true);
+      },
+      true
+    );
+    target.addEventListener('foo', fn);
+    target.dispatchEvent(new Event('foo'));
+    deepStrictEqual(calls, ['remover', 'fn']);
+
+    calls.length = 0;
+    target.addEventListener(
+      'bar',
+      () => {
+        calls.push('remover');
+        target.removeEventListener('bar', fn);
+      },
+      true
+    );
+    target.addEventListener('bar', fn);
+    target.dispatchEvent(new Event('bar'));
+    deepStrictEqual(calls, ['remover']);
   },
 };
 

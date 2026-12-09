@@ -56,6 +56,7 @@ import type {
   WritableStream as WritableStreamType,
 } from '../webstreams/types';
 import type { ViewExtentHelpers } from '../webstreams/view-extent';
+import type { RuntimeClassHelpers } from '../runtime-class';
 
 const {
   ArrayBufferPrototypeByteLengthGet,
@@ -81,6 +82,7 @@ const { WritableStream } = require('webstreams/writable') as {
 };
 const { viewByteLength } =
   require('webstreams/view-extent') as ViewExtentHelpers;
+const { markAsInternalClass } = require('runtime-class') as RuntimeClassHelpers;
 
 type Chunk = ArrayBuffer | ArrayBufferView | string;
 
@@ -300,6 +302,8 @@ ObjectDefineProperties(DigestStream.prototype, {
     configurable: true,
   },
 });
+// JSG's mark, which the C++ DigestStream carries; see markAsRuntimeClass().
+markAsInternalClass(DigestStream.prototype);
 
 module.exports = {
   DigestStream,

@@ -15,8 +15,7 @@ All Rust/C++ interop uses the `cxx` crate. Each crate with a bridge declares
   `Box`/`UniquePtr`.
 - **Always** verify that lifetimes are respected — an opaque C++ type behind `&T` must outlive the
   Rust reference.
-- **Always** verify that bridges must use the `workerd::rust::<crate_name>` naming convention. The
-  only exception is `python-parser` which uses `edgeworker::rust::python_parser`.
+- **Always** verify that bridges must use the `workerd::rust::<crate_name>` naming convention.
 - **Always** verify companion files. Every CXX bridge should have hand-written `ffi.c++` and `ffi.h`
   implementing the C++ side. Generated headers (`<file>.rs.h`) are produced by the build system.
 
@@ -32,7 +31,10 @@ Unsafe code is concentrated at FFI boundaries. Review every `unsafe` block and `
   holds, check that nothing in it belongs to a thread or a KJ event loop, and that it is used and
   destroyed only under the isolate lock, or else safely without it: a resource whose `jsg::Rc`
   outlives its isolate is dropped after `Dispose`, with no lock (`src/rust/jsg/README.md`
-  §Dropping references).
+  §Dropping references). Elsewhere, a value that belongs to a KJ event loop rather than to its
+  OS thread may be `Send` inside a `kj_rs::LoopChecked`, which checks the loop on every use; one
+  tied to its OS thread, such as a `MutexGuard`, may not, since an embedder may run an event loop
+  on different OS threads between turns.
 - **Always** verify that an `allow` or `expect` of `unsafe_code` covers no more than it needs. The
   build denies `unsafe_code` in first-party crates (`//build/rust:lints`); the crates derived from
   upstream cxx in `src/rust/cxx` keep upstream's lint levels. The exception belongs at the top of
@@ -192,6 +194,9 @@ some violations, and the README says which. Reviewers flag these:
   These test the C++ side of the FFI bridge.
 - **Inline `#[cfg(test)]` modules**: standard Rust unit tests for pure-Rust logic.
 - All test targets run with `RUST_BACKTRACE=1` and `RUST_TEST_THREADS=1` (serial execution).
+  A crate whose tests together take long splits them between Bazel test shards with
+  `test_shard_count` (`wd_rust_crate`) or `shard_count` (`wd_rust_test`), each a process of its
+  own, rather than taking a larger test size.
 
 ### Review Checklist
 

@@ -11,7 +11,7 @@ fn main() {
     CFG.include_prefix = "tests/ffi";
     let sources = vec!["lib.rs", "module.rs"];
     let mut build = cxx_build::bridges(sources);
-    build.file("tests.cc");
+    build.file("tests.c++");
     build.std(cxxbridge_flags::STD);
     build.warnings_into_errors(cfg!(deny_warnings));
     if cfg!(not(target_env = "msvc")) {
@@ -19,6 +19,6 @@ fn main() {
     }
     build.compile("cxx-test-suite");
 
-    println!("cargo:rerun-if-changed=tests.cc");
+    println!("cargo:rerun-if-changed=tests.c++");
     println!("cargo:rerun-if-changed=tests.h");
 }

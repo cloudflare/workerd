@@ -2,7 +2,7 @@ load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive", "http_file"
 load("//:build/python_metadata.bzl", "BUNDLE_VERSION_INFO", "PYODIDE_VERSIONS", "PYTHON_LOCKFILES")
 
 def _pyodide_core(*, version, sha256, **_kwds):
-    # Use @workerd prefix on build_file so we can use this from edgeworker too
+    # Use @workerd prefix on build_file so workspaces that depend on workerd can use this too
     name = "pyodide-%s" % version
     http_archive(
         name = name,

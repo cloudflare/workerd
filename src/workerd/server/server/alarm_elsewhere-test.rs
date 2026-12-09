@@ -10,10 +10,10 @@ use worker::AlarmResult;
 use worker::Interface;
 
 use super::AlarmElsewhere;
-use super::AlarmOwnedElsewhere;
+use super::AlarmLedElsewhere;
 
 fn run_alarm(then: AlarmElsewhere) -> AlarmResult {
-    let mut worker = AlarmOwnedElsewhere::new(then);
+    let mut worker = AlarmLedElsewhere::new(then);
     block_on(worker.run_alarm(&SystemTime::UNIX_EPOCH, 3)).unwrap()
 }
 
@@ -45,7 +45,7 @@ fn done_succeeds_without_retry() {
 
 #[test]
 fn abandon_alarm_clears_nothing() {
-    let mut worker = AlarmOwnedElsewhere::new(AlarmElsewhere::Retry);
+    let mut worker = AlarmLedElsewhere::new(AlarmElsewhere::Retry);
     assert_eq!(
         block_on(worker.abandon_alarm(&SystemTime::UNIX_EPOCH)).unwrap(),
         None
@@ -54,7 +54,7 @@ fn abandon_alarm_clears_nothing() {
 
 #[test]
 fn other_events_are_unimplemented() {
-    let mut worker = AlarmOwnedElsewhere::new(AlarmElsewhere::Done);
+    let mut worker = AlarmLedElsewhere::new(AlarmElsewhere::Done);
     assert!(block_on(worker.run_scheduled(&SystemTime::UNIX_EPOCH, "* * * * *")).is_err());
     assert!(block_on(worker.prewarm("https://example.com/")).is_err());
     assert!(block_on(worker.test()).is_err());

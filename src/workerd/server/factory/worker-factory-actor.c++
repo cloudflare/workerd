@@ -10,6 +10,7 @@
 #include <workerd/io/io-context.h>
 #include <workerd/server/actor-id-impl.h>
 #include <workerd/server/workerd-api.h>
+#include <workerd/util/wal-reporting-directory.h>
 
 namespace workerd::server {
 
@@ -18,9 +19,25 @@ namespace workerd::server {
 
 namespace {
 
+// Reports a clustered namespace's WAL writes to the cluster, which cuts commits from them. Its
+// databases are named `*.sqlite`, so their WALs `*.sqlite-wal`.
+class ClusterWalObserver final: public WalObserver {
+ public:
+  explicit ClusterWalObserver(const ActorNamespaceHandle& actors): actors(actors) {}
+
+  void walWrite(
+      kj::StringPtr path, uint64_t offset, kj::ArrayPtr<const kj::byte> data) const override {
+    if (!path.endsWith(".sqlite-wal")) return;
+    actors.wal_write(toRust(path), offset, ::rust::Slice<const uint8_t>(data.begin(), data.size()));
+  }
+
+ private:
+  const ActorNamespaceHandle& actors;
+};
+
 // The directory a clustered namespace's SQLite opens its files through. Opening fails once this
-// instance's cluster lease has lapsed, and writes to a WAL are reported to the cluster, which cuts
-// commits from them. It has no fd, so SQLite uses the KJ VFS, on every platform.
+// instance's cluster lease has lapsed. `inner` reports WAL writes (`newWalReportingDirectory()`).
+// It has no fd, so SQLite uses the KJ VFS, on every platform.
 class ClusterDirectory final: public kj::Directory {
  public:
   ClusterDirectory(kj::Own<const kj::Directory> inner, const ActorNamespaceHandle& actors)
@@ -64,12 +81,7 @@ class ClusterDirectory final: public kj::Directory {
   kj::Maybe<kj::Own<const kj::File>> tryOpenFile(
       kj::PathPtr path, kj::WriteMode mode) const override {
     actors.check_open();
-    auto name = path.toString();
-    return inner->tryOpenFile(path, mode)
-        .map([&](kj::Own<const kj::File>&& file) -> kj::Own<const kj::File> {
-      if (!name.endsWith(".sqlite-wal")) return kj::mv(file);
-      return kj::heap<WalFile>(kj::mv(file), kj::mv(name), actors);
-    });
+    return inner->tryOpenFile(path, mode);
   }
   kj::Own<Replacer<kj::File>> replaceFile(kj::PathPtr path, kj::WriteMode mode) const override {
     return inner->replaceFile(path, mode);
@@ -105,60 +117,15 @@ class ClusterDirectory final: public kj::Directory {
   }
 
  private:
-  // A WAL file: each write, once it succeeds, goes to the cluster.
-  class WalFile final: public kj::File {
-   public:
-    WalFile(kj::Own<const kj::File> inner, kj::String name, const ActorNamespaceHandle& actors)
-        : inner(kj::mv(inner)),
-          name(kj::mv(name)),
-          actors(actors) {}
-
-    Metadata stat() const override {
-      return inner->stat();
-    }
-    void sync() const override {
-      inner->sync();
-    }
-    void datasync() const override {
-      inner->datasync();
-    }
-    kj::Own<const FsNode> cloneFsNode() const override {
-      return kj::heap<WalFile>(inner->clone(), kj::str(name), actors);
-    }
-    size_t read(uint64_t offset, kj::ArrayPtr<kj::byte> buffer) const override {
-      return inner->read(offset, buffer);
-    }
-    kj::Array<const kj::byte> mmap(uint64_t offset, uint64_t size) const override {
-      return inner->mmap(offset, size);
-    }
-    kj::Array<kj::byte> mmapPrivate(uint64_t offset, uint64_t size) const override {
-      return inner->mmapPrivate(offset, size);
-    }
-    void write(uint64_t offset, kj::ArrayPtr<const kj::byte> data) const override {
-      inner->write(offset, data);
-      actors.wal_write(
-          toRust(name), offset, ::rust::Slice<const uint8_t>(data.begin(), data.size()));
-    }
-    void zero(uint64_t offset, uint64_t size) const override {
-      inner->zero(offset, size);
-    }
-    void truncate(uint64_t size) const override {
-      inner->truncate(size);
-    }
-    kj::Own<const kj::WritableFileMapping> mmapWritable(
-        uint64_t offset, uint64_t size) const override {
-      return inner->mmapWritable(offset, size);
-    }
-
-   private:
-    kj::Own<const kj::File> inner;
-    kj::String name;
-    const ActorNamespaceHandle& actors;
-  };
-
   kj::Own<const kj::Directory> inner;
   const ActorNamespaceHandle& actors;
 };
+
+kj::Own<const kj::Directory> newClusterDirectory(
+    kj::Own<const kj::Directory> inner, const ActorNamespaceHandle& actors) {
+  return kj::heap<ClusterDirectory>(
+      newWalReportingDirectory(kj::mv(inner), kj::arc<ClusterWalObserver>(actors)), actors);
+}
 
 }  // namespace
 
@@ -172,9 +139,8 @@ ActorStorage::Impl::Impl(const WorkerFactory& factory,
                        .orDefault([&]() {
                          return kj::newInMemoryDirectory(kj::systemPreciseCalendarClock());
                        })),
-      sqliteDirectory(actors->replicated()
-              ? kj::heap<ClusterDirectory>(vfsDirectory->clone(), *actors)
-              : vfsDirectory->clone()),
+      sqliteDirectory(actors->replicated() ? newClusterDirectory(vfsDirectory->clone(), *actors)
+                                           : vfsDirectory->clone()),
       vfs(*sqliteDirectory, {.sync = factory.getImpl().options->syncStorage}),
       uniqueKey(kj::mv(uniqueKey)),
       alarmScheduler(kj::heap<AlarmScheduler>(kj::systemPreciseCalendarClock(),
@@ -441,7 +407,7 @@ class ActorSqliteHooks final: public ActorSqlite::Hooks {
     if (!storage->actors->replicated()) return kj::READY_NOW;
     // A new or earlier alarm is in the cluster's index before the commit setting it starts, so
     // that a peer wakes the object if this instance dies once it is durable, acknowledged or not.
-    auto name = kj::str(actor.name.map([](kj::String& n) { return n.asPtr(); }).orDefault(""_kj));
+    auto name = kj::str(kj::Maybe<kj::StringPtr>(actor.name).orDefault(""_kj));
     return priorTask.then(
         [storage = kj::addRef(*storage), id = kj::str(actor.actorId), name = kj::mv(name), atMs]() {
       return result_task_run(storage->actors->alarm_set(toRust(id), toRust(name), atMs));
@@ -452,7 +418,7 @@ class ActorSqliteHooks final: public ActorSqlite::Hooks {
   // index write is written again by the index's next tidy.
   void opened(kj::Date time) {
     storage->alarmScheduler->setAlarm(actor, time);
-    auto name = actor.name.map([](kj::String& n) { return n.asPtr(); }).orDefault(""_kj);
+    auto name = kj::Maybe<kj::StringPtr>(actor.name).orDefault(""_kj);
     auto atMs = (time - kj::UNIX_EPOCH) / kj::MILLISECONDS;
     result_task_run(storage->actors->alarm_opened(toRust(actor.actorId), toRust(name), atMs))
         .detach([](kj::Exception&& e) {
@@ -539,68 +505,6 @@ Worker::Actor::MakeActorCacheFunc makeActorCacheFunc(kj::Own<ActorStorage::Impl>
   };
 }
 
-// The Docker client of the container for the actor `actorKey` (`<uniqueKey>-<actorId>`): the live
-// one, if an earlier incarnation of the actor left it running (a `setInactivityTimeout()` timer
-// holds it), else a new one for the class's `container` options on its worker's `containerEngine`.
-kj::Own<ContainerClient> getContainerClient(WorkerFactory::Impl& factory,
-    kj::StringPtr actorKey,
-    config::Worker::ContainerEngine::Reader engine,
-    config::Worker::DurableObjectNamespace::ContainerOptions::Reader options) {
-  KJ_REQUIRE(!factory.containerShutdownStarted,
-      "cannot acquire a container client after graceful shutdown has begun");
-  KJ_REQUIRE(engine.isLocalDocker(),
-      "dockerPath must be defined to enable containers on this Durable Object.");
-  auto docker = engine.getLocalDocker();
-  // Unique per namespace and actor across the machine, and per session if there is one.
-  auto session = docker.getSessionId();
-  auto id = session.size() > 0 ? kj::str("workerd-", session, "-", actorKey)
-                               : kj::str("workerd-", actorKey);
-  auto& state = *factory.containers.findOrCreate(id, [&]() {
-    return decltype(factory.containers)::Entry{
-      kj::str(id), kj::heap<WorkerFactory::Impl::Container>()};
-  });
-  KJ_IF_SOME(client, state.client) {
-    return client.addRef();
-  }
-
-  KJ_REQUIRE(docker.hasContainerEgressInterceptorImage(),
-      "containerEgressInterceptorImage must be configured for containers.");
-  kj::Maybe<kj::String> imageName;
-  if (options.getImageName().size() > 0) imageName = kj::str(options.getImageName());
-  kj::Maybe<kj::String> sessionId;
-  if (session.size() > 0) sessionId = kj::str(session);
-  auto privilegeConf = options.getPrivileges();
-  ContainerPrivileges privileges{
-    .capabilities = KJ_MAP(c, privilegeConf.getCapabilities()) { return kj::str(c); },
-    .devices =
-        KJ_MAP(device, privilegeConf.getDevices()) {
-    return ContainerPrivileges::Device{
-      .pathOnHost = kj::str(device.getPathOnHost()),
-      .pathInContainer = kj::str(device.getPathInContainer()),
-      .cgroupPermissions = kj::str(device.getCgroupPermissions()),
-    };
-  },
-    .securityOpt = KJ_MAP(o, privilegeConf.getSecurityOpt()) { return kj::str(o); },
-  };
-
-  // Docker may still be removing the container for the client before this one, which would race
-  // this client: that removal is cancelled, and this client waits for it to have ended.
-  auto previousCleanup = state.cleanup.addBranch();
-  state.canceler.cancel("a new container client took the container over"_kj);
-  auto client = kj::refcounted<ContainerClient>(factory.byteStreamFactory, factory.timer,
-      factory.network, factory.weakNetwork.addWeak(), kj::str(docker.getSocketPath()), kj::mv(id),
-      kj::mv(imageName), kj::str(docker.getContainerEgressInterceptorImage()), kj::mv(sessionId),
-      factory.tasks, kj::mv(previousCleanup),
-      [&state, &tasks = factory.tasks](kj::Promise<void> cleanup) {
-    // The client's shutdown began: the next incarnation of the actor gets a new client.
-    state.client = kj::none;
-    state.cleanup = state.canceler.wrap(kj::mv(cleanup)).catch_([](kj::Exception&&) {}).fork();
-    tasks.add(state.cleanup.addBranch());
-  }, factory.channelTokenHandler, kj::mv(privileges));
-  state.client = *client;
-  return client;
-}
-
 }  // namespace
 
 void stamp_current_actor_cause(RequestMetadata& metadata) {
@@ -637,7 +541,8 @@ kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
     const ActorStorageSpec& spec,
     ::rust::Box<ActorHooks> hooks,
     kj::Maybe<kj::Rc<HibernationManager>> hibernationManager,
-    kj::Maybe<const ContainerRef&> container) {
+    kj::Maybe<const ContainerRef&> container,
+    kj::Maybe<kj::Own<ContainerCapability>> containerClient) {
   auto& impl = worker.getImpl();
   auto actorId = Worker::Actor::cloneId(*id);
 
@@ -662,7 +567,6 @@ kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
   KJ_IF_SOME(p, props) propsValue = kj::mv(*p);
 
   jsg::Dict<kj::String> images;
-  kj::Maybe<rpc::Container::Client> containerClient;
   KJ_IF_SOME(ref, container) {
     auto& factory = impl.factory.getImpl();
     auto workerConf = factory.config.getServices()[ref.service_index].getWorker();
@@ -671,9 +575,10 @@ kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
       return jsg::Dict<kj::String>::Field{
         .name = kj::str(image.getName()), .value = kj::str(image.getImage())};
     };
-    auto actorKey = kj::str(storage.getImpl().uniqueKey, "-", actor_id_key(*id));
-    containerClient = rpc::Container::Client(
-        getContainerClient(factory, actorKey, workerConf.getContainerEngine(), options));
+  }
+  kj::Maybe<rpc::Container::Client> containerCap;
+  KJ_IF_SOME(client, containerClient) {
+    containerCap = kj::mv(client->client);
   }
 
   auto actorHooks = kj::refcounted<ActorHooksImpl>(kj::mv(hooks));
@@ -684,7 +589,7 @@ kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
   auto actor = kj::refcounted<Worker::Actor>(impl.getWorker(), *requestTracker, kj::mv(actorId),
       true, kj::mv(makeActorCache), classNameStr.asPtr(), kj::mv(propsValue), kj::mv(makeStorage),
       kj::addRef(*actorHooks), impl.timerChannel, kj::refcounted<ActorObserver>(),
-      kj::mv(hibernationManager), hibernationEventTypeId, kj::mv(containerClient), kj::mv(images),
+      kj::mv(hibernationManager), hibernationEventTypeId, kj::mv(containerCap), kj::mv(images),
       *actorHooks);
   return kj::heap<ActorHandle>(kj::mv(actorHooks), kj::mv(requestTracker), kj::mv(actor));
 }
@@ -760,35 +665,6 @@ kj::Promise<FacetStartInfo> facet_start_resolve(kj::Own<FacetStart> start) {
     .actor_class = KJ_REQUIRE_NONNULL(ActorClassChannelHandle::tryUnwrap(*info.actorClass),
         "a facet's class must be one the server made"),
   };
-}
-
-// =======================================================================================
-// Containers
-
-kj::Promise<void> factory_shutdown_containers(const WorkerFactory& factory) {
-  auto& impl = factory.getImpl();
-  impl.containerShutdownStarted = true;
-  kj::Vector<kj::Promise<void>> cleanups(impl.containers.size());
-  for (auto& entry: impl.containers) {
-    // A client's shutdown replaces its entry's `cleanup`.
-    KJ_IF_SOME(client, entry.value->client) client.shutdown();
-    cleanups.add(entry.value->cleanup.addBranch());
-  }
-  return kj::joinPromises(cleanups.releaseAsArray());
-}
-
-kj::Promise<void> factory_stop_container(
-    const WorkerFactory& factory, ::rust::Str uniqueKey, ::rust::Str actor) {
-  auto& impl = factory.getImpl();
-  // Container ids end in `<uniqueKey>-<actorId>` (getContainerClient).
-  auto suffix = kj::str("-", uniqueKey, "-", actor);
-  kj::Vector<kj::Promise<void>> cleanups;
-  for (auto& entry: impl.containers) {
-    if (!entry.key.endsWith(suffix)) continue;
-    KJ_IF_SOME(client, entry.value->client) client.shutdown();
-    cleanups.add(entry.value->cleanup.addBranch());
-  }
-  return kj::joinPromises(cleanups.releaseAsArray());
 }
 
 }  // namespace workerd::server

@@ -33,6 +33,12 @@ class TransformStreamDefaultController;
 
 using rpc::StreamEncoding;
 
+// Whether the TypeScript streams implementation replaces the C++ one: for the whole process
+// under the TS_WEB_STREAMS autogate, otherwise for a worker whose flags enable
+// typescript_implemented_streams. The second form reads the current worker's flags.
+bool isTypeScriptStreamsEnabled(CompatibilityFlags::Reader flags);
+bool isTypeScriptStreamsEnabled(jsg::Lock& js);
+
 enum class ReadAllTextOption : uint8_t {
   NONE = 0,
   NULL_TERMINATE = 1 << 0,
@@ -55,7 +61,7 @@ static constexpr kj::byte UTF8_BOM[] = {0xEF, 0xBB, 0xBF};
 static constexpr size_t UTF8_BOM_SIZE = sizeof(UTF8_BOM);
 
 inline bool hasUtf8Bom(kj::ArrayPtr<const kj::byte> data) {
-  return data.size() >= UTF8_BOM_SIZE && memcmp(data.begin(), UTF8_BOM, UTF8_BOM_SIZE) == 0;
+  return data.startsWith(kj::arrayPtr(UTF8_BOM));
 }
 
 struct ReadResult {
@@ -1098,7 +1104,9 @@ inline kj::Maybe<IoContext::Id> tryGetIoContextId() {
 // lifetime is tied to the IoContext.
 //
 // The `backing` parameter keeps the underlying memory alive for the lifetime of the stream.
-// If not provided, the bytes are copied.
+// If not provided, the bytes are copied. The stream is destroyed on the kj event loop, without
+// the isolate lock, so dropping `backing` there must be safe: a reference counted object it
+// shares with JavaScript-reachable objects needs an atomic count (kj::Arc, not kj::Rc).
 //
 // Reads and pumps run on the kj event loop without the isolate lock, so `bytes` MUST be
 // readable there.  When MPK protects isolate memory, that rules out anything inside the V8
@@ -1111,7 +1119,7 @@ inline kj::Maybe<IoContext::Id> tryGetIoContextId() {
 // or not, but in this case, that may be entirely opaque behind the details of the backing memory
 // as is the case with kj::Array<kj::byte> instances that come from the type wrapper system.
 kj::Own<ReadableStreamSource> newMemorySource(
-    kj::ArrayPtr<const kj::byte> bytes, kj::Maybe<kj::Own<void>> backing = kj::none);
+    kj::ArrayPtr<const kj::byte> bytes, kj::Maybe<kj::Own<const void>> backing = kj::none);
 
 // Wraps a kj::AsyncInputStream returned from a tee() call to ensure that it translates
 // errors into equivalent JS exceptions. Typically this is used when customizing tee() on

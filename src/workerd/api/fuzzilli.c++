@@ -19,11 +19,11 @@
 
 // Declare global structures used for coverage info in Fuzzilli
 // as Fuzzilli is coverage guided it requires trace pc guard
-// NOLINTBEGIN(edgeworker-mutable-globals)
+// NOLINTBEGIN(custom-mutable-globals)
 struct shmem_data* __shmem;
 uint32_t* __edges_start;
 uint32_t* __edges_stop;
-// NOLINTEND(edgeworker-mutable-globals)
+// NOLINTEND(custom-mutable-globals)
 
 void perform_wild_write() {
   // Access an invalid address.

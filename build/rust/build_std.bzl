@@ -112,9 +112,12 @@ def _linker_wrapper(ctx, cc_toolchain):
 def _rust_build_std_impl(ctx):
     cc_toolchain = find_cc_toolchain(ctx)
     linker, linker_env = _linker_wrapper(ctx, cc_toolchain)
+
+    # Each rlib is a metadata stub whose full metadata is in the sibling .rmeta; see build_std.sh.
     outputs = [
-        ctx.actions.declare_file("{}/lib{}_{}.rlib".format(ctx.label.name, crate, crate))
+        ctx.actions.declare_file("{}/lib{}_{}.{}".format(ctx.label.name, crate, crate, extension))
         for crate in _STDLIB_CRATES
+        for extension in ["rlib", "rmeta"]
     ]
 
     output_dir = outputs[0].dirname

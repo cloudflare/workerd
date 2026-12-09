@@ -8,7 +8,13 @@
 // arrow-style function per class; the C++ jsg getter mints a fresh,
 // constructable function object on every property access.
 
-import { strictEqual, notStrictEqual, ok, throws } from 'node:assert';
+import {
+  deepStrictEqual,
+  strictEqual,
+  notStrictEqual,
+  ok,
+  throws,
+} from 'node:assert';
 import { usingTsImpl } from 'which-impl';
 
 const classes = [CountQueuingStrategy, ByteLengthQueuingStrategy];
@@ -91,5 +97,26 @@ export const sizeFunctionShape = {
       usingTsImpl ? 1 : 0
     );
     strictEqual(new CountQueuingStrategy({ highWaterMark: 1 }).size.length, 0);
+  },
+};
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript classes
+// carry the same mark (parity).
+export const runtimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    for (const cls of [ByteLengthQueuingStrategy, CountQueuingStrategy]) {
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(cls.prototype, kInternalClass),
+        {
+          value: kInternalClass,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        },
+        cls.name
+      );
+    }
   },
 };

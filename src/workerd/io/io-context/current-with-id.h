@@ -11,7 +11,7 @@
 namespace workerd::io_context {
 
 // The current IoContext, which must be the one `id` identifies; throws otherwise. Rust identifies
-// an IoContext by its IoContext::Id as a uint64_t (`io_context::IoContext::as_ffi()`), and the
+// an IoContext by its IoContext::Id as a uint64_t (`io_context::IoContextRef::as_ffi()`), and the
 // C++ shims of ffi.h and of other crates find the IoContext with this.
 IoContext& currentWithId(uint64_t id);
 

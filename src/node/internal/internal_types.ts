@@ -25,7 +25,7 @@
 
 import internal from 'node-internal:util';
 
-import { kHandle } from 'node-internal:crypto_util';
+import { kHandle } from 'node-internal:crypto_handle';
 
 export function isCryptoKey(value: unknown): boolean {
   return value instanceof CryptoKey;

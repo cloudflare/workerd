@@ -1,5 +1,6 @@
 import sys
 
+import _cloudflare_compat_flags
 from a import A
 
 
@@ -27,9 +28,12 @@ def test_path_ordering():
             )
 
     vendor_path = "/session/metadata/vendor"
-    assert sys.path.index(vendor_path) == python_modules_index + 1, (
-        f"{vendor_path} does not follow {python_modules_path} in sys.path"
-    )
+    if _cloudflare_compat_flags.python_workers_force_new_vendor_path:
+        assert vendor_path not in sys.path, f"{vendor_path} is in sys.path"
+    else:
+        assert sys.path.index(vendor_path) == python_modules_index + 1, (
+            f"{vendor_path} does not follow {python_modules_path} in sys.path"
+        )
 
     # Verify system paths come before the vendor path
     system_paths = [

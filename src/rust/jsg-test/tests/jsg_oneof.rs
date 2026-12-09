@@ -719,13 +719,17 @@ fn union_field_traces_its_resource_variant() {
     });
 }
 
-/// A union of plain data holds no GC references. (That one with a variant that does isn't
-/// either is checked by the `gc-reference-in-std-cell-is-not-traced` compile test.)
+/// A union of plain data holds no GC references, and `Traced::holds_gc_references` agrees; for a
+/// union with a `jsg::Rc` variant it's true. (That such a union isn't `HoldsNoGcReferences` is
+/// checked by the `gc-reference-in-std-cell-is-not-traced` compile test.)
 #[test]
 fn union_of_plain_data_holds_no_gc_references() {
-    fn holds_no_gc_references<T: jsg::HoldsNoGcReferences>() {}
+    fn holds_no_gc_references<T: jsg::HoldsNoGcReferences>() {
+        assert!(!T::holds_gc_references());
+    }
     holds_no_gc_references::<StringOrNumber>();
     holds_no_gc_references::<std::cell::RefCell<StringOrNumber>>();
+    assert!(<TracedBoxOrNumber as jsg::Traced>::holds_gc_references());
 }
 
 #[test]

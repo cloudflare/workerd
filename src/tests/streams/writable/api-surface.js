@@ -8,7 +8,7 @@
 // this module carries the workerd-side checks migrated from
 // streams-js-test.js.
 
-import { ok, throws } from 'node:assert';
+import { deepStrictEqual, ok, throws } from 'node:assert';
 
 // The three writable classes are installed as globals.
 export const writableGlobalsExist = {
@@ -30,5 +30,30 @@ export const controllerNotConstructable = {
 export const newWritableStream = {
   test() {
     new WritableStream();
+  },
+};
+
+// JSG marks every runtime class's prototype with this symbol, so that tools
+// such as Miniflare can recognize runtime classes. The TypeScript classes
+// carry the same mark (parity).
+export const runtimeClassMark = {
+  test() {
+    const kInternalClass = Symbol.for('cloudflare:internal-class');
+    for (const cls of [
+      WritableStream,
+      WritableStreamDefaultWriter,
+      WritableStreamDefaultController,
+    ]) {
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(cls.prototype, kInternalClass),
+        {
+          value: kInternalClass,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        },
+        cls.name
+      );
+    }
   },
 };

@@ -14,15 +14,15 @@
 
 namespace workerd::rust::worker {
 
-using HttpMethod = kj::HttpMethod;
-using HttpHeaders = kj::HttpHeaders;
+using HttpMethod = kj::HttpMethod::Known;
+using kj::HttpHeaders;
 using HttpServiceResponse = kj::HttpService::Response;
-using AsyncInputStream = kj::AsyncInputStream;
-using AsyncIoStream = kj::AsyncIoStream;
+using kj::AsyncInputStream;
+using kj::AsyncIoStream;
 using ConnectResponse = kj::HttpService::ConnectResponse;
 
 using CustomEvent = workerd::WorkerInterface::CustomEvent;
-using WorkerInterface = workerd::WorkerInterface;
+using workerd::WorkerInterface;
 using WorkerPromise = kj::Promise<kj::Own<WorkerInterface>>;
 
 // Shared result structs, defined in the generated bridge header (which includes this file). Forward
@@ -44,8 +44,8 @@ inline kj::Promise<void> worker_request(WorkerInterface& worker,
     const HttpHeaders& headers,
     AsyncInputStream& requestBody,
     HttpServiceResponse& response) {
-  auto urlStr = kj::str(kj::from<kj_rs::Rust>(url).asChars());
-  co_await worker.request(method, urlStr, headers, requestBody, response);
+  auto urlStr = kj::str(url.as<kj_rs::Kj>().asChars());
+  co_await worker.request(kj::HttpMethod(method), urlStr, headers, requestBody, response);
 }
 
 inline kj::Promise<void> worker_connect(WorkerInterface& worker,
@@ -54,7 +54,7 @@ inline kj::Promise<void> worker_connect(WorkerInterface& worker,
     AsyncIoStream& connection,
     ConnectResponse& response,
     kj::rust::HttpConnectSettings settings) {
-  auto hostStr = kj::str(kj::from<kj_rs::Rust>(host).asChars());
+  auto hostStr = kj::str(host.as<kj_rs::Kj>().asChars());
   co_await worker.connect(hostStr, headers, connection, response,
       {
         .useTls = settings.use_tls,
@@ -64,7 +64,7 @@ inline kj::Promise<void> worker_connect(WorkerInterface& worker,
 
 inline kj::Promise<void> worker_prewarm(
     WorkerInterface& worker, ::rust::Slice<const kj::byte> url) {
-  auto urlStr = kj::str(kj::from<kj_rs::Rust>(url).asChars());
+  auto urlStr = kj::str(url.as<kj_rs::Kj>().asChars());
   co_await worker.prewarm(urlStr);
 }
 
@@ -88,6 +88,8 @@ kj::Promise<AlarmResult> worker_run_alarm(
     WorkerInterface& worker, int64_t scheduledTimeNanos, uint32_t retryCount);
 kj::Promise<CustomEventResult> worker_custom_event(
     WorkerInterface& worker, kj::Own<CustomEvent> event);
+kj::Promise<::rust::Vec<uint64_t>> worker_bench(
+    WorkerInterface& worker, ::rust::Slice<const uint64_t> params);
 kj::Promise<CustomEventResult> custom_event_not_supported(kj::Own<CustomEvent> event);
 void custom_event_failed(kj::Own<CustomEvent> event, kj::Exception exception);
 

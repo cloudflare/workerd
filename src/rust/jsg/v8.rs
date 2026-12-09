@@ -194,6 +194,14 @@ pub mod ffi {
         Info,
     }
 
+    /// Mirrors `v8::ConstructorBehavior`; `ffi.c++` asserts the values match.
+    #[derive(Debug, PartialEq, Eq, Copy, Clone)]
+    pub enum ConstructorBehavior {
+        /// The function throws when called with `new`, and V8 creates no prototype object for it.
+        Throw = 0,
+        Allow = 1,
+    }
+
     /// Mirrors `v8::Promise::PromiseState`; `ffi.c++` asserts the values match.
     #[derive(Debug, PartialEq, Eq, Copy, Clone)]
     pub enum PromiseState {
@@ -203,6 +211,10 @@ pub mod ffi {
     }
 
     extern "Rust" {
+        /// Appends `data` to `vec` with one copy. `rust::Vec::push_back()` calls into Rust for
+        /// every element, which is slow for large byte buffers.
+        fn vec_u8_extend(vec: &mut Vec<u8>, data: &[u8]);
+
         /// Called from C++ Wrappable destructor to drop the Rust object in place.
         unsafe fn wrappable_invoke_drop(wrappable: Pin<&mut Wrappable>);
 
@@ -362,6 +374,7 @@ pub mod ffi {
             isolate: *mut Isolate,
             byte_length: usize,
         ) -> Local;
+        #[nothrow]
         pub unsafe fn array_buffer_new_with_mode(
             isolate: *mut Isolate,
             byte_length: usize,
@@ -377,11 +390,30 @@ pub mod ffi {
         pub unsafe fn local_array_buffer_contents(buffer: &Local, byte_length: &mut usize)
         -> usize;
         pub unsafe fn local_array_buffer_get_backing_store(buffer: &Local) -> usize;
+        #[nothrow]
+        pub unsafe fn local_array_buffer_copy_to(buffer: &Local, out: &mut Vec<u8>) -> usize;
+
+        // Local<SharedArrayBuffer>
+        pub unsafe fn local_shared_array_buffer_get_backing_store(buffer: &Local) -> usize;
+        #[nothrow]
+        pub unsafe fn local_shared_array_buffer_byte_length(buffer: &Local) -> usize;
+        #[nothrow]
+        pub unsafe fn local_shared_array_buffer_copy_to(buffer: &Local, out: &mut Vec<u8>)
+        -> usize;
 
         // Local<WasmModuleObject>
         pub unsafe fn local_wasm_module_object_get_compiled_module(
             module: &Local,
         ) -> KjOwn<CompiledWasmModule>;
+        // Leaves what is pending pending. An empty `imported_string_constants_module` or
+        // `source_url` is none.
+        pub unsafe fn wasm_module_object_compile(
+            isolate: *mut Isolate,
+            bytes: &[u8],
+            builtins: u32,
+            imported_string_constants_module: &str,
+            source_url: &str,
+        ) -> MaybeLocal;
 
         // CompiledWasmModule
         #[nothrow]
@@ -395,6 +427,8 @@ pub mod ffi {
         pub unsafe fn local_array_buffer_view_byte_length(view: &Local) -> usize;
         pub unsafe fn local_array_buffer_view_buffer_data(view: &Local) -> *mut u8;
         pub unsafe fn local_array_buffer_view_data(view: &Local, byte_length: &mut usize) -> usize;
+        #[nothrow]
+        pub unsafe fn local_array_buffer_view_copy_to(view: &Local, out: &mut Vec<u8>) -> usize;
         pub unsafe fn local_array_buffer_view_get_buffer(
             isolate: *mut Isolate,
             view: &Local,
@@ -468,6 +502,8 @@ pub mod ffi {
         #[nothrow]
         pub unsafe fn local_is_function(value: &Local) -> bool;
         #[nothrow]
+        pub unsafe fn local_is_async_function(value: &Local) -> bool;
+        #[nothrow]
         pub unsafe fn local_is_promise(value: &Local) -> bool;
         #[nothrow]
         pub unsafe fn local_is_symbol(value: &Local) -> bool;
@@ -502,14 +538,23 @@ pub mod ffi {
         ) -> bool;
         // Coerce with ToString (`v8::Value::ToString()`), or return an empty handle if the
         // coercion threw, leaving the exception pending; see `call_into_js()`.
+        #[nothrow]
         pub unsafe fn local_value_to_string(isolate: *mut Isolate, value: Local) -> MaybeLocal;
+        // Leaves what is pending pending; a TypeError for null or undefined.
+        #[nothrow]
+        pub unsafe fn local_value_to_object(isolate: *mut Isolate, value: &Local) -> MaybeLocal;
         pub unsafe fn local_to_detail_string(isolate: *mut Isolate, value: &Local) -> MaybeLocal;
 
         // Local<String>
+        #[nothrow]
         pub unsafe fn local_string_length(value: &Local) -> i32;
+        #[nothrow]
         pub unsafe fn local_string_is_one_byte(value: &Local) -> bool;
+        #[nothrow]
         pub unsafe fn local_string_contains_only_one_byte(value: &Local) -> bool;
+        #[nothrow]
         pub unsafe fn local_string_utf8_length(isolate: *mut Isolate, value: &Local) -> usize;
+        #[nothrow]
         pub unsafe fn local_string_write_v2(
             isolate: *mut Isolate,
             value: &Local,
@@ -518,6 +563,7 @@ pub mod ffi {
             buffer: *mut u16,
             flags: i32,
         );
+        #[nothrow]
         pub unsafe fn local_string_write_one_byte_v2(
             isolate: *mut Isolate,
             value: &Local,
@@ -526,6 +572,16 @@ pub mod ffi {
             buffer: *mut u8,
             flags: i32,
         );
+        // Calls `callback(data, characters, length, one_byte)` with the address of the
+        // string's characters, flattening it first, from within a `v8::String::ValueView`. Not
+        // `#[nothrow]`, which can't take a function pointer.
+        pub unsafe fn local_string_value_view(
+            isolate: *mut Isolate,
+            value: &Local,
+            data: usize,
+            callback: fn(usize, usize, u32, bool),
+        );
+        #[nothrow]
         pub unsafe fn local_string_write_utf8_v2(
             isolate: *mut Isolate,
             value: &Local,
@@ -533,8 +589,11 @@ pub mod ffi {
             capacity: usize,
             flags: i32,
         ) -> usize;
+        #[nothrow]
         pub unsafe fn local_string_empty(isolate: *mut Isolate) -> Local;
+        #[nothrow]
         pub unsafe fn local_string_equals(lhs: &Local, rhs: &Local) -> bool;
+        #[nothrow]
         pub unsafe fn local_string_is_flat(value: &Local) -> bool;
         pub unsafe fn local_string_concat(
             isolate: *mut Isolate,
@@ -613,7 +672,24 @@ pub mod ffi {
             isolate: *mut Isolate,
             callback: usize,
             data: &Local,
+            behavior: ConstructorBehavior,
         ) -> MaybeLocal;
+        pub unsafe fn function_compile(
+            isolate: *mut Isolate,
+            source: &Local,
+            resource_name: &Local,
+            params: &[Local],
+        ) -> MaybeLocal;
+        #[nothrow]
+        pub unsafe fn local_function_set_name(function: &Local, name: &Local);
+
+        // Local<Script>
+        pub unsafe fn script_compile(
+            isolate: *mut Isolate,
+            source: &Local,
+            resource_name: &Local,
+        ) -> MaybeLocal;
+        pub unsafe fn local_script_run(isolate: *mut Isolate, script: &Local) -> MaybeLocal;
 
         // Struct shapes; see `structs.rs`.
         pub unsafe fn dictionary_template_new(isolate: *mut Isolate, keys: &[&str]) -> Global;
@@ -676,6 +752,16 @@ pub mod ffi {
             object: &Local,
             names: &mut Vec<Local>,
         ) -> bool;
+        pub unsafe fn local_object_get_property_names_with_prototypes(
+            isolate: *mut Isolate,
+            object: &Local,
+            names: &mut Vec<Local>,
+        ) -> bool;
+        pub unsafe fn local_object_set_prototype(
+            isolate: *mut Isolate,
+            object: &Local,
+            prototype: Local,
+        ) -> KjMaybe<bool>;
 
         // Local<Promise>
         pub unsafe fn local_promise_state(promise: &Local) -> PromiseState;
@@ -687,6 +773,12 @@ pub mod ffi {
             promise: &Local,
             on_fulfilled: &Local,
             on_rejected: &Local,
+        ) -> MaybeLocal;
+        pub unsafe fn local_promise_then_callback(
+            isolate: *mut Isolate,
+            promise: &Local,
+            callback: usize,
+            data: &Local,
         ) -> MaybeLocal;
 
         // Local<PromiseResolver>
@@ -702,6 +794,7 @@ pub mod ffi {
             resolver: &Local,
             reason: &Local,
         ) -> bool;
+        pub unsafe fn promise_resolved(isolate: *mut Isolate, value: &Local) -> MaybeLocal;
 
         // Local<Array>
         pub unsafe fn local_array_length(array: &Local) -> u32;
@@ -768,6 +861,7 @@ pub mod ffi {
         pub unsafe fn wrappable_get_trait_object<'a>(
             wrappable: &'a Wrappable,
         ) -> &'a TraitObjectPtr;
+        #[nothrow]
         pub unsafe fn wrappable_clear_trait_object(wrappable: Pin<&mut Wrappable>);
         pub unsafe fn wrappable_strong_refcount(wrappable: &Wrappable) -> u32;
 
@@ -777,20 +871,17 @@ pub mod ffi {
             align: usize,
             storage: &mut usize,
         ) -> KjRc<Wrappable>;
+        #[nothrow]
         pub unsafe fn wrappable_init(wrappable: Pin<&mut Wrappable>, ptr: TraitObjectPtr);
+        #[nothrow]
         pub unsafe fn wrappable_init_unreferenced(
             wrappable: Pin<&mut Wrappable>,
             ptr: TraitObjectPtr,
         );
         pub unsafe fn wrappable_to_rc(wrappable: Pin<&mut Wrappable>) -> KjRc<Wrappable>;
 
-        pub unsafe fn wrappable_downgrade(wrappable: Pin<&mut Wrappable>) -> WrappableWeakRc;
-        pub unsafe fn wrappable_weak_clone(weak: &WrappableWeakRc) -> WrappableWeakRc;
-        pub unsafe fn wrappable_weak_is_alive(weak: &WrappableWeakRc) -> bool;
-        pub unsafe fn wrappable_weak_upgrade(weak: &WrappableWeakRc) -> KjMaybe<KjRc<Wrappable>>;
-        pub unsafe fn wrappable_weak_drop(weak: &mut WrappableWeakRc);
-
         pub unsafe fn wrappable_add_strong_ref(wrappable: Pin<&mut Wrappable>);
+        #[nothrow]
         pub unsafe fn wrappable_is_condemned(wrappable: &Wrappable) -> bool;
         pub unsafe fn wrappable_try_condemn(wrappable: Pin<&mut Wrappable>) -> bool;
         pub unsafe fn wrappable_remove_strong_ref(wrappable: Pin<&mut Wrappable>);
@@ -1066,6 +1157,12 @@ pub mod ffi {
         #[nothrow]
         pub unsafe fn isolate_has_pending_exception(isolate: *mut Isolate) -> bool;
         pub unsafe fn isolate_captures_throws_as_rejections(isolate: *mut Isolate) -> bool;
+        #[nothrow]
+        pub unsafe fn isolate_is_eval_allowed(isolate: *mut Isolate) -> bool;
+        #[nothrow]
+        pub unsafe fn isolate_set_allow_eval(isolate: *mut Isolate, allow: bool);
+        #[nothrow]
+        pub unsafe fn isolate_is_starting_from_snapshot(isolate: *mut Isolate) -> bool;
         pub unsafe fn isolate_get_continuation_preserved_embedder_data(
             isolate: *mut Isolate,
         ) -> Local;
@@ -1124,13 +1221,6 @@ pub mod ffi {
         pub type_id_lo: usize,
         /// `TypeId::of::<R>()` high 64 bits.
         pub type_id_hi: usize,
-    }
-
-    /// A `kj::WeakRc<Wrappable>`, with its layout: the pointers to its weak cell and to the
-    /// Wrappable. Owned by a [`WrappableWeak`](super::WrappableWeak).
-    pub struct WrappableWeakRc {
-        cell: usize,
-        ptr: usize,
     }
 
     pub struct ConstructorDescriptor {
@@ -1243,12 +1333,11 @@ pub mod ffi {
         // Leaves what creating the wrapper throws pending; see `ffi.h`.
         pub unsafe fn wrap_resource(
             isolate: *mut Isolate,
-            wrappable: KjRc<Wrappable>,
+            wrappable: Pin<&mut Wrappable>,
             constructor: &Global, /* v8::Global<FunctionTemplate> */
-            wrapped_elsewhere: &mut bool,
         ) -> MaybeLocal /* v8::Local<Value> */;
 
-        // The existing wrapper, as `wrap_resource` returns it, without creating one; see `ffi.h`.
+        // See `ffi.h`.
         pub unsafe fn wrappable_get_wrapper(
             isolate: *mut Isolate,
             wrappable: Pin<&mut Wrappable>,
@@ -1409,9 +1498,9 @@ impl ffi::ExceptionType {
 // Deliberately left unimplemented because we didn't need them yet:
 // - Primitive, Numeric
 // - NumberObject, BooleanObject, StringObject, SymbolObject, BigIntObject
-// - Map, Set, Proxy, RegExp, External, DataView, SharedArrayBuffer, Float16Array
+// - Map, Set, Proxy, RegExp, External, DataView, Float16Array
 // - WasmMemoryObject
-// - Context, Template, ObjectTemplate, Signature, Module, Script, Private, PrimitiveArray
+// - Context, Template, ObjectTemplate, Signature, Module, Private, PrimitiveArray
 //
 // `Promise` and `PromiseResolver` (`v8::Promise::Resolver`) are in `promise.rs`.
 #[derive(Debug)]
@@ -1669,6 +1758,27 @@ impl String {
     }
 }
 
+/// A string's characters, as [`Local::<String>::with_value_view`] reads them in place: Latin-1
+/// for a one-byte string, UTF-16 otherwise.
+#[derive(Clone, Copy, Debug)]
+pub enum StringView<'a> {
+    OneByte(&'a [u8]),
+    TwoByte(&'a [u16]),
+}
+
+/// A slice of the `length` elements at `data`, which may be null or dangling if `length` is 0.
+///
+/// # Safety
+/// If `length` is not 0, `data` must be aligned and valid for reads of `length` elements for
+/// `'a`.
+unsafe fn slice_or_empty<'a, T>(data: *const T, length: usize) -> &'a [T] {
+    if length == 0 {
+        return &[];
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { std::slice::from_raw_parts(data, length) }
+}
+
 #[derive(Debug)]
 pub struct Object;
 pub struct Function;
@@ -1689,8 +1799,12 @@ pub struct BigUint64Array;
 pub struct Uint8ClampedArray;
 pub struct ArrayBuffer;
 pub struct ArrayBufferView;
+/// Marker for `v8::SharedArrayBuffer` handles, which are not `ArrayBuffer`s.
+pub struct SharedArrayBuffer;
 /// Marker for `v8::WasmModuleObject` handles: a `WebAssembly.Module`.
 pub struct WasmModuleObject;
+/// Marker for `v8::Script` handles: a classic script, compiled and bound to a context.
+pub struct Script;
 
 // =============================================================================
 // `BackingStore` — owned handle to a heap-allocated `std::shared_ptr<v8::BackingStore>`
@@ -2094,6 +2208,28 @@ impl<'s, T> Local<'s, T> {
         unsafe { ffi::local_is_null_or_undefined(self.raw()) }
     }
 
+    /// The value as an object, like JS `Object(value)` for anything but `null` and `undefined`:
+    /// an object is itself, and a primitive is wrapped, so that its prototype's properties can be
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// For `null` or `undefined`, a `TypeError` is pending, and the error is one for which
+    /// [`Error::is_pending`] is true, as it is if an exception or a termination is already
+    /// pending.
+    pub fn to_object(self, lock: &mut Lock<'s>) -> crate::Result<Local<'s, Object>> {
+        call_into_js(lock, |lock| {
+            // SAFETY: isolate is valid and locked (guaranteed by Lock); handle is valid. The
+            // result was created in the current HandleScope.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::local_value_to_object(
+                    lock.isolate().as_ffi(),
+                    self.raw(),
+                ))
+            })
+        })
+    }
+
     /// Returns true if the value is a JavaScript object.
     ///
     /// Note: Unlike JavaScript's `typeof` operator which returns "object" for `null`,
@@ -2223,6 +2359,12 @@ impl<'s, T> Local<'s, T> {
     pub fn is_function(&self) -> bool {
         // SAFETY: handle is valid within the current HandleScope.
         unsafe { ffi::local_is_function(self.raw()) }
+    }
+
+    /// Returns true if the value is an async function (`v8::Value::IsAsyncFunction`).
+    pub fn is_async_function(&self) -> bool {
+        // SAFETY: handle is valid within the current HandleScope.
+        unsafe { ffi::local_is_async_function(self.raw()) }
     }
 
     /// Returns true if the value is a JavaScript Promise.
@@ -2461,7 +2603,12 @@ impl Function {
                 &mut FunctionCallbackInfo<'a>,
             ) -> Result<Local<'a, Value>, Error>,
     {
-        let [function] = Self::new_sharing_data(lock, data, [Self::callback::<T, F>(f)])?;
+        let [function] = Self::new_sharing_data(
+            lock,
+            data,
+            [Self::callback::<T, F>(f)],
+            ffi::ConstructorBehavior::Allow,
+        )?;
         Ok(function)
     }
 
@@ -2493,6 +2640,7 @@ impl Function {
                 lock.isolate().as_ffi(),
                 callback as usize,
                 undefined.raw(),
+                ffi::ConstructorBehavior::Allow,
             ))
         }
         .ok_or_else(Error::pending)
@@ -2508,6 +2656,7 @@ impl Function {
         lock: &Lock<'s>,
         data: T,
         callbacks: [crate::RawFunctionCallback; N],
+        behavior: ffi::ConstructorBehavior,
     ) -> crate::Result<[Local<'s, Self>; N]>
     where
         T: Traced + 'static,
@@ -2515,7 +2664,7 @@ impl Function {
         // As in `jsg::Rc::new`, the Wrappable owns the data, which is dropped when the Wrappable
         // is destroyed.
         let (mut wrappable, _) = WrappableRc::new(FunctionData(data));
-        let functions = wrappable.new_functions(lock, callbacks);
+        let functions = wrappable.new_functions(lock, callbacks, behavior);
         // A new Wrappable starts with one strong reference, which `jsg::Rc` would hold. Here only
         // the functions own it, so the reference is dropped and the garbage collector decides.
         wrappable.remove_strong_ref();
@@ -2571,7 +2720,52 @@ where
     }
 }
 
+impl Function {
+    /// Compiles `source` as the body of a function whose parameters are named `params`, with
+    /// `resource_name` as the script origin that stack traces show. The function captures
+    /// nothing but the global scope.
+    ///
+    /// Corresponds to `v8::ScriptCompiler::CompileFunction()`, without the code cache.
+    ///
+    /// # Errors
+    ///
+    /// If `source` does not compile, or an exception or a termination is already pending (then
+    /// without compiling), the exception stays pending and this returns an error for which
+    /// [`Error::is_pending`] is true.
+    pub fn compile<'s>(
+        lock: &mut Lock<'s>,
+        source: Local<'s, String>,
+        resource_name: Local<'s, String>,
+        params: &[Local<'s, String>],
+    ) -> Result<Local<'s, Self>, Error> {
+        source.debug_assert_isolate(lock);
+        resource_name.debug_assert_isolate(lock);
+        for param in params {
+            param.debug_assert_isolate(lock);
+        }
+        call_into_js(lock, |lock| {
+            // SAFETY: lock guarantees the isolate is locked and a HandleScope is active; the
+            // handles are valid strings in its scope, and a non-empty result is a function in it.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::function_compile(
+                    lock.isolate().as_ffi(),
+                    source.raw(),
+                    resource_name.raw(),
+                    Local::raw_slice(params),
+                ))
+            })
+        })
+    }
+}
+
 impl<'s> Local<'s, Function> {
+    /// Sets the function's `name`, as `v8::Function::SetName()` does.
+    pub fn set_name(&self, name: Local<'s, String>) {
+        // SAFETY: both handles are valid within the current HandleScope; `self` is a function
+        // and `name` a string.
+        unsafe { ffi::local_function_set_name(self.raw(), name.raw()) }
+    }
+
     /// Calls this function and returns what it returns, as a handle.
     ///
     /// `receiver` is the `this` value; pass `None` for `undefined`.
@@ -2730,6 +2924,7 @@ impl_local_cast!(Promise: Object, Value; is_promise);
 impl_local_cast!(Array: Object, Value; is_array);
 impl_local_cast!(ArrayBuffer: Object, Value; is_array_buffer);
 impl_local_cast!(ArrayBufferView: Object, Value; is_array_buffer_view);
+impl_local_cast!(SharedArrayBuffer: Object, Value; is_shared_array_buffer);
 impl_local_cast!(WasmModuleObject: Object, Value; is_wasm_module_object);
 impl_local_cast!(TypedArray: ArrayBufferView, Object, Value; is_typed_array);
 impl_local_cast!(Uint8Array: TypedArray, ArrayBufferView, Object, Value; is_uint8_array);
@@ -2997,6 +3192,55 @@ impl ArrayBuffer {
     }
 }
 
+/// Returns the bytes that `copy` copies, in one FFI call, into the spare capacity of the empty
+/// `Vec` it is given; `copy` returns how many it copied. Rust never borrows the source, which may
+/// be shared memory that another agent writes at any time. C++ reads the source's length once, so
+/// a `SharedArrayBuffer` that another agent grows meanwhile can't make the copy overrun.
+fn copy_to_vec(copy: impl FnOnce(&mut Vec<u8>) -> usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let copied = copy(&mut bytes);
+    assert!(copied <= bytes.capacity());
+    // SAFETY: `copy` reserved room for `copied` bytes and initialized them.
+    unsafe { bytes.set_len(copied) };
+    bytes
+}
+
+impl Local<'_, SharedArrayBuffer> {
+    /// Returns the byte length of this `SharedArrayBuffer`.
+    #[inline]
+    pub fn byte_length(&self) -> usize {
+        // SAFETY: handle is valid within the current HandleScope.
+        unsafe { ffi::local_shared_array_buffer_byte_length(self.raw()) }
+    }
+
+    /// Returns `true` if this `SharedArrayBuffer` has zero bytes.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.byte_length() == 0
+    }
+
+    /// Copies the `SharedArrayBuffer`'s contents into a new `Vec<u8>`.
+    ///
+    /// Another agent may write to shared memory at any time, so Rust never borrows it: C++
+    /// copies the bytes, as C++ JSG reads them.
+    pub fn to_vec(&self) -> Vec<u8> {
+        copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_shared_array_buffer_copy_to(self.raw(), out) }
+        })
+    }
+
+    /// Returns the `BackingStore` of this `SharedArrayBuffer`, which keeps its memory alive
+    /// independently of this handle. Its bytes are shared: see [`BackingStore::as_slice`].
+    pub fn backing_store(&self) -> BackingStore {
+        // SAFETY: handle is valid within the current HandleScope; the returned pointer
+        // is a freshly heap-allocated shared_ptr that we uniquely own.
+        let ptr = unsafe { ffi::local_shared_array_buffer_get_backing_store(self.raw()) };
+        // SAFETY: the FFI guarantees a non-null pointer on success.
+        unsafe { BackingStore::from_raw(ptr) }
+    }
+}
+
 impl<'s> Local<'s, ArrayBuffer> {
     /// Returns the byte length of this `ArrayBuffer`.
     #[inline]
@@ -3029,6 +3273,10 @@ impl<'s> Local<'s, ArrayBuffer> {
     /// The slice borrows `lock`. Everything that can run JavaScript (and so detach,
     /// resize or write to the buffer) needs `&mut Lock`, so none of it can happen while
     /// the slice is live.
+    ///
+    /// A view's `buffer()` may return a `SharedArrayBuffer` as a `Local<ArrayBuffer>`, which
+    /// [`is_shared`](Self::is_shared) reports. Another agent may write a shared buffer's bytes
+    /// while the slice is live, so read one with [`to_vec`](Self::to_vec), which doesn't borrow.
     ///
     /// TODO(soon): When there is a safe aliasing model for Rust mutable access,
     /// integrate this method with that somehow.
@@ -3067,10 +3315,14 @@ impl<'s> Local<'s, ArrayBuffer> {
     }
 
     /// Copies the `ArrayBuffer` contents into a new `Vec<u8>`.
+    ///
+    /// The buffer may be a `SharedArrayBuffer` (see [`is_shared`](Self::is_shared)), which another
+    /// agent may write to at any time, so C++ copies the bytes and Rust never borrows them.
     pub fn to_vec(&self) -> Vec<u8> {
-        // SAFETY: the FFI returns this region's bytes, and no JavaScript runs
-        // before the copy completes.
-        unsafe { &*self.as_raw_slice() }.to_vec()
+        copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_array_buffer_copy_to(self.raw(), out) }
+        })
     }
 
     /// A raw pointer to the buffer's bytes, read from V8 in one call. It is dangling, with no
@@ -3150,6 +3402,131 @@ impl<'s> Local<'s, ArrayBuffer> {
     }
 }
 
+/// Builtin compile-time imports for [`WasmModuleObject::compile`].
+///
+/// Values combine with `|`. They are the `builtins` of the JS `WebAssembly.Module` constructor's
+/// options (`v8::WasmModuleObject::CompileOptions::Builtins`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WasmBuiltins(u32);
+
+impl WasmBuiltins {
+    /// No builtins.
+    pub const NONE: Self = Self(0);
+    /// `"js-string"`: the JS string builtins, imported from `wasm:js-string`.
+    pub const JS_STRING: Self = Self(1);
+}
+
+impl std::ops::BitOr for WasmBuiltins {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// How [`WasmModuleObject::compile`] compiles: `v8::WasmModuleObject::CompileOptions`.
+///
+/// C++ JSG's `compileWasmModule()` sets these from the `wasm_esm_integration_builtins` and
+/// `wasm_source_url_support` compatibility flags; the default sets none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WasmCompileOptions<'a> {
+    /// The builtins the module can import at compile time.
+    pub builtins: WasmBuiltins,
+    /// The module that imported string constants come from, such as
+    /// `"wasm:js/string-constants"`: a global the module imports from it is the string of the
+    /// import's name. `None`, or an empty name, imports none.
+    pub imported_string_constants_module: Option<&'a str>,
+    /// The URL that stack traces and developer tools show for the module's code. `None`, or an
+    /// empty URL, leaves V8's own `wasm://` URL.
+    pub source_url: Option<&'a str>,
+}
+
+impl WasmModuleObject {
+    /// Compiles `bytes`, a WebAssembly binary, into a `WebAssembly.Module`, as `options` say.
+    ///
+    /// Corresponds to `v8::WasmModuleObject::Compile()` with `CompileOptions`, which compiles
+    /// whether or not the isolate allows code generation from strings: unlike
+    /// `WebAssembly.compile()` called from JavaScript, it doesn't check.
+    ///
+    /// # Errors
+    ///
+    /// If `bytes` do not compile, or an exception or a termination is already pending (then
+    /// without compiling), the exception stays pending and this returns an error for which
+    /// [`Error::is_pending`] is true.
+    pub fn compile<'s>(
+        lock: &mut Lock<'s>,
+        bytes: &[u8],
+        options: &WasmCompileOptions<'_>,
+    ) -> Result<Local<'s, Self>, Error> {
+        call_into_js(lock, |lock| {
+            // SAFETY: lock guarantees the isolate is locked and a HandleScope is active; a
+            // non-empty result is a `WasmModuleObject` in the lock's scope.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::wasm_module_object_compile(
+                    lock.isolate().as_ffi(),
+                    bytes,
+                    options.builtins.0,
+                    options.imported_string_constants_module.unwrap_or_default(),
+                    options.source_url.unwrap_or_default(),
+                ))
+            })
+        })
+    }
+}
+
+impl Script {
+    /// Compiles `source` as a classic script bound to the current context, with
+    /// `resource_name` as the script origin that stack traces show.
+    ///
+    /// Corresponds to `v8::ScriptCompiler::Compile()`, without the code cache, as C++ JSG's
+    /// `NonModuleScript::compile()` compiles.
+    ///
+    /// # Errors
+    ///
+    /// If `source` does not compile, or an exception or a termination is already pending (then
+    /// without compiling), the exception stays pending and this returns an error for which
+    /// [`Error::is_pending`] is true.
+    pub fn compile<'s>(
+        lock: &mut Lock<'s>,
+        source: Local<'s, String>,
+        resource_name: Local<'s, String>,
+    ) -> Result<Local<'s, Self>, Error> {
+        source.debug_assert_isolate(lock);
+        resource_name.debug_assert_isolate(lock);
+        call_into_js(lock, |lock| {
+            // SAFETY: lock guarantees the isolate is locked and a HandleScope is active; the
+            // handles are valid strings in its scope, and a non-empty result is a script in it.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::script_compile(
+                    lock.isolate().as_ffi(),
+                    source.raw(),
+                    resource_name.raw(),
+                ))
+            })
+        })
+    }
+}
+
+impl<'s> Local<'s, Script> {
+    /// Runs the script and returns its completion value, as `v8::Script::Run()` does.
+    ///
+    /// # Errors
+    ///
+    /// If the script throws, or an exception or a termination is already pending (then without
+    /// running it), the exception stays pending and this returns an error for which
+    /// [`Error::is_pending`] is true.
+    pub fn run(&self, lock: &mut Lock<'s>) -> Result<Local<'s, Value>, Error> {
+        self.debug_assert_isolate(lock);
+        call_into_js(lock, |lock| {
+            // SAFETY: lock guarantees the isolate is locked and a HandleScope is active; `self`
+            // is a script in its scope, and a non-empty result is a value in it.
+            Ok(unsafe {
+                Local::from_ffi_maybe(ffi::local_script_run(lock.isolate().as_ffi(), self.raw()))
+            })
+        })
+    }
+}
+
 impl Local<'_, WasmModuleObject> {
     /// Returns the module's compiled code, which outlives this handle.
     ///
@@ -3221,6 +3598,10 @@ impl<'s> Local<'s, ArrayBufferView> {
     }
 
     /// Returns the backing `ArrayBuffer` of this view.
+    ///
+    /// As in V8, the buffer may be a `SharedArrayBuffer` returned as a `Local<ArrayBuffer>`.
+    /// `is_shared()` reports this. Read a shared buffer with `to_vec()`, which doesn't borrow,
+    /// not `as_slice()`.
     pub fn buffer(self, lock: &mut Lock<'s>) -> Local<'s, ArrayBuffer> {
         // SAFETY: lock guarantees the isolate is locked; the new handle is created in the
         // lock's scope.
@@ -3237,6 +3618,9 @@ impl<'s> Local<'s, ArrayBufferView> {
     /// Zero-copy: points directly into V8-managed memory. The slice borrows `lock`, so
     /// no JavaScript (which could detach, resize or write to the buffer) can run while
     /// it is live.
+    ///
+    /// For a view over a `SharedArrayBuffer`, another agent may write the bytes while the slice
+    /// is live; [`to_vec`](Self::to_vec) copies them without borrowing.
     ///
     /// TODO(soon): When there is a safe aliasing model for Rust mutable access,
     /// integrate this method with that somehow.
@@ -3275,9 +3659,14 @@ impl<'s> Local<'s, ArrayBufferView> {
     }
 
     /// Copies the view's visible byte range into a new `Vec<u8>`.
+    ///
+    /// The view's buffer may be a `SharedArrayBuffer`, which another agent may write to at any
+    /// time, so C++ copies the bytes and Rust never borrows them.
     pub fn to_vec(&self) -> Vec<u8> {
-        // SAFETY: the bytes are this view's, and no JavaScript runs before the copy completes.
-        unsafe { &*self.as_raw_slice() }.to_vec()
+        copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_array_buffer_view_copy_to(self.raw(), out) }
+        })
     }
 
     /// A raw pointer to the view's visible bytes, read from V8 in one call. It is dangling, with
@@ -3444,6 +3833,10 @@ macro_rules! impl_typed_array {
             /// Zero-copy: points directly into the V8 `ArrayBuffer`'s backing store.
             /// The slice borrows `lock`, so no JavaScript (which could detach, resize
             /// or write to the buffer) can run while it is live.
+            ///
+            /// For a typed array over a `SharedArrayBuffer`, another agent may write the
+            /// elements while the slice is live. To read one, convert it into a
+            /// `Local<ArrayBufferView>` and call `to_vec()`, which doesn't borrow.
             ///
             /// TODO(soon): When there is a safe aliasing model for Rust mutable access,
             /// integrate this method with that somehow.
@@ -3938,6 +4331,79 @@ impl<'s> Local<'s, String> {
                 buffer.as_mut_ptr(),
                 flags.bits(),
             );
+        }
+    }
+
+    /// Calls `f` with the string's characters in place, as `v8::String::ValueView` reads them,
+    /// flattening the string first if it is not flat.
+    ///
+    /// `f` is not passed the `Lock` and cannot capture it, since `lock` is mutably borrowed for
+    /// this call, so it can neither run JavaScript nor allocate on the V8 heap, which could
+    /// collect garbage and move the characters.
+    pub fn with_value_view<F: FnOnce(StringView<'_>) -> R, R>(
+        &self,
+        lock: &mut Lock<'s>,
+        f: F,
+    ) -> R {
+        struct Call<F, R> {
+            f: Option<F>,
+            result: Option<std::thread::Result<R>>,
+        }
+
+        /// Runs the closure on the characters. Only `with_value_view` passes it, with the
+        /// address of its `Call`, to C++, so it is not an `unsafe fn` (which the bridge does not
+        /// accept for callbacks).
+        fn trampoline<F: FnOnce(StringView<'_>) -> R, R>(
+            data: usize,
+            characters: usize,
+            length: u32,
+            one_byte: bool,
+        ) {
+            // SAFETY: `data` was cast from `&raw mut Call` in `with_value_view`, which outlives
+            // the call.
+            let call = unsafe { &mut *(data as *mut Call<F, R>) };
+            let Some(f) = call.f.take() else {
+                unreachable!()
+            };
+            // A panic must not unwind into C++; it is resumed once the view is gone.
+            call.result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || {
+                    let length = length as usize;
+                    let view = if one_byte {
+                        let characters = characters as *const u8;
+                        // SAFETY: V8 keeps the `length` characters of the flat string alive and in
+                        // place for the duration of the view, during which nothing can allocate on
+                        // the V8 heap (see `with_value_view`).
+                        StringView::OneByte(unsafe { slice_or_empty(characters, length) })
+                    } else {
+                        let characters = characters as *const u16;
+                        assert!(characters.is_aligned(), "two-byte characters are aligned");
+                        // SAFETY: as above.
+                        StringView::TwoByte(unsafe { slice_or_empty(characters, length) })
+                    };
+                    f(view)
+                },
+            )));
+        }
+
+        let mut call = Call {
+            f: Some(f),
+            result: None,
+        };
+        // SAFETY: Lock guarantees the isolate is locked and a HandleScope is open, which holds
+        // the flattened string; `call` outlives the call; `trampoline` matches its type.
+        unsafe {
+            ffi::local_string_value_view(
+                lock.isolate().as_ffi(),
+                self.raw(),
+                &raw mut call as usize,
+                trampoline::<F, R>,
+            );
+        }
+        match call.result {
+            Some(Ok(result)) => result,
+            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            None => unreachable!(),
         }
     }
 
@@ -4460,6 +4926,38 @@ impl Object {
 }
 
 impl<'s> Local<'s, Object> {
+    /// Changes this object's prototype to `prototype`, or to null for `None`, as
+    /// `Object.setPrototypeOf()` does.
+    ///
+    /// # Errors
+    /// A `TypeError` if the object refuses the change: the new prototype chain would contain
+    /// a cycle, the object is not extensible, or it is a Proxy whose `setPrototypeOf` trap
+    /// refused or threw. A pending exception or termination is propagated.
+    pub fn set_prototype(self, lock: &mut Lock<'s>, prototype: Option<Self>) -> crate::Result<()> {
+        self.debug_assert_isolate(lock);
+        let prototype: Local<'s, Value> = match prototype {
+            Some(prototype) => {
+                prototype.debug_assert_isolate(lock);
+                prototype.into()
+            }
+            None => lock.null(),
+        };
+        call_into_js(lock, |lock| {
+            // SAFETY: the isolate is locked, a context is entered and both handles are in scope.
+            match Option::from(unsafe {
+                ffi::local_object_set_prototype(
+                    lock.isolate().as_ffi(),
+                    self.raw(),
+                    prototype.into_ffi(),
+                )
+            }) {
+                Some(true) => Ok(Some(())),
+                Some(false) => Err(Error::new_type_error("Cannot set the object's prototype")),
+                None => Ok(None),
+            }
+        })
+    }
+
     /// Sets `key` to `value`, like JS `obj[key] = value`.
     ///
     /// # Errors
@@ -4558,16 +5056,35 @@ impl<'s> Local<'s, Object> {
     /// termination is already pending, the exception stays pending and the error is one for
     /// which [`Error::is_pending`] is true, as for [`Local::<Function>::call`].
     pub fn keys(self, lock: &mut Lock<'s>) -> crate::Result<Vec<Local<'s, String>>> {
+        self.property_names(lock, ffi::local_object_get_own_property_names)
+    }
+
+    /// Returns the names of the object's string-keyed properties, own and inherited from its
+    /// prototype chain, enumerable or not, without integer indices: what completing a property
+    /// name after `obj.` offers, as Node's REPL does. A name inherited from more than one
+    /// prototype comes once.
+    ///
+    /// # Errors
+    ///
+    /// As for [`keys`](Self::keys).
+    pub fn property_names_with_prototypes(
+        self,
+        lock: &mut Lock<'s>,
+    ) -> crate::Result<Vec<Local<'s, String>>> {
+        self.property_names(lock, ffi::local_object_get_property_names_with_prototypes)
+    }
+
+    /// Lists the object's property names with `list`, one of the shims that store them in a
+    /// `Vec` and return false, leaving the exception pending, if listing threw.
+    fn property_names(
+        self,
+        lock: &mut Lock<'s>,
+        list: unsafe fn(*mut ffi::Isolate, &ffi::Local, &mut Vec<ffi::Local>) -> bool,
+    ) -> crate::Result<Vec<Local<'s, String>>> {
         let names = call_into_js(lock, |lock| {
             let mut names = Vec::new();
             // SAFETY: isolate is valid and locked (guaranteed by Lock); handle is valid.
-            let ok = unsafe {
-                ffi::local_object_get_own_property_names(
-                    lock.isolate().as_ffi(),
-                    self.raw(),
-                    &mut names,
-                )
-            };
+            let ok = unsafe { list(lock.isolate().as_ffi(), self.raw(), &mut names) };
             Ok(ok.then_some(names))
         })?;
         Ok(names
@@ -5322,6 +5839,10 @@ impl ffi::TraitObjectPtr {
     }
 }
 
+fn vec_u8_extend(vec: &mut Vec<u8>, data: &[u8]) {
+    vec.extend_from_slice(data);
+}
+
 unsafe fn wrappable_invoke_drop(wrappable: Pin<&mut ffi::Wrappable>) {
     // SAFETY: wrappable is valid and exclusively accessed (Pin<&mut>).
     // Clear data slots before drop to prevent re-entrant trace during destruction,
@@ -5888,19 +6409,12 @@ impl WrappableRc {
             return Ok(Some(wrapper));
         }
         let constructor = lock.realm().get_constructor::<R>().as_ffi();
-        // SAFETY: isolate is valid and locked; the constructor is a function template of the
-        // isolate, which the Realm's template cache keeps alive.
-        let handle = unsafe {
-            ffi::wrap_resource(
-                lock.isolate().as_ffi(),
-                self.handle.clone(),
-                &constructor,
-                &mut wrapped_elsewhere,
-            )
-        };
-        if wrapped_elsewhere {
-            return Ok(None);
-        }
+        // SAFETY: isolate is valid and locked; the Wrappable has no wrapper, as checked above, or
+        // an exception is pending and `wrap_resource` returns before it attaches one; the
+        // constructor is a function template of the isolate, which the Realm's template cache
+        // keeps alive.
+        let handle =
+            unsafe { ffi::wrap_resource(lock.isolate().as_ffi(), self.as_pin_mut(), &constructor) };
         // SAFETY: the wrapper is created in the scope of `lock`.
         let wrapper = unsafe { Local::from_ffi_maybe(handle) }.ok_or_else(Error::pending)?;
         Ok(Some(wrapper))
@@ -5925,9 +6439,7 @@ impl WrappableRc {
     /// The caller must hold the Wrappable's isolate lock, which guards the reference's count.
     pub(crate) fn downgrade(&self) -> WrappableWeak {
         WrappableWeak {
-            // SAFETY: the Wrappable is valid (guaranteed by KjRc lifetime).
-            handle: unsafe { ffi::wrappable_downgrade(self.as_pin_mut()) },
-            _not_send: PhantomData,
+            handle: self.handle.downgrade(),
         }
     }
 
@@ -6064,6 +6576,7 @@ impl WrappableRc {
         &self,
         lock: &Lock<'s>,
         callbacks: [crate::RawFunctionCallback; N],
+        behavior: ffi::ConstructorBehavior,
     ) -> crate::Result<[Local<'s, Function>; N]> {
         let isolate = lock.isolate().as_ffi();
         let data = self.attach_opaque_wrapper(lock)?;
@@ -6073,7 +6586,12 @@ impl WrappableRc {
             // (guaranteed by Lock); `callback` is a V8 function callback and `data` a handle in
             // the lock's scope, in which the function is created.
             let function = unsafe {
-                Local::from_ffi_maybe(ffi::function_new(isolate, callback as usize, data.raw()))
+                Local::from_ffi_maybe(ffi::function_new(
+                    isolate,
+                    callback as usize,
+                    data.raw(),
+                    behavior,
+                ))
             };
             functions.push(function.ok_or_else(Error::pending)?);
         }
@@ -6095,24 +6613,39 @@ impl WrappableRc {
         &self,
         lock: &Lock<'s>,
     ) -> crate::Result<Local<'s, Value>> {
+        Self::attach_opaque(lock, self.handle.clone())
+    }
+
+    /// Like [`attach_opaque_wrapper`](Self::attach_opaque_wrapper), for a Wrappable made with
+    /// [`new_unreferenced`](Self::new_unreferenced): passes the wrapper this reference, which
+    /// then owns the Wrappable, with no strong reference to drop.
+    pub(crate) fn into_unreferenced_opaque_wrapper<'s>(
+        self,
+        lock: &Lock<'s>,
+    ) -> crate::Result<Local<'s, Value>> {
+        Self::attach_opaque(lock, self.handle)
+    }
+
+    fn attach_opaque<'s>(
+        lock: &Lock<'s>,
+        handle: kj_rs::KjRc<ffi::Wrappable>,
+    ) -> crate::Result<Local<'s, Value>> {
         let isolate = lock.isolate().as_ffi();
         // SAFETY: isolate is valid and locked, with a context entered and a HandleScope open
         // (guaranteed by Lock); a non-empty result is a handle in the lock's scope.
         unsafe {
             Local::from_ffi_maybe(
-                ffi::wrappable_attach_opaque_wrapper(isolate, self.handle.clone()).map_err(
-                    |exception| {
-                        // `jsg::check` throws when creating the wrapper leaves an exception
-                        // pending; anything else, such as a failed `KJ_REQUIRE`, is passed on.
-                        if ffi::isolate_has_pending_exception(isolate)
-                            || ffi::isolate_is_execution_terminating(isolate)
-                        {
-                            Error::pending()
-                        } else {
-                            Error::from(exception)
-                        }
-                    },
-                )?,
+                ffi::wrappable_attach_opaque_wrapper(isolate, handle).map_err(|exception| {
+                    // `jsg::check` throws when creating the wrapper leaves an exception
+                    // pending; anything else, such as a failed `KJ_REQUIRE`, is passed on.
+                    if ffi::isolate_has_pending_exception(isolate)
+                        || ffi::isolate_is_execution_terminating(isolate)
+                    {
+                        Error::pending()
+                    } else {
+                        Error::from(exception)
+                    }
+                })?,
             )
         }
         .ok_or_else(Error::pending)
@@ -6162,46 +6695,30 @@ impl WrappableRc {
     }
 }
 
-/// An owned `kj::WeakRc<Wrappable>`, made by [`WrappableRc::downgrade`].
+/// A weak reference to a Wrappable, made by [`WrappableRc::downgrade`].
 ///
 /// Its count is not atomic, so every operation, dropping included, needs the Wrappable's isolate
 /// lock, or must be the one thread that releases references once the isolate is disposed (see
 /// [`IsolateState`]).
+#[derive(Clone)]
 pub(crate) struct WrappableWeak {
-    handle: ffi::WrappableWeakRc,
-    _not_send: PhantomData<*const ()>,
+    handle: kj_rs::KjWeakRc<ffi::Wrappable>,
 }
 
 impl WrappableWeak {
-    /// Whether the Wrappable is alive.
+    /// Whether the Wrappable is alive and not condemned (see `wrappable_is_condemned`).
     pub(crate) fn is_alive(&self) -> bool {
-        // SAFETY: `handle` is a valid `kj::WeakRc`.
-        unsafe { ffi::wrappable_weak_is_alive(&self.handle) }
+        self.handle.try_get().is_some_and(|wrappable| {
+            // SAFETY: the Wrappable has not expired, and the caller holds its isolate lock, so
+            // nothing destroys it during the call.
+            !unsafe { ffi::wrappable_is_condemned(wrappable.as_ref()) }
+        })
     }
 
     /// Returns a strong reference to the Wrappable if it is alive.
     pub(crate) fn upgrade(&self) -> Option<WrappableRc> {
-        // SAFETY: `handle` is a valid `kj::WeakRc`.
-        let handle: Option<kj_rs::KjRc<ffi::Wrappable>> =
-            unsafe { ffi::wrappable_weak_upgrade(&self.handle) }.into();
-        handle.map(|handle| WrappableRc { handle })
-    }
-}
-
-impl Clone for WrappableWeak {
-    fn clone(&self) -> Self {
-        Self {
-            // SAFETY: `handle` is a valid `kj::WeakRc`.
-            handle: unsafe { ffi::wrappable_weak_clone(&self.handle) },
-            _not_send: PhantomData,
-        }
-    }
-}
-
-impl Drop for WrappableWeak {
-    fn drop(&mut self) {
-        // SAFETY: `handle` is a valid `kj::WeakRc`, not used after this.
-        unsafe { ffi::wrappable_weak_drop(&mut self.handle) };
+        // SAFETY: nothing calls `KjRc::get_mut` on a Wrappable (see `WrappableRc::as_pin_mut`).
+        unsafe { self.handle.upgrade() }.map(|handle| WrappableRc { handle })
     }
 }
 

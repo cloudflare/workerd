@@ -399,7 +399,7 @@ KJ_TEST("storage op without alarm change does not wait on scheduler") {
 KJ_TEST("alarm scheduling starts synchronously before implicit local db commit") {
   ActorSqliteTest test;
 
-  // In workerd (unlike edgeworker), there is no remote storage, so there is no work done in
+  // workerd has no remote storage, so there is no work done in
   // commitCallback(); the local db is considered durably stored after the synchronous sqlite
   // commit() call returns.  If a commit includes an alarm state change that requires scheduling
   // before the commit call, it needs to happen synchronously.  Since workerd synchronously
@@ -2004,6 +2004,90 @@ KJ_TEST("confirmed put blocks output gate") {
   KJ_ASSERT(KJ_ASSERT_NONNULL(expectSync(test.get("foo"))) == "bar"_kj.asBytes());
 }
 
+KJ_TEST("scheduleCommit() commits without a write and blocks output gate") {
+  ActorSqliteTest test;
+
+  auto committed = test.actor.scheduleCommit(nullptr);
+  KJ_ASSERT(test.actor.isCommitScheduled());
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+
+  auto commitFulfiller = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+  KJ_ASSERT(!committed.poll(test.ws));
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+
+  commitFulfiller->fulfill();
+  committed.wait(test.ws);
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+}
+
+KJ_TEST("scheduleCommit() commits again when a commit is already in flight") {
+  ActorSqliteTest test;
+
+  test.put("foo", "bar");
+  auto firstCommit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+
+  // The commit in flight started before this call, so it may not cover what the embedder changed.
+  auto committed = test.actor.scheduleCommit(nullptr);
+  auto secondCommit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+
+  firstCommit->fulfill();
+  KJ_ASSERT(!committed.poll(test.ws));
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+
+  secondCommit->fulfill();
+  committed.wait(test.ws);
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+}
+
+KJ_TEST("scheduleCommit() merges with a commit that hasn't reached commitCallback") {
+  ActorSqliteTest test;
+
+  // The commit waits for the alarm to be scheduled before it invokes commitCallback.
+  test.setAlarm(oneMs);
+  auto scheduled = kj::mv(test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]);
+
+  auto committed = test.actor.scheduleCommit(nullptr);
+  test.pollAndExpectCalls({});
+
+  // One callback, which starts after the call, covers both.
+  scheduled->fulfill();
+  auto commit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+  KJ_ASSERT(!committed.poll(test.ws));
+
+  commit->fulfill();
+  committed.wait(test.ws);
+  test.pollAndExpectCalls({});
+}
+
+KJ_TEST("scheduleCommit() blocks output gate for a transaction of unconfirmed writes") {
+  ActorSqliteTest test;
+
+  // Nothing turns the event loop between the two calls, so the put's transaction is still open.
+  // On its own, such a put doesn't lock the gate, as the "allowUnconfirmed" tests check.
+  test.put("foo", "bar", {.allowUnconfirmed = true});
+  auto committed = test.actor.scheduleCommit(nullptr);
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+
+  // The open transaction's commit is the one.
+  auto commit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+  KJ_ASSERT(!committed.poll(test.ws));
+  commit->fulfill();
+  committed.wait(test.ws);
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+  test.pollAndExpectCalls({});
+}
+
+KJ_TEST("scheduleCommit() throws without scheduling a commit when the actor is broken") {
+  ActorSqliteTest test;
+
+  test.actor.shutdown(kj::none);
+  KJ_EXPECT_THROW_MESSAGE(ActorCache::SHUTDOWN_ERROR_MESSAGE, test.actor.scheduleCommit(nullptr));
+  test.pollAndExpectCalls({});
+
+  // The output gate is left alone.
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+}
+
 KJ_TEST("mixed confirmed and unconfirmed writes in same transaction use output gate") {
   ActorSqliteTest test;
 
@@ -2742,6 +2826,169 @@ KJ_TEST("confirmed put in explicit transaction blocks output gate on commit") {
 
   // Verify data was written
   KJ_ASSERT(KJ_ASSERT_NONNULL(expectSync(test.get("foo"))) == "bar"_kj.asBytes());
+}
+
+KJ_TEST("scheduleCommit() in explicit transaction blocks output gate on commit") {
+  ActorSqliteTest test;
+
+  auto txn = test.startTransaction();
+
+  // The promise doesn't wait for the transaction, which may itself be waiting for the promise.
+  test.actor.scheduleCommit(nullptr).wait(test.ws);
+  test.pollAndExpectCalls({});
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+
+  txn->commit();
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+}
+
+KJ_TEST("scheduleCommit() in explicit transaction commits after the transaction rolls back") {
+  ActorSqliteTest test;
+
+  {
+    auto txn = test.startTransaction();
+    test.actor.scheduleCommit(nullptr).wait(test.ws);
+    txn->rollback().wait(test.ws);
+
+    // The transaction is still open, so nothing can commit yet.
+    test.pollAndExpectCalls({});
+    KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+  }
+
+  // Rolling back the database doesn't undo what the embedder asked to commit.
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+
+  // The request doesn't outlive the transaction.
+  {
+    auto txn = test.startTransaction();
+    txn->rollback().wait(test.ws);
+  }
+  test.pollAndExpectCalls({});
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+}
+
+KJ_TEST("scheduleCommit() in explicit transaction commits after the transaction is dropped") {
+  ActorSqliteTest test;
+
+  {
+    auto txn = test.startTransaction();
+    test.actor.scheduleCommit(nullptr).wait(test.ws);
+  }
+
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+}
+
+KJ_TEST("scheduleCommit() in explicit transaction breaks output gate if the actor breaks") {
+  // shutdown() itself leaves the output gate alone. The commit that scheduleCommit() accepted
+  // can no longer happen, so the gate breaks once the transaction is gone.
+
+  // The transaction is dropped.
+  {
+    ActorSqliteTest test({.monitorOutputGate = false});
+    auto broken = test.gate.onBroken();
+
+    {
+      auto txn = test.startTransaction();
+      test.actor.scheduleCommit(nullptr).wait(test.ws);
+      test.actor.shutdown(kj::none);
+      KJ_ASSERT(!broken.poll(test.ws));
+    }
+    KJ_EXPECT_THROW_MESSAGE(ActorCache::SHUTDOWN_ERROR_MESSAGE, broken.wait(test.ws));
+    test.pollAndExpectCalls({});
+  }
+
+  // The transaction tries to commit.
+  {
+    ActorSqliteTest test({.monitorOutputGate = false});
+    auto broken = test.gate.onBroken();
+
+    {
+      auto txn = test.startTransaction();
+      test.actor.scheduleCommit(nullptr).wait(test.ws);
+      test.actor.shutdown(kj::none);
+      KJ_EXPECT_THROW_MESSAGE(ActorCache::SHUTDOWN_ERROR_MESSAGE, txn->commit());
+      KJ_ASSERT(!broken.poll(test.ws));
+    }
+    KJ_EXPECT_THROW_MESSAGE(ActorCache::SHUTDOWN_ERROR_MESSAGE, broken.wait(test.ws));
+    test.pollAndExpectCalls({});
+  }
+
+  // A transaction in which scheduleCommit() wasn't called leaves the gate alone.
+  {
+    ActorSqliteTest test;
+    {
+      auto txn = test.startTransaction();
+      test.actor.shutdown(kj::none);
+    }
+    test.pollAndExpectCalls({});
+    KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+  }
+}
+
+KJ_TEST("scheduleCommit() after an explicit transaction's commit commits again") {
+  ActorSqliteTest test;
+
+  {
+    auto txn = test.startTransaction();
+    txn->put(kj::str("foo"), kj::heapArray("bar"_kj.asBytes()), {}, nullptr);
+    txn->commit();
+    auto txnCommit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+
+    // The transaction is still open, though its commit has started and can't cover this.
+    test.actor.scheduleCommit(nullptr).wait(test.ws);
+    txnCommit->fulfill();
+    test.pollAndExpectCalls({});
+    KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+  }
+
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+}
+
+KJ_TEST("scheduleCommit() in a nested transaction commits after the outer one rolls back") {
+  ActorSqliteTest test;
+
+  {
+    auto txn = test.startTransaction();
+    {
+      auto nested = test.startTransaction();
+      test.actor.scheduleCommit(nullptr).wait(test.ws);
+      nested->commit();
+    }
+    txn->rollback().wait(test.ws);
+    test.pollAndExpectCalls({});
+  }
+
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+}
+
+KJ_TEST("scheduleCommit() in a nested transaction that rolls back blocks output gate on commit") {
+  ActorSqliteTest test;
+
+  auto txn = test.startTransaction();
+  {
+    auto nested = test.startTransaction();
+    test.actor.scheduleCommit(nullptr).wait(test.ws);
+    nested->rollback().wait(test.ws);
+  }
+  test.pollAndExpectCalls({});
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
+
+  txn->commit();
+  KJ_ASSERT(!test.gate.wait(nullptr).poll(test.ws));
+
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  KJ_ASSERT(test.gate.wait(nullptr).poll(test.ws));
 }
 
 KJ_TEST("mixed confirmed and unconfirmed puts in explicit transaction use output gate") {

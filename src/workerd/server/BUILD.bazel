@@ -71,6 +71,11 @@ wd_rust_binary(
     srcs = ["workerd.rs"],
     exec_properties = link_exec_properties(),
     malloc = ":malloc",
+    # Tells main() it has tcmalloc, whose per-CPU caches it re-executes to enable.
+    rustc_env = select({
+        ":really_use_tcmalloc": {"WORKERD_TCMALLOC": "1"},
+        "//conditions:default": {},
+    }),
     test = False,
     tool = True,
     visibility = ["//visibility:public"],
@@ -84,21 +89,46 @@ wd_rust_crate(
     name = "workerd-cli",
     srcs = glob(["cli/**/*.rs"]),
     crate_root = "cli/lib.rs",
-    cxx_bridge_deps = ["//src/workerd/server/factory:bootstrap-hdrs"],
+    cxx_bridge_deps = {
+        "cli/bridge.rs": ["//src/workerd/server/factory:bootstrap-hdrs"],
+        "cli/repl/bridge.rs": [
+            "//src/rust/cxx/kj-rs-tokio:kj-rs-tokio-lib",
+            "//src/workerd/io/frankenvalue:ffi.rs@cxx",
+            "//src/workerd/server/repl:repl-hdrs",
+            "//src/workerd/server/server:bridge.rs@cxx",
+        ],
+    },
     cxx_bridge_hdrs = ["config-compiler.h"],
-    cxx_bridge_src = "cli/bridge.rs",
-    link_deps = [":config-compiler"],
-    test_compile_data = ["//samples:wrangler/wrangler.jsonc"],
+    cxx_bridge_srcs = [
+        "cli/bridge.rs",
+        "cli/repl/bridge.rs",
+    ],
+    # The REPL's C++ (//src/workerd/server/repl) includes its bridge's header.
+    cxx_bridge_visibility = ["//src/workerd/server/repl:__pkg__"],
+    link_deps = [
+        ":config-compiler",
+        "//src/workerd/server/repl",
+    ],
+    test_compile_data = [
+        "//samples:kubernetes/app/src/index.js",
+        "//samples:kubernetes/app/wrangler.json",
+        "//samples:wrangler/wrangler.jsonc",
+    ],
+    # The REPL's session tests (cli/repl/session-test.rs) each start an environment, and some load
+    # configs and servers; under TSan they alone take about a minute.
+    test_shard_count = 4,
     # Its tests run one at a time (RUST_TEST_THREADS=1); on Windows CI they took over the 15 s of
     # "medium".
     test_size = "large",
     deps = [
         ":workerd_capnp_rust",
         "//src/rust/cxx/kj-rs-io",
+        "//src/rust/cxx/kj-rs-tokio",
         "//src/workerd/server/cluster",
         "//src/workerd/server/server:workerd-server",
         "@crates_vendor//capnp",
         "@crates_vendor//clap",
+        "@crates_vendor//futures",
         "@crates_vendor//serde",
         "@crates_vendor//serde_json",
         "@crates_vendor//socket2",
@@ -217,6 +247,7 @@ wd_cc_library(
     ],
     implementation_deps = [
         "//src/rust/jsg:ffi",
+        "//src/rust/jsg-cpp:ffi",
         "//src/workerd/api:analytics-engine",
         "//src/workerd/api:capnp",
         "//src/workerd/api:kv",
@@ -225,9 +256,16 @@ wd_cc_library(
         "//src/workerd/api:urlpattern-standard",
         "//src/workerd/api:worker-loader",
         "//src/workerd/api:wrapped-binding",
+        "//src/workerd/api/analytics-engine-api",
+        "//src/workerd/api/analytics-engine-api:ffi.rs@cxx",
+        "//src/workerd/api/bench-api",
+        "//src/workerd/api/bench-api:ffi.rs@cxx",
+        "//src/workerd/api/execution-context",
+        "//src/workerd/api/execution-context:ffi",
         "//src/workerd/api/memory-cache-api",
         "//src/workerd/api/memory-cache-api:ffi.rs@cxx",
         "//src/workerd/io:promise-wrapper",
+        "//src/workerd/server/fallback-client:fallback-service-client",
     ],
     local_defines = select({
         ":set_use_transpiler": ["WORKERD_USE_TRANSPILER"],
@@ -240,7 +278,6 @@ wd_cc_library(
     deps = [
         ":actor-id-impl",
         ":compiled-bindings_capnp",
-        ":fallback-service",
         ":workerd-debug-port-client",
         ":workerd_capnp",
         "//src/cloudflare",
@@ -263,7 +300,9 @@ wd_cc_library(
         "//src/workerd/server/queues:queues-js",
         "//src/workerd/server/r2:r2-js",
         "//src/workerd/server/ratelimit:ratelimit-js",
+        "//src/workerd/server/repl:repl-api",
         "//src/workerd/server/secrets-store:secrets-store-js",
+        "//src/workerd/server/telemetry:telemetry-js",
         "//src/workerd/server/workflows:workflows-js",
         "//src/workerd/util:perfetto",
         "@capnp-cpp//src/kj/compat:kj-gzip",
@@ -284,8 +323,6 @@ wd_cc_library(
         "//src/workerd/util:entropy",
     ],
 )
-
-wd_capnp_library(src = "docker-api.capnp")
 
 wd_capnp_library(
     src = "compiled-bindings.capnp",
@@ -310,54 +347,6 @@ wd_cc_library(
         ":log-schema_capnp",
         "@capnp-cpp//src/capnp/compat:json",
         "@capnp-cpp//src/kj",
-    ],
-)
-
-wd_cc_library(
-    name = "container-client",
-    srcs = ["container-client.c++"],
-    hdrs = ["container-client.h"],
-    implementation_deps = [
-        "//src/workerd/util:stream-utils",
-    ],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":channel-token",
-        ":docker-api_capnp",
-        "//src/workerd/io",
-        "//src/workerd/io:container_capnp",
-        "//src/workerd/jsg",
-        "//src/workerd/util",
-        "//src/workerd/util:sentry",
-        "//src/workerd/util:strings",
-        "//src/workerd/util:uuid",
-        "@ada-url",
-        "@capnp-cpp//src/capnp/compat:http-over-capnp",
-        "@capnp-cpp//src/kj",
-        "@capnp-cpp//src/kj:kj-async-core",
-        "@capnp-cpp//src/kj/compat:kj-http",
-    ],
-)
-
-# Calls kj::setupAsyncIo() (its own thread's loop) but does not supply it: the BINARY picks the I/O
-# backend by linking //src/workerd/util:setup-async-io (the tokio backend; kj_test and
-# wd_cc_benchmark do this for every test binary) or @capnp-cpp//src/kj:kj-async (kj's own event
-# loop). A binary that links neither fails to link with an undefined kj::setupAsyncIo -- by design,
-# never a silent choice.
-wd_cc_library(
-    name = "fallback-service",
-    srcs = [
-        "fallback-service.c++",
-    ],
-    hdrs = [
-        "fallback-service.h",
-    ],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":workerd_capnp",
-        "@capnp-cpp//src/kj",
-        "@capnp-cpp//src/kj:kj-async-core",
-        "@capnp-cpp//src/kj/compat:kj-http",
     ],
 )
 
@@ -403,12 +392,14 @@ wd_capnp_library(
 )
 
 kj_test(
-    size = "enormous",
+    size = "large",
     src = "server-test.c++",
     local_defines = select({
         ":set_use_transpiler": ["WORKERD_USE_TRANSPILER"],
         "//conditions:default": [],
     }),
+    # Its cases each start a server, which is slow under sanitizers; shards run them in parallel.
+    shard_count = 12,
     deps = [
         ":workerd_capnp",
         "//src/rust/cxx/kj-rs-io:kj-rs-io-lib",
@@ -456,29 +447,10 @@ copy_file(
 )
 
 kj_test(
-    src = "container-client-test.c++",
-    deps = [
-        ":container-client",
-        "@capnp-cpp//src/kj",
-    ],
-)
-
-kj_test(
     src = "facet-tree-index-test.c++",
     deps = [
         ":facet-tree-index",
         "@capnp-cpp//src/kj",
-    ],
-)
-
-kj_test(
-    src = "fallback-service-test.c++",
-    deps = [
-        ":fallback-service",
-        ":workerd_capnp",
-        "@capnp-cpp//src/capnp/compat:json",
-        "@capnp-cpp//src/kj",
-        "@capnp-cpp//src/kj/compat:kj-http",
     ],
 )
 

@@ -6,7 +6,7 @@
 // IoContext, so stream construction (and even module-scope consumption)
 // must not require one. Requests then use the module-scope streams via
 // SELF round-trips (migrated wholesale from streams-iocontext-test.js,
-// itself ported from the edgeworker streams-iocontext.ew-test).
+// itself ported from an internal streams test).
 
 import { strictEqual } from 'node:assert';
 import { usingTsImpl } from 'which-impl';

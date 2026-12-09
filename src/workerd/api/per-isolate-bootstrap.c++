@@ -11,6 +11,7 @@
 #include <workerd/api/encoding.h>
 #include <workerd/api/event-target-bootstrap.h>
 #include <workerd/api/filesystem-bootstrap.h>
+#include <workerd/api/performance-bootstrap.h>
 #include <workerd/api/request-io.h>
 #include <workerd/api/url-bootstrap.h>
 #include <workerd/api/urlpattern-bootstrap.h>
@@ -38,6 +39,10 @@ namespace workerd {
 
 static_assert(jsg::SERIALIZATION_TAG_JS_SERIALIZABLE ==
     static_cast<uint32_t>(rpc::SerializationTag::JS_SERIALIZABLE));
+static_assert(jsg::SERIALIZATION_TAG_DOM_EXCEPTION_V3 ==
+    static_cast<uint32_t>(rpc::SerializationTag::DOM_EXCEPTION_V3));
+static_assert(jsg::SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR ==
+    static_cast<uint32_t>(rpc::SerializationTag::QUOTA_EXCEEDED_ERROR));
 
 namespace {
 
@@ -130,7 +135,10 @@ struct BootstrapState final: public jsg::BootstrapModules {
   // Functions found by tryGetBootstrapFunction(), by module specifier, then name.
   kj::HashMap<kj::String, kj::HashMap<kj::String, jsg::JsRef<jsg::JsFunction>>> functionCache;
   kj::HashSet<kj::String> loading;
-  jsg::JsRef<jsg::JsObject> compatFlagsObj;
+  // What utils.getCompatFlags() returns: { flagName: true } for each enabled compatibility flag.
+  // runPostSnapshotBootstrap() sets it before main-post runs. Until then the main phase is
+  // running, which must not depend on the flags, so getCompatFlags() throws.
+  kj::Maybe<jsg::JsRef<jsg::JsObject>> compatFlagsObj;
   jsg::JsRef<jsg::JsObject> autogatesObj;
   jsg::JsRef<jsg::JsObject> utilsObj;
   // The require() injected into workerd's scripts, which resolves only workerd's scripts.
@@ -143,6 +151,25 @@ struct BootstrapState final: public jsg::BootstrapModules {
   // methods and constructors.
   kj::Maybe<jsg::JsRef<jsg::JsValue>> primordials;
 };
+
+// Retrieve the BootstrapState from the given context's embedder data, if it has one. Only
+// runPerIsolateBootstrap() stores a jsg::BootstrapModules in the slot of a context it runs in,
+// since this downcasts what the slot holds; a test supplies modules of its own with
+// setBootstrapExportForTest().
+kj::Maybe<BootstrapState&> tryGetBootstrapState(v8::Local<v8::Context> context) {
+  KJ_IF_SOME(modules,
+      jsg::getAlignedPointerFromEmbedderData<jsg::BootstrapModules>(
+          context, jsg::ContextPointerSlot::BOOTSTRAP_STATE)) {
+    return kj::downcast<BootstrapState>(modules);
+  }
+  return kj::none;
+}
+
+// Retrieve the BootstrapState from the current context's embedder data.
+BootstrapState& getBootstrapState(jsg::Lock& js) {
+  return KJ_REQUIRE_NONNULL(
+      tryGetBootstrapState(js.v8Context()), "per-isolate bootstrap state not initialized");
+}
 
 #define VALUE_METHOD_MAP(V)                                                                        \
   V(ArrayBuffer)                                                                                   \
@@ -437,10 +464,27 @@ static void LegacyUrlPatternProcessInit(const v8::FunctionCallbackInfo<v8::Value
   });
 }
 
-static void MimeTypeEssence(const v8::FunctionCallbackInfo<v8::Value>& args) {
+static void MimeTypeParse(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
-    return v8::Local<v8::Value>(api::BootstrapUtils::mimeTypeEssence(js, jsg::JsValue(args[0])));
+    return v8::Local<v8::Value>(api::BootstrapUtils::mimeTypeParse(js, jsg::JsValue(args[0])));
+  });
+}
+
+static void MimeTypeSerialize(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(api::BootstrapUtils::mimeTypeSerialize(
+        js, jsg::JsValue(args[0]), jsg::JsValue(args[1]), jsg::JsValue(args[2])));
+  });
+}
+
+// The second argument is `true` to decode (atob()); anything else encodes (btoa()).
+static void Base64(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto decode = args[1]->IsTrue() ? api::Base64Decode::YES : api::Base64Decode::NO;
+    return v8::Local<v8::Value>(api::BootstrapUtils::base64(js, jsg::JsValue(args[0]), decode));
   });
 }
 
@@ -590,19 +634,83 @@ static void StructuredClone(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// performance.now() on the receiver, and the receiver check alone for the
+// timeOrigin getter. V8 checks the receiver against a signature for
+// Performance's template before either runs (see "THE C++ CONTRACT" in
+// src/per_isolate/performance/AGENTS.md), so neither checks it again.
+//
+// PerformanceNow's function data is Performance's wrappable tag range, packed
+// by packTagRange(), so that unwrapping the receiver costs no type lookup.
+static v8::Local<v8::Value> packTagRange(jsg::Lock& js, v8::CppHeapPointerTagRange range) {
+  static_assert(static_cast<uint32_t>(v8::CppHeapPointerTag::kLastTag) <= 0xffff);
+  auto first = static_cast<uint32_t>(range.first);
+  auto last = static_cast<uint32_t>(range.last);
+  return v8::Integer::NewFromUnsigned(js.v8Isolate, first << 16 | last);
+}
+
+static v8::CppHeapPointerTagRange unpackTagRange(v8::Local<v8::Data> data) {
+  uint32_t packed = data.As<v8::Value>().As<v8::Uint32>()->Value();
+  return v8::CppHeapPointerTagRange(static_cast<v8::CppHeapPointerTag>(packed >> 16),
+      static_cast<v8::CppHeapPointerTag>(packed & 0xffff));
+}
+
+static void PerformanceNow(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return js.num(api::performanceNowForBootstrap(js, args.This(), unpackTagRange(args.DataV2())));
+  });
+}
+
+static double PerformanceNowFastApi(
+    v8::Local<v8::Object> receiver, v8::FastApiCallbackOptions& options) {
+  auto isolate = options.isolate;
+  v8::HandleScope handleScope(isolate);
+  auto& js = jsg::Lock::from(isolate);
+  auto tagRange = unpackTagRange(options.DataV2());
+  return jsg::liftKj<double>(
+      isolate, [&] { return api::performanceNowForBootstrap(js, receiver, tagRange); });
+}
+
+static void RequirePerformance(const v8::FunctionCallbackInfo<v8::Value>&) {}
+
+static void RequirePerformanceFastApi(v8::Local<v8::Object>, v8::FastApiCallbackOptions&) {}
+
+static const v8::CFunction fast_performance_now_ = v8::CFunction::Make(PerformanceNowFastApi);
+static const v8::CFunction fast_require_performance_ =
+    v8::CFunction::Make(RequirePerformanceFastApi);
+
+static void GetPerformancePrototype(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return api::getPerformancePrototypeForBootstrap(js);
+  });
+}
+
+static void GetCompatFlags(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto& flags = JSG_REQUIRE_NONNULL(getBootstrapState(js).compatFlagsObj, Error,
+        "utils.getCompatFlags() cannot be called in the main phase of the per-isolate bootstrap, "
+        "which must not depend on compatibility flags. Read them from main-post onwards.");
+    return flags.getHandle(js);
+  });
+}
+
 static const v8::CFunction fast_mark_promise_handled_ =
     v8::CFunction::Make(MarkPromiseHandledFastApi);
 
 v8::Local<v8::Value> makeMethod(jsg::Lock& js,
     v8::FunctionCallback callback,
     v8::SideEffectType sideEffect,
-    const v8::CFunction* c_function = nullptr) {
+    const v8::CFunction* c_function = nullptr,
+    v8::Local<v8::Signature> signature = {},
+    v8::Local<v8::Value> data = {}) {
   jsg::isolateRegisterExternalReference(js.v8Isolate, reinterpret_cast<intptr_t>(callback));
   if (c_function != nullptr) {
     jsg::isolateRegisterExternalReference(js.v8Isolate, reinterpret_cast<intptr_t>(c_function));
   }
-  return jsg::check(v8::FunctionTemplate::New(js.v8Isolate, callback, v8::Local<v8::Value>(),
-      v8::Local<v8::Signature>(), 0, v8::ConstructorBehavior::kThrow, sideEffect, c_function)
+  return jsg::check(v8::FunctionTemplate::New(js.v8Isolate, callback, data, signature, 0,
+      v8::ConstructorBehavior::kThrow, sideEffect, c_function)
                         ->GetFunction(js.v8Context()));
 }
 
@@ -614,6 +722,17 @@ v8::Local<v8::Value> getFastMethodNoSideEffect(
 v8::Local<v8::Value> getFastMethod(
     jsg::Lock& js, v8::FunctionCallback callback, const v8::CFunction* c_function) {
   return makeMethod(js, callback, v8::SideEffectType::kHasSideEffect, c_function);
+}
+
+// A fast method that V8 calls only with a `this` built from `receiverTemplate`
+// (or a subclass of it), throwing "Illegal invocation" for any other receiver.
+v8::Local<v8::Value> getFastReceiverMethod(jsg::Lock& js,
+    v8::FunctionCallback callback,
+    const v8::CFunction* c_function,
+    v8::Local<v8::FunctionTemplate> receiverTemplate,
+    v8::Local<v8::Value> data = {}) {
+  return makeMethod(js, callback, v8::SideEffectType::kHasSideEffect, c_function,
+      v8::Signature::New(js.v8Isolate, receiverTemplate), data);
 }
 
 v8::Local<v8::Value> getMethod(jsg::Lock& js, v8::FunctionCallback callback) {
@@ -642,6 +761,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     "addAbortAlgorithm",
     "utf8Length",
     "encodeUtf8",
+    "TextEncoderUtil",
     "getPrivateSymbol",
     "setListenerCountHook",
     "getEventHandlerAttribute",
@@ -668,12 +788,33 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     "urlPatternProcessInit",
     "legacyUrlPatternCompile",
     "legacyUrlPatternProcessInit",
-    "mimeTypeEssence",
+    "mimeTypeParse",
+    "mimeTypeSerialize",
     "readableStreamState",
-    "DOMExceptionBase",
     "structuredClone",
+    "getCompatFlags",
+    "performanceNow",
+    "requirePerformance",
+    "getPerformancePrototype",
+    "base64",
   };
   auto tmpl = v8::DictionaryTemplate::New(js.v8Isolate, names);
+
+  // The Performance natives exist only for the TypeScript performance.now(),
+  // and building them requires the isolate's TypeWrapper to know Performance.
+  // Without the autogate their properties are left off (empty values).
+  v8::MaybeLocal<v8::Value> performanceNow;
+  v8::MaybeLocal<v8::Value> requirePerformance;
+  v8::MaybeLocal<v8::Value> getPerformancePrototype;
+  if (util::Autogate::isEnabled(util::AutogateKey::TS_PERFORMANCE_NOW)) {
+    auto performanceTemplate = api::getPerformanceTemplateForBootstrap(js);
+    performanceNow = getFastReceiverMethod(js, PerformanceNow, &fast_performance_now_,
+        performanceTemplate, packTagRange(js, api::getPerformanceTagRangeForBootstrap(js)));
+    requirePerformance = getFastReceiverMethod(
+        js, RequirePerformance, &fast_require_performance_, performanceTemplate);
+    getPerformancePrototype = getMethod(js, GetPerformancePrototype);
+  }
+
   v8::MaybeLocal<v8::Value> values[] = {
 #define V(Name) getFastMethodNoSideEffect(js, Is##Name, &fast_is_##Name##_),
     VALUE_METHOD_MAP(V)
@@ -687,6 +828,9 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     getMethod(js, AddAbortAlgorithm),
     getMethod(js, Utf8Length),
     getMethod(js, EncodeUtf8),
+    util::Autogate::isEnabled(util::AutogateKey::TS_TEXT_ENCODER)
+        ? v8::Local<v8::Value>(api::getTextEncoderUtil(js))
+        : js.v8Undefined(),
     getMethod(js, GetPrivateSymbol),
     getMethod(js, SetListenerCountHook),
     getMethod(js, GetEventHandlerAttribute),
@@ -713,10 +857,15 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     getMethod(js, UrlPatternProcessInit),
     getMethod(js, LegacyUrlPatternCompile),
     getMethod(js, LegacyUrlPatternProcessInit),
-    getMethod(js, MimeTypeEssence),
+    getMethod(js, MimeTypeParse),
+    getMethod(js, MimeTypeSerialize),
     getMethod(js, ReadableStreamState),
-    v8::Local<v8::Value>(jsg::getBootstrapDomExceptionBase(js)),
     getMethod(js, StructuredClone),
+    getMethod(js, GetCompatFlags),
+    performanceNow,
+    requirePerformance,
+    getPerformancePrototype,
+    getMethod(js, Base64),
   };
 
   static_assert(kj::arrayPtr(names).size() == kj::arrayPtr(values).size());
@@ -724,10 +873,10 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
   return jsg::JsObject(tmpl->NewInstance(js.v8Context(), values)).addRef(js);
 }
 
-// The pseudo-global variables that scripts access directly (e.g. `require`, `compatFlags`,
-// `primordials`). Each script is compiled as a function taking them as parameters, in this
-// order. gen-compile-cache (src/rust/gen-compile-cache/cxx-bridge.c++) compiles the scripts
-// with the same parameter list, which must match for V8 to accept the cache.
+// The pseudo-global variables that scripts access directly (e.g. `require`, `primordials`).
+// Each script is compiled as a function taking them as parameters, in this order.
+// gen-compile-cache (src/rust/gen-compile-cache/cxx-bridge.c++) compiles the scripts with the
+// same parameter list, which must match for V8 to accept the cache.
 //
 // They are parameters rather than the properties of a context extension object because an
 // extension object makes V8 resolve every free variable in the script (`undefined` included)
@@ -735,7 +884,6 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
 // even in optimized code.
 constexpr kj::StringPtr PSEUDO_GLOBAL_NAMES[] = {
   "require"_kj,
-  "compatFlags"_kj,
   "autogates"_kj,
   "module"_kj,
   "exports"_kj,
@@ -753,7 +901,6 @@ v8::LocalVector<v8::Value> pseudoGlobalValues(jsg::Lock& js,
   v8::LocalVector<v8::Value> values(js.v8Isolate,
       {
         js.v8Undefined(),  // require
-        v8::Local<v8::Value>(state.compatFlagsObj.getHandle(js)),
         v8::Local<v8::Value>(state.autogatesObj.getHandle(js)),
         v8::Local<v8::Value>(moduleObj),
         v8::Local<v8::Value>(exportsObj),
@@ -766,28 +913,9 @@ v8::LocalVector<v8::Value> pseudoGlobalValues(jsg::Lock& js,
     values[0] = v8::Local<v8::Value>(fn);
   }
   KJ_IF_SOME(primordials, state.primordials) {
-    values[5] = v8::Local<v8::Value>(primordials.getHandle(js));
+    values[4] = v8::Local<v8::Value>(primordials.getHandle(js));
   }
   return values;
-}
-
-// Retrieve the BootstrapState from the given context's embedder data, if it has one. Only
-// runPerIsolateBootstrap() stores a jsg::BootstrapModules in the slot of a context it runs in,
-// since this downcasts what the slot holds; a test supplies modules of its own with
-// setBootstrapExportForTest().
-kj::Maybe<BootstrapState&> tryGetBootstrapState(v8::Local<v8::Context> context) {
-  KJ_IF_SOME(modules,
-      jsg::getAlignedPointerFromEmbedderData<jsg::BootstrapModules>(
-          context, jsg::ContextPointerSlot::BOOTSTRAP_STATE)) {
-    return kj::downcast<BootstrapState>(modules);
-  }
-  return kj::none;
-}
-
-// Retrieve the BootstrapState from the current context's embedder data.
-BootstrapState& getBootstrapState(jsg::Lock& js) {
-  return KJ_REQUIRE_NONNULL(
-      tryGetBootstrapState(js.v8Context()), "per-isolate bootstrap state not initialized");
 }
 
 // Which scripts a require() function resolves: workerd's only, or the embedder's as well.
@@ -954,11 +1082,12 @@ jsg::JsRef<jsg::JsFunction> newRequireFunction(jsg::Lock& js, v8::FunctionCallba
   return jsg::JsFunction(jsg::check(v8::Function::New(js.v8Context(), callback))).addRef(js);
 }
 
-// Build a JS object with { flagName: true } entries for enabled compat flags.
-// Disabled flags are omitted — scripts check with `if ('flag_name' in compatFlags)`
-// which yields false for unset flags.
+// Build a JS object with { flagName: true } entries for enabled compat flags, which
+// utils.getCompatFlags() returns. Disabled flags are omitted. The object has no prototype, so a
+// disabled flag reads as undefined whatever user code has added to Object.prototype: a script
+// that loads on first use, or a function called later, reads its flags after user code has run.
 jsg::JsRef<jsg::JsObject> buildCompatFlagsObject(jsg::Lock& js, CompatibilityFlags::Reader flags) {
-  auto obj = js.obj();
+  auto obj = js.objNoProto();
   auto dynamicFlags = capnp::toDynamic(flags);
 
   for (auto& entry: getCompatFlagFields()) {
@@ -971,9 +1100,9 @@ jsg::JsRef<jsg::JsObject> buildCompatFlagsObject(jsg::Lock& js, CompatibilityFla
 }
 
 // Build a JS object with { gateName: true } entries for enabled autogates.
-// Disabled autogates are omitted.
+// Disabled autogates are omitted. As for the compat flags, the object has no prototype.
 jsg::JsRef<jsg::JsObject> buildAutogatesObject(jsg::Lock& js) {
-  auto obj = js.obj();
+  auto obj = js.objNoProto();
 
   for (util::AutogateKey key: util::getAutogateKeys()) {
     if (util::Autogate::isEnabled(key)) {
@@ -1013,7 +1142,6 @@ BootstrapState* allocateBootstrapState(jsg::Lock& js,
 constexpr kj::StringPtr STASH_REQUIRE = "require"_kj;
 // Present only when the zygote ran with an embedder bootstrap.
 constexpr kj::StringPtr STASH_EMBEDDER_REQUIRE = "embedderRequire"_kj;
-constexpr kj::StringPtr STASH_COMPAT_FLAGS = "compatFlags"_kj;
 constexpr kj::StringPtr STASH_AUTOGATES = "autogates"_kj;
 constexpr kj::StringPtr STASH_UTILS = "utils"_kj;
 constexpr kj::StringPtr STASH_PRIMORDIALS = "primordials"_kj;
@@ -1043,7 +1171,6 @@ void restoreBootstrapState(jsg::Lock& js, BootstrapState* state, jsg::JsObject b
     auto& obj = KJ_REQUIRE_NONNULL(maybeObj, "snapshot bootstrap state is missing an object", name);
     return obj.addRef(js);
   };
-  state->compatFlagsObj = takeObject(STASH_COMPAT_FLAGS);
   state->autogatesObj = takeObject(STASH_AUTOGATES);
   state->utilsObj = takeObject(STASH_UTILS);
   {
@@ -1070,9 +1197,8 @@ void restoreBootstrapState(jsg::Lock& js, BootstrapState* state, jsg::JsObject b
 }
 
 // Bootstraps a context built from scratch: creates require(), loads primordials and runs main.
-void bootstrapFromScripts(jsg::Lock& js, BootstrapState* state, CompatibilityFlags::Reader flags) {
-  // Build the compat flags and autogates objects.
-  state->compatFlagsObj = buildCompatFlagsObject(js, flags);
+// runPostSnapshotBootstrap() runs the rest.
+void bootstrapFromScripts(jsg::Lock& js, BootstrapState* state) {
   state->autogatesObj = buildAutogatesObject(js);
   state->utilsObj = createUtilsObject(js);
 
@@ -1097,15 +1223,6 @@ void bootstrapFromScripts(jsg::Lock& js, BootstrapState* state, CompatibilityFla
     // Run the entry point. This synchronously executes main.js, which may
     // require() other scripts. All execution is synchronous.
     state->requireFn.getHandle(js).call(js, js.undefined(), js.strIntern("main"_kj));
-  }
-
-  KJ_IF_SOME(e, state->embedder) {
-    TRACE_EVENT("workerd", "PerIsolateBootstrap::embedderMain");
-    // The embedder's entry point runs once workerd's globals are installed, and before the
-    // WeakRef globals are removed, so that its scripts see the same environment as workerd's.
-    KJ_ASSERT_NONNULL(state->embedderRequireFn)
-        .getHandle(js)
-        .call(js, js.undefined(), js.strIntern(e.getEntryPoint()));
   }
 }
 
@@ -1138,7 +1255,6 @@ kj::Maybe<jsg::Module::Reader> EmbedderBootstrap::tryGetScript(kj::StringPtr spe
 }
 
 void runPerIsolateBootstrap(jsg::Lock& js,
-    CompatibilityFlags::Reader flags,
     kj::Maybe<const EmbedderBootstrap&> embedder,
     const jsg::ModuleSource* moduleSource) {
   auto context = js.v8Context();
@@ -1164,7 +1280,35 @@ void runPerIsolateBootstrap(jsg::Lock& js,
       TRACE_EVENT("workerd", "PerIsolateBootstrap::restore");
       restoreBootstrapState(js, allocateBootstrapState(js, scripts, embedder, moduleSource), bag);
     } else {
-      bootstrapFromScripts(js, allocateBootstrapState(js, scripts, embedder, moduleSource), flags);
+      bootstrapFromScripts(js, allocateBootstrapState(js, scripts, embedder, moduleSource));
+    }
+  }
+  JSG_CATCH(exception) {
+    kj::throwException(js.exceptionToKj(kj::mv(exception)));
+  }
+}
+
+void runPostSnapshotBootstrap(jsg::Lock& js, CompatibilityFlags::Reader flags) {
+  auto context = js.v8Context();
+  auto& state =
+      KJ_ASSERT_NONNULL(tryGetBootstrapState(context), "Per-isolate bootstrap is not instantiated");
+
+  JSG_TRY(js) {
+    // From here on utils.getCompatFlags() returns the flags.
+    state.compatFlagsObj = buildCompatFlagsObject(js, flags);
+    {
+      TRACE_EVENT("workerd", "PerIsolateBootstrap::postSnapshot");
+      state.requireFn.getHandle(js).call(js, js.undefined(), js.strIntern("main-post"_kj));
+    }
+
+    KJ_IF_SOME(e, state.embedder) {
+      TRACE_EVENT("workerd", "PerIsolateBootstrap::embedderMain");
+      // The embedder's entry point runs once all of workerd's globals are installed, and before
+      // the WeakRef globals are removed, so that its scripts see the same environment as
+      // workerd's.
+      KJ_ASSERT_NONNULL(state.embedderRequireFn)
+          .getHandle(js)
+          .call(js, js.undefined(), js.strIntern(e.getEntryPoint()));
     }
 
     if (!flags.getJsWeakRef()) {
@@ -1203,7 +1347,6 @@ void stashPerIsolateBootstrapForSnapshot(jsg::Lock& js, v8::Local<v8::Context> c
         bag.set(
             js, STASH_EMBEDDER_REQUIRE, KJ_ASSERT_NONNULL(state.embedderRequireFn).getHandle(js));
       }
-      bag.set(js, STASH_COMPAT_FLAGS, state.compatFlagsObj.getHandle(js));
       bag.set(js, STASH_AUTOGATES, state.autogatesObj.getHandle(js));
       bag.set(js, STASH_UTILS, state.utilsObj.getHandle(js));
       bag.set(js, STASH_PRIMORDIALS,

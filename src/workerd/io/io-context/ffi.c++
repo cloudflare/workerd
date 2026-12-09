@@ -6,8 +6,11 @@
 
 #include <workerd/io/io-context/current-with-id.h>
 #include <workerd/io/io-context/ffi.rs.h>
+#include <workerd/io/tracer.h>
 #include <workerd/jsg/inspector.h>
 #include <workerd/rust/jsg/ffi-inl.h>
+#include <workerd/rust/worker/bridge.h>
+#include <workerd/util/use-perfetto-categories.h>
 
 #include <v8-inspector.h>
 
@@ -17,7 +20,70 @@
 #include <bit>
 #include <type_traits>
 
+using namespace kj_rs;
+
 namespace workerd::io_context {
+
+void incoming_request_delivered(IncomingRequest& request,
+    ::rust::Slice<const kj::byte> eventType,
+    ::rust::Slice<const kj::byte> file,
+    ::rust::Slice<const kj::byte> function,
+    uint32_t line,
+    uint32_t column) {
+  // kj::SourceLocation can only be constructed for its caller, so this one is the shim's location
+  // with the Rust caller's fields assigned. Rust passes static CStrs, with their NUL.
+  KJ_REQUIRE(file.size() > 0 && file.back() == '\0', "the file name is not NUL-terminated");
+  KJ_REQUIRE(
+      function.size() > 0 && function.back() == '\0', "the function name is not NUL-terminated");
+  kj::SourceLocation location;
+  location.fileName = reinterpret_cast<const char*>(file.data());
+  location.function = reinterpret_cast<const char*>(function.data());
+  location.lineNumber = line;
+  location.columnNumber = column;
+  request.delivered(
+      kj::str(eventType.as<Kj>().asChars()), DropQueuedCrossContextActions::NO, location);
+}
+
+void incoming_request_set_custom_event_info(IncomingRequest& request) {
+  KJ_IF_SOME(tracer, request.getWorkerTracer()) {
+    tracer.setEventInfo(request, tracing::CustomEventInfo());
+  }
+}
+
+void incoming_request_set_scheduled_event_info(
+    IncomingRequest& request, kj::Date scheduledTime, ::rust::Slice<const kj::byte> cron) {
+  KJ_IF_SOME(tracer, request.getWorkerTracer()) {
+    double eventTime = (scheduledTime - kj::UNIX_EPOCH) / kj::MILLISECONDS;
+    tracer.setEventInfo(
+        request, tracing::ScheduledEventInfo(eventTime, kj::str(cron.as<Kj>().asChars())));
+  }
+}
+
+kj::Promise<::workerd::rust::worker::ScheduledResult> incoming_request_finish_scheduled(
+    kj::Own<IncomingRequest> request) {
+  // kj::evalNow() makes an exception that finishScheduled() throws reject the promise: cxx has no
+  // way to carry a synchronous throw from an async function to Rust.
+  return kj::evalNow([&]() {
+    auto& self = *request;
+    return self.finishScheduled(kj::mv(request));
+  }).then([](WorkerInterface::ScheduledResult result) {
+    return ::workerd::rust::worker::ScheduledResult{
+      .retry = result.retry,
+      .outcome = ::workerd::rust::worker::toRustOutcome(result.outcome),
+    };
+  });
+}
+
+const IoContext& incoming_request_get_context(const IncomingRequest& request) {
+  return const_cast<IncomingRequest&>(request).getContext();
+}
+
+kj::Promise<void> io_context_wait_for_output_locks(const IoContext& context) {
+  // waitForOutputLocks() reports a broken output gate by rejecting the promise. kj::evalNow()
+  // guards against a synchronous throw all the same, which cxx couldn't carry from an async
+  // function to Rust.
+  return kj::evalNow([&]() { return const_cast<IoContext&>(context).waitForOutputLocks(); });
+}
 
 namespace {
 
@@ -46,6 +112,47 @@ void setTag(Span& span, Literal key, Value value) {
     span.setTag(wrapLiteral(key), wrapLiteral(value));
   } else {
     span.setTag(wrapLiteral(key), value);
+  }
+}
+
+// Copies `bytes`, which must be exactly one serialized Cap'n Proto message, to words: Rust does
+// not align them.
+kj::Array<capnp::word> copyMessage(kj::ArrayPtr<const kj::byte> bytes) {
+  KJ_REQUIRE(bytes.size() > 0, "the serialized message is empty");
+  KJ_REQUIRE(bytes.size() % sizeof(capnp::word) == 0,
+      "the serialized message is not a whole number of words");
+  auto words = kj::heapArray<capnp::word>(bytes.size() / sizeof(capnp::word));
+  words.asBytes().copyFrom(bytes);
+  capnp::FlatArrayMessageReader reader(words);
+  KJ_REQUIRE(reader.getEnd() == words.end(), "bytes follow the serialized message");
+  return words;
+}
+
+// IoContext::writeLogfwdr() for a message from copyMessage().
+void writeMessage(IoContext& context, uint32_t channel, kj::ArrayPtr<const capnp::word> words) {
+  capnp::FlatArrayMessageReader reader(words);
+  context.writeLogfwdr(channel, [&](capnp::AnyPointer::Builder builder) {
+    builder.set(reader.getRoot<capnp::AnyPointer>());
+  });
+}
+
+// Calls `write(context)` now or, in a Durable Object, once the output gate opens, so that the
+// message does not leave before the storage writes that precede it are confirmed, as in
+// AnalyticsEngine::writeDataPoint(). A later write runs in a waitUntil task, which fails if it
+// throws.
+template <typename Write>
+void afterOutputLocks(IoContext& context, Write write) {
+  KJ_IF_SOME(outputLocks, context.waitForOutputLocksIfNecessary()) {
+    context.addWaitUntil(
+        outputLocks.then([weakRef = context.getWeakRef(), write = kj::mv(write)]() mutable {
+      // The IoContext owns its waitUntil tasks, so it is alive while one runs.
+      auto& context = KJ_ASSERT_NONNULL(weakRef->tryGet());
+      // IoChannelFactory::writeLogfwdr() needs the current IoContext, so the write runs in it.
+      return context.run(
+          [write = kj::mv(write)](Worker::Lock&, IoContext& context) mutable { write(context); });
+    }));
+  } else {
+    write(context);
   }
 }
 
@@ -131,39 +238,30 @@ int64_t io_context_now(uint64_t id) {
 
 void io_context_write_logfwdr(uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message) {
   auto& context = currentWithId(id);
+  // The message is checked now, so that an invalid one fails this call rather than the write.
+  auto words = copyMessage(kj::arrayPtr(message.data(), message.size()));
+  afterOutputLocks(context, [channel, words = kj::mv(words)](IoContext& context) {
+    writeMessage(context, channel, words);
+  });
+}
 
-  // Rust does not align the bytes to words, so they are copied.
-  auto bytes = kj::arrayPtr(message.data(), message.size());
-  KJ_REQUIRE(bytes.size() > 0, "the serialized message is empty");
-  KJ_REQUIRE(bytes.size() % sizeof(capnp::word) == 0,
-      "the serialized message is not a whole number of words");
-  auto words = kj::heapArray<capnp::word>(bytes.size() / sizeof(capnp::word));
-  words.asBytes().copyFrom(bytes);
-  capnp::FlatArrayMessageReader reader(words);
-  KJ_REQUIRE(reader.getEnd() == words.end(), "bytes follow the serialized message");
+void io_context_write_logfwdr_without_output_gate(
+    uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message) {
+  auto& context = currentWithId(id);
+  writeMessage(context, channel, copyMessage(kj::arrayPtr(message.data(), message.size())));
+}
 
-  KJ_IF_SOME(outputLocks, context.waitForOutputLocksIfNecessary()) {
-    // In a Durable Object, the message must not leave before the storage writes that precede it
-    // are confirmed, as in AnalyticsEngine::writeDataPoint(). The message is copied now, so that
-    // an invalid one fails this call rather than the write.
-    auto copy = kj::heap<capnp::MallocMessageBuilder>();
-    copy->getRoot<capnp::AnyPointer>().set(reader.getRoot<capnp::AnyPointer>());
-    context.addWaitUntil(
-        outputLocks.then([weakRef = context.getWeakRef(), channel, copy = kj::mv(copy)]() mutable {
-      // The IoContext owns its waitUntil tasks, so it is alive while one runs.
-      auto& context = KJ_ASSERT_NONNULL(weakRef->tryGet());
-      // IoChannelFactory::writeLogfwdr() needs the current IoContext, so the write runs in it.
-      return context.run([channel, copy = kj::mv(copy)](Worker::Lock&, IoContext& context) mutable {
-        context.writeLogfwdr(channel, [&](capnp::AnyPointer::Builder builder) {
-          builder.set(copy->getRoot<capnp::AnyPointer>().asReader());
-        });
-      });
-    }));
-  } else {
-    context.writeLogfwdr(channel, [&](capnp::AnyPointer::Builder builder) {
-      builder.set(reader.getRoot<capnp::AnyPointer>());
-    });
-  }
+void io_context_write_logfwdr_with(
+    uint64_t id, uint32_t channel, ::rust::Box<LogfwdrMessage> message) {
+  afterOutputLocks(
+      currentWithId(id), [channel, message = kj::mv(message)](IoContext& context) mutable {
+    auto bytes = logfwdr_message_build(kj::mv(message));
+    writeMessage(context, channel, copyMessage(kj::arrayPtr(bytes.data(), bytes.size())));
+  });
+}
+
+void io_context_new_analytics_engine_request(uint64_t id) {
+  currentWithId(id).getLimitEnforcer().newAnalyticsEngineRequest();
 }
 
 void io_context_add_wait_until(uint64_t id, ::rust::Box<WaitUntilFuture> future) {
@@ -204,6 +302,66 @@ void io_context_await_io_and_run(
     }
     KJ_UNREACHABLE;
   });
+}
+
+namespace {
+
+// The body of the IoContext::run() lambda of incoming_request_run_in_wait_until() and
+// incoming_request_run(), which `binding` names in the failure of a function that panics.
+kj::Promise<void> runInContext(Worker::Lock& lock,
+    IoContext& context,
+    RunPrelude& prelude,
+    ::rust::Box<RunInContext> run,
+    kj::StringPtr binding) {
+  TRACE_EVENT("workerd", perfetto::StaticString(prelude.spanName().cStr()));
+  auto traceScope = context.makeRequestTraceScope(lock);
+  auto handles = prelude.run(lock, context);
+  auto ffiHandles =
+      KJ_MAP(handle, handles) { return ::workerd::rust::jsg::to_ffi(kj::mv(handle)); };
+  switch (run_in_context_start(reinterpret_cast<uintptr_t>(lock.getIsolate()), *run,
+      ::rust::Slice<const ::workerd::rust::jsg::Local>(ffiHandles.begin(), ffiHandles.size()))) {
+    case IoCallbackOutcome::Succeeded:
+      return run_in_context_wait(kj::mv(run));
+    case IoCallbackOutcome::Failed:
+      // As in io_context_await_io_and_run(): run() logs the exception as uncaught and fails with
+      // it.
+      throwPendingToRun();
+    case IoCallbackOutcome::Panicked:
+      // As in io_context_await_io_and_run().
+      KJ_FAIL_ASSERT(kj::str("the function of IoContext::IncomingRequest::", binding, " panicked"));
+  }
+  KJ_UNREACHABLE;
+}
+
+}  // namespace
+
+void incoming_request_run_in_wait_until(
+    IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run) {
+  auto& context = request.getContext();
+  context.addWaitUntil(
+      context.run([prelude = kj::mv(prelude), run = kj::mv(run)](
+                      Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
+    return runInContext(lock, context, *prelude, kj::mv(run), "run_in_wait_until()"_kj);
+  }));
+}
+
+kj::Own<RunPromise> incoming_request_run(
+    IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run) {
+  auto& context = request.getContext();
+  return kj::heap<RunPromise>(
+      context.run([prelude = kj::mv(prelude), run = kj::mv(run)](
+                      Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
+    return runInContext(lock, context, *prelude, kj::mv(run), "run()"_kj);
+  }));
+}
+
+kj::Promise<void> run_promise_wait(kj::Own<RunPromise> promise) {
+  return kj::mv(promise->promise);
+}
+
+void incoming_request_drain(kj::Own<IncomingRequest> request, kj::TaskSet& waitUntilTasks) {
+  auto& self = *request;
+  self.drain(waitUntilTasks, kj::mv(request));
 }
 
 ReentryCallback::ReentryCallback(IoContext& context, ::rust::Box<ReentryFn> function)

@@ -41,6 +41,9 @@
 // src/tests/events/messagechannel/ specifies the behavior, and its AGENTS.md
 // indexes which test pins what.
 //
+// The Workers types declare both classes with messagechannel.public.d.ts,
+// which the classes below are checked against.
+//
 // HOW IT FITS TOGETHER
 //
 // A port is a real EventTarget, extending the C++ one through
@@ -55,14 +58,19 @@
 // The peer is held weakly, so dropping one port of a pair lets it be
 // collected; the MessageChannel holds both strongly.
 //
-// main.ts loads this module on first use, so its top level runs after user
-// code and reads nothing that code can change (see EventTargetHeritage).
+// main-post.ts loads this module on first use, so its top level runs after
+// user code and reads nothing that code can change (see
+// EventTargetHeritage).
 
 import type {
   EventTargetInternals,
   ExceptionPolicy,
 } from '../events/event-target-internals';
 import type { RuntimeClassHelpers } from '../runtime-class';
+import type {
+  MessageChannel as PublishedMessageChannel,
+  MessagePort as PublishedMessagePort,
+} from './messagechannel.public';
 
 const {
   ArrayIsArray,
@@ -90,15 +98,15 @@ const {
   setEventHandlerAttribute,
   setListenerCountHook,
 } = require('events/event-target-internals') as EventTargetInternals;
-const { markAsRuntimeClass, setNameAndLength } =
-  require('runtime-class') as RuntimeClassHelpers;
+const {
+  kIllegalInvocation,
+  markAsRuntimeClass,
+  removeToStringTagUnlessFlagged,
+  setNameAndLength,
+} = require('runtime-class') as RuntimeClassHelpers;
 
 // JSG's messages, so that misuse reads as it does with the runtime's C++
 // classes.
-const kIllegalInvocation =
-  'Illegal invocation: function called with incorrect `this` reference. ' +
-  'See https://developers.cloudflare.com/workers/observability/errors/' +
-  '#illegal-invocation-errors for details.';
 const kBadOptions =
   "Failed to execute 'postMessage' on 'MessagePort': parameter 2 is not " +
   "of type 'Array or PostMessageOptions'.";
@@ -328,6 +336,10 @@ class MessagePort extends (EventTargetHeritage as unknown as typeof EventTarget)
 ObjectSetPrototypeOf(MessagePort, EventTarget);
 
 class MessageChannel {
+  // Installed by the constructor.
+  declare readonly port1: MessagePort;
+  declare readonly port2: MessagePort;
+
   constructor() {
     const port1 = new MessagePort(kConstructPort);
     const port2 = new MessagePort(kConstructPort);
@@ -357,7 +369,7 @@ class MessageChannel {
 // The rest makes the classes look as JSG's do.
 
 const kSpecCompliantPropertyAttributes =
-  compatFlags['spec_compliant_property_attributes'] === true;
+  utils.getCompatFlags()['spec_compliant_property_attributes'] === true;
 
 // JSG methods are enumerable, and their length counts no optional
 // parameters.
@@ -392,8 +404,21 @@ ObjectDefineProperties(MessagePort.prototype, {
 });
 
 setNameAndLength(MessagePort, 'MessagePort', 0);
-markAsRuntimeClass(MessagePort.prototype, 'MessagePort');
-markAsRuntimeClass(MessageChannel.prototype, 'MessageChannel');
+// The classes agree with their published declarations: a port with
+// MessagePort's members, and a MessageChannel constructed with no arguments
+// and holding two ports.
+markAsRuntimeClass(
+  MessagePort.prototype satisfies PublishedMessagePort,
+  'MessagePort'
+);
+markAsRuntimeClass(
+  (MessageChannel satisfies new () => PublishedMessageChannel).prototype,
+  'MessageChannel'
+);
+// The classes load on first use, after the post-snapshot phase, so the tags
+// come off here rather than in main-post.ts.
+removeToStringTagUnlessFlagged(MessagePort.prototype);
+removeToStringTagUnlessFlagged(MessageChannel.prototype);
 
 export type MessageChannelExports = {
   MessageChannel: typeof MessageChannel;

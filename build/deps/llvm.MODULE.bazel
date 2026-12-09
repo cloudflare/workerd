@@ -1,7 +1,7 @@
 # The Linux C/C++ toolchain: LLVM's release build of clang, lld and libc++, over Chromium's Debian
 # bullseye sysroot (glibc 2.31), so Linux builds take no compiler, linker, headers or libraries from
 # the host. macOS builds keep Xcode's toolchain (apple_support).
-bazel_dep(name = "toolchains_llvm", version = "1.12.0")
+bazel_dep(name = "toolchains_llvm", version = "1.13.0")
 single_version_override(
     module_name = "toolchains_llvm",
     patch_strip = 1,
@@ -70,7 +70,7 @@ llvm.toolchain(
     name = "llvm_linux_x86_64",
     exec_arch = "x86_64",
     exec_os = "linux",
-    llvm_version = "22.1.8",
+    llvm_version = "23.1.5",
 )
 llvm.sysroot(
     name = "llvm_linux_x86_64",
@@ -81,14 +81,21 @@ llvm.toolchain(
     name = "llvm_linux_aarch64",
     exec_arch = "aarch64",
     exec_os = "linux",
-    llvm_version = "22.1.8",
+    llvm_version = "23.1.5",
 )
 llvm.sysroot(
     name = "llvm_linux_aarch64",
     label = "@sysroot_linux_aarch64//sysroot",
     targets = ["linux-aarch64"],
 )
-use_repo(llvm, "llvm_linux_aarch64", "llvm_linux_x86_64")
+
+# llvm_linux_x86_64_llvm is the x64 distribution itself, whose llvm-profdata merges PGO training
+# profiles (build/pgo).
+use_repo(llvm, "llvm_linux_aarch64", "llvm_linux_x86_64", "llvm_linux_x86_64_llvm")
+
+# The PGO profile that the Linux release builds are optimized with (build/pgo/README.md).
+pgo_profile = use_extension("//build/pgo:profile.bzl", "pgo_profile")
+use_repo(pgo_profile, "workerd_pgo_profile")
 
 register_toolchains(
     "@llvm_linux_x86_64//:all",

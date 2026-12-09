@@ -306,8 +306,8 @@ inline server::config::Worker::Reader buildConfig(
   for (auto key: params.autogateKeys) {
     gates.add(kj::toCharSequence(key));
   }
-  util::Autogate::initAutogateNamesForTest(
-      gates.asPtr(), util::IgnoreAllAutogatesEnv(params.ignoreAllAutogatesEnv));
+  util::Autogate::initAutogateNamesForTest(gates.asPtr(),
+      util::IgnoreAllAutogatesEnv(params.ignoreAllAutogatesEnv), params.excludedFromAllAutogates);
 
   return config;
 }
@@ -453,6 +453,7 @@ TestFixture::TestFixture(SetupParams&& params)
     }
     savedHibernationManager = kj::mv(params.hibernationManager);
     savedHolderToken = params.holderToken;
+    blockActorStoragePuts = params.blockActorStoragePuts;
     savedActorClassName =
         params.actorClassName.map([](kj::StringPtr name) { return kj::str(name); });
     actor = makeActor(kj::mv(id));
@@ -461,15 +462,23 @@ TestFixture::TestFixture(SetupParams&& params)
 
 namespace {
 
-// Factory functions used by TestFixture's actor construction; passed by name (decay to
-// function pointers) into kj::Function-typed parameters.
-kj::Maybe<kj::Own<ActorCacheInterface>> actorCacheFactory(const ActorCache::SharedLru& sharedLru,
-    OutputGate& outputGate,
-    ActorCache::Hooks& hooks,
-    SqliteObserver& sqliteObserver) {
-  return kj::heap<ActorCache>(server::newEmptyReadOnlyActorStorage(), sharedLru, outputGate, hooks);
+class BlockedPutActorStorage final: public rpc::ActorStorage::Stage::Server {
+ public:
+  kj::Promise<void> put(PutContext context) override {
+    return kj::NEVER_DONE;
+  }
+};
+
+Worker::Actor::MakeActorCacheFunc actorCacheFactory(bool blockPuts) {
+  return [blockPuts](const ActorCache::SharedLru& sharedLru, OutputGate& outputGate,
+             ActorCache::Hooks& hooks, SqliteObserver&) -> kj::Maybe<kj::Own<ActorCacheInterface>> {
+    kj::Own<rpc::ActorStorage::Stage::Server> storage =
+        blockPuts ? kj::heap<BlockedPutActorStorage>() : server::newEmptyReadOnlyActorStorage();
+    return kj::heap<ActorCache>(kj::mv(storage), sharedLru, outputGate, hooks);
+  };
 }
 
+// Passed by name (decays to a function pointer) into a kj::Function-typed parameter.
 jsg::Ref<api::DurableObjectStorage> storageFactory(
     jsg::Lock& js, const Worker::Api& api, ActorCacheInterface& actorCache) {
   return js.alloc<api::DurableObjectStorage>(
@@ -481,8 +490,7 @@ jsg::Ref<api::DurableObjectStorage> storageFactory(
 kj::Own<Worker::Actor> TestFixture::makeActor(Worker::Actor::Id id) {
   auto& loopback = KJ_ASSERT_NONNULL(savedActorLoopback);
   return kj::refcounted<Worker::Actor>(*worker, /*tracker=*/kj::none, kj::mv(id),
-      /*hasTransient=*/false, actorCacheFactory,
-      savedActorClassName.map([](kj::String& name) { return name.asPtr(); }),
+      /*hasTransient=*/false, actorCacheFactory(blockActorStoragePuts), savedActorClassName,
       /*props=*/Frankenvalue(), storageFactory, loopback->addRef(), *timerChannel,
       kj::refcounted<ActorObserver>(),
       savedHibernationManager.map(
@@ -585,14 +593,15 @@ TestFixture::Response TestFixture::runRequest(
     kj::HttpMethod method, kj::StringPtr url, kj::StringPtr body) {
   kj::HttpHeaders requestHeaders(*headerTable);
   MockResponse response;
-  auto requestBody = newMemoryInputStream(body);
+  auto requestBody = newMemoryInputStream(
+      kj::rc<kj::String>(kj::str(body)).project([](auto& str) { return str.asBytes(); }));
 
   runInIoContext([&](const TestFixture::Environment& env) {
     auto& globalScope = env.lock.getGlobalScope();
     return globalScope.request(method, url, requestHeaders, *requestBody, response, "{}"_kj,
         env.lock,
         env.lock.getExportedHandler(/*entryPointName=*/kj::none, /*versionInfo=*/kj::none,
-            /*props=*/{}, /*actor=*/kj::none),
+            /*props=*/{}, /*actor=*/kj::none, /*access=*/kj::none),
         /*abortSignal=*/kj::none);
   });
 
@@ -648,6 +657,15 @@ class SpanRecorder final: public SpanObserver {
     records->spans[index].name = kj::str(operationName);
   }
   void onClose(kj::Date, Span::TagMap&& tags, kj::Vector<Span::Log>&&) override {
+    auto arrayToText = [](const auto& array) {
+      auto elements = KJ_MAP(element, array) -> kj::String {
+        KJ_IF_SOME(value, element) {
+          return kj::str(value);
+        }
+        return kj::str("null");
+      };
+      return kj::str("[", kj::strArray(elements, ", "), "]");
+    };
     auto entries = KJ_MAP(entry, tags) {
       KJ_SWITCH_ONEOF(entry.value) {
         KJ_CASE_ONEOF(str, kj::ConstString) {
@@ -661,6 +679,15 @@ class SpanRecorder final: public SpanObserver {
         }
         KJ_CASE_ONEOF(i, int64_t) {
           return kj::str(entry.key, "=int:", i);
+        }
+        KJ_CASE_ONEOF(array, tracing::AttributeStringArray) {
+          return kj::str(entry.key, "=str[]:", arrayToText(array));
+        }
+        KJ_CASE_ONEOF(array, tracing::AttributeBoolArray) {
+          return kj::str(entry.key, "=bool[]:", arrayToText(array));
+        }
+        KJ_CASE_ONEOF(array, tracing::AttributeDoubleArray) {
+          return kj::str(entry.key, "=float[]:", arrayToText(array));
         }
       }
       KJ_UNREACHABLE;

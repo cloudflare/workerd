@@ -52,8 +52,15 @@ Generated bridges use KJ's exception model:
 - A Rust function or future whose error is a `cxx::KjException` (`Result<T, cxx::KjException>`
   in its Rust signature) fails in C++ with that exception as it is, stack trace included, rather
   than with a new `FAILED` exception holding only its description.
-- `kj::CanceledException` is preserved in both directions.
-- Rust panics cross into C++ as `kj::Exception` rather than aborting the process.
+- `kj::CanceledException` is preserved in both directions, except out of a Rust future: a
+  promise rejects only with a `kj::Exception`, so a future that panics with a
+  `CanceledException` payload while C++ polls it fails with a `FAILED` exception.
+- Rust panics cross into C++ as `kj::Exception` rather than aborting the process. A panic while
+  C++ polls a Rust future, whatever its output type, rejects the future's promise with a `FAILED`
+  exception that holds the panic's message; a panic while C++ drops one, when it cancels the
+  promise, is logged with `KJ_LOG(ERROR)`.
+- `cxx::panic_message()` reads the message of a caught panic from its payload, for code that
+  catches panics of its own.
 
 ### `#[nothrow]` C++ functions
 
@@ -83,6 +90,9 @@ The `kj-rs` bridge supports:
 - `kj::Maybe<T>` and `kj::Date`.
 - Conversions provided by [`kj-rs/convert.h`](kj-rs/convert.h).
 
+`kj_rs::KjWeakRc<T>` mirrors `kj::WeakRc<T>` for Rust code, which makes one with
+`KjRc::downgrade()`; a bridge signature can't use it.
+
 ### Async functions
 
 Bridge declarations support async calls in both directions:
@@ -92,6 +102,13 @@ Bridge declarations support async calls in both directions:
 
 These bridge futures and promises are driven by the KJ event loop. Rust-native futures that do not
 cross the bridge can still use executors such as Tokio.
+
+Calling a C++ `async` function needs an event loop on the thread. The future it returns, a
+`kj_rs::KjFuture`, belongs to that loop, so it is not `Send`. Its `into_send()` makes it a
+`kj_rs::SendKjFuture`, which is `Send` and may move between OS threads with its loop: polling or
+dropping it off the loop aborts the process. To hold another value of the loop in a `Send` future,
+wrap it in a `kj_rs::LoopChecked`. See
+[`kj-rs/README.md`](kj-rs/README.md#event-loop-bound-values-in-send-futures) for when to use each.
 
 ### Shared Rust type aliases
 

@@ -175,18 +175,27 @@ void V8System::init(kj::Own<v8::Platform> platformParam,
   // Enable the WebAssembly compact import section encoding.
   v8::V8::SetFlagsFromString("--wasm-compact-imports");
 
-#ifndef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
-  // Custom startup snapshots for the shared cage mode:
-  // Keep the read-only heap sealed for serializer-enabled isolates.
-  // Without multiple pointer-compression cages every isolate lives in the default IsolateGroup
-  // and so shares one read-only heap. By default V8 leaves the read-only
-  // space writable for a SnapshotCreator isolate and CreateBlob() promotes its
-  // AccessorInfo/InterceptorInfo objects (JSG getter/setter/interceptor callback addresses) into
-  // that shared space. The next zygote in the same process then has to serialize that same
-  // read-only space and encode those foreign callback addresses against its own
-  // external_references table, which only holds the callbacks it registered itself ->
-  // "Unknown external reference". With multiple cages each zygote owns its group and read-only
-  // heap, and whatever it promotes travels inside its own blob.
+  // Keep Liftoff code when V8 gets a memory pressure signal. By default V8 then drops the Liftoff
+  // code of every Wasm module in the process, so every Worker running Wasm compiles the functions
+  // it calls again, even when the pressure came from another isolate. V8 still frees the code of
+  // modules that are no longer referenced.
+  v8::V8::SetFlagsFromString("--noflush-liftoff-code");
+
+  // Custom startup snapshots:
+  // Keep the read-only heap sealed for serializer-enabled isolates. By default V8 leaves the
+  // read-only space writable for a SnapshotCreator isolate, allocates its new internalized
+  // strings there, and has CreateBlob() promote its AccessorInfo/InterceptorInfo objects (JSG
+  // getter/setter/interceptor callback addresses) into it.
+  //
+  // Sealed, the read-only space is exactly the default snapshot's, so its pages stay shared with
+  // the snapshot file and a custom blob need not hold a copy of them: a V8 with
+  // Snapshot::kOmitReadOnlySnapshot leaves them out of the blob and takes them from the default
+  // snapshot when it creates an isolate from it.
+  //
+  // Without multiple pointer-compression cages it also has to be sealed: every isolate lives in
+  // the default IsolateGroup and shares one read-only heap, so the next SnapshotCreator isolate
+  // would serialize the promoted callback addresses against its own external_references table,
+  // which only holds the callbacks it registered itself -> "Unknown external reference".
   //
   // The flag is set unconditionally rather than only when the STARTUP_SNAPSHOT autogate is on:
   // V8 folds every non-default flag into the hash it stamps on code caches, and the embedded
@@ -195,7 +204,6 @@ void V8System::init(kj::Own<v8::Platform> platformParam,
   // runtime configurations and be rejected (kFlagsMismatch) in the other. V8 only consults the
   // flag for serializer-enabled isolates, so ordinary isolates are unaffected.
   v8::V8::SetFlagsFromString("--no-extensible-ro-snapshot");
-#endif
 
 #ifdef __APPLE__
   // On macOS arm64, we find that V8 can be collecting pages that contain compiled code when
@@ -260,8 +268,7 @@ void IsolateBase::registerTypeHandler(const std::type_info& type, const void* ha
 }
 
 kj::Maybe<const void*> IsolateBase::tryGetTypeHandlerErased(const std::type_info& type) const {
-  return typeHandlerRegistry.find(TypeHandlerKey{.type = &type})
-      .map([](const void* const& handler) { return handler; });
+  return typeHandlerRegistry.find(TypeHandlerKey{.type = &type});
 }
 
 kj::Maybe<const void*> tryGetTypeHandlerErased(v8::Isolate* isolate, const std::type_info& type) {
@@ -483,9 +490,6 @@ IsolateWithSnapshotCreator newIsolateWithSnapshotCreator(v8::Isolate::CreatePara
     return IsolateWithSnapshotCreator{v8::Isolate::New(group, params), kj::none};
   });
 }
-
-// The one property of IsolateBase::errorPrototypeTemplate's instances.
-constexpr kj::StringPtr ERROR_PROTOTYPE_KEY = "errorPrototype"_kj;
 }  // namespace
 
 v8::IsolateGroup newIsolateGroup() {
@@ -529,7 +533,6 @@ IsolateBase::IsolateBase(V8System& system,
 
     ptr->SetModifyCodeGenerationFromStringsCallback(&modifyCodeGenCallback);
     ptr->SetAllowWasmCodeGenerationCallback(&allowWasmCallback);
-    ptr->SetIsJSApiWrapperNativeErrorCallback(&isJsApiWrapperNativeErrorCallback);
 
     // We don't support SharedArrayBuffer so Atomics.wait() doesn't make sense, and might allow DoS
     // attacks.
@@ -582,18 +585,6 @@ IsolateBase::IsolateBase(V8System& system,
 
       jsSerializeModeKey.Reset(
           ptr, v8::Private::ForApi(ptr, v8StrIntern(ptr, JS_SERIALIZE_MODE_KEY)));
-
-      domExceptionBrandKey.Reset(
-          ptr, v8::Private::ForApi(ptr, v8StrIntern(ptr, DOM_EXCEPTION_BRAND_KEY)));
-
-      auto errorPrototypeTemplate = v8::ObjectTemplate::New(ptr);
-      errorPrototypeTemplate->SetIntrinsicDataProperty(
-          v8StrIntern(ptr, ERROR_PROTOTYPE_KEY), v8::kErrorPrototype);
-      this->errorPrototypeTemplate.Reset(ptr, errorPrototypeTemplate);
-
-      auto domExceptionTemplate = v8::FunctionTemplate::New(ptr, &constructDomException);
-      registerExternalReference(reinterpret_cast<intptr_t>(&constructDomException));
-      this->domExceptionTemplate.Reset(ptr, domExceptionTemplate);
     }
   });
 }
@@ -767,10 +758,7 @@ void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandl
 
   // 4. Reset isolate level handles.
   opaqueTemplate.Reset();
-  domExceptionTemplate.Reset();
   jsSerializeModeKey.Reset();
-  errorPrototypeTemplate.Reset();
-  domExceptionBrandKey.Reset();
   workerEnvObj.Reset();
   workerExportsObj.Reset();
 
@@ -794,13 +782,18 @@ void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandl
   defaultContextHandle.Reset();
 
   // 8. Reject a heap holding a suspended generator, such as an async function the top level left
-  // awaiting a promise: CreateBlob(kClear) discards the bytecode it would resume in. Checked last,
-  // when only what CreateBlob() serializes is left to reach it.
+  // awaiting a promise. The snapshot keeps the bytecode it would resume in, but resuming one in a
+  // restored Worker is untested, so it stays rejected. Checked last, when only what CreateBlob()
+  // serializes is left to reach it.
   KJ_REQUIRE(!getSnapshotCreator()->HasSuspendedGenerators(),
       "PREPARE_SNAPSHOT: a generator or async function is suspended in the zygote's heap");
 
+  // Keep the bytecode of the functions the zygote compiled, so the restored Worker doesn't compile
+  // them again on first call. The V8 patch
+  // Share-kept-bytecode-between-the-startup-and-context-snapshots lets the context snapshot
+  // reference it.
   artifact.blob =
-      getSnapshotCreator()->CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kClear);
+      getSnapshotCreator()->CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
 
   KJ_REQUIRE(*badTagFieldsCount == 0,
       "PREPARE_SNAPSHOT: aligned-pointer internal fields reachable from the context are not "
@@ -1221,26 +1214,9 @@ v8::Local<v8::FunctionTemplate> IsolateBase::getOpaqueTemplate(v8::Isolate* isol
       ->opaqueTemplate.Get(isolate);
 }
 
-v8::Local<v8::FunctionTemplate> IsolateBase::getDomExceptionTemplate(v8::Isolate* isolate) {
-  return from(isolate).domExceptionTemplate.Get(isolate);
-}
-
 v8::Local<v8::Private> IsolateBase::getJsSerializeModeKey(v8::Isolate* isolate) {
   return static_cast<IsolateBase*>(isolate->GetData(SET_DATA_ISOLATE_BASE))
       ->jsSerializeModeKey.Get(isolate);
-}
-
-v8::MaybeLocal<v8::Value> IsolateBase::getErrorPrototype(
-    v8::Isolate* isolate, v8::Local<v8::Context> context) {
-  auto& self = *static_cast<IsolateBase*>(isolate->GetData(SET_DATA_ISOLATE_BASE));
-  v8::Local<v8::Object> holder;
-  if (!self.errorPrototypeTemplate.Get(isolate)->NewInstance(context).ToLocal(&holder)) return {};
-  return holder->GetRealNamedProperty(context, v8StrIntern(isolate, ERROR_PROTOTYPE_KEY));
-}
-
-v8::Local<v8::Private> IsolateBase::getDomExceptionBrandKey(v8::Isolate* isolate) {
-  return static_cast<IsolateBase*>(isolate->GetData(SET_DATA_ISOLATE_BASE))
-      ->domExceptionBrandKey.Get(isolate);
 }
 
 void IsolateBase::dropWrappers(kj::FunctionParam<void()> drop) {
@@ -1269,10 +1245,7 @@ void IsolateBase::dropWrappers(kj::FunctionParam<void()> drop) {
 
     // Make sure v8::Globals are destroyed under lock (but not until later).
     KJ_DEFER(opaqueTemplate.Reset());
-    KJ_DEFER(domExceptionTemplate.Reset());
     KJ_DEFER(jsSerializeModeKey.Reset());
-    KJ_DEFER(errorPrototypeTemplate.Reset());
-    KJ_DEFER(domExceptionBrandKey.Reset());
     KJ_DEFER(workerEnvObj.Reset());
     KJ_DEFER(workerExportsObj.Reset());
     KJ_DEFER(zygoteRestoreTimeHolders = kj::none);
@@ -1321,7 +1294,7 @@ v8::ModifyCodeGenerationFromStringsResult IsolateBase::modifyCodeGenCallback(
   // which contains no user-provided code. Compiling it produces only an empty function.
   //
   // isCodeLike is true for `new Function()` and false for `eval()` and calls with string
-  // arguments (edgeworker patches V8 to restore this for V8 >= 15.6, where upstream sets
+  // arguments (workerd patches V8 to restore this for V8 >= 15.6, where upstream sets
   // isCodeLike = false for no-argument calls). We guard on isCodeLike to prevent
   // `eval('(function anonymous(\\n) {\\n\\n})')` and `new Function('')` from matching.
   //
@@ -1359,19 +1332,6 @@ v8::ModifyCodeGenerationFromStringsResult IsolateBase::modifyCodeGenCallback(
   }
 
   return {.codegen_allowed = base.evalAllowed, .modified_source = {}};
-}
-
-// The constructor of getDomExceptionTemplate(), which does nothing: the bootstrap's DOMException
-// constructs it with its own new.target, and native code instantiates its instance template.
-void IsolateBase::constructDomException(const v8::FunctionCallbackInfo<v8::Value>& args) {}
-
-// V8 asks whether an API wrapper object is a native error for Error.isError(), as WebIDL
-// requires of DOMException. The bootstrap's DOMException is such a wrapper, recognized by its
-// brand.
-bool IsolateBase::isJsApiWrapperNativeErrorCallback(
-    v8::Isolate* isolate, v8::Local<v8::Object> object) {
-  return object->HasPrivate(isolate->GetCurrentContext(), getDomExceptionBrandKey(isolate))
-      .FromMaybe(false);
 }
 
 bool IsolateBase::allowWasmCallback(v8::Local<v8::Context> context, v8::Local<v8::String> source) {

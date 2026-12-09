@@ -22,13 +22,11 @@
 )]
 
 mod block;
-mod builtin;
 mod cfg;
 mod check;
 pub mod error;
 mod file;
 pub mod fs;
-mod ifndef;
 pub mod include;
 mod names;
 mod namespace;

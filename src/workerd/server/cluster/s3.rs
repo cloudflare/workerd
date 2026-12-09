@@ -7,6 +7,12 @@
 //! Requests are signed with `SigV4`, versions are `ETag`s, and preconditions
 //! are `If-None-Match` and `If-Match`. S3, R2 and `MinIO` all accept the
 //! client's path-style URLs.
+//!
+//! The keys that sign requests are, in this order of precedence: those of
+//! the file `aws_credentials_file` names, reread when it changes; those the
+//! options or the environment give; or, when neither does, temporary keys
+//! from the container credentials endpoint that EKS Pod Identity or ECS
+//! names in the environment (`aws_auth.rs`), replaced before they expire.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -15,11 +21,14 @@ use std::time::UNIX_EPOCH;
 
 use crate::Error;
 use crate::Result;
+use crate::aws_auth;
+use crate::aws_auth::Keys;
 use crate::bucket::Guard;
 use crate::bucket::Version;
 use crate::client::Client;
 use crate::client::Dialect;
 use crate::client::Request;
+use crate::client::code;
 use crate::hex;
 use crate::hmac_sha256;
 use crate::http::Http;
@@ -32,16 +41,25 @@ pub type S3 = Client<SigV4>;
 /// Signs requests with `SigV4`.
 pub struct SigV4 {
     region: String,
-    credentials: RefCell<Credentials>,
-    /// `aws_credentials_file`, reread when its modification time changes.
-    file: Option<PathBuf>,
+    keys: KeySource,
 }
 
+/// Where the keys that sign requests come from.
+enum KeySource {
+    /// The options or the environment, or with `file` that file, reread
+    /// when its modification time changes.
+    Fixed {
+        credentials: RefCell<Credentials>,
+        file: Option<PathBuf>,
+    },
+    /// A container credentials endpoint.
+    Container(aws_auth::Credentials),
+}
+
+/// Keys, and the modification time of the file they were read from.
 #[derive(Clone, Default)]
 struct Credentials {
-    key_id: String,
-    secret: String,
-    token: Option<String>,
+    keys: Keys,
     modified: Option<SystemTime>,
 }
 
@@ -49,10 +67,7 @@ impl Credentials {
     /// `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`
     /// lines, as an env file writes them.
     fn parse(text: &str, modified: Option<SystemTime>) -> Option<Self> {
-        let mut out = Self {
-            modified,
-            ..Self::default()
-        };
+        let mut keys = Keys::default();
         for line in text.lines() {
             let line = line.trim().trim_start_matches("export ");
             let Some((name, value)) = line.split_once('=') else {
@@ -60,15 +75,27 @@ impl Credentials {
             };
             let value = value.trim().trim_matches(['\'', '"']).to_owned();
             match name.trim() {
-                "AWS_ACCESS_KEY_ID" => out.key_id = value,
-                "AWS_SECRET_ACCESS_KEY" => out.secret = value,
-                "AWS_SESSION_TOKEN" => out.token = Some(value),
+                "AWS_ACCESS_KEY_ID" => keys.key_id = value,
+                "AWS_SECRET_ACCESS_KEY" => keys.secret = value,
+                "AWS_SESSION_TOKEN" => keys.token = Some(value),
                 _ => {}
             }
         }
-        (!out.key_id.is_empty() && !out.secret.is_empty()).then_some(out)
+        (!keys.key_id.is_empty() && !keys.secret.is_empty()).then_some(Self { keys, modified })
     }
 }
+
+/// The error codes with which S3 refuses the keys a request was signed
+/// with, rather than the request: keys that expired or were replaced. S3
+/// answers the first three with a 400, the last with a 403. The answer to a
+/// HEAD has no body, so no code: a HEAD refused this way fails, and the next
+/// call that is refused with a code drops the keys.
+const REFUSED_KEYS: [&str; 4] = [
+    "ExpiredToken",
+    "InvalidToken",
+    "TokenRefreshRequired",
+    "InvalidAccessKeyId",
+];
 
 impl S3 {
     /// `url` is `s3://<bucket>/<prefix>`; answers the client and the prefix.
@@ -76,14 +103,26 @@ impl S3 {
     /// `aws_secret_access_key` and `aws_token`, or in place of the last three
     /// `aws_credentials_file`, so that rotating short-lived credentials
     /// needs no restart. Each defaults to its AWS environment variable
-    /// (`AWS_ENDPOINT_URL`, `AWS_SESSION_TOKEN`, else upper-cased).
+    /// (`AWS_ENDPOINT_URL`, `AWS_SESSION_TOKEN`, else upper-cased). Without
+    /// keys or a file, the keys come from a container credentials endpoint
+    /// (`aws_auth.rs`).
     pub fn new(url: &str, options: &[(String, String)]) -> Result<(Self, String)> {
+        Self::with_env(url, options, &|name| std::env::var(name).ok())
+    }
+
+    /// As `new`, with `env` for the environment.
+    pub(crate) fn with_env(
+        url: &str,
+        options: &[(String, String)],
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(Self, String)> {
         let rest = url
             .strip_prefix("s3://")
             .ok_or_else(|| Error::Config(format!("{url}: expected s3://<bucket>/<prefix>")))?;
         let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
         // An option missing from the config falls back to the environment
-        // variable the AWS tools read.
+        // variable the AWS tools read. An empty one is missing, as the AWS
+        // tools take it.
         let option = |name: &str| {
             let var = match name {
                 "aws_endpoint" => "AWS_ENDPOINT_URL".to_owned(),
@@ -94,7 +133,8 @@ impl S3 {
                 .iter()
                 .find(|(key, _)| key == name)
                 .map(|(_, value)| value.clone())
-                .or_else(|| std::env::var(var).ok())
+                .or_else(|| env(&var))
+                .filter(|value| !value.is_empty())
         };
         let required = |name: &str| {
             option(name).ok_or_else(|| {
@@ -105,23 +145,39 @@ impl S3 {
         let region = option("aws_region").unwrap_or_else(|| "us-east-1".into());
         let endpoint =
             option("aws_endpoint").unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
-        let file = option("aws_credentials_file").map(PathBuf::from);
-        let credentials = match &file {
-            Some(path) => read_credentials(path)
-                .ok_or_else(|| Error::Config(format!("{}: no credentials", path.display())))?,
-            None => Credentials {
-                key_id: required("aws_access_key_id")?,
-                secret: required("aws_secret_access_key")?,
-                token: option("aws_token"),
-                modified: None,
-            },
-        };
         let http = Http::new().map_err(|e| Error::Config(e.to_string()))?;
-        let signer = SigV4 {
-            region,
+        let fixed = |credentials, file| KeySource::Fixed {
             credentials: RefCell::new(credentials),
             file,
         };
+        let keys = if let Some(path) = option("aws_credentials_file").map(PathBuf::from) {
+            let credentials = read_credentials(&path)
+                .ok_or_else(|| Error::Config(format!("{}: no credentials", path.display())))?;
+            fixed(credentials, Some(path))
+        } else if let Some(key_id) = option("aws_access_key_id") {
+            let keys = Keys {
+                key_id,
+                secret: required("aws_secret_access_key")?,
+                token: option("aws_token"),
+            };
+            fixed(
+                Credentials {
+                    keys,
+                    modified: None,
+                },
+                None,
+            )
+        } else if let Some(source) = aws_auth::Source::from_env(env)? {
+            KeySource::Container(aws_auth::Credentials::new(source, http.clone()))
+        } else {
+            return Err(Error::Config(
+                "set aws_access_key_id and aws_secret_access_key or aws_credentials_file, or \
+                 their environment variables, or run on EKS with a Pod Identity association or \
+                 on ECS with a task role"
+                    .into(),
+            ));
+        };
+        let signer = SigV4 { region, keys };
         Ok((
             Self::with_dialect(signer, http, &endpoint, bucket),
             prefix.to_owned(),
@@ -144,18 +200,45 @@ impl Dialect for SigV4 {
         })
     }
 
+    /// Answers the access key of temporary keys, for `refused`.
     async fn authorize(&self, request: &mut Request<'_>) -> Result<Option<String>> {
-        self.refresh();
-        let credentials = self.credentials.borrow().clone();
-        sign(request, &credentials, &self.region, SystemTime::now());
-        Ok(None)
+        match &self.keys {
+            KeySource::Fixed { credentials, file } => {
+                refresh(credentials, file.as_deref());
+                let keys = credentials.borrow().keys.clone();
+                sign(request, &keys, &self.region, SystemTime::now());
+                Ok(None)
+            }
+            KeySource::Container(container) => {
+                // The first keys may take seconds: the signature's time is
+                // when they are had.
+                let keys = container.token().await?;
+                sign(request, &keys, &self.region, SystemTime::now());
+                Ok(Some(keys.key_id))
+            }
+        }
+    }
+
+    fn refuses_credential(response: &HttpResponse) -> bool {
+        match response.status {
+            401 => true,
+            400 | 403 => REFUSED_KEYS.contains(&code(response).as_str()),
+            _ => false,
+        }
+    }
+
+    fn refused(&self, key_id: &str) -> bool {
+        match &self.keys {
+            KeySource::Container(container) => container.forget(key_id),
+            KeySource::Fixed { .. } => false,
+        }
     }
 }
 
 /// Signs `request` at `now`: adds its `host`, `x-amz-*` and `authorization`
 /// headers. Every `x-amz-*` header is signed, as `SigV4` requires, the
 /// metadata ones included.
-fn sign(request: &mut Request<'_>, credentials: &Credentials, region: &str, now: SystemTime) {
+fn sign(request: &mut Request<'_>, keys: &Keys, region: &str, now: SystemTime) {
     let Request {
         method,
         host,
@@ -174,7 +257,7 @@ fn sign(request: &mut Request<'_>, credentials: &Credentials, region: &str, now:
         ),
         ("x-amz-date".to_owned(), time.clone()),
     ];
-    if let Some(token) = &credentials.token {
+    if let Some(token) = &keys.token {
         added.push(("x-amz-security-token".to_owned(), token.clone()));
     }
     let amz = request.headers.iter().filter_map(|(name, value)| {
@@ -204,7 +287,7 @@ fn sign(request: &mut Request<'_>, credentials: &Credentials, region: &str, now:
         "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
         hex(&sha256(canonical.as_bytes()))
     );
-    let mut signing = format!("AWS4{}", credentials.secret).into_bytes();
+    let mut signing = format!("AWS4{}", keys.secret).into_bytes();
     for part in [date.as_str(), region, "s3", "aws4_request"] {
         signing = hmac_sha256(&signing, part.as_bytes());
     }
@@ -214,25 +297,23 @@ fn sign(request: &mut Request<'_>, credentials: &Credentials, region: &str, now:
         "authorization".into(),
         format!(
             "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={signature}",
-            credentials.key_id
+            keys.key_id
         ),
     ));
 }
 
-impl SigV4 {
-    /// Rereads the credentials file if it changed. A file caught mid-write
-    /// or emptied keeps the credentials in use.
-    fn refresh(&self) {
-        let Some(path) = &self.file else {
-            return;
-        };
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        if modified.is_none() || modified == self.credentials.borrow().modified {
-            return;
-        }
-        if let Some(credentials) = read_credentials(path) {
-            *self.credentials.borrow_mut() = credentials;
-        }
+/// Rereads the credentials file `file`, if any, if it changed. A file caught
+/// mid-write or emptied keeps the credentials in use.
+fn refresh(credentials: &RefCell<Credentials>, file: Option<&std::path::Path>) {
+    let Some(path) = file else {
+        return;
+    };
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if modified.is_none() || modified == credentials.borrow().modified {
+        return;
+    }
+    if let Some(read) = read_credentials(path) {
+        *credentials.borrow_mut() = read;
     }
 }
 

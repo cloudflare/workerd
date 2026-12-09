@@ -48,7 +48,8 @@ gclient sync
 
 ```sh
 git checkout -b workerd-patches
-git am --keep-non-patch <path_to_workerd>/patches/v8/*
+export LC_ALL=C  # Glob in the name order that Bazel applies the patches in.
+git am --keep-non-patch --committer-date-is-author-date <path_to_workerd>/patches/v8/*.patch
 ```
 
 There are multiple patches in `patches/v8/`. These include workerd-specific customizations:
@@ -79,10 +80,16 @@ git rebase --onto <new_version> <old_version>
 ### Step 5: Regenerate patches
 
 ```sh
-git format-patch --full-index -k --no-signature --no-stat --zero-commit <new_version>
+git format-patch --full-index -k --no-signature --no-stat --zero-commit \
+  --filename-max-length=200 <new_version>
+paste <(ls 0*.patch) <(git log --reverse --no-merges --format=%as <new_version>..) |
+  while read -r patch date; do mv "$patch" "$date-${patch#*-}"; done
 ```
 
-This produces numbered `.patch` files in the current directory.
+This produces `.patch` files in the current directory, named `<author date>-<subject>.patch`.
+The patches apply in name order, which is author date order. A rebase keeps author dates, so
+it keeps the names unless it changes a subject. To move a patch in the stack, change its author date
+(`git commit --amend --date=...`).
 
 ### Step 6: Replace patches in workerd
 
@@ -96,7 +103,7 @@ cp *.patch <path_to_workerd>/patches/v8/
 
 ### Step 7: Update `build/deps/v8.MODULE.bazel`
 
-Three things need updating:
+Two things need updating:
 
 1. **`VERSION`**: Set to `<new_version>`.
 
@@ -108,8 +115,6 @@ Three things need updating:
    ```
 
    Format: `"sha256-<base64_hash>="`. Alternatively, attempt a build and copy the expected hash from Bazel's mismatch error.
-
-3. **`PATCHES`**: Update the list if patches were added, removed, or renamed. The list must match the filenames in `patches/v8/` exactly, in order.
 
 ### Step 8: Update V8's dependencies
 
@@ -169,7 +174,7 @@ Prompt the user to commit the changes and push for review.
 
 You **May** prepare the draft PR text for the user. The PR should include:
 
-- Updated `build/deps/v8.MODULE.bazel` (version, integrity, patches list)
+- Updated `build/deps/v8.MODULE.bazel` (version, integrity)
 - Updated patches in `patches/v8/`
 - Updated dependency versions if changed
 - Any C++ fixes for V8 API changes
@@ -187,7 +192,6 @@ You **May** prepare the draft PR text for the user. The PR should include:
 - [ ] Old patches replaced with new patches in `patches/v8/`
 - [ ] `VERSION` updated in `v8.MODULE.bazel`
 - [ ] `INTEGRITY` updated in `v8.MODULE.bazel`
-- [ ] `PATCHES` list updated if patches added/removed/renamed
 - [ ] V8 dependencies checked and updated (ICU, perfetto, simdutf)
 - [ ] `just build` succeeds
 - [ ] `just test` passes (or failures documented and explained)

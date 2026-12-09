@@ -503,19 +503,35 @@ void UrlSearchParams::sort() {
   ada_search_params_sort(getInner<ada_url_search_params>(inner));
 }
 
+namespace {
+// WHATWG URLSearchParams iteration is live: it sees entries appended, deleted or replaced
+// after it starts. Ada's C API iterators iterate over a copy of the params, so the iterators
+// are built with its C++ API, whose iterators read the params they came from. Callers keep
+// the UrlSearchParams alive for as long as the iterator (see KJ_LIFETIMEBOUND in url.h).
+template <typename T>
+T& getTypedInner(const kj::Own<void>& inner) {
+  return *static_cast<T*>(getInner<void*>(inner));
+}
+
+ada::url_search_params& getSearchParams(const kj::Own<void>& inner) {
+  auto& result = getTypedInner<ada::result<ada::url_search_params>>(inner);
+  KJ_ASSERT(result.has_value());
+  return *result;
+}
+}  // namespace
+
 UrlSearchParams::KeyIterator UrlSearchParams::getKeys() const {
-  return KeyIterator(kj::disposeWith<ada_free_search_params_keys_iter>(
-      ada_search_params_get_keys(getInner<ada_url_search_params>(inner))));
+  return KeyIterator(kj::heap<ada::url_search_params_keys_iter>(getSearchParams(inner).get_keys()));
 }
 
 UrlSearchParams::ValueIterator UrlSearchParams::getValues() const {
-  return ValueIterator(kj::disposeWith<ada_free_search_params_values_iter>(
-      ada_search_params_get_values(getInner<ada_url_search_params>(inner))));
+  return ValueIterator(
+      kj::heap<ada::url_search_params_values_iter>(getSearchParams(inner).get_values()));
 }
 
 UrlSearchParams::EntryIterator UrlSearchParams::getEntries() const {
-  return EntryIterator(kj::disposeWith<ada_free_search_params_entries_iter>(
-      ada_search_params_get_entries(getInner<ada_url_search_params>(inner))));
+  return EntryIterator(
+      kj::heap<ada::url_search_params_entries_iter>(getSearchParams(inner).get_entries()));
 }
 
 kj::Array<const char> UrlSearchParams::toStr() const {
@@ -526,42 +542,39 @@ kj::Array<const char> UrlSearchParams::toStr() const {
 UrlSearchParams::KeyIterator::KeyIterator(kj::Own<void> inner): inner(kj::mv(inner)) {}
 
 bool UrlSearchParams::KeyIterator::hasNext() const {
-  return ada_search_params_keys_iter_has_next(getInner<ada_url_search_params_keys_iter>(inner));
+  return getTypedInner<ada::url_search_params_keys_iter>(inner).has_next();
 }
 
 kj::Maybe<kj::ArrayPtr<const char>> UrlSearchParams::KeyIterator::next() const {
-  if (!hasNext()) return kj::none;
-  auto next = ada_search_params_keys_iter_next(getInner<ada_url_search_params_keys_iter>(inner));
-  return kj::ArrayPtr<const char>(next.data, next.length);
+  auto key = getTypedInner<ada::url_search_params_keys_iter>(inner).next();
+  if (!key.has_value()) return kj::none;
+  return kj::ArrayPtr<const char>(key->data(), key->size());
 }
 
 UrlSearchParams::ValueIterator::ValueIterator(kj::Own<void> inner): inner(kj::mv(inner)) {}
 
 bool UrlSearchParams::ValueIterator::hasNext() const {
-  return ada_search_params_values_iter_has_next(getInner<ada_url_search_params_values_iter>(inner));
+  return getTypedInner<ada::url_search_params_values_iter>(inner).has_next();
 }
 
 kj::Maybe<kj::ArrayPtr<const char>> UrlSearchParams::ValueIterator::next() const {
-  if (!hasNext()) return kj::none;
-  auto next =
-      ada_search_params_values_iter_next(getInner<ada_url_search_params_values_iter>(inner));
-  return kj::ArrayPtr<const char>(next.data, next.length);
+  auto value = getTypedInner<ada::url_search_params_values_iter>(inner).next();
+  if (!value.has_value()) return kj::none;
+  return kj::ArrayPtr<const char>(value->data(), value->size());
 }
 
 UrlSearchParams::EntryIterator::EntryIterator(kj::Own<void> inner): inner(kj::mv(inner)) {}
 
 bool UrlSearchParams::EntryIterator::hasNext() const {
-  return ada_search_params_entries_iter_has_next(
-      getInner<ada_url_search_params_entries_iter>(inner));
+  return getTypedInner<ada::url_search_params_entries_iter>(inner).has_next();
 }
 
 kj::Maybe<UrlSearchParams::EntryIterator::Entry> UrlSearchParams::EntryIterator::next() const {
-  if (!hasNext()) return kj::none;
-  auto next =
-      ada_search_params_entries_iter_next(getInner<ada_url_search_params_entries_iter>(inner));
+  auto entry = getTypedInner<ada::url_search_params_entries_iter>(inner).next();
+  if (!entry.has_value()) return kj::none;
   return Entry{
-    .key = kj::ArrayPtr<const char>(next.key.data, next.key.length),
-    .value = kj::ArrayPtr<const char>(next.value.data, next.value.length),
+    .key = kj::ArrayPtr<const char>(entry->first.data(), entry->first.size()),
+    .value = kj::ArrayPtr<const char>(entry->second.data(), entry->second.size()),
   };
 }
 

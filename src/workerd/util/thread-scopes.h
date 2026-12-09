@@ -89,7 +89,7 @@ void unsetBenchModeForTest();
 //
 // Can be enabled via setGcStressModeForTest() (used by workerd's --gc-stress CLI flag) or by
 // setting the WORKERD_GC_STRESS=1 environment variable (useful for binaries without a dedicated
-// CLI flag, e.g., edgeworker tests where the test-runner spawns the server as a subprocess).
+// CLI flag, e.g., tests that spawn the server as a subprocess).
 bool isGcStressModeForTest();
 void setGcStressModeForTest();
 

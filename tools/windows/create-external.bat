@@ -13,13 +13,3 @@ rmdir  "%workspace%\external" 2>NUL
 @REM Create the convenience junction external anew for easy access to sources and for
 @REM VSCode to be able to open files at points of error when compilation fails.
 MKLINK /J "%workspace%\external" "%external%"
-
-SET "compile_commands=%workspace%\compile_commands.json"
-IF EXIST "%compile_commands%" (
-  ECHO.WARNING: This workspace has a compile_commands.json file, but workerd
-  ECHO.has moved to using compile_flags.txt for clangd instead. To improve
-  ECHO.code completion and navigation in your editor, consider running:
-  ECHO.
-  ECHO.  DEL /q "%compile_commands%"
-  ECHO.
-)

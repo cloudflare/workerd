@@ -23,7 +23,9 @@ build:rust-enable-clippy-checks --output_groups=+clippy_checks
 # - clippy::non_std_lazy_statics – triggers on lazy_static, non-trivial to replace
 # - clippy::format_push_string – avoids single memory allocation, but makes code less readable
 # - clippy::cast_possible_truncation - usize/u64 conversion warning is unbelievably noisy
-build:rust-enable-clippy-checks --@rules_rust//:clippy_flags=-Wclippy::pedantic,-Wclippy::redundant_clone,-Wclippy::str_to_string,-Wclippy::to_string_in_format_args,-Wclippy::unnecessary_to_owned,-Wclippy::implicit_clone,-Wclippy::suspicious_to_owned,-Wclippy::unnecessary_to_owned,-Wclippy::nursery,-Wclippy::dbg_macro,-Wclippy::unwrap_used,-Wclippy::allow_attributes,-Wclippy::undocumented_unsafe_blocks,-Wclippy::fn_params_excessive_bools,-Aclippy::missing_const_for_fn,-Aclippy::cognitive_complexity,-Aclippy::trait_duplication_in_bounds,-Aclippy::non_send_fields_in_send_ty,-Aclippy::option_if_let_else,-Aclippy::missing_errors_doc,-Aclippy::must_use_candidate,-Aclippy::future_not_send,-Aclippy::trivial_regex,-Aclippy::literal_string_with_formatting_args,-Aclippy::non_std_lazy_statics,-Aclippy::format_push_string,-Aclippy::cast_possible_truncation,-Dwarnings
+# - clippy::assert_is_empty - new in Rust 1.100; flags over a hundred existing
+#   `assert!(x.is_empty())` checks
+build:rust-enable-clippy-checks --@rules_rust//:clippy_flags=-Wclippy::pedantic,-Wclippy::redundant_clone,-Wclippy::str_to_string,-Wclippy::to_string_in_format_args,-Wclippy::unnecessary_to_owned,-Wclippy::implicit_clone,-Wclippy::suspicious_to_owned,-Wclippy::unnecessary_to_owned,-Wclippy::nursery,-Wclippy::dbg_macro,-Wclippy::unwrap_used,-Wclippy::allow_attributes,-Wclippy::undocumented_unsafe_blocks,-Wclippy::fn_params_excessive_bools,-Aclippy::missing_const_for_fn,-Aclippy::cognitive_complexity,-Aclippy::trait_duplication_in_bounds,-Aclippy::non_send_fields_in_send_ty,-Aclippy::option_if_let_else,-Aclippy::missing_errors_doc,-Aclippy::must_use_candidate,-Aclippy::future_not_send,-Aclippy::trivial_regex,-Aclippy::literal_string_with_formatting_args,-Aclippy::non_std_lazy_statics,-Aclippy::format_push_string,-Aclippy::cast_possible_truncation,-Aclippy::assert_is_empty,-Dwarnings
 build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
 
 # enable rustfmt checks
@@ -34,6 +36,10 @@ build --@rules_rust//:rustfmt.toml=//:rustfmt.toml
 
 # enable clippy & rustfmt checks in lint configuration
 build:lint --config=rust-enable-clippy-checks --config=rust-enable-rustfmt-checks
+
+# lint and don't try to build non-lint build outputs. Must come after --config=lint on the command
+# line. Code is still compiled and linked for build tools.
+build:lint-only --output_groups=clang_tidy_checks,rustfmt_checks,clippy_checks,parsed_headers
 
 # convenience shortcuts
 build:clippy --config=rust-enable-clippy-checks

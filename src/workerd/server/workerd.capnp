@@ -96,24 +96,54 @@ struct Config {
   # Console and Stdio logging configuration options.
 
   cluster @7 :ClusterConfig;
-  # Set when this instance should join a cluster. Requires `--experimental`.
+  # Set when this instance should join a cluster. Requires `--experimental`. `workerd serve
+  # --cluster-addr=<addr>` joins a config without it, such as a wrangler config, to a cluster as if
+  # it were `(address = "<addr>")`: every other field at its default, so `key` and `bucket` come
+  # from the environment. A config compiled into a binary by `workerd compile` cannot join this
+  # way; compile one that sets `cluster`. Nor can a config without the writable disk service
+  # `do-storage`, which holds the Durable Objects of the cluster's deployments on each instance.
+  #
+  # A wrangler config joined this way defines the disk service `do-storage`, which holds its
+  # Durable Objects and those of the cluster's deployments, even if it has none of its own (see
+  # `ClusterConfig`), in `do/` of its state directory: `.wrangler/state/workerd` next to it, or
+  # the one that `--data-dir` names.
 
   tracing @8 :TracingOptions;
   # Where the spans of Worker invocations are exported.
+
+  shutdownDelayMs @9 :UInt32 = 0;
+  # How long `workerd serve` keeps serving after SIGTERM (Ctrl-Break on Windows) before it drains.
+  # Load balancers can go on sending new connections for a while after they learn a server is
+  # stopping: a cloud load balancer in front of Kubernetes, for up to about 20 seconds. Until the
+  # delay ends, the listeners accept and serve connections as before; then the server drains as it
+  # does at once with the default of 0. A second SIGTERM starts the drain at once. So does a SIGTERM
+  # that arrives before the server serves: it was never ready, so nothing sends it traffic.
+  #
+  # `serve`, and a binary that `workerd compile` builds, take it from the environment variable
+  # `WORKERD_SHUTDOWN_DELAY_MS` instead when that is set; a blank variable counts as unset. The
+  # variable holds a whole number of milliseconds in digits, and trailing whitespace is ignored;
+  # any other value ends the process at startup. So does a delay above 3600000 (an hour), from the
+  # variable or, when that is unset, from here.
+  #
+  # A cluster instance keeps its lease, its membership and its Durable Objects through the delay,
+  # while `GET /ready` on its cluster port answers 503. `ClusterConfig.stopTimeoutMs` runs from the
+  # end of the delay, so the supervisor's grace period (Kubernetes' `terminationGracePeriodSeconds`)
+  # must cover the delay plus the stop timeout.
 }
 
 struct ClusterConfig {
   # workerd instances can work together in a cluster, to distribute Durable Objects among them.
-  # Each Durable Object runs on one instance at a time, its owner; any instance routes requests
+  # Each Durable Object runs on one instance at a time, its leader; any instance routes requests
   # for it there.
   #
   # The cluster's shared state lives in a bucket, S3-compatible or Google Cloud Storage (`bucket`):
-  # each instance renews a lease record naming its address, and each Durable Object's owner is a
-  # record claimed by a conditional write. Taking an object over from an owner whose lease expired
-  # bumps its ownership epoch. Instances need no shared filesystem: `durableObjectStorage.localDisk`
-  # is each instance's own disk. Durable Objects stored in memory stay local to each instance. The
-  # bucket's copy of an object replaces the instance's, so a `localDisk` already holding Durable
-  # Objects from before cluster mode is refused at startup; they are not imported.
+  # each instance renews a lease record naming its address, and each Durable Object's leader is a
+  # record claimed by a conditional write. Taking an object over from a leader whose lease expired
+  # bumps its leadership epoch. Instances need no shared filesystem:
+  # `durableObjectStorage.localDisk` is each instance's own disk. Durable Objects stored in memory
+  # stay local to each instance. The bucket's copy of an object replaces the instance's, so a
+  # `localDisk` already holding Durable Objects from before cluster mode is refused at startup; they
+  # are not imported.
   #
   # All instances in the cluster MUST have identical configuration: any instance may forward any
   # request to any other and it must produce the same result. During a rolling upgrade, instances
@@ -199,6 +229,10 @@ struct ClusterConfig {
   # that is never completed or aborted, such as an R2 put cut off mid-stream, otherwise keeps its
   # parts, and their storage, forever.
   #
+  # `serve` takes it from the environment variable `WORKERD_CLUSTER_BUCKET` instead when that is
+  # set, ignoring trailing whitespace; a blank variable counts as unset. A bucket set nowhere is an
+  # error.
+  #
   # A `gs://` bucket is reached through Cloud Storage's XML API, whose writes are conditional on
   # object generations. Its access tokens come from the service account key that
   # `GOOGLE_APPLICATION_CREDENTIALS` names (a credentials file of another type is an error); else
@@ -234,6 +268,11 @@ struct ClusterConfig {
   # short-lived credentials rotate without a restart. Replace it by rename, not in place. Each
   # setting not given falls back to an environment variable: `AWS_ENDPOINT_URL`, `AWS_REGION`,
   # `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_CREDENTIALS_FILE`.
+  # Without keys or a credentials file, an instance gets temporary keys from the container
+  # credentials endpoint that the environment names, as the AWS SDKs do: EKS Pod Identity's
+  # (`AWS_CONTAINER_CREDENTIALS_FULL_URI` with `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`) or an
+  # ECS task role's (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`). It replaces them before they
+  # expire. A full URI over plain HTTP must be on a loopback address or the EKS or ECS endpoint.
   #
   # A `gs://` bucket takes no settings: any setting is an error that stops the instance, as
   # `workerd deploy --endpoint` or `--region` is for the command. The `AWS_*` environment
@@ -265,6 +304,12 @@ struct ClusterConfig {
   # channel tokens, which pass service and Durable Object stubs over RPC. Traffic is not
   # encrypted: run the cluster on a private network (a VPC, WireGuard, Tailscale).
   #
+  # `serve` takes the key from the environment variable `WORKERD_CLUSTER_KEY` instead when that is
+  # set, or reads it at startup from the file that `WORKERD_CLUSTER_KEY_FILE` names, such as a
+  # mounted secret, ignoring trailing whitespace; a blank variable or file counts as unset. Set
+  # only one of the two. The key is text, so the file must be UTF-8. A config, or a binary that
+  # `workerd compile` builds, can then hold no key. A key set nowhere is an error.
+  #
   # TODO(someday): Support some way to gradually roll out a rotated key.
 
   unsafePublicAddress @5 :Bool = false;
@@ -273,20 +318,21 @@ struct ClusterConfig {
   # Tailscale uses) addresses, wildcards and hostnames are allowed.
 
   stopTimeoutMs @6 :UInt32 = 8000;
-  # How long an instance takes to stop, from SIGTERM to exit. Rather than leave its Durable Objects
-  # to wait for its lease to expire, a stopping instance hands them to its peers, busiest first,
-  # while it keeps serving the rest: each object takes no new requests but those that the work of
-  # an object being handed off makes, here or on a peer, directly or through other Durable Objects,
-  # its requests in flight finish, and it is released for the next request anywhere to claim.
-  # Requests that arrive meanwhile, other Durable Objects' calls included, wait for the object and
-  # then go where it runs next. While a Durable Object serves a call of a handoff's work, all the
-  # calls it makes count as that work. Then the instance leaves the cluster, keeps accepting
-  # requests until at least five seconds after SIGTERM (or until the handoff deadline, if that comes
-  # sooner), as load balancers take a while to stop sending them, lets its connections finish, its
-  # peers' last, and then stops its containers' Docker containers. Once its other connections have
-  # finished, it starts none of its peers' requests, and closes each peer's connection once the
-  # requests it started on that connection have ended, so that the peer sends those it did not
-  # start where their Durable Objects run next.
+  # How long an instance takes to stop, from SIGTERM, or from the end of its shutdown delay
+  # (`Config.shutdownDelayMs`), to exit. Rather than leave its Durable Objects to wait for its lease
+  # to expire, a stopping instance hands them to its peers, busiest first, while it keeps serving
+  # the rest: each object takes no new requests but those that the work of an object being handed
+  # off makes, here or on a peer, directly or through other Durable Objects, its requests in flight
+  # finish, and it is released for the next request anywhere to claim. Requests that arrive
+  # meanwhile, other Durable Objects' calls included, wait for the object and then go where it runs
+  # next. While a Durable Object serves a call of a handoff's work, all the calls it makes count as
+  # that work. Then the instance leaves the cluster, keeps accepting requests until at least five
+  # seconds after SIGTERM or the end of the shutdown delay (or until the handoff deadline, if that
+  # comes sooner), as load balancers take a while to stop sending them, lets its connections finish,
+  # its peers' last, and then stops its containers' Docker containers. Once its other connections
+  # have finished, it starts none of its peers' requests, and closes each peer's connection once the
+  # requests it started on that connection have ended, so that the peer sends those it did not start
+  # where their Durable Objects run next.
   #
   # The time is spent in order: until half of it, requests in flight on an object being handed off
   # may finish, and are then cancelled, failing as requests that may have run, which are not sent
@@ -321,6 +367,18 @@ struct ClusterConfig {
   #
   # `GET /ready` on the cluster port answers 200 while the instance serves, holds its lease and is
   # not stopping, and 503 otherwise: a readiness probe for a rolling restart.
+  #
+  # `Config.shutdownDelayMs` puts a delay between SIGTERM and all of this, during which the instance
+  # serves as before and keeps its objects, but `GET /ready` answers 503: for load balancers that go
+  # on sending requests for a while, as a cloud load balancer in front of Kubernetes does. The
+  # supervisor's grace period must then cover the delay plus this timeout.
+  #
+  # `serve`, and a binary that `workerd compile` builds, take this from the environment variable
+  # `WORKERD_CLUSTER_STOP_TIMEOUT_MS` instead when that is set, as they take
+  # `Config.shutdownDelayMs` from `WORKERD_SHUTDOWN_DELAY_MS`, so the two timings that the grace
+  # period must cover are set in one place. A blank variable counts as unset. It holds a whole
+  # number of milliseconds in digits, and trailing whitespace is ignored; any other value, or one
+  # above 3600000 (an hour), ends the process at startup.
 
   unsafeTimeDivisor @7 :UInt32 = 1;
   # For tests: divides by this the times that a takeover and a stop wait out, which tests would
@@ -333,11 +391,22 @@ struct ClusterConfig {
 }
 
 struct TracingOptions {
+  # Without `tracing` in the config, `workerd serve` fills it in from the environment.
+  # `WORKERD_OTEL=1` sends traces and logs to the bundled telemetry Worker,
+  # `/workerd/telemetry.js`, which writes them to the cluster's bucket, or without a cluster to
+  # `telemetry/` in a wrangler config's state directory (see its header); it requires
+  # `--experimental`. `OTEL_EXPORTER_OTLP_ENDPOINT` sends them as OTLP/HTTP to
+  # a collector at `<endpoint>/v1/traces` and `<endpoint>/v1/logs`, with
+  # `OTEL_EXPORTER_OTLP_HEADERS` (comma-separated `name=value`, values percent-encoded) on each
+  # request and `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/protobuf`, the default, or `http/json`).
+  # Either way, `OTEL_TRACES_SAMPLER_ARG` sets `sampleRatio`. An invalid value is an error; with
+  # `tracing` set, valid ones are ignored with a warning.
+
   otlp @0 :ServiceDesignator;
   # Export spans to an OpenTelemetry collector. Every Worker invocation produces a trace: a span
   # for the invocation itself, one for each subrequest and binding operation it performs, and any
   # the Worker opens with `ctx.tracing.enterSpan()`. They are POSTed to `/v1/traces` on this
-  # service in the OTLP/HTTP protobuf encoding, so the service is typically an `ExternalServer`
+  # service in the encoding `protocol` names, so the service is typically an `ExternalServer`
   # pointing at a collector's OTLP/HTTP port. For example, to see traces in a local Jaeger:
   #
   #     services = [
@@ -348,14 +417,41 @@ struct TracingOptions {
   #
   # Use `HttpOptions.injectRequestHeaders` to send credentials along. The `service.name` resource
   # attribute is the name of the Worker's service. A request arriving on a socket starts its trace
-  # with the Worker's invocation span. Traces without an upstream sampling decision are sampled.
+  # with the Worker's invocation span. Traces without an upstream sampling decision are sampled at
+  # `sampleRatio`.
   # Invocations of the designated service itself are not traced. While this is set, user spans are
   # exported over OTLP instead of being delivered to streaming tail workers.
   #
-  # The server allows 16 concurrent export POSTs and queues up to 4096 encoded requests. Queued
-  # requests are combined until a batch reaches 1 MiB. Each POST, including its response body, has
-  # a 10-second timeout. Requests are dropped when the queue is full or delivery fails; there are
-  # no retries.
+  # The server allows 16 concurrent export POSTs and queues up to 4096 encoded requests, combining
+  # queued ones into batches of up to 1 MiB. Each POST, including its response body, has a
+  # 10-second timeout. Requests are dropped when the queue is
+  # full or delivery fails; there are no retries.
+
+  exportLogs @1 :Bool;
+  # Also export the invocations' logs, their `console` calls and uncaught exceptions, to
+  # `/v1/logs` on the same service. Each record carries its invocation's trace and span ids.
+
+  protocol @2 :Protocol;
+  # The encoding of each request.
+
+  enum Protocol {
+    httpProtobuf @0;
+    # `application/x-protobuf`.
+    httpJson @1;
+    # `application/json`, OTLP's JSON encoding.
+  }
+
+  sampleRatio @3 :Float64 = 1.0;
+  # The share of traces without an upstream sampling decision that are exported, chosen by trace
+  # ID. An invocation whose trace is not exported still exports its logs, with `exportLogs`.
+
+  otlpPath @4 :Text;
+  # The path on `otlp` that `/v1/traces` and `/v1/logs` follow, such as `/otlp`.
+
+  batchDelay @5 :UInt32;
+  # Milliseconds a request waits to be combined with later ones. Until then one POST at a time is
+  # made, and more only once a full batch is pending. `WORKERD_OTEL=1` sets 1000, so the bundled
+  # Worker, which writes a file per POST, writes about one a second per signal.
 }
 
 struct LoggingOptions {
@@ -732,10 +828,11 @@ struct Worker {
       # An ES module whose source is bundled with workerd, by name: `/workerd/kv.js`, the KV
       # Worker, `/workerd/cron.js`, cron triggers, `/workerd/queues.js`, the Queues Worker,
       # `/workerd/r2.js`, the R2 Worker, `/workerd/workflows.js`, a Workflows engine,
-      # `/workerd/d1.js`, D1 databases, `/workerd/ratelimit.js`, rate limiting, or
-      # `/workerd/secrets-store.js`, Secrets Store secrets (see each one's header for the config
-      # it takes). Unlike built-in modules such as `node:` ones, user code cannot import it; it is
-      # a Worker's source. Experimental.
+      # `/workerd/d1.js`, D1 databases, `/workerd/ratelimit.js`, rate limiting,
+      # `/workerd/secrets-store.js`, Secrets Store secrets, or `/workerd/telemetry.js`, an OTLP
+      # collector writing to a bucket (see each one's header for the config it takes). Unlike
+      # built-in modules such as `node:` ones, user code cannot import it; it is a Worker's source.
+      # Experimental.
     }
 
     namedExports @10 :List(Text);
@@ -1559,7 +1656,9 @@ struct Extension {
 
 # ========================================================================================
 # Fallback Service Request
-#  Used only to define the JSON structure of a request to the fallback service.
+#  Used only to define the JSON structure of a request to the fallback service. The client in
+#  fallback-client/ writes this JSON itself (`encode_v2` in protocol.rs), and its tests fail if
+#  this struct gains a field it does not write.
 
 struct FallbackServiceRequest {
   type @0 :Text;

@@ -296,6 +296,12 @@ impl<'a> Union<'a> {
                         #(Self::#variant_names(value) => jsg::Traced::trace(value, visitor),)*
                     }
                 }
+
+                // What the marker says, as for a `#[jsg_struct]`.
+                fn holds_gc_references() -> bool {
+                    use jsg::DropCheckFallback as _;
+                    !jsg::DropCheck::<Self>::HOLDS_NO_GC_REFERENCES
+                }
             }
 
             #marker_impl

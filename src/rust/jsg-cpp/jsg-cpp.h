@@ -16,10 +16,13 @@
 // - C++ holds a Rust JSG resource as a `RustRef<Tag>`, and `RustResourceWrapper` lets C++ JSG
 //   signatures (methods, `jsg::Function`, `jsg::Constructor`, `kj::OneOf`, `jsg::Optional`)
 //   take and return one.
+// - Rust resolves a built-in module with `jsg::Lock::resolveInternalModule()`, which handles
+//   both module registries and needs a `jsg::Lock` (resolve_internal_module()).
 //
 // This file and ffi.c++ are the only Rust JSG shims allowed to use C++ JSG, and only the
-// constructs in INTEROP_CONSTRUCTS of src/rust/jsg/cpp-jsg-allowlist-test.py. See
-// src/rust/jsg/README.md, "Safety rules", rule 3.
+// constructs in INTEROP_CONSTRUCTS of src/rust/jsg/cpp-jsg-allowlist-test.py, plus the one
+// `jsg::JsObject` in ffi.c++ that cpp-jsg-allowlist.txt counts. See src/rust/jsg/README.md,
+// "Safety rules", rule 3.
 
 #include <workerd/jsg/jsg.h>
 #include <workerd/rust/jsg/ffi-inl.h>
@@ -27,12 +30,14 @@
 
 #include <kj/memory.h>
 
+#include <type_traits>
+
 namespace workerd::rust::jsg_cpp {
 
-using Isolate = v8::Isolate;
-using Local = ::workerd::rust::jsg::Local;
-using MaybeLocal = ::workerd::rust::jsg::MaybeLocal;
-using GcVisitor = ::workerd::rust::jsg::GcVisitor;
+using v8::Isolate;
+using ::workerd::rust::jsg::GcVisitor;
+using ::workerd::rust::jsg::Local;
+using ::workerd::rust::jsg::MaybeLocal;
 
 // A reference from Rust to a C++ JSG resource: what a `jsg_cpp::Ref<T>` owns.
 //
@@ -101,6 +106,9 @@ void cpp_ref_visit(GcVisitor* visitor, const CppRef& ref);
 void cpp_ref_track(
     ::workerd::rust::jsg::MemoryTracker& tracker, const char* edge_name, const CppRef& ref);
 void cpp_ref_detach(const CppRef& ref);
+
+// FFI for `jsg_cpp::resolve_internal_module()` (ffi.rs).
+bool resolve_internal_module(Isolate* isolate, ::rust::Str specifier, MaybeLocal& module);
 
 // Runs `func(jsg::Lock&)` the way a JSG method callback runs C++ API code (jsg::liftKj()), and
 // returns whether it completed. A `jsg::JsExceptionThrown` leaves its exception pending. A
@@ -189,6 +197,16 @@ MaybeLocal cppRefWrap(Isolate* isolate, const CppRef& ref) {
   return ::workerd::rust::jsg::maybe_local_to_ffi(result);
 }
 
+// The base of RustRef<Tag>: forwards `Tag::JsgRttiDelegate` when the tag declares one, and is
+// empty otherwise.
+template <typename Tag, typename = void>
+struct RustRefRtti {};
+
+template <typename Tag>
+struct RustRefRtti<Tag, std::void_t<typename Tag::JsgRttiDelegate>> {
+  using JsgRttiDelegate = Tag::JsgRttiDelegate;
+};
+
 // A reference from C++ to a Rust JSG resource, typed by `Tag`. `Tag` is a C++ struct that
 // stands for the Rust resource type:
 //
@@ -197,6 +215,9 @@ MaybeLocal cppRefWrap(Isolate* isolate, const CppRef& ref) {
 //       static constexpr const char* NAME = "MyResource";
 //       // An `extern "Rust"` function returning `jsg::resource::ffi_is::<MyResource>()`.
 //       static kj::Maybe<bool> isInstance(v8::Isolate* isolate, Local value);
+//       // Optional: describes `RustRef<MyResourceTag>` to RTTI, and so to TypeScript
+//       // generation, as an existing C++ API type.
+//       using JsgRttiDelegate = jsg::Ref<SomeApiType>;
 //     };
 //
 // It holds the resource's JavaScript wrapper, which owns the resource, so it keeps both alive,
@@ -204,7 +225,7 @@ MaybeLocal cppRefWrap(Isolate* isolate, const CppRef& ref) {
 // example back from the Rust resource through a `jsg_cpp::Ref`, is collected. C++ calls the
 // resource's methods through `extern "Rust"` functions given `toFfi()`.
 template <typename Tag>
-class RustRef {
+class RustRef: public RustRefRtti<Tag> {
  public:
   // `value` if it is the wrapper of a `Tag` resource, kj::none for any other value. Throws
   // JsExceptionThrown if the check left an exception pending.

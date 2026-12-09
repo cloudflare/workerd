@@ -222,7 +222,7 @@ fn a_draining_node_serves_no_more_in_its_peers_listings() {
         a.start_draining();
         a.renew(2).await.unwrap();
         b.peers(3).await.unwrap();
-        // Still live, so what it owns routes there, but chosen for nothing.
+        // Still live, so what it leads routes there, but chosen for nothing.
         assert!(b.listed_live("a", 3));
         assert_eq!(b.serving_nodes(3), ["b"]);
     });

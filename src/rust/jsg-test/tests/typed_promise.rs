@@ -854,6 +854,31 @@ fn carried_resource_survives_garbage_collection() {
     });
 }
 
+/// A value with no GC references, whose wrapper is made with no strong reference, stays in the
+/// wrapper through a collection, while the promise that carries it is reachable, before and after
+/// it settles.
+#[test]
+fn carried_plain_value_survives_garbage_collection() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let (pending, resolver) = jsg::Promise::<String>::new_with_resolver(lock)?;
+        let settled = jsg::Promise::<String>::resolved(lock, "resolved".to_owned())?;
+        ctx.set_global(lock, "pending", pending);
+        ctx.set_global(lock, "resolved", settled);
+        crate::Harness::request_gc(lock);
+        resolver.resolve(lock, "pending".to_owned())?;
+        crate::Harness::request_gc(lock);
+        assert_eq!(
+            log_after_microtasks(lock, ctx, &format!("{RECORD} record(pending)")),
+            "fulfilled: pending"
+        );
+        assert_eq!(
+            log_after_microtasks(lock, ctx, &format!("{RECORD} record(resolved)")),
+            "fulfilled: resolved"
+        );
+        Ok(())
+    });
+}
+
 // =============================================================================
 // Persistent promises and eval_now
 // =============================================================================

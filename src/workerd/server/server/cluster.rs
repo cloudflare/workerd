@@ -9,8 +9,8 @@
 //! one capnp session an instance keeps to each peer: the tunnel carries `WorkerdDebugPort`,
 //! whose `getActor` gives a `WorkerdBootstrap` for one Durable Object, so HTTP, WebSockets and
 //! JS RPC to the object cross unchanged. A request for an object this instance
-//! does not own routes on through its own channel to the owner. `GET /ready` answers whether
-//! the instance takes traffic: it serves, holds its lease, and is not stopping.
+//! does not own routes on through its own channel to the leader. `GET /ready` answers whether
+//! the instance takes traffic: it serves, holds its lease, and was not told to stop.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -28,6 +28,7 @@ use cluster::Route;
 use cluster_logic::handoff::Budget;
 use cluster_logic::handoff::GRACE_MS;
 use cluster_logic::lease::Timing;
+use cxx::KjException;
 use futures::FutureExt;
 use futures::TryFutureExt;
 use futures::future::LocalBoxFuture;
@@ -71,7 +72,7 @@ const AUTH_WINDOW_MS: u64 = 30_000;
 /// How long dialing a peer and its answer to the CONNECT may take.
 const TUNNEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// This instance's cluster: the crate's state and the factory sessions to owners start from.
+/// This instance's cluster: the crate's state and the factory sessions to leaders start from.
 pub struct ClusterNode {
     pub cluster: Rc<Cluster>,
     /// `unsafeTimeDivisor`: what the lease's times are divided by.
@@ -99,14 +100,15 @@ pub struct ClusterNode {
     /// Set once this instance stops its peers' sessions (`stop_peer_sessions`): from then on it
     /// starts none of their requests, and accepts no session.
     refusing_peers: Rc<Signal>,
-    /// Whether the application's listeners are being served (`Serving`).
-    serving: Cell<bool>,
+    /// Whether the application's listeners are served and the instance was not told to stop
+    /// (`Ready`).
+    ready: Cell<bool>,
     /// How long a stop waits from its drain's start to leave: the leases a service granted
     /// here (the cache's), else 0.
     pub leave_wait_ms: Cell<u64>,
     /// The `cache` services a peer's session reaches here (`ServerHandle::resolve_peer_cache`).
     pub caches: RefCell<HashSet<String>>,
-    /// Whether the lease thread watches this thread's event loop (`serving`).
+    /// Whether the lease thread watches this thread's event loop (`ready`).
     watched: Cell<bool>,
     /// How often the event loop counts its progress while it sleeps: once a lease round.
     beat: Duration,
@@ -134,12 +136,13 @@ pub struct Count {
     none: Notify,
 }
 
-/// The application's listeners are being served, until this is dropped.
-pub struct Serving(Rc<ClusterNode>);
+/// The instance takes traffic as far as its listeners go, until this is dropped: they are served,
+/// and it was not told to stop.
+pub struct Ready(Rc<ClusterNode>);
 
-impl Drop for Serving {
+impl Drop for Ready {
     fn drop(&mut self) {
-        self.0.serving.set(false);
+        self.0.ready.set(false);
     }
 }
 
@@ -406,7 +409,7 @@ type Mac<'a> = dyn Fn(&[u8]) -> Vec<u8> + 'a;
 /// The MAC a CONNECT to instance `node` at `target` carries, at `ms` with `nonce`: a header seen
 /// on the wire is refused by any other instance, at any other target, once used, or once stale.
 ///
-/// An address outlives its instance. A peer that dials a dead owner's address reaches whatever
+/// An address outlives its instance. A peer that dials a dead leader's address reaches whatever
 /// took the port since: another instance of the cluster, or of another cluster with the same key
 /// and a bucket of its own, which would serve the object from that bucket's state.
 fn connect_mac(mac: &Mac<'_>, node: &str, target: &str, ms: u64, nonce: &str) -> Vec<u8> {
@@ -557,7 +560,7 @@ impl ClusterNode {
             peer_requests: Rc::default(),
             peer_sessions: Rc::default(),
             refusing_peers: Rc::default(),
-            serving: Cell::new(false),
+            ready: Cell::new(false),
             leave_wait_ms: Cell::new(0),
             caches: RefCell::default(),
             watched: Cell::new(false),
@@ -565,11 +568,12 @@ impl ClusterNode {
         }))
     }
 
-    /// Marks the application's listeners as served until the guard is dropped.
+    /// Marks the instance as taking traffic, as far as its listeners go, until the guard is
+    /// dropped.
     ///
     /// The first time, the lease thread starts watching this thread's event loop
     /// (`Cluster::watch`). Not before: linking runs in turns as long as itself.
-    pub fn serving(self: &Rc<Self>) -> Serving {
+    pub fn ready(self: &Rc<Self>) -> Ready {
         if !self.watched.replace(true) {
             // The loop beats once a round while it sleeps. A loop that cannot be watched serves
             // on, and says that it does; what stops it from being watched lasts, so it is not
@@ -582,8 +586,8 @@ impl ClusterNode {
                 ),
             }
         }
-        self.serving.set(true);
-        Serving(Rc::clone(self))
+        self.ready.set(true);
+        Ready(Rc::clone(self))
     }
 
     /// Starts draining: this instance claims nothing more, and its stop's deadlines run from now.
@@ -607,7 +611,7 @@ impl ClusterNode {
         deadlines
     }
 
-    /// Hands off an object this draining instance owns at `epoch` but does not run, once it is
+    /// Hands off an object this draining instance leads at `epoch` but does not run, once it is
     /// at rest here, unless the handoff's deadline passes first. Answers whether it was released;
     /// one that was not is abandoned (`Cluster::abandon_actor`).
     pub async fn release(&self, namespace: &str, actor: &str, epoch: u64) -> bool {
@@ -702,9 +706,9 @@ impl ClusterNode {
     }
 
     /// Where a request for Durable Object `actor` of `namespace` should run.
-    /// If this instance owns the object, or claims it now, the result is
-    /// `Owner::Here` with the ownership epoch. Otherwise it is
-    /// `Owner::Remote`: a stub, over the session to the instance that owns
+    /// If this instance leads the object, or claims it now, the result is
+    /// `Leader::Here` with the leadership epoch. Otherwise it is
+    /// `Leader::Remote`: a stub, over the session to the instance that leads
     /// the object, for the object as class `class` of worker `service`.
     pub async fn route(
         &self,
@@ -712,7 +716,8 @@ impl ClusterNode {
         service: &str,
         class: &str,
         actor: &str,
-    ) -> Result<Owner> {
+        name: &str,
+    ) -> Result<Leader> {
         let now = cluster::now_ms();
         let route = self
             .cluster
@@ -723,8 +728,8 @@ impl ClusterNode {
                 e => kj::disconnected!("{namespace}/{actor}: {e}"),
             })?;
         let (node, address, stale) = match route {
-            Route::Owned(epoch) => return Ok(Owner::Here(epoch)),
-            Route::Releasing(epoch) => return Ok(Owner::Releasing(epoch)),
+            Route::Led(epoch) => return Ok(Leader::Here(epoch)),
+            Route::Releasing(epoch) => return Ok(Leader::Releasing(epoch)),
             Route::Remote {
                 node,
                 address,
@@ -739,17 +744,17 @@ impl ClusterNode {
             });
         }
         let session = self.session(&node, &address).await.map_err(|e| {
-            // Unreachable: its own record, not the listing, tells whether it still owns the
+            // Unreachable: its own record, not the listing, tells whether it still leads the
             // object (`forget_route`).
             self.cluster.forget_route(namespace, actor, &node);
             kj::disconnected!("{namespace}/{actor} on {node}: {e}")
         })?;
         // A channel per stub, so a stub stays with the instance it reached.
         let connection = RpcConnection {
-            client: ffi::rpc_client_debug_actor(&session.client, service, class, actor)?,
+            client: ffi::rpc_client_debug_actor(&session.client, service, class, actor, name)?,
             down: Rc::clone(&session.down),
         };
-        Ok(Owner::Remote(Rc::new(connection), node))
+        Ok(Leader::Remote(Rc::new(connection), node))
     }
 
     /// Service `service` on node `node`, over this instance's session to it: an HTTP channel to
@@ -866,7 +871,7 @@ impl Channel for SessionService {
 
 /// Where a Durable Object runs, for a request about to start on it: here at
 /// an epoch, or on the node named.
-pub enum Owner {
+pub enum Leader {
     Here(u64),
     Remote(Rc<RpcConnection>, String),
     /// Here at the epoch, as this instance drains: it is handed off (`ClusterNode::release`),
@@ -880,10 +885,16 @@ pub enum Owner {
 /// retryable, and its details tell it from one: the caller may send the request again to
 /// whichever instance serves the object now.
 pub fn moved(description: &str) -> crate::Error {
-    kj::disconnected!("{description}").with_details(vec![
-        (ffi::request_not_delivered_detail_id(), vec![]),
-        (ffi::actor_predecessor_rejected_detail_id(), vec![]),
-    ])
+    kj::disconnected!("{description}")
+        .with_details(moved_detail_ids().map(|id| (id, vec![])).to_vec())
+}
+
+/// The details that make a failure a `moved` answer, all of which it carries.
+fn moved_detail_ids() -> [u64; 2] {
+    [
+        ffi::request_not_delivered_detail_id(),
+        ffi::actor_predecessor_rejected_detail_id(),
+    ]
 }
 
 /// `error`, marked as a failure before the request reached the object: it may be sent again.
@@ -906,7 +917,14 @@ pub fn is_moved(error: &crate::Error) -> bool {
             .details()
             .is_some_and(|d| d.iter().any(|(k, _)| *k == id))
     };
-    has(ffi::request_not_delivered_detail_id()) && has(ffi::actor_predecessor_rejected_detail_id())
+    moved_detail_ids().into_iter().all(has)
+}
+
+/// Whether `error`, a failure that C++ owns, is a `moved` answer.
+pub fn is_moved_exception(error: &KjException) -> bool {
+    moved_detail_ids()
+        .into_iter()
+        .all(|id| error.detail(id).is_some())
 }
 
 impl RpcConnection {
@@ -915,7 +933,7 @@ impl RpcConnection {
         self.down.get()
     }
 
-    /// Starts a request on the remote owner; the caller keeps the session alive with it.
+    /// Starts a request on the remote leader; the caller keeps the session alive with it.
     pub fn start_request(
         &self,
         metadata: KjOwn<ffi::RequestMetadata>,
@@ -990,9 +1008,10 @@ impl Handler for PeerConnection {
         if method != Method::GET || url != b"/ready" {
             return send_error(response, 404, "Not Found", &headers).await;
         }
-        // Ready to take traffic: serving, a member of the cluster, not stopping.
+        // Ready to take traffic: serving and not told to stop, a member of the cluster, not
+        // draining.
         let cluster = &self.node.cluster;
-        if self.node.serving.get() && cluster.lease_holds() && !cluster.is_draining() {
+        if self.node.ready.get() && cluster.lease_holds() && !cluster.is_draining() {
             send_error(response, 200, "OK", &headers).await
         } else {
             send_error(response, 503, "Service Unavailable", &headers).await
@@ -1093,11 +1112,11 @@ impl Committer {
     }
 }
 
-/// This instance's ownership of one Durable Object at an epoch.
+/// This instance's leadership of one Durable Object at an epoch.
 ///
 /// Its container holds it while the container is in its namespace's map. Dropping it stops capturing the object and keeps it
 /// dormant here, uploading what the bucket lacks; the next request wakes it.
-pub struct Owned {
+pub struct Led {
     node: Rc<ClusterNode>,
     namespace: String,
     actor: String,
@@ -1108,7 +1127,7 @@ pub struct Owned {
     restore: RefCell<Option<futures::future::Shared<LocalBoxFuture<'static, Result<()>>>>>,
 }
 
-impl Owned {
+impl Led {
     pub fn new(node: Rc<ClusterNode>, namespace: &str, actor: &str, epoch: u64) -> Self {
         Self {
             node,
@@ -1163,7 +1182,7 @@ impl Owned {
     }
 }
 
-impl Owned {
+impl Led {
     /// What dropping this does, to run again for an object a restore opened after the drop.
     pub fn retire(&self) -> Retire {
         Retire {
@@ -1175,7 +1194,7 @@ impl Owned {
     }
 }
 
-impl Drop for Owned {
+impl Drop for Led {
     fn drop(&mut self) {
         if self.evict.get() {
             self.retire().run();
@@ -1185,7 +1204,7 @@ impl Drop for Owned {
     }
 }
 
-/// Stops capturing an object that left this node, and evicts it (`Owned::retire`).
+/// Stops capturing an object that left this node, and evicts it (`Led::retire`).
 pub struct Retire {
     node: Rc<ClusterNode>,
     namespace: String,

@@ -1390,9 +1390,17 @@ export const misc = {
         name: 'TypeError',
       }
     );
+
+    strictEqual(Buffer.alloc(3, 5, 'utf8').toString('hex'), '050505');
+    strictEqual(Buffer.alloc(3, 0, 'utf8').toString('hex'), '000000');
+    strictEqual(
+      Buffer.alloc(3, Buffer.from([7]), 'utf8').toString('hex'),
+      '070707'
+    );
+    strictEqual(Buffer.alloc(3, 'ab', 'utf8').toString('hex'), '616261');
+    strictEqual(Buffer.alloc(2, 'ff', 'hex').toString('hex'), 'ffff');
   },
 };
-
 export const arrayBuffers = {
   test(ctrl, env, ctx) {
     const LENGTH = 16;
@@ -5868,6 +5876,68 @@ export const inspect = {
     b.prop = 123;
 
     strictEqual(util.inspect(b), '<Buffer prop: 123>');
+
+    const bufferModule = buffer.default;
+    try {
+      bufferModule.INSPECT_MAX_BYTES = 2;
+      strictEqual(bufferModule.INSPECT_MAX_BYTES, 2);
+      strictEqual(buffer.INSPECT_MAX_BYTES, 2);
+
+      b = Buffer.allocUnsafe(4);
+      b.fill('1234');
+      s = buffer.SlowBuffer(4);
+      s.fill('1234');
+      expected = '<Buffer 31 32 ... 2 more bytes>';
+      strictEqual(util.inspect(b), expected);
+      strictEqual(util.inspect(s), expected);
+
+      b = Buffer.allocUnsafe(3);
+      b.fill('123');
+      expected = '<Buffer 31 32 ... 1 more byte>';
+      strictEqual(util.inspect(b), expected);
+
+      bufferModule.INSPECT_MAX_BYTES = 0;
+      strictEqual(util.inspect(b), '<Buffer  ... 3 more bytes>');
+
+      bufferModule.INSPECT_MAX_BYTES = Infinity;
+      strictEqual(util.inspect(b), '<Buffer 31 32 33>');
+    } finally {
+      bufferModule.INSPECT_MAX_BYTES = 50;
+    }
+  },
+};
+
+// test-buffer-set-inspect-max-bytes.js
+export const setInspectMaxBytes = {
+  test() {
+    const bufferModule = buffer.default;
+    const desc = Object.getOwnPropertyDescriptor(
+      bufferModule,
+      'INSPECT_MAX_BYTES'
+    );
+    strictEqual(typeof desc.get, 'function');
+    strictEqual(typeof desc.set, 'function');
+    strictEqual(desc.enumerable, true);
+    strictEqual(desc.configurable, true);
+
+    for (const val of [-1, -Infinity, NaN]) {
+      throws(
+        () => {
+          bufferModule.INSPECT_MAX_BYTES = val;
+        },
+        { code: 'ERR_OUT_OF_RANGE', name: 'RangeError' }
+      );
+    }
+    for (const val of ['', '1', null, undefined, 1n, {}]) {
+      throws(
+        () => {
+          bufferModule.INSPECT_MAX_BYTES = val;
+        },
+        { code: 'ERR_INVALID_ARG_TYPE', name: 'TypeError' }
+      );
+    }
+    // A rejected value leaves the old one in place.
+    strictEqual(bufferModule.INSPECT_MAX_BYTES, 50);
   },
 };
 

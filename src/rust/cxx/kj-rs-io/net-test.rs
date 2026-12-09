@@ -512,3 +512,21 @@ fn listen_binds_every_resolved_address_or_fails_as_a_whole() {
         );
     }
 }
+
+/// A datagram socket owns its port: with `SO_REUSEADDR`, which Linux honors for UDP, a second
+/// bind to the same address succeeded, and a bind to port 0 could be given a port already in
+/// use, so that two sockets split its datagrams.
+#[test]
+fn bind_udp_refuses_a_port_already_bound() {
+    let _port = kj_rs_tokio::TokioPort::new();
+    let first = TokioAddress::from_socket_addrs(vec!["127.0.0.1:0".parse().unwrap()])
+        .bind_udp()
+        .expect("bind to port 0");
+    let taken = first.local_addr().unwrap();
+    let err = err_of(TokioAddress::from_socket_addrs(vec![taken]).bind_udp());
+    assert!(
+        err.description().contains("bind()"),
+        "reported as the bind failure: {}",
+        err.description()
+    );
+}

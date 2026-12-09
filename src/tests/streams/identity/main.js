@@ -15,6 +15,7 @@ export {
   propertyPlacement,
   constructorSourceText,
   prototypeAccessorBrandChecks,
+  runtimeClassMark,
 } from 'api-surface';
 
 export {

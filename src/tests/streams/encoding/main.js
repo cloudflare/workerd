@@ -15,6 +15,7 @@ export {
   prototypeAccessorBrandChecks,
   nodeStreamWebAliases,
   constructorSurface,
+  runtimeClassMark,
 } from 'api-surface';
 
 export {

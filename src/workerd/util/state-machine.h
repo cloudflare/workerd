@@ -4,13 +4,6 @@
 
 #pragma once
 
-// MSVC uses a different attribute name for no_unique_address
-#if _MSC_VER
-#define WD_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
-#else
-#define WD_NO_UNIQUE_ADDRESS [[no_unique_address]]
-#endif
-
 // State Machine Abstraction built on kj::OneOf.
 // TODO(later): If this proves useful, consider moving it into kj itself as there
 // are no workerd-specific dependencies.
@@ -1676,8 +1669,8 @@ class StateMachine {
 
   // Pending state support (only allocated when HAS_PENDING is true)
   // Using _::Empty instead of char for proper [[no_unique_address]] optimization
-  WD_NO_UNIQUE_ADDRESS std::conditional_t<HAS_PENDING, StateUnion, _::Empty> pendingState{};
-  WD_NO_UNIQUE_ADDRESS std::conditional_t<HAS_PENDING, uint32_t, _::Empty> operationCount{};
+  KJ_NO_UNIQUE_ADDRESS std::conditional_t<HAS_PENDING, StateUnion, _::Empty> pendingState{};
+  KJ_NO_UNIQUE_ADDRESS std::conditional_t<HAS_PENDING, uint32_t, _::Empty> operationCount{};
 
   void requireUnlocked() const {
     KJ_REQUIRE(transitionLockCount == 0,

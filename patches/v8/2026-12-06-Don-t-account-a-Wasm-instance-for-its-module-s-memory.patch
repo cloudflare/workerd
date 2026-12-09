@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rui Figueira <rfigueira@cloudflare.com>
+Date: Sun, 6 Dec 2026 22:00:00 +0000
+Subject: Don't account a Wasm instance for its module's memory
+
+WasmTrustedInstanceData::New() created the instance's
+TrustedManaged<NativeModule> with the estimated size of the
+NativeModule, which is the same estimate that the WasmModuleObject's
+Managed already adds to the isolate's external memory. The instance
+keeps its module object alive, so this added the same memory again for
+each instance: an isolate with one module and N instances of it was
+charged N + 1 times for the module's code and metadata.
+
+Embedders that limit an isolate's external memory hit their limit
+early. For a 26 MB module whose code the process compiled with
+TurboFan, an isolate with one instance was charged about 180 MB before
+it allocated anything.
+
+Create the TrustedManaged with an estimate of 0. It still keeps the
+NativeModule alive.
+
+diff --git a/src/wasm/wasm-objects.cc b/src/wasm/wasm-objects.cc
+--- a/src/wasm/wasm-objects.cc
++++ b/src/wasm/wasm-objects.cc
+@@ -1500,14 +1500,12 @@ DirectHandle<WasmTrustedInstanceData> WasmTrustedInstanceData::New(
+           ? isolate->factory()->NewProtectedFixedArray(num_memories)
+           : empty_protected_fixed_array;
+ 
+-  // Use the same memory estimate as the (untrusted) Managed in
+-  // WasmModuleObject. This is not security critical, and we at least always
+-  // read the memory estimation of *some* NativeModule here.
+-  size_t estimated_size =
+-      module_object->managed_native_module()->estimated_size();
++  // The instance keeps its WasmModuleObject alive, and the module object's
++  // Managed already accounts for the NativeModule's memory. Accounting for it
++  // here too would count the same memory again for every instance.
+   DirectHandle<TrustedManaged<wasm::NativeModule>>
+-      trusted_managed_native_module = TrustedManaged<wasm::NativeModule>::From(
+-          isolate, estimated_size, native_module);
++      trusted_managed_native_module =
++          TrustedManaged<wasm::NativeModule>::From(isolate, 0, native_module);
+ 
+   // Now allocate the WasmTrustedInstanceData.
+   // During this step, no more allocations should happen because the instance is

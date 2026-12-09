@@ -6,7 +6,10 @@
 
 #include "workerd-api-isolate.h"
 
+#include <workerd/api/analytics-engine-api/ffi.rs.h>
+#include <workerd/api/bench-api/ffi.rs.h>
 #include <workerd/api/crypto/impl.h>
+#include <workerd/api/execution-context/execution-context.h>
 #include <workerd/api/memory-cache-api/ffi.rs.h>
 #include <workerd/api/streams/standard.h>
 #include <workerd/io/features.h>
@@ -21,12 +24,13 @@
 #include <workerd/server/actor-id-impl.h>
 #include <workerd/server/cron/cron_js.embed.h>
 #include <workerd/server/d1/d1_js.embed.h>
-#include <workerd/server/fallback-service.h>
+#include <workerd/server/fallback-client/fallback-client.h>
 #include <workerd/server/kv/kv_js.embed.h>
 #include <workerd/server/queues/queues_js.embed.h>
 #include <workerd/server/r2/r2_js.embed.h>
 #include <workerd/server/ratelimit/ratelimit_js.embed.h>
 #include <workerd/server/secrets-store/secrets_store_js.embed.h>
+#include <workerd/server/telemetry/telemetry_js.embed.h>
 #include <workerd/server/workflows/workflows_js.embed.h>
 #include <workerd/util/autogate.h>
 #include <workerd/util/strong-bool.h>
@@ -66,9 +70,10 @@ kj::Maybe<kj::StringPtr> findBundled(kj::StringPtr name) {
     map.insert("/workerd/d1.js"_kj, D1_JS);
     map.insert("/workerd/ratelimit.js"_kj, RATELIMIT_JS);
     map.insert("/workerd/secrets-store.js"_kj, SECRETS_STORE_JS);
+    map.insert("/workerd/telemetry.js"_kj, TELEMETRY_JS);
     return map;
   }();
-  return bundled.find(name).map([](auto& source) { return source; });
+  return bundled.find(name);
 }
 
 // An ActorStorage implementation which will always respond to reads as if the state is empty,
@@ -273,9 +278,18 @@ const jsg::TypeHandler<api::QueueExportedHandler>& WorkerdApi::getQueueTypeHandl
   return kj::downcast<JsgWorkerdIsolate::Lock>(lock).getTypeHandler<api::QueueExportedHandler>();
 }
 
-const jsg::TypeHandler<api::BenchExportedHandler>& WorkerdApi::getBenchTypeHandler(
-    jsg::Lock& lock) const {
-  return kj::downcast<JsgWorkerdIsolate::Lock>(lock).getTypeHandler<api::BenchExportedHandler>();
+v8::Local<v8::Promise> WorkerdApi::runBench(jsg::Lock& lock,
+    v8::Local<v8::Value> handler,
+    v8::Local<v8::Value> env,
+    v8::Local<v8::Value> ctx,
+    kj::ArrayPtr<const capnp::word> params) const {
+  static_assert(sizeof(capnp::word) == sizeof(uint64_t));
+  auto words = kj::arrayPtr(reinterpret_cast<const uint64_t*>(params.begin()), params.size());
+  auto result = jsg::check(
+      ::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(api::bench_run(lock.v8Isolate,
+          ::workerd::rust::jsg::to_ffi(kj::mv(handler)), ::workerd::rust::jsg::to_ffi(kj::mv(env)),
+          ::workerd::rust::jsg::to_ffi(kj::mv(ctx)), words.as<kj_rs::Rust>())));
+  return result.As<v8::Promise>();
 }
 
 kj::Maybe<const jsg::TypeHandler<Worker::Api::EventListenerCallback>&> WorkerdApi::
@@ -284,8 +298,22 @@ kj::Maybe<const jsg::TypeHandler<Worker::Api::EventListenerCallback>&> WorkerdAp
   return kj::downcast<JsgWorkerdIsolate::Lock>(lock).getTypeHandler<EventListenerCallback>();
 }
 
-jsg::JsObject WorkerdApi::wrapExecutionContext(
-    jsg::Lock& lock, jsg::Ref<api::ExecutionContext> ref) const {
+api::exportedhandler::ExecutionContext WorkerdApi::newExecutionContext(jsg::Lock& js,
+    jsg::JsValue exports,
+    jsg::JsValue props,
+    kj::Maybe<Worker::VersionInfo> versionInfo,
+    kj::Maybe<IncomingRequestAccess> access) const {
+  if (api::rustExecutionContextEnabled()) {
+    return api::newRustExecutionContext(js, exports, props, kj::mv(versionInfo), kj::mv(access));
+  }
+  return Worker::Api::newExecutionContext(js, exports, props, kj::mv(versionInfo), kj::mv(access));
+}
+
+bool WorkerdApi::isRustExecutionContext(jsg::Lock& js, v8::Local<v8::Value> value) const {
+  return api::isRustExecutionContext(js, value);
+}
+
+jsg::JsObject WorkerdApi::wrapReplControl(jsg::Lock& lock, jsg::Ref<ReplControl> ref) const {
   return jsg::JsObject(
       kj::downcast<JsgWorkerdIsolate::Lock>(lock).wrap(lock.v8Context(), kj::mv(ref)));
 }
@@ -406,7 +434,7 @@ Worker::Script::Module WorkerdApi::readModuleConf(config::Worker::Module::Reader
 
           if (output.success) {
             return Worker::Script::EsModule{
-              .body = ::kj::from<Rust>(output.code), .ownBody = kj::mv(output.code)};
+              .body = output.code.as<Kj>(), .ownBody = kj::mv(output.code)};
           }
 
           auto description = kj::str("Error transpiling ", conf.getName(), " : ", output.error);
@@ -647,13 +675,8 @@ static v8::Local<v8::Value> createBindingValue(JsgWorkerdIsolate::Lock& lock,
         .maxValueSize = cache.getMaxValueSize(),
         .maxTotalValueSize = cache.getMaxTotalValueSize(),
       };
-      if (util::Autogate::isEnabled(util::AutogateKey::RUST_MEMORY_CACHE)) {
-        return jsg::check(
-            ::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(api::memory_cache_new(
-                lock.v8Isolate, memoryCacheProvider.bindForRust(cacheId, limits))));
-      }
-      return lock.wrap(
-          context, lock.alloc<api::MemoryCache>(memoryCacheProvider.getUse(cacheId, limits)));
+      return jsg::check(::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(
+          api::memory_cache_new(lock.v8Isolate, memoryCacheProvider.bindForRust(cacheId, limits))));
     }
 
     case Global::EPHEMERAL_ACTOR_NAMESPACE:
@@ -686,6 +709,13 @@ static v8::Local<v8::Value> createBindingValue(JsgWorkerdIsolate::Lock& lock,
     case Global::ANALYTICS_ENGINE: {
       auto ae = global.getAnalyticsEngine();
       // Use subrequestChannel as logfwdrChannel
+      if (util::Autogate::isEnabled(util::AutogateKey::RUST_ANALYTICS_ENGINE)) {
+        auto dataset = ae.getDataset();
+        return jsg::check(::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(
+            api::analytics_engine_new(lock.v8Isolate, ae.getChannel(),
+                ::rust::Str(dataset.begin(), dataset.size()), /*schema_version=*/0,
+                /*account_id=*/1)));
+      }
       return lock.wrap(context,
           lock.alloc<api::AnalyticsEngine>(
               ae.getChannel(), kj::str(ae.getDataset()), /*version=*/0, /*ownerId=*/1));
@@ -944,8 +974,7 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
     // configured to use the fallback will send a request to the fallback
     // service to try resolving.
     KJ_IF_SOME(fallbackService, maybeFallbackService) {
-      auto fallbackClient =
-          kj::heap<workerd::fallback::FallbackServiceClient>(kj::str(fallbackService));
+      auto fallbackClient = kj::heap<workerd::fallback::FallbackServiceClient>(fallbackService);
       auto ownedFeatureFlags = capnp::clone(featureFlags);
 
       // Map from the module resolution source to the fallback service import type.
@@ -953,11 +982,11 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
         switch (source) {
           case jsg::modules::ResolveContext::Source::STATIC_IMPORT:
           case jsg::modules::ResolveContext::Source::DYNAMIC_IMPORT:
-            return workerd::fallback::ImportType::IMPORT;
+            return workerd::fallback::ImportType::Import;
           case jsg::modules::ResolveContext::Source::REQUIRE:
-            return workerd::fallback::ImportType::REQUIRE;
+            return workerd::fallback::ImportType::Require;
           case jsg::modules::ResolveContext::Source::INTERNAL:
-            return workerd::fallback::ImportType::INTERNAL;
+            return workerd::fallback::ImportType::Internal;
         }
         KJ_UNREACHABLE;
       };

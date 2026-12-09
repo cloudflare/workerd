@@ -73,7 +73,7 @@ void deleteWeakRefGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context) 
 // back to CurrentClockTimeMillisecondsHighResolution(), which no platform of ours
 // overrides, so V8 forwards it to CurrentClockTimeMillis() and thus dateNow(). A V8 bump
 // that breaks any link restores sub-millisecond precision without failing to compile.
-// temporal-test.js and edgeworker's temporal.ew-test are what catch it.
+// temporal-test.js is what catches it.
 void deleteTemporalGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context) {
   auto global = context->Global();
 
@@ -90,6 +90,22 @@ void deleteTemporalGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context)
   auto protoValue = check(date->Get(context, v8StrIntern(isolate, "prototype"_kj)));
   auto proto = protoValue.As<v8::Object>();
   check(proto->Delete(context, v8StrIntern(isolate, "toTemporalInstant"_kj)));
+}
+
+void hideV8DomExceptionGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context) {
+  auto global = context->Global();
+  auto name = v8StrIntern(isolate, "DOMException"_kj);
+  check(global->Delete(context, v8StrIntern(isolate, "QuotaExceededError"_kj)));
+  check(global->Delete(context, name));
+
+  // The own property registerNestedType() leaves to this function: a nested type is always on the
+  // global's prototype, which the lookup now reaches.
+  if (getSpecCompliantPropertyAttributes(isolate)) {
+    auto value = check(global->Get(context, name));
+    if (!value->IsUndefined()) {
+      check(global->DefineOwnProperty(context, name, value, v8::PropertyAttribute::DontEnum));
+    }
+  }
 }
 
 }  // namespace workerd::jsg

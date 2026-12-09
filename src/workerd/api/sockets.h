@@ -6,6 +6,7 @@
 
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
+#include <workerd/io/features.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/modules-new.h>
@@ -370,7 +371,7 @@ class Socket: public jsg::Object {
     JSG_READONLY_PROTOTYPE_PROPERTY(opened, getOpened);
     JSG_READONLY_PROTOTYPE_PROPERTY(upgraded, getUpgraded);
     JSG_READONLY_PROTOTYPE_PROPERTY(secureTransport, getSecureTransport);
-    if (flags.getWorkerdExperimental()) {
+    if (isUdpIngressEnabled(flags)) {
       // non-standard extension, not part of the proposed sockets spec
       JSG_READONLY_PROTOTYPE_PROPERTY(protocol, getProtocol);
       JSG_TS_OVERRIDE({
@@ -474,11 +475,18 @@ class Socket: public jsg::Object {
 
   kj::Promise<kj::Own<kj::AsyncIoStream>> processConnection();
   jsg::Promise<void> maybeCloseWriteSide(jsg::Lock& js);
+  // Cancels the disconnect watcher once `closed` has been settled. The connection stays open, so
+  // writes still queued on the writable reach the peer.
+  void cancelDisconnectWatcher();
   jsg::Promise<void> closeImplOld(jsg::Lock& js);
   jsg::Promise<void> closeImplNew(jsg::Lock& js);
 
   // Helper method for handleProxyStatus implementations.
   void handleProxyError(jsg::Lock& js, kj::Exception e);
+
+  // Neutralizes the socket's streams when its connection is handed to another owner (startTls(),
+  // takeConnectionStream()), releasing their hold on the connection.
+  void detachStreams(jsg::Lock& js);
 
   void resolveFulfiller(jsg::Lock& js, kj::Maybe<kj::Exception> maybeErr) {
     KJ_IF_SOME(err, maybeErr) {
@@ -660,7 +668,7 @@ class SocketsModule final: public jsg::Object {
     JSG_METHOD(getWriteFailureCode);
     JSG_METHOD(getInboundListeners);
 
-    if (flags.getWorkerdExperimental()) {
+    if (flags.getInternalNewHttpClient() || flags.getWorkerdExperimental()) {
       JSG_METHOD(internalNewHttpClient);
     }
   }

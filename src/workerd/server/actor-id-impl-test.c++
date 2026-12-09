@@ -75,7 +75,7 @@ kj::String computeProperTestMac(const char* strId, const char* strKey) {
 constexpr const char deadbeef64[] =
     "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 KJ_TEST("ActorIdImplFactory idFromString test") {
-  using ActorIdFactoryImpl = workerd::server::ActorIdFactoryImpl;
+  using workerd::server::ActorIdFactoryImpl;
   struct ActorFactoryFromStringTest {
     ActorIdFactoryImpl actor;
     kj::String string;

@@ -30,46 +30,48 @@ import {
   isAnyArrayBuffer,
 } from 'node-internal:internal_types';
 import { constants } from 'node-internal:internal_zlib_constants';
+import { kNullProtoObject } from 'node-internal:internal_utils';
 
 // Explicitly import `ok()` to avoid typescript error requiring every name in the call target to
 // be annotated with an explicit type annotation.
 import assert, { ok } from 'node-internal:internal_assert';
 
 const {
-  CONST_INFLATE,
-  CONST_GUNZIP,
-  CONST_GZIP,
-  CONST_UNZIP,
-  CONST_Z_DEFAULT_CHUNK,
-  CONST_Z_DEFAULT_STRATEGY,
-  CONST_Z_DEFAULT_MEMLEVEL,
-  CONST_Z_DEFAULT_WINDOWBITS,
-  CONST_Z_DEFAULT_COMPRESSION,
-  CONST_Z_FIXED,
-  CONST_Z_MAX_LEVEL,
-  CONST_Z_MAX_MEMLEVEL,
-  CONST_Z_MAX_WINDOWBITS,
-  CONST_Z_MIN_LEVEL,
-  CONST_Z_MIN_MEMLEVEL,
-  CONST_Z_SYNC_FLUSH,
-  CONST_Z_NO_FLUSH,
-  CONST_Z_BLOCK,
-  CONST_Z_MIN_CHUNK,
-  CONST_Z_PARTIAL_FLUSH,
-  CONST_Z_FULL_FLUSH,
-  CONST_Z_FINISH,
-  CONST_BROTLI_ENCODE,
-  CONST_BROTLI_DECODE,
-  CONST_BROTLI_OPERATION_PROCESS,
-  CONST_BROTLI_OPERATION_EMIT_METADATA,
-  CONST_BROTLI_OPERATION_FINISH,
-  CONST_BROTLI_OPERATION_FLUSH,
-  CONST_ZSTD_ENCODE,
-  CONST_ZSTD_DECODE,
-  CONST_ZSTD_e_continue,
-  CONST_ZSTD_e_end,
-  CONST_ZSTD_e_flush,
-} = zlibUtil;
+  INFLATE,
+  GUNZIP,
+  GZIP,
+  UNZIP,
+  Z_DEFAULT_CHUNK,
+  Z_DEFAULT_STRATEGY,
+  Z_DEFAULT_MEMLEVEL,
+  Z_DEFAULT_WINDOWBITS,
+  Z_DEFAULT_COMPRESSION,
+  Z_FIXED,
+  Z_MAX_LEVEL,
+  Z_MAX_MEMLEVEL,
+  Z_MAX_WINDOWBITS,
+  Z_MIN_LEVEL,
+  Z_MIN_MEMLEVEL,
+  Z_MIN_WINDOWBITS,
+  Z_SYNC_FLUSH,
+  Z_NO_FLUSH,
+  Z_BLOCK,
+  Z_MIN_CHUNK,
+  Z_PARTIAL_FLUSH,
+  Z_FULL_FLUSH,
+  Z_FINISH,
+  BROTLI_ENCODE,
+  BROTLI_DECODE,
+  BROTLI_OPERATION_PROCESS,
+  BROTLI_OPERATION_EMIT_METADATA,
+  BROTLI_OPERATION_FINISH,
+  BROTLI_OPERATION_FLUSH,
+  ZSTD_ENCODE,
+  ZSTD_DECODE,
+  ZSTD_e_continue,
+  ZSTD_e_end,
+  ZSTD_e_flush,
+} = constants;
 
 // This type contains all possible handler types.
 type ZlibHandleType =
@@ -84,9 +86,9 @@ const FLUSH_BOUND_IDX_NORMAL: number = 0;
 const FLUSH_BOUND_IDX_BROTLI: number = 1;
 const FLUSH_BOUND_IDX_ZSTD: number = 2;
 const FLUSH_BOUND: [[number, number], [number, number], [number, number]] = [
-  [CONST_Z_NO_FLUSH, CONST_Z_BLOCK],
-  [CONST_BROTLI_OPERATION_PROCESS, CONST_BROTLI_OPERATION_EMIT_METADATA],
-  [CONST_ZSTD_e_continue, CONST_ZSTD_e_end],
+  [Z_NO_FLUSH, Z_BLOCK],
+  [BROTLI_OPERATION_PROCESS, BROTLI_OPERATION_EMIT_METADATA],
+  [ZSTD_e_continue, ZSTD_e_end],
 ];
 
 const kFlushFlag = Symbol('kFlushFlag');
@@ -201,12 +203,12 @@ function processCallback(this: ZlibHandleType): void {
 //     Z_SYNC_FLUSH < Z_FULL_FLUSH < Z_FINISH
 const flushiness: number[] = [];
 const kFlushFlagList: number[] = [
-  CONST_Z_NO_FLUSH,
-  CONST_Z_BLOCK,
-  CONST_Z_PARTIAL_FLUSH,
-  CONST_Z_SYNC_FLUSH,
-  CONST_Z_FULL_FLUSH,
-  CONST_Z_FINISH,
+  Z_NO_FLUSH,
+  Z_BLOCK,
+  Z_PARTIAL_FLUSH,
+  Z_SYNC_FLUSH,
+  Z_FULL_FLUSH,
+  Z_FINISH,
 ];
 for (let i = 0; i < kFlushFlagList.length; i++) {
   flushiness[kFlushFlagList[i] as number] = i;
@@ -347,26 +349,31 @@ type ZlibDefaultOptions = {
 };
 
 const zlibDefaultOptions = {
-  flush: CONST_Z_NO_FLUSH,
-  finishFlush: CONST_Z_FINISH,
-  fullFlush: CONST_Z_FULL_FLUSH,
+  flush: Z_NO_FLUSH,
+  finishFlush: Z_FINISH,
+  fullFlush: Z_FULL_FLUSH,
 };
 
-export class ZlibBase extends Transform {
-  bytesWritten: number = 0;
+// ZlibBase, Zlib and Brotli are function constructors rather than
+// ES classes, as in Node.js, so that `Deflate.call(this, options)` can
+// initialize an object made by a constructor that inherits from them.
+// @ts-expect-error TS2323 Cannot redeclare.
+export declare class ZlibBase extends Transform {
+  bytesWritten: number;
+  bytesRead: number;
 
   _maxOutputLength: number;
   _outBuffer: Buffer;
-  _outOffset: number = 0;
+  _outOffset: number;
   _chunkSize: number;
   _defaultFlushFlag: number;
   _finishFlushFlag: number;
   _defaultFullFlushFlag: number;
   _info: boolean;
-  _handle: ZlibHandleType | null = null;
-  _writeState = new Uint32Array(2);
-  _writesInProgress: number = 0;
-  _hadWrites: boolean = false;
+  _handle: ZlibHandleType | null;
+  _writeState: Uint32Array;
+  _writesInProgress: number;
+  _hadWrites: boolean;
 
   [kError]: NodeError | undefined;
 
@@ -374,374 +381,433 @@ export class ZlibBase extends Transform {
     opts: ZlibOptions & DuplexOptions,
     mode: number,
     handle: ZlibHandleType,
-    { flush, finishFlush, fullFlush }: ZlibDefaultOptions = zlibDefaultOptions
-  ) {
-    let chunkSize = CONST_Z_DEFAULT_CHUNK;
-    let maxOutputLength = kMaxLength;
+    defaultOptions?: ZlibDefaultOptions
+  );
 
-    let flushBoundIdx;
-    if (mode === CONST_BROTLI_ENCODE || mode === CONST_BROTLI_DECODE) {
-      flushBoundIdx = FLUSH_BOUND_IDX_BROTLI;
-    } else if (mode === CONST_ZSTD_ENCODE || mode === CONST_ZSTD_DECODE) {
-      flushBoundIdx = FLUSH_BOUND_IDX_ZSTD;
-    } else {
-      flushBoundIdx = FLUSH_BOUND_IDX_NORMAL;
-    }
-
-    /* eslint-disable-next-line @typescript-eslint/no-unnecessary-condition */
-    if (opts) {
-      if (opts.chunkSize != null) {
-        chunkSize = opts.chunkSize;
-      }
-      if (!checkFiniteNumber(chunkSize, 'options.chunkSize')) {
-        chunkSize = CONST_Z_DEFAULT_CHUNK;
-      } else if (chunkSize < CONST_Z_MIN_CHUNK) {
-        throw new ERR_OUT_OF_RANGE(
-          'options.chunkSize',
-          `>= ${CONST_Z_MIN_CHUNK}`,
-          chunkSize
-        );
-      }
-
-      flush = checkRangesOrGetDefault(
-        opts.flush,
-        'options.flush',
-        FLUSH_BOUND[flushBoundIdx]?.[0] as number,
-        FLUSH_BOUND[flushBoundIdx]?.[1] as number,
-        flush
-      );
-
-      finishFlush = checkRangesOrGetDefault(
-        opts.finishFlush,
-        'options.finishFlush',
-        FLUSH_BOUND[flushBoundIdx]?.[0] as number,
-        FLUSH_BOUND[flushBoundIdx]?.[1] as number,
-        finishFlush
-      );
-
-      maxOutputLength = checkRangesOrGetDefault(
-        opts.maxOutputLength,
-        'options.maxOutputLength',
-        1,
-        kMaxLength,
-        kMaxLength
-      );
-
-      if (opts.encoding || opts.objectMode || opts.writableObjectMode) {
-        opts = { ...opts };
-        opts.encoding = undefined;
-        opts.objectMode = false;
-        opts.writableObjectMode = false;
-      }
-    }
-
-    // @ts-expect-error TODO: Find a way to avoid having "unknown"
-    super({ autoDestroy: true, ...opts } as unknown);
-
-    // Error handler by processCallback() and zlibOnError()
-    handle.setErrorHandler(zlibOnError.bind(handle));
-    handle[owner_symbol] = this as never;
-    this._handle = handle;
-    this._outBuffer = Buffer.allocUnsafe(chunkSize);
-    this._outOffset = 0;
-    this._chunkSize = chunkSize;
-    this._defaultFlushFlag = flush;
-    this._finishFlushFlag = finishFlush;
-    this._defaultFullFlushFlag = fullFlush;
-    this._info = Boolean(opts.info);
-    this._maxOutputLength = maxOutputLength;
-  }
-
-  // Note: This is intentionally a getter that shadows the property from Transform
   // @ts-expect-error TS2611 Property/accessor mismatch with Transform._closed
-  get _closed(): boolean {
-    return this._handle == null;
-  }
+  get _closed(): boolean;
 
-  // @deprecated Use `bytesWritten` instead.
-  get bytesRead(): number {
-    return this.bytesWritten;
-  }
-
-  // @deprecated Use `bytesWritten` instead.
-  set bytesRead(value: number) {
-    this.bytesWritten = value;
-  }
-
-  reset(): void {
-    ok(this._handle, 'zlib binding closed');
-    this._handle.reset();
-  }
-
-  // This is the _flush function called by the transform class,
-  // internally, when the last chunk has been written.
-  override _flush(callback: () => void): void {
-    // If there are writes in progress, wait for them to complete
-    if (this._writesInProgress > 0) {
-      // eslint-disable-next-line @typescript-eslint/no-confusing-void-expression
-      queueMicrotask(() => this._flush(callback));
-      return;
-    }
-
-    // If there were writes, add extra microtask to ensure data from processCallback has been pushed
-    if (this._hadWrites) {
-      queueMicrotask(() => {
-        const chunk = Buffer.alloc(0) as Buffer & { [kFlushFlag]?: number };
-        chunk[kFlushFlag] = this._finishFlushFlag;
-        this._transform(chunk, 'utf8', callback);
-      });
-    } else {
-      // No writes occurred, flush immediately
-      const chunk = Buffer.alloc(0) as Buffer & { [kFlushFlag]?: number };
-      chunk[kFlushFlag] = this._finishFlushFlag;
-      this._transform(chunk, 'utf8', callback);
-    }
-  }
-
-  // Force Transform compat behavior.
-  override _final(callback: () => void): void {
-    callback();
-  }
-
+  reset(): void;
+  override _flush(callback: () => void): void;
+  override _final(callback: () => void): void;
   flush(kind: number, callback: () => void): void;
   flush(callback?: () => void): void;
-  flush(kind?: number | (() => void), callback?: () => void): void {
-    if (typeof kind === 'function' || (kind === undefined && !callback)) {
-      callback = kind as (() => void) | undefined;
-      kind = this._defaultFullFlushFlag;
-    }
-
-    if (this.writableFinished) {
-      if (callback) {
-        queueMicrotask(callback);
-      }
-    } else if (this.writableEnded) {
-      if (callback) {
-        this.once('end', callback);
-      }
-    } else {
-      this.write(kFlushBuffers[kind as number], 'utf8', callback);
-    }
-  }
-
-  close(callback?: () => void): void {
-    if (callback) {
-      finished(this, callback);
-    }
-    this.destroy();
-  }
-
-  override _destroy<T extends Error>(
-    err: T,
-    callback: (err: T) => never
-  ): void {
-    _close(this);
-    callback(err);
-  }
-
+  close(callback?: () => void): void;
+  override _destroy<T extends Error>(err: T, callback: (err: T) => never): void;
   override _transform(
     chunk: Buffer & { [kFlushFlag]?: number },
     _encoding: BufferEncoding,
     cb: () => void
-  ): void {
-    let flushFlag = this._defaultFlushFlag;
-    // We use a 'fake' zero-length chunk to carry information about flushes from
-    // the public API to the actual stream implementation.
-    if (typeof chunk[kFlushFlag] === 'number') {
-      flushFlag = chunk[kFlushFlag];
-    }
-
-    // For the last chunk, also apply `_finishFlushFlag`.
-    if (this.writableEnded && this.writableLength === chunk.byteLength) {
-      flushFlag = maxFlush(flushFlag, this._finishFlushFlag);
-    }
-    this.#processChunk(chunk, flushFlag, cb);
-  }
-
-  // This function is left for backwards compatibility.
+  ): void;
   _processChunk(chunk: Buffer, flushFlag: number, cb?: undefined): Buffer;
   _processChunk(chunk: Buffer, flushFlag: number, cb: () => void): undefined;
-  _processChunk(
-    chunk: Buffer,
-    flushFlag: number,
-    cb?: () => void
-  ): Buffer | Uint8Array | undefined {
-    if (cb != null && typeof cb === 'function') {
-      this.#processChunk(chunk, flushFlag, cb);
-      return;
-    }
-    return processChunkSync(this as never, chunk, flushFlag);
-  }
-
-  #processChunk(chunk: Buffer, flushFlag: number, cb: () => void): void {
-    if (!this._handle) {
-      queueMicrotask(cb);
-      return;
-    }
-
-    // Track that we have a write in progress
-    if (chunk.byteLength > 0) {
-      this._hadWrites = true;
-    }
-    this._writesInProgress++;
-    const originalCb = cb;
-    const wrappedCb = (): void => {
-      this._writesInProgress--;
-      originalCb();
-    };
-
-    this._handle.buffer = chunk;
-    this._handle.cb = wrappedCb;
-    this._handle.availOutBefore = this._chunkSize - this._outOffset;
-    this._handle.availInBefore = chunk.byteLength;
-    this._handle.inOff = 0;
-    this._handle.flushFlag = flushFlag;
-
-    this._handle.write(
-      flushFlag,
-      chunk, // in
-      0, // in_off
-      this._handle.availInBefore, // in_len
-      this._outBuffer, // out
-      this._outOffset, // out_off
-      this._handle.availOutBefore // out_len
-    );
-  }
 }
 
-export class Zlib extends ZlibBase {
-  _level = CONST_Z_DEFAULT_COMPRESSION;
-  _strategy = CONST_Z_DEFAULT_STRATEGY;
+// @ts-expect-error TS2323 Cannot redeclare.
+export function ZlibBase(
+  this: ZlibBase,
+  opts: ZlibOptions & DuplexOptions,
+  mode: number,
+  handle: ZlibHandleType,
+  { flush, finishFlush, fullFlush }: ZlibDefaultOptions = zlibDefaultOptions
+): void {
+  let chunkSize = Z_DEFAULT_CHUNK;
+  let maxOutputLength = kMaxLength;
 
-  constructor(options: ZlibOptions | null | undefined, mode: number) {
-    let windowBits = CONST_Z_DEFAULT_WINDOWBITS;
-    let level = CONST_Z_DEFAULT_COMPRESSION;
-    let memLevel = CONST_Z_DEFAULT_MEMLEVEL;
-    let strategy = CONST_Z_DEFAULT_STRATEGY;
-    let dictionary: ZlibOptions['dictionary'];
-
-    if (options != null) {
-      // Special case:
-      // - Compression: 0 is an invalid case.
-      // - Decompression: 0 indicates zlib to use the window size in the header of the compressed stream.
-      if (
-        (options.windowBits == null || options.windowBits === 0) &&
-        (mode === CONST_INFLATE ||
-          mode === CONST_GUNZIP ||
-          mode === CONST_UNZIP)
-      ) {
-        windowBits = 0;
-      } else {
-        // `{ windowBits: 8 }` is valid for DEFLATE but not for GZIP.
-        const min =
-          zlibUtil.CONST_Z_MIN_WINDOWBITS + (mode === CONST_GZIP ? 1 : 0);
-        windowBits = checkRangesOrGetDefault(
-          options.windowBits,
-          'options.windowBits',
-          min,
-          CONST_Z_MAX_WINDOWBITS,
-          CONST_Z_DEFAULT_WINDOWBITS
-        );
-      }
-
-      level = checkRangesOrGetDefault(
-        options.level,
-        'options.level',
-        CONST_Z_MIN_LEVEL,
-        CONST_Z_MAX_LEVEL,
-        CONST_Z_DEFAULT_COMPRESSION
-      );
-      memLevel = checkRangesOrGetDefault(
-        options.memLevel,
-        'options.memLevel',
-        CONST_Z_MIN_MEMLEVEL,
-        CONST_Z_MAX_MEMLEVEL,
-        CONST_Z_DEFAULT_MEMLEVEL
-      );
-      strategy = checkRangesOrGetDefault(
-        options.strategy,
-        'options.strategy',
-        CONST_Z_DEFAULT_STRATEGY,
-        CONST_Z_FIXED,
-        CONST_Z_DEFAULT_STRATEGY
-      );
-      dictionary = options.dictionary;
-
-      if (dictionary !== undefined && !isArrayBufferView(dictionary)) {
-        if (isAnyArrayBuffer(dictionary)) {
-          dictionary = Buffer.from(dictionary);
-        } else {
-          throw new ERR_INVALID_ARG_TYPE(
-            'options.dictionary',
-            ['Buffer', 'TypedArray', 'DataView', 'ArrayBuffer'],
-            dictionary
-          );
-        }
-      }
-    }
-
-    const writeState = new Uint32Array(2);
-    const handle = new zlibUtil.ZlibStream(mode);
-
-    handle.initialize(
-      windowBits,
-      level,
-      memLevel,
-      strategy,
-      writeState,
-
-      () => {
-        queueMicrotask(processCallback.bind(handle));
-      },
-      dictionary
-    );
-    super(options ?? {}, mode, handle);
-    this._level = level;
-    this._strategy = strategy;
-    this._handle = handle;
-    this._writeState = writeState;
+  let flushBoundIdx;
+  if (mode === BROTLI_ENCODE || mode === BROTLI_DECODE) {
+    flushBoundIdx = FLUSH_BOUND_IDX_BROTLI;
+  } else if (mode === ZSTD_ENCODE || mode === ZSTD_DECODE) {
+    flushBoundIdx = FLUSH_BOUND_IDX_ZSTD;
+  } else {
+    flushBoundIdx = FLUSH_BOUND_IDX_NORMAL;
   }
 
-  params(level: number, strategy: number, callback: () => void): void {
-    checkRangesOrGetDefault(
-      level,
-      'level',
-      CONST_Z_MIN_LEVEL,
-      CONST_Z_MAX_LEVEL
-    );
-    checkRangesOrGetDefault(
-      strategy,
-      'strategy',
-      CONST_Z_DEFAULT_STRATEGY,
-      CONST_Z_FIXED
+  /* eslint-disable-next-line @typescript-eslint/no-unnecessary-condition */
+  if (opts) {
+    if (opts.chunkSize != null) {
+      chunkSize = opts.chunkSize;
+    }
+    if (!checkFiniteNumber(chunkSize, 'options.chunkSize')) {
+      chunkSize = Z_DEFAULT_CHUNK;
+    } else if (chunkSize < Z_MIN_CHUNK) {
+      throw new ERR_OUT_OF_RANGE(
+        'options.chunkSize',
+        `>= ${Z_MIN_CHUNK}`,
+        chunkSize
+      );
+    }
+
+    flush = checkRangesOrGetDefault(
+      opts.flush,
+      'options.flush',
+      FLUSH_BOUND[flushBoundIdx]?.[0] as number,
+      FLUSH_BOUND[flushBoundIdx]?.[1] as number,
+      flush
     );
 
-    if (this._level !== level || this._strategy !== strategy) {
-      this.flush(
-        CONST_Z_SYNC_FLUSH,
-        this.#paramsAfterFlushCallback.bind(this, level, strategy, callback)
-      );
-    } else {
+    finishFlush = checkRangesOrGetDefault(
+      opts.finishFlush,
+      'options.finishFlush',
+      FLUSH_BOUND[flushBoundIdx]?.[0] as number,
+      FLUSH_BOUND[flushBoundIdx]?.[1] as number,
+      finishFlush
+    );
+
+    maxOutputLength = checkRangesOrGetDefault(
+      opts.maxOutputLength,
+      'options.maxOutputLength',
+      1,
+      kMaxLength,
+      kMaxLength
+    );
+
+    if (opts.encoding || opts.objectMode || opts.writableObjectMode) {
+      opts = { ...opts };
+      opts.encoding = undefined;
+      opts.objectMode = false;
+      opts.writableObjectMode = false;
+    }
+  }
+
+  Reflect.apply(Transform, this, [{ autoDestroy: true, ...opts }]);
+
+  this.bytesWritten = 0;
+  this._writesInProgress = 0;
+  this._hadWrites = false;
+
+  // Error handler by processCallback() and zlibOnError()
+  handle.setErrorHandler(zlibOnError.bind(handle));
+  handle[owner_symbol] = this as never;
+  this._handle = handle;
+  this._outBuffer = Buffer.allocUnsafe(chunkSize);
+  this._outOffset = 0;
+  this._chunkSize = chunkSize;
+  this._defaultFlushFlag = flush;
+  this._finishFlushFlag = finishFlush;
+  this._defaultFullFlushFlag = fullFlush;
+  this._info = Boolean(opts.info);
+  this._maxOutputLength = maxOutputLength;
+}
+Object.setPrototypeOf(ZlibBase.prototype, Transform.prototype);
+Object.setPrototypeOf(ZlibBase, Transform);
+
+// Note: This intentionally shadows the property from Transform.
+Object.defineProperty(ZlibBase.prototype, '_closed', {
+  // @ts-expect-error TS2353 Required for __proto__
+  __proto__: kNullProtoObject,
+  configurable: true,
+  enumerable: true,
+  get(this: ZlibBase): boolean {
+    return this._handle == null;
+  },
+});
+
+// @deprecated Use `bytesWritten` instead.
+Object.defineProperty(ZlibBase.prototype, 'bytesRead', {
+  // @ts-expect-error TS2353 Required for __proto__
+  __proto__: kNullProtoObject,
+  configurable: true,
+  enumerable: true,
+  get(this: ZlibBase): number {
+    return this.bytesWritten;
+  },
+  set(this: ZlibBase, value: number): void {
+    this.bytesWritten = value;
+  },
+});
+
+ZlibBase.prototype.reset = function (this: ZlibBase): void {
+  ok(this._handle, 'zlib binding closed');
+  this._handle.reset();
+};
+
+// This is the _flush function called by the transform class,
+// internally, when the last chunk has been written.
+ZlibBase.prototype._flush = function (
+  this: ZlibBase,
+  callback: () => void
+): void {
+  // If there are writes in progress, wait for them to complete
+  if (this._writesInProgress > 0) {
+    // eslint-disable-next-line @typescript-eslint/no-confusing-void-expression
+    queueMicrotask(() => this._flush(callback));
+    return;
+  }
+
+  // If there were writes, add extra microtask to ensure data from processCallback has been pushed
+  if (this._hadWrites) {
+    queueMicrotask(() => {
+      const chunk = Buffer.alloc(0) as Buffer & { [kFlushFlag]?: number };
+      chunk[kFlushFlag] = this._finishFlushFlag;
+      this._transform(chunk, 'utf8', callback);
+    });
+  } else {
+    // No writes occurred, flush immediately
+    const chunk = Buffer.alloc(0) as Buffer & { [kFlushFlag]?: number };
+    chunk[kFlushFlag] = this._finishFlushFlag;
+    this._transform(chunk, 'utf8', callback);
+  }
+};
+
+// Force Transform compat behavior.
+ZlibBase.prototype._final = function (callback: () => void): void {
+  callback();
+};
+
+ZlibBase.prototype.flush = function (
+  this: ZlibBase,
+  kind?: number | (() => void),
+  callback?: () => void
+): void {
+  if (typeof kind === 'function' || (kind === undefined && !callback)) {
+    callback = kind as (() => void) | undefined;
+    kind = this._defaultFullFlushFlag;
+  }
+
+  if (this.writableFinished) {
+    if (callback) {
       queueMicrotask(callback);
     }
+  } else if (this.writableEnded) {
+    if (callback) {
+      this.once('end', callback);
+    }
+  } else {
+    this.write(kFlushBuffers[kind as number], 'utf8', callback);
+  }
+};
+
+ZlibBase.prototype.close = function (
+  this: ZlibBase,
+  callback?: () => void
+): void {
+  if (callback) {
+    finished(this, callback);
+  }
+  this.destroy();
+};
+
+ZlibBase.prototype._destroy = function <T extends Error>(
+  this: ZlibBase,
+  err: T,
+  callback: (err: T) => never
+): void {
+  _close(this);
+  callback(err);
+};
+
+ZlibBase.prototype._transform = function (
+  this: ZlibBase,
+  chunk: Buffer & { [kFlushFlag]?: number },
+  _encoding: BufferEncoding,
+  cb: () => void
+): void {
+  let flushFlag = this._defaultFlushFlag;
+  // We use a 'fake' zero-length chunk to carry information about flushes from
+  // the public API to the actual stream implementation.
+  if (typeof chunk[kFlushFlag] === 'number') {
+    flushFlag = chunk[kFlushFlag];
   }
 
-  // This callback is used by `.params()` to wait until a full flush happened
-  // before adjusting the parameters. In particular, the call to the native
-  // `params()` function should not happen while a write is currently in progress
-  // on the threadpool.
-  #paramsAfterFlushCallback(
-    level: number,
-    strategy: number,
-    callback?: () => void
-  ): void {
-    ok(this._handle, 'zlib binding closed');
-    this._handle.params(level, strategy);
-    if (!this.destroyed) {
-      this._level = level;
-      this._strategy = strategy;
-      callback?.();
+  // For the last chunk, also apply `_finishFlushFlag`.
+  if (this.writableEnded && this.writableLength === chunk.byteLength) {
+    flushFlag = maxFlush(flushFlag, this._finishFlushFlag);
+  }
+  processChunk(this, chunk, flushFlag, cb);
+};
+
+// This function is left for backwards compatibility.
+// @ts-expect-error TS2322 One implementation for both overloads.
+ZlibBase.prototype._processChunk = function (
+  this: ZlibBase,
+  chunk: Buffer,
+  flushFlag: number,
+  cb?: () => void
+): Buffer | Uint8Array | undefined {
+  if (cb != null && typeof cb === 'function') {
+    processChunk(this, chunk, flushFlag, cb);
+    return;
+  }
+  return processChunkSync(this as never, chunk, flushFlag);
+};
+
+function processChunk(
+  self: ZlibBase,
+  chunk: Buffer,
+  flushFlag: number,
+  cb: () => void
+): void {
+  if (!self._handle) {
+    queueMicrotask(cb);
+    return;
+  }
+
+  // Track that we have a write in progress
+  if (chunk.byteLength > 0) {
+    self._hadWrites = true;
+  }
+  self._writesInProgress++;
+  const wrappedCb = (): void => {
+    self._writesInProgress--;
+    cb();
+  };
+
+  self._handle.buffer = chunk;
+  self._handle.cb = wrappedCb;
+  self._handle.availOutBefore = self._chunkSize - self._outOffset;
+  self._handle.availInBefore = chunk.byteLength;
+  self._handle.inOff = 0;
+  self._handle.flushFlag = flushFlag;
+
+  self._handle.write(
+    flushFlag,
+    chunk, // in
+    0, // in_off
+    self._handle.availInBefore, // in_len
+    self._outBuffer, // out
+    self._outOffset, // out_off
+    self._handle.availOutBefore // out_len
+  );
+}
+
+// @ts-expect-error TS2323 Cannot redeclare.
+export declare class Zlib extends ZlibBase {
+  _level: number;
+  _strategy: number;
+
+  constructor(options: ZlibOptions | null | undefined, mode: number);
+
+  params(level: number, strategy: number, callback: () => void): void;
+}
+
+// @ts-expect-error TS2323 Cannot redeclare.
+export function Zlib(
+  this: Zlib,
+  options: ZlibOptions | null | undefined,
+  mode: number
+): void {
+  let windowBits = Z_DEFAULT_WINDOWBITS;
+  let level = Z_DEFAULT_COMPRESSION;
+  let memLevel = Z_DEFAULT_MEMLEVEL;
+  let strategy = Z_DEFAULT_STRATEGY;
+  let dictionary: ZlibOptions['dictionary'];
+
+  if (options != null) {
+    // Special case:
+    // - Compression: 0 is an invalid case.
+    // - Decompression: 0 indicates zlib to use the window size in the header of the compressed stream.
+    if (
+      (options.windowBits == null || options.windowBits === 0) &&
+      (mode === INFLATE || mode === GUNZIP || mode === UNZIP)
+    ) {
+      windowBits = 0;
+    } else {
+      // `{ windowBits: 8 }` is valid for DEFLATE but not for GZIP.
+      const min = Z_MIN_WINDOWBITS + (mode === GZIP ? 1 : 0);
+      windowBits = checkRangesOrGetDefault(
+        options.windowBits,
+        'options.windowBits',
+        min,
+        Z_MAX_WINDOWBITS,
+        Z_DEFAULT_WINDOWBITS
+      );
     }
+
+    level = checkRangesOrGetDefault(
+      options.level,
+      'options.level',
+      Z_MIN_LEVEL,
+      Z_MAX_LEVEL,
+      Z_DEFAULT_COMPRESSION
+    );
+    memLevel = checkRangesOrGetDefault(
+      options.memLevel,
+      'options.memLevel',
+      Z_MIN_MEMLEVEL,
+      Z_MAX_MEMLEVEL,
+      Z_DEFAULT_MEMLEVEL
+    );
+    strategy = checkRangesOrGetDefault(
+      options.strategy,
+      'options.strategy',
+      Z_DEFAULT_STRATEGY,
+      Z_FIXED,
+      Z_DEFAULT_STRATEGY
+    );
+    dictionary = options.dictionary;
+
+    if (dictionary !== undefined && !isArrayBufferView(dictionary)) {
+      if (isAnyArrayBuffer(dictionary)) {
+        dictionary = Buffer.from(dictionary);
+      } else {
+        throw new ERR_INVALID_ARG_TYPE(
+          'options.dictionary',
+          ['Buffer', 'TypedArray', 'DataView', 'ArrayBuffer'],
+          dictionary
+        );
+      }
+    }
+  }
+
+  const writeState = new Uint32Array(2);
+  const handle = new zlibUtil.ZlibStream(mode);
+
+  handle.initialize(
+    windowBits,
+    level,
+    memLevel,
+    strategy,
+    writeState,
+
+    () => {
+      queueMicrotask(processCallback.bind(handle));
+    },
+    dictionary
+  );
+  Reflect.apply(ZlibBase, this, [options ?? {}, mode, handle]);
+  this._level = level;
+  this._strategy = strategy;
+  this._writeState = writeState;
+}
+Object.setPrototypeOf(Zlib.prototype, ZlibBase.prototype);
+Object.setPrototypeOf(Zlib, ZlibBase);
+
+Zlib.prototype.params = function (
+  this: Zlib,
+  level: number,
+  strategy: number,
+  callback: () => void
+): void {
+  checkRangesOrGetDefault(level, 'level', Z_MIN_LEVEL, Z_MAX_LEVEL);
+  checkRangesOrGetDefault(strategy, 'strategy', Z_DEFAULT_STRATEGY, Z_FIXED);
+
+  if (this._level !== level || this._strategy !== strategy) {
+    this.flush(
+      Z_SYNC_FLUSH,
+      paramsAfterFlushCallback.bind(null, this, level, strategy, callback)
+    );
+  } else {
+    queueMicrotask(callback);
+  }
+};
+
+// This callback is used by `.params()` to wait until a full flush happened
+// before adjusting the parameters. In particular, the call to the native
+// `params()` function should not happen while a write is currently in progress
+// on the threadpool.
+function paramsAfterFlushCallback(
+  self: Zlib,
+  level: number,
+  strategy: number,
+  callback?: () => void
+): void {
+  ok(self._handle, 'zlib binding closed');
+  self._handle.params(level, strategy);
+  if (!self.destroyed) {
+    self._level = level;
+    self._strategy = strategy;
+    callback?.();
   }
 }
 
@@ -752,65 +818,76 @@ const kMaxBrotliParam = Math.max(
 );
 const brotliInitParamsArray = new Uint32Array(kMaxBrotliParam + 1);
 const brotliDefaultOptions: ZlibDefaultOptions = {
-  flush: CONST_BROTLI_OPERATION_PROCESS,
-  finishFlush: CONST_BROTLI_OPERATION_FINISH,
-  fullFlush: CONST_BROTLI_OPERATION_FLUSH,
+  flush: BROTLI_OPERATION_PROCESS,
+  finishFlush: BROTLI_OPERATION_FINISH,
+  fullFlush: BROTLI_OPERATION_FLUSH,
 };
 
-export class Brotli extends ZlibBase {
-  constructor(options: BrotliOptions | undefined | null, mode: number) {
-    ok(mode === CONST_BROTLI_DECODE || mode === CONST_BROTLI_ENCODE);
-    brotliInitParamsArray.fill(-1);
-
-    if (options?.params) {
-      for (const [origKey, value] of Object.entries(options.params)) {
-        const key = +origKey;
-        if (
-          Number.isNaN(key) ||
-          key < 0 ||
-          key > kMaxBrotliParam ||
-          ((brotliInitParamsArray[key] as number) | 0) !== -1
-        ) {
-          throw new ERR_BROTLI_INVALID_PARAM(origKey);
-        }
-
-        if (typeof value !== 'number' && typeof value !== 'boolean') {
-          throw new ERR_INVALID_ARG_TYPE(
-            'options.params[key]',
-            'number',
-            value
-          );
-        }
-        // as number is required to avoid force type coercion on runtime.
-        // boolean has number representation, but typescript doesn't understand it.
-        brotliInitParamsArray[key] = value as number;
-      }
-    }
-
-    const handle =
-      mode === CONST_BROTLI_DECODE
-        ? new zlibUtil.BrotliDecoder(mode)
-        : new zlibUtil.BrotliEncoder(mode);
-
-    const _writeState = new Uint32Array(2);
-
-    // TODO(addaleax): Sometimes we generate better error codes in C++ land,
-    // e.g. ERR_BROTLI_PARAM_SET_FAILED -- it's hard to access them with
-    // the current bindings setup, though.
-    if (
-      !handle.initialize(
-        brotliInitParamsArray,
-        _writeState,
-        processCallback.bind(handle)
-      )
-    ) {
-      throw new ERR_ZLIB_INITIALIZATION_FAILED();
-    }
-
-    super(options ?? {}, mode, handle, brotliDefaultOptions);
-    this._writeState = _writeState;
-  }
+// @ts-expect-error TS2323 Cannot redeclare.
+export declare class Brotli extends ZlibBase {
+  constructor(options: BrotliOptions | undefined | null, mode: number);
 }
+
+// @ts-expect-error TS2323 Cannot redeclare.
+export function Brotli(
+  this: Brotli,
+  options: BrotliOptions | undefined | null,
+  mode: number
+): void {
+  ok(mode === BROTLI_DECODE || mode === BROTLI_ENCODE);
+  brotliInitParamsArray.fill(-1);
+
+  if (options?.params) {
+    for (const [origKey, value] of Object.entries(options.params)) {
+      const key = +origKey;
+      if (
+        Number.isNaN(key) ||
+        key < 0 ||
+        key > kMaxBrotliParam ||
+        ((brotliInitParamsArray[key] as number) | 0) !== -1
+      ) {
+        throw new ERR_BROTLI_INVALID_PARAM(origKey);
+      }
+
+      if (typeof value !== 'number' && typeof value !== 'boolean') {
+        throw new ERR_INVALID_ARG_TYPE('options.params[key]', 'number', value);
+      }
+      // as number is required to avoid force type coercion on runtime.
+      // boolean has number representation, but typescript doesn't understand it.
+      brotliInitParamsArray[key] = value as number;
+    }
+  }
+
+  const handle =
+    mode === BROTLI_DECODE
+      ? new zlibUtil.BrotliDecoder(mode)
+      : new zlibUtil.BrotliEncoder(mode);
+
+  const _writeState = new Uint32Array(2);
+
+  // TODO(addaleax): Sometimes we generate better error codes in C++ land,
+  // e.g. ERR_BROTLI_PARAM_SET_FAILED -- it's hard to access them with
+  // the current bindings setup, though.
+  if (
+    !handle.initialize(
+      brotliInitParamsArray,
+      _writeState,
+      processCallback.bind(handle)
+    )
+  ) {
+    throw new ERR_ZLIB_INITIALIZATION_FAILED();
+  }
+
+  Reflect.apply(ZlibBase, this, [
+    options ?? {},
+    mode,
+    handle,
+    brotliDefaultOptions,
+  ]);
+  this._writeState = _writeState;
+}
+Object.setPrototypeOf(Brotli.prototype, ZlibBase.prototype);
+Object.setPrototypeOf(Brotli, ZlibBase);
 
 export const kMaxZstdCParam = Math.max(
   ...Object.entries(constants).map(([key, value]) =>
@@ -827,9 +904,9 @@ export const kMaxZstdDParam = Math.max(
 export const zstdInitDParamsArray = new Int32Array(kMaxZstdDParam + 1);
 
 const zstdDefaultOptions: ZlibDefaultOptions = {
-  flush: CONST_ZSTD_e_continue,
-  finishFlush: CONST_ZSTD_e_end,
-  fullFlush: CONST_ZSTD_e_flush,
+  flush: ZSTD_e_continue,
+  finishFlush: ZSTD_e_end,
+  fullFlush: ZSTD_e_flush,
 };
 
 export class Zstd extends ZlibBase {
@@ -839,7 +916,7 @@ export class Zstd extends ZlibBase {
     initParamsArray: Int32Array,
     maxParam: number
   ) {
-    ok(mode === CONST_ZSTD_DECODE || mode === CONST_ZSTD_ENCODE);
+    ok(mode === ZSTD_DECODE || mode === ZSTD_ENCODE);
     initParamsArray.fill(-1);
 
     if (options?.params) {
@@ -868,7 +945,7 @@ export class Zstd extends ZlibBase {
     }
 
     const handle =
-      mode === CONST_ZSTD_DECODE
+      mode === ZSTD_DECODE
         ? new zlibUtil.ZstdDecoder(mode)
         : new zlibUtil.ZstdEncoder(mode);
 

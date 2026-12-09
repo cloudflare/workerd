@@ -4,6 +4,8 @@
 
 #include "trace-stream.h"
 
+#include <workerd/tests/test-fixture.h>
+
 #include <capnp/compat/byte-stream.h>
 #include <capnp/compat/http-over-capnp.h>
 #include <kj/test.h>
@@ -139,6 +141,20 @@ struct ErrorHandler final: public kj::TaskSet::ErrorHandler {
   }
 };
 
+void reportOnset(TailStreamWriter& writer, const InvocationSpanContext& context) {
+  writer.report(context,
+      kj::heap<Onset>(SpanId(1),
+          Onset::Info(FetchEventInfo(
+              kj::HttpMethod::GET, kj::str("https://example.com"), kj::str("{}"), nullptr)),
+          Onset::WorkerInfo{}, nullptr),
+      kj::UNIX_EPOCH, 0);
+}
+
+void reportOutcome(TailStreamWriter& writer, const InvocationSpanContext& context) {
+  writer.report(
+      context, Outcome(EventOutcome::OK, 0 * kj::SECONDS, 0 * kj::SECONDS), kj::UNIX_EPOCH, 0);
+}
+
 struct WriterTest {
   kj::EventLoop loop;
   kj::WaitScope waitScope{loop};
@@ -163,12 +179,7 @@ struct WriterTest {
   }
 
   void reportOnset() {
-    writer->report(context,
-        kj::heap<Onset>(SpanId(1),
-            Onset::Info(FetchEventInfo(
-                kj::HttpMethod::GET, kj::str("https://example.com"), kj::str("{}"), nullptr)),
-            Onset::WorkerInfo{}, nullptr),
-        kj::UNIX_EPOCH, 0);
+    tracing::reportOnset(*writer, context);
   }
 
   // Reports a log whose message is reported to own `size` bytes.
@@ -178,8 +189,7 @@ struct WriterTest {
   }
 
   void reportOutcome() {
-    writer->report(
-        context, Outcome(EventOutcome::OK, 0 * kj::SECONDS, 0 * kj::SECONDS), kj::UNIX_EPOCH, 0);
+    tracing::reportOutcome(*writer, context);
   }
 
   void poll() {
@@ -291,6 +301,87 @@ KJ_TEST("TailStreamWriter gives back its budget when the tail worker stops the s
 
   KJ_EXPECT(budget->held == 0);
   KJ_EXPECT(test.target->batches.size() == 1);
+}
+
+kj::Own<TailStreamWriter> reportOnsetAndOutcome(TestFixture& fixture, kj::TaskSet& tasks) {
+  auto workers = kj::heapArray<kj::Own<WorkerInterface>>(1);
+  workers[0] = fixture.makeWorkerEntrypoint();
+  auto writer = KJ_ASSERT_NONNULL(initializeTailStreamWriter(kj::mv(workers), tasks));
+
+  auto context = InvocationSpanContext::newForInvocation();
+  reportOnset(*writer, context);
+  reportOutcome(*writer, context);
+  return writer;
+}
+
+KJ_TEST("a tail session ends in its own request when another request settles its promise") {
+  // With handle_cross_request_promise_resolution off, a promise's reactions run in whichever
+  // request settles it, which may be on another thread. Ending the tail stream session from that
+  // request cancels the still-waiting outcome report() and would run teardown on the wrong thread;
+  // it must finish in its own IoContext instead.
+  TestFixture fixture({.mainModuleSource = R"SCRIPT(
+    let release;
+    const gate = new Promise(resolve => release = resolve);
+    export default {
+      tailStream() {
+        return { outcome() { return gate; } };
+      },
+      fetch() {
+        release();
+        return new Response("released");
+      },
+    };
+  )SCRIPT"_kj});
+
+  ErrorHandler errorHandler;
+  kj::TaskSet waitUntilTasks(errorHandler);
+  auto writer = reportOnsetAndOutcome(fixture, waitUntilTasks);
+  fixture.pollEventLoop();
+  KJ_ASSERT(!waitUntilTasks.isEmpty(), "the outcome handler should be waiting");
+
+  auto response = fixture.runRequest(kj::HttpMethod::GET, "http://worker/"_kj, ""_kj);
+  KJ_EXPECT(response.body == "released", response.body);
+  fixture.pollEventLoop();
+  KJ_EXPECT(waitUntilTasks.isEmpty(), "the tail session did not end");
+}
+
+KJ_TEST("a pending outcome handler leaves nothing of the session for the garbage collector") {
+  // V8 destroys a never-settling promise's continuations during garbage collection, on whichever
+  // thread holds the isolate lock. TailStreamTarget has a non-atomic refcount and holds KJ I/O
+  // objects, so its IoContext must release it rather than the garbage collector.
+  TestFixture fixture({.mainModuleSource = R"SCRIPT(
+    export default {
+      tailStream(onset) {
+        return {
+          outcome() {
+            globalThis.outcomeHandled = true;
+            return new Promise(() => {});
+          },
+        };
+      },
+    };
+  )SCRIPT"_kj});
+
+  ErrorHandler errorHandler;
+  kj::TaskSet waitUntilTasks(errorHandler);
+  auto writer = reportOnsetAndOutcome(fixture, waitUntilTasks);
+  fixture.pollEventLoop();
+
+  bool outcomeHandled = false;
+  fixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
+    JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(),
+        [&](jsg::Lock& js) { outcomeHandled = js.global().get(js, "outcomeHandled"_kj).isTrue(); });
+  });
+  KJ_ASSERT(outcomeHandled, "the tail worker's outcome handler did not run");
+
+  writer = nullptr;
+  waitUntilTasks.clear();
+  fixture.pollEventLoop();
+
+  fixture.enterWorkerLockSynchronously([](Worker::Lock& lock) {
+    DISALLOW_KJ_IO_DESTRUCTORS_SCOPE;
+    lock.getIsolate()->LowMemoryNotification();
+  });
 }
 
 }  // namespace

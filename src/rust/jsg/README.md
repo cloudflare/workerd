@@ -270,25 +270,28 @@ Don't add C++ JSG to the shims. This includes `jsg::Lock` (including `Lock::from
 `ExternalMemoryAdjustment`s, which go with it when C++ JSG is removed) or the module registries is
 fine for now, since Rust JSG still shares them with C++ JSG. So are thin calls into
 `src/workerd/io`; the serialization hooks in `workerd/jsg/ser.h` (`writeApiObject`,
-`readApiObject`, `newDataCloneError` and `tryGetBootstrapExports`), through which workerd's API objects and DOMExceptions serialize, since
+`readApiObject`, `readHostObjectWithoutJs`, `newDataCloneError` and `tryGetBootstrapExports`), through which workerd's API objects and DOMExceptions serialize, since
 their serializers are written against C++ JSG, and the deserializer finds classes implemented in
 JavaScript among the bootstrap's modules; `newDOMException` and `tryGetDOMExceptionNameAndMessage`
 in `workerd/jsg/dom-exception.h`, through which Rust creates and reads DOMExceptions without
 depending on how DOMException is implemented; and `toDetailString` in `workerd/jsg/jsg.h`, through
-which Rust describes a value as `kj::str()` of a handle does, including an error implemented in
-JavaScript by the name and message it holds. These hooks take and return only V8 and KJ types.
+which Rust describes a value as `kj::str()` of a handle does. These hooks take and return only V8 and KJ types.
 
-The one exception is `src/rust/jsg-cpp`, the interop between Rust JSG and C++ JSG resources,
-which exists because C++ APIs and Rust APIs have to take, return and hold each other's resources
-until C++ JSG is gone. Its shims (`jsg-cpp.h` and `ffi.c++`) form the interop tier of the
-allowlist, and may use `jsg::Lock`, `jsg::Ref`/`jsg::Optional`/`jsg::Object`, `jsg::V8Ref`,
-`JsExceptionThrown` and `jsg::throwInternalError`: what holding, wrapping and unwrapping a C++
-resource through the isolate's `TypeHandler`s and turning a C++ exception into a pending
-JavaScript one take. Even there, `JSG_TRY`/`tryCatch`, `createTunneledException`,
-`makeInternalError`, `jsg::check`, `liftKj`, `JSG_REQUIRE`, the other `jsg::throw*` functions
+The one exception is `src/rust/jsg-cpp`, the interop between Rust JSG and C++ JSG, which exists
+because C++ APIs and Rust APIs have to take, return and hold each other's resources until C++ JSG
+is gone, and because the module registries resolve modules only for a `jsg::Lock`. Its shims
+(`jsg-cpp.h` and `ffi.c++`) form the interop tier of the allowlist, and may use `jsg::Lock`,
+`jsg::Ref`/`jsg::Optional`/`jsg::Object`, `jsg::V8Ref`, `JsExceptionThrown` and
+`jsg::throwInternalError`: what holding, wrapping and unwrapping a C++ resource through the
+isolate's `TypeHandler`s, resolving a built-in module with `jsg::Lock::resolveInternalModule()`
+(`jsg_cpp::resolve_internal_module`) and turning a C++ exception into a pending JavaScript one
+take. Even there, `JSG_TRY`/`tryCatch`, `createTunneledException`, `makeInternalError`,
+`jsg::check`, `liftKj`, `JSG_REQUIRE`, the other `jsg::throw*` functions
 (`throwTunneledException` included), JavaScript value handles (`jsg::Data`, `jsg::Value`,
-`JsValue`, `JsRef`, ...) and `jsg::Promise`/`jsg::Function`/`jsg::Sequence` are not allowed. The
-containment is:
+`JsValue`, `JsRef`, `JsObject`, ...) and `jsg::Promise`/`jsg::Function`/`jsg::Sequence` are not
+allowed, except for one `jsg::JsObject` in `ffi.c++` that the allowlist counts: the module
+namespace that `resolveInternalModule()` returns, which the shim turns into a V8 handle before
+returning it. The containment is:
 
 - Only files with an `interop` line in the allowlist are in the tier, and the test rejects an
   `interop` line for a file outside `src/rust/jsg-cpp`.
@@ -369,9 +372,9 @@ A value that isn't `Send` races in one of these ways:
   `thread_local!` or a task on its event loop. The next thread to take the lock clones, drops or
   writes through the field while the first uses its clone. `Arc<RefCell<_>>` races the same way,
   through the `RefCell`.
-- It is bound to a thread. A `KjOwn<io_context::SpanBuilder>` holds a `kj::Rc` shared with other
-  objects on its `IoContext`'s thread. Another thread that drops it, holding the isolate lock,
-  changes that count while the `IoContext`'s thread may too.
+- It is bound to a thread or an event loop. A bare `KjOwn` of a C++ `SpanBuilder` holds a
+  `kj::Rc` shared with other objects on its `IoContext`'s event loop. Another thread that drops
+  it, holding the isolate lock, changes that count while the loop's thread may too.
 - It reaches the guarded state without the lock. If a `jsg::Rc` could be dereferenced or cloned
   without one, a thread that holds the `Rc` but not the lock could read the resource or change
   its counts while the lock's holder does.
@@ -412,6 +415,10 @@ How the code keeps the rule:
 - A C++ object that a resource holds is `Send` only by an `unsafe impl` that says why the object
   belongs to no thread, as for `ffi::InspectorSession` (`src/rust/api/inspector.rs`) and
   `IoOwnedObject` (`src/workerd/io/io-context/ffi.rs`).
+- A KJ I/O object belongs to its event loop, so a resource holds one only through an `IoOwned`
+  (`src/workerd/io/io-context/lib.rs`). As for a C++ JSG object, destroying a resource that holds
+  one otherwise aborts the process, whichever thread destroys it: the C++ `Wrappable` that owns
+  a resource drops it under `kj::DisallowAsyncDestructorsScope` (`ffi.c++`).
 
 `Traced` is a safe trait: a hand-written `impl Traced` can't cause a data race, since the type
 must be `Send`. Its other duties, visiting every GC reference, following rule 2 and changing
@@ -580,7 +587,8 @@ impl Scheduler {
 references, which the marker trait `jsg::HoldsNoGcReferences` marks; a `jsg::Rc` or a
 `TracedGlobal` in one is a compile error. Wrappers and collections have the marker when their
 contents do, and `#[jsg_struct]` and `#[jsg_oneof]` derive it when every field or variant has it,
-so for them it can't be claimed by hand. So a `jsg::Rc` or `TracedGlobal` that leaves a traced
+so for them it can't be claimed by hand. `Traced::holds_gc_references()` gives the same answer
+where generic code can't ask for the bound. So a `jsg::Rc` or `TracedGlobal` that leaves a traced
 field of a live resource is strong, unless a hand-written `impl Traced` reaches it through a std
 cell; see [Safety rules](#safety-rules), rule 2, for the exceptions.
 
@@ -802,6 +810,10 @@ returns `None` for a resource the snapshot did not carry, such as one the contex
 through Rust, which the instance then rebuilds from its own `Snapshot`; see
 `jsg-test/tests/startup_snapshot.rs`.
 
+A function that `v8::Function::from_callback` creates carries over a snapshot. One that
+`v8::Function::new` creates, and a pending promise reaction, fail the zygote, as a function
+that C++ JSG wraps does: the Wrappable that owns their data has no snapshot form.
+
 ## V8 Handle Types
 
 ### `Lock<'s>` and handle scopes
@@ -851,12 +863,13 @@ for _ in 0..calls {
 }
 ```
 
-To return a handle of the new scope, as a C++ `js.runInHandleScope()` callback that returns a
+To return a handle of the new scope, as a C++ `js.withinHandleScope()` callback that returns a
 `v8::Local` does, `lock.with_escapable_handle_scope(|lock, scope| ...)` opens a
 `v8::EscapableHandleScope` instead. Its closure gets a `jsg::EscapableScope<'t, 's>`, which is
 proof of the same bound as `NestedScope`, and whose `escape(local)` turns one `Local<'t, T>` into
-a `Local<'s, T>`. `escape` consumes it, since V8 lets a scope escape one handle, and the closure
-can return what it returns in a `Result` or `Option`.
+a `Local<'s, T>`. `escape` consumes it, since a scope can escape one handle (V8 only
+debug-checks a second escape, which in a release build overwrites the first escaped handle), and
+the closure can return what it returns in a `Result` or `Option`.
 
 ```rust
 let object = lock.with_escapable_handle_scope(|lock, scope| -> jsg::Result<_> {
@@ -915,6 +928,12 @@ A `Local<WasmModuleObject>` is a `WebAssembly.Module`. Its `compiled_module()` r
 lock, and can be handed to C++ with `into_ffi()` as a `kj::Own<v8::CompiledWasmModule>`, from
 which C++ makes another module object without recompiling. As in C++, RTTI describes the module
 as `unknown`; a TypeScript override names it `WebAssembly.Module`.
+
+A `Local<SharedArrayBuffer>` is not a `Local<ArrayBuffer>`, as in V8. `to_vec()` on a
+`Local<SharedArrayBuffer>`, `Local<ArrayBuffer>` or `Local<ArrayBufferView>` copies the bytes in
+C++, so it never borrows memory that another agent may write. As in V8, a view's `buffer()` may
+return a `SharedArrayBuffer` as a `Local<ArrayBuffer>`. The `as_slice()` of an `ArrayBuffer`, an
+`ArrayBufferView` or a typed array does borrow, so use it only on a buffer that isn't shared.
 
 ### `Global<T>`
 
@@ -1125,8 +1144,11 @@ frame.enter(lock, |lock| callback.call(lock, None, &[]))?;
 
 `jsg::Promise<'s, T>` is the counterpart of C++ JSG's `jsg::Promise<T>`: a promise that carries
 a Rust `T`, which need not have a JavaScript form. The JavaScript promise under it is settled
-with an opaque wrapper of the value, which JavaScript never sees, and the value is converted
-only where the promise crosses into or out of JavaScript, where C++ JSG converts it:
+with an opaque wrapper of the value, which JavaScript never sees. As C++ `wrapOpaque()` does,
+the wrapper of a value with no GC references (one whose `Traced::holds_gc_references()` is
+false, as for the built-in and derived `jsg::HoldsNoGcReferences` types) is created with no
+strong reference. The value is converted only where the promise crosses into or out of
+JavaScript, where C++ JSG converts it:
 
 - Returned to JavaScript (`ToJS`), it becomes the promise of a reaction that converts the value,
   as C++ `PromiseWrapper::wrap()` does: it settles one microtask after the typed promise, and is
@@ -1221,8 +1243,9 @@ and the rest, for which `ExceptionType::is_dom_exception()` is true) are shortha
 `DOMException`, as in `jsg_require!(..., AbortError, ...)`; `Error::new_dom_exception` takes any
 name, including `SyntaxError` and names that are no `ExceptionType`, such as `QuotaExceededError`.
 A C++ error that reaches Rust as a `kj::Exception` keeps its DOMException name, whatever it is, and
-`FromJS` for `Error` reads a JavaScript error as its class, even one whose `name` is a DOMException
-name. An `ErrorName` compares equal to the `ExceptionType` that is thrown the same way, so
+`FromJS` for `Error` reads a `DOMException` as one, with the name and message it was created with,
+and any other JavaScript error as its class, even one whose `name` is a DOMException name. An
+`ErrorName` compares equal to the `ExceptionType` that is thrown the same way, so
 `err.name == ExceptionType::TypeError` works. `Lock::dom_exception` creates a `DOMException` with
 any name, as C++ `jsg::Lock::domException()` does. Both create it through `jsg::newDOMException()`
 (Safety rules, rule 3), which needs the current context: while an exception or a termination is
@@ -1237,14 +1260,17 @@ of C++ JSG's `jsg::Serializer` and `jsg::Deserializer`, with their default optio
 the same, and each reads what the other writes, so the two can share stored data. Native errors
 are written as host objects when the `enhanced_error_serialization` flag is on, workerd API
 objects such as `Blob` and `Headers` through their C++ serializers, and a `DOMException`,
-whichever implementation made it, as C++ JSG writes it. Rust resources can't be serialized.
-Instances of the runtime's classes implemented in JavaScript, such as `QuotaExceededError`, are
-written through the per-isolate bootstrap's protocol for them, as C++ JSG writes them: the data
+whichever implementation made it, as C++ JSG writes it: V8's, and its `QuotaExceededError`, with
+their other own properties if the `enhanced_error_serialization` flag is on. Rust resources can't
+be serialized. Instances of the runtime's classes implemented in JavaScript are written through
+the per-isolate bootstrap's protocol for them, as C++ JSG writes them: the data
 that the class's `clone` function returns follows the value. Reading one makes the copy from the
 class's prototype, which it finds among the bootstrap's loaded modules, and passes it the data
-with the class's `deserialize` function once the whole value is read. That function is the only
-JavaScript deserialization runs, and where C++ code has disallowed JavaScript execution, reading
-such an instance throws `DataCloneError`. A `SharedArrayBuffer` is written as a reference to a
+with the class's `deserialize` function once the whole value is read. That function, and the work
+that a workerd API object's deserializer leaves until then, are the only JavaScript
+deserialization runs, and where C++ code has disallowed JavaScript execution, reading such an
+instance or API object throws `DataCloneError`. A reader that tries to run JavaScript while the
+value is read fails the read with `DataCloneError`, as in C++ JSG. A `SharedArrayBuffer` is written as a reference to a
 buffer that is not part of the bytes, which neither `ser::deserialize` nor a `jsg::Deserializer`
 given only the bytes can resolve, so data containing one can't be read back.
 
@@ -1274,6 +1300,38 @@ traps) can throw, as can a cycle or a `BigInt`. Both return a pending error then
 `&str` to JavaScript does. A value that JSON can't represent, which
 `JSON.stringify()` returns `undefined` for (such as `undefined`, a function or a symbol), gives
 the string `"undefined"`, as in C++ JSG.
+
+## Compiling JavaScript and WebAssembly
+
+`v8::Script::compile(lock, source, resource_name)` compiles a classic script bound to the current
+context, as C++ JSG's `NonModuleScript::compile()` does, and `run` runs it and returns its
+completion value. `v8::Function::compile(lock, source, resource_name, params)` compiles `source`
+as the body of a function with parameters named `params` (`v8::ScriptCompiler::CompileFunction()`);
+`set_name` sets its `name`. `v8::WasmModuleObject::compile(lock, bytes, options)` compiles a
+WebAssembly binary into a `WebAssembly.Module`. Its `WasmCompileOptions` are V8's
+`CompileOptions`: the builtins the module imports at compile time (`WasmBuiltins::JS_STRING`), the
+module that imported string constants come from, and a source URL for stack traces. C++ JSG's
+`compileWasmModule()` sets them from the `wasm_esm_integration_builtins` and
+`wasm_source_url_support` compatibility flags, so a caller that loads a Worker's modules must set
+them as it does; `WasmCompileOptions::default()` sets none, as C++ `UnsafeEval::newWasmModule()`
+does. None of them uses a code cache.
+
+```rust
+let source = v8::String::new_from_utf8(lock, b"1 + 1").unwrap();
+let name = v8::String::new_from_utf8(lock, b"two.js").unwrap();
+let result = v8::Script::compile(lock, source, name)?.run(lock)?;
+```
+
+Code that does not compile leaves a `SyntaxError` (a `CompileError` for WebAssembly) pending, and
+what a script throws stays pending; both return a pending error (see
+[Errors from JavaScript](#errors-from-javascript)). While an exception or a termination is
+already pending, they compile and run nothing and return a pending error.
+
+These compile whatever the isolate's eval setting: unlike `eval()`, `new Function()` and
+`WebAssembly.compile()` called from JavaScript, they don't check it. `Lock::is_eval_allowed()`
+and `Lock::set_allow_eval()` read and change that setting, as C++ `jsg::Lock::isEvalAllowed()`
+and `setAllowEval()` do. `Value::is_async_function()` tells an async function apart, and
+`Lock::is_starting_from_snapshot()` is true in an isolate started from a startup snapshot.
 
 ## Type Conversions
 
@@ -1656,8 +1714,8 @@ impl Headers {
 A wildcard property behaves as in C++ JSG:
 
 - The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String` or
-  `&str`, and returns `Option<T>` or `Result<Option<T>, E>`. A type has at most one, though
-  `custom_members` may choose between several by compatibility flag.
+  `&str`, and returns `Option<T>` or `Result<Option<T>, E>`, or an alias of either. A type
+  has at most one, though `custom_members` may choose between several by compatibility flag.
 - Properties of the object and its prototypes, such as methods and `toString`, take precedence;
   the method is called only for names that neither has.
 - Only string names reach it. A symbol, or an integer key such as `obj[1]`, is looked up as

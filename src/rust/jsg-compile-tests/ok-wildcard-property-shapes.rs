@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // A wildcard property method may take a lock, and may return an error of any type that converts
-// into `jsg::Error`.
+// into `jsg::Error`. Its return type may be an alias of `Option<T>` or `Result<Option<T>, E>`.
 
 use jsg_macros::jsg_resource;
 use jsg_macros::jsg_wildcard_property;
@@ -41,5 +41,42 @@ impl Borrowed {
     pub fn get<'a>(self: &'a Self, name: &str) -> Option<u32> {
         let _ = (self, name);
         None
+    }
+}
+
+pub type Lookup = Option<String>;
+
+#[jsg_resource]
+pub struct AliasedOption;
+
+#[jsg_resource]
+impl AliasedOption {
+    #[jsg_wildcard_property]
+    pub fn get(&self, name: String) -> Lookup {
+        Some(name)
+    }
+}
+
+pub type LookupResult<T> = Result<Option<T>, LookupError>;
+
+#[jsg_resource]
+pub struct AliasedResult;
+
+#[jsg_resource]
+impl AliasedResult {
+    #[jsg_wildcard_property]
+    pub fn get(&self, name: &str) -> LookupResult<u32> {
+        name.parse().map(Some).map_err(|_| LookupError)
+    }
+}
+
+#[jsg_resource]
+pub struct OptionOfAlias;
+
+#[jsg_resource]
+impl OptionOfAlias {
+    #[jsg_wildcard_property]
+    pub fn get(&self, name: String) -> jsg::Result<Lookup> {
+        Ok(Some(name))
     }
 }

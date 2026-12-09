@@ -3,6 +3,7 @@
     reason = "constructs and polls the C++ promise awaiter in place"
 )]
 
+use std::marker::PhantomPinned;
 use std::mem::MaybeUninit;
 use std::pin::Pin;
 use std::task::Context;
@@ -12,27 +13,41 @@ use crate::OwnPromiseNode;
 // Await syntax for OwnPromiseNode
 use crate::ffi::GuardedRustPromiseAwaiter;
 use crate::ffi::GuardedRustPromiseAwaiterRepr;
+use crate::loop_checked::EventLoopId;
 use crate::waker::try_into_kj_waker_ptr;
 
-pub struct PromiseAwaiter<Data: std::marker::Unpin> {
+/// Drives a KJ promise from Rust, on the event loop of `loop_id`, which the promise belongs to.
+pub struct PromiseAwaiter<Data> {
     node: Option<OwnPromiseNode>,
     pub(crate) data: Data,
+    // Once polled, `awaiter` points to `option_waker` and is linked into the event loop, so it
+    // must not move.
+    _pinned: PhantomPinned,
     awaiter: MaybeUninit<GuardedRustPromiseAwaiterRepr>,
     awaiter_initialized: bool,
     // Safety: `option_waker` must be declared after `awaiter`, because `awaiter` contains a reference
     // to `option_waker`. This ensures `option_waker` will be dropped after `awaiter`.
     option_waker: OptionWaker,
+    loop_id: EventLoopId,
 }
 
-impl<Data: std::marker::Unpin> PromiseAwaiter<Data> {
-    pub fn new(node: OwnPromiseNode, data: Data) -> Self {
+impl<Data> PromiseAwaiter<Data> {
+    /// `loop_id` is the id of the event loop `node` belongs to.
+    pub(crate) fn new(node: OwnPromiseNode, data: Data, loop_id: EventLoopId) -> Self {
         Self {
             node: Some(node),
             data,
+            _pinned: PhantomPinned,
             awaiter: MaybeUninit::uninit(),
             awaiter_initialized: false,
             option_waker: OptionWaker::empty(),
+            loop_id,
         }
+    }
+
+    /// The id of the promise's event loop.
+    pub(crate) fn loop_id(&self) -> EventLoopId {
+        self.loop_id
     }
 
     /// # Panics
@@ -43,7 +58,7 @@ impl<Data: std::marker::Unpin> PromiseAwaiter<Data> {
         clippy::expect_used,
         reason = "`node` is `Some` until the first call, the only one to reach this, takes it"
     )]
-    pub fn get_awaiter(mut self: Pin<&mut Self>) -> Pin<&mut GuardedRustPromiseAwaiter> {
+    fn get_awaiter(mut self: Pin<&mut Self>) -> Pin<&mut GuardedRustPromiseAwaiter> {
         // Safety: We never move out of `this`.
         // Safety: the KJ bridge representation and ownership invariants satisfy this operation.
         let this = unsafe { Pin::into_inner_unchecked(self.as_mut()) };
@@ -89,7 +104,8 @@ impl<Data: std::marker::Unpin> PromiseAwaiter<Data> {
         }
     }
 
-    pub fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> bool {
+    /// Returns whether the promise is ready.
+    pub(crate) fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> bool {
         let maybe_kj_waker = try_into_kj_waker_ptr(cx.waker());
         let awaiter = self.as_mut().get_awaiter();
         // Safety: The awaiter is initialized by `get_awaiter()` above. `WakerRef` borrows the
@@ -98,9 +114,14 @@ impl<Data: std::marker::Unpin> PromiseAwaiter<Data> {
         // Safety: the KJ bridge representation and ownership invariants satisfy this operation.
         unsafe { awaiter.poll(&WakerRef(cx.waker()), maybe_kj_waker) }
     }
+
+    /// Takes the promise's node once `poll()` has returned true, in the same poll.
+    pub(crate) fn take_own_promise_node(self: Pin<&mut Self>) -> OwnPromiseNode {
+        self.get_awaiter().take_own_promise_node()
+    }
 }
 
-impl<Data: std::marker::Unpin> Drop for PromiseAwaiter<Data> {
+impl<Data> Drop for PromiseAwaiter<Data> {
     fn drop(&mut self) {
         if self.awaiter_initialized {
             // Safety: the KJ bridge representation and ownership invariants satisfy this operation.

@@ -21,6 +21,7 @@ use syntax::ExternFn;
 use syntax::ExternType;
 use syntax::Impl;
 use syntax::Lifetimes;
+use syntax::NamedType;
 use syntax::Pair;
 use syntax::Signature;
 use syntax::Struct;
@@ -574,6 +575,13 @@ fn expand_cxx_function_shim(efn: &ExternFn, types: &Types) -> TokenStream {
             None => quote!(()),
         };
         quote!(-> ::cxx::core::result::Result<#ok, ::cxx::KjException>)
+    } else if let Some(Type::Future(fut)) = &efn.ret {
+        let output = &fut.output;
+        let holds = kj_future_holds(efn, types);
+        quote_spanned!(output.span()=> -> impl ::kj_rs::KjFuture<
+            Output = ::std::result::Result<#output, ::cxx::KjException>,
+            Holds = #holds,
+        >)
     } else {
         expand_return_type(&efn.ret)
     };
@@ -791,7 +799,8 @@ fn expand_cxx_function_shim(efn: &ExternFn, types: &Types) -> TokenStream {
                     __temp
                 }},
                 Type::Future(_) => {
-                    quote_spanned!(span=> ::kj_rs::new_callbacks_promise_future(&#call))
+                    let holds = kj_future_holds(efn, types);
+                    quote_spanned!(span=> ::kj_rs::new_callbacks_promise_future::<_, #holds>(&#call))
                 }
                 Type::KjDate(_) => quote_spanned!(span=> #call.into()),
                 Type::KjException(_) => {
@@ -2098,6 +2107,93 @@ fn expand_cxx_vector(
                 }
             }
         }
+    }
+}
+
+/// The `kj_rs::KjFuture::Holds` of an `extern "C++"` `async fn`: a tuple of the Rust types that
+/// its promise holds, its receiver included, with their lifetimes made `'static`.
+fn kj_future_holds(efn: &ExternFn, types: &Types) -> TokenStream {
+    let receiver = efn.receiver.as_ref().and_then(|receiver| {
+        (!is_opaque_cxx_type(&receiver.ty.rust, types))
+            .then(|| static_borrow(static_named_type(&receiver.ty), receiver.mutable))
+    });
+    let args = efn.args.iter().map(|arg| &arg.ty);
+    let output = match &efn.ret {
+        Some(Type::Future(fut)) => Some(&fut.output),
+        _ => None,
+    };
+    let held = receiver.into_iter().chain(
+        args.chain(output)
+            .filter_map(|ty| held_rust_type(ty, types)),
+    );
+    quote!((#(#held,)*))
+}
+
+/// What the promise holds of a value of type `ty`, an argument or its result, for
+/// `kj_rs::KjFuture::Holds`: none for a C++ object, which belongs to the event loop as the promise
+/// does, and a `'static` reference for a borrow of a Rust value, which is `Send` only if a borrow
+/// of that value may be used on another thread. Anything else goes in, so a type this does not
+/// recognise keeps `into_send()` from compiling rather than letting a value that is not `Send`
+/// change threads.
+fn held_rust_type(ty: &Type, types: &Types) -> Option<TokenStream> {
+    match ty {
+        Type::Ref(ty) => borrowed_rust_type(&ty.inner, ty.mutable, types),
+        Type::SliceRef(ty) => borrowed_rust_type(&ty.inner, ty.mutable, types),
+        Type::Str(_) | Type::Void(_) => None,
+        Type::UniquePtr(_)
+        | Type::KjOwn(_)
+        | Type::KjRc(_)
+        | Type::KjArc(_)
+        | Type::SharedPtr(_)
+        | Type::WeakPtr(_)
+        | Type::CxxVector(_) => None,
+        Type::KjMaybe(inner) => held_rust_type(&inner.inner, types),
+        Type::RustBox(inner) | Type::RustVec(inner) => Some(static_rust_type(&inner.inner)),
+        Type::Array(array) => held_rust_type(&array.inner, types),
+        _ => Some(static_rust_type(ty)),
+    }
+}
+
+/// What the promise holds of a borrow of a value of type `inner`, for `held_rust_type()`. An
+/// opaque C++ type belongs to the event loop; an alias may name a Rust type, so it goes in.
+fn borrowed_rust_type(inner: &Type, mutable: bool, types: &Types) -> Option<TokenStream> {
+    if let Type::Ident(ident) = inner
+        && is_opaque_cxx_type(&ident.rust, types)
+    {
+        return None;
+    }
+    Some(static_borrow(held_rust_type(inner, types)?, mutable))
+}
+
+fn is_opaque_cxx_type(ident: &Ident, types: &Types) -> bool {
+    types.cxx.contains(ident) && !types.aliases.contains_key(ident)
+}
+
+fn static_borrow(held: TokenStream, mutable: bool) -> TokenStream {
+    if mutable {
+        quote!(&'static mut #held)
+    } else {
+        quote!(&'static #held)
+    }
+}
+
+/// `ty` with its lifetimes made `'static`, which does not change whether it is `Send`. A type
+/// other than a named one becomes a raw pointer, which is not `Send`.
+fn static_rust_type(ty: &Type) -> TokenStream {
+    match ty {
+        Type::Ident(named) => static_named_type(named),
+        Type::KjDate(_) => quote!(::kj_rs::KjDate),
+        _ => quote!(*mut ()),
+    }
+}
+
+fn static_named_type(named: &NamedType) -> TokenStream {
+    let rust = &named.rust;
+    if named.generics.lifetimes.is_empty() {
+        quote!(#rust)
+    } else {
+        let lifetimes = named.generics.lifetimes.iter().map(|_| quote!('static));
+        quote!(#rust<#(#lifetimes),*>)
     }
 }
 

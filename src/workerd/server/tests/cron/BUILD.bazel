@@ -1,4 +1,4 @@
-load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("//:build/wd_js_test.bzl", "wd_js_test")
 load("//:build/wd_test.bzl", "wd_test")
 
 # The cron module's parser and plan.
@@ -9,10 +9,9 @@ wd_test(
 )
 
 # `workerd serve` of the cron module; waits for real minutes to pass.
-js_test(
+wd_js_test(
     name = "cron-test",
     size = "large",
-    timeout = "eternal",
     data = ["//src/workerd/server:workerd"],
     entry_point = "cron-test.mjs",
     env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},

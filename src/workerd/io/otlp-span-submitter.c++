@@ -9,6 +9,8 @@
 
 #include <kj-rs/kj-rs.h>
 
+using namespace kj_rs;
+
 namespace workerd {
 
 namespace {
@@ -19,7 +21,7 @@ int64_t toUnixNanos(kj::Date date) {
 
 // KJ strings need not be UTF-8, so text crosses to Rust as bytes.
 ::rust::Slice<const kj::byte> toRust(kj::StringPtr text) {
-  return text.asBytes().as<kj_rs::Rust>();
+  return text.asBytes().as<Rust>();
 }
 
 rust::otlp::StatusCode toRust(tracing::SpanStatusCode code) {
@@ -48,6 +50,39 @@ void addTag(rust::otlp::Attributes& attributes, const Span::Tag& tag) {
     }
     KJ_CASE_ONEOF(s, kj::ConstString) {
       rust::otlp::add_string(attributes, key, toRust(s));
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeStringArray) {
+      auto array = rust::otlp::new_attribute_array();
+      for (auto& element: arr) {
+        KJ_IF_SOME(s, element) {
+          rust::otlp::push_string_element(*array, toRust(s));
+        } else {
+          rust::otlp::push_null_element(*array);
+        }
+      }
+      rust::otlp::add_array(attributes, key, kj::mv(array));
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeBoolArray) {
+      auto array = rust::otlp::new_attribute_array();
+      for (auto& element: arr) {
+        KJ_IF_SOME(b, element) {
+          rust::otlp::push_bool_element(*array, b);
+        } else {
+          rust::otlp::push_null_element(*array);
+        }
+      }
+      rust::otlp::add_array(attributes, key, kj::mv(array));
+    }
+    KJ_CASE_ONEOF(arr, tracing::AttributeDoubleArray) {
+      auto array = rust::otlp::new_attribute_array();
+      for (auto& element: arr) {
+        KJ_IF_SOME(d, element) {
+          rust::otlp::push_double_element(*array, d);
+        } else {
+          rust::otlp::push_null_element(*array);
+        }
+      }
+      rust::otlp::add_array(attributes, key, kj::mv(array));
     }
   }
 }
@@ -109,7 +144,7 @@ rust::otlp::LogArgumentError toRust(const kj::Maybe<tracing::ErrorInfo>& slot) {
     tracing::SpanId rootSpanId,
     const OtlpSpanSubmitter::Options& options) {
   auto traceId = context.getTraceId().toProtobuf();
-  return rust::otlp::new_span_buffer(traceId.as<kj_rs::Rust>(),
+  return rust::otlp::new_span_buffer(traceId.as<Rust>(),
       {
         .trace_flags = toRust(context.getTraceFlags()),
         .root_span_id = rootSpanId.getId(),
@@ -126,7 +161,7 @@ kj::Maybe<::rust::Box<rust::otlp::LogBuffer>> newLogBuffer(
     const tracing::SpanContext& context, const OtlpSpanSubmitter::Options& options) {
   if (!options.exportLogs) return kj::none;
   auto traceId = context.getTraceId().toProtobuf();
-  return rust::otlp::new_log_buffer(traceId.as<kj_rs::Rust>(), toRust(context.getTraceFlags()),
+  return rust::otlp::new_log_buffer(traceId.as<Rust>(), toRust(context.getTraceFlags()),
       isPredictableModeForTest(), newResource(options), toAttributes(options.defaultTags));
 }
 
@@ -170,6 +205,9 @@ kj::Array<Span::Tag> makeOtlpResource(const OtlpServiceInfo& service) {
   }
   KJ_IF_SOME(region, service.region) {
     tags.add(Tag{"faas.invoked_region"_kjc, text(region)});
+  }
+  KJ_IF_SOME(id, service.instanceId) {
+    tags.add(Tag{"service.instance.id"_kjc, text(id)});
   }
   KJ_IF_SOME(preview, service.preview) {
     tags.add(Tag{"cloudflare.preview.id"_kjc, text(preview.id)});
@@ -238,21 +276,6 @@ StartedInvocationSpan startExportedInvocationSpan(kj::EntropySource& entropySour
   // The tracer names the span after the event.
   auto span = startSpan(kj::mv(submitter), context, "invocation"_kjc);
   return StartedInvocationSpan(kj::mv(span), kj::mv(logs), options.exportSpans);
-}
-
-kj::Promise<void> postOtlpTraces(kj::HttpClient& client,
-    kj::StringPtr url,
-    kj::HttpHeaders headers,
-    kj::Array<const kj::byte> body) {
-  headers.setPtr(kj::HttpHeaderId::CONTENT_TYPE, "application/x-protobuf");
-  auto request = client.request(kj::HttpMethod::POST, url, headers, body.size());
-  co_await request.body->write(body);
-  request.body = nullptr;
-  auto response = co_await request.response;
-  KJ_REQUIRE(response.statusCode / 100 == 2, "OTLP collector rejected spans", response.statusCode,
-      response.statusText);
-  // Drain the body so the connection can be reused.
-  co_await response.body->readAllBytes();
 }
 
 OtlpSpanSubmitter::OtlpSpanSubmitter(kj::EntropySource& entropySource,
@@ -357,8 +380,7 @@ void OtlpSpanSubmitter::submitLog(tracing::SpanId spanId,
       arguments = KJ_MAP(slot, slots) { return toRust(slot); };
     }
     exportLogs(rust::otlp::add_log(*l, spanId.getId(), toUnixNanos(timestamp), toRust(level),
-        message.asBytes().as<kj_rs::Rust>(), static_cast<bool>(truncated),
-        arguments.as<kj_rs::Rust>()));
+        message.asBytes().as<Rust>(), static_cast<bool>(truncated), arguments.as<Rust>()));
   }
 }
 
@@ -382,7 +404,7 @@ tracing::SpanId OtlpSpanSubmitter::makeSpanId() {
 
 void OtlpSpanSubmitter::exportBatch(rust::otlp::Batch batch) {
   if (batch.span_count == 0) return;
-  auto request = kj::from<kj_rs::Rust>(batch.request).attach(kj::mv(batch.request));
+  auto request = batch.request.as<Kj>().attach(kj::mv(batch.request));
   exporter->exportSpans(kj::mv(request), batch.span_count);
 }
 
@@ -395,7 +417,7 @@ void OtlpSpanSubmitter::flushLogs() {
 
 void OtlpSpanSubmitter::exportLogs(rust::otlp::LogBatch batch) {
   if (batch.record_count == 0) return;
-  auto request = kj::from<kj_rs::Rust>(batch.request).attach(kj::mv(batch.request));
+  auto request = batch.request.as<Kj>().attach(kj::mv(batch.request));
   exporter->exportLogs(kj::mv(request), batch.record_count);
 }
 
