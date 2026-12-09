@@ -303,8 +303,9 @@ class JsRpcTarget: public jsg::Object {
   JSG_ONEWAY_SERIALIZABLE(rpc::SerializationTag::JS_RPC_STUB);
 };
 
-// Common superclass of JsRpcStub and Fetcher, the two types that may serve as the basis for
-// RPC calls.
+// Common superclass of the types that may serve as the basis for RPC calls: JsRpcStub,
+// JsRpcPromise, JsRpcProperty, and ServiceStubRpcProvider, the parent of a service stub's RPC
+// methods.
 //
 // This class is NOT part of the JavaScript class hierarchy (it has no JSG_RESOURCE_TYPE block),
 // it's only a C++ class used to abstract how to get a capnp client out of the object.
@@ -313,12 +314,12 @@ class JsRpcClientProvider: public jsg::Object {
   // Result of resolving a stub for one call's worth of dispatch.
   struct ClientForOneCall {
     rpc::JsRpcTarget::Client client;
-    // Spans to parent the per-call jsRpcCall under. Root Fetchers use the newly-opened
+    // Spans to parent the per-call jsRpcCall under. Root service stubs use the newly-opened
     // jsRpcSession as the parent; follow-up calls on returned stubs/promises use the call that
     // produced them.
     kj::Maybe<TraceContextParent> callSpanParents;
 
-    // The per-call span may be opened while resolving a root Fetcher so its user span can be
+    // The per-call span may be opened while resolving a root service stub so its user span can be
     // propagated as the callee invocation's parent before the session client is constructed.
     kj::Maybe<TraceContext> callSpan;
 

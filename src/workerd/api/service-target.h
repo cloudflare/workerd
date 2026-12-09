@@ -16,6 +16,7 @@
 
 #include <kj/compat/url.h>
 #include <kj/function.h>
+#include <kj/memory.h>
 #include <kj/one-of.h>
 
 namespace workerd::api {
@@ -319,6 +320,65 @@ class ServiceTarget {
   bool registeredConnectOverride = false;
   kj::Maybe<kj::String> host;
   kj::Maybe<uint16_t> port;
+};
+
+// An object that holds a ServiceTarget for a service stub: for a C++ stub, the stub itself. It
+// must not move or be destroyed while a kj::Ptr to it is alive.
+class ServiceTargetHolder: public kj::PtrTarget {
+ public:
+  virtual ServiceTarget& getServiceTarget() = 0;
+
+  kj::Ptr<ServiceTargetHolder> addServiceTargetHolderPtr() {
+    return addPtrToThis();
+  }
+
+ protected:
+  ~ServiceTargetHolder() noexcept(false) = default;
+};
+
+// The parent of a service stub's RPC properties (JsRpcProperty). It forwards to the stub's
+// ServiceTarget, so the stub need not be a JsRpcClientProvider itself, nor a C++ object at all.
+//
+// It holds the stub's object, which keeps the target alive, and reaches the target only through
+// the holder inside that object. JSG_RESOURCE_TYPE gives it GC tracing and heap snapshot support;
+// no isolate registers the type, so JavaScript never sees it.
+class ServiceStubRpcProvider final: public JsRpcClientProvider {
+ public:
+  // `holder` must be part of `owner`, so that `owner` keeps it alive.
+  ServiceStubRpcProvider(jsg::Ref<jsg::Object> owner, kj::Ptr<ServiceTargetHolder> holder)
+      : owner(kj::mv(owner)),
+        holder(kj::mv(holder)) {}
+
+  kj::Maybe<ActorCallTargetRetryable> getActorTargetRetryability() override {
+    return holder->getServiceTarget().getActorTargetRetryability();
+  }
+  void onActorCallRetry() override {
+    holder->getServiceTarget().onActorCallRetry();
+  }
+  kj::Maybe<UserDefinedRetryPolicy> getUserDefinedRetryPolicy() override {
+    return holder->getServiceTarget().getUserDefinedRetryPolicy();
+  }
+  ClientForOneCall getClientForOneCall(
+      jsg::Lock& js, kj::Maybe<ActorCallRetryState::Attempt> actorCallAttempt) override {
+    return holder->getServiceTarget().getClientForOneCall(kj::mv(actorCallAttempt));
+  }
+  kj::LiteralStringConst getRpcTargetKind() override {
+    return "fetcher"_kjc;
+  }
+
+  JSG_RESOURCE_TYPE(ServiceStubRpcProvider) {}
+
+  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
+    tracker.trackField("owner", owner);
+  }
+
+ private:
+  jsg::Ref<jsg::Object> owner;
+  kj::Ptr<ServiceTargetHolder> holder;
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    visitor.visit(owner);
+  }
 };
 
 }  // namespace workerd::api

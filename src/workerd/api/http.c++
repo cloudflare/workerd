@@ -2558,7 +2558,7 @@ jsg::Promise<jsg::Ref<Response>> Fetcher::fetch(jsg::Lock& js,
 
 kj::Maybe<jsg::Ref<JsRpcProperty>> Fetcher::getRpcMethod(jsg::Lock& js, kj::String name) {
   // This is like JsRpcStub::getRpcMethod(), but we also initiate a whole new JS RPC session
-  // each time the method is called (handled by `getClientForOneCall()`, below).
+  // each time the method is called (handled by ServiceTarget::getClientForOneCall()).
 
   auto flags = FeatureFlags::get(js);
   if (!target.isRpcCompatGateBypassed() && !flags.getFetcherRpc() &&
@@ -2599,16 +2599,8 @@ kj::Maybe<jsg::Ref<JsRpcProperty>> Fetcher::getRpcMethodInternal(jsg::Lock& js, 
   // with it, which is not what you want!
   if (name == "then"_kj) return kj::none;
 
-  return js.alloc<JsRpcProperty>(JSG_THIS, kj::mv(name));
-}
-
-kj::LiteralStringConst Fetcher::getRpcTargetKind() {
-  return "fetcher"_kjc;
-}
-
-JsRpcClientProvider::ClientForOneCall Fetcher::getClientForOneCall(
-    jsg::Lock& js, kj::Maybe<ActorCallRetryState::Attempt> actorCallAttempt) {
-  return target.getClientForOneCall(kj::mv(actorCallAttempt));
+  return js.alloc<JsRpcProperty>(
+      js.alloc<ServiceStubRpcProvider>(JSG_THIS, addServiceTargetHolderPtr()), kj::mv(name));
 }
 
 void Fetcher::serialize(jsg::Lock& js, jsg::Serializer& serializer) {

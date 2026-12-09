@@ -182,7 +182,7 @@ using AnySocketAddress = kj::OneOf<SocketAddress, kj::String>;
 //
 // TODO(cleanup): This probably doesn't belong in `http.h` anymore. And perhaps it should be
 //   renamed, though I haven't heard any great suggestions for what the name should be.
-class Fetcher: public JsRpcClientProvider {
+class Fetcher: public jsg::Object, public ServiceTargetHolder {
  public:
   using MakeUserSpanParent = ServiceTarget::MakeUserSpanParent;
   using RequiresHostAndProtocol = ServiceTarget::RequiresHostAndProtocol;
@@ -264,13 +264,16 @@ class Fetcher: public JsRpcClientProvider {
         kj::mv(attempt), kj::mv(makeUserSpanParent));
   }
 
-  kj::Maybe<ActorCallTargetRetryable> getActorTargetRetryability() override {
+  kj::Maybe<ActorCallTargetRetryable> getActorTargetRetryability() {
     return target.getActorTargetRetryability();
   }
-  kj::Maybe<UserDefinedRetryPolicy> getUserDefinedRetryPolicy() override {
+  bool supportsActorCallRetries() {
+    return getActorTargetRetryability().orDefault(ActorCallTargetRetryable::NO).toBool();
+  }
+  kj::Maybe<UserDefinedRetryPolicy> getUserDefinedRetryPolicy() {
     return target.getUserDefinedRetryPolicy();
   }
-  void onActorCallRetry() override {
+  void onActorCallRetry() {
     target.onActorCallRetry();
   }
 
@@ -371,11 +374,6 @@ class Fetcher: public JsRpcClientProvider {
   kj::Maybe<jsg::Ref<JsRpcProperty>> getRpcMethodForTestOnly(jsg::Lock& js, kj::String name) {
     return getRpcMethod(js, kj::mv(name));
   }
-
-  ClientForOneCall getClientForOneCall(
-      jsg::Lock& js, kj::Maybe<ActorCallRetryState::Attempt> actorCallAttempt) override;
-
-  kj::LiteralStringConst getRpcTargetKind() override;
 
   // A binding transfers through a startup snapshot as the description it is: a channel number
   // that every request resolves through its own IoContext, or a CrossContextOutgoingFactory that
@@ -489,8 +487,7 @@ class Fetcher: public JsRpcClientProvider {
     return target.hasConnectOverride();
   }
 
- protected:
-  ServiceTarget& getServiceTarget() {
+  ServiceTarget& getServiceTarget() override {
     return target;
   }
   const ServiceTarget& getServiceTarget() const {

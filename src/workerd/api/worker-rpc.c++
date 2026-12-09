@@ -897,7 +897,7 @@ static void setJsRpcCallSpanTags(TraceContext& span,
 }
 
 // Creates the per-call client-side `jsRpcCall` span, nested under `callSpanParents` when
-// provided (set by Fetcher for root sessions and by JsRpcStub for follow-up calls on returned
+// provided (set by ServiceTarget for root sessions and by JsRpcStub for follow-up calls on returned
 // stubs/promises) or under the current async context's spans otherwise.
 static TraceContext makeJsRpcCallSpan(IoContext& ioContext,
     JsRpcClientProvider& parent,

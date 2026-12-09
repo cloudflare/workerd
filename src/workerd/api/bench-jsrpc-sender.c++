@@ -2,7 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// Benchmarks the local JSRPC sender path through Fetcher::getClientForOneCall() and callImpl().
+// Benchmarks the local JSRPC sender path through ServiceTarget::getClientForOneCall() and
+// callImpl().
 // Run with: bazel run @workerd//src/workerd/api:bench-jsrpc-sender -- --benchmark_repetitions=10
 
 #include "http.h"
