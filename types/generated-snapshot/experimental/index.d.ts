@@ -4079,10 +4079,6 @@ interface workerdResourceLimits {
  * [Cloudflare Docs Reference](https://developers.cloudflare.com/workers/runtime-apis/performance/)
  */
 declare abstract class Performance extends EventTarget {
-  /* [Cloudflare Docs Reference](https://developers.cloudflare.com/workers/runtime-apis/performance/#performancetimeorigin) */
-  get timeOrigin(): number;
-  /* [Cloudflare Docs Reference](https://developers.cloudflare.com/workers/runtime-apis/performance/#performancenow) */
-  now(): number;
   get eventCounts(): EventCounts;
   /**
    * The **`clearMarks()`** method removes all or specific PerformanceMark objects from the browser's performance timeline.
@@ -4152,6 +4148,10 @@ declare abstract class Performance extends EventTarget {
   eventLoopUtilization(): PerformanceEventLoopUtilization;
   markResourceTiming(): void;
   timerify(fn: () => void): () => void;
+  /* [Cloudflare Docs Reference](https://developers.cloudflare.com/workers/runtime-apis/performance/#performancetimeorigin) */
+  get timeOrigin(): number;
+  /* [Cloudflare Docs Reference](https://developers.cloudflare.com/workers/runtime-apis/performance/#performancenow) */
+  now(): number;
 }
 interface PerformanceEventLoopUtilization {
   idle: number;

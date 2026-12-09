@@ -142,8 +142,7 @@ declare const utils: {
   // surrogate counts the 3 bytes of U+FFFD), without encoding it. Throws a
   // TypeError for a non-string.
   utf8Length(str: string): number;
-  // The three Performance members below exist only under the
-  // ts-performance-now autogate; only performance/now uses them.
+  // Only performance/now uses the three Performance members below.
   //
   // performance.now() on `this`: the Spectre-safe clock plus the native
   // perf-event accounting. It and requirePerformance() take the Performance as

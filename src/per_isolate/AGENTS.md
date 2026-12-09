@@ -58,8 +58,10 @@ at context creation, before any user code. C++ entry point:
   must not read what user code can change, such as a constructor's
   `prototype`, which `extends` reads; see `EventTargetHeritage` in
   `messagechannel/messagechannel.ts`.
-- Under the `TS_PERFORMANCE_NOW` autogate, `main.ts` installs the
-  TypeScript `performance.now()`/`timeOrigin`; see `performance/AGENTS.md`.
+- `main.ts` installs `performance.now()` and `performance.timeOrigin`
+  (`performance/`), which the C++ `Performance` class does not register, and
+  `main-post.ts` names the getter as the flags say; see
+  `performance/AGENTS.md`.
 - Under the `TS_ATOB_BTOA` autogate, `main-post.ts` installs the TypeScript
   `atob()` and `btoa()` (`atob-btoa.ts`), which replace the C++ methods of
   the global scope; see `src/tests/atob-btoa/AGENTS.md`.

@@ -119,9 +119,6 @@ namespace workerd::util {
      bootstrap (src/per_isolate/structured-clone.ts), a WebIDL layer over the same native          \
      serializer, rather than the C++ method in api/global-scope.h. */                              \
   V(TS_STRUCTURED_CLONE)                                                                           \
-  /* When enabled, the per-isolate bootstrap replaces the JSG performance.now() and                \
-     performance.timeOrigin with the TypeScript ones in src/per_isolate/performance/. */           \
-  V(TS_PERFORMANCE_NOW)                                                                            \
   /* The globals atob() and btoa() are the TypeScript functions from the per-isolate bootstrap     \
      (src/per_isolate/atob-btoa.ts) rather than the C++ methods in api/global-scope.h. */          \
   V(TS_ATOB_BTOA)                                                                                  \

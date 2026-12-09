@@ -1,8 +1,8 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# The JSG performance.now() and performance.timeOrigin. The @all-autogates
-# variant installs the TypeScript implementation; performance-now-ts-test.wd-test
-# pins it, and additionally checks that it was installed.
+# performance.now() and performance.timeOrigin, which the per-isolate bootstrap
+# implements (src/per_isolate/performance/), at the default compat date, under
+# spec_compliant_property_attributes, and under the perf-hooks flag.
 
 const unitTests :Workerd.Config = (
   services = [

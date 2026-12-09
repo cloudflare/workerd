@@ -2,10 +2,9 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// The observable shape of performance.now() and performance.timeOrigin. Run
-// unmodified against the JSG implementation (performance-now-test.wd-test) and
-// the TypeScript one (performance-now-ts-test.wd-test), so that drift between
-// the two fails one config or the other.
+// The observable shape of performance.now() and performance.timeOrigin, which
+// the per-isolate bootstrap implements (src/per_isolate/performance/) in the
+// shape the JSG members it replaced had.
 //
 // The compat flags the shape depends on are read at runtime, so each variant
 // checks against the flags it actually runs with:
@@ -14,7 +13,6 @@
 //   from EventTarget.
 //
 // Bindings:
-// - expectTypeScript: the TypeScript implementation must be installed.
 // - unsafe: an unsafeEval binding, for optimizedCalls.
 
 import assert from 'node:assert';
@@ -91,7 +89,7 @@ export const brandChecks = {
 };
 
 // V8 takes the fast-API path only from optimized code, and for a method bound
-// to a signature (as JSG methods and the TypeScript natives are) only when it
+// to a signature (as the natives behind both members are) only when it
 // knows the receiver's map, which a property load such as `p.now` provides.
 // So optimize callers written the way user code is, with monomorphic good
 // receivers; the TypeScript member and its call into C++ are inlined into them.
@@ -163,10 +161,9 @@ export const everyRouteSharesTheMembers = {
   },
 };
 
-// Without this the suite would pass against the JSG implementation too.
+// The members are the bootstrap's, not native functions.
 export const typeScriptIsInstalled = {
-  test(_ctrl, env) {
-    if (!env.expectTypeScript) return;
+  test() {
     const isNative = (fn) =>
       Function.prototype.toString.call(fn).includes('[native code]');
     assert.strictEqual(isNative(nowDescriptor.value), false);

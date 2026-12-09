@@ -44,9 +44,9 @@ const globalPrototype = ObjectGetPrototypeOf(globalThis) as object;
 
 require('serialization');
 
-if (autogates['ts-performance-now']) {
-  require('performance/now').install(utils.getPerformancePrototype());
-}
+// performance.now() and performance.timeOrigin, on Performance.prototype.
+// main-post.ts names the getter as the flags say.
+require('performance/now').install(utils.getPerformancePrototype());
 
 if (autogates['ts-web-streams']) {
   require('webstreams/installer').installWebStreams();

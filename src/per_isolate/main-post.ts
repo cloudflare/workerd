@@ -29,6 +29,9 @@ const { removeToStringTagUnlessFlagged } = require('runtime-class');
 
 const globalPrototype = ObjectGetPrototypeOf(globalThis) as object;
 
+// main.ts installed performance.now() and performance.timeOrigin.
+require('performance/now').nameGetterIfFlagged();
+
 if (
   autogates['ts-web-streams'] ||
   compatFlags['typescript_implemented_streams']

@@ -809,20 +809,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
   };
   auto tmpl = v8::DictionaryTemplate::New(js.v8Isolate, names);
 
-  // The Performance natives exist only for the TypeScript performance.now(),
-  // and building them requires the isolate's TypeWrapper to know Performance.
-  // Without the autogate their properties are left off (empty values).
-  v8::MaybeLocal<v8::Value> performanceNow;
-  v8::MaybeLocal<v8::Value> requirePerformance;
-  v8::MaybeLocal<v8::Value> getPerformancePrototype;
-  if (util::Autogate::isEnabled(util::AutogateKey::TS_PERFORMANCE_NOW)) {
-    auto performanceTemplate = api::getPerformanceTemplateForBootstrap(js);
-    performanceNow = getFastReceiverMethod(js, PerformanceNow, &fast_performance_now_,
-        performanceTemplate, packTagRange(js, api::getPerformanceTagRangeForBootstrap(js)));
-    requirePerformance = getFastReceiverMethod(
-        js, RequirePerformance, &fast_require_performance_, performanceTemplate);
-    getPerformancePrototype = getMethod(js, GetPerformancePrototype);
-  }
+  auto performanceTemplate = api::getPerformanceTemplateForBootstrap(js);
 
   v8::MaybeLocal<v8::Value> values[] = {
 #define V(Name) getFastMethodNoSideEffect(js, Is##Name, &fast_is_##Name##_),
@@ -871,9 +858,10 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     getMethod(js, ReadableStreamState),
     getMethod(js, StructuredClone),
     getMethod(js, GetCompatFlags),
-    performanceNow,
-    requirePerformance,
-    getPerformancePrototype,
+    getFastReceiverMethod(js, PerformanceNow, &fast_performance_now_, performanceTemplate,
+        packTagRange(js, api::getPerformanceTagRangeForBootstrap(js))),
+    getFastReceiverMethod(js, RequirePerformance, &fast_require_performance_, performanceTemplate),
+    getMethod(js, GetPerformancePrototype),
     getMethod(js, Base64),
   };
 
