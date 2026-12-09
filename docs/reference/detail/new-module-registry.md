@@ -47,8 +47,9 @@ The new module registry was designed to address several limitations of the legac
    consume it, skipping recompilation. The first isolate does not serialize, so
    a module compiled by only one isolate never pays for it. If the embedder
    gives isolates a code cache store
-   (`jsg::CodeCacheStore`, see `jsg/code-cache.h`), bundle, builtin and fallback
-   modules use the store when a cache key is available. Both registries share
+   (`jsg::CodeCacheStore`, see `jsg/code-cache.h`), bundle modules use the store
+   when a cache key is available, and so do builtin and fallback modules unless
+   the store declines them (`CodeCacheStore::cachesBuiltins()`). Both registries share
    the store. Embedded builtin bytecode takes precedence. Otherwise, compilation
    uses the per-module slot if the store or cache key is unavailable; see
    [Code cache store](#code-cache-store). Bundle ES modules in an isolate with
@@ -295,7 +296,9 @@ cannot alias different JavaScript.
 - Builtins consume embedded compile caches if supplied, including caches loaded
   from Cap'n Proto bundles. Otherwise builtins and fallback modules compute their
   keys automatically from the Latin-1 or UTF-16 source handed to V8, once per
-  shared module definition. Their store lookups and CommonJS hashing happen at
+  shared module definition, unless the store declines every module that is not
+  a bundle module (`CodeCacheStore::cachesBuiltins()`); they then use
+  `sharedCompileCache`. Their store lookups and CommonJS hashing happen at
   compilation time, inside the startup CPU limit when compiled during startup.
 - Modules in isolates without a store, and bundle modules without prepared keys,
   keep using `sharedCompileCache`.
@@ -958,8 +961,10 @@ returning a rejected promise with the cached exception.
 
 4. **Cross-isolate caching.** ESM compile cache and Wasm compiled modules are
    shared across isolate replicas, reducing startup time for later replicas.
-   With a code cache store, bundle, builtin and fallback module caches are shared
-   across registries. Builtin bundles consume embedded build-time caches first.
+   With a code cache store, bundle module caches are shared across registries,
+   and so are the caches of all other ES modules, builtin and fallback, unless
+   the store declines them all (`CodeCacheStore::cachesBuiltins()`). Builtin
+   bundles consume embedded build-time caches first.
    Runtime cache production is deferred until startup evaluation completes;
    modules first compiled during a request can consume entries but do not produce
    them. CommonJS evaluation functions use the same store, with distinct keys for

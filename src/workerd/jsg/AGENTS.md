@@ -35,7 +35,7 @@ Macro-driven C++/V8 binding layer: declares C++ types as JS-visible resources/st
 | `web-idl.h`       | Web IDL types: `NonCoercible<T>`, `Sequence`, etc.                                                                                                                                                                                                                        |
 | `observer.h`      | `IsolateObserver`, `CompilationObserver` — hooks for metrics/tracing                                                                                                                                                                                                      |
 | `compilation.h`   | Common JS compilation boundary: cache selection, isolate-local compile hint sessions, module-definition fallback slots, and V8 operations for ESM, scripts and CommonJS                                                                                                                         |
-| `code-cache.h`    | `CodeCacheStore` (process-wide JS bytecode keyed by source and shape) and `IsolateCodeCache` (callback-based compilation, prepared lookups and startup production; pending V8 globals require the isolate lock)                                                           |
+| `code-cache.h`    | `CodeCacheStore` (process-wide JS bytecode keyed by source and shape; `cachesBuiltins()` lets a scoped store decline builtins) and `IsolateCodeCache` (callback-based compilation, prepared lookups and startup production; pending V8 globals require the isolate lock)                                                           |
 
 ## BINDING PATTERN
 

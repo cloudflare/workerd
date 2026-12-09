@@ -72,6 +72,7 @@ class FakeStore final: public CodeCacheStore {
     kj::Maybe<kj::Function<Bytes(kj::ArrayPtr<const kj::byte>)>> mangle;
     // Stores every entry under the same key, to hand V8 a cache made for other source.
     bool singleSlot = false;
+    bool cachesBuiltins = true;
   };
 
   kj::MutexGuarded<State> state;
@@ -100,6 +101,10 @@ class FakeStore final: public CodeCacheStore {
     }
     if (!mayElect) return kj::none;
     return tryClaim(*lock, slot);
+  }
+
+  bool cachesBuiltins() const override {
+    return state.lockShared()->cachesBuiltins;
   }
 
   uint claimCount() const {
@@ -369,6 +374,47 @@ KJ_TEST("New registry builtins share the store across separate registries") {
     KJ_EXPECT(lock->rejects.size() == 0);
   }
   KJ_EXPECT(observer.found == 2);
+}
+
+KJ_TEST("Builtins do not use a store that does not cache them, in either registry") {
+  auto store = newStore();
+  store->state.lockExclusive()->cachesBuiltins = false;
+  CountingObserver observer;
+  constexpr auto code = "export const value = 'caf\xe9';"_kj;
+  for (auto owned: {false, true}) {
+    withIsolate(kj::atomicAddRef(*store), observer, Defer::YES, [&](jsg::Lock& js) {
+      auto info = owned
+          ? ModuleRegistry::ModuleInfo(js, "builtin", copyToArc(code), nullptr, observer)
+          : ModuleRegistry::ModuleInfo(
+                js, "builtin", StaticExternalStringSource(code.asArray()), nullptr, observer);
+      auto module = info.module.getHandle(js);
+      instantiateModule(js, module);
+      auto ns = JsObject(check(module->GetModuleNamespace()->ToObject(js.v8Context())));
+      KJ_EXPECT(ns.get(js, "value").toString(js) == "café");
+    });
+    withIsolate(kj::atomicAddRef(*store), observer, Defer::YES, [&](jsg::Lock& js) {
+      const auto base = "file:///"_url;
+      modules::ModuleRegistry::Builder builder(base);
+      modules::ModuleBundle::BuiltinBuilder builtins;
+      constexpr auto defaultCode = "export default 'π🚀';"_kj;
+      if (owned) {
+        builtins.addEsm("test:builtin"_url, copyToArc(defaultCode));
+      } else {
+        builtins.addEsm("test:builtin"_url, defaultCode.asArray());
+      }
+      auto registry = builder.add(builtins.finish()).finish();
+      auto attached = registry->attachToIsolate(js, observer);
+      KJ_EXPECT(modules::ModuleRegistry::resolve(js, "test:builtin").toString(js) == "π🚀");
+    }, UseNewModuleRegistry::YES);
+  }
+  KJ_EXPECT(store->state.lockShared()->lookups == 0);
+
+  // The script's own modules still use it.
+  withIsolate(kj::atomicAddRef(*store), observer, Defer::YES,
+      [&](jsg::Lock& js) { KJ_EXPECT(evalLegacyModule(js, LAZY_MODULE, observer) == "6"); });
+  auto lock = store->state.lockShared();
+  KJ_EXPECT(lock->lookups == 1);
+  KJ_EXPECT(lock->inserts == 1);
 }
 
 KJ_TEST("Builtin misses outside startup do not produce code caches") {

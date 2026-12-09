@@ -102,6 +102,14 @@ class CodeCacheStore: public kj::AtomicRefcounted {
       const Bytes& rejected,
       kj::Maybe<v8::ScriptCompiler::CachedData::CompatibilityCheckResult> reason,
       MayElect mayElect) const = 0;
+
+  // Whether ES modules from outside the worker's bundle use the store: builtins that ship without
+  // a compile cache and, in the new module registry, every module that is not a bundle module,
+  // fallback modules included. A store that scopes its caches to part of the isolates, such as
+  // one script's, returns false, so that each scope does not keep its own copy of such a cache.
+  virtual bool cachesBuiltins() const {
+    return true;
+  }
 };
 
 // One isolate's use of a CodeCacheStore. Owned by IsolateBase; every method must be called with
@@ -144,6 +152,12 @@ class IsolateCodeCache {
   // Forgets the addresses of the sources given to prepare(), whose bytes the caller can no longer
   // vouch for. Their prepared lookups are kept.
   void forgetPreparedSources();
+
+  // Whether ES modules from outside the bundle use the store (see
+  // CodeCacheStore::cachesBuiltins()).
+  bool cachesBuiltins() const {
+    return store->cachesBuiltins();
+  }
 
   template <typename T>
   using CompileCallback = kj::FunctionParam<v8::MaybeLocal<T>(
