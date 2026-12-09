@@ -555,10 +555,13 @@ export function lstat(
 export function mkdir(
   path: FilePath,
   optionsOrCallback:
-    number | SingleArgCallback<string | undefined> | MakeDirectoryOptions,
+    | number
+    | string
+    | SingleArgCallback<string | undefined>
+    | MakeDirectoryOptions,
   callback?: SingleArgCallback<string | undefined>
 ): void {
-  let options: number | MakeDirectoryOptions;
+  let options: number | string | MakeDirectoryOptions;
   if (typeof optionsOrCallback === 'function') {
     callback = optionsOrCallback;
     options = {};

@@ -281,10 +281,10 @@ export function validateChmodArgs(
 
 export function validateMkDirArgs(
   path: FilePath,
-  options: number | MakeDirectoryOptions
+  options: number | string | MakeDirectoryOptions
 ): { path: URL; recursive: boolean } {
   const { recursive = false, mode = 0o777 } = ((): MakeDirectoryOptions => {
-    if (typeof options === 'number') {
+    if (typeof options === 'number' || typeof options === 'string') {
       return { mode: options };
     } else {
       validateObject(options, 'options');

@@ -12,6 +12,7 @@ import {
 
 import {
   existsSync,
+  statSync,
   writeFileSync,
   mkdirSync,
   mkdtempSync,
@@ -61,7 +62,7 @@ export const mkdirSyncTest = {
   test() {
     throws(() => mkdirSync(), kInvalidArgTypeError);
     throws(() => mkdirSync(123), kInvalidArgTypeError);
-    throws(() => mkdirSync('/tmp/testdir', 'hello'), kInvalidArgTypeError);
+    throws(() => mkdirSync('/tmp/testdir', 'hello'), kInvalidArgValueError);
     throws(
       () => mkdirSync('/tmp/testdir', { recursive: 123 }),
       kInvalidArgTypeError
@@ -104,7 +105,7 @@ export const mkdirAsyncCallbackTest = {
   async test() {
     throws(() => mkdir(), kInvalidArgTypeError);
     throws(() => mkdir(123), kInvalidArgTypeError);
-    throws(() => mkdir('/tmp/testdir', 'hello'), kInvalidArgTypeError);
+    throws(() => mkdir('/tmp/testdir', 'hello'), kInvalidArgValueError);
     throws(
       () => mkdir('/tmp/testdir', { recursive: 123 }),
       kInvalidArgTypeError
@@ -175,13 +176,46 @@ export const mkdirAsyncCallbackTest = {
   },
 };
 
+// Like Node.js, a mode passed in place of the options may be an octal
+// string, and is parsed the way chmod() parses it.
+export const mkdirStringModeTest = {
+  async test() {
+    strictEqual(mkdirSync('/tmp/sync', '755'), undefined);
+    ok(statSync('/tmp/sync').isDirectory());
+
+    // Node.js' test-fs-mkdir-mode-mask.js passes bits above 0o777.
+    mkdirSync('/tmp/sync-mask', '10644');
+    ok(existsSync('/tmp/sync-mask'));
+
+    await new Promise((resolve, reject) => {
+      mkdir('/tmp/callback', '755', (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    ok(existsSync('/tmp/callback'));
+
+    strictEqual(await promises.mkdir('/tmp/promise', '755'), undefined);
+    ok(existsSync('/tmp/promise'));
+
+    // Strings that aren't octal, or are out of range, still throw.
+    throws(() => mkdirSync('/tmp/bad', '0o755'), kInvalidArgValueError);
+    throws(() => mkdirSync('/tmp/bad', '8'), kInvalidArgValueError);
+    throws(() => mkdirSync('/tmp/bad', ''), kInvalidArgValueError);
+    throws(() => mkdirSync('/tmp/bad', '77777777777'), {
+      code: 'ERR_OUT_OF_RANGE',
+    });
+    ok(!existsSync('/tmp/bad'));
+  },
+};
+
 export const mkdirAsyncPromiseTest = {
   async test() {
     await rejects(promises.mkdir(), kInvalidArgTypeError);
     await rejects(promises.mkdir(123), kInvalidArgTypeError);
     await rejects(
       promises.mkdir('/tmp/testdir', 'hello'),
-      kInvalidArgTypeError
+      kInvalidArgValueError
     );
     await rejects(
       promises.mkdir('/tmp/testdir', { recursive: 123 }),

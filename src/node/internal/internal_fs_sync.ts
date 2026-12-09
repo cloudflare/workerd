@@ -472,7 +472,7 @@ export function lstatSync(
 
 export function mkdirSync(
   path: FilePath,
-  options: number | MakeDirectoryOptions = {}
+  options: number | string | MakeDirectoryOptions = {}
 ): string | undefined {
   const { path: normalizedPath, recursive } = validateMkDirArgs(path, options);
 

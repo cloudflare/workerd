@@ -538,7 +538,7 @@ export function lstat(
 
 export function mkdir(
   path: FilePath,
-  options: number | MakeDirectoryOptions = {}
+  options: number | string | MakeDirectoryOptions = {}
 ): Promise<string | undefined> {
   return Promise.try(() => fssync.mkdirSync(path, options));
 }
