@@ -6,8 +6,15 @@
 // iteration, so they accept a web ReadableStream, a node Readable, or any
 // async iterable alike, and release the web stream's lock when done.
 
-import { text, json, buffer, arrayBuffer, blob } from 'node:stream/consumers';
-import { Readable } from 'node:stream';
+import consumers, {
+  text,
+  json,
+  buffer,
+  bytes,
+  arrayBuffer,
+  blob,
+} from 'node:stream/consumers';
+import { PassThrough, Readable } from 'node:stream';
 import { Buffer } from 'node:buffer';
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
 
@@ -30,6 +37,8 @@ export const consumersDrainWebStream = {
     const buf = await buffer(bytesStream('ab', 'c'));
     strictEqual(Buffer.isBuffer(buf), true);
     strictEqual(buf.toString(), 'abc');
+    const u8 = await bytes(bytesStream('ab', 'cd'));
+    deepStrictEqual(u8, enc.encode('abcd'));
     const ab = await arrayBuffer(bytesStream('abcd'));
     strictEqual(ab instanceof ArrayBuffer, true);
     strictEqual(ab.byteLength, 4);
@@ -105,5 +114,26 @@ export const consumersAcceptNodeAndAsyncIterables = {
       yield 'f';
     }
     strictEqual(await text(gen()), 'ef');
+  },
+};
+
+// bytes() returns a plain Uint8Array, not a Buffer (deepStrictEqual checks
+// the prototype), for node Readables with Buffer and string chunks, and is on
+// the default export.
+export const bytesReturnsUint8Array = {
+  async test() {
+    strictEqual(consumers.bytes, bytes);
+    const fromReadable = await bytes(
+      Readable.from([Buffer.from('hé'), 'llo'], { objectMode: false })
+    );
+    deepStrictEqual(fromReadable, enc.encode('héllo'));
+
+    const passthrough = new PassThrough();
+    const pending = bytes(passthrough);
+    passthrough.write('ab');
+    passthrough.end(Buffer.from('c'));
+    deepStrictEqual(await pending, enc.encode('abc'));
+
+    deepStrictEqual(await bytes(bytesStream()), new Uint8Array(0));
   },
 };

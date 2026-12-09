@@ -34,6 +34,11 @@ export async function arrayBuffer(stream) {
   return ret.arrayBuffer();
 }
 
+export async function bytes(stream) {
+  const ret = await blob(stream);
+  return ret.bytes();
+}
+
 export async function buffer(stream) {
   return Buffer.from(await arrayBuffer(stream));
 }
@@ -60,6 +65,7 @@ export default {
   arrayBuffer,
   blob,
   buffer,
+  bytes,
   text,
   json,
 };

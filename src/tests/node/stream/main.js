@@ -148,6 +148,7 @@ export {
   consumersReleaseLock,
   consumersPropagateStreamError,
   consumersAcceptNodeAndAsyncIterables,
+  bytesReturnsUint8Array,
 } from 'consumers';
 
 export {
