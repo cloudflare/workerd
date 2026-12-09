@@ -217,7 +217,7 @@ side can move to Rust while embedders stay C++. See
 | Bazel build rules      | `build/`                                                      | Custom `wd_*` macros; `wd_test.bzl` generates 3 test variants                                                |
 | JS benchmarks          | `src/workerd/api/bench-api/`, `bench-core/`, `build/wd_bench.bzl` | Rust `BenchController` and runner (`bench-api`); report building, clocks (`bench-core`); schema `io/bench.capnp`; driver `server/server/bench.rs` |
 | Streams benchmarks     | `src/bench/streams/`                                          | C++ vs TS streams: the same modules under a cell per implementation; see its `AGENTS.md`                     |
-| Clone benchmarks       | `src/bench/serialization/`                                    | `structuredClone()`, C++ vs TS (`TS_STRUCTURED_CLONE`): object graphs, arrays, strings, options, cold calls  |
+| Clone benchmarks       | `src/bench/serialization/`                                    | `structuredClone()`: object graphs, arrays, strings, options, cold calls                                     |
 | TypeScript types       | `types/`                                                      | Extracted from C++ RTTI + hand-written `defines/*.d.ts`; see `types/AGENTS.md` for detailed typings guidance |
 | V8 patches             | `patches/v8/`                                                 | See `docs/v8-updates.md`                                                                                     |
 | DOMException           | `src/workerd/jsg/dom-exception.{h,c++}`, `patches/v8/2026-11-23-Implement-DOMException-*`  | C++ class, or under the `V8_DOM_EXCEPTION` autogate V8's (our V8 patch, not upstream V8); create with `js.domException()` |

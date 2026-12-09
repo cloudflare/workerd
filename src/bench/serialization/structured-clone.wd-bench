@@ -1,8 +1,7 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Runs the structuredClone() benchmarks against the TypeScript implementation
-# (src/per_isolate/structured-clone.ts), with byte-for-byte the same modules
-# as structured-clone-cpp.wd-bench.
+# Runs the structuredClone() benchmarks against the per-isolate bootstrap's
+# implementation (src/per_isolate/structured-clone.ts).
 
 const unitTests :Workerd.Config = (
   services = [
@@ -17,5 +16,4 @@ const unitTests :Workerd.Config = (
       )
     ),
   ],
-  autogates = ["workerd-autogate-ts-structured-clone"],
 );

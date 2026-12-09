@@ -1379,17 +1379,6 @@ void ServiceWorkerGlobalScope::queueMicrotask(jsg::Lock& js, jsg::Function<void(
   js.v8Context()->GetMicrotaskQueue()->EnqueueMicrotask(js.v8Isolate, fn);
 }
 
-jsg::JsValue ServiceWorkerGlobalScope::structuredClone(
-    jsg::Lock& js, jsg::JsValue value, jsg::Optional<StructuredCloneOptions> maybeOptions) {
-  KJ_IF_SOME(options, maybeOptions) {
-    KJ_IF_SOME(transfer, options.transfer) {
-      auto transfers = KJ_MAP(i, transfer) { return i.getHandle(js); };
-      return value.structuredClone(js, kj::mv(transfers));
-    }
-  }
-  return value.structuredClone(js);
-}
-
 TimeoutId::NumberType ServiceWorkerGlobalScope::setTimeoutInternal(
     jsg::Function<void()> function, double msDelay, kj::StringPtr asyncTraceName) {
   auto timeoutId = IoContext::current().setTimeoutImpl(timeoutIdGenerator,

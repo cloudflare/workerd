@@ -847,16 +847,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   void fuzzilli(jsg::Lock& js, jsg::Arguments<jsg::Value> args);
 #endif
 
-  struct StructuredCloneOptions {
-    jsg::Optional<kj::Array<jsg::JsRef<jsg::JsValue>>> transfer;
-    JSG_STRUCT(transfer);
-    // Declared in types/defines/structured-clone.d.ts.
-    JSG_STRUCT_TS_OVERRIDE(type StructuredSerializeOptions = never);
-  };
-
-  jsg::JsValue structuredClone(
-      jsg::Lock& js, jsg::JsValue value, jsg::Optional<StructuredCloneOptions> options);
-
   TimeoutId::NumberType setTimeout(jsg::Lock& js,
       jsg::Function<void(jsg::Arguments<jsg::Value>)> function,
       jsg::Optional<double> msDelay,
@@ -965,13 +955,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     JSG_METHOD(setInterval);
     JSG_METHOD(clearInterval);
     JSG_METHOD(queueMicrotask);
-    // Under the TS_STRUCTURED_CLONE autogate, the per-isolate bootstrap installs the TypeScript
-    // structuredClone() instead. Its types come from types/defines/structured-clone.d.ts, not from
-    // this method (the JSG_TS_OVERRIDE below omits it), so they do not depend on whether this
-    // method is registered.
-    if (!util::Autogate::isEnabled(util::AutogateKey::TS_STRUCTURED_CLONE)) {
-      JSG_METHOD(structuredClone);
-    }
+    // structuredClone() is the per-isolate bootstrap's (src/per_isolate/structured-clone.ts),
+    // which main.ts installs here, on the prototype. types/defines/structured-clone.d.ts declares
+    // it.
     JSG_METHOD(reportError);
 
     JSG_METHOD(fetch);
@@ -1269,8 +1255,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // `instantiate()` override taking a `BufferSource` and `instantiateStreaming()` are omitted.
     // `Module` is also declared `abstract` to disable its `BufferSource` constructor.
 
-    // atob() and btoa() are declared in types/defines/atob-btoa.d.ts, and structuredClone() in
-    // types/defines/structured-clone.d.ts.
+    // atob() and btoa() are declared in types/defines/atob-btoa.d.ts.
     //
     // The per-isolate bootstrap installs `self` (src/per_isolate/main.ts) and, under
     // nodejs_compat_v2, `global` (src/per_isolate/main-post.ts), so the override declares them.
@@ -1286,7 +1271,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
         setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
         setInterval<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
 
-        structuredClone: never;
         queueMicrotask(task: Function): void;
 
         fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
@@ -1309,7 +1293,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
         setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
         setInterval<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
 
-        structuredClone: never;
         queueMicrotask(task: Function): void;
 
         fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
@@ -1353,8 +1336,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
 #define EW_GLOBAL_SCOPE_ISOLATE_TYPES                                                              \
   api::WorkerGlobalScope, api::ServiceWorkerGlobalScope, api::ExecutionContext,                    \
-      api::ExportedHandler, api::ServiceWorkerGlobalScope::StructuredCloneOptions, api::Navigator, \
-      api::AlarmInvocationInfo, api::Immediate, api::Cloudflare, api::CachePurgeError,             \
-      api::CachePurgeResult, api::CachePurgeOptions, api::CacheContext, api::AccessContext
+      api::ExportedHandler, api::Navigator, api::AlarmInvocationInfo, api::Immediate,              \
+      api::Cloudflare, api::CachePurgeError, api::CachePurgeResult, api::CachePurgeOptions,        \
+      api::CacheContext, api::AccessContext
 // The list of global-scope.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 }  // namespace workerd::api

@@ -1,64 +1,60 @@
 # src/tests/structured-clone/
 
-Tests for the global `structuredClone()`. Every test runs against both
-implementations:
-
-- the C++ JSG method, `ServiceWorkerGlobalScope::structuredClone` in
-  `src/workerd/api/global-scope.c++`;
-- the TypeScript one, `src/per_isolate/structured-clone.ts`. `main.ts` installs
-  it under the `TS_STRUCTURED_CLONE` autogate, and `global-scope.h` then
-  leaves the C++ method out.
+Tests for the global `structuredClone()`, which the per-isolate bootstrap
+implements (`src/per_isolate/structured-clone.ts`) and `main.ts` installs on
+`ServiceWorkerGlobalScope.prototype`.
 
 The layout follows `src/tests/streams/AGENTS.md`:
 
 - `structured-clone-modules.capnp` lists the modules once.
-- `structured-clone-cpp.wd-test` and `structured-clone-ts.wd-test` run that list.
+- `structured-clone.wd-test` runs that list.
 - `main.js` re-exports every test by name.
-- `which-impl.js` exports `usingTsImpl`, read from the cell's `USING_TS_IMPL`
-  binding, since user code cannot read the autogate.
 
-Both implementations clone with the same native serializer, `jsg::structuredClone`
-in `src/workerd/jsg/ser.c++`. The TypeScript one reaches it through
-`utils.structuredClone()`. Everything about the clone itself is therefore parity:
-which values clone, which objects transfer, and the `DataCloneError` and
-`TypeError` texts (`cloning.js`). The implementations differ only in the
-WebIDL layer in front of the serializer. TypeScript follows WebIDL there; C++
-follows JSG's conversions.
+The clone itself is the native serializer's, `jsg::structuredClone` in
+`src/workerd/jsg/ser.c++`, reached through `utils.structuredClone()`: which
+values clone, which objects transfer, and the `DataCloneError` and `TypeError`
+texts (`cloning.js`). The TypeScript is the WebIDL layer in front of it.
 
-## Divergence ledger (C++ vs TypeScript)
+## Semantics
 
-| # | Area | C++ | TypeScript | Pinned in |
-| --- | --- | --- | --- | --- |
-| 1 | `structuredClone.length` | 0 | 1 (WebIDL: the optional options argument does not count) | `functionShape` |
-| 2 | Source text | `function structuredClone() { [native code] }` | the method's source | `sourceText` |
-| 3 | Values accepted as `transfer` | Arrays only, so not Sets, iterators, or Proxies of arrays | any iterable (WebIDL `sequence<object>`), including those three, read as WebIDL reads one: `[Symbol.iterator]` and `next` once each, and the iterator not closed when an element is rejected | `iterablesOtherThanArrays`, `iteratorMethodReadOnce`, `nextReadOnce`, `iteratorNotClosedOnRejectedElement`, `nonObjectIteratorRejected`, `nonObjectIteratorResultRejected` |
-| 4 | Message when `transfer` is rejected (primitives, `null`, non-iterable objects; a TypeError in both) | `... is not of type 'Array'.` | `... is not of type 'sequence<object>'.` | `nonObjectMemberRejected`, `nonIterableObjectRejected` |
-| 5 | A non-object `transfer` element, including an array hole (a TypeError in both) | reaches the serializer: `Object is not transferable` | rejected by the conversion: `... an element of the 'transfer' field ... not of type 'object'.` | `nonObjectElementsRejected` |
-| 6 | An array's `[Symbol.iterator]` | not called; elements read by index | called once (WebIDL iterates the sequence, user iterator by contract) | `arrayIteratorUse` |
-
-## Parity worth knowing
-
-All of these are spec deviations shared by both implementations, and so pinned
-as parity:
-
-- **Receiver.** `undefined`, `null` and the global are accepted. Any other
-  receiver throws JSG's illegal-invocation `TypeError`. The check runs before
-  any argument is read.
+- **Shape.** A method of `ServiceWorkerGlobalScope.prototype`, all three
+  attributes true, defined after the properties JSG registers there, so
+  `for...in` over the global visits it after them. `length` is 1 (WebIDL: the
+  optional options argument does not count). Not a constructor.
+  `Function.prototype.toString()` returns the method's source
+  (`api-surface.js`).
+- **Receiver.** `undefined`, `null` and the global are accepted, as WebIDL has
+  it for an operation of the global. Any other receiver throws JSG's
+  illegal-invocation `TypeError`. The check runs before any argument is read
+  (`receiver.js`).
 - **Argument count.** A call with no arguments throws JSG's `parameter 1 is
-  not of type 'Value'` `TypeError`.
+  not of type 'Value'` `TypeError` (`arguments.js`).
 - **Options.** `undefined` and `null` mean no options. Any object, including
   functions and arrays, is a dictionary. A primitive throws `parameter 2 is
-  not of type 'StructuredCloneOptions'`.
-- **When `transfer` is read.** It is read once, through the prototype chain,
-  before the value is serialized.
-- **Transfer semantics.** These come from the serializer:
-  - A view transfers its buffer.
-  - Duplicates and already-detached buffers are accepted, where the spec says
-    DataCloneError.
-  - A non-ArrayBuffer object throws a `TypeError`, where the spec says
-    DataCloneError.
-  - Shared memory is not transferable.
-  - Buffers are detached only after the value is written.
+  not of type 'StructuredCloneOptions'`. `transfer` is read once, through the
+  prototype chain, before the value is serialized (`arguments.js`).
+- **`transfer`.** A WebIDL `sequence<object>`: any iterable, arrays, Sets,
+  iterators and Proxies of arrays included, read through its own iterator, an
+  array's included. As WebIDL reads one, `[Symbol.iterator]` and `next` are
+  read once each, and the iterator is not closed when an element is rejected.
+  A non-iterable or primitive `transfer` throws `... is not of type
+  'sequence<object>'.`, and a non-object element, an array hole included,
+  `... an element of the 'transfer' field ... not of type 'object'.`
+  (`transfer-conversion.js`).
+- **Pollution.** Built-ins that user code patches after startup do not reach
+  the conversion, other than the iterator `transfer` is read through
+  (`pollution.js`).
+
+## Transfer semantics
+
+These come from the serializer (`cloning.js`, `transfer-conversion.js`):
+
+- Only ArrayBuffers transfer. Any other object, shared memory included,
+  throws a `DataCloneError`, `Object is not transferable.`
+- A view transfers its buffer, where the spec says DataCloneError.
+- Duplicates and already-detached buffers are accepted, where the spec says
+  DataCloneError.
+- Buffers are detached only after the value is written.
 
 ## Running
 
@@ -66,7 +62,5 @@ as parity:
 bazel test //src/tests/structured-clone/...
 ```
 
-Targets: `structured-clone-cpp@` and `structured-clone-ts@`, each with an
-`@all-compat-flags` variant. Only the TypeScript cell has `@all-autogates`:
-enabling every autogate enables `TS_STRUCTURED_CLONE`, which would run the
-TypeScript implementation under the C++ cell.
+Target: `structured-clone@`, with `@all-compat-flags` and `@all-autogates`
+variants.

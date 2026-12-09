@@ -2,8 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// The argument count and the conversion of the options dictionary, the same
-// in both.
+// The argument count and the conversion of the options dictionary.
 
 import { strictEqual, throws } from 'node:assert';
 

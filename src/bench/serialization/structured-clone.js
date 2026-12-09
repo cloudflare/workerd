@@ -4,7 +4,7 @@
 
 // structuredClone() of object graphs, whose every object the serializer asks its delegate about
 // (jsg::Serializer::IsHostObject()), and of arrays and strings, which it does not; then the
-// options, whose conversion is the part the C++ and TypeScript implementations do differently.
+// options, whose conversion is the TypeScript part of structuredClone().
 
 function tree(depth, width) {
   if (depth === 0) return { leaf: true, n: 1 };

@@ -115,10 +115,6 @@ namespace workerd::util {
      than the C++ DOMException class in jsg/dom-exception.h and no QuotaExceededError. V8's come   \
      from patches/v8/2026-11-23-Implement-DOMException-and-QuotaExceededError.patch. */            \
   V(V8_DOM_EXCEPTION)                                                                              \
-  /* The global structuredClone() is the TypeScript implementation from the per-isolate            \
-     bootstrap (src/per_isolate/structured-clone.ts), a WebIDL layer over the same native          \
-     serializer, rather than the C++ method in api/global-scope.h. */                              \
-  V(TS_STRUCTURED_CLONE)                                                                           \
   /* The globals atob() and btoa() are the TypeScript functions from the per-isolate bootstrap     \
      (src/per_isolate/atob-btoa.ts) rather than the C++ methods in api/global-scope.h. */          \
   V(TS_ATOB_BTOA)                                                                                  \

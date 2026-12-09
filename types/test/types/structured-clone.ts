@@ -2,9 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 // https://opensource.org/licenses/Apache-2.0
 
-// structuredClone() is declared in types/defines/structured-clone.d.ts rather
-// than generated from the C++ method, so these hold whichever implementation
-// the runtime installs.
+// structuredClone() is the per-isolate bootstrap's, which the manifest cannot
+// publish, so types/defines/structured-clone.d.ts declares it.
 
 import { expectTypeOf } from 'expect-type';
 

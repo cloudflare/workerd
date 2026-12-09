@@ -2,13 +2,10 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// Where structuredClone lives and the shape of the function. Divergences:
-// length is 0 in C++ and 1 in TypeScript (WebIDL: the optional options
-// argument does not count), ledger #1; the source text is native code only in
-// C++, ledger #2.
+// Where structuredClone lives and the shape of the function. Its length is 1
+// (WebIDL: the optional options argument does not count).
 
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
 
 export const placement = {
   test() {
@@ -36,12 +33,12 @@ export const placement = {
 export const functionShape = {
   test() {
     strictEqual(structuredClone.name, 'structuredClone');
-    strictEqual(structuredClone.length, usingTsImpl ? 1 : 0);
+    strictEqual(structuredClone.length, 1);
     deepStrictEqual(Reflect.ownKeys(structuredClone), ['length', 'name']);
     deepStrictEqual(
       Object.getOwnPropertyDescriptor(structuredClone, 'length'),
       {
-        value: usingTsImpl ? 1 : 0,
+        value: 1,
         writable: false,
         enumerable: false,
         configurable: true,
@@ -62,12 +59,9 @@ export const notAConstructor = {
 
 export const sourceText = {
   test() {
+    // The method's source, not native code.
     const source = Function.prototype.toString.call(structuredClone);
-    strictEqual(
-      source === 'function structuredClone() { [native code] }',
-      !usingTsImpl
-    );
-    strictEqual(source.startsWith('structuredClone('), usingTsImpl);
+    strictEqual(source.startsWith('structuredClone('), true);
   },
 };
 

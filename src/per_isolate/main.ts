@@ -52,11 +52,10 @@ if (autogates['ts-web-streams']) {
   require('webstreams/installer').installWebStreams();
 }
 
-// The TypeScript structuredClone() replaces the C++ method, which
-// global-scope.h then leaves out. Installed where JSG_METHOD installs it, on
-// ServiceWorkerGlobalScope.prototype, with the same attributes (all three
-// true).
-if (autogates['ts-structured-clone']) {
+// structuredClone(), installed where JSG_METHOD installed the C++ method it
+// replaced, on ServiceWorkerGlobalScope.prototype, with the same attributes
+// (all three true).
+{
   const { structuredClone } = require('structured-clone');
   ObjectDefineProperties(globalPrototype, {
     __proto__: null,

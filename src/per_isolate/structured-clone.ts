@@ -1,15 +1,14 @@
 'use strict';
 
 // The global structuredClone(), installed by main.ts on
-// ServiceWorkerGlobalScope.prototype under the TS_STRUCTURED_CLONE autogate, in
-// place of the C++ JSG method.
+// ServiceWorkerGlobalScope.prototype.
 //
 // This module is the WebIDL layer: the receiver check, the argument count, and
 // the conversion of the StructuredSerializeOptions dictionary. The clone itself
 // is the native serializer's, through utils.structuredClone(), so which values
-// clone, which objects transfer, and the errors for either are the same as in
-// C++. Where the conversion differs from C++ it follows WebIDL; the differences
-// are tabled in src/tests/structured-clone/AGENTS.md.
+// clone, which objects transfer, and the errors for either are the
+// serializer's. The behavior is specified in
+// src/tests/structured-clone/AGENTS.md.
 
 import type { RuntimeClassHelpers } from './runtime-class';
 
@@ -26,7 +25,8 @@ const { structuredClone: nativeStructuredClone } = utils;
 // The global proxy, which is the receiver of `globalThis.structuredClone(v)`.
 const globalReceiver: unknown = globalThis;
 
-// The C++ texts, kept where the behaviour matches.
+// The texts of the C++ method this replaced, kept where the behavior
+// matches.
 const { kIllegalInvocation: ILLEGAL_INVOCATION } =
   require('runtime-class') as RuntimeClassHelpers;
 const NO_VALUE =
@@ -92,7 +92,7 @@ function toObjectSequence(value: unknown): object[] {
 }
 
 // A method, so the function has no `prototype` and is not a constructor, like
-// the JSG method it replaces.
+// the JSG method it replaced.
 const { structuredClone } = {
   structuredClone(this: unknown, value: unknown, options?: unknown): unknown {
     // WebIDL: an operation of the global takes undefined or null as the

@@ -191,5 +191,5 @@ runs against the TypeScript `TextEncoder`.
 TypeScript streams implementations, to compare them.
 [src/bench/serialization/](../src/bench/serialization/structured-clone.js) measures
 `structuredClone()` of object graphs, class instances, arrays and strings, and its options,
-against the C++ and TypeScript implementations, including the first calls in a new isolate.
+including the first calls in a new isolate.
 

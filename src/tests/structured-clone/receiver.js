@@ -4,7 +4,7 @@
 
 // The receiver check: the global, undefined (a plain call) or null is
 // accepted, as WebIDL has it for an operation of the global; anything else is
-// an illegal invocation, with the same TypeError in both.
+// an illegal invocation, with JSG's TypeError.
 
 import { strictEqual, throws } from 'node:assert';
 

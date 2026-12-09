@@ -43,11 +43,10 @@ at context creation, before any user code. C++ entry point:
   `TextEncoder` (`text-encoder.ts`), a WebIDL layer over the static methods
   of the Rust `utils.TextEncoderUtil` (`src/rust/encoding/text_encoder.rs`),
   which replaces the C++ class.
-- Under the `TS_STRUCTURED_CLONE` autogate, `main.ts` installs the
-  TypeScript `structuredClone()` (`structured-clone.ts`, a WebIDL layer over
-  the native `utils.structuredClone()`), which replaces the C++ method; its
-  parity suite and divergence ledger are in `src/tests/structured-clone/`, and
-  its types in `types/defines/structured-clone.d.ts`.
+- `main.ts` installs `structuredClone()` (`structured-clone.ts`, a WebIDL
+  layer over the native `utils.structuredClone()`); its suite is in
+  `src/tests/structured-clone/`, and its types in
+  `types/defines/structured-clone.d.ts`.
 - `main-post.ts` defines `MessageChannel` and `MessagePort` (`messagechannel/`)
   under `expose_global_message_channel`, as lazy data properties
   (`utils.defineLazyDataProperty()`): `messagechannel/messagechannel` loads

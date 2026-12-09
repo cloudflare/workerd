@@ -2,8 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// The clone itself, which both implementations leave to the native
-// serializer: these assertions hold identically.
+// The clone itself, which structuredClone() leaves to the native
+// serializer.
 
 import {
   deepStrictEqual,
