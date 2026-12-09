@@ -339,7 +339,6 @@ wd_cc_library(
     hdrs = ["worker-source.h"],
     visibility = ["//visibility:public"],
     deps = [
-        "//src/rust/cxx-integration",
         "@capnp-cpp//src/capnp",
         "@workerd-v8//:v8",
     ],

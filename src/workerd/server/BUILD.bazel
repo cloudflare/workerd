@@ -24,16 +24,6 @@ config_setting(
     flag_values = {"use_tcmalloc": "True"},
 )
 
-bool_flag(
-    name = "use_transpiler",
-    build_setting_default = True,
-)
-
-config_setting(
-    name = "set_use_transpiler",
-    flag_values = {"use_transpiler": "True"},
-)
-
 selects.config_setting_group(
     name = "really_use_tcmalloc",
     match_all = [
@@ -273,9 +263,6 @@ wd_cc_library(
         "//src/workerd/server/fallback-client:fallback-service-client",
     ],
     local_defines = select({
-        ":set_use_transpiler": ["WORKERD_USE_TRANSPILER"],
-        "//conditions:default": [],
-    }) + select({
         "@platforms//os:windows": ["WORKERD_API_UNSPLIT_TEMPLATES"],
         "//conditions:default": [],
     }),
@@ -310,10 +297,7 @@ wd_cc_library(
         "//src/workerd/server/workflows:workflows-js",
         "//src/workerd/util:perfetto",
         "@capnp-cpp//src/kj/compat:kj-gzip",
-    ] + select({
-        ":set_use_transpiler": ["//src/rust/transpiler"],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 wd_cc_library(
@@ -398,10 +382,6 @@ wd_capnp_library(
 kj_test(
     size = "large",
     src = "server-test.c++",
-    local_defines = select({
-        ":set_use_transpiler": ["WORKERD_USE_TRANSPILER"],
-        "//conditions:default": [],
-    }),
     # Its cases each start a server, which is slow under sanitizers; shards run them in parallel.
     shard_count = 12,
     deps = [

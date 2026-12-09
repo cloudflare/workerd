@@ -167,10 +167,9 @@ kj::Arc<jsg::modules::ModuleRegistry> newWorkerModuleRegistry(
           if (def.name == source.mainModule) {
             flags = flags | jsg::modules::Module::Flags::MAIN;
           }
-          // Worker bundle storage is not necessarily static: transpiled source
-          // can be backed by a temporary rust::String, and an embedder's source
-          // may be backed by a fetched response. Copy it once into shared storage
-          // so V8 external strings can safely outlive the registry.
+          // Worker bundle storage is not necessarily static: an embedder's source may be
+          // backed by a fetched response. Copy it once into shared storage so V8 external
+          // strings can safely outlive the registry.
           bundleBuilder.addEsmModule(def.name, jsg::copyToArc(content.body), flags,
               builder.newCodeCacheKey(content.body),
               jsg::ConsumedCompileHints{

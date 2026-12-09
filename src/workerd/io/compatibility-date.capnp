@@ -967,12 +967,10 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # stored inside the resulting WorkerBundle of the Worker. The snapshot will be taken after the
   # top-level execution of the Worker.
 
-  typescriptStripTypes @111 :Bool
+  obsolete111 @111 :Bool
     $compatEnableFlag("typescript_strip_types")
     $experimental;
-  # Strips all Typescript types from loaded files.
-  # If loaded files contain unsupported typescript construct beyond type annotations (e.g. enums),
-  # or is not a syntactically valid Typescript, the worker will fail to load.
+  # Experimental TypeScript type stripping was removed. Has no effect.
 
   enableNodeJsHttp2Module @112 :Bool
     $compatEnableFlag("enable_nodejs_http2_module")

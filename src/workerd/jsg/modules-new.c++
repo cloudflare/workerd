@@ -235,9 +235,9 @@ class EsModule final: public Module {
         staticCompileCache(compileCache) {
     KJ_DASSERT(isEsm());
   }
-  // Source owned by this module (e.g. transpiled TypeScript or fallback-service
-  // responses, where the original buffer is transient). A module with a
-  // `codeCacheKey` uses the code cache of isolates that have one.
+  // Source owned by this module (e.g. fallback-service responses, where the
+  // original buffer is transient). A module with a `codeCacheKey` uses the code
+  // cache of isolates that have one.
   explicit EsModule(Url id,
       Type type,
       Flags flags,

@@ -18,9 +18,6 @@
 #include <workerd/jsg/url.h>
 #include <workerd/jsg/util.h>
 #include <workerd/rust/jsg/ffi-inl.h>
-#ifdef WORKERD_USE_TRANSPILER
-#include <workerd/rust/transpiler/lib.rs.h>
-#endif  // defined(WORKERD_USE_TRANSPILER)
 #include <workerd/server/actor-id-impl.h>
 #include <workerd/server/cron/cron_js.embed.h>
 #include <workerd/server/d1/d1_js.embed.h>
@@ -321,7 +318,6 @@ void WorkerdApi::setIsolateObserver(IsolateObserver&) {};
 
 Worker::Script::Source WorkerdApi::extractSource(kj::StringPtr name,
     config::Worker::Reader conf,
-    CompatibilityFlags::Reader featureFlags,
     Worker::ValidationErrorReporter& errorReporter) {
   TRACE_EVENT("workerd", "WorkerdApi::extractSource()");
   switch (conf.which()) {
@@ -337,7 +333,7 @@ Worker::Script::Source WorkerdApi::extractSource(kj::StringPtr name,
         if (module.isPythonModule()) {
           isPython = true;
         }
-        return readModuleConf(module, featureFlags, errorReporter);
+        return readModuleConf(module, errorReporter);
       };
 
       Worker::Script::ModulesSource result{
@@ -401,12 +397,11 @@ kj::Maybe<jsg::ModuleRegistry::ModuleInfo> WorkerdApi::tryCompileModule(jsg::Loc
     config::Worker::Module::Reader conf,
     const jsg::CompilationObserver& observer,
     CompatibilityFlags::Reader featureFlags) {
-  auto module = readModuleConf(conf, featureFlags);
+  auto module = readModuleConf(conf);
   return tryCompileLegacyModule(js, module.name, module.content, observer, featureFlags);
 }
 
 Worker::Script::Module WorkerdApi::readModuleConf(config::Worker::Module::Reader conf,
-    CompatibilityFlags::Reader featureFlags,
     kj::Maybe<Worker::ValidationErrorReporter&> errorReporter) {
   return {.name = conf.getName(), .content = [&]() -> Worker::Script::ModuleContent {
     switch (conf.which()) {
@@ -419,31 +414,6 @@ Worker::Script::Module WorkerdApi::readModuleConf(config::Worker::Module::Reader
       case config::Worker::Module::JSON:
         return Worker::Script::JsonModule{conf.getJson()};
       case config::Worker::Module::ES_MODULE:
-        // TODO(soon): Update this to also support full TS transform
-        // with a separate compat flag.
-#ifdef WORKERD_USE_TRANSPILER
-        if (featureFlags.getTypescriptStripTypes()) {
-          auto output = rust::transpiler::ts_strip(
-              // value comes from capnp so it is a valid utf-8
-              conf.getName().as<RustUncheckedUtf8>(), conf.getEsModule().asBytes().as<Rust>());
-
-          if (output.success) {
-            return Worker::Script::EsModule{
-              .body = output.code.as<Kj>(), .ownBody = kj::mv(output.code)};
-          }
-
-          auto description = kj::str("Error transpiling ", conf.getName(), " : ", output.error);
-          for (auto& diag: output.diagnostics) {
-            description = kj::str(description, "\n    ", diag.message);
-          }
-          KJ_IF_SOME(reporter, errorReporter) {
-            reporter.addError(kj::mv(description));
-            return Worker::Script::TextModule{""};
-          } else {
-            KJ_FAIL_REQUIRE(description);
-          }
-        }
-#endif  // defined(WORKERD_USE_TRANSPILER)
         return Worker::Script::EsModule{static_cast<kj::StringPtr>(conf.getEsModule())};
       case config::Worker::Module::COMMON_JS_MODULE: {
         Worker::Script::CommonJsModule result{.body = conf.getCommonJsModule()};
@@ -970,7 +940,6 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
     // service to try resolving.
     KJ_IF_SOME(fallbackService, maybeFallbackService) {
       auto fallbackClient = kj::heap<workerd::fallback::FallbackServiceClient>(fallbackService);
-      auto ownedFeatureFlags = capnp::clone(featureFlags);
 
       // Map from the module resolution source to the fallback service import type.
       constexpr auto sourceToImportType = [](jsg::modules::ResolveContext::Source source) {
@@ -987,8 +956,8 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
       };
 
       builder.add(jsg::modules::ModuleBundle::newFallbackBundle(
-          [client = kj::mv(fallbackClient), featureFlags = kj::mv(ownedFeatureFlags),
-              sourceToImportType](const jsg::modules::ResolveContext& context) mutable
+          [client = kj::mv(fallbackClient), sourceToImportType](
+              const jsg::modules::ResolveContext& context) mutable
           -> kj::Maybe<kj::OneOf<kj::String, kj::Own<jsg::modules::Module>>> {
         auto normalizedSpecifier = kj::str(context.normalizedSpecifier.getHref());
         auto referrer = kj::str(context.referrerNormalizedSpecifier.getHref());
@@ -1012,7 +981,7 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
             KJ_CASE_ONEOF(def, kj::Own<server::config::Worker::Module::Reader>) {
               // The fallback service returned a module definition.
               // We need to convert that into a Module instance.
-              auto mod = readModuleConf(*def, *featureFlags, kj::none);
+              auto mod = readModuleConf(*def, kj::none);
               KJ_IF_SOME(id, jsg::Url::tryParse(mod.name)) {
                 // Note that unlike the regular case, the module content returned
                 // by the fallback service is not guaranteed to be memory-resident.

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <rust/cxx.h>
 #include <v8-callbacks.h>
 #include <v8-wasm.h>
 
@@ -34,11 +33,6 @@ struct WorkerSource {
   // module types.
   struct EsModule {
     kj::ArrayPtr<const char> body;
-    // Owns the body text in case it was transpiled during the load. When this
-    // is non-none, `body` is a view over exactly this buffer's full contents;
-    // Module::clone() relies on that invariant to re-point the cloned view at
-    // the cloned buffer.
-    kj::Maybe<::rust::String> ownBody;
     // Start positions of functions that V8 should compile together with the module because they
     // are expected to run; see jsg::ModuleRegistry::ModuleInfo. Points at external data, like
     // `body`.
@@ -121,23 +115,9 @@ struct WorkerSource {
       KJ_SWITCH_ONEOF(content) {
         KJ_CASE_ONEOF(content, EsModule) {
           auto spansCopy = kj::heapArray(content.functionSpans.asPtr());
-          KJ_IF_SOME(own, content.ownBody) {
-            // The module owns its body (e.g. transpiled TypeScript). Copy the
-            // owned buffer and point the clone's `body` view at the copy: a
-            // plain copy of the view would keep pointing into this module's
-            // buffer, which the clone may outlive.
-            KJ_DASSERT(content.body.begin() == own.data() && content.body.size() == own.size());
-            ::rust::String ownCopy(own);
-            kj::ArrayPtr<const char> bodyView(ownCopy.data(), ownCopy.size());
-            result.content = EsModule{.body = bodyView,
-              .ownBody = kj::mv(ownCopy),
-              .compileHints = content.compileHints,
-              .functionSpans = kj::mv(spansCopy)};
-          } else {
-            result.content = EsModule{.body = content.body,
-              .compileHints = content.compileHints,
-              .functionSpans = kj::mv(spansCopy)};
-          }
+          result.content = EsModule{.body = content.body,
+            .compileHints = content.compileHints,
+            .functionSpans = kj::mv(spansCopy)};
         }
         KJ_CASE_ONEOF(content, TextModule) {
           result.content = content;

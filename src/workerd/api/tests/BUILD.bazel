@@ -1977,15 +1977,6 @@ wd_test(
 )
 
 wd_test(
-    src = "new-module-registry-ts-test.wd-test",
-    args = ["--experimental"],
-    data = [
-        "new-module-registry-ts-test.js",
-        "new-module-registry-ts-test-helper.ts",
-    ],
-)
-
-wd_test(
     src = "new-module-registry-dns-test.wd-test",
     args = ["--experimental"],
     data = [

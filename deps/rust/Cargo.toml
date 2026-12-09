@@ -127,5 +127,3 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 # changes by re-stamping the watched files, so it needs nothing backend-specific.
 notify = "9"
 tracing = { version = "0", default-features = false, features = ["std"] }
-swc_common = "28"
-swc_ts_fast_strip = "61"

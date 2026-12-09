@@ -1649,7 +1649,7 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
     extensions = factory.config.getExtensions();
     impl->flagsArena = kj::heap<capnp::MallocMessageBuilder>();
     featureFlags = compileFlags(options, conf, *impl->flagsArena, errorReporter);
-    source = WorkerdApi::extractSource(impl->name, conf, featureFlags, errorReporter);
+    source = WorkerdApi::extractSource(impl->name, conf, errorReporter);
     if (conf.hasModuleFallback()) moduleFallback = conf.getModuleFallback();
     compileBindings = [globals = spec.globals.as<KjCopy>()](
                           jsg::Lock& lock, const Worker::Api& api, v8::Local<v8::Object> target) {

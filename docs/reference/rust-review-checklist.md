@@ -61,7 +61,7 @@ Unsafe code is concentrated at FFI boundaries. Review every `unsafe` block and `
 
 ### Error Handling
 
-- **Always** ensure that library crates (e.g., `dns`, `net`, `transpiler`) use `thiserror` for
+- **Always** ensure that library crates (e.g., `dns`, `net`) use `thiserror` for
   domain-specific error types. These should implement `Display` and have descriptive error messages.
 - **Always** ensure that JSG-facing crates (e.g., `api`, `jsg`) use `jsg::Error` with an
   `ExceptionType` variant (e.g., `TypeError`, `RangeError`). Domain errors should implement
