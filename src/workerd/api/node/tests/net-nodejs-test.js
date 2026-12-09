@@ -554,6 +554,109 @@ export const testNetDnsCustomLookup = {
   },
 };
 
+// test/parallel/test-net-blocklist.js (the lookup answers, without the
+// blockList, which isn't implemented)
+async function connectWithLookupAnswer(env, addresses) {
+  const { promise, resolve } = Promise.withResolvers();
+  const events = [];
+  const c = net.connect({
+    port: env.SERVER_PORT,
+    host: 'localhost',
+    lookup(host, options, callback) {
+      queueMicrotask(() => callback(null, addresses));
+    },
+    autoSelectFamily: true,
+  });
+  c.on('lookup', (...args) => events.push(['lookup', ...args]));
+  c.on('connect', () => resolve(['connect', c.remoteAddress]));
+  c.on('error', (err) => resolve(['error', err]));
+  try {
+    events.push(await promise);
+    return events;
+  } finally {
+    c.destroy();
+  }
+}
+
+export const testNetCustomLookupAddressArray = {
+  async test(ctrl, env) {
+    const ip = env.SIDECAR_HOSTNAME;
+    deepStrictEqual(
+      await connectWithLookupAnswer(env, [{ address: ip, family: 4 }]),
+      [
+        ['lookup', null, ip, 4, 'localhost'],
+        ['connect', ip],
+      ]
+    );
+    // The first entry is connected to, and every entry is reported.
+    deepStrictEqual(
+      await connectWithLookupAnswer(env, [
+        { address: ip, family: 4 },
+        { address: '127.0.0.2', family: 4 },
+      ]),
+      [
+        ['lookup', null, ip, 4, 'localhost'],
+        ['lookup', null, '127.0.0.2', 4, 'localhost'],
+        ['connect', ip],
+      ]
+    );
+    // Entries that aren't an IP address of family 4 or 6 are skipped.
+    deepStrictEqual(
+      await connectWithLookupAnswer(env, [
+        { address: 'not-an-ip', family: 4 },
+        { address: ip, family: 5 },
+        { address: ip, family: 4 },
+      ]),
+      [
+        ['lookup', null, 'not-an-ip', 4, 'localhost'],
+        ['lookup', null, ip, 5, 'localhost'],
+        ['lookup', null, ip, 4, 'localhost'],
+        ['connect', ip],
+      ]
+    );
+  },
+};
+
+export const testNetCustomLookupEmptyArray = {
+  async test(ctrl, env) {
+    const events = await connectWithLookupAnswer(env, []);
+    const err = events.at(-1)[1];
+    deepStrictEqual(events, [
+      ['lookup', err, undefined, undefined, 'localhost'],
+      ['error', err],
+    ]);
+    strictEqual(err.code, 'ENOTFOUND');
+    strictEqual(err.syscall, 'getaddrinfo');
+    strictEqual(err.hostname, 'localhost');
+  },
+};
+
+export const testNetCustomLookupInvalidArray = {
+  async test(ctrl, env) {
+    // With no usable entry, the first one is checked as a single answer is.
+    for (const [addresses, code] of [
+      [[{ address: 'not-an-ip', family: 4 }], 'ERR_INVALID_IP_ADDRESS'],
+      [[{ address: '127.0.0.1', family: 5 }], 'ERR_INVALID_ARG_VALUE'],
+      [[null], 'ERR_INVALID_IP_ADDRESS'],
+    ]) {
+      const { promise, resolve } = Promise.withResolvers();
+      const c = net.connect({
+        port: env.SERVER_PORT,
+        host: 'localhost',
+        lookup(host, options, callback) {
+          try {
+            callback(null, addresses);
+          } catch (err) {
+            resolve(err);
+          }
+        },
+      });
+      strictEqual((await promise).code, code);
+      c.destroy();
+    }
+  },
+};
+
 // test/parallel/test-net-dns-error.js
 export const testNetDnsError = {
   async test() {
