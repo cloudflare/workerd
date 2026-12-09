@@ -32,11 +32,11 @@ const TRAINING = env.WORKERD_PGO_TRAINING === '1';
 const CONCURRENCY = 16;
 
 // The newest compatibility date the binary supports: `workerd --version` prints
-// "workerd <date>".
+// "workerd <date>" first.
 function newestCompatDate() {
   return execFileSync(env.WORKERD_BINARY, ['--version'], { encoding: 'utf8' })
     .trim()
-    .split(' ')[1];
+    .split(/\s/)[1];
 }
 
 // The config, with the newest compatibility date in place of COMPAT_DATE, in a directory of its

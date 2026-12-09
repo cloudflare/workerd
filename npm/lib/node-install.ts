@@ -44,6 +44,7 @@ function validateBinaryVersion(...command: string[]): void {
         stdio: [/* stdin */ "pipe", /* stdout */ "pipe", /* stderr */ "inherit"],
       })
       .toString()
+      .split("\n")[0]
       .trim();
   } catch (e) {
     let msg = `[workerd] Failed to validate workerd binary

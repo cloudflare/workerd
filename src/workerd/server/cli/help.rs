@@ -238,7 +238,7 @@ Options:
       --experimental                 Allow experimental features
       --verbose                      Log to stderr
   -h, --help                         Print this help
-  -V, --version                      Print the newest supported compat date
+  -V, --version                      Print the compat date and V8 version
 
 workerd is not a hardened sandbox; run untrusted code in a VM.
 
@@ -477,7 +477,7 @@ Options:
 ",
     socket_options!(),
     run_options!(),
-    "  -V, --version                      Print the newest supported compat date\n\n",
+    "  -V, --version                      Print the compat date and V8 version\n\n",
     cluster_options!(),
     "\n",
     tool_options!(),

@@ -464,7 +464,7 @@ fn run_bench(
 
 /// Parses this process's arguments with `command`, exiting on `--help`, `--version`, and usage
 /// errors like `kj::MainBuilder` did: usage errors exit with status 1, and `--version` prints
-/// "workerd <version>" from every subcommand.
+/// "workerd <version>" and "v8 <version>" from every subcommand.
 fn parse<T: FromArgMatches>(command: clap::Command) -> T {
     let version = release_version();
     let result = command
@@ -476,6 +476,9 @@ fn parse<T: FromArgMatches>(command: clap::Command) -> T {
         Ok(args) => args,
         Err(error) if error.kind() == ErrorKind::DisplayVersion => {
             println!("workerd {version}");
+            if let Ok(build) = workerd_server::bridge::ffi::build_info() {
+                println!("v8 {}", build.v8_version);
+            }
             std::process::exit(0);
         }
         Err(error) => exit_with(&error),
