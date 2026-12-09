@@ -25,6 +25,7 @@ use crate::Error;
 use crate::Result;
 use crate::bucket::Guard;
 use crate::bucket::Version;
+use crate::client::Addressing;
 use crate::client::Client;
 use crate::client::Dialect;
 use crate::client::Request;
@@ -94,7 +95,10 @@ impl Gcs {
         let uri = parse_endpoint(&endpoint)
             .map_err(|why| Error::Config(format!("STORAGE_EMULATOR_HOST {why}")))?;
         let google = Google { credentials };
-        Ok((Self::with_dialect(google, http, &uri, &bucket), prefix))
+        Ok((
+            Self::with_dialect(google, http, &uri, Addressing::Path(bucket)),
+            prefix,
+        ))
     }
 }
 

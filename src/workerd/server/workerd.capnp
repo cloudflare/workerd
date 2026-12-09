@@ -297,15 +297,33 @@ struct ClusterConfig {
   # U+FFFF and one from U+E000 to U+FFFF.
 
   bucketOptions @1 :List(Text);
-  # `key=value` settings for an `s3://` bucket: `aws_endpoint=https://...`, `aws_region=auto`,
-  # `aws_access_key_id=...`, `aws_secret_access_key=...`, and `aws_token=...`. In place of the
-  # last three, `aws_credentials_file=<path>` names a file of `AWS_ACCESS_KEY_ID=`,
-  # `AWS_SECRET_ACCESS_KEY=` and `AWS_SESSION_TOKEN=` lines, reread whenever it changes, so
-  # short-lived credentials rotate without a restart. Replace it by rename, not in place. Each
-  # setting not given falls back to an environment variable: `AWS_ENDPOINT_URL`, `AWS_REGION`,
-  # `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_CREDENTIALS_FILE`. A
-  # setting given empty is unset, and so is an empty variable. Any other setting is an error that
-  # stops the instance.
+  # `key=value` settings for an `s3://` bucket: `aws_endpoint=https://...`,
+  # `aws_virtual_hosted_style_request=true` or `false` (or, in any case, `1`, `yes`, `y`, `on`, `0`,
+  # `no`, `n`, `off`), `aws_region=auto`, `aws_access_key_id=...`, `aws_secret_access_key=...`, and
+  # `aws_token=...`. In place of the last three, `aws_credentials_file=<path>` names a file of
+  # `AWS_ACCESS_KEY_ID=`, `AWS_SECRET_ACCESS_KEY=` and `AWS_SESSION_TOKEN=` lines, reread whenever
+  # it changes, so short-lived credentials rotate without a restart. Replace it by rename, not in
+  # place. Each omitted setting falls back as follows: `aws_endpoint` to `AWS_ENDPOINT_URL_S3`, then
+  # `AWS_ENDPOINT_URL`, then `https://s3.<region>.amazonaws.com`; `aws_virtual_hosted_style_request`
+  # to `AWS_VIRTUAL_HOSTED_STYLE_REQUEST`; and the other settings to `AWS_REGION`,
+  # `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and `AWS_CREDENTIALS_FILE`,
+  # respectively. A setting given empty is unset, and so is an empty variable. Any other setting is
+  # an error that stops the instance.
+  #
+  # Requests name the bucket path-style, `<endpoint>/<bucket>/<key>`, or virtual-hosted-style,
+  # `<scheme>://<bucket>.<host>[:<port>][/<endpoint path>]/<key>`. With
+  # `aws_virtual_hosted_style_request=true`, they are virtual-hosted-style. An endpoint whose host
+  # starts with `<bucket>.` is used as given; otherwise, `<bucket>.` is prepended to its host. The
+  # host must be a name rather than an IP address, and the bucket name may contain only lowercase
+  # letters, digits, hyphens and dots. With `false`, requests are always path-style. When the
+  # setting is unset, requests are virtual-hosted-style only to the default AWS endpoint and only
+  # for a bucket whose name is 3 to 63 lowercase letters, digits and hyphens, starting and ending
+  # with a letter or digit. Other bucket names use path-style requests, as does every configured
+  # endpoint. Some S3-compatible stores, such as Volcengine TOS, take only virtual-hosted-style
+  # requests. At startup and during `workerd deploy`, workerd lists the probe object it writes to
+  # the bucket and fails if the listing does not show it, as when such a store gets path-style
+  # requests.
+  #
   # Without keys or a credentials file, an instance gets temporary keys from the container
   # credentials endpoint that the environment names, as the AWS SDKs do: EKS Pod Identity's
   # (`AWS_CONTAINER_CREDENTIALS_FULL_URI` with `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`) or an

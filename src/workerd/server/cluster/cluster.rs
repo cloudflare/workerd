@@ -636,6 +636,12 @@ pub fn now_ms() -> u64 {
 /// write's body differs, so that no two writes could share an S3 `ETag`,
 /// and so that what the object holds says which write an unknown outcome
 /// was (`Bucket::put_if_settled`, which waits `pause` to write again).
+///
+/// Also refuse a store whose listing under `key` does not show the newly
+/// created object. A store that accepts only virtual-hosted-style requests
+/// may keep a path-style request's object under `<bucket>/`, so its reads and
+/// writes agree even though it stores objects under different keys than the
+/// requests name. Only a listing detects that mismatch.
 pub(crate) async fn check_conditional_writes(
     bucket: &Bucket,
     key: &str,
@@ -649,6 +655,7 @@ pub(crate) async fn check_conditional_writes(
         written => written,
     };
     let created = held(put(b"1", Guard::Absent).await)?;
+    let listed = bucket.list(key).await;
     let again = held(put(b"2", Guard::Absent).await)?;
     let (replaced, stale) = match &created {
         Some(first) => {
@@ -676,7 +683,21 @@ pub(crate) async fn check_conditional_writes(
                 .into(),
         ));
     }
-    Ok(())
+    let addressing = "For an s3:// bucket, set aws_virtual_hosted_style_request or \
+                      AWS_VIRTUAL_HOSTED_STYLE_REQUEST to the store's addressing style";
+    match listed {
+        Ok(entries) if entries.iter().any(|entry| entry.key == key) => Ok(()),
+        Ok(_) => Err(Error::Config(format!(
+            "a listing of the bucket under {key} does not show the object just written there: \
+             the store may keep objects under other keys than requests name, as one that takes \
+             only virtual-hosted-style requests does with path-style ones. {addressing}"
+        ))),
+        Err(error) => Err(Error::Config(format!(
+            "a listing of the bucket under {key} failed ({error}): the credentials may not \
+             allow listing it, which the cluster needs, or the store may take only \
+             virtual-hosted-style requests. {addressing}"
+        ))),
+    }
 }
 
 #[cfg(test)]

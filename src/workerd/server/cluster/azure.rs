@@ -53,6 +53,7 @@ use crate::bucket::Entry;
 use crate::bucket::Guard;
 use crate::bucket::Page;
 use crate::bucket::Version;
+use crate::client::Addressing;
 use crate::client::Client;
 use crate::client::Dialect;
 use crate::client::Listing;
@@ -69,6 +70,7 @@ use crate::http::HttpResponse;
 use crate::http::MAX_BODY;
 use crate::http::check_credential_url;
 use crate::http::parse_endpoint;
+use crate::options::Names;
 use crate::options::Options;
 use crate::options::bucket_url;
 
@@ -103,10 +105,10 @@ const _: () = assert!(MAX_PLAIN_PAGE * MAX_ENTRY < MAX_BODY);
 
 /// The options an `az://` bucket takes, each with the environment variable
 /// the az CLI reads.
-const OPTIONS: [(&str, &str); 3] = [
-    ("azure_storage_account", "AZURE_STORAGE_ACCOUNT"),
-    ("azure_storage_key", "AZURE_STORAGE_KEY"),
-    ("azure_endpoint", "AZURE_STORAGE_SERVICE_ENDPOINT"),
+const OPTIONS: &Names<'static> = &[
+    ("azure_storage_account", &["AZURE_STORAGE_ACCOUNT"]),
+    ("azure_storage_key", &["AZURE_STORAGE_KEY"]),
+    ("azure_endpoint", &["AZURE_STORAGE_SERVICE_ENDPOINT"]),
 ];
 
 /// An Azure Blob Storage container's client.
@@ -146,7 +148,7 @@ impl AzureBlob {
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(Self, String)> {
         let (container, prefix) = bucket_url(url, "az", "container")?;
-        let options = Options::new("az", &OPTIONS, options, env)?;
+        let options = Options::new("az", OPTIONS, options, env)?;
         let option = |name: &str| options.get(name);
         let account = || {
             let account = options.required("azure_storage_account")?;
@@ -185,7 +187,10 @@ impl AzureBlob {
             auth,
             uploads: format!("{prefix_dir}uploads/"),
         };
-        Ok((Self::with_dialect(azure, http, &uri, &container), prefix))
+        Ok((
+            Self::with_dialect(azure, http, &uri, Addressing::Path(container)),
+            prefix,
+        ))
     }
 }
 

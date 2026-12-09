@@ -34,12 +34,16 @@ fn a_bucket_url_is_a_name_and_a_prefix() {
     );
 }
 
-const NAMES: [(&str, &str); 2] = [("x_region", "X_REGION"), ("x_key", "X_KEY")];
+const NAMES: &Names<'static> = &[
+    ("x_region", &["X_REGION"]),
+    ("x_key", &["X_KEY"]),
+    ("x_endpoint", &["X_ENDPOINT_URL_S", "X_ENDPOINT_URL"]),
+];
 
 #[test]
 fn an_option_falls_back_to_its_environment_variable() {
     let vars = env(&[("X_REGION", ""), ("X_KEY", "from-env")]);
-    let options = Options::new("x", &NAMES, &[], &vars).unwrap();
+    let options = Options::new("x", NAMES, &[], &vars).unwrap();
     assert_eq!(options.get("x_key").as_deref(), Some("from-env"));
     // An empty variable is no value.
     assert_eq!(options.get("x_region"), None);
@@ -48,25 +52,53 @@ fn an_option_falls_back_to_its_environment_variable() {
     };
     assert_eq!(message, "set x_region or X_REGION");
     let given = self::options(&[("x_key", "given")]);
-    let options = Options::new("x", &NAMES, &given, &vars).unwrap();
+    let options = Options::new("x", NAMES, &given, &vars).unwrap();
     assert_eq!(options.get("x_key").as_deref(), Some("given"));
     // An option given empty is unset: the variable does not stand in.
     let given = self::options(&[("x_key", "")]);
-    let options = Options::new("x", &NAMES, &given, &vars).unwrap();
+    let options = Options::new("x", NAMES, &given, &vars).unwrap();
     assert_eq!(options.get("x_key"), None);
+}
+
+#[test]
+fn an_option_falls_back_to_the_first_of_its_variables_with_a_value() {
+    let endpoint = |given: &[(&str, &str)], vars: &[(&str, &str)]| {
+        let (given, vars) = (options(given), env(vars));
+        Options::new("x", NAMES, &given, &vars)
+            .unwrap()
+            .get("x_endpoint")
+    };
+    let both = [("X_ENDPOINT_URL_S", "s"), ("X_ENDPOINT_URL", "any")];
+    assert_eq!(endpoint(&[], &both).as_deref(), Some("s"));
+    assert_eq!(endpoint(&[], &both[1..]).as_deref(), Some("any"));
+    // An empty variable is no value, and the next one stands in.
+    let empty = [("X_ENDPOINT_URL_S", ""), ("X_ENDPOINT_URL", "any")];
+    assert_eq!(endpoint(&[], &empty).as_deref(), Some("any"));
+    let given = [("x_endpoint", "given")];
+    assert_eq!(endpoint(&given, &both).as_deref(), Some("given"));
+    assert_eq!(endpoint(&[("x_endpoint", "")], &both), None);
+    let vars = no_env();
+    let options = Options::new("x", NAMES, &[], &vars).unwrap();
+    let Err(Error::Config(message)) = options.required("x_endpoint") else {
+        panic!("a missing option was found");
+    };
+    assert_eq!(
+        message,
+        "set x_endpoint or X_ENDPOINT_URL_S or X_ENDPOINT_URL"
+    );
 }
 
 #[test]
 fn an_option_the_bucket_does_not_take_is_refused() {
     let vars = no_env();
     let given = options(&[("x_region", "r"), ("y_region", "r")]);
-    let refusal = |names: &[(&str, &str)]| match Options::new("x", names, &given, &vars) {
+    let refusal = |names: &Names<'_>| match Options::new("x", names, &given, &vars) {
         Err(Error::Config(message)) => message,
         _ => panic!("an unknown option was accepted"),
     };
     assert_eq!(
-        refusal(&NAMES),
-        "x:// buckets take x_region, x_key, but y_region is set"
+        refusal(NAMES),
+        "x:// buckets take x_region, x_key, x_endpoint, but y_region is set"
     );
     assert_eq!(
         refusal(&[]),

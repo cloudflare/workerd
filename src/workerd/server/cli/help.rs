@@ -47,9 +47,13 @@ macro_rules! cluster_options {
 Cluster (experimental):
       --cluster-addr <addr>          Cluster address, joining if config has none
       --cluster-advertise <addr>     Address peers reach this instance at
-  s3:// buckets read AWS_ENDPOINT_URL, AWS_REGION, AWS_ACCESS_KEY_ID,
-  AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and AWS_CREDENTIALS_FILE,
-  else the credentials endpoint of EKS Pod Identity or ECS;
+  s3:// buckets read AWS_ENDPOINT_URL_S3, then AWS_ENDPOINT_URL, and
+  AWS_REGION. Credentials come from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+  AWS_SESSION_TOKEN and AWS_CREDENTIALS_FILE, or the credentials endpoint of
+  EKS Pod Identity or ECS. Requests to a configured endpoint default to path
+  style. AWS_VIRTUAL_HOSTED_STYLE_REQUEST=true selects virtual-hosted style
+  (<bucket>.<host>), as some S3-compatible stores require; false always
+  selects path style;
   gs:// buckets read GOOGLE_APPLICATION_CREDENTIALS;
   az:// buckets read AZURE_STORAGE_ACCOUNT, AZURE_STORAGE_KEY and
   AZURE_STORAGE_SERVICE_ENDPOINT, else AKS Workload Identity's
@@ -404,12 +408,13 @@ class, so deploying under another name starts with empty objects.
 Options:
       --bucket <url>                 s3://, gs:// or az://bucket[/prefix]
       --name <name>                  Deployment name; default: the config's
-      --endpoint <url>               s3:// endpoint; default AWS_ENDPOINT_URL
+      --endpoint <url>               s3:// endpoint; same defaults as serve
       --region <region>              s3:// region; AWS_REGION, or us-east-1
       --experimental                 Required
       --verbose                      Log to stderr
   -h, --help                         Print this help
-  Credentials are read as for serve.
+  Credentials and bucket environment variables are read as for serve
+  (including AWS_VIRTUAL_HOSTED_STYLE_REQUEST).
 
 Cap'n Proto configs:
   [project] can be a .capnp config that holds only services, with --name;

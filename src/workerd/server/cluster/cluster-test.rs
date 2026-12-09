@@ -11,6 +11,7 @@ use std::time::Duration;
 use cluster_logic::cache;
 use cluster_logic::lease::Timing;
 use futures::executor::block_on;
+use percent_encoding::percent_decode_str;
 
 use super::Cluster;
 use super::Setup;
@@ -24,6 +25,13 @@ use crate::Result;
 use crate::Store;
 use crate::Version;
 use crate::bucket::memory::Memory;
+use crate::fake_http::Answer;
+use crate::fake_http::Server;
+use crate::fake_http::reply;
+use crate::gcs::Gcs;
+use crate::s3::S3;
+use crate::testing::no_env;
+use crate::testing::options;
 
 /// Linking, after `join`, opens storage, which on a slow disk takes longer
 /// than a lease, in turns of the loop that let nothing else run: the lease
@@ -161,6 +169,298 @@ fn probe_writes_of_unknown_outcome_are_settled_by_reading_the_probe() {
                 .starts_with("the bucket refused a conditional write whose condition held")
         );
         assert_eq!(writes, 8);
+    });
+}
+
+/// A store that keeps each object under `b/` before its key, as one that
+/// takes only virtual-hosted-style requests keeps a path-style request's,
+/// whose listings under a key then show nothing, or with `fails` fail.
+struct Misfiled {
+    inner: Rc<Memory>,
+    fails: bool,
+}
+
+#[async_trait::async_trait(?Send)]
+impl Store for Misfiled {
+    async fn get(&self, key: &str, to: Option<&Path>) -> Result<Option<(Vec<u8>, Version)>> {
+        self.inner.get(&format!("b/{key}"), to).await
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: Payload,
+        guard: Option<Guard>,
+        metadata: &[(&str, String)],
+    ) -> Result<Option<Version>> {
+        self.inner
+            .put(&format!("b/{key}"), body, guard, metadata)
+            .await
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<Entry>> {
+        if self.fails {
+            return Err(Error::Http(format!("LIST {prefix}: 404 NoSuchKey")));
+        }
+        self.inner.list(prefix).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<()> {
+        self.inner.delete(&format!("b/{key}")).await
+    }
+}
+
+/// What the storage check says of a store that reads and writes each key
+/// but lists it elsewhere: it names the likely cause and the option.
+#[test]
+fn a_bucket_that_does_not_list_the_probe_is_refused() {
+    block_on(async {
+        let addressing = " For an s3:// bucket, set aws_virtual_hosted_style_request or \
+                          AWS_VIRTUAL_HOSTED_STYLE_REQUEST to the store's addressing style";
+        for (fails, why) in [
+            (
+                false,
+                "does not show the object just written there: the store may keep objects \
+                 under other keys than requests name, as one that takes only \
+                 virtual-hosted-style requests does with path-style ones.",
+            ),
+            (
+                true,
+                "failed (bucket: LIST n.probe: 404 NoSuchKey): the credentials may not allow \
+                 listing it, which the cluster needs, or the store may take only \
+                 virtual-hosted-style requests.",
+            ),
+        ] {
+            let inner = Rc::new(Memory::default());
+            let store = Misfiled {
+                inner: inner.clone(),
+                fails,
+            };
+            let bucket = Bucket::new(store, "");
+            let checked = check_conditional_writes(&bucket, "n.probe", Duration::ZERO).await;
+            let Err(Error::Config(message)) = checked else {
+                panic!("a store that misfiles its objects passed");
+            };
+            assert_eq!(
+                message,
+                format!("a listing of the bucket under n.probe {why}{addressing}")
+            );
+            // The probe is gone all the same.
+            assert!(inner.list("").await.unwrap().is_empty());
+        }
+    });
+}
+
+/// Which store `fake_store` serves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fake {
+    /// S3's dialect, path-style: an object's key is its path after `/b/`.
+    S3,
+    /// S3's dialect, from a store that takes only virtual-hosted-style
+    /// requests: an object's key is its whole path, and a listing is a GET
+    /// of `/`.
+    VirtualHostedS3,
+    /// Cloud Storage's XML API, path-style.
+    Gcs,
+}
+
+/// The objects of a `fake_store`, each with its version.
+type Objects = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, u64>>>;
+
+/// A store of the calls the storage check makes: a PUT on a precondition,
+/// a DELETE and a `ListObjectsV2` of a prefix. It reads no object.
+async fn fake_store(fake: Fake) -> (Server, Objects) {
+    let objects = Objects::default();
+    let stored = objects.clone();
+    let writes = std::sync::atomic::AtomicU64::new(0);
+    let server = Server::serving(move |request, _| {
+        let n = || writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        fake_answer(fake, request, &mut stored.lock().unwrap(), n)
+    })
+    .await;
+    (server, objects)
+}
+
+/// How a `fake_store` of `objects` answers `request`; `next` numbers a
+/// write's version.
+fn fake_answer(
+    fake: Fake,
+    request: &crate::fake_http::Request,
+    objects: &mut std::collections::BTreeMap<String, u64>,
+    next: impl Fn() -> u64,
+) -> Answer {
+    let path = percent_decode_str(&request.path).decode_utf8_lossy();
+    let key = match fake {
+        Fake::VirtualHostedS3 => path.strip_prefix('/'),
+        Fake::S3 | Fake::Gcs => path.strip_prefix("/b/"),
+    };
+    let key = key.unwrap_or_default().to_owned();
+    let query: Vec<(&str, String)> = request
+        .query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name, percent_decode_str(value).decode_utf8_lossy().into()))
+        .collect();
+    let param = |name| {
+        query
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    };
+    match request.method.as_str() {
+        "GET" if key.is_empty() && param("list-type") == Some("2") => {
+            let prefix = param("prefix").unwrap_or_default();
+            let listed = objects.iter().filter(|(key, _)| key.starts_with(prefix));
+            let contents = listed.fold(String::new(), |xml, (key, n)| {
+                xml + &format!(
+                    "<Contents><Key>{key}</Key><Size>1</Size>\
+                     <LastModified>2026-10-12T23:10:55.123Z</LastModified>\
+                     <ETag>\"{n}\"</ETag><Generation>{n}</Generation></Contents>"
+                )
+            });
+            reply(
+                200,
+                &format!("<ListBucketResult>{contents}</ListBucketResult>"),
+            )
+        }
+        "PUT" if !holds(fake, request, objects.get(&key).copied()) => {
+            reply(412, "<Error><Code>PreconditionFailed</Code></Error>")
+        }
+        "PUT" => {
+            let n = next();
+            objects.insert(key, n);
+            let version = match fake {
+                Fake::Gcs => ("x-goog-generation".to_owned(), n.to_string()),
+                Fake::S3 | Fake::VirtualHostedS3 => ("etag".to_owned(), format!("\"{n}\"")),
+            };
+            Answer::Reply {
+                status: 200,
+                headers: vec![version],
+                body: String::new(),
+            }
+        }
+        "DELETE" => {
+            objects.remove(&key);
+            reply(204, "")
+        }
+        _ => reply(404, "<Error><Code>NoSuchKey</Code></Error>"),
+    }
+}
+
+/// Whether the precondition of a PUT to a `fake_store` holds for the
+/// object's version `current`.
+fn holds(fake: Fake, request: &crate::fake_http::Request, current: Option<u64>) -> bool {
+    let header = |name| request.header(name);
+    let is = |version: &str| current.is_some_and(|c| c.to_string() == version);
+    match fake {
+        Fake::Gcs => match header("x-goog-if-generation-match") {
+            Some("0") => current.is_none(),
+            Some(generation) => is(generation),
+            None => true,
+        },
+        Fake::S3 | Fake::VirtualHostedS3 => match (header("if-none-match"), header("if-match")) {
+            (Some("*"), _) => current.is_none(),
+            (_, Some(etag)) => is(etag.trim_matches('"')),
+            _ => true,
+        },
+    }
+}
+
+/// The storage check of `bucket`, as a node runs it on its probe.
+async fn check(bucket: &Bucket) -> Result<()> {
+    check_conditional_writes(bucket, "nodes/n.probe", Duration::from_millis(1)).await
+}
+
+/// The listing of the probe passes on every dialect the check runs on.
+#[test]
+fn the_storage_check_passes_on_every_dialect() {
+    use crate::azure_fake;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (server, objects) = fake_store(Fake::S3).await;
+        let endpoint = format!("http://{}", server.host);
+        let given = options(&[
+            ("aws_endpoint", &endpoint),
+            ("aws_access_key_id", "k"),
+            ("aws_secret_access_key", "s"),
+        ]);
+        let (s3, prefix) = S3::with_env("s3://b/pre", &given, &no_env()).unwrap();
+        check(&Bucket::new(s3, &prefix)).await.unwrap();
+        assert!(objects.lock().unwrap().is_empty());
+        let listings = server.take().into_iter().filter(|r| r.method == "GET");
+        let listings: Vec<_> = listings.map(|r| (r.path, r.query)).collect();
+        assert_eq!(
+            listings,
+            [(
+                "/b/".to_owned(),
+                "list-type=2&prefix=pre%2Fnodes%2Fn.probe".to_owned()
+            )]
+        );
+
+        let (server, objects) = fake_store(Fake::Gcs).await;
+        let host = server.host.clone();
+        let env = move |name: &str| (name == "STORAGE_EMULATOR_HOST").then(|| host.clone());
+        let (gcs, prefix) = Gcs::with_env("gs://b/pre", &[], &env, None).unwrap();
+        check(&Bucket::new(gcs, &prefix)).await.unwrap();
+        assert!(objects.lock().unwrap().is_empty());
+
+        let azure = azure_fake::Fake::new(azure_fake::Auth::SharedKey).await;
+        check(&azure.bucket("pre")).await.unwrap();
+        assert!(azure.state().blobs.is_empty());
+    });
+}
+
+/// A store that takes only virtual-hosted-style requests, at an endpoint
+/// that names the bucket in its host: a path-style client reads and writes
+/// keys under `b/` there, and its listing is a GET of the object `b/`. The
+/// storage check refuses it, and passes once requests are virtual-hosted.
+#[test]
+fn the_storage_check_refuses_path_style_requests_to_a_virtual_hosted_store() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (server, objects) = fake_store(Fake::VirtualHostedS3).await;
+        let port = server.host.rsplit_once(':').unwrap().1;
+        let host = format!("b.check.test:{port}");
+        server.alias(&host);
+        let bucket = |style: &str| {
+            let endpoint = format!("http://{host}");
+            let given = options(&[
+                ("aws_endpoint", &endpoint),
+                ("aws_virtual_hosted_style_request", style),
+                ("aws_access_key_id", "k"),
+                ("aws_secret_access_key", "s"),
+            ]);
+            let (s3, prefix) = S3::with_env("s3://b/pre", &given, &no_env()).unwrap();
+            Bucket::new(s3, &prefix)
+        };
+        let Err(Error::Config(message)) = check(&bucket("")).await else {
+            panic!("a path-style client of a virtual-hosted store passed");
+        };
+        assert!(
+            message.starts_with(
+                "a listing of the bucket under nodes/n.probe failed (bucket: LIST \
+                 pre/nodes/n.probe: 404 NoSuchKey)"
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains("aws_virtual_hosted_style_request"),
+            "{message}"
+        );
+        let written = server.take().into_iter().find(|r| r.method == "PUT");
+        assert_eq!(written.unwrap().path, "/b/pre/nodes/n.probe");
+        assert!(objects.lock().unwrap().is_empty());
+        check(&bucket("true")).await.unwrap();
+        let written = server.take().into_iter().find(|r| r.method == "PUT");
+        assert_eq!(written.unwrap().path, "/pre/nodes/n.probe");
+        assert!(objects.lock().unwrap().is_empty());
     });
 }
 

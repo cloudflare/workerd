@@ -5,8 +5,24 @@
 //! S3's dialect of the bucket client (`client.rs`).
 //!
 //! Requests are signed with `SigV4`, versions are `ETag`s, and preconditions
-//! are `If-None-Match` and `If-Match`. S3, R2 and `MinIO` all accept the
-//! client's path-style URLs.
+//! are `If-None-Match` and `If-Match`.
+//!
+//! A request names its bucket in the path, `/<bucket>/<key>`, or
+//! virtual-hosted-style in the host, `<bucket>.<host>/<key>` (`Addressing`).
+//! The `aws_virtual_hosted_style_request` option is a boolean (`flag`).
+//! `false` always selects path-style requests. `true` selects
+//! virtual-hosted-style requests: an endpoint is unchanged if its host
+//! starts with `<bucket>.`; otherwise, `<bucket>.` is prepended. IP hosts
+//! are refused, and the bucket may contain only lowercase letters, digits,
+//! hyphens and dots.
+//!
+//! When the option is unset, requests are virtual-hosted-style only to the
+//! default AWS endpoint and only for a bucket of 3 to 63 lowercase letters,
+//! digits and hyphens that starts and ends with a letter or digit
+//! (`is_virtual_hostable`). All other buckets and every configured endpoint
+//! use path-style requests. This matches botocore's `auto` addressing. S3,
+//! R2 and `MinIO` accept path-style requests; some stores, such as
+//! Volcengine TOS, take only virtual-hosted-style ones.
 //!
 //! The keys that sign requests are, in this order of precedence: those of
 //! the file `aws_credentials_file` names, reread when it changes; those the
@@ -15,6 +31,7 @@
 //! names in the environment (`aws_auth.rs`), replaced before they expire.
 
 use std::cell::RefCell;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -25,6 +42,7 @@ use crate::aws_auth;
 use crate::aws_auth::Keys;
 use crate::bucket::Guard;
 use crate::bucket::Version;
+use crate::client::Addressing;
 use crate::client::Client;
 use crate::client::Dialect;
 use crate::client::Request;
@@ -35,6 +53,7 @@ use crate::hmac_sha256;
 use crate::http::Http;
 use crate::http::HttpResponse;
 use crate::http::parse_endpoint;
+use crate::options::Names;
 use crate::options::Options;
 use crate::options::bucket_url;
 use crate::sha256;
@@ -101,25 +120,34 @@ const REFUSED_KEYS: [&str; 4] = [
     "InvalidAccessKeyId",
 ];
 
-/// The options an `s3://` bucket takes, each with the environment variable
-/// the AWS tools read.
-const OPTIONS: [(&str, &str); 6] = [
-    ("aws_endpoint", "AWS_ENDPOINT_URL"),
-    ("aws_region", "AWS_REGION"),
-    ("aws_access_key_id", "AWS_ACCESS_KEY_ID"),
-    ("aws_secret_access_key", "AWS_SECRET_ACCESS_KEY"),
-    ("aws_token", "AWS_SESSION_TOKEN"),
-    ("aws_credentials_file", "AWS_CREDENTIALS_FILE"),
+/// The options an `s3://` bucket takes, each with the environment variables
+/// it falls back to: those the AWS tools read, in their order of
+/// precedence, and for the addressing style the one `object_store` reads.
+const OPTIONS: &Names<'static> = &[
+    ("aws_endpoint", &["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]),
+    (
+        "aws_virtual_hosted_style_request",
+        &["AWS_VIRTUAL_HOSTED_STYLE_REQUEST"],
+    ),
+    ("aws_region", &["AWS_REGION"]),
+    ("aws_access_key_id", &["AWS_ACCESS_KEY_ID"]),
+    ("aws_secret_access_key", &["AWS_SECRET_ACCESS_KEY"]),
+    ("aws_token", &["AWS_SESSION_TOKEN"]),
+    ("aws_credentials_file", &["AWS_CREDENTIALS_FILE"]),
 ];
 
 impl S3 {
     /// `url` is `s3://<bucket>/<prefix>`; answers the client and the prefix.
-    /// Options are `aws_endpoint`, `aws_region`, `aws_access_key_id`,
-    /// `aws_secret_access_key` and `aws_token`, or in place of the last three
-    /// `aws_credentials_file`, so that rotating short-lived credentials
-    /// needs no restart. Each defaults to its AWS environment variable
-    /// (`OPTIONS`); any other is an error. Without keys or a file, the keys
-    /// come from a container credentials endpoint (`aws_auth.rs`).
+    /// Options are `aws_endpoint`, `aws_virtual_hosted_style_request`,
+    /// `aws_region`, `aws_access_key_id`, `aws_secret_access_key` and
+    /// `aws_token`, or in place of the last three `aws_credentials_file`, so
+    /// that rotating short-lived credentials needs no restart. Each defaults
+    /// to its environment variables (`OPTIONS`). The endpoint is
+    /// `aws_endpoint`, else `AWS_ENDPOINT_URL_S3`, else `AWS_ENDPOINT_URL`,
+    /// else `https://s3.<region>.amazonaws.com`. Any other option is an error.
+    /// `aws_virtual_hosted_style_request` picks the addressing style, as the
+    /// module's documentation describes. Without keys or a file, keys come
+    /// from a container credentials endpoint (`aws_auth.rs`).
     pub fn new(url: &str, options: &[(String, String)]) -> Result<(Self, String)> {
         Self::with_env(url, options, &|name| std::env::var(name).ok())
     }
@@ -131,14 +159,32 @@ impl S3 {
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(Self, String)> {
         let (bucket, prefix) = bucket_url(url, "s3", "bucket")?;
-        let options = Options::new("s3", &OPTIONS, options, env)?;
+        let options = Options::new("s3", OPTIONS, options, env)?;
         let option = |name: &str| options.get(name);
         let required = |name: &str| options.required(name);
         let region = option("aws_region").unwrap_or_else(|| "us-east-1".into());
-        let endpoint =
-            option("aws_endpoint").unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+        let virtual_hosted = option("aws_virtual_hosted_style_request").map(|value| {
+            flag(&value).ok_or_else(|| {
+                Error::Config(format!(
+                    "aws_virtual_hosted_style_request (or AWS_VIRTUAL_HOSTED_STYLE_REQUEST) is \
+                     {value:?}, not one of {FLAGS}"
+                ))
+            })
+        });
+        let virtual_hosted = virtual_hosted.transpose()?;
+        let endpoint = option("aws_endpoint");
+        // botocore's `addressing_style = auto`: path-style to an endpoint
+        // that is configured, which may not serve the bucket's subdomain.
+        let virtual_hosted =
+            virtual_hosted.unwrap_or_else(|| endpoint.is_none() && is_virtual_hostable(&bucket));
+        let endpoint = endpoint.unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
         let uri = parse_endpoint(&endpoint)
             .map_err(|why| Error::Config(format!("aws_endpoint {why}")))?;
+        let (uri, addressing) = if virtual_hosted {
+            (bucket_host(&uri, &bucket)?, Addressing::Host)
+        } else {
+            (uri, Addressing::Path(bucket))
+        };
         let http = Http::new().map_err(|e| Error::Config(e.to_string()))?;
         let fixed = |credentials, file| KeySource::Fixed {
             credentials: RefCell::new(credentials),
@@ -172,8 +218,70 @@ impl S3 {
             ));
         };
         let signer = SigV4 { region, keys };
-        Ok((Self::with_dialect(signer, http, &uri, &bucket), prefix))
+        Ok((Self::with_dialect(signer, http, &uri, addressing), prefix))
     }
+}
+
+/// The values `flag` reads, for an error.
+const FLAGS: &str = "true, false, 1, 0, yes, no, y, n, on, off";
+
+/// `value` as a boolean, as `object_store` reads one: in any case, `true`,
+/// `1`, `yes`, `y` or `on`, or `false`, `0`, `no`, `n` or `off`.
+fn flag(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "y" | "on" => Some(true),
+        "false" | "0" | "no" | "n" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether `label` is a lowercase DNS host label: 1 to 63 lowercase
+/// letters, digits and hyphens, starting and ending with a letter or digit.
+fn is_host_label(label: &str) -> bool {
+    let alphanumeric = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let bytes = label.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && bytes.iter().all(|b| alphanumeric(b) || *b == b'-')
+        && bytes.first().is_some_and(alphanumeric)
+        && bytes.last().is_some_and(alphanumeric)
+}
+
+/// Whether `bucket` uses virtual-hosted style when the option is unset and
+/// the endpoint is AWS's default. As the AWS S3 endpoint rule
+/// `isVirtualHostableS3Bucket` requires, it has 3 to 63 lowercase letters,
+/// digits and hyphens and starts and ends with a letter or digit. A dotted
+/// name, including one shaped like an IPv4 address, does not qualify because
+/// `*.s3.<region>.amazonaws.com` covers only one label.
+fn is_virtual_hostable(bucket: &str) -> bool {
+    bucket.len() >= 3 && is_host_label(bucket)
+}
+
+/// The endpoint for virtual-hosted-style requests to `bucket`. Returns
+/// `endpoint` unchanged if its host starts with `<bucket>.`; otherwise,
+/// prepends `<bucket>.` to the host. The host must be a name rather than an
+/// IP address. The bucket must consist of valid lowercase DNS labels
+/// (`is_host_label`), joined by dots.
+fn bucket_host(endpoint: &http::Uri, bucket: &str) -> Result<http::Uri> {
+    let refused = |why: String| {
+        Err(Error::Config(format!(
+            "aws_virtual_hosted_style_request puts the bucket in the endpoint's host, {why}"
+        )))
+    };
+    if !bucket.split('.').all(is_host_label) {
+        return refused(format!("which cannot hold the bucket name {bucket:?}"));
+    }
+    let host = endpoint.host().unwrap_or("").to_ascii_lowercase();
+    let address = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    if address.unwrap_or(&host).parse::<IpAddr>().is_ok() {
+        return refused(format!("which is the IP address {host}"));
+    }
+    if host.starts_with(&format!("{bucket}.")) {
+        return Ok(endpoint.clone());
+    }
+    let scheme = endpoint.scheme_str().unwrap_or("https");
+    let authority = endpoint.authority().map_or("", |a| a.as_str());
+    let url = format!("{scheme}://{bucket}.{authority}{}", endpoint.path());
+    parse_endpoint(&url).map_err(|why| Error::Config(format!("aws_endpoint {why}")))
 }
 
 impl Dialect for SigV4 {

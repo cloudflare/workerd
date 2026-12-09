@@ -4,11 +4,14 @@
 
 //! A bucket's HTTP client, the calls the cluster makes (`Store`), in the
 //! dialect of the bucket's API (`Dialect`): S3's (`s3.rs`), Cloud Storage's
-//! XML API (`gcs.rs`) or Azure Blob Storage's (`azure.rs`). Requests use
-//! path-style URLs, `/<bucket>/<key>` after the endpoint's own path, if
-//! any. The dialect authorizes each request, names the headers of versions,
-//! preconditions and metadata, reads listings and makes multipart uploads,
-//! S3's unless it has its own; the client sends the requests, retries those
+//! XML API (`gcs.rs`) or Azure Blob Storage's (`azure.rs`). A request names
+//! its bucket according to `Addressing`. Every dialect supports path-style
+//! requests, with `/<bucket>/<key>` after the endpoint's path. S3 also
+//! supports virtual-hosted-style requests, with the bucket in the
+//! endpoint's host and `/<key>` after its path. The dialect authorizes each
+//! request, names the headers of versions, preconditions and metadata,
+//! reads listings and makes multipart uploads, using S3's implementation
+//! unless it supplies its own. The client sends the requests, retries those
 //! the bucket refused under load, bounds how long each takes and measures
 //! this node's clock against the bucket's.
 
@@ -198,7 +201,8 @@ pub struct Request<'a> {
     pub method: &'a str,
     /// The endpoint's `host[:port]`.
     pub host: &'a str,
-    /// `/<bucket>/<key>` after the endpoint's path, URI-encoded.
+    /// The request's path, including any endpoint path (`Addressing`),
+    /// URI-encoded.
     pub path: &'a str,
     /// The query's `name=value` pairs, URI-encoded, sorted and joined with
     /// `&`.
@@ -209,7 +213,17 @@ pub struct Request<'a> {
     pub headers: Vec<(String, String)>,
 }
 
-/// The client of the bucket `bucket` at `endpoint`, in dialect `D`.
+/// Where requests name their bucket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Addressing {
+    /// In the path: `/<bucket>/<key>` after the endpoint's path.
+    Path(String),
+    /// In the endpoint's host, such as `<bucket>.s3.<region>.amazonaws.com`.
+    /// The endpoint's path is followed by `/<key>`, or by `/` for a listing.
+    Host,
+}
+
+/// The client of a bucket at an endpoint, in dialect `D`.
 pub struct Client<D> {
     dialect: D,
     http: Http,
@@ -218,7 +232,7 @@ pub struct Client<D> {
     /// The endpoint's path, without a trailing `/`: empty, or such as
     /// `/devstoreaccount1` for an Azure Storage emulator's account.
     base: String,
-    bucket: String,
+    addressing: Addressing,
     /// This node's wall clock less the bucket's, at the last response.
     skew_ms: Cell<Option<i64>>,
     /// The first pause of the 429/503 backoff (`BACKOFF`).
@@ -227,8 +241,13 @@ pub struct Client<D> {
 
 impl<D> Client<D> {
     /// `endpoint` is `<scheme>://<host>[:<port>][/<path>]`, as
-    /// `http::parse_endpoint` answers it.
-    pub fn with_dialect(dialect: D, http: Http, endpoint: &http::Uri, bucket: &str) -> Self {
+    /// `http::parse_endpoint` answers it; `addressing` names the bucket.
+    pub fn with_dialect(
+        dialect: D,
+        http: Http,
+        endpoint: &http::Uri,
+        addressing: Addressing,
+    ) -> Self {
         let scheme = endpoint.scheme_str().unwrap_or("https");
         let authority = endpoint.authority().map_or("", |a| a.as_str());
         Self {
@@ -236,7 +255,7 @@ impl<D> Client<D> {
             http,
             origin: format!("{scheme}://{authority}"),
             base: endpoint.path().trim_end_matches('/').to_owned(),
-            bucket: bucket.to_owned(),
+            addressing,
             skew_ms: Cell::new(None),
             backoff: BACKOFF,
         }
@@ -248,15 +267,15 @@ impl<D> Client<D> {
         &self.dialect
     }
 
-    /// The path of a request for `key`, URI-encoded: `/<bucket>/<key>`
-    /// after the endpoint's path.
+    /// The path of every request for `key`, empty for the bucket,
+    /// URI-encoded: after the endpoint's path, `/<bucket>/<key>`, or with
+    /// `Addressing::Host` `/<key>`.
     fn path(&self, key: &str) -> String {
-        format!(
-            "{}/{}/{}",
-            self.base,
-            encode(&self.bucket, false),
-            encode(key, false)
-        )
+        let (base, key) = (&self.base, encode(key, false));
+        match &self.addressing {
+            Addressing::Path(bucket) => format!("{base}/{}/{key}", encode(bucket, false)),
+            Addressing::Host => format!("{base}/{key}"),
+        }
     }
 }
 
@@ -264,6 +283,10 @@ impl<D> Client<D> {
 impl<D> Client<D> {
     pub fn endpoint(&self) -> String {
         format!("{}{}", self.origin, self.base)
+    }
+
+    pub const fn addressing(&self) -> &Addressing {
+        &self.addressing
     }
 
     /// With the 429/503 backoff's first pause `pause` rather than

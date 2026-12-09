@@ -140,6 +140,8 @@ pub fn connect(host: &str) -> Option<DuplexStream> {
 pub struct Server {
     /// `127.0.0.1:<port>`.
     pub host: String,
+    /// Its entry in `IN_MEMORY`, which `alias` adds under other hosts.
+    accept: Accept,
     received: Arc<Mutex<Vec<Request>>>,
     connections: Arc<AtomicUsize>,
     hang_ups: Arc<AtomicUsize>,
@@ -147,24 +149,19 @@ pub struct Server {
     progress: Arc<Progress>,
 }
 
-/// A server's entry in `IN_MEMORY`, removed when the server stops accepting
-/// connections: when its runtime ends, as its TCP listener closes, and not
-/// when its `Server` is dropped.
+/// A server's entries in `IN_MEMORY`, its host's and its aliases',
+/// removed when the server stops accepting connections: when its runtime
+/// ends, as its TCP listener closes, and not when its `Server` is dropped.
 struct Registered {
-    host: String,
     accept: mpsc::UnboundedSender<DuplexStream>,
 }
 
 impl Drop for Registered {
     fn drop(&mut self) {
+        // This server's entries alone: a later server on the same port may
+        // have replaced its host's.
         let mut servers = IN_MEMORY.lock().unwrap();
-        // A later server on the same port replaced this one's entry.
-        if servers
-            .get(&self.host)
-            .is_some_and(|(s, _)| s.same_channel(&self.accept))
-        {
-            servers.remove(&self.host);
-        }
+        servers.retain(|_, (s, _)| !s.same_channel(&self.accept));
     }
 }
 
@@ -240,8 +237,7 @@ impl Server {
             .unwrap()
             .insert(host.clone(), (accept.clone(), hang_ups.clone()));
         let registered = Registered {
-            host: host.clone(),
-            accept,
+            accept: accept.clone(),
         };
         let received = Arc::new(Mutex::new(Vec::new()));
         let connections = Arc::new(AtomicUsize::new(0));
@@ -269,12 +265,23 @@ impl Server {
         });
         Self {
             host,
+            accept: (accept, hang_ups.clone()),
             received,
             connections,
             hang_ups,
             abandoned,
             progress,
         }
+    }
+
+    /// Serves in-memory connections to `host`, `<name>:<port>`, too, such
+    /// as a bucket's virtual host: the name need not resolve. Each test
+    /// names hosts no other test does, as tests share `IN_MEMORY`.
+    pub fn alias(&self, host: &str) {
+        IN_MEMORY
+            .lock()
+            .unwrap()
+            .insert(host.to_owned(), self.accept.clone());
     }
 
     /// The next `n` in-memory connections to the server close as they open,

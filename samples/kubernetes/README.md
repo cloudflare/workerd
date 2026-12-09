@@ -301,6 +301,12 @@ To store the cluster's state in a replicated bucket instead of RustFS, do the fo
      and `secret-key` entries of the `bucket-credentials` Secret. All pods in a cluster must use the
      same region.
 
+     Requests to an endpoint that you set use path-style URLs:
+     <code><var>ENDPOINT</var>/<var>BUCKET</var>/<var>KEY</var></code>. If your provider accepts
+     only virtual-hosted-style requests, such as Volcengine TOS, also set
+     `AWS_VIRTUAL_HOSTED_STYLE_REQUEST` to `true`. The pods then prepend the bucket's name to the
+     endpoint's host unless it already starts with <code><var>BUCKET</var>.</code>
+
      Alternatively, mount a credentials file and set `AWS_CREDENTIALS_FILE` to its path. The file
      contains `AWS_ACCESS_KEY_ID=`, `AWS_SECRET_ACCESS_KEY=`, and, optionally,
      `AWS_SESSION_TOKEN=` lines. It doesn't use the `[default]` format of the AWS CLI. The pods

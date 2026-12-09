@@ -54,12 +54,15 @@ pub fn bucket_url(url: &str, scheme: &str, noun: &str) -> Result<(String, String
     Ok((name.to_owned(), prefix.to_owned()))
 }
 
+/// The options a bucket takes, each with the environment variables it
+/// falls back to, in order of precedence.
+pub type Names<'a> = [(&'a str, &'a [&'a str])];
+
 /// A bucket's options, each of which falls back to its environment
-/// variable.
+/// variables.
 pub struct Options<'a> {
     given: &'a [(String, String)],
-    /// The options the bucket takes, each with its environment variable.
-    names: &'a [(&'a str, &'a str)],
+    names: &'a Names<'a>,
     env: &'a dyn Fn(&str) -> Option<String>,
 }
 
@@ -68,7 +71,7 @@ impl<'a> Options<'a> {
     /// error for any other.
     pub fn new(
         scheme: &str,
-        names: &'a [(&'a str, &'a str)],
+        names: &'a Names<'a>,
         given: &'a [(String, String)],
         env: &'a dyn Fn(&str) -> Option<String>,
     ) -> Result<Self> {
@@ -88,26 +91,32 @@ impl<'a> Options<'a> {
         Ok(Self { given, names, env })
     }
 
-    /// The option `name`, else, when it is not given, its environment
-    /// variable's value. An empty value is no value: an option given empty
-    /// is unset, whatever its variable holds.
+    /// The option `name`, else, when it is not given, the value of the
+    /// first of its environment variables that has one. An empty value is
+    /// no value: an option given empty is unset, whatever its variables
+    /// hold.
     pub fn get(&self, name: &str) -> Option<String> {
         let given = self.given.iter().find(|(option, _)| option == name);
-        let given = given.map(|(_, value)| value.clone());
-        given
-            .or_else(|| (self.env)(self.var(name)))
-            .filter(|value| !value.is_empty())
+        let from_env = || {
+            let mut values = self.vars(name).iter().filter_map(|var| (self.env)(var));
+            values.find(|value| !value.is_empty())
+        };
+        let value = given.map_or_else(from_env, |(_, value)| Some(value.clone()));
+        value.filter(|value| !value.is_empty())
     }
 
-    /// `get`, else an error that names the option and its variable.
+    /// `get`, else an error that names the option and its variables.
     pub fn required(&self, name: &str) -> Result<String> {
+        let names: Vec<_> = std::iter::once(name)
+            .chain(self.vars(name).iter().copied())
+            .collect();
         self.get(name)
-            .ok_or_else(|| Error::Config(format!("set {name} or {}", self.var(name))))
+            .ok_or_else(|| Error::Config(format!("set {}", names.join(" or "))))
     }
 
-    fn var(&self, name: &str) -> &str {
+    fn vars(&self, name: &str) -> &[&str] {
         let found = self.names.iter().find(|(option, _)| *option == name);
-        found.map_or("", |(_, var)| var)
+        found.map_or(&[], |(_, vars)| vars)
     }
 }
 
