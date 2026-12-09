@@ -74,8 +74,8 @@ Stream.prototype.pipe = function (dest, options) {
       this.emit('error', er);
     }
   }
-  source.prependListener('error', onerror);
-  dest.prependListener('error', onerror);
+  prependListener(source, 'error', onerror);
+  prependListener(dest, 'error', onerror);
 
   // Remove all the event listeners that were added.
   function cleanup() {
@@ -97,6 +97,21 @@ Stream.prototype.pipe = function (dest, options) {
   // Allow for unix-like usage: A.pipe(B).pipe(C)
   return dest;
 };
+
+// Puts fn ahead of the emitter's existing listeners for event, even when
+// the emitter is only EventEmitter-like and has no prependListener().
+export function prependListener(emitter, event, fn) {
+  if (typeof emitter.prependListener === 'function') {
+    return emitter.prependListener(event, fn);
+  }
+  if (!emitter._events || !emitter._events[event]) {
+    emitter.on(event, fn);
+  } else if (Array.isArray(emitter._events[event])) {
+    emitter._events[event].unshift(fn);
+  } else {
+    emitter._events[event] = [fn, emitter._events[event]];
+  }
+}
 
 // Backwards-compat with node 0.4.x
 Stream.Stream = Stream;

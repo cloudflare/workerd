@@ -4,6 +4,7 @@
 import {
   Duplex,
   Readable,
+  Stream,
   Writable,
   finished,
   pipeline,
@@ -222,5 +223,58 @@ export const testPromisifiedPipelineAndFinished = {
   test() {
     strictEqual(promisify(pipeline), promises.pipeline);
     strictEqual(promisify(finished), promises.finished);
+  },
+};
+
+// Piping into a destination that has no prependListener().
+// Ref: https://github.com/nodejs/node/blob/v24.22.0/test/parallel/test-stream-events-prepend.js
+export const testPipeIntoDestinationWithoutPrependListener = {
+  async test() {
+    const w = new Writable({
+      write(chunk, encoding, callback) {
+        callback();
+      },
+    });
+    w.prependListener = undefined;
+    const piped = mock.fn();
+    w.on('pipe', piped);
+    const r = new Readable({
+      read() {
+        this.push(null);
+      },
+    });
+    r.pipe(w);
+    strictEqual(piped.mock.callCount(), 1);
+    await promises.finished(w);
+  },
+};
+
+// pipe()'s error handler goes ahead of listeners already on the
+// destination, also when it has no prependListener(). Covers the
+// single-listener and the listener-array layouts of _events.
+export const testPipeErrorHandlerRunsFirstWithoutPrependListener = {
+  test() {
+    for (const pipe of [Readable.prototype.pipe, Stream.prototype.pipe]) {
+      for (const existing of [1, 2]) {
+        const w = new Writable({
+          write(chunk, encoding, callback) {
+            callback();
+          },
+        });
+        w.prependListener = undefined;
+        // Each user listener records how many 'error' listeners are left
+        // when it runs. pipe()'s handler removes itself, so if it ran
+        // first only the user listeners remain.
+        const seen = [];
+        for (let i = 0; i < existing; i++) {
+          w.on('error', () => seen.push(w.listenerCount('error')));
+        }
+        const r = new Readable({ read() {} });
+        pipe.call(r, w);
+        strictEqual(w.listenerCount('error'), existing + 1);
+        w.emit('error', new Error('boom'));
+        deepStrictEqual(seen, Array(existing).fill(existing));
+      }
+    }
   },
 };

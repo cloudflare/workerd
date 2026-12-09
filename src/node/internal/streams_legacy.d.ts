@@ -5,6 +5,12 @@
 import NodeJSStream from 'node:stream';
 import EventEmitter from 'node:events';
 
+export declare function prependListener(
+  emitter: EventEmitter,
+  event: string | symbol,
+  fn: (...args: unknown[]) => void
+): void;
+
 export declare class Stream extends NodeJSStream.Stream {
   static isWritable: typeof NodeJSStream.isWritable;
   static isDistributed: typeof NodeJSStream.isDistributed;
