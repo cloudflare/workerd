@@ -18,6 +18,7 @@
 'use strict';
 
 import { Buffer } from 'node-internal:internal_buffer';
+import { default as utilImpl } from 'node-internal:util';
 import {
   validateObject,
   validateFunction,
@@ -81,9 +82,8 @@ export function setFlagsFromString(flags: string): void {
 }
 
 export function isStringOneByteRepresentation(content: string): boolean {
-  // TODO(later): We can implement this later
   validateString(content, 'content');
-  throw new ERR_METHOD_NOT_IMPLEMENTED('isStringOneByteRepresentation');
+  return utilImpl.isStringOneByteRepresentation(content);
 }
 
 export function getHeapStatistics(): HeapInfo {

@@ -202,16 +202,6 @@ export const v8Test = {
       }
     );
 
-    // Test isStringOneByteRepresentation - should throw ERR_METHOD_NOT_IMPLEMENTED
-    throws(
-      () => {
-        v8.isStringOneByteRepresentation('hello');
-      },
-      {
-        code: 'ERR_METHOD_NOT_IMPLEMENTED',
-      }
-    );
-
     // Test isStringOneByteRepresentation argument validation
     throws(
       () => {
@@ -517,5 +507,33 @@ export const v8Test = {
     strictEqual(v8.default.getHeapStatistics, v8.getHeapStatistics);
     strictEqual(v8.default.Serializer, v8.Serializer);
     strictEqual(v8.default.Deserializer, v8.Deserializer);
+  },
+};
+
+// Ported from Node's test/parallel/test-v8-string-is-one-byte-representation.js.
+export const isStringOneByteRepresentationTest = {
+  test() {
+    for (const value of [
+      undefined,
+      null,
+      false,
+      5n,
+      5,
+      Symbol(),
+      () => {},
+      {},
+    ]) {
+      throws(() => v8.isStringOneByteRepresentation(value), {
+        code: 'ERR_INVALID_ARG_TYPE',
+        message: /The "content" argument must be of type string/,
+      });
+    }
+
+    strictEqual(v8.isStringOneByteRepresentation('hello world!'), true);
+    strictEqual(v8.isStringOneByteRepresentation('caf\u00e9'), true);
+    strictEqual(
+      v8.isStringOneByteRepresentation('\u4f60\u597d\u{1F600}\u{1F603}'),
+      false
+    );
   },
 };

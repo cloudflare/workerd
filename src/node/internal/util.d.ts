@@ -61,6 +61,8 @@ export function previewEntries(value: unknown): PreviewedEntries | undefined;
 
 export function getConstructorName(value: unknown): string;
 
+export function isStringOneByteRepresentation(content: string): boolean;
+
 // Makes serializing `value` throw DataCloneError.
 export function markUncloneable(value: object): void;
 

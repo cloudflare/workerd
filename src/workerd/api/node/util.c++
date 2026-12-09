@@ -74,6 +74,10 @@ jsg::JsString UtilModule::getConstructorName(jsg::Lock& js, jsg::JsObject value)
   return js.str(value.getConstructorName());
 }
 
+bool UtilModule::isStringOneByteRepresentation(jsg::Lock& js, jsg::JsString content) {
+  return content.isOneByte(js);
+}
+
 jsg::JsValue UtilModule::parseMimeType(jsg::Lock& js, jsg::JsString input) {
   KJ_IF_SOME(parts, parseMimeTypeToJs(js, input)) {
     return parts;

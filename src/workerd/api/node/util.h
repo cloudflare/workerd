@@ -111,6 +111,10 @@ class UtilModule final: public jsg::Object {
 
   jsg::JsString getConstructorName(jsg::Lock& js, jsg::JsObject value);
 
+  // For node:v8 isStringOneByteRepresentation(): whether V8 stores `content` with one byte per
+  // character.
+  bool isStringOneByteRepresentation(jsg::Lock& js, jsg::JsString content);
+
   // Makes serializing `value`, an instance of a class implemented in src/node, throw
   // DataCloneError, as the per-isolate bootstrap's markUncloneable() does. Without the mark,
   // structuredClone() copies such an instance as a plain object of its own properties.
@@ -165,6 +169,7 @@ class UtilModule final: public jsg::Object {
     JSG_METHOD(getProxyDetails);
     JSG_METHOD(previewEntries);
     JSG_METHOD(getConstructorName);
+    JSG_METHOD(isStringOneByteRepresentation);
     JSG_METHOD(markUncloneable);
     JSG_METHOD(getCallSites);
 
