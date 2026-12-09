@@ -18,6 +18,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
@@ -244,6 +245,16 @@ mod ffi {
             ending: RunEnding,
         ) -> Result<Box<StartedRun>>;
         async fn wait_started_run(run: Box<StartedRun>) -> Result<()>;
+        fn start_run_with_empty_prelude(
+            request: Pin<&mut IncomingRequest>,
+        ) -> Result<Box<StartedRun>>;
+        fn empty_prelude_handles() -> usize;
+        /// An event that `IoContext::register_pending_event()` registered.
+        type HeldPendingEvent;
+        fn register_pending_event_of_request(
+            request: &IncomingRequest,
+        ) -> Result<Box<HeldPendingEvent>>;
+        async fn drain_and_wait_from_rust(request: KjOwn<IncomingRequest>) -> Result<bool>;
         fn context_of_request(request: &IncomingRequest) -> usize;
         /// # Safety
         /// `request` must outlive the returned promise.
@@ -752,6 +763,56 @@ async fn wait_started_run(run: Box<StartedRun>) -> Result<()> {
     run.0
         .await
         .map_err(|exception| std::io::Error::other(exception.to_string()))
+}
+
+/// How many handles the function of the last `start_run_with_empty_prelude()` received;
+/// `usize::MAX` until it runs.
+static EMPTY_PRELUDE_HANDLES: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Starts a run with `RunPrelude::empty()`, whose function records how many handles it receives.
+fn start_run_with_empty_prelude(
+    request: Pin<&mut io_context::IncomingRequest>,
+) -> Result<Box<StartedRun>> {
+    EMPTY_PRELUDE_HANDLES.store(usize::MAX, Ordering::SeqCst);
+    let run = request
+        .run(
+            io_context::RunPrelude::empty(c"empty prelude test"),
+            |_lock, handles| -> std::result::Result<RunFuture, io_context::RunError> {
+                EMPTY_PRELUDE_HANDLES.store(handles.len(), Ordering::SeqCst);
+                Ok(Box::pin(std::future::ready(Ok(()))))
+            },
+        )
+        .map_err(|exception| std::io::Error::other(exception.to_string()))?;
+    Ok(Box::new(StartedRun(Box::pin(run))))
+}
+
+fn empty_prelude_handles() -> usize {
+    EMPTY_PRELUDE_HANDLES.load(Ordering::SeqCst)
+}
+
+/// What `register_pending_event_of_request()` returns: the event, registered until this is
+/// dropped.
+struct HeldPendingEvent(
+    #[expect(dead_code, reason = "held for its drop")] kj_rs::KjOwn<io_context::PendingEvent>,
+);
+
+/// `IoContext::register_pending_event()` on the `IoContext` of `request`.
+fn register_pending_event_of_request(
+    request: &ffi::IncomingRequest,
+) -> Result<Box<HeldPendingEvent>> {
+    let event = request
+        .get_context()
+        .register_pending_event()
+        .map_err(|exception| std::io::Error::other(exception.to_string()))?;
+    Ok(Box::new(HeldPendingEvent(event)))
+}
+
+/// `IncomingRequest::drain_and_wait()`: whether the request's waitUntil outcome is `Ok`.
+async fn drain_and_wait_from_rust(request: kj_rs::KjOwn<ffi::IncomingRequest>) -> Result<bool> {
+    let outcome = io_context::IncomingRequest::drain_and_wait(request)
+        .await
+        .map_err(|exception| std::io::Error::other(exception.to_string()))?;
+    Ok(outcome == io_context::EventOutcome::Ok)
 }
 
 /// Resets what the run records, and returns its prelude.

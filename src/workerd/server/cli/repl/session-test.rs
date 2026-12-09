@@ -9,7 +9,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -19,19 +18,20 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::LocalBoxFuture;
+use jsg::v8;
 use kj_rs::KjArc;
-use kj_rs::KjOwn;
 use tokio::sync::oneshot;
 use workerd_server::bridge::ffi as server_ffi;
 use workerd_server::bridge::ffi::ProcessState;
 
-use super::bridge;
-use super::bridge::ffi::ReplCandidate;
-use super::bridge::ffi::ReplOptions;
-use super::bridge::ffi::ReplSession;
+use super::input::ReplCandidate;
 use super::load_config;
 use super::server;
 use super::server::ServerRegistry;
+use crate::repl::api;
+use crate::repl::environment;
+use crate::repl::environment::Evaluation;
+use crate::repl::environment::Session;
 
 /// The process's state, shared by every test's session, each on a thread of its own: V8 starts
 /// once a process. `workerd repl` runs one session, which holds the process itself (mod.rs).
@@ -329,7 +329,7 @@ struct HeldClose {
 /// A REPL session, whose configs are the texts the test sets by name. Drains the session when
 /// dropped, unless the test did.
 struct Fixture {
-    session: Option<KjOwn<ReplSession>>,
+    session: Option<Session>,
     shared: Rc<Shared>,
     runtime: kj_rs_tokio::Runtime,
 }
@@ -382,15 +382,16 @@ impl Fixture {
             });
         let registry =
             ServerRegistry::new(Box::new(TestLoader(Rc::clone(&shared))), Some(before_close));
-        let options = ReplOptions {
-            compat_date: options.compat_date.to_owned(),
+        let options = environment::Options {
+            compat_date: Some(options.compat_date)
+                .filter(|date| !date.is_empty())
+                .map(str::to_owned),
             compat_flags: options.compat_flags.iter().map(|&f| f.to_owned()).collect(),
             experimental: options.experimental,
             colors: options.colors,
         };
         let mut runtime = kj_rs_tokio::Runtime::new()?;
-        let session =
-            bridge::ffi::repl_session_new(runtime.context(), PROCESS.clone(), &options, registry)?;
+        let session = Session::new(&mut runtime, PROCESS.clone(), options, registry)?;
         Ok(Self {
             session: Some(session),
             shared,
@@ -412,15 +413,12 @@ impl Fixture {
     /// Runs `call` on the session to completion. The event loop's futures are `'static`, so the
     /// session goes into the future and comes back out, as the console's loop holds it
     /// (session.rs).
-    fn run<T: 'static>(
-        &mut self,
-        call: impl AsyncFnOnce(Pin<&mut ReplSession>) -> T + 'static,
-    ) -> T {
-        let mut session = self.session.take().expect("the session was drained");
+    fn run<T: 'static>(&mut self, call: impl AsyncFnOnce(&Session) -> T + 'static) -> T {
+        let session = self.session.take().expect("the session was drained");
         let (session, output) = self
             .runtime
             .block_on(async move {
-                let output = call(session.as_mut()).await;
+                let output = call(&session).await;
                 (session, output)
             })
             .expect("running the event loop");
@@ -428,8 +426,8 @@ impl Fixture {
         output
     }
 
-    fn evaluate(&mut self, candidates: Vec<ReplCandidate>) -> bridge::ffi::ReplEvaluation {
-        self.run(async move |session| bridge::evaluate(session, candidates).await)
+    fn evaluate(&mut self, candidates: Vec<ReplCandidate>) -> Evaluation {
+        self.run(async move |session| session.evaluate(candidates).await)
             .expect("evaluating")
     }
 
@@ -457,7 +455,7 @@ impl Fixture {
 
     fn property_names(&mut self, base: &str) -> Vec<String> {
         let base = base.to_owned();
-        self.run(async move |session| bridge::property_names(session, base).await)
+        self.run(async move |session| session.property_names(base).await)
             .expect("listing property names")
     }
 
@@ -466,7 +464,7 @@ impl Fixture {
     fn drain(&mut self) -> bool {
         let session = self.session.take().expect("the session was drained");
         self.runtime
-            .block_on(bridge::drain(session))
+            .block_on(session.drain())
             .expect("running the event loop")
             .expect("draining")
     }
@@ -534,7 +532,7 @@ impl Fixture {
         let failed = self
             .runtime
             .block_on(async move {
-                let mut draining = pin!(bridge::drain(session));
+                let mut draining = pin!(session.drain());
                 // As KJ's `poll()` would: whatever is ready runs, many times over, and the drain is
                 // still waiting, since nothing but `release` lets the close go on.
                 for _ in 0..1000 {
@@ -558,7 +556,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         if let Some(session) = self.session.take() {
-            let drained = self.runtime.block_on(bridge::drain(session));
+            let drained = self.runtime.block_on(session.drain());
             if !std::thread::panicking() {
                 drained.expect("running the event loop").expect("draining");
             }
@@ -913,6 +911,56 @@ fn describes_an_exception_without_running_javascript() {
         fixture.eval("throw { toString() { throw 2; } }"),
         "Uncaught [object Object]"
     );
+}
+
+#[test]
+fn takes_an_empty_constant_name_for_none() {
+    let directory = empty_directory("empty-constant-name");
+    let wrangler = format!("{directory}/wrangler.jsonc");
+    std::fs::write(
+        &wrangler,
+        r#"{ "name": "w", "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true }"#,
+    )
+    .expect("writing the config");
+    std::fs::write(format!("{directory}/index.js"), "export default {};")
+        .expect("writing the module");
+    // A wrangler config has no constants, so only an empty name, which names none, is accepted.
+    assert!(load_config(&wrangler, Some(""), super::Features::Stable, None).is_ok());
+    assert!(load_config(&wrangler, Some("config"), super::Features::Stable, None).is_err());
+}
+
+#[test]
+fn tells_whether_a_script_uses_await_as_a_name() {
+    let mut fixture = Fixture::new();
+    let cases = [
+        ("await (x)", true),
+        ("var await = 1", true),
+        ("await", true),
+        // Sloppy mode only.
+        ("with (o) {}", true),
+        ("x + 1", false),
+        ("async function f() { await g(); }", false),
+        ("const h = async () => await (g())", false),
+        ("1 // a comment at the end", false),
+    ];
+    let results = fixture.run(async move |session| {
+        session
+            .run(move |lock, _context| {
+                let name = v8::String::new_from_str(lock, "test.js")
+                    .ok_or_else(|| jsg::Error::new_internal_error("name"))?;
+                let mut results = Vec::new();
+                for (source, _) in cases {
+                    results.push(environment::uses_await_as_name(lock, source, name)?);
+                }
+                Ok(std::future::ready(Ok(results)))
+            })
+            .expect("running in the environment")
+            .await
+            .expect("compiling")
+    });
+    for ((source, expected), result) in cases.iter().zip(results) {
+        assert_eq!(result, *expected, "{source}");
+    }
 }
 
 #[test]
@@ -1584,7 +1632,7 @@ fn closes_a_server_at_once_whatever_the_configs_shutdown_delay() {
     );
     let closed = fixture
         .run(async move |session| {
-            let closing = bridge::evaluate(session, vec![awaiting("await s.close()")]);
+            let closing = session.evaluate(vec![awaiting("await s.close()")]);
             tokio::time::timeout(Duration::from_secs(5), closing).await
         })
         .expect("the close waited out the config's delay")
@@ -1621,6 +1669,61 @@ fn drains_an_environment_whose_close_a_later_start_found_still_under_way() {
     fixture.expect_drain_waits_for(close.release, close.finished);
 }
 
+/// A handle holds what it stands for through the `IoContext` (`LoopOwned`); holding it directly
+/// does not compile, since a resource's fields are `Send`. C++ JSG destroys what JavaScript held
+/// under `DISALLOW_KJ_IO_DESTRUCTORS_SCOPE`, which aborts if a KJ I/O object is destroyed there:
+/// dropping a server's or an environment's last handle must not abort, and destroys what it held
+/// at once, as the `IoContext` destroys it outside that scope.
+#[test]
+fn dropping_a_last_handle_destroys_no_kj_io_objects() {
+    let mut fixture = Fixture::new();
+    let (server, environment) = fixture.run(async |session| {
+        let state = session.state();
+        let server = state
+            .load_config("worker.capnp".to_owned(), None, server::Watching::Unwatched)
+            .await
+            .expect("loading the config");
+        let environment = state
+            .start_environment(None, Vec::new())
+            .await
+            .expect("starting the environment");
+        server.close().await.expect("closing the server");
+        environment.close().await.expect("closing the environment");
+        // A load and a start let go of the closed ones, so that the test holds them alone.
+        state
+            .load_config("worker.capnp".to_owned(), None, server::Watching::Unwatched)
+            .await
+            .expect("loading the config again");
+        state
+            .start_environment(None, Vec::new())
+            .await
+            .expect("starting another environment");
+        (server, environment)
+    });
+    assert_eq!(server.holders(), 1);
+    assert_eq!(Rc::strong_count(&environment), 1);
+    let server_alive = server.liveness();
+    let environment_alive = Rc::downgrade(&environment);
+    let destroyed = fixture.run(async move |session| {
+        session
+            .run(move |lock, _context| {
+                // Never wrapped, so that each handle is the last, and dropping it is what
+                // collecting its wrapper would do.
+                let handles = (
+                    api::ReplServer::new(lock, server)?,
+                    api::ReplEnvironmentHandle::new(lock, environment)?,
+                );
+                drop(handles);
+                let destroyed = (!server_alive(), environment_alive.strong_count() == 0);
+                Ok(std::future::ready(Ok(destroyed)))
+            })
+            .expect("running in the environment")
+            .await
+            .expect("dropping the handles")
+    });
+    assert_eq!(destroyed, (true, true));
+}
+
 #[test]
 fn drains_the_environments_started_and_their_servers() {
     let mut fixture = Fixture::new();
@@ -1641,4 +1744,42 @@ fn drains_the_environments_started_and_their_servers() {
     waiting
         .try_recv()
         .expect("the drain did not close the environment's server");
+}
+
+#[test]
+fn refuses_loads_and_environment_starts_once_the_drain_has_begun() {
+    let mut fixture = Fixture::new();
+    fixture.eval_await("s = await workerd.loadConfig('worker.capnp')");
+    let HeldClose {
+        waiting, release, ..
+    } = fixture.hold_next_close();
+    let session = fixture.session.take().expect("the session was drained");
+    let state = session.state();
+    let (load, start, failed) = fixture
+        .runtime
+        .block_on(async move {
+            let mut draining = pin!(session.drain());
+            // The drain has begun once it closes the server, whose close is held.
+            match futures::future::select(draining.as_mut(), waiting).await {
+                futures::future::Either::Left(_) => panic!("the drain did not close the server"),
+                futures::future::Either::Right((began, _)) => began.expect("waiting for the close"),
+            }
+            let load = state
+                .load_config("worker.capnp".to_owned(), None, server::Watching::Unwatched)
+                .await
+                .err()
+                .map(|error| error.description().to_owned());
+            let start = state
+                .start_environment(None, Vec::new())
+                .await
+                .err()
+                .map(|error| error.description().to_owned());
+            release.send(()).expect("releasing the close");
+            (load, start, draining.await)
+        })
+        .expect("running the event loop");
+    let closing = Some("jsg.Error: The environment is closing.".to_owned());
+    assert_eq!(load, closing);
+    assert_eq!(start, closing);
+    assert!(!failed.expect("draining"));
 }

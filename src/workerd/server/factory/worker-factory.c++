@@ -1561,9 +1561,9 @@ void indexDynamicChannels(DynamicWorkerSource& source, ChannelTable& channels) {
 
 // Loads the Pyodide bundle a Python worker's flags select (server/pyodide.rs).
 kj::Promise<void> preloadPython(WorkerFactory::Impl& factory, CompatibilityFlags::Reader flags) {
-  if (!flags.getPythonWorkers()) co_return;
+  auto& options = *factory.options;
+  if (!options.pythonPreload || !flags.getPythonWorkers()) co_return;
   KJ_IF_SOME(release, getPythonSnapshotRelease(flags)) {
-    auto& options = *factory.options;
     auto& manager = options.pythonConfig.pyodideBundleManager;
     auto version = getPythonBundleName(release);
     if (manager.getPyodideBundle(version) != kj::none) co_return;

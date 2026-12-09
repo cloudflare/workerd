@@ -927,6 +927,52 @@ kj::Promise<void> runInContext(IoContext::IncomingRequest& request, RunEnding en
   return wait_started_run(start_run_in_context(request, ending));
 }
 
+KJ_TEST("a run with RunPrelude::empty() runs its function on no handles") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  wait_started_run(start_run_with_empty_prelude(*request)).wait(fixture.getWaitScope());
+  KJ_EXPECT(empty_prelude_handles() == 0);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("while a registered pending event is held, the request is not aborted as hung") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto aborted = context->onAbort();
+  auto event = register_pending_event_of_request(*request);
+  fixture.pollEventLoop();
+  KJ_EXPECT(!aborted.poll(fixture.getWaitScope()));
+
+  // The last pending event gone, the request is aborted once the thread is idle.
+  { auto dropped = kj::mv(event); }
+  fixture.pollEventLoop();
+  KJ_EXPECT_THROW_MESSAGE("hung", aborted.wait(fixture.getWaitScope()));
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("drain_and_wait() waits for the waitUntil tasks, then resolves to their outcome") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto task = kj::newPromiseAndFulfiller<void>();
+  context->addWaitUntil(kj::mv(task.promise));
+  auto drained = drain_and_wait_from_rust(kj::mv(request));
+  KJ_EXPECT(!drained.poll(fixture.getWaitScope()));
+
+  task.fulfiller->fulfill();
+  KJ_EXPECT(drained.wait(fixture.getWaitScope()));
+}
+
+KJ_TEST("drain_and_wait() resolves to a failed waitUntil task's outcome") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  context->addWaitUntil(KJ_EXCEPTION(FAILED, "jsg.Error: the task failed"));
+  KJ_EXPECT(!drain_and_wait_from_rust(kj::mv(request)).wait(fixture.getWaitScope()));
+}
+
 KJ_TEST("run() runs its prelude, its function on the handles, then its future, and resolves") {
   TestFixture fixture;
   auto context = fixture.newIoContext();

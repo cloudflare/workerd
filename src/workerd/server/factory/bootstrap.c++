@@ -145,6 +145,7 @@ void applyFactoryOptions(
   options.tailWorkers = from.tail_workers;
   options.forceNewModuleRegistry = from.force_new_module_registry;
   options.startupSnapshots = from.startup_snapshots;
+  options.pythonPreload = from.python_preload;
 }
 
 }  // namespace

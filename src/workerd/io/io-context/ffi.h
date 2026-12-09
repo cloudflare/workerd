@@ -13,6 +13,7 @@
 
 namespace workerd::rust::worker {
 struct ScheduledResult;
+enum class EventOutcome : ::std::uint8_t;
 }  // namespace workerd::rust::worker
 
 // The IoContext calls `ffi.rs` makes. Code running in the isolate identifies an IoContext by its
@@ -100,6 +101,16 @@ void incoming_request_drain(kj::Own<IncomingRequest> request, kj::TaskSet& waitU
 kj::Promise<::workerd::rust::worker::ScheduledResult> incoming_request_finish_scheduled(
     kj::Own<IncomingRequest> request);
 
+// IoContext::IncomingRequest::drain(waitUntilTasks, request) into a task set of its own, then
+// waits for the waitUntil tasks it leaves, logging those that fail. Resolves to the IoContext's
+// waitUntilStatus() once they are done. An exception that drain() throws rejects the promise.
+kj::Promise<::workerd::rust::worker::EventOutcome> incoming_request_drain_and_wait(
+    kj::Own<IncomingRequest> request);
+
+// A RunPrelude that does nothing, whose span is named `spanName`: the bytes of a static
+// NUL-terminated string, with the NUL.
+kj::Own<RunPrelude> run_prelude_empty(::rust::Slice<const kj::byte> spanName);
+
 // The IoContext itself, for Rust code that holds no isolate lock. Rust's `&T` of an opaque type is
 // interior-mutable, so the shims take it by const reference and may call non-const methods.
 using ::workerd::IoContext;
@@ -109,6 +120,15 @@ const IoContext& incoming_request_get_context(const IncomingRequest& request);
 
 // IoContext::waitForOutputLocks().
 kj::Promise<void> io_context_wait_for_output_locks(const IoContext& context);
+
+// What IoContext::registerPendingEvent() returns: the IoContext counts the event as pending until
+// it is destroyed.
+struct PendingEvent {
+  kj::Own<void> event;
+};
+
+// IoContext::registerPendingEvent().
+kj::Own<PendingEvent> io_context_register_pending_event(const IoContext& context);
 using EvictWebSocketMode = IoChannelFactory::EvictWebSocketMode;
 
 // The message of the error IoContext::current() throws outside a request.

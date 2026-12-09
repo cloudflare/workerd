@@ -45,9 +45,11 @@ use std::time::SystemTime;
 pub use ffi::DeliveredLocation;
 pub use ffi::RunError;
 use ffi::bridge;
+pub use ffi::bridge::EventOutcome;
 pub use ffi::bridge::EvictWebSocketMode;
 pub use ffi::bridge::IncomingRequest;
 pub use ffi::bridge::IoContext;
+pub use ffi::bridge::PendingEvent;
 pub use ffi::bridge::RunPrelude;
 pub use ffi::bridge::TaskSet;
 use jsg::v8;
@@ -968,6 +970,19 @@ impl IoContext {
         &self,
     ) -> impl Future<Output = Result<(), cxx::KjException>> + use<'_> {
         bridge::io_context_wait_for_output_locks(self)
+    }
+
+    /// `IoContext::registerPendingEvent()`: until the returned event is dropped, the `IoContext`
+    /// counts something as pending that can call back into JavaScript, so that it is not aborted
+    /// as hung while it waits for it. In a Durable Object, which has no pending events, it does
+    /// nothing.
+    ///
+    /// # Errors
+    /// Fails with the exception that `registerPendingEvent()` throws.
+    pub fn register_pending_event(
+        &self,
+    ) -> Result<kj_rs::KjOwn<bridge::PendingEvent>, cxx::KjException> {
+        bridge::io_context_register_pending_event(self)
     }
 }
 

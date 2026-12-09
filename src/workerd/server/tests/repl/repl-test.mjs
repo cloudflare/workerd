@@ -33,15 +33,15 @@ function test(...args) {
 const COMPILE_CACHE_WARNING =
   /^.*per-isolate bootstrap compile cache failed its compatibility check.*\n/gm;
 
-// Runs `workerd repl --experimental ...args` with `input` as its stdin, in the directory `cwd`
-// and with the environment variables `vars` added; its exit status, what it wrote to stdout, as
-// text and as lines, and what it wrote to stderr.
-function run(args, input, { cwd, vars = {} } = {}) {
+// Runs `workerd ...globals repl --experimental ...args` with `input` as its stdin, in the
+// directory `cwd` and with the environment variables `vars` added; its exit status, what it wrote
+// to stdout, as text and as lines, and what it wrote to stderr.
+function run(args, input, { cwd, vars = {}, globals = [] } = {}) {
   return new Promise((resolve, reject) => {
     // Absolute, as Bazel's path is relative and `cwd` can change the directory.
     const child = spawn(
       absolutePath(env.WORKERD_BINARY),
-      ['repl', '--experimental', ...args],
+      [...globals, 'repl', '--experimental', ...args],
       {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...env, WORKERD_REPL_HISTORY: '', ...vars },
@@ -201,6 +201,19 @@ test('--autogate enables an autogate', async () => {
     assert.strictEqual(code, 0, stderr);
     assert.deepStrictEqual(results, [enabled]);
   }
+});
+
+// The REPL's own worker runs no Python, so a Python flag downloads no Pyodide bundle before the
+// first input. The download is logged with --verbose, and fails without a network.
+test('--compat-flag=python_workers loads no Pyodide bundle', async () => {
+  const { code, results, stderr } = await repl(
+    ['--compat-flag=python_workers'],
+    ['1 + 1'],
+    { globals: ['--verbose'] }
+  );
+  assert.strictEqual(code, 0, stderr);
+  assert.deepStrictEqual(results, ['2']);
+  assert(!stderr.includes('Pyodide'), stderr);
 });
 
 test('--autogate refuses a name that is not an autogate', async () => {

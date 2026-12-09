@@ -84,6 +84,11 @@ const IoContext& incoming_request_get_context(const IncomingRequest& request) {
   return const_cast<IncomingRequest&>(request).getContext();
 }
 
+kj::Own<PendingEvent> io_context_register_pending_event(const IoContext& context) {
+  return kj::heap<PendingEvent>(
+      PendingEvent{.event = const_cast<IoContext&>(context).registerPendingEvent()});
+}
+
 kj::Promise<void> io_context_wait_for_output_locks(const IoContext& context) {
   // waitForOutputLocks() reports a broken output gate by rejecting the promise. kj::evalNow()
   // guards against a synchronous throw all the same, which cxx couldn't carry from an async
@@ -368,6 +373,52 @@ kj::Promise<void> run_promise_wait(kj::Own<RunPromise> promise) {
 void incoming_request_drain(kj::Own<IncomingRequest> request, kj::TaskSet& waitUntilTasks) {
   auto& self = *request;
   self.drain(waitUntilTasks, kj::mv(request));
+}
+
+namespace {
+
+// Logs the waitUntil tasks that fail, for incoming_request_drain_and_wait().
+class WaitUntilErrorHandler final: public kj::TaskSet::ErrorHandler {
+ public:
+  void taskFailed(kj::Exception&& exception) override {
+    KJ_LOG(ERROR, "waitUntil() task failed", exception);
+  }
+};
+
+class EmptyPrelude final: public RunPrelude {
+ public:
+  explicit EmptyPrelude(kj::StringPtr name): name(name) {}
+
+  kj::Array<v8::Local<v8::Value>> run(Worker::Lock&, IoContext&) override {
+    return nullptr;
+  }
+
+  kj::StringPtr spanName() const override {
+    return name;
+  }
+
+ private:
+  kj::StringPtr name;
+};
+
+}  // namespace
+
+kj::Promise<::workerd::rust::worker::EventOutcome> incoming_request_drain_and_wait(
+    kj::Own<IncomingRequest> request) {
+  // Kept past the request, for what its waitUntil tasks did.
+  auto context = kj::addRef(request->getContext());
+  WaitUntilErrorHandler errorHandler;
+  kj::TaskSet waitUntilTasks(errorHandler);
+  auto& draining = *request;
+  draining.drain(waitUntilTasks, kj::mv(request));
+  co_await waitUntilTasks.onEmpty();
+  co_return ::workerd::rust::worker::toRustOutcome(context->waitUntilStatus());
+}
+
+kj::Own<RunPrelude> run_prelude_empty(::rust::Slice<const kj::byte> spanName) {
+  KJ_ASSERT(spanName.size() > 0 && spanName[spanName.size() - 1] == '\0');
+  return kj::heap<EmptyPrelude>(
+      kj::StringPtr(reinterpret_cast<const char*>(spanName.data()), spanName.size() - 1));
 }
 
 ReentryCallback::ReentryCallback(IoContext& context, ::rust::Box<ReentryFn> function)

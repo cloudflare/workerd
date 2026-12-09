@@ -313,11 +313,6 @@ bool WorkerdApi::isRustExecutionContext(jsg::Lock& js, v8::Local<v8::Value> valu
   return api::isRustExecutionContext(js, value);
 }
 
-jsg::JsObject WorkerdApi::wrapReplControl(jsg::Lock& lock, jsg::Ref<ReplControl> ref) const {
-  return jsg::JsObject(
-      kj::downcast<JsgWorkerdIsolate::Lock>(lock).wrap(lock.v8Context(), kj::mv(ref)));
-}
-
 const jsg::IsolateObserver& WorkerdApi::getObserver() const {
   return *impl->observer;
 }

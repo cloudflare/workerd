@@ -409,6 +409,8 @@ pub mod ffi {
         /// Whether a worker may start from a startup snapshot, under the STARTUP_SNAPSHOT
         /// autogate.
         startup_snapshots: bool,
+        /// Whether compiling a Python worker first loads the Pyodide bundle its flags select.
+        python_preload: bool,
     }
 
     /// What the binary was built from, as `workerd bench`'s report records it.

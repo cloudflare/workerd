@@ -22,7 +22,18 @@
 use std::mem;
 use std::ops::Range;
 
-use super::bridge::ffi::ReplCandidate;
+/// One way to compile an input: the input itself, or the input wrapped in an async function so
+/// that it can `await`, or in parentheses so that a leading `{` starts an object literal. The
+/// session evaluates the first of an input's candidates that compiles (environment.rs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplCandidate {
+    pub source: String,
+    /// The completion value is a promise to await, and render what it settles to.
+    pub awaited: bool,
+    /// The input is in parentheses it doesn't have, so a syntax error compiling it isn't the
+    /// input's own: if no candidate compiles, another's error is reported.
+    pub parenthesized: bool,
+}
 
 /// What the last token of code was, as far as that decides how the next is read: whether a `/`
 /// starts a regular expression or divides, and whether a `{` opens a block or an object literal.
@@ -447,7 +458,7 @@ fn is_word_byte(byte: u8) -> bool {
 /// See [`rewrite_declarations`] for what the wrappings do to declarations; an input whose last
 /// statement is one of those declarations has only the second wrapping, so that it prints
 /// `undefined`, as a declaration does. The session passes over the input as it is when it uses
-/// `await` as a name, as `await (x)` does in a script (`ReplEnvironment::compile`).
+/// `await` as a name, as `await (x)` does in a script (`environment::compile`).
 ///
 /// An input that starts with `{` and doesn't end with `;` is first tried in parentheses, so that
 /// `{ a: 1 }` is an object literal rather than a block, as in Node's REPL. Without them it is a

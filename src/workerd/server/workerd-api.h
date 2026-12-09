@@ -35,8 +35,6 @@ namespace workerd::server {
 
 using api::pyodide::PythonConfig;
 
-class ReplControl;
-
 // A Worker::Api implementation with support for all the APIs supported by the OSS runtime.
 class WorkerdApi final: public Worker::Api {
  public:
@@ -82,8 +80,6 @@ class WorkerdApi final: public Worker::Api {
       kj::Maybe<Worker::VersionInfo> versionInfo,
       kj::Maybe<IncomingRequestAccess> access) const override;
   bool isRustExecutionContext(jsg::Lock& js, v8::Local<v8::Value> value) const override;
-  // The `workerd` global of `workerd repl` (server/repl/), which only the REPL's isolate has.
-  jsg::JsObject wrapReplControl(jsg::Lock& lock, jsg::Ref<ReplControl> ref) const;
   const jsg::IsolateObserver& getObserver() const override;
   void setIsolateObserver(IsolateObserver&) override;
 

@@ -156,6 +156,9 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     bool forceNewModuleRegistry = false;
     // Whether a worker may start from a startup snapshot, under the STARTUP_SNAPSHOT autogate.
     bool startupSnapshots = true;
+    // Whether compiling a Python worker first loads the Pyodide bundle its flags select. Off for
+    // `workerd repl`'s own worker, which runs no Python.
+    bool pythonPreload = true;
   };
 
   // `config` is the encoded config message; the factory owns it for the run and reads it with an

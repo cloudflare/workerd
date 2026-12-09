@@ -160,6 +160,7 @@ pub fn command_options(
         tail_workers: true,
         force_new_module_registry: false,
         startup_snapshots: true,
+        python_preload: true,
     };
     if let Some(test) = test {
         // Info logging so that uncaught exceptions are displayed.

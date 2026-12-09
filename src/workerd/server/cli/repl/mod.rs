@@ -6,22 +6,23 @@
 //! global loads configs and calls their services (an experimental tool for developing workerd).
 //!
 //! Two threads share the work. The main thread runs the event loop and the session
-//! (bridge.rs, over the C++ in //src/workerd/server/repl), which owns V8 and the loaded configs'
-//! servers. The console thread (console.rs) blocks reading input and sends each finished input to
-//! the session ([`session`]), so the event loop keeps running -- timers, `waitUntil()`, the
-//! loaded servers -- while the console waits for the next line. Piped in without `--interactive`,
-//! the input is one script instead, which the console reads to its end. What decides whether an
-//! input is finished, and how an input or a script that awaits compiles, is in input.rs. On a
-//! terminal, the console keeps the lines typed in the history file (history.rs). On Unix, Ctrl+C
-//! abandons an input that awaits (interrupt.rs).
+//! (environment.rs), which owns V8 and the loaded configs' servers. The `workerd` global is api.rs.
+//! The console thread (console.rs) blocks reading input and sends each finished input to the
+//! session ([`session`]), so the event loop keeps running -- timers, `waitUntil()`, the loaded
+//! servers -- while the console waits for the next line. Piped in without `--interactive`, the
+//! input is one script instead, which the console reads to its end. What decides whether an input
+//! is finished, and how an input or a script that awaits compiles, is in input.rs. On a terminal,
+//! the console keeps the lines typed in the history file (history.rs). On Unix, Ctrl+C abandons an
+//! input that awaits (interrupt.rs).
 
-mod bridge;
+mod api;
 mod console;
 #[cfg_attr(
     not(unix),
     expect(dead_code, reason = "the console edits lines only on Unix terminals")
 )]
 mod editor;
+mod environment;
 #[cfg_attr(
     not(unix),
     expect(
@@ -33,10 +34,12 @@ mod history;
 mod input;
 #[cfg(unix)]
 mod interrupt;
+mod local_event_loop;
 mod server;
 mod session;
 #[cfg(unix)]
 mod terminal;
+mod worker;
 
 use std::io::IsTerminal;
 
@@ -62,8 +65,9 @@ pub fn run(verbose: bool, args: ReplArgs) -> workerd_server::Result<i32> {
         console::Reading::Script
     };
     let (autogates, v8_flags) = (args.autogates, args.v8_flags);
-    let options = bridge::ffi::ReplOptions {
-        compat_date: args.compat_date.unwrap_or_default(),
+    let options = environment::Options {
+        // An empty `--compat-date=` means today's, as no flag does.
+        compat_date: args.compat_date.filter(|date| !date.is_empty()),
         compat_flags: args.compat_flags,
         experimental: args.experimental,
         colors: std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
@@ -98,18 +102,14 @@ pub fn run(verbose: bool, args: ReplArgs) -> workerd_server::Result<i32> {
             }),
             None,
         );
-        let session = match bridge::ffi::repl_session_new(
-            runtime.context(),
-            process.clone(),
-            &options,
-            registry,
-        ) {
-            Ok(session) => session,
-            Err(error) => {
-                eprintln!("{}", error.what());
-                return Ok(exit(1));
-            }
-        };
+        let session =
+            match environment::Session::new(&mut runtime, process.clone(), options, registry) {
+                Ok(session) => session,
+                Err(error) => {
+                    eprintln!("{}", error.description());
+                    return Ok(exit(1));
+                }
+            };
         let (requests, received) = mpsc::unbounded_channel();
         let console = std::thread::Builder::new()
             .name("repl-console".to_owned())

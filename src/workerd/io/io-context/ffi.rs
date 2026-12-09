@@ -218,6 +218,7 @@ pub mod bridge {
         include!("workerd/rust/worker/ffi.rs.h");
 
         type ScheduledResult = worker::ffi::bridge::ScheduledResult;
+        type EventOutcome = worker::ffi::bridge::EventOutcome;
     }
 
     #[namespace = "kj::rust"]
@@ -267,6 +268,14 @@ pub mod bridge {
         /// The C++ work that a run does before it calls Rust.
         type RunPrelude;
 
+        /// A prelude that does nothing, for a run whose Rust function is all it does. Its
+        /// Perfetto span is named `span_name`.
+        ///
+        /// # Safety
+        /// `span_name` is a static NUL-terminated string with its NUL, which C++ keeps as the
+        /// span's name.
+        unsafe fn run_prelude_empty(span_name: &[u8]) -> KjOwn<RunPrelude>;
+
         /// `context.addWaitUntil(context.run(...))` on the request's `IoContext`, running
         /// `prelude`, then `run` with the handles `prelude` returns, under the Perfetto span that
         /// `prelude` names, in the request's trace scope.
@@ -297,6 +306,13 @@ pub mod bridge {
         async fn incoming_request_finish_scheduled(
             request: KjOwn<IncomingRequest>,
         ) -> Result<ScheduledResult>;
+        /// `IncomingRequest::drain(waitUntilTasks, self)` into a task set of its own, then waits
+        /// for the waitUntil tasks, logging those that fail: the `IoContext`'s
+        /// `waitUntilStatus()` once they are done. An exception that `drain()` throws fails the
+        /// future.
+        async fn incoming_request_drain_and_wait(
+            request: KjOwn<IncomingRequest>,
+        ) -> Result<EventOutcome>;
     }
 
     // `IoContext` (`io/io-context.h`) itself, which Rust reaches without the isolate lock, and the
@@ -317,12 +333,17 @@ pub mod bridge {
         fn incoming_request_get_context<'a>(request: &'a IncomingRequest) -> &'a IoContext;
         /// `IoContext::waitForOutputLocks()`.
         async fn io_context_wait_for_output_locks(context: &IoContext) -> Result<()>;
+        /// What `IoContext::registerPendingEvent()` returns.
+        type PendingEvent;
+        /// `IoContext::registerPendingEvent()`.
+        fn io_context_register_pending_event(context: &IoContext) -> Result<KjOwn<PendingEvent>>;
     }
 
     // Dropping a `KjOwn` of them is generated here, where they are declared.
     impl KjOwn<IncomingRequest> {}
     impl KjOwn<RunPrelude> {}
     impl KjOwn<RunPromise> {}
+    impl KjOwn<PendingEvent> {}
 
     /// How `io_callback_run()` or `run_in_context_start()` ended.
     enum IoCallbackOutcome {
@@ -769,6 +790,19 @@ impl bridge::IncomingRequest {
         bridge::incoming_request_finish_scheduled(request)
     }
 
+    /// Drains the request and waits for the waitUntil tasks it leaves, for code that has no task
+    /// set of its own to drain into: `IncomingRequest::drain(waitUntilTasks, self)` into a task
+    /// set that logs the tasks that fail, then that set's `onEmpty()`. C++ is called when this
+    /// is, and the future resolves to the `IoContext`'s `waitUntilStatus()` once the tasks are
+    /// done: `EventOutcome::Ok` unless one failed.
+    ///
+    /// The future fails with the exception that `drain()` throws.
+    pub fn drain_and_wait(
+        request: kj_rs::KjOwn<Self>,
+    ) -> impl Future<Output = Result<bridge::EventOutcome, cxx::KjException>> {
+        bridge::incoming_request_drain_and_wait(request)
+    }
+
     /// `context.addWaitUntil(context.run(...))` on the `IoContext` of the request, as C++ starts an
     /// event's handler.
     ///
@@ -826,6 +860,16 @@ impl bridge::IncomingRequest {
     {
         let promise = bridge::incoming_request_run(self, prelude, Box::new(RunInContext::new(f)))?;
         Ok(bridge::run_promise_wait(promise))
+    }
+}
+
+impl bridge::RunPrelude {
+    /// A prelude that does nothing, for a run whose Rust function is all it does, as when
+    /// nothing has to be found for it first. The run's Perfetto span is named `span_name`.
+    #[must_use]
+    pub fn empty(span_name: &'static std::ffi::CStr) -> kj_rs::KjOwn<Self> {
+        // SAFETY: `span_name` is a static `CStr`, passed with its NUL.
+        unsafe { bridge::run_prelude_empty(span_name.to_bytes_with_nul()) }
     }
 }
 

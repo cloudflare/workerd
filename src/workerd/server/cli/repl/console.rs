@@ -25,7 +25,6 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-use super::bridge::ffi::ReplCandidate;
 #[cfg(unix)]
 use super::editor::Completion;
 #[cfg(unix)]
@@ -37,6 +36,7 @@ use super::editor::Line;
 #[cfg(unix)]
 use super::history::HistoryFile;
 use super::input;
+use super::input::ReplCandidate;
 use super::input::Scanner;
 use super::input::Unclosed;
 #[cfg(unix)]
