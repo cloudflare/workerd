@@ -6,6 +6,7 @@ import { ok, strictEqual, notStrictEqual, throws, rejects } from 'node:assert';
 import { once } from 'node:events';
 import * as net from 'node:net';
 import * as http from 'node:http';
+import { inspect } from 'node:util';
 import { connect } from 'cloudflare:sockets';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -156,6 +157,76 @@ export const testDestroyInConnectionListener = {
     const closed = once(server, 'close');
     server.close();
     await closed;
+  },
+};
+
+// Sends a byte to a listening server and returns what it sent back.
+async function roundTrip(server) {
+  const socket = connect(`127.0.0.1:${server.address().port}`);
+  const writer = socket.writable.getWriter();
+  await writer.write(new Uint8Array([0]));
+  const reply = await readAll(socket);
+  await socket.closed;
+  return reply;
+}
+
+// As in Node.js, net.Server() works without `new`, and `new` and subclasses
+// behave as they do with the class (test-net-server-call-listen-multiple-times,
+// test-net-server-try-ports).
+export const testServerWithoutNew = {
+  async test() {
+    strictEqual(net.Server.name, 'Server');
+    strictEqual(net.Server.length, 2);
+    strictEqual(net.Server, net.default.Server);
+
+    const server = net.Server((socket) =>
+      socket.on('data', () => socket.end('called'))
+    );
+    ok(server instanceof net.Server);
+    strictEqual(server.constructor, net.Server);
+    strictEqual(Object.getPrototypeOf(server), net.Server.prototype);
+    ok(inspect(server).startsWith('Server {'));
+    strictEqual(server.listenerCount('connection'), 1);
+    server.listen(0);
+    throws(() => server.listen(0), { code: 'ERR_SERVER_ALREADY_LISTEN' });
+    await once(server, 'listening');
+    strictEqual(await roundTrip(server), 'called');
+    server.close();
+
+    const withOptions = net.default.Server({ allowHalfOpen: true });
+    ok(withOptions instanceof net.Server);
+    strictEqual(withOptions.allowHalfOpen, true);
+    throws(() => net.Server(1), { code: 'ERR_INVALID_ARG_TYPE' });
+
+    ok(new net.Server() instanceof net.Server);
+    ok(net.createServer() instanceof net.Server);
+
+    class MyServer extends net.Server {
+      constructor() {
+        super((socket) => socket.on('data', () => socket.end(this.greeting())));
+      }
+      greeting() {
+        return 'subclass';
+      }
+    }
+    const sub = new MyServer();
+    ok(sub instanceof MyServer);
+    ok(sub instanceof net.Server);
+    strictEqual(sub.constructor, MyServer);
+    sub.listen(0);
+    await once(sub, 'listening');
+    strictEqual(await roundTrip(sub), 'subclass');
+    sub.close();
+
+    // A pre-ES6 subclass can't initialize itself through Server.call().
+    function OldServer() {
+      net.Server.call(this);
+    }
+    Object.setPrototypeOf(OldServer.prototype, net.Server.prototype);
+    throws(() => new OldServer(), {
+      name: 'TypeError',
+      message: "Class constructor Server cannot be invoked without 'new'",
+    });
   },
 };
 

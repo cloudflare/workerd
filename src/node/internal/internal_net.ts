@@ -395,7 +395,9 @@ type ListenOptions = {
 // by local port (see connectHandler in cloudflare:node) and wrapped as
 // net.Sockets; the platform owns the local endpoint, so nothing is released
 // per connection.
-export class Server extends EventEmitter {
+//
+// node:net exports the Server function below, which wraps this class.
+class ServerImpl extends EventEmitter {
   #address: LocalAddressInfo | null = null;
   #connections = 0;
   #closing = false;
@@ -699,6 +701,35 @@ export class Server extends EventEmitter {
     this.#maybeEmitClose();
   }
 }
+
+export declare class Server extends ServerImpl {}
+
+// As in Node.js, net.Server() can be called without `new`. ServerImpl's
+// private fields can't be added to an object that already exists, so
+// Server.call(this) from a pre-ES6 subclass throws the TypeError a class
+// constructor would.
+export function Server(
+  this: unknown,
+  options?: ServerOptions | ((socket: Socket) => void),
+  connectionListener?: (socket: Socket) => void
+): Server {
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- undefined when called without `new`
+  if (new.target === undefined && this instanceof Server) {
+    throw new TypeError(
+      "Class constructor Server cannot be invoked without 'new'"
+    );
+  }
+  const server: Server = Reflect.construct(
+    ServerImpl,
+    [options, connectionListener],
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- undefined when called without `new`
+    new.target ?? Server
+  );
+  return server;
+}
+Server.prototype = ServerImpl.prototype;
+Server.prototype.constructor = Server;
+Object.setPrototypeOf(Server, EventEmitter);
 
 export type SocketWriteData = Array<{
   chunk: any; // eslint-disable-line @typescript-eslint/no-explicit-any
