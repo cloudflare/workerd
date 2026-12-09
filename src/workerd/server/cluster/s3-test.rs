@@ -279,6 +279,7 @@ fn every_amz_header_is_signed() {
         host: "s3.us-east-1.amazonaws.com",
         path: "/b/k",
         query: "partNumber=1&uploadId=u",
+        length: 0,
         headers: vec![
             ("x-amz-meta-m".into(), "  a  b ".into()),
             ("x-amz-meta-workerd-r2".into(), "{\"x\":1}".into()),

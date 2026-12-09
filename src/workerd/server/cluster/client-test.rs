@@ -112,7 +112,7 @@ fn error_codes_are_capped() {
         response,
         maybe_applied: false,
     };
-    let Err(error @ Error::Refused { .. }) = written("k", &sent, false) else {
+    let Err(error @ Error::Refused { .. }) = written("k", &sent, false, 200) else {
         panic!("a 500 was accepted");
     };
     let message = format!("bucket: PUT k: 500 {}", "x".repeat(100));

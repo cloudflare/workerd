@@ -52,6 +52,11 @@ pub trait Dialect {
     /// carries.
     const READ: &'static [(&'static str, &'static str)] = &[];
 
+    /// Whether the path of a request for the bucket itself, such as a
+    /// listing, ends in a `/`: `/<bucket>/`, as S3 and Cloud Storage take
+    /// it.
+    const BUCKET_SLASH: bool = true;
+
     /// The version of the object a successful read or write answers, empty
     /// when the answer has none.
     fn version(response: &HttpResponse) -> &str;
@@ -82,11 +87,14 @@ pub struct Request<'a> {
     pub method: &'a str,
     /// The endpoint's `host[:port]`.
     pub host: &'a str,
-    /// `/<bucket>/<key>`, URI-encoded.
+    /// `/<bucket>/<key>`, URI-encoded; for the bucket itself, `/<bucket>/`
+    /// or `/<bucket>` (`Dialect::BUCKET_SLASH`).
     pub path: &'a str,
     /// The query's `name=value` pairs, URI-encoded, sorted and joined with
     /// `&`.
     pub query: &'a str,
+    /// The size of the body, in bytes.
+    pub length: u64,
     /// The headers so far, to which the dialect adds its own.
     pub headers: Vec<(String, String)>,
 }
@@ -428,7 +436,7 @@ impl<D: Dialect> Client<D> {
         }
         let put = call_for("PUT", guard.is_some(), &body, None);
         let sent = self.exchange(&put, key, &[], headers).await?;
-        Ok(written(key, &sent, guard.is_some())?.then_some(sent))
+        Ok(written(key, &sent, guard.is_some(), 200)?.then_some(sent))
     }
 
     /// The keys under `prefix`, and with `delimit` the common prefixes
@@ -458,7 +466,7 @@ impl<D: Dialect> Client<D> {
     }
 
     /// Authorize and send one request (`exchange`), answering its response.
-    async fn send(
+    pub(crate) async fn send(
         &self,
         call: &Call<'_>,
         key: &str,
@@ -491,7 +499,7 @@ impl<D: Dialect> Client<D> {
     /// An attempt sent again may have been applied, and a conditional
     /// write's next attempt then fails its guard against it
     /// (`Sent::maybe_applied`).
-    async fn exchange(
+    pub(crate) async fn exchange(
         &self,
         call: &Call<'_>,
         key: &str,
@@ -503,7 +511,13 @@ impl<D: Dialect> Client<D> {
             Some((_, prefix)) if key.is_empty() => format!("LIST {prefix}"),
             _ => format!("{method} {key}"),
         };
-        let path = format!("/{}/{}", encode(&self.bucket, false), encode(key, false));
+        let bucket = encode(&self.bucket, false);
+        let path = if key.is_empty() && !D::BUCKET_SLASH {
+            format!("/{bucket}")
+        } else {
+            format!("/{bucket}/{}", encode(key, false))
+        };
+        let length = size(call.body);
         let mut query: Vec<String> = query
             .iter()
             .map(|(name, value)| format!("{}={}", encode(name, true), encode(value, true)))
@@ -528,6 +542,7 @@ impl<D: Dialect> Client<D> {
                 host,
                 path: &path,
                 query: &query,
+                length,
                 headers: headers.clone(),
             };
             let credential = self.dialect.authorize(&mut request).await?;
@@ -583,11 +598,7 @@ impl<D: Dialect> Client<D> {
         // A hung request would stall whatever waits on it: a tiering pass
         // waits for every object, so one could stop a node's tiering. A
         // large body gets a second per MiB on top, at least.
-        let size = match &body {
-            Payload::Bytes(bytes) => bytes.len() as u64,
-            Payload::File(path) => std::fs::metadata(path).map_or(0, |m| m.len()),
-        };
-        let head = REQUEST_TIMEOUT + Duration::from_secs(size >> 20);
+        let head = REQUEST_TIMEOUT + Duration::from_secs(size(&body) >> 20);
         let sent = SystemTime::now();
         let (url, bounds) = (url.to_owned(), (head, REQUEST_TIMEOUT));
         let response = if call.stream {
@@ -609,8 +620,8 @@ impl<D: Dialect> Client<D> {
 }
 
 /// A request's response, after the attempts `Client::exchange` made of it.
-struct Sent {
-    response: HttpResponse,
+pub struct Sent {
+    pub response: HttpResponse,
     /// Whether an attempt before the one answered may have been applied, so
     /// that the bucket may have answered this one against it. One answered
     /// 429 or 503 may have been: a 503 may come from anywhere on the way,
@@ -625,16 +636,24 @@ struct Sent {
     /// (`http::Attempt::sent_twice`), before that one's guard was checked
     /// or after: its own answer is dropped when the other's comes first, a
     /// 401 among them.
-    maybe_applied: bool,
+    pub maybe_applied: bool,
 }
 
-fn none() -> Payload {
+pub fn none() -> Payload {
     Payload::Bytes(bytes::Bytes::new())
+}
+
+/// The size of `body`, in bytes.
+fn size(body: &Payload) -> u64 {
+    match body {
+        Payload::Bytes(bytes) => bytes.len() as u64,
+        Payload::File(path) => std::fs::metadata(path).map_or(0, |m| m.len()),
+    }
 }
 
 /// A `method` request with `body`, a write with a precondition if `guarded`,
 /// whose answer's body goes to the file `to`, if any.
-const fn call_for<'a>(
+pub const fn call_for<'a>(
     method: &'a str,
     guarded: bool,
     body: &'a Payload,
@@ -676,7 +695,7 @@ const MAX_BACKOFF: u32 = 8;
 /// lab, with spikes of a few seconds.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
-fn failure(call: &str, key: &str, response: &HttpResponse) -> Error {
+pub fn failure(call: &str, key: &str, response: &HttpResponse) -> Error {
     let code = code(response);
     Error::Http(format!("{call} {key}: {} {code}", response.status))
 }
@@ -696,16 +715,16 @@ pub fn code(response: &HttpResponse) -> String {
 /// The most of an error answer's `Code` that goes into a message.
 const MAX_CODE: usize = 100;
 
-/// Whether a PUT's answer says it wrote the object, `false` when its guard
-/// failed and it wrote nothing. A guard that failed after an earlier attempt,
-/// or a copy sent beside it, may have been applied may have failed against
-/// that one's write: `Error::OutcomeUnknown`. A 409 or 412 to a write without
-/// a guard is an error: `Store::put` answers `Ok(None)` only for a failed
-/// guard.
-fn written(key: &str, sent: &Sent, guarded: bool) -> Result<bool> {
+/// Whether a PUT's answer says it wrote the object, which the store answers
+/// with `created`, `false` when its guard failed and it wrote nothing. A
+/// guard that failed after an earlier attempt, or a copy sent beside it, may
+/// have been applied may have failed against that one's write:
+/// `Error::OutcomeUnknown`. A 409 or 412 to a write without a guard is an
+/// error: `Store::put` answers `Ok(None)` only for a failed guard.
+pub fn written(key: &str, sent: &Sent, guarded: bool, created: u16) -> Result<bool> {
     let response = &sent.response;
     match response.status {
-        200 => Ok(true),
+        status if status == created => Ok(true),
         // 412: the guard failed. 409: a concurrent conditional write to the
         // same key won the race, which is the same answer.
         status @ (409 | 412) if guarded && sent.maybe_applied => Err(Error::OutcomeUnknown(
@@ -723,7 +742,7 @@ fn written(key: &str, sent: &Sent, guarded: bool) -> Result<bool> {
 /// fence nothing, and refusing every such answer has a node refuse it when
 /// it joins (`check_conditional_writes` fails), not partway through, at its
 /// first conditional write.
-fn version<D: Dialect>(call: &str, key: &str, response: &HttpResponse) -> Result<Version> {
+pub fn version<D: Dialect>(call: &str, key: &str, response: &HttpResponse) -> Result<Version> {
     match D::version(response) {
         "" => Err(Error::Http(format!(
             "{call} {key}: {} without a version ({})",
@@ -810,7 +829,7 @@ fn skew_ms(sent: SystemTime, received: SystemTime, date: &str) -> Option<i64> {
 
 /// The text of each `<name>…</name>` element, in order. S3's listing XML has
 /// no attributes on the elements read here and no nesting of equal names.
-fn elements<'a>(xml: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
+pub fn elements<'a>(xml: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let mut rest = xml;
@@ -892,7 +911,7 @@ fn reading<D: Dialect>() -> Vec<(String, String)> {
 }
 
 /// An `ETag` without its quotes.
-fn unquote(etag: &str) -> String {
+pub fn unquote(etag: &str) -> String {
     etag.trim_matches('"').to_owned()
 }
 
@@ -918,7 +937,7 @@ pub fn iso_ms(time: &str) -> Option<u64> {
 
 /// `text` with its XML entities decoded, numeric ones too: S3 writes a key's
 /// control characters as `&#13;`.
-fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
@@ -958,7 +977,7 @@ fn unix_ms(t: SystemTime) -> i64 {
 }
 
 /// An RFC 7231 date, `Mon, 12 Oct 2026 23:10:55 GMT`, in ms since the epoch.
-fn http_date_ms(date: &str) -> Option<i64> {
+pub fn http_date_ms(date: &str) -> Option<i64> {
     httpdate::parse_http_date(date).ok().map(unix_ms)
 }
 
