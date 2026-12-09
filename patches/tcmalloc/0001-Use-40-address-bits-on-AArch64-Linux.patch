@@ -1,0 +1,25 @@
+From: Divy Srivastava <divy@cloudflare.com>
+Subject: Use 40 address bits on AArch64 Linux
+
+TCMalloc assumes 48-bit virtual addresses on AArch64 Linux and aborts at
+startup on kernels configured with 39-bit virtual addresses, because it
+places its memory using address bits the kernel can't map.
+
+--- a/tcmalloc/internal/config.h
++++ b/tcmalloc/internal/config.h
+@@ -147,9 +147,12 @@
+ // and arch/powerpc/mm/mmap.c.
+ inline constexpr int kAddressBits = 49;
+ #elif defined __aarch64__ && defined __linux__
+-// According to Documentation/arm64/memory.txt of kernel 3.16,
+-// AARCH64 kernel supports 48-bit virtual addresses for both user and kernel.
+-inline constexpr int kAddressBits = 48;
++// AArch64 Linux kernels can be configured with 39-bit virtual addresses
++// (CONFIG_ARM64_VA_BITS_39), which leaves userspace 512 GB. Raspberry Pi OS,
++// Android and ChromeOS kernels use it. TCMalloc places its memory below
++// 1 << (kAddressBits - 1), so 40 keeps every mapping within a 39-bit userspace
++// and still works on kernels with 48-bit virtual addresses.
++inline constexpr int kAddressBits = 40;
+ #elif defined __riscv && defined __linux__
+ inline constexpr int kAddressBits = 48;
+ #else

@@ -33,7 +33,8 @@
     },
     {
       "name": "tcmalloc",
-      "type": "bazel_dep"
+      "type": "bazel_dep",
+      "patches": ["//:patches/tcmalloc/0001-Use-40-address-bits-on-AArch64-Linux.patch"]
     },
     {
       "name": "capnp-cpp",
