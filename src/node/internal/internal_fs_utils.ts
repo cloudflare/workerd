@@ -608,7 +608,7 @@ export function validateReadArgs(
 
   validateUint32(actualOffset, 'offset');
   validateUint32(actualLength, 'length');
-  validatePosition(actualPosition, 'position');
+  validateReadPosition(actualPosition, 'position');
 
   // As in Node, a zero-length read is a no-op regardless of offset.
   if (actualLength === 0) {
@@ -775,19 +775,55 @@ export function stringToFlags(
 
 export type Position = number | null | bigint;
 
+// A null or negative position reads or writes at the fd's current position
+// and moves it on. Node.js' write(), writev() and readv() take any negative
+// position and pass it to libuv, which treats it that way; read() takes only
+// -1 (validateReadPosition).
 export function validatePosition(
   position: unknown,
   name: string
 ): asserts position is Position {
+  validatePositionImpl(position, name, true);
+}
+
+export function validateReadPosition(
+  position: unknown,
+  name: string
+): asserts position is Position {
+  validatePositionImpl(position, name, false);
+}
+
+function validatePositionImpl(
+  position: unknown,
+  name: string,
+  anyNegative: boolean
+): asserts position is Position {
   if (typeof position === 'number') {
+    if (
+      position < 0 &&
+      Number.isInteger(position) &&
+      (anyNegative || position === -1)
+    ) {
+      return;
+    }
     validateUint32(position, name);
-  } else if (typeof position !== 'bigint' && position !== null) {
+  } else if (typeof position === 'bigint') {
+    if (position < -1n && !anyNegative) {
+      throw new ERR_OUT_OF_RANGE(name, '>= -1', position);
+    }
+  } else if (position !== null) {
     throw new ERR_INVALID_ARG_TYPE(
       name,
       ['integer', 'bigint', 'null'],
       position
     );
   }
+}
+
+// Turns a negative position into null, which cffs.read() and cffs.write()
+// take as the fd's current position.
+export function toFsPosition(position: Position): Position {
+  return position !== null && position < 0 ? null : position;
 }
 
 export function getValidatedFd(fd: number, propName: string = 'fd'): number {

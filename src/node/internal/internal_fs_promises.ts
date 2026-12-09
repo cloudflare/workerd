@@ -45,7 +45,7 @@ import {
   kBadge,
   kFileHandle,
   Stats,
-  validatePosition,
+  validateReadPosition,
   type Position,
   type RawTime,
   type SymlinkType,
@@ -187,7 +187,7 @@ export class FileHandle extends EventEmitter {
 
       validateUint32(actualOffset, 'offset');
       validateUint32(actualLength, 'length');
-      validatePosition(actualPosition, 'position');
+      validateReadPosition(actualPosition, 'position');
 
       const bytesRead = fssync.readSync(
         this.#fd,

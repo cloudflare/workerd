@@ -36,6 +36,7 @@ import type {
 } from 'node-internal:internal_fs_sync';
 import {
   validatePosition,
+  validateReadPosition,
   getDate,
   validateAccessArgs,
   validateChownArgs,
@@ -785,7 +786,7 @@ export function read<T extends NodeJS.ArrayBufferView>(
     }
     validateUint32(offset, 'options.offset');
     validateUint32(length, 'options.length');
-    validatePosition(position, 'options.position');
+    validateReadPosition(position, 'options.position');
 
     actualBuffer = buffer as unknown as T;
     actualOffset = offset;
@@ -833,7 +834,7 @@ export function read<T extends NodeJS.ArrayBufferView>(
       } = offsetOptionsOrCallback;
       validateUint32(offset, 'options.offset');
       validateUint32(length, 'options.length');
-      validatePosition(position, 'options.position');
+      validateReadPosition(position, 'options.position');
       actualOffset = offset;
       actualLength = length;
       actualPosition = position;
@@ -862,7 +863,7 @@ export function read<T extends NodeJS.ArrayBufferView>(
         actualLength =
           lengthOrCallback ?? actualBuffer.byteLength - actualOffset;
 
-        validateUint32(position, 'position');
+        validateReadPosition(position, 'position');
         actualPosition = position;
 
         actualCallback = callback;
@@ -907,9 +908,9 @@ export function read<T extends NodeJS.ArrayBufferView>(
       'must be >= 0 and <= buffer.length'
     );
   }
-  // The actualOffset, actualLength, and actualPosition values should always
-  // be greater or equal to 0 (unless actualPosition is null)... keeping in
-  // mind that actualPosition can be a number or a bigint.
+  // The actualOffset and actualLength values should always be greater or
+  // equal to 0. actualPosition can be a number or a bigint, or null or -1
+  // for the fd's current position.
 
   // As a special case, if the actualBuffer length is 0, or if actualLength
   // is 0, then can just call the callback with 0 bytes read and return.

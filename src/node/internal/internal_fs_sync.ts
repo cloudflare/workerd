@@ -40,6 +40,7 @@ import {
   type WriteSyncOptions,
   type ValidEncoding,
   validatePosition,
+  toFsPosition,
   validateAccessArgs,
   validateChownArgs,
   validateChmodArgs,
@@ -695,7 +696,7 @@ export function readvSync(
   if (buffers.length === 0) {
     return 0;
   }
-  return cffs.read(fd, buffers, { position });
+  return cffs.read(fd, buffers, { position: toFsPosition(position) });
 }
 
 export function realpathSync(
@@ -880,7 +881,7 @@ export function writevSync(
   }
 
   if (isStdioFd(fd)) return writeStdio(fd, buffers);
-  return cffs.write(fd, buffers, { position });
+  return cffs.write(fd, buffers, { position: toFsPosition(position) });
 }
 
 export function globSync(
