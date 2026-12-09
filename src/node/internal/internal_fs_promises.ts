@@ -388,15 +388,29 @@ export function access(
   });
 }
 
+// readFile, writeFile and appendFile take a FileHandle as well as a
+// path or fd. A closed FileHandle has no fd, so it is EBADF.
+function toPathOrFd(
+  path: number | FilePath | FileHandle,
+  syscall: string
+): number | FilePath {
+  if (!(path instanceof FileHandle)) return path;
+  const fd = path.fd;
+  if (fd === undefined) {
+    throw new ERR_EBADF({ syscall });
+  }
+  return fd;
+}
+
 export function appendFile(
-  path: number | FilePath,
+  path: number | FilePath | FileHandle,
   data: string | ArrayBufferView,
   options: WriteFileOptions = {}
 ): Promise<void> {
   return Promise.try(() => {
     // While appendFileSync returns the number of bytes written,
     // the promise version does not return anything when successful.
-    fssync.appendFileSync(path, data, options);
+    fssync.appendFileSync(toPathOrFd(path, 'write'), data, options);
   });
 }
 
@@ -561,10 +575,12 @@ export function readdir(
 }
 
 export function readFile(
-  path: number | FilePath,
+  path: number | FilePath | FileHandle,
   options: ValidEncoding | ReadFileSyncOptions = {}
 ): Promise<string | Buffer> {
-  return Promise.try(() => fssync.readFileSync(path, options));
+  return Promise.try(() =>
+    fssync.readFileSync(toPathOrFd(path, 'read'), options)
+  );
 }
 
 export function readlink(
@@ -651,14 +667,14 @@ export function watch(): Promise<void> {
 }
 
 export function writeFile(
-  path: number | FilePath,
+  path: number | FilePath | FileHandle,
   data: string | ArrayBufferView,
   options: ValidEncoding | WriteFileOptions = {}
 ): Promise<void> {
   return Promise.try(() => {
     // While writeFileSync returns the number of bytes written,
     // the promise version does not return anything when successful.
-    fssync.writeFileSync(path, data, options);
+    fssync.writeFileSync(toPathOrFd(path, 'write'), data, options);
   });
 }
 

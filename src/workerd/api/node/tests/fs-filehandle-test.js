@@ -7,6 +7,7 @@ import { ok, notStrictEqual, strictEqual, rejects } from 'node:assert';
 // verify that the file descriptor is valid.
 
 import { promises } from 'node:fs';
+import { Buffer } from 'node:buffer';
 
 export const openCloseTest = {
   async test() {
@@ -170,5 +171,39 @@ export const utimesTest = {
     // atime should not be changed, mtime should.
     strictEqual(newStat.atime.getTime(), stat.atime.getTime());
     notStrictEqual(newStat.mtime.getTime(), stat.mtime.getTime());
+  },
+};
+
+export const promisesReadWriteAppendFileHandleTest = {
+  async test() {
+    const path = '/tmp/promises-filehandle.txt';
+    {
+      await using fh = await promises.open(path, 'w+');
+      await promises.writeFile(fh, 'abc');
+      await promises.appendFile(fh, Buffer.from('def'));
+      await promises.appendFile(fh, 'ghi', 'utf8');
+    }
+    strictEqual(await promises.readFile(path, 'utf8'), 'abcdefghi');
+
+    {
+      await using fh = await promises.open(path, 'r');
+      const buf = await promises.readFile(fh);
+      ok(Buffer.isBuffer(buf));
+      strictEqual(buf.toString(), 'abcdefghi');
+    }
+    {
+      await using fh = await promises.open(path, 'r');
+      strictEqual(
+        await promises.readFile(fh, { encoding: 'utf8' }),
+        'abcdefghi'
+      );
+    }
+
+    const closed = await promises.open(path, 'r+');
+    await closed.close();
+    await rejects(promises.readFile(closed), { code: 'EBADF' });
+    await rejects(promises.writeFile(closed, 'x'), { code: 'EBADF' });
+    await rejects(promises.appendFile(closed, 'x'), { code: 'EBADF' });
+    strictEqual(await promises.readFile(path, 'utf8'), 'abcdefghi');
   },
 };
