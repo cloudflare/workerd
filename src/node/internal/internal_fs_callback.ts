@@ -438,18 +438,17 @@ export function fsync(
 
 export function ftruncate(
   fd: number,
-  lenOrCallback: number | ErrorOnlyCallback,
+  lenOrCallback: number | undefined | ErrorOnlyCallback,
   callback?: ErrorOnlyCallback
 ): void {
-  let len: number;
+  let rawLen: number | undefined;
   if (typeof lenOrCallback === 'function') {
     callback = lenOrCallback;
-    len = 0;
   } else {
-    len = lenOrCallback;
+    rawLen = lenOrCallback;
   }
   fd = getValidatedFd(fd);
-  validateUint32(len, 'len');
+  const len = fssync.getValidatedTruncateLen(rawLen);
   callWithErrorOnlyCallback(() => {
     fssync.ftruncateSync(fd, len);
   }, callback);
@@ -1232,18 +1231,17 @@ export function symlink(
 
 export function truncate(
   path: FilePath,
-  lenOrCallback: number | ErrorOnlyCallback,
+  lenOrCallback: number | undefined | ErrorOnlyCallback,
   callback?: ErrorOnlyCallback
 ): void {
-  let len: number;
+  let rawLen: number | undefined;
   if (typeof lenOrCallback === 'function') {
     callback = lenOrCallback;
-    len = 0;
   } else {
-    len = lenOrCallback;
+    rawLen = lenOrCallback;
   }
   const normalizedPath = normalizePath(path);
-  validateUint32(len, 'len');
+  const len = fssync.getValidatedTruncateLen(rawLen);
   callWithErrorOnlyCallback(() => {
     fssync.truncateSync(normalizedPath, len);
   }, callback);

@@ -370,8 +370,17 @@ export function fsyncSync(fd: number): void {
   }
 }
 
-export function ftruncateSync(fd: number, len: number = 0): void {
+// Like Node.js, an undefined or negative integer length truncates to 0.
+export function getValidatedTruncateLen(len: unknown = 0): number {
+  if (typeof len === 'number' && Number.isInteger(len) && len < 0) {
+    return 0;
+  }
   validateUint32(len, 'len');
+  return len;
+}
+
+export function ftruncateSync(fd: number, len: number = 0): void {
+  len = getValidatedTruncateLen(len);
   cffs.truncate(getValidatedFd(fd), len);
 }
 
@@ -805,7 +814,7 @@ export function symlinkSync(
 }
 
 export function truncateSync(path: FilePath, len: number = 0): void {
-  validateUint32(len, 'len');
+  len = getValidatedTruncateLen(len);
   cffs.truncate(normalizePath(path), len);
 }
 

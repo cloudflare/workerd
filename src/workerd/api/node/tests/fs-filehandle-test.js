@@ -145,6 +145,10 @@ export const truncateTest = {
     // Read the file back
     const data = await fileHandle.readFile('utf8');
     strictEqual(data, 'Hello');
+
+    // Like Node.js, a negative size truncates to 0.
+    await fileHandle.truncate(-1);
+    strictEqual((await fileHandle.stat()).size, 0);
   },
 };
 
