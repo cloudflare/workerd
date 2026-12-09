@@ -2747,8 +2747,7 @@ Module::EvaluateCallback Module::newWasmModuleHandler(
         auto lock = cache->mutex.lockShared();
         KJ_IF_SOME(compiled, *lock) {
           auto metrics = observer.onWasmCompilationFromCacheStart(js.v8Isolate);
-          auto result =
-              JsValue(check(v8::WasmModuleObject::FromCompiledModule(js.v8Isolate, compiled)));
+          auto result = JsValue(wasmModuleFromCompiled(js, compiled));
           return ns.setDefault(js, result);
         }
       }

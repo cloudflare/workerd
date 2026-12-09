@@ -77,6 +77,11 @@ v8::Local<v8::WasmModuleObject> compileWasmModule(jsg::Lock& js,
     const CompilationObserver& observer,
     kj::Maybe<kj::ArrayPtr<const char>> sourceUrl = kj::none);
 
+// A module object for this isolate that shares `compiled`'s code. Like compileWasmModule(), it
+// throws in a zygote (Lock::requireWasmObjectAllowed()).
+v8::Local<v8::WasmModuleObject> wasmModuleFromCompiled(
+    jsg::Lock& js, const v8::CompiledWasmModule& compiled);
+
 // Holds the compiled code of one Wasm module so that any isolate in the process can instantiate
 // it without recompiling. V8 shares compiled modules between isolates on its own, but only while
 // some isolate still references the module; the holder keeps the module alive for its own

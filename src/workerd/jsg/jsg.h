@@ -3621,6 +3621,10 @@ class Lock {
   bool isPreparingSnapshot() const;
   bool isStartingFromSnapshot() const;
 
+  // Throws in a zygote, which must not create a WebAssembly object, and records the attempt; see
+  // IsolateBase::refuseWasmInZygote(). Call it before creating one through V8's API.
+  void requireWasmObjectAllowed();
+
   // Sets the terminate-execution flag on the isolate so that the next time code tries to run, it
   // will be terminated. (But note that V8 only checks the flag at certain times, so it's possible
   // some code will actually execute before termination kicks in.)

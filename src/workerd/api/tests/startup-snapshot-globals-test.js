@@ -2,9 +2,10 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// Top-level code that touches what V8 adds to a context only when it is not building a startup
-// snapshot: Error.stackTraceLimit, WebAssembly, SharedArrayBuffer, the Iterator helpers behind
-// shipped flags and Temporal (RESTORE_TIME_GLOBALS in jsg/setup.h), and the globals the runtime
+// Top-level code that touches the globals that depend on V8's flags, which V8 leaves out of a
+// startup snapshot unless told to keep them (--snapshot-flag-dependent-globals, set in
+// jsg/setup.c++): Error.stackTraceLimit, WebAssembly, SharedArrayBuffer, the Iterator helpers
+// behind shipped flags and Temporal. Also the globals the runtime
 // defines in ways a snapshot must carry: process and Buffer, and the lazy MessageChannel and
 // MessagePort. One service per case: MODE selects the case's top-level behaviour, and each case
 // reports what its Worker sees at request time. The runner asserts the reports of the group of
@@ -21,6 +22,10 @@ import unsafe from 'workerd:unsafe';
 const MODE = env.MODE;
 
 const WASM_EMPTY_MODULE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+// Exports f(), which returns 42.
+const WASM_ANSWER_MODULE_BASE64 =
+  'AGFzbQEAAAABBQFgAAF/AwIBAAcFAQFmAAAKBgEEAEEqCw==';
+let inlineInstance;
 const topLevel = {};
 
 switch (MODE) {
@@ -66,44 +71,57 @@ switch (MODE) {
   case 'wasm-probe':
     topLevel.wasmType = typeof WebAssembly;
     break;
-  case 'wasm-probe-caught':
-    // A feature test that survives the zygote's error: a snapshot would bake 'caught' in.
-    try {
-      topLevel.wasmType = typeof WebAssembly;
-    } catch {
-      topLevel.wasmType = 'caught';
-    }
-    break;
   case 'wasm-assign':
     globalThis.WebAssembly = {};
     break;
-  case 'wasm-assign-caught':
-    try {
-      globalThis.WebAssembly = {};
-    } catch {
-      // Only the zygote gets here.
-    }
-    break;
-  case 'iter-polyfill-caught':
-    // A polyfill that gives up on the zygote's error: a snapshot would carry neither it nor the
-    // knowledge that the real one is there.
-    try {
-      if (typeof Iterator.prototype.join !== 'function') {
-        Iterator.prototype.join = () => 'polyfill';
-      }
-    } catch {
-      // Only the zygote gets here.
+  case 'iter-polyfill':
+    // A polyfill that finds the real one.
+    if (typeof Iterator.prototype.join !== 'function') {
+      Iterator.prototype.join = () => 'polyfill';
     }
     break;
   case 'wasm-use':
     topLevel.valid = WebAssembly.validate(WASM_EMPTY_MODULE);
     break;
+  // A snapshot cannot carry a WebAssembly object, so a zygote is refused one.
+  // A Worker that carries its module as base64, as a bundler's output may. Compiling it needs
+  // allow_eval_during_startup.
+  case 'wasm-inline':
+    inlineInstance = new WebAssembly.Instance(
+      new WebAssembly.Module(
+        Uint8Array.from(atob(WASM_ANSWER_MODULE_BASE64), (c) => c.charCodeAt(0))
+      )
+    );
+    break;
+  // UnsafeEval compiles through V8's API, which does not ask the embedder, so it refuses in a
+  // zygote itself.
+  case 'wasm-unsafe-eval':
+    inlineInstance = new WebAssembly.Instance(
+      env.UNSAFE_EVAL.newWasmModule(
+        Uint8Array.from(atob(WASM_ANSWER_MODULE_BASE64), (c) => c.charCodeAt(0))
+      )
+    );
+    break;
+  case 'wasm-unsafe-eval-kept':
+    globalThis.keptModule = env.UNSAFE_EVAL.newWasmModule(
+      Uint8Array.from(atob(WASM_ANSWER_MODULE_BASE64), (c) => c.charCodeAt(0))
+    );
+    break;
+  case 'wasm-memory':
+    globalThis.memory = new WebAssembly.Memory({ initial: 1 });
+    break;
+  case 'wasm-memory-caught':
+    try {
+      globalThis.memory = new WebAssembly.Memory({ initial: 1 });
+    } catch (e) {
+      topLevel.error = e.message;
+    }
+    break;
   case 'sab-probe':
     topLevel.sabType = typeof SharedArrayBuffer;
     break;
   case 'wasm-delete':
-    // Hardening code that removes globals: deleting is not a use, and the restored Worker
-    // deletes them too.
+    // Hardening code that removes globals.
     delete globalThis.WebAssembly;
     delete Iterator.concat;
     break;
@@ -201,6 +219,18 @@ function report() {
       typeof globalThis.WebAssembly?.validate === 'function'
         ? WebAssembly.validate(WASM_EMPTY_MODULE)
         : null,
+    // A request may not compile a module, but it may create a memory.
+    wasmPages:
+      typeof globalThis.WebAssembly?.Memory === 'function'
+        ? new WebAssembly.Memory({ initial: 2 }).buffer.byteLength / 65536
+        : null,
+    inlineAnswer:
+      inlineInstance === undefined ? null : inlineInstance.exports.f(),
+    keptModule: globalThis.keptModule !== undefined,
+    memoryPages:
+      globalThis.memory === undefined
+        ? null
+        : globalThis.memory.buffer.byteLength / 65536,
   };
 }
 
@@ -260,7 +290,8 @@ async function test(ctrl, env) {
   const pipelineOn = unsafe.startedFromStartupSnapshot();
 
   // Cases whose top level the zygote can run: started from the snapshot when the pipeline is on.
-  // First those that touch what V8 adds to a context, then those that touch the runtime's globals.
+  // First those that touch the globals that depend on V8's flags, in two groups, then those that
+  // touch the runtime's globals.
   const transferableV8 = {
     control(r) {
       deepStrictEqual(r.stackTraceLimit, V8_DEFAULT);
@@ -268,6 +299,7 @@ async function test(ctrl, env) {
       deepStrictEqual(r.types, NATIVE_TYPES);
       strictEqual(r.join, '1,2');
       strictEqual(r.wasmValidates, true);
+      strictEqual(r.wasmPages, 2);
     },
     'stl-set'(r) {
       deepStrictEqual(r.stackTraceLimit, { ...V8_DEFAULT, value: 50 });
@@ -334,10 +366,8 @@ async function test(ctrl, env) {
       deepStrictEqual(r.messageChannel, MESSAGE_CHANNEL_WORKS);
     },
   };
-  // Cases whose top level fails the zygote: always started as plain Workers, which run the top
-  // level themselves against the real objects. The zygote records every use of a fail-closed
-  // property, so a top level that caught the error fails it just the same.
-  const fallback = {
+  // Top levels that use or redefine those globals.
+  const transferableV8Uses = {
     'stl-nonconfigurable'(r) {
       deepStrictEqual(r.stackTraceLimit, {
         ...V8_DEFAULT,
@@ -359,11 +389,11 @@ async function test(ctrl, env) {
     'iter-define'(r) {
       strictEqual(r.join, 'polyfill');
     },
-    'wasm-probe'(r) {
-      strictEqual(r.topLevel.wasmType, 'object');
+    'iter-polyfill'(r) {
+      strictEqual(r.join, '1,2');
       deepStrictEqual(r.types, NATIVE_TYPES);
     },
-    'wasm-probe-caught'(r) {
+    'wasm-probe'(r) {
       strictEqual(r.topLevel.wasmType, 'object');
       deepStrictEqual(r.types, NATIVE_TYPES);
     },
@@ -371,32 +401,46 @@ async function test(ctrl, env) {
       strictEqual(r.types.WebAssembly, 'object');
       strictEqual(r.wasmValidates, null);
     },
-    'wasm-assign-caught'(r) {
-      strictEqual(r.types.WebAssembly, 'object');
-      strictEqual(r.wasmValidates, null);
-    },
-    'iter-polyfill-caught'(r) {
-      strictEqual(r.join, '1,2');
-      deepStrictEqual(r.types, NATIVE_TYPES);
-    },
     'wasm-use'(r) {
       strictEqual(r.topLevel.valid, true);
+      strictEqual(r.wasmPages, 2);
     },
     'sab-probe'(r) {
       strictEqual(r.topLevel.sabType, 'function');
       deepStrictEqual(r.types, NATIVE_TYPES);
     },
-    // Restoring the snapshot would replace the polyfill, and the Worker would then delete it.
     'temporal-polyfill'(r) {
       strictEqual(r.temporal, 'polyfill');
     },
-    // With the temporal flag Temporal is fail-closed, as WebAssembly is.
+    // Reading Temporal builds it: the snapshot carries the built one.
     'temporal-on-probe'(r) {
       strictEqual(r.topLevel.temporalType, 'object');
+      strictEqual(r.temporal, 'object');
+      strictEqual(r.toTemporalInstant, 'function');
     },
-    // V8 adds Date.prototype.toTemporalInstant on restore.
     'date-frozen'(r) {
       strictEqual(r.dateFrozen, true);
+    },
+  };
+  // Cases whose top level fails the zygote: always started as plain Workers, which run the top
+  // level themselves.
+  const fallback = {
+    'wasm-inline'(r) {
+      strictEqual(r.inlineAnswer, 42);
+    },
+    'wasm-unsafe-eval'(r) {
+      strictEqual(r.inlineAnswer, 42);
+    },
+    'wasm-unsafe-eval-kept'(r) {
+      strictEqual(r.keptModule, true);
+    },
+    'wasm-memory'(r) {
+      strictEqual(r.memoryPages, 1);
+    },
+    // Catching the zygote's error does not get the Worker a snapshot.
+    'wasm-memory-caught'(r) {
+      strictEqual(r.topLevel.error, undefined);
+      strictEqual(r.memoryPages, 1);
     },
   };
 
@@ -411,6 +455,7 @@ async function test(ctrl, env) {
   // Each config runs one group, and has a service for each of its cases: GROUP names the group.
   const groups = {
     'transferable-v8': [transferableV8, pipelineOn],
+    'transferable-v8-uses': [transferableV8Uses, pipelineOn],
     'transferable-runtime': [transferableRuntime, pipelineOn],
     fallback: [fallback, false],
   };

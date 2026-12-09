@@ -3452,7 +3452,9 @@ impl WasmModuleObject {
     ///
     /// If `bytes` do not compile, or an exception or a termination is already pending (then
     /// without compiling), the exception stays pending and this returns an error for which
-    /// [`Error::is_pending`] is true.
+    /// [`Error::is_pending`] is true. So it does, without compiling, in a zygote: a startup
+    /// snapshot cannot hold a WebAssembly object, and the zygote then fails even if the error is
+    /// caught.
     pub fn compile<'s>(
         lock: &mut Lock<'s>,
         bytes: &[u8],

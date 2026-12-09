@@ -370,7 +370,7 @@ kj::Maybe<jsg::ModuleRegistry::ModuleInfo> tryCompileLegacyModule(jsg::Lock& js,
         // The module was already compiled in another isolate; share the compiled code rather
         // than recompiling the wire bytes.
         auto metrics = observer.onWasmCompilationFromCacheStart(js.v8Isolate);
-        wasmModule = jsg::check(v8::WasmModuleObject::FromCompiledModule(js.v8Isolate, compiled));
+        wasmModule = jsg::wasmModuleFromCompiled(js, compiled);
       } else {
         wasmModule = modules::legacy::compileWasmGlobal<JsgIsolate>(
             lock, content.body, observer, name.asArray());

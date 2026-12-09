@@ -13,6 +13,14 @@ const compatibilityFlags :List(Text) = [
   "unsafe_module",
 ];
 
+const evalCompatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "typescript_implemented_streams",
+  "experimental",
+  "unsafe_module",
+  "allow_eval_during_startup",
+];
+
 const temporalCompatibilityFlags :List(Text) = [
   "nodejs_compat",
   "typescript_implemented_streams",
@@ -261,17 +269,6 @@ const wasmProbe :Workerd.Service = (
   )
 );
 
-const wasmProbeCaught :Workerd.Service = (
-  name = "wasm-probe-caught",
-  worker = (
-    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
-    compatibilityFlags = .compatibilityFlags,
-    bindings = [
-      (name = "MODE", json = "\"wasm-probe-caught\""),
-    ],
-  )
-);
-
 const wasmAssign :Workerd.Service = (
   name = "wasm-assign",
   worker = (
@@ -279,28 +276,6 @@ const wasmAssign :Workerd.Service = (
     compatibilityFlags = .compatibilityFlags,
     bindings = [
       (name = "MODE", json = "\"wasm-assign\""),
-    ],
-  )
-);
-
-const wasmAssignCaught :Workerd.Service = (
-  name = "wasm-assign-caught",
-  worker = (
-    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
-    compatibilityFlags = .compatibilityFlags,
-    bindings = [
-      (name = "MODE", json = "\"wasm-assign-caught\""),
-    ],
-  )
-);
-
-const iterPolyfillCaught :Workerd.Service = (
-  name = "iter-polyfill-caught",
-  worker = (
-    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
-    compatibilityFlags = .compatibilityFlags,
-    bindings = [
-      (name = "MODE", json = "\"iter-polyfill-caught\""),
     ],
   )
 );
@@ -356,6 +331,74 @@ const dateFrozen :Workerd.Service = (
     compatibilityFlags = .compatibilityFlags,
     bindings = [
       (name = "MODE", json = "\"date-frozen\""),
+    ],
+  )
+);
+
+const iterPolyfill :Workerd.Service = (
+  name = "iter-polyfill",
+  worker = (
+    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
+    compatibilityFlags = .compatibilityFlags,
+    bindings = [
+      (name = "MODE", json = "\"iter-polyfill\""),
+    ],
+  )
+);
+
+const wasmMemory :Workerd.Service = (
+  name = "wasm-memory",
+  worker = (
+    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
+    compatibilityFlags = .compatibilityFlags,
+    bindings = [
+      (name = "MODE", json = "\"wasm-memory\""),
+    ],
+  )
+);
+
+const wasmMemoryCaught :Workerd.Service = (
+  name = "wasm-memory-caught",
+  worker = (
+    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
+    compatibilityFlags = .compatibilityFlags,
+    bindings = [
+      (name = "MODE", json = "\"wasm-memory-caught\""),
+    ],
+  )
+);
+
+const wasmUnsafeEval :Workerd.Service = (
+  name = "wasm-unsafe-eval",
+  worker = (
+    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
+    compatibilityFlags = .compatibilityFlags,
+    bindings = [
+      (name = "MODE", json = "\"wasm-unsafe-eval\""),
+      (name = "UNSAFE_EVAL", unsafeEval = void),
+    ],
+  )
+);
+
+const wasmUnsafeEvalKept :Workerd.Service = (
+  name = "wasm-unsafe-eval-kept",
+  worker = (
+    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
+    compatibilityFlags = .compatibilityFlags,
+    bindings = [
+      (name = "MODE", json = "\"wasm-unsafe-eval-kept\""),
+      (name = "UNSAFE_EVAL", unsafeEval = void),
+    ],
+  )
+);
+
+const wasmInline :Workerd.Service = (
+  name = "wasm-inline",
+  worker = (
+    modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
+    compatibilityFlags = .evalCompatibilityFlags,
+    bindings = [
+      (name = "MODE", json = "\"wasm-inline\""),
     ],
   )
 );

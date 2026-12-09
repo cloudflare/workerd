@@ -587,7 +587,7 @@ size_t local_shared_array_buffer_copy_to(const Local& buffer, ::rust::Vec<uint8_
 kj::Own<CompiledWasmModule> local_wasm_module_object_get_compiled_module(const Local& module);
 // Compiles `bytes` as v8::WasmModuleObject::Compile() does with the CompileOptions that the
 // other arguments give, where an empty string is none. Returns none if they do not compile, with
-// the WebAssembly.CompileError pending.
+// the WebAssembly.CompileError pending, or in a zygote, with an Error pending.
 MaybeLocal wasm_module_object_compile(Isolate* isolate,
     ::rust::Slice<const uint8_t> bytes,
     uint32_t builtins,

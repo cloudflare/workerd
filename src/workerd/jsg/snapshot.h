@@ -55,10 +55,6 @@ constexpr size_t MAIN_MODULE_NAMESPACE_SNAPSHOT_INDEX = 1;
 //   require() cache), bundled into one object and pinned by the zygote right before CreateBlob. A worker started from the snapshot rebuilds its C++ BootstrapState from it instead
 //   of running the bootstrap scripts again. None when the zygote ran without the per-isolate
 //   bootstrap.
-// * `restoreTimeGlobalsIndex` is the context-level AddData index of the record of what the
-//   zygote's top level left of the properties V8 adds to a context only on restore
-//   (see setup.h), pinned right before CreateBlob. None until the zygote has run
-//   removeRestoreTimeGlobalsBeforeSnapshot().
 // * `moduleRecords` are the module-registry handles pinned into the snapshot at
 //   PREPARE_SNAPSHOT, one (specifier, type, kind) -> context-level AddData index per handle,
 //   so the loading worker can build its entries around the baked module instances instead of
@@ -115,8 +111,6 @@ struct SnapshotArtifact: public kj::AtomicRefcounted {
   // JavaScript (the process and Buffer values), when the zygote's top level left any. The
   // restored Worker's fresh global object takes it over.
   kj::Maybe<size_t> globalScopeStateIndex;
-
-  kj::Maybe<size_t> restoreTimeGlobalsIndex;
 
   struct ModuleRecord {
     kj::String specifier;

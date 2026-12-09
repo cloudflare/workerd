@@ -1913,14 +1913,14 @@ class ResourceWrapper {
       deleteWeakRefGlobals(isolate, context);
     }
 
-    if (!options.enableTemporal) {
-      deleteTemporalGlobals(isolate, context);
-    }
-
     // A context deserialized from a startup snapshot has the globals the zygote's context had.
-    if (!util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION) &&
-        !js.isStartingFromSnapshot()) {
-      hideV8DomExceptionGlobals(isolate, context);
+    if (!js.isStartingFromSnapshot()) {
+      if (!options.enableTemporal) {
+        deleteTemporalGlobals(isolate, context);
+      }
+      if (!util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION)) {
+        hideV8DomExceptionGlobals(isolate, context);
+      }
     }
 
     // We need to set the highest used index in every context we create to be a nullptr

@@ -205,6 +205,7 @@ UnsafeEval::UnsafeEvalFunction UnsafeEval::newAsyncFunction(jsg::Lock& js,
 }
 
 jsg::JsValue UnsafeEval::newWasmModule(jsg::Lock& js, kj::Array<kj::byte> src) {
+  js.requireWasmObjectAllowed();
   js.setAllowEval(true);
   KJ_DEFER(js.setAllowEval(false));
 

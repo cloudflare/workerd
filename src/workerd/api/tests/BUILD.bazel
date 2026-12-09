@@ -1601,6 +1601,7 @@ wd_test(
     "fallback",
     "transferable-runtime",
     "transferable-v8",
+    "transferable-v8-uses",
 ]]
 
 # Top-level event listeners across a startup snapshot. Only the @all-autogates variant runs the

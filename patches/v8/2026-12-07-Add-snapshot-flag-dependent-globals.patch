@@ -1,0 +1,476 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Erik Corry <ecorry@cloudflare.com>
+Date: Mon, 7 Dec 2026 10:29:20 +0100
+Subject: [PATCH] Add --snapshot-flag-dependent-globals
+
+With this flag, Genesis installs the globals that depend on flags
+in a context that is being serialized, and a context deserialized
+from such a snapshot keeps them as they were serialized. The code
+that runs before serialization then sees the same globals as the
+code that runs after. Any pre-serialization changes or deletions
+survive the serialization-deserialization round-trip.
+
+It is the embedder's responsibility to run the process that
+deserializes such a snapshot with the same flags as the process
+that serialized it: V8 does not check, and a feature flag that
+differs leaves the deserialized context with inconsistent globals.
+
+Before the change (and without the flag, post-change)
+genesis leaves the following globals out of a serialized
+context and installs them in every context of a normal isolate,
+deserialized ones included: Error.stackTraceLimit, WebAssembly,
+SharedArrayBuffer, Temporal and the features behind harmony
+and shipping flags.
+
+A new native context field, similar to
+the existing is_wasm_js_installed, is added:
+are_flag_dependent_globals_installed records that the globals
+were installed. It is serialized with the context, and Genesis
+skips the installation for a context that has it set.
+
+With the flag, WasmJs::Install() runs before serialization, so
+WebAssembly is installed in the deserialized context
+already. WasmJs::Install() is still called after
+deserialization, where it now only sets up what belongs to
+the process and the isolate: it registers the signature of
+the context's JS tag (used for JS exceptions that unwind
+through wasm code) with this process's type canonicalizer,
+and initializes JSPI.
+
+The wasm streaming callbacks and the lazy Temporal getters become
+external references so they can be serialized.
+
+The flag is left out of the flag hash, so that setting it does not
+invalidate code caches: it changes which globals a serialized
+context has, not generated code or cache layout.
+---
+ src/builtins/accessors.h                      |  8 ++-
+ src/codegen/external-reference.h              |  4 ++
+ src/flags/flag-definitions.h                  |  6 ++
+ src/flags/flags.cc                            |  3 +
+ src/heap/factory.cc                           |  1 +
+ src/init/bootstrapper.cc                      | 62 +++++++++++++------
+ src/objects/contexts.h                        |  2 +
+ src/wasm/wasm-js.cc                           | 49 +++++++++------
+ src/wasm/wasm-js.h                            |  2 +
+ test/unittests/snapshot/serialize-unittest.cc | 58 +++++++++++++++++
+ 10 files changed, 156 insertions(+), 39 deletions(-)
+
+diff --git a/src/builtins/accessors.h b/src/builtins/accessors.h
+index 110224b3..1dd60429 100644
+--- a/src/builtins/accessors.h
++++ b/src/builtins/accessors.h
+@@ -51,7 +51,13 @@ class JavaScriptFrame;
+     kHasSideEffectToReceiver)
+ 
+ // The list of getters not mentioned in ACCESSOR_INFO_LIST_GENERATOR.
+-#define ACCESSOR_GETTER_LIST(V) /* The list is currently empty. */
++#ifdef V8_TEMPORAL_SUPPORT
++#define ACCESSOR_GETTER_LIST(V)          \
++  V(LazyInitializeDateToTemporalInstant) \
++  V(LazyInitializeGlobalThisTemporal)
++#else
++#define ACCESSOR_GETTER_LIST(V) /* The list is empty. */
++#endif                          // V8_TEMPORAL_SUPPORT
+ 
+ // The list of all setters.
+ #define ACCESSOR_SETTER_LIST(V) \
+diff --git a/src/codegen/external-reference.h b/src/codegen/external-reference.h
+index 8d26be6a..79edc895 100644
+--- a/src/codegen/external-reference.h
++++ b/src/codegen/external-reference.h
+@@ -338,6 +338,8 @@ enum class IsolateFieldId : uint8_t;
+   IF_WASM(V, wasm_atomic_notify, "wasm_atomic_notify")                         \
+   IF_WASM(V, wasm_waitqueue_notify, "wasm_waitqueue_notify")                   \
+   IF_WASM(V, wasm_WebAssemblyCompile, "wasm::WebAssemblyCompile")              \
++  IF_WASM(V, wasm_WebAssemblyCompileStreaming,                                 \
++          "wasm::WebAssemblyCompileStreaming")                                 \
+   IF_WASM(V, wasm_WebAssemblyExceptionGetArg,                                  \
+           "wasm::WebAssemblyExceptionGetArg")                                  \
+   IF_WASM(V, wasm_WebAssemblyExceptionIs, "wasm::WebAssemblyExceptionIs")      \
+@@ -351,6 +353,8 @@ enum class IsolateFieldId : uint8_t;
+   IF_WASM(V, wasm_WebAssemblyInstanceGetExports,                               \
+           "wasm::WebAssemblyInstanceGetExports")                               \
+   IF_WASM(V, wasm_WebAssemblyInstantiate, "wasm::WebAssemblyInstantiate")      \
++  IF_WASM(V, wasm_WebAssemblyInstantiateStreaming,                             \
++          "wasm::WebAssemblyInstantiateStreaming")                             \
+   IF_WASM(V, wasm_WebAssemblyMemoryMapDescriptor,                              \
+           "wasm::WebAssemblyMemoryMapDescriptor")                              \
+   IF_WASM(V, wasm_WebAssemblyMemoryGetBuffer,                                  \
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index 1dd6ccc9..829776ba 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -931,6 +931,12 @@ DEFINE_BOOL_READONLY(
+     "Whether custom embedder snapshots may extend ReadOnlySpace")
+ #endif  // V8_ENABLE_EXTENSIBLE_RO_SNAPSHOT
+ 
++DEFINE_BOOL(snapshot_flag_dependent_globals, false,
++            "Install the globals that depend on flags (experimental features, "
++            "Error.stackTraceLimit, WebAssembly) in a context that is being "
++            "serialized. A process deserializing such a snapshot must run "
++            "with the same flags.")
++
+ DEFINE_UINT(max_opt, 999,
+             "Set the maximal optimisation tier: "
+             "> 3 == any, 0 == ignition/interpreter, 1 == sparkplug/baseline, "
+diff --git a/src/flags/flags.cc b/src/flags/flags.cc
+index e26b84f9..7f281a95 100644
+--- a/src/flags/flags.cc
++++ b/src/flags/flags.cc
+@@ -660,6 +660,9 @@ uint32_t ComputeFlagListHash() {
+     // We want to be able to flip --profile-deserialization without
+     // causing the code cache to get invalidated by this hash.
+     if (flag.PointsTo(&v8_flags.profile_deserialization)) continue;
++    // Changes which globals a serialized context has, not generated code or
++    // cache layout.
++    if (flag.PointsTo(&v8_flags.snapshot_flag_dependent_globals)) continue;
+     // Skip v8_flags.random_seed and v8_flags.predictable to allow predictable
+     // code caching.
+     if (flag.PointsTo(&v8_flags.random_seed)) continue;
+diff --git a/src/heap/factory.cc b/src/heap/factory.cc
+index 56c657bb..a0aaf3bd 100644
+--- a/src/heap/factory.cc
++++ b/src/heap/factory.cc
+@@ -1648,6 +1648,7 @@ Handle<NativeContext> Factory::NewNativeContext() {
+   context->set_previous({});
+   context->set_extension(*undefined_value());
+   context->set_errors_thrown(Smi::zero());
++  context->set_are_flag_dependent_globals_installed(Smi::zero());
+   context->set_is_wasm_js_installed(Smi::zero());
+   context->set_is_wasm_jspi_installed(Smi::zero());
+   context->set_math_random_index(Smi::zero());
+diff --git a/src/init/bootstrapper.cc b/src/init/bootstrapper.cc
+index 2aa751c5..40782cef 100644
+--- a/src/init/bootstrapper.cc
++++ b/src/init/bootstrapper.cc
+@@ -2153,7 +2153,9 @@ Tagged<NativeContext> GetHolderNativeContext(
+   return holder->GetCreationContext().value();
+ }
+ 
+-void LazyInitializeDateToTemporalInstant(
++}  // namespace
++
++void Accessors::LazyInitializeDateToTemporalInstant(
+     v8::Local<v8::Name> name, const v8::PropertyCallbackInfo<v8::Value>& info) {
+   Isolate* isolate = reinterpret_cast<Isolate*>(info.GetIsolate());
+   SaveAndSwitchContext save(isolate, GetHolderNativeContext(info));
+@@ -2164,7 +2166,7 @@ void LazyInitializeDateToTemporalInstant(
+   info.GetReturnValue().Set(v8::Utils::ToLocal(function));
+ }
+ 
+-void LazyInitializeGlobalThisTemporal(
++void Accessors::LazyInitializeGlobalThisTemporal(
+     v8::Local<v8::Name> name, const v8::PropertyCallbackInfo<v8::Value>& info) {
+   Isolate* isolate = reinterpret_cast<Isolate*>(info.GetIsolate());
+   SaveAndSwitchContext save(isolate, GetHolderNativeContext(info));
+@@ -2172,8 +2174,6 @@ void LazyInitializeGlobalThisTemporal(
+   info.GetReturnValue().Set(v8::Utils::ToLocal(temporal));
+ }
+ 
+-}  // namespace
+-
+ #endif  // V8_TEMPORAL_SUPPORT
+ 
+ void Bootstrapper::InitializeLazyPartOfContext(
+@@ -6043,7 +6043,7 @@ void Genesis::InitializeGlobal_harmony_temporal() {
+                                         isolate());
+     DirectHandle<String> name = factory()->InternalizeUtf8String("Temporal");
+     DirectHandle<AccessorInfo> accessor = Accessors::MakeAccessor(
+-        isolate(), name, LazyInitializeGlobalThisTemporal, nullptr);
++        isolate(), name, Accessors::LazyInitializeGlobalThisTemporal, nullptr);
+     accessor->set_replace_on_access(true);
+     JSObject::SetAccessor(global, name, accessor, DONT_ENUM).Check();
+   }
+@@ -6057,7 +6057,8 @@ void Genesis::InitializeGlobal_harmony_temporal() {
+     DirectHandle<String> name =
+         factory()->InternalizeUtf8String("toTemporalInstant");
+     DirectHandle<AccessorInfo> accessor = Accessors::MakeAccessor(
+-        isolate(), name, LazyInitializeDateToTemporalInstant, nullptr);
++        isolate(), name, Accessors::LazyInitializeDateToTemporalInstant,
++        nullptr);
+     accessor->set_replace_on_access(true);
+     JSObject::SetAccessor(date_prototype, name, accessor, DONT_ENUM).Check();
+   }
+@@ -6607,39 +6608,64 @@ void Genesis::InitializeMapCaches() {
+   }
+ }
+ 
++namespace {
++
++// The globals that depend on flags are left out of a snapshot, so that the
++// flags can change at runtime, unless --snapshot-flag-dependent-globals. A
++// context deserialized from a snapshot that has them must not get them again.
++bool ShouldInstallFlagDependentGlobals(Isolate* isolate,
++                                       Tagged<NativeContext> native_context) {
++  if (native_context->are_flag_dependent_globals_installed() != Smi::zero()) {
++    return false;
++  }
++  return !isolate->serializer_enabled() ||
++         v8_flags.snapshot_flag_dependent_globals;
++}
++
++}  // namespace
++
+ bool Bootstrapper::InstallExtensions(DirectHandle<NativeContext> native_context,
+                                      v8::ExtensionConfiguration* extensions) {
+   // Don't install extensions into the snapshot.
+-  if (isolate_->serializer_enabled()) return true;
++  if (isolate_->serializer_enabled() &&
++      !v8_flags.snapshot_flag_dependent_globals) {
++    return true;
++  }
+   BootstrapperActive active(this);
+   v8::Context::Scope context_scope(Utils::ToLocal(native_context));
+-  return Genesis::InstallExtensions(isolate_, native_context, extensions) &&
+-         Genesis::InstallSpecialObjects(isolate_, native_context);
++  if (!isolate_->serializer_enabled() &&
++      !Genesis::InstallExtensions(isolate_, native_context, extensions)) {
++    return false;
++  }
++  return Genesis::InstallSpecialObjects(isolate_, native_context);
+ }
+ 
+ bool Genesis::InstallSpecialObjects(
+     Isolate* isolate, DirectHandle<NativeContext> native_context) {
+   HandleScope scope(isolate);
+ 
+-  // Error.stackTraceLimit.
+-  {
++  if (ShouldInstallFlagDependentGlobals(isolate, *native_context)) {
++    // Error.stackTraceLimit.
+     DirectHandle<JSObject> Error = isolate->error_function();
+     DirectHandle<String> name = isolate->factory()->stackTraceLimit_string();
+     DirectHandle<Smi> stack_trace_limit(
+         Smi::FromInt(v8_flags.stack_trace_limit), isolate);
+     JSObject::AddProperty(isolate, Error, name, stack_trace_limit, NONE);
++
++#ifdef V8_ENABLE_MEMORY_CORRUPTION_API
++    if (v8_flags.expose_memory_corruption_api) {
++      SandboxTesting::InstallMemoryCorruptionApi(isolate);
++    }
++#endif  // V8_ENABLE_MEMORY_CORRUPTION_API
++
++    // InitializeExperimentalGlobal() has run by now.
++    native_context->set_are_flag_dependent_globals_installed(Smi::FromInt(1));
+   }
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+   WasmJs::Install(isolate);
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+-#ifdef V8_ENABLE_MEMORY_CORRUPTION_API
+-  if (v8_flags.expose_memory_corruption_api) {
+-    SandboxTesting::InstallMemoryCorruptionApi(isolate);
+-  }
+-#endif  // V8_ENABLE_MEMORY_CORRUPTION_API
+-
+   return true;
+ }
+ 
+@@ -7141,7 +7167,7 @@ Genesis::Genesis(Isolate* isolate,
+   // Install experimental natives. Do not include them into the
+   // snapshot as we should be able to turn them off at runtime. Re-installing
+   // them after they have already been deserialized would also fail.
+-  if (!isolate->serializer_enabled()) {
++  if (ShouldInstallFlagDependentGlobals(isolate, *native_context())) {
+     InitializeExperimentalGlobal();
+ 
+     // Store String.prototype's map again in case it has been changed by
+diff --git a/src/objects/contexts.h b/src/objects/contexts.h
+index c0dfbda1..340f7465 100644
+--- a/src/objects/contexts.h
++++ b/src/objects/contexts.h
+@@ -366,6 +366,8 @@ enum ContextLookupFlags {
+     async_generator_function_with_name_map)                                    \
+   V(CLASS_FUNCTION_MAP_INDEX, Map, class_function_map)                         \
+   V(STRING_FUNCTION_PROTOTYPE_MAP_INDEX, Map, string_function_prototype_map)   \
++  V(ARE_FLAG_DEPENDENT_GLOBALS_INSTALLED_INDEX, Smi,                           \
++    are_flag_dependent_globals_installed)                                      \
+   V(IS_WASM_JS_INSTALLED_INDEX, Smi, is_wasm_js_installed)                     \
+   V(IS_WASM_JSPI_INSTALLED_INDEX, Smi, is_wasm_jspi_installed)                 \
+   V(WASM_WEBASSEMBLY_OBJECT_INDEX, JSObject, wasm_webassembly_object)          \
+diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
+index 606c1331..86d5ef76 100644
+--- a/src/wasm/wasm-js.cc
++++ b/src/wasm/wasm-js.cc
+@@ -941,7 +941,7 @@ void StartAsyncCompilationWithResolver(
+ 
+ // WebAssembly.compileStreaming(Response | Promise<Response>, options)
+ //   -> Promise<WebAssembly.Module>
+-void WebAssemblyCompileStreaming(
++void WebAssemblyCompileStreamingImpl(
+     const v8::FunctionCallbackInfo<v8::Value>& info) {
+   WasmJSApiScope js_api_scope{info, "WebAssembly.compileStreaming()"};
+   auto [isolate, i_isolate, thrower] = js_api_scope.isolates_and_thrower();
+@@ -1159,7 +1159,7 @@ BUILTIN(WebAssemblyInstance) {
+ //     Response | Promise<Response> [, imports [, options]])
+ //   -> Promise<ResultObject>
+ // (where ResultObject has a "module" and an "instance" field)
+-void WebAssemblyInstantiateStreaming(
++void WebAssemblyInstantiateStreamingImpl(
+     const v8::FunctionCallbackInfo<v8::Value>& info) {
+   WasmJSApiScope js_api_scope{info, "WebAssembly.instantiateStreaming()"};
+   auto [isolate, i_isolate, thrower] = js_api_scope.isolates_and_thrower();
+@@ -3089,6 +3089,19 @@ constexpr wasm::ValueType kWasmExceptionTagParams[] = {
+ };
+ constexpr wasm::FunctionSig kWasmExceptionTagSignature{
+     0, arraysize(kWasmExceptionTagParams), kWasmExceptionTagParams};
++// Resets the JSTag's canonical_type_index based on this Isolate's
++// type_canonicalizer.
++void ResetJSTagCanonicalTypeIndex(Isolate* isolate,
++                                  DirectHandle<NativeContext> native_context) {
++  Tagged<WasmTagObject> js_tag_object =
++      Cast<WasmTagObject>(native_context->wasm_js_tag());
++  js_tag_object->set_canonical_type_index(
++      wasm::GetWasmEngine()
++          ->type_canonicalizer()
++          ->AddRecursiveGroup(&kWasmExceptionTagSignature)
++          .index);
++}
++
+ }  // namespace
+ 
+ // static
+@@ -3322,7 +3335,17 @@ void WasmJs::Install(Isolate* isolate) {
+   DirectHandle<JSGlobalObject> global = isolate->global_object();
+   DirectHandle<NativeContext> native_context(global->native_context(), isolate);
+ 
+-  if (native_context->is_wasm_js_installed() != Smi::zero()) return;
++  if (v8_flags.wasm_test_streaming) {
++    isolate->set_wasm_streaming_callback(WasmStreamingCallbackForTesting);
++  }
++
++  if (native_context->is_wasm_js_installed() != Smi::zero()) {
++    // A context from a snapshot (--snapshot-flag-dependent-globals) is
++    // installed already, but this isolate's state is not set up.
++    ResetJSTagCanonicalTypeIndex(isolate, native_context);
++    isolate->WasmInitJSPIFeature();
++    return;
++  }
+   native_context->set_is_wasm_js_installed(Smi::FromInt(1));
+ 
+   // We always use the WebAssembly object from the native context; as this code
+@@ -3357,27 +3380,13 @@ void WasmJs::Install(Isolate* isolate) {
+                           DONT_ENUM);
+   }
+ 
+-  {
+-    // Reset the JSTag's canonical_type_index based on this Isolate's
+-    // type_canonicalizer.
+-    DirectHandle<WasmTagObject> js_tag_object(
+-        Cast<WasmTagObject>(native_context->wasm_js_tag()), isolate);
+-    js_tag_object->set_canonical_type_index(
+-        wasm::GetWasmEngine()
+-            ->type_canonicalizer()
+-            ->AddRecursiveGroup(&kWasmExceptionTagSignature)
+-            .index);
+-  }
+-
+-  if (v8_flags.wasm_test_streaming) {
+-    isolate->set_wasm_streaming_callback(WasmStreamingCallbackForTesting);
+-  }
++  ResetJSTagCanonicalTypeIndex(isolate, native_context);
+ 
+   if (isolate->wasm_streaming_callback() != nullptr) {
+     InstallFunc(isolate, webassembly, "compileStreaming",
+-                WebAssemblyCompileStreaming, 1);
++                wasm::WebAssemblyCompileStreaming, 1);
+     InstallFunc(isolate, webassembly, "instantiateStreaming",
+-                WebAssemblyInstantiateStreaming, 1);
++                wasm::WebAssemblyInstantiateStreaming, 1);
+   }
+ 
+   // The native_context is not set up completely yet. That's why we cannot use
+diff --git a/src/wasm/wasm-js.h b/src/wasm/wasm-js.h
+index 40ba42b0..4aa78e54 100644
+--- a/src/wasm/wasm-js.h
++++ b/src/wasm/wasm-js.h
+@@ -36,6 +36,7 @@ CompileTimeImportsFromOptions(const v8::WasmModuleObject::CompileOptions&);
+ 
+ #define WASM_JS_EXTERNAL_REFERENCE_LIST(V) \
+   V(WebAssemblyCompile)                    \
++  V(WebAssemblyCompileStreaming)           \
+   V(WebAssemblyExceptionGetArg)            \
+   V(WebAssemblyExceptionGetStack)          \
+   V(WebAssemblyExceptionIs)                \
+@@ -44,6 +45,7 @@ CompileTimeImportsFromOptions(const v8::WasmModuleObject::CompileOptions&);
+   V(WebAssemblyGlobalValueOf)              \
+   V(WebAssemblyInstanceGetExports)         \
+   V(WebAssemblyInstantiate)                \
++  V(WebAssemblyInstantiateStreaming)       \
+   V(WebAssemblyMemoryMapDescriptor)        \
+   V(WebAssemblyMemoryGetBuffer)            \
+   V(WebAssemblyMemoryGrow)                 \
+diff --git a/test/unittests/snapshot/serialize-unittest.cc b/test/unittests/snapshot/serialize-unittest.cc
+index 768f06c6..303bbad7 100644
+--- a/test/unittests/snapshot/serialize-unittest.cc
++++ b/test/unittests/snapshot/serialize-unittest.cc
+@@ -4808,6 +4808,64 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorArrayJoinWithKeep) {
+   FreeCurrentEmbeddedBlob();
+ }
+ 
++#if V8_ENABLE_WEBASSEMBLY
++TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
++  DisableEmbeddedBlobRefcounting();
++  FlagScope<bool> snapshot_flag_dependent_globals(
++      &v8_flags.snapshot_flag_dependent_globals, true);
++  // A module exporting f(), which returns 42.
++  static const char kBytes[] =
++      "var bytes = new Uint8Array(["
++      "0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 5, "
++      "1, 1, 102, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11]);";
++  v8::StartupData blob;
++  {
++    SnapshotCreatorParams testing_params;
++    v8::SnapshotCreator creator(testing_params.create_params);
++    v8::Isolate* isolate = creator.GetIsolate();
++    {
++      v8::HandleScope handle_scope(isolate);
++      v8::Local<v8::Context> context = v8::Context::New(isolate);
++      v8::Context::Scope context_scope(context);
++      ExpectInt32(isolate, "Error.stackTraceLimit", 10);
++      ExpectString(isolate, "typeof SharedArrayBuffer", "function");
++      CompileRun(isolate,
++                 "Error.stackTraceLimit = 3;\n"
++                 "delete globalThis.SharedArrayBuffer;\n"
++                 "var wasm = WebAssembly;\n");
++      CompileRun(isolate, kBytes);
++      creator.SetDefaultContext(context);
++    }
++    blob = creator.CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
++  }
++
++  v8::Isolate::CreateParams params;
++  params.snapshot_blob = &blob;
++  params.array_buffer_allocator = array_buffer_allocator();
++  // Test-appropriate equivalent of v8::Isolate::New.
++  v8::Isolate* isolate = TestSerializer::NewIsolate(params);
++  {
++    v8::Isolate::Scope isolate_scope(isolate);
++    v8::HandleScope handle_scope(isolate);
++    v8::Local<v8::Context> context = v8::Context::New(isolate);
++    v8::Context::Scope context_scope(context);
++    ExpectInt32(isolate, "Error.stackTraceLimit", 3);
++    ExpectString(isolate, "typeof SharedArrayBuffer", "undefined");
++    ExpectTrue(isolate, "wasm === WebAssembly");
++    ExpectInt32(isolate,
++                "new WebAssembly.Memory({initial: 1}).buffer.byteLength",
++                65536);
++    ExpectInt32(isolate,
++                "new WebAssembly.Instance(new WebAssembly.Module(bytes))"
++                ".exports.f()",
++                42);
++  }
++  isolate->Dispose();
++  delete[] blob.data;
++  FreeCurrentEmbeddedBlob();
++}
++#endif  // V8_ENABLE_WEBASSEMBLY
++
+ v8::StartupData CreateCustomSnapshotWithDuplicateFunctions() {
+   SnapshotCreatorParams testing_params;
+   v8::SnapshotCreator creator(testing_params.create_params);
+-- 
+2.52.0.154.gf0ef5b6d9b
+

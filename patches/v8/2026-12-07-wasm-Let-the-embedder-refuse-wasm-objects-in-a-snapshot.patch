@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Erik Corry <ecorry@cloudflare.com>
+Date: Mon, 7 Dec 2026 10:29:20 +0100
+Subject: [PATCH] [wasm] Let the embedder refuse wasm objects in a snapshot
+
+Limitations of the serializer mean that a snapshot cannot hold
+wasm objects: CreateBlob() aborts on an exported function. With
+--snapshot-flag-dependent-globals the code a snapshot is made
+from can reach the WebAssembly namespace.
+
+compile(), instantiate() and Module() already ask the embedder's
+wasm code generation callback. In an isolate that is being
+serialized, the constructors that create an object without compiling
+now ask it too: Memory, Table, Global, Tag, Suspending and
+MemoryMapDescriptor. Without a callback nothing changes.
+
+Instance, Exception and promising() need a wasm object as an
+argument, so they are unreachable once the embedder refuses the
+others. They CHECK that instead of throwing.
+
+An embedder that refuses must not create a wasm object through
+the API either (WasmModuleObject::Compile() does not ask the
+callback).
+
+It is up to the embedder to record that the top level code
+attempted to create unserializable wasm objects. Such a
+script can't be serialized and should be run without a
+snapshot. (The refusal is an ordinary exception that the script
+could catch, so the throw alone is not enough.)
+---
+ src/wasm/wasm-js.cc                           | 41 ++++++++++++++
+ test/unittests/snapshot/serialize-unittest.cc | 55 +++++++++++++++++++
+ 2 files changed, 96 insertions(+)
+
+diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
+index 86d5ef76..1916a4f8 100644
+--- a/src/wasm/wasm-js.cc
++++ b/src/wasm/wasm-js.cc
+@@ -766,6 +766,26 @@ bool CheckConstructCall(BuiltinArguments& args, ErrorThrower* thrower,
+   return true;
+ }
+ 
++// A snapshot cannot hold wasm objects. Returns whether an isolate that is
++// being serialized may create one, which is for the embedder to say; throws if
++// not.
++bool CheckWasmObjectAllowedInSnapshot(Isolate* isolate, ErrorThrower* thrower) {
++  if (!isolate->serializer_enabled()) return true;
++  DirectHandle<NativeContext> native_context = isolate->native_context();
++  if (wasm::IsWasmCodegenAllowed(isolate, native_context)) return true;
++  DirectHandle<String> error =
++      wasm::ErrorStringForCodegen(isolate, native_context);
++  thrower->CompileError("%s", error->ToCString().get());
++  return false;
++}
++
++// The caller was passed a wasm object, which an isolate that the embedder
++// refuses them does not have.
++void CheckWasmObjectsAllowedInSnapshot(Isolate* isolate) {
++  CHECK(!isolate->serializer_enabled() ||
++        wasm::IsWasmCodegenAllowed(isolate, isolate->native_context()));
++}
++
+ // Compute the initial or derived map from `target` and `new.target`.
+ // Requires CheckConstructCall to have succeeded first.
+ MaybeDirectHandle<Map> GetDerivedMap(Isolate* isolate, BuiltinArguments& args) {
+@@ -1132,6 +1152,7 @@ BUILTIN(WebAssemblyInstance) {
+            .ToHandle(&module_object)) {
+     return js_api_scope.AssertException();
+   }
++  CheckWasmObjectsAllowedInSnapshot(isolate);
+ 
+   DirectHandle<Object> ffi = args.atOrUndefined(isolate, 2);
+   if (!IsUndefined(*ffi) && !IsJSReceiver(*ffi)) {
+@@ -1529,6 +1550,9 @@ BUILTIN(WebAssemblyTable) {
+   if (!CheckConstructCall(args, &thrower, "WebAssembly.Table")) {
+     return js_api_scope.AssertException();
+   }
++  if (!CheckWasmObjectAllowedInSnapshot(isolate, &thrower)) {
++    return js_api_scope.AssertException();
++  }
+   Handle<JSReceiver> descriptor;
+   if (!TryCast<JSReceiver>(args.atOrUndefined(isolate, 1), &descriptor)) {
+     thrower.TypeError("Argument 0 must be a table descriptor");
+@@ -1652,6 +1676,9 @@ BUILTIN(WebAssemblyMemory) {
+   if (!CheckConstructCall(args, &thrower, "WebAssembly.Memory")) {
+     return js_api_scope.AssertException();
+   }
++  if (!CheckWasmObjectAllowedInSnapshot(isolate, &thrower)) {
++    return js_api_scope.AssertException();
++  }
+   Handle<JSReceiver> descriptor;
+   if (!TryCast<JSReceiver>(args.atOrUndefined(isolate, 1), &descriptor)) {
+     thrower.TypeError("Argument 0 must be a memory descriptor");
+@@ -1735,6 +1762,9 @@ void WebAssemblyMemoryMapDescriptorImpl(
+         "WebAssembly.MemoryMapDescriptor must be invoked with 'new'");
+     return js_api_scope.AssertException();
+   }
++  if (!CheckWasmObjectAllowedInSnapshot(i_isolate, &thrower)) {
++    return js_api_scope.AssertException();
++  }
+ 
+   std::optional<uint32_t> size = EnforceUint32(
+       "size", Utils::OpenDirectHandle(*info[0]), i_isolate, &thrower);
+@@ -1851,6 +1881,9 @@ BUILTIN(WebAssemblyGlobal) {
+   if (!CheckConstructCall(args, &thrower, "WebAssembly.Global")) {
+     return js_api_scope.AssertException();
+   }
++  if (!CheckWasmObjectAllowedInSnapshot(isolate, &thrower)) {
++    return js_api_scope.AssertException();
++  }
+   Handle<JSReceiver> descriptor;
+   if (!TryCast<JSReceiver>(args.atOrUndefined(isolate, 1), &descriptor)) {
+     thrower.TypeError("Argument 0 must be a global descriptor");
+@@ -2034,6 +2067,9 @@ BUILTIN(WebAssemblyTag) {
+   if (!CheckConstructCall(args, &thrower, "WebAssembly.Tag")) {
+     return js_api_scope.AssertException();
+   }
++  if (!CheckWasmObjectAllowedInSnapshot(isolate, &thrower)) {
++    return js_api_scope.AssertException();
++  }
+   Handle<JSReceiver> event_type;
+   if (!TryCast<JSReceiver>(args.atOrUndefined(isolate, 1), &event_type)) {
+     thrower.TypeError("Argument 0 must be a tag type");
+@@ -2204,6 +2240,7 @@ BUILTIN(WebAssemblyException) {
+     thrower.TypeError("Argument 0 cannot be WebAssembly.JSTag");
+     return js_api_scope.AssertException();
+   }
++  CheckWasmObjectsAllowedInSnapshot(isolate);
+   const wasm::CanonicalSig* sig =
+       wasm::GetTypeCanonicalizer()->LookupFunctionSignature(
+           wasm::CanonicalTypeIndex{
+@@ -2283,6 +2320,7 @@ void WebAssemblyPromisingImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+     thrower.TypeError("Argument 0 must be a WebAssembly exported function");
+     return;
+   }
++  CheckWasmObjectsAllowedInSnapshot(isolate);
+   auto wasm_exported_function = Cast<WasmExportedFunction>(*callable);
+   DirectHandle<WasmExportedFunctionData> data(
+       wasm_exported_function->shared()->wasm_exported_function_data(), isolate);
+@@ -2299,6 +2337,9 @@ BUILTIN(WebAssemblySuspending) {
+   if (!CheckConstructCall(args, &thrower, "WebAssembly.Suspending")) {
+     return js_api_scope.AssertException();
+   }
++  if (!CheckWasmObjectAllowedInSnapshot(isolate, &thrower)) {
++    return js_api_scope.AssertException();
++  }
+   DirectHandle<Object> arg0 = args.atOrUndefined(isolate, 1);
+   if (!IsCallable(*arg0)) {
+     thrower.TypeError("Argument 0 must be a function");
+diff --git a/test/unittests/snapshot/serialize-unittest.cc b/test/unittests/snapshot/serialize-unittest.cc
+index 303bbad7..455f6cf3 100644
+--- a/test/unittests/snapshot/serialize-unittest.cc
++++ b/test/unittests/snapshot/serialize-unittest.cc
+@@ -4809,6 +4809,13 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorArrayJoinWithKeep) {
+ }
+ 
+ #if V8_ENABLE_WEBASSEMBLY
++int wasm_refusals = 0;
++
++bool RefuseWasm(v8::Local<v8::Context> context, v8::Local<v8::String> source) {
++  wasm_refusals++;
++  return false;
++}
++
+ TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
+   DisableEmbeddedBlobRefcounting();
+   FlagScope<bool> snapshot_flag_dependent_globals(
+@@ -4823,6 +4830,7 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
+     SnapshotCreatorParams testing_params;
+     v8::SnapshotCreator creator(testing_params.create_params);
+     v8::Isolate* isolate = creator.GetIsolate();
++    isolate->SetAllowWasmCodeGenerationCallback(RefuseWasm);
+     {
+       v8::HandleScope handle_scope(isolate);
+       v8::Local<v8::Context> context = v8::Context::New(isolate);
+@@ -4834,6 +4842,53 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
+                  "delete globalThis.SharedArrayBuffer;\n"
+                  "var wasm = WebAssembly;\n");
+       CompileRun(isolate, kBytes);
++      // A snapshot cannot hold a wasm object, so everything in the namespace
++      // that creates one is listed here, and asks the embedder first.
++      ExpectString(isolate,
++                   "Object.getOwnPropertyNames(WebAssembly).sort().join()",
++                   "CompileError,Exception,Global,Instance,JSTag,LinkError,"
++                   "Memory,Module,RuntimeError,SuspendError,Suspending,Table,"
++                   "Tag,compile,instantiate,promising,validate");
++      wasm_refusals = 0;
++      ExpectInt32(
++          isolate,
++          "var refused = 0;\n"
++          "function count(e) {\n"
++          "  if (e instanceof WebAssembly.CompileError) refused++;\n"
++          "}\n"
++          "for (const create of [\n"
++          "  () => new WebAssembly.Module(bytes),\n"
++          "  () => new WebAssembly.Memory({initial: 1}),\n"
++          "  () => new WebAssembly.Table({element: 'anyfunc', initial: 1}),\n"
++          "  () => new WebAssembly.Global({value: 'i32'}),\n"
++          "  () => new WebAssembly.Tag({parameters: []}),\n"
++          "  () => new WebAssembly.Suspending(() => {}),\n"
++          "]) {\n"
++          "  try { create(); } catch (e) { count(e); }\n"
++          "}\n"
++          "WebAssembly.compile(bytes).catch(count);\n"
++          "WebAssembly.instantiate(bytes).catch(count);\n"
++          "refused",
++          6);
++      isolate->PerformMicrotaskCheckpoint();
++      ExpectInt32(isolate, "refused", 8);
++      CHECK_EQ(wasm_refusals, 8);
++      ExpectTrue(isolate, "WebAssembly.validate(bytes)");
++      CHECK_EQ(wasm_refusals, 8);
++      // These need a wasm object, so they fail as in any isolate.
++      ExpectInt32(isolate,
++                  "var typeErrors = 0;\n"
++                  "for (const use of [\n"
++                  "  () => new WebAssembly.Instance({}),\n"
++                  "  () => new WebAssembly.Exception(WebAssembly.JSTag, []),\n"
++                  "  () => WebAssembly.promising(() => {}),\n"
++                  "]) {\n"
++                  "  try { use(); } catch (e) { typeErrors += e instanceof "
++                  "TypeError; }\n"
++                  "}\n"
++                  "typeErrors",
++                  3);
++      CHECK_EQ(wasm_refusals, 8);
+       creator.SetDefaultContext(context);
+     }
+     blob = creator.CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
+-- 
+2.52.0.154.gf0ef5b6d9b
+

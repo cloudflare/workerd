@@ -113,6 +113,20 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   bootstrap captures; no `for...of` over patchable iterables. Capture
   methods/getters at module scope via `uncurryThis`. See the
   **PRIMORDIALS USAGE** section below for the full guide.
+- **Built-ins and globals audit**: in debug builds the bootstrap runs under a
+  `PerIsolateBootstrapAudit` (`src/workerd/api/per-isolate-bootstrap-audit.h`),
+  which fails a Worker's startup if a script broke one of these rules:
+  1. A script does not change a JavaScript built-in: for every object
+     reachable from the ECMAScript globals (`Array`, `Promise`, `Math`, ...)
+     through property values, accessor functions and prototypes, it does not
+     add, remove or redefine a property, replace the prototype or make the
+     object non-extensible. This holds for the embedder's scripts too.
+  2. A workerd script adds or removes a global only if the global is listed
+     in `INSTALLED_GLOBALS` in `per-isolate-bootstrap-audit.c++`. A script that
+     defines a new global adds its name there. The embedder's scripts are not
+     held to this rule.
+
+  The failure names what changed, such as `Array.prototype.foo: added`.
 - **JSG property capture trap**: readonly JSG properties live on the
   PROTOTYPE only under modern compat
   (`workers_api_getters_setters_on_prototype`, default-on 2022-01-31).

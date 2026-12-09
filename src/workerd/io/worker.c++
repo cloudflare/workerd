@@ -1246,6 +1246,10 @@ void consoleLabelDecorator(const v8::FunctionCallbackInfo<v8::Value>& info) {
 
 }  // namespace
 
+// The callbacks of the WebAssembly shims, defined with them below.
+static void webAssemblyModuleHasInstance(const v8::FunctionCallbackInfo<v8::Value>& info);
+static void registerTrackedWasmInstanceCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
+
 Worker::Isolate::Isolate(kj::Own<Api> apiParam,
     kj::Own<IsolateObserver> metricsParam,
     kj::StringPtr id,
@@ -1315,6 +1319,10 @@ Worker::Isolate::Isolate(kj::Own<Api> apiParam,
     }
     jsg::isolateRegisterExternalReference(
         lock->v8Isolate, reinterpret_cast<intptr_t>(&consoleLabelDecorator));
+    jsg::isolateRegisterExternalReference(
+        lock->v8Isolate, reinterpret_cast<intptr_t>(&webAssemblyModuleHasInstance));
+    jsg::isolateRegisterExternalReference(
+        lock->v8Isolate, reinterpret_cast<intptr_t>(&registerTrackedWasmInstanceCallback));
     jsg::isolateRegisterExternalReference(lock->v8Isolate, jsg::getSyntheticModuleEvalRef());
     jsg::isolateRegisterExternalReference(
         lock->v8Isolate, jsg::modules::getSyntheticModuleEvaluationStepsRef());
@@ -2006,14 +2014,16 @@ void Worker::Isolate::registerTrackedWasmInstance(jsg::Lock& js,
 //
 // The instanceof operator can be changed by setting the @@HasInstance method
 // on the object, https://tc39.es/ecma262/#sec-instanceofoperator.
+static void webAssemblyModuleHasInstance(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  jsg::Lock::from(info.GetIsolate()).withinHandleScope([&] {
+    info.GetReturnValue().Set(info[0]->IsWasmModuleObject());
+  });
+}
+
 void setWebAssemblyModuleHasInstance(jsg::Lock& lock, v8::Local<v8::Context> context) {
   JSG_WITHIN_CONTEXT_SCOPE(lock, context, [&](jsg::Lock& lock) {
-    auto instanceof = [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-      jsg::Lock::from(info.GetIsolate()).withinHandleScope([&] {
-        info.GetReturnValue().Set(info[0]->IsWasmModuleObject());
-      });
-    };
-    v8::Local<v8::Function> function = jsg::check(v8::Function::New(context, instanceof));
+    v8::Local<v8::Function> function =
+        jsg::check(v8::Function::New(context, &webAssemblyModuleHasInstance));
 
     auto webAssembly =
         KJ_ASSERT_NONNULL(lock.global().get(lock, "WebAssembly").tryCast<jsg::JsObject>());
@@ -2021,6 +2031,49 @@ void setWebAssemblyModuleHasInstance(jsg::Lock& lock, v8::Local<v8::Context> con
 
     jsg::check(v8::Local<v8::Object>(module)->DefineOwnProperty(
         context, v8::Symbol::GetHasInstance(lock.v8Isolate), function));
+  });
+}
+
+// The C++ callback the JS shims call to register a {instance, memory, signalOffset,
+// terminatedOffset} tuple.
+// __registerTrackedWasmInstance(instance: WebAssembly.Instance,
+//                              memory: WebAssembly.Memory, signalOffset: number,
+//                              terminatedOffset: number)
+// signalOffset or terminatedOffset may be -1, indicating the corresponding export is absent.
+static void registerTrackedWasmInstanceCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  auto& js = jsg::Lock::from(info.GetIsolate());
+  js.withinHandleScope([&] {
+    if (info.Length() < 4 || !info[0]->IsObject() || !info[1]->IsWasmMemoryObject() ||
+        !info[2]->IsNumber() || !info[3]->IsNumber()) {
+      js.v8Isolate->ThrowException(
+          js.str("registerTrackedWasmInstance: expected "
+                 "(WebAssembly.Instance, WebAssembly.Memory, number, number)"_kj));
+      return;
+    }
+    auto instance = info[0].As<v8::Object>();
+    auto memory = info[1].As<v8::WasmMemoryObject>();
+    // signalOffset is -1 when __instance_signal was not exported.
+    auto signalRaw = info[2].As<v8::Number>()->Value();
+    kj::Maybe<uint32_t> signalOffset;
+    if (signalRaw >= 0) {
+      signalOffset = static_cast<uint32_t>(signalRaw);
+    }
+    // terminatedOffset is -1 when __instance_terminated was not exported.
+    auto terminatedRaw = info[3].As<v8::Number>()->Value();
+    kj::Maybe<uint32_t> terminatedOffset;
+    if (terminatedRaw >= 0) {
+      terminatedOffset = static_cast<uint32_t>(terminatedRaw);
+    }
+    auto backingStore = memory->GetBuffer()->GetBackingStore();
+    auto wasmMemory =
+        kj::arrayPtr(static_cast<kj::byte*>(backingStore->Data()), backingStore->ByteLength())
+            .attach(kj::mv(backingStore));
+    KJ_IF_SOME(e, kj::runCatchingExceptions([&] {
+      Worker::Isolate::from(js).registerTrackedWasmInstance(
+          js, instance, kj::mv(wasmMemory), signalOffset, terminatedOffset);
+    })) {
+      js.v8Isolate->ThrowException(js.exceptionToJs(kj::mv(e)).getHandle(js));
+    }
   });
 }
 
@@ -2032,49 +2085,7 @@ void shimWebAssemblyInstantiate(jsg::Lock& lock, v8::Local<v8::Context> context)
   // context is not yet entered at this point.
   v8::Context::Scope contextScope(context);
 
-  // Create a C++ callback that the JS shims call to register a {instance, memory, signalOffset,
-  // terminatedOffset} tuple.
-  // __registerTrackedWasmInstance(instance: WebAssembly.Instance,
-  //                              memory: WebAssembly.Memory, signalOffset: number,
-  //                              terminatedOffset: number)
-  // signalOffset or terminatedOffset may be -1, indicating the corresponding export is absent.
-  auto registerCb = [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-    auto& js = jsg::Lock::from(info.GetIsolate());
-    js.withinHandleScope([&] {
-      if (info.Length() < 4 || !info[0]->IsObject() || !info[1]->IsWasmMemoryObject() ||
-          !info[2]->IsNumber() || !info[3]->IsNumber()) {
-        js.v8Isolate->ThrowException(
-            js.str("registerTrackedWasmInstance: expected "
-                   "(WebAssembly.Instance, WebAssembly.Memory, number, number)"_kj));
-        return;
-      }
-      auto instance = info[0].As<v8::Object>();
-      auto memory = info[1].As<v8::WasmMemoryObject>();
-      // signalOffset is -1 when __instance_signal was not exported.
-      auto signalRaw = info[2].As<v8::Number>()->Value();
-      kj::Maybe<uint32_t> signalOffset;
-      if (signalRaw >= 0) {
-        signalOffset = static_cast<uint32_t>(signalRaw);
-      }
-      // terminatedOffset is -1 when __instance_terminated was not exported.
-      auto terminatedRaw = info[3].As<v8::Number>()->Value();
-      kj::Maybe<uint32_t> terminatedOffset;
-      if (terminatedRaw >= 0) {
-        terminatedOffset = static_cast<uint32_t>(terminatedRaw);
-      }
-      auto backingStore = memory->GetBuffer()->GetBackingStore();
-      auto wasmMemory =
-          kj::arrayPtr(static_cast<kj::byte*>(backingStore->Data()), backingStore->ByteLength())
-              .attach(kj::mv(backingStore));
-      KJ_IF_SOME(e, kj::runCatchingExceptions([&] {
-        Worker::Isolate::from(js).registerTrackedWasmInstance(
-            js, instance, kj::mv(wasmMemory), signalOffset, terminatedOffset);
-      })) {
-        js.v8Isolate->ThrowException(js.exceptionToJs(kj::mv(e)).getHandle(js));
-      }
-    });
-  };
-  auto registerFn = jsg::check(v8::Function::New(context, registerCb));
+  auto registerFn = jsg::check(v8::Function::New(context, &registerTrackedWasmInstanceCallback));
 
   // Build the shim in JavaScript. It wraps both WebAssembly.instantiate (async) and
   // WebAssembly.Instance (sync constructor).
@@ -2355,12 +2366,8 @@ void Worker::setupContext(jsg::Lock& lock, v8::Local<v8::Context> context) {
 }
 
 void Worker::setupContextInternalScripts(jsg::Lock& lock, v8::Local<v8::Context> context) {
-  // The zygote has no `WebAssembly` global to shim: V8's bootstrapper skips
-  // InstallSpecialObjects() in a SnapshotCreator isolate, and IsolateBase installs the name as a
-  // fail-closed accessor (RESTORE_TIME_GLOBALS in jsg/setup.h) that throws on any read, the probe
-  // below included. Wasm modules aren't captured in the snapshot anyway, and this runs again on
-  // the context restored from it, installing the shims then.
-  if (lock.isPreparingSnapshot()) {
+  // A context restored from a startup snapshot has the shims the zygote installed.
+  if (lock.isStartingFromSnapshot()) {
     return;
   }
 
@@ -2760,11 +2767,7 @@ Worker::Worker(kj::Own<const Script> scriptParam,
         // The zygote's top level has run to completion: record what it left for the snapshot.
         // A top level that failed is recorded nowhere; the check after this handle scope ends
         // the zygote instead.
-
-        // Record what the top level left of the properties V8 adds when the snapshot is
-        // restored, and remove them so that V8 can add them.
         auto& isolateBase = jsg::IsolateBase::from(lock.v8Isolate);
-        isolateBase.removeRestoreTimeGlobalsBeforeSnapshot(lock, context);
 
         // Record the context global's JS event listeners. newContext() on load attaches a
         // *fresh* ServiceWorkerGlobalScope to the deserialized global proxy, discarding the

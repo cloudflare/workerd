@@ -291,6 +291,33 @@ fn a_function_with_data_fails_the_zygote() {
     assert!(failure.contains("WrappableFunction"), "{failure}");
 }
 
+/// A zygote is refused a WebAssembly module, and fails even if the top level catches the error.
+#[test]
+fn compiling_wasm_fails_the_zygote() {
+    const EMPTY_MODULE: &[u8] = &[0, b'a', b's', b'm', 1, 0, 0, 0];
+    let failure = crate::snapshot_round_trip(
+        |lock, _| {
+            lock.try_catch(|lock| {
+                jsg::v8::WasmModuleObject::compile(
+                    lock,
+                    EMPTY_MODULE,
+                    &jsg::v8::WasmCompileOptions::default(),
+                )
+                .map(|_| ())
+            })
+            .expect("execution should not be terminating")
+            .expect_err("compiled a wasm module in a zygote");
+            Ok(())
+        },
+        |_, _| panic!("no isolate starts from a snapshot that was not created"),
+    )
+    .unwrap_err();
+    assert!(
+        failure.contains("the zygote tried to use WebAssembly"),
+        "{failure}"
+    );
+}
+
 /// So does a pending promise with a Rust reaction.
 #[test]
 fn a_pending_rust_reaction_fails_the_zygote() {

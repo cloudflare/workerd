@@ -651,6 +651,17 @@ wd_cc_library(
 )
 
 wd_cc_library(
+    name = "per-isolate-bootstrap-audit",
+    srcs = ["per-isolate-bootstrap-audit.c++"],
+    hdrs = ["per-isolate-bootstrap-audit.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/workerd/jsg",
+        "@capnp-cpp//src/kj",
+    ],
+)
+
+wd_cc_library(
     name = "url-bootstrap",
     srcs = ["url-bootstrap.c++"],
     hdrs = ["url-bootstrap.h"],
@@ -818,6 +829,15 @@ kj_test(
     # Downstream users may set their own flags, which breaks this test.
     tags = ["no-downstream"],
     deps = [
+        "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
+    src = "per-isolate-bootstrap-audit-test.c++",
+    deps = [
+        ":per-isolate-bootstrap-audit",
         "//src/workerd/io",
         "//src/workerd/tests:test-fixture",
     ],

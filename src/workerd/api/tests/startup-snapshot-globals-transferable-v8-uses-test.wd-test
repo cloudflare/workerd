@@ -1,0 +1,51 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Services = import "startup-snapshot-globals-services.capnp";
+
+# Top-level code that uses or redefines the globals that depend on V8's flags, which the zygote
+# has like any other context: with the pipeline on, the cases are started from the snapshot. The
+# runner's test() fetches every case service and asserts its report; see
+# startup-snapshot-globals-test.js. The other cases are in the transferable-v8,
+# transferable-runtime and fallback configs, so that each config starts only a few Workers and the
+# configs run in parallel. The @all-autogates variant turns the startup-snapshot autogate on, so
+# every service here goes through the zygote; the @ variant runs them as plain Workers.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "runner",
+      worker = (
+        modules = [(name = "worker", esModule = embed "startup-snapshot-globals-test.js")],
+        compatibilityFlags = Services.compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"runner\""),
+          (name = "GROUP", json = "\"transferable-v8-uses\""),
+          (name = "stl-nonconfigurable", service = "stl-nonconfigurable"),
+          (name = "error-frozen", service = "error-frozen"),
+          (name = "iter-assign", service = "iter-assign"),
+          (name = "iter-define", service = "iter-define"),
+          (name = "iter-polyfill", service = "iter-polyfill"),
+          (name = "wasm-probe", service = "wasm-probe"),
+          (name = "wasm-assign", service = "wasm-assign"),
+          (name = "wasm-use", service = "wasm-use"),
+          (name = "sab-probe", service = "sab-probe"),
+          (name = "temporal-polyfill", service = "temporal-polyfill"),
+          (name = "temporal-on-probe", service = "temporal-on-probe"),
+          (name = "date-frozen", service = "date-frozen"),
+        ],
+      )
+    ),
+    Services.stlNonconfigurable,
+    Services.errorFrozen,
+    Services.iterAssign,
+    Services.iterDefine,
+    Services.iterPolyfill,
+    Services.wasmProbe,
+    Services.wasmAssign,
+    Services.wasmUse,
+    Services.sabProbe,
+    Services.temporalPolyfill,
+    Services.temporalOnProbe,
+    Services.dateFrozen,
+  ],
+  # typescript_implemented_streams needs the per-isolate bootstrap in every variant.
+  autogates = ["workerd-autogate-per-isolate-javascript-bootstrap"],
+);

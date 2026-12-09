@@ -597,6 +597,7 @@ v8::Local<v8::WasmModuleObject> compileWasmModule(jsg::Lock& js,
     kj::ArrayPtr<const uint8_t> code,
     const CompilationObserver& observer,
     kj::Maybe<kj::ArrayPtr<const char>> sourceUrl) {
+  js.requireWasmObjectAllowed();
   // destroy the observer after compilation finishes to indicate the end of the process.
   auto compilationObserver = observer.onWasmCompilationStart(js.v8Isolate, code.size());
 
@@ -614,6 +615,12 @@ v8::Local<v8::WasmModuleObject> compileWasmModule(jsg::Lock& js,
       js.v8Isolate, std::span<const uint8_t>(code.begin(), code.size()), options));
 }
 
+v8::Local<v8::WasmModuleObject> wasmModuleFromCompiled(
+    jsg::Lock& js, const v8::CompiledWasmModule& compiled) {
+  js.requireWasmObjectAllowed();
+  return jsg::check(v8::WasmModuleObject::FromCompiledModule(js.v8Isolate, compiled));
+}
+
 v8::Local<v8::WasmModuleObject> CompiledWasmModuleHolder::getOrCompile(jsg::Lock& js,
     kj::ArrayPtr<const kj::byte> wireBytes,
     const CompilationObserver& observer) const {
@@ -622,7 +629,7 @@ v8::Local<v8::WasmModuleObject> CompiledWasmModuleHolder::getOrCompile(jsg::Lock
     auto lock = slot.lockShared();
     KJ_IF_SOME(module, *lock) {
       auto metrics = observer.onWasmCompilationFromCacheStart(js.v8Isolate);
-      return jsg::check(v8::WasmModuleObject::FromCompiledModule(js.v8Isolate, module));
+      return wasmModuleFromCompiled(js, module);
     }
   }
 

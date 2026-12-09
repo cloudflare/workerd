@@ -1094,6 +1094,12 @@ MaybeLocal wasm_module_object_compile(Isolate* isolate,
   // Compile() takes no context, but throws a WebAssembly.CompileError, so it is not entered while
   // something else is pending.
   if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::WasmModuleObject>());
+  // As jsg::Lock::requireWasmObjectAllowed() does: V8 does not ask the embedder here.
+  if (::workerd::jsg::IsolateBase::from(isolate).refuseWasmInZygote()) {
+    isolate->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(isolate,
+        "A WebAssembly object cannot be created while a startup snapshot is being prepared.")));
+    return maybe_local_to_ffi(v8::MaybeLocal<v8::WasmModuleObject>());
+  }
   v8::WasmModuleObject::CompileOptions options;
   options.builtins = static_cast<int>(builtins);
   // V8 reads the module name as a C string.

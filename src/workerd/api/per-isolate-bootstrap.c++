@@ -11,6 +11,7 @@
 #include <workerd/api/encoding.h>
 #include <workerd/api/event-target-bootstrap.h>
 #include <workerd/api/filesystem-bootstrap.h>
+#include <workerd/api/per-isolate-bootstrap-audit.h>
 #include <workerd/api/performance-bootstrap.h>
 #include <workerd/api/request-io.h>
 #include <workerd/api/url-bootstrap.h>
@@ -146,6 +147,9 @@ struct BootstrapState final: public jsg::BootstrapModules {
   // The require() injected into the embedder's scripts, which also resolves the embedder's. Set
   // when there is an embedder.
   kj::Maybe<jsg::JsRef<jsg::JsFunction>> embedderRequireFn;
+  // In debug builds, the context as it was before the first script ran, until
+  // runPostSnapshotBootstrap() has checked it. A context from a startup snapshot has none.
+  kj::Maybe<PerIsolateBootstrapAudit> audit;
   // The primordials object, loaded before main and injected as a pseudo-global
   // into every script. Provides prototype-pollution-safe references to built-in
   // methods and constructors.
@@ -1277,7 +1281,9 @@ void runPerIsolateBootstrap(jsg::Lock& js,
       TRACE_EVENT("workerd", "PerIsolateBootstrap::restore");
       restoreBootstrapState(js, allocateBootstrapState(js, scripts, embedder, moduleSource), bag);
     } else {
-      bootstrapFromScripts(js, allocateBootstrapState(js, scripts, embedder, moduleSource));
+      auto state = allocateBootstrapState(js, scripts, embedder, moduleSource);
+      if (PerIsolateBootstrapAudit::ENABLED) state->audit.emplace(js);
+      bootstrapFromScripts(js, state);
     }
   }
   JSG_CATCH(exception) {
@@ -1297,6 +1303,7 @@ void runPostSnapshotBootstrap(jsg::Lock& js, CompatibilityFlags::Reader flags) {
       TRACE_EVENT("workerd", "PerIsolateBootstrap::postSnapshot");
       state.requireFn.getHandle(js).call(js, js.undefined(), js.strIntern("main-post"_kj));
     }
+    KJ_IF_SOME(audit, state.audit) audit.checkGlobals(js);
 
     KJ_IF_SOME(e, state.embedder) {
       TRACE_EVENT("workerd", "PerIsolateBootstrap::embedderMain");
@@ -1306,6 +1313,13 @@ void runPostSnapshotBootstrap(jsg::Lock& js, CompatibilityFlags::Reader flags) {
       KJ_ASSERT_NONNULL(state.embedderRequireFn)
           .getHandle(js)
           .call(js, js.undefined(), js.strIntern(e.getEntryPoint()));
+    }
+    KJ_IF_SOME(audit, state.audit) {
+      audit.checkBuiltins(js);
+      state.audit = kj::none;
+      // The record is a few hundred kilobytes, and a Worker's memory limit counts the pages the
+      // heap grew by to hold it.
+      js.v8Isolate->LowMemoryNotification();
     }
 
     if (!flags.getJsWeakRef()) {

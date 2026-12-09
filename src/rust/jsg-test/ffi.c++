@@ -292,7 +292,6 @@ void TestHarness::run_in_context(
               topLevel(topLevelData, lock.v8Isolate, evalContext);
             }
             isolateBase.settleFinalizationRegistriesForSnapshot(lock);
-            isolateBase.removeRestoreTimeGlobalsBeforeSnapshot(lock, context);
             contextHandle = jsContext.extractContextGlobalForSnapshot();
           });
           auto rustTemplates =

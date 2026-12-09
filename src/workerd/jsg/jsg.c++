@@ -475,6 +475,11 @@ bool Lock::isPreparingSnapshot() const {
   return IsolateBase::from(v8Isolate).isPreparingSnapshot();
 }
 
+void Lock::requireWasmObjectAllowed() {
+  JSG_REQUIRE(!IsolateBase::from(v8Isolate).refuseWasmInZygote(), Error,
+      "A WebAssembly object cannot be created while a startup snapshot is being prepared.");
+}
+
 bool Lock::isStartingFromSnapshot() const {
   return IsolateBase::from(v8Isolate).isStartingFromSnapshot();
 }
