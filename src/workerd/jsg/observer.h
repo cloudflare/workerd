@@ -150,6 +150,14 @@ struct CompilationObserver {
   // hinted.
   virtual void onCompileHintsConsumed(
       v8::Isolate* isolate, size_t hintCount, size_t eagerFunctionCount) const {}
+
+  // Called after a bundle module was compiled with function skip spans. `spanCount` is the number
+  // of spans supplied; `skippedFunctionCount` is the number of functions V8 skipped without
+  // preparsing; `skippedChars` is their total UTF-16 length.
+  virtual void onFunctionSpansConsumed(v8::Isolate* isolate,
+      size_t spanCount,
+      size_t skippedFunctionCount,
+      size_t skippedChars) const {}
 };
 
 struct InternalExceptionObserver {

@@ -175,7 +175,7 @@ EsModule extends Module {
   codeCacheKey:  Maybe<CodeCacheKey>                             // Worker bundle key
   builtinCodeCacheKey: Lazy<CodeCacheKey>                        // Encoded builtin/fallback key
   staticCompileCache: ArrayPtr<const byte>                      // Embedded builtin bytecode
-  compileHints: Array<int>                                     // Owned bundle function positions
+  compileHints:  OwnedCompileHints                              // Owned positions and skip spans
   sharedCompileCache: SharedModuleCompilationCache             // Cross-isolate fallback cache
 }
 ```
@@ -197,33 +197,39 @@ and the definition-local shared cache. Builtins, fallback modules, and synthetic
 modules do not participate.
 
 `jsg::getProducedCompileHints(js)` snapshots the session. It returns one entry per
-compiled bundle ES module name, merging and deduplicating positions across
-query/fragment instances. Names preserve the spelling supplied to the bundle
-builder, including dot segments. The shared registry does not retain hint state
-or production policy between isolates. An enabled isolate hosts one Worker bundle.
-Positions accumulate as functions compile during evaluation and subsequent
-requests; taking a snapshot does not end collection. The session retains module
-handles and releases them under the isolate lock before disposal.
+compiled bundle ES module name, merging and deduplicating eager function positions across
+query/fragment instances, along with V8-version-independent `functionSpans` for cold
+top-level non-arrow functions (sorted, deduplicated, and disjoint from the eager
+`functionPositions`) and per-category character `parseStats`. Names preserve the spelling
+supplied to the bundle builder, including dot segments. The shared registry does not retain
+hint state or production policy between isolates. An enabled isolate hosts one Worker bundle.
+Positions accumulate as functions compile during evaluation and subsequent requests; taking a
+snapshot does not end collection. The session retains module handles and releases them under
+the isolate lock before disposal.
 
 #### Compile hint consumption
 
-Bundle ES modules retain their supplied `WorkerSource::EsModule::compileHints`
-in the shared definition. The bundle builder copies the function positions before
-the source bundle is released, so they remain valid through lazy resolution and
-across isolate replicas. Both registries pass hints to `jsg::compileModule`, which
-uses one sorted-position callback for V8's `kConsumeCompileHints` and reports actual
-consumption through `CompilationObserver::onCompileHintsConsumed`.
+Bundle ES modules retain their supplied `WorkerSource::EsModule::compileHints` and
+`WorkerSource::EsModule::functionSpans` in the shared definition as `OwnedCompileHints`. The
+bundle builder copies both before the source bundle is released, so they remain valid through
+lazy resolution and across isolate replicas. Both registries pass them to `jsg::compileModule`,
+which can combine V8's `kConsumeCompileHints` (eagerly compiling hot startup functions) and
+`kConsumeFunctionSpans` (skipping preparsing of cold top-level non-arrow functions and eligible
+object-literal methods) in a single compilation. Actual consumption is reported through
+`CompilationObserver::onCompileHintsConsumed` and `CompilationObserver::onFunctionSpansConsumed`
+(the latter counting only skips accepted by V8).
 
 Embedded bytecode takes precedence. For bundle modules with a `codeCacheKey`, a
-store miss or a failed compatibility check compiles with the supplied hints.
+store miss or a failed compatibility check compiles with the supplied hints and spans.
 On a compatible hit, V8 tries to consume the cached bytes. If deserialization
 fails, V8 compiles from source without hints in the same call.
 
 Modules without an applicable store use the definition-local shared slot. An
-existing entry takes precedence. An empty slot compiles with hints and, from the
-second compile on, caches the result for subsequent isolates. Hint production
-bypasses caches and supplied hints. Missing hints preserve ordinary source
-compilation, and builtins do not consume bundle hints.
+existing entry takes precedence. An empty slot compiles with hints/spans and, from the
+second compile on, serializes the module for subsequent isolates (preserving V8's
+`skipped_function_inner_info_bases` mapping so deserialized bytecode can still lazily
+compile skipped functions). Hint production bypasses caches and supplied hints/spans.
+Missing hints preserve ordinary source compilation, and builtins do not consume bundle hints.
 
 #### Source Encoding (`EncodedSource`)
 

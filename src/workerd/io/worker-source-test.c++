@@ -84,5 +84,24 @@ KJ_TEST("WorkerSource::Module::clone() keeps EsModule compile hints") {
   KJ_ASSERT(ownedCloneHints.size() == 1);
 }
 
+KJ_TEST("WorkerSource::Module::clone() copies EsModule function spans") {
+  static constexpr kj::StringPtr kBody = "export function f() { return 1; }"_kj;
+  v8::FunctionSpan span{.start_position = 17,
+    .end_position = 33,
+    .num_parameters = 0,
+    .function_length = 0,
+    .flags = 1};
+  WorkerSource::Module original{
+    .name = "main.js"_kj,
+    .content = WorkerSource::EsModule{.body = kBody.asArray(), .functionSpans = kj::arr(span)},
+  };
+  auto clone = original.clone();
+  auto& cloneSpans = clone.content.get<WorkerSource::EsModule>().functionSpans;
+  KJ_ASSERT(cloneSpans.size() == 1);
+  KJ_EXPECT(cloneSpans[0].start_position == 17);
+  KJ_EXPECT(cloneSpans[0].end_position == 33);
+  KJ_EXPECT(cloneSpans[0].flags == 1);
+}
+
 }  // namespace
 }  // namespace workerd

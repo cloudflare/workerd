@@ -505,7 +505,7 @@ ModuleRegistry::ModuleInfo::ModuleInfo(jsg::Lock& js,
     kj::StringPtr name,
     kj::ArrayPtr<const char> content,
     const CompilationObserver& observer,
-    kj::ArrayPtr<const int> compileHints)
+    ConsumedCompileHints compileHints)
     : ModuleInfo(js, name, content, nullptr, observer, compileHints) {}
 
 ModuleRegistry::ModuleInfo::ModuleInfo(jsg::Lock& js,
@@ -513,7 +513,7 @@ ModuleRegistry::ModuleInfo::ModuleInfo(jsg::Lock& js,
     kj::ArrayPtr<const char> content,
     kj::ArrayPtr<const kj::byte> compileCache,
     const CompilationObserver& observer,
-    kj::ArrayPtr<const int> compileHints)
+    ConsumedCompileHints compileHints)
     : ModuleInfo(js,
           compileEsmModule(js,
               name,

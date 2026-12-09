@@ -5,6 +5,7 @@
 #pragma once
 
 #include <workerd/jsg/code-cache.h>
+#include <workerd/util/strong-bool.h>
 
 #include <kj/function.h>
 #include <kj/mutex.h>
@@ -13,11 +14,52 @@ namespace workerd::jsg {
 
 class Lock;
 
+using v8::CompileHintsParseStats;
+using v8::FunctionSpan;
+
+WD_STRONG_BOOL(CollectFunctionSpans);
+
+// Non-owning view of compile hints (eager function positions and cold function skip spans)
+// consumed during module compilation.
+struct ConsumedCompileHints {
+  kj::ArrayPtr<const int> positions = nullptr;
+  kj::ArrayPtr<const FunctionSpan> spans = nullptr;
+
+  bool empty() const {
+    return positions.size() == 0 && spans.size() == 0;
+  }
+};
+
+// Owned copy of consumed compile hints, stored in shared module definitions that outlive the
+// source bundle.
+struct OwnedCompileHints {
+  kj::Array<int> positions;
+  kj::Array<FunctionSpan> spans;
+
+  OwnedCompileHints() = default;
+  explicit OwnedCompileHints(ConsumedCompileHints hints)
+      : positions(kj::heapArray(hints.positions)),
+        spans(kj::heapArray(hints.spans)) {}
+
+  ConsumedCompileHints asPtr() const {
+    return {.positions = positions, .spans = spans};
+  }
+};
+
 struct ProducedCompileHints {
   // The original name in the Worker bundle, before registry normalization.
   kj::String name;
   // UTF-16 function start positions, sorted and without duplicates.
   kj::Array<int> functionPositions;
+  // Cold top-level non-arrow function and eligible object-literal method spans, sorted ascending
+  // by start_position and disjoint from `functionPositions`.
+  kj::Array<FunctionSpan> functionSpans;
+  // Character counts by function category recorded during initial compilation.
+  CompileHintsParseStats parseStats;
+
+  ConsumedCompileHints asConsumed() const {
+    return {.positions = functionPositions, .spans = functionSpans};
+  }
 };
 
 // One isolate's compile hint production session. Enabled before compiling a Worker's modules
@@ -27,7 +69,8 @@ struct ProducedCompileHints {
 class IsolateCompileHints {
  public:
   void record(Lock& js, kj::StringPtr name, v8::Local<v8::Module> module);
-  kj::Array<ProducedCompileHints> collect(Lock& js) const;
+  kj::Array<ProducedCompileHints> collect(
+      Lock& js, CollectFunctionSpans collectSpans = CollectFunctionSpans::YES) const;
   void discard();
 
  private:
@@ -36,7 +79,10 @@ class IsolateCompileHints {
 
 // Returns a snapshot of the enabled session, or an empty array when collection is disabled.
 // Hints accumulate during evaluation and subsequent calls, including warm-up requests.
-kj::Array<ProducedCompileHints> getProducedCompileHints(Lock& js);
+// Pass `CollectFunctionSpans::NO` to read only eager positions and parse stats without copying,
+// sorting, or filtering cold function spans.
+kj::Array<ProducedCompileHints> getProducedCompileHints(
+    Lock& js, CollectFunctionSpans collectSpans = CollectFunctionSpans::YES);
 
 // Reads one source-text module's V8 collector, sorting and deduplicating its function positions.
 kj::Array<int> getProducedCompileHints(Lock& js, v8::Local<v8::Module> module);
@@ -55,7 +101,7 @@ class SharedModuleCompilationCache {
       v8::Local<v8::String> source,
       const v8::ScriptOrigin& origin,
       const CompilationObserver& observer,
-      kj::ArrayPtr<const int> compileHints = nullptr) const;
+      ConsumedCompileHints compileHints = {}) const;
 
  private:
   struct State {
@@ -72,7 +118,7 @@ class SharedModuleCompilationCache {
 
 struct ModuleCompilationOptions {
   kj::ArrayPtr<const kj::byte> embeddedCache = nullptr;
-  kj::ArrayPtr<const int> compileHints = nullptr;
+  ConsumedCompileHints compileHints = {};
   // Present only for bundle ES modules. The session groups query/fragment instances by this
   // original name, independently of the registry's resolution URL or path.
   kj::Maybe<kj::StringPtr> bundleModuleName;

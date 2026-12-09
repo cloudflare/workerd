@@ -172,7 +172,9 @@ kj::Arc<jsg::modules::ModuleRegistry> newWorkerModuleRegistry(
           // may be backed by a fetched response. Copy it once into shared storage
           // so V8 external strings can safely outlive the registry.
           bundleBuilder.addEsmModule(def.name, jsg::copyToArc(content.body), flags,
-              builder.newCodeCacheKey(content.body), content.compileHints);
+              builder.newCodeCacheKey(content.body),
+              jsg::ConsumedCompileHints{
+                .positions = content.compileHints, .spans = content.functionSpans});
           break;
         }
         KJ_CASE_ONEOF(content, Worker::Script::TextModule) {
@@ -385,8 +387,9 @@ kj::Maybe<jsg::ModuleRegistry::ModuleInfo> tryCompileLegacyModule(jsg::Lock& js,
               js, modules::legacy::compileJsonGlobal<JsgIsolate>(lock, content.body)));
     }
     KJ_CASE_ONEOF(content, Worker::Script::EsModule) {
-      return jsg::ModuleRegistry::ModuleInfo(
-          js, name, content.body, observer, content.compileHints);
+      return jsg::ModuleRegistry::ModuleInfo(js, name, content.body, observer,
+          jsg::ConsumedCompileHints{
+            .positions = content.compileHints, .spans = content.functionSpans});
     }
     KJ_CASE_ONEOF(content, Worker::Script::CommonJsModule) {
       return jsg::ModuleRegistry::ModuleInfo(js, name, content.namedExports,

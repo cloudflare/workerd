@@ -712,6 +712,7 @@ null. Builds without the sandbox store an ordinary pointer.
 | `CompilationObserver`       | `onCompileCacheGenerated`         | New cache data generated                  |
 | `CompilationObserver`       | `onCompileCacheGenerationFailed`  | Cache generation failed                   |
 | `CompilationObserver`       | `onCompileHintsConsumed`          | Bundle ESM compiled using function hints  |
+| `CompilationObserver`       | `onFunctionSpansConsumed`         | Bundle ESM compiled using function spans  |
 | `ResolveObserver`           | `onResolveModule`                 | Module resolution begins                  |
 | `InternalExceptionObserver` | `reportInternalException`         | Internal exception for metrics            |
 | `IsolateObserver`           | `onDynamicEval`                   | `eval()`, `new Function()`, etc. detected |

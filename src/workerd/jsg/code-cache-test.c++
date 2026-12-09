@@ -216,7 +216,9 @@ v8::Local<v8::Module> compileLegacyModule(jsg::Lock& js,
     kj::ArrayPtr<const int> compileHints = nullptr) {
   auto modules = ModuleRegistryImpl<CodeCacheIsolate_TypeWrapper>::from(js);
   auto path = kj::Path::parse(name);
-  modules->add(path, ModuleRegistry::ModuleInfo(js, name, code, observer, compileHints));
+  modules->add(path,
+      ModuleRegistry::ModuleInfo(
+          js, name, code, observer, ConsumedCompileHints{.positions = compileHints}));
   return KJ_REQUIRE_NONNULL(modules->resolve(js, path)).module.getHandle(js);
 }
 
@@ -1053,7 +1055,7 @@ kj::Arc<modules::ModuleRegistry> newLazyModuleRegistry(
   modules::ModuleBundle::BundleBuilder bundle(base);
   auto flags = modules::Module::Flags::ESM;
   bundle.addEsmModule("main", jsg::copyToArc(LAZY_MODULE), flags,
-      builder.newCodeCacheKey(LAZY_MODULE), compileHints);
+      builder.newCodeCacheKey(LAZY_MODULE), ConsumedCompileHints{.positions = compileHints});
   return builder.add(bundle.finish()).finish();
 }
 
