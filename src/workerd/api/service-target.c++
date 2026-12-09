@@ -110,9 +110,8 @@ JsRpcClientProvider::ClientForOneCall ServiceTarget::getClientForOneCall(
   // -- otherwise they'll end up logged as "uncaught exceptions" even if they were, in fact, caught
   // elsewhere.
   auto eventPromise = worker->customEvent(kj::addRef(*event));
-  // Taken after the event is dispatched: a session sent to an RPC peer is set up by now, so with
-  // the JSRPC_SESSION_DIRECT_CAPABILITY autogate the call about to be made on it is sent before
-  // any request made on this stub after it.
+  // Taken after the event is dispatched: a session sent to an RPC peer is set up by now, so the
+  // call about to be made on it is sent before any request made on this stub after it.
   auto result = event->getCap();
   KJ_IF_SOME(canceler, attemptCanceler) {
     eventPromise = canceler->wrap(kj::mv(eventPromise)).attach(canceler.addRef());

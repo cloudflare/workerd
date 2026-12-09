@@ -191,12 +191,7 @@ namespace workerd::util {
   V(RUST_EXECUTION_CONTEXT)                                                                        \
   /* Expose the TypeScript TextEncoder (src/per_isolate/text-encoder.ts), which encodes in Rust    \
      (src/rust/encoding/text_encoder.rs), instead of the C++ one (api/encoding.h). */              \
-  V(TS_TEXT_ENCODER)                                                                               \
-  /* The stub of a JS RPC session gets the session's capability itself once the session is set    \
-     up, rather than a promise capability that passes its calls on a few turns of the event loop  \
-     later. The session's first call is then sent as it is made, and so stays ahead of a          \
-     fetch() made after it on the same stub. See JsRpcSessionCustomEvent::getCap(). */            \
-  V(JSRPC_SESSION_DIRECT_CAPABILITY)
+  V(TS_TEXT_ENCODER)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

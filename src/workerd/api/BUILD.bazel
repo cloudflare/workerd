@@ -1161,8 +1161,6 @@ kj_test(
     # busy executor, of the 15s "medium" timeout.
     size = "large",
     src = "jsrpc-session-order-test.c++",
-    # The test turns JSRPC_SESSION_DIRECT_CAPABILITY on and off itself.
-    generate_all_autogates_variant = False,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",

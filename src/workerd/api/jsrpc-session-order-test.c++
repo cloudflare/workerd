@@ -12,7 +12,6 @@
 
 #include <workerd/io/frankenvalue.h>
 #include <workerd/io/worker-interface.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/stream-utils.h>
 
 #include <capnp/compat/byte-stream.h>
@@ -181,27 +180,7 @@ class DiscardingResponse final: public kj::HttpService::Response {
   }
 };
 
-constexpr kj::StringPtr DIRECT_CAPABILITY_AUTOGATE = "jsrpc-session-direct-capability"_kj;
-
-// Turns the named autogates on for as long as it lives, and every other one off, whatever the
-// test variant.
-struct AutogateScope {
-  explicit AutogateScope(kj::ArrayPtr<const kj::StringPtr> names) {
-    util::Autogate::initAutogateNamesForTest(names, util::IgnoreAllAutogatesEnv::YES);
-  }
-  ~AutogateScope() noexcept(false) {
-    util::Autogate::deinitAutogate();
-  }
-  KJ_DISALLOW_COPY_AND_MOVE(AutogateScope);
-};
-
 struct Fixture {
-  // The tests are about the order with the autogate on.
-  explicit Fixture(
-      kj::ArrayPtr<const kj::StringPtr> autogates = kj::arrayPtr(DIRECT_CAPABILITY_AUTOGATE))
-      : autogates(autogates) {}
-
-  AutogateScope autogates;
   kj::EventLoop loop;
   kj::WaitScope waitScope{loop};
   capnp::ByteStreamFactory byteStreamFactory;
@@ -348,22 +327,6 @@ KJ_TEST("an intermediary forwards a request before the call of a session that fo
   call.wait(fixture.waitScope);
   fixture.expectCalls(
       {"getHttpService"_kj, "HttpService.request"_kj, "jsRpcSession"_kj, "JsRpcTarget.call"_kj});
-}
-
-KJ_TEST("without the autogate, a session's call is not sent as it is made") {
-  Fixture fixture(nullptr);
-
-  auto session = startSession(fixture.newWorker(fixture.peer));
-  auto call = callMethod(session.cap);
-  auto fetch = fixture.get(fixture.newWorker(fixture.peer));
-
-  // The call waits in the promise capability until the event loop runs.
-  fixture.expectCalls({"jsRpcSession"_kj, "getHttpService"_kj, "HttpService.request"_kj});
-
-  call.wait(fixture.waitScope);
-  fetch.wait(fixture.waitScope);
-  fixture.expectCalls(
-      {"jsRpcSession"_kj, "getHttpService"_kj, "HttpService.request"_kj, "JsRpcTarget.call"_kj});
 }
 
 KJ_TEST("a capability taken before the session is set up passes calls on once it is") {

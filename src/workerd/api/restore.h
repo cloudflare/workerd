@@ -197,10 +197,9 @@ class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent {
   //
   // TODO(someday): This is always a promise capability, and its users take it before they
   //   dispatch the event. So calls on a restored stub are passed on a few turns of the event loop
-  //   after the stub is restored, which JsRpcSessionCustomEvent::getCap() avoids with the
-  //   JSRPC_SESSION_DIRECT_CAPABILITY autogate. Calls made on one such capability stay in order.
-  //   A stub held by channel number restores for every call (JsRpcStub::getClient()), so its
-  //   calls have a capability each.
+  //   after the stub is restored, which JsRpcSessionCustomEvent::getCap() avoids. Calls made on
+  //   one such capability stay in order. A stub held by channel number restores for every call
+  //   (JsRpcStub::getClient()), so its calls have a capability each.
   rpc::JsRpcTarget::Client getCap() {
     auto result = kj::mv(KJ_ASSERT_NONNULL(clientCap, "can only call getCap() once"));
     clientCap = kj::none;

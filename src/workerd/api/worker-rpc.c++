@@ -3759,9 +3759,8 @@ kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext contex
   auto promise = worker.customEvent(kj::addRef(*customEvent));
 
   auto results = context.getResults(capnp::MessageSize{4, 2});
-  // If `worker` forwards the session to an RPC peer, then with the JSRPC_SESSION_DIRECT_CAPABILITY
-  // autogate this is the peer's capability itself, so the caller's calls are forwarded as they
-  // arrive rather than a few turns of the event loop later.
+  // If `worker` forwards the session to an RPC peer, this is the peer's capability itself, so the
+  // caller's calls are forwarded as they arrive rather than a few turns of the event loop later.
   results.setTopLevel(customEvent->getCap());
 
   // Set the returned session capability to resolve to a null capability when the event is

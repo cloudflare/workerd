@@ -22,7 +22,6 @@
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/ser.h>
-#include <workerd/util/autogate.h>
 
 #include <capnp/message.h>
 
@@ -765,16 +764,7 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
  public:
   JsRpcSessionCustomEvent(uint16_t typeId, kj::Maybe<kj::String> wrapperModule = kj::none)
       : typeId(typeId),
-        wrapperModule(kj::mv(wrapperModule)) {
-    if (!util::Autogate::isEnabled(util::AutogateKey::JSRPC_SESSION_DIRECT_CAPABILITY)) {
-      // Without the autogate, the capability is a promise capability that exists before the event
-      // is dispatched. When it is made decides how many turns of the event loop it takes to pass
-      // its calls on, so it is made here rather than in `getCap()`.
-      auto paf = kj::newPromiseAndFulfiller<rpc::JsRpcTarget::Client>();
-      capFulfiller = kj::mv(paf.fulfiller);
-      untakenCap = rpc::JsRpcTarget::Client(kj::mv(paf.promise));
-    }
-  }
+        wrapperModule(kj::mv(wrapperModule)) {}
 
   ~JsRpcSessionCustomEvent() noexcept(false) {
     KJ_IF_SOME(fulfiller, capFulfiller) {
@@ -832,9 +822,7 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
   // session is made a few turns of the event loop earlier than through a promise capability.
   //
   // Otherwise this returns a promise capability. That one holds calls until the session is set
-  // up, and then takes a few turns of the event loop to pass them on. Without the
-  // JSRPC_SESSION_DIRECT_CAPABILITY autogate it always does, and the promise capability is the
-  // one that the constructor made.
+  // up, and then takes a few turns of the event loop to pass them on.
   rpc::JsRpcTarget::Client getCap() {
     KJ_ASSERT(!capTaken, "can only call getCap() once");
     capTaken = true;
@@ -880,10 +868,9 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
 
   // We need to set the client/server capability on the event itself to get around CustomEvent's
   // limited return type. `untakenCap` is what `getCap()` will return, until it is called: the
-  // session's capability once it is known, a broken one if the event failed, or, without the
-  // autogate, the promise capability that the constructor made. `capFulfiller` settles a promise
-  // capability, whether the constructor made it or `getCap()` did because the session's
-  // capability was not known yet.
+  // session's capability once it is known, or a broken one if the event failed. `capFulfiller`
+  // settles the promise capability that `getCap()` makes when the session's capability is not
+  // known yet.
   kj::Maybe<rpc::JsRpcTarget::Client> untakenCap;
   kj::Maybe<kj::Own<kj::PromiseFulfiller<rpc::JsRpcTarget::Client>>> capFulfiller;
   bool capTaken = false;
