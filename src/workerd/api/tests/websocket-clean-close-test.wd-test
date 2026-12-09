@@ -1,0 +1,17 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    (name = "main", worker = (
+      compatibilityFlags = ["nodejs_compat", "web_socket_auto_reply_to_close"],
+      modules = [
+        (name = "worker", esModule = embed "websocket-clean-close-test.js"),
+      ],
+      bindings = [
+        (name = "SIDECAR_HOSTNAME", fromEnvironment = "SIDECAR_HOSTNAME"),
+        (name = "CLEAN_CLOSE_SERVER_PORT", fromEnvironment = "CLEAN_CLOSE_SERVER_PORT"),
+      ],
+    )),
+    (name = "internet", network = (allow = ["private"])),
+  ],
+);

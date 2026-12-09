@@ -1930,7 +1930,7 @@ KJ_TEST("HibernationManager: in-flight DO close lost across IoContext destructio
   KJ_ASSERT(!receivePromise.poll(fixture.getWaitScope()),
       "close was silently dropped across IoContext destruction; eyeball receives nothing");
 
-  // The new api::WebSocket has closedOutgoing=true (from the package), so the DO can't
+  // The new api::WebSocket has its Close queued (from the package), so the DO can't
   // re-issue the close even if it wanted to. The eyeball is stuck.
 }
 
@@ -1940,7 +1940,7 @@ KJ_TEST("HibernationManager: in-flight DO send lost across IoContext destruction
   // silent-message-drop bug class, and both are incidentally fixed by the unified-queue
   // refactor (queue lives on the adapter, persists across IoContexts).
   //
-  // Unlike the close case there's no closedOutgoing equivalent to prevent further sends — on
+  // Unlike the close case there's no queued-Close equivalent to prevent further sends — on
   // revival the DO's new api::WebSocket has a fresh queue and ws.send() resumes working
   // normally, but the doomed message is permanently lost and the DO has no error path
   // indicating non-delivery.

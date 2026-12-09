@@ -13,6 +13,7 @@
 #include <workerd/util/strong-bool.h>
 
 #include <kj/compat/http.h>
+#include <kj/debug.h>
 #include <kj/refcount.h>
 
 #include <cstdlib>
@@ -146,7 +147,7 @@ class WebSocket: public EventTarget {
     // stored in the HibernationManager.
     kj::Maybe<kj::Array<kj::String>> maybeTags;
 
-    // True forever once the JS WebSocket calls `close()`.
+    // True once the WebSocket has queued a local Close frame.
     bool closedOutgoingConnection = false;
 
     // Whether the WebSocket allows half-open close state.
@@ -747,15 +748,46 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
       kj::OneOf<AwaitingConnection, AwaitingAcceptanceOrCoupling, Accepted, Released>;
   friend kj::StringPtr KJ_STRINGIFY(const NativeState&);
 
+  // Tracks the local Close frame queued by close() or by an automatic reply to the peer.
+  // Once it is queued, send() rejects new messages and neither path can queue another Close.
+  class OutgoingClose {
+   public:
+    OutgoingClose() = default;
+    KJ_DISALLOW_COPY_AND_MOVE(OutgoingClose);
+
+    bool hasStarted() const {
+      return state != State::NONE;
+    }
+    bool wasSent() const {
+      return state == State::SENT;
+    }
+    void markQueued() {
+      KJ_ASSERT(state == State::NONE);
+      state = State::QUEUED;
+    }
+    void markSent() {
+      KJ_ASSERT(state == State::QUEUED);
+      state = State::SENT;
+    }
+
+   private:
+    enum class State : uint8_t { NONE, QUEUED, SENT };
+    State state = State::NONE;
+  };
+
   struct Native {
     NativeState state;
 
     // Is there currently a task running to pump outgoing messages?
     bool isPumping = false;
 
-    // Has a Close message been enqueued for send? (It may still be in outgoingMessages.
-    // Check closedOutgoing && !isPumping to check if it has gone out.)
-    bool closedOutgoing = false;
+    OutgoingClose outgoingClose;
+
+    // Both close() and an automatic reply are no-ops if a Close is already queued or the
+    // transport can no longer send one.
+    bool shouldIgnoreClose() const {
+      return outgoingClose.hasStarted() || outgoingAborted || state.is<Released>();
+    }
 
     // Has a Close message been received, or has a premature disconnection occurred?
     bool closedIncoming = false;
@@ -802,7 +834,6 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     workerd::util::Queue<Pending> pendingAutoResponseDeque;
     size_t queuedAutoResponses = 0;
     bool isPumping = false;
-    bool isClosed = false;
   };
 
   // Maximum allowed size for WebSocket messages
@@ -823,6 +854,7 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
       bool closedOutgoingConn);
 
   void dispatchOpen(jsg::Lock& js);
+  void enqueueClose(jsg::Lock& js, kj::WebSocket::Close close);
   void ensurePumping(jsg::Lock& js);
 
   // Defers to readLoop; broken out separately so that both `accept(opts)` and
@@ -888,9 +920,8 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   // limit.
   kj::Maybe<kj::Array<byte>> serializedAttachment;
 
-  // Tracks farNative->closedOutgoing, but we need to access it when we trigger Hibernation
-  // so it cannot be `IoOwn`ed as `farNative` is. Informs the HibernatableWebSocket if we
-  // called `close()`, preventing send() after revival.
+  // True once close() or an automatic reply queues a Close. The hibernation manager needs
+  // this even after the IoContext that owns farNative is gone.
   bool closedOutgoingForHib = false;
 
   // When YES, a server-initiated close does NOT automatically send a reciprocal close

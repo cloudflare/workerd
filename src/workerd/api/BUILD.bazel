@@ -849,6 +849,15 @@ kj_test(
 )
 
 kj_test(
+    src = "web-socket-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
     src = "event-target-bootstrap-test.c++",
     deps = [
         "//src/workerd/io",

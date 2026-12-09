@@ -1804,6 +1804,19 @@ wd_test(
 )
 
 js_binary(
+    name = "websocket-clean-close-sidecar",
+    entry_point = "websocket-clean-close-sidecar.mjs",
+)
+
+wd_test(
+    src = "websocket-clean-close-test.wd-test",
+    args = ["--experimental"],
+    data = ["websocket-clean-close-test.js"],
+    sidecar = "websocket-clean-close-sidecar",
+    sidecar_port_bindings = ["CLEAN_CLOSE_SERVER_PORT"],
+)
+
+js_binary(
     name = "websocket-open-error-sidecar",
     entry_point = "websocket-open-error-sidecar.js",
 )
