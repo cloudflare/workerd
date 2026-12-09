@@ -355,18 +355,15 @@ class Module {
   // isolate via the lock. If the module has not yet been instantiated, it will
   // be instantiated first. Do not throw C++ exceptions from this method unless they
   // are fatal.
-  virtual v8::MaybeLocal<v8::Value> evaluate(Lock& js,
+  //
+  // With `phase` kDefer, for `import.defer()`, evaluates only the module's asynchronous
+  // transitive dependencies, leaving the module itself to be evaluated by V8 when a property of
+  // its deferred namespace is first read. The result then resolves to undefined or an array.
+  v8::MaybeLocal<v8::Value> evaluate(Lock& js,
       v8::Local<v8::Module> module,
       const CompilationObserver& observer,
-      const Evaluator& maybeEvaluate) const KJ_WARN_UNUSED_RESULT = 0;
-
-  // Like evaluate(), for `import.defer()`: evaluates only the module's asynchronous transitive
-  // dependencies, leaving the module itself to be evaluated by V8 when a property of its deferred
-  // namespace is first read. Resolves to undefined or an array, not the namespace.
-  v8::MaybeLocal<v8::Value> evaluateForImportDefer(Lock& js,
-      v8::Local<v8::Module> module,
-      const CompilationObserver& observer,
-      const Evaluator& maybeEvaluate) const KJ_WARN_UNUSED_RESULT;
+      const Evaluator& maybeEvaluate,
+      v8::ModuleImportPhase phase = v8::ModuleImportPhase::kEvaluation) const KJ_WARN_UNUSED_RESULT;
 
   virtual v8::MaybeLocal<v8::Value> actuallyEvaluate(Lock& js,
       v8::Local<v8::Module> module,

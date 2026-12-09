@@ -289,31 +289,6 @@ class EsModule final: public Module {
     return module->Evaluate(js.v8Context());
   }
 
-  v8::MaybeLocal<v8::Value> evaluate(Lock& js,
-      v8::Local<v8::Module> module,
-      const CompilationObserver& observer,
-      const Evaluator& maybeEvaluate) const override {
-    if (!ensureInstantiated(js, module, observer, *this)) {
-      if (!js.v8Isolate->HasPendingException()) {
-        js.v8Isolate->ThrowError(js.str("Failed to instantiate module"_kj));
-      }
-      return {};
-    }
-
-    // The scope must cover the eval callback too, not just actuallyEvaluate(): the callback
-    // registered in worker-modules.h calls Evaluate() itself, and if it ran outside the scope
-    // the evaluation depth would stay 0 and a nested require() would drain the microtask queue
-    // under a still-kEvaluating ancestor.
-    Lock::ModuleEvaluationScope moduleEvaluationScope(js);
-
-    KJ_IF_SOME(result, maybeEvaluate(js, *this, module, observer)) {
-      v8::Local<v8::Value> val = result;
-      return val;
-    }
-
-    return actuallyEvaluate(js, module, observer);
-  }
-
   // Encodes the UTF-8 source into a V8-compatible external representation,
   // once, shared across all isolates compiling this module. See EncodedSource
   // for the tiering. kj::Lazy handles cross-thread once-init.
@@ -435,28 +410,6 @@ class SyntheticModule final: public Module {
     }
 
     return resolver->GetPromise();
-  }
-
-  v8::MaybeLocal<v8::Value> evaluate(Lock& js,
-      v8::Local<v8::Module> module,
-      const CompilationObserver& observer,
-      const Evaluator& maybeEvaluate) const override {
-    if (!ensureInstantiated(js, module, observer, *this)) {
-      if (!js.v8Isolate->HasPendingException()) {
-        js.v8Isolate->ThrowError(js.str("Failed to instantiate module"_kj));
-      }
-      return {};
-    }
-    Lock::ModuleEvaluationScope moduleEvaluationScope(js);
-    // If this synthetic module is marked with Flags::EVAL, and the evalCallback
-    // is specified, then we defer evaluation to the given callback.
-    if (isEval()) {
-      KJ_IF_SOME(result, maybeEvaluate(js, *this, module, observer)) {
-        v8::Local<v8::Value> val = result;
-        return val;
-      }
-    }
-    return module->Evaluate(js.v8Context());
   }
 
   // Marked mutable because kj::Function::operator() is non-const, but evaluation
@@ -687,18 +640,17 @@ class IsolateModuleRegistry final {
       if (module->GetStatus() == v8::Module::kEvaluating) {
         return js.resolvedPromise(js.v8Ref(module->GetModuleNamespace(phase)));
       }
-      auto evaluated = phase == v8::ModuleImportPhase::kDefer
-          ? moduleDef.evaluateForImportDefer(js, module, observer, maybeEvaluate)
-          : moduleDef.evaluate(js, module, observer, maybeEvaluate);
-      return js.toPromise(check(evaluated).As<v8::Promise>())
+      return js
+          .toPromise(check(moduleDef.evaluate(js, module, observer, maybeEvaluate, phase))
+                         .As<v8::Promise>())
           .then(js, [module = js.v8Ref(module), phase](Lock& js, Value) mutable -> Promise<Value> {
         return js.resolvedPromise(js.v8Ref(module.getHandle(js)->GetModuleNamespace(phase)));
       });
     };
 
-    // Retries a failed link after the current evaluation stack unwinds. Nested evaluation
-    // never drains the microtask queue. Capture only the module handle: nothing borrowed
-    // from the registry may outlive this call.
+    // Links and evaluates the module after the current evaluation stack unwinds. Nested
+    // evaluation never drains the microtask queue. Capture only the module handle: nothing
+    // borrowed from the registry may outlive this call.
     static constexpr auto evaluateDeferred = [](Lock& js, v8::Local<v8::Module> module,
                                                  v8::ModuleImportPhase phase) {
       return js.resolvedPromise().then(
@@ -770,9 +722,14 @@ class IsolateModuleRegistry final {
         }
 
         bool deferEvaluation = false;
-        // With import defer, V8 may be evaluating a module we didn't start.
-        if (v8Module->GetStatus() == v8::Module::kUninstantiated &&
-            (js.isEvaluatingModule() || js.isImportDeferEnabled())) {
+        if (js.isImportDeferEnabled()) {
+          // V8 may be evaluating a module we didn't start, and a graph that has not finished
+          // evaluating can reach it through modules linked earlier or now. V8 requires every
+          // evaluating module to be on the evaluation stack, so link and evaluate the target once
+          // the stack has unwound, as the spec does.
+          deferEvaluation = v8Module->GetStatus() < v8::Module::kEvaluating;
+        } else if (v8Module->GetStatus() == v8::Module::kUninstantiated &&
+            js.isEvaluatingModule()) {
           // Linking can reach an evaluating dependency even when the target is not evaluating.
           // Preserve inline evaluation for graphs that link now. Retry failed links once from
           // a microtask; permanent link errors then reject the import with their own exception.
@@ -1035,6 +992,15 @@ class IsolateModuleRegistry final {
             "Failed to instantiate module: ", id);
         JSG_REQUIRE(!module->IsGraphAsync(), Error,
             "Top-level await is not supported in this context for module: ", id);
+      }
+
+      // With import defer, V8 may be evaluating a module we didn't start. require() cannot wait
+      // for it, and V8 requires every evaluating module that a graph reaches to be on the
+      // evaluation stack. A graph with top-level await is handled above, or settles below.
+      if (js.isImportDeferEnabled() && moduleDef.isEsm() &&
+          module->GetStatus() == v8::Module::kInstantiated && !module->IsGraphAsync()) {
+        JSG_REQUIRE(module->IsReadyForSyncExecution(), Error,
+            "Circular dependency when resolving module: ", id);
       }
 
       // Evaluate the module and grab the default export from the module namespace.
@@ -2582,24 +2548,30 @@ kj::Maybe<jsg::JsPromise> Module::Evaluator::operator()(jsg::Lock& js,
   return registry.evaluateImpl(js, module, v8Module, observer, phase);
 }
 
-v8::MaybeLocal<v8::Value> Module::evaluateForImportDefer(Lock& js,
+v8::MaybeLocal<v8::Value> Module::evaluate(Lock& js,
     v8::Local<v8::Module> module,
     const CompilationObserver& observer,
-    const Evaluator& maybeEvaluate) const {
+    const Evaluator& maybeEvaluate,
+    v8::ModuleImportPhase phase) const {
   if (!ensureInstantiated(js, module, observer, *this)) {
     if (!js.v8Isolate->HasPendingException()) {
       js.v8Isolate->ThrowError(js.str("Failed to instantiate module"_kj));
     }
     return {};
   }
+
+  // The scope must cover the eval callback too: the callback registered in worker-modules.h
+  // calls Evaluate() itself, and if it ran outside the scope the evaluation depth would stay 0
+  // and a nested require() would drain the microtask queue under a still-kEvaluating ancestor.
   Lock::ModuleEvaluationScope moduleEvaluationScope(js);
   if (isEval()) {
-    KJ_IF_SOME(result, maybeEvaluate(js, *this, module, observer, v8::ModuleImportPhase::kDefer)) {
+    KJ_IF_SOME(result, maybeEvaluate(js, *this, module, observer, phase)) {
       v8::Local<v8::Value> val = result;
       return val;
     }
   }
-  return module->EvaluateForImportDefer(js.v8Context());
+  return phase == v8::ModuleImportPhase::kDefer ? module->EvaluateForImportDefer(js.v8Context())
+                                                : module->Evaluate(js.v8Context());
 }
 
 bool Module::instantiate(

@@ -17,6 +17,8 @@ import defer * as text from 'text.txt';
 import defer * as lazyCjs from 'lazy-cjs';
 import defer * as ioDeferred from 'io-deferred';
 import defer * as throwsDeferred from 'throws-deferred';
+import defer * as cycleEntry from 'cycle-entry';
+import defer * as cycleChunk from 'cycle-chunk';
 import {
   deepStrictEqual,
   notStrictEqual,
@@ -185,5 +187,41 @@ export const deferredEvaluationError = {
     throws(() => throwsDeferred.value, /boom/);
     // The module stays errored.
     throws(() => throwsDeferred.value, /boom/);
+  },
+};
+
+// A deferred module evaluated in a request dynamically imports a module that was linked with it
+// and statically imports it back.
+export const dynamicImportOfLinkedCycle = {
+  async test() {
+    strictEqual(cycleEntry.a, 1);
+    const chunk = await cycleEntry.chunk;
+    strictEqual(chunk.b, 2);
+    strictEqual(cycleChunk.b, 2);
+  },
+};
+
+// While entry evaluates, the importer imports a graph that reaches entry through a module linked
+// with it: the chunk itself, or a dependency of a newly linked chunk.
+export const dynamicImportOfLinkedCycleDuringEvaluation = {
+  async test() {
+    await import('linked-cycle-entry');
+    const importer = await import('linked-cycle-importer');
+    strictEqual(await importer.chunk, await import('linked-cycle-chunk'));
+    strictEqual((await importer.fresh).c, 3);
+  },
+};
+
+// The same graphs reached by require(), which cannot wait for entry to finish evaluating.
+export const requireOfGraphReachingEvaluatingModule = {
+  async test() {
+    for (const name of ['require-linked-cycle', 'require-fresh-cycle']) {
+      await rejects(import(`${name}-entry`), {
+        name: 'Error',
+        message: new RegExp(
+          `^Circular dependency when resolving module: .*${name}-esm$`
+        ),
+      });
+    }
   },
 };

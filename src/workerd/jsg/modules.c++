@@ -330,12 +330,8 @@ v8::Local<v8::Promise> deferInstantiation(Lock& js, v8::Local<v8::Module> module
 
 }  // namespace
 
-v8::MaybeLocal<v8::Promise> rejectDynamicImportWithPhase(v8::Local<v8::Context> context,
-    v8::Local<v8::Data> host_defined_options,
-    v8::Local<v8::Value> resource_name,
-    v8::Local<v8::String> specifier,
-    v8::ModuleImportPhase phase,
-    v8::Local<v8::FixedArray> import_attributes) {
+v8::MaybeLocal<v8::Promise> rejectDynamicImportWithPhase(
+    v8::Local<v8::Context> context, v8::ModuleImportPhase phase) {
   auto& js = Lock::current();
   // As V8 rejects import.source() when the embedder registers no phase callback.
   auto error = phase == v8::ModuleImportPhase::kDefer ? importDeferNotEnabledError(js)

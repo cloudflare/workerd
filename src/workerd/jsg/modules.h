@@ -50,12 +50,8 @@ kj::Maybe<v8::Local<v8::Promise>> instantiateModule(jsg::Lock& js,
     InstantiateModuleOptions options = InstantiateModuleOptions::DEFAULT);
 
 // Rejects import.defer() and import.source(), which the original registry supports neither of.
-v8::MaybeLocal<v8::Promise> rejectDynamicImportWithPhase(v8::Local<v8::Context> context,
-    v8::Local<v8::Data> host_defined_options,
-    v8::Local<v8::Value> resource_name,
-    v8::Local<v8::String> specifier,
-    v8::ModuleImportPhase phase,
-    v8::Local<v8::FixedArray> import_attributes);
+v8::MaybeLocal<v8::Promise> rejectDynamicImportWithPhase(
+    v8::Local<v8::Context> context, v8::ModuleImportPhase phase);
 
 // Returns the address of the synthetic-module SyntheticModuleEvaluationSteps callback so it can
 // be registered in the V8 external_references array for snapshot SAVE/LOAD. The callback itself
@@ -1388,8 +1384,7 @@ v8::MaybeLocal<v8::Promise> dynamicImportWithPhaseCallback(v8::Local<v8::Context
     return dynamicImportCallback<TypeWrapper>(
         context, host_defined_options, resource_name, specifier, import_attributes);
   }
-  return rejectDynamicImportWithPhase(
-      context, host_defined_options, resource_name, specifier, phase, import_attributes);
+  return rejectDynamicImportWithPhase(context, phase);
 }
 
 ModuleRegistry* getModulesForResolveCallback(v8::Isolate* isolate);

@@ -482,9 +482,11 @@ User code: const mod = await import('./bar.js')
       referrer's type (see "Referrer-Based Context Determination").
    c. findResolved or resolveWithCaching (same as static)
    d. Reject an already-errored target with its stored exception.
-   e. When nested in module evaluation, try linking an uninstantiated target.
-      If linking fails, defer linking and evaluation to a microtask instead.
-      Graphs that link successfully still evaluate inline.
+   e. With `import_defer`, defer linking and evaluating a target that has not
+      started evaluating to a microtask. Otherwise, when nested in module
+      evaluation, try linking an uninstantiated target. If linking fails, defer
+      linking and evaluation to a microtask instead. Graphs that link
+      successfully still evaluate inline.
    f. If the target is kEvaluating, resolve to its namespace without evaluating
       it again, matching the legacy registry.
    g. Otherwise, call module.evaluate(js, v8Module, observer, maybeEvaluate) -> Promise
@@ -492,12 +494,21 @@ User code: const mod = await import('./bar.js')
 
 6. Return Promise to V8
 
-Nested evaluation does not drain microtasks, so deferred links run after the
+Nested evaluation does not drain microtasks, so deferred work runs after the
 current synchronous evaluation stack unwinds. This lets a new graph link when
 it statically imports an evaluating module. Deferred work captures a persistent
-module handle, not a borrowed registry entry, and retries only once: permanent
-link errors and evaluation failures reject the import. Synchronous `require()`
-cannot wait and continues to reject such ESM cycles.
+module handle, not a borrowed registry entry, and runs once: link errors and
+evaluation failures reject the import. Synchronous `require()` cannot wait and
+continues to reject such ESM cycles.
+
+A graph that has not finished evaluating can also reach an evaluating module
+through modules linked earlier, which linking does not reject. V8 requires
+every evaluating module to be on the evaluation stack; debug builds check it,
+and release builds evaluate the graph regardless, as Node.js does. With
+`import_defer`, V8 may be evaluating a module the registry didn't start, so
+every dynamic import of a target that has not started evaluating is deferred,
+as the spec defers it, and `require()` rejects a graph that isn't ready (step d
+of the require flow).
 
 An import that resolves directly to an already-evaluating target's namespace
 does not wait for its evaluation promise or reject if that evaluation later
@@ -533,15 +544,19 @@ CJS code: const foo = require('./bar.js')
    b. If ESM and status == kEvaluating -> throw circular dependency error
    c. If status == kEvaluated or kEvaluating -> return namespace directly
       (allows CJS circular deps with incomplete exports, same as Node.js)
-   d. Otherwise: call module.evaluate() -> Promise
+   d. With `import_defer`, if an instantiated ESM graph without top-level await
+      reaches a module that is still evaluating (`!IsReadyForSyncExecution()`,
+      the import defer proposal's ReadyForSyncExecution), throw circular
+      dependency error: require() cannot wait for it.
+   e. Otherwise: call module.evaluate() -> Promise
       (wrapped in Lock::ModuleEvaluationScope, which tracks evaluation depth)
-   e. If nested inside another module's evaluation (js.isEvaluatingModule()), do
+   f. If nested inside another module's evaluation (js.isEvaluatingModule()), do
       not drain microtasks -- doing so could trip a fatal V8 CHECK
       (status() >= kEvaluatingAsync). With `import_defer`, also skip the drain
       unless the caller passed `SETTLE_TOP_LEVEL_AWAIT`, which only the main
       module's resolve does (see item 10 of Key Characteristics). Otherwise
       (evaluation depth 0) run microtasks.
-   f. Check promise state:
+   g. Check promise state:
       - kFulfilled -> return module namespace
       - kRejected -> throw rejection reason
       - kPending -> throw "top-level await" error
@@ -573,8 +588,8 @@ builder.setEvalCallback([](Lock& js, const auto& module, auto v8Module,
 });
 ```
 
-`phase` is `kDefer` only for `import.defer()`, which goes through
-`Module::evaluateForImportDefer()`. `EvaluateForImportDefer()` evaluates just the
+`phase` is `kDefer` only for `import.defer()`, which passes it to
+`Module::evaluate()`. `EvaluateForImportDefer()` evaluates just the
 module's asynchronous dependencies, and the caller then reads the deferred
 namespace with `GetModuleNamespace(kDefer)`. V8 evaluates the rest itself on the
 first property read, without calling back into the registry.
