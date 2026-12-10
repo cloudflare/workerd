@@ -191,7 +191,11 @@ namespace workerd::util {
   V(RUST_EXECUTION_CONTEXT)                                                                        \
   /* Expose the TypeScript TextEncoder (src/per_isolate/text-encoder.ts), which encodes in Rust    \
      (src/rust/encoding/text_encoder.rs), instead of the C++ one (api/encoding.h). */              \
-  V(TS_TEXT_ENCODER)
+  V(TS_TEXT_ENCODER)                                                                               \
+  /* Uses capnp-serde-json's decoded R2 responses for the binding result. Both decoders run        \
+     and compare their results in either gate state. api/r2-json.h lists what to remove once       \
+     the gate is on everywhere. */                                                                 \
+  V(R2_SERDE_JSON)
 // clang-format on
 // --------------------------------------------------------------------------------------
 
