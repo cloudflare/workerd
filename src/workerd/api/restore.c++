@@ -391,7 +391,7 @@ kj::Promise<void> RestoreServiceCustomEvent::receiveRpc(RestoreServiceContext co
     kj::Rc<RestoreParamsHandler> paramsHandler,
     WorkerInterface& worker,
     kj::Own<void> ownWorker) {
-  auto event = kj::heap<RestoreServiceCustomEvent>(RESTORE_SERVICE_EVENT_TYPE,
+  auto event = kj::refcounted<RestoreServiceCustomEvent>(RESTORE_SERVICE_EVENT_TYPE,
       paramsHandler->fromCapnp(context.getParams().getParams()),
       paramsHandler->makeRehydrateCallback());
 
@@ -401,7 +401,8 @@ kj::Promise<void> RestoreServiceCustomEvent::receiveRpc(RestoreServiceContext co
   // Dispatch the event to the worker. The event runs `[restore]()` and fulfills `channel`. We
   // keep the event's promise running (and the worker alive) as long as the returned bootstrap is
   // held, by storing it inside the bootstrap.
-  auto eventTask = worker.customEvent(kj::mv(event)).ignoreResult().attach(kj::mv(ownWorker));
+  auto eventTask =
+      worker.customEventReportingFailure(*event).ignoreResult().attach(kj::mv(ownWorker));
 
   context.initResults(capnp::MessageSize{4, 2})
       .setService(kj::heap<RestoredServiceBootstrap>(
@@ -546,7 +547,7 @@ kj::Promise<void> RestoreRpcStubCustomEvent::receiveRpc(RestoreRpcStubContext co
     kj::Rc<RestoreParamsHandler> paramsHandler,
     WorkerInterface& worker,
     kj::Own<void> ownWorker) {
-  auto event = kj::heap<RestoreRpcStubCustomEvent>(RESTORE_RPC_STUB_EVENT_TYPE,
+  auto event = kj::refcounted<RestoreRpcStubCustomEvent>(RESTORE_RPC_STUB_EVENT_TYPE,
       paramsHandler->fromCapnp(context.getParams().getParams()),
       paramsHandler->makeRehydrateCallback());
 
@@ -554,7 +555,7 @@ kj::Promise<void> RestoreRpcStubCustomEvent::receiveRpc(RestoreRpcStubContext co
   // it, and tie the returned session to the event's completion.
   auto cap = event->getCap();
 
-  auto promise = worker.customEvent(kj::mv(event));
+  auto promise = worker.customEventReportingFailure(*event);
 
   auto results = context.getResults(capnp::MessageSize{4, 2});
   results.setTarget(kj::mv(cap));

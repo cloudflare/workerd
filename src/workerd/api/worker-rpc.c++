@@ -3756,7 +3756,7 @@ kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext contex
   auto customEvent =
       kj::refcounted<api::JsRpcSessionCustomEvent>(WORKER_RPC_EVENT_TYPE, kj::mv(wrapperModule));
 
-  auto promise = worker.customEvent(kj::addRef(*customEvent));
+  auto promise = worker.customEventReportingFailure(*customEvent);
 
   auto results = context.getResults(capnp::MessageSize{4, 2});
   // If `worker` forwards the session to an RPC peer, this is the peer's capability itself, so the

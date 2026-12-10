@@ -97,7 +97,7 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
     context.initResults(capnp::MessageSize{4, 1}).setTopLevel(kj::mv(cap));
 
     auto worker = getWorker();
-    auto result = co_await worker->customEvent(kj::mv(customEvent)).attach(kj::mv(worker));
+    auto result = co_await worker->customEventReportingFailure(*customEvent).attach(kj::mv(worker));
     context.getResults().setResult(result.outcome);
   }
 

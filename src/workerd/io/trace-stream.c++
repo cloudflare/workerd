@@ -1189,7 +1189,7 @@ kj::Own<TailStreamCustomEvent> TailStreamCustomEvent::fromRpc(
   if (params.hasCompletion()) {
     completion = params.getCompletion();
   }
-  return kj::heap<TailStreamCustomEvent>(kj::mv(completion));
+  return kj::refcounted<TailStreamCustomEvent>(kj::mv(completion));
 }
 
 EventInfo TailStreamCustomEvent::getEventInfo() const {
@@ -1578,15 +1578,15 @@ void TailStreamWriter::report(const InvocationSpanContext& context,
 
       // Transitions into the active state by grabbing the pending client capability.
       inner = kj::Vector<kj::Own<Active>>( KJ_MAP(wi, pending) {
-        auto customEvent = kj::heap<TailStreamCustomEvent>();
+        auto customEvent = kj::refcounted<TailStreamCustomEvent>();
         auto result = customEvent->getCap();
         auto active = kj::refcounted<Active>(
             kj::mv(result), budget.map([](kj::Rc<TailStreamBudget>& b) { return b.addRef(); }));
 
-        // Attach the workerInterface and customEvent to the waitUntil tasks so that they stay alive
+        // Attach the workerInterface to the waitUntil tasks so that it and the event stay alive
         // until tail worker operations including JS execution are complete, including returning the
         // outcome.
-        waitUntilTasks.add(wi->customEvent(kj::mv(customEvent))
+        waitUntilTasks.add(wi->customEventReportingFailure(*customEvent)
                                .attach(kj::mv(wi), kj::addRef(*active))
                                .ignoreResult());
         return active;

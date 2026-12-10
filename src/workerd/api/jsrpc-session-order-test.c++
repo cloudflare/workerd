@@ -3,14 +3,16 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Tests that the first call of a JS RPC session reaches an RPC peer in order with the requests
-// made before and after it.
+// made before and after it, and that a session that fails breaks its capability with its error.
 //
 // One test makes every sequence of up to three events through chains of up to three
 // intermediaries, and checks that the peer's handlers start in the order the events were made.
 
+#include "restore.h"
 #include "worker-rpc.h"
 
 #include <workerd/io/frankenvalue.h>
+#include <workerd/io/trace-stream.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/util/stream-utils.h>
 
@@ -264,6 +266,49 @@ Session startSession(kj::Own<WorkerInterface> worker) {
   auto done = worker->customEvent(kj::addRef(*event)).attach(kj::mv(worker));
   return {event->getCap(), kj::mv(done)};
 }
+
+enum class Failure { THROWN, RETURNED };
+
+// A worker that drops every event it is given without telling it why, then fails, either by
+// throwing from customEvent() or with the promise it returns.
+class DroppingWorker final: public WorkerInterface {
+ public:
+  explicit DroppingWorker(Failure failure): failure(failure) {}
+
+  kj::Promise<void> request(kj::HttpMethod method,
+      kj::StringPtr url,
+      const kj::HttpHeaders& headers,
+      kj::AsyncInputStream& requestBody,
+      kj::HttpService::Response& response) override {
+    KJ_UNIMPLEMENTED("not an HTTP test");
+  }
+  kj::Promise<void> connect(kj::StringPtr host,
+      const kj::HttpHeaders& headers,
+      kj::AsyncIoStream& connection,
+      ConnectResponse& response,
+      kj::HttpConnectSettings settings) override {
+    KJ_UNIMPLEMENTED("not an HTTP test");
+  }
+  kj::Promise<void> prewarm(kj::StringPtr url) override {
+    KJ_UNIMPLEMENTED("not a prewarm test");
+  }
+  kj::Promise<ScheduledResult> runScheduled(kj::Date scheduledTime, kj::StringPtr cron) override {
+    KJ_UNIMPLEMENTED("not a scheduled test");
+  }
+  kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override {
+    KJ_UNIMPLEMENTED("not an alarm test");
+  }
+  kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
+    auto exception = KJ_EXCEPTION(FAILED, "the worker is gone");
+    if (failure == Failure::THROWN) {
+      kj::throwException(kj::mv(exception));
+    }
+    return kj::mv(exception);
+  }
+
+ private:
+  Failure failure;
+};
 
 capnp::RemotePromise<rpc::JsRpcTarget::CallResults> callMethod(
     rpc::JsRpcTarget::Client& cap, kj::StringPtr methodName = "method"_kj) {
@@ -555,6 +600,76 @@ KJ_TEST("a call and a request stay in order through an intermediary that answers
           fixture.arrivals, callFirst, answersLater == AnswersLater::JS_RPC_SESSION);
     }
   }
+}
+
+KJ_TEST("a session dropped without being told why fails its calls with the event's error") {
+  Fixture fixture;
+  DroppingWorker worker(Failure::RETURNED);
+
+  auto event =
+      kj::refcounted<JsRpcSessionCustomEvent>(JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+  auto done = worker.customEventReportingFailure(*event).eagerlyEvaluate(nullptr);
+  auto cap = event->getCap();
+  event = nullptr;
+
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone", callMethod(cap).wait(fixture.waitScope));
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone", done.wait(fixture.waitScope));
+}
+
+KJ_TEST("a restored stub dropped without being told why fails its calls with the event's error") {
+  Fixture fixture;
+  DroppingWorker worker(Failure::RETURNED);
+
+  auto event = kj::refcounted<RestoreRpcStubCustomEvent>(
+      RestoreRpcStubCustomEvent::RESTORE_RPC_STUB_EVENT_TYPE, Frankenvalue());
+  auto cap = event->getCap();
+  auto done = worker.customEventReportingFailure(*event).eagerlyEvaluate(nullptr);
+  event = nullptr;
+
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone", callMethod(cap).wait(fixture.waitScope));
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone", done.wait(fixture.waitScope));
+}
+
+KJ_TEST("a restored service dropped without being told why fails its requests with the error") {
+  Fixture fixture;
+  DroppingWorker worker(Failure::RETURNED);
+
+  auto event = kj::refcounted<RestoreServiceCustomEvent>(
+      RestoreServiceCustomEvent::RESTORE_SERVICE_EVENT_TYPE, Frankenvalue());
+  auto channel = event->getChannel();
+  auto done = worker.customEventReportingFailure(*event).eagerlyEvaluate(nullptr);
+  event = nullptr;
+
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone",
+      fixture.get(channel->startRequest(IoChannelFactory::SubrequestMetadata()))
+          .wait(fixture.waitScope));
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone", done.wait(fixture.waitScope));
+}
+
+KJ_TEST("a tail stream dropped without being told why fails its reports with the event's error") {
+  Fixture fixture;
+  DroppingWorker worker(Failure::RETURNED);
+
+  auto event = kj::refcounted<tracing::TailStreamCustomEvent>();
+  auto cap = event->getCap();
+  auto done = worker.customEventReportingFailure(*event).eagerlyEvaluate(nullptr);
+  event = nullptr;
+
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone", cap.reportRequest().send().wait(fixture.waitScope));
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone", done.wait(fixture.waitScope));
+}
+
+KJ_TEST("a tail stream whose worker throws while dispatching it fails its reports with the error") {
+  Fixture fixture;
+  DroppingWorker worker(Failure::THROWN);
+
+  auto event = kj::refcounted<tracing::TailStreamCustomEvent>();
+  auto cap = event->getCap();
+  KJ_EXPECT_THROW_MESSAGE(
+      "the worker is gone", static_cast<void>(worker.customEventReportingFailure(*event)));
+  event = nullptr;
+
+  KJ_EXPECT_THROW_MESSAGE("the worker is gone", cap.reportRequest().send().wait(fixture.waitScope));
 }
 
 }  // namespace

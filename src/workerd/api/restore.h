@@ -65,7 +65,7 @@ jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
 //
 // This generally works similarly to `JsRpcSessionCustomEvent` except that instead of `getCap()` we
 // have `getChannel()` returning a `SubrequestChannel`.
-class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent {
+class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
  public:
   RestoreServiceCustomEvent(uint16_t typeId,
       Frankenvalue restoreParams,
@@ -154,7 +154,7 @@ class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent {
   kj::Maybe<RestoreRehydrateCallback> rehydrateCaps;
 };
 
-class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent {
+class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
  public:
   RestoreRpcStubCustomEvent(uint16_t typeId,
       Frankenvalue restoreParams,

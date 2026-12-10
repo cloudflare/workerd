@@ -109,7 +109,7 @@ JsRpcClientProvider::ClientForOneCall ServiceTarget::getClientForOneCall(
   // propagated the exception to any RPC calls that we're waiting on, so we even ignore errors here
   // -- otherwise they'll end up logged as "uncaught exceptions" even if they were, in fact, caught
   // elsewhere.
-  auto eventPromise = worker->customEvent(kj::addRef(*event));
+  auto eventPromise = worker->customEventReportingFailure(*event);
   // Taken after the event is dispatched: a session sent to an RPC peer is set up by now, so the
   // call about to be made on it is sent before any request made on this stub after it.
   auto result = event->getCap();
