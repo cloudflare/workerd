@@ -3,7 +3,6 @@
 //     https://opensource.org/licenses/Apache-2.0
 import * as assert from 'node:assert';
 import { DurableObject } from 'cloudflare:workers';
-import unsafe from 'workerd:unsafe';
 
 // The binding writes each data point to the "analytics" service, as the JSON encoding of its
 // AnalyticsEngineEvent message, and that service passes it on to this worker's fetch handler.
@@ -225,17 +224,12 @@ export const order = testCase(async (env) => {
   assert.deepStrictEqual(read, ['indexes', 'doubles', 'blobs']);
 });
 
-// The arrays convert differently in Rust, which reads the elements ahead, up to the first object,
-// and then reads the rest up to the array's length at that time; C++ reads and converts one element
-// at a time, up to the length it read first. analytics-engine-rust-test.wd-test enables the
-// TEST_WORKERD autogate with the Rust AnalyticsEngine's, as the @all-autogates variant does, so it
-// tells which one runs.
+// An array field converts as C++ JSG converts a `kj::Array<T>`: each element is read after the one
+// before it converts, up to the length read first.
 export const arrayConversion = testCase(async (env) => {
   const ae = env.aebinding;
-  const rust = unsafe.isTestAutogateEnabled();
 
-  // A getter on a later element runs before an earlier element fails to convert, and its
-  // exception is the one thrown.
+  // When an element fails to convert, the getters of later elements haven't run.
   const read = [];
   const doubles = [1n];
   Object.defineProperty(doubles, 1, {
@@ -248,13 +242,11 @@ export const arrayConversion = testCase(async (env) => {
   await assertThrows(
     ae,
     [{ doubles }],
-    rust
-      ? 'Error: element 1 getter'
-      : 'TypeError: Cannot convert a BigInt value to a number'
+    'TypeError: Cannot convert a BigInt value to a number'
   );
-  assert.deepStrictEqual(read, rust ? [1] : []);
+  assert.deepStrictEqual(read, []);
 
-  // An element that converting an earlier one appends is converted.
+  // An element that converting an earlier one appends is not converted.
   const blobs = [
     {
       toString() {
@@ -263,13 +255,7 @@ export const arrayConversion = testCase(async (env) => {
       },
     },
   ];
-  await assertWrites(
-    ae,
-    [{ blobs }],
-    rust
-      ? { blob1: bytes('first'), blob2: bytes('appended') }
-      : { blob1: bytes('first') }
-  );
+  await assertWrites(ae, [{ blobs }], { blob1: bytes('first') });
 });
 
 // A data point over a limit throws from writeDataPoint(), and is not written.

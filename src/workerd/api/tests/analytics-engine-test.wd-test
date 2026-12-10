@@ -23,7 +23,7 @@ const mainWorker :Workerd.Worker = (
   ],
   # The fetch handler settles promises that the tests created.
   compatibilityFlags = [
-    "experimental", "nodejs_compat", "handle_cross_request_promise_resolution", "unsafe_module",
+    "experimental", "nodejs_compat", "handle_cross_request_promise_resolution",
   ],
 
   durableObjectNamespaces = [

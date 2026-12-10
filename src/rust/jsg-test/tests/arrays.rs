@@ -503,9 +503,9 @@ fn vec_from_js_parses_array() {
     });
 }
 
-/// Converting to a `Vec` reads elements through getters, holes and the prototype chain, and reads
-/// the elements that a getter appends. No conversion here runs script, so the results hold whether
-/// each element is read before or after the previous one is converted.
+/// Converting to a `Vec` reads elements through getters, holes and the prototype chain, up to the
+/// length the array had before the first read, as C++ JSG reads a `kj::Array<T>`: an element that
+/// a getter appends is not read.
 #[test]
 fn vec_from_js_reads_getters_holes_and_inherited_elements() {
     let harness = crate::Harness::new();
@@ -520,7 +520,7 @@ fn vec_from_js_reads_getters_holes_and_inherited_elements() {
                  })()",
             )
             .unwrap();
-        assert_eq!(numbers, vec![0.0, 1.0, 2.5, 3.0]);
+        assert_eq!(numbers, vec![0.0, 1.0, 2.5]);
 
         let strings: Vec<String> = ctx.eval(lock, "[1, , 3]").unwrap();
         assert_eq!(strings, vec!["1", "undefined", "3"]);
@@ -532,8 +532,7 @@ fn vec_from_js_reads_getters_holes_and_inherited_elements() {
     });
 }
 
-/// Each element converts before the next is read, as in C++ JSG and Web IDL, when a conversion
-/// runs script.
+/// Each element converts before the next is read, as in C++ JSG and Web IDL.
 #[test]
 fn vec_from_js_converts_each_element_before_reading_the_next() {
     let harness = crate::Harness::new();
@@ -562,7 +561,8 @@ fn vec_from_js_converts_each_element_before_reading_the_next() {
             "convert 0,get 1,convert 1,convert 2"
         );
 
-        // A conversion that changes the array changes the elements read after it.
+        // A conversion that changes the array changes the elements read after it, up to the
+        // length read first.
         let numbers: Vec<f64> = ctx
             .eval(
                 lock,
@@ -572,7 +572,7 @@ fn vec_from_js_converts_each_element_before_reading_the_next() {
                  })()",
             )
             .unwrap();
-        assert_eq!(numbers, vec![0.0, 10.0, 20.0]);
+        assert_eq!(numbers, vec![0.0, 10.0]);
 
         // A conversion that throws stops the reads.
         let arr = ctx
@@ -589,12 +589,46 @@ fn vec_from_js_converts_each_element_before_reading_the_next() {
         let caught = lock.try_catch(|lock| <Vec<f64> as jsg::FromJS>::from_js(lock, arr))?;
         assert!(caught.is_err());
         assert_eq!(ctx.eval::<String>(lock, "log.join()").unwrap(), "");
+
+        // So does one that fails without running script, such as a Symbol's to a number, or an
+        // element of the wrong type: the getter of a later element doesn't run, so its exception
+        // doesn't replace the conversion's.
+        let resource = jsg::Rc::new(lock, ArrayResource);
+        let wrapped = resource.to_js(lock)?;
+        ctx.set_global(lock, "resource", wrapped);
+        ctx.eval_raw(
+            lock,
+            "globalThis.withThrowingGetter = (first) => {
+                 const arr = [first];
+                 Object.defineProperty(arr, 1, {
+                     get() { log.push('get 1'); throw new Error('element 1 was read'); },
+                 });
+                 return arr;
+             };",
+        )
+        .unwrap();
+        let calls = [
+            (
+                "resource.sum(withThrowingGetter(Symbol()))",
+                "TypeError: Cannot convert a Symbol value to a number",
+            ),
+            (
+                "resource.filterAdults(withThrowingGetter('not a person'))",
+                "TypeError: Incorrect type for array element 0: the provided value is not of \
+                 type 'Person'.",
+            ),
+        ];
+        for (call, expected) in calls {
+            let code =
+                format!("log = []; try {{ {call}; 'converted' }} catch (e) {{ `${{e.name}}: ${{e.message}}` }}");
+            assert_eq!(ctx.eval::<String>(lock, &code).unwrap(), expected, "{call}");
+            assert_eq!(ctx.eval::<String>(lock, "log.join()").unwrap(), "", "{call}");
+        }
         Ok(())
     });
 }
 
-/// Holes convert as `undefined` for an array in dictionary mode too, for which V8's
-/// `Array::Iterate()` passes only the elements that exist.
+/// Holes convert as `undefined` for an array in dictionary mode too.
 #[test]
 fn vec_from_js_reads_holes_of_a_dictionary_array() {
     let harness = crate::Harness::new();
@@ -621,7 +655,8 @@ fn vec_from_js_reads_holes_of_a_dictionary_array() {
         assert_eq!(strings[3000], "1");
         assert!(strings[3001..].iter().all(|s| s == "undefined"));
 
-        // Elements read before a getter shortened the array still convert.
+        // A getter that shortens the array doesn't shorten the result: the elements it removed
+        // read as `undefined`, up to the length read first.
         let strings: Vec<String> = ctx
             .eval(
                 lock,
@@ -633,7 +668,7 @@ fn vec_from_js_reads_holes_of_a_dictionary_array() {
                  d",
             )
             .unwrap();
-        assert_eq!(strings, vec!["0", "1"]);
+        assert_eq!(strings, vec!["0", "1", "undefined", "undefined"]);
         Ok(())
     });
 }

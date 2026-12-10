@@ -133,8 +133,7 @@ JavaScript cannot catch. It must reach the C++ code that started the script.
 Two things break this:
 
 - Calling a V8 API that takes a `v8::Local<v8::Context>` while an exception or a termination is
-  pending: a call, a property read or write, a coercion, `Array::Iterate`,
-  `ObjectTemplate::NewInstance`, `Function::New`, `FunctionTemplate::GetFunction`, `Date::New`,
+  pending: a call, a property read or write, a coercion, `ObjectTemplate::NewInstance`, `Function::New`, `FunctionTemplate::GetFunction`, `Date::New`,
   `ArrayBuffer::Detach` (which uses the current context itself) and the promise APIs. Some of
   these APIs clear the pending exception on entry, a termination included, so it is lost and
   JavaScript runs on as if nothing had happened. Others fail a V8 debug check, and in a release
@@ -1218,7 +1217,7 @@ error, as C++ JSG fails with a `KJ_ASSERT`.
 
 ## Errors from JavaScript
 
-When a function that `Local<Function>::call` calls throws, the exception stays pending in V8, as with C++ JSG's `JsExceptionThrown`, and `call` returns an error for which `Error::is_pending()` is true. The same goes for these other operations that run JavaScript: converting a value to a string or a number (its `toString`, `valueOf` or `Symbol.toPrimitive`, or a Proxy trap), including with `Utf8Value::new`; `Object::get` and `Object::has` (a getter or Proxy trap), `Object::set` (a setter, also one on the prototype chain, or a Proxy trap) and `Array::set` (a setter, also one on the prototype chain), `Array::iterate` and so converting to a `Vec` (an element's getter), `ser::serialize` (a getter or Proxy trap, or a `DataCloneError`), and `json::parse` and `json::stringify` (a `SyntaxError`; a getter, `toJSON()` or Proxy trap). Building the array when converting a `Vec` to JavaScript runs no JavaScript: like C++ JSG, it defines the elements as data properties (`Array::with_elements`), so no setter on `Array.prototype` runs. Nor does converting a `jsg::Dict` to JavaScript, which defines its entries as data properties. A `#[jsg_struct]` follows C++ JSG's `fast_jsg_struct` flag: with it, the object is created from a `v8::DictionaryTemplate` cached for the struct type, as C++ JSG creates it, so the fields are data properties, an absent optional field is `undefined`, and no JavaScript runs; without it, they are set one by one with `Object::set`, an absent optional field is omitted, so a setter on `Object.prototype` runs, and what it throws is passed on. `Error`'s own `FromJS`, which reads `name` and `message`, passes such an error on too. `Lock::throw_exception` throws nothing for that error, so a callback that returns it propagates the original exception to its JavaScript caller. V8 keeps reporting the exception where it was thrown, and DevTools' "pause on uncaught exceptions" still sees whether JavaScript further up catches it. A termination is handled the same way.
+When a function that `Local<Function>::call` calls throws, the exception stays pending in V8, as with C++ JSG's `JsExceptionThrown`, and `call` returns an error for which `Error::is_pending()` is true. The same goes for these other operations that run JavaScript: converting a value to a string or a number (its `toString`, `valueOf` or `Symbol.toPrimitive`, or a Proxy trap), including with `Utf8Value::new`; `Object::get` and `Object::has` (a getter or Proxy trap), `Object::set` (a setter, also one on the prototype chain, or a Proxy trap) and `Array::set` (a setter, also one on the prototype chain), `Array::get` and so converting to a `Vec` (an element's getter, also one on the prototype chain for a hole), `ser::serialize` (a getter or Proxy trap, or a `DataCloneError`), and `json::parse` and `json::stringify` (a `SyntaxError`; a getter, `toJSON()` or Proxy trap). Building the array when converting a `Vec` to JavaScript runs no JavaScript: like C++ JSG, it defines the elements as data properties (`Array::with_elements`), so no setter on `Array.prototype` runs. Nor does converting a `jsg::Dict` to JavaScript, which defines its entries as data properties. A `#[jsg_struct]` follows C++ JSG's `fast_jsg_struct` flag: with it, the object is created from a `v8::DictionaryTemplate` cached for the struct type, as C++ JSG creates it, so the fields are data properties, an absent optional field is `undefined`, and no JavaScript runs; without it, they are set one by one with `Object::set`, an absent optional field is omitted, so a setter on `Object.prototype` runs, and what it throws is passed on. `Error`'s own `FromJS`, which reads `name` and `message`, passes such an error on too. `Lock::throw_exception` throws nothing for that error, so a callback that returns it propagates the original exception to its JavaScript caller. V8 keeps reporting the exception where it was thrown, and DevTools' "pause on uncaught exceptions" still sees whether JavaScript further up catches it. A termination is handled the same way.
 
 A `#[jsg_method]`, property getter or wildcard property that returns `()`, `bool` or one of the numeric types a Fast API callback returns, directly or as the `Ok` type of a `Result`, sets its result directly in V8: a `bool` with `set_return_boolean`, a number with `set_return_number`, and `()` leaves V8's default `undefined`. Any other return value converts with `ToJS::to_js_with_creator`. Instance members pass the resource's wrapper as the creator, and static members pass `None`. As in C++ JSG's `wrap()`, a `jsg::Promise` keeps its creator resource alive until it settles. Containers pass the creator on; a `ToJS` impl that holds such values should forward it too.
 
@@ -1403,12 +1402,15 @@ pub fn exec(&self, query: String, bindings: jsg::Arguments<Binding>) -> Cursor {
 
 ### Arrays, typed arrays and `ArrayBuffer`s
 
-From JavaScript, a `Vec<T>` takes an `Array`, and a hole reads as `undefined`. An element that is
-not a `T` is a `TypeError` naming its index, and a `#[jsg_struct]` field that is not of its type is
-one naming the field, with the messages C++ JSG gives. Script that runs during the conversion,
-such as an element's getter or `valueOf`, can change the array's length. C++ JSG reads the length
-once, and Rust JSG follows the current length: when script shortens the array, C++ JSG pads the
-result with `undefined` and Rust JSG stops at the new length.
+From JavaScript, a `Vec<T>` takes an `Array`. Each element is read as C++ JSG reads it, through
+the prototype chain, so a hole reads as `undefined` unless the prototype has a property at its
+index. An element that is not a `T` is a `TypeError` naming its index, and a `#[jsg_struct]` field
+that is not of its type is one naming the field, with the messages C++ JSG gives. As C++ JSG does,
+the conversion reads the array's length once and then reads each element only after the one
+before it converts, so script that runs during it, such as an element's getter or `valueOf`, sees
+the elements before it converted and none after it read: an element it removes reads as a hole
+does, one it appends is not converted, and when an element fails to convert, no later element's
+getter has run.
 
 A `Vec<T>` converts to a JavaScript `Array` of the converted elements, numbers included:
 `vec![1u8, 2, 3].to_js(lock)` makes `[1, 2, 3]`, and a `Vec<i64>` makes an `Array` of `BigInt`s.

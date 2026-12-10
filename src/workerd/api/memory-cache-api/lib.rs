@@ -233,8 +233,6 @@ impl jsg::TypeInfo for Key {
 impl<'s> jsg::FromJS<'s> for Key {
     type ResultType = Self;
 
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = false;
-
     fn type_name() -> String {
         "string".to_owned()
     }

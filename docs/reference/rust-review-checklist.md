@@ -144,7 +144,7 @@ some violations, and the README says which. Reviewers flag these:
 - A C++ shim that passes a context to V8 without first checking
   `if (exceptionPending(isolate)) return ...;`, and without a comment saying why it needn't.
   Such an API takes a `v8::Local<v8::Context>` or uses the current one: a call, a property read
-  or write, a coercion, `Array::Iterate`, `ObjectTemplate::NewInstance`, `Function::New`,
+  or write, a coercion, `ObjectTemplate::NewInstance`, `Function::New`,
   `FunctionTemplate::GetFunction`, `Date::New`, `ArrayBuffer::Detach`, the promise APIs. While an
   exception or a termination is pending, V8 either clears it on entry, so it is lost and
   JavaScript runs on, or fails a debug check and in a release build runs on with it pending. Creating strings, numbers, objects, arrays, error objects and
@@ -153,7 +153,7 @@ some violations, and the README says which. Reviewers flag these:
   `IsExecutionTerminating()` check first. `isolate_throw_*` already check, and so do
   `Lock::throw_*` and `fast_api_throw_*`, which call them.
 - A `jsg::Error` from a call that ran JavaScript (`Function::call`, `Object::get`/`has`/`set`,
-  `Array::set`/`iterate`, a coercion) that is discarded with `.ok()`, `.is_ok()` or `unwrap_or*`,
+  `Array::get`/`set`, a coercion) that is discarded with `.ok()`, `.is_ok()` or `unwrap_or*`,
   or replaced with `map_err` or a custom `Into<jsg::Error>`. It may be the termination or a pending exception;
   it should be passed on with `?`, or caught with `Lock::try_catch`.
 - An empty result from an FFI shim that is treated as "terminating" without checking.

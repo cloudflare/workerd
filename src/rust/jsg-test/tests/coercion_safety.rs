@@ -206,9 +206,8 @@ fn typed_array_from_wrong_type_returns_err() {
     });
 }
 
-/// An accessor property that throws while `Vec<T>::from_js`'s underlying
-/// `Array::Iterate()` reads an element throws what the accessor threw, and the
-/// isolate stays usable.
+/// An accessor property that throws while `Vec<T>::from_js` reads an element
+/// throws what the accessor threw, and the isolate stays usable.
 #[test]
 fn array_iterate_throwing_element_getter_returns_err() {
     let harness = crate::Harness::new();

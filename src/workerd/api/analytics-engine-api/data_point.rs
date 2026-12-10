@@ -54,10 +54,7 @@ impl Type for DataPoint {
 }
 
 // Like a C++ JSG_STRUCT: null and undefined are an empty data point, other non-objects are not
-// one, and each field is read and converted in declaration order. The arrays convert as Rust
-// JSG's Vec does, which differs from C++ JSG when converting an element runs script (see
-// `FromJS for Vec<T>`): the elements are read ahead, up to the first object, so an element that
-// a later getter throws for, or one that script appends, is seen when C++ would not see it.
+// one, and each field is read and converted in declaration order.
 impl<'s> FromJS<'s> for DataPoint {
     type ResultType = Self;
 
