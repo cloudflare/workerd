@@ -11,6 +11,7 @@
 #include <workerd/api/encoding.h>
 #include <workerd/api/event-target-bootstrap.h>
 #include <workerd/api/filesystem-bootstrap.h>
+#include <workerd/api/navigator-bootstrap.h>
 #include <workerd/api/per-isolate-bootstrap-audit.h>
 #include <workerd/api/performance-bootstrap.h>
 #include <workerd/api/request-io.h>
@@ -492,6 +493,14 @@ static void Base64(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// The native half of the TypeScript Navigator (see navigator-bootstrap.h).
+static void CreateNavigatorNative(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(api::createNavigatorNative(js));
+  });
+}
+
 static void ReadableStreamState(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
@@ -810,6 +819,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     "requirePerformance",
     "getPerformancePrototype",
     "base64",
+    "createNavigatorNative",
   };
   auto tmpl = v8::DictionaryTemplate::New(js.v8Isolate, names);
 
@@ -867,6 +877,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     getFastReceiverMethod(js, RequirePerformance, &fast_require_performance_, performanceTemplate),
     getMethod(js, GetPerformancePrototype),
     getMethod(js, Base64),
+    getMethod(js, CreateNavigatorNative),
   };
 
   static_assert(kj::arrayPtr(names).size() == kj::arrayPtr(values).size());
@@ -974,10 +985,13 @@ void requireImpl(const v8::FunctionCallbackInfo<v8::Value>& info, RequireScope s
       state.loading.insert(kj::str(normalized));
       KJ_DEFER(state.loading.eraseMatch(normalized));
 
-      // Create the module and exports objects for this script.
+      // Create the module and exports objects for this script. `exports` is an own data
+      // property of the module object: a script can load after user code has run, and neither
+      // creating the property, a script's assignment to it, nor the read below may reach an
+      // accessor that user code put on Object.prototype.
       auto moduleObj = js.obj();
       auto exportsObj = js.obj();
-      moduleObj.set(js, "exports"_kj, exportsObj);
+      moduleObj.createDataProperty(js, js.strIntern("exports"_kj), exportsObj);
 
       auto args = pseudoGlobalValues(js, state, moduleObj, exportsObj, scriptRequire);
 

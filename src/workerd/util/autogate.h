@@ -118,6 +118,10 @@ namespace workerd::util {
   /* The globals atob() and btoa() are the TypeScript functions from the per-isolate bootstrap     \
      (src/per_isolate/atob-btoa.ts) rather than the C++ methods in api/global-scope.h. */          \
   V(TS_ATOB_BTOA)                                                                                  \
+  /* The `navigator` global and its Navigator class are the TypeScript implementation from the     \
+     per-isolate bootstrap (src/per_isolate/navigator.ts) rather than the C++ class in             \
+     api/global-scope.h. */                                                                        \
+  V(TS_NAVIGATOR)                                                                                  \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default, each Durable Object instance can have at most 32768 non-hibernatable WebSockets   \
      open, whether accepted with accept() or opened with `new WebSocket(url)`; accepting or        \

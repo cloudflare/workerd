@@ -294,7 +294,21 @@ declare const utils: {
   // undefined. Throws in the main phase (main.ts and what it loads as it runs),
   // which must not depend on them; works from main-post.ts onwards.
   getCompatFlags(): { readonly [key: string]: boolean };
+  // The native half of the TypeScript Navigator (NavigatorNative in
+  // api/global-scope.h).
+  createNavigatorNative(): NavigatorNative;
 };
+
+// The native half of the TypeScript Navigator (api/global-scope.h:
+// NavigatorNative). Obtained only from utils.createNavigatorNative(); it has
+// no JS-reachable constructor.
+declare interface NavigatorNative {
+  // Navigator's sendBeacon() for a URL already converted to a string: JSG
+  // converts `body` as it does a request body. False outside of a request.
+  sendBeacon(url: string, body: unknown): boolean;
+  // A new StorageManager.
+  createStorage(): object;
+}
 
 // The I/O of a bootstrap API, bound to the request that created it
 // (api/request-io.h: RequestIo). Every method but isCurrent() throws, as the

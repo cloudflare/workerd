@@ -17,6 +17,8 @@
 // Everything installed here is intentionally not included in the zygote
 // snapshot.
 
+import type { NavigatorExports } from './navigator';
+
 const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
 
 const { defineLazyDataProperty } = utils;
@@ -208,6 +210,50 @@ if (autogates['ts-atob-btoa']) {
       value: atob,
     },
   });
+}
+
+// The `navigator` global and the TypeScript Navigator replace the C++ ones,
+// which global-scope.h then leaves out. Each is the data property that JSG
+// defines for the C++ one: `navigator` is the global's own property;
+// `Navigator` is where JSG_NESTED_TYPE puts a class, and under
+// spec_compliant_property_attributes also a non-enumerable own property of
+// the global. The navigator is made here, as the context is created, rather
+// than on first read. The module reads the flags as it loads.
+if (autogates['ts-navigator'] && compatFlags['global_navigator']) {
+  const { Navigator, createNavigator }: NavigatorExports = require('navigator');
+  removeToStringTagUnlessFlagged(Navigator.prototype);
+  ObjectDefineProperties(globalThis, {
+    __proto__: null,
+    navigator: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: createNavigator(),
+    },
+  });
+  ObjectDefineProperties(globalPrototype, {
+    __proto__: null,
+    Navigator: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: Navigator,
+    },
+  });
+  if (compatFlags['spec_compliant_property_attributes']) {
+    ObjectDefineProperties(globalThis, {
+      __proto__: null,
+      Navigator: {
+        __proto__: null,
+        configurable: true,
+        enumerable: false,
+        writable: true,
+        value: Navigator,
+      },
+    });
+  }
 }
 
 // Internal-only: a cloneable class for testing the serialization protocol

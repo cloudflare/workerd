@@ -65,6 +65,11 @@ at context creation, before any user code. C++ entry point:
   `atob()` and `btoa()` (`atob-btoa.ts`), which replace the C++ methods of
   the global scope; see `src/tests/atob-btoa/AGENTS.md`. Their types are in
   `types/defines/atob-btoa.d.ts`.
+- Under the `TS_NAVIGATOR` autogate, `main-post.ts` installs the `navigator`
+  global and the TypeScript `Navigator` (`navigator.ts`), which replace the
+  C++ ones, as data properties defined when the context is created.
+  `src/tests/navigator/AGENTS.md` describes the behavior and keeps the
+  ledger of differences.
 - EventTarget subclasses reach the (still C++) EventTarget they extend only
   through `events/event-target-internals`; see `events/AGENTS.md`.
 - Files are auto-discovered (`BUILD.bazel` and `tsconfig.json` both glob
@@ -140,6 +145,19 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   modules that need it rather than calling `captureJsgGetter` in them.
   The bootstrap runs for every worker regardless of compat date — both layouts
   must work. JSG *methods* are always on the prototype.
+- **Attributes that are instance properties**: an attribute that C++
+  registers with `JSG_READONLY_INSTANCE_PROPERTY` (or the lazy variants) is
+  an own data property of each instance whatever the flags, so a bootstrap
+  class defines it as one (`navigator.ts`). Where the C++ getter returns a
+  new object on each read, which no data property defined in JavaScript can,
+  the class defines an own accessor without a setter instead
+  (`navigator.languages`), and the suite's ledger records the difference.
+- **A native property NEVER carries a JavaScript function or object as its
+  data** (`SetNativeDataProperty()`, `SetLazyDataProperty()`). V8 serializes
+  such a property into the isolate part of a startup snapshot, not the
+  context's, and its data takes a copy of the whole context along: in a
+  worker started from the snapshot the function runs in that copy, with
+  other intrinsics and no bootstrap state.
 - A module that keeps a C++ API's Illegal invocation error takes its message
   from `runtime-class.ts`.
 - Internal cross-module surfaces are exported as a single namespace
