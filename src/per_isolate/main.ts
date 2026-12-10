@@ -79,3 +79,18 @@ ObjectDefineProperties(globalThis, {
     value: globalThis,
   },
 });
+
+// The `Cloudflare` global is the object cloudflare-global.ts makes, which
+// replaces the C++ one that global-scope.h then leaves out. It is a lazy data
+// property of the global, as JSG_LAZY_INSTANCE_PROPERTY defines the C++ one:
+// the module loads when it is first read, after main-post.ts has run and
+// possibly after user code, so it may read the compatibility flags as it
+// loads but nothing user code can replace.
+if (autogates['ts-cloudflare-global']) {
+  utils.defineLazyDataProperty(
+    globalThis,
+    'Cloudflare',
+    'cloudflare-global',
+    true
+  );
+}

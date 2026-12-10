@@ -14,8 +14,8 @@ at context creation, before any user code. C++ entry point:
   on autogates but not on compatibility flags, since a startup snapshot
   shares their effects between Workers with different flags.
   `runPostSnapshotBootstrap()` then runs `main-post.ts`, which installs
-  what the flags gate. `utils.getCompatFlags()` returns
-  `{ flag_name: true }` for each enabled flag from then on, and throws
+  what the flags gate. `utils.getCompatFlags()` returns an object mapping
+  every enable-flag to whether it is set from then on, and throws
   before: a module loaded in the main phase may call it only in a function
   that runs later.
 - Module system is bootstrap CommonJS: `require('webstreams/queue')` +
@@ -47,6 +47,11 @@ at context creation, before any user code. C++ entry point:
   layer over the native `utils.structuredClone()`); its suite is in
   `src/tests/structured-clone/`, and its types in
   `types/defines/structured-clone.d.ts`.
+- Under the `TS_CLOUDFLARE_GLOBAL` autogate, the `Cloudflare` global is the
+  object `cloudflare-global.ts` makes, which replaces the C++ class's; see
+  `main.ts` for how it loads. Its `compatibilityFlags` is a frozen copy of
+  `utils.getCompatFlags()`. `src/tests/cloudflare-global/AGENTS.md`
+  describes the behavior and keeps the ledger of differences.
 - `main-post.ts` defines `MessageChannel` and `MessagePort` (`messagechannel/`)
   under `expose_global_message_channel`, as lazy data properties
   (`utils.defineLazyDataProperty()`): `messagechannel/messagechannel` loads

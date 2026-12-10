@@ -289,10 +289,11 @@ declare const utils: {
   // result, or undefined where the global throws an InvalidCharacterError.
   // Throws a TypeError for a non-string.
   base64(data: string, decode: boolean): string | undefined;
-  // The compatibility flags enabled for the context, each set to true. A flag
-  // that is off is absent, and the object has no prototype, so it reads as
-  // undefined. Throws in the main phase (main.ts and what it loads as it runs),
-  // which must not depend on them; works from main-post.ts onwards.
+  // Every compatibility enable-flag, in schema order, mapped to whether it is
+  // set for the context. Disable-flags are absent, and the object has no
+  // prototype, so a name that is no flag reads as undefined. Throws in the main
+  // phase (main.ts and what it loads as it runs), which must not depend on
+  // them; works from main-post.ts onwards.
   getCompatFlags(): { readonly [key: string]: boolean };
   // The native half of the TypeScript Navigator (NavigatorNative in
   // api/global-scope.h).

@@ -6,7 +6,7 @@
 // There are several pseudo-globals available in this script:
 // - `globalThis`: the global object of the context being initialized.
 // - `utils`: native helpers, among them `utils.getCompatFlags()`, which returns an object
-//   containing the compatibility flags enabled for the context.
+//   mapping each compatibility flag to whether it is enabled for the context.
 // - `autogates`: an object containing autogates enabled for the context.
 // - `require`: a function to load other per-isolate bootstrap scripts.
 // - `module`: the commonjs-style module object for this script, used for exporting values

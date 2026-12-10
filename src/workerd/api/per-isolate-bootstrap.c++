@@ -137,8 +137,8 @@ struct BootstrapState final: public jsg::BootstrapModules {
   // Functions found by tryGetBootstrapFunction(), by module specifier, then name.
   kj::HashMap<kj::String, kj::HashMap<kj::String, jsg::JsRef<jsg::JsFunction>>> functionCache;
   kj::HashSet<kj::String> loading;
-  // What utils.getCompatFlags() returns: { flagName: true } for each enabled compatibility flag.
-  // runPostSnapshotBootstrap() sets it before main-post runs. Until then the main phase is
+  // What utils.getCompatFlags() returns: each compatibility enable-flag mapped to whether it is
+  // set. runPostSnapshotBootstrap() sets it before main-post runs. Until then the main phase is
   // running, which must not depend on the flags, so getCompatFlags() throws.
   kj::Maybe<jsg::JsRef<jsg::JsObject>> compatFlagsObj;
   jsg::JsRef<jsg::JsObject> autogatesObj;
@@ -1097,18 +1097,16 @@ jsg::JsRef<jsg::JsFunction> newRequireFunction(jsg::Lock& js, v8::FunctionCallba
   return jsg::JsFunction(jsg::check(v8::Function::New(js.v8Context(), callback))).addRef(js);
 }
 
-// Build a JS object with { flagName: true } entries for enabled compat flags, which
-// utils.getCompatFlags() returns. Disabled flags are omitted. The object has no prototype, so a
-// disabled flag reads as undefined whatever user code has added to Object.prototype: a script
-// that loads on first use, or a function called later, reads its flags after user code has run.
+// Build the JS object that utils.getCompatFlags() returns, which maps the name of every
+// compatibility enable-flag, in schema order, to whether it is set for this worker. Disable-flags
+// do not appear. The object has no prototype: scripts read flags after user code has run, and a
+// name that is no flag must not read as what user code put on Object.prototype.
 jsg::JsRef<jsg::JsObject> buildCompatFlagsObject(jsg::Lock& js, CompatibilityFlags::Reader flags) {
   auto obj = js.objNoProto();
   auto dynamicFlags = capnp::toDynamic(flags);
 
   for (auto& entry: getCompatFlagFields()) {
-    if (dynamicFlags.get(entry.field).as<bool>()) {
-      obj.set(js, entry.enableFlag, js.boolean(true));
-    }
+    obj.set(js, entry.enableFlag, js.boolean(dynamicFlags.get(entry.field).as<bool>()));
   }
 
   return obj.addRef(js);
