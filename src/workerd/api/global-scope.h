@@ -18,7 +18,6 @@
 #include <workerd/api/fuzzilli.h>
 #endif
 
-#include <workerd/io/features.h>
 #include <workerd/io/io-timers.h>
 #include <workerd/io/observer.h>
 #include <workerd/io/worker-interface.h>
@@ -72,7 +71,6 @@ class TextDecoderStream;
 class Blob;
 class File;
 class FormData;
-class Datagram;
 
 class URLPattern;
 namespace urlpattern {
@@ -1147,9 +1145,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_NESTED_TYPE(IdentityTransformStream);
     }
     JSG_NESTED_TYPE(HTMLRewriter);
-    if (isUdpIngressEnabled(flags)) {
-      JSG_NESTED_TYPE(Datagram);
-    }
 
     // Performance API
     if (flags.getEnableGlobalPerformanceClasses() || flags.getEnableNodeJsPerfHooksModule()) {

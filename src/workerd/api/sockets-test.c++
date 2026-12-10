@@ -94,6 +94,7 @@ kj::Promise<size_t> turnTimeout(int n) {
 
 struct AsyncSendState {
   bool called = false;
+  size_t callCount = 0;
   kj::Array<kj::byte> observed;
 };
 
@@ -106,7 +107,9 @@ class AsyncObservingDatagramChannel final: public DatagramChannel {
   }
 
   kj::Promise<void> send(kj::ArrayPtr<const kj::byte> datagram) override {
-    KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed").called = true;
+    auto& sendState = KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed");
+    sendState.called = true;
+    sendState.callCount++;
     return kj::evalLater([state = state, datagram]() {
       KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed").observed =
           kj::heapArray<kj::byte>(datagram);
@@ -157,9 +160,7 @@ KJ_TEST("UDP writable stream snapshots bytes before asynchronous send") {
         env.js, kj::heap<AsyncObservingDatagramChannel>(state.addWeak()), kj::none, kj::none);
 
     auto data = jsg::JsUint8Array::create(env.js, "before"_kjb);
-    auto& handler = KJ_ASSERT_NONNULL(env.js.tryGetTypeHandler<jsg::Ref<Datagram>>());
-    auto chunk = jsg::JsValue(handler.wrap(env.js, env.js.alloc<Datagram>(env.js, data)));
-    auto writePromise = socket->getWritable(env.js).writeForTest(env.js, chunk);
+    auto writePromise = socket->getWritable(env.js).writeForTest(env.js, jsg::JsValue(data));
     env.js.runMicrotasks();
     KJ_REQUIRE(state->called);
 
@@ -168,6 +169,63 @@ KJ_TEST("UDP writable stream snapshots bytes before asynchronous send") {
   });
 
   KJ_EXPECT(state->observed.asPtr() == "before"_kjb);
+}
+
+KJ_TEST("UDP writable stream accepts BufferSource and rejects other chunks") {
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setStreamsJavaScriptControllers(true);
+  flags.setUdpIngress(true);
+  TestFixture fixture(TestFixture::SetupParams{.featureFlags = flags.asReader()});
+
+  auto runWrite = [&](auto makeChunk, kj::Maybe<kj::StringPtr> expectedError = kj::none) {
+    kj::Pin<AsyncSendState> state;
+    bool rejected = false;
+    fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      auto socket = setupDatagramSocket(
+          env.js, kj::heap<AsyncObservingDatagramChannel>(state.addWeak()), kj::none, kj::none);
+      auto writePromise = socket->getWritable(env.js).writeForTest(env.js, makeChunk(env.js));
+      return env.context.awaitJs(env.js, kj::mv(writePromise)).catch_([&](kj::Exception&& e) {
+        KJ_IF_SOME(expected, expectedError) {
+          rejected = true;
+          KJ_EXPECT(e.getDescription().contains(expected));
+        } else {
+          kj::throwFatalException(kj::mv(e));
+        }
+      });
+    });
+    KJ_EXPECT(rejected == (expectedError != kj::none));
+    return kj::mv(*state);
+  };
+
+  {
+    auto result = runWrite(
+        [](jsg::Lock& js) { return jsg::JsValue(jsg::JsArrayBuffer::create(js, "ab-data"_kjb)); });
+    KJ_EXPECT(result.observed.asPtr() == "ab-data"_kjb);
+  }
+  {
+    auto result = runWrite([](jsg::Lock& js) {
+      auto ab = jsg::JsArrayBuffer::create(js, "ab-data"_kjb);
+      return jsg::JsValue(ab.newUint8View(3, 4));
+    });
+    KJ_EXPECT(result.observed.asPtr() == "data"_kjb);
+  }
+  {
+    auto result =
+        runWrite([](jsg::Lock& js) { return jsg::JsValue(jsg::JsUint8Array::create(js, 0)); });
+    KJ_EXPECT(result.callCount == 1);
+    KJ_EXPECT(result.observed.size() == 0);
+  }
+  {
+    auto result = runWrite([](jsg::Lock& js) { return jsg::JsValue(js.str("nope"_kj)); },
+        "ArrayBuffer or ArrayBufferView"_kj);
+    KJ_EXPECT(result.callCount == 0);
+  }
+  {
+    auto result = runWrite(
+        [](jsg::Lock& js) { return jsg::JsValue(js.obj()); }, "ArrayBuffer or ArrayBufferView"_kj);
+    KJ_EXPECT(result.callCount == 0);
+  }
 }
 
 // The output-gate write test body, run against both stream backends: with useTsStreams

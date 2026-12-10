@@ -434,7 +434,7 @@ DisconnectWatcher watchForDisconnect(kj::AsyncIoStream& connection) {
 }
 
 // Builds a value-mode ReadableStream whose pull() performs exactly one DatagramChannel::receive()
-// call and enqueues exactly what came back as one Datagram chunk. Uses
+// call and enqueues exactly what came back as one Uint8Array chunk. Uses
 // JsReadableStream::fromPull() rather than create(), since create() requires a byte-oriented
 // ReadableStreamSource.
 JsReadableStream newDatagramReadableStream(jsg::Lock& js, IoOwn<DatagramChannel> channel) {
@@ -445,9 +445,8 @@ JsReadableStream newDatagramReadableStream(jsg::Lock& js, IoOwn<DatagramChannel>
     return ioContext.awaitIo(js, channel->receive(),
         [](jsg::Lock& js, kj::Maybe<kj::Array<kj::byte>> datagram) -> kj::Maybe<jsg::Value> {
       KJ_IF_SOME(bytes, datagram) {
-        auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<Datagram>>());
         auto data = jsg::JsUint8Array::create(js, bytes.asPtr());
-        return js.v8Ref<v8::Value>(handler.wrap(js, js.alloc<Datagram>(js, data)));
+        return js.v8Ref<v8::Value>(v8::Local<v8::Value>(data));
       }
       return kj::none;
     });
@@ -456,16 +455,15 @@ JsReadableStream newDatagramReadableStream(jsg::Lock& js, IoOwn<DatagramChannel>
 
 // Builds a value-mode WritableStream whose write() sends exactly one outbound datagram per call.
 // Unlike a byte-stream sink, chunks are never merged or split: each write() call becomes exactly
-// one DatagramChannel::send() call. Only Datagram instances are accepted -- writing a raw
-// Uint8Array or any other value is a TypeError, since UDP's chunk boundaries are packet
-// boundaries, unlike a byte stream's.
+// one DatagramChannel::send() call (including 0-byte buffers, which send an empty datagram).
+// Only BufferSource (ArrayBuffer or ArrayBufferView) chunks are accepted; other values fail
+// with a TypeError.
 JsWritableStream newDatagramWritableStream(jsg::Lock& js, IoOwn<DatagramChannel> channel) {
   return JsWritableStream::fromWrite(js,
       [channel = kj::mv(channel)](jsg::Lock& js, jsg::JsValue chunk) mutable -> jsg::Promise<void> {
-    auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<Datagram>>());
-    auto datagram = JSG_REQUIRE_NONNULL(handler.tryUnwrap(js, chunk), TypeError,
-        "This socket's writable stream only accepts Datagram instances.");
-    auto bytes = kj::heapArray<kj::byte>(datagram->getData(js).asArrayPtr());
+    const auto source = JSG_REQUIRE_NONNULL(chunk.tryCast<jsg::JsBufferSource>(), TypeError,
+        "This socket's writable stream only accepts ArrayBuffer or ArrayBufferView values.");
+    auto bytes = kj::heapArray<kj::byte>(source.asArrayPtr());
     auto sendPromise = channel->send(bytes).attach(kj::mv(bytes));
     auto& ioContext = IoContext::current();
     IoContext::AwaitIoOperation traceOperation(ioContext, "datagram_send"_kj);

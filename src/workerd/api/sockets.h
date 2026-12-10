@@ -118,35 +118,6 @@ struct ProxyToOptions {
   JSG_STRUCT(signal);
 };
 
-// A non-standard extension: not part of the proposed sockets spec
-// (https://sockets-api.proposal.wintertc.org/), which only covers TCP.
-//
-// The value-mode chunk type carried by a UDP Socket's readable/writable streams. Deliberately
-// not a Uint8Array to avoid consumers treating a UDP stream as a byte stream.
-class Datagram: public jsg::Object {
- public:
-  Datagram(jsg::Lock& js, jsg::JsUint8Array data): data(js, data) {}
-
-  jsg::JsUint8Array getData(jsg::Lock& js) const {
-    return data.getHandle(js);
-  }
-
-  static jsg::Ref<Datagram> constructor(jsg::Lock& js, jsg::JsUint8Array data) {
-    return js.alloc<Datagram>(js, data);
-  }
-
-  JSG_RESOURCE_TYPE(Datagram) {
-    JSG_READONLY_PROTOTYPE_PROPERTY(data, getData);
-  }
-
-  void visitForGc(jsg::GcVisitor& visitor) {
-    visitor.visit(data);
-  }
-
- private:
-  jsg::JsRef<jsg::JsUint8Array> data;
-};
-
 // The errno names of the first recognized read and write failures on a socket's connection. The
 // connection's stream records them in I/O code, without the isolate lock, and the Socket that
 // reads them may be destroyed on another thread that holds the lock, so the count is atomic and
@@ -773,7 +744,7 @@ kj::Own<jsg::modules::ModuleBundle> getInternalSocketModuleBundle(auto featureFl
 
 #define EW_SOCKETS_ISOLATE_TYPES                                                                   \
   api::Socket, api::SocketOptions, api::SocketAddress, api::TlsOptions, api::SocketsModule,        \
-      api::SocketInfo, api::SocketsModule::InboundListener, api::Datagram, api::ProxyToOptions
+      api::SocketInfo, api::SocketsModule::InboundListener, api::ProxyToOptions
 
 // The list of sockets.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 }  // namespace workerd::api

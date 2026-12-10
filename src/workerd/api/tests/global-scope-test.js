@@ -137,15 +137,6 @@ export const mutableGlobals = {
   },
 };
 
-export const datagramRequiresUdpIngress = {
-  test() {
-    strictEqual(
-      typeof globalThis.Datagram,
-      Cloudflare.compatibilityFlags.udp_ingress ? 'function' : 'undefined'
-    );
-  },
-};
-
 export const queueMicrotask = {
   async test() {
     [1, undefined, 'hello'].forEach((i) => {

@@ -1884,8 +1884,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
       $compatEnableFlag("udp_ingress")
       $compatDisableFlag("no_udp_ingress")
       $compatEnableDate("2026-12-16");
-  # Enables delivery of UDP flows to the Worker's connect() handler and exposes the global
-  # Datagram constructor and Socket.prototype.protocol. The protocol reports "tcp" or "udp".
+  # Enables delivery of UDP flows to the Worker's connect() handler and exposes
+  # Socket.prototype.protocol. The protocol reports "tcp" or "udp".
 
   fetchRedirectError @211 :Bool
       $compatEnableFlag("fetch_redirect_error")

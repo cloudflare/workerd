@@ -85,7 +85,7 @@ class JsWritableStream final {
   // Create a JsWritableStream whose write() calls are driven directly by the given C++
   // `write` function: each chunk passed to writer.write() is handed to `write` as-is, with
   // no byte-level coalescing or splitting. This is for sinks that consume whole JS values
-  // per write() call rather than bytes (e.g. UDP's Datagram objects, where each write() call
+  // per write() call rather than bytes (e.g. UDP datagram chunks, where each write() call
   // must map to exactly one outbound packet).
   //
   // This is a compatibility-flag dispatch point: under
