@@ -364,6 +364,42 @@ KJ_TEST("final request completes cleanup after cancellation throws") {
   KJ_EXPECT(taskWasCanceledWhileRequestWasCurrent);
 }
 
+KJ_TEST("external references are detached when IoContext cancellation throws") {
+  TestFixture fixture;
+  auto context = fixture.newStatelessIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto event = context->registerPendingEvent();
+  auto weakRef = context->getWeakRef();
+  auto reverseOwned = context->addObjectReverse(kj::heap<uint>(42));
+  kj::Promise<void> inFlight = nullptr;
+  {
+    auto callback = context
+                        ->run([](Worker::Lock&, IoContext& ctx) {
+      return ctx.makeReentryCallbackWeak([](Worker::Lock&, IoContext&) {
+        return kj::Promise<void>(kj::NEVER_DONE).attach(kj::heap<ThrowOnDestruction>());
+      });
+    }).wait(fixture.getWaitScope());
+    inFlight = callback();
+    KJ_ASSERT(!inFlight.poll(fixture.getWaitScope()));
+  }
+
+  kj::Maybe<bool> reverseValidDuringTaskTeardown;
+  context->addTask(kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([&]() {
+    reverseValidDuringTaskTeardown = reverseOwned.tryGet() != kj::none;
+  })));
+
+  // The separate context owner keeps request teardown from canceling the callback or task.
+  // Cancellation and task teardown happen in ~IoContext(), with external references still held.
+  fixture.drainAndDestroy(kj::mv(request));
+  KJ_EXPECT(reverseValidDuringTaskTeardown == kj::none);
+  KJ_EXPECT_THROW_MESSAGE("test cancellation failure", [&]() { context = nullptr; }());
+  KJ_EXPECT(KJ_ASSERT_NONNULL(reverseValidDuringTaskTeardown) == false);
+  KJ_EXPECT(weakRef->tryGet() == kj::none);
+  KJ_EXPECT(reverseOwned.tryGet() == kj::none);
+  reverseOwned = nullptr;
+  event = nullptr;
+}
+
 KJ_TEST("request on an aborted shared context completes cleanup after cancellation throws") {
   TestFixture fixture;
   auto& waitScope = fixture.getWaitScope();

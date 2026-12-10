@@ -248,6 +248,7 @@ IoContext::IoContext(ThreadContext& thread,
       id(nextId()),
       threadId(getThreadId()),
       deleteQueue(kj::arc<DeleteQueue>()),
+      ownedObjects(deleteQueue.queue->reverseIoOwnValidity.addRef()),
       timeoutManager(kj::heap<TimeoutManagerImpl>()),
       waitUntilTasks(*this),
       tasks(*this),
@@ -1021,6 +1022,15 @@ class IoContext::PendingEvent: public kj::Refcounted {
 };
 
 IoContext::~IoContext() noexcept(false) {
+  // These references can outlive the context, even if canceling pending work throws.
+  auto detachBeforeMemberDestruction = kj::defer([this]() {
+    KJ_IF_SOME(pe, pendingEvent) {
+      pe.maybeContext = kj::none;
+    }
+    deleteQueue.queue->reverseIoOwnValidity->invalidate();
+    selfRef->invalidate();
+  });
+
   if (!canceler.isEmpty()) {
     KJ_IF_SOME(e, abortException) {
       // Assume the abort exception is why we are canceling.
@@ -1030,17 +1040,6 @@ IoContext::~IoContext() noexcept(false) {
           FAILED, Error, "The execution context responding to this call was canceled."));
     }
   }
-
-  // Detach the PendingEvent if it still exists.
-  KJ_IF_SOME(pe, pendingEvent) {
-    pe.maybeContext = kj::none;
-  }
-
-  // Invalidate ReverseIoOwn instances before destroying their backing OwnedObjects.
-  deleteQueue.queue->reverseIoOwnValidity->invalidate();
-
-  // Kill the sentinel so that no weak references can refer to this IoContext anymore.
-  selfRef->invalidate();
 }
 
 IoContext::PendingEvent::~PendingEvent() noexcept(false) {
@@ -1831,17 +1830,7 @@ void IoContext::runInContextScope(Worker::LockType lockType,
       v8::Isolate::PromiseContextScope promiseContextScope(
           lock.getIsolate(), getPromiseContextTag(lock));
 
-      {
-        // Handle any pending deletions that arrived while the worker was processing a different
-        // request.
-        auto l = deleteQueue.queue->crossThreadDeleteQueue.lockExclusive();
-        auto& state = KJ_ASSERT_NONNULL(*l);
-        for (auto& object: state.queue) {
-          OwnedObjectList::unlink(*object);
-        }
-        state.queue.clear();
-      }
-
+      deleteQueue.queue->drainDeletions(ownedObjects);
       func(lock);
     });
   });

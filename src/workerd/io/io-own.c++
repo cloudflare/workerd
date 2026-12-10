@@ -6,18 +6,50 @@
 #include <workerd/util/sentry.h>
 
 namespace workerd {
+namespace {
+
+// `next()` selects a node still in the list, or null when done. Unlink detaches the node before
+// destroying its payload, so a throwing destructor doesn't prevent us from taking the next node.
+void drainOwnedObjects(OwnedObjectList& list, auto next) {
+  KJ_ON_SCOPE_FAILURE({
+    // Finish the batch while the original exception propagates. A second failing destructor
+    // must not interrupt the remaining cleanup or throw during unwind.
+    while (auto* object = next()) {
+      KJ_DTOR_CALL(list.unlink(*object));
+    }
+  });
+  while (auto* object = next()) {
+    list.unlink(*object);
+  }
+}
+
+}  // namespace
 
 void DeleteQueue::scheduleDeletion(OwnedObject* object) const {
-  if (IoContext::hasCurrent() && IoContext::current().deleteQueue.queue.get() == this) {
-    // Deletion from same thread. No need to enqueue.
-    kj::AllowAsyncDestructorsScope scope;
-    OwnedObjectList::unlink(*object);
-  } else {
-    auto lock = crossThreadDeleteQueue.lockExclusive();
-    KJ_IF_SOME(state, *lock) {
-      state.queue.add(object);
+  KJ_IF_SOME(context, IoContext::tryCurrent()) {
+    if (context.deleteQueue.queue.get() == this) {
+      // Deletion from same thread. No need to enqueue.
+      kj::AllowAsyncDestructorsScope scope;
+      context.ownedObjects.unlink(*object);
+      return;
     }
   }
+  auto lock = crossThreadDeleteQueue.lockExclusive();
+  KJ_IF_SOME(state, *lock) {
+    state.queue.add(object);
+  }
+}
+
+void DeleteQueue::drainDeletions(OwnedObjectList& ownedObjects) const {
+  kj::Vector<OwnedObject*> pending;
+  {
+    auto lock = crossThreadDeleteQueue.lockExclusive();
+    auto& queue = KJ_ASSERT_NONNULL(*lock).queue;
+    if (queue.empty()) return;
+    pending = kj::mv(queue);
+  }
+  auto it = pending.begin();
+  drainOwnedObjects(ownedObjects, [&]() { return it == pending.end() ? nullptr : *it++; });
 }
 
 void DeleteQueue::scheduleAction(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& action) const {
@@ -127,13 +159,22 @@ bool DeleteQueue::canAccessWithoutCurrentContext() const {
   return reverseIoOwnValidity->isValid();
 }
 
-void DeleteQueue::checkFarGet(const DeleteQueue& deleteQueue, const std::type_info& type) {
-  IoContext::current().checkFarGet(deleteQueue, type);
+OwnedObjectList& DeleteQueue::checkFarGet(
+    const DeleteQueue& deleteQueue, const std::type_info& type) {
+  auto& context = IoContext::current();
+  context.checkFarGet(deleteQueue, type);
+  return context.ownedObjects;
 }
 
-void ReverseIoOwnValidity::checkValid() const {
-  JSG_REQUIRE(
-      isValid(), Error, "Couldn't complete operation because the execution context has ended.");
+OwnedObjectList& ReverseIoOwnValidity::checkValid() const {
+  return JSG_REQUIRE_NONNULL(
+      ownedObjects, Error, "Couldn't complete operation because the execution context has ended.");
+}
+
+void ReverseIoOwnValidity::unlinkIfValid(OwnedObject* object) const {
+  KJ_IF_SOME(list, ownedObjects) {
+    list.unlink(*object);
+  }
 }
 
 kj::Promise<void> DeleteQueue::resetCrossThreadSignal() const {
@@ -185,36 +226,24 @@ DeleteQueuePtr::~DeleteQueuePtr() noexcept(false) {
   }
 }
 
+OwnedObjectList::OwnedObjectList(kj::Arc<ReverseIoOwnValidity> validity)
+    : validity(kj::mv(validity)) {
+  this->validity->bind(*this);
+}
+
 OwnedObjectList::~OwnedObjectList() noexcept(false) {
-  for (;;) {
-    // We want to have the same order of operations as the recursive destructor here. Without this
-    // optimization, `~SpecificOwnedObject<T>` is invoked first, then `~OwnedObject()` which
-    // destructs the next node which continues the process. The key takeaway is that we destroy each
-    // node's `T` before we move onto the next node. This duplicates that behavior by unlinking
-    // forward through the list, which hopefully should keep our stack size low no matter how many
-    // `OwnedObject` instances we have.
-    KJ_IF_SOME(object, head) {
-      unlink(*object);
-    } else {
-      break;
-    }
-  }
+  // Always invalidate `validity` before draining nodes so ReverseIoOwn handles can never observe
+  // a dangling OwnedObjectList even if ~IoContext() threw before reaching its own invalidation.
+  validity->invalidate();
+
+  // Read the current head after each destruction, preserving newest-first teardown without
+  // relying on an iterator that a destructor might invalidate.
+  KJ_DTOR_CALL(drainOwnedObjects(*this, [&]() { return list.empty() ? nullptr : &list.front(); }));
 }
 
 void OwnedObjectList::unlink(OwnedObject& object) {
-  KJ_IF_SOME(next, object.next) {
-    next.get()->prev = object.prev;
-  }
-  *object.prev = kj::mv(object.next);
-}
-
-void OwnedObjectList::link(kj::Own<OwnedObject> object) {
-  object->next = kj::mv(head);
-  KJ_IF_SOME(next, object->next) {
-    next.get()->prev = &object->next;
-  }
-  object->prev = &head;
-  head = kj::mv(object);
+  list.remove(object);
+  delete &object;
 }
 
 void IoCrossContextExecutor::execute(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& func) {

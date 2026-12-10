@@ -97,6 +97,27 @@ KJ_TEST("ReverseIoOwn remains safe after its IoContext is destroyed") {
   }
 }
 
+KJ_TEST("IoOwn and ReverseIoOwn can transfer a registered null payload") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  // The list still owns a node for each registration, even without a payload to unwrap.
+  fixture.enterContext(*request, [](const TestFixture::Environment& env) {
+    auto object = env.context.addObject(kj::Own<TrackedObject>());
+    KJ_EXPECT(object.tryGet() == kj::none);
+    kj::Own<TrackedObject> extracted = kj::mv(object);
+    KJ_EXPECT(extracted.get() == nullptr);
+  });
+
+  auto object = context->addObjectReverse(kj::Own<TrackedObject>());
+  KJ_EXPECT(object.tryGet() == kj::none);
+  kj::Own<TrackedObject> extracted = kj::mv(object);
+  KJ_EXPECT(extracted.get() == nullptr);
+
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
 class ExpectNoTaskFailures final: public kj::TaskSet::ErrorHandler {
  public:
   void taskFailed(kj::Exception&& exception) override {
@@ -641,6 +662,292 @@ KJ_TEST("IoOwn::tryGetWithoutCurrentContext() refuses while its IoContext destro
   context = nullptr;
   KJ_EXPECT(destructionCount == 1);
   KJ_EXPECT(KJ_ASSERT_NONNULL(sawSibling) == false);
+}
+
+// Invokes a callback from its destructor so tests can exercise reentrant unlinks and assignments.
+class DtorCallback {
+ public:
+  explicit DtorCallback(kj::Function<void()> onDestroy): onDestroy(kj::mv(onDestroy)) {}
+  ~DtorCallback() noexcept(false) {
+    onDestroy();
+  }
+
+ private:
+  kj::Function<void()> onDestroy;
+};
+
+// Holds an owned child pointer of the same handle kind (IoOwn or ReverseIoOwn) so tests can
+// move-assign `holder = kj::mv(holder->child)` and unlink a tail whose destructor frees its
+// predecessor in OwnedObjectList.
+template <template <typename> class Handle>
+struct LinkedHandleNode {
+  uint id;
+  uint& destructionCount;
+  Handle<LinkedHandleNode> child = nullptr;
+
+  LinkedHandleNode(uint id, uint& destructionCount): id(id), destructionCount(destructionCount) {}
+  ~LinkedHandleNode() noexcept(false) {
+    ++destructionCount;
+  }
+};
+
+KJ_TEST("OwnedObjectList unlink handles tail destructor freeing its predecessor") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  // IoOwn path (synchronous unlink inside IoContext::current()).
+  uint ioDestructions = 0;
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    // Register `tail` before `pred` so LIFO insertion produces `head -> pred -> tail`.
+    auto tail = env.context.addObject(kj::heap<LinkedHandleNode<IoOwn>>(1, ioDestructions));
+    auto pred = env.context.addObject(kj::heap<LinkedHandleNode<IoOwn>>(2, ioDestructions));
+    tail->child = kj::mv(pred);
+
+    // Clearing `tail` unlinks the tail node; its destructor synchronously unlinks and frees `pred`.
+    tail = nullptr;
+    KJ_EXPECT(ioDestructions == 2, ioDestructions);
+  });
+
+  // ReverseIoOwn path (synchronous unlink outside IoContext::current()).
+  uint reverseDestructions = 0;
+  {
+    auto tail =
+        context->addObjectReverse(kj::heap<LinkedHandleNode<ReverseIoOwn>>(1, reverseDestructions));
+    auto pred =
+        context->addObjectReverse(kj::heap<LinkedHandleNode<ReverseIoOwn>>(2, reverseDestructions));
+    tail->child = kj::mv(pred);
+    tail = nullptr;
+    KJ_EXPECT(reverseDestructions == 2, reverseDestructions);
+  }
+
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("IoOwn and ReverseIoOwn assignment update *this before destroying the old object") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  // 1. Clearing an IoOwn whose destructor frees the object holding that IoOwn.
+  struct IoOwnHolder {
+    IoOwn<DtorCallback> slot = nullptr;
+  };
+  bool sawEmptyIoSlot = false;
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto holder = kj::heap<IoOwnHolder>();
+    auto* slot = &holder->slot;
+    holder->slot = env.context.addObject(kj::heap<DtorCallback>([&]() {
+      sawEmptyIoSlot = (slot->tryGet() == kj::none);
+      holder = nullptr;
+    }));
+    *slot = nullptr;
+    KJ_EXPECT(sawEmptyIoSlot);
+    KJ_EXPECT(holder.get() == nullptr);
+
+    // 2. Move-assigning an IoOwn owned by the object being replaced.
+    uint destructions = 0;
+    auto node = env.context.addObject(kj::heap<LinkedHandleNode<IoOwn>>(1, destructions));
+    node->child = env.context.addObject(kj::heap<LinkedHandleNode<IoOwn>>(2, destructions));
+    node = kj::mv(node->child);
+    KJ_EXPECT(destructions == 1, destructions);
+    KJ_EXPECT(node->id == 2, node->id);
+  });
+
+  // 3. Same checks for ReverseIoOwn outside IoContext::current().
+  struct ReverseIoOwnHolder {
+    ReverseIoOwn<DtorCallback> slot = nullptr;
+  };
+  bool sawEmptyReverseSlot = false;
+  {
+    auto holder = kj::heap<ReverseIoOwnHolder>();
+    auto* slot = &holder->slot;
+    holder->slot = context->addObjectReverse(kj::heap<DtorCallback>([&]() {
+      sawEmptyReverseSlot = (slot->tryGet() == kj::none);
+      holder = nullptr;
+    }));
+    *slot = nullptr;
+    KJ_EXPECT(sawEmptyReverseSlot);
+    KJ_EXPECT(holder.get() == nullptr);
+
+    uint destructions = 0;
+    auto node =
+        context->addObjectReverse(kj::heap<LinkedHandleNode<ReverseIoOwn>>(1, destructions));
+    node->child =
+        context->addObjectReverse(kj::heap<LinkedHandleNode<ReverseIoOwn>>(2, destructions));
+    node = kj::mv(node->child);
+    KJ_EXPECT(destructions == 1, destructions);
+    KJ_EXPECT(node->id == 2, node->id);
+  }
+
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("cross-thread deletion drain does not hold DeleteQueue lock while running destructors") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto executor = context->getCrossContextExecutor();
+
+  bool destroyed = false;
+  bool scheduledFromDtor = false;
+  bool actionRan = false;
+  IoOwn<DtorCallback> queuedObject = nullptr;
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    queuedObject = env.context.addObject(kj::heap<DtorCallback>([&]() {
+      destroyed = true;
+      // Locks `crossThreadDeleteQueue`; would deadlock if the drain still held it.
+      scheduledFromDtor = executor.tryExecute([&](jsg::Lock&) { actionRan = true; });
+    }));
+  });
+
+  // Dropping outside IoContext::current() enqueues onto `crossThreadDeleteQueue`.
+  queuedObject = nullptr;
+  KJ_EXPECT(!destroyed);
+
+  // Entering the context drains queued deletions.
+  fixture.enterContext(*request, [&](const TestFixture::Environment&) {
+    KJ_EXPECT(destroyed);
+    KJ_EXPECT(scheduledFromDtor);
+  });
+
+  fixture.pollEventLoop();
+  KJ_EXPECT(actionRan);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("context entry finishes queued deletions before propagating a destructor failure") {
+  TestFixture fixture;
+  uint destructions = 0;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  IoOwn<DtorCallback> first = nullptr;
+  IoOwn<TrackedObject> second = nullptr;
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    first = env.context.addObject(kj::heap<DtorCallback>(
+        []() { kj::throwException(KJ_EXCEPTION(FAILED, "queued destructor failed")); }));
+    second = env.context.addObject(kj::heap<TrackedObject>(destructions, 123));
+  });
+  first = nullptr;
+  second = nullptr;
+  KJ_EXPECT_THROW_MESSAGE("queued destructor failed",
+      fixture.enterContext(*request, [](const TestFixture::Environment&) {
+    KJ_FAIL_EXPECT("should not run after a failed deletion");
+  }));
+  KJ_EXPECT(destructions == 1);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST(
+    "OwnedObjectList teardown drains remaining objects in LIFO order when a destructor throws") {
+  TestFixture fixture;
+  kj::Vector<uint> destroyedIds;
+
+  auto exception = kj::runCatchingExceptions([&]() {
+    auto context = fixture.newIoContext();
+    auto request = fixture.newIncomingRequest(*context);
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      env.context.addObject(kj::heap<DtorCallback>([&]() {
+        destroyedIds.add(1);
+      })).deferGcToContext();
+      env.context
+          .addObject(kj::heap<DtorCallback>([&]() {
+        destroyedIds.add(2);
+        kj::throwException(KJ_EXCEPTION(FAILED, "boom during OwnedObjectList teardown"));
+      })).deferGcToContext();
+      env.context.addObject(kj::heap<DtorCallback>([&]() {
+        destroyedIds.add(3);
+      })).deferGcToContext();
+    });
+    fixture.drainAndDestroy(kj::mv(request));
+  });
+
+  KJ_EXPECT(KJ_ASSERT_NONNULL(exception).getDescription().contains("boom during OwnedObjectList"));
+  KJ_EXPECT(destroyedIds.size() == 3, destroyedIds.size());
+  KJ_EXPECT(destroyedIds[0] == 3);
+  KJ_EXPECT(destroyedIds[1] == 2);
+  KJ_EXPECT(destroyedIds[2] == 1);
+}
+
+KJ_TEST("OwnedObjectList logs a second destructor failure and finishes draining") {
+  uint destructions = 0;
+  KJ_EXPECT_LOG(ERROR, "secondary destructor failure");
+  KJ_EXPECT_THROW_MESSAGE("primary destructor failure", {
+    OwnedObjectList list(kj::arc<ReverseIoOwnValidity>());
+    // Teardown starts at the front, so the counter runs after both failures.
+    list.link(kj::heap<TrackedObject>(destructions, 123));
+    list.link(kj::heap<DtorCallback>(
+        []() { kj::throwException(KJ_EXCEPTION(FAILED, "secondary destructor failure")); }));
+    list.link(kj::heap<DtorCallback>(
+        []() { kj::throwException(KJ_EXCEPTION(FAILED, "primary destructor failure")); }));
+  });
+  KJ_EXPECT(destructions == 1);
+}
+
+// A secondary polymorphic base exercises transfers where the typed pointer is not the address
+// of the complete object.
+struct PrimaryBase {
+  virtual ~PrimaryBase() = default;
+  uint64_t padding = 0x1111;
+};
+
+struct SecondaryBase {
+  virtual ~SecondaryBase() = default;
+  virtual uint getValue() const = 0;
+};
+
+class MultiDerived final: public PrimaryBase, public SecondaryBase {
+ public:
+  MultiDerived(uint value, uint& destructionCount)
+      : value(value),
+        destructionCount(destructionCount) {}
+  ~MultiDerived() override {
+    ++destructionCount;
+  }
+
+  uint getValue() const override {
+    return value;
+  }
+
+ private:
+  uint value;
+  uint& destructionCount;
+};
+
+KJ_TEST("IoOwn and ReverseIoOwn preserve shifted base pointers across registration and transfer") {
+  TestFixture fixture;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  uint ioDestructions = 0;
+  kj::Own<SecondaryBase> extractedIo;
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    kj::Own<SecondaryBase> base = kj::heap<MultiDerived>(42, ioDestructions);
+    auto ioOwned = env.context.addObject(kj::mv(base));
+    KJ_EXPECT(ioOwned->getValue() == 42);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(ioOwned.tryGet()).getValue() == 42);
+    extractedIo = kj::mv(ioOwned);
+    KJ_EXPECT(extractedIo->getValue() == 42);
+  });
+  KJ_EXPECT(ioDestructions == 0);
+  extractedIo = nullptr;
+  KJ_EXPECT(ioDestructions == 1);
+
+  uint reverseDestructions = 0;
+  kj::Own<SecondaryBase> extractedReverse;
+  {
+    kj::Own<SecondaryBase> base = kj::heap<MultiDerived>(99, reverseDestructions);
+    auto reverseOwned = context->addObjectReverse(kj::mv(base));
+    KJ_EXPECT(reverseOwned->getValue() == 99);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(reverseOwned.tryGet()).getValue() == 99);
+    extractedReverse = kj::mv(reverseOwned);
+    KJ_EXPECT(extractedReverse->getValue() == 99);
+  }
+  KJ_EXPECT(reverseDestructions == 0);
+  extractedReverse = nullptr;
+  KJ_EXPECT(reverseDestructions == 1);
+
+  fixture.drainAndDestroy(kj::mv(request));
 }
 
 }  // namespace

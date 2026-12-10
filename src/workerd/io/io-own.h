@@ -3,6 +3,7 @@
 #include <kj/async.h>
 #include <kj/common.h>
 #include <kj/function.h>
+#include <kj/list.h>
 #include <kj/mutex.h>
 #include <kj/refcount.h>
 #include <kj/vector.h>
@@ -15,26 +16,41 @@ class Lock;
 }
 
 class IoContext;
+class OwnedObject;
+class OwnedObjectList;
 
 // Tracks whether objects owned by an IoContext can still be accessed outside it, through
 // ReverseIoOwn or IoOwn::tryGetWithoutCurrentContext().
 class ReverseIoOwnValidity final: public kj::AtomicRefcounted {
  public:
   bool isValid() const {
-    return valid;
+    return ownedObjects != kj::none;
   }
 
-  void checkValid() const;
+  // Returns the owning list or throws a JS Error if the IoContext has ended.
+  OwnedObjectList& checkValid() const;
+
+  // Unlinks and destroys `object` if the owning IoContext has not yet begun teardown. The
+  // pointer may be dangling after teardown, so don't dereference it before checking validity.
+  void unlinkIfValid(OwnedObject* object) const;
 
  private:
+  // Called by OwnedObjectList's constructor once `list` is initialized.
+  void bind(OwnedObjectList& list) const {
+    ownedObjects = list;
+  }
+
+  // Idempotent; called by ~IoContext() (before tearing down tasks) and by ~OwnedObjectList() so
+  // `ownedObjects` can never outlive the list it references.
   void invalidate() const {
-    valid = false;
+    ownedObjects = kj::none;
   }
 
   // ReverseIoOwn instances may outlive their IoContext, but only on its thread.
-  mutable bool valid = true;
+  mutable kj::Maybe<OwnedObjectList&> ownedObjects;
 
   friend class IoContext;
+  friend class OwnedObjectList;
 };
 
 template <typename T>
@@ -62,28 +78,54 @@ constexpr bool isIoOwn() {
 template <typename T>
 using RemoveIoOwn = RemoveIoOwn_<T>::Type;
 
-struct OwnedObject {
-  kj::Maybe<kj::Own<OwnedObject>> next;
-  kj::Maybe<kj::Own<OwnedObject>>* prev;
+class OwnedObject {
+ protected:
+  // The list can delete a node without knowing the type of its payload.
+  virtual ~OwnedObject() noexcept(false) = default;
+
+ private:
+  kj::ListLink<OwnedObject> link;
+
+  friend class OwnedObjectList;
 };
 
 template <typename T>
-struct SpecificOwnedObject: public OwnedObject {
-  SpecificOwnedObject(kj::Own<T> ptr): ptr(kj::mv(ptr)) {}
-  kj::Own<T> ptr;
+class SpecificOwnedObject final: public OwnedObject {
+ private:
+  // Keeping the typed owner in the node preserves the original pointer and disposer, including
+  // when T is a base subobject, without storing a second pointer in each handle.
+  explicit SpecificOwnedObject(kj::Own<T> owner): owner(kj::mv(owner)) {}
+
+  kj::Own<T> owner;
+
+  friend class OwnedObjectList;
+  friend class IoOwn<T>;
+  friend class ReverseIoOwn<T>;
 };
 
 class OwnedObjectList {
  public:
-  OwnedObjectList() = default;
+  // Binds `validity` to `*this` for the lifetime of this list; ~OwnedObjectList() always
+  // invalidates it before destroying owned objects.
+  explicit OwnedObjectList(kj::Arc<ReverseIoOwnValidity> validity);
   KJ_DISALLOW_COPY_AND_MOVE(OwnedObjectList);
   ~OwnedObjectList() noexcept(false);
 
-  void link(kj::Own<OwnedObject> object);
-  static void unlink(OwnedObject& object);
+  // Allocates a node owning `object` and links it at the front of the list so teardown runs
+  // newest-first.
+  template <typename T>
+  SpecificOwnedObject<T>* link(kj::Own<T> object) {
+    auto* node = new SpecificOwnedObject<T>(kj::mv(object));
+    list.addFront(*node);
+    return node;
+  }
+  // Removes `object` from the list before deleting it, so the owned object's destructor runs
+  // completely detached from the list and may reentrantly link or unlink other nodes.
+  void unlink(OwnedObject& object);
 
  private:
-  kj::Maybe<kj::Own<OwnedObject>> head;
+  kj::Arc<ReverseIoOwnValidity> validity;
+  kj::List<OwnedObject, &OwnedObject::link> list;
 };
 
 // Object which receives possibly-cross-thread deletions of owned objects.
@@ -172,16 +214,18 @@ class DeleteQueue: public kj::AtomicRefcounted {
   template <typename T>
   ReverseIoOwn<T> addObjectReverse(kj::Own<T> obj, OwnedObjectList& ownedObjects) const;
 
-  static void checkFarGet(const DeleteQueue& deleteQueue, const std::type_info& type);
+  // Verifies that `deleteQueue` belongs to the current IoContext and returns its OwnedObjectList.
+  static OwnedObjectList& checkFarGet(const DeleteQueue& deleteQueue, const std::type_info& type);
 
  private:
-  template <typename T>
-  SpecificOwnedObject<T>* addObjectImpl(kj::Own<T> obj, OwnedObjectList& ownedObjects) const;
-
   // Installs a fresh cross-thread signal and returns a promise that resolves once an action is
   // scheduled, or never once the queue is defunct. Scheduling requires an installed signal, so the
   // owner arms one up front and re-arms after each wake; the previous one must have fired.
   kj::Promise<void> resetCrossThreadSignal() const;
+
+  // Called on context entry. Finish the batch outside the queue mutex before propagating a
+  // destructor failure; destructors may enqueue more work.
+  void drainDeletions(OwnedObjectList& ownedObjects) const;
 
   // Moves the queued actions out of the queue, so they can run without its lock held.
   kj::Array<kj::Function<void(jsg::Lock&)>> takeActions() const;
@@ -234,34 +278,14 @@ class IoCrossContextExecutor {
 };
 
 template <typename T>
-inline SpecificOwnedObject<T>* DeleteQueue::addObjectImpl(
-    kj::Own<T> obj, OwnedObjectList& ownedObjects) const {
-  // HACK: We need an Own<OwnedObject>, but we actually need to allocate it as the subclass
-  //   SpecificOwnedObject<T>. OwnedObject is not polymorphic, which means kj::Own will refuse
-  //   to upcast kj::Own<SpecificOwnedObject<T>> to kj::Own<OwnedObject> since it can't guarantee
-  //   the disposers are compatible. However, since we're only using single inheritance here, the
-  //   disposers *are* compatible (the numeric value of pointers to SpecificOwnedObject<T> and
-  //   its parent OwnedObject are equal). So, instead of forcing OwnedObject to be polymorphic
-  //   (which would have forced a bunch of useless vtables and vtable pointers)... I'm manually
-  //   constructing the kj::Own<> using a disposer that I know is compatible.
-  // TODO(cleanup): Can KJ be made to support this use case?
-  kj::Own<OwnedObject> ownedObject(new SpecificOwnedObject<T>(kj::mv(obj)),
-      kj::_::HeapDisposer<SpecificOwnedObject<T>>::instance);
-
-  auto result = static_cast<SpecificOwnedObject<T>*>(ownedObject.get());
-  ownedObjects.link(kj::mv(ownedObject));
-  return result;
-}
-
-template <typename T>
 inline IoOwn<T> DeleteQueue::addObject(kj::Own<T> obj, OwnedObjectList& ownedObjects) const {
-  return IoOwn<T>(addRefToThis(), addObjectImpl(kj::mv(obj), ownedObjects));
+  return IoOwn<T>(addRefToThis(), ownedObjects.link(kj::mv(obj)));
 }
 
 template <typename T>
 inline ReverseIoOwn<T> DeleteQueue::addObjectReverse(
     kj::Own<T> obj, OwnedObjectList& ownedObjects) const {
-  return ReverseIoOwn<T>(reverseIoOwnValidity.addRef(), addObjectImpl(kj::mv(obj), ownedObjects));
+  return ReverseIoOwn<T>(reverseIoOwnValidity.addRef(), ownedObjects.link(kj::mv(obj)));
 }
 
 // When the IoContext is destroyed, we need to null out the DeleteQueue. Complicating
@@ -384,8 +408,8 @@ class ReverseIoOwn {
   // Returns kj::none if the IoContext has been destroyed or if this is null.
   // This is a safe alternative to operator->() that won't throw or crash.
   kj::Maybe<T&> tryGet() {
-    if (item != nullptr && validity != nullptr && validity->isValid()) {
-      return *item->ptr.get();
+    if (item != nullptr && validity->isValid()) {
+      return item->owner.get();
     }
     return kj::none;
   }
@@ -417,9 +441,12 @@ IoOwn<T>::~IoOwn() noexcept(false) {
 
 template <typename T>
 IoOwn<T>& IoOwn<T>::operator=(IoOwn<T>&& other) {
-  if (item != nullptr) {
-    deleteQueue->scheduleDeletion(item);
+  if (this == &other) {
+    return *this;
   }
+  // Keep the old payload alive until the move is complete: its destructor may destroy the
+  // object containing either handle.
+  IoOwn old(kj::mv(*this));
   deleteQueue = kj::mv(other.deleteQueue);
   item = other.item;
   other.item = nullptr;
@@ -428,12 +455,7 @@ IoOwn<T>& IoOwn<T>::operator=(IoOwn<T>&& other) {
 
 template <typename T>
 IoOwn<T>& IoOwn<T>::operator=(decltype(nullptr)) {
-  if (item != nullptr) {
-    deleteQueue->scheduleDeletion(item);
-  }
-  deleteQueue = nullptr;
-  item = nullptr;
-  return *this;
+  return *this = IoOwn(nullptr);
 }
 
 template <typename T>
@@ -454,13 +476,13 @@ IoPtr<T>& IoPtr<T>::operator=(decltype(nullptr)) {
 template <typename T>
 inline T* IoOwn<T>::operator->() {
   DeleteQueue::checkFarGet(*deleteQueue, typeid(T));
-  return item->ptr;
+  return item->owner.get();
 }
 
 template <typename T>
 inline kj::Maybe<T&> IoOwn<T>::tryGet() {
   if (item != nullptr && deleteQueue->isCurrentIoContext()) {
-    return *item->ptr;
+    return item->owner.get();
   }
   return kj::none;
 }
@@ -468,19 +490,20 @@ inline kj::Maybe<T&> IoOwn<T>::tryGet() {
 template <typename T>
 inline kj::Maybe<T&> IoOwn<T>::tryGetWithoutCurrentContext() {
   if (item != nullptr && deleteQueue->canAccessWithoutCurrentContext()) {
-    return *item->ptr;
+    return item->owner.get();
   }
   return kj::none;
 }
 
 template <typename T>
 inline IoOwn<T>::operator kj::Own<T>() && {
-  DeleteQueue::checkFarGet(*deleteQueue, typeid(T));
-  auto result = kj::mv(item->ptr);
-  OwnedObjectList::unlink(*item);
+  auto& ownedObjects = DeleteQueue::checkFarGet(*deleteQueue, typeid(T));
+  auto* oldItem = item;
+  auto owner = kj::mv(oldItem->owner);
   item = nullptr;
   deleteQueue = nullptr;  // not needed anymore, might as well drop the refcount
-  return result;
+  ownedObjects.unlink(*oldItem);
+  return owner;
 }
 
 template <typename T>
@@ -498,16 +521,18 @@ ReverseIoOwn<T>::ReverseIoOwn(ReverseIoOwn&& other) noexcept
 
 template <typename T>
 ReverseIoOwn<T>::~ReverseIoOwn() noexcept(false) {
-  if (item != nullptr && validity->isValid()) {
-    OwnedObjectList::unlink(*item);
+  if (item != nullptr) {
+    validity->unlinkIfValid(item);
   }
 }
 
 template <typename T>
 ReverseIoOwn<T>& ReverseIoOwn<T>::operator=(ReverseIoOwn<T>&& other) {
-  if (item != nullptr && validity->isValid()) {
-    OwnedObjectList::unlink(*item);
+  if (this == &other) {
+    return *this;
   }
+  // As with IoOwn, either handle may live inside an object destroyed by releasing the old one.
+  ReverseIoOwn old(kj::mv(*this));
   validity = kj::mv(other.validity);
   item = other.item;
   other.item = nullptr;
@@ -516,28 +541,24 @@ ReverseIoOwn<T>& ReverseIoOwn<T>::operator=(ReverseIoOwn<T>&& other) {
 
 template <typename T>
 ReverseIoOwn<T>& ReverseIoOwn<T>::operator=(decltype(nullptr)) {
-  if (item != nullptr && validity->isValid()) {
-    OwnedObjectList::unlink(*item);
-  }
-  validity = nullptr;
-  item = nullptr;
-  return *this;
+  return *this = ReverseIoOwn(nullptr);
 }
 
 template <typename T>
 inline T* ReverseIoOwn<T>::operator->() {
   validity->checkValid();
-  return item->ptr;
+  return item->owner.get();
 }
 
 template <typename T>
 inline ReverseIoOwn<T>::operator kj::Own<T>() && {
-  validity->checkValid();
-  auto result = kj::mv(item->ptr);
-  OwnedObjectList::unlink(*item);
+  auto& ownedObjects = validity->checkValid();
+  auto* oldItem = item;
+  auto owner = kj::mv(oldItem->owner);
   item = nullptr;
   validity = nullptr;  // not needed anymore, might as well drop the refcount
-  return result;
+  ownedObjects.unlink(*oldItem);
+  return owner;
 }
 
 }  // namespace workerd
