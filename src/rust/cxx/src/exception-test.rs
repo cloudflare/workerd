@@ -424,3 +424,19 @@ fn test_kj_exception_detail() {
     exception.set_detail(8, b"");
     assert_eq!(exception.detail(8), Some(&b""[..]));
 }
+
+#[test]
+fn test_kj_exception_description_bytes() {
+    let exception = KjException::new(
+        repr::KjExceptionType::Failed,
+        "before\0after",
+        "test.rs",
+        1,
+        None,
+    );
+    assert_eq!(exception.description_bytes(), b"before\0after");
+    assert_eq!(exception.what(), "before");
+
+    let empty = KjException::new(repr::KjExceptionType::Failed, "", "test.rs", 1, None);
+    assert_eq!(empty.description_bytes(), b"");
+}

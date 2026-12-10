@@ -565,6 +565,14 @@ const char *cxxbridge1$kjException$getDescription(kj::Exception *err) noexcept {
   return err->getDescription().cStr();
 }
 
+// get description of kj::Exception with its length, which counts any embedded NUL bytes.
+const char *cxxbridge1$kjException$getDescriptionBytes(
+    const kj::Exception *err, std::size_t *len) noexcept {
+  auto description = err->getDescription();
+  *len = description.size();
+  return description.begin();
+}
+
 // get type of kj::Exception
 int32_t cxxbridge1$kjException$getType(kj::Exception *err) noexcept {
   return static_cast<int32_t>(err->getType());

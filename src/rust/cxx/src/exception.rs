@@ -61,6 +61,12 @@ pub mod repr {
         #[link_name = "cxxbridge1$kjException$getDescription"]
         pub fn kj_exception_get_description(err: *mut KjException) -> *const c_char;
 
+        #[link_name = "cxxbridge1$kjException$getDescriptionBytes"]
+        pub fn kj_exception_get_description_bytes(
+            err: *const KjException,
+            len: *mut usize,
+        ) -> *const u8;
+
         #[link_name = "cxxbridge1$kjException$getType"]
         pub fn kj_exception_get_type(err: *mut KjException) -> i32;
 
@@ -195,7 +201,8 @@ impl KjException {
         }
     }
 
-    /// Returns the exception description.
+    /// Returns the exception description, up to its first NUL byte, or a placeholder if that part
+    /// isn't UTF-8. [`Self::description_bytes`] returns all of it.
     pub fn what(&self) -> &str {
         // Safety: the bridge representation and ownership invariants satisfy this operation.
         let description = unsafe { repr::kj_exception_get_description(self.err.as_ptr()) };
@@ -205,6 +212,22 @@ impl KjException {
                 .to_str()
                 .unwrap_or("bad kj::Exception description")
         }
+    }
+
+    /// Returns the bytes of the exception description, all of them, embedded NUL bytes and bytes
+    /// that aren't UTF-8 included.
+    pub fn description_bytes(&self) -> &[u8] {
+        let mut len = 0;
+        // Safety: `self.err` is a live `kj::Exception*` that `self` owns, and the shim only
+        // writes `len`.
+        let ptr =
+            unsafe { repr::kj_exception_get_description_bytes(self.err.as_ptr(), &raw mut len) };
+        if len == 0 {
+            return &[];
+        }
+        // Safety: the bytes belong to the description, which lives as long as the exception does
+        // and is never changed.
+        unsafe { core::slice::from_raw_parts(ptr, len) }
     }
 
     /// Returns the exception type.
