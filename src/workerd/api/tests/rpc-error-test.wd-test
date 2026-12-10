@@ -33,6 +33,7 @@ const unitTests :Workerd.Config = (
         bindings = [
           ( name = "RPC", service = "rpc-target-legacy" ),
           ( name = "CALLEE_MODULE", text = "rpc-target-legacy" ),
+          ( name = "CALLEE_ENHANCED", json = "false" ),
         ]
       )
     ),
@@ -46,7 +47,8 @@ const unitTests :Workerd.Config = (
     ),
 
     # Mixed flags, other direction: a legacy caller receives errors thrown by an enhanced callee.
-    # This direction does not leak today; it guards against a fix that only covers one side.
+    # Only the callee's flag governs what the error carries, so the caller reads it as an enhanced
+    # caller would.
     ( name = "rpc-error-mixed-legacy-caller-test",
       worker = (
         modules = [
@@ -56,6 +58,7 @@ const unitTests :Workerd.Config = (
         bindings = [
           ( name = "RPC", service = "rpc-target-enhanced" ),
           ( name = "CALLEE_MODULE", text = "rpc-target-enhanced" ),
+          ( name = "CALLEE_ENHANCED", json = "true" ),
         ]
       )
     ),

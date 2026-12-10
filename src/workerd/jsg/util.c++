@@ -408,10 +408,10 @@ DecodedException decodeTunneledException(
 
     // A payload written without enhanced error serialization uses V8's native error encoding,
     // which restores each error's original stack whatever the deserializer options say. Only a
-    // trusted reader may use such a payload.
-    auto& isolateBase = IsolateBase::from(isolate);
-    bool canDropStacks = isolateBase.getUsingEnhancedErrorSerialization() &&
-        exception.getDetail(TUNNELED_EXCEPTION_ENHANCED_DETAIL_ID) != kj::none;
+    // trusted reader may use such a payload. A payload written with it is read the same way
+    // whether or not the reader uses enhanced error serialization, since the flag governs only
+    // how errors are written.
+    bool canDropStacks = exception.getDetail(TUNNELED_EXCEPTION_ENHANCED_DETAIL_ID) != kj::none;
     if ((options.trusted || canDropStacks) && !options.ignoreDetail) {
       // If the error was originally converted from a JS error, then we likely have
       // serialized the original error object as a detail, if so, let's try to use

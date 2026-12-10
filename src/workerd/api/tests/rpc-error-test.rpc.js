@@ -8,6 +8,7 @@ class Baz extends RpcTarget {
     await scheduler.wait(10);
     const err = new Error('bork');
     err.stack2 = err.stack;
+    err.code = 'E_BORK';
     throw err;
   }
 }
@@ -23,6 +24,7 @@ export default {
   foo() {
     const err = new Error('boom');
     err.stack2 = err.stack;
+    err.code = 'E_BOOM';
     throw err;
   },
 
@@ -34,6 +36,7 @@ export default {
   xyz() {
     const err = new Error('bang');
     err.stack2 = err.stack;
+    err.code = 'E_BANG';
     return Promise.reject(err);
   },
 
