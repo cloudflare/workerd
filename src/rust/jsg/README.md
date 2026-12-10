@@ -51,6 +51,11 @@ export type and reachable definitions without invoking the callback, using the s
 context for every module. Registration-time compatibility gates also govern RTTI
 discovery.
 
+A type that no module exports, such as the type of an argument the runtime passes to a
+handler, is registered with `jsg::modules::add_type::<T>(registry)`, which only the RTTI
+encoder acts on. `T` must be a resource, and is declared in ambient TypeScript only if it is a
+TypeScript root (`ts_root`): a type that a root reaches is described without registration.
+
 Definitions are emitted into ambient TypeScript only when reachable from a
 TypeScript root. Use `#[jsg_resource(ts_root)]` or `#[jsg_struct(ts_root)]` on a
 struct to mark such a root, analogous to C++ `JSG_TS_ROOT`. Internal module
