@@ -57,3 +57,40 @@ export const legacyFallbackEncodesStrings = {
     );
   },
 };
+
+// The fallback takes over the identity pipe's sides without reading them
+// through IdentityTransformStream.prototype, whose getters user code can
+// replace (parity: C++ wires the pair internally, and in this cell, which
+// lacks workers_api_getters_setters_on_prototype, its getters are own
+// properties of each instance, which the patched ones do not reach).
+export const legacyFallbackIgnoresPatchedIdentityGetters = {
+  async test() {
+    const proto = IdentityTransformStream.prototype;
+    const saved = ['readable', 'writable'].map((name) => [
+      name,
+      Object.getOwnPropertyDescriptor(proto, name),
+    ]);
+    for (const [name] of saved) {
+      Object.defineProperty(proto, name, {
+        configurable: true,
+        get() {
+          throw new Error(`the patched ${name} getter ran`);
+        },
+      });
+    }
+    let ts;
+    try {
+      ts = new TransformStream();
+    } finally {
+      for (const [name, descriptor] of saved) {
+        if (descriptor === undefined) Reflect.deleteProperty(proto, name);
+        else Object.defineProperty(proto, name, descriptor);
+      }
+    }
+    const writer = ts.writable.getWriter();
+    const body = new Response(ts.readable).arrayBuffer();
+    await writer.write(new Uint8Array([1, 2, 3]));
+    await writer.close();
+    deepStrictEqual(new Uint8Array(await body), new Uint8Array([1, 2, 3]));
+  },
+};

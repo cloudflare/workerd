@@ -129,10 +129,10 @@ export const destWriteThrowsMidPipePreventCancel = {
 
 // The destination's controller errors OUTSIDE a write while the pipe
 // waits on a read: backward error propagation with nothing in flight.
-// DIVERGENCE: TypeScript rejects the pipe with the error and cancels
-// the source with it (spec); C++ half-propagates — it cancels the
-// source with the error but FULFILLS the pipe promise — unless
-// pipe_to_backward_propagation is enabled.
+// The pipe rejects with the error and cancels the source with it (spec).
+// DIVERGENCE (ledger #7): without pipe_to_backward_propagation, C++
+// half-propagates: it cancels the source with the error but FULFILLS the
+// pipe promise (piping-cpp-legacy-backward.wd-test).
 export const destControllerErrorsMidPipe = {
   async test() {
     const derr = new Error('dest-err');
@@ -169,9 +169,10 @@ export const destControllerErrorsMidPipe = {
 // The destination's controller errors while a write is in flight: the
 // destination is erroring until the write settles, and only then errored.
 // Backward propagation waits for errored (spec), so the source is not
-// cancelled while the write is outstanding. DIVERGENCE (ledger #7): C++
-// then cancels the source with the error but FULFILLS the pipe promise,
-// unless pipe_to_backward_propagation is enabled.
+// cancelled while the write is outstanding. DIVERGENCE (ledger #7):
+// without pipe_to_backward_propagation, C++ then cancels the source with
+// the error but FULFILLS the pipe promise
+// (piping-cpp-legacy-backward.wd-test).
 export const destErroringWaitsForInFlightWrite = {
   async test() {
     const derr = new Error('dest-err');

@@ -1,10 +1,11 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Fully-unflagged legacy cell (C++ only): byte-stream construction is
-# gated behind streams_enable_constructors, and native-body BYOB reads
-# keep the pre-flag semantics (no caller-buffer detach; done reads
-# resolve undefined). The BUILD rule disables the @all-compat-flags
-# variant, which would turn the omitted flags back on.
+# Fully-unflagged legacy cell: byte-stream construction is gated behind
+# streams_enable_constructors, and native-body BYOB reads keep the
+# pre-flag semantics (no caller-buffer detach; done reads resolve
+# undefined). readable-byte-ts-legacy.wd-test runs the constructor test
+# against the TypeScript implementation. The BUILD rule disables the
+# @all-compat-flags variant, which would turn the omitted flags back on.
 
 const unitTests :Workerd.Config = (
   services = [

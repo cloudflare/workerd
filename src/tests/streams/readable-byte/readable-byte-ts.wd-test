@@ -1,10 +1,12 @@
 using Workerd = import "/workerd/workerd.capnp";
 using ReadableByteModules = import "readable-byte-modules.capnp";
 
-# Runs the SAME modules against the TypeScript streams implementation.
-# The TypeScript implementation hard-codes the modern behaviors, so the
-# C++ cell's semantic flags are deliberately omitted: their absence
-# asserts the TS implementation does not consult them.
+# Runs the SAME modules against the TypeScript streams implementation. The
+# TypeScript implementation hard-codes the modern behaviors, so the C++
+# cell's semantic flags are deliberately omitted: their absence asserts the
+# TS implementation does not consult them. The exceptions are the flags the
+# TypeScript implementation consults as C++ does, pinned here: ../AGENTS.md
+# lists them with the cells that run their unflagged sides.
 const unitTests :Workerd.Config = (
   services = [
     ( name = "streams-readable-byte-ts",
@@ -12,6 +14,10 @@ const unitTests :Workerd.Config = (
         modules = ReadableByteModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
+          "streams_byob_reader_detaches_buffer",
           "expose_draining_reader",
           "experimental",
           "enable_weak_ref",

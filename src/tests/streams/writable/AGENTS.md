@@ -53,6 +53,7 @@ the abort reason).
 | 17 | (no divergence) the strategy argument converts as a WebIDL dictionary: null means no strategy, a function's members are read, and every other primitive throws TypeError (messages differ) | same | same | `strategyArgumentShapes` (parity) |
 | 18 | which error wins when two are possible (a primitive sink's TypeError beats a throwing strategy getter in both; every sink member converts before the type and the highWaterMark are checked, so a non-callable write, TypeError with different messages, or a throwing write getter beats an invalid type, and a non-callable write beats an invalid highWaterMark, in both; spec) | an invalid highWaterMark (TypeError, integer conversion) beats an invalid sink type, pedantic_wpt included | the sink type's RangeError ('Invalid underlying sink type') beats an invalid highWaterMark's (spec) | `conversionErrorPrecedence` |
 | 19 | close() while a close queued before an abort waits on the sink's abort(): the stream is already errored; through the writer or the released stream (once abort() settles, the queued close rejects with the abort reason and the abort fulfills, in both) | rejects with the abort reason | TypeError 'Stream is already closing': the queued close is checked before the state (spec) | `closeWhileQueuedCloseAwaitsAbort` |
+| 20 | the controller globals without `streams_enable_constructors` (the constructor throws the same Error in both) | `WritableStreamDefaultController` not exposed, nor the readable and transform controllers | all exposed, as with the flag (the readable suite's #39) | `legacyGlobalsStillExist` |
 
 Parity worth noting (probed, pinned): the whole in-flight abort matrix —
 abort-before-start reason identity on ready/closed, errored-state reason
@@ -83,10 +84,10 @@ promises (they resolve with undefined).
 
 | Flag (enable date) | Pinned in main cells | Unflagged side guarded by |
 | --- | --- | --- |
-| `streams_enable_constructors` (2022-11-30) | yes (the suite's subject) | `writable-cpp-legacy` cell: ctor throws a flag-pointing Error; `WritableStreamDefaultController` global absent |
+| `streams_enable_constructors` (2022-11-30) | yes, in both (the suite's subject; the TypeScript implementation consults it) | `writable-cpp-legacy` and `writable-ts-legacy` cells: ctor throws a flag-pointing Error; `WritableStreamDefaultController` global absent (C++; ledger #20) |
 | `capture_async_api_throws` (2022-10-31) | yes | `writable-cpp-legacy-writer` cell: double close throws synchronously ("Cannot close a writer that is already being closed") |
 | `writable_stream_spec_compliant_writer` (2026-03-24) | yes | `writable-cpp-legacy-writer` cell: releaseLock() inside size() does not doom the write; release leaves a resolved ready in place |
-| `workers_api_getters_setters_on_prototype`, `set_tostring_tag` | yes | generic placement/branding; identity suite legacy cell |
+| `workers_api_getters_setters_on_prototype`, `set_tostring_tag` (pinned in both; the TypeScript implementation consults it) | yes | generic placement/branding; identity suite legacy cells |
 | `internal_writable_stream_abort_clears_queue` (2024-09-02) | NOT pinned | internal-impl only (`internal.c++`); unreachable from JS-backed WritableStream |
 | `pedantic_wpt` (dateless opt-in) | `writable-cpp-pedantic` cell | flag-off sides are the C++ columns of ledger #2/#10/#11 |
 | `enable_weak_ref` | yes, in every cell running the shared modules | none needed: it exposes `WeakRef`, which `gc.js` uses, and changes no streams behavior |
@@ -107,7 +108,7 @@ promises (they resolve with undefined).
 | `reentrancy.js` | size()-reentrant write ordering; releaseLock inside size (#12; flag-gated, cf. legacy-writer); controller.error inside write hook; doomed-write size skip; size receiver/arity; size() consulted for a write from inside sink.close() (#15) and sink.abort() |
 | `then-interceptors.js` | then-getter never fires on writer promise settlement |
 | `gc.js` | pending write survives gc() with all user refs dropped (--expose-gc); a stream that has closed, been aborted or errored (by its controller, or by a rejected write) releases its underlying sink, at once when its controller errors it while start() is still pending, while an open one keeps it (WeakRef-checked; parity), with the sink algorithms already optimized (both main cells set early Maglev tier-up flags) |
-| `legacy-ctor-gate.js` | fully-unflagged: ctor Error + absent controller global |
+| `legacy-ctor-gate.js` | fully-unflagged, C++ and TypeScript: ctor Error, the sink converting before the flag is checked (parity), + the controller global (absent in C++; ledger #20) |
 | `legacy-writer.js` | pre-flag writer semantics (see Compatibility flags) |
 | `data-volumes.js` | write-side volumes: 4096 × 16 B writes, single 1 MiB write, 1 MiB / 8 MiB chunked with writer.ready honored; the sink verifies the continuous prime-modulus pattern as chunks arrive |
 | `pollution.js` | prototype pollution neither implementation observes: Object.prototype resolvers never reach the writer's settled ready/closed promises; omitted dictionaries read nothing from Object.prototype |

@@ -3,11 +3,13 @@ using Workerd = import "/workerd/workerd.capnp";
 # The pre-2021-11-10 compatibility window (the default test variant's
 # 2000-01-01 date) with constructors enabled but the
 # streams_byob_reader_detaches_buffer and internal_stream_byob_return_
-# view flags off: those flags govern native streams only, so JS-backed
-# byte streams detach unconditionally while native-body reads keep the
-# caller's buffer and resolve done with undefined. The BUILD rule
-# disables the @all-compat-flags variant, which would turn both flags
-# back on.
+# view flags off: those flags govern internal streams only (native ones,
+# their tee() branches, identity and compression readables), so JS-backed
+# byte streams detach unconditionally while reads of internal streams keep
+# the caller's buffer and resolve done with undefined. The same modules
+# run against the TypeScript implementation in
+# readable-byte-ts-nodetach.wd-test. The BUILD rule disables the
+# @all-compat-flags variant, which would turn both flags back on.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -16,9 +18,24 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "main", esModule = embed "legacy-nodetach-main.js"),
           (name = "legacy-nodetach", esModule = embed "legacy-nodetach.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
         ],
-        compatibilityFlags = ["nodejs_compat", "streams_enable_constructors"],
-        bindings = [(name = "USING_TS_IMPL", json = "false")],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          # For the RPC to PIPED_NATIVE_TARGET.
+          "rpc",
+        ],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (
+            name = "PIPED_NATIVE_TARGET",
+            service = (
+              name = "streams-readable-byte-cpp-nodetach",
+              entrypoint = "PipedNativeTarget",
+            ),
+          ),
+        ],
       )
     ),
   ],

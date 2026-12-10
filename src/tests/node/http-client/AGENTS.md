@@ -207,8 +207,9 @@ need an `internet` network service allowing `private`.
 The client constructs no web streams of its own (the request body is a
 `Blob`, the response body the runtime's), so there is no legacy cell.
 `nodejs_compat_v2` is deliberately absent from every cell.
-`http-client-ts.wd-test` omits the streams-semantic flags; its variants
-prove the TypeScript implementation is indifferent to them.
+`http-client-ts.wd-test` omits the streams-semantic flags but the two
+constructor flags, which the TypeScript implementation consults; its
+variants prove it indifferent to the others.
 
 ### Accepted compatibility risk: the unflagged 'socket hang up'
 

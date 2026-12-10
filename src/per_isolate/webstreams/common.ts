@@ -12,6 +12,7 @@ import type {
 
 const {
   BigInt,
+  Error,
   NumberIsFinite,
   NumberIsNaN,
   ObjectFreeze,
@@ -99,24 +100,32 @@ function newHandledRejected(error: unknown): Promise<void> {
   return pending.promise;
 }
 
+// A slot is settled in two steps: its field takes the promise the slot
+// settles to (slotPromise, or slotRejectedPromise), and then
+// resolveSlot() or rejectSlot() settles the old value. Settling can run
+// user code (a warning about a promise settled from another request runs
+// a patched Error.prototype.name setter), which must find the field
+// already settled, and whose replacement of it, by releasing the reader
+// or writer, must not be overwritten afterward.
 function slotPromise(slot: PromiseSlot): Promise<void> {
   return isPromise(slot) ? slot : slot.promise;
 }
 
-// Resolves a pending slot's promise; a settled slot is returned as it is.
-function slotResolved(slot: PromiseSlot): Promise<void> {
-  if (isPromise(slot)) return slot;
-  slot.resolve();
-  return slot.promise;
+// The promise a slot holds once rejected with error: a pending slot's own,
+// or, for a settled slot, a new handled promise rejected with error, as
+// the spec's writer EnsureReadyPromiseRejected and
+// EnsureClosedPromiseRejected make.
+function slotRejectedPromise(slot: PromiseSlot, error: unknown): Promise<void> {
+  return isPromise(slot) ? newHandledRejected(error) : slot.promise;
 }
 
-// Rejects a pending slot's promise with error; a settled slot gives way to
-// a new handled promise rejected with error, as the spec's writer
-// EnsureReadyPromiseRejected and EnsureClosedPromiseRejected do.
-function slotRejected(slot: PromiseSlot, error: unknown): Promise<void> {
-  if (isPromise(slot)) return newHandledRejected(error);
-  slot.reject(error);
-  return slot.promise;
+// Settles a pending slot's promise; a settled slot is left as it is.
+function resolveSlot(slot: PromiseSlot): void {
+  if (!isPromise(slot)) slot.resolve();
+}
+
+function rejectSlot(slot: PromiseSlot, error: unknown): void {
+  if (!isPromise(slot)) slot.reject(error);
 }
 
 // What releasing an internal reader or writer, one that no code outside
@@ -304,6 +313,11 @@ function convertCallback<F>(value: F | undefined, name: string): F | undefined {
 //
 // The record class doubles as the sink of an internal stream pair.
 class UnderlyingSinkRecord<W> {
+  // Tested by isInternalRecord.
+  #brand: undefined;
+  static isInstance(value: object): boolean {
+    return #brand in value;
+  }
   declare abort: UnderlyingSink<W>['abort'];
   declare close: UnderlyingSink<W>['close'];
   declare start: UnderlyingSink<W>['start'];
@@ -349,6 +363,11 @@ function convertUnderlyingSink<W>(
 // The record class doubles as the transformer of an internal
 // TransformStream.
 class TransformerRecord<I, O> {
+  // Tested by isInternalRecord.
+  #brand: undefined;
+  static isInstance(value: object): boolean {
+    return #brand in value;
+  }
   declare cancel: Transformer<I, O>['cancel'];
   declare expectedLength: bigint | undefined;
   declare flush: Transformer<I, O>['flush'];
@@ -423,6 +442,11 @@ class UnderlyingSourceRecord<
   R,
   S extends UnderlyingSource<R> = UnderlyingSource<R>,
 > {
+  // Tested by isInternalRecord.
+  #brand: undefined;
+  static isInstance(value: object): boolean {
+    return #brand in value;
+  }
   declare autoAllocateChunkSize: number | undefined;
   declare cancel: S['cancel'];
   declare expectedLength: bigint | undefined;
@@ -470,6 +494,36 @@ function convertUnderlyingSource<R>(
   );
 }
 
+// Whether `value` is a source, sink or transformer record the
+// implementation built itself, for one of its own streams, rather than a
+// dictionary user code passed. User code holds no record, so it cannot make
+// an object with a record's private brand. Unlike reading the prototype,
+// testing the brand runs no trap of a Proxy that user code passes.
+function isInternalRecord(value: unknown): boolean {
+  if (!isActualObject(value)) return false;
+  return (
+    UnderlyingSourceRecord.isInstance(value) ||
+    UnderlyingSinkRecord.isInstance(value) ||
+    TransformerRecord.isInstance(value)
+  );
+}
+
+// Throws C++'s Error for a JavaScript-backed ReadableStream or
+// WritableStream (`name`) that user code constructs in a worker without
+// streams_enable_constructors. The flag is read at each call: this module
+// loads before the flags are known.
+function requireStreamConstructors(
+  name: 'ReadableStream' | 'WritableStream'
+): void {
+  if (utils.getCompatFlags()['streams_enable_constructors'] === true) return;
+  throw new Error(
+    `To use the new ${name}() constructor, enable the ` +
+      'streams_enable_constructors compatibility flag. Refer to the docs ' +
+      'for more information: https://developers.cloudflare.com/workers/' +
+      'platform/compatibility-dates/#compatibility-flags'
+  );
+}
+
 export type CommonHelpers = {
   isActualObject: typeof isActualObject;
   kNullProtoObject: typeof kNullProtoObject;
@@ -484,8 +538,9 @@ export type CommonHelpers = {
   newHandledPending: typeof newHandledPending;
   newHandledRejected: typeof newHandledRejected;
   slotPromise: typeof slotPromise;
-  slotResolved: typeof slotResolved;
-  slotRejected: typeof slotRejected;
+  slotRejectedPromise: typeof slotRejectedPromise;
+  resolveSlot: typeof resolveSlot;
+  rejectSlot: typeof rejectSlot;
   kInternalReleaseError: typeof kInternalReleaseError;
   convertCallback: typeof convertCallback;
   normalizeExpectedLength: typeof normalizeExpectedLength;
@@ -499,6 +554,8 @@ export type CommonHelpers = {
   convertUnderlyingSink: typeof convertUnderlyingSink;
   convertTransformer: typeof convertTransformer;
   convertUnderlyingSource: typeof convertUnderlyingSource;
+  isInternalRecord: typeof isInternalRecord;
+  requireStreamConstructors: typeof requireStreamConstructors;
 };
 
 module.exports = ObjectFreeze({
@@ -515,8 +572,9 @@ module.exports = ObjectFreeze({
   newHandledPending,
   newHandledRejected,
   slotPromise,
-  slotResolved,
-  slotRejected,
+  slotRejectedPromise,
+  resolveSlot,
+  rejectSlot,
   kInternalReleaseError,
   convertCallback,
   normalizeExpectedLength,
@@ -530,4 +588,6 @@ module.exports = ObjectFreeze({
   convertUnderlyingSink,
   convertTransformer,
   convertUnderlyingSource,
+  isInternalRecord,
+  requireStreamConstructors,
 });

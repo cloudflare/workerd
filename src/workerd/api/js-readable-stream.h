@@ -211,8 +211,9 @@ class JsReadableStream final {
   // value. Rejects if the stream has already been disturbed or would exceed `limit`; the stream is
   // left locked/consumed. A null stream yields an empty result.
   //
-  // text() does not decode: it returns the stream's bytes less a leading UTF-8 BOM (which the
-  // legacy implementation strips only under the strip_bom_in_read_all_text compatibility flag).
+  // text() does not decode: it returns the stream's bytes, less a leading UTF-8 BOM under the
+  // strip_bom_in_read_all_text compatibility flag. The legacy implementation looks for the BOM in
+  // the stream's first chunk, and a TypeScript-backed stream's text() in all of its bytes.
   // Invalid UTF-8 is replaced only when the result becomes a JavaScript string, so callers such as
   // Body::formData() can parse binary content out of it.
   //

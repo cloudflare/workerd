@@ -46,6 +46,7 @@ if (
   // Under the ts-web-streams autogate, main.ts has already installed the
   // streams; installWebStreams() does nothing the second time.
   installWebStreams();
+  require('webstreams/streams').removeToStringTagsUnlessFlagged();
   maybeInstallWebFileSystemStreams();
   maybeInstallDrainingReader();
 }

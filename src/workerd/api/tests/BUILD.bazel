@@ -1130,6 +1130,7 @@ wd_test(
     data = [
         "warnings-tail.js",
         "warnings-test.js",
+        "warnings-test-ts-streams.js",
     ],
 )
 
@@ -2107,6 +2108,18 @@ wd_test(
     src = "ts-webfs-writable-test.wd-test",
     args = ["--experimental"],
     data = ["ts-webfs-writable-test.js"],
+)
+
+wd_test(
+    src = "webfs-untagged-test.wd-test",
+    args = ["--experimental"],
+    data = ["webfs-untagged-test.js"],
+)
+
+wd_test(
+    src = "webfs-untagged-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["webfs-untagged-test.js"],
 )
 
 wd_test(

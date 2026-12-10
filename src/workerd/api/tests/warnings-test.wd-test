@@ -9,8 +9,24 @@ const unitTests :Workerd.Config = (
         ],
         bindings = [
           ( name = "SELF", service = "trigger" ),
+          ( name = "TS_STREAMS_TRIGGER", service = "ts-streams-trigger" ),
         ],
         compatibilityFlags = ["experimental", "nodejs_compat"],
+        streamingTails = ["tail"],
+      ),
+    ),
+    # The warnings of the TypeScript streams implementation, which the
+    # trigger's own streams, C++ unless the autogate is on, do not log.
+    ( name = "ts-streams-trigger",
+      worker = (
+        modules = [
+          ( name = "worker", esModule = embed "warnings-test-ts-streams.js" )
+        ],
+        compatibilityFlags = [
+          "experimental",
+          "nodejs_compat",
+          "typescript_implemented_streams",
+        ],
         streamingTails = ["tail"],
       ),
     ),

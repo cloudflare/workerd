@@ -159,13 +159,14 @@ Tests run sequentially, one server (`withServer`) at a time.
 | `unhandled_rejection_after_microtask_checkpoint` (2026-03-03) | accurate `unhandledrejection` reporting, which `collectUncaught` relies on: the C++ implementation settles a read pending at `cancel()` through a rejected promise adopted a tick later, which the earlier tracker reported before its handler ran (ledger #1) | `legacyPendingReadCancelMisfiresAsUnhandledRejection` |
 
 `nodejs_compat_v2` is deliberately absent from every cell: the http layer
-must not depend on its globals. `http-server-ts.wd-test` omits the three
-flags the TypeScript implementation does not consult —
-`streams_enable_constructors`, `transformstream_enable_standard_constructor`
-and `unhandled_rejection_after_microtask_checkpoint` — and its variants
-prove the implementation is indifferent to them (its cancel resolves a
-pending read `done`, so no rejected promise exists for the earlier tracker
-to misreport).
+must not depend on its globals. `http-server-ts.wd-test` pins
+`streams_enable_constructors` and
+`transformstream_enable_standard_constructor`, which the TypeScript
+implementation consults as C++ does, and omits
+`unhandled_rejection_after_microtask_checkpoint`, which it does not consult;
+its variants prove the implementation is indifferent to it (its cancel
+resolves a pending read `done`, so no rejected promise exists for the
+earlier tracker to misreport).
 
 ## Divergence ledger (C++ vs TypeScript)
 
@@ -202,7 +203,8 @@ pure-streams behavior belongs to `src/tests/streams/readable`.)
 
 ## Legacy (unflagged) behaviors
 
-Guarded by `http-server-cpp-legacy.wd-test` (C++ only):
+Guarded by `http-server-cpp-legacy.wd-test`. `http-server-ts-legacy.wd-test`
+runs every row but the last against the TypeScript implementation:
 
 | Behavior | Asserted by |
 | --- | --- |

@@ -1,8 +1,9 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Fully-unflagged legacy cell (C++ only): the JS-backed pipe endpoints
-# are gated behind streams_enable_constructors, while native→native
-# piping works. The BUILD rule disables the @all-compat-flags variant,
+# Fully-unflagged legacy cell: the JS-backed pipe endpoints are gated
+# behind streams_enable_constructors, while native→native piping works.
+# piping-ts-legacy.wd-test runs the same modules against the TypeScript
+# implementation. The BUILD rule disables the @all-compat-flags variant,
 # which would turn the omitted flags back on.
 
 const unitTests :Workerd.Config = (

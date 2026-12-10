@@ -1099,7 +1099,8 @@ export const pipeToJsToJsCloseQueuedDestination = {
 
     // The spec's "closing must be propagated backward" rejects the pipe promise
     // with the TypeError above. Without pipe_to_backward_propagation the pipe loop
-    // bails out once the pipe lock is gone, so the promise resolves instead.
+    // bails out once the pipe lock is gone, so the promise resolves instead
+    // (piping-cpp-legacy-backward.wd-test).
     if (pipeToBackwardPropagation) {
       await rejects(pipePromise, {
         name: 'TypeError',
@@ -1162,8 +1163,9 @@ export const pipeToJsToJsCloseQueuedDestinationPreventCancel = {
     const reader = rs.getReader();
 
     // Close the source to settle the pipe's still-pending read, which lets the
-    // pipe promise settle without pipe_to_backward_propagation. With it, the
-    // pipe has already rejected with the backward-propagated close.
+    // pipe promise settle without pipe_to_backward_propagation
+    // (piping-cpp-legacy-backward.wd-test). With it, the pipe has already
+    // rejected with the backward-propagated close.
     rc.close();
     await reader.closed;
     if (pipeToBackwardPropagation) {

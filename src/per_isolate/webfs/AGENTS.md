@@ -96,11 +96,6 @@ directory in it.
 
 ## INTENTIONAL DIVERGENCES
 
-- **`Symbol.toStringTag` is set unconditionally.** JSG gates it on the
-  `set_tostring_tag` compat flag, so a worker with a compatibility date before
-  that flag's 2024-09-26 default sees a tag here where the C++ implementation
-  exposes none. This matches the rest of the TypeScript streams implementation,
-  which also sets it unconditionally.
 - **The option bag is read before the receiver is checked**, the opposite of
   JSG's order. A call that is wrong in both ways reports the bag where C++
   reports the receiver. Both are synchronous TypeErrors, so only the message

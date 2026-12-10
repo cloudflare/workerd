@@ -12,10 +12,12 @@ import { env } from 'cloudflare:workers';
 export const usingTsImpl = env.USING_TS_IMPL === true;
 
 // True when the C++ implementation propagates destination errors and closure backward through
-// a pipe as the spec requires (ledger #4 and #7 in AGENTS.md). Off in the pinned cells; on in
-// their @all-compat-flags variants.
-export const pipeToBackwardPropagation =
-  globalThis.Cloudflare.compatibilityFlags['pipe_to_backward_propagation'];
+// a pipe as the spec requires (ledger #4 and #7 in AGENTS.md), under
+// pipe_to_backward_propagation. The C++ main cells pin the flag.
+// piping-cpp-legacy-backward.wd-test omits it and says so through its BACKWARD_PROPAGATION
+// binding, so a cell whose flags disagree with what it declares fails the tests that branch on
+// this.
+export const pipeToBackwardPropagation = env.BACKWARD_PROPAGATION !== false;
 
 // True in the transform-cpp-pedantic cell: the dateless opt-in pedantic_wpt
 // flag aligns the C++ finish-operation coordination (abort/close/cancel

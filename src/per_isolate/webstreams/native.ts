@@ -132,6 +132,7 @@ import type {
   ByteStreamConsumer as ByteStreamConsumerType,
   PendingRead,
   PullIntoDescriptor,
+  TakenRead,
   createReadResult as createReadResultType,
   filledView as filledViewType,
   unfilledView as unfilledViewType,
@@ -153,6 +154,7 @@ const {
   AbortControllerSignalGet,
   AbortSignalAbortedGet,
   AbortSignalReasonGet,
+  ArrayPrototypePush,
   BigInt,
   NumberIsNaN,
   ObjectGetOwnPropertyDescriptor,
@@ -552,11 +554,13 @@ class NativePullConduit implements ByteStreamConsumerType {
     return { chunks: [], done: this.#status === 'closed' };
   }
 
-  cancelReadsForReader(reader: object, reason: unknown): void {
+  // Lock release; see StreamConsumer.takeReadsForReader.
+  takeReadsForReader(reader: object, abortReason: unknown): TakenRead[] {
+    const taken: TakenRead[] = [];
     this.#drainRequests((request) => {
       const settler = settlerOf(request);
       if (settler.reader === reader) {
-        settler.reject(reason);
+        ArrayPrototypePush(taken, settler);
       } else {
         this.#requests.push(request);
       }
@@ -564,7 +568,8 @@ class NativePullConduit implements ByteStreamConsumerType {
     // ABORT SITE: if the released reader's reads were the only demand and
     // a pull is in flight, abort it - the source contractually holds any
     // bytes and redelivers on the next pull.
-    if (this.#requests.length === 0) this.#abortCurrentPull(reason);
+    if (this.#requests.length === 0) this.#abortCurrentPull(abortReason);
+    return taken;
   }
 
   #errorAllReads(reason: unknown): void {
@@ -991,8 +996,8 @@ class NativePullConduit implements ByteStreamConsumerType {
   }
 
   onReaderRelease(): void {
-    // The released reader's requests are rejected separately via
-    // cancelReadsForReader; here we just drop any byobRequest minted for
+    // The released reader's requests are taken separately via
+    // takeReadsForReader; here we just drop any byobRequest minted for
     // a descriptor that is about to be rejected.
     this.#byobRequestCache = null;
   }

@@ -1,10 +1,11 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Fully-unflagged legacy cell (C++ only): without
-# streams_enable_constructors the ReadableStream constructor and .from()
-# throw, while native-backed streams keep working. The BUILD rule
-# disables the @all-compat-flags variant, which would turn the omitted
-# flags back on.
+# Fully-unflagged legacy cell: without streams_enable_constructors the
+# ReadableStream constructor and .from() throw, while native-backed streams
+# keep working, and without strip_bom_in_read_all_text a body's text()
+# keeps a leading BOM. readable-ts-legacy.wd-test runs the same modules against
+# the TypeScript implementation. The BUILD rule disables the
+# @all-compat-flags variant, which would turn the omitted flags back on.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -13,6 +14,8 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "main", esModule = embed "legacy-main.js"),
           (name = "legacy-constructors", esModule = embed "legacy-constructors.js"),
+          (name = "legacy-body-bom", esModule = embed "legacy-body-bom.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
         ],
         compatibilityFlags = ["nodejs_compat", "enable_weak_ref"],
         bindings = [(name = "USING_TS_IMPL", json = "false")],

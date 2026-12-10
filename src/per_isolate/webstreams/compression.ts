@@ -353,6 +353,10 @@ function createCodecPair(
       undefined, // pull
       (c: object): void => {
         readableController = c;
+        // C++ implements the readable as an internal stream, whose BYOB
+        // reads a worker without streams_byob_reader_detaches_buffer makes
+        // in place.
+        readableInternals.setReadsInPlaceIfLegacy(c);
       }, // start
       'bytes' // type
     ),
@@ -369,6 +373,9 @@ function createCodecPair(
   };
   writableInternals.setInteropErrorHook(writable, errorPair);
   readableInternals.setInteropErrorHook(readable, errorPair);
+  // What is written comes out of the readable, which a pipe's cycle check
+  // follows.
+  writableInternals.setPairedReadable(writable, readable);
 
   return {
     readable: readable as ReadableStreamType<Uint8Array>,

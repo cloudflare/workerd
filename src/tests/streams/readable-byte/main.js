@@ -218,6 +218,7 @@ export {
   teeByteStreamMixedReaders,
   teeCancelComposite,
   teeErrorPropagatesToBothBranches,
+  teeCloseThenErrorResolvesDrainedBranchRead,
   teeReleasedPendingRead,
   teePipeAbortReleasesPendingRead,
   teeReleasedPartialReadByob,
@@ -241,12 +242,14 @@ export {
   teeBranchFractionalCloseErrorsBranch,
   teeSoleBranchFractionalCloseSkipsSourceCancel,
   teeBranchesFractionalCloseErrorEach,
+  teeBranchByobReadByobRequest,
 } from 'tee';
 
 export {
   enqueueDetachedBuffer,
   readDetachedView,
   respondAfterViewDetached,
+  enqueueWithDetachedPullIntoChangesNothing,
   respondWithNewViewForeignBuffer,
   enqueueResizableBuffer,
   readResizableView,

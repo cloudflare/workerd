@@ -64,13 +64,16 @@ const {
   newHandledPending,
   newHandledRejected,
   slotPromise,
-  slotResolved,
-  slotRejected,
+  slotRejectedPromise,
+  resolveSlot,
+  rejectSlot,
   requireObject,
   convertQueuingStrategy,
   extractHighWaterMark,
   extractSizeAlgorithm,
   convertUnderlyingSink,
+  isInternalRecord,
+  requireStreamConstructors,
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
@@ -287,6 +290,8 @@ let setWritableStreamInteropErrorHook: StreamOp<
   [hook: ((reason: unknown) => void) | undefined],
   void
 >;
+let setWritableStreamPairedReadable: StreamOp<[readable: object], void>;
+let getWritableStreamPairedReadable: StreamOp<[], object | undefined>;
 // Internal writer operations: the pipe implementation must never dispatch
 // through the public prototype methods (user-interceptable once the classes
 // are installed on the global).
@@ -336,6 +341,11 @@ class WritableStream<W = unknown> {
   // stream reaches 'closed' or 'errored', so a settled half does not retain
   // the pair.
   #interopErrorHook?: ((reason: unknown) => void) | undefined;
+  // The readable half of this stream's transform pair, which what is
+  // written here reaches (internalsForPipe.setPairedReadable), for a pipe's
+  // cycle check. Dropped with the interop error hook: a settled half passes
+  // nothing on.
+  #pairedReadable?: object | undefined;
   // The Node.js interop closed-promise (see kIsClosedPromise), created on
   // first request and settled when the stream reaches 'closed' or
   // 'errored'.
@@ -382,6 +392,7 @@ class WritableStream<W = unknown> {
       stream.#state = state;
       settleWritableStreamClosedPromise(stream);
       stream.#interopErrorHook = undefined;
+      stream.#pairedReadable = undefined;
     };
 
     setWritableStreamPendingClosure = <W>(stream: WritableStream<W>) => {
@@ -408,6 +419,10 @@ class WritableStream<W = unknown> {
     setWritableStreamInteropErrorHook = (stream, hook) => {
       stream.#interopErrorHook = hook;
     };
+    setWritableStreamPairedReadable = (stream, readable) => {
+      stream.#pairedReadable = readable;
+    };
+    getWritableStreamPairedReadable = (stream) => stream.#pairedReadable;
     setWritableStreamWriter = (stream, writer) => {
       stream.#writer = writer;
     };
@@ -817,6 +832,15 @@ class WritableStream<W = unknown> {
     // The body converts the sink to an UnderlyingSink dictionary before it
     // checks anything, so a bad callback beats an invalid type.
     const sinkDict = convertUnderlyingSink(underlyingSink);
+    // As in C++, the flag gates the constructor after its arguments are
+    // converted. The implementation's own streams are made from records,
+    // and a C++ native sink makes a stream of the runtime's.
+    if (
+      !isInternalRecord(underlyingSink) &&
+      !isNativeUnderlyingSink(underlyingSink)
+    ) {
+      requireStreamConstructors('WritableStream');
+    }
     if (sinkDict.type !== undefined) {
       throw new RangeError('Invalid underlying sink type');
     }
@@ -1554,8 +1578,12 @@ class WritableStreamDefaultWriter<
       writer.#stream = undefined;
     };
 
+    // Each stores the settled promise before it settles the slot; see
+    // slotPromise in common.ts.
     writerResolveReadyPromise = (writer) => {
-      writer.#readyPromise = slotResolved(writer.#readyPromise);
+      const slot = writer.#readyPromise;
+      writer.#readyPromise = slotPromise(slot);
+      resolveSlot(slot);
     };
 
     writerResetReadyPromise = (writer) => {
@@ -1563,15 +1591,21 @@ class WritableStreamDefaultWriter<
     };
 
     writerEnsureReadyPromiseRejected = (writer, error) => {
-      writer.#readyPromise = slotRejected(writer.#readyPromise, error);
+      const slot = writer.#readyPromise;
+      writer.#readyPromise = slotRejectedPromise(slot, error);
+      rejectSlot(slot, error);
     };
 
     writerResolveClosedPromise = (writer) => {
-      writer.#closedPromise = slotResolved(writer.#closedPromise);
+      const slot = writer.#closedPromise;
+      writer.#closedPromise = slotPromise(slot);
+      resolveSlot(slot);
     };
 
     writerEnsureClosedPromiseRejected = (writer, error) => {
-      writer.#closedPromise = slotRejected(writer.#closedPromise, error);
+      const slot = writer.#closedPromise;
+      writer.#closedPromise = slotRejectedPromise(slot, error);
+      rejectSlot(slot, error);
     };
   }
 
@@ -1973,6 +2007,15 @@ module.exports = {
       stream: WritableStream<W>,
       hook: ((reason: unknown) => void) | undefined
     ): void => setWritableStreamInteropErrorHook(stream, hook),
+    // Records `readable` as the other half of the transform pair whose
+    // writable side `stream` is: what is written to `stream` comes out of
+    // `readable`. A pipe into `stream` reads it to find a cycle. Kept until
+    // the stream reaches 'closed' or 'errored'.
+    setPairedReadable: <W>(stream: WritableStream<W>, readable: object): void =>
+      setWritableStreamPairedReadable(stream, readable),
+    // The readable recorded by setPairedReadable, or undefined.
+    getPairedReadable: <W>(stream: WritableStream<W>): object | undefined =>
+      getWritableStreamPairedReadable(stream),
     // Whether a writer.write() issued NOW would be accepted (enqueued for a
     // sink step) rather than rejected by the state checks. The writer
     // machinery runs the strategy size() callback BEFORE those checks, so

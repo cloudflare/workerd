@@ -11,8 +11,9 @@ The suite COMPLEMENTS WPT (`//src/wpt:streams`). The C++ seeds in
 piping/error-propagation-forward largely root-cause to harness shapes
 plus ledger #5/#6 below. piping/close-propagation-backward and
 error-propagation-backward pass with `pipe_to_backward_propagation`,
-which the WPT run enables through its future compatibility date; this
-suite pins the unflagged behavior with BOUNDED observations (a pinned
+which the WPT run enables through its future compatibility date and the
+C++ main cells pin; `piping-cpp-legacy-backward` pins the unflagged
+behavior. Defects are pinned with BOUNDED observations (a pinned
 'pending' outcome is a deliberate defect pin, not a hole).
 
 ## Divergence ledger (C++ vs TypeScript)
@@ -22,10 +23,10 @@ suite pins the unflagged behavior with BOUNDED observations (a pinned
 | 1 | non-byte chunks piped into native identity | strings are UTF-8 encoded and pass through on both; the NUMBER chunk fails the pipe — C++ rejects 'This WritableStream only supports writing byte types.'; TypeScript surfaces the identity validation TypeError through the non-fatal write-rejection pipe path (dest aborted, downstream reads reject) | `pipeThroughJsToInternal` |
 | 2 | writable lock after a completed pipeThrough | stays locked; getWriter throws | spec finalize: both locks release when the pipe settles — one macrotask after the output's done, `.locked` is deterministically false and getWriter() succeeds (the release cascade is not synchronized with the output's done delivery, so loop-exit-instant reads are unspecified; `.locked` and getWriter share one predicate and never disagree at an instant) | `pipeThroughJsToInternalCloses` |
 | 3 | write-after-close rejection message | 'This WritableStream has been closed.' | 'Cannot write to a stream that is closing or closed' (`CLOSED_WRITE_MSG` helper) | `pipeToInternalToJsSimple`, `pipeToInternalToJsClose` |
-| 4 | ws.close() queued BEFORE pipeTo | pipe locks both ends, waits, cancels source with 'This destination writable stream is closed.', then RESOLVES; with `pipe_to_backward_propagation` it rejects with that TypeError (spec) | pipe REJECTS IMMEDIATELY 'Destination closed before the pipe completed', cancels source with the same error (preventCancel suppresses), locks never observed held | `pipeToJsToJsCloseQueuedDestination`(+`PreventCancel`) |
+| 4 | ws.close() queued BEFORE pipeTo | pipe locks both ends, waits, cancels source with 'This destination writable stream is closed.', then rejects with that TypeError (spec); without `pipe_to_backward_propagation` it RESOLVES (`piping-cpp-legacy-backward`) | pipe REJECTS IMMEDIATELY 'Destination closed before the pipe completed', cancels source with the same error (preventCancel suppresses), locks never observed held | `pipeToJsToJsCloseQueuedDestination`(+`PreventCancel`) |
 | 5 | pipeTo brand check on a broken `this` | THROWS synchronously (before the capture_async_api_throws wrapper; the WPT general.any seed); a real stream with a bad destination REJECTS | both reject (spec) | `brandChecks` |
 | 6 | destination hwm 0 (never desires) | pipe writes an available chunk anyway — ignores desiredSize (the WPT 'dest never desires chunks' seed family) | never writes (spec) | `sourceErroredAfterChunkHwmZero` |
-| 7 | dest controller error()s while the pipe waits on a read | HALF-PROPAGATES: cancels the source with the error but FULFILLS the pipe promise; with `pipe_to_backward_propagation` it rejects with the error (spec) | rejects the pipe and cancels the source with the error (spec) | `destControllerErrorsMidPipe`, `destErroringWaitsForInFlightWrite` |
+| 7 | dest controller error()s while the pipe waits on a read, without `pipe_to_backward_propagation` (with it, parity: both reject the pipe and cancel the source with the error, as the spec says) | HALF-PROPAGATES: cancels the source with the error but FULFILLS the pipe promise (`piping-cpp-legacy-backward`) | rejects the pipe and cancels the source with the error (spec) | `destControllerErrorsMidPipe`, `destErroringWaitsForInFlightWrite` |
 | 8 | FixedLengthStream length violations via pipe | overflow: pipe NEVER SETTLES (bounded); underflow: never settles | overflow: rejects RangeError; underflow: never settles (parity of nonconformance) | `fixedLengthStreamPipeOverflow`/`Underflow` |
 | 9 | already-closed source → already-closed dest | rejects TypeError (a C++ deviation: the spec's ordered shutdown conditions give closing-forward priority) | FULFILLS (spec; WPT multiple-propagation 'closed readable to closed writable' pins the fulfillment) | `closedSourceToClosedDest` |
 | 10 | SharedArrayBuffer-backed views into CompressionStream | copies the shared bytes; round-trips | write path REJECTS TypeError 'The provided value is not of type (ArrayBuffer or ArrayBufferView)' (spec: BufferSource without [AllowShared]) — while its identity stream ACCEPTS the same views | `sabViewThroughCompressionRoundTrip` |
@@ -37,6 +38,7 @@ suite pins the unflagged behavior with BOUNDED observations (a pinned
 | 16 | the destination's lock when its reader sees the pipe's abort (the source errors, preventAbort false) | already released | still held: released once the pipe's abort of the destination has settled (spec: the pipe finalizes after its shutdown action); the read rejects inside the abort | `pipeToJsToInternalErroredSource`, `pipeThroughJsToInternalErroredSource` |
 | 17 | an invalid identity chunk last in the source, whose non-fatal write rejection arrives while the pipe waits for its writes before closing the destination (writable highWaterMark 1024; the pipe rejects with the validation TypeError and releases both streams in both) | the invalid write errors the identity stream, with or without preventAbort and preventCancel | the pending close becomes a failure: the destination is aborted, or with preventAbort and preventCancel left open (its next read stays pending) | `invalidLastChunkFailsClosingPipe` |
 | 18 | the message of the TypeError a locked endpoint fails a pipe with (pipeTo rejects, pipeThrough throws; also when an option getter locks the destination) | 'This ReadableStream is currently locked to a reader.' and 'This WritableStream is currently locked to a writer.', the latter without its period from pipeTo | 'Cannot pipe a stream that is locked' and 'Cannot pipe to a locked writable stream' | `pipeToLockedEndpoints`, `pipeThroughLockedEndpoints`, `optionGetterLocksDestination`, `shadowedWritableLocked` |
+| 19 | a pipe that closes a cycle of transform streams, T1 -> T2 -> ... -> T1 of any length (through TransformStreams, identity, compression and encoding streams; data moved by a `tee()` or by user code is not followed) | no warning | a warning naming the cycle's length ("ReadableStream.pipeTo() or pipeThrough() has made a cycle of 2 transform streams: ..."), logged once per isolate for each length, or once for every length past 10 ("more than 10 transform streams"), and only by a pipe that is not aborted, and whose ends are not closed or errored, as it starts; the pipes are unaffected | `pipeCycleWarnings` |
 
 Parity worth noting (probed, pinned): the whole error-propagation-
 forward core matrix (starts-errored rejection/hook IDENTITY on both
@@ -72,10 +74,10 @@ the source FIRST, then releasing the write (`pipeStopsPullingWhenDestStalls`).
 
 | Flag | Pinned in main cells | Other cells |
 | --- | --- | --- |
-| `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | yes (JS-backed endpoints) | `piping-cpp-legacy`: JS ctors throw the flag-naming Error; NATIVE→NATIVE pipes (body ↔ IdentityTransformStream) work unflagged |
+| `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | yes, in both (JS-backed endpoints; the TypeScript implementation consults both) | `piping-cpp-legacy` and `piping-ts-legacy`: JS ctors throw the flag-naming Error; NATIVE→NATIVE pipes (body ↔ IdentityTransformStream) work unflagged |
 | `capture_async_api_throws` | ledger #5's bad-dest rejection shape | — |
 | `pedantic_wpt` (dateless opt-in) | `piping-cpp-pedantic` cell | zero observable deltas on this suite's surface |
-| `pipe_to_backward_propagation` | off (ledger #4, #7 pin the unflagged outcome) | on in the C++ `@all-compat-flags` variants, which take the spec branch (`pipeToBackwardPropagation` in which-impl.js) |
+| `pipe_to_backward_propagation` (2026-11-17) | yes, C++ (the TypeScript implementation hard-codes the spec's backward propagation) | `piping-cpp-legacy-backward`: the main cell's flags but this one; the four tests that branch on it assert the unflagged outcome of ledger #4 and #7. They branch on what the cell declares (`pipeToBackwardPropagation` in which-impl.js, from its `BACKWARD_PROPAGATION` binding), not on the flag, so a cell whose flags disagree fails |
 | others (nodejs_compat, getters-on-prototype, toString tag, backpressure fixup, spec-compliant writer) | as in the sibling suites | — |
 
 ## Module map
@@ -92,7 +94,10 @@ the source FIRST, then releasing the write (`pipeStopsPullingWhenDestStalls`).
 | `shutdown-pending-read.js` | abort while the pipe waits on a read: a chunk arriving during the shutdown's wait, in the abort's turn, or after an idle abort (ledger #14, #15) |
 | `interop.js` | cancel propagation ×2 (migrated from api/streams/streams-test.js), FixedLengthStream (ledger #8), pre-settled pairings (ledger #9) |
 | `special-buffers.js` | SharedArrayBuffer-backed and resizable-buffer views through native and JS pipe endpoints (migrated from pipe-write-special-buffer-test.js, strengthened to content checks; ledger #10); the JS path delivers the very view uncopied, resizable buffers stay resizable |
-| `legacy-pipes.js` | the unflagged cell (flags table) |
+| `cycles.js` | pipe cycles of lengths 1 to 5 (a transform piped through itself; an identity stream and a TransformStream; compression and decompression; `pipeThrough()` calls through a TextEncoderStream; a cycle closed in the middle), a second cycle of the same length, and chains that are not cycles, built in a SELF request served at `/cycles`, with the warnings the cell's tail worker collected for it (ledger #19) |
+| `cycle-tail.js` | the main cells' streaming tail worker, bound as TAIL: the warnings each traced invocation logs, reported once the invocation completes |
+| `legacy-pipes.js` | the unflagged cells, C++ and TypeScript (flags table) |
+| `legacy-backward-main.js` | `piping-cpp-legacy-backward`'s entry point: the close-propagation.js and pipe-matrix.js tests that branch on `pipe_to_backward_propagation` |
 | `data-volumes.js` | end-to-end pipe volumes: 1 MiB pipeTo JS→JS, 8 MiB pipeThrough chain, 1 MiB JS→identity with body readback, 1 MiB identity→JS with a concurrent writer — all byte-exact |
 
 Consumed sources (deleted or shrunk): pipe-streams-test.js and

@@ -234,7 +234,8 @@ export const operationsAfterCloseFail = {
 };
 
 // The tag is what Object.prototype.toString reports, and is part of the
-// user-visible surface JSG installs.
+// user-visible surface JSG installs under set_tostring_tag, which the cell
+// pins. webfs-untagged-test.js asserts its absence without the flag.
 export const hasCorrectStringTag = {
   async test() {
     const file = await newFile('tag.txt');

@@ -1,0 +1,42 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# readable-byte-cpp-nodetach.wd-test's modules against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate), in the same pre-2021-11-10
+# window. The TypeScript implementation consults
+# streams_byob_reader_detaches_buffer, so its reads of internal streams
+# keep the caller's buffer as C++'s do, but not
+# internal_stream_byob_return_view: a done read resolves a zero-length view
+# (ledger #48). It pins streams_enable_constructors, as the C++ cell does,
+# for the modules' JavaScript-backed streams. The BUILD rule disables the
+# @all-compat-flags variant, which would turn the flags back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-readable-byte-ts-nodetach",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-nodetach-main.js"),
+          (name = "legacy-nodetach", esModule = embed "legacy-nodetach.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          # For the RPC to PIPED_NATIVE_TARGET.
+          "rpc",
+        ],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "true"),
+          (
+            name = "PIPED_NATIVE_TARGET",
+            service = (
+              name = "streams-readable-byte-ts-nodetach",
+              entrypoint = "PipedNativeTarget",
+            ),
+          ),
+        ],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

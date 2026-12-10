@@ -12,6 +12,7 @@
 #include <workerd/jsg/script.h>
 #include <workerd/tests/test-fixture.h>
 #include <workerd/util/autogate.h>
+#include <workerd/util/strong-bool.h>
 
 #include <capnp/message.h>
 #include <capnp/serialize.h>
@@ -1865,9 +1866,20 @@ KJ_TEST("ReadableStreamNativeSource instances carry the kNativeSource marker") {
 // pumpTo of TypeScript-backed streams
 
 // Builds a TestFixture with the TS_WEB_STREAMS autogate enabled, so the TypeScript streams
-// implementation is active.
-TestFixture makeTsStreamsFixture() {
-  return TestFixture({.autogateKeys = kj::arr(util::AutogateKey::TS_WEB_STREAMS)});
+// implementation is active, and with streams_enable_constructors, which it consults as the C++
+// implementation does, for the JavaScript-backed streams the tests construct.
+WD_STRONG_BOOL(StripBomInReadAllText);
+
+TestFixture makeTsStreamsFixture(StripBomInReadAllText stripBom = StripBomInReadAllText::NO) {
+  // The fixture copies the flags as it is constructed.
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setStreamsJavaScriptControllers(true);
+  flags.setStripBomInReadAllText(static_cast<bool>(stripBom));
+  return TestFixture({
+    .featureFlags = flags.asReader(),
+    .autogateKeys = kj::arr(util::AutogateKey::TS_WEB_STREAMS),
+  });
 }
 
 KJ_TEST("RPC readable stream length is available before its push resolves") {
@@ -2597,26 +2609,29 @@ KJ_TEST("JsReadableStream consumption of a native stream over the limit cancels 
   KJ_EXPECT(e.getDescription().contains("Memory limit exceeded before EOF."), e.getDescription());
 }
 
-KJ_TEST("JsReadableStream text() of a native stream strips a BOM across several reads") {
+KJ_TEST("JsReadableStream text() strips a native stream's BOM across several reads if flagged") {
   // Longer than one read, so the collected bytes come in several buffers.
   auto data = kj::heapArray<kj::byte>(UTF8_BOM_SIZE + 600 * 1024);
   data.first(UTF8_BOM_SIZE).copyFrom(kj::arrayPtr(UTF8_BOM, UTF8_BOM_SIZE));
   data.slice(UTF8_BOM_SIZE).fill('x');
-  for (auto declared: {kj::Maybe<uint64_t>(data.size()), kj::Maybe<uint64_t>(kj::none)}) {
-    auto fixture = makeTsStreamsFixture();
-    kj::Vector<size_t> minimums;
-    kj::Maybe<kj::Exception> canceled;
-    fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
-      auto& js = env.js;
-      auto stream = JsReadableStream::create(
-          js, env.context, kj::heap<DeclaringSource>(data, declared, minimums, canceled));
-      auto promise = stream.text(js, kLimit).then(js, [&](jsg::Lock& js, kj::String text) {
-        KJ_EXPECT(text.size() == data.size() - UTF8_BOM_SIZE, text.size());
-        KJ_EXPECT(text.asBytes() == data.slice(UTF8_BOM_SIZE).asConst());
+  for (auto stripBom: {StripBomInReadAllText::YES, StripBomInReadAllText::NO}) {
+    auto expected = stripBom ? data.slice(UTF8_BOM_SIZE) : data.asPtr();
+    for (auto declared: {kj::Maybe<uint64_t>(data.size()), kj::Maybe<uint64_t>(kj::none)}) {
+      auto fixture = makeTsStreamsFixture(stripBom);
+      kj::Vector<size_t> minimums;
+      kj::Maybe<kj::Exception> canceled;
+      fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+        auto& js = env.js;
+        auto stream = JsReadableStream::create(
+            js, env.context, kj::heap<DeclaringSource>(data, declared, minimums, canceled));
+        auto promise = stream.text(js, kLimit).then(js, [&](jsg::Lock& js, kj::String text) {
+          KJ_EXPECT(text.size() == expected.size(), text.size(), stripBom);
+          KJ_EXPECT(text.asBytes() == expected.asConst(), stripBom);
+        });
+        return env.context.awaitJs(js, kj::mv(promise));
       });
-      return env.context.awaitJs(js, kj::mv(promise));
-    });
-    KJ_EXPECT(minimums.size() > 1, minimums.size());
+      KJ_EXPECT(minimums.size() > 1, minimums.size());
+    }
   }
 }
 

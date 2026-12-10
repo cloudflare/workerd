@@ -2,7 +2,8 @@
 
 import type { RuntimeClassHelpers } from '../runtime-class';
 
-const { markAsInternalClass } = require('runtime-class') as RuntimeClassHelpers;
+const { markAsInternalClass, removeToStringTagUnlessFlagged } =
+  require('runtime-class') as RuntimeClassHelpers;
 
 const {
   ReadableStream,
@@ -12,6 +13,7 @@ const {
   ReadableByteStreamController,
   ReadableStreamBYOBRequest,
   ReadableStreamDrainingReader,
+  ReadableStreamAsyncIteratorPrototype,
 } = require('webstreams/readable');
 
 const {
@@ -70,6 +72,17 @@ for (let i = 0; i < kRuntimeClasses.length; i++) {
   markAsInternalClass(kRuntimeClasses[i].prototype);
 }
 
+// Without set_tostring_tag, JSG gives none of the classes these stand in for
+// a Symbol.toStringTag, nor the C++ async iterator, so this removes theirs.
+// It reads the flags, which these modules load before, so main-post.ts calls
+// it.
+function removeToStringTagsUnlessFlagged(): void {
+  for (let i = 0; i < kRuntimeClasses.length; i++) {
+    removeToStringTagUnlessFlagged(kRuntimeClasses[i].prototype);
+  }
+  removeToStringTagUnlessFlagged(ReadableStreamAsyncIteratorPrototype);
+}
+
 module.exports = {
   ReadableStream,
   ReadableStreamDefaultReader,
@@ -95,4 +108,5 @@ module.exports = {
   // expose_draining_reader flag, for exercising expectedLength pass-through
   // and draining reads from JS tests.
   ReadableStreamDrainingReader,
+  removeToStringTagsUnlessFlagged,
 };

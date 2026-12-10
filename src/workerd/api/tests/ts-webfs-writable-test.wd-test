@@ -9,6 +9,8 @@ const unitTests :Workerd.Config = (
         ],
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "set_tostring_tag",
           "enable_web_file_system",
           "experimental",
           "global_navigator",

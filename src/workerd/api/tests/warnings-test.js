@@ -29,5 +29,6 @@ export const test = {
     // Invoke via service binding so the fetch() handler runs in a traced invocation
     // (test() handlers are intentionally not traced by the test runner).
     await env.SELF.fetch('http://dummy');
+    await env.TS_STREAMS_TRIGGER.fetch('http://dummy');
   },
 };

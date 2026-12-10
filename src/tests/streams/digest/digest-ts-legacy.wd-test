@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# legacyToStringTag from digest-cpp-legacy.wd-test against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate), with the same flags
+# omitted: without set_tostring_tag, which the TypeScript implementation
+# consults as C++ does, instances stringify as [object Object]. The BUILD
+# rule disables the @all-compat-flags variant, which would turn the flag
+# back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-digest-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-ts-main.js"),
+          (name = "legacy-shape", esModule = embed "legacy-shape.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat"],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

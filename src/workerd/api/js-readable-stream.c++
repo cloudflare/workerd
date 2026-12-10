@@ -229,11 +229,14 @@ auto consumeReadableStreamArrayBuffer(jsg::Lock& js, jsg::JsObject obj, uint64_t
   });
 }
 
-// The text of a body's bytes, with a UTF-8 byte order mark removed, as the legacy readAllText()
-// builds it: see JsReadableStream::text().
-kj::String consumedText(kj::ArrayPtr<const kj::byte> bytes) {
-  if (hasUtf8Bom(bytes)) {
-    bytes = bytes.slice(UTF8_BOM_SIZE);
+// The text of a body's bytes, as the legacy readAllText() builds it: under the
+// strip_bom_in_read_all_text compatibility flag, less a leading UTF-8 byte order mark. See
+// JsReadableStream::text().
+kj::String consumedText(jsg::Lock& js, kj::ArrayPtr<const kj::byte> bytes) {
+  KJ_IF_SOME(flags, FeatureFlags::tryGet(js)) {
+    if (flags.getStripBomInReadAllText() && hasUtf8Bom(bytes)) {
+      bytes = bytes.slice(UTF8_BOM_SIZE);
+    }
   }
   return kj::heapString(bytes.asChars());
 }
@@ -262,15 +265,15 @@ jsg::Promise<kj::String> getReadableStreamText(jsg::Lock& js, jsg::JsObject obj,
       NativeCollection::signalEof(js, onEof);
       if (collected.parts.size() == 1) {
         auto& part = collected.parts[0];
-        return consumedText(part.buffer.first(part.filled));
+        return consumedText(js, part.buffer.first(part.filled));
       }
       auto bytes = kj::heapArray<kj::byte>(collected.length);
       collected.copyTo(bytes);
-      return consumedText(bytes);
+      return consumedText(js, bytes);
     });
   }
   return consumeReadableStreamBuffer(js, obj, limit).then(js, [](jsg::Lock& js, jsg::Value record) {
-    return consumedText(consumedBuffer(js, record).asArrayPtr());
+    return consumedText(js, consumedBuffer(js, record).asArrayPtr());
   });
 }
 

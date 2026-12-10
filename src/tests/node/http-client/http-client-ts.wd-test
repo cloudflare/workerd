@@ -8,7 +8,10 @@ using HttpClientModules = import "http-client-modules.capnp";
 # The streams-semantic flags pinned in http-client-cpp.wd-test are
 # deliberately absent: the TypeScript implementation hard-codes those
 # behaviors, and the `@` / `@all-compat-flags` variants prove its
-# indifference to them.
+# indifference to them. The exceptions are the flags the TypeScript
+# implementation consults as C++ does, pinned here:
+# src/tests/streams/AGENTS.md lists them with the cells that run their
+# unflagged sides.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -17,6 +20,8 @@ const unitTests :Workerd.Config = (
         modules = HttpClientModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
           "enable_nodejs_http_modules",
           "nodejs_zlib",
           "experimental",

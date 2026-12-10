@@ -31,8 +31,9 @@ The C++ cell pins, beyond the constructors pair:
 `'errored'` immediately only under modern abort semantics) and
 `workers_api_getters_setters_on_prototype` (the composite inspect lists
 readable before writable only with prototype accessors; with own-
-instance properties the order flips). The TS cell pins nothing
-stream-semantic — its output is state-independent.
+instance properties the order flips). The TS cell pins only the
+constructors pair, which the TypeScript implementation consults as C++
+does; its output is otherwise state-independent.
 
 Migrated from api/streams/streams-test.js (whose KV-dependent
 `partiallyReadStream` remains there).

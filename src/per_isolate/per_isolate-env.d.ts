@@ -190,6 +190,10 @@ declare const utils: {
   // Promise::Then(), so scheduling runs no user code (no species lookup). A
   // throw rejects the reaction's promise, reported as unhandled.
   queueReaction(fn: () => void): void;
+  // Logs `message` as a warning about the Worker's code, once per isolate
+  // (IoContext::logWarningOnce()). Outside a request it logs nothing, as the
+  // C++ streams implementation's warnings do.
+  logWarningOnce(message: string): void;
   // Defines key on target as a writable, configurable data property,
   // enumerable if enumerable is true, whose value is the key export of the
   // bootstrap module specifier, required when the property is first read (V8's

@@ -49,8 +49,8 @@ behavior a test depends on is pinned by naming its flag in **both** configs.
 Each suite's `<name>-cpp.wd-test` documents its pinned set with a one-line
 reason per flag, and the suite's AGENTS.md tables the flags against the
 legacy tests that guard their unflagged sides. The TypeScript implementation
-hard-codes the modern behaviors, so pinning them also keeps the two cells
-comparable at the oldest date. Dateless opt-in flags that gate behaviors on
+hard-codes the modern side of most of them, so pinning them also keeps the
+two cells comparable at the oldest date. Dateless opt-in flags that gate behaviors on
 a suite's surface (e.g. `pedantic_wpt`) get a dedicated cell running the
 full shared module set with the flag added, with the flag-off side pinned
 in the legacy cells.
@@ -66,9 +66,24 @@ pre-flag behaviors — the ones workers with old compat dates still depend on
 and that backward compatibility protects. Each suite therefore also carries a
 `<name>-cpp-legacy.wd-test` cell that omits the semantic flags entirely and
 asserts the original behaviors as a regression guard (separate `legacy-*.js`
-modules with their own `legacy-main.js` entry point). Legacy cells are
-C++-only — the TypeScript implementation hard-codes the modern behaviors
-regardless of these flags — and their `wd_test` sets
+modules with their own `legacy-main.js` entry point). The TypeScript
+implementation hard-codes the modern side of most of these flags, but
+consults the following as C++ does, so the legacy tests of each also run in
+TypeScript cells:
+
+| Flag | TypeScript cells running its unflagged side |
+| --- | --- |
+| `streams_byob_reader_detaches_buffer` | `identity-ts-legacy`, `readable-byte-ts-nodetach`, `src/tests/node/net`'s `net-ts-legacy` |
+| `streams_enable_constructors` | `readable-ts-legacy`, `readable-byte-ts-legacy`, `writable-ts-legacy`, `piping-ts-legacy`, and in `src/tests/node`, `stream-ts-legacy` and `http-server-ts-legacy` |
+| `transformstream_enable_standard_constructor` | `transform-ts-legacy`, `transform-ts-legacy-gate` (with this flag but not `streams_enable_constructors`), `encoding-ts-legacy`, `cache-ts-legacy`, and `src/tests/node`'s `stream-ts-legacy` |
+| `strip_bom_in_read_all_text` (consulted by the C++ bridge, which builds a TypeScript-backed body's text()) | `readable-ts-legacy` |
+| `set_tostring_tag` | `identity-ts-legacy`, `digest-ts-legacy`, and in `src/workerd/api/tests`, `webfs-untagged-ts-test` |
+
+A TypeScript legacy cell runs only these flags' legacy tests (through an
+entry point of its own, `legacy-ts-main.js`, where the C++ cell's legacy
+tests cover other flags too), and pins the divergences of the flags it does
+not consult. A TypeScript main cell pins each of these flags that its C++
+twin pins. Every legacy cell's `wd_test` sets
 `generate_all_compat_flags_variant = False`, since the 2999-12-31 variant
 would turn the omitted flags back on and contradict the cell's purpose.
 
@@ -82,18 +97,19 @@ in the same change:
 1. **Pin the new flag in the main config of every implementation whose
    behavior it changes.** The C++ cell pins every semantic flag it is
    subject to. The TS cell stays minimal, pinning only flags the TypeScript
-   implementation actually consults — its omissions are themselves an
-   assertion of flag-indifference (see the comment in
+   implementation actually consults (the table above) — its omissions are
+   themselves an assertion of flag-indifference (see the comment in
    `identity-ts.wd-test`).
 2. **Update the shared tests to assert the new default behavior**, using the
    `which-impl` pattern wherever the implementations diverge under the new
    flag.
 3. **Preserve the outgoing behavior as a legacy test.** Add `legacy-*.js`
    module(s) asserting the pre-flag behavior, run by the unflagged
-   `<name>-cpp-legacy.wd-test` cell. If the pre-flag behavior cannot be
-   reproduced by the fully-unflagged cell — for example, it only manifests
-   in combination with some other flag being on — add a dedicated legacy
-   config pinning exactly that combination, again with
+   `<name>-cpp-legacy.wd-test` cell, and by a TypeScript legacy cell too if
+   the TypeScript implementation consults the flag. If the pre-flag
+   behavior cannot be reproduced by the fully-unflagged cell — for example,
+   it only manifests in combination with some other flag being on — add a
+   dedicated legacy config pinning exactly that combination, again with
    `generate_all_compat_flags_variant = False`.
 
 A main cell that lags the current defaults is a bug in the suite: it means
@@ -148,15 +164,15 @@ them. The suites' ledgers are the full list:
 | --- | --- |
 | `compression/` | 17 |
 | `digest/` | 3 |
-| `encoding/` | 8 |
-| `identity/` | 26 |
-| `piping/` | 18 |
+| `encoding/` | 10 |
+| `identity/` | 29 |
+| `piping/` | 19 |
 | `r2-patterns/` | 5 |
-| `readable/` | 38 |
-| `readable-byte/` | 46 |
+| `readable/` | 41 |
+| `readable-byte/` | 48 |
 | `strategies/` | 7 |
 | `transform/` | 28 |
-| `writable/` | 20 |
+| `writable/` | 21 |
 
 `inspect/` has no ledger: its one divergence is the whole suite, the
 TypeScript streams having no custom `util.inspect`, so that every stream

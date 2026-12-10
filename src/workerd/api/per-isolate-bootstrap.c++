@@ -18,6 +18,7 @@
 #include <workerd/api/url-bootstrap.h>
 #include <workerd/api/urlpattern-bootstrap.h>
 #include <workerd/io/compatibility-date.h>
+#include <workerd/io/io-context.h>
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/jsvalue.h>
@@ -543,6 +544,21 @@ static void QueueReaction(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// Logs the string argument as a warning about the Worker's code, through
+// IoContext::logWarningOnce(), which logs each message once per isolate. Outside a request it logs
+// nothing, as the C++ streams implementation's warnings do. Throws a TypeError for a non-string.
+static void LogWarningOnce(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto string = JSG_REQUIRE_NONNULL(jsg::JsValue(args[0]).tryCast<jsg::JsString>(), TypeError,
+        "logWarningOnce() expects a string");
+    KJ_IF_SOME(context, IoContext::tryCurrent()) {
+      context.logWarningOnce(string.toString(js));
+    }
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
 // The getter of a property defined by DefineLazyDataProperty(): requires the bootstrap module
 // named by the callback's data and returns its export of the property's name. V8 then replaces
 // the property with a data property holding the result, so a read that returns runs this once.
@@ -794,6 +810,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     "createTrustedEvent",
     "cloneMessageData",
     "queueReaction",
+    "logWarningOnce",
     "defineLazyDataProperty",
     "createTrustedOpenEvent",
     "createTrustedErrorEvent",
@@ -854,6 +871,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     getMethod(js, CreateTrustedEvent),
     getMethod(js, CloneMessageData),
     getMethod(js, QueueReaction),
+    getMethod(js, LogWarningOnce),
     getMethod(js, DefineLazyDataProperty),
     getMethod(js, CreateTrustedOpenEvent),
     getMethod(js, CreateTrustedErrorEvent),

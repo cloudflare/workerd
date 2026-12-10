@@ -5,7 +5,10 @@ using WritableModules = import "writable-modules.capnp";
 # with byte-for-byte the same modules as writable-cpp.wd-test. The flags
 # pinned there are deliberately absent: the TypeScript implementation
 # hard-codes the modern behaviors, and the `@` / `@all-compat-flags`
-# variants verify that indifference with the flags all off and all on.
+# variants verify that indifference with the flags all off and all on. The
+# exceptions are the flags the TypeScript implementation consults as C++
+# does, pinned here: ../AGENTS.md lists them with the cells that run their
+# unflagged sides.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -14,6 +17,8 @@ const unitTests :Workerd.Config = (
         modules = WritableModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "set_tostring_tag",
           "experimental",
           "enable_weak_ref",
         ],

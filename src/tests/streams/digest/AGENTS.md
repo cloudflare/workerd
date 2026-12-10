@@ -85,8 +85,8 @@ dictionary DigestStreamOptions { boolean toWellFormed = false; };
 | Flag (enable date) | Selects | Unflagged behavior tested by |
 | --- | --- | --- |
 | `workers_api_getters_setters_on_prototype` (2022-01-31) | `digest` as prototype accessor | `legacyDigestIsOwnInstanceProperty` |
-| `set_tostring_tag` (2024-09-26) | `[object DigestStream]` branding | `legacyToStringTag` |
-| `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | pipe tests build standard sources | — |
+| `set_tostring_tag` (2024-09-26) | `[object DigestStream]` branding (pinned in both cells; the TypeScript implementation consults it) | `legacyToStringTag` (`digest-cpp-legacy` and `digest-ts-legacy`) |
+| `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | pipe tests build standard sources; pinned in both cells, since the TypeScript implementation consults both (unflagged sides in `src/tests/streams/readable` and `src/tests/streams/transform`) | — |
 
 Unlike identity/compression, DigestStream's sink converts exceptions to
 rejected promises directly, so `capture_async_api_throws` has no effect and
@@ -130,6 +130,6 @@ standard-streams machinery changes nothing the suite pins).
 | `gc-pressure.js` | a GC that finishes inside the close sink of a dropped stream is safe (run alone by `digest-gc-pressure-{cpp,ts}.wd-test`, under `--stress-incremental-marking`) |
 | `reentrancy.js` | staged thenable-check matrix (ledger #3); write issued from a write continuation preserves accumulation order; options-bag getter re-entering the constructor is safe and its value is honored |
 | `backpressure.js` | desiredSize counts and recovers (parity); ready settled |
-| `legacy-shape.js` | unflagged era: `[object Object]`; digest as own instance property (no prototype accessor); bytesWritten stays a bigint prototype accessor; flow unchanged |
+| `legacy-shape.js` | unflagged era: `[object Object]` (both legacy cells); digest as own instance property (C++ cell only) (no prototype accessor); bytesWritten stays a bigint prototype accessor; flow unchanged |
 | `transfer.js` | structuredClone() rejects DataCloneError (parity) |
 | `which-impl.js` | implementation detection |

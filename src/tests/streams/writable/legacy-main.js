@@ -6,5 +6,6 @@
 
 export {
   legacyConstructorThrows,
+  legacyArgumentsConvertBeforeTheGate,
   legacyGlobalsStillExist,
 } from 'legacy-ctor-gate';

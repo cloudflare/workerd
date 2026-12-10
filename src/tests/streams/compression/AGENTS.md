@@ -135,7 +135,12 @@ interface DecompressionStream {
 
 The C++ cell pins every date-gated flag the implementation is subject to
 (see the comment in `compression-cpp.wd-test`); the TS cell pins only
-`strict_compression_checks` (consulted by the shared codec factory),
+the streams flags the TypeScript implementation consults as C++ does
+(`streams_enable_constructors`,
+`transformstream_enable_standard_constructor`,
+`streams_byob_reader_detaches_buffer`, `set_tostring_tag`),
+`strict_compression_checks`
+(consulted by the shared codec factory),
 `unhandled_rejection_after_microtask_checkpoint` (isolate-level event
 timing), and the internal-testing `expose_draining_reader`.
 

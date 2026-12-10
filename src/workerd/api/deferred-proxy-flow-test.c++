@@ -164,8 +164,18 @@ kj::Promise<void> settleTurns(int n) {
   }
 }
 
+// Builds a TestFixture with the TS_WEB_STREAMS autogate enabled, so the TypeScript streams
+// implementation is active, and with streams_enable_constructors, which it consults as the C++
+// implementation does, for the JavaScript-backed streams the tests construct.
 TestFixture makeTsStreamsFixture() {
-  return TestFixture({.autogateKeys = kj::arr(util::AutogateKey::TS_WEB_STREAMS)});
+  // The fixture copies the flags as it is constructed.
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setStreamsJavaScriptControllers(true);
+  return TestFixture({
+    .featureFlags = flags.asReader(),
+    .autogateKeys = kj::arr(util::AutogateKey::TS_WEB_STREAMS),
+  });
 }
 
 template <typename Decompressor>

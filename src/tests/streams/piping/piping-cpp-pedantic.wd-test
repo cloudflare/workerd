@@ -19,9 +19,22 @@ const unitTests :Workerd.Config = (
           "set_tostring_tag",
           "fixup-transform-stream-backpressure",
           "writable_stream_spec_compliant_writer",
+          "pipe_to_backward_propagation",
           "pedantic_wpt",
         ],
-        bindings = [(name = "USING_TS_IMPL", json = "false")],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "SELF", service = "streams-piping-cpp-pedantic"),
+          (name = "TAIL", service = "streams-piping-cpp-pedantic-tail"),
+        ],
+        # For cycles.js.
+        streamingTails = ["streams-piping-cpp-pedantic-tail"],
+      )
+    ),
+    ( name = "streams-piping-cpp-pedantic-tail",
+      worker = (
+        modules = [(name = "cycle-tail", esModule = embed "cycle-tail.js")],
+        compatibilityFlags = ["nodejs_compat"],
       )
     ),
   ],

@@ -1,11 +1,13 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Fully-unflagged legacy cell (C++ only): without
+# Fully-unflagged legacy cell: without
 # transformstream_enable_standard_constructor the TransformStream
 # constructor ignores its arguments (logging a one-time warning when any
 # are given) and returns the internal identity pipe. See
-# legacy-identity-fallback.js. The BUILD rule disables the
-# @all-compat-flags variant, which would turn the omitted flags back on.
+# legacy-identity-fallback.js and legacy-warning.js.
+# transform-ts-legacy.wd-test runs the same modules against the TypeScript
+# implementation. The BUILD rule disables the @all-compat-flags variant,
+# which would turn the omitted flags back on.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -14,9 +16,29 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "main", esModule = embed "legacy-main.js"),
           (name = "legacy-identity-fallback", esModule = embed "legacy-identity-fallback.js"),
+          (name = "legacy-warning", esModule = embed "legacy-warning.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
         ],
         compatibilityFlags = ["nodejs_compat", "enable_weak_ref"],
-        bindings = [(name = "USING_TS_IMPL", json = "false")],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "FALLBACK", service = "streams-transform-cpp-legacy-fallback"),
+          (name = "TAIL", service = "streams-transform-cpp-legacy-tail"),
+        ],
+      )
+    ),
+    # For legacy-warning.js.
+    ( name = "streams-transform-cpp-legacy-fallback",
+      worker = (
+        modules = [(name = "fallback", esModule = embed "legacy-fallback-worker.js")],
+        compatibilityFlags = ["nodejs_compat"],
+        streamingTails = ["streams-transform-cpp-legacy-tail"],
+      )
+    ),
+    ( name = "streams-transform-cpp-legacy-tail",
+      worker = (
+        modules = [(name = "tail", esModule = embed "warning-tail.js")],
+        compatibilityFlags = ["nodejs_compat"],
       )
     ),
   ],

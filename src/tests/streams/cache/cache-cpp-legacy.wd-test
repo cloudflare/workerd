@@ -1,7 +1,8 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# C++-only legacy cell: concurrent clone puts run under the original
-# TransformStream alias. The BUILD rule disables the @all-compat-flags
+# Legacy cell: concurrent clone puts run under the original TransformStream
+# alias. cache-ts-legacy.wd-test runs the same modules against the
+# TypeScript implementation. The BUILD rule disables the @all-compat-flags
 # variant because it would enable streams_enable_constructors, allowing the
 # modern path selected by transformstream_enable_standard_constructor.
 

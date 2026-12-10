@@ -1,8 +1,10 @@
 using Workerd = import "/workerd/workerd.capnp";
 using HtmlrewriterModules = import "htmlrewriter-modules.capnp";
 
-# The SAME modules against the TypeScript implementation: the rewriter
-# must consume TS-implemented bodies and streamed replacement content.
+# The SAME modules against the TypeScript implementation: the rewriter must
+# consume TS-implemented bodies and streamed replacement content. Of the
+# flags the C++ cell pins, it pins only those the TypeScript implementation
+# consults as C++ does, which ../AGENTS.md lists.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -11,6 +13,8 @@ const unitTests :Workerd.Config = (
         modules = HtmlrewriterModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
           "experimental",
         ],
         bindings = [(name = "USING_TS_IMPL", json = "true")],

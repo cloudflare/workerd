@@ -1,8 +1,10 @@
 using Workerd = import "/workerd/workerd.capnp";
 using FormdataModules = import "formdata-modules.capnp";
 
-# The SAME modules against the TypeScript implementation: multipart
-# parsing must drain TS-implemented byte-stream bodies.
+# The SAME modules against the TypeScript implementation: multipart parsing
+# must drain TS-implemented byte-stream bodies. Of the flags the C++ cell
+# pins, it pins only those the TypeScript implementation consults as C++
+# does, which ../AGENTS.md lists.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -11,6 +13,8 @@ const unitTests :Workerd.Config = (
         modules = FormdataModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
           "formdata_parser_supports_files",
           "experimental",
         ],

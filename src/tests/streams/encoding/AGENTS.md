@@ -147,17 +147,20 @@ HWM 1 (count-based) and readable HWM 0 under
 
 ## Compatibility flags
 
-The C++ cell pins every date-gated flag the implementation is subject to;
-`encoding-ts.wd-test` pins only `text_decoder_cjk_decoder` (the shared codec
-primitive) and proves streams-flag indifference via its variants.
+The C++ cell pins every date-gated flag the implementation is subject to.
+`encoding-ts.wd-test` pins `text_decoder_cjk_decoder` (the shared codec
+primitive) and the streams flags the TypeScript implementation consults
+(`streams_enable_constructors`,
+`transformstream_enable_standard_constructor`, `set_tostring_tag`); its
+variants prove indifference to the rest.
 
 | Flag (enable date) | Selects | Unflagged behavior tested by |
 | --- | --- | --- |
-| `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | the standard TransformStream machinery running the codec transformer | `legacy-identity-fallback.js` |
+| `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | the standard TransformStream machinery running the codec transformer (C++ only; ledger #9) | `legacy-identity-fallback.js` (both legacy cells) |
 | `fixup-transform-stream-backpressure` (2024-12-16) | effective TransformStream backpressure | `legacyAllWritesSettleWithoutDemand` |
 | `encoder_stream_spec_compliant_backpressure` (2026-03-24) | readable-side HWM 0 | `legacyFirstWriteSettlesEagerly` |
 | `text_decoder_cjk_decoder` (2026-03-03) | dedicated CJK decoder for non-UTF-8 labels (codec primitive, both cells) | — |
-| `workers_api_getters_setters_on_prototype` (2022-01-31), `set_tostring_tag` (2024-09-26) | prototype accessors / branding (pinned; generic JSG behaviors, unflagged sides guarded by the identity suite's legacy cell) | — |
+| `workers_api_getters_setters_on_prototype` (2022-01-31), `set_tostring_tag` (2024-09-26) | prototype accessors / branding (pinned; generic JSG behaviors, unflagged sides guarded by the identity suite's legacy cells; the TypeScript cell pins `set_tostring_tag`, which it consults) | — |
 
 `pedantic_wpt` (opt-in only, no date) aligns C++ behaviors with the spec
 where the production default deviates, and is consulted throughout the
@@ -196,6 +199,8 @@ Every entry is asserted on both sides via the `which-impl` pattern.
 | 6 | Thenable check during read resolution | `Object.prototype.then` getter consulted once per read | same | `thenInterceptionDuringReadResolution` |
 | 7 | In-flight write rejection when the readable is cancelled mid-transform | `TypeError` "The readable side of this TransformStream is no longer readable." | `TypeError` "Cannot enqueue a chunk into a stream that is closed or has been errored" | `cancelReadableFromChunkToString` |
 | 8 | Bare `SharedArrayBuffer` TDS chunk | rejected as an invalid chunk (ledger #4 message); the stream errors | decoded like an `ArrayBuffer` (the spec's `AllowSharedBufferSource`, as in Node) | `decoderSharedArrayBufferChunks` |
+| 9 | Both classes without `transformstream_enable_standard_constructor` | identity streams: no cross-chunk surrogate pairing, a BYOB-capable readable, bytes pass undecoded; the constructor-fallback warning is logged | encode and decode as with the flag (the implementation's own transforms are always standard); no warning | `legacy-identity-fallback.js` |
+| 10 | Both classes with `transformstream_enable_standard_constructor` but without `streams_enable_constructors` | throw the ReadableStream constructor-gate `Error` | construct | `legacyStandardConstructorGated` (src/tests/streams/transform) |
 
 ## Assertion catalogue
 
@@ -225,12 +230,13 @@ Every entry is asserted on both sides via the `which-impl` pattern.
 
 ## Legacy (pre-flag) behaviors
 
-C++ only; one cell per flag window, each with
-`generate_all_compat_flags_variant = False`.
+One cell per flag window, each with
+`generate_all_compat_flags_variant = False`. Only the fully unflagged window
+has a TypeScript twin, since TypeScript consults neither backpressure flag.
 
 | Cell | Window | Behavior | Asserted by |
 | --- | --- | --- | --- |
-| `encoding-cpp-legacy.wd-test` | pre-2022-11-30 (fully unflagged) | the codec transformer is dropped: both classes are identity streams. TES still UTF-8-encodes strings (identity encodes string writes) but with no cross-chunk surrogate pairing, and its readable supports BYOB; TDS passes bytes through undecoded; invalid chunks throw synchronously (no `capture_async_api_throws`) and the stream survives; option getters still reflect the real decoder, including the non-pedantic fatal quirk (options bag lacking `fatal` → `true`) | `legacy-identity-fallback.js` |
+| `encoding-cpp-legacy.wd-test`, `encoding-ts-legacy.wd-test` | pre-2022-11-30 (fully unflagged) | C++ (TypeScript keeps its codecs, ledger #9): the codec transformer is dropped: both classes are identity streams. TES still UTF-8-encodes strings (identity encodes string writes) but with no cross-chunk surrogate pairing, and its readable supports BYOB; TDS passes bytes through undecoded; invalid chunks throw synchronously (no `capture_async_api_throws`) and the stream survives; option getters still reflect the real decoder, including the non-pedantic fatal quirk (options bag lacking `fatal` → `true`) | `legacy-identity-fallback.js` |
 | `encoding-cpp-legacy-bp.wd-test` | 2022-11-30..2024-12-16 | real codec, but no effective TransformStream backpressure: every write settles without read demand | `legacyAllWritesSettleWithoutDemand` |
 | `encoding-cpp-legacy-hwm.wd-test` | 2024-12-16..2026-03-24 | fixed backpressure with readable HWM 1: the first write settles without demand, later writes park | `legacyFirstWriteSettlesEagerly` |
 

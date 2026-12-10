@@ -1,0 +1,28 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# readable-cpp-legacy.wd-test's modules against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate), with the same flags
+# omitted. The TypeScript implementation consults
+# streams_enable_constructors and strip_bom_in_read_all_text as C++ does:
+# without the first, the ReadableStream constructor and .from() throw
+# C++'s Error, and without the second, a body's text() keeps a leading
+# BOM. The BUILD rule disables the @all-compat-flags variant, which would
+# turn the flags back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-readable-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-main.js"),
+          (name = "legacy-constructors", esModule = embed "legacy-constructors.js"),
+          (name = "legacy-body-bom", esModule = embed "legacy-body-bom.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "enable_weak_ref"],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

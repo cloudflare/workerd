@@ -159,6 +159,25 @@ export const proxyArgumentsSeeOnlyMemberReads = {
   },
 };
 
+// Nor does any other trap of such a Proxy run: one whose getPrototypeOf
+// trap throws is a source, sink or transformer like any other (parity).
+export const proxyArgumentsRunNoPrototypeTrap = {
+  test() {
+    const untouchable = () =>
+      new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            throw new Error('the getPrototypeOf trap ran');
+          },
+        }
+      );
+    new ReadableStream(untouchable());
+    new WritableStream(untouchable());
+    new TransformStream(untouchable());
+  },
+};
+
 // The strategy argument converts as a WebIDL dictionary in both (spec):
 // null means no strategy, a function's members are read, and every other
 // primitive throws TypeError (messages differ).

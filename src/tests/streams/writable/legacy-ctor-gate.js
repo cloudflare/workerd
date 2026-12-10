@@ -6,8 +6,12 @@
 // is unavailable: the constructor throws a plain Error pointing at the
 // flag (writable.c++ WritableStream::constructor). The class itself and
 // its companions still exist as globals.
+//
+// DIVERGENCE (ledger #20): C++ does not expose
+// WritableStreamDefaultController without the flag; TypeScript does.
 
 import { ok, strictEqual, throws } from 'node:assert';
+import { usingTsImpl } from 'which-impl';
 
 export const legacyConstructorThrows = {
   test() {
@@ -22,12 +26,32 @@ export const legacyConstructorThrows = {
   },
 };
 
+// The sink converts before the flag is checked: a member's getter runs and
+// its throw wins (parity).
+export const legacyArgumentsConvertBeforeTheGate = {
+  test() {
+    const boom = new RangeError('boom');
+    throws(
+      () =>
+        new WritableStream({
+          get write() {
+            throw boom;
+          },
+        }),
+      (e) => e === boom
+    );
+  },
+};
+
 export const legacyGlobalsStillExist = {
   test() {
     ok(WritableStream !== undefined);
     ok(WritableStreamDefaultWriter !== undefined);
-    // The controller class is itself gated by the flag: without it the
-    // global is not installed at all.
-    strictEqual(globalThis.WritableStreamDefaultController, undefined);
+    // Under C++ the controller class is itself gated by the flag: without
+    // it the global is not installed at all.
+    strictEqual(
+      typeof globalThis.WritableStreamDefaultController,
+      usingTsImpl ? 'function' : 'undefined'
+    );
   },
 };

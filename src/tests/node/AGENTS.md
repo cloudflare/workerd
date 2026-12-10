@@ -15,8 +15,8 @@ the module list defined once in `<name>-modules.capnp` and shared by the
 `<name>-cpp.wd-test` and `<name>-ts.wd-test` cells; compatibility flags
 pinned by name, never a `compatibilityDate`; divergences branched on
 `usingTsImpl` from `which-impl.js` and asserted exactly on each side;
-legacy C++-only cells (`generate_all_compat_flags_variant = False`) for
-pre-flag behaviors; each suite's `AGENTS.md` is the index of behaviors to
+legacy cells (`generate_all_compat_flags_variant = False`) for pre-flag
+behaviors; each suite's `AGENTS.md` is the index of behaviors to
 tests plus the divergence ledger. Read that file first.
 
 ## What is specific to this tree
@@ -33,7 +33,10 @@ tests plus the divergence ledger. Read that file first.
   construct streams with `new ReadableStream()`/`new WritableStream()`,
   which require `streams_enable_constructors`; the C++ cells pin it and the
   legacy cells pin the constructor-gate `Error` that older compat dates
-  still produce. The TypeScript implementation does not consult the flag.
+  still produce. The TypeScript implementation consults the flag, and
+  `transformstream_enable_standard_constructor`, as C++ does, so the TS
+  cells pin both too; `stream/` and `http-server/` have TS legacy cells
+  for the unflagged sides.
 - `nodejs_compat` is date-enabled (2026-08-04) and is pinned explicitly so
   the `@` variant (2000-01-01) still loads `node:*`.
 - Suites that talk to a peer use a node sidecar (`js_binary` +

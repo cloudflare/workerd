@@ -34,12 +34,13 @@ strategy bags.
 
 ## Compatibility flags
 
-The strategy classes consult no flags. The cpp cell pins
-`streams_enable_constructors` (the integration module builds standard
-streams), `workers_api_getters_setters_on_prototype`, and
-`set_tostring_tag`; generic unflagged placement/branding behaviors are
-guarded by the identity suite's legacy cell, so this suite carries no
-legacy cell. `strategies-cpp-pedantic.wd-test` runs the full module set
+The strategy classes consult no flags but `set_tostring_tag`. The cpp
+cell pins `streams_enable_constructors` (the integration module builds
+standard streams), `workers_api_getters_setters_on_prototype`, and
+`set_tostring_tag`, and the ts cell pins the two of those that the
+TypeScript implementation consults; generic unflagged placement/branding
+behaviors are guarded by the identity suite's legacy cell, so this suite
+carries no legacy cell. `strategies-cpp-pedantic.wd-test` runs the full module set
 with `pedantic_wpt` added, pinning the absence of pedantic effects.
 
 ## Assertion catalogue

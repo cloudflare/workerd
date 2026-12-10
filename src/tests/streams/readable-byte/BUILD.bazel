@@ -43,9 +43,10 @@ wd_test(
     data = readable_byte_suite_srcs,
 )
 
-# Legacy (pre-flag) regression guards, C++ implementation only. The
-# @all-compat-flags variants are disabled: at the 2999-12-31 date the
-# flags these cells deliberately omit would all turn on.
+# Legacy (pre-flag) regression guards: the C++ cells, and TypeScript cells
+# for the flags of theirs that the TypeScript implementation consults. The
+# @all-compat-flags variants are disabled: at the 2999-12-31 date the flags
+# these cells deliberately omit would all turn on.
 wd_test(
     size = "large",
     src = "readable-byte-cpp-legacy.wd-test",
@@ -58,6 +59,20 @@ wd_test(
     size = "large",
     src = "readable-byte-cpp-nodetach.wd-test",
     all_autogates_variant_excludes = ["ts-web-streams"],
+    data = readable_byte_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "readable-byte-ts-nodetach.wd-test",
+    data = readable_byte_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "readable-byte-ts-legacy.wd-test",
     data = readable_byte_suite_srcs,
     generate_all_compat_flags_variant = False,
 )

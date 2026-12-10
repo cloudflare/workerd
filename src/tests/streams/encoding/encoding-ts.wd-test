@@ -7,10 +7,13 @@ using EncodingModules = import "encoding-modules.capnp";
 # The streams-semantic flags pinned in encoding-cpp.wd-test are deliberately
 # absent: the TypeScript implementation hard-codes the modern behaviors, and
 # the `@` / `@all-compat-flags` variants verify that indifference with the
-# flags all off and all on. text_decoder_cjk_decoder IS pinned — it selects
-# the shared C++ TextDecoder codec primitive both implementations wrap, not
-# a streams behavior. expose_draining_reader installs the internal-testing
-# ReadableStreamDrainingReader global (see draining-reader.js).
+# flags all off and all on. The exceptions are the flags the TypeScript
+# implementation consults as C++ does, pinned here: ../AGENTS.md lists them
+# with the cells that run their unflagged sides. text_decoder_cjk_decoder IS
+# pinned — it selects the shared C++ TextDecoder codec primitive both
+# implementations wrap, not a streams behavior. expose_draining_reader
+# installs the internal-testing ReadableStreamDrainingReader global (see
+# draining-reader.js).
 
 const unitTests :Workerd.Config = (
   services = [
@@ -19,6 +22,9 @@ const unitTests :Workerd.Config = (
         modules = EncodingModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
           "text_decoder_cjk_decoder",
           "expose_draining_reader",
           "experimental",

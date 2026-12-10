@@ -1,0 +1,33 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# The streams_enable_constructors tests of http-server-cpp-legacy.wd-test
+# against the TypeScript streams implementation (the TS_WEB_STREAMS
+# autogate), with the same flags omitted. The TypeScript implementation
+# consults that flag as C++ does: without it, the ServerResponse cannot
+# build its body stream, so the first body write throws C++'s Error, while
+# bodiless responses and the request body keep working. The BUILD rule
+# disables the @all-compat-flags variant, which would turn the flag back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "node-http-server-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-ts-main.js"),
+          (name = "harness", esModule = embed "harness.js"),
+          (name = "legacy-constructor-gate", esModule = embed "legacy-constructor-gate.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "enable_nodejs_http_modules",
+          "enable_nodejs_http_server_modules",
+        ],
+        bindings = [
+          (name = "SERVICE", service = "node-http-server-ts-legacy"),
+          (name = "USING_TS_IMPL", json = "true"),
+        ],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

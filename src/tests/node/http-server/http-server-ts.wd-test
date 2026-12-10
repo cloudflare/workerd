@@ -8,7 +8,11 @@ using HttpServerModules = import "http-server-modules.capnp";
 # The streams-semantic flags pinned in http-server-cpp.wd-test are
 # deliberately absent: the TypeScript implementation hard-codes those
 # behaviors, and the `@` / `@all-compat-flags` variants prove its
-# indifference to them.
+# indifference to them. The exceptions are streams_enable_constructors,
+# whose unflagged side runs in http-server-ts-legacy.wd-test, and
+# transformstream_enable_standard_constructor, whose unflagged side is
+# src/tests/node/stream's: the TypeScript implementation consults both as
+# C++ does, so they are pinned here.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -17,6 +21,8 @@ const unitTests :Workerd.Config = (
         modules = HttpServerModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
           "enable_nodejs_http_modules",
           "enable_nodejs_http_server_modules",
           "experimental",

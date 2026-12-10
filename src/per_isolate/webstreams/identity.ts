@@ -207,6 +207,16 @@ function validateAndCopyChunk(chunk: unknown): Uint8Array | undefined {
 }
 
 let assertIsIdentityTransformStream: (self: IdentityTransformStream) => void;
+// An IdentityTransformStream's two sides, read without the prototype's
+// getters, which user code can patch: the TransformStream constructor of
+// a worker without transformstream_enable_standard_constructor takes them
+// over (transform.ts).
+let identityReadableOf: (
+  stream: IdentityTransformStream
+) => ReadableStreamType<Uint8Array>;
+let identityWritableOf: (
+  stream: IdentityTransformStream
+) => WritableStreamType<unknown>;
 
 // ---------------------------------------------------------------------------
 
@@ -296,6 +306,8 @@ class IdentityTransformStream {
       if (!isActualObject(self) || !(#readable in self))
         throw new TypeError('Illegal invocation');
     };
+    identityReadableOf = (stream) => stream.#readable;
+    identityWritableOf = (stream) => stream.#writable;
   }
 
   // Bytes every consumer has read: those delivered, less the slowest
@@ -792,6 +804,11 @@ class IdentityTransformStream {
         this.#onConsumption();
       }
     );
+    // C++ implements this readable as an internal stream, whose BYOB reads
+    // a worker without streams_byob_reader_detaches_buffer makes in place.
+    readableInternals.setReadsInPlaceIfLegacy(
+      this.#readableController as object
+    );
 
     // The Node.js interop hook errors one half without running sinkAbort
     // or sourceCancel; error the other half too, and wake a parked write.
@@ -802,6 +819,9 @@ class IdentityTransformStream {
     };
     writableInternals.setInteropErrorHook(this.#writable, errorPair);
     readableInternals.setInteropErrorHook(this.#readable, errorPair);
+    // What is written comes out of the readable, which a pipe's cycle check
+    // follows.
+    writableInternals.setPairedReadable(this.#writable, this.#readable);
   }
 
   get readable(): ReadableStreamType<Uint8Array> {
@@ -874,4 +894,6 @@ ObjectDefineProperties(FixedLengthStream.prototype, {
 module.exports = {
   IdentityTransformStream,
   FixedLengthStream,
+  identityReadableOf,
+  identityWritableOf,
 };

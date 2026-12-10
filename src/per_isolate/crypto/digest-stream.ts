@@ -75,14 +75,19 @@ const {
   createDigestContext,
 } = utils;
 
-const { kNullProtoObject, kEnumerable } = require('webstreams/common');
+const {
+  kNullProtoObject,
+  kEnumerable,
+  UnderlyingSinkRecord,
+} = require('webstreams/common');
 
 const { WritableStream } = require('webstreams/writable') as {
   WritableStream: typeof WritableStreamType;
 };
 const { viewByteLength } =
   require('webstreams/view-extent') as ViewExtentHelpers;
-const { markAsInternalClass } = require('runtime-class') as RuntimeClassHelpers;
+const { markAsInternalClass, removeToStringTagUnlessFlagged } =
+  require('runtime-class') as RuntimeClassHelpers;
 
 type Chunk = ArrayBuffer | ArrayBufferView | string;
 
@@ -247,18 +252,21 @@ class DigestStream extends WritableStream<ArrayBuffer | ArrayBufferView> {
     // until super() returns. An unrecognized algorithm therefore also throws
     // before any stream exists, as in C++.
     const state = createDigestState(algorithm, options);
-    const sink = {
-      __proto__: kNullProtoObject,
-      write(chunk: ArrayBuffer | ArrayBufferView): void {
-        digestWrite(state, chunk);
-      },
-      close(): void {
-        digestClose(state);
-      },
-      abort(reason?: unknown): void {
+    // A record, as the webstreams' own sinks are: the stream is the runtime's,
+    // which a worker without streams_enable_constructors can make, as in C++.
+    const sink = new UnderlyingSinkRecord(
+      (reason?: unknown): void => {
         digestError(state, reason);
-      },
-    } as UnderlyingSink<ArrayBuffer | ArrayBufferView>;
+      }, // abort
+      (): void => {
+        digestClose(state);
+      }, // close
+      undefined, // start
+      undefined, // type
+      (chunk: ArrayBuffer | ArrayBufferView): void => {
+        digestWrite(state, chunk);
+      } // write
+    ) as UnderlyingSink<ArrayBuffer | ArrayBufferView>;
     super(sink);
     this.#state = state;
   }
@@ -304,6 +312,8 @@ ObjectDefineProperties(DigestStream.prototype, {
 });
 // JSG's mark, which the C++ DigestStream carries; see markAsRuntimeClass().
 markAsInternalClass(DigestStream.prototype);
+// This module loads on first use, after main-post.ts.
+removeToStringTagUnlessFlagged(DigestStream.prototype);
 
 module.exports = {
   DigestStream,

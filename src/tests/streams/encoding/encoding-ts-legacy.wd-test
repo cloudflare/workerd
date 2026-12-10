@@ -1,0 +1,26 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# The transformstream_enable_standard_constructor tests of
+# encoding-cpp-legacy.wd-test against the TypeScript implementation (the
+# TS_WEB_STREAMS autogate), with the same flags omitted. The TypeScript
+# implementation consults that flag for the TransformStream constructor,
+# but its encoding streams keep their codecs without it (ledger #9). The
+# BUILD rule disables the @all-compat-flags variant, which would turn the
+# flag back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-encoding-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-ts-main.js"),
+          (name = "legacy-identity-fallback", esModule = embed "legacy-identity-fallback.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat"],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

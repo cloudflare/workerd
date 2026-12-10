@@ -1,0 +1,37 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Legacy backward-propagation cell (C++ only): the main cell's flags but
+# pipe_to_backward_propagation, which stays off. A destination that errors
+# or closes while the pipe waits on a read cancels the source but resolves
+# the pipe promise (ledger #4, #7). See legacy-backward-main.js. The BUILD
+# rule disables the @all-compat-flags variant, which would turn the
+# omitted flag back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-piping-cpp-legacy-backward",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-backward-main.js"),
+          (name = "close-propagation", esModule = embed "close-propagation.js"),
+          (name = "pipe-matrix", esModule = embed "pipe-matrix.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "capture_async_api_throws",
+          "workers_api_getters_setters_on_prototype",
+          "set_tostring_tag",
+          "fixup-transform-stream-backpressure",
+          "writable_stream_spec_compliant_writer",
+        ],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "BACKWARD_PROPAGATION", json = "false"),
+        ],
+      )
+    ),
+  ],
+);
