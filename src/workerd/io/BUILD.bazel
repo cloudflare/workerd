@@ -970,6 +970,8 @@ kj_test(
 
 kj_test(
     src = "async-trace-io-test.c++",
+    # Most cases start an isolate. Running them all in one process can exceed 15s on ARM64.
+    shard_count = 2,
     deps = [
         ":io",
         "//src/workerd/tests:test-fixture",

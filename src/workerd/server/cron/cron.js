@@ -322,8 +322,15 @@ export default {
 // occurrence; and `fired`, the last occurrence that ran. A retry survives an
 // eviction and a restart.
 export class Schedule extends DurableObject {
-  // The run in progress, which an arm waits out rather than race.
-  #running = null;
+  // Serializes arm() and alarm() so an arm never races an in-progress run or
+  // its storage writes.
+  #busy = Promise.resolve();
+
+  #serialize(fn) {
+    const run = this.#busy.then(fn, fn);
+    this.#busy = run.catch(() => {});
+    return run;
+  }
 
   // Arms the plan's deadline, or retires the object when nothing matches.
   // `fired` is the occurrence that just ran, if any.
@@ -343,29 +350,46 @@ export class Schedule extends DurableObject {
 
   // Resolves to the time the alarm is planned for, `at`, or null once the
   // schedule retires.
-  async arm(name) {
-    await this.#running?.catch(() => {});
-    // Planned from the last occurrence that ran at the earliest: a clock
-    // behind it, stepped back or another node's, would arm it again. A
-    // schedule stored without `fired` has the occurrence its retry owes.
-    const stored = await this.ctx.storage.get(['fired', 'owed', 'at']);
-    const fired =
-      stored.get('fired') ?? stored.get('owed')?.occurrence ?? -Infinity;
-    const now = Math.max(clock(), fired);
-    const p = plan(crons(name), undefined, now, 0, false);
-    // An alarm no later than the plan's, a retry or a missed occurrence, is
-    // kept.
-    const alarm = await this.ctx.storage.getAlarm();
-    if (alarm !== null && p.armAt !== null && alarm + skew <= p.armAt) {
-      return stored.get('at');
-    }
-    // Written back, so the occurrence a cleared retry owed stays recorded.
-    await this.#arm(name, p, null, fired === -Infinity ? undefined : fired);
-    return p.armAt;
+  arm(name) {
+    return this.#serialize(async () => {
+      // Planned from the last occurrence that ran at the earliest: a clock
+      // behind it, stepped back or another node's, would arm it again. A
+      // schedule stored without `fired` has the occurrence its retry owes.
+      const stored = await this.ctx.storage.get(['fired', 'owed', 'at']);
+      const fired =
+        stored.get('fired') ?? stored.get('owed')?.occurrence ?? -Infinity;
+      const now = Math.max(clock(), fired);
+      const p = plan(crons(name), undefined, now, 0, false);
+      // An alarm no later than the plan's, a retry or a missed occurrence, is
+      // kept.
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm !== null && p.armAt !== null && alarm + skew <= p.armAt) {
+        return stored.get('at');
+      }
+      // No alarm, but a stored one no later than the plan: either its run
+      // was armed and has yet to enter alarm(), as storage reports no alarm
+      // from then on, or it was abandoned. Either way `at` and `owed` still
+      // describe the occurrence owed, so keep them, and arm an alarm due now:
+      // a run in progress replaces it when it arms the next, and an abandoned
+      // occurrence runs at once rather than in place of the next.
+      const storedAt = stored.get('at');
+      if (
+        alarm === null &&
+        p.armAt !== null &&
+        storedAt !== undefined &&
+        storedAt <= p.armAt
+      ) {
+        await this.ctx.storage.setAlarm(Date.now());
+        return storedAt;
+      }
+      // Written back, so the occurrence a cleared retry owed stays recorded.
+      await this.#arm(name, p, null, fired === -Infinity ? undefined : fired);
+      return p.armAt;
+    });
   }
 
   alarm() {
-    return (this.#running = this.#fire());
+    return this.#serialize(() => this.#fire());
   }
 
   // The expressions due run at once, and the next alarm is armed when they

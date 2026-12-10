@@ -1132,6 +1132,9 @@ kj_test(
 
 kj_test(
     src = "actor-fetch-retry-test.c++",
+    # Most cases start an isolate, which takes up to a second on a loaded ARM64 machine with all
+    # autogates on, so even half of them can exceed 15s.
+    shard_count = 4,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
@@ -1167,8 +1170,9 @@ kj_test(
 
 kj_test(
     src = "jsrpc-call-retry-test.c++",
-    # Most cases start two isolates. Running them all in one process can exceed 15s on ARM64.
-    shard_count = 2,
+    # Most cases start two isolates. Running them in two processes can still take 15s each on a
+    # loaded ARM64 machine with all autogates on.
+    shard_count = 4,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
