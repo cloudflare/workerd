@@ -1933,6 +1933,11 @@ Worker::Isolate::~Isolate() noexcept(false) {
     // shared_ptr<v8::BackingStore> whose destructor who needs the isolate to still be alive.
     // This is analogous to the cpuTimeLimitNearlyExceededCallback detaching above ^^^
     limitEnforcer->getTrackedWasmInstances().clear(*recordedLock.lock);
+
+    // V8 can't dispose of an isolate whose sampling heap profiler is running: its heap teardown
+    // destroys the heap's spaces before the profiler, whose destructor then removes its allocation
+    // observers from them. Stopping it when none is running does nothing.
+    recordedLock.lock->v8Isolate->GetHeapProfiler()->StopSamplingHeapProfiler();
   });
 }
 
