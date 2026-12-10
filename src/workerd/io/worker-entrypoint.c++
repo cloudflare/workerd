@@ -1133,17 +1133,27 @@ kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarm(
   co_return result;
 }
 
+kj::Promise<kj::Maybe<kj::Date>> abandonAlarmImpl(
+    kj::Own<Worker::Actor> actor, SpanParent span, kj::Date scheduledTime) {
+  auto& persistent = KJ_ASSERT_NONNULL(actor->getPersistent());
+  auto inputLock = co_await actor->getInputGate().wait(kj::mv(span));
+  co_return co_await persistent.abandonAlarm(scheduledTime);
+}
+
 kj::Promise<kj::Maybe<kj::Date>> WorkerEntrypoint::abandonAlarm(kj::Date scheduledTime) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::abandonAlarm()");
   // This does not require running the user's alarm handler -- it's a pure actor-state cleanup.
-  // Access the actor directly from the IoContext without going through the JS dispatch machinery.
+  // Access the actor directly from the IoContext without going through the JS dispatch machinery,
+  // while still serializing on the actor's InputGate and canceling if the actor is aborted.
   auto& req =
       KJ_REQUIRE_NONNULL(incomingRequest, "abandonAlarm() called without an incoming request");
-  auto& actor = KJ_REQUIRE_NONNULL(
-      req->getContext().getActor(), "abandonAlarm() should only work with actors");
-  auto& persistent = KJ_REQUIRE_NONNULL(
-      actor.getPersistent(), "abandonAlarm() requires actor with persistent storage");
-  return persistent.abandonAlarm(scheduledTime);
+  auto& context = req->getContext();
+  auto& actor =
+      KJ_REQUIRE_NONNULL(context.getActor(), "abandonAlarm() should only work with actors");
+  KJ_REQUIRE(
+      actor.getPersistent() != kj::none, "abandonAlarm() requires actor with persistent storage");
+  return wrapWithCanceler(
+      abandonAlarmImpl(kj::addRef(actor), context.getCurrentTraceSpan(), scheduledTime));
 }
 
 kj::Promise<void> WorkerEntrypoint::bench(

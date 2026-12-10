@@ -3915,10 +3915,12 @@ KJ_TEST("ActorSqlite alarm cleared by abandonAlarm") {
   test.pollAndExpectCalls({});
   KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
 
-  // abandonAlarm() clears the alarm from SQLite:
-  // setAlarm(null) -> commit -> scheduleRun(none) (move-later path).
-  auto result = test.actor.abandonAlarm(oneMs).wait(test.ws);
+  // abandonAlarm() clears the alarm from SQLite and waits for that commit before returning:
+  // setAlarm(null) -> commit -> returns kj::none, with scheduleRun(none) kicked off post-commit.
+  auto promise = test.actor.abandonAlarm(oneMs);
+  KJ_ASSERT(!promise.poll(test.ws));
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  auto result = promise.wait(test.ws);
   test.pollAndExpectCalls({"scheduleRun(none)"})[0]->fulfill();
   test.pollAndExpectCalls({});
 
@@ -3960,10 +3962,10 @@ KJ_TEST("ActorSqlite alarm preserved after ALARM_RETRY_MAX_TRIES uncounted (inte
   }
 }
 
-KJ_TEST("ActorSqlite abandonAlarm is a no-op when a newer alarm has replaced the abandoned one") {
-  // If the user sets a new alarm between the last retry failure and the abandonAlarm() call,
-  // and it has already committed to SQLite, abandonAlarm() must compare the time and leave
-  // the new alarm untouched.
+KJ_TEST("ActorSqlite abandonAlarm reschedules and returns a newer alarm") {
+  // If the user sets a new alarm before abandonAlarm() runs, abandonAlarm() must leave the new
+  // alarm in SQLite, push it to the alarm scheduler so the scheduler cannot remain stuck at the
+  // abandoned time, and return the stored time.
 
   ActorSqliteTest test;
 
@@ -3983,16 +3985,147 @@ KJ_TEST("ActorSqlite abandonAlarm is a no-op when a newer alarm has replaced the
   test.pollAndExpectCalls({});
   KJ_ASSERT(expectSync(test.getAlarm()) == twoMs);
 
-  // abandonAlarm() for the original oneMs alarm must be a no-op: storedTime (twoMs) !=
-  // scheduledTime (oneMs), so the time check prevents clearing the new alarm.
-  // Returns twoMs so AlarmManager can re-register the actor's real alarm.
-  auto result = test.actor.abandonAlarm(oneMs).wait(test.ws);
-  test.pollAndExpectCalls({});  // No commit or scheduleRun -- correct no-op.
+  // abandonAlarm() for the original oneMs alarm leaves SQLite untouched, pushes twoMs to the
+  // scheduler, and returns twoMs once scheduled.
+  auto promise = test.actor.abandonAlarm(oneMs);
+  KJ_ASSERT(!promise.poll(test.ws));
+  test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->fulfill();
+  auto result = promise.wait(test.ws);
+  test.pollAndExpectCalls({});
 
   KJ_ASSERT(KJ_ASSERT_NONNULL(result) == twoMs);
 
   // getAlarm() must still return twoMs.
   KJ_ASSERT(expectSync(test.getAlarm()) == twoMs);
+}
+
+KJ_TEST("ActorSqlite abandonAlarm waits for clear commit and propagates commit failure") {
+  ActorSqliteTest test({.monitorOutputGate = false});
+
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  auto promise = test.actor.abandonAlarm(oneMs);
+  KJ_ASSERT(!promise.poll(test.ws));
+  test.pollAndExpectCalls({"commit"})[0]->reject(KJ_EXCEPTION(FAILED, "clear commit failed"));
+
+  KJ_EXPECT_THROW_MESSAGE("clear commit failed", promise.wait(test.ws));
+}
+
+KJ_TEST("ActorSqlite abandonAlarm waits for in-flight commit replacing alarm") {
+  ActorSqliteTest test;
+
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // Start a replacement alarm commit, but don't let it commit yet.
+  test.setAlarm(twoMs);
+  auto commitCalls = test.pollAndExpectCalls({"commit"});
+
+  // abandonAlarm(oneMs) must wait for the in-flight commit instead of returning twoMs before it
+  // commits or clearing it.
+  auto promise = test.actor.abandonAlarm(oneMs);
+  KJ_ASSERT(!promise.poll(test.ws));
+  test.pollAndExpectCalls({});
+
+  // Complete the in-flight commit and its post-commit move-later scheduleRun(2ms).
+  commitCalls[0]->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->fulfill();
+
+  // abandonAlarm() now finishes its wait, sees committed twoMs != oneMs, and pushes scheduleRun(2ms)
+  // before returning twoMs.
+  KJ_ASSERT(!promise.poll(test.ws));
+  test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->fulfill();
+  auto result = promise.wait(test.ws);
+  KJ_ASSERT(KJ_ASSERT_NONNULL(result) == twoMs);
+  KJ_ASSERT(expectSync(test.getAlarm()) == twoMs);
+}
+
+KJ_TEST("ActorSqlite abandonAlarm reschedules overdue newer alarm after armAlarmHandler mismatch") {
+  // Reproduces the overdue-mismatch loop: SQLite commits twoMs while its move-later scheduleRun
+  // fails, so the scheduler stays at oneMs. When oneMs fires after twoMs is already overdue,
+  // armAlarmHandler() runs the handler without syncing the scheduler. If the handler exhausts
+  // retries and AlarmManager calls abandonAlarm(oneMs), abandonAlarm() must push twoMs to the
+  // scheduler so the scheduler advances from oneMs to twoMs.
+  ActorSqliteTest test;
+
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  test.setAlarm(twoMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->reject(
+      KJ_EXCEPTION(DISCONNECTED, "scheduler unreachable"));
+  test.pollAndExpectCalls({});
+
+  // Scheduler fires oneMs when currentTime (threeMs) is already past twoMs: armAlarmHandler runs
+  // the handler without syncing the scheduler, and the handler fails.
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, threeMs);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    test.actor.cancelDeferredAlarmDeletion();
+  }
+  test.pollAndExpectCalls({});
+
+  // First abandonAlarm(oneMs) fails to reach the scheduler: error propagates without breaking the
+  // actor, so AlarmManager retries instead of assuming SQLite was cleared.
+  {
+    auto promise = test.actor.abandonAlarm(oneMs);
+    KJ_ASSERT(!promise.poll(test.ws));
+    test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->reject(
+        KJ_EXCEPTION(DISCONNECTED, "scheduler still unreachable"));
+    KJ_EXPECT_THROW_MESSAGE("scheduler still unreachable", promise.wait(test.ws));
+  }
+
+  // Next abandonAlarm(oneMs) succeeds in pushing twoMs to the scheduler and returns twoMs.
+  {
+    auto promise = test.actor.abandonAlarm(oneMs);
+    KJ_ASSERT(!promise.poll(test.ws));
+    test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->fulfill();
+    auto result = promise.wait(test.ws);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(result) == twoMs);
+  }
+  KJ_ASSERT(expectSync(test.getAlarm()) == twoMs);
+}
+
+KJ_TEST("ActorSqlite abandonAlarm throws when an explicit transaction is open") {
+  ActorSqliteTest test;
+
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  auto txn = test.startTransaction();
+  test.setAlarm(twoMs);
+
+  // Must reject rather than dirty-read uncommitted twoMs and schedule it.
+  KJ_EXPECT_THROW_MESSAGE("abandonAlarm() cannot run while an explicit transaction is open",
+      test.actor.abandonAlarm(oneMs).wait(test.ws));
+  test.pollAndExpectCalls({});
+
+  txn->rollback().wait(test.ws);
+  KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
+}
+
+KJ_TEST("ActorSqlite abandonAlarm throws when actor is broken") {
+  ActorSqliteTest test;
+
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  test.actor.shutdown(KJ_EXCEPTION(FAILED, "actor broken"));
+
+  KJ_EXPECT_THROW_MESSAGE("actor broken", test.actor.abandonAlarm(oneMs).wait(test.ws));
+  test.pollAndExpectCalls({});
 }
 
 KJ_TEST("ActorSqlite abandonAlarm returns kj::none when no alarm is stored") {

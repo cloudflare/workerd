@@ -1866,5 +1866,69 @@ KJ_TEST("output gate failure replaces an earlier handler failure") {
   KJ_EXPECT_THROW_MESSAGE("output gate failed", blocker.wait(fixture.getWaitScope()));
 }
 
+KJ_TEST("abandonAlarm waits for the actor input gate") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("abandon-alarm-gate-test"))});
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+  auto& persistent = KJ_ASSERT_NONNULL(actor.getPersistent());
+
+  const auto scheduledTime = kj::UNIX_EPOCH + 10 * kj::SECONDS;
+  persistent.setAlarm(scheduledTime, {}, nullptr);
+  KJ_IF_SOME(flush, persistent.onNoPendingFlush(nullptr)) {
+    flush.wait(waitScope);
+  }
+
+  auto inputLock = actor.getInputGate().wait(nullptr).wait(waitScope);
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  auto abandon = entrypoint->abandonAlarm(scheduledTime);
+  KJ_EXPECT(!abandon.poll(waitScope));
+
+  // While the input gate is held, abandonAlarm() must not touch storage yet.
+  auto beforeRelease = persistent.getAlarm({});
+  KJ_ASSERT(beforeRelease.is<kj::Maybe<kj::Date>>());
+  KJ_EXPECT(beforeRelease.get<kj::Maybe<kj::Date>>() == scheduledTime);
+
+  // Releasing the input gate lets abandonAlarm() run and clear the cached alarm.
+  { auto released = kj::mv(inputLock); }
+  KJ_EXPECT(abandon.wait(waitScope) == kj::none);
+}
+
+KJ_TEST("abandonAlarm is canceled when the actor is aborted") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("abandon-alarm-abort-test"))});
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto inputLock = actor.getInputGate().wait(nullptr).wait(waitScope);
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  auto abandon = entrypoint->abandonAlarm(kj::UNIX_EPOCH + 10 * kj::SECONDS);
+  KJ_EXPECT(!abandon.poll(waitScope));
+
+  actor.abort(KJ_EXCEPTION(DISCONNECTED, "actor evicted"));
+  KJ_EXPECT_THROW_MESSAGE("actor evicted", abandon.wait(waitScope));
+  { auto released = kj::mv(inputLock); }
+}
+
+KJ_TEST("abandonAlarm rejects when the actor input gate is broken") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("abandon-alarm-broken-gate-test"))});
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  kj::Maybe<kj::Own<InputGate::CriticalSection>> cs;
+  {
+    auto inputLock = actor.getInputGate().wait(nullptr).wait(waitScope);
+    cs = inputLock.startCriticalSection();
+  }
+  {
+    auto& section = KJ_ASSERT_NONNULL(cs);
+    auto csLock = section->wait(nullptr).wait(waitScope);
+    section->failed(KJ_EXCEPTION(FAILED, "input gate broken"));
+  }
+  cs = kj::none;
+
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  KJ_EXPECT_THROW_MESSAGE("input gate broken",
+      entrypoint->abandonAlarm(kj::UNIX_EPOCH + 10 * kj::SECONDS).wait(waitScope));
+}
+
 }  // namespace
 }  // namespace workerd
