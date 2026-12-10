@@ -2024,7 +2024,7 @@ Global create_resource_template(Isolate* isolate, const ResourceDescriptor& desc
         KJ_IF_SOME(setterCb, prop.setter_callback) {
           registerExternalRef(setterCb);
           instance->SetNativeDataProperty(v8Name, getter,
-              reinterpret_cast<v8::AccessorNameSetterCallbackV2>(setterCb), v8::Local<v8::Value>(),
+              reinterpret_cast<v8::AccessorNameSetterCallback>(setterCb), v8::Local<v8::Value>(),
               v8::PropertyAttribute::None);
         } else {
           instance->SetNativeDataProperty(

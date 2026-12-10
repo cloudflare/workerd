@@ -722,7 +722,7 @@ where
 /// `v8::Local` of the property name.
 pub type RawGetterCallback = unsafe extern "C" fn(usize, *mut v8::ffi::PropertyCallbackInfo);
 
-/// A V8 native data property setter (`AccessorNameSetterCallbackV2`). The `usize`s are the
+/// A V8 native data property setter (`AccessorNameSetterCallback`). The `usize`s are the
 /// `v8::Local`s of the property name and of the value assigned.
 pub type RawSetterCallback =
     unsafe extern "C" fn(usize, usize, *mut v8::ffi::PropertySetterCallbackInfo);

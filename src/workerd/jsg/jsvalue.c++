@@ -438,8 +438,8 @@ bool JsString::containsOnlyOneByte() const {
 }
 
 kj::Maybe<JsArray> JsRegExp::operator()(Lock& js, const JsString& input) const {
-  auto result = check(inner->ExecV2(js.v8Context(), input));
-  // v8::RegExp::ExecV2 dispatches to the current RegExp.prototype.exec, which
+  auto result = check(inner->Exec(js.v8Context(), input));
+  // v8::RegExp::Exec dispatches to the current RegExp.prototype.exec, which
   // user code can override to return anything. Reject non-Array results so a
   // monkey-patched exec cannot feed arbitrary objects into native code.
   if (result->IsNullOrUndefined() || !result->IsArray()) return kj::none;
@@ -447,14 +447,14 @@ kj::Maybe<JsArray> JsRegExp::operator()(Lock& js, const JsString& input) const {
 }
 
 kj::Maybe<JsArray> JsRegExp::operator()(Lock& js, kj::StringPtr input) const {
-  auto result = check(inner->ExecV2(js.v8Context(), js.str(input)));
+  auto result = check(inner->Exec(js.v8Context(), js.str(input)));
   // Same hardening as above: reject non-null, non-Array results.
   if (result->IsNullOrUndefined() || !result->IsArray()) return kj::none;
   return JsArray(result.As<v8::Array>());
 }
 
 bool JsRegExp::match(Lock& js, kj::StringPtr input) {
-  auto result = check(inner->ExecV2(js.v8Context(), js.str(input)));
+  auto result = check(inner->Exec(js.v8Context(), js.str(input)));
   return !result->IsNull();
 }
 

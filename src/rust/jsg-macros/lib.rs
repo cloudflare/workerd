@@ -412,7 +412,7 @@ enum Callback {
     Function,
     /// `AccessorNameGetterCallback`, for instance and lazy instance properties.
     Getter,
-    /// `AccessorNameSetterCallbackV2`, for instance properties.
+    /// `AccessorNameSetterCallback`, for instance properties.
     Setter,
 }
 
