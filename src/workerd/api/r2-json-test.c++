@@ -12,7 +12,7 @@ namespace {
 
 class FailingR2DiagnosticLogger final: public kj::ExceptionCallback {
  public:
-  uint attempts = 0;
+  kj::uint attempts = 0;
 
  private:
   // Count diagnostic writes and fail them, leaving test framework logging available.

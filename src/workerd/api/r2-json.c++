@@ -83,7 +83,7 @@ kj::Maybe<kj::String> findR2JsonDifference(
 template <typename CppList, typename RustItem>
 kj::Maybe<kj::String> findR2JsonDifference(CppList cpp, ::rust::Slice<const RustItem> rust) {
   if (cpp.size() != rust.size()) return kj::str(" (length)");
-  for (uint i = 0; i < cpp.size(); ++i) {
+  for (kj::uint i = 0; i < cpp.size(); ++i) {
     KJ_IF_SOME(diff, findR2JsonDifference(cpp[i], rust[i])) {
       return kj::str("[", i, "]", diff);
     }
