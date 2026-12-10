@@ -346,6 +346,12 @@ wd_test(
 )
 
 wd_test(
+    src = "socket-close-pending-read-test.wd-test",
+    args = ["--experimental"],
+    data = ["socket-close-pending-read-test.js"],
+)
+
+wd_test(
     src = "sockets-connect-error-test.wd-test",
     args = ["--experimental"],
     data = ["sockets-connect-error-test.js"],
