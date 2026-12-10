@@ -1,0 +1,15 @@
+{
+  "name": "cf-bo-1207",
+  "compatibilityDate": "2026-12-03",
+  "env": {
+    "WORLD": { "type": "text", "value": "World" },
+    "KV": { "type": "kv" },
+    "COUNTER": {
+      "type": "durable-object",
+      "worker": "cf-bo-1207",
+      "exportName": "Counter"
+    }
+  },
+  "exports": { "Counter": { "type": "durable-object", "storage": "sqlite" } },
+  "manifest": { "type": "partial", "mainModule": "index.js", "modules": {} }
+}

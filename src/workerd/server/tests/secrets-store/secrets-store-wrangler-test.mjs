@@ -45,7 +45,10 @@ test('secrets_store_secrets in a wrangler.jsonc', async () => {
 
   const refused = await serve(dir, []);
   assert.notStrictEqual(refused.code, 0);
-  assert.match(refused.stderr, /secrets_store_secrets.*--experimental/s);
+  assert.match(
+    refused.stderr,
+    /secrets-store-secret bindings.*--experimental/s
+  );
 
   const call = async (server, path) => {
     const response = await fetch(`http://127.0.0.1:${server.port}${path}`);

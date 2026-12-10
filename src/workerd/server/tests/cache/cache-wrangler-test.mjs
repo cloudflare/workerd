@@ -115,7 +115,7 @@ test('caches in a wrangler.jsonc', async () => {
   assert.strictEqual((await get('/named/k')).text, 'in named');
   await server.stop();
   // A directory per cache: `default`, and the SHA-256 of a name.
-  const root = join(dir, '.wrangler/state/workerd/cache');
+  const root = join(dir, '.cloudflare/state/workerd/v1/cache');
   const named = createHash('sha256').update('named').digest('hex');
   assert.deepStrictEqual(await readdir(join(root, 'default')), []);
   assert.strictEqual((await readdir(join(root, named))).length, 1);

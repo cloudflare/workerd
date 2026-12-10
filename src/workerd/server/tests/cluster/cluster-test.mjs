@@ -4615,7 +4615,7 @@ test('cluster: --cluster-addr and --data-dir are refused where they cannot apply
     await refused(
       env.WORKERD_BINARY,
       ['serve', env.WD_TEST_CONFIG, 'config', `--data-dir=${data}`],
-      /--data-dir: only a wrangler config keeps its state there/
+      /--data-dir: only a build output or wrangler config keeps its state there/
     );
     // A config without the disk service `do-storage`, here the wrangler
     // config translated for a server that joins no cluster, cannot join one:

@@ -15,7 +15,7 @@
 // /execute, with one statement or an array of them as JSON.
 //
 // The config that runs this module (`bundled = "/workerd/d1.js"`) is an
-// interface: cli/wrangler.rs and hand-written configs write it. Anything
+// interface: cli/project.rs and hand-written configs write it. Anything
 // added to it later must be optional. It is:
 //
 //   - a Worker with RPC: a compatibility date of 2024-04-03 or later, or

@@ -105,8 +105,8 @@ struct Config {
   #
   # A wrangler config joined this way defines the disk service `do-storage`, which holds its
   # Durable Objects and those of the cluster's deployments, even if it has none of its own (see
-  # `ClusterConfig`), in `do/` of its state directory: `.wrangler/state/workerd` next to it, or
-  # the one that `--data-dir` names.
+  # `ClusterConfig`), in `do/` of its state directory: `.cloudflare/state/workerd/v1` in its
+  # project, or the one that `--data-dir` names.
 
   tracing @8 :TracingOptions;
   # Where the spans of Worker invocations are exported.

@@ -1,6 +1,6 @@
 //! Implements `workerd deploy` for a cluster bucket.
 //!
-//! A deployment is a wrangler project translated by `wrangler.rs` or a Cap'n Proto config. The
+//! A deployment is a project translated by `project.rs` or a Cap'n Proto config. The
 //! command-line options `--bucket`, `--endpoint`, and `--region` name the bucket. The command opens
 //! it with the client that instances use. Missing credentials and settings use the same environment
 //! variables (`cluster::open_bucket`).
@@ -19,18 +19,19 @@ use cluster::compose;
 use cluster::deploy;
 use cluster::deploy::Published;
 
-use crate::wrangler;
+use crate::project;
 
 /// Where a deployment comes from: `<project>` as `workerd deploy` reads it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Project {
-    /// A wrangler config, found in the project's directory or named.
-    Wrangler(PathBuf),
+    /// A project's config, its build output's or its wrangler config, found in its directory or
+    /// named.
+    Worker(PathBuf),
     /// A Cap'n Proto config: a schema file, or with `--binary` an encoded message.
     Capnp(String),
 }
 
-/// Reads `<project>`: a wrangler config as [`wrangler::named_config`] finds one for `serve`, else
+/// Reads `<project>`: a config as [`project::named_config`] finds one for `serve`, else
 /// a Cap'n Proto config, as is anything given with `--binary`, `-` for stdin included.
 pub fn project(path: &str, binary: bool) -> Result<Project, String> {
     if binary {
@@ -39,8 +40,8 @@ pub fn project(path: &str, binary: bool) -> Result<Project, String> {
     if !Path::new(path).exists() {
         return Err(format!("{path}: No such file or directory."));
     }
-    Ok(wrangler::named_config(path)?
-        .map_or_else(|| Project::Capnp(path.to_owned()), Project::Wrangler))
+    Ok(project::named_config(path)?
+        .map_or_else(|| Project::Capnp(path.to_owned()), Project::Worker))
 }
 
 /// Checks what can be checked of `deployment`, an encoded `Config`, as deployment `name`

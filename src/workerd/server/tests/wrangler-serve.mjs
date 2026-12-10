@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 //
 // `workerd serve` of a directory's wrangler.jsonc, for the tests of
-// wrangler.json fields.
+// wrangler.json fields, or of another config in it.
 
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
@@ -11,17 +11,17 @@ import { env } from 'node:process';
 
 const CONTROL_FD = 3;
 
-// Runs workerd on `dir`'s wrangler.jsonc, with `vars` added to its
-// environment, until it listens or until it exits. Answers {port, stop,
-// stderr, relisten}, whose stderr() is complete once stop() resolves and whose
-// relisten() resolves to the port of the next listen, after a --watch reload;
-// or {code, stderr}.
-export function serve(dir, args, vars = {}) {
+// Runs workerd on `config` in `dir`, with `vars` added to its environment,
+// until it listens or until it exits. Answers {port, stop, stderr, relisten},
+// whose stderr() is complete once stop() resolves and whose relisten()
+// resolves to the port of the next listen, after a --watch reload; or
+// {code, stderr}.
+export function serve(dir, args, vars = {}, config = 'wrangler.jsonc') {
   const child = spawn(
     env.WORKERD_BINARY,
     [
       'serve',
-      join(dir, 'wrangler.jsonc'),
+      join(dir, config),
       `--control-fd=${CONTROL_FD}`,
       '--socket-addr=http=127.0.0.1:0',
       ...args,

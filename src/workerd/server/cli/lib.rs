@@ -24,6 +24,7 @@ mod deployments;
 mod dotenv;
 mod help;
 mod process;
+mod project;
 mod repl;
 #[cfg(target_os = "linux")]
 mod rseq;
@@ -32,7 +33,6 @@ pub use rseq::reexec_without_glibc_rseq;
 mod socket_fd;
 mod wasm;
 mod watch;
-mod wrangler;
 
 use std::fmt::Display;
 use std::io::IsTerminal;
@@ -247,20 +247,21 @@ fn run_deploy(
     };
     let process = Process::new(executable, None, Vec::new());
     let (name, deployment) = match deploy::project(project, args.binary) {
-        Ok(deploy::Project::Wrangler(path)) => {
+        Ok(deploy::Project::Worker(path)) => {
             if let Some(name) = const_name {
                 usage_error::<T>(format!(
-                    "A wrangler config has no named constants. Remove the <const-name> argument \
-                     \"{name}\"."
+                    "A build output or wrangler config has no named constants. Remove the \
+                     <const-name> argument \"{name}\"."
                 ));
             }
             if !args.import_paths.is_empty() {
                 usage_error::<T>(
-                    "--import-path applies to Cap'n Proto configs, not wrangler configs.",
+                    "--import-path applies to Cap'n Proto configs, not to build outputs or \
+                     wrangler configs.",
                 );
             }
             let path = path.to_string_lossy();
-            match wrangler::load_deployment(&path, args.name.as_deref(), &process) {
+            match project::load_deployment(&path, args.name.as_deref(), &process) {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     let error = format!("{path}: {error}");
@@ -503,10 +504,10 @@ pub(crate) fn release_version() -> &'static str {
 }
 
 /// The config to run: a schema file compiled now (the compiler registers every file it reads with
-/// the process's watcher before reading it), a wrangler config translated now for a run with
-/// `options`, or an encoded message read from a file or stdin. Exits with a usage error on a
-/// problem with the file itself. Parse errors in a schema file are printed; without `--watch` they
-/// end the process, with it the process waits for the files to change and reloads.
+/// the process's watcher before reading it), a build output or wrangler config translated now for
+/// a run with `options`, or an encoded message read from a file or stdin. Exits with a usage error
+/// on a problem with the file itself. Parse errors in a schema file are printed; without `--watch`
+/// they end the process, with it the process waits for the files to change and reloads.
 fn load_config<T: CommandFactory>(
     config: args::ConfigFileArgs,
     const_name: Option<String>,
@@ -521,12 +522,11 @@ fn load_config<T: CommandFactory>(
         binary,
         config_file,
     } = config;
-    let wrangler_path =
-        std::path::Path::new(&config_file).is_dir() || wrangler::is_wrangler_config(&config_file);
-    if data_dir.is_some() && (binary || !wrangler_path) {
+    if data_dir.is_some() && (binary || !project::is_project_config(&config_file)) {
         usage_error::<T>(
-            "--data-dir: only a wrangler config keeps its state there. A Cap'n Proto config names \
-             its disk services' directories, or takes them from --directory-path.",
+            "--data-dir: only a build output or wrangler config keeps its state there. A Cap'n \
+             Proto config names its disk services' directories, or takes them from \
+             --directory-path.",
         );
     }
     for dir in &import_paths {
@@ -552,14 +552,16 @@ fn load_config<T: CommandFactory>(
         usage_error::<T>("-: Reading config from stdin is only allowed with --binary.");
     }
     if let Some(path) =
-        wrangler::named_config(&config_file).unwrap_or_else(|error| usage_error::<T>(error))
+        project::named_config(&config_file).unwrap_or_else(|error| usage_error::<T>(error))
     {
         if let Some(name) = const_name {
-            usage_error::<T>(format!("{name}: A wrangler config has no named constants."));
+            usage_error::<T>(format!(
+                "{name}: A build output or wrangler config has no named constants."
+            ));
         }
         let path = path.to_string_lossy();
         let data_dir = data_dir.map(std::path::Path::new);
-        return wrangler::load(&path, process, options, data_dir, experimental, env)
+        return project::load(&path, process, options, data_dir, experimental, env)
             .unwrap_or_else(|error| config_errors(&[format!("{path}: {error}")], process));
     }
 
@@ -591,18 +593,18 @@ fn with_environment(config: Config) -> Config {
         })
 }
 
-/// The state directory of `config` if it names a wrangler config; errors are left to
-/// [`load_config`].
+/// The state directory of `config` if it names a build output or wrangler config; errors are left
+/// to [`load_config`].
 fn state_dir(config: &args::ConfigFileArgs, data_dir: Option<&str>) -> Option<PathBuf> {
-    let path = wrangler::named_config(&config.config_file).ok().flatten()?;
+    let path = project::named_config(&config.config_file).ok().flatten()?;
     let file = std::path::absolute(path).ok()?;
     let data_dir = data_dir.map(Path::new);
-    wrangler::state_dir(file.parent()?, data_dir).ok()
+    project::state_dir(&file, data_dir).ok()
 }
 
 /// Points `config`'s tracing at the collector the environment names
 /// ([`Config::with_telemetry_environment`]), once [`with_cluster`] has settled whether it is in a
-/// cluster. `state` is a wrangler config's state directory. An unusable variable ends the
+/// cluster. `state` is a project's state directory. An unusable variable ends the
 /// process, as in [`with_environment`].
 fn with_telemetry(config: Config, state: Option<&Path>, experimental: bool) -> Config {
     config

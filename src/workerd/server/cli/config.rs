@@ -19,7 +19,7 @@ use workerd_capnp::tracing_options;
 use workerd_server::telemetry;
 
 use crate::bridge::ffi;
-use crate::wrangler::CLUSTER_STORAGE;
+use crate::project::CLUSTER_STORAGE;
 
 /// A `Config` message, checked: encoded as a Cap'n Proto stream (segment table, then segments),
 /// in 8-byte words.
@@ -129,7 +129,7 @@ impl Config {
                         "--cluster-addr: the config has no writable disk service named \
                          `{CLUSTER_STORAGE}`, which holds the Durable Objects of the cluster's \
                          deployments on each instance, so it cannot join a cluster. Add one, or \
-                         serve the wrangler config itself, which defines it when joined."
+                         serve a build output or wrangler config, which defines it when joined."
                     )));
                 }
                 (Some(address), _) => Some(address),
@@ -245,7 +245,7 @@ impl Config {
     /// (see `TracingOptions` in workerd.capnp). `WORKERD_OTEL=1` adds the telemetry Worker,
     /// `workerd-telemetry` (`/workerd/telemetry.js`), and its store, `workerd-telemetry-store`:
     /// in a cluster, its bucket at `telemetry`; otherwise the writable disk `telemetry` in
-    /// `state`, a wrangler config's state directory, as the bucket of its R2 bindings is `r2`
+    /// `state`, a project's state directory, as the bucket of its R2 bindings is `r2`
     /// there. It requires `experimental`. The endpoint adds the external server
     /// `workerd-telemetry-collector`. `var` reads an environment variable. Invalid values are
     /// errors; a config that sets `tracing` keeps it, with a warning.
@@ -306,8 +306,8 @@ impl Config {
             (false, _) => None,
             (true, None) => {
                 return Err(format!(
-                    "{otel}=1 without a cluster keeps telemetry in a wrangler config's state \
-                     directory. Use a wrangler config, or a cluster."
+                    "{otel}=1 without a cluster keeps telemetry in a project's state directory. \
+                     Use a build output or wrangler config, or a cluster."
                 ));
             }
             (true, Some(state)) => Some(state.join("telemetry")),
@@ -428,7 +428,7 @@ pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 pub struct ClusterFlags<'a> {
     pub address: Option<&'a str>,
     pub advertise: Option<&'a str>,
-    /// False for the config compiled into an executable: `compile` translates a wrangler config
+    /// False for the config compiled into an executable: `compile` translates a project's config
     /// for a server that joins no cluster, so the binary has no way to become a node of one.
     pub can_join: bool,
 }

@@ -8,7 +8,7 @@
 // counts as run once its handler returns: at least once.
 //
 // The config that runs this module (`bundled = "/workerd/cron.js"`) is an
-// interface: cli/wrangler.rs and hand-written configs write it, each for the
+// interface: cli/project.rs and hand-written configs write it, each for the
 // workerd it runs on. Anything added to it later must be optional. It is:
 //
 //   - a Worker with RPC and the `service_binding_extra_handlers` flag;

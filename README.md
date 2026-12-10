@@ -71,13 +71,23 @@ curl http://localhost:8787/alice
 `"no_bundle": true` skips esbuild; without it, `workerd` bundles `main` with
 esbuild as Wrangler does. Bundling a `.wasm` imported with `import source`, as
 worker-build's output does, needs esbuild 0.25 or later. State persists in
-`.wrangler/state/workerd/` (or `--data-dir`). Pass `--watch` to reload on
+`.cloudflare/state/workerd/v1/` (or `--data-dir`); keep `.cloudflare/` out of
+git. `serve` refuses a project that still has `.wrangler/state/workerd/`, where
+workerd kept state before, and says how to move it. Pass `--watch` to reload on
 edits, `-s http=*:8080` to change the listen address, or `npx workerd --help`
 for all commands (`serve`, `test`, `bench`, `compile`, and experimental
 [`repl`](docs/repl.md)). With `--inspector-addr`, a `.wasm` module's relative
 source map URL is made absolute, resolved against the `.wasm` file's location,
 so DevTools finds the map. Only a `sourceMappingURL` section after the code
 section is rewritten, since code offsets must not move.
+
+`workerd serve` also reads the build output that `cf build` and the Cloudflare
+Vite plugin write: in a project with `.cloudflare/output/v1/`, `workerd serve .`
+serves its `workers/default/`. To run a built Worker in an image, copy
+`.cloudflare/output/` into the image's project directory; it needs no source or
+`node_modules`.
+Restart `workerd` after each `cf build`: `--watch` does not follow a rebuild
+yet, and may stop or fall back to `wrangler.json` while the output is rewritten.
 
 ## What is a Durable Object?
 

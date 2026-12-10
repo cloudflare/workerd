@@ -24,7 +24,7 @@ macro_rules! run_options {
   -w, --watch                        Reload when files change
       --experimental                 Allow experimental features
       --verbose                      Log to stderr
-      --data-dir <dir>               Keep state in dir, not in .wrangler/state
+      --data-dir <dir>               Keep state in dir, not in .cloudflare/state
   -d, --directory-path <name>=<dir>  Point disk service name at dir
   -e, --external-addr <name>=<addr>  Point external service name at addr
   -h, --help                         Print this help
@@ -149,12 +149,15 @@ macro_rules! wrangler_options {
     () => {
         "\
 Wrangler configs:
-  <config> may be a wrangler.json, a wrangler.jsonc, or a directory with
-  one. main is bundled with esbuild (WORKERD_ESBUILD, node_modules or
-  PATH) unless no_bundle is set; with assets, main may be omitted to
-  serve files only. State lives in .wrangler/state/workerd/ or --data-dir.
-  --env-file variables, except WORKERD_*, are also string bindings, over
-  vars, so the Worker can read every other variable of the files.
+  <config> may be a wrangler.json, a wrangler.jsonc, or a project
+  directory, whose build output (.cloudflare/output, from cf build or
+  vite build) comes before its wrangler.json. Restart workerd after cf
+  build; --watch does not follow a rebuild yet. main is bundled with
+  esbuild (WORKERD_ESBUILD, node_modules or PATH) unless no_bundle is
+  set; with assets, main may be omitted to serve files only. State lives
+  in .cloudflare/state/workerd/v1/ or --data-dir. --env-file variables,
+  except WORKERD_*, are also string bindings, over vars, so the Worker
+  can read every other variable of the files.
   With --experimental:
   - kv_namespaces and d1_databases each run in one Durable Object. In a
     cluster, a KV read can be up to its cacheTtl (60 s) stale.
@@ -225,14 +228,15 @@ Cluster (experimental):
 
 Config:
   A wrangler.json or wrangler.jsonc, as for wrangler dev, or a project
-  directory, which uses its wrangler.json, else wrangler.jsonc. Fields:
+  directory, which uses its .cloudflare/output/v1/workers/default, else
+  wrangler.json, else wrangler.jsonc. Fields:
     $schema, name, main, compatibility_date, compatibility_flags, vars,
     durable_objects, exports, migrations, no_bundle
     with --experimental: kv_namespaces, r2_buckets, triggers, queues,
     workflows, d1_databases, secrets_store_secrets, ratelimits, assets
   Other fields are errors. Under --experimental, caches also work on
   disk. esbuild (WORKERD_ESBUILD, node_modules or PATH) bundles main
-  unless no_bundle is set. State: .wrangler/state/workerd/, or
+  unless no_bundle is set. State: .cloudflare/state/workerd/v1/, or
   --data-dir. A .capnp config also works. Details: workerd serve -h.
 
 Options:

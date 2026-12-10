@@ -259,8 +259,8 @@ driving the REPL from a program.
 
 `await workerd.loadConfig(path, { constName, watch })` loads a config and starts serving it. It resolves
 to a server handle once every socket listens. `path` is relative to the working directory, and
-names a Cap'n Proto config or a `wrangler.json` / `wrangler.jsonc`, read as `workerd serve` reads
-it. `constName` names the constant that holds a Cap'n Proto config, as `workerd serve`'s second
+names a Cap'n Proto config, a `wrangler.json` / `wrangler.jsonc`, or a project directory, whose
+build output comes before its wrangler config, read as `workerd serve` reads it. `constName` names the constant that holds a Cap'n Proto config, as `workerd serve`'s second
 argument does. If the config doesn't load or has errors, the promise rejects with an error that
 lists them, and nothing is left running. With `watch: true`, the config [reloads](#reloading)
 whenever a file it was loaded from changes.

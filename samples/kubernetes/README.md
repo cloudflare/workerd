@@ -226,7 +226,8 @@ requirements:
   can return the old value for up to that read's `cacheTtl`, 60 seconds by default. Each pod
   counts `ratelimits` separately.
 - Convert a `wrangler.toml` file to `wrangler.jsonc`. The image doesn't read `wrangler.toml`.
-- Keep the `.wrangler` directory out of the image, as `app/.dockerignore` does.
+- Keep the `.wrangler` and `.cloudflare/state` directories out of the image, as `app/.dockerignore`
+  does.
 
 To deploy a new version of the same project to a running cluster, see
 [Roll out a new version](#roll-out-a-new-version). To run a different project, start a new cluster,

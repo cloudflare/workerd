@@ -19,7 +19,7 @@
 // 2024-04-03 or later, or the flag `rpc`.
 //
 // The config that runs this module (`bundled = "/workerd/ratelimit.js"`) is
-// an interface: cli/wrangler.rs and hand-written configs write it. Anything
+// an interface: cli/project.rs and hand-written configs write it. Anything
 // added to it later must be optional. It is a Worker with, for tests,
 // optionally the binding:
 //

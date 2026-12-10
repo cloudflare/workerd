@@ -39,7 +39,7 @@ test('ratelimits in a wrangler.jsonc', async () => {
 
   const refused = await serve(dir, []);
   assert.notStrictEqual(refused.code, 0);
-  assert.match(refused.stderr, /ratelimits.*--experimental/s);
+  assert.match(refused.stderr, /rate-limit bindings.*--experimental/s);
 
   const server = await serve(dir, ['--experimental']);
   // Calls straddling a minute boundary would start a new window.

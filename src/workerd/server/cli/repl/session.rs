@@ -26,8 +26,8 @@ use crate::bridge::ffi;
 use crate::config::Config;
 use crate::dotenv::Vars;
 use crate::process::Process;
+use crate::project;
 use crate::watch::Watcher;
-use crate::wrangler;
 
 /// The most names tab completion offers.
 const MAX_COMPLETIONS: usize = 200;
@@ -210,8 +210,8 @@ impl server::Watcher for CliWatcher {
 }
 
 /// Loads the config at `path`, a Cap'n Proto config (with the constant `const_name`, if any) or a
-/// `wrangler.json(c)`, as an encoded `Config` message, adding each file it reads to `watcher`'s, if
-/// any. The error lists every problem.
+/// project, as `serve` finds its config, as an encoded `Config` message, adding each file it reads
+/// to `watcher`'s, if any. The error lists every problem.
 fn load_config(
     path: &str,
     const_name: Option<&str>,
@@ -220,25 +220,22 @@ fn load_config(
 ) -> Result<Vec<u64>, String> {
     // An empty `constName` names no constant, as none does.
     let const_name = const_name.filter(|name| !name.is_empty());
-    if !Path::new(path).is_file() {
+    if !Path::new(path).exists() {
         return Err(format!("{path}: No such file."));
     }
     let process = Process::new(None, watcher, Vec::new());
-    if wrangler::is_wrangler_config(path) {
+    if let Some(file) = project::named_config(path)? {
         if const_name.is_some() {
-            return Err(format!("{path}: A wrangler config has no named constants."));
+            return Err(format!(
+                "{path}: A build output or wrangler config has no named constants."
+            ));
         }
         let experimental = features == Features::Experimental;
-        return wrangler::load(
-            path,
-            &process,
-            &RunOptions::default(),
-            None,
-            experimental,
-            &Vars::default(),
-        )
-        .map(Config::into_words)
-        .map_err(|error| format!("{path}: {error}"));
+        let file = file.to_string_lossy();
+        let (options, vars) = (RunOptions::default(), Vars::default());
+        return project::load(&file, &process, &options, None, experimental, &vars)
+            .map(Config::into_words)
+            .map_err(|error| format!("{path}: {error}"));
     }
     let compiled = ffi::compile_config(path, &[], const_name.into(), &process)
         .map_err(|error| format!("{path}: {}", error.what()))?;

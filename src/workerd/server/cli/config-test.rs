@@ -576,8 +576,8 @@ fn cluster_stop_timeout_applies_to_a_joined_cluster_only_with_a_cluster() {
 fn a_config_without_cluster_storage_cannot_join_a_cluster() {
     let expected = "--cluster-addr: the config has no writable disk service named `do-storage`, \
                     which holds the Durable Objects of the cluster's deployments on each \
-                    instance, so it cannot join a cluster. Add one, or serve the wrangler config \
-                    itself, which defines it when joined.";
+                    instance, so it cannot join a cluster. Add one, or serve a build output or \
+                    wrangler config, which defines it when joined.";
     // None at all, as in `cluster_config`, or one by that name that is not a disk or is read-only.
     let storage = |disk: bool| {
         let mut message = capnp::message::Builder::new_default();
@@ -1008,7 +1008,7 @@ fn workerd_otel_needs_experimental_and_a_state_directory() {
     };
     assert_eq!(
         e,
-        "WORKERD_OTEL=1 without a cluster keeps telemetry in a wrangler config's state \
-         directory. Use a wrangler config, or a cluster."
+        "WORKERD_OTEL=1 without a cluster keeps telemetry in a project's state directory. Use a \
+         build output or wrangler config, or a cluster."
     );
 }

@@ -31,12 +31,12 @@ fn a_directory_holds_a_wrangler_config() {
     let dir = project_dir(&["wrangler.json", "wrangler.jsonc", "wrangler.toml"]);
     assert_eq!(
         project(path(&dir), false),
-        Ok(Project::Wrangler(dir.join("wrangler.json")))
+        Ok(Project::Worker(dir.join("wrangler.json")))
     );
     let dir = project_dir(&["wrangler.jsonc", "wrangler.toml"]);
     assert_eq!(
         project(path(&dir), false),
-        Ok(Project::Wrangler(dir.join("wrangler.jsonc")))
+        Ok(Project::Worker(dir.join("wrangler.jsonc")))
     );
     let dir = project_dir(&["wrangler.toml"]);
     let error = project(path(&dir), false).unwrap_err();
@@ -44,7 +44,7 @@ fn a_directory_holds_a_wrangler_config() {
     let dir = project_dir(&[]);
     let error = project(path(&dir), false).unwrap_err();
     assert!(
-        error.contains("does not contain wrangler.json or wrangler.jsonc"),
+        error.contains("does not contain .cloudflare/output, wrangler.json"),
         "{error}"
     );
 }
@@ -55,7 +55,7 @@ fn a_file_is_a_wrangler_config_by_its_extension() {
     let wrangler = dir.join("app.json");
     assert_eq!(
         project(path(&wrangler), false),
-        Ok(Project::Wrangler(wrangler))
+        Ok(Project::Worker(wrangler))
     );
     // A missing path is reported as such, whatever it would have been.
     for missing in ["missing.jsonc", "missing.capnp", "missing"] {
@@ -122,7 +122,7 @@ fn the_help_names_the_deployment_storage() {
         .render_long_help()
         .to_string();
     assert!(
-        help.contains(&format!("`{}`", wrangler::CLUSTER_STORAGE)),
+        help.contains(&format!("`{}`", project::CLUSTER_STORAGE)),
         "{help}"
     );
 }

@@ -91,7 +91,7 @@ test('kv_namespaces in a wrangler.jsonc', async () => {
 
   const refused = await serve(dir, []);
   assert.notStrictEqual(refused.code, 0);
-  assert.match(refused.stderr, /kv_namespaces.*--experimental/s);
+  assert.match(refused.stderr, /kv bindings.*--experimental/s);
 
   const big = 'x'.repeat(70_000);
   let server = await serve(dir, ['--experimental']);
@@ -120,7 +120,7 @@ test('kv_namespaces in a wrangler.jsonc', async () => {
   assert.strictEqual(await get('/A/k'), null);
   assert.strictEqual(await get('/B/k'), 'in b');
   await server.stop();
-  const storage = join(dir, '.wrangler/state/workerd/kv');
+  const storage = join(dir, '.cloudflare/state/workerd/v1/kv');
   assert.ok((await stat(join(storage, 'KVNamespace'))).isDirectory());
 
   // Two processes on the same storage, as `wrangler dev` and `wrangler kv

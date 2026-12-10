@@ -258,5 +258,5 @@ test('assets without a Worker', async () => {
   });
   const refused = await serve(missing, ['--experimental']);
   assert.notStrictEqual(refused.code, 0);
-  assert.match(refused.stderr, /assets\.directory: .*nowhere: not a directory/);
+  assert.match(refused.stderr, /assets: .*nowhere: not a directory/);
 });

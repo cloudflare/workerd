@@ -5,3 +5,5 @@
 *.bzl text eol=lf
 *.bazel text eol=lf
 MODULE.bazel.lock text eol=lf
+# cf build's output, served byte for byte: a CRLF checkout changes its assets.
+src/workerd/server/tests/build-output/fixtures/** -text

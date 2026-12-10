@@ -11,7 +11,7 @@
 // `WORKERD_OTEL=1` adds it (cli/config.rs) as the service `workerd-telemetry`
 // that `tracing.otlp` names, with `exportLogs` and `protocol = httpJson`,
 // storing to the cluster's bucket, or without a cluster to `telemetry/` in
-// a wrangler config's state directory, `.wrangler/state/workerd` or
+// a wrangler config's state directory, `.cloudflare/state/workerd/v1` or
 // `--data-dir`. The config that runs
 // this module (`bundled = "/workerd/telemetry.js"`) is an interface. Its
 // bindings:

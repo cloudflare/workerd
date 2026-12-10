@@ -29,4 +29,4 @@ $ curl http://localhost:8787/alice
 Hello, alice! (visit 2)
 ```
 
-Counts are stored under `.wrangler/state/workerd/` and survive a restart.
+Counts are stored under `.cloudflare/state/workerd/v1/` and survive a restart.
