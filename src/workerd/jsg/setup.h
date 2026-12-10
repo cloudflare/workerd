@@ -621,12 +621,14 @@ class IsolateBase {
       WrappablesSerializeMetadata* wrappablesMetadata,
       kj::Vector<SnapshotArtifact::ListenerRecord> listenerRecords = {});
 
-  // A snapshot cannot hold a WebAssembly object. Returns whether this is a zygote, which must
-  // therefore not create one, and records the attempt: the Worker starts without a snapshot.
-  // V8 asks allowWasmCallback() before JavaScript creates one, but not when C++ does through
-  // V8's API, so such code asks here first (Lock::requireWasmObjectAllowed()).
+  // Unless the embedder's V8 can carry them (MutableSnapshot::canHoldWasm), a snapshot cannot
+  // hold a WebAssembly object. Returns whether this is a zygote that therefore must not create
+  // one, and records the attempt: the Worker starts without a snapshot. V8 asks
+  // allowWasmCallback() before JavaScript creates one, but not when C++ does through V8's API, so
+  // such code asks here first (Lock::requireWasmObjectAllowed()).
   bool refuseWasmInZygote() {
     if (!isPreparingSnapshot()) return false;
+    if (KJ_REQUIRE_NONNULL(snapshotConfig).get<MutableSnapshot>().canHoldWasm) return false;
     wasmRefusedInZygote = true;
     return true;
   }

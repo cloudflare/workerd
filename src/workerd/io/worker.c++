@@ -2034,6 +2034,60 @@ void setWebAssemblyModuleHasInstance(jsg::Lock& lock, v8::Local<v8::Context> con
   });
 }
 
+// Where a zygote's global object keeps the {instance, memory, signalOffset, terminatedOffset}
+// tuples of the tracked instances its top-level code created: the zygote's C++ state doesn't
+// survive the startup snapshot, so a context restored from it registers them
+// (registerPendingTrackedWasmInstances()).
+static v8::Local<v8::Private> pendingTrackedWasmInstancesKey(v8::Isolate* isolate) {
+  return v8::Private::ForApi(
+      isolate, jsg::v8StrIntern(isolate, "workerd:pendingTrackedWasmInstances"_kj));
+}
+
+static void registerTrackedWasmInstanceImpl(jsg::Lock& js,
+    v8::Local<v8::Object> instance,
+    v8::Local<v8::WasmMemoryObject> memory,
+    double signalRaw,
+    double terminatedRaw) {
+  // signalOffset is -1 when __instance_signal was not exported.
+  kj::Maybe<uint32_t> signalOffset;
+  if (signalRaw >= 0) {
+    signalOffset = static_cast<uint32_t>(signalRaw);
+  }
+  // terminatedOffset is -1 when __instance_terminated was not exported.
+  kj::Maybe<uint32_t> terminatedOffset;
+  if (terminatedRaw >= 0) {
+    terminatedOffset = static_cast<uint32_t>(terminatedRaw);
+  }
+  auto backingStore = memory->GetBuffer()->GetBackingStore();
+  auto wasmMemory =
+      kj::arrayPtr(static_cast<kj::byte*>(backingStore->Data()), backingStore->ByteLength())
+          .attach(kj::mv(backingStore));
+  KJ_IF_SOME(e, kj::runCatchingExceptions([&] {
+    Worker::Isolate::from(js).registerTrackedWasmInstance(
+        js, instance, kj::mv(wasmMemory), signalOffset, terminatedOffset);
+  })) {
+    js.v8Isolate->ThrowException(js.exceptionToJs(kj::mv(e)).getHandle(js));
+  }
+}
+
+// Top-level code in a zygote whose snapshot can hold wasm objects: records the tuple for the
+// restored context.
+static void recordPendingTrackedWasmInstance(
+    jsg::Lock& js, const v8::FunctionCallbackInfo<v8::Value>& info) {
+  auto context = js.v8Context();
+  auto global = context->Global();
+  auto key = pendingTrackedWasmInstancesKey(js.v8Isolate);
+  v8::Local<v8::Value> pending = jsg::check(global->GetPrivate(context, key));
+  if (!pending->IsArray()) {
+    pending = v8::Array::New(js.v8Isolate);
+    jsg::check(global->SetPrivate(context, key, pending));
+  }
+  v8::Local<v8::Value> tuple[] = {info[0], info[1], info[2], info[3]};
+  auto array = pending.As<v8::Array>();
+  jsg::check(
+      array->Set(context, array->Length(), v8::Array::New(js.v8Isolate, tuple, kj::size(tuple))));
+}
+
 // The C++ callback the JS shims call to register a {instance, memory, signalOffset,
 // terminatedOffset} tuple.
 // __registerTrackedWasmInstance(instance: WebAssembly.Instance,
@@ -2050,29 +2104,31 @@ static void registerTrackedWasmInstanceCallback(const v8::FunctionCallbackInfo<v
                  "(WebAssembly.Instance, WebAssembly.Memory, number, number)"_kj));
       return;
     }
-    auto instance = info[0].As<v8::Object>();
-    auto memory = info[1].As<v8::WasmMemoryObject>();
-    // signalOffset is -1 when __instance_signal was not exported.
-    auto signalRaw = info[2].As<v8::Number>()->Value();
-    kj::Maybe<uint32_t> signalOffset;
-    if (signalRaw >= 0) {
-      signalOffset = static_cast<uint32_t>(signalRaw);
+    if (js.isPreparingSnapshot()) {
+      recordPendingTrackedWasmInstance(js, info);
+      return;
     }
-    // terminatedOffset is -1 when __instance_terminated was not exported.
-    auto terminatedRaw = info[3].As<v8::Number>()->Value();
-    kj::Maybe<uint32_t> terminatedOffset;
-    if (terminatedRaw >= 0) {
-      terminatedOffset = static_cast<uint32_t>(terminatedRaw);
-    }
-    auto backingStore = memory->GetBuffer()->GetBackingStore();
-    auto wasmMemory =
-        kj::arrayPtr(static_cast<kj::byte*>(backingStore->Data()), backingStore->ByteLength())
-            .attach(kj::mv(backingStore));
-    KJ_IF_SOME(e, kj::runCatchingExceptions([&] {
-      Worker::Isolate::from(js).registerTrackedWasmInstance(
-          js, instance, kj::mv(wasmMemory), signalOffset, terminatedOffset);
-    })) {
-      js.v8Isolate->ThrowException(js.exceptionToJs(kj::mv(e)).getHandle(js));
+    registerTrackedWasmInstanceImpl(js, info[0].As<v8::Object>(),
+        info[1].As<v8::WasmMemoryObject>(), info[2].As<v8::Number>()->Value(),
+        info[3].As<v8::Number>()->Value());
+  });
+}
+
+// Registers, in a context restored from a startup snapshot, the tracked instances that the
+// zygote's top-level code created.
+static void registerPendingTrackedWasmInstances(jsg::Lock& lock, v8::Local<v8::Context> context) {
+  JSG_WITHIN_CONTEXT_SCOPE(lock, context, [&](jsg::Lock& js) {
+    auto global = context->Global();
+    auto key = pendingTrackedWasmInstancesKey(js.v8Isolate);
+    v8::Local<v8::Value> pending = jsg::check(global->GetPrivate(context, key));
+    if (!pending->IsArray()) return;
+    jsg::check(global->DeletePrivate(context, key));
+    auto array = pending.As<v8::Array>();
+    for (uint32_t i = 0; i < array->Length(); ++i) {
+      auto tuple = jsg::check(array->Get(context, i)).As<v8::Array>();
+      auto at = [&](uint32_t j) { return jsg::check(tuple->Get(context, j)); };
+      registerTrackedWasmInstanceImpl(js, at(0).As<v8::Object>(), at(1).As<v8::WasmMemoryObject>(),
+          at(2).As<v8::Number>()->Value(), at(3).As<v8::Number>()->Value());
     }
   });
 }
@@ -2366,8 +2422,10 @@ void Worker::setupContext(jsg::Lock& lock, v8::Local<v8::Context> context) {
 }
 
 void Worker::setupContextInternalScripts(jsg::Lock& lock, v8::Local<v8::Context> context) {
-  // A context restored from a startup snapshot has the shims the zygote installed.
+  // A context restored from a startup snapshot has the shims the zygote installed. Only the
+  // tracked instances that the zygote's top-level code created are left to register.
   if (lock.isStartingFromSnapshot()) {
+    registerPendingTrackedWasmInstances(lock, context);
     return;
   }
 

@@ -303,6 +303,10 @@ void deserializeApiWrapperCallback(
 //   keeps the artifact alive for the isolate's entire life.
 struct MutableSnapshot {
   kj::Own<SnapshotArtifact> artifact;
+  // Whether the embedder's V8 can carry WebAssembly objects (modules, instances, memories, tables,
+  // globals and tags) in a startup snapshot, which upstream V8 can't. If not, the zygote is
+  // refused every one (IsolateBase::refuseWasmInZygote()).
+  bool canHoldWasm = false;
 };
 struct FinalizedSnapshot {
   kj::Arc<SnapshotArtifact> artifact;

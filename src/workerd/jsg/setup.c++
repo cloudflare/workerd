@@ -491,7 +491,7 @@ IsolateWithSnapshotCreator newIsolateWithSnapshotCreator(v8::Isolate::CreatePara
         }
         KJ_CASE_ONEOF(finalizedSnapshot, FinalizedSnapshot) {
           const SnapshotArtifact& artifact = *finalizedSnapshot.artifact;
-          KJ_REQUIRE(artifact.blob.data != nullptr, "snapshot artifact holds no blob");
+          KJ_REQUIRE(artifact.blob.raw_size > 0, "snapshot artifact holds no blob");
           params.snapshot_blob = &artifact.blob;
           params.external_references = artifact.externalReferences.begin();
         }
@@ -807,6 +807,10 @@ void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandl
   // reference it.
   artifact.blob =
       getSnapshotCreator()->CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
+  // CreateBlob() returns the empty blob when it refuses the heap, after printing why. The zygote
+  // then fails like any other that can't be snapshotted, instead of taking the process with it.
+  KJ_REQUIRE(artifact.blob.raw_size > 0,
+      "PREPARE_SNAPSHOT: V8 refused to create the snapshot; it printed why");
 
   KJ_REQUIRE(*unexpectedFieldsCount == 0,
       "PREPARE_SNAPSHOT: internal fields reachable from the context hold aligned pointers, which "
