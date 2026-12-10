@@ -12,18 +12,18 @@ class DetachedMembraneWrapper {
  public:
   enum class Direction { INBOUND, OUTBOUND };
 
-  DetachedMembraneWrapper(kj::Own<capnp::MembranePolicy> policy, Direction direction)
+  DetachedMembraneWrapper(kj::Rc<capnp::MembranePolicy> policy, Direction direction)
       : policy(kj::mv(policy)),
         direction(direction) {}
 
   template <typename ClientType>
   ClientType wrap(ClientType cap) {
-    return direction == Direction::INBOUND ? capnp::membrane(kj::mv(cap), policy->addRef())
-                                           : capnp::reverseMembrane(kj::mv(cap), policy->addRef());
+    return direction == Direction::INBOUND ? capnp::membrane(kj::mv(cap), policy.addRef())
+                                           : capnp::reverseMembrane(kj::mv(cap), policy.addRef());
   }
 
  private:
-  kj::Own<capnp::MembranePolicy> policy;
+  kj::Rc<capnp::MembranePolicy> policy;
   Direction direction;
 };
 
@@ -59,7 +59,7 @@ class RedirectingMembranePolicy: public capnp::MembranePolicy {
   }
 
  private:
-  class DetachedPolicy final: public capnp::MembranePolicy, public kj::Refcounted {
+  class DetachedPolicy final: public capnp::MembranePolicy {
    public:
     kj::Maybe<capnp::Capability::Client> inboundCall(
         uint64_t, uint16_t, capnp::Capability::Client) override {
@@ -68,9 +68,6 @@ class RedirectingMembranePolicy: public capnp::MembranePolicy {
     kj::Maybe<capnp::Capability::Client> outboundCall(
         uint64_t, uint16_t, capnp::Capability::Client) override {
       return kj::none;
-    }
-    kj::Own<MembranePolicy> addRef() override {
-      return kj::addRef(*this);
     }
   };
 
@@ -81,10 +78,10 @@ class RedirectingMembranePolicy: public capnp::MembranePolicy {
     KJ_IF_SOME(redirect, redirector) {
       auto detach = [&]() {
         KJ_IF_SOME(policy, detached) {
-          return DetachedMembraneWrapper(policy->addRef(), direction);
+          return DetachedMembraneWrapper(policy.addRef(), direction);
         }
-        auto& policy = detached.emplace(kj::refcounted<DetachedPolicy>());
-        return DetachedMembraneWrapper(policy->addRef(), direction);
+        auto& policy = detached.emplace(kj::rc<DetachedPolicy>());
+        return DetachedMembraneWrapper(policy.addRef(), direction);
       };
       return redirect(interfaceId, methodId, kj::mv(target), detach);
     }
@@ -92,14 +89,14 @@ class RedirectingMembranePolicy: public capnp::MembranePolicy {
   }
 
   kj::Maybe<CallRedirector> redirector;
-  kj::Maybe<kj::Own<capnp::MembranePolicy>> detached;
+  kj::Maybe<kj::Rc<capnp::MembranePolicy>> detached;
 };
 
 // A membrane applied which detects when no capabilities are held any longer, at which point it
 // fulfills a fulfiller.
 //
 // TODO(cleanup): This is generally useful, should it be part of capnp?
-class CompletionMembrane final: public RedirectingMembranePolicy, public kj::Refcounted {
+class CompletionMembrane final: public RedirectingMembranePolicy {
  public:
   CompletionMembrane(
       kj::Own<kj::PromiseFulfiller<void>> doneFulfiller, kj::Maybe<CallRedirector> redirector)
@@ -107,10 +104,6 @@ class CompletionMembrane final: public RedirectingMembranePolicy, public kj::Ref
         doneFulfiller(kj::mv(doneFulfiller)) {}
   ~CompletionMembrane() noexcept(false) {
     doneFulfiller->fulfill();
-  }
-
-  kj::Own<MembranePolicy> addRef() override {
-    return kj::addRef(*this);
   }
 
   void reject(kj::Exception&& e) {
@@ -124,7 +117,7 @@ class CompletionMembrane final: public RedirectingMembranePolicy, public kj::Ref
 // A membrane which revokes when some Promise is fulfilled.
 //
 // TODO(cleanup): This is generally useful, should it be part of capnp?
-class RevokerMembrane final: public RedirectingMembranePolicy, public kj::Refcounted {
+class RevokerMembrane final: public RedirectingMembranePolicy {
  public:
   RevokerMembrane(kj::Promise<void> promise, kj::Maybe<CallRedirector> redirector)
       : RedirectingMembranePolicy(redirector),
@@ -134,10 +127,6 @@ class RevokerMembrane final: public RedirectingMembranePolicy, public kj::Refcou
   // gone.
   void retainRevoker(kj::Own<kj::PromiseFulfiller<void>> revoker) {
     this->revoker = kj::mv(revoker);
-  }
-
-  kj::Own<MembranePolicy> addRef() override {
-    return kj::addRef(*this);
   }
 
   kj::Maybe<kj::Promise<void>> onRevoked() override {

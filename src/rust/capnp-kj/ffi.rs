@@ -83,7 +83,6 @@ pub mod bridge {
         /// completes.
         async fn call_response(call: KjOwn<CxxCall>) -> Result<KjOwn<CxxMessage>>;
 
-        fn pipeline_add_ref(pipeline: &PipelineHook) -> KjOwn<PipelineHook>;
         /// `pointer_indices` is the path through the results to the capability, one pointer
         /// field index per level. Fails if the results are in and the path doesn't lead to a
         /// capability.
@@ -118,8 +117,8 @@ pub mod bridge {
     struct SentCall {
         /// The call, for `call_response()`.
         call: KjOwn<CxxCall>,
-        /// The call's pipeline.
-        pipeline: KjOwn<PipelineHook>,
+        /// The call's pipeline, if pipelining was enabled.
+        pipeline: KjMaybe<KjRc<PipelineHook>>,
     }
 
     /// A call a Rust server was given, once dispatched.
@@ -170,7 +169,6 @@ pub mod bridge {
     }
 
     impl KjOwn<ClientHook> {}
-    impl KjOwn<PipelineHook> {}
     impl KjOwn<CxxMessage> {}
     impl KjOwn<CxxCall> {}
     impl KjOwn<CxxResolve> {}

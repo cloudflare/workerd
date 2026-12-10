@@ -28,7 +28,7 @@ namespace workerd::api {
 namespace {
 
 // Records the calls that pass through the membrane towards the peer, in order.
-class CallRecorder final: public capnp::MembranePolicy, public kj::Refcounted {
+class CallRecorder final: public capnp::MembranePolicy {
  public:
   explicit CallRecorder(kj::Vector<kj::StringPtr>& calls): calls(calls) {}
 
@@ -47,10 +47,6 @@ class CallRecorder final: public capnp::MembranePolicy, public kj::Refcounted {
   kj::Maybe<capnp::Capability::Client> outboundCall(
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
     return kj::none;
-  }
-
-  kj::Own<capnp::MembranePolicy> addRef() override {
-    return kj::addRef(*this);
   }
 
  private:
@@ -198,7 +194,7 @@ struct Fixture {
   kj::Vector<kj::String> arrivals;
   rpc::EventDispatcher::Client peer = capnp::membrane(
       rpc::EventDispatcher::Client(kj::heap<Peer>(httpOverCapnpFactory, *headerTable, arrivals)),
-      kj::refcounted<CallRecorder>(calls));
+      kj::rc<CallRecorder>(calls));
 
   kj::Own<WorkerInterface> newWorker(rpc::EventDispatcher::Client dispatcher) {
     return kj::heap<RpcWorkerInterface>(httpOverCapnpFactory, byteStreamFactory,

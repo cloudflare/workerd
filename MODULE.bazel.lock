@@ -403,7 +403,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "gpPdMmueeHIBt4So1oBacpQLZlNOKHis2rKVCJAzLg4=",
+        "usagesDigest": "oZBD0EbF/TdLxGHzXdZnY777Uo3DL1v7yegmbN7YFdg=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -431,10 +431,10 @@
               "remote_module_file_urls": [],
               "remote_patch_strip": 0,
               "remote_patches": {},
-              "sha256": "686a130d125474a826889188fb1b9bd4616479ff9bf3be55d50c889de80e8ed1",
-              "strip_prefix": "capnproto-capnproto-b91d806/c++",
+              "sha256": "e524d9af6daa545067f9923e62042e922235555865298ebfe58b713698b82131",
+              "strip_prefix": "capnproto-capnproto-443c161/c++",
               "type": "tgz",
-              "url": "https://github.com/capnproto/capnproto/tarball/b91d8061cfc1ba41b28ded108d9868bf8693fc50",
+              "url": "https://github.com/capnproto/capnproto/tarball/443c1613157682e233310fbc7a04e812d9d80da3",
               "urls": [],
               "workspace_file_content": ""
             }

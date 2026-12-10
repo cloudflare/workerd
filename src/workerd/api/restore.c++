@@ -478,8 +478,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::run
 
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
-    capFulfiller->fulfill(capnp::membrane(kj::mv(cap),
-        kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller), redirectPushAbortSignal)));
+    capFulfiller->fulfill(capnp::membrane(
+        kj::mv(cap), kj::rc<CompletionMembrane>(kj::mv(doneFulfiller), redirectPushAbortSignal)));
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
     // and server as part of this session.
@@ -519,12 +519,12 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::sen
 
   rpc::JsRpcTarget::Client cap = sent.getTarget();
 
-  cap = capnp::membrane(kj::mv(cap),
-      kj::refcounted<RevokerMembrane>(kj::mv(revokePaf.promise), redirectPushAbortSignal));
+  cap = capnp::membrane(
+      kj::mv(cap), kj::rc<RevokerMembrane>(kj::mv(revokePaf.promise), redirectPushAbortSignal));
 
   auto completionPaf = kj::newPromiseAndFulfiller<void>();
   cap = capnp::membrane(kj::mv(cap),
-      kj::refcounted<CompletionMembrane>(kj::mv(completionPaf.fulfiller), redirectPushAbortSignal));
+      kj::rc<CompletionMembrane>(kj::mv(completionPaf.fulfiller), redirectPushAbortSignal));
 
   capFulfiller->fulfill(kj::mv(cap));
 

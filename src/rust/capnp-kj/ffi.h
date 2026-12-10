@@ -86,7 +86,6 @@ kj::Promise<void> client_send_streaming(kj::Own<capnp::ClientHook> hook,
 
 kj::Promise<kj::Own<CxxMessage>> call_response(kj::Own<CxxCall> call);
 
-kj::Own<capnp::PipelineHook> pipeline_add_ref(const capnp::PipelineHook& pipeline);
 kj::Own<capnp::ClientHook> pipeline_get_cap(
     const capnp::PipelineHook& pipeline, ::rust::Slice<const uint16_t> pointerIndices);
 

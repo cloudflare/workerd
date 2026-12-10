@@ -161,7 +161,7 @@ struct RpcConnection {
 };
 
 // A membrane that lets every call through, so that calls through it carry its own call contexts.
-class OpenMembrane final: public capnp::MembranePolicy, public kj::Refcounted {
+class OpenMembrane final: public capnp::MembranePolicy {
  public:
   kj::Maybe<capnp::Capability::Client> inboundCall(
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
@@ -171,18 +171,15 @@ class OpenMembrane final: public capnp::MembranePolicy, public kj::Refcounted {
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
     return kj::none;
   }
-  kj::Own<capnp::MembranePolicy> addRef() override {
-    return kj::addRef(*this);
-  }
 };
 
 TestEcho::Client throughMembrane(TestEcho::Client client) {
-  return capnp::membrane(kj::mv(client), kj::refcounted<OpenMembrane>());
+  return capnp::membrane(kj::mv(client), kj::rc<OpenMembrane>());
 }
 
 // A membrane that fails every call as it is made, before it is sent, with a DISCONNECTED
 // exception that has a `TEST_DETAIL_ID` detail.
-class DisconnectedMembrane final: public capnp::MembranePolicy, public kj::Refcounted {
+class DisconnectedMembrane final: public capnp::MembranePolicy {
  public:
   kj::Maybe<capnp::Capability::Client> inboundCall(
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
@@ -193,9 +190,6 @@ class DisconnectedMembrane final: public capnp::MembranePolicy, public kj::Refco
   kj::Maybe<capnp::Capability::Client> outboundCall(
       uint64_t interfaceId, uint16_t methodId, capnp::Capability::Client target) override {
     return kj::none;
-  }
-  kj::Own<capnp::MembranePolicy> addRef() override {
-    return kj::addRef(*this);
   }
 };
 
@@ -435,7 +429,7 @@ class CountingCallContext final: public capnp::CallContextHook, public kj::Refco
   kj::Promise<void> tailCall(kj::Own<capnp::RequestHook>&& request) override {
     KJ_UNIMPLEMENTED("tail calls are not supported");
   }
-  void setPipeline(kj::Own<capnp::PipelineHook>&& pipeline) override {}
+  void setPipeline(kj::Rc<capnp::PipelineHook> pipeline) override {}
   kj::Promise<capnp::AnyPointer::Pipeline> onTailCall() override {
     return kj::NEVER_DONE;
   }
@@ -595,7 +589,7 @@ KJ_TEST("a C++ server's error description passes through a Rust server whole") {
 // call's exception, of its type and with its details.
 KJ_TEST("a capability pipelined on a Rust call that failed to send keeps the failure's type") {
   Fixture f;
-  auto echo = capnp::membrane(f.cxxEcho("cxx:"), kj::refcounted<DisconnectedMembrane>());
+  auto echo = capnp::membrane(f.cxxEcho("cxx:"), kj::rc<DisconnectedMembrane>());
   auto exception =
       failure(rust_child_echo(clientToRust(kj::mv(echo)), rs("child:"), rs("hello")), f.waitScope);
   KJ_EXPECT(exception.getType() == kj::Exception::Type::DISCONNECTED, exception);
@@ -607,7 +601,7 @@ KJ_TEST("a capability pipelined on a Rust call that failed to send keeps the fai
 // type and with its details, rather than panicking.
 KJ_TEST("a Rust streaming call that fails to send keeps the failure's type") {
   Fixture f;
-  auto echo = capnp::membrane(f.cxxEcho("cxx:"), kj::refcounted<DisconnectedMembrane>());
+  auto echo = capnp::membrane(f.cxxEcho("cxx:"), kj::rc<DisconnectedMembrane>());
   ::rust::Vec<::rust::String> chunks;
   chunks.push_back(rs("one"));
   auto exception = failure(rust_write(clientToRust(kj::mv(echo)), kj::mv(chunks)), f.waitScope);
@@ -960,7 +954,7 @@ class TinyLimitWriteContext final: public capnp::CallContextHook, public kj::Ref
   kj::Promise<void> tailCall(kj::Own<capnp::RequestHook>&& request) override {
     KJ_UNIMPLEMENTED("not used");
   }
-  void setPipeline(kj::Own<capnp::PipelineHook>&& pipeline) override {}
+  void setPipeline(kj::Rc<capnp::PipelineHook> pipeline) override {}
   kj::Promise<capnp::AnyPointer::Pipeline> onTailCall() override {
     return kj::NEVER_DONE;
   }
@@ -1046,7 +1040,7 @@ class ThrowingReleaseParamsContext final: public capnp::CallContextHook, public 
   kj::Promise<void> tailCall(kj::Own<capnp::RequestHook>&& request) override {
     KJ_UNIMPLEMENTED("not used");
   }
-  void setPipeline(kj::Own<capnp::PipelineHook>&& pipeline) override {}
+  void setPipeline(kj::Rc<capnp::PipelineHook> pipeline) override {}
   kj::Promise<capnp::AnyPointer::Pipeline> onTailCall() override {
     return kj::NEVER_DONE;
   }
@@ -1091,7 +1085,7 @@ class ThrowingResultsContext final: public capnp::CallContextHook, public kj::Re
   kj::Promise<void> tailCall(kj::Own<capnp::RequestHook>&& request) override {
     KJ_UNIMPLEMENTED("not used");
   }
-  void setPipeline(kj::Own<capnp::PipelineHook>&& pipeline) override {}
+  void setPipeline(kj::Rc<capnp::PipelineHook> pipeline) override {}
   kj::Promise<capnp::AnyPointer::Pipeline> onTailCall() override {
     return kj::NEVER_DONE;
   }

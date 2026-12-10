@@ -24,6 +24,7 @@ use cxx::KjError;
 use cxx::KjException;
 use cxx::KjExceptionType;
 use kj_rs::KjOwn;
+use kj_rs::KjRc;
 
 use crate::error::from_kj;
 use crate::error::to_kj;
@@ -225,9 +226,12 @@ impl RequestHook for KjRequest {
         } = *self;
         match bridge::client_send(&client, interface_id, method_id, &params) {
             Ok(call) => {
-                let pipeline = Box::new(KjPipeline {
-                    hook: call.pipeline,
-                });
+                let pipeline: Box<dyn PipelineHook> = match Option::from(call.pipeline) {
+                    Some(hook) => Box::new(KjPipeline { hook }),
+                    None => Box::new(broken_pipeline(Error::failed(
+                        "call did not return a pipeline".to_owned(),
+                    ))),
+                };
                 let response = bridge::call_response(call.call);
                 RemotePromise {
                     promise: Promise::from_future(async move {
@@ -279,13 +283,13 @@ impl ResponseHook for KjResponse {
 
 /// The pipeline of a call from Rust to C++.
 struct KjPipeline {
-    hook: KjOwn<bridge::PipelineHook>,
+    hook: KjRc<bridge::PipelineHook>,
 }
 
 impl PipelineHook for KjPipeline {
     fn add_ref(&self) -> Box<dyn PipelineHook> {
         Box::new(Self {
-            hook: bridge::pipeline_add_ref(&self.hook),
+            hook: self.hook.clone(),
         })
     }
 
