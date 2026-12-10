@@ -176,11 +176,15 @@ export const Cipheriv = function (
   algorithm: string,
   key: string | ArrayBuffer | ArrayBufferView | KeyObject | CryptoKey,
   iv: string | ArrayBuffer | ArrayBufferView | null,
-  options: CipherOptions = {}
+  options?: CipherOptions | null
 ) {
+  if (!(this instanceof Cipheriv)) {
+    return new Cipheriv(algorithm, key, iv, options);
+  }
   validateString(algorithm, 'algorithm');
   const secretKey = getSecretKey(key);
   const ivBuf = getIv(iv);
+  options ??= {};
 
   if (options.authLengthTag !== undefined) {
     validateUint32(options.authLengthTag, 'options.authLengthTag');
@@ -194,12 +198,13 @@ export const Cipheriv = function (
   );
 
   Transform.call(this, options as TransformOptions);
+  return this;
 } as unknown as {
   new (
     algorithm: string,
     key: string | ArrayBuffer | ArrayBufferView | KeyObject | CryptoKey,
     iv: string | ArrayBuffer | ArrayBufferView | null,
-    options?: TransformOptions
+    options?: CipherOptions | null
   ): Cipheriv;
 };
 Object.setPrototypeOf(Cipheriv.prototype, Transform.prototype);
@@ -320,11 +325,15 @@ export const Decipheriv = function (
   algorithm: string,
   key: string | ArrayBuffer | ArrayBufferView | KeyObject | CryptoKey,
   iv: string | ArrayBuffer | ArrayBufferView | null,
-  options: CipherOptions = {}
+  options?: CipherOptions | null
 ) {
+  if (!(this instanceof Decipheriv)) {
+    return new Decipheriv(algorithm, key, iv, options);
+  }
   validateString(algorithm, 'algorithm');
   const secretKey = getSecretKey(key);
   const ivBuf = getIv(iv);
+  options ??= {};
 
   if (options.authLengthTag !== undefined) {
     validateUint32(options.authLengthTag, 'options.authLengthTag');
@@ -345,7 +354,7 @@ export const Decipheriv = function (
     algorithm: string,
     key: string | ArrayBuffer | ArrayBufferView | KeyObject | CryptoKey,
     iv: string | ArrayBuffer | ArrayBufferView | null,
-    options?: TransformOptions
+    options?: CipherOptions | null
   ): Decipheriv;
 };
 
@@ -468,7 +477,7 @@ export function createCipheriv(
   algorithm: string,
   key: string | ArrayBuffer | ArrayBufferView | KeyObject | CryptoKey,
   iv: string | ArrayBuffer | ArrayBufferView | null,
-  options: TransformOptions = {}
+  options?: CipherOptions | null
 ): Cipheriv {
   return new Cipheriv(algorithm, key, iv, options);
 }
@@ -477,7 +486,7 @@ export function createDecipheriv(
   algorithm: string,
   key: string | ArrayBuffer | ArrayBufferView | KeyObject | CryptoKey,
   iv: string | ArrayBuffer | ArrayBufferView | null,
-  options: TransformOptions = {}
+  options?: CipherOptions | null
 ): Decipheriv {
   return new Decipheriv(algorithm, key, iv, options);
 }
