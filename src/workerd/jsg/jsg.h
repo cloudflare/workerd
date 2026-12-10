@@ -14,6 +14,7 @@
 #include <workerd/jsg/macro-meta.h>
 #include <workerd/jsg/memory.h>
 #include <workerd/util/autogate.h>
+#include <workerd/util/sentry.h>
 #include <workerd/util/strong-bool.h>
 #include <workerd/util/thread-scopes.h>
 
@@ -2570,7 +2571,12 @@ class TracedOwn {
       if (inner.get() != nullptr &&
           util::Autogate::isEnabled(util::AutogateKey::GC_COMPLETE_TRACING)) {
         KJ_ASSERT(v8::Locker::IsLocked(visitedIn), "TracedOwn moved without the isolate lock");
-        KJ_DASSERT(!isInGcDestructor(), "TracedOwn moved during GC finalization");
+        // The handles' targets may have died in the GC that is finalizing the owner, so the moved
+        // object would fail later, far from this move. Release builds log it rather than abort,
+        // since a move whose targets are still alive works.
+        if (isInGcDestructor()) {
+          DEBUG_FATAL_RELEASE_LOG(ERROR, "TracedOwn moved during GC finalization");
+        }
         GcVisitor::makeStrong(visitedIn, *inner);
       }
       visitedIn = nullptr;

@@ -130,6 +130,17 @@ class ItemQueue: public jsg::Object {
     return js.alloc<ItemQueue>();
   }
 
+  ~ItemQueue() noexcept(false) {
+    if (movesItemWhenDestroyed && !items.empty()) {
+      auto moved = kj::mv(items.back());
+    }
+  }
+
+  // Makes the destructor move the last item out, which is a bug when the GC finalizes the queue.
+  void moveItemWhenDestroyed() {
+    movesItemWhenDestroyed = true;
+  }
+
   void pushValue(jsg::Value value) {
     items.add(TracedOwn(kj::heap(QueuedItem{.value = kj::mv(value)})));
   }
@@ -139,10 +150,12 @@ class ItemQueue: public jsg::Object {
   }
 
   kj::Vector<TracedOwn<QueuedItem>> items;
+  bool movesItemWhenDestroyed = false;
 
   JSG_RESOURCE_TYPE(ItemQueue) {
     JSG_METHOD(pushValue);
     JSG_METHOD(pushDetector);
+    JSG_METHOD(moveItemWhenDestroyed);
   }
 
  private:
@@ -408,6 +421,26 @@ KJ_TEST("TracedOwn keeps an object's handles alive after it leaves the owner tha
   )",
       "undefined", "undefined");
 }
+
+// Debug builds abort at the move instead.
+#ifndef KJ_DEBUG
+KJ_TEST("moving a TracedOwn during GC finalization logs an error in release builds") {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+  util::Autogate::initAutogateForTest({util::AutogateKey::GC_COMPLETE_TRACING});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+  KJ_EXPECT_LOG(ERROR, "TracedOwn moved during GC finalization");
+  e.expectEval(R"(
+    (() => {
+      const queue = new ItemQueue();
+      queue.pushValue({});
+      queue.moveItemWhenDestroyed();
+      gc();  // traces the queued value
+    })();
+    gc();  // finalizes the queue, whose destructor moves the value
+  )",
+      "undefined", "undefined");
+}
+#endif
 
 KJ_TEST("TracedReference usage does not lead to crashes") {
   Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
