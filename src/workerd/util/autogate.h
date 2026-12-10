@@ -155,9 +155,6 @@ namespace workerd::util {
      rather than its newest request, which may have returned and be waiting only for background    \
      work. See IoContext::getIncomingRequestForIoChannels(). */                                    \
   V(IO_CHANNELS_FROM_RUNNING_REQUEST)                                                              \
-  /* WorkerInterface::fromException() makes the Rust worker in src/rust/worker/failure.rs          \
-     instead of the C++ ErrorWorkerInterface in io/worker-interface.c++. */                        \
-  V(RUST_FAILURE_WORKER_INTERFACE)                                                                 \
   /* Counts the bytes behind a Request or Response body built from in-memory data, such as a       \
      string or BufferSource, as the isolate's external memory, so that they prompt GCs and the     \
      isolate's memory limit applies to them. See JsReadableStream::Buffer. */                      \

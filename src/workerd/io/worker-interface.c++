@@ -6,7 +6,6 @@
 
 #include <workerd/rust/worker/bridge.h>
 #include <workerd/rust/worker/failure.rs.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/stream-utils.h>
 
 #include <kj/debug.h>
@@ -369,61 +368,8 @@ kj::Own<WorkerInterface> newRevocableWebSocketWorkerInterface(
 
 // =======================================================================================
 
-namespace {
-
-class ErrorWorkerInterface final: public WorkerInterface {
- public:
-  ErrorWorkerInterface(kj::Exception&& exception): exception(kj::mv(exception)) {}
-
-  kj::Promise<void> request(kj::HttpMethod method,
-      kj::StringPtr url,
-      const kj::HttpHeaders& headers,
-      kj::AsyncInputStream& requestBody,
-      Response& response) override {
-    kj::throwException(kj::mv(exception));
-  }
-
-  kj::Promise<void> connect(kj::StringPtr host,
-      const kj::HttpHeaders& headers,
-      kj::AsyncIoStream& connection,
-      ConnectResponse& response,
-      kj::HttpConnectSettings settings) override {
-    kj::throwException(kj::mv(exception));
-  }
-
-  kj::Promise<void> prewarm(kj::StringPtr url) override {
-    // ignore
-    return kj::READY_NOW;
-  }
-
-  kj::Promise<ScheduledResult> runScheduled(kj::Date scheduledTime, kj::StringPtr cron) override {
-    kj::throwException(kj::mv(exception));
-  }
-
-  kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override {
-    kj::throwException(kj::mv(exception));
-  }
-
-  kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) override {
-    kj::throwException(kj::mv(exception));
-  }
-
-  kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
-    event->failed(exception);
-    kj::throwException(kj::mv(exception));
-  }
-
- private:
-  kj::Exception exception;
-};
-
-}  // namespace
-
 kj::Own<WorkerInterface> WorkerInterface::fromException(kj::Exception&& e) {
-  if (util::Autogate::isEnabled(util::AutogateKey::RUST_FAILURE_WORKER_INTERFACE)) {
-    return rust::worker::new_failure_worker(kj::mv(e)).as<Kj>();
-  }
-  return kj::heap<ErrorWorkerInterface>(kj::mv(e));
+  return rust::worker::new_failure_worker(kj::mv(e)).as<Kj>();
 }
 
 // =======================================================================================

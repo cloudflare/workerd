@@ -1196,10 +1196,7 @@ KJ_TEST("failure worker rejects a customEvent with the exception its failed() th
   KJ_EXPECT(KJ_ASSERT_NONNULL(exception).getDescription().contains("failed() threw"));
 }
 
-// Holds for both implementations of fromException(): the Rust worker when the
-// RUST_FAILURE_WORKER_INTERFACE autogate is enabled, as in the @all-autogates variant, and the C++
-// one otherwise. The C++ one gives its exception away at its first failure, so each event gets a
-// worker of its own.
+// fromException() makes the failure worker tested above, reached through the C++ entry point.
 KJ_TEST("WorkerInterface::fromException() fails each event with the whole exception") {
   kj::EventLoop loop;
   kj::WaitScope waitScope(loop);

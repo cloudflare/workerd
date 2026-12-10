@@ -591,7 +591,6 @@ wd_cc_library(
         "//src/rust/worker",
         "//src/rust/worker:bridge",
         "//src/rust/worker:failure.rs@cxx",
-        "//src/workerd/util:autogate",
     ],
 )
 
