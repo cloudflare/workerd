@@ -20,6 +20,26 @@ if not (ROOT / ".git").exists():
     ROOT = ROOT.parent
 BAZEL_BIN = ROOT / "bazel-bin"
 
+# Git hooks export repo-local variables that override git discovery in any repository Bazel
+# inspects during workspace status or repository rules.
+_GIT_LOCAL_ENV_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_SUPER_PREFIX",
+    }
+)
+
+
+def _bazel_env() -> dict[str, str]:
+    """Return the process environment without repo-local Git hook variables."""
+    return {k: v for k, v in os.environ.items() if k not in _GIT_LOCAL_ENV_VARS}
+
 
 def parse_args() -> Namespace:
     parser = ArgumentParser()
@@ -127,6 +147,7 @@ def _prepare_formatters(names: set[str], verify_version: bool) -> None:
     subprocess.run(
         ["bazel", "build", "--remote_download_toplevel", *targets],
         cwd=ROOT,
+        env=_bazel_env(),
         check=True,
     )
     for name in sorted(names):
@@ -169,7 +190,7 @@ def node() -> str:
 
     def bazel(*args: str) -> str:
         return subprocess.check_output(
-            ["bazel", *args], cwd=ROOT, encoding="utf-8"
+            ["bazel", *args], cwd=ROOT, env=_bazel_env(), encoding="utf-8"
         ).strip()
 
     file = bazel("cquery", "--output=files", "@nodejs//:node_bin")
