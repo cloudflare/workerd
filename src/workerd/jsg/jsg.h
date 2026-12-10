@@ -318,8 +318,9 @@ namespace workerd::jsg {
 //
 // WARNING: This is usually not what you want. Usually you want JSG_PROTOTYPE_PROPERTY instead.
 // Note that V8 implements instance properties by modifying the instance immediately after
-// construction, which is inefficient and can break some optimizations. For example, any object
-// with an instance property will not be possible to collect during minor GCs, only major GCs.
+// construction, which is inefficient and can break some optimizations. For example, once a lazy
+// instance property has been read, or the object has been modified some other way, it can't be
+// collected during minor GCs, only major GCs.
 // Prototype properties are on the prototype, so have no runtime overhead until they are used.
 #define JSG_INSTANCE_PROPERTY(name, getter, setter)                                                \
   do {                                                                                             \

@@ -123,7 +123,8 @@ These rules MUST be followed when writing or modifying JSG code:
 9. **`Ref<T>` ownership MUST flow owner→owned**; backwards refs use raw `T&` or
    `kj::Maybe<T&>`
 10. **Prefer `JSG_PROTOTYPE_PROPERTY`** over `JSG_INSTANCE_PROPERTY` unless there's a
-    specific reason — instance properties break GC optimization
+    specific reason — instance properties cost work at construction, and a wrapper whose lazy
+    property was read can't be dropped in a minor GC
 11. **Use `// NOLINT(jsg-visit-for-gc)` to document intentional non-visits.** When a
     GC-visitable field intentionally is not visited (e.g., a `kj::Rc`-owned object
     unreachable from JS, or a type visited via a different mechanism), suppress the

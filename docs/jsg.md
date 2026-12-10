@@ -1147,7 +1147,8 @@ While these _appear_ the same in simple cases, a subclass's `get abc()` override
 prototype will not be called because the instance property shadows it.
 
 **Note:** Prefer `JSG_PROTOTYPE_PROPERTY` over `JSG_INSTANCE_PROPERTY` unless you have a
-specific reason — instance properties break GC optimization.
+specific reason — instance properties cost work at construction, and once a lazy one is read,
+the wrapper can't be dropped in a minor GC.
 
 #### Lazy Instance Properties (`JSG_LAZY_READONLY_INSTANCE_PROPERTY`, `JSG_LAZY_INSTANCE_PROPERTY`)
 

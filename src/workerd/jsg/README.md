@@ -228,7 +228,8 @@ types. Keep the native private-property utilities inaccessible to user code.
 | Constant on constructor                   | `JSG_STATIC_CONSTANT`             | Read-only class-level value                       |
 
 **Default choice:** `JSG_PROTOTYPE_PROPERTY` (or readonly variant). Use instance properties
-only with specific justification — they break GC optimization.
+only with specific justification — they cost work at construction, and once a lazy one is
+read, the wrapper can't be dropped in a minor GC.
 
 ## GC-Visitable Types
 
