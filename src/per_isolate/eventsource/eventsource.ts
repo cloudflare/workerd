@@ -76,8 +76,6 @@ const {
   StringPrototypeSlice,
   Symbol,
   SymbolDispose,
-  TextDecoder,
-  TextDecoderDecode,
   TextEncoder,
   TextEncoderEncode,
   TypeError,
@@ -132,6 +130,13 @@ const HeadersGet = uncurryThis(globalThis.Headers.prototype.get) as (
   headers: Headers,
   name: string
 ) => string | null;
+
+const TextDecoder = globalThis.TextDecoder;
+const TextDecoderDecode: (
+  decoder: TextDecoder,
+  input?: AllowSharedBufferSource,
+  options?: TextDecodeOptions
+) => string = uncurryThis(TextDecoder.prototype.decode);
 
 const kNoRequest =
   'An EventSource can only be created within the context of a worker request.';

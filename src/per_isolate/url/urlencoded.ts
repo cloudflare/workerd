@@ -13,15 +13,23 @@ const {
   StringPrototypeCharCodeAt,
   StringPrototypeIndexOf,
   StringPrototypeSlice,
-  TextDecoder,
-  TextDecoderDecode,
   TextEncoder,
   TextEncoderEncode,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteOffset,
   TypedArrayPrototypeGetLength,
   Uint8Array,
+  uncurryThis,
 } = primordials;
+
+// Whichever TextDecoder main-post.ts installed before loading url/url.ts,
+// captured before any user code can patch it.
+const TextDecoder = globalThis.TextDecoder;
+const TextDecoderDecode: (
+  decoder: TextDecoder,
+  input?: AllowSharedBufferSource,
+  options?: TextDecodeOptions
+) => string = uncurryThis(TextDecoder.prototype.decode);
 
 const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
 

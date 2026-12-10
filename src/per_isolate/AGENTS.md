@@ -39,6 +39,14 @@ at context creation, before any user code. C++ entry point:
 - Under the `TS_URL_PATTERN` autogate, `main-post.ts` installs the TypeScript
   `URLPattern` (`urlpattern/`), which replaces both C++ implementations;
   see `urlpattern/AGENTS.md`.
+- Under the `TS_TEXT_DECODER` autogate, `main-post.ts` installs the TypeScript
+  `TextDecoder` (`text-decoder.ts`), a WebIDL layer over the static methods
+  of the Rust `utils.TextDecoderUtil` (`src/rust/encoding/text_decoder.rs`),
+  replacing the C++ `TextDecoder` class. When `text_decoder_cjk_decoder` is
+  off, the Rust decoder calls ICU's `UConverter` directly for CJK encodings.
+  TS `TextDecoderStream` (`webstreams/encoding.ts`), `EventSource`, and
+  `url/urlencoded.ts` also use this `TextDecoder` when `TS_TEXT_DECODER` is
+  enabled.
 - Under the `TS_TEXT_ENCODER` autogate, `main-post.ts` installs the TypeScript
   `TextEncoder` (`text-encoder.ts`), a WebIDL layer over the static methods
   of the Rust `utils.TextEncoderUtil` (`src/rust/encoding/text_encoder.rs`),

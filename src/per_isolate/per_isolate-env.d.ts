@@ -268,6 +268,24 @@ declare const utils: {
     value: unknown
   ): 'locked' | 'disturbed' | 'readable' | undefined;
   encodeUtf8(str: string): Uint8Array;
+  // The Rust TextDecoderUtil (src/rust/encoding/text_decoder.rs), whose static
+  // methods resolve encoding labels and decode BufferSources. Undefined unless
+  // the TS_TEXT_DECODER autogate is on.
+  TextDecoderUtil:
+    | {
+        readonly FLAG_FATAL: number;
+        readonly FLAG_IGNORE_BOM: number;
+        readonly FLAG_REPLACE_SURROGATES: number;
+        readonly FLAG_LEGACY_CJK: number;
+        resolveLabel(label: string): number | undefined;
+        encodingName(encodingId: number): string;
+        decode(encodingId: number, flags: number, input: unknown): string;
+        createState(
+          encodingId: number,
+          flags: number
+        ): { decode(input: unknown, flush: boolean): string };
+      }
+    | undefined;
   // The Rust TextEncoderUtil (src/rust/encoding/text_encoder.rs), whose static
   // methods are TextEncoder's encode() and encodeInto() without the argument
   // conversions. encodeInto() writes the code units read and bytes written to

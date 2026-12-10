@@ -594,9 +594,10 @@ const uint8_t* compiled_wasm_module_get_wire_bytes(
 size_t local_array_buffer_view_byte_offset(const Local& view);
 size_t local_array_buffer_view_byte_length(const Local& view);
 uint8_t* local_array_buffer_view_buffer_data(const Local& view);
-// Returns the address of the first byte the view covers and sets `byte_length` to how many it
-// covers, which is zero for a view that is detached or that does not lie within its buffer.
-uintptr_t local_array_buffer_view_data(const Local& view, size_t& byte_length);
+// Returns the address of the first byte the view covers, sets `byte_length` to how many it
+// covers (zero if detached or out of bounds), and sets `is_shared` to whether the backing buffer
+// is a SharedArrayBuffer.
+uintptr_t local_array_buffer_view_data(const Local& view, size_t& byte_length, bool& is_shared);
 // Copies the bytes the view covers into the spare capacity of `out`, which must be empty, and
 // returns how many it copied, which the caller sets as `out`'s length. A view that is detached or
 // that does not lie within its buffer covers none.

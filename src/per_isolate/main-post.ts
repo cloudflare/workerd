@@ -70,13 +70,46 @@ if (compatFlags['expose_global_message_channel']) {
   }
 }
 
+// The TypeScript TextDecoder replaces the C++ one on the global, keeping the
+// property's place. Installed before EventSource and URL below so they capture
+// whichever TextDecoder is active directly from globalThis. The C++ class stays
+// registered for primordials.ts, which captures it before main.ts runs. The
+// module reads the flags as it loads.
+if (autogates['ts-text-decoder']) {
+  const { TextDecoder } = require('text-decoder');
+  removeToStringTagUnlessFlagged(TextDecoder.prototype);
+  ObjectDefineProperties(globalPrototype, {
+    __proto__: null,
+    TextDecoder: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: TextDecoder,
+    },
+  });
+  if (compatFlags['spec_compliant_property_attributes']) {
+    ObjectDefineProperties(globalThis, {
+      __proto__: null,
+      TextDecoder: {
+        __proto__: null,
+        configurable: true,
+        enumerable: false,
+        writable: true,
+        value: TextDecoder,
+      },
+    });
+  }
+}
+
 // EventSource is always a global. Its module captures built-ins off
-// globalThis, the streams reader among them, so it is loaded here, before any
-// user code can patch them, and after the streams install above. It reads the
-// flags as it loads, so it cannot load in main.ts. Installed as
-// JSG_NESTED_TYPE installs a global class: on the global scope's prototype,
-// with all three attributes true, and under spec_compliant_property_attributes
-// also as an own property of the global, non-enumerable per Web IDL.
+// globalThis, the streams reader and TextDecoder among them, so it is loaded
+// here, before any user code can patch them, and after the streams and
+// TextDecoder installs above. It reads the flags as it loads, so it cannot load
+// in main.ts. Installed as JSG_NESTED_TYPE installs a global class: on the
+// global scope's prototype, with all three attributes true, and under
+// spec_compliant_property_attributes also as an own property of the global,
+// non-enumerable per Web IDL.
 {
   const { EventSource } = require('eventsource/eventsource');
   removeToStringTagUnlessFlagged(EventSource.prototype);

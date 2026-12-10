@@ -47,12 +47,21 @@ namespace workerd::rust::jsg {
 // The memory that `view` covers. V8 reads a view's offset and length from the V8 heap and does
 // not always check them against the buffer, so a view that does not lie within its buffer is
 // empty here, as it is for jsg::JsBufferSource.
-static kj::ArrayPtr<uint8_t> viewBytes(v8::Local<v8::ArrayBufferView> view) {
-  auto buffer = view->GetBuffer();
-  auto byteOffset = view->ByteOffset();
+static kj::ArrayPtr<uint8_t> viewBytes(
+    v8::Local<v8::ArrayBufferView> view, bool* isShared = nullptr) {
   auto byteLength = view->ByteLength();
+  if (byteLength == 0) {
+    if (isShared != nullptr) *isShared = false;
+    return nullptr;
+  }
+  auto byteOffset = view->ByteOffset();
+  auto buffer = view->GetBuffer();
   auto bufferLength = buffer->ByteLength();
-  if (byteOffset > bufferLength || byteLength > bufferLength - byteOffset) return nullptr;
+  if (byteOffset > bufferLength || byteLength > bufferLength - byteOffset) {
+    if (isShared != nullptr) *isShared = false;
+    return nullptr;
+  }
+  if (isShared != nullptr) *isShared = buffer->IsSharedArrayBuffer();
   return kj::arrayPtr(static_cast<uint8_t*>(buffer->Data()) + byteOffset, byteLength);
 }
 
@@ -1138,8 +1147,8 @@ uint8_t* local_array_buffer_view_buffer_data(const Local& view) {
       local_as_ref_from_ffi<v8::ArrayBufferView>(view)->GetBuffer()->Data());
 }
 
-uintptr_t local_array_buffer_view_data(const Local& view, size_t& byte_length) {
-  auto bytes = viewBytes(local_as_ref_from_ffi<v8::ArrayBufferView>(view));
+uintptr_t local_array_buffer_view_data(const Local& view, size_t& byte_length, bool& is_shared) {
+  auto bytes = viewBytes(local_as_ref_from_ffi<v8::ArrayBufferView>(view), &is_shared);
   byte_length = bytes.size();
   return reinterpret_cast<uintptr_t>(bytes.begin());
 }

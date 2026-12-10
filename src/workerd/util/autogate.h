@@ -195,7 +195,13 @@ namespace workerd::util {
   /* Uses capnp-serde-json's decoded R2 responses for the binding result. Both decoders run        \
      and compare their results in either gate state. api/r2-json.h lists what to remove once       \
      the gate is on everywhere. */                                                                 \
-  V(R2_SERDE_JSON)
+  V(R2_SERDE_JSON)                                                                                 \
+  /* Expose the TypeScript TextDecoder (src/per_isolate/text-decoder.ts), which decodes in Rust    \
+     (src/rust/encoding/text_decoder.rs), replacing the C++ TextDecoder class (api/encoding.h).    \
+     Legacy CJK decoding (when text_decoder_cjk_decoder is off) calls ICU directly from Rust.      \
+     TextDecoderStream (TypeScript streams), EventSource, and urlencoded parsing also use it;      \
+     only the legacy C++ TextDecoderStream keeps the C++ decoder. */                               \
+  V(TS_TEXT_DECODER)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

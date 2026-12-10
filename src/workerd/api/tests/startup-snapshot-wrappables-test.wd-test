@@ -57,6 +57,8 @@ const unitTests :Workerd.Config = (
           (name = "unclonable", service = "unclonable"),
           (name = "searchparams", service = "searchparams"),
           (name = "midstream-decoder", service = "midstream-decoder"),
+          (name = "cjk-legacy-decoder", service = "cjk-legacy-decoder"),
+          (name = "midstream-cjk-legacy-decoder", service = "midstream-cjk-legacy-decoder"),
           (name = "cpp-streams", service = "cpp-streams"),
           (name = "cpp-streams-pending-pull", service = "cpp-streams-pending-pull"),
           (name = "cpp-streams-pending-cancel", service = "cpp-streams-pending-cancel"),
@@ -229,6 +231,46 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = .compatibilityFlags,
         bindings = [
           (name = "MODE", json = "\"midstream-decoder\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # CJK TextDecoder with disable_text_decoder_cjk_decoder: under @all-autogates (TS_TEXT_DECODER)
+    # covers idle JS snapshot transfer and mid-stream Rust TextDecoderState (DecoderInner::Icu) refusal.
+    ( name = "cjk-legacy-decoder",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "global_navigator",
+          "typescript_implemented_streams",
+          "experimental",
+          "unsafe_module",
+          "disable_text_decoder_cjk_decoder",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"cjk-legacy-decoder\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    ( name = "midstream-cjk-legacy-decoder",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "global_navigator",
+          "typescript_implemented_streams",
+          "experimental",
+          "unsafe_module",
+          "disable_text_decoder_cjk_decoder",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"midstream-cjk-legacy-decoder\""),
           (name = "TEXT", text = "hello"),
           (name = "JSON", json = "{\"answer\": 42}"),
           (name = "DATA", data = "abc"),

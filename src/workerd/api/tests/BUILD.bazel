@@ -1056,13 +1056,25 @@ wd_test(
 wd_test(
     src = "encoding-test.wd-test",
     args = ["--experimental"],
-    data = ["encoding-test.js"],
+    data = [
+        "encoding-test.js",
+        "text-decoder-compat-test.js",
+    ],
 )
 
 wd_test(
     src = "encoding-ts-text-encoder-test.wd-test",
     args = ["--experimental"],
     data = ["encoding-test.js"],
+)
+
+wd_test(
+    src = "encoding-ts-text-decoder-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "encoding-test.js",
+        "text-decoder-compat-test.js",
+    ],
 )
 
 wd_test(
@@ -2371,6 +2383,24 @@ wd_bench(
 wd_bench(
     src = "text-encoder-ts-bench.wd-bench",
     data = ["text-encoder-bench.js"],
+)
+
+wd_bench(
+    src = "text-decoder-bench.wd-bench",
+    # Keep the baseline benchmark on the C++ TextDecoder under @all-autogates.
+    all_autogates_variant_excludes = ["ts-text-decoder"],
+    data = [
+        "text-decoder-bench.js",
+        "text-decoder-legacy-cjk-bench.js",
+    ],
+)
+
+wd_bench(
+    src = "text-decoder-ts-bench.wd-bench",
+    data = [
+        "text-decoder-bench.js",
+        "text-decoder-legacy-cjk-bench.js",
+    ],
 )
 
 # wd_bench() always passes --compat-date, so this runs `workerd bench` without it, to check that

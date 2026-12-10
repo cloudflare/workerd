@@ -997,3 +997,67 @@ fn empty_view_at_end_of_buffer_has_empty_slices() {
         Ok(())
     });
 }
+
+#[test]
+fn shared_array_buffer_views_and_stale_wasm_memory() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let unshared_view: v8::Local<v8::ArrayBufferView> = ctx
+            .eval_raw(lock, "new Uint8Array([1, 2, 3])")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let raw = unshared_view.as_unshared_raw_slice().unwrap();
+        // SAFETY: unshared buffer; no JS runs while the slice is live.
+        assert_eq!(unsafe { &*raw }, &[1, 2, 3]);
+
+        let empty_sab_view: v8::Local<v8::ArrayBufferView> = ctx
+            .eval_raw(lock, "new Uint8Array(new SharedArrayBuffer(0))")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        // Empty views short-circuit before touching the backing buffer and yield an empty slice.
+        assert!(
+            empty_sab_view
+                .as_unshared_raw_slice()
+                .is_some_and(|raw| raw.len() == 0)
+        );
+
+        ctx.eval_raw(
+            lock,
+            r"
+                globalThis.growableSab = new SharedArrayBuffer(3, { maxByteLength: 6 });
+                new Uint8Array(growableSab).set([10, 20, 30]);
+            ",
+        )
+        .unwrap();
+        let sab_view: v8::Local<v8::ArrayBufferView> = ctx
+            .eval_raw(lock, "new Uint8Array(growableSab)")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(sab_view.as_unshared_raw_slice().is_none());
+        assert_eq!(sab_view.to_vec(), [10, 20, 30]);
+
+        // A stale fixed-length SharedArrayBuffer retained across WebAssembly.Memory.grow() must
+        // stay clamped to its original JS byteLength rather than exposing the grown page.
+        ctx.eval_raw(
+            lock,
+            r"
+                globalThis.wasmMem = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+                globalThis.staleSab = wasmMem.buffer;
+                wasmMem.grow(1);
+                new Uint8Array(wasmMem.buffer)[staleSab.byteLength] = 0xAB;
+            ",
+        )
+        .unwrap();
+        let stale: v8::Local<v8::SharedArrayBuffer> = ctx
+            .eval_raw(lock, "staleSab")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(stale.byte_length(), 65_536);
+        assert_eq!(stale.to_vec().len(), 65_536);
+        Ok(())
+    });
+}

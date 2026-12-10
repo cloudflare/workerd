@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs the TextDecoder benchmarks against the TypeScript implementation
+# (src/per_isolate/text-decoder.ts), with the same module as
+# text-decoder-bench.wd-bench, which runs them against the C++ one.
+
+const unitTests :Workerd.Config = (
+  services = [
+    (
+      name = "text-decoder-bench",
+      worker = (
+        modules = [(name = "worker", esModule = embed "text-decoder-bench.js")],
+      ),
+    ),
+    (
+      name = "text-decoder-legacy-cjk-bench",
+      worker = (
+        modules = [(name = "worker", esModule = embed "text-decoder-legacy-cjk-bench.js")],
+        compatibilityFlags = ["disable_text_decoder_cjk_decoder"],
+      ),
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-text-decoder"],
+);

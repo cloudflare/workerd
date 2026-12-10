@@ -116,7 +116,9 @@ def wd_rust_crate(
             CFI_CHECKED_TEST_FEATURES (//build:linking.bzl).
         cxx_bridge_deps: either a flat dependency list applied to every bridge source, or a dict of
             bridge source => dependency list.
-        cxx_bridge_hdrs: headers the bridges include!(); defaults to every .h file in the package.
+        cxx_bridge_hdrs: headers the bridges include!(); either a flat list applied to every bridge
+            source, a dict of bridge source => header list, or None (defaulting to every .h file in
+            the package).
         cxx_bridge_visibility: visibility of the generated <bridge>@cxx libraries, for C++ in
             another package that includes a bridge's header (it must also link the crate).
         testonly: True for a crate that only tests depend on (a test harness, the Rust half of a
@@ -149,14 +151,22 @@ def wd_rust_crate(
 
     include_prefix = rust_cxx_include_prefix()
 
-    hdrs = cxx_bridge_hdrs
-    if hdrs == None:
-        hdrs = native.glob(["**/*.h"], allow_empty = True)
+    if type(cxx_bridge_hdrs) == "dict":
+        invalid_bridge_hdrs = [bridge_src for bridge_src in cxx_bridge_hdrs.keys() if bridge_src not in cxx_bridge_srcs]
+        if invalid_bridge_hdrs:
+            fail("cxx_bridge_hdrs contains keys not present in cxx_bridge_srcs: %s" % sorted(invalid_bridge_hdrs))
+        bridge_hdrs = cxx_bridge_hdrs
+    else:
+        default_hdrs = native.glob(["**/*.h"], allow_empty = True) if cxx_bridge_hdrs == None else cxx_bridge_hdrs
+        bridge_hdrs = {
+            bridge_src: default_hdrs
+            for bridge_src in cxx_bridge_srcs
+        }
     for bridge_src in cxx_bridge_srcs:
         rust_cxx_bridge(
             name = bridge_src + "@cxx",
             src = bridge_src,
-            hdrs = hdrs,
+            hdrs = bridge_hdrs.get(bridge_src, []),
             include_prefix = include_prefix,
             strip_include_prefix = "",
             # Private by default: a C++ library that includes the bridge header also needs the

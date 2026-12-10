@@ -12,6 +12,7 @@
 //! avoid repeated heap allocations. C++ reads the decoded UTF-16 data via
 //! the pointer and length returned in `DecodeResult`.
 
+pub mod text_decoder;
 pub mod text_encoder;
 
 #[cxx::bridge(namespace = "workerd::rust::encoding")]

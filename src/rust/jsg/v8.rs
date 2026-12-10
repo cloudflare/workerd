@@ -408,7 +408,11 @@ pub mod ffi {
         pub unsafe fn local_array_buffer_view_byte_offset(view: &Local) -> usize;
         pub unsafe fn local_array_buffer_view_byte_length(view: &Local) -> usize;
         pub unsafe fn local_array_buffer_view_buffer_data(view: &Local) -> *mut u8;
-        pub unsafe fn local_array_buffer_view_data(view: &Local, byte_length: &mut usize) -> usize;
+        pub unsafe fn local_array_buffer_view_data(
+            view: &Local,
+            byte_length: &mut usize,
+            is_shared: &mut bool,
+        ) -> usize;
         #[nothrow]
         pub unsafe fn local_array_buffer_view_copy_to(view: &Local, out: &mut Vec<u8>) -> usize;
         pub unsafe fn local_array_buffer_view_get_buffer(
@@ -3615,6 +3619,28 @@ impl<'s> Local<'s, ArrayBufferView> {
         // SAFETY: handle is valid within the current HandleScope.
         unsafe { array_buffer_view_raw_slice::<u8>(self.raw()) }
     }
+
+    /// Like [`as_raw_slice`](Self::as_raw_slice), but returns `None` when the view is backed by a
+    /// `SharedArrayBuffer`. Another agent may write to shared memory concurrently, so callers
+    /// should copy with [`to_vec`](Self::to_vec) instead of borrowing shared bytes in Rust.
+    #[inline]
+    pub fn as_unshared_raw_slice(&self) -> Option<*mut [u8]> {
+        let mut byte_length = 0;
+        let mut is_shared = false;
+        // SAFETY: handle is valid within the current HandleScope.
+        let data = unsafe {
+            ffi::local_array_buffer_view_data(self.raw(), &mut byte_length, &mut is_shared)
+        };
+        if is_shared {
+            return None;
+        }
+        let ptr = if byte_length == 0 {
+            NonNull::<u8>::dangling().as_ptr()
+        } else {
+            data as *mut u8
+        };
+        Some(std::ptr::slice_from_raw_parts_mut(ptr, byte_length))
+    }
 }
 
 /// The elements of type `E` that the `ArrayBufferView` `view` covers, read from V8 in one call, as
@@ -3628,8 +3654,10 @@ impl<'s> Local<'s, ArrayBufferView> {
 #[inline]
 unsafe fn array_buffer_view_raw_slice<E>(view: &ffi::Local) -> *mut [E] {
     let mut byte_length = 0;
+    let mut is_shared = false;
     // SAFETY: the caller guarantees the handle.
-    let data = unsafe { ffi::local_array_buffer_view_data(view, &mut byte_length) } as *mut E;
+    let data = unsafe { ffi::local_array_buffer_view_data(view, &mut byte_length, &mut is_shared) }
+        as *mut E;
     let len = byte_length / size_of::<E>();
     if len == 0 {
         return std::ptr::slice_from_raw_parts_mut(NonNull::<E>::dangling().as_ptr(), 0);
@@ -5822,7 +5850,10 @@ unsafe fn wrappable_invoke_snapshot_clone(wrappable: &ffi::Wrappable, copy: &mut
     let Some(transfer) = snapshot_transfer_of(wrappable) else {
         return false;
     };
-    *copy = transfer.snapshot_copy().into_wrappable();
+    let Some(snapshot_copy) = transfer.snapshot_copy() else {
+        return false;
+    };
+    *copy = snapshot_copy.into_wrappable();
     true
 }
 

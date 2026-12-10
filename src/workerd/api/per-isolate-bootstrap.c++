@@ -783,6 +783,7 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     "addAbortAlgorithm",
     "utf8Length",
     "encodeUtf8",
+    "TextDecoderUtil",
     "TextEncoderUtil",
     "getPrivateSymbol",
     "setListenerCountHook",
@@ -838,6 +839,9 @@ jsg::JsRef<jsg::JsObject> createUtilsObject(jsg::Lock& js) {
     getMethod(js, AddAbortAlgorithm),
     getMethod(js, Utf8Length),
     getMethod(js, EncodeUtf8),
+    util::Autogate::isEnabled(util::AutogateKey::TS_TEXT_DECODER)
+        ? v8::Local<v8::Value>(api::getTextDecoderUtil(js))
+        : js.v8Undefined(),
     util::Autogate::isEnabled(util::AutogateKey::TS_TEXT_ENCODER)
         ? v8::Local<v8::Value>(api::getTextEncoderUtil(js))
         : js.v8Undefined(),

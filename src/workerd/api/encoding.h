@@ -190,6 +190,10 @@ jsg::JsUint8Array encodeUtf8Chunk(jsg::Lock& js, jsg::JsString str);
 // encodeInto() the TypeScript TextEncoder (src/per_isolate/text-encoder.ts) calls.
 jsg::JsValue getTextEncoderUtil(jsg::Lock& js);
 
+// The Rust TextDecoderUtil class (src/rust/encoding/text_decoder.rs), whose static methods the
+// TypeScript TextDecoder (src/per_isolate/text-decoder.ts) calls.
+jsg::JsValue getTextDecoderUtil(jsg::Lock& js);
+
 #define EW_ENCODING_ISOLATE_TYPES                                                                  \
   api::TextDecoder, api::TextEncoder, api::TextDecoder::ConstructorOptions,                        \
       api::TextDecoder::DecodeOptions, api::TextEncoder::EncodeIntoResult

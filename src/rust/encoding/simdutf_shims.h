@@ -9,10 +9,21 @@
 #include <cstddef>
 #include <cstdint>
 
-// The simdutf calls `text_encoder.rs` makes, forwarding to what `api/encoding.c++` calls. cxx has
-// no `char` or `char16_t`, so the bridge passes `uint8_t` and `uint16_t` pointers.
+// The simdutf calls `text_encoder.rs` and `text_decoder.rs` make, forwarding to what
+// `api/encoding.c++` calls. cxx has no `char` or `char16_t`, so the bridges pass `uint8_t` and
+// `uint16_t` pointers.
 
 namespace workerd::rust::encoding {
+
+// Returns true if every byte in `input` is <= 0x7f.
+inline bool simdutf_validate_ascii(const uint8_t* input, size_t length) {
+  return simdutf::validate_ascii(reinterpret_cast<const char*>(input), length);
+}
+
+// Returns true if `input` is well-formed UTF-16LE (no unpaired surrogates).
+inline bool simdutf_validate_utf16le(const uint16_t* input, size_t length) {
+  return simdutf::validate_utf16le(reinterpret_cast<const char16_t*>(input), length);
+}
 
 // The length of the longest ASCII prefix of `input`.
 inline size_t simdutf_ascii_prefix_length(const uint8_t* input, size_t length) {

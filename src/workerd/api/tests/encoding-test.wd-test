@@ -10,5 +10,33 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = ["nodejs_compat", "text_decoder_cjk_decoder"]
       )
     ),
+    ( name = "text-decoder-legacy-compat",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "text-decoder-compat-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_instance",
+          "disable_text_decoder_replace_surrogates",
+          "disable_text_decoder_cjk_decoder",
+          "do_not_set_tostring_tag",
+        ]
+      )
+    ),
+    ( name = "text-decoder-spec-compliant",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "text-decoder-compat-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_prototype",
+          "text_decoder_replace_surrogates",
+          "text_decoder_cjk_decoder",
+          "spec_compliant_property_attributes",
+        ]
+      )
+    ),
   ],
 );
