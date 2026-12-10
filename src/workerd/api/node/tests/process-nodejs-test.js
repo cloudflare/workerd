@@ -594,6 +594,13 @@ export const processGetBuiltinModule = {
     const nonExistent = process.getBuiltinModule('node:nonexistent');
     assert.ok(nonExistent == null);
 
+    // Ids that aren't relative paths can't name a built-in either.
+    assert.strictEqual(
+      process.getBuiltinModule('/bundle/lib/reader.ts'),
+      undefined
+    );
+    assert.strictEqual(process.getBuiltinModule('../reader.ts'), undefined);
+
     // Internal modules must not be accessible via getBuiltinModule.
     // These are BUILTIN_ONLY modules that should only be importable
     // by other built-in modules, never by user code.
