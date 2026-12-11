@@ -174,6 +174,27 @@ export const blobs = testCase(async (env) => {
   await assertThrows(ae, [{ blobs: {} }], typeError('blobs', 'Array'));
 });
 
+// A buffer's bytes are read when the data point is written, after the later blobs convert, as C++
+// reads them. A resizable buffer's are copied as the blob converts, as C++ copies them.
+export const bufferBytes = testCase(async (env) => {
+  const ae = env.aebinding;
+  const buffer = new Uint8Array([1, 2]);
+  const resizable = new Uint8Array(new ArrayBuffer(2, { maxByteLength: 4 }));
+  resizable.set([3, 4]);
+  const later = {
+    toString() {
+      buffer[0] = 9;
+      resizable[0] = 9;
+      return 'later';
+    },
+  };
+  await assertWrites(ae, [{ blobs: [buffer, resizable, later] }], {
+    blob1: [9, 2],
+    blob2: [3, 4],
+    blob3: bytes('later'),
+  });
+});
+
 export const doubles = testCase(async (env) => {
   const ae = env.aebinding;
   // The JSON encoding of the message writes non-finite doubles as strings.

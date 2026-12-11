@@ -1454,8 +1454,8 @@ To port a C++ JSG signature:
 
 | C++ JSG | Rust JSG |
 | --- | --- |
-| `kj::Array<kj::byte>` returned | `v8::Local<'s, v8::ArrayBuffer>`, from `to_js_array_buffer` |
-| `kj::Array<kj::byte>` parameter | `v8::Local<'s, v8::ArrayBufferView>`; C++ JSG also accepts a bare `ArrayBuffer`, for which take a `v8::Local<'s, v8::Value>` and `try_into()` each |
+| `kj::Array<kj::byte>` returned | `jsg::Bytes`, or `v8::Local<'s, v8::ArrayBuffer>` from `to_js_array_buffer` |
+| `kj::Array<kj::byte>` or `kj::Array<const kj::byte>` parameter | `jsg::Bytes`: it takes what C++ JSG takes, and reads the bytes when Rust reads them, under the lock, as `asBytes()` views them; a resizable or immutable buffer's bytes are copied at conversion |
 | `jsg::BufferSource` | `v8::Local<'s, v8::Value>`; check `is_array_buffer()` / `is_array_buffer_view()` and `try_into()` each |
 | `v8::Local<v8::Uint8Array>` returned | `v8::Local<'s, v8::Uint8Array>`, from `to_js_typed_array` |
 | `kj::Array<T>` of other numbers returned | `Vec<T>`, an `Array` |
@@ -1465,8 +1465,8 @@ To port a C++ JSG signature:
 | `kj::Array<T>` of anything else | `Vec<T>` |
 
 A `#[jsg_struct]` field converts with its `ToJS` impl like any other value, so a `Vec<u8>` field
-becomes an `Array` of numbers. A field has no way to choose a typed array or an `ArrayBuffer`, so
-a `JSG_STRUCT` with a `kj::Array<kj::byte>` field has no direct port.
+becomes an `Array` of numbers. A `JSG_STRUCT` field of type `kj::Array<kj::byte>` or
+`kj::Array<const kj::byte>` ports to a `jsg::Bytes` field.
 
 ## Union Types
 

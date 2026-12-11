@@ -13,12 +13,48 @@ use jsg::TypeInfo;
 use jsg::rtti;
 use jsg::v8;
 
-/// A data point as JavaScript describes it, before its limits are checked.
-#[derive(Debug, Default, PartialEq)]
-pub struct DataPoint {
-    pub indexes: Option<Vec<Nullable<Bytes>>>,
+/// A data point as JavaScript describes it, before its limits are checked. Its indexes and blobs
+/// are [`Bytes`] as converted, then, from [`DataPoint::read`], the bytes themselves.
+pub struct DataPoint<B = Bytes> {
+    pub indexes: Option<Vec<Nullable<B>>>,
     pub doubles: Option<Vec<f64>>,
-    pub blobs: Option<Vec<Nullable<Bytes>>>,
+    pub blobs: Option<Vec<Nullable<B>>>,
+}
+
+impl<B> Default for DataPoint<B> {
+    fn default() -> Self {
+        Self {
+            indexes: None,
+            doubles: None,
+            blobs: None,
+        }
+    }
+}
+
+impl DataPoint {
+    /// The data point with the bytes of each index and blob as they are now. A buffer's bytes
+    /// are the isolate's memory, which only a thread holding the lock may read, so they are read
+    /// here rather than where the message is built, which in a Durable Object runs without the
+    /// lock once the output gate opens.
+    #[must_use]
+    pub fn read(self, lock: &Lock<'_>) -> DataPoint<Vec<u8>> {
+        let read = |values: Option<Vec<Nullable<Bytes>>>| {
+            values.map(|values| {
+                values
+                    .into_iter()
+                    .map(|value| match value {
+                        Nullable::Some(bytes) => Nullable::Some(bytes.0.into_vec(lock)),
+                        Nullable::Null => Nullable::Null,
+                    })
+                    .collect()
+            })
+        };
+        DataPoint {
+            indexes: read(self.indexes),
+            doubles: self.doubles,
+            blobs: read(self.blobs),
+        }
+    }
 }
 
 const NAME: &str = "AnalyticsEngineEvent";
@@ -105,11 +141,29 @@ fn field<'s, T: FromJS<'s>>(
 
 /// An index or blob, like a C++ `kj::OneOf<kj::Array<kj::byte>, kj::String>`.
 ///
-/// It is the bytes of a buffer source, or of any other value as a string. A string is written
-/// as `kj::String` holds it: UTF-8, but with each lone surrogate as its three WTF-8 bytes rather
-/// than as U+FFFD.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Bytes(pub Vec<u8>);
+/// It is the bytes of a buffer source, or of any other value as a string. A string is written as
+/// `kj::String` holds it: UTF-8, but with each lone surrogate as its three WTF-8 bytes rather
+/// than as U+FFFD. A buffer's bytes are read by [`DataPoint::read`], after every field has
+/// converted, as C++ reads the `kj::Array<kj::byte>` when it builds the message, so a write
+/// from a later field's getter is in the message. In a Durable Object, C++ builds the message
+/// once the output gate opens, and reads the bytes then.
+// TODO(soon): In a Durable Object, read a buffer's bytes once the output gate opens, as C++ does,
+// rather than when `writeDataPoint()` is called.
+pub struct Bytes(jsg::Bytes);
+
+impl std::ops::Deref for Bytes {
+    type Target = jsg::Bytes;
+
+    fn deref(&self) -> &jsg::Bytes {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for Bytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes.into())
+    }
+}
 
 impl Type for Bytes {
     fn class_name() -> &'static str {
@@ -134,33 +188,13 @@ impl<'s> FromJS<'s> for Bytes {
     }
 
     fn from_js(lock: &mut Lock<'s>, value: v8::Local<'s, v8::Value>) -> jsg::Result<Self> {
-        if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
-            return Ok(Self(buffer.as_slice(lock).to_vec()));
-        }
-        if let Ok(buffer) = v8::Local::<v8::SharedArrayBuffer>::try_from(value) {
-            return Ok(Self(shared_bytes(lock, buffer)));
-        }
-        if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
-            return Ok(Self(view.as_slice(lock).to_vec()));
+        if let Some(bytes) = jsg::Bytes::try_from_js(lock, value)? {
+            return Ok(Self(bytes));
         }
         let string = value.to_js_string(lock)?;
         let mut bytes = vec![0; string.utf8_length(lock)];
         let written = string.write_utf8(lock, &mut bytes, v8::WriteFlags::None);
         bytes.truncate(written);
-        Ok(Self(bytes))
+        Ok(bytes.into())
     }
-}
-
-/// A copy of the bytes of `buffer`.
-#[expect(
-    unsafe_code,
-    reason = "the bytes of a SharedArrayBuffer are readable only through an unsafe slice"
-)]
-fn shared_bytes<'s>(lock: &Lock<'s>, buffer: v8::Local<'s, v8::SharedArrayBuffer>) -> Vec<u8> {
-    let store = buffer.backing_store();
-    // SAFETY: nothing writes the bytes while they are copied. `lock` keeps this isolate's
-    // JavaScript from running, and no other isolate can reach the memory: only
-    // structuredClone(), within the isolate, deserializes a SharedArrayBuffer, and the
-    // deserializers that cross isolates (RPC, the memory cache, stored values) take none.
-    unsafe { store.as_slice(lock) }.to_vec()
 }

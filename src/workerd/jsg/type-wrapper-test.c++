@@ -176,6 +176,13 @@ KJ_TEST("Uint8Arrays") {
 
   e.expectEval(
       kj::str("decodeUtf8Const(new Uint8Array([", byteSequenceStr, "]))"), "string", "foo 😺");
+
+  e.expectEval("decodeUtf8([102, 111, 111])", "throws",
+      "TypeError: Failed to execute 'decodeUtf8' on 'Uint8Context': parameter 1 is not of type "
+      "'ArrayBuffer or ArrayBufferView'.");
+  e.expectEval("decodeUtf8Const([102, 111, 111])", "throws",
+      "TypeError: Failed to execute 'decodeUtf8Const' on 'Uint8Context': parameter 1 is not of "
+      "type 'ArrayBuffer or ArrayBufferView'.");
 }
 
 // ========================================================================================

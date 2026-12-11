@@ -74,6 +74,7 @@ impl AnalyticsEngine {
         context.new_analytics_engine_request()?;
         let point = event.unwrap_or_default();
         encode::validate(&point, ERROR_PREFIX)?;
+        let point = point.read(lock);
         let header = self.binding.header.clone();
         context.write_logfwdr_with(self.binding.channel, move || {
             encode::encode(&header, &point, timestamp())

@@ -556,6 +556,10 @@ Local local_new_array_buffer_empty(Isolate* isolate, size_t byte_length);
 MaybeLocal array_buffer_new_with_mode(
     Isolate* isolate, size_t byte_length, BackingStoreInitializationMode mode);
 Local array_buffer_from_backing_store(Isolate* isolate, size_t store);
+// A new ArrayBuffer over up to `length` bytes of `store` from `offset`, as C++ JSG wraps a
+// kj::Array<kj::byte> that views a buffer's memory, or a copy of them if the store is immutable.
+Local array_buffer_over_backing_store_range(
+    Isolate* isolate, size_t store, size_t offset, size_t length);
 size_t local_array_buffer_byte_length(const Local& buffer);
 uint8_t* local_array_buffer_data(const Local& buffer);
 // Returns the address of the buffer's first byte (zero if it has none) and sets `byteLength` to
@@ -614,6 +618,10 @@ size_t backing_store_byte_length(size_t ptr);
 size_t backing_store_max_byte_length(size_t ptr);
 bool backing_store_is_shared(size_t ptr);
 bool backing_store_is_resizable_by_user_javascript(size_t ptr);
+// Copies up to `length` bytes of the store, from byte `offset`, into the spare capacity of `out`,
+// which must be empty, and returns how many it copied, which the caller sets as `out`'s length. It
+// copies none past the store's end.
+size_t backing_store_copy_to(size_t ptr, size_t offset, size_t length, ::rust::Vec<uint8_t>& out);
 
 // Global<T>
 void global_reset(Global& value);
@@ -667,6 +675,8 @@ const TraitObjectPtr* unwrap_method_receiver(Isolate* isolate, Local value);
 // Returns false, and detaches nothing, if an exception or a termination is pending.
 bool local_array_buffer_detach(Isolate* isolate, const Local& buffer);
 bool local_array_buffer_was_detached(const Local& buffer);
+bool local_array_buffer_is_resizable_by_user_javascript(const Local& buffer);
+bool local_array_buffer_is_immutable(const Local& buffer);
 bool local_array_buffer_is_detachable(const Local& buffer);
 
 // Value-level shared check

@@ -60,8 +60,9 @@ namespace {
 // protection key that it allocates as the platform is created. Only the allocating thread gets
 // access to the key, and threads inherit their access from the thread that creates them, so V8
 // must start before any thread that will use it. `--allow-natives-syntax` lets tests optimize
-// functions on demand to reach fast callbacks.
-::workerd::jsg::V8System v8System({"--allow-natives-syntax"});
+// functions on demand to reach fast callbacks, and `--js-immutable-arraybuffer`, which V8 stages
+// and workerd does not set, lets tests make immutable buffers, which C++ JSG handles.
+::workerd::jsg::V8System v8System({"--allow-natives-syntax", "--js-immutable-arraybuffer"});
 }  // namespace
 
 TestHarness::TestHarness(

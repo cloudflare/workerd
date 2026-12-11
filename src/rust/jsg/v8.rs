@@ -278,6 +278,13 @@ pub mod ffi {
         pub unsafe fn backing_store_max_byte_length(store: usize) -> usize;
         pub unsafe fn backing_store_is_shared(store: usize) -> bool;
         pub unsafe fn backing_store_is_resizable_by_user_javascript(store: usize) -> bool;
+        #[nothrow]
+        pub unsafe fn backing_store_copy_to(
+            store: usize,
+            offset: usize,
+            length: usize,
+            out: &mut Vec<u8>,
+        ) -> usize;
         pub unsafe fn backing_store_new_resizable(
             byte_length: usize,
             max_byte_length: usize,
@@ -364,6 +371,12 @@ pub mod ffi {
         ) -> MaybeLocal;
         pub unsafe fn array_buffer_from_backing_store(isolate: *mut Isolate, store: usize)
         -> Local;
+        pub unsafe fn array_buffer_over_backing_store_range(
+            isolate: *mut Isolate,
+            store: usize,
+            offset: usize,
+            length: usize,
+        ) -> Local;
         #[nothrow]
         pub unsafe fn local_array_buffer_byte_length(buffer: &Local) -> usize;
         #[nothrow]
@@ -962,6 +975,8 @@ pub mod ffi {
         pub unsafe fn local_array_buffer_detach(isolate: *mut Isolate, buffer: &Local) -> bool;
         pub unsafe fn local_array_buffer_was_detached(buffer: &Local) -> bool;
         pub unsafe fn local_array_buffer_is_detachable(buffer: &Local) -> bool;
+        pub unsafe fn local_array_buffer_is_resizable_by_user_javascript(buffer: &Local) -> bool;
+        pub unsafe fn local_array_buffer_is_immutable(buffer: &Local) -> bool;
 
         // Value-level shared check
         pub unsafe fn local_array_buffer_is_shared(value: &Local) -> bool;
@@ -1890,6 +1905,55 @@ impl BackingStore {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.byte_length() == 0
+    }
+
+    /// Copies up to `length` bytes, from byte `offset`, into a new `Vec<u8>`; it copies none past
+    /// the store's end. C++ copies them, as [`Local<SharedArrayBuffer>::to_vec`] does, so Rust
+    /// never borrows memory that another agent may write. A `BackingStore` outlives its scope,
+    /// and the memory belongs to the isolate, which JavaScript may write and which may be
+    /// protected from threads without the lock, so it takes `_lock`. The store does not know its
+    /// isolate, so it cannot check that `_lock` is that isolate's, and it is for
+    /// [`Bytes`](crate::Bytes), which records the isolate and checks.
+    pub(crate) fn copy_range(
+        &self,
+        _lock: &crate::Lock<'_>,
+        offset: usize,
+        length: usize,
+    ) -> Vec<u8> {
+        copy_to_vec(|out| {
+            // SAFETY: ptr is valid and owned by self, and `out` is empty.
+            unsafe { ffi::backing_store_copy_to(self.ptr.get(), offset, length, out) }
+        })
+    }
+
+    /// A new `ArrayBuffer` over up to `length` bytes of the store, from byte `offset`, none past
+    /// its end, as C++ JSG wraps a `kj::Array<kj::byte>` that views a buffer's memory: the new
+    /// buffer shares the memory and keeps the store alive, so a write to either is in both. An
+    /// empty range is a new empty buffer, and the bytes of an immutable store, which JavaScript
+    /// must not be able to write, are copied into a new buffer, as are those of a store that
+    /// JavaScript can shrink, whose memory V8 may decommit. Like [`copy_range`](Self::copy_range),
+    /// it cannot check the isolate, and it is for [`Bytes`](crate::Bytes).
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "it creates a handle, which takes the lock mutably, as the public constructors do"
+    )]
+    pub(crate) fn array_buffer_over_range<'s>(
+        &self,
+        lock: &mut crate::Lock<'s>,
+        offset: usize,
+        length: usize,
+    ) -> Local<'s, ArrayBuffer> {
+        let isolate = lock.isolate();
+        // SAFETY: Lock guarantees the isolate is locked and a HandleScope is active, and ptr is
+        // valid and owned by self; C++ copies the shared_ptr it points to.
+        unsafe {
+            Local::from_ffi(ffi::array_buffer_over_backing_store_range(
+                isolate.as_ffi(),
+                self.ptr.get(),
+                offset,
+                length,
+            ))
+        }
     }
 
     /// Returns a shared byte slice into the backing store data.
@@ -3305,6 +3369,21 @@ impl<'s> Local<'s, ArrayBuffer> {
     pub fn was_detached(&self) -> bool {
         // SAFETY: handle is valid within the current HandleScope.
         unsafe { ffi::local_array_buffer_was_detached(self.raw()) }
+    }
+
+    /// Returns `true` if JavaScript can resize this buffer: a resizable `ArrayBuffer` or a
+    /// growable `SharedArrayBuffer`. It asks the buffer rather than its backing store, whose flag
+    /// is not set for a growable `SharedArrayBuffer` of shared WebAssembly memory.
+    pub fn is_resizable_by_user_javascript(&self) -> bool {
+        // SAFETY: handle is valid within the current HandleScope.
+        unsafe { ffi::local_array_buffer_is_resizable_by_user_javascript(self.raw()) }
+    }
+
+    /// Returns `true` if this `ArrayBuffer` is immutable, as `transferToImmutable()` makes one:
+    /// JavaScript can neither write, resize nor detach it.
+    pub fn is_immutable(&self) -> bool {
+        // SAFETY: handle is valid within the current HandleScope.
+        unsafe { ffi::local_array_buffer_is_immutable(self.raw()) }
     }
 
     /// Returns `true` if this `ArrayBuffer` can be detached.

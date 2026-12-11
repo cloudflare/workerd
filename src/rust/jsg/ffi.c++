@@ -1048,6 +1048,33 @@ Local array_buffer_from_backing_store(Isolate* isolate, size_t ptr) {
       v8::ArrayBuffer::New(isolate, *reinterpret_cast<std::shared_ptr<v8::BackingStore>*>(ptr)));
 }
 
+Local array_buffer_over_backing_store_range(
+    Isolate* isolate, size_t ptr, size_t offset, size_t length) {
+  auto& store = *reinterpret_cast<std::shared_ptr<v8::BackingStore>*>(ptr);
+  auto storeLength = store->ByteLength();
+  offset = kj::min(offset, storeLength);
+  length = kj::min(length, storeLength - offset);
+  // As ArrayBufferWrapper::wrap(kj::Array<byte>) does: an empty array is a new empty buffer, memory
+  // in the sandbox is shared by the new buffer, which keeps the store alive, and memory outside it
+  // is copied in. Immutable memory is copied too, since the new buffer is mutable and V8 relies on
+  // immutable memory not changing.
+  if (length == 0) {
+    return to_ffi(v8::ArrayBuffer::New(isolate, 0));
+  }
+  auto begin = static_cast<uint8_t*>(store->Data()) + offset;
+  // A resizable buffer can decommit memory it shrinks past, so its bytes are copied too; a
+  // growable SharedArrayBuffer only grows, so it is shared.
+  if (store->IsImmutable() || (store->IsResizableByUserJavaScript() && !store->IsShared()) ||
+      !isolate->GetGroup().SandboxContains(begin)) {
+    return local_new_array_buffer(isolate, begin, length);
+  }
+  auto owner = new std::shared_ptr<v8::BackingStore>(store);
+  auto backing = v8::ArrayBuffer::NewBackingStore(begin, length, [](void*, size_t, void* owner) {
+    delete static_cast<std::shared_ptr<v8::BackingStore>*>(owner);
+  }, owner);
+  return to_ffi(v8::ArrayBuffer::New(isolate, std::move(backing)));
+}
+
 size_t local_array_buffer_byte_length(const Local& buffer) {
   return local_as_ref_from_ffi<v8::ArrayBuffer>(buffer)->ByteLength();
 }
@@ -1209,6 +1236,14 @@ bool backing_store_is_resizable_by_user_javascript(size_t ptr) {
       ->IsResizableByUserJavaScript();
 }
 
+size_t backing_store_copy_to(size_t ptr, size_t offset, size_t length, ::rust::Vec<uint8_t>& out) {
+  auto& store = **reinterpret_cast<std::shared_ptr<v8::BackingStore>*>(ptr);
+  auto storeLength = store.ByteLength();
+  if (offset > storeLength) return 0;
+  length = kj::min(length, storeLength - offset);
+  return copyInto(kj::arrayPtr(static_cast<const uint8_t*>(store.Data()) + offset, length), out);
+}
+
 // ArrayBuffer detach/detachable/was-detached
 bool local_array_buffer_detach(Isolate* isolate, const Local& buffer) {
   // Detach() runs no JavaScript, but enters V8 with the current context, which V8 does not allow
@@ -1220,6 +1255,14 @@ bool local_array_buffer_detach(Isolate* isolate, const Local& buffer) {
 
 bool local_array_buffer_was_detached(const Local& buffer) {
   return local_as_ref_from_ffi<v8::ArrayBuffer>(buffer)->WasDetached();
+}
+
+bool local_array_buffer_is_resizable_by_user_javascript(const Local& buffer) {
+  return local_as_ref_from_ffi<v8::ArrayBuffer>(buffer)->IsResizableByUserJavaScript();
+}
+
+bool local_array_buffer_is_immutable(const Local& buffer) {
+  return local_as_ref_from_ffi<v8::ArrayBuffer>(buffer)->IsImmutable();
 }
 
 bool local_array_buffer_is_detachable(const Local& buffer) {

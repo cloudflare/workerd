@@ -37,7 +37,11 @@ pub fn validate_blobs(blobs: &[Nullable<Bytes>], prefix: &str) -> jsg::Result<()
             format_args!("Maximum of {MAX_ARRAY_MEMBERS} blobs supported."),
         ));
     }
-    let size: usize = blobs.iter().filter_map(bytes).map(<[u8]>::len).sum();
+    let size: usize = blobs
+        .iter()
+        .filter_map(bytes)
+        .map(|bytes| bytes.len())
+        .sum();
     if size > MAX_CUMULATIVE_BYTES_IN_BLOBS {
         return Err(limit_error(
             prefix,
@@ -89,9 +93,9 @@ fn limit_error(prefix: &str, message: std::fmt::Arguments<'_>) -> jsg::Error {
     jsg::Error::new_type_error(format!("{prefix}{message}"))
 }
 
-fn bytes(value: &Nullable<Bytes>) -> Option<&[u8]> {
+fn bytes<B>(value: &Nullable<B>) -> Option<&B> {
     match value {
-        Nullable::Some(Bytes(bytes)) => Some(bytes),
+        Nullable::Some(bytes) => Some(bytes),
         Nullable::Null => None,
     }
 }
@@ -108,7 +112,7 @@ pub struct Header {
 /// The serialized `AnalyticsEngineEvent` for `point`, which [`validate`] accepts, written at
 /// `timestamp`, in nanoseconds since the Unix epoch.
 #[must_use]
-pub fn encode(header: &Header, point: &DataPoint, timestamp: i64) -> Vec<u8> {
+pub fn encode(header: &Header, point: &DataPoint<Vec<u8>>, timestamp: i64) -> Vec<u8> {
     let mut message = capnp::message::Builder::new_default();
     let mut event = message.init_root::<analytics_engine_event::Builder<'_>>();
     event.set_account_id(header.account_id);

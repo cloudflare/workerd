@@ -509,10 +509,6 @@ fn backing_store_outlives_local() {
     });
 }
 
-// =============================================================================
-// ArrayBufferView
-// =============================================================================
-
 #[test]
 fn array_buffer_view_from_typed_array() {
     let harness = crate::Harness::new();

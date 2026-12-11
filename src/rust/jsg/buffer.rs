@@ -16,7 +16,10 @@
 //! whose `as_slice(lock)` reads its memory in place. For an owned copy, call `to_vec()` on the
 //! slice.
 
+use std::sync::Arc;
+
 use crate::Lock;
+use crate::isolate_state::IsolateState;
 use crate::v8;
 
 /// Converts a slice of numbers to the typed array of its element type: `[u8]` to a
@@ -101,5 +104,221 @@ pub trait ToJsArrayBuffer {
 impl ToJsArrayBuffer for [u8] {
     fn to_js_array_buffer<'s>(&self, lock: &mut Lock<'s>) -> v8::Local<'s, v8::ArrayBuffer> {
         v8::ArrayBuffer::new(lock, self)
+    }
+}
+
+/// The bytes of an `ArrayBuffer`, an `ArrayBufferView` or a `SharedArrayBuffer`, as C++ JSG
+/// takes a `kj::Array<kj::byte>` or a `kj::Array<const kj::byte>`, a method parameter or struct
+/// field, with `jsg::asBytes()`.
+///
+/// Anything else is a type error naming `ArrayBuffer or ArrayBufferView`, as in C++.
+///
+/// Like `asBytes()`, which views the buffer's memory, it keeps the range of the buffer's backing
+/// store that the value covers at conversion, and the bytes are read when Rust reads them, with
+/// [`to_vec`](Self::to_vec) or [`into_vec`](Self::into_vec), which take the lock, as reading the
+/// isolate's memory needs it, however long `Bytes` lives. So a write made in between, by the
+/// conversion of a later argument or field, say, is in what Rust reads, as it is in what C++
+/// reads. C++ copies the range into a new `Vec`, so Rust never borrows memory that JavaScript or
+/// another agent may write. A resizable buffer can decommit its memory, and an immutable one must
+/// not be written through what Rust returns, so their bytes are copied at conversion, as
+/// `asBytes()` copies them.
+///
+/// RTTI describes it as C++ describes `kj::Array<kj::byte>`, so TypeScript declares it as
+/// `ArrayBuffer | ArrayBufferView` for a parameter. As a return value it converts to a new
+/// `ArrayBuffer`, as C++ wraps a `kj::Array<kj::byte>`: one taken from a fixed-length buffer
+/// shares that buffer's memory, as the array `asBytes()` returns views it, so a write to either
+/// is in both, and bytes copied at conversion or made in Rust are copied into a new buffer. So
+/// are the bytes of memory that became immutable after conversion, as `transferToImmutable()`
+/// makes a buffer's memory, which C++ would share: JavaScript must not be able to write it. The
+/// returned buffer keeps sharing the memory once JavaScript has it, as C++'s does, so if
+/// JavaScript later makes the source buffer's memory immutable, the returned buffer can still
+/// write it.
+///
+/// The bytes of a buffer are the memory of the isolate it was converted in, so reading them under
+/// the lock of another isolate panics, and returning them there is an internal error. Bytes
+/// copied at conversion or made in Rust belong to no isolate.
+pub struct Bytes(Content);
+
+/// Where the bytes of a [`Bytes`] are.
+enum Content {
+    Copied(Vec<u8>),
+    /// `length` bytes from `offset` in `store`, a buffer's memory in the isolate whose state is
+    /// `isolate`.
+    Range {
+        store: v8::BackingStore,
+        offset: usize,
+        length: usize,
+        isolate: Arc<IsolateState>,
+    },
+}
+
+crate::jsg_traced_unchecked!(Bytes);
+
+impl Bytes {
+    const TYPE_NAME: &'static str = "ArrayBuffer or ArrayBufferView";
+
+    /// The bytes of `value`, or `None` if it is not a buffer source, in C++'s order: a view,
+    /// then an `ArrayBuffer`, then a `SharedArrayBuffer`.
+    fn of<'s>(lock: &mut Lock<'s>, value: v8::Local<'s, v8::Value>) -> Option<Self> {
+        if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
+            let (offset, length) = (view.byte_offset(), view.byte_length());
+            let buffer = view.buffer(lock);
+            if buffer.is_resizable_by_user_javascript() || buffer.is_immutable() {
+                return Some(Self(Content::Copied(view.to_vec())));
+            }
+            return Some(Self::range(lock, buffer.backing_store(), offset, length));
+        }
+        if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
+            if buffer.is_resizable_by_user_javascript() || buffer.is_immutable() {
+                return Some(Self(Content::Copied(buffer.to_vec())));
+            }
+            let store = buffer.backing_store();
+            let length = store.byte_length();
+            return Some(Self::range(lock, store, 0, length));
+        }
+        if let Ok(buffer) = v8::Local::<v8::SharedArrayBuffer>::try_from(value) {
+            let store = buffer.backing_store();
+            let length = store.byte_length();
+            return Some(Self::range(lock, store, 0, length));
+        }
+        None
+    }
+
+    fn range(lock: &mut Lock<'_>, store: v8::BackingStore, offset: usize, length: usize) -> Self {
+        Self(Content::Range {
+            store,
+            offset,
+            length,
+            isolate: Arc::clone(lock.isolate_state()),
+        })
+    }
+
+    /// The number of bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            Content::Copied(bytes) => bytes.len(),
+            Content::Range { length, .. } => *length,
+        }
+    }
+
+    /// Returns `true` if there are no bytes.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// A copy of the bytes as they are now.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the one the bytes were converted in.
+    #[must_use]
+    #[track_caller]
+    pub fn to_vec(&self, lock: &Lock<'_>) -> Vec<u8> {
+        match &self.0 {
+            Content::Copied(bytes) => bytes.clone(),
+            Content::Range {
+                store,
+                offset,
+                length,
+                isolate,
+            } => {
+                assert_in_isolate_of(lock, isolate);
+                store.copy_range(lock, *offset, *length)
+            }
+        }
+    }
+
+    /// The bytes as they are now, copied unless conversion already copied them.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the one the bytes were converted in.
+    #[must_use]
+    #[track_caller]
+    pub fn into_vec(self, lock: &Lock<'_>) -> Vec<u8> {
+        match self.0 {
+            Content::Copied(bytes) => bytes,
+            Content::Range {
+                store,
+                offset,
+                length,
+                isolate,
+            } => {
+                assert_in_isolate_of(lock, &isolate);
+                store.copy_range(lock, offset, length)
+            }
+        }
+    }
+}
+
+const OTHER_ISOLATE: &str =
+    "attempt to use a jsg::Bytes in an isolate other than the one it was created in";
+
+/// Returns `true` if `lock` belongs to the isolate of `isolate`, whose memory the bytes are:
+/// another isolate's lock does not keep that isolate's JavaScript from writing them, nor give the
+/// thread access to its memory.
+fn in_isolate_of(lock: &Lock<'_>, isolate: &IsolateState) -> bool {
+    !isolate.is_closed() && isolate.belongs_to(lock.isolate().as_ffi())
+}
+
+/// Panics unless [`in_isolate_of`].
+#[track_caller]
+fn assert_in_isolate_of(lock: &Lock<'_>, isolate: &IsolateState) {
+    assert!(in_isolate_of(lock, isolate), "{OTHER_ISOLATE}");
+}
+
+impl From<Vec<u8>> for Bytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Content::Copied(bytes))
+    }
+}
+
+impl crate::TypeInfo for Bytes {
+    fn describe(_cx: &mut crate::rtti::Context) -> crate::rtti::Type {
+        crate::rtti::Type::Bytes
+    }
+}
+
+impl<'s> crate::FromJS<'s> for Bytes {
+    type ResultType = Self;
+
+    fn type_name() -> String {
+        Self::TYPE_NAME.to_owned()
+    }
+
+    fn from_js(lock: &mut Lock<'s>, value: v8::Local<'s, v8::Value>) -> crate::Result<Self> {
+        Self::try_from_js(lock, value)?.ok_or_else(|| {
+            crate::Error::new_type_error(format!(
+                "Expected {} but got {}",
+                Self::TYPE_NAME,
+                value.type_of(lock)
+            ))
+        })
+    }
+
+    fn try_from_js(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+    ) -> crate::Result<Option<Self>> {
+        Ok(Self::of(lock, value))
+    }
+}
+
+impl<'s> crate::ToJS<'s> for Bytes {
+    fn to_js(self, lock: &mut Lock<'s>) -> crate::Result<v8::Local<'s, v8::Value>> {
+        match self.0 {
+            Content::Copied(bytes) => Ok(bytes.to_js_array_buffer(lock).into()),
+            Content::Range {
+                store,
+                offset,
+                length,
+                isolate,
+            } => {
+                if !in_isolate_of(lock, &isolate) {
+                    return Err(crate::Error::new_internal_error(OTHER_ISOLATE));
+                }
+                Ok(store.array_buffer_over_range(lock, offset, length).into())
+            }
+        }
     }
 }
