@@ -756,6 +756,11 @@ pub mod ffi {
             object: &Local,
             names: &mut Vec<Local>,
         ) -> bool;
+        pub unsafe fn local_object_get_own_non_index_property_names(
+            isolate: *mut Isolate,
+            object: &Local,
+            names: &mut Vec<Local>,
+        ) -> bool;
         pub unsafe fn local_object_set_prototype(
             isolate: *mut Isolate,
             object: &Local,
@@ -5108,6 +5113,21 @@ impl<'s> Local<'s, Object> {
         lock: &mut Lock<'s>,
     ) -> crate::Result<Vec<Local<'s, String>>> {
         self.property_names(lock, ffi::local_object_get_property_names_with_prototypes)
+    }
+
+    /// Returns the names of the object's own string-keyed properties, enumerable or not, without
+    /// integer indices, in property order, as C++ JSG's `JsObject::getPropertyNames()` with
+    /// `OWN_ONLY`, `SKIP_SYMBOLS` and `SKIP_INDICES` lists them: for an array, they include
+    /// `length`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`keys`](Self::keys).
+    pub fn own_non_index_property_names(
+        self,
+        lock: &mut Lock<'s>,
+    ) -> crate::Result<Vec<Local<'s, String>>> {
+        self.property_names(lock, ffi::local_object_get_own_non_index_property_names)
     }
 
     /// Lists the object's property names with `list`, one of the shims that store them in a

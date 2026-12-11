@@ -260,6 +260,75 @@ fn property_names_with_prototypes_include_inherited_and_skip_indices_and_symbols
     });
 }
 
+fn own_non_index_names<'s>(
+    lock: &mut jsg::Lock<'s>,
+    value: v8::Local<'s, v8::Value>,
+) -> Vec<String> {
+    v8::Local::<v8::Object>::try_from(value)
+        .unwrap()
+        .own_non_index_property_names(lock)
+        .unwrap()
+        .into_iter()
+        .map(|name| String::from_js(lock, name.into()).unwrap())
+        .collect()
+}
+
+#[test]
+fn own_non_index_property_names_include_non_enumerable_and_skip_indices_symbols_and_inherited() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let object = ctx
+            .eval_raw(
+                lock,
+                "class Base { inherited() {} }
+                 const o = Object.assign(new Base(), { own: 1, 0: 'index', [Symbol('s')]: 2 });
+                 Object.defineProperty(o, 'hidden', { value: 3, enumerable: false });
+                 o",
+            )
+            .unwrap();
+        assert_eq!(own_non_index_names(lock, object), ["own", "hidden"]);
+        let array = ctx.eval_raw(lock, "['a', 'b']").unwrap();
+        assert_eq!(own_non_index_names(lock, array), ["length"]);
+        // Unlike `keys()`, the listing does not ask a Proxy whether a name is enumerable.
+        let proxy = ctx
+            .eval_raw(
+                lock,
+                "new Proxy({ a: 1 }, { getOwnPropertyDescriptor() { throw new Error('ran'); } })",
+            )
+            .unwrap();
+        assert_eq!(own_non_index_names(lock, proxy), ["a"]);
+        Ok(())
+    });
+}
+
+/// What a Proxy `ownKeys` trap throws stays pending, and reaches the `try_catch` unchanged.
+#[test]
+fn own_non_index_property_names_leave_what_an_own_keys_trap_throws_pending() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let value = ctx
+            .eval_raw(
+                lock,
+                "new Proxy({}, { ownKeys() { throw new RangeError('ownKeys'); } })",
+            )
+            .unwrap();
+        let object = v8::Local::<v8::Object>::try_from(value).unwrap();
+        let caught = lock
+            .try_catch(|lock| {
+                let err = object
+                    .own_non_index_property_names(lock)
+                    .expect_err("listed names");
+                assert!(err.is_pending(), "not pending: {err}");
+                Err::<(), _>(err)
+            })
+            .expect("execution should not be terminating")
+            .expect_err("should have caught an exception");
+        assert_eq!(
+            String::from_js(lock, caught).unwrap(),
+            "RangeError: ownKeys"
+        );
+        Ok(())
+    });
+}
+
 /// While an exception is pending, listing names and converting to an object do nothing and return
 /// a pending error, and the exception reaches the `try_catch` unchanged.
 #[test]
@@ -273,6 +342,10 @@ fn property_names_and_to_object_do_nothing_while_an_exception_is_pending() {
                 let err = object
                     .property_names_with_prototypes(lock)
                     .expect_err("listed names");
+                assert!(err.is_pending(), "not pending: {err}");
+                let err = object
+                    .own_non_index_property_names(lock)
+                    .expect_err("listed own names");
                 assert!(err.is_pending(), "not pending: {err}");
                 let err = value.to_object(lock).expect_err("converted to an object");
                 assert!(err.is_pending(), "not pending: {err}");
@@ -290,7 +363,7 @@ fn property_names_and_to_object_do_nothing_while_an_exception_is_pending() {
 
 #[jsg_resource]
 struct Terminator {
-    /// Whether both calls failed with the termination still pending.
+    /// Whether every call failed with the termination still pending.
     saw_pending: Cell<bool>,
 }
 
@@ -309,11 +382,18 @@ impl Terminator {
         let names = names_of
             .property_names_with_prototypes(lock)
             .expect_err("listed names while terminating");
+        let own_names = names_of
+            .own_non_index_property_names(lock)
+            .expect_err("listed own names while terminating");
         let err = object
             .to_object(lock)
             .expect_err("converted to an object while terminating");
-        self.saw_pending
-            .set(names.is_pending() && err.is_pending() && lock.is_execution_terminating());
+        self.saw_pending.set(
+            names.is_pending()
+                && own_names.is_pending()
+                && err.is_pending()
+                && lock.is_execution_terminating(),
+        );
         Err(err)
     }
 }

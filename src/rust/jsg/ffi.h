@@ -469,6 +469,10 @@ bool local_object_get_own_property_names(
 // and inherited, enumerable or not, without integer indices.
 bool local_object_get_property_names_with_prototypes(
     Isolate* isolate, const Local& object, ::rust::Vec<Local>& names);
+// As local_object_get_own_property_names(), for the names of every own string-keyed property,
+// enumerable or not, without integer indices.
+bool local_object_get_own_non_index_property_names(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names);
 
 // Local<Promise>
 PromiseState local_promise_state(const Local& promise);

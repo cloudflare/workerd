@@ -29,6 +29,13 @@ struct ShapeFieldStruct {
     pub other: u32,
 }
 
+/// Has a field named by a raw identifier, as a property named `type` must be.
+#[jsg_struct]
+#[derive(Debug, PartialEq)]
+struct RawFieldStruct {
+    pub r#type: Option<String>,
+}
+
 #[jsg_struct]
 struct NestedStruct {
     pub inner: String,
@@ -186,6 +193,46 @@ fn struct_with_multiple_properties() {
         assert!(active_value.unwrap().is_string());
         Ok(())
     });
+}
+
+/// A raw identifier names the property without its `r#`, in both directions.
+#[test]
+fn raw_field_identifier_is_the_property_without_its_prefix() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        assert_eq!(
+            convert::<RawFieldStruct>(lock, ctx, "({ type: 'json' })")?,
+            RawFieldStruct {
+                r#type: Some("json".to_owned()),
+            }
+        );
+        let wrapped = RawFieldStruct {
+            r#type: Some("text".to_owned()),
+        }
+        .to_js(lock)?;
+        let obj: v8::Local<'_, v8::Object> = wrapped.try_into().unwrap();
+        assert!(obj.has(lock, "type").unwrap());
+        assert!(!obj.has(lock, "r#type").unwrap());
+        Ok(())
+    });
+
+    // RTTI, and so TypeScript, names the member as JavaScript sees it.
+    let mut cx = jsg::rtti::Context::default();
+    <RawFieldStruct as jsg::TypeInfo>::describe(&mut cx);
+    let bytes = cx.encode("test");
+    let message =
+        capnp::serialize::read_message(&mut bytes.as_slice(), capnp::message::ReaderOptions::new())
+            .unwrap();
+    let root = message
+        .get_root::<rtti_capnp::structure_groups::Reader>()
+        .unwrap();
+    let structures = root.get_groups().unwrap().get(0).get_structures().unwrap();
+    let members = structures.get(0).get_members().unwrap();
+    assert_eq!(members.len(), 1);
+    let rtti_capnp::member::Property(property) = members.get(0).which().unwrap() else {
+        panic!("expected a property");
+    };
+    assert_eq!(property.unwrap().get_name().unwrap(), "type");
 }
 
 #[test]

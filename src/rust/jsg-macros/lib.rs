@@ -41,6 +41,7 @@ use syn::DeriveInput;
 use syn::FnArg;
 use syn::ItemFn;
 use syn::ItemImpl;
+use syn::ext::IdentExt;
 use syn::parse_macro_input;
 use trace::generate_trace_statements;
 use utils::arguments_element;
@@ -102,7 +103,8 @@ pub fn jsg_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
         let Some(field_name) = field.ident.as_ref() else {
             continue;
         };
-        fields.push((field_name, field_name.to_string(), &field.ty));
+        // A raw identifier, such as `r#type`, is the property without its `r#`.
+        fields.push((field_name, field_name.unraw().to_string(), &field.ty));
     }
 
     let field_names: Vec<_> = fields
@@ -347,7 +349,7 @@ fn describe_struct(
         if !matches!(field.vis, syn::Visibility::Public(_)) {
             return None;
         }
-        let name = field.ident.as_ref()?.to_string();
+        let name = field.ident.as_ref()?.unraw().to_string();
         let ty = &field.ty;
         Some(quote! {
             jsg::rtti::Member::Property {

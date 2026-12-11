@@ -917,6 +917,20 @@ bool local_object_get_property_names_with_prototypes(
       names);
 }
 
+bool local_object_get_own_non_index_property_names(
+    Isolate* isolate, const Local& object, ::rust::Vec<Local>& names) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  // As jsg::JsObject::getPropertyNames(OWN_ONLY, SKIP_SYMBOLS, SKIP_INDICES), with the names as
+  // strings.
+  return namesToFfi(context,
+      v8_obj->GetPropertyNames(context, v8::KeyCollectionMode::kOwnOnly,
+          static_cast<v8::PropertyFilter>(v8::ALL_PROPERTIES | v8::SKIP_SYMBOLS),
+          v8::IndexFilter::kSkipIndices, v8::KeyConversionMode::kConvertToString),
+      names);
+}
+
 // Local<Promise>
 static_assert(static_cast<uint8_t>(PromiseState::Pending) == v8::Promise::kPending);
 static_assert(static_cast<uint8_t>(PromiseState::Fulfilled) == v8::Promise::kFulfilled);
