@@ -371,6 +371,14 @@ class Fetcher: public jsg::Object, public ServiceTargetHolder {
 
   // Internal method for use from bindings code. It skips compatibility flags checks.
   kj::Maybe<jsg::Ref<JsRpcProperty>> getRpcMethodInternal(jsg::Lock& js, kj::String name);
+
+  // Calls the RPC method `name` of the service behind this Fetcher with `args`, as
+  // `fetcher[name](...args)` would, for use from bindings code: without a JavaScript property
+  // lookup, so that nothing user code sets on Fetcher.prototype intercepts it, and, as
+  // getRpcMethodInternal(), without the compatibility flags check. An empty `args` is a call with
+  // no arguments.
+  jsg::Ref<JsRpcPromise> callRpcMethodInternal(
+      jsg::Lock& js, kj::ArrayPtr<const char> name, kj::ArrayPtr<v8::Local<v8::Value>> args);
   kj::Maybe<jsg::Ref<JsRpcProperty>> getRpcMethodForTestOnly(jsg::Lock& js, kj::String name) {
     return getRpcMethod(js, kj::mv(name));
   }

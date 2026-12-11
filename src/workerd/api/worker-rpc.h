@@ -549,6 +549,10 @@ class JsRpcProperty: public JsRpcClientProvider {
   // Call the property as a method.
   jsg::Ref<JsRpcPromise> call(const v8::FunctionCallbackInfo<v8::Value>& args);
 
+  // Call the property as a method with `args`, from C++ rather than JavaScript. An empty `args`
+  // is still a call, with no arguments.
+  jsg::Ref<JsRpcPromise> callInternal(jsg::Lock& js, kj::ArrayPtr<v8::Local<v8::Value>> args);
+
   // Treat the property as a promise to obtain the value.
   //
   // Note that we intentionally return jsg::JsValue rather than jsg::JsPromise because we actually

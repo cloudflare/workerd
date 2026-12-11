@@ -87,6 +87,8 @@ kj_test(
     deps = [
         ":channel-interop-test-bridge",
         "//src/rust/jsg:ffi",
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
         "//src/workerd/tests:test-fixture",
     ],
 )

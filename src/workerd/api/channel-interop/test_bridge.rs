@@ -198,6 +198,18 @@ impl Probe {
         fetcher.get(lock).map_virtual_host(lock, port)
     }
 
+    /// `fetcher.callRpcMethodInternal(name, ...args)`: the `JsRpcPromise` of the call.
+    #[jsg_method]
+    pub fn call_rpc_method<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        fetcher: jsg_cpp::Ref<Fetcher>,
+        name: String,
+        args: jsg::Arguments<v8::Local<'s, v8::Value>>,
+    ) -> Result<v8::Local<'s, v8::Value>, jsg::Error> {
+        fetcher.get(lock).call_rpc_method(lock, &name, &args)
+    }
+
     /// Keeps `fetcher` in a traced field.
     #[jsg_method]
     pub fn hold(&self, lock: &mut jsg::Lock<'_>, fetcher: jsg_cpp::Ref<Fetcher>) {

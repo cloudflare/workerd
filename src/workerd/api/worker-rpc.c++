@@ -1217,8 +1217,9 @@ kj::Promise<capnp::Response<rpc::JsRpcTarget::CallResults>> awaitCallAndPendingE
 JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
     jsg::Ref<JsRpcClientProvider> parent,
     kj::Maybe<const kj::String&> name,
-    // If `maybeArgs` is provided, this is a call, otherwise it is a property access.
-    kj::Maybe<const v8::FunctionCallbackInfo<v8::Value>&> maybeArgs) {
+    // If `maybeArgs` is provided, this is a call, even with no arguments; otherwise it is a
+    // property access.
+    kj::Maybe<kj::ArrayPtr<v8::Local<v8::Value>>> maybeArgs) {
   // Note: We used to enforce that RPC methods had to be called with the correct `this`. That is,
   // we prevented people from doing:
   //
@@ -1305,13 +1306,9 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
         // If we have arguments, serialize them.
         // Note that we may fail to serialize some element, in which case this will throw back to
         // JS.
-        if (args.Length() > 0) {
+        if (args.size() > 0) {
           // This is a function call with arguments.
-          v8::LocalVector<v8::Value> argv(js.v8Isolate, args.Length());
-          for (int n = 0; n < args.Length(); n++) {
-            argv[n] = args[n];
-          }
-          auto arr = v8::Array::New(js.v8Isolate, argv.data(), argv.size());
+          auto arr = v8::Array::New(js.v8Isolate, args.begin(), args.size());
 
           auto stubOwnership = FeatureFlags::get(js).getRpcParamsDupStubs()
               ? RpcSerializerExternalHandler::DUPLICATE
@@ -1541,24 +1538,42 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
   }
 }
 
+// callImpl() of a call with `args`, each of them, however many the caller passed.
+jsg::Ref<JsRpcPromise> callWithArgs(jsg::Lock& js,
+    jsg::Ref<JsRpcClientProvider> parent,
+    kj::Maybe<const kj::String&> name,
+    const v8::FunctionCallbackInfo<v8::Value>& args) {
+  v8::LocalVector<v8::Value> argv(js.v8Isolate, args.Length());
+  for (int n = 0; n < args.Length(); n++) {
+    argv[n] = args[n];
+  }
+  return callImpl(js, kj::mv(parent), name, kj::arrayPtr(argv.data(), argv.size()))
+      .asJsRpcPromise(js);
+}
+
 }  // namespace
 
 jsg::Ref<JsRpcPromise> JsRpcProperty::call(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::Lock& js = jsg::Lock::from(args.GetIsolate());
 
+  return callWithArgs(js, parent.addRef(), name, args);
+}
+
+jsg::Ref<JsRpcPromise> JsRpcProperty::callInternal(
+    jsg::Lock& js, kj::ArrayPtr<v8::Local<v8::Value>> args) {
   return callImpl(js, parent.addRef(), name, args).asJsRpcPromise(js);
 }
 
 jsg::Ref<JsRpcPromise> JsRpcStub::call(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::Lock& js = jsg::Lock::from(args.GetIsolate());
 
-  return callImpl(js, JSG_THIS, kj::none, args).asJsRpcPromise(js);
+  return callWithArgs(js, JSG_THIS, kj::none, args);
 }
 
 jsg::Ref<JsRpcPromise> JsRpcPromise::call(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::Lock& js = jsg::Lock::from(args.GetIsolate());
 
-  return callImpl(js, JSG_THIS, kj::none, args).asJsRpcPromise(js);
+  return callWithArgs(js, JSG_THIS, kj::none, args);
 }
 
 namespace {

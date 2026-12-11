@@ -64,6 +64,14 @@ bool fetcher_new_for_channel_number(v8::Isolate* isolate,
     InHouse inHouse,
     kj::Maybe<kj::Own<jsg_cpp::CppRef>>& result);
 
+// fetcher.callRpcMethodInternal(js, name, args), with `result` set to the JsRpcPromise it
+// returns.
+bool fetcher_call_rpc_method(v8::Isolate* isolate,
+    const Fetcher& fetcher,
+    ::rust::Str name,
+    ::rust::Slice<const jsg_cpp::Local> args,
+    jsg_cpp::MaybeLocal& result);
+
 // fetcher.mapVirtualHost(js, port).
 bool fetcher_map_virtual_host(
     v8::Isolate* isolate, const Fetcher& fetcher, uint16_t port, ::rust::String& result);

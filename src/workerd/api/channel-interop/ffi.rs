@@ -118,6 +118,13 @@ pub mod bridge {
             in_house: InHouse,
             result: &mut KjMaybe<KjOwn<CppRef>>,
         ) -> bool;
+        unsafe fn fetcher_call_rpc_method(
+            isolate: *mut Isolate,
+            fetcher: &Fetcher,
+            name: &str,
+            args: &[Local],
+            result: &mut MaybeLocal,
+        ) -> bool;
         unsafe fn fetcher_map_virtual_host(
             isolate: *mut Isolate,
             fetcher: &Fetcher,
@@ -427,6 +434,34 @@ impl Fetcher {
             })
         }?;
         Ok(fetcher.unwrap_or_else(|| unreachable!("a shim that completed sets its result")))
+    }
+
+    /// C++ `callRpcMethodInternal(js, name, args)`: calls the RPC method `name` of the service
+    /// behind this `Fetcher` with `args`, as `fetcher[name](...args)` would, and returns the
+    /// `JsRpcPromise` of the call. Nothing user code sets on `Fetcher.prototype` intercepts it,
+    /// since it looks up no JavaScript property, and, as for bindings' calls in C++, no
+    /// compatibility flag gates it. An empty `args` is a call with no arguments.
+    ///
+    /// # Errors
+    /// Fails with what C++ throws, such as for the name `then`, which has no method. An argument
+    /// that can't be serialized rejects the promise instead, as for a call from JavaScript.
+    pub fn call_rpc_method<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        name: &str,
+        args: &[v8::Local<'s, v8::Value>],
+    ) -> jsg::Result<v8::Local<'s, v8::Value>> {
+        // SAFETY: the copies are used only by the shim below, while `args` are alive.
+        let args: Vec<v8::ffi::Local> = args.iter().map(|arg| unsafe { *arg.as_ffi() }).collect();
+        let mut slot = v8::ffi::MaybeLocal::default();
+        // SAFETY: `call_cpp` calls the shim with the lock's isolate, and `args` are handles in
+        // the lock's scope.
+        jsg_cpp::call_cpp(lock, |isolate| unsafe {
+            bridge::fetcher_call_rpc_method(isolate, self, name, &args, &mut slot)
+        })?;
+        // SAFETY: the shim set `slot` to a handle in the lock's scope `'s`.
+        Ok(unsafe { v8::Local::from_ffi_maybe(slot) }
+            .unwrap_or_else(|| unreachable!("a shim that completed sets its result")))
     }
 
     /// C++ `mapVirtualHost(js, port)`, as `ctx.mapVirtualHost(fetcher, port)` and the

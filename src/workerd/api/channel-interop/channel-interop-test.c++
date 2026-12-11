@@ -9,27 +9,94 @@
 #include <workerd/api/actor.h>
 #include <workerd/api/channel-interop/test_bridge.rs.h>
 #include <workerd/api/http.h>
+#include <workerd/api/worker-rpc.h>
+#include <workerd/io/frankenvalue.h>
 #include <workerd/jsg/script.h>
+#include <workerd/jsg/ser.h>
 #include <workerd/rust/jsg/ffi-inl.h>
 #include <workerd/tests/test-fixture.h>
 
+#include <capnp/compat/byte-stream.h>
+#include <capnp/compat/http-over-capnp.h>
 #include <kj/test.h>
 
 namespace workerd::api::channel_interop::test {
 namespace {
 
-// A numbered channel that may be passed to another worker, one that may not, and a numbered
-// Durable Object class of each kind.
+// A numbered channel that may be passed to another worker, one that may not, a numbered Durable
+// Object class of each kind, and a channel to a service that answers JS RPC.
 constexpr uint SERVICE_CHANNEL = 3;
 constexpr uint LOCAL_CHANNEL = 4;
 constexpr uint CLASS_CHANNEL = 5;
 constexpr uint LOCAL_CLASS_CHANNEL = 6;
+constexpr uint RPC_CHANNEL = 7;
 constexpr uint16_t PORT = 5432;
 
-// The service a test channel reaches, which answers every request with "<name>: <url>".
+// A JS RPC call that reached the service of RPC_CHANNEL.
+struct RpcCall {
+  kj::String methodName;
+  // The serialized arguments of a call, empty for a call with no arguments; none for a property
+  // access.
+  kj::Maybe<kj::Array<byte>> args;
+};
+
+// What the service of RPC_CHANNEL needs to answer JS RPC sessions, and the calls that reached it,
+// in order.
+struct RpcPeer {
+  capnp::ByteStreamFactory byteStreamFactory;
+  kj::HttpHeaderTable::Builder headerTableBuilder;
+  capnp::HttpOverCapnpFactory httpOverCapnpFactory{byteStreamFactory,
+    capnp::HttpOverCapnpFactory::HeaderIdBundle(headerTableBuilder),
+    capnp::HttpOverCapnpFactory::LEVEL_2};
+  kj::Own<kj::HttpHeaderTable> headerTable = headerTableBuilder.build();
+  kj::Vector<RpcCall> calls;
+};
+
+// The top-level capability of a session with the service of RPC_CHANNEL, which records each call
+// and answers it with no result.
+class RecordingTarget final: public rpc::JsRpcTarget::Server {
+ public:
+  explicit RecordingTarget(kj::Vector<RpcCall>& calls): calls(calls) {}
+
+  kj::Promise<void> call(CallContext context) override {
+    auto params = context.getParams();
+    auto operation = params.getOperation();
+    kj::Maybe<kj::Array<byte>> args;
+    if (operation.isCallWithArgs()) {
+      args = kj::heapArray(operation.getCallWithArgs().getV8Serialized());
+    }
+    calls.add(RpcCall{kj::str(params.getMethodName()), kj::mv(args)});
+    return kj::READY_NOW;
+  }
+
+ private:
+  kj::Vector<RpcCall>& calls;
+};
+
+// The service of RPC_CHANNEL's side of a JS RPC session. Its sessions end when the caller drops
+// their capabilities.
+class RecordingDispatcher final: public rpc::EventDispatcher::Server {
+ public:
+  explicit RecordingDispatcher(kj::Vector<RpcCall>& calls): calls(calls) {}
+
+  kj::Promise<void> jsRpcSession(JsRpcSessionContext context) override {
+    auto results = context.getResults();
+    results.setTopLevel(kj::heap<RecordingTarget>(calls));
+    results.setSession(kj::Promise<rpc::JsRpcSession::Client>(kj::NEVER_DONE));
+    return kj::READY_NOW;
+  }
+
+ private:
+  kj::Vector<RpcCall>& calls;
+};
+
+// The service a test channel reaches, which answers every request with "<name>: <url>". With an
+// `rpcPeer` it also answers JS RPC sessions, recording their calls there.
 class Service final: public WorkerInterface {
  public:
-  explicit Service(kj::StringPtr name): name(name) {}
+  explicit Service(kj::StringPtr name, kj::Maybe<RpcPeer&> rpcPeer = kj::none)
+      : name(name),
+        rpcPeer(rpcPeer) {}
 
   kj::Promise<void> request(kj::HttpMethod method,
       kj::StringPtr url,
@@ -60,20 +127,32 @@ class Service final: public WorkerInterface {
     KJ_UNIMPLEMENTED("not used by these tests");
   }
   kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
+    KJ_IF_SOME(peer, rpcPeer) {
+      auto& session = kj::downcast<JsRpcSessionCustomEvent>(*event);
+      return session
+          .sendRpc(peer.httpOverCapnpFactory, peer.byteStreamFactory,
+              getUnsupportedFrankenvalueHandler(), kj::heap<RecordingDispatcher>(peer.calls))
+          .attach(kj::mv(event));
+    }
     return event->notSupported();
   }
 
  private:
   kj::StringPtr name;
+  kj::Maybe<RpcPeer&> rpcPeer;
 };
 
 // A channel to the Service `name`.
 class ServiceChannel final: public IoChannelFactory::SubrequestChannel {
  public:
-  ServiceChannel(kj::StringPtr name, bool transferable, kj::Maybe<bool&> destroyed = kj::none)
+  ServiceChannel(kj::StringPtr name,
+      bool transferable,
+      kj::Maybe<bool&> destroyed = kj::none,
+      kj::Maybe<RpcPeer&> rpcPeer = kj::none)
       : name(name),
         transferable(transferable),
-        destroyed(destroyed) {}
+        destroyed(destroyed),
+        rpcPeer(rpcPeer) {}
   ~ServiceChannel() noexcept(false) {
     KJ_IF_SOME(d, destroyed) {
       d = true;
@@ -81,7 +160,7 @@ class ServiceChannel final: public IoChannelFactory::SubrequestChannel {
   }
 
   kj::Own<WorkerInterface> startRequest(IoChannelFactory::SubrequestMetadata metadata) override {
-    return kj::heap<Service>(name);
+    return kj::heap<Service>(name, rpcPeer);
   }
   void requireAllowsTransfer() override {
     JSG_REQUIRE(transferable, DOMDataCloneError, "This test channel is not transferrable.");
@@ -95,6 +174,7 @@ class ServiceChannel final: public IoChannelFactory::SubrequestChannel {
   kj::StringPtr name;
   bool transferable;
   kj::Maybe<bool&> destroyed;
+  kj::Maybe<RpcPeer&> rpcPeer;
 };
 
 class TestActorClassChannel final: public IoChannelFactory::ActorClassChannel {
@@ -113,12 +193,16 @@ class TestActorClassChannel final: public IoChannelFactory::ActorClassChannel {
   bool transferable;
 };
 
-// The worker's channels: SERVICE_CHANNEL and LOCAL_CHANNEL reach a Service, CLASS_CHANNEL is
-// always `classChannel`, and LOCAL_CLASS_CHANNEL is a class that can't be transferred.
+// The worker's channels: SERVICE_CHANNEL and LOCAL_CHANNEL reach a Service, RPC_CHANNEL one that
+// answers JS RPC through `rpcPeer`, CLASS_CHANNEL is always `classChannel`, and
+// LOCAL_CLASS_CHANNEL is a class that can't be transferred.
 struct ChannelFactory final: public TestFixture::DummyIoChannelFactory {
-  ChannelFactory(TimerChannel& timer, kj::Rc<IoChannelFactory::ActorClassChannel> classChannel)
+  ChannelFactory(TimerChannel& timer,
+      kj::Rc<IoChannelFactory::ActorClassChannel> classChannel,
+      RpcPeer& rpcPeer)
       : DummyIoChannelFactory(timer),
-        classChannel(kj::mv(classChannel)) {}
+        classChannel(kj::mv(classChannel)),
+        rpcPeer(rpcPeer) {}
 
   kj::Own<WorkerInterface> startSubrequest(uint channel, SubrequestMetadata metadata) override {
     return getSubrequestChannelResolved(channel, kj::none, kj::none, Persistent::NO)
@@ -128,9 +212,12 @@ struct ChannelFactory final: public TestFixture::DummyIoChannelFactory {
       kj::Maybe<Frankenvalue> props,
       kj::Maybe<VersionRequest> versionRequest,
       Persistent persistent) override {
-    KJ_REQUIRE(channel == SERVICE_CHANNEL || channel == LOCAL_CHANNEL, channel);
+    KJ_REQUIRE(
+        channel == SERVICE_CHANNEL || channel == LOCAL_CHANNEL || channel == RPC_CHANNEL, channel);
     if (channel == SERVICE_CHANNEL) {
       return kj::rc<ServiceChannel>("service"_kj, true);
+    } else if (channel == RPC_CHANNEL) {
+      return kj::rc<ServiceChannel>("rpc"_kj, true, kj::none, rpcPeer);
     } else {
       return kj::rc<ServiceChannel>("local"_kj, false);
     }
@@ -146,6 +233,7 @@ struct ChannelFactory final: public TestFixture::DummyIoChannelFactory {
   }
 
   kj::Rc<IoChannelFactory::ActorClassChannel> classChannel;
+  RpcPeer& rpcPeer;
 };
 
 // Counts the subrequest clients wrapped for metrics, which every subrequest gets but in-house ones.
@@ -170,7 +258,7 @@ class Harness {
         fixture(TestFixture::SetupParams{
           .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
               [this](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
-                return kj::rc<ChannelFactory>(timer, classChannel.addRef());
+                return kj::rc<ChannelFactory>(timer, classChannel.addRef(), rpcPeer);
               }),
           .requestObserverFactory =
               kj::Function<kj::Own<RequestObserver>()>([this]() -> kj::Own<RequestObserver> {
@@ -180,8 +268,8 @@ class Harness {
 
   // Sets the globals the scripts use: `probe` (a Rust `Probe`); `service` and `local`, Fetchers
   // on SERVICE_CHANNEL and LOCAL_CHANNEL; `extended`, an ExtendedFetcher on SERVICE_CHANNEL;
-  // `cls` and `localCls`, DurableObjectClasses on CLASS_CHANNEL and LOCAL_CLASS_CHANNEL; and
-  // `serviceChannel`, SERVICE_CHANNEL.
+  // `rpc`, a Fetcher on RPC_CHANNEL; `cls` and `localCls`, DurableObjectClasses on CLASS_CHANNEL
+  // and LOCAL_CLASS_CHANNEL; and `serviceChannel`, SERVICE_CHANNEL.
   static void setGlobals(const TestFixture::Environment& env) {
     auto& js = env.js;
     auto global = jsg::JsObject(js.v8Context()->Global());
@@ -196,6 +284,8 @@ class Harness {
         wrap(js,
             js.alloc<ExtendedFetcher>(
                 SERVICE_CHANNEL, Fetcher::RequiresHostAndProtocol::YES, PORT)));
+    global.set(js, "rpc"_kj,
+        wrap(js, js.alloc<Fetcher>(RPC_CHANNEL, Fetcher::RequiresHostAndProtocol::YES)));
     global.set(js, "cls"_kj, wrap(js, js.alloc<DurableObjectClass>(CLASS_CHANNEL)));
     global.set(js, "localCls"_kj, wrap(js, js.alloc<DurableObjectClass>(LOCAL_CLASS_CHANNEL)));
     global.set(js, "serviceChannel"_kj, js.num(SERVICE_CHANNEL));
@@ -229,6 +319,7 @@ class Harness {
   }
 
   uint metricsWrappedSubrequests = 0;
+  RpcPeer rpcPeer;
   kj::Rc<IoChannelFactory::ActorClassChannel> classChannel;
   TestFixture fixture;
 };
@@ -402,6 +493,53 @@ KJ_TEST("mapVirtualHost() from Rust registers the Fetcher's virtual host, as C++
     KJ_EXPECT(Harness::eval(env, "probe.mapVirtualHost(service, 1)") == hostAndPort);
     // So does C++.
     KJ_EXPECT(fetcher->mapVirtualHost(js, 1) == hostAndPort);
+  });
+}
+
+KJ_TEST("an RPC method called from Rust is called, as from C++, without a JavaScript lookup") {
+  Harness harness;
+  harness.fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    Harness::setGlobals(env);
+    // `then` has no method, so that a Fetcher is not a thenable; C++ refuses it with this error.
+    KJ_EXPECT(
+        thrownBy(env, "probe.callRpcMethod(service, 'then')") == "Error: missing then method");
+    // A call returns the JsRpcPromise of the call, a thenable rather than a Promise, and a
+    // method set on Fetcher.prototype, which a JavaScript lookup finds, does not replace it.
+    KJ_EXPECT(Harness::eval(env,
+                  "Object.getPrototypeOf(service).m = () => { throw new Error('looked up'); };"
+                  "const p = probe.callRpcMethod(service, 'm', 1, undefined);"
+                  "p.then(() => {}, () => {});"
+                  "`${service.m === Object.getPrototypeOf(service).m} ${p instanceof Promise} "
+                  "${typeof p.then}`") == "true false function");
+  });
+}
+
+KJ_TEST("an RPC method called from Rust sends its arguments, and is a call with none") {
+  Harness harness;
+  harness.fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    Harness::setGlobals(env);
+    // This worker lacks the fetcher_rpc compatibility flag, so JavaScript finds no RPC methods on
+    // a Fetcher; a call from Rust skips that check.
+    KJ_EXPECT(Harness::eval(env, "typeof rpc.none") == "undefined");
+    return Harness::awaitScript(env, R"JS(
+      (async () => {
+        const settle = (p) => p.then(() => {}, () => {});
+        await settle(probe.callRpcMethod(rpc, 'none'));
+        await settle(probe.callRpcMethod(rpc, 'two', 1, 'x'));
+      })()
+    )JS"_kj);
+  });
+  auto& calls = harness.rpcPeer.calls;
+  KJ_ASSERT(calls.size() == 2, calls.size());
+  KJ_EXPECT(calls[0].methodName == "none");
+  // A call with no arguments is a call, not a property access.
+  KJ_EXPECT(KJ_ASSERT_NONNULL(calls[0].args).size() == 0);
+  KJ_EXPECT(calls[1].methodName == "two");
+  auto& args = KJ_ASSERT_NONNULL(calls[1].args);
+  harness.fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    jsg::Deserializer deserializer(env.js, args.asPtr());
+    auto json = deserializer.readValue(env.js).toJson(env.js);
+    KJ_EXPECT(json == "[1,\"x\"]", json);
   });
 }
 
