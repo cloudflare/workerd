@@ -1,0 +1,29 @@
+{
+  "name": "workerd.dev",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-site.mjs",
+    "dev:landing": "vite --host 127.0.0.1 --port 5198",
+    "dev:docs": "npm --prefix docs-site run dev",
+    "build": "node scripts/build-site.mjs",
+    "deploy": "npm run build && docs-site/node_modules/.bin/wrangler deploy",
+    "build:landing": "vite build",
+    "serve": "docs-site/node_modules/.bin/wrangler dev --ip 127.0.0.1 --port 5250",
+    "preview": "vite preview --host 127.0.0.1 --port 5199",
+    "test": "node --test tests/*.test.js",
+    "check:grid": "node scripts/check-grid.mjs",
+    "check:docs": "cd docs-site && node scripts/import-docs.mjs && npx nimbus-docs check",
+    "check:links": "node scripts/check-links.mjs"
+  },
+  "devDependencies": {
+    "@pierre/highlights": "^0.5.2",
+    "playwright-core": "^1.64.1",
+    "vite": "^8.3.5"
+  }
+}

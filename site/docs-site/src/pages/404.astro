@@ -1,0 +1,36 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+
+
+// Prerender the 404 so it stays a static route under `output: "server"`.
+// Hosts serve it via their not-found handling (e.g. Cloudflare
+// `not_found_handling: "404-page"`); the adapter adds no on-demand route.
+export const prerender = true;
+---
+
+<BaseLayout title="Page not found" description="The page you're looking for doesn't exist." noindex>
+  <div class="flex flex-col min-h-screen">
+    <Header showSidebar={false} />
+    <main id="main-content" tabindex="-1" class="flex-1 mx-auto max-w-2xl w-full px-6 py-24 text-center">
+      <p class="text-sm font-medium text-muted-foreground">404</p>
+      <h1
+        class="mt-2 text-foreground leading-tight"
+        style="font-size: var(--nb-h1-size); font-weight: var(--nb-h1-weight); letter-spacing: var(--nb-h1-tracking);"
+      >
+        Page not found
+      </h1>
+      <p class="mt-2 text-[1.0625rem] text-muted-foreground leading-relaxed">
+        That address does not exist on workerd.dev.
+      </p>
+      <a
+        href="/docs/"
+        class="mt-8 inline-flex h-12 items-center px-6 bg-primary text-primary-foreground no-underline hover:bg-primary-hover"
+      >
+        Read the docs
+      </a>
+    </main>
+    <Footer />
+  </div>
+</BaseLayout>

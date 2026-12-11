@@ -1,0 +1,18 @@
+---
+// The landing page's slot in the one Astro site. The deployed / is the Vite
+// landing, src/landing.js.
+import BaseLayout from "../layouts/BaseLayout.astro";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+---
+<BaseLayout title="workerd" description="The open source Cloudflare Workers runtime.">
+  <div class="flex flex-col min-h-screen">
+    <Header showSidebar={false} />
+    <main id="main-content" class="flex-1 px-(--wd-grid-inset) py-24">
+      <h1 class="max-w-[40rem]" style="font-size:72px;line-height:72px;letter-spacing:var(--wd-tracking);font-weight:var(--wd-heading)">Self-hosted Distributed Durable Objects</h1>
+      <p class="mt-6 max-w-[38rem] text-muted-foreground">The landing page goes here. This build is for reviewing the docs.</p>
+      <a class="mt-8 inline-flex h-12 items-center px-6 bg-primary text-primary-foreground hover:bg-primary-hover no-underline" href="/docs/">Read the docs</a>
+    </main>
+    <Footer />
+  </div>
+</BaseLayout>

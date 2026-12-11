@@ -1,0 +1,794 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
+
+/* ============================================================
+ * Nimbus Theme — THE file you edit to customize your site.
+ *
+ * Architecture:
+ *   1. CSS custom properties (--nb-*) define the design tokens
+ *   2. `@theme` block exposes them to Tailwind so utilities like
+ *      `bg-card`, `text-foreground`, `border-border` work
+ *   3. Dark mode uses the `[data-mode="dark"]` attribute
+ *   4. All colors use oklch for perceptual uniformity, except the status
+ *      and brand colours: workerd uses only the orange family and ink there
+ *      (src/styles/workerd.css), so they name --wd-* tokens instead
+ *
+ * Naming convention:
+ *   - Surfaces paired with foregrounds: `card` / `card-foreground`
+ *   - Functional names: `primary` (action), `accent` (hover surface),
+ *     `muted` (de-emphasized), not visual relationships
+ *   - Reserved Tailwind keywords avoided (no `text-base`, `font-sans`,
+ *     `shadow-lg`, etc. as color names — they collide with built-ins)
+ * ============================================================ */
+
+/* ---- Light mode (default) ---- */
+:root {
+	color-scheme: light;
+
+	/* Surfaces (paired with foregrounds for contrast) */
+	--nb-background: oklch(0.99 0 0);
+	--nb-foreground: oklch(0.21 0 0);
+
+	--nb-card: oklch(1 0 0);
+	--nb-card-foreground: var(--nb-foreground);
+
+	--nb-muted: oklch(0.98 0 0);
+	/* 4.5:1 or better on every light surface, inline code included. */
+	--nb-muted-foreground: oklch(0.52 0 0);
+
+	--nb-accent: oklch(0.967 0 0);
+	--nb-accent-foreground: var(--nb-foreground);
+
+	/* Primary action / brand */
+	--nb-primary: oklch(0.145 0 0);
+	--nb-primary-foreground: oklch(0.97 0 0);
+	--nb-primary-hover: oklch(0.371 0 0);
+
+	/* Brand — Nimbus steel, the accent of the Chrome palette: a grey with a
+	   trace of blue, so it reads apart from the pure-neutral ink. Used only
+	   for wayfinding: where you are (current page, section, tab) and what you
+	   can act on (focus, link hover). */
+	--nb-brand: var(--wd-ink);
+	/* The current page's fill: a light wash of the brand. */
+	--nb-brand-wash: color-mix(in oklch, var(--nb-brand) 7%, transparent);
+
+	/* Borders / focus */
+	--nb-border: oklch(0.935 0 0);
+	--nb-border-strong: oklch(0.87 0 0);
+	--nb-selected: oklch(0.92 0 0);
+	/* Inline code's tint. */
+	--nb-code-tint: color-mix(in oklch, var(--nb-foreground) 4.5%, transparent);
+	--nb-ring: var(--wd-focus);
+
+	/* Status colors — paired (saturated for text/border + muted for bg) */
+	--nb-info: var(--wd-orange-dark);
+	--nb-info-foreground: var(--nb-foreground);
+	--nb-info-muted: var(--wd-orange-light);
+
+	--nb-success: var(--wd-orange-dark);
+	--nb-success-foreground: var(--nb-foreground);
+	--nb-success-muted: var(--wd-orange-light);
+
+	--nb-warning: var(--wd-orange-dark);
+	/* Darker than the line colour so text on the warning tint reads at 4.5:1. */
+	--nb-warning-foreground: var(--nb-foreground);
+	--nb-warning-muted: var(--wd-orange-light);
+
+ 	--nb-danger: var(--wd-orange-dark);
+ 	--nb-danger-foreground: var(--nb-foreground);
+ 	--nb-danger-muted: var(--wd-orange-light);
+ 
+	/* API method palette — shared source of truth for the method chip across the
+	   sidebar, endpoint card, and code rail (api-sidebar / api-layout /
+	   api-code-rail). Each method maps onto a status token for text and tint.
+	   The line is 25% of the status's solid colour, which has no token. */
+	--nb-m-get: var(--nb-success);
+	--nb-m-get-tint: var(--nb-success-muted);
+	--nb-m-get-line: var(--nb-border);
+	--nb-m-post: var(--nb-info);
+	--nb-m-post-tint: var(--nb-info-muted);
+	--nb-m-post-line: var(--nb-border);
+	/* A step darker than the warning colour: 4.5:1 on its own tint. */
+	--nb-m-put: var(--nb-foreground);
+	--nb-m-put-tint: var(--nb-warning-muted);
+	--nb-m-put-line: var(--nb-border);
+	--nb-m-delete: var(--nb-danger);
+	--nb-m-delete-tint: var(--nb-danger-muted);
+	--nb-m-delete-line: var(--nb-border);
+	--nb-m-other: var(--nb-muted-foreground);
+	--nb-m-other-tint: var(--nb-accent);
+	--nb-m-other-line: var(--nb-border);
+ 
+ 	/* Layout */
+	--nb-sidebar-width: 18.75rem;
+	--nb-toc-width: 18rem;
+	--nb-content-max: 43.5rem;
+	/* The sticky header's height: taller on phones when the section tabs take
+	   a row of their own (set below). Sticky bars and scroll margins read it. */
+	--nb-header-height: 3.5rem;
+	/* Used only by the API reference (registry: api-layout); harmless elsewhere. */
+	--nb-code-rail-width: 34rem;
+
+	/* Typography — self-hosted via @fontsource-variable in BaseLayout.astro */
+	--nb-font-sans:
+		"Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto,
+		sans-serif;
+	--nb-font-mono:
+		"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code",
+		"Source Code Pro", Menlo, Consolas, monospace;
+	/* Type scale: one ratio, √1.5, stepping up from the 16px body. Two steps
+	   make 1.5, so body → h2 → h1 is the same interval twice and lands on
+	   whole pixels: 16 → 24 → 36, with h3 at the half step (19.6 → 20).
+	   Line heights sit on the 4px grid. Weight falls as size rises, since a
+	   larger glyph needs less stroke to carry the same visual weight. */
+	--nb-h1-size: 2.25rem;
+	--nb-h1-leading: 2.75rem;
+	--nb-h1-weight: 500;
+	--nb-h1-tracking: -0.025em;
+	--nb-h2-size: 1.5rem;
+	--nb-h2-leading: 2rem;
+	--nb-h2-weight: 550;
+	--nb-h2-tracking: -0.018em;
+	--nb-h3-size: 1.25rem;
+	--nb-h3-leading: 1.75rem;
+	--nb-h3-weight: 600;
+	--nb-h3-tracking: -0.012em;
+	--nb-h4-weight: 600;
+
+	/* Corners: surfaces (cards, callouts, code blocks, buttons, sidebar rows)
+	   share one radius; small marks inside them (inline code, badges in a
+	   title bar) use the smaller one. Change these two to re-round the site. */
+	--nb-radius: 0.5rem;
+	--nb-radius-sm: 0.25rem;
+
+	/* Shadows */
+	--nb-shadow-sm: 0 1px 2px oklch(0 0 0 / 0.04);
+	--nb-shadow: 0 1px 3px oklch(0 0 0 / 0.06), 0 1px 2px oklch(0 0 0 / 0.04);
+	--nb-shadow-lg: 0 4px 12px oklch(0 0 0 / 0.08), 0 2px 4px oklch(0 0 0 / 0.04);
+}
+
+/* Wider content area on large displays (e.g. MacBook Pro 16″) */
+@media (min-width: 1536px) {
+	:root {
+		--nb-content-max: 52rem;
+	}
+}
+
+/* ---- Dark mode ---- */
+[data-mode="dark"] {
+	color-scheme: dark;
+
+	--nb-background: oklch(0.085 0 0);
+	--nb-foreground: oklch(0.97 0 0);
+
+	--nb-card: #0F0F0F;
+	--nb-card-foreground: var(--nb-foreground);
+
+	--nb-muted: #060606;
+	--nb-muted-foreground: oklch(0.708 0 0);
+
+	--nb-accent: oklch(0.269 0 0);
+	--nb-accent-foreground: var(--nb-foreground);
+
+	--nb-primary: oklch(0.9 0 0);
+	--nb-primary-foreground: oklch(0.085 0 0);
+	--nb-primary-hover: oklch(0.7 0 0);
+
+	--nb-brand: var(--wd-ink);
+	--nb-brand-wash: color-mix(in oklch, var(--nb-brand) 10%, transparent);
+
+	--nb-border: oklch(0.269 0 0);
+	--nb-border-strong: oklch(0.371 0 0);
+	--nb-selected: oklch(0.371 0 0);
+	--nb-code-tint: color-mix(in oklch, var(--nb-foreground) 6%, transparent);
+	--nb-ring: var(--wd-focus);
+
+	--nb-info: var(--wd-orange-dark);
+	--nb-info-foreground: var(--nb-foreground);
+	--nb-info-muted: var(--wd-orange-light);
+
+	--nb-success: var(--wd-orange-dark);
+	--nb-success-foreground: var(--nb-foreground);
+	--nb-success-muted: var(--wd-orange-light);
+
+	--nb-warning: var(--wd-orange-dark);
+	--nb-warning-foreground: var(--nb-foreground);
+	--nb-warning-muted: var(--wd-orange-light);
+
+ 	--nb-danger: var(--wd-orange-dark);
+ 	--nb-danger-foreground: var(--nb-foreground);
+ 	--nb-danger-muted: var(--wd-orange-light);
+ 
+	/* API method palette — dark lines; text and tint follow the status tokens. */
+	--nb-m-get-line: var(--nb-border);
+	--nb-m-put: var(--nb-warning);
+	--nb-m-put-line: var(--nb-border);
+	--nb-m-delete-line: var(--nb-border);
+ 
+ 	--nb-shadow-sm: 0 1px 2px oklch(0 0 0 / 0.2);
+	--nb-shadow: 0 1px 3px oklch(0 0 0 / 0.3), 0 1px 2px oklch(0 0 0 / 0.2);
+	--nb-shadow-lg: 0 4px 12px oklch(0 0 0 / 0.4), 0 2px 4px oklch(0 0 0 / 0.2);
+}
+
+/* ---- Tailwind theme mapping ----
+ * These generate Tailwind utility classes:
+ *   bg-card, text-foreground, border-border, ring-ring, etc.
+ */
+@theme {
+	--color-background: var(--nb-background);
+	--color-foreground: var(--nb-foreground);
+
+	--color-card: var(--nb-card);
+	--color-card-foreground: var(--nb-card-foreground);
+
+	--color-muted: var(--nb-muted);
+	--color-muted-foreground: var(--nb-muted-foreground);
+
+	--color-accent: var(--nb-accent);
+	--color-accent-foreground: var(--nb-accent-foreground);
+
+	--color-brand: var(--nb-brand);
+
+	--color-primary: var(--nb-primary);
+	--color-primary-foreground: var(--nb-primary-foreground);
+	--color-primary-hover: var(--nb-primary-hover);
+
+	--color-border: var(--nb-border);
+	--color-border-strong: var(--nb-border-strong);
+	--color-selected: var(--nb-selected);
+	--color-ring: var(--nb-ring);
+
+	--color-info: var(--nb-info);
+	--color-info-foreground: var(--nb-info-foreground);
+	--color-info-muted: var(--nb-info-muted);
+
+	--color-success: var(--nb-success);
+	--color-success-foreground: var(--nb-success-foreground);
+	--color-success-muted: var(--nb-success-muted);
+
+	--color-warning: var(--nb-warning);
+	--color-warning-foreground: var(--nb-warning-foreground);
+	--color-warning-muted: var(--nb-warning-muted);
+
+	--color-danger: var(--nb-danger);
+	--color-danger-foreground: var(--nb-danger-foreground);
+	--color-danger-muted: var(--nb-danger-muted);
+
+	--font-sans: var(--nb-font-sans);
+	--font-mono: var(--nb-font-mono);
+
+	--radius-lg: var(--nb-radius);
+	--radius-sm: var(--nb-radius-sm);
+
+	--shadow-sm: var(--nb-shadow-sm);
+	--shadow-default: var(--nb-shadow);
+	--shadow-lg: var(--nb-shadow-lg);
+}
+
+/* ---- Minimal overrides the plugin doesn't cover ---- */
+html {
+	font-family: var(--nb-font-sans);
+	font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+body {
+	opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	html:focus-within {
+		scroll-behavior: smooth;
+	}
+}
+
+::selection {
+	background: color-mix(in oklch, var(--nb-primary) 10%, transparent);
+	color: var(--nb-foreground);
+}
+
+/* ---- Focus indicators ---- */
+@layer base {
+	/* Default the outline to the focus ring's resting values so turning the
+	   ring on (outline-style: none → solid) changes nothing a transition can
+	   animate — no color/width/offset flash under transition-colors/-all. */
+	*,
+	::before,
+	::after {
+		outline-color: var(--nb-ring);
+		outline-width: 2px;
+		outline-offset: 2px;
+	}
+	:focus-visible {
+		outline: 2px solid var(--nb-ring);
+		outline-offset: 2px;
+	}
+}
+
+/* ---- Reduced motion ---- */
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
+}
+
+/* ---- Scroll lock (used by native <dialog> overlays) ---- */
+[data-scroll-locked] {
+	overflow: hidden;
+}
+
+/* ---- Scrollbar ----
+   Thin and quiet everywhere, coloured from the theme. Chrome and Firefox use
+   the standard properties; Safari uses the WebKit pseudo-elements below. */
+* {
+	scrollbar-width: thin;
+	scrollbar-color: color-mix(in oklch, var(--nb-foreground) 20%, transparent) transparent;
+}
+::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+::-webkit-scrollbar-thumb {
+	background: color-mix(in oklch, var(--nb-foreground) 20%, transparent);
+	border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+	background: var(--nb-muted-foreground);
+}
+
+/* ---- Shiki code-block styling + copy button ---- */
+
+pre.astro-code {
+	position: relative;
+	margin: 1rem 0;
+	padding: 0.75rem 1rem;
+	border-radius: var(--nb-radius);
+	border: 1px solid var(--nb-border);
+	background-color: var(--nb-card);
+	overflow-x: auto;
+	font-family: var(--nb-font-mono);
+	font-size: 0.875rem;
+	/* 14/24: a whole-pixel line, so a block of n lines is always 24n + 24px. */
+	line-height: 1.5rem;
+}
+pre.astro-code > code {
+	background: transparent;
+}
+
+/* Classed Shiki tokens set --shiki-light/--shiki-dark once in _nimbus/shiki.css. */
+pre.astro-code span {
+	color: var(--shiki-light, inherit);
+}
+[data-mode="dark"] pre.astro-code span {
+	color: var(--shiki-dark, inherit);
+}
+
+/* Copy button injected by initCodeCopy. */
+.nb-code-copy {
+	position: absolute;
+	top: 0.5rem;
+	right: 0.5rem;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 1.75rem;
+	height: 1.75rem;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--nb-border);
+	border-radius: 0.375rem;
+	background: var(--nb-card);
+	color: var(--nb-muted-foreground);
+	cursor: pointer;
+	opacity: 0;
+	transition:
+		opacity 0.15s ease,
+		color 0.15s ease,
+		background 0.15s ease;
+	z-index: 2;
+}
+.nb-code-figure:hover .nb-code-copy,
+.nb-code-copy:focus-visible {
+	opacity: 1;
+}
+.nb-code-copy:hover {
+	color: var(--nb-foreground);
+	background: var(--nb-muted);
+}
+.nb-code-copy svg {
+	width: 0.875rem;
+	height: 0.875rem;
+}
+.nb-code-copy[data-state="copied"] {
+	color: var(--nb-success);
+}
+/* In a titled block the copy button lives in the title bar, centred in its
+   36px, and is always there. */
+.nb-code-figure-titled .nb-code-copy {
+	top: 0.25rem;
+	right: 0.375rem;
+	border-color: transparent;
+	background: transparent;
+	opacity: 1;
+}
+.nb-code-figure-titled .nb-code-copy:hover {
+	background: var(--nb-accent);
+}
+/* No hover on touch screens: show the button, and let the language badge
+   give way to it. */
+@media (hover: none) {
+	.nb-code-copy {
+		opacity: 1;
+	}
+	.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled)::before {
+		display: none;
+	}
+}
+
+/* ---- Premium code chrome ---- */
+
+/* Code reads left to right in every language, so a code surface keeps its
+   title bar, copy button, badge and tabs in LTR order on an RTL page. A
+   diagram's flow is drawn left to right too. */
+.nb-code-figure,
+[data-slot="code-group"],
+[data-slot="package-managers"],
+[data-nb-api-coderail],
+.diagram-stage {
+	direction: ltr;
+}
+
+/* Every Shiki block is wrapped in a .nb-code-figure (titled or not).
+   Chrome lives on the figure so the language badge + copy button can sit
+   on a non-scrolling ancestor — iOS Safari slides absolutely-positioned
+   children of overflow:auto containers. */
+.nb-code-figure {
+	position: relative;
+	margin: 1rem 0;
+	border: 1px solid var(--nb-border);
+	border-radius: var(--nb-radius);
+	background-color: var(--nb-card);
+	overflow: hidden;
+}
+.nb-code-figure > pre.astro-code {
+	margin: 0;
+	border: 0;
+	border-radius: 0;
+	background-color: transparent;
+}
+/* Title bar: the filename, and the copy button at the right end (positioned
+   below). The filename's extension already names the language, so the
+   language chip stays hidden here. 8 + 20 + 8 + 1px rule = 37px. */
+.nb-code-title {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.5rem 2.75rem 0.5rem 0.75rem;
+	border-bottom: 1px solid var(--nb-border);
+	background: color-mix(in oklch, var(--nb-muted) 50%, transparent);
+	font-family: var(--nb-font-mono);
+	font-size: 0.75rem;
+	line-height: 1.25rem;
+}
+.nb-code-title-name {
+	flex: 1;
+	min-width: 0;
+	color: var(--nb-foreground);
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.nb-code-title-lang {
+	display: none;
+	flex-shrink: 0;
+	padding: 0.0625rem 0.375rem;
+	border-radius: var(--nb-radius-sm);
+	background: var(--nb-muted);
+	color: var(--nb-muted-foreground);
+	font-size: 0.6875rem;
+	line-height: 1rem;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+}
+
+/* Language badge — pinned to the figure (which doesn't scroll), so it
+   stays at top-right even when the pre overflows horizontally. Hidden
+   when a figcaption is already showing the language (titled blocks). */
+.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled)::before {
+	content: attr(data-nb-lang);
+	position: absolute;
+	top: 0.5rem;
+	right: 0.625rem;
+	padding: 0.0625rem 0.375rem;
+	border-radius: var(--nb-radius-sm);
+	background: var(--nb-muted);
+	color: var(--nb-muted-foreground);
+	font-family: var(--nb-font-mono);
+	font-size: 0.6875rem;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	pointer-events: none;
+	opacity: 0.75;
+	transition: opacity 0.15s ease;
+	z-index: 1;
+}
+/* The badge clears for the copy button: on hover, and when the button has
+   keyboard focus. Same selector chain as the badge, so it wins. */
+.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled):is(:hover, :has(.nb-code-copy:focus-visible))::before {
+	opacity: 0;
+}
+/* Keep a short line clear of the badge. On a phone a long line scrolls under
+   it whatever the padding, so the badge steps aside there. */
+.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled) > pre.astro-code {
+	padding-right: 3.5rem;
+}
+@media (max-width: 639px) {
+	.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled)::before {
+		display: none;
+	}
+	.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled) > pre.astro-code {
+		padding-right: 1rem;
+	}
+}
+/* Hide plaintext/text "language" — it's noise. */
+.nb-code-figure[data-nb-lang="text"]::before,
+.nb-code-figure[data-nb-lang="plaintext"]::before,
+.nb-code-figure[data-nb-lang="plain"]::before,
+.nb-code-figure[data-nb-lang="txt"]::before {
+	display: none;
+}
+
+/* Block-level lines so tints + gutters paint across the full row. */
+pre.astro-code code {
+	display: block;
+	width: max-content;
+	min-width: 100%;
+}
+pre.astro-code .line {
+	display: inline-block;
+	width: 100%;
+	padding-inline: 1rem;
+	margin-inline: -1rem;
+	box-sizing: content-box;
+}
+
+/* Highlighted lines (`{1,3-5}` meta or `// [!code highlight]`). */
+pre.astro-code .line.highlighted {
+	background: color-mix(in oklch, var(--nb-info) 12%, transparent);
+	box-shadow: inset 2px 0 0 var(--nb-info);
+}
+
+/* Diff lines (`// [!code ++]` / `// [!code --]`). */
+pre.astro-code .line.diff {
+	position: relative;
+}
+pre.astro-code .line.diff.add {
+	background: color-mix(in oklch, var(--nb-success) 10%, transparent);
+	box-shadow: inset 2px 0 0 var(--nb-success);
+}
+pre.astro-code .line.diff.remove {
+	background: color-mix(in oklch, var(--nb-danger) 10%, transparent);
+	box-shadow: inset 2px 0 0 var(--nb-danger);
+}
+pre.astro-code .line.diff.add::before,
+pre.astro-code .line.diff.remove::before {
+	position: absolute;
+	left: 0.25rem;
+	color: var(--nb-muted-foreground);
+	font-weight: 600;
+}
+pre.astro-code .line.diff.add::before {
+	content: "+";
+	color: var(--nb-success);
+}
+pre.astro-code .line.diff.remove::before {
+	content: "−";
+	color: var(--nb-danger);
+}
+
+/* Focus mode — dim non-focused lines; clears on hover. */
+pre.astro-code.has-focused .line:not(.focused) {
+	opacity: 0.45;
+	filter: blur(0.25px);
+	transition: opacity 0.2s ease, filter 0.2s ease;
+}
+pre.astro-code.has-focused:hover .line:not(.focused) {
+	opacity: 1;
+	filter: none;
+}
+
+/* Error / warning lines — use muted tokens for theme-tuned tints. */
+pre.astro-code .line.highlighted.error {
+	background: var(--nb-danger-muted);
+	box-shadow: inset 2px 0 0 var(--nb-danger);
+}
+pre.astro-code .line.highlighted.warning {
+	background: var(--nb-warning-muted);
+	box-shadow: inset 2px 0 0 var(--nb-warning);
+}
+
+/* Word highlight (`// [!code word:foo]` and meta `/foo/`). */
+pre.astro-code .highlighted-word {
+	padding: 0.0625rem 0.25rem;
+	margin: -0.0625rem -0.125rem;
+	border-radius: var(--nb-radius-sm);
+	background: color-mix(in oklch, var(--nb-info) 18%, transparent);
+	box-shadow: 0 0 0 1px color-mix(in oklch, var(--nb-info) 30%, transparent);
+}
+
+/* ---- Sidebar rows ---- */
+
+/* Rows are styled by position, not by class: a large sidebar repeats a row
+   thousands of times, so rows carry no class or data attribute. A link row is
+   any `li > a` in a sidebar, a group row its `details > summary`, and a
+   group's list its `details > ul`. The `.nb-sidebar-*` classes still work for
+   a row placed elsewhere. In the components layer so Tailwind utilities on a
+   row (a `line-through`) still win. */
+@layer components {
+	:is(.nb-sidebar-link, :is([data-nb-sidebar], [data-nb-api-nav], [data-nb-nav-results]) li > a),
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary) {
+		display: flex;
+		min-height: 2rem;
+		align-items: center;
+		gap: 0.5rem;
+		border-radius: var(--nb-radius);
+		padding: 0.25rem 0.75rem;
+		font-size: 0.8125rem;
+		font-weight: 500;
+		color: var(--nb-muted-foreground);
+		overflow-wrap: break-word;
+	}
+	:is(.nb-sidebar-link, :is([data-nb-sidebar], [data-nb-api-nav], [data-nb-nav-results]) li > a) {
+		text-decoration: none;
+	}
+	/* Operation rows: the method chip sits closer to the edge. */
+	:is([data-nb-api-nav], [data-nb-nav-results]) li > a:has(> i[data-m]) {
+		padding-inline: 0.25rem;
+	}
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary) {
+		cursor: pointer;
+		user-select: none;
+		list-style: none;
+	}
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary)::-webkit-details-marker {
+		display: none;
+	}
+	:is(.nb-sidebar-link, :is([data-nb-sidebar], [data-nb-api-nav], [data-nb-nav-results]) li > a):hover,
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary):hover {
+		background-color: var(--nb-accent);
+		color: var(--nb-foreground);
+	}
+	/* You are here: the one place the sidebar uses the brand. */
+	:is(.nb-sidebar-link, :is([data-nb-sidebar], [data-nb-api-nav], [data-nb-nav-results]) li > a)[aria-current="page"] {
+		background-color: var(--nb-brand-wash);
+		color: var(--nb-brand);
+	}
+	:is(.nb-sidebar-link, :is([data-nb-sidebar], [data-nb-api-nav], [data-nb-nav-results]) li > a):focus-visible,
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary):focus-visible {
+		outline-offset: -2px;
+	}
+	/* The group holds the current page. */
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary)[data-nb-active] {
+		color: var(--nb-foreground);
+	}
+	/* The caret, drawn once as a mask instead of an inline SVG per group. */
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary)::after {
+		content: "";
+		flex-shrink: 0;
+		width: 1rem;
+		height: 1rem;
+		margin-inline: auto -1px;
+		background-color: currentColor;
+		opacity: 0.4;
+		mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M96 48l80 80-80 80' fill='none' stroke='black' stroke-width='24' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+			no-repeat center / contain;
+	}
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary):hover::after {
+		opacity: 1;
+	}
+	details[open] > :is(.nb-sidebar-row, summary)::after {
+		rotate: 90deg;
+	}
+	/* Right to left, the closed caret points the other way and opens downward. */
+	:is(.nb-sidebar-row, :is([data-nb-sidebar], [data-nb-api-nav]) details > summary):dir(rtl)::after {
+		rotate: 180deg;
+	}
+	details[open] > :is(.nb-sidebar-row, summary):dir(rtl)::after {
+		rotate: 90deg;
+	}
+	:is(.nb-sidebar-list, :is([data-nb-sidebar], [data-nb-api-nav]) details > ul) {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		margin: 0.125rem 0 0;
+		margin-inline-start: 0.75rem;
+		border-inline-start: 1px solid var(--nb-border);
+		padding: 0;
+		padding-inline-start: 0.5rem;
+		list-style: none;
+	}
+	/* Safari still lays out closed <details> content in large trees. */
+	:is([data-nb-sidebar], [data-nb-api-nav]) details:not([open]) > ul {
+		display: none;
+	}
+	/* 14px rows to sit with the 16px body, in the docs and API sidebars alike,
+	   so rows land on the same pixels on both. An on-demand API sidebar and its
+	   filter results have no data-nb-sidebar wrapper, so they're named too. */
+	:is([data-nb-sidebar], [data-nb-api-nav], [data-nb-nav-results]) :is(li > a, details > summary) {
+		font-size: 0.875rem;
+		line-height: 1.25rem;
+		font-weight: 450;
+	}
+	:is([data-nb-sidebar], [data-nb-api-nav], [data-nb-nav-results]) li > a[aria-current="page"] {
+		font-weight: 500;
+	}
+	/* A top-level group reads as a section heading, set apart from the loose
+	   pages above it; consecutive groups keep the row spacing. */
+	[data-nb-sidebar] .top-level > li:not(:has(> details)) + li:has(> details) {
+		margin-top: 0.75rem;
+	}
+	[data-nb-sidebar] .top-level > li > details > summary {
+		color: var(--nb-foreground);
+		font-weight: 500;
+	}
+}
+
+/* ---- Mobile sidebar toggle ---- */
+
+/* Hide hamburger on pages without a sidebar dialog. */
+body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
+	display: none;
+}
+
+/* ---- View transitions ---- */
+
+/* Scoped to <main transition:name="nb-content"> only — chrome snap-swaps
+   via the root rule below so the visual field doesn't shift on nav. */
+@media (prefers-reduced-motion: no-preference) {
+	::view-transition-old(nb-content) {
+		animation: nb-content-out 100ms cubic-bezier(0.32, 0.72, 0, 1) both;
+	}
+	::view-transition-new(nb-content) {
+		animation: nb-content-in 100ms cubic-bezier(0.32, 0.72, 0, 1) both;
+	}
+
+	::view-transition-old(root),
+	::view-transition-new(root) {
+		animation: none;
+	}
+
+	@keyframes nb-content-out {
+		from { opacity: 1; }
+		to   { opacity: 0; }
+	}
+
+	@keyframes nb-content-in {
+		from { opacity: 0; transform: translateY(4px); }
+		to   { opacity: 1; transform: translateY(0); }
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	::view-transition-old(nb-content),
+	::view-transition-new(nb-content),
+	::view-transition-old(root),
+	::view-transition-new(root) {
+		animation: none;
+	}
+}
+
+/* Phones: the section tabs sit on a second header row. */
+@media (max-width: 47.999rem) {
+	:root:has([data-nb-header-tabs]) {
+		--nb-header-height: 6rem;
+	}
+}

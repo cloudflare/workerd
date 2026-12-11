@@ -1,0 +1,58 @@
+---
+/* The landing header (src/landing.js `.landing-header`): the
+   wordmark, then Documentation / Github / Releases with the colour-fill
+   hover, then the docs' own controls (search, theme, menu). 72px tall with a
+   1px ink rule, 56px under 900px, as the landing. */
+import Logo from "./Logo.astro";
+import NavLink from "./NavLink.astro";
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import { Button } from "./ui/button";
+import { ThemeToggle } from "./ui/theme-toggle";
+import SearchTrigger from "./ui/search/SearchTrigger.astro";
+import { ShortcutsToggle } from "./ui/shortcuts";
+import { config } from "virtual:nimbus/config";
+
+interface Props {
+  collection?: string;
+  entryId?: string;
+  /** Whether the page has a sidebar for the phone menu button to open. */
+  showSidebar?: boolean;
+}
+const { showSidebar = true } = Astro.props;
+const github = config.github ?? "https://github.com/cloudflare/workerd";
+---
+
+<header class="wd-header sticky top-0 z-30 bg-background">
+  <div class="wd-header-inner">
+    <a href="/" class="flex shrink-0 items-center text-foreground" aria-label={`${config.title} home`}>
+      <Logo class="h-6 w-[144px] shrink-0" />
+    </a>
+    <div class="flex items-center gap-6 min-w-0">
+      <nav aria-label="Main navigation" class="wd-nav">
+        <NavLink href="/docs/" current={Astro.url.pathname.startsWith("/docs")}>
+          <span class="wd-desktop">Documentation</span><span class="wd-phone">Docs</span>
+        </NavLink>
+        <NavLink href={github} external label="GitHub">
+          <span class="wd-desktop">Github</span><Icon name="ph:github-logo" class="wd-phone w-6 h-6" />
+        </NavLink>
+        <NavLink href={`${github}/releases`} external class="wd-desktop">Releases</NavLink>
+      </nav>
+      <div class="flex items-center gap-2">
+        {config.search !== false && <SearchTrigger />}
+        {config.search === false && <ShortcutsToggle compact />}
+        <ThemeToggle />
+        {showSidebar && (
+          <Button
+            variant="ghost"
+            shape="square"
+            size="sm"
+            icon="ph:list"
+            aria-label="Open navigation"
+            data-menu-btn
+            class="md:hidden"
+          />
+        )}
+      </div>
+    </div>
+  </div>
+</header>

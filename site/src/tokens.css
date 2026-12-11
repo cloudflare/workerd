@@ -1,0 +1,70 @@
+/* workerd brand tokens: every color, type and spacing value. Add a token here before using a new value. */
+
+@font-face{font-family:'Geist';src:url('/fonts/Geist-Variable.woff2') format('woff2');font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:'Paper Mono';src:url('/fonts/PaperMono-Regular.otf') format('opentype');font-weight:400;font-display:swap}
+
+:root{
+  /* Neutrals */
+  --wd-ink:#1f1f1f;          /* every dark line, stroke and dark text, CSS and SVG; dark panels, primary button */
+  --wd-ink-hover:#353535;    /* hover on ink surfaces */
+  --wd-muted:#5c5c5c;        /* body copy under a heading, labels, asleep squares' outlines (lighter gray) */
+  --wd-paper:#fff;           /* page */
+  --wd-panel:#f5f5f5;        /* code, install box, diagram panels */
+  --wd-panel-hover:#ededed;  /* hover on paper and panel buttons */
+  --wd-dot:#d1d1d1;          /* dot grid on panels */
+  --wd-focus:#1f1f1f;        /* focus ring = --wd-ink: 16.48:1 on paper, 15.12:1 on panel (needs 3:1) */
+
+  /* Palette (version 3): the orange family only, light / medium / dark. Every color on the site is one of
+     these three or a neutral above. */
+  --wd-orange-light:#ffd581; --wd-orange-medium:#fea700; --wd-orange-dark:#f46021;
+  /* For scripts: getComputedStyle(document.documentElement).getPropertyValue('--wd-families')
+     lists the family ids; each family's shades are --wd-<id>-light|medium|dark. */
+  --wd-families:orange;
+  --wd-shades:light medium dark;
+  /* Code text shades: the one exception to orange only, for syntax highlighting and nothing else. Each is a
+     brand family's dark mixed with ink in oklab just past 4.5:1 on the panel (contrast on #F5F5F5 / #FFF; under
+     4.5 on --wd-panel-hover). Keywords and literals orange, strings green, functions blue; red is error text
+     only. */
+  --wd-green-code:#1f7e48;   /* 4.66 / 5.08 */
+  --wd-blue-code:#2268e1;    /* 4.66 / 5.08 */
+  --wd-orange-code:#b34f29;  /* 4.74 / 5.16 */
+  --wd-red-code:#cf312a;     /* 4.67 / 5.09, error text only */
+
+  /* Components */
+  --wd-status-supported:var(--wd-orange-light);    /* Supported badge fill, ink text 11.84:1; needs the 1px ink outline (fill is 1.39:1 on white) */
+
+  /* Type */
+  --wd-sans:'Geist',Arial,sans-serif;
+  --wd-mono:'Paper Mono',ui-monospace,monospace;
+  --wd-heading:400;          /* every sans heading */
+  --wd-body:350;             /* all other sans text */
+  --wd-tracking:-.02em;      /* every sans size */
+
+  /* Spacing: multiples of the 8px baseline. 4px is for horizontal gaps only (icon rows). */
+  --wd-space-1:4px; --wd-space-2:8px; --wd-space-3:16px; --wd-space-4:24px;
+  --wd-space-5:32px; --wd-space-6:48px; --wd-space-7:64px; --wd-space-8:96px;
+  --wd-rule:1px;            /* drawn inside its box: box-shadow inset or an absolute pseudo-element */
+
+  /* Motion */
+  --wd-ease-out:cubic-bezier(.22,1,.36,1);
+  --wd-ease-in-out:cubic-bezier(.76,0,.24,1);
+  --wd-fast:160ms;
+  --wd-base:360ms;
+  --wd-nav-wipe:180ms;       /* nav colour fill: each layer's wipe */
+  --wd-nav-step:70ms;        /* nav colour fill: delay between layers (0 / 70 / 140ms) */
+}
+
+/* Layout grid. Defined once per breakpoint. --wd-u is 1 design px, always 1px: pages lay out in CSS px,
+   so browser zoom scales them. */
+:root{
+  --wd-grid-columns:12;                 /* 12 columns of 122 between the page rules at 1512 */
+  --wd-grid-margin:calc(24 * var(--wd-u));  /* page rule x, from each edge */
+  --wd-grid-inset:calc(28 * var(--wd-u));   /* text and button left edge inside a column */
+  --wd-grid-template:repeat(var(--wd-grid-columns),minmax(0,1fr));
+  --wd-baseline:calc(8 * var(--wd-u));      /* every vertical value is N * this */
+  --wd-art-cells:5;                     /* grid-art rule cells per column (610 / 5 columns / 5 = 24.4) */
+}
+:root{--wd-u:1px}
+@media(max-width:1023px){
+  :root{--wd-grid-columns:4;--wd-grid-margin:12px;--wd-grid-inset:16px}
+}

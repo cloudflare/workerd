@@ -1,0 +1,8 @@
+/node_modules
+dist/
+.DS_Store
+previews/
+.cloudflare/
+.wrangler/
+# workerd ignores package-lock.json (it uses pnpm); the site uses npm.
+!package-lock.json

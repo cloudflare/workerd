@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- Template for the landing's social card. Not shipped
+     (not a build input): render it to public/og-card.png at 1200x630, 2x,
+     against the dev server (npm run dev:landing):
+
+       node scripts/render-og.mjs
+
+     Re-render after any change to the wordmark or the H1. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>workerd social card</title>
+  <link rel="stylesheet" href="/src/tokens.css" />
+  <style>
+    *{margin:0;box-sizing:border-box}
+    html,body{width:1200px;height:630px;overflow:hidden;background:var(--wd-paper)}
+    .og{height:630px;padding:0 88px;display:flex;flex-direction:column;justify-content:center;gap:48px}
+    .og img{display:block;width:768px;height:128px}
+    .og p{font:var(--wd-heading) 72px/72px var(--wd-sans);letter-spacing:var(--wd-tracking);color:var(--wd-ink)}
+  </style>
+</head>
+<body>
+  <div class="og">
+    <img src="/figma-landing/wordmark.svg" alt="workerd" />
+    <p>Self-hosted Distributed<br>Durable Objects</p>
+  </div>
+</body>
+</html>

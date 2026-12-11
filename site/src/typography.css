@@ -1,0 +1,2 @@
+/* Paragraphs always use the same wrap policy on every page and screen size. */
+p{ text-wrap:pretty; }

@@ -1,0 +1,16 @@
+.nav-link{position:relative;isolation:isolate;display:block;text-decoration:none;--nav-light:var(--wd-orange-light,#ffd581);--nav-dark:var(--wd-orange-dark,#f46021);--nav-medium:var(--wd-orange-medium,#fea700)}
+.nav-label-mobile{display:none}
+/* Timings are tokens. Each fill carries its own copy of the text so the text stays #1f1f1f on top of the colour.
+   Three shades of orange wipe in from the bottom, each --wd-nav-step (70ms) after the last: lightest, darkest,
+   then medium, which stays. Leaving, all three retract together, so only the medium on top is seen going.
+   The fill hugs the text: 2px above and below, 8px to each side (mobile headers set their own inset). */
+.nav-fill{position:absolute;inset:-2px -8px;padding:2px 8px;pointer-events:none;clip-path:inset(100% 0 0 0);transition:clip-path var(--wd-nav-wipe, 180ms) cubic-bezier(.22,1,.36,1);color:#1f1f1f}
+.nav-fill-light{background:var(--nav-light);z-index:1}
+.nav-fill-dark{background:var(--nav-dark);z-index:2}
+.nav-fill-medium{background:var(--nav-medium);z-index:3}
+.nav-link:is(:hover,:focus-visible) .nav-fill{clip-path:inset(0)}
+.nav-link:is(:hover,:focus-visible) .nav-fill-dark{transition-delay:var(--wd-nav-step, 70ms)}
+.nav-link:is(:hover,:focus-visible) .nav-fill-medium{transition-delay:calc(2 * var(--wd-nav-step, 70ms))}
+.nav-link:focus-visible{outline-offset:10px}
+/* Reduced motion: no wipe, just the medium fill. */
+@media(prefers-reduced-motion:reduce){.nav-fill{transition:none!important}.nav-fill-light,.nav-fill-dark{display:none}}

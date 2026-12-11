@@ -1,0 +1,19 @@
+---
+/* The landing footer (src/landing.js `.landing-footer`):
+   wordmark, links, then the Cloudflare logo, under a 1px ink rule. */
+import Logo from "./Logo.astro";
+import NavLink from "./NavLink.astro";
+import { config } from "virtual:nimbus/config";
+const github = config.github ?? "https://github.com/cloudflare/workerd";
+---
+<footer class="wd-footer">
+  <a href="/" class="text-foreground" aria-label={`${config.title} home`}><Logo class="h-6 w-[144px]" /></a>
+  <nav aria-label="Footer navigation" class="wd-nav">
+    <NavLink href={github} external>Source</NavLink>
+    <NavLink href={`${github}/releases`} external>Releases</NavLink>
+    <NavLink href="/docs/">Documentation</NavLink>
+    <NavLink href={`${github}/security/policy`} external>Security</NavLink>
+    <NavLink href={`${github}/blob/main/LICENSE`} external>Apache-2.0</NavLink>
+  </nav>
+  <a href="https://www.cloudflare.com/" class="wd-cloudflare" aria-label="Cloudflare"><img src="/brand/cloudflare-logo-color.svg" alt="" width="174" height="24" /></a>
+</footer>

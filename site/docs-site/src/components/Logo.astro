@@ -1,0 +1,13 @@
+---
+/* The landing page's wordmark (public/figma-landing/wordmark.svg), inline:
+   the mark (the Workers chevrons in squares) is orange dark and medium, and
+   the letters are currentColor, so they take the header's text color in
+   either theme.
+   The social cards still draw logo.ts. */
+import wordmark from "../assets/wordmark.svg?raw";
+
+interface Props { class?: string }
+const { class: cls = "h-6 w-[144px]" } = Astro.props;
+const svg = wordmark.replace("<svg ", `<svg class="${cls}" aria-hidden="true" `);
+---
+<Fragment set:html={svg} />
