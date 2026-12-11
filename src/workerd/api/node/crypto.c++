@@ -45,7 +45,7 @@ jsg::JsArrayBuffer CryptoImpl::getHkdf(jsg::Lock& js,
   // salt, and info parameters. Fourth, the Web Crypto API relies on the key
   // being a CryptoKey object, whereas the Node.js implementation here takes a
   // raw byte array.
-  auto digest = ncrypto::getDigestByName(hash.begin());
+  auto digest = getNodeDigestByName(hash);
 
   JSG_REQUIRE_NONNULL(digest, TypeError, "Invalid Hkdf digest: ", hash);
   JSG_REQUIRE(info.size() <= INT32_MAX, RangeError, "Hkdf failed: info is too large");
@@ -69,7 +69,7 @@ jsg::JsArrayBuffer CryptoImpl::getPbkdf(jsg::Lock& js,
   // digest algorithms whereas the Web Crypto API only allows for a few specific ones.
   // Second, the Node.js implementation enforces max size limits on the password and
   // salt parameters.
-  auto digest = ncrypto::getDigestByName(name.begin());
+  auto digest = getNodeDigestByName(name);
 
   JSG_REQUIRE_NONNULL(
       digest, TypeError, "Invalid Pbkdf2 digest: ", name, internalDescribeOpensslErrors());
@@ -443,7 +443,7 @@ jsg::JsUint8Array convertSignatureToDER(
 
 const EVP_MD* maybeGetDigest(jsg::Optional<kj::String>& maybeAlgorithm) {
   KJ_IF_SOME(alg, maybeAlgorithm) {
-    auto md = ncrypto::getDigestByName(alg.cStr());
+    auto md = getNodeDigestByName(alg);
     JSG_REQUIRE(md != nullptr, Error, kj::str("Unknown digest: ", alg));
     return md;
   }
@@ -457,7 +457,7 @@ CryptoImpl::SignHandle::SignHandle(ncrypto::EVPMDCtxPointer ctx)
 jsg::Ref<CryptoImpl::SignHandle> CryptoImpl::SignHandle::constructor(
     jsg::Lock& js, kj::String algorithm) {
   ncrypto::ClearErrorOnReturn clear_error_on_return;
-  auto md = ncrypto::getDigestByName(algorithm.cStr());
+  auto md = getNodeDigestByName(algorithm);
   JSG_REQUIRE(md != nullptr, Error, kj::str("Unknown digest: ", algorithm));
 
   auto mdctx = ncrypto::EVPMDCtxPointer::New();
@@ -510,7 +510,7 @@ CryptoImpl::VerifyHandle::VerifyHandle(ncrypto::EVPMDCtxPointer ctx)
 jsg::Ref<CryptoImpl::VerifyHandle> CryptoImpl::VerifyHandle::constructor(
     jsg::Lock& js, kj::String algorithm) {
   ncrypto::ClearErrorOnReturn clear_error_on_return;
-  auto md = ncrypto::getDigestByName(algorithm.cStr());
+  auto md = getNodeDigestByName(algorithm);
   JSG_REQUIRE(md != nullptr, Error, kj::str("Unknown digest: ", algorithm));
 
   auto mdctx = ncrypto::EVPMDCtxPointer::New();
@@ -1305,7 +1305,7 @@ jsg::JsUint8Array Cipher(jsg::Lock& js,
 
   const EVP_MD* digest = nullptr;
   if (options.oaepHash.size() > 0) {
-    digest = ncrypto::getDigestByName(options.oaepHash.cStr());
+    digest = getNodeDigestByName(options.oaepHash);
     JSG_REQUIRE(digest != nullptr, Error, "Unsupported hash digest");
   }
 

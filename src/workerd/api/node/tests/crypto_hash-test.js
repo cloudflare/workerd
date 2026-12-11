@@ -360,3 +360,60 @@ export const hashDss1Alias = {
     });
   },
 };
+
+// Each canonical BoringSSL name, then the other names Node (OpenSSL 3)
+// accepts for the same digest.
+const kShaAliases = {
+  sha1: ['SHA-1', 'sha-1', 'ssl3-sha1', 'Sha1', '1.3.14.3.2.26', 'rsa-sha1'],
+  sha224: ['SHA-224', 'sha-224', 'sha2-224', '2.16.840.1.101.3.4.2.4'],
+  sha256: [
+    'SHA-256',
+    'sha-256',
+    'sha2-256',
+    'SHA2-256',
+    'Sha256',
+    '2.16.840.1.101.3.4.2.1',
+    'rsa-sha256',
+    'SHA256WITHRSAENCRYPTION',
+  ],
+  sha384: ['SHA-384', 'sha-384', 'sha2-384', '2.16.840.1.101.3.4.2.2'],
+  sha512: [
+    'SHA-512',
+    'sha-512',
+    'sha2-512',
+    'SHA2-512',
+    '2.16.840.1.101.3.4.2.3',
+  ],
+  'sha512-256': [
+    'sha-512/256',
+    'SHA-512/256',
+    'sha2-512/256',
+    '2.16.840.1.101.3.4.2.6',
+    'RSA-SHA512/256',
+  ],
+};
+
+export const hashOpenSslShaAliases = {
+  test() {
+    for (const [canonical, aliases] of Object.entries(kShaAliases)) {
+      const expected = crypto
+        .createHash(canonical)
+        .update('Test123')
+        .digest('hex');
+      for (const name of aliases) {
+        assert.strictEqual(
+          crypto.createHash(name).update('Test123').digest('hex'),
+          expected,
+          name
+        );
+        assert.strictEqual(crypto.hash(name, 'Test123'), expected, name);
+      }
+    }
+    // Names Node rejects too, and digests BoringSSL doesn't have, still throw.
+    for (const name of ['SHA512/256', 'sha-256 ', 'sha-512/224', 'sha3-256']) {
+      assert.throws(() => crypto.createHash(name), {
+        message: /Digest method not supported/,
+      });
+    }
+  },
+};

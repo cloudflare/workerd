@@ -589,3 +589,33 @@ export const hmacSharedArrayBufferKey = {
     );
   },
 };
+
+export const hmacOpenSslShaAliases = {
+  test() {
+    // Node (OpenSSL 3) accepts these names for the same digests.
+    const cases = {
+      sha1: ['SHA-1', 'sha-1', 'ssl3-sha1', '1.3.14.3.2.26'],
+      sha224: ['sha-224', 'SHA2-224'],
+      sha256: ['SHA-256', 'sha2-256', 'Sha256', '2.16.840.1.101.3.4.2.1'],
+      sha384: ['sha-384', 'sha2-384'],
+      sha512: ['sha-512', 'SHA2-512'],
+      'sha512-256': ['sha-512/256', 'SHA2-512/256'],
+    };
+    for (const [canonical, aliases] of Object.entries(cases)) {
+      const expected = crypto
+        .createHmac(canonical, 'key')
+        .update('data')
+        .digest('hex');
+      for (const name of aliases) {
+        assert.strictEqual(
+          crypto.createHmac(name, 'key').update('data').digest('hex'),
+          expected,
+          name
+        );
+      }
+    }
+    assert.throws(() => crypto.createHmac('SHA512/256', 'key'), {
+      message: /Digest method not supported/,
+    });
+  },
+};
