@@ -3246,3 +3246,53 @@ export const maxOutputLengthAfterBufferGrowth = {
     }
   },
 };
+
+// Node.js treats an explicit undefined or null options argument like no
+// options at all, for both the callback and the sync one-shot functions.
+export const nullishOptions = {
+  async test() {
+    const pairs = [
+      ['gzip', 'gunzip'],
+      ['gzip', 'unzip'],
+      ['deflate', 'inflate'],
+      ['deflate', 'unzip'],
+      ['deflateRaw', 'inflateRaw'],
+      ['brotliCompress', 'brotliDecompress'],
+      ['zstdCompress', 'zstdDecompress'],
+    ];
+    for (const options of [undefined, null]) {
+      for (const [compress, decompress] of pairs) {
+        const compressed = zlib[`${compress}Sync`]('hello', options);
+        assert.deepStrictEqual(
+          compressed,
+          zlib[`${compress}Sync`]('hello'),
+          `${compress}Sync(data, ${options})`
+        );
+        assert.strictEqual(
+          zlib[`${decompress}Sync`](compressed, options).toString(),
+          'hello',
+          `${decompress}Sync(data, ${options})`
+        );
+
+        const asyncCompressed = await promisify(zlib[compress])(
+          'hello',
+          options
+        );
+        assert.deepStrictEqual(
+          asyncCompressed,
+          compressed,
+          `${compress}(data, ${options}, cb)`
+        );
+        const decompressed = await promisify(zlib[decompress])(
+          compressed,
+          options
+        );
+        assert.strictEqual(
+          decompressed.toString(),
+          'hello',
+          `${decompress}(data, ${options}, cb)`
+        );
+      }
+    }
+  },
+};

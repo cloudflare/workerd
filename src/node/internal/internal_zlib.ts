@@ -94,10 +94,11 @@ function processChunk(
 
 function zlibSyncImpl(
   data: ArrayBufferView | string,
-  options: ZlibOptions,
+  options: ZlibOptions | null | undefined,
   mode: (typeof ZlibMode)[keyof typeof ZlibMode]
 ): ZlibResult {
   validateInput(data);
+  options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
     return Buffer.from(zlibUtil.zlibSync(data, options, mode));
@@ -110,58 +111,59 @@ function zlibSyncImpl(
 
 export function inflateSync(
   data: ArrayBufferView | string,
-  options: ZlibOptions = {}
+  options?: ZlibOptions | null
 ): ZlibResult {
   return zlibSyncImpl(data, options, INFLATE);
 }
 
 export function deflateSync(
   data: ArrayBufferView | string,
-  options: ZlibOptions = {}
+  options?: ZlibOptions | null
 ): ZlibResult {
   return zlibSyncImpl(data, options, DEFLATE);
 }
 
 export function gunzipSync(
   data: ArrayBufferView | string,
-  options: ZlibOptions = {}
+  options?: ZlibOptions | null
 ): ZlibResult {
   return zlibSyncImpl(data, options, GUNZIP);
 }
 
 export function gzipSync(
   data: ArrayBufferView | string,
-  options: ZlibOptions = {}
+  options?: ZlibOptions | null
 ): ZlibResult {
   return zlibSyncImpl(data, options, GZIP);
 }
 
 export function inflateRawSync(
   data: ArrayBufferView | string,
-  options: ZlibOptions = {}
+  options?: ZlibOptions | null
 ): ZlibResult {
   return zlibSyncImpl(data, options, INFLATERAW);
 }
 
 export function deflateRawSync(
   data: ArrayBufferView | string,
-  options: ZlibOptions = {}
+  options?: ZlibOptions | null
 ): ZlibResult {
   return zlibSyncImpl(data, options, DEFLATERAW);
 }
 
 export function unzipSync(
   data: ArrayBufferView | string,
-  options: ZlibOptions = {}
+  options?: ZlibOptions | null
 ): ZlibResult {
   return zlibSyncImpl(data, options, UNZIP);
 }
 
 export function brotliDecompressSync(
   data: ArrayBufferView | string,
-  options: BrotliOptions = {}
+  options?: BrotliOptions | null
 ): ZlibResult {
   validateInput(data);
+  options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
     return Buffer.from(zlibUtil.brotliDecompressSync(data, options));
@@ -173,9 +175,10 @@ export function brotliDecompressSync(
 
 export function brotliCompressSync(
   data: ArrayBufferView | string,
-  options: BrotliOptions = {}
+  options?: BrotliOptions | null
 ): ZlibResult {
   validateInput(data);
+  options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
     return Buffer.from(zlibUtil.brotliCompressSync(data, options));
@@ -186,13 +189,13 @@ export function brotliCompressSync(
 }
 
 function normalizeArgs(
-  options: ZlibOptions | CompressCallback,
+  options: ZlibOptions | CompressCallback | null | undefined,
   callback?: CompressCallback
 ): [ZlibOptions, CompressCallback] {
   if (typeof options === 'function') {
     return [{}, options];
   } else if (typeof callback === 'function') {
-    return [options, callback];
+    return [options ?? {}, callback];
   }
 
   throw new ERR_INVALID_ARG_TYPE('callback', 'Function', callback);
@@ -225,7 +228,7 @@ function processChunkCaptureError(
 function zlibImpl(
   mode: (typeof ZlibMode)[keyof typeof ZlibMode],
   data: ArrayBufferView | string,
-  optionsOrCallback: ZlibOptions | CompressCallback,
+  optionsOrCallback: ZlibOptions | CompressCallback | null | undefined,
   callbackOrUndefined?: CompressCallback
 ): void {
   const [options, callback] = normalizeArgs(
@@ -255,7 +258,7 @@ function zlibImpl(
 
 export function inflate(
   data: ArrayBufferView | string,
-  options: ZlibOptions | CompressCallback,
+  options: ZlibOptions | CompressCallback | null | undefined,
   callback?: CompressCallback
 ): void {
   zlibImpl(INFLATE, data, options, callback);
@@ -263,7 +266,7 @@ export function inflate(
 
 export function unzip(
   data: ArrayBufferView | string,
-  options: ZlibOptions | CompressCallback,
+  options: ZlibOptions | CompressCallback | null | undefined,
   callback?: CompressCallback
 ): void {
   zlibImpl(UNZIP, data, options, callback);
@@ -271,7 +274,7 @@ export function unzip(
 
 export function inflateRaw(
   data: ArrayBufferView | string,
-  options: ZlibOptions | CompressCallback,
+  options: ZlibOptions | CompressCallback | null | undefined,
   callback?: CompressCallback
 ): void {
   zlibImpl(INFLATERAW, data, options, callback);
@@ -279,7 +282,7 @@ export function inflateRaw(
 
 export function gunzip(
   data: ArrayBufferView | string,
-  options: ZlibOptions | CompressCallback,
+  options: ZlibOptions | CompressCallback | null | undefined,
   callback?: CompressCallback
 ): void {
   zlibImpl(GUNZIP, data, options, callback);
@@ -287,7 +290,7 @@ export function gunzip(
 
 export function deflate(
   data: ArrayBufferView | string,
-  options: ZlibOptions | CompressCallback,
+  options: ZlibOptions | CompressCallback | null | undefined,
   callback?: CompressCallback
 ): void {
   zlibImpl(DEFLATE, data, options, callback);
@@ -295,7 +298,7 @@ export function deflate(
 
 export function deflateRaw(
   data: ArrayBufferView | string,
-  options: ZlibOptions | CompressCallback,
+  options: ZlibOptions | CompressCallback | null | undefined,
   callback?: CompressCallback
 ): void {
   zlibImpl(DEFLATERAW, data, options, callback);
@@ -303,7 +306,7 @@ export function deflateRaw(
 
 export function gzip(
   data: ArrayBufferView | string,
-  options: ZlibOptions | CompressCallback,
+  options: ZlibOptions | CompressCallback | null | undefined,
   callback?: CompressCallback
 ): void {
   zlibImpl(GZIP, data, options, callback);
@@ -311,7 +314,7 @@ export function gzip(
 
 export function brotliDecompress(
   data: ArrayBufferView | string,
-  optionsOrCallback: BrotliOptions | CompressCallback,
+  optionsOrCallback: BrotliOptions | CompressCallback | null | undefined,
   callbackOrUndefined?: CompressCallback
 ): void {
   const [options, callback] = normalizeArgs(
@@ -340,7 +343,7 @@ export function brotliDecompress(
 
 export function brotliCompress(
   data: ArrayBufferView | string,
-  optionsOrCallback: BrotliOptions | CompressCallback,
+  optionsOrCallback: BrotliOptions | CompressCallback | null | undefined,
   callbackOrUndefined?: CompressCallback
 ): void {
   const [options, callback] = normalizeArgs(
@@ -369,9 +372,10 @@ export function brotliCompress(
 
 export function zstdDecompressSync(
   data: ArrayBufferView | string,
-  options: ZstdOptions = {}
+  options?: ZstdOptions | null
 ): ZlibResult {
   validateInput(data);
+  options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
     return Buffer.from(zlibUtil.zstdDecompressSync(data, options));
@@ -383,9 +387,10 @@ export function zstdDecompressSync(
 
 export function zstdCompressSync(
   data: ArrayBufferView | string,
-  options: ZstdOptions = {}
+  options?: ZstdOptions | null
 ): ZlibResult {
   validateInput(data);
+  options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
     return Buffer.from(zlibUtil.zstdCompressSync(data, options));
@@ -397,7 +402,7 @@ export function zstdCompressSync(
 
 export function zstdDecompress(
   data: ArrayBufferView | string,
-  optionsOrCallback: ZstdOptions | CompressCallback,
+  optionsOrCallback: ZstdOptions | CompressCallback | null | undefined,
   callbackOrUndefined?: CompressCallback
 ): void {
   const [options, callback] = normalizeArgs(
@@ -426,7 +431,7 @@ export function zstdDecompress(
 
 export function zstdCompress(
   data: ArrayBufferView | string,
-  optionsOrCallback: ZstdOptions | CompressCallback,
+  optionsOrCallback: ZstdOptions | CompressCallback | null | undefined,
   callbackOrUndefined?: CompressCallback
 ): void {
   const [options, callback] = normalizeArgs(
