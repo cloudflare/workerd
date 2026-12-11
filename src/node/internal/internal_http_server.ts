@@ -283,7 +283,11 @@ export class Server
     incoming.url = reqUrl.pathname + reqUrl.search;
 
     const headers = [];
+    let hasBodyLength = false;
     for (const [key, value] of request.headers) {
+      if (key === 'content-length' || key === 'transfer-encoding') {
+        hasBodyLength = true;
+      }
       if (multipleForbiddenHeaders.includes(key)) {
         // By default fetch implementation will join the following header values with a comma.
         // But in order to be node.js compatible, we need to select the first if possible.
@@ -293,10 +297,18 @@ export class Server
         headers.push(key, value);
       }
     }
+    // A Request can carry a body without either header, for example one
+    // built in JavaScript or one that arrived over HTTP/2. Body parsers such
+    // as body-parser decide whether there is a body from these two headers,
+    // so describe the body the way a chunked request would.
+    const body = request.body;
+    if (body !== null && !hasBodyLength) {
+      headers.push('transfer-encoding', 'chunked');
+    }
     incoming._addHeaderLines(headers, headers.length);
 
     incoming.method = request.method;
-    setIncomingRequestBody(incoming, request.body);
+    setIncomingRequestBody(incoming, body);
 
     // We provide a way for users to access to the Cloudflare-specific
     // request properties, such as `cf` for accessing Cloudflare-specific request metadata.

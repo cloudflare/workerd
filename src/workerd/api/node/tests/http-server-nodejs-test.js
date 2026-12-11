@@ -117,6 +117,68 @@ export const testHttpServerMethodQuery = {
   },
 };
 
+// Body parsers decide whether a request has a body from its headers, the way
+// type-is does: a transfer-encoding header, or a numeric content-length. A
+// request off the wire always has one of them when it has a body, but a
+// Request built in JavaScript may have neither.
+function hasBody(req) {
+  return (
+    req.headers['transfer-encoding'] !== undefined ||
+    !isNaN(req.headers['content-length'])
+  );
+}
+
+export const testHttpServerBodyWithoutLength = {
+  async test() {
+    await using server = http.createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      res.end(
+        JSON.stringify({
+          hasBody: hasBody(req),
+          te: req.headers['transfer-encoding'] ?? null,
+          cl: req.headers['content-length'] ?? null,
+          body,
+        })
+      );
+    });
+    await new Promise((resolve) => server.listen(0, resolve));
+    const port = server.address().port;
+    const call = async (init) => {
+      const res = await handleAsNodeRequest(
+        { port },
+        new Request('https://cloudflare.com/', init)
+      );
+      return res.json();
+    };
+
+    // A body with no length header is described as chunked.
+    let r = await call({ method: 'POST', body: '{"a":1}' });
+    strictEqual(r.hasBody, true);
+    strictEqual(r.te, 'chunked');
+    strictEqual(r.cl, null);
+    strictEqual(r.body, '{"a":1}');
+
+    // A request that already has content-length is left alone.
+    r = await call({
+      method: 'POST',
+      body: '{"a":1}',
+      headers: { 'content-length': '7' },
+    });
+    strictEqual(r.hasBody, true);
+    strictEqual(r.te, null);
+    strictEqual(r.cl, '7');
+    strictEqual(r.body, '{"a":1}');
+
+    // A request without a body gets neither header.
+    r = await call({ method: 'POST' });
+    strictEqual(r.hasBody, false);
+    strictEqual(r.te, null);
+    strictEqual(r.cl, null);
+    strictEqual(r.body, '');
+  },
+};
+
 export const testHttpServerDefaultStatusMessage = {
   async test(_ctrl, env) {
     await using server = http.createServer((req, res) => {
