@@ -5,11 +5,13 @@
 #include "kj-hyper.h"
 
 #include <kj-hyper/ffi.rs.h>
+#include <openssl/bytestring.h>
 #include <openssl/digest.h>
 #include <openssl/ec.h>
 #include <openssl/ec_key.h>
 #include <openssl/ecdsa.h>
 #include <openssl/err.h>
+#include <openssl/mem.h>
 #include <openssl/nid.h>
 
 #include <kj/debug.h>
@@ -433,6 +435,44 @@ WsCompression websocket_agreement(
     KJ_UNREACHABLE;
   }
   return toRust(kj::none);
+}
+
+MlKem768Key::MlKem768Key(::rust::Slice<uint8_t> publicKey) {
+  KJ_ASSERT(publicKey.size() == MLKEM768_PUBLIC_KEY_BYTES);
+  MLKEM768_generate_key(publicKey.data(), nullptr, &key);
+}
+
+MlKem768Key::~MlKem768Key() noexcept {
+  OPENSSL_cleanse(&key, sizeof(key));
+}
+
+bool MlKem768Key::decapsulate(
+    ::rust::Slice<const uint8_t> ciphertext, ::rust::Slice<uint8_t> secret) const {
+  if (ciphertext.size() != MLKEM768_CIPHERTEXT_BYTES ||
+      secret.size() != MLKEM_SHARED_SECRET_BYTES) {
+    return false;
+  }
+  return MLKEM768_decap(secret.data(), ciphertext.data(), ciphertext.size(), &key) == 1;
+}
+
+kj::Own<MlKem768Key> mlkem768_generate(::rust::Slice<uint8_t> publicKey) {
+  return kj::heap<MlKem768Key>(publicKey);
+}
+
+bool mlkem768_encapsulate(::rust::Slice<const uint8_t> publicKey,
+    ::rust::Slice<uint8_t> ciphertext,
+    ::rust::Slice<uint8_t> secret) {
+  if (publicKey.size() != MLKEM768_PUBLIC_KEY_BYTES ||
+      ciphertext.size() != MLKEM768_CIPHERTEXT_BYTES ||
+      secret.size() != MLKEM_SHARED_SECRET_BYTES) {
+    return false;
+  }
+  CBS encoded;
+  CBS_init(&encoded, publicKey.data(), publicKey.size());
+  MLKEM768_public_key key;
+  if (!MLKEM768_parse_public_key(&key, &encoded)) return false;
+  MLKEM768_encap(ciphertext.data(), secret.data(), &key);
+  return true;
 }
 
 bool ecdsa_verify(Ecdsa algorithm,
