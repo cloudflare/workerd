@@ -380,10 +380,13 @@ EventTarget::EventHandlerAssignment EventTarget::setEventHandlerAttribute(
   // marks the type as managed.
   KJ_IF_SOME(attribute, eventHandlerAttributes.find(type)) {
     attribute.handler = kj::none;
-    KJ_IF_SOME(identity, attribute.listenerIdentity) {
-      removeListener(js, type, {.identity = identity, .capture = false});
-    }
+    // Clear the identity before removal runs listener count callbacks, which can re-enter,
+    // invalidate the attribute reference, and install a new trampoline.
+    auto identity = kj::mv(attribute.listenerIdentity);
     attribute.listenerIdentity = kj::none;
+    KJ_IF_SOME(id, identity) {
+      removeListener(js, type, {.identity = id, .capture = false});
+    }
   }
   return EventHandlerAssignment::CLEARED;
 }

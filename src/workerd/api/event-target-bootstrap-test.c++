@@ -401,5 +401,35 @@ KJ_TEST("The seam rejects bad arguments with TypeErrors") {
       "TypeError: createTrustedMessageEvent() expects a string origin"_kj);
 }
 
+KJ_TEST("Deactivating an event handler survives reentrant listenerCountHook") {
+  expectSeamScript(R"js(
+    const target = new EventTarget();
+    const calls = [];
+    let reentered = false;
+
+    seam.setListenerCountHook(target, 'message', (_type, count) => {
+      if (count === 0 && !reentered) {
+        reentered = true;
+        // Insert enough new event handler attributes to force eventHandlerAttributes to rehash.
+        for (let i = 0; i < 64; i++) {
+          seam.setEventHandlerAttribute(target, 'other' + i, () => {});
+        }
+        // Re-activate 'message' synchronously during deactivation.
+        seam.setEventHandlerAttribute(target, 'message', () => calls.push('second'));
+      }
+    });
+
+    seam.setEventHandlerAttribute(target, 'message', () => calls.push('first'));
+    seam.setEventHandlerAttribute(target, 'message', null);
+
+    // The re-activated handler must remain active and cleanly removable.
+    seam.dispatchEvent(target, new Event('message'), false);
+    seam.setEventHandlerAttribute(target, 'message', null);
+    seam.dispatchEvent(target, new Event('message'), false);
+    return calls.join(',');
+  )js"_kj,
+      "second"_kj);
+}
+
 }  // namespace
 }  // namespace workerd::api
