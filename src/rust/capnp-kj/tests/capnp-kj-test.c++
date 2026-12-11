@@ -491,16 +491,18 @@ KJ_TEST("results a Rust server drops after its call ended don't reach the call")
   KJ_EXPECT(resultsRequests == requests, requests, resultsRequests);
 }
 
-// KJ queues the calls to a local capability behind a `-> stream` call to it, and dispatches the
-// next one while it destroys the stream call's promise. When a Rust server streams to itself and
-// drops such a call, that is inside the poll of the server's own call.
-KJ_TEST("a Rust server's call to itself is dispatched while the server drops a stream call") {
+// Dropping an in-flight cancelable `-> stream` call to a local capability drops the server's
+// future synchronously inside the dropper's poll and breaks the capability with DISCONNECTED
+// instead of dispatching queued calls.
+KJ_TEST("dropping an in-flight stream call cancels it synchronously and breaks queued calls") {
   Fixture f;
   auto echo = clientFromRust<TestEcho>(new_self_streaming_server());
   auto request = echo.callBackRequest();
   request.setCallee(echo);
   request.setText("");
-  KJ_EXPECT(request.send().wait(f.waitScope).getText() == "two, dispatched while dropping: true");
+  KJ_EXPECT(request.send().wait(f.waitScope).getText() ==
+      "dropped while dropping: true, second disconnected: true, written disconnected: true, "
+      "written: ");
 }
 
 KJ_TEST("Rust pipelining on a path that leads to no capability gets a broken capability") {

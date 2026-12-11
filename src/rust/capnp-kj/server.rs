@@ -146,10 +146,10 @@ impl RustServer {
 /// [`take_pending_call`].
 ///
 /// So a Rust server's code runs synchronously inside the C++ code that dispatches the call, as a
-/// C++ server's does. That is usually a turn of KJ's event loop, but KJ also dispatches the next
-/// queued call to a capability while it destroys the promise of a finished or canceled
-/// `-> stream` call to it, which may happen inside another Rust future's poll: a server must not
-/// hold a `RefCell` borrow that its own methods take across awaiting or dropping such a promise.
+/// C++ server's does. That is usually a turn of KJ's event loop, while dropping a cancelable
+/// call's promise drops the server's future synchronously, which may happen inside another Rust
+/// future's poll: a server must not hold a `RefCell` borrow that its own methods or `Drop`
+/// implementations take across awaiting or dropping a call's promise.
 pub fn dispatch_call(
     server: &RustServer,
     interface_id: u64,

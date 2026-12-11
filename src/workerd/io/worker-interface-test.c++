@@ -7,6 +7,7 @@
 #include <workerd/util/stream-utils.h>
 #include <workerd/util/wait-list.h>
 
+#include <capnp/compat/byte-stream.h>
 #include <kj/test.h>
 
 namespace workerd {
@@ -198,6 +199,93 @@ KJ_TEST("eager revocation revokes an accepted WebSocket") {
 
   fixture.killed.fulfill();
   fixture.expectRevoked(*fixture.worker->webSockets[0]);
+}
+
+// An AsyncIoStream that lets HTTP request headers pass through and blocks on the write containing
+// "chunk1", so kj::HttpOutputStream suspends mid-write with writeInProgress = true.
+class BlockedBodyHttpStream final: public kj::AsyncIoStream {
+ public:
+  bool bodyWriteBlocked = false;
+
+  kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
+    return kj::NEVER_DONE;
+  }
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
+    if (containsChunk1(buffer)) {
+      bodyWriteBlocked = true;
+      return kj::NEVER_DONE;
+    }
+    return kj::READY_NOW;
+  }
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override {
+    for (const auto& piece: pieces) {
+      if (containsChunk1(piece)) {
+        return write(piece);
+      }
+    }
+    return kj::READY_NOW;
+  }
+
+  kj::Promise<void> whenWriteDisconnected() override {
+    return kj::NEVER_DONE;
+  }
+
+  void shutdownWrite() override {}
+
+ private:
+  static bool containsChunk1(kj::ArrayPtr<const kj::byte> bytes) {
+    return kj::StringPtr(reinterpret_cast<const char*>(bytes.begin()), bytes.size())
+        .contains("chunk1"_kj);
+  }
+};
+
+KJ_TEST("canceling an in-flight ByteStream write into HttpOutputStream does not cause concurrent "
+        "writes") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  kj::HttpHeaderTable headerTable;
+  capnp::ByteStreamFactory byteStreamFactory;
+
+  BlockedBodyHttpStream downstreamSocket;
+  auto downstreamClient = kj::newHttpClient(headerTable, downstreamSocket);
+
+  kj::HttpHeaders headers(headerTable);
+  auto httpReq = downstreamClient->request(kj::HttpMethod::POST, "/"_kj, headers, kj::none);
+
+  auto bodyPipe = kj::newOneWayPipe();
+  auto pumpTask = bodyPipe.in->pumpTo(*httpReq.body);
+  auto bodyStream = byteStreamFactory.kjToCapnp(
+      capnp::ExplicitEndOutputStream::wrap(kj::mv(bodyPipe.out), []() {}));
+
+  auto req1 = bodyStream.writeRequest();
+  req1.setBytes("chunk1"_kjb);
+  auto write1 = req1.send();
+
+  auto req2 = bodyStream.writeRequest();
+  req2.setBytes("chunk2"_kjb);
+  auto write2 = req2.send();
+
+  waitScope.poll();
+  KJ_ASSERT(downstreamSocket.bodyWriteBlocked);
+  KJ_ASSERT(!write1.poll(waitScope));
+  KJ_ASSERT(!write2.poll(waitScope));
+  KJ_ASSERT(!pumpTask.poll(waitScope));
+
+  // Cancel the in-flight write while chunk1 is suspended inside kj::HttpOutputStream and chunk2 is
+  // queued behind it in LocalClient. Canceling write1 must break LocalClient with DISCONNECTED
+  // rather than unblocking write2 onto the broken HttpOutputStream (which would fail write2 and
+  // reject pumpTask with "expected !writeInProgress; concurrent write()s not allowed").
+  write1 = nullptr;
+
+  KJ_EXPECT_THROW(DISCONNECTED, write2.wait(waitScope));
+  KJ_EXPECT(!pumpTask.poll(waitScope));
+
+  // Dropping the ByteStream closes the pipe cleanly without any concurrent-write error.
+  bodyStream = nullptr;
+  KJ_EXPECT(pumpTask.wait(waitScope) == 0);
 }
 
 }  // namespace

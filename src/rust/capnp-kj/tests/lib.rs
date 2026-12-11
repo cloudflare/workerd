@@ -385,7 +385,8 @@ fn new_results_keeping_server() -> KjRc<capnp_kj::ClientHook> {
 }
 
 /// A server whose `callBack()` streams to `callee`, which is meant to be the server itself, so
-/// that KJ dispatches one of the server's own `write()` calls inside the poll of its `callBack()`.
+/// that dropping an in-flight cancelable `-> stream` call drops the server's own `write()` future
+/// synchronously inside `callBack()`'s poll and breaks the capability for queued calls.
 #[derive(Default)]
 struct SelfStreamer {
     written: RefCell<Vec<u8>>,
@@ -393,16 +394,15 @@ struct SelfStreamer {
     hang_started: RefCell<Option<futures::channel::oneshot::Sender<()>>>,
     /// Set while `callBack()` drops a call.
     dropping: Cell<bool>,
-    /// Whether a `write()` call ran while `callBack()` dropped a call.
-    dispatched_while_dropping: Cell<bool>,
+    /// Whether the hanging `write()` future was dropped while `callBack()` dropped its call.
+    hang_dropped_while_dropping: Cell<bool>,
 }
 
 impl test_echo::Server for SelfStreamer {
-    /// Streams `"hang"` then `"two"` to `callee.write()`, and once the first call has started,
-    /// drops it. KJ queues the second call behind the first, a `-> stream` call to a local
-    /// capability, and dispatches it while it destroys the first call's promise: inside this
-    /// method's poll, when the callee is this server. Returns what `callee.written()` returns,
-    /// and whether the second call ran inside the drop.
+    /// Streams `"hang"` then `"two"` to `callee.write()`, and once the first call has started and
+    /// the second is queued behind it, drops the first. Dropping the in-flight cancelable
+    /// `-> stream` call drops the server's hanging future synchronously inside this method's poll
+    /// and breaks the capability with `Disconnected` instead of dispatching the queued call.
     async fn call_back(
         self: Rc<Self>,
         params: test_echo::CallBackParams,
@@ -430,12 +430,20 @@ impl test_echo::Server for SelfStreamer {
         self.dropping.set(true);
         drop(first);
         self.dropping.set(false);
-        second.await?;
-        let response = callee.written_request().send().promise.await?;
-        let written = String::from_utf8_lossy(response.get()?.get_data()?).into_owned();
+        let second_disconnected = matches!(
+            second.await,
+            Err(err) if err.kind == capnp::ErrorKind::Disconnected
+        );
+        let written_disconnected = matches!(
+            callee.written_request().send().promise.await,
+            Err(err) if err.kind == capnp::ErrorKind::Disconnected
+        );
+        let written = String::from_utf8_lossy(&self.written.borrow()).into_owned();
         let text = format!(
-            "{written}, dispatched while dropping: {}",
-            self.dispatched_while_dropping.get()
+            "dropped while dropping: {}, second disconnected: {}, written disconnected: {}, written: {written}",
+            self.hang_dropped_while_dropping.get(),
+            second_disconnected,
+            written_disconnected,
         );
         results.get().set_text(text.as_str());
         Ok(())
@@ -444,14 +452,20 @@ impl test_echo::Server for SelfStreamer {
     async fn write(self: Rc<Self>, params: test_echo::WriteParams) -> Result<(), Error> {
         let data = params.get()?.get_data()?;
         if data == b"hang" {
+            struct DropRecorder(Rc<SelfStreamer>);
+            impl Drop for DropRecorder {
+                fn drop(&mut self) {
+                    if self.0.dropping.get() {
+                        self.0.hang_dropped_while_dropping.set(true);
+                    }
+                }
+            }
+            let _drop_recorder = DropRecorder(Rc::clone(&self));
             if let Some(started) = self.hang_started.take() {
                 // The receiver waits for this; it can't be gone.
                 let _ = started.send(());
             }
             futures::future::pending::<()>().await;
-        }
-        if self.dropping.get() {
-            self.dispatched_while_dropping.set(true);
         }
         self.written.borrow_mut().extend_from_slice(data);
         Ok(())

@@ -594,6 +594,8 @@ kj_test(
         ":worker-interface",
         "//src/workerd/util",
         "//src/workerd/util:stream-utils",
+        "@capnp-cpp//src/capnp:capnp-rpc",
+        "@capnp-cpp//src/capnp/compat:http-over-capnp",
     ],
 )
 
