@@ -2165,6 +2165,18 @@ export const copy = {
     // Try to copy from before the beginning of b. Should not throw.
     b.copy(c, 0, 100, 10);
 
+    {
+      // sourceStart > sourceEnd copies nothing and returns 0, also when
+      // sourceEnd is 0 or coerces to 0.
+      const target = Buffer.from('xxxx');
+      strictEqual(Buffer.from('ab').copy(target, 0, 1, 0), 0);
+      strictEqual(Buffer.from('ab').copy(target, 0, 1, NaN), 0);
+      strictEqual(Buffer.from('ab').copy(target, 0, 1, 0.5), 0);
+      strictEqual(Buffer.from('_').copy(target, 2, '1', 0), 0);
+      strictEqual(Buffer.from('abc').copy(target, 0, 2, 1), 0);
+      strictEqual(target.toString(), 'xxxx');
+    }
+
     // Throw with invalid source type
     throws(() => Buffer.prototype.copy.call(0), {
       code: 'ERR_INVALID_ARG_TYPE',

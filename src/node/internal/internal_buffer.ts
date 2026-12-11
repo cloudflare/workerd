@@ -1797,13 +1797,7 @@ Buffer.prototype.copy = function copy(
     return 0;
   }
 
-  if (
-    (sourceEnd as number) > 0 &&
-    (sourceEnd as number) < (sourceStart as number)
-  ) {
-    sourceEnd = sourceStart;
-  }
-  if (sourceEnd === sourceStart) {
+  if ((sourceStart as number) >= (sourceEnd as number)) {
     return 0;
   }
   if (target.length === 0 || this.length === 0) {
