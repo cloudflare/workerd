@@ -15307,7 +15307,9 @@ export declare abstract class D1PreparedStatement {
 // but this will ensure type checking on older versions still passes.
 // TypeScript's interface merging will ensure our empty interface is effectively
 // ignored when `Disposable` is included in the standard lib.
-export interface Disposable {}
+declare global {
+  interface Disposable {}
+}
 /**
  * The returned data after sending an email
  */
