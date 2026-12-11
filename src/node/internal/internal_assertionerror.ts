@@ -352,6 +352,7 @@ export interface AssertionErrorConstructorOptions {
   // Compatibility with older versions.
   // deno-lint-ignore ban-types
   stackStartFunction?: Function;
+  diff?: 'simple' | 'full' | undefined;
 }
 
 interface ErrorWithStackTraceLimit extends ErrorConstructor {
@@ -373,6 +374,7 @@ export class AssertionError extends Error {
       details,
       // Compatibility with older versions.
       stackStartFunction,
+      diff = 'simple',
     } = options;
     let { actual, expected } = options;
 
@@ -505,6 +507,7 @@ export class AssertionError extends Error {
     this.stack;
     // Reset the name.
     this.name = 'AssertionError';
+    this.diff = diff;
   }
 
   override toString() {

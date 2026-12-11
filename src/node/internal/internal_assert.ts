@@ -57,7 +57,7 @@ import { validateOneOf } from 'node-internal:validators';
 const kOptions = Symbol('options');
 
 export interface AssertOptions {
-  diff?: 'simple' | 'full' | undefined;
+  diff?: AssertionErrorConstructorOptions['diff'];
   strict?: boolean | undefined;
   skipPrototype?: boolean | undefined;
 }
@@ -65,11 +65,19 @@ export interface AssertOptions {
 // Assertion functions are also methods of Assert instances. When called on
 // an instance they honour its options; otherwise (plain or destructured
 // calls) they fall back to the defaults.
+function getOptions(self: unknown): AssertOptions | undefined {
+  return (self as { [kOptions]?: AssertOptions } | undefined)?.[kOptions];
+}
+
 function shouldSkipPrototype(self: unknown): boolean {
-  return Boolean(
-    (self as { [kOptions]?: AssertOptions } | undefined)?.[kOptions]
-      ?.skipPrototype
-  );
+  return Boolean(getOptions(self)?.skipPrototype);
+}
+
+// The diff mode recorded on the AssertionError. As in Node.js, only fail(),
+// ifError() and the equality assertions pass it on; the others always use
+// the default.
+function getDiff(self: unknown): AssertOptions['diff'] {
+  return getOptions(self)?.diff;
 }
 
 interface ExtendedAssertionErrorConstructorOptions extends AssertionErrorConstructorOptions {
@@ -259,6 +267,7 @@ export function notEqual(
 }
 
 export function strictEqual(
+  this: unknown,
   actual: unknown,
   expected: unknown,
   message?: string | Error
@@ -303,10 +312,12 @@ export function strictEqual(
     actual,
     expected,
     operator: 'strictEqual',
+    diff: getDiff(this),
   });
 }
 
 export function notStrictEqual(
+  this: unknown,
   actual: unknown,
   expected: unknown,
   message?: string | Error
@@ -330,6 +341,7 @@ export function notStrictEqual(
     actual,
     expected,
     operator: 'notStrictEqual',
+    diff: getDiff(this),
   });
 }
 
@@ -372,6 +384,7 @@ export function deepStrictEqual(
     actual,
     expected,
     operator: 'deepStrictEqual',
+    diff: getDiff(this),
   });
 }
 
@@ -397,6 +410,7 @@ export function notDeepStrictEqual(
       actual,
       expected,
       operator: 'notDeepStrictEqual',
+      diff: getDiff(this),
     });
   }
 }
@@ -405,6 +419,7 @@ export function notDeepStrictEqual(
 // `strict: false`. The module-level equal, notEqual, deepEqual and
 // notDeepEqual are always strict.
 function looseEqual(
+  this: unknown,
   actual: unknown,
   expected: unknown,
   message?: string | Error
@@ -414,40 +429,55 @@ function looseEqual(
     actual != expected &&
     (!Number.isNaN(actual) || !Number.isNaN(expected))
   ) {
-    throwLooseAssertionError(actual, expected, message, '==');
+    throwLooseAssertionError(actual, expected, message, '==', getDiff(this));
   }
 }
 
 function looseNotEqual(
+  this: unknown,
   actual: unknown,
   expected: unknown,
   message?: string | Error
 ): void {
   requireActualAndExpected(arguments.length);
   if (actual == expected || (Number.isNaN(actual) && Number.isNaN(expected))) {
-    throwLooseAssertionError(actual, expected, message, '!=');
+    throwLooseAssertionError(actual, expected, message, '!=', getDiff(this));
   }
 }
 
 function looseDeepEqual(
+  this: unknown,
   actual: unknown,
   expected: unknown,
   message?: string | Error
 ): void {
   requireActualAndExpected(arguments.length);
   if (!isDeepEqual(actual, expected)) {
-    throwLooseAssertionError(actual, expected, message, 'deepEqual');
+    throwLooseAssertionError(
+      actual,
+      expected,
+      message,
+      'deepEqual',
+      getDiff(this)
+    );
   }
 }
 
 function looseNotDeepEqual(
+  this: unknown,
   actual: unknown,
   expected: unknown,
   message?: string | Error
 ): void {
   requireActualAndExpected(arguments.length);
   if (isDeepEqual(actual, expected)) {
-    throwLooseAssertionError(actual, expected, message, 'notDeepEqual');
+    throwLooseAssertionError(
+      actual,
+      expected,
+      message,
+      'notDeepEqual',
+      getDiff(this)
+    );
   }
 }
 
@@ -461,12 +491,13 @@ function throwLooseAssertionError(
   actual: unknown,
   expected: unknown,
   message: string | Error | undefined,
-  operator: string
+  operator: string,
+  diff: AssertOptions['diff']
 ): never {
   if (message instanceof Error) {
     throw message;
   }
-  throw createAssertionError({ message, actual, expected, operator });
+  throw createAssertionError({ message, actual, expected, operator, diff });
 }
 
 // Helper function to check if actual contains all properties from expected with deep strict equality
@@ -653,6 +684,7 @@ function isPartialDeepStrictEqual(
 }
 
 export function partialDeepStrictEqual(
+  this: unknown,
   actual: unknown,
   expected: unknown,
   message?: string | Error
@@ -677,15 +709,17 @@ export function partialDeepStrictEqual(
     actual,
     expected,
     operator: 'partialDeepStrictEqual',
+    diff: getDiff(this),
   });
 }
 
-export function fail(message?: string | Error): never {
+export function fail(this: unknown, message?: string | Error): never {
   if (typeof message === 'string' || message == null) {
     throw createAssertionError({
       message: message ?? 'Failed',
       operator: 'fail',
       generatedMessage: message == null,
+      diff: getDiff(this),
     });
   } else {
     throw message;
@@ -951,7 +985,7 @@ function gotUnwantedException(
   }
 }
 
-export function ifError(err: any) {
+export function ifError(this: unknown, err: any) {
   if (err !== null && err !== undefined) {
     let message = 'ifError got unwanted exception: ';
 
@@ -971,6 +1005,7 @@ export function ifError(err: any) {
       operator: 'ifError',
       message,
       stackStartFn: ifError,
+      diff: getDiff(this),
     });
 
     // Make sure we actually have a stack trace!

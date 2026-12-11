@@ -2012,3 +2012,69 @@ export const assertClass = {
     }
   },
 };
+
+export const assertionErrorDiff = {
+  async test() {
+    // Errors carry the Assert instance's diff mode, 'simple' by default.
+    for (const diff of ['full', 'simple']) {
+      for (const strict of [true, false]) {
+        const a = new Assert({ diff, strict });
+        throws(() => a.fail('message'), { diff });
+        throws(() => a.equal(1, 2), { diff });
+        throws(() => a.notEqual(1, 1), { diff });
+        throws(() => a.deepEqual({ a: 1 }, { a: 2 }), { diff });
+        throws(() => a.notDeepEqual({ a: 1 }, { a: 1 }), { diff });
+        throws(() => a.strictEqual(1, 2), { diff });
+        throws(() => a.notStrictEqual(1, 1), { diff });
+        throws(() => a.deepStrictEqual({ a: 1 }, { a: 2 }), { diff });
+        throws(() => a.notDeepStrictEqual({ a: 1 }, { a: 1 }), { diff });
+        throws(() => a.partialDeepStrictEqual({ a: 1 }, { a: 2 }), { diff });
+        throws(() => a.ifError(new Error('boom')), { diff });
+      }
+    }
+
+    // As in Node.js, the other assertions don't pass the instance's diff
+    // mode on, so their errors use the default.
+    const full = new Assert({ diff: 'full' });
+    throws(() => full.ok(false), { diff: 'simple' });
+    throws(() => full.match('abc', /x/), { diff: 'simple' });
+    throws(() => full.doesNotMatch('abc', /a/), { diff: 'simple' });
+    throws(() => full.throws(() => {}), { diff: 'simple' });
+    throws(
+      () =>
+        full.doesNotThrow(() => {
+          throw new Error('boom');
+        }),
+      { diff: 'simple' }
+    );
+    await rejects(full.rejects(Promise.resolve()), { diff: 'simple' });
+    await rejects(full.doesNotReject(Promise.reject(new Error('boom'))), {
+      diff: 'simple',
+    });
+
+    // Methods destructured from an instance have no options to read.
+    const { strictEqual: strictEqualFull, equal: equalFull } = full;
+    throws(() => strictEqualFull({ a: 1 }, { a: 2 }), { diff: 'simple' });
+    throws(() => equalFull({ a: 1 }, { a: 2 }), { diff: 'simple' });
+
+    // Errors from the module's own functions and from the constructor.
+    throws(() => new Assert().strictEqual(1, 2), { diff: 'simple' });
+    throws(() => assert.strictEqual(1, 2), { diff: 'simple' });
+    throws(() => strictAssert.deepEqual({ a: 1 }, { a: 2 }), {
+      diff: 'simple',
+    });
+    strictEqual(new AssertionError({ message: 'x' }).diff, 'simple');
+    strictEqual(
+      new AssertionError({ message: 'x', diff: 'full' }).diff,
+      'full'
+    );
+    throws(
+      () => full.strictEqual(1, 2),
+      (err) => {
+        ok(Object.keys(err).includes('diff'));
+        ok(util.inspect(err).includes("diff: 'full'"));
+        return true;
+      }
+    );
+  },
+};
