@@ -33,6 +33,9 @@ build --test_timeout=3,15,60,60
 # TODO(cleanup): Bazel 9 sets this by default, which breaks the macOS-cross build. Fix and re-enable.
 common --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False
 
+# Use BCR R2 mirror to avoid download flakes
+common --module_mirrors=https://bcr.cloudflaremirrors.com
+
 # bazel7 enables Build without the Bytes (BwoB) by default. This significantly speeds up builds
 # using the remote cache since less data needs to be fetched.
 # Note that we use remote_download_minimal for test builds, which avoids fetching build outputs
