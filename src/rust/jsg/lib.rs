@@ -211,6 +211,9 @@ mod ffi {
         /// Stores `realm` in the isolate's data slot and installs the deferred action hook
         /// that calls `realm_drain_awaiting_lock`.
         pub unsafe fn realm_attach(isolate: *mut Isolate, realm: &mut Realm);
+        /// Whether a C++ type registered with the isolate's TypeWrapper reads `tag`, as
+        /// `IsolateBase::hasDeserializer()` says.
+        unsafe fn isolate_has_cpp_deserializer(isolate: *mut Isolate, tag: u32) -> bool;
         /// Undoes `realm_attach`, and sets the `IsolateBase` dispose hook to one that passes
         /// `state`, a reference to the state from `Arc::into_raw`, to `isolate_disposing` just
         /// before the isolate is disposed, then hands it to `isolate_disposed` once it is.
@@ -1787,6 +1790,13 @@ pub trait GarbageCollected: Traced {
     fn snapshot_transfer(&self) -> Option<&dyn ErasedSnapshotTransfer> {
         None
     }
+
+    /// The resource as a [`ser::Serializable`], if its type implements it; `None` otherwise,
+    /// which makes serializing it throw a `DataCloneError`. `#[jsg_resource]` implements it.
+    #[doc(hidden)]
+    fn serializable(&self) -> Option<&dyn ser::ErasedSerializable> {
+        None
+    }
 }
 
 /// Rust types that are deep-copied into JavaScript as value types.
@@ -1890,6 +1900,8 @@ unsafe fn realm_create(isolate: *mut v8::ffi::Isolate, feature_flags_data: &[u8]
     // SAFETY: as above; the Realm keeps its address for as long as it is attached, as it
     // lives in the `Box` until `Realm::drop` detaches it.
     unsafe { ffi::realm_attach(isolate, &mut realm) };
+    // SAFETY: as above.
+    ser::check_cpp_readers(|tag| unsafe { ffi::isolate_has_cpp_deserializer(isolate, tag) });
     realm
 }
 

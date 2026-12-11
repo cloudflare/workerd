@@ -83,6 +83,8 @@ mod wasm_module_object;
 mod weak_condemned;
 mod wildcard_property;
 
+pub use serialization::register_deserializables;
+
 /// The message of a panic caught with `std::panic::catch_unwind`.
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
     payload

@@ -25,6 +25,7 @@ wd_cc_library(
         ":cpp_interop.rs@cxx",
         ":lib.rs@cxx",
         "//src/workerd/io:features",
+        "//src/workerd/io:worker-interface_capnp",
         "//src/workerd/util:autogate",
         "@capnp-cpp//src/capnp:capnp",
     ],

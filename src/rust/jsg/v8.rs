@@ -64,6 +64,10 @@ pub use crate::promise::PromiseResolver;
 pub use crate::promise::VoidPromise;
 use crate::rtti::Context as RttiContext;
 use crate::rtti::new_rtti_context;
+// The serialization entry points C++ calls (see `ffi`).
+use crate::ser::AfterReadCallback;
+use crate::ser::after_read_callback_run;
+use crate::ser::deserialize_resource;
 #[expect(
     clippy::missing_safety_doc,
     reason = "bridge declarations of raw V8 FFI functions; their contracts are V8's own"
@@ -192,7 +196,61 @@ pub mod ffi {
         Rejected = 2,
     }
 
+    /// What `wrappable_invoke_serialize` did with a resource.
+    #[derive(Debug, PartialEq, Eq, Copy, Clone)]
+    pub enum SerializeOutcome {
+        /// The resource's type is not serializable.
+        NotSerializable,
+        /// The resource is written.
+        Written,
+        /// Writing it threw, leaving the exception pending.
+        Threw,
+    }
+
+    /// What `deserialize_resource` did with a tag.
+    #[derive(Debug, PartialEq, Eq, Copy, Clone)]
+    pub enum DeserializeOutcome {
+        /// No reader is registered for the tag.
+        UnknownTag,
+        /// The resource is read.
+        Read,
+        /// Reading it threw, leaving the exception pending.
+        Threw,
+    }
+
     extern "Rust" {
+        /// A closure that a serializable resource's reader gives `jsg::ser::Deserializer::
+        /// after_read`, which C++ runs once the whole value is read.
+        type AfterReadCallback;
+
+        /// Called from C++ `Wrappable::serializeForeign()`, under the isolate lock with a
+        /// context entered and a `HandleScope` open: writes the resource to `ser` if its type
+        /// implements `jsg::Serializable`.
+        unsafe fn wrappable_invoke_serialize(
+            wrappable: &Wrappable,
+            isolate: *mut Isolate,
+            ser: Pin<&mut ValueSerializer>,
+        ) -> SerializeOutcome;
+
+        /// Called from the `IsolateBase::DeserializeHook` that a Realm installs, under the
+        /// isolate lock with a context entered, a `HandleScope` open and JavaScript execution
+        /// disallowed: reads the resource that `tag` names with its registered reader, and
+        /// stores its wrapper in `result`.
+        unsafe fn deserialize_resource(
+            isolate: *mut Isolate,
+            tag: u32,
+            deser: Pin<&mut ValueDeserializer>,
+            after_read: Pin<&mut AfterReadSink>,
+            result: &mut MaybeLocal,
+        ) -> DeserializeOutcome;
+
+        /// Runs `callback`, under the isolate lock with a context entered and a `HandleScope`
+        /// open. Returns false if it fails, leaving the exception pending.
+        unsafe fn after_read_callback_run(
+            callback: Box<AfterReadCallback>,
+            isolate: *mut Isolate,
+        ) -> bool;
+
         /// Appends `data` to `vec` with one copy. `rust::Vec::push_back()` calls into Rust for
         /// every element, which is slow for large byte buffers.
         fn vec_u8_extend(vec: &mut Vec<u8>, data: &[u8]);
@@ -270,6 +328,13 @@ pub mod ffi {
         /// C++ `v8::CompiledWasmModule`, the compiled code of a `WebAssembly.Module`, which C++
         /// holds in a `kj::Own` (see `ffi.h`).
         type CompiledWasmModule;
+        /// C++ `v8::ValueSerializer`, which a serializable resource writes itself to.
+        type ValueSerializer;
+        /// C++ `v8::ValueDeserializer`, which a serializable resource is read from.
+        type ValueDeserializer;
+        /// What C++ JSG's `IsolateBase::DeserializeHook` passes each callback that a resource's
+        /// reader leaves until the whole value is read, as the reader adds it.
+        type AfterReadSink;
 
         // BackingStore
         pub unsafe fn backing_store_drop(store: usize);
@@ -1062,6 +1127,51 @@ pub mod ffi {
             data: &[u8],
             preserve_stack_in_errors: bool,
         ) -> Result<MaybeLocal>;
+
+        // What a serializable resource writes and reads. The raw reads return false if the data
+        // ends too soon.
+        #[nothrow]
+        pub fn value_serializer_write_uint32(ser: Pin<&mut ValueSerializer>, value: u32);
+        #[nothrow]
+        pub fn value_serializer_write_uint64(ser: Pin<&mut ValueSerializer>, value: u64);
+        #[nothrow]
+        pub fn value_serializer_write_raw_bytes(ser: Pin<&mut ValueSerializer>, bytes: &[u8]);
+        // Leaves what writing the value throws pending.
+        #[nothrow]
+        pub unsafe fn value_serializer_write_value(
+            isolate: *mut Isolate,
+            ser: Pin<&mut ValueSerializer>,
+            value: &Local,
+        ) -> bool;
+        #[nothrow]
+        pub fn value_deserializer_read_uint32(
+            deser: Pin<&mut ValueDeserializer>,
+            value: &mut u32,
+        ) -> bool;
+        #[nothrow]
+        pub fn value_deserializer_read_uint64(
+            deser: Pin<&mut ValueDeserializer>,
+            value: &mut u64,
+        ) -> bool;
+        #[nothrow]
+        pub fn value_deserializer_read_raw_bytes(
+            deser: Pin<&mut ValueDeserializer>,
+            size: usize,
+            data: &mut usize,
+        ) -> bool;
+        // Leaves what reading the value throws pending.
+        #[nothrow]
+        pub unsafe fn value_deserializer_read_value(
+            isolate: *mut Isolate,
+            deser: Pin<&mut ValueDeserializer>,
+        ) -> MaybeLocal;
+        #[nothrow]
+        pub fn value_deserializer_wire_format_version(deser: &ValueDeserializer) -> u32;
+        // Fallible: allocates.
+        pub fn after_read_sink_add(
+            sink: Pin<&mut AfterReadSink>,
+            callback: Box<AfterReadCallback>,
+        ) -> Result<()>;
 
         // JSON
         // Leave what parsing and stringifying throw pending; see `call_into_js()`.
@@ -5943,6 +6053,23 @@ fn snapshot_transfer_of(wrappable: &ffi::Wrappable) -> Option<&dyn crate::Erased
     let trait_ptr = ffi::TraitObjectPtr::from_wrappable(wrappable)?;
     // SAFETY: the resource is alive while its Wrappable holds it.
     unsafe { trait_ptr.as_gc_ref() }.snapshot_transfer()
+}
+
+unsafe fn wrappable_invoke_serialize(
+    wrappable: &ffi::Wrappable,
+    isolate: *mut ffi::Isolate,
+    ser: Pin<&mut ffi::ValueSerializer>,
+) -> ffi::SerializeOutcome {
+    let Some(trait_ptr) = ffi::TraitObjectPtr::from_wrappable(wrappable) else {
+        return ffi::SerializeOutcome::NotSerializable;
+    };
+    // SAFETY: the resource is alive while its Wrappable holds it.
+    let Some(serializable) = unsafe { trait_ptr.as_gc_ref() }.serializable() else {
+        return ffi::SerializeOutcome::NotSerializable;
+    };
+    // SAFETY: forwarded from C++, which calls this under the isolate lock with a context entered
+    // and its own `HandleScope` innermost.
+    unsafe { crate::ser::serialize_resource(serializable, isolate, ser) }
 }
 
 unsafe fn wrappable_invoke_snapshot_clone(wrappable: &ffi::Wrappable, copy: &mut usize) -> bool {

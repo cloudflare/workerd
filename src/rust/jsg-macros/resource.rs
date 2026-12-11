@@ -720,6 +720,24 @@ fn generate_gc_impl(
                 }
                 Probe(self).snapshot_transfer()
             }
+
+            fn serializable(&self) -> ::std::option::Option<&dyn jsg::ser::ErasedSerializable> {
+                // As for `snapshot_transfer`: applies exactly when the resource implements
+                // `jsg::ser::Serializable`.
+                struct Probe<'a, T>(&'a T);
+                trait NotSerializable<'a> {
+                    fn serializable(&self) -> ::std::option::Option<&'a dyn jsg::ser::ErasedSerializable> {
+                        ::std::option::Option::None
+                    }
+                }
+                impl<'a, T> NotSerializable<'a> for Probe<'a, T> {}
+                impl<'a, T: jsg::ser::Serializable> Probe<'a, T> {
+                    fn serializable(&self) -> ::std::option::Option<&'a dyn jsg::ser::ErasedSerializable> {
+                        ::std::option::Option::Some(self.0)
+                    }
+                }
+                Probe(self).serializable()
+            }
         }
     }
 }

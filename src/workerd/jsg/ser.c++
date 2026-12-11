@@ -438,6 +438,14 @@ void Serializer::writeApiObject(Lock& js, v8::Local<v8::Object> object) {
 
   Wrappable* wrappable = Wrappable::tryUnwrapWorkerdApiObject(js.v8Isolate, object);
   if (wrappable == nullptr) {
+    Wrappable* rustWrappable = Wrappable::tryUnwrapRustApiObject(js.v8Isolate, object);
+    if (rustWrappable != nullptr) {
+      // Checked before the ExternalHandler gets functions: a resource that JavaScript can call is
+      // one to V8, but is no more sent as one than a C++ resource is.
+      writeRustObject(js, object, *rustWrappable);
+      return;
+    }
+
     KJ_IF_SOME(eh, externalHandler) {
       if (object->IsProxy()) {
         eh.serializeProxy(js, *this, object.As<v8::Proxy>());
@@ -467,6 +475,16 @@ void Serializer::writeApiObject(Lock& js, v8::Local<v8::Object> object) {
 
   if (!IsolateBase::from(js.v8Isolate).serialize(js, typeid(*wrappable), *obj, *this)) {
     // This type is not serializable.
+    throwDataCloneErrorForObject(js, object);
+  }
+}
+
+void Serializer::writeRustObject(Lock& js, v8::Local<v8::Object> object, Wrappable& wrappable) {
+  bool written;
+  if (!wrappable.serializeForeign(js.v8Isolate, ser).To(&written)) {
+    throw JsExceptionThrown();
+  }
+  if (!written) {
     throwDataCloneErrorForObject(js, object);
   }
 }
@@ -945,12 +963,40 @@ v8::Local<v8::Object> Deserializer::readApiObject(Lock& js, uint32_t tag) {
   if (tag == SERIALIZATION_TAG_DOM_EXCEPTION_V3 || tag == SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR) {
     return readDomException(js, tag);
   }
-  KJ_IF_SOME(result, IsolateBase::from(js.v8Isolate).deserialize(js, tag, *this)) {
+  auto& isolateBase = IsolateBase::from(js.v8Isolate);
+  KJ_IF_SOME(result, readRustObject(js, isolateBase, tag)) {
+    return result;
+  }
+  KJ_IF_SOME(result, isolateBase.deserialize(js, tag, *this)) {
     return result;
   } else {
     // Unknown tag is a platform error, so use KJ assert.
     KJ_FAIL_ASSERT("encountered unknown tag in deserialization", tag);
   }
+}
+
+kj::Maybe<v8::Local<v8::Object>> Deserializer::readRustObject(
+    Lock& js, IsolateBase& isolateBase, uint32_t tag) {
+  auto hook = isolateBase.getDeserializeHook();
+  if (hook == nullptr) return kj::none;
+  // Through afterRead(), which hands each callback to whichever reader is reading the whole value,
+  // as the type's reader adds it, so that a nested object's callbacks follow those its reader added
+  // before reading it.
+  // A kj::FunctionParam, which refers to the lambda instead of allocating, since the hook is asked
+  // for every workerd API object read.
+  auto addAfterRead = [this](kj::Function<bool(v8::Isolate*)> callback) {
+    this->afterRead([callback = kj::mv(callback)](Lock& js) mutable {
+      if (!callback(js.v8Isolate)) throw JsExceptionThrown();
+    });
+  };
+  kj::FunctionParam<void(kj::Function<bool(v8::Isolate*)>)> afterRead(addAfterRead);
+  v8::Local<v8::Object> result;
+  bool found;
+  if (!hook(js.v8Isolate, tag, deser, afterRead, result).To(&found)) {
+    throw JsExceptionThrown();
+  }
+  if (!found) return kj::none;
+  return result;
 }
 
 namespace {

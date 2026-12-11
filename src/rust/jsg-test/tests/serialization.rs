@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 
 use jsg::FromJS;
 use jsg::v8;
+use jsg_macros::jsg_callable;
 use jsg_macros::jsg_method;
 use jsg_macros::jsg_resource;
 
@@ -17,6 +18,9 @@ use crate::EvalContext;
 use crate::Harness;
 
 mod js_classes;
+mod resources;
+
+pub use resources::register as register_deserializables;
 
 #[jsg_resource]
 struct Unserializable;
@@ -25,6 +29,17 @@ struct Unserializable;
 impl Unserializable {
     #[jsg_method]
     fn noop(&self) {}
+}
+
+/// A resource that JavaScript can call, as it can the `ctx.exports` loopback stubs, which are not
+/// serializable either.
+#[jsg_resource]
+struct UnserializableCallable;
+
+#[jsg_resource]
+impl UnserializableCallable {
+    #[jsg_callable]
+    fn call(&self) {}
 }
 
 fn eval<'s>(
@@ -464,6 +479,72 @@ fn unserializable_values_throw_data_clone_error() {
             "Could not serialize object of type \"Unserializable\". This type does not support \
              serialization.",
         );
+        Ok(())
+    });
+}
+
+/// A resource that isn't serializable throws `DataCloneError` also where the serializer has an
+/// `ExternalHandler`, as RPC's does, which takes functions: a callable resource is a function to
+/// V8, but is not sent as one, as a C++ resource is not. Without a handler, V8 refuses a callable
+/// object itself, with its own message, as it does a callable C++ resource.
+#[test]
+fn unserializable_resources_throw_data_clone_error_with_an_external_handler() {
+    Harness::new().run_in_context(|lock, ctx| {
+        // The handler takes a function.
+        let value = eval(lock, ctx, "[() => 1]");
+        assert!(Harness::cpp_try_serialize_with_external_handler(lock, value).is_ok());
+
+        let resource = jsg::Rc::new(lock, Unserializable);
+        ctx.set_global(lock, "plain", resource);
+        let resource = jsg::Rc::new(lock, UnserializableCallable);
+        ctx.set_global(lock, "callable", resource);
+        assert!(
+            ctx.eval::<bool>(lock, "typeof callable === 'function'")
+                .unwrap()
+        );
+
+        let unsupported = |name: &str| {
+            format!(
+                "Could not serialize object of type \"{name}\". This type does not support \
+                 serialization."
+            )
+        };
+        for (expr, with_handler, without_handler) in [
+            (
+                "[plain]",
+                unsupported("Unserializable"),
+                unsupported("Unserializable"),
+            ),
+            (
+                "[callable]",
+                unsupported("UnserializableCallable"),
+                "#<UnserializableCallable> could not be cloned.".to_owned(),
+            ),
+        ] {
+            let value = eval(lock, ctx, expr);
+            let caught = lock
+                .try_catch(|lock| {
+                    let result = Harness::cpp_try_serialize_with_external_handler(lock, value);
+                    assert!(result.as_ref().is_err_and(jsg::Error::is_pending), "{expr}");
+                    result
+                })
+                .unwrap();
+            let exception = caught.expect_err(expr);
+            assert_error(lock, ctx, exception, "DataCloneError", &with_handler);
+
+            let caught = lock
+                .try_catch(|lock| {
+                    let result = Harness::cpp_try_serialize(lock, value);
+                    assert!(result.as_ref().is_err_and(jsg::Error::is_pending), "{expr}");
+                    result
+                })
+                .unwrap();
+            let exception = caught.expect_err(expr);
+            assert_error(lock, ctx, exception, "DataCloneError", &without_handler);
+
+            let exception = serialize_exception(lock, ctx, expr);
+            assert_error(lock, ctx, exception, "DataCloneError", &without_handler);
+        }
         Ok(())
     });
 }

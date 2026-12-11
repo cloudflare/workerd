@@ -237,6 +237,19 @@ kj::Array<const ::workerd::jsg::Wrappable*> Wrappable::snapshotReferences() cons
   };
 }
 
+v8::Maybe<bool> Wrappable::serializeForeign(v8::Isolate* isolate, v8::ValueSerializer& ser) {
+  v8::HandleScope scope(isolate);
+  switch (wrappable_invoke_serialize(*this, isolate, ser)) {
+    case SerializeOutcome::NotSerializable:
+      return v8::Just(false);
+    case SerializeOutcome::Written:
+      return v8::Just(true);
+    case SerializeOutcome::Threw:
+      return v8::Nothing<bool>();
+  }
+  KJ_UNREACHABLE;
+}
+
 void Wrappable::snapshotRelink(kj::ArrayPtr<::workerd::jsg::Wrappable* const> restored) {
   auto* isolate = v8::Isolate::GetCurrent();
   v8::HandleScope scope(isolate);
@@ -2226,12 +2239,19 @@ bool realm_can_attach(Isolate* isolate) {
 
 void realm_attach(Isolate* isolate, Realm& realm) {
   isolate->SetData(::workerd::jsg::SetDataIndex::SET_DATA_RUST_REALM, &realm);
-  ::workerd::jsg::IsolateBase::from(isolate).setDeferredActionHook(&drainAwaitingLock);
+  auto& isolateBase = ::workerd::jsg::IsolateBase::from(isolate);
+  isolateBase.setDeferredActionHook(&drainAwaitingLock);
+  isolateBase.setDeserializeHook(&deserializeRustResource);
+}
+
+bool isolate_has_cpp_deserializer(Isolate* isolate, uint32_t tag) {
+  return ::workerd::jsg::IsolateBase::from(isolate).hasDeserializer(tag);
 }
 
 void realm_detach(Isolate* isolate, const IsolateState* state) {
   auto& isolateBase = ::workerd::jsg::IsolateBase::from(isolate);
   isolateBase.setDeferredActionHook(nullptr);
+  isolateBase.setDeserializeHook(nullptr);
   isolateBase.setDisposeHook(&isolateDisposeHook, const_cast<IsolateState*>(state));
   isolate->SetData(::workerd::jsg::SetDataIndex::SET_DATA_RUST_REALM, nullptr);
 }

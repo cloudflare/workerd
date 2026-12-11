@@ -595,6 +595,13 @@ Wrappable* Wrappable::tryUnwrapWorkerdApiObject(
   return &shim->resolve(object);
 }
 
+Wrappable* Wrappable::tryUnwrapRustApiObject(v8::Isolate* isolate, v8::Local<v8::Object> object) {
+  if (!object->IsApiWrapper() || object->InternalFieldCount() != Wrappable::INTERNAL_FIELD_COUNT) {
+    return nullptr;
+  }
+  return unwrapFromShim(isolate, object, kRustResourceWrappableTagRange);
+}
+
 Wrappable* Wrappable::unwrapFromShimAnyType(v8::Isolate* isolate, v8::Local<v8::Object> object) {
   return unwrapFromShim(isolate, object, kJsgWrappableTagRange);
 }

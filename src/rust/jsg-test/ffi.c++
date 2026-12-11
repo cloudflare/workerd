@@ -7,6 +7,7 @@
 #include "cpp-interop.h"
 
 #include <workerd/io/features.h>
+#include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/async-context.h>
 #include <workerd/jsg/dom-exception.h>
 #include <workerd/jsg/ser.h>
@@ -542,6 +543,59 @@ bool cpp_serialize(
   } catch (::workerd::jsg::JsExceptionThrown&) {
     return false;
   }
+}
+
+namespace {
+// Writes a marker for every function and Proxy, as an RPC ExternalHandler writes a stub for one.
+class AcceptingExternalHandler final: public ::workerd::jsg::Serializer::ExternalHandler {
+ public:
+  void serializeFunction(::workerd::jsg::Lock& js,
+      ::workerd::jsg::Serializer& serializer,
+      v8::Local<v8::Function> func) override {
+    serializer.writeRawUint32(MARKER);
+  }
+  void serializeProxy(::workerd::jsg::Lock& js,
+      ::workerd::jsg::Serializer& serializer,
+      v8::Local<v8::Proxy> proxy) override {
+    serializer.writeRawUint32(MARKER);
+  }
+
+ private:
+  static constexpr uint32_t MARKER = 0xe7e7;
+};
+}  // namespace
+
+bool cpp_serialize_with_external_handler(
+    Isolate* isolate, ::workerd::rust::jsg::Local value, ::rust::Vec<uint8_t>& result) {
+  auto& js = ::workerd::jsg::Lock::from(isolate);
+  try {
+    AcceptingExternalHandler handler;
+    ::workerd::jsg::Serializer serializer(js, {.externalHandler = handler});
+    serializer.write(js,
+        ::workerd::jsg::JsValue(::workerd::rust::jsg::local_from_ffi<v8::Value>(kj::mv(value))));
+    for (auto byte: serializer.release().data) {
+      result.push_back(byte);
+    }
+    return true;
+  } catch (::workerd::jsg::JsExceptionThrown&) {
+    return false;
+  }
+}
+
+::rust::Vec<uint32_t> cpp_reserved_serialization_tags() {
+  using Tag = ::workerd::rpc::SerializationTag;
+  static_assert(::workerd::jsg::SERIALIZATION_TAG_JS_SERIALIZABLE ==
+      static_cast<uint32_t>(Tag::JS_SERIALIZABLE));
+  static_assert(::workerd::jsg::SERIALIZATION_TAG_DOM_EXCEPTION_V3 ==
+      static_cast<uint32_t>(Tag::DOM_EXCEPTION_V3));
+  static_assert(::workerd::jsg::SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR ==
+      static_cast<uint32_t>(Tag::QUOTA_EXCEEDED_ERROR));
+  ::rust::Vec<uint32_t> tags;
+  for (auto tag: {Tag::INVALID, Tag::NATIVE_ERROR, Tag::JS_SERIALIZABLE, Tag::DOM_EXCEPTION_V3,
+         Tag::QUOTA_EXCEEDED_ERROR}) {
+    tags.push_back(static_cast<uint32_t>(tag));
+  }
+  return tags;
 }
 
 ::workerd::rust::jsg::MaybeLocal cpp_deserialize(

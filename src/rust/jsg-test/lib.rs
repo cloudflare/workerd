@@ -218,12 +218,28 @@ mod ffi {
             result: &mut Vec<u8>,
         ) -> Result<bool>;
 
+        /// Serializes `value` as `cpp_serialize` does, with an `ExternalHandler` that serializes
+        /// every function and Proxy as an external, as the RPC one does.
+        #[expect(clippy::allow_attributes)]
+        #[allow(dead_code)]
+        pub unsafe fn cpp_serialize_with_external_handler(
+            isolate: *mut Isolate,
+            value: Local,
+            result: &mut Vec<u8>,
+        ) -> Result<bool>;
+
         /// Deserializes `data` with C++ JSG's `jsg::Deserializer`. Returns none if
         /// deserialization throws, leaving the exception pending, which is a JavaScript exception
         /// even where C++ JSG throws a KJ exception, as a JSG method's glue makes it one.
         #[expect(clippy::allow_attributes)]
         #[allow(dead_code)]
         pub unsafe fn cpp_deserialize(isolate: *mut Isolate, data: &[u8]) -> Result<MaybeLocal>;
+
+        /// The serialization tags that C++ JSG reads itself, as `rpc::SerializationTag` numbers
+        /// them.
+        #[expect(clippy::allow_attributes)]
+        #[allow(dead_code)]
+        pub fn cpp_reserved_serialization_tags() -> Vec<u32>;
 
         /// Fails with the KJ exception C++ JSG's `jsg::Lock::exceptionToKj()` creates for
         /// `value`, or returns false if creating it threw, leaving the exception pending.
@@ -385,6 +401,17 @@ pub fn describe_registered_types(register_types: fn(Pin<&mut v8::ffi::ModuleRegi
     ffi::describe_registered_types(capnp::Word::words_to_bytes(&words), register_types)
 }
 
+/// Registers the deserializable types of this crate's tests, once, before the first Realm is
+/// created, which freezes the registrations.
+#[cfg(test)]
+fn register_deserializables() {
+    static REGISTER: std::sync::Once = std::sync::Once::new();
+    REGISTER.call_once(tests::register_deserializables);
+}
+
+#[cfg(not(test))]
+fn register_deserializables() {}
+
 /// Builds a startup snapshot with `top_level`, and runs `restored` in an isolate started from it.
 ///
 /// The zygote runs `top_level` in its context, as a Worker's does. The isolate started from the
@@ -404,6 +431,7 @@ where
     T: for<'s> FnOnce(&mut jsg::Lock<'s>, &mut EvalContext<'_>) -> Result<(), jsg::Error>,
     R: for<'s> FnOnce(&mut jsg::Lock<'s>, &mut EvalContext<'_>) -> Result<(), jsg::Error>,
 {
+    register_deserializables();
     let words = flags_words(|_| {});
     let mut top_level = ContextCall::new(top_level);
     let mut restored = ContextCall::new(restored);
@@ -649,6 +677,7 @@ impl Harness {
         set_flags: impl FnOnce(compatibility_flags::Builder<'_>),
         fast_api: ffi::FastApi,
     ) -> Self {
+        register_deserializables();
         let words = flags_words(set_flags);
         let bytes = capnp::Word::words_to_bytes(&words);
         // SAFETY: create_test_harness initializes the V8 platform and returns a valid harness.
@@ -966,6 +995,37 @@ impl Harness {
         let ok =
             unsafe { ffi::cpp_serialize(lock.isolate().as_ffi(), value.into_ffi(), &mut data) }
                 .expect("C++ JSG should throw only JavaScript exceptions");
+        if ok {
+            Ok(data)
+        } else {
+            Err(jsg::Error::pending())
+        }
+    }
+
+    /// Serializes `value` with C++ JSG's `jsg::Serializer` and an `ExternalHandler` that, as the
+    /// RPC one does, serializes every function and Proxy as an external.
+    ///
+    /// # Errors
+    ///
+    /// Fails, leaving the exception pending, if serialization throws.
+    ///
+    /// # Panics
+    ///
+    /// Panics if C++ JSG throws a KJ exception.
+    pub fn cpp_try_serialize_with_external_handler<'s>(
+        lock: &mut jsg::Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+    ) -> Result<Vec<u8>, jsg::Error> {
+        let mut data = Vec::new();
+        // SAFETY: as for `cpp_try_serialize`.
+        let ok = unsafe {
+            ffi::cpp_serialize_with_external_handler(
+                lock.isolate().as_ffi(),
+                value.into_ffi(),
+                &mut data,
+            )
+        }
+        .expect("C++ JSG should throw only JavaScript exceptions");
         if ok {
             Ok(data)
         } else {

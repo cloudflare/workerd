@@ -11,11 +11,13 @@
 #include <kj-rs/kj-rs.h>
 #include <rust/cxx.h>
 #include <v8-fast-api-calls.h>
+#include <v8-value-serializer.h>
 #include <v8.h>
 
 #include <kj/function.h>
 #include <kj/memory.h>
 #include <kj/refcount.h>
+#include <kj/vector.h>
 
 // Forward declarations needed by v8.rs.h
 namespace workerd::jsg {
@@ -32,6 +34,13 @@ using PropertyCallbackInfo = v8::PropertyCallbackInfo<v8::Value>;
 using PropertySetterCallbackInfo = v8::PropertyCallbackInfo<v8::Boolean>;
 using PropertyQueryCallbackInfo = v8::PropertyCallbackInfo<v8::Integer>;
 using FastApiCallbackOptions = v8::FastApiCallbackOptions;
+// The serializer and deserializer that a serializable Rust resource writes to and reads from
+// (src/rust/jsg/ser.rs), whichever delegate, C++ JSG's or Rust JSG's, drives them.
+using ValueSerializer = v8::ValueSerializer;
+using ValueDeserializer = v8::ValueDeserializer;
+// What IsolateBase::DeserializeHook (workerd/jsg/setup.h) passes each callback that a resource's
+// reader leaves until the whole value is read, as the reader adds it.
+using AfterReadSink = kj::FunctionParam<void(kj::Function<bool(v8::Isolate*)>)>;
 // Const, as IsolateBase hands it out: every member that the shims call is const and thread-safe.
 using ExternalMemoryTarget = const ::workerd::jsg::ExternalMemoryTarget;
 // The compiled code of a WebAssembly.Module, which V8 shares between every module object made
@@ -59,6 +68,9 @@ enum class ModuleType : ::std::uint8_t;
 using ModuleCallback = ::rust::Fn<MaybeLocal(Isolate*)>;
 // A Rust `jsg::rtti::Context`, defined by the CXX bridge in v8.rs.
 struct RttiContext;
+// A Rust closure that a serializable resource's reader gives `Deserializer::after_read`, defined
+// by the CXX bridge in v8.rs.
+struct AfterReadCallback;
 // Describes a module's exports in an RTTI context, given the module's specifier.
 using ModuleDescribeCallback = ::rust::Fn<void(RttiContext&, ::rust::Str)>;
 // Describes a type in an RTTI context.
@@ -104,6 +116,9 @@ class Wrappable: public ::workerd::jsg::Wrappable {
   kj::Maybe<kj::Own<::workerd::jsg::Wrappable>> snapshotClone() const override;
   kj::Array<const ::workerd::jsg::Wrappable*> snapshotReferences() const override;
   void snapshotRelink(kj::ArrayPtr<::workerd::jsg::Wrappable* const> restored) override;
+  // A resource whose type implements jsg::Serializable writes itself through this; see
+  // src/rust/jsg/ser.rs.
+  v8::Maybe<bool> serializeForeign(v8::Isolate* isolate, v8::ValueSerializer& ser) override;
 
   // Returns a new kj::Rc reference to this Wrappable.
   kj::Rc<Wrappable> toRc() {
@@ -777,6 +792,7 @@ void function_template_set_nested_type(
 Realm* realm_from_isolate(Isolate* isolate);
 bool realm_can_attach(Isolate* isolate);
 void realm_attach(Isolate* isolate, Realm& realm);
+bool isolate_has_cpp_deserializer(Isolate* isolate, uint32_t tag);
 void realm_detach(Isolate* isolate, const IsolateState* state);
 
 // Serialization
@@ -800,6 +816,36 @@ bool local_serialize(Isolate* isolate,
 // Throws a KJ exception if the header is missing or of an unsupported version.
 MaybeLocal value_deserialize(
     Isolate* isolate, ::rust::Slice<const uint8_t> data, bool preserve_stack_in_errors);
+
+// What a serializable Rust resource writes and reads (src/rust/jsg/ser.rs), as jsg::Serializer's
+// and jsg::Deserializer's raw writes and reads do it.
+void value_serializer_write_uint32(ValueSerializer& ser, uint32_t value);
+void value_serializer_write_uint64(ValueSerializer& ser, uint64_t value);
+void value_serializer_write_raw_bytes(ValueSerializer& ser, ::rust::Slice<const uint8_t> bytes);
+// Writes `value` nested in the resource being written, through the delegate that drives `ser`.
+// Returns false if that threw, leaving the exception pending.
+bool value_serializer_write_value(Isolate* isolate, ValueSerializer& ser, const Local& value);
+// The raw reads return false if the data ends too soon.
+bool value_deserializer_read_uint32(ValueDeserializer& deser, uint32_t& value);
+bool value_deserializer_read_uint64(ValueDeserializer& deser, uint64_t& value);
+// Sets `data` to the address of the next `size` bytes, in the buffer `deser` reads.
+bool value_deserializer_read_raw_bytes(ValueDeserializer& deser, size_t size, size_t& data);
+// Reads a value nested in the resource being read, as jsg::readValueInHostObject() does. Returns
+// none if that threw, leaving the exception pending.
+MaybeLocal value_deserializer_read_value(Isolate* isolate, ValueDeserializer& deser);
+uint32_t value_deserializer_wire_format_version(const ValueDeserializer& deser);
+// Passes `callback` to `sink`, to be run once the whole value has been read. The sink hands it to
+// the reader of the whole value through jsg::Deserializer::afterRead(), which throws
+// DataCloneError instead where JavaScript execution is disallowed.
+void after_read_sink_add(AfterReadSink& sink, ::rust::Box<AfterReadCallback> callback);
+
+// The IsolateBase::DeserializeHook that a Realm installs while it is attached to its isolate:
+// reads a Rust resource through the reader registered for `tag`, if any.
+v8::Maybe<bool> deserializeRustResource(v8::Isolate* isolate,
+    uint32_t tag,
+    v8::ValueDeserializer& deser,
+    AfterReadSink& afterRead,
+    v8::Local<v8::Object>& result);
 
 // JSON
 // As jsg::Lock::parseJson() and serializeJson(), through v8::JSON.

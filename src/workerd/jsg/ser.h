@@ -310,8 +310,13 @@ class Serializer final: v8::ValueSerializer::Delegate {
 
   // Writes `object`, which is not a native error other than V8's DOMException: with
   // writeDomException() if it is V8's DOMException, through its type's serializer if it is a
-  // serializable workerd API object, or else throws a DataCloneError.
+  // serializable workerd API object, with writeRustObject() if it is a Rust JSG resource, or else
+  // throws a DataCloneError.
   void writeApiObject(Lock& js, v8::Local<v8::Object> object);
+
+  // Writes `object`, the wrapper of the Rust JSG resource `wrappable`, through
+  // Wrappable::serializeForeign(), or throws a DataCloneError if its type is not serializable.
+  void writeRustObject(Lock& js, v8::Local<v8::Object> object, Wrappable& wrappable);
 
   // Writes V8's DOMException or QuotaExceededError as SERIALIZATION_TAG_DOM_EXCEPTION_V3 or
   // SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR.
@@ -507,6 +512,11 @@ class Deserializer final: v8::ValueDeserializer::Delegate {
 
   // Reads the workerd API object that `tag` names through its type's deserializer.
   v8::Local<v8::Object> readApiObject(Lock& js, uint32_t tag);
+
+  // Reads the Rust JSG resource that `tag` names through the isolate's
+  // IsolateBase::DeserializeHook, or returns kj::none if it has none or the hook knows no type for
+  // `tag`.
+  kj::Maybe<v8::Local<v8::Object>> readRustObject(Lock& js, IsolateBase& isolateBase, uint32_t tag);
 
   // Reads an instance of a class implemented in JavaScript, which is created at once and
   // initialized by finishRead().

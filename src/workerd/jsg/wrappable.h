@@ -46,6 +46,10 @@ namespace cppgc {
 class Visitor;
 }
 
+namespace v8 {
+class ValueSerializer;
+}
+
 namespace workerd::jsg {
 
 // Records a C++ callback address that V8 can find in the heap, so that a startup snapshot can
@@ -223,6 +227,11 @@ class Wrappable: public kj::Refcounted {
   // INTERNAL_FIELD_COUNT internal fields but no CppHeap handle (in-sandbox corruption or a JSG
   // bug; every production path that builds such a wrapper attaches it before JS can reach it).
   static Wrappable* tryUnwrapWorkerdApiObject(v8::Isolate* isolate, v8::Local<v8::Object> object);
+
+  // The Wrappable of the Rust JSG resource that `object` wraps, or nullptr if `object` is not a
+  // JSG-shaped API wrapper or wraps a C++ JSG object. Like tryUnwrapWorkerdApiObject(), for call
+  // sites that don't know the object's type.
+  static Wrappable* tryUnwrapRustApiObject(v8::Isolate* isolate, v8::Local<v8::Object> object);
 
   // Does a live JS wrapper currently exist for this Wrappable?
   //
@@ -431,6 +440,18 @@ class Wrappable: public kj::Refcounted {
   // fails the Worker's startup instead.
   virtual kj::Maybe<kj::Own<Wrappable>> snapshotClone() const {
     return kj::none;
+  }
+
+  // Writes this object's resource to `ser`, its tag first, if its type is serializable: for a
+  // Wrappable whose type C++ JSG's TypeWrapper doesn't know, the resource of a Rust JSG resource
+  // (src/rust/jsg/ser.rs). Returns Just(true) once written, Just(false) if the type is not
+  // serializable, or Nothing if writing threw, with the exception pending. C++ resources serialize
+  // through the TypeWrapper instead, and don't override this.
+  //
+  // Called by Serializer::writeApiObject() under the isolate lock, with a context entered, from
+  // V8's serializer, which a nested value written to `ser` re-enters.
+  virtual v8::Maybe<bool> serializeForeign(v8::Isolate* isolate, v8::ValueSerializer& ser) {
+    return v8::Just(false);
   }
 
   // The other JSG objects this one holds a jsg::Ref to whose identity JavaScript can observe, such

@@ -1274,14 +1274,15 @@ the same, and each reads what the other writes, so the two can share stored data
 are written as host objects when the `enhanced_error_serialization` flag is on, workerd API
 objects such as `Blob` and `Headers` through their C++ serializers, and a `DOMException`,
 whichever implementation made it, as C++ JSG writes it: V8's, and its `QuotaExceededError`, with
-their other own properties if the `enhanced_error_serialization` flag is on. Rust resources can't
-be serialized. Instances of the runtime's classes implemented in JavaScript are written through
-the per-isolate bootstrap's protocol for them, as C++ JSG writes them: the data
-that the class's `clone` function returns follows the value. Reading one makes the copy from the
+their other own properties if the `enhanced_error_serialization` flag is on. Rust resources are
+written if their type is serializable (below), and otherwise throw the `DataCloneError` that a C++
+type that isn't serializable throws. Instances of the runtime's classes implemented in JavaScript
+are written through the per-isolate bootstrap's protocol for them, as C++ JSG writes them: the
+data that the class's `clone` function returns follows the value. Reading one makes the copy from the
 class's prototype, which it finds among the bootstrap's loaded modules, and passes it the data
 with the class's `deserialize` function once the whole value is read. That function, and the work
-that a workerd API object's deserializer leaves until then, are the only JavaScript
-deserialization runs, and where C++ code has disallowed JavaScript execution, reading such an
+that a workerd API object's deserializer or a Rust resource's reader (below) leaves until then, are
+the only JavaScript deserialization runs, and where C++ code has disallowed JavaScript execution, reading such an
 instance or API object throws `DataCloneError`. A reader that tries to run JavaScript while the
 value is read fails the read with `DataCloneError`, as in C++ JSG. A `SharedArrayBuffer` is written as a reference to a
 buffer that is not part of the bytes, which neither `ser::deserialize` nor a `jsg::Deserializer`
@@ -1293,6 +1294,41 @@ Two options of C++ JSG's are supported as well. `jsg::ser::serialize_with_option
 `jsg::ser::deserialize_with` takes `DeserializeOptions::preserve_stack_in_errors`, as
 `jsg::Deserializer::Options::preserveStackInErrors` does. Transfer lists, externals and the other
 options are not supported. The C++ side is `src/rust/jsg/ser.c++`.
+
+### Serializable resources
+
+A resource type implements `jsg::ser::Serializable` to be serializable, as a C++ type declares
+`JSG_SERIALIZABLE`: `const TAG: u32` and `serialize`, which writes the resource to a
+`jsg::ser::Serializer` (`write_u32`, `write_u64`, `write_raw_bytes`, `write_length_delimited`,
+and `write_value` for a JavaScript value nested in it). `#[jsg_resource]` finds the
+implementation, so every serializer writes such a resource: C++ JSG's `jsg::Serializer`, through
+`jsg::Wrappable::serializeForeign()`, and `jsg::ser::serialize`. So `structuredClone()`, Durable
+Object storage and RPC take it as they take a serializable C++ type, except that V8 refuses a
+callable resource as a function before it asks a serializer, as it does a callable C++ type, unless
+an `ExternalHandler` that takes functions is set, as RPC's is. Writing the resource writes its tag
+first.
+
+A type that also implements `jsg::ser::Deserializable` (`deserialize`, and `OLD_TAGS`, the tags of
+older formats it still reads) is read back once `jsg::ser::register_deserializable::<T>()` has
+registered it. The registration is per process, made at startup before the first isolate, since
+a value can reach a Worker that never made the resource; a tag registered for two types panics,
+as a duplicate tag is fatal in C++ JSG. Creating the first Realm freezes the table, so that
+readers are looked up without a lock; registering a type after that panics, unless it is
+registered already. Each Realm installs the `IsolateBase::DeserializeHook` through which C++
+JSG's `Deserializer::readApiObject()` finds the registered readers, before the C++ types', and
+creating one panics if a C++ type reads a registered tag. A type ported to Rust behind an
+autogate registers its reader with `register_deserializable_replacing_cpp::<T>()` instead, only
+while the gate is on, to read its tags in place of the C++ type. A tag that C++ JSG reads
+itself, such as a native error's, fails to compile. A type that implements only `Serializable` is
+written but not read, as `JSG_ONEWAY_SERIALIZABLE`: another type registered for its tag reads it.
+
+`deserialize` runs while V8 reads the value, with JavaScript disallowed, as a C++ type's does: it
+reads with `jsg::ser::Deserializer` (the reads above, `read_value`, `version`) and creates its
+resource, and puts work that can run JavaScript in a callback that it gives
+`Deserializer::after_read`, which runs once the whole value is read. The tags share one space with
+the C++ types' (`rpc::SerializationTag` in `worker-interface.capnp`), and a tag's format never
+changes once data has been written with it. Externals (the RPC and capability-table handlers)
+are not supported yet.
 
 ## JSON
 

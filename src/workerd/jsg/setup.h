@@ -27,6 +27,10 @@
 #include <atomic>
 #include <typeindex>
 
+namespace v8 {
+class ValueDeserializer;
+}
+
 namespace workerd::jsg {
 
 class Deserializer;
@@ -129,6 +133,9 @@ class IsolateBase {
       Lock& js, std::type_index type, jsg::Object& instance, Serializer& serializer) = 0;
   virtual kj::Maybe<v8::Local<v8::Object>> deserialize(
       Lock& js, uint tag, Deserializer& deserializer) = 0;
+  // Whether a type registered with the TypeWrapper reads `tag`. False before the TypeWrapper is
+  // instantiated.
+  virtual bool hasDeserializer(uint tag) = 0;
 
   // Registers the TypeHandler singleton for a type registered with this isolate, keyed by
   // typeid(TypeHandler<T>). Called during isolate construction (see jsg::Isolate's
@@ -388,6 +395,28 @@ class IsolateBase {
   }
   bool hasDisposeHook() const {
     return disposeHook != nullptr;
+  }
+
+  // A function that reads, for Deserializer::readApiObject(), the object of a type that the
+  // TypeWrapper doesn't know (a Rust JSG resource) whose tag `deser`'s data has just named.
+  // Returns Just(false) if it knows no type for `tag`, Just(true) once it has set `result`, or
+  // Nothing if reading threw, with the exception pending. Passes `afterRead` each callback that
+  // the type's reader leaves until the whole value is read, as the reader adds it, so that it runs
+  // in order with those of the other objects in the value, as Deserializer::afterRead() (ser.h)
+  // runs them. Each returns false if it throws, leaving the exception pending. Called with
+  // JavaScript execution disallowed, before the TypeWrapper's deserializers, so that a type it
+  // knows takes precedence. The Rust JSG Realm, of which an isolate has at most one, installs one
+  // while it is attached to the isolate, and removes it by passing null.
+  using DeserializeHook = v8::Maybe<bool> (*)(v8::Isolate* isolate,
+      uint32_t tag,
+      v8::ValueDeserializer& deser,
+      kj::FunctionParam<void(kj::Function<bool(v8::Isolate*)>)>& afterRead,
+      v8::Local<v8::Object>& result);
+  void setDeserializeHook(DeserializeHook hook) {
+    deserializeHook = hook;
+  }
+  DeserializeHook getDeserializeHook() const {
+    return deserializeHook;
   }
 
   // Running totals of code V8 has generated in this isolate, from the JIT code event handler.
@@ -867,6 +896,8 @@ class IsolateBase {
   DisposeHook disposeHook = nullptr;
   void* disposeHookData = nullptr;
 
+  DeserializeHook deserializeHook = nullptr;
+
   struct CodeBlockInfo {
     size_t size = 0;
     kj::Maybe<v8::JitCodeEvent::CodeType> type;
@@ -1202,6 +1233,11 @@ class Isolate: public IsolateBase {
     } else {
       return kj::none;
     }
+  }
+  bool hasDeserializer(uint tag) override {
+    // Every wrapper registers the same types.
+    auto* wrapper = wrappers[0].get();
+    return wrapper != nullptr && wrapper->deserializerMap.find(tag) != kj::none;
   }
 
   // Before you can execute code in your Isolate you must lock it to the current thread by

@@ -162,11 +162,19 @@ bool cpp_sees_empty_maybe_local(::workerd::rust::jsg::MaybeLocal value);
 // Returns false if serialization throws, leaving the exception pending.
 bool cpp_serialize(
     Isolate* isolate, ::workerd::rust::jsg::Local value, ::rust::Vec<uint8_t>& result);
+// Serializes `value` as cpp_serialize() does, but with an ExternalHandler that serializes every
+// function and Proxy as an external, as the RPC ExternalHandler does. Returns false if
+// serialization throws, leaving the exception pending.
+bool cpp_serialize_with_external_handler(
+    Isolate* isolate, ::workerd::rust::jsg::Local value, ::rust::Vec<uint8_t>& result);
 // Deserializes `data` with C++ JSG's jsg::Deserializer. Returns none if deserialization throws,
 // leaving the exception pending: a KJ exception becomes a JavaScript one, as a JSG method's glue
 // makes it one.
 ::workerd::rust::jsg::MaybeLocal cpp_deserialize(
     Isolate* isolate, ::rust::Slice<const uint8_t> data);
+// The serialization tags that C++ JSG reads itself, as rpc::SerializationTag (worker-interface.capnp)
+// numbers them: invalid, nativeError, jsSerializable, domExceptionV3 and quotaExceededError.
+::rust::Vec<uint32_t> cpp_reserved_serialization_tags();
 // Throws the KJ exception C++ JSG's jsg::Lock::exceptionToKj() creates for `value`, for
 // comparison with Rust JSG's. Returns false if creating it threw, leaving the exception pending.
 bool cpp_exception_to_kj(Isolate* isolate, ::workerd::rust::jsg::Local value);
