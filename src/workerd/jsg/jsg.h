@@ -1958,6 +1958,12 @@ class WeakRef {
   // WeakRef is permanently invalidated.
   kj::Maybe<Ref<T>> tryAddRef(Lock&) const;
 
+  // Like tryGet(), but also rejects targets that are condemned or whose isolate is unlocked/dead.
+  // Intended for destructors (e.g. RAII unregistration handles) that execute under the isolate lock
+  // without a Lock& parameter and must not mutate V8-handle-bearing containers on a condemned
+  // target or touch strong refcounts during a cppgc sweep destructor.
+  kj::Maybe<T&> tryGetUncondemned() const KJ_LIFETIMEBOUND;
+
   // Create another weak ref to the same target.
   JSG_NO_JS WeakRef addRef(jsg::Lock& js) &;
   WeakRef addRef(jsg::Lock& js) && = delete;  // Redundant, just move.
