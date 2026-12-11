@@ -4627,6 +4627,37 @@ export const slice = {
       deepStrictEqual(buf.slice(0, middle), chunk1);
       deepStrictEqual(buf.slice(middle), chunk2);
     }
+
+    {
+      // slice() takes offsets the way subarray() does: Infinity is not
+      // coerced to 0, and offsets past 2 ** 31 don't wrap around.
+      const buf = Buffer.from('abcde', 'utf8');
+      const cases = [
+        [Infinity, -1, ''],
+        [-Infinity, Infinity, 'abcde'],
+        [0, Infinity, 'abcde'],
+        [Infinity, undefined, ''],
+        [2 ** 31, undefined, ''],
+        [2 ** 32, undefined, ''],
+        [0, 2 ** 32 + 1, 'abcde'],
+        [-(2 ** 32), 2, 'ab'],
+        [NaN, 2, 'ab'],
+        [1.5, 2.7, 'b'],
+        ['1', '2', 'b'],
+        [undefined, NaN, ''],
+        [{ valueOf: () => 1 }, null, ''],
+      ];
+      for (const [start, end, expected] of cases) {
+        const sliced = buf.slice(start, end);
+        ok(sliced instanceof Buffer);
+        strictEqual(sliced.toString('utf8'), expected);
+      }
+
+      // As in Node.js, slicing a plain Uint8Array gives a Uint8Array.
+      const u8 = Buffer.prototype.slice.call(new Uint8Array([1, 2, 3]), 1);
+      strictEqual(Object.getPrototypeOf(u8), Uint8Array.prototype);
+      deepStrictEqual([...u8], [2, 3]);
+    }
   },
 };
 

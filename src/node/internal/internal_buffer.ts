@@ -1113,34 +1113,8 @@ Buffer.prototype.toJSON = function toJSON() {
   };
 };
 
-Buffer.prototype.slice = function slice(start: number, end?: number) {
-  const len = this.length;
-  start = ~~start;
-  end = end === void 0 ? len : ~~end;
-  if (start < 0) {
-    start += len;
-    if (start < 0) {
-      start = 0;
-    }
-  } else if (start > len) {
-    start = len;
-  }
-  if (end === undefined) {
-    end = this.byteLength;
-  } else if (end < 0) {
-    end += len;
-    if (end < 0) {
-      end = 0;
-    }
-  } else if (end > len) {
-    end = len;
-  }
-  if ((end as number) < start) {
-    end = start;
-  }
-  const newBuf = this.subarray(start, end);
-  Object.setPrototypeOf(newBuf, Buffer.prototype);
-  return newBuf;
+Buffer.prototype.slice = function slice(start?: number, end?: number) {
+  return this.subarray(start, end);
 };
 
 Buffer.prototype.readUintLE = Buffer.prototype.readUIntLE = function readUIntLE(
