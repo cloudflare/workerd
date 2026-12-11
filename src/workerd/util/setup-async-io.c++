@@ -144,6 +144,10 @@ AsyncIoContext setupAsyncIo(kj::Maybe<EventLoopObserver&> observer) {
   auto& lowLevel = holder->tokio.getLowLevelProvider();
   auto& provider = holder->tokio.getProvider();
   auto& waitScope = holder->tokio.getWaitScope();
+  // Poll the event port after every 1000 queued turns, so a tight loop of
+  // in-process RPC turns cannot starve timers and tokio-driven I/O forever.
+  // (KJ's default is to never poll while the queue stays busy.)
+  waitScope.setBusyPollInterval(1000);
   auto& inertPort = holder->inertPort;
 
   // Non-owning handles into the heap Holder; the Holder is attached to the lowLevelProvider handle
