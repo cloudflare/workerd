@@ -447,6 +447,12 @@ wpt_test(
 )
 
 wpt_test(
+    name = "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism",
+    config = "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism-test.ts",
+    wpt_directory = "@wpt//:html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism@module",
+)
+
+wpt_test(
     name = "html/webappapis/structured-clone",
     config = "html/webappapis/structured-clone-test.ts",
     # META scripts name the battery helpers by absolute path, e.g.
