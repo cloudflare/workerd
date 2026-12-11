@@ -14,6 +14,7 @@ use capnp::traits::Imbue;
 use capnp::traits::ImbueMut;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
+use kj_rs::KjRc;
 
 use crate::client::KjClient;
 use crate::ffi::bridge;
@@ -93,7 +94,7 @@ impl RustMessage {
 
     /// Returns a new reference to capability `index`, as a C++ capability. Every capability in a
     /// Rust message came from C++ (see [`KjClient`]), so this unwraps it rather than wrapping it.
-    pub fn get_cap(&self, index: usize) -> KjMaybe<KjOwn<bridge::ClientHook>> {
+    pub fn get_cap(&self, index: usize) -> KjMaybe<KjRc<bridge::ClientHook>> {
         match self.caps.get(index) {
             Some(Some(hook)) => KjMaybe::Some(KjClient::into_kj(hook.add_ref())),
             _ => KjMaybe::None,
@@ -156,7 +157,7 @@ impl CxxMessageReader {
         let cap_count = bridge::message_cap_count(&message);
         let caps = (0..cap_count)
             .map(|index| {
-                Option::<KjOwn<bridge::ClientHook>>::from(bridge::message_get_cap(
+                Option::<KjRc<bridge::ClientHook>>::from(bridge::message_get_cap(
                     message.pin_mut(),
                     index,
                 ))

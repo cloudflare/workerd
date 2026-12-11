@@ -793,7 +793,11 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
   using JsRpcSessionContext = capnp::CallContext<rpc::EventDispatcher::JsRpcSessionParams,
       rpc::EventDispatcher::JsRpcSessionResults>;
 
-  // Common implemnetation of EventDispatcher::jsRpcSession().
+  // Holds either the `WorkerInterface` itself or the `ClientHook` of a parent capability server
+  // that owns it.
+  using OwnWorker = kj::OneOf<kj::Own<WorkerInterface>, kj::Rc<capnp::ClientHook>>;
+
+  // Common implementation of EventDispatcher::jsRpcSession().
   static kj::Promise<void> receiveRpc(JsRpcSessionContext context,
       kj::Own<WorkerInterface> worker,
       kj::Maybe<kj::String> wrapperModule = kj::none) {
@@ -801,10 +805,11 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
     return receiveRpc(context, ref, kj::mv(worker), kj::mv(wrapperModule));
   }
 
-  // Sometimes callers need to pass an `Own<void>` owning some parent object of `worker`.
+  // Variant for callers whose `worker` is owned by a capability server (e.g. a multi-use
+  // EventDispatcher), keeping `ownWorker` alive until the session completes.
   static kj::Promise<void> receiveRpc(JsRpcSessionContext context,
       WorkerInterface& worker,
-      kj::Own<void> ownWorker,
+      OwnWorker ownWorker,
       kj::Maybe<kj::String> wrapperModule = kj::none);
 
   uint16_t getType() override {

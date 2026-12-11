@@ -14,7 +14,7 @@ use byte_stream_capnp::byte_stream;
 use capnp::Error;
 use capnp::capability::Rc;
 use container_capnp::container;
-use kj_rs::KjOwn;
+use kj_rs::KjRc;
 
 /// `container.capnp` and `byte-stream.capnp` are `$Cxx.allowCancellation`, so these servers are
 /// too.
@@ -189,7 +189,7 @@ impl container::process_handle::Server for ProcessHandleServer {
     }
 }
 
-pub fn new_container_server() -> KjOwn<capnp_kj::ClientHook> {
+pub fn new_container_server() -> KjRc<capnp_kj::ClientHook> {
     capnp_kj::client_into_kj(new_client::<container::Client, _>(
         ContainerServer::default(),
     ))

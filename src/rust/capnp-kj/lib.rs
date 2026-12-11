@@ -15,11 +15,11 @@
 //! - [`new_client`] turns a Rust server into a client, as `capnp_rpc::new_client` does, with the
 //!   server's [`Cancellation`] stated.
 //! - [`client_from_kj`] and [`client_into_kj`] move a capability between a C++
-//!   `kj::Own<capnp::ClientHook>` ([`ClientHook`]) and a typed Rust client.
+//!   `kj::Rc<capnp::ClientHook>` ([`ClientHook`]) and a typed Rust client.
 //! - [`from_kj`] and [`to_kj`] convert between a KJ exception and a `capnp::Error`, for Rust code
 //!   that returns errors from capabilities to C++ or takes them from C++.
 //! - In C++, `clientToRust()` and `clientFromRust<Interface>()` in `ffi.h` move a typed C++
-//!   client to and from the `kj::Own<capnp::ClientHook>` that Rust takes.
+//!   client to and from the `kj::Rc<capnp::ClientHook>` that Rust takes.
 //!
 //! Everything is bound to one KJ event loop's thread, as KJ's capabilities are: a client, a
 //! server and the calls between them must be used on the thread whose event loop they were
@@ -43,7 +43,7 @@ use std::rc::Rc;
 pub use capnp;
 use capnp::capability::FromClientHook;
 use capnp::capability::FromServer;
-use kj_rs::KjOwn;
+use kj_rs::KjRc;
 
 pub use crate::error::from_kj;
 pub use crate::error::to_kj;
@@ -73,11 +73,11 @@ where
 }
 
 /// Wraps a C++ capability as a typed Rust client.
-pub fn client_from_kj<C: FromClientHook>(hook: KjOwn<ClientHook>) -> C {
+pub fn client_from_kj<C: FromClientHook>(hook: KjRc<ClientHook>) -> C {
     C::new(Box::new(client::KjClient::new(hook)))
 }
 
 /// Returns the C++ capability behind a typed Rust client.
-pub fn client_into_kj<C: FromClientHook>(client: C) -> KjOwn<ClientHook> {
+pub fn client_into_kj<C: FromClientHook>(client: C) -> KjRc<ClientHook> {
     client::KjClient::into_kj(client.into_client_hook())
 }

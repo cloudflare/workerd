@@ -122,6 +122,10 @@ class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent, publ
   using RestoreServiceContext = capnp::CallContext<rpc::EventDispatcher::RestoreServiceParams,
       rpc::EventDispatcher::RestoreServiceResults>;
 
+  // Holds either the `WorkerInterface` itself or the `ClientHook` of a parent capability server
+  // that owns it.
+  using OwnWorker = kj::OneOf<kj::Own<WorkerInterface>, kj::Rc<capnp::ClientHook>>;
+
   // Common implementation of `EventDispatcher::restoreService()`. Constructs the event (using
   // `paramsHandler` to deserialize the params carried by `context`), dispatches it to `worker`,
   // then returns a `WorkerdBootstrap` representing the restored service. That bootstrap also
@@ -133,7 +137,7 @@ class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent, publ
       capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
       kj::Rc<RestoreParamsHandler> paramsHandler,
       WorkerInterface& worker,
-      kj::Own<void> ownWorker);
+      OwnWorker ownWorker);
 
   // Like JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE.
   //
@@ -217,6 +221,8 @@ class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent, publ
   using RestoreRpcStubContext = capnp::CallContext<rpc::EventDispatcher::RestoreRpcStubParams,
       rpc::EventDispatcher::RestoreRpcStubResults>;
 
+  using OwnWorker = RestoreServiceCustomEvent::OwnWorker;
+
   // Common implementation of `EventDispatcher::restoreRpcStub()`. Constructs the event (using
   // `paramsHandler` to deserialize the params carried by `context`), dispatches it to `worker`,
   // and hooks up the resulting `JsRpcTarget` + `session`, modeled on
@@ -225,7 +231,7 @@ class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent, publ
   static kj::Promise<void> receiveRpc(RestoreRpcStubContext context,
       kj::Rc<RestoreParamsHandler> paramsHandler,
       WorkerInterface& worker,
-      kj::Own<void> ownWorker);
+      OwnWorker ownWorker);
 
   // We give the two restore events the same event type since they are semantically very similar.
   static constexpr uint16_t RESTORE_RPC_STUB_EVENT_TYPE =

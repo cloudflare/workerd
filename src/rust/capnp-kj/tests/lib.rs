@@ -22,7 +22,7 @@ use capnp::private::capability::PipelineHook;
 use capnp::private::capability::RequestHook;
 use capnp::private::capability::ResultsHook;
 use cxx::KjError;
-use kj_rs::KjOwn;
+use kj_rs::KjRc;
 use test_capnp::TEST_DETAIL_ID;
 use test_capnp::test_echo;
 
@@ -207,19 +207,19 @@ impl test_echo::Server for EchoServer {
 fn echo_client_into_kj<S: test_echo::Server + 'static>(
     server: S,
     cancellation: capnp_kj::Cancellation,
-) -> KjOwn<capnp_kj::ClientHook> {
+) -> KjRc<capnp_kj::ClientHook> {
     let client: test_echo::Client = capnp_kj::new_client(server, cancellation);
     capnp_kj::client_into_kj(client)
 }
 
-fn new_echo_server(prefix: &str) -> KjOwn<capnp_kj::ClientHook> {
+fn new_echo_server(prefix: &str) -> KjRc<capnp_kj::ClientHook> {
     echo_client_into_kj(
         EchoServer::new(prefix.to_owned()),
         capnp_kj::Cancellation::RunToCompletion,
     )
 }
 
-fn new_cancelable_echo_server(prefix: &str) -> KjOwn<capnp_kj::ClientHook> {
+fn new_cancelable_echo_server(prefix: &str) -> KjRc<capnp_kj::ClientHook> {
     echo_client_into_kj(
         EchoServer::new(prefix.to_owned()),
         capnp_kj::Cancellation::Allow,
@@ -232,7 +232,7 @@ const HANG_METHOD_ID: u16 = 6;
 
 /// Like `new_echo_server`, with cancellation decided per method: `hang()` may be canceled if
 /// `cancel_hang` is set, and is the only method that may be.
-fn new_per_method_echo_server(prefix: &str, cancel_hang: bool) -> KjOwn<capnp_kj::ClientHook> {
+fn new_per_method_echo_server(prefix: &str, cancel_hang: bool) -> KjRc<capnp_kj::ClientHook> {
     use capnp::traits::HasTypeId;
     let cancellation = if cancel_hang {
         capnp_kj::Cancellation::PerMethod(|interface_id, method_id| {
@@ -247,7 +247,7 @@ fn new_per_method_echo_server(prefix: &str, cancel_hang: bool) -> KjOwn<capnp_kj
 }
 
 /// Like `new_echo_server`, but its `Cancellation` panics when asked about any method.
-fn new_panicking_cancellation_echo_server(prefix: &str) -> KjOwn<capnp_kj::ClientHook> {
+fn new_panicking_cancellation_echo_server(prefix: &str) -> KjRc<capnp_kj::ClientHook> {
     echo_client_into_kj(
         EchoServer::new(prefix.to_owned()),
         capnp_kj::Cancellation::PerMethod(|_, _| panic!("the Cancellation panicked")),
@@ -366,7 +366,7 @@ impl test_echo::Server for PartialResultsServer {
     }
 }
 
-fn new_partial_results_server() -> KjOwn<capnp_kj::ClientHook> {
+fn new_partial_results_server() -> KjRc<capnp_kj::ClientHook> {
     echo_client_into_kj(
         PartialResultsServer,
         capnp_kj::Cancellation::RunToCompletion,
@@ -374,7 +374,7 @@ fn new_partial_results_server() -> KjOwn<capnp_kj::ClientHook> {
 }
 
 /// A `ResultsKeeper` whose `hang()` calls, and only those, may be canceled.
-fn new_results_keeping_server() -> KjOwn<capnp_kj::ClientHook> {
+fn new_results_keeping_server() -> KjRc<capnp_kj::ClientHook> {
     use capnp::traits::HasTypeId;
     echo_client_into_kj(
         ResultsKeeper,
@@ -471,7 +471,7 @@ impl test_echo::Server for SelfStreamer {
     }
 }
 
-fn new_self_streaming_server() -> KjOwn<capnp_kj::ClientHook> {
+fn new_self_streaming_server() -> KjRc<capnp_kj::ClientHook> {
     // Canceling the hanging `write()` call drops it, rather than leaving it to hang forever.
     echo_client_into_kj(SelfStreamer::default(), capnp_kj::Cancellation::Allow)
 }
@@ -484,7 +484,7 @@ fn hang_drops() -> u32 {
     HANG_DROPS.with(Cell::get)
 }
 
-async fn rust_echo(echo: KjOwn<capnp_kj::ClientHook>, text: String) -> Result<String, KjError> {
+async fn rust_echo(echo: KjRc<capnp_kj::ClientHook>, text: String) -> Result<String, KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     async move {
         let mut request = echo.echo_request();
@@ -498,7 +498,7 @@ async fn rust_echo(echo: KjOwn<capnp_kj::ClientHook>, text: String) -> Result<St
 
 /// Calls `echo.child(prefix).echo(text)` without waiting for `child()` to return.
 async fn rust_child_echo(
-    echo: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
     prefix: String,
     text: String,
 ) -> Result<String, KjError> {
@@ -519,7 +519,7 @@ async fn rust_child_echo(
 /// Calls `echo.child()`, and once it completes, calls `echo()` on the capability pipelined
 /// from the first pointer field of the struct at the child's place in the results. There is a
 /// capability there, not a struct, so the path leads nowhere. Returns the second call's error.
-async fn rust_pipeline_through_cap(echo: KjOwn<capnp_kj::ClientHook>) -> Result<String, KjError> {
+async fn rust_pipeline_through_cap(echo: KjRc<capnp_kj::ClientHook>) -> Result<String, KjError> {
     use capnp::traits::HasTypeId;
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     async move {
@@ -556,7 +556,7 @@ async fn rust_pipeline_through_cap(echo: KjOwn<capnp_kj::ClientHook>) -> Result<
 /// calls `child(prefix).echo(text)` on what it resolved to, pipelining on `child()`. Fails unless
 /// `echo` was unresolved, and resolved once it said so.
 async fn rust_resolve_echo(
-    echo: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
     prefix: String,
     text: String,
 ) -> Result<String, KjError> {
@@ -585,7 +585,7 @@ async fn rust_resolve_echo(
 }
 
 async fn rust_when_more_resolved(
-    echo: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
     prefix: String,
     text: String,
 ) -> Result<String, KjError> {
@@ -613,13 +613,13 @@ async fn rust_when_more_resolved(
     .map_err(capnp_kj::to_kj)
 }
 
-async fn rust_when_resolved(echo: KjOwn<capnp_kj::ClientHook>) -> Result<(), KjError> {
+async fn rust_when_resolved(echo: KjRc<capnp_kj::ClientHook>) -> Result<(), KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     echo.client.when_resolved().await.map_err(capnp_kj::to_kj)
 }
 
 /// Calls `echo.noop()`, and reads its results.
-async fn rust_noop(echo: KjOwn<capnp_kj::ClientHook>) -> Result<(), KjError> {
+async fn rust_noop(echo: KjRc<capnp_kj::ClientHook>) -> Result<(), KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     async move {
         let response = echo.noop_request().send().promise.await?;
@@ -631,8 +631,8 @@ async fn rust_noop(echo: KjOwn<capnp_kj::ClientHook>) -> Result<(), KjError> {
 }
 
 async fn rust_tail_echo(
-    echo: KjOwn<capnp_kj::ClientHook>,
-    callee: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
+    callee: KjRc<capnp_kj::ClientHook>,
     text: String,
 ) -> Result<String, KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
@@ -649,8 +649,8 @@ async fn rust_tail_echo(
 }
 
 async fn rust_call_back(
-    echo: KjOwn<capnp_kj::ClientHook>,
-    callee: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
+    callee: KjRc<capnp_kj::ClientHook>,
     text: String,
 ) -> Result<String, KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
@@ -683,7 +683,7 @@ async fn yield_once() {
 
 /// Streams `chunks` to `echo.write()`, then returns `echo.written()`.
 async fn rust_write(
-    echo: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
     chunks: Vec<String>,
 ) -> Result<String, KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
@@ -704,7 +704,7 @@ async fn rust_write(
 /// Streams `"one,"` then `"two"` to `echo.write()`, awaiting the two calls in the opposite order,
 /// then returns `echo.written()`.
 async fn rust_write_awaited_in_reverse(
-    echo: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
 ) -> Result<String, KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     async move {
@@ -724,7 +724,7 @@ async fn rust_write_awaited_in_reverse(
     .map_err(capnp_kj::to_kj)
 }
 
-async fn rust_fail(echo: KjOwn<capnp_kj::ClientHook>, description: String) -> Result<(), KjError> {
+async fn rust_fail(echo: KjRc<capnp_kj::ClientHook>, description: String) -> Result<(), KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     async move {
         let mut request = echo.fail_request();
@@ -785,7 +785,7 @@ impl ClientHook for ForeignHook {
 }
 
 /// Calls `echo.callBack()` with a callee whose hook capnp-kj didn't create.
-async fn rust_call_back_foreign(echo: KjOwn<capnp_kj::ClientHook>) -> Result<String, KjError> {
+async fn rust_call_back_foreign(echo: KjRc<capnp_kj::ClientHook>) -> Result<String, KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     let callee: test_echo::Client = capnp::capability::FromClientHook::new(Box::new(ForeignHook));
     async move {
@@ -799,7 +799,7 @@ async fn rust_call_back_foreign(echo: KjOwn<capnp_kj::ClientHook>) -> Result<Str
     .map_err(capnp_kj::to_kj)
 }
 
-async fn rust_hang_cancelable(echo: KjOwn<capnp_kj::ClientHook>) -> Result<(), KjError> {
+async fn rust_hang_cancelable(echo: KjRc<capnp_kj::ClientHook>) -> Result<(), KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     echo.hang_cancelable_request()
         .send()
@@ -809,7 +809,7 @@ async fn rust_hang_cancelable(echo: KjOwn<capnp_kj::ClientHook>) -> Result<(), K
         .map_err(capnp_kj::to_kj)
 }
 
-async fn rust_hang(echo: KjOwn<capnp_kj::ClientHook>) -> Result<(), KjError> {
+async fn rust_hang(echo: KjRc<capnp_kj::ClientHook>) -> Result<(), KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     echo.hang_request()
         .send()
@@ -820,7 +820,7 @@ async fn rust_hang(echo: KjOwn<capnp_kj::ClientHook>) -> Result<(), KjError> {
 }
 
 /// Calls `echo.bounce()` with `data` and returns the echoed bytes.
-async fn rust_bounce(echo: KjOwn<capnp_kj::ClientHook>, data: Vec<u8>) -> Result<Vec<u8>, KjError> {
+async fn rust_bounce(echo: KjRc<capnp_kj::ClientHook>, data: Vec<u8>) -> Result<Vec<u8>, KjError> {
     let echo: test_echo::Client = capnp_kj::client_from_kj(echo);
     async move {
         let mut request = echo.bounce_request();
@@ -885,7 +885,7 @@ impl ResultsHook for LocalEchoResults {
 
 /// Calls `echo.echo()` directly through `ClientHook::call()`.
 async fn rust_direct_call_echo(
-    echo: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
     text: String,
 ) -> Result<String, KjError> {
     use capnp::traits::HasTypeId;
@@ -922,7 +922,7 @@ async fn rust_direct_call_echo(
 /// Calls `echo.bounce()` `count` times in a row with `size` bytes, for benchmarks. Looping here
 /// keeps the cost of entering Rust from C++ out of the per-call figure.
 async fn rust_bounce_n(
-    echo: KjOwn<capnp_kj::ClientHook>,
+    echo: KjRc<capnp_kj::ClientHook>,
     size: usize,
     count: u32,
 ) -> Result<(), KjError> {

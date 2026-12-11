@@ -54,14 +54,13 @@ pub mod bridge {
         /// A pending resolution of a capability, from `ClientHook::whenMoreResolved()`.
         type CxxResolve;
 
-        fn client_add_ref(hook: &ClientHook) -> KjOwn<ClientHook>;
         fn client_ptr(hook: &ClientHook) -> usize;
-        fn client_get_resolved(hook: &ClientHook) -> KjMaybe<KjOwn<ClientHook>>;
+        fn client_get_resolved(hook: &ClientHook) -> KjMaybe<KjRc<ClientHook>>;
         fn client_when_more_resolved(hook: &ClientHook) -> Result<KjMaybe<KjOwn<CxxResolve>>>;
-        async fn resolve_wait(resolve: KjOwn<CxxResolve>) -> Result<KjOwn<ClientHook>>;
-        async fn client_when_resolved(hook: KjOwn<ClientHook>) -> Result<()>;
+        async fn resolve_wait(resolve: KjOwn<CxxResolve>) -> Result<KjRc<ClientHook>>;
+        async fn client_when_resolved(hook: KjRc<ClientHook>) -> Result<()>;
         /// A capability whose calls fail with `exception`.
-        fn new_broken_cap(exception: KjException) -> KjOwn<ClientHook>;
+        fn new_broken_cap(exception: KjException) -> KjRc<ClientHook>;
 
         /// Sends a call to `hook`, copying `params` into the request.
         fn client_send(
@@ -73,7 +72,7 @@ pub mod bridge {
 
         /// Sends a `-> stream` call to `hook`, copying `params` into the request.
         async fn client_send_streaming(
-            hook: KjOwn<ClientHook>,
+            hook: KjRc<ClientHook>,
             interface_id: u64,
             method_id: u16,
             params: Box<RustMessage>,
@@ -89,7 +88,7 @@ pub mod bridge {
         fn pipeline_get_cap(
             pipeline: &PipelineHook,
             pointer_indices: &[u16],
-        ) -> Result<KjOwn<ClientHook>>;
+        ) -> Result<KjRc<ClientHook>>;
 
         fn message_segment<'a>(message: &'a CxxMessage) -> &'a [u8];
         fn message_cap_count(message: &CxxMessage) -> usize;
@@ -97,20 +96,17 @@ pub mod bridge {
         fn message_get_cap(
             message: Pin<&mut CxxMessage>,
             index: usize,
-        ) -> KjMaybe<KjOwn<ClientHook>>;
+        ) -> KjMaybe<KjRc<ClientHook>>;
 
         /// Wraps a Rust server in a C++ `capnp::Capability::Server`.
-        fn new_rust_server_client(server: Box<RustServer>) -> KjOwn<ClientHook>;
+        fn new_rust_server_client(server: Box<RustServer>) -> KjRc<ClientHook>;
 
         /// A C++ `capnp::CallContextHook`: a call that C++ made to a Rust server.
         #[namespace = "capnp"]
         type CallContextHook;
 
         /// Copies `results` into the results of the call `context`.
-        fn context_set_results(
-            context: Pin<&mut CallContextHook>,
-            results: &RustMessage,
-        ) -> Result<()>;
+        fn context_set_results(context: &CallContextHook, results: &RustMessage) -> Result<()>;
     }
 
     /// A call that C++ has sent for Rust.
@@ -151,7 +147,7 @@ pub mod bridge {
         /// signature names a lifetime; calling it is safe.
         unsafe fn segments<'a>(self: &'a RustMessage) -> RustSegments<'a>;
         fn cap_count(self: &RustMessage) -> usize;
-        fn get_cap(self: &RustMessage, index: usize) -> KjMaybe<KjOwn<ClientHook>>;
+        fn get_cap(self: &RustMessage, index: usize) -> KjMaybe<KjRc<ClientHook>>;
 
         type RustServer;
         fn allows_cancellation(self: &RustServer, interface_id: u64, method_id: u16) -> bool;
@@ -161,16 +157,14 @@ pub mod bridge {
             interface_id: u64,
             method_id: u16,
             params: KjOwn<CxxMessage>,
-            context: KjOwn<CallContextHook>,
+            context: KjRc<CallContextHook>,
         ) -> Dispatched;
         /// The rest of the call that the server last dispatched, if `Dispatched::complete` was
         /// false; C++ takes it at once.
         async fn take_pending_call(server: &RustServer) -> Result<()>;
     }
 
-    impl KjOwn<ClientHook> {}
     impl KjOwn<CxxMessage> {}
     impl KjOwn<CxxCall> {}
     impl KjOwn<CxxResolve> {}
-    impl KjOwn<CallContextHook> {}
 }

@@ -389,7 +389,7 @@ kj::Promise<void> RestoreServiceCustomEvent::receiveRpc(RestoreServiceContext co
     capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
     kj::Rc<RestoreParamsHandler> paramsHandler,
     WorkerInterface& worker,
-    kj::Own<void> ownWorker) {
+    OwnWorker ownWorker) {
   auto event = kj::refcounted<RestoreServiceCustomEvent>(RESTORE_SERVICE_EVENT_TYPE,
       paramsHandler->fromCapnp(context.getParams().getParams()),
       paramsHandler->makeRehydrateCallback());
@@ -545,7 +545,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::sen
 kj::Promise<void> RestoreRpcStubCustomEvent::receiveRpc(RestoreRpcStubContext context,
     kj::Rc<RestoreParamsHandler> paramsHandler,
     WorkerInterface& worker,
-    kj::Own<void> ownWorker) {
+    OwnWorker ownWorker) {
   auto event = kj::refcounted<RestoreRpcStubCustomEvent>(RESTORE_RPC_STUB_EVENT_TYPE,
       paramsHandler->fromCapnp(context.getParams().getParams()),
       paramsHandler->makeRehydrateCallback());

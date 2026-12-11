@@ -1914,7 +1914,7 @@ KJ_TEST("RPC readable stream length is available before its push resolves") {
           auto words = capnp::messageToFlatArray(message);
           capnp::FlatArrayMessageReader wireReader(words);
           capnp::ReaderCapabilityTable readerCaps(KJ_MAP(cap, builderCaps.getTable()) {
-            return cap.map([](kj::Own<capnp::ClientHook>& hook) { return hook->addRef(); });
+            return cap.map([](kj::Rc<capnp::ClientHook>& hook) { return hook.addRef(); });
           });
           auto receivedDescriptor = readerCaps.imbue(wireReader.getRoot<rpc::JsValue>())
                                         .getExternals()[0]

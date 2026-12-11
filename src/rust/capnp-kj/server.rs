@@ -28,6 +28,7 @@ use capnp::private::capability::PipelineHook;
 use capnp::private::capability::RequestHook;
 use capnp::private::capability::ResultsHook;
 use kj_rs::KjOwn;
+use kj_rs::KjRc;
 
 use crate::error::to_kj;
 use crate::ffi::bridge;
@@ -154,7 +155,7 @@ pub fn dispatch_call(
     interface_id: u64,
     method_id: u16,
     params: KjOwn<bridge::CxxMessage>,
-    context: KjOwn<bridge::CallContextHook>,
+    context: KjRc<bridge::CallContextHook>,
 ) -> bridge::Dispatched {
     dispatch(
         server,
@@ -186,7 +187,7 @@ fn dispatch(
     interface_id: u64,
     method_id: u16,
     params: CxxMessageReader,
-    context: KjOwn<bridge::CallContextHook>,
+    context: KjRc<bridge::CallContextHook>,
 ) -> bridge::Dispatched {
     let mut call = ServerCall {
         context: Some(context),
@@ -275,7 +276,7 @@ fn dispatch(
 /// directly, so the context is released as soon as the call finishes, fails, panics, or is
 /// canceled, and results are copied into it only when the call succeeds.
 struct ServerCall {
-    context: Option<KjOwn<bridge::CallContextHook>>,
+    context: Option<KjRc<bridge::CallContextHook>>,
     delivery: Delivery,
     /// The server's future, while the call waits on it.
     future: Option<Promise<(), Error>>,
@@ -299,8 +300,8 @@ impl ServerCall {
             ))
             .into());
         }
-        if let (Some(mut context), Some(message)) = (context, results) {
-            bridge::context_set_results(context.pin_mut(), &message)?;
+        if let (Some(context), Some(message)) = (context, results) {
+            bridge::context_set_results(&context, &message)?;
         }
         Ok(())
     }

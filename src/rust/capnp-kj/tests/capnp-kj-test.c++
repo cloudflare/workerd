@@ -407,7 +407,7 @@ KJ_TEST("a Rust server that keeps its results and completes after it waits fails
 
 // A call context of a call to TestEcho, which counts how often its results are asked for and
 // records when it is destroyed.
-class CountingCallContext final: public capnp::CallContextHook, public kj::Refcounted {
+class CountingCallContext final: public capnp::CallContextHook {
  public:
   CountingCallContext(kj::uint& resultsRequests, bool& destroyed)
       : resultsRequests(resultsRequests),
@@ -437,9 +437,6 @@ class CountingCallContext final: public capnp::CallContextHook, public kj::Refco
       kj::Own<capnp::RequestHook>&& request) override {
     KJ_UNIMPLEMENTED("tail calls are not supported");
   }
-  kj::Own<capnp::CallContextHook> addRef() override {
-    return kj::addRef(*this);
-  }
 
  private:
   kj::uint& resultsRequests;
@@ -467,7 +464,7 @@ KJ_TEST("results a Rust server drops after its call ended don't reach the call")
     kj::uint resultsRequests = 0;
     bool destroyed = false;
     {
-      auto context = kj::refcounted<CountingCallContext>(resultsRequests, destroyed);
+      auto context = kj::rc<CountingCallContext>(resultsRequests, destroyed);
       auto call = echo->call(
           capnp::typeId<TestEcho>(), methodId, kj::mv(context), {.noPromisePipelining = true});
       KJ_EXPECT_THROW_MESSAGE(failure, call.promise.wait(f.waitScope));
@@ -482,7 +479,7 @@ KJ_TEST("results a Rust server drops after its call ended don't reach the call")
   kj::uint resultsRequests = 0;
   bool destroyed = false;
   {
-    auto context = kj::refcounted<CountingCallContext>(resultsRequests, destroyed);
+    auto context = kj::rc<CountingCallContext>(resultsRequests, destroyed);
     auto call =
         echo->call(capnp::typeId<TestEcho>(), 6, kj::mv(context), {.noPromisePipelining = true});
     f.waitScope.poll();
@@ -884,7 +881,7 @@ KJ_TEST("Rust awaits when_more_resolved() and propagates promise rejections") {
 
 // A C++ ClientHook whose `whenMoreResolved()` throws synchronously, exercising synchronous
 // resolution errors across the cxx bridge.
-class ThrowingResolveClientHook final: public capnp::ClientHook, public kj::Refcounted {
+class ThrowingResolveClientHook final: public capnp::ClientHook {
  public:
   capnp::Request<capnp::AnyPointer, capnp::AnyPointer> newCall(uint64_t interfaceId,
       uint16_t methodId,
@@ -894,20 +891,17 @@ class ThrowingResolveClientHook final: public capnp::ClientHook, public kj::Refc
   }
   VoidPromiseAndPipeline call(uint64_t interfaceId,
       uint16_t methodId,
-      kj::Own<capnp::CallContextHook>&& context,
+      kj::Rc<capnp::CallContextHook> context,
       CallHints hints) override {
     KJ_UNIMPLEMENTED("not used");
   }
   kj::Maybe<capnp::ClientHook&> getResolved() override {
     return kj::none;
   }
-  kj::Maybe<kj::Promise<kj::Own<capnp::ClientHook>>> whenMoreResolved() override {
+  kj::Maybe<kj::Promise<kj::Rc<capnp::ClientHook>>> whenMoreResolved() override {
     auto ex = KJ_EXCEPTION(DISCONNECTED, "sync resolve failure");
     ex.setDetail(TEST_DETAIL_ID, kj::heapArray("sync detail"_kj.asBytes()));
     kj::throwFatalException(kj::mv(ex));
-  }
-  kj::Own<capnp::ClientHook> addRef() override {
-    return kj::addRef(*this);
   }
   kj::Maybe<int> getFd() override {
     return kj::none;
@@ -916,14 +910,14 @@ class ThrowingResolveClientHook final: public capnp::ClientHook, public kj::Refc
 
 KJ_TEST("synchronous throws from C++ whenMoreResolved() become Rust errors") {
   Fixture f;
-  auto hook = kj::refcounted<ThrowingResolveClientHook>();
+  auto hook = kj::rc<ThrowingResolveClientHook>();
   auto moreErr =
-      failure(rust_when_more_resolved(hook->addRef(), rs("child:"), rs("hello")), f.waitScope);
+      failure(rust_when_more_resolved(hook.addRef(), rs("child:"), rs("hello")), f.waitScope);
   KJ_EXPECT(moreErr.getType() == kj::Exception::Type::DISCONNECTED, moreErr);
   KJ_EXPECT(moreErr.getDescription() == "sync resolve failure", moreErr);
   KJ_EXPECT(testDetail(moreErr) == "sync detail");
 
-  auto resolvedErr = failure(rust_when_resolved(hook->addRef()), f.waitScope);
+  auto resolvedErr = failure(rust_when_resolved(hook.addRef()), f.waitScope);
   KJ_EXPECT(resolvedErr.getType() == kj::Exception::Type::DISCONNECTED, resolvedErr);
   KJ_EXPECT(resolvedErr.getDescription() == "sync resolve failure", resolvedErr);
   KJ_EXPECT(testDetail(resolvedErr) == "sync detail");
@@ -931,7 +925,7 @@ KJ_TEST("synchronous throws from C++ whenMoreResolved() become Rust errors") {
 
 // A CallContextHook whose params are backed by a reader with a tiny traversal limit, so
 // `CxxMessage::copy(context.getParams())` throws a traversal limit error.
-class TinyLimitWriteContext final: public capnp::CallContextHook, public kj::Refcounted {
+class TinyLimitWriteContext final: public capnp::CallContextHook {
  public:
   TinyLimitWriteContext() {
     auto data = kj::heapArray<kj::byte>(128);
@@ -962,9 +956,6 @@ class TinyLimitWriteContext final: public capnp::CallContextHook, public kj::Ref
       kj::Own<capnp::RequestHook>&& request) override {
     KJ_UNIMPLEMENTED("not used");
   }
-  kj::Own<capnp::CallContextHook> addRef() override {
-    return kj::addRef(*this);
-  }
 
  private:
   capnp::MallocMessageBuilder builder;
@@ -981,7 +972,7 @@ KJ_TEST("params copy failure on a streaming method breaks the Rust stream capabi
     auto echo = f.rustEcho("rust:");
     auto hook = capnp::ClientHook::from(echo);
     auto first = hook->call(capnp::typeId<TestEcho>(), 4 /* write */,
-        kj::refcounted<TinyLimitWriteContext>(), {.noPromisePipelining = true});
+        kj::rc<TinyLimitWriteContext>(), {.noPromisePipelining = true});
     auto second = echo.writeRequest();
     second.setData("ok"_kj.asBytes());
     auto secondPromise = second.send();
@@ -1026,7 +1017,7 @@ KJ_TEST("params copy failure on a streaming method breaks the Rust stream capabi
 
 // A CallContextHook whose `releaseParams()` throws during unwind after `getParams()` throws,
 // verifying the deferred release logs rather than terminating and keeps the original error.
-class ThrowingReleaseParamsContext final: public capnp::CallContextHook, public kj::Refcounted {
+class ThrowingReleaseParamsContext final: public capnp::CallContextHook {
  public:
   capnp::AnyPointer::Reader getParams() override {
     KJ_FAIL_REQUIRE("getParams failed");
@@ -1048,9 +1039,6 @@ class ThrowingReleaseParamsContext final: public capnp::CallContextHook, public 
       kj::Own<capnp::RequestHook>&& request) override {
     KJ_UNIMPLEMENTED("not used");
   }
-  kj::Own<capnp::CallContextHook> addRef() override {
-    return kj::addRef(*this);
-  }
 };
 
 KJ_TEST("releaseParams throwing during a params copy failure keeps the copy failure") {
@@ -1059,13 +1047,13 @@ KJ_TEST("releaseParams throwing during a params copy failure keeps the copy fail
   auto hook = capnp::ClientHook::from(echo);
   KJ_EXPECT_LOG(ERROR, "releaseParams failed");
   auto call = hook->call(capnp::typeId<TestEcho>(), 0 /* echo */,
-      kj::refcounted<ThrowingReleaseParamsContext>(), {.noPromisePipelining = true});
+      kj::rc<ThrowingReleaseParamsContext>(), {.noPromisePipelining = true});
   KJ_EXPECT_THROW_MESSAGE("getParams failed", call.promise.wait(f.waitScope));
 }
 
 // A CallContextHook whose `getResults()` throws a kj::Exception with an embedded NUL byte and a
 // detail, verifying `context_set_results` failures pass back to C++ untouched.
-class ThrowingResultsContext final: public capnp::CallContextHook, public kj::Refcounted {
+class ThrowingResultsContext final: public capnp::CallContextHook {
  public:
   explicit ThrowingResultsContext(kj::ArrayPtr<const char> rawDescription)
       : rawDescription(rawDescription) {
@@ -1093,9 +1081,6 @@ class ThrowingResultsContext final: public capnp::CallContextHook, public kj::Re
       kj::Own<capnp::RequestHook>&& request) override {
     KJ_UNIMPLEMENTED("not used");
   }
-  kj::Own<capnp::CallContextHook> addRef() override {
-    return kj::addRef(*this);
-  }
 
  private:
   capnp::MallocMessageBuilder params;
@@ -1109,7 +1094,7 @@ KJ_TEST("a C++ getResults failure crosses a Rust server with its full descriptio
   const char raw[] = {'b', 'a', 'd', '\0', 't', 'a', 'i', 'l'};
   auto rawPtr = kj::arrayPtr(raw, sizeof(raw));
   auto call = hook->call(capnp::typeId<TestEcho>(), 0 /* echo */,
-      kj::refcounted<ThrowingResultsContext>(rawPtr), {.noPromisePipelining = true});
+      kj::rc<ThrowingResultsContext>(rawPtr), {.noPromisePipelining = true});
   auto maybeError = kj::runCatchingExceptions([&]() { call.promise.wait(f.waitScope); });
   auto& error = KJ_ASSERT_NONNULL(maybeError);
   KJ_EXPECT(error.getDescription().asBytes() == rawPtr.asBytes());
@@ -1135,7 +1120,7 @@ KJ_TEST("failed or panicking Rust server calls do not copy partial results") {
     kj::uint resultsRequests = 0;
     bool destroyed = false;
     {
-      auto context = kj::refcounted<CountingCallContext>(resultsRequests, destroyed);
+      auto context = kj::rc<CountingCallContext>(resultsRequests, destroyed);
       auto call = echo->call(
           capnp::typeId<TestEcho>(), methodId, kj::mv(context), {.noPromisePipelining = true});
       KJ_EXPECT_THROW_MESSAGE(expected, call.promise.wait(f.waitScope));

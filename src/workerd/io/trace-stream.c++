@@ -845,7 +845,7 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
 
     auto promise =
         ioContext.run([self = addRefToThis(), sharedResults = sharedResults.addRef(), reportContext,
-                          ownReportContext = ownReportContext->addRef()](
+                          ownReportContext = ownReportContext.addRef()](
                           Worker::Lock& lock, IoContext& ioContext) mutable -> kj::Promise<void> {
       auto params = reportContext.getParams();
       KJ_ASSERT(params.hasEvents(), "Events are required.");

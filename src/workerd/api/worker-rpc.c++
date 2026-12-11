@@ -2078,7 +2078,7 @@ namespace {
 // Where an incoming call's JavaScript continuation writes the call's result.
 struct JsRpcCallResultTarget {
   capnp::CallContext<rpc::JsRpcTarget::CallParams, rpc::JsRpcTarget::CallResults> callContext;
-  kj::Own<capnp::CallContextHook> ownCallContext;
+  kj::Rc<capnp::CallContextHook> ownCallContext;
   rpc::JsValue::ExternalPusher::Client externalPusher;
 };
 
@@ -3635,6 +3635,52 @@ kj::Exception disconnectRetryClaimRejection(kj::Exception e) {
   return e;
 }
 
+namespace {
+
+// Wraps a settled ClientHook so an auxiliary owner stays alive for as long as the wrapped
+// capability is held, rather than for the lifetime of an enclosing CompletionMembrane.
+class PostCallPendingEventHook final: public capnp::ClientHook {
+ public:
+  PostCallPendingEventHook(kj::Rc<capnp::ClientHook> inner,
+      kj::Own<WeakOwner<kj::Maybe<kj::Own<void>>>> postCallPendingEvent)
+      : postCallPendingEvent(kj::mv(postCallPendingEvent)),
+        inner(kj::mv(inner)) {}
+
+  capnp::Request<capnp::AnyPointer, capnp::AnyPointer> newCall(uint64_t interfaceId,
+      uint16_t methodId,
+      kj::Maybe<capnp::MessageSize> sizeHint,
+      CallHints hints) override {
+    return inner->newCall(interfaceId, methodId, sizeHint, hints);
+  }
+
+  VoidPromiseAndPipeline call(uint64_t interfaceId,
+      uint16_t methodId,
+      kj::Rc<capnp::CallContextHook> context,
+      CallHints hints) override {
+    return inner->call(interfaceId, methodId, kj::mv(context), hints);
+  }
+
+  kj::Maybe<capnp::ClientHook&> getResolved() override {
+    return kj::none;
+  }
+  kj::Maybe<kj::Promise<kj::Rc<capnp::ClientHook>>> whenMoreResolved() override {
+    return kj::none;
+  }
+  kj::Maybe<int> getFd() override {
+    return inner->getFd();
+  }
+  void debugInfo(kj::Vector<kj::ConstString>& chain) override {
+    inner->debugInfo(chain);
+  }
+
+ private:
+  // Declared before `inner` so the wrapped hook is destroyed before the PendingEvent owner.
+  kj::Own<WeakOwner<kj::Maybe<kj::Own<void>>>> postCallPendingEvent;
+  kj::Rc<capnp::ClientHook> inner;
+};
+
+}  // namespace
+
 kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
     kj::Own<IoContext::IncomingRequest> incomingRequest,
     kj::Maybe<kj::StringPtr> entrypointName,
@@ -3681,8 +3727,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
     setCap(capnp::membrane(
-        rpc::JsRpcTarget::Client(capnp::ClientHook::from(revocableTarget.getClient())
-                                     .attach(kj::mv(postCallPendingEvent))),
+        rpc::JsRpcTarget::Client(kj::rc<PostCallPendingEventHook>(
+            capnp::ClientHook::from(revocableTarget.getClient()), kj::mv(postCallPendingEvent))),
         kj::rc<CompletionMembrane>(kj::mv(doneFulfiller), redirectPushAbortSignal)));
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
@@ -3786,7 +3832,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::sendR
 
 kj::Promise<void> JsRpcSessionCustomEvent::receiveRpc(JsRpcSessionContext context,
     WorkerInterface& worker,
-    kj::Own<void> ownWorker,
+    OwnWorker ownWorker,
     kj::Maybe<kj::String> wrapperModule) {
   // Client wants to start a JS RPC session, we'll dispatch to the WorkerEntrypoint
   // here and read the capability off the event itself.
