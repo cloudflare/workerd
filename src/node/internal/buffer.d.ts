@@ -53,8 +53,8 @@ export function write(
 ): void;
 export function decode(buffer: Uint8Array, state: Uint8Array): string;
 export function flush(state: Uint8Array): string;
-export function isAscii(value: ArrayBufferView): boolean;
-export function isUtf8(value: ArrayBufferView): boolean;
+export function isAscii(value: Uint8Array): boolean;
+export function isUtf8(value: Uint8Array): boolean;
 export function transcode(
   source: ArrayBufferView,
   fromEncoding: Encoding,

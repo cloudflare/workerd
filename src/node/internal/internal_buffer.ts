@@ -26,6 +26,7 @@ import type { Encoding } from 'node-internal:buffer';
 import {
   isAnyArrayBuffer,
   isArrayBufferView,
+  isTypedArray,
   isUint8Array,
 } from 'node-internal:internal_types';
 
@@ -2633,22 +2634,34 @@ function writeU_Int24LE(
   return offset;
 }
 
-export function isAscii(value: ArrayBufferView) {
+type BufferInput = ArrayBufferView | ArrayBuffer | SharedArrayBuffer;
+
+// Like Node.js, isAscii() and isUtf8() take any ArrayBuffer, SharedArrayBuffer
+// or TypedArray, and check only the bytes the value covers.
+function bytesToValidate(value: unknown, encodingName: string): Uint8Array {
   if ((value as any)?.detached || (value as any)?.buffer?.detached) {
     throw new Error(
-      'Unable to determine if buffer is ASCII when it is detached'
+      `Unable to determine if buffer is ${encodingName} when it is detached`
     );
   }
-  return bufferUtil.isAscii(value);
+  if (isUint8Array(value)) return value;
+  if (isAnyArrayBuffer(value)) return new Uint8Array(value);
+  if (isTypedArray(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  throw new ERR_INVALID_ARG_TYPE(
+    'input',
+    ['ArrayBuffer', 'Buffer', 'TypedArray'],
+    value
+  );
 }
 
-export function isUtf8(value: ArrayBufferView) {
-  if ((value as any)?.detached || (value as any)?.buffer?.detached) {
-    throw new Error(
-      'Unable to determine if buffer is UTF8 when it is detached'
-    );
-  }
-  return bufferUtil.isUtf8(value);
+export function isAscii(value: BufferInput) {
+  return bufferUtil.isAscii(bytesToValidate(value, 'ASCII'));
+}
+
+export function isUtf8(value: BufferInput) {
+  return bufferUtil.isUtf8(bytesToValidate(value, 'UTF8'));
 }
 
 // The message of the native transcode's error for malformed input

@@ -6073,6 +6073,44 @@ export const isUtf8Test = {
   },
 };
 
+// Like Node.js, isAscii() and isUtf8() take any ArrayBuffer,
+// SharedArrayBuffer or TypedArray, and read the bytes behind it.
+export const isAsciiIsUtf8AcceptAnyBufferTest = {
+  test() {
+    for (const fn of [isAscii, isUtf8]) {
+      strictEqual(fn(new ArrayBuffer(2)), true);
+      strictEqual(fn(new SharedArrayBuffer(2)), true);
+      strictEqual(fn(new Uint16Array([0x6161])), true);
+      strictEqual(fn(new Float64Array(1)), true);
+      strictEqual(fn(new Uint16Array([0xffff])), false);
+      strictEqual(fn(new Int8Array([-1])), false);
+      strictEqual(fn(new Uint8Array([0xff]).buffer), false);
+
+      // Only the view's own bytes are read, not the whole buffer.
+      const bytes = new Uint8Array([0xff, 0xff, 0x61, 0x61, 0xff, 0xff]);
+      strictEqual(fn(new Uint16Array(bytes.buffer, 2, 1)), true);
+      strictEqual(fn(new Uint16Array(bytes.buffer, 2, 2)), false);
+      strictEqual(fn(new Uint8Array(bytes.buffer, 2, 2)), true);
+
+      throws(() => fn(new DataView(new ArrayBuffer(2))), {
+        name: 'TypeError',
+        code: 'ERR_INVALID_ARG_TYPE',
+      });
+      throws(() => fn('hello'), {
+        name: 'TypeError',
+        code: 'ERR_INVALID_ARG_TYPE',
+      });
+
+      // Unlike Node.js, a detached buffer throws.
+      const detached = new ArrayBuffer(2);
+      const view = new Uint16Array(detached);
+      detached.transfer();
+      throws(() => fn(detached), /when it is detached/);
+      throws(() => fn(view), /when it is detached/);
+    }
+  },
+};
+
 export const transcodeDoesNotExposeUninitializedMemoryTest = {
   test(ctrl, env, ctx) {
     const result = transcode(Buffer.from('☕'), 'utf8', 'ascii');
