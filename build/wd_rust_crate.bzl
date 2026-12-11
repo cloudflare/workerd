@@ -63,6 +63,7 @@ def wd_rust_crate(
         name,
         srcs = None,
         crate_root = None,
+        aliases = {},
         cxx_bridge_src = None,
         cxx_bridge_srcs = [],
         deps = [],
@@ -94,6 +95,7 @@ def wd_rust_crate(
             the package also holds other crates or C++. The *-test.rs files among them are the
             crate's unit tests and are compiled only into <name>_test; see split_rust_test_srcs.
         crate_root: the crate's root module, if not lib.rs or <name>.rs.
+        aliases: remap of dependency labels to crate names passed to rust_library.
         cxx_bridge_src: (optional) .rs source file with cxx ffi bridge definition. The rule will
             generation additional<name>@cxx c++ library with cxx bindings if this is set.
         deps: crate dependencies: rust crates.
@@ -194,6 +196,7 @@ def wd_rust_crate(
         name = name,
         crate_name = crate_name,
         srcs = srcs,
+        aliases = aliases,
         deps = deps,
         link_deps = link_deps + ["@@//deps:rust_runtime"],
         rustc_env = rustc_env,

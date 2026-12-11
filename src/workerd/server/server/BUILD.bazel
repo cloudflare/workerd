@@ -48,6 +48,7 @@ wd_rust_crate(
         "//src/rust/kj",
         "//src/rust/otlp",
         "//src/rust/sqlite-rs",
+        "//src/rust/tracing",
         "//src/rust/worker",
         "//src/workerd/api/bench-core",
         "//src/workerd/io:bench_capnp_rust",
@@ -80,7 +81,6 @@ wd_rust_crate(
         "@crates_vendor//serde_json",
         "@crates_vendor//socket2",
         "@crates_vendor//tokio",
-        "@crates_vendor//tracing",
         "@crates_vendor//url",
     ] + select({
         "@platforms//os:windows": ["@crates_vendor//windows-sys"],

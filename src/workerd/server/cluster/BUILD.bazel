@@ -26,6 +26,7 @@ wd_rust_crate(
     visibility = ["//src/workerd/server:__subpackages__"],
     deps = [
         ":frames_capnp_rust",
+        "//src/rust/tracing",
         "//src/workerd/server:workerd_capnp_rust",
         "//src/workerd/server/cluster/logic:cluster-logic",
         "@crates_vendor//base64",
@@ -49,7 +50,6 @@ wd_rust_crate(
         "@crates_vendor//tokio",
         "@crates_vendor//tokio-rustls",
         "@crates_vendor//tower-service",
-        "@crates_vendor//tracing",
     ],
 )
 
