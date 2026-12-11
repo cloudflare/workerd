@@ -15,6 +15,7 @@ export class AbortTracker extends DurableObject {
 
 let reqSignalReason = null;
 let rpcSignalReason = null;
+let rpcSignalSaved = false;
 export class OtherServer extends WorkerEntrypoint {
   async fetch(req) {
     await scheduler.wait(300);
@@ -27,6 +28,7 @@ export class OtherServer extends WorkerEntrypoint {
 
   async saveReqReason(req) {
     rpcSignalReason = req.signal.reason?.message;
+    rpcSignalSaved = true;
   }
 }
 
@@ -234,8 +236,12 @@ export const requestPassedOverRpcDoesNotIncludeSignal = {
       { message: 'The operation was aborted due to timeout' }
     );
 
-    // Yield so the workers can write the abort reasons
-    await scheduler.wait(0);
+    // Wait for OtherServer.saveReqReason() (launched from Server's waitUntil()
+    // on disconnect) to run; a single scheduler.wait(0) can resolve before the
+    // RPC completes if a busy poll advances timers mid-burst.
+    while (!rpcSignalSaved) {
+      await scheduler.wait(0);
+    }
 
     assert.strictEqual(reqSignalReason, 'The client has disconnected');
     assert.strictEqual(rpcSignalReason, undefined);

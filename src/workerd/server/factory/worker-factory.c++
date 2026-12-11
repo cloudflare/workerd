@@ -150,8 +150,9 @@ void factory_clear_tasks(const WorkerFactory& factory) {
 }
 kj::Promise<void> factory_settle_tasks(const WorkerFactory& factory) {
   auto& impl = factory.getImpl();
-  // Dropping the server spawns tasks that do deferred work (a dropped stub unlinks its worker on
-  // the next turn), which may spawn more; every turn's spawns run before the tasks are dropped.
+  // Dropping the server spawns tasks that do deferred work (the unlink of a dynamic worker whose
+  // stub went with the server, `Factory::unlink_later`), which may spawn more; every turn's
+  // spawns run before the tasks are dropped.
   uint64_t seen;
   do {
     seen = impl.spawnCount;
