@@ -322,8 +322,12 @@ export function deprecate<T = unknown>(
 export const getCallSite = utilImpl.getCallSites.bind(utilImpl);
 export const getCallSites = utilImpl.getCallSites.bind(utilImpl);
 
-export function isDeepStrictEqual(a: unknown, b: unknown): boolean {
-  return _isDeepStrictEqual(a, b);
+export function isDeepStrictEqual(
+  a: unknown,
+  b: unknown,
+  skipPrototype?: boolean
+): boolean {
+  return _isDeepStrictEqual(a, b, skipPrototype);
 }
 
 export function getSystemErrorMap(): Map<number, [string, string]> {
