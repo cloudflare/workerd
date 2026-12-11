@@ -6420,3 +6420,27 @@ export const testDiff = {
     ]);
   },
 };
+
+export const toUSVString = {
+  test() {
+    assert.strictEqual(util.toUSVString('a\ud800b'), 'a�b');
+    assert.strictEqual(util.toUSVString('\udc00\ud800'), '��');
+    assert.strictEqual(util.toUSVString(1), '1');
+    assert.strictEqual(util.toUSVString(1n), '1');
+    assert.strictEqual(util.toUSVString(true), 'true');
+    assert.strictEqual(util.toUSVString(null), 'null');
+    assert.strictEqual(util.toUSVString(undefined), 'undefined');
+    assert.strictEqual(
+      util.toUSVString({
+        toString() {
+          return 'x\ud800';
+        },
+      }),
+      'x�'
+    );
+    assert.throws(() => util.toUSVString(Symbol('s')), {
+      name: 'TypeError',
+      message: 'Cannot convert a Symbol value to a string',
+    });
+  },
+};

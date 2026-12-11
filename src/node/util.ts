@@ -237,8 +237,8 @@ export function _extend<T extends Record<string, unknown>>(
 export const TextDecoder = globalThis.TextDecoder;
 export const TextEncoder = globalThis.TextEncoder;
 
-export function toUSVString(input: string): string {
-  return input.toWellFormed();
+export function toUSVString(input: unknown): string {
+  return `${input}`.toWellFormed();
 }
 
 function pad(n: unknown): string {
