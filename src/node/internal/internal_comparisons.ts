@@ -318,8 +318,14 @@ function innerDeepEqual(
   return keyCheck(val1, val2, strict, memos, kNoIterator);
 }
 
+// Called through Object.prototype so that values without that method on
+// their prototype chain, such as null-prototype objects, still work.
+export function propertyIsEnumerable(val: Object, key: PropertyKey): boolean {
+  return Object.prototype.propertyIsEnumerable.call(val, key);
+}
+
 function getEnumerables(val: Object, keys: (string | symbol)[]) {
-  return keys.filter((k) => val.propertyIsEnumerable(k));
+  return keys.filter((k) => propertyIsEnumerable(val, k));
 }
 
 function keyCheck(
@@ -350,7 +356,7 @@ function keyCheck(
   // Cheap key test
   let i = 0;
   for (; i < aKeys!.length; i++) {
-    if (!val2.propertyIsEnumerable(aKeys![i]!)) {
+    if (!propertyIsEnumerable(val2, aKeys![i]!)) {
       return false;
     }
   }
@@ -361,13 +367,13 @@ function keyCheck(
       let count = 0;
       for (i = 0; i < symbolKeysA.length; i++) {
         const key = symbolKeysA[i];
-        if (val1.propertyIsEnumerable(key!)) {
-          if (!val2.propertyIsEnumerable(key!)) {
+        if (propertyIsEnumerable(val1, key!)) {
+          if (!propertyIsEnumerable(val2, key!)) {
             return false;
           }
           aKeys!.push(key!);
           count++;
-        } else if (val2.propertyIsEnumerable(key!)) {
+        } else if (propertyIsEnumerable(val2, key!)) {
           return false;
         }
       }
@@ -660,14 +666,14 @@ function objEquiv(
     }
   } else if (iterationType === kIsArray) {
     for (; i < (a as [any]).length; i++) {
-      if (a.hasOwnProperty(i)) {
+      if (Object.hasOwn(a, i)) {
         if (
-          !b.hasOwnProperty(i) ||
+          !Object.hasOwn(b, i) ||
           !innerDeepEqual((a as [any])[i], (b as [any])[i], strict, memos)
         ) {
           return false;
         }
-      } else if (b.hasOwnProperty(i)) {
+      } else if (Object.hasOwn(b, i)) {
         return false;
       } else {
         // Array is sparse.
@@ -675,7 +681,7 @@ function objEquiv(
         for (; i < keysA.length; i++) {
           const key = keysA[i];
           if (
-            !b.hasOwnProperty(key!) ||
+            !Object.hasOwn(b, key!) ||
             !innerDeepEqual((a as any)[key!], (b as any)[key!], strict, memos)
           ) {
             return false;

@@ -37,6 +37,7 @@ import { diffstr, diff, buildMessage } from 'node-internal:internal_diffs';
 import {
   isDeepEqual,
   isDeepStrictEqual,
+  propertyIsEnumerable,
 } from 'node-internal:internal_comparisons';
 
 import {
@@ -656,7 +657,7 @@ function isPartialDeepStrictEqual(
     // Handle symbol properties
     const expectedSymbols = Object.getOwnPropertySymbols(expected);
     for (const symbol of expectedSymbols) {
-      if (expected.propertyIsEnumerable(symbol)) {
+      if (propertyIsEnumerable(expected, symbol)) {
         if (
           !(symbol in actual) ||
           !isPartialDeepStrictEqual(

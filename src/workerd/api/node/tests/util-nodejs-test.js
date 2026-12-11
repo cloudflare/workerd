@@ -37,6 +37,8 @@ import util, {
   convertProcessSignalToExitCode as namedConvertProcessSignalToExitCode,
   setTraceSigInt as namedSetTraceSigInt,
 } from 'node:util';
+import querystring from 'node:querystring';
+import url from 'node:url';
 
 const remainingMustCallErrors = new Set();
 function commonMustCall(f) {
@@ -4819,6 +4821,46 @@ export const isDeepStrictEqualComparesByReference = {
         code: 'ERR_ASSERTION',
       });
     }
+  },
+};
+
+// Objects without Object.prototype in their chain, such as the result of
+// querystring.parse(), must compare without throwing.
+export const isDeepStrictEqualNullPrototype = {
+  test() {
+    const nullProto = (props) => Object.assign(Object.create(null), props);
+    const check = (a, b, expected) => {
+      assert.strictEqual(util.isDeepStrictEqual(a, b), expected);
+      assert.strictEqual(util.isDeepStrictEqual(b, a), expected);
+    };
+
+    check(nullProto({ a: 1 }), nullProto({ a: 1 }), true);
+    check(nullProto({ a: 1 }), nullProto({ a: 2 }), false);
+    check(nullProto({ a: 1 }), nullProto({ b: 1 }), false);
+    check(nullProto({ a: 1 }), { a: 1 }, false);
+    check(nullProto({ a: { b: 1 } }), nullProto({ a: { b: 1 } }), true);
+
+    const sym = Symbol('s');
+    check(nullProto({ [sym]: 1 }), nullProto({ [sym]: 1 }), true);
+    check(nullProto({ [sym]: 1 }), nullProto({ [sym]: 2 }), false);
+    check(nullProto({ a: 1 }), nullProto({ a: 1, [sym]: 1 }), false);
+
+    check(querystring.parse('a=1&b=2'), nullProto({ a: '1', b: '2' }), true);
+    check(url.parse('/p?x=1', true).query, nullProto({ x: '1' }), true);
+
+    // An own property can shadow the methods the comparison needs.
+    check(
+      { propertyIsEnumerable: 1, a: 1 },
+      { propertyIsEnumerable: 1, a: 1 },
+      true
+    );
+
+    const nullProtoArray = (...items) => Object.setPrototypeOf(items, null);
+    check(nullProtoArray(1, 2), nullProtoArray(1, 2), true);
+    check(nullProtoArray(1, 2), nullProtoArray(1, 3), false);
+    // eslint-disable-next-line no-sparse-arrays
+    const shadowed = () => Object.assign([1, , 3], { hasOwnProperty: 1 });
+    check(shadowed(), shadowed(), true);
   },
 };
 

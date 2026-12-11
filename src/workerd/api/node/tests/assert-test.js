@@ -165,6 +165,39 @@ export const test_deep_equal = {
   },
 };
 
+export const test_deep_equal_null_prototype = {
+  test(ctrl, env, ctx) {
+    const nullProto = (props) => Object.assign(Object.create(null), props);
+    const sym = Symbol('s');
+    deepStrictEqual(nullProto({ a: 1 }), nullProto({ a: 1 }));
+    deepEqual(nullProto({ a: 1 }), nullProto({ a: 1 }));
+    deepStrictEqual(nullProto({ [sym]: 1 }), nullProto({ [sym]: 1 }));
+    notDeepStrictEqual(nullProto({ a: 1 }), nullProto({ a: 2 }));
+    notDeepEqual(nullProto({ a: 1 }), nullProto({ a: 2 }));
+    throws(
+      () => deepStrictEqual(nullProto({ a: 1 }), nullProto({ a: 2 })),
+      AssertionError
+    );
+    throws(
+      () => notDeepStrictEqual(nullProto({ a: 1 }), nullProto({ a: 1 })),
+      AssertionError
+    );
+
+    partialDeepStrictEqual(
+      nullProto({ a: 1, [sym]: 1 }),
+      nullProto({ [sym]: 1 })
+    );
+    throws(
+      () =>
+        partialDeepStrictEqual(
+          nullProto({ [sym]: 1 }),
+          nullProto({ [sym]: 2 })
+        ),
+      AssertionError
+    );
+  },
+};
+
 export const test_deep_equal_errors = {
   test(ctrl, env, ctx) {
     const a = {
