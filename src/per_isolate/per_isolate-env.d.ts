@@ -310,6 +310,35 @@ interface NativeOpsByName {
     ): 'locked' | 'disturbed' | 'readable' | undefined;
   };
 
+  // The timer globals of timers.ts, which checks and converts the arguments
+  // first, schedule through ServiceWorkerGlobalScope's methods
+  // (api/global-scope.h). setImmediate() returns the C++ Immediate, which
+  // node:timers also returns.
+  timers: {
+    // setTimeout() and setInterval(): the timer's id.
+    setTimeout(
+      callback: (...args: unknown[]) => unknown,
+      delayMs: number,
+      args: unknown[]
+    ): number;
+    setInterval(
+      callback: (...args: unknown[]) => unknown,
+      delayMs: number,
+      args: unknown[]
+    ): number;
+    // clearTimeout() and clearInterval(): clears nothing unless `id` is a
+    // positive safe integer.
+    clearTimer(id: number): void;
+    setImmediate(
+      callback: (...args: unknown[]) => unknown,
+      args: unknown[]
+    ): NativeImmediate;
+    // clearImmediate() of anything but null or undefined: false if `value` is
+    // not an Immediate.
+    clearImmediate(value: unknown): boolean;
+    queueMicrotask(callback: (...args: unknown[]) => unknown): void;
+  };
+
   // V8's checks of a value's type.
   types: {
     isArrayBuffer(value: unknown): value is ArrayBuffer;
@@ -418,6 +447,15 @@ interface NativeOpsByName {
 declare function nativeOps<Name extends keyof NativeOpsByName>(
   name: Name
 ): NativeOpsByName[Name];
+
+// The C++ Immediate (api/global-scope.h) that setImmediate() returns, from
+// nativeOps('timers').setImmediate(). Its constructor throws.
+declare interface NativeImmediate {
+  ref(): void;
+  unref(): void;
+  hasRef(): boolean;
+  [Symbol.dispose](): void;
+}
 
 // The native half of the TypeScript Navigator (api/global-scope.h:
 // NavigatorNative). Obtained only from

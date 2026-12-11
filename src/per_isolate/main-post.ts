@@ -20,6 +20,7 @@
 // snapshot.
 
 import type { NavigatorExports } from './navigator';
+import type { TimersExports } from './timers';
 
 const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
 
@@ -220,6 +221,39 @@ if (autogates['ts-url-pattern']) {
       value: URLPattern,
     },
   });
+}
+
+// main.ts installed the TypeScript timers, which take on here what JSG does
+// under the flags, such as the functions' lengths. Under nodejs_compat_v2,
+// setImmediate() and clearImmediate() replace the C++ methods, which
+// global-scope.h then leaves out, installed as JSG_METHOD installs those: on
+// the global scope's prototype, with all three attributes true.
+if (autogates['ts-timers']) {
+  const {
+    setImmediate,
+    clearImmediate,
+    applyCompatFlags,
+  }: TimersExports = require('timers');
+  applyCompatFlags();
+  if (compatFlags['nodejs_compat_v2']) {
+    ObjectDefineProperties(globalPrototype, {
+      __proto__: null,
+      setImmediate: {
+        __proto__: null,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: setImmediate,
+      },
+      clearImmediate: {
+        __proto__: null,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: clearImmediate,
+      },
+    });
+  }
 }
 
 // The TypeScript atob() and btoa() replace the C++ methods, which

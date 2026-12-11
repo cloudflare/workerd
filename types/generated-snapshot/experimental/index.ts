@@ -235,21 +235,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   DOMException: typeof DOMException;
   WorkerGlobalScope: typeof WorkerGlobalScope;
   EventTarget: typeof EventTarget;
-  setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
-  setTimeout<Args extends any[]>(
-    callback: (...args: Args) => void,
-    msDelay?: number,
-    ...args: Args
-  ): number;
-  clearTimeout(timeoutId: number | null): void;
-  setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
-  setInterval<Args extends any[]>(
-    callback: (...args: Args) => void,
-    msDelay?: number,
-    ...args: Args
-  ): number;
-  clearInterval(timeoutId: number | null): void;
-  queueMicrotask(task: Function): void;
   reportError(error: any): void;
   fetch(
     input: RequestInfo | URL,
@@ -355,34 +340,6 @@ export declare function removeEventListener<
 export declare function dispatchEvent(
   event: WorkerGlobalScopeEventMap[keyof WorkerGlobalScopeEventMap],
 ): boolean;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setTimeout) */
-export declare function setTimeout(
-  callback: (...args: any[]) => void,
-  msDelay?: number,
-): number;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setTimeout) */
-export declare function setTimeout<Args extends any[]>(
-  callback: (...args: Args) => void,
-  msDelay?: number,
-  ...args: Args
-): number;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/clearTimeout) */
-export declare function clearTimeout(timeoutId: number | null): void;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setInterval) */
-export declare function setInterval(
-  callback: (...args: any[]) => void,
-  msDelay?: number,
-): number;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setInterval) */
-export declare function setInterval<Args extends any[]>(
-  callback: (...args: Args) => void,
-  msDelay?: number,
-  ...args: Args
-): number;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/clearInterval) */
-export declare function clearInterval(timeoutId: number | null): void;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/queueMicrotask) */
-export declare function queueMicrotask(task: Function): void;
 /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/reportError) */
 export declare function reportError(error: any): void;
 /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/fetch) */
@@ -18520,6 +18477,51 @@ export declare function structuredClone<T>(
   value: T,
   options?: StructuredSerializeOptions,
 ): T;
+export interface ServiceWorkerGlobalScope {
+  setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
+  setTimeout<Args extends any[]>(
+    callback: (...args: Args) => void,
+    msDelay?: number,
+    ...args: Args
+  ): number;
+  clearTimeout(timeoutId: number | null): void;
+  setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
+  setInterval<Args extends any[]>(
+    callback: (...args: Args) => void,
+    msDelay?: number,
+    ...args: Args
+  ): number;
+  clearInterval(timeoutId: number | null): void;
+  queueMicrotask(task: Function): void;
+}
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setTimeout) */
+export declare function setTimeout(
+  callback: (...args: any[]) => void,
+  msDelay?: number,
+): number;
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setTimeout) */
+export declare function setTimeout<Args extends any[]>(
+  callback: (...args: Args) => void,
+  msDelay?: number,
+  ...args: Args
+): number;
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/clearTimeout) */
+export declare function clearTimeout(timeoutId: number | null): void;
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setInterval) */
+export declare function setInterval(
+  callback: (...args: any[]) => void,
+  msDelay?: number,
+): number;
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/setInterval) */
+export declare function setInterval<Args extends any[]>(
+  callback: (...args: Args) => void,
+  msDelay?: number,
+  ...args: Args
+): number;
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/clearInterval) */
+export declare function clearInterval(timeoutId: number | null): void;
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/queueMicrotask) */
+export declare function queueMicrotask(task: Function): void;
 export type MarkdownDocument = {
   name: string;
   blob: Blob;

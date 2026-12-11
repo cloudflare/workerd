@@ -68,5 +68,25 @@ KJ_TEST("structuredClone op rejects a transfer list with holes") {
       result);
 }
 
+KJ_TEST("timer ops reject an argument list with holes") {
+  // The checks precede scheduling, so none of these sets a timer.
+  auto result = runWithOps("timers"_kj, R"js(
+    const short = [1];
+    short.length = 3;
+    return [
+      errorOf(() => ops.setTimeout(() => {}, 0, short)),
+      errorOf(() => ops.setInterval(() => {}, 0, [1, , 3])),
+      errorOf(() => ops.setImmediate(() => {}, short)),
+      errorOf(() => ops.setTimeout(() => {}, 0, 1)),
+    ].join('\n');
+  )js"_kj);
+  KJ_EXPECT(result ==
+          "TypeError: setTimeout() expects an array without holes.\n"
+          "TypeError: setInterval() expects an array without holes.\n"
+          "TypeError: setImmediate() expects an array without holes.\n"
+          "TypeError: setTimeout() expects an array of arguments.",
+      result);
+}
+
 }  // namespace
 }  // namespace workerd

@@ -39,6 +39,8 @@
 // runs later. Checking whether a global exists that only a flag installs
 // depends on the flag just as much.
 
+import type { TimersExports } from './timers';
+
 const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
 
 const globalPrototype = ObjectGetPrototypeOf(globalThis) as object;
@@ -68,6 +70,61 @@ if (autogates['ts-web-streams']) {
       enumerable: true,
       writable: true,
       value: structuredClone,
+    },
+  });
+}
+
+// setTimeout(), clearTimeout(), setInterval(), clearInterval() and
+// queueMicrotask() replace the C++ methods, which global-scope.h then leaves
+// out. Installed where JSG_METHOD installs those, in its order and with the
+// same attributes whatever the flags: on the global scope's prototype, with
+// all three true. main-post.ts gives them the lengths the flags call for, and
+// installs setImmediate() and clearImmediate(), which only nodejs_compat_v2
+// provides.
+if (autogates['ts-timers']) {
+  const {
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    queueMicrotask,
+  }: TimersExports = require('timers');
+  ObjectDefineProperties(globalPrototype, {
+    __proto__: null,
+    setTimeout: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: setTimeout,
+    },
+    clearTimeout: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: clearTimeout,
+    },
+    setInterval: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: setInterval,
+    },
+    clearInterval: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: clearInterval,
+    },
+    queueMicrotask: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: queueMicrotask,
     },
   });
 }

@@ -101,6 +101,15 @@ at context creation, before any user code. C++ entry point:
   `atob()` and `btoa()` (`atob-btoa.ts`), which replace the C++ methods of
   the global scope; see `src/tests/atob-btoa/AGENTS.md`. Their types are in
   `types/defines/atob-btoa.d.ts`.
+- Under the `TS_TIMERS` autogate, `main.ts` installs the TypeScript
+  `setTimeout()`, `clearTimeout()`, `setInterval()`, `clearInterval()` and
+  `queueMicrotask()` (`timers.ts`), and `main-post.ts`, under
+  `nodejs_compat_v2`, `setImmediate()` and `clearImmediate()`, which replace
+  the C++ methods of the global scope and schedule through them
+  (`nativeOps('timers')`); see `src/tests/timers/AGENTS.md`. Their types are
+  in `types/defines/timers.d.ts`, but for `setImmediate()` and
+  `clearImmediate()`, which the global scope's `nodejs_compat_v2` override
+  declares.
 - Under the `TS_NAVIGATOR` autogate, `main-post.ts` installs the `navigator`
   global and the TypeScript `Navigator` (`navigator.ts`), which replace the
   C++ ones, as data properties defined when the context is created.

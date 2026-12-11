@@ -11,6 +11,7 @@
 #include <workerd/api/encoding.h>
 #include <workerd/api/event-target-bootstrap.h>
 #include <workerd/api/filesystem-bootstrap.h>
+#include <workerd/api/global-scope.h>
 #include <workerd/api/navigator-bootstrap.h>
 #include <workerd/api/performance-bootstrap.h>
 #include <workerd/api/request-io.h>
@@ -428,6 +429,160 @@ static void LogWarningOnce(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// The timer globals of the per-isolate bootstrap (src/per_isolate/timers.ts), which replace
+// ServiceWorkerGlobalScope's methods under the TS_TIMERS autogate. Each op calls the method of the
+// current context's ServiceWorkerGlobalScope that it stands for, with its arguments made into the
+// jsg::Function and jsg::Arguments that JSG would make of them, so that a timer behaves the same
+// whichever global set it, and both draw ids from the same generator. The bootstrap checks the
+// receiver and converts the arguments, with JSG's messages, before it calls an op, which still
+// checks what it uses. Plain methods: they allocate and can throw.
+
+static api::ServiceWorkerGlobalScope& currentGlobalScope(jsg::Lock& js) {
+  auto context = js.v8Context();
+  return jsg::extractInternalPointer<api::ServiceWorkerGlobalScope, true>(
+      js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
+}
+
+static jsg::JsFunction requireFunction(jsg::JsValue value, kj::StringPtr op) {
+  return JSG_REQUIRE_NONNULL(
+      value.tryCast<jsg::JsFunction>(), TypeError, op, "() expects a function argument.");
+}
+
+static double requireNumber(jsg::JsValue value, kj::StringPtr op) {
+  v8::Local<v8::Value> handle = value;
+  JSG_REQUIRE(handle->IsNumber(), TypeError, op, "() expects a number argument.");
+  return handle.As<v8::Number>()->Value();
+}
+
+// The elements of `args`, which must be an array without holes (requireElements()).
+static jsg::Arguments<jsg::Value> requireArguments(
+    jsg::Lock& js, jsg::JsValue args, kj::StringPtr op) {
+  auto array = JSG_REQUIRE_NONNULL(
+      args.tryCast<jsg::JsArray>(), TypeError, op, "() expects an array of arguments.");
+  auto elements = requireElements(js, array, op);
+  auto values = KJ_MAP(element, elements) { return js.v8Ref(element); };
+  return jsg::Arguments<jsg::Value>(kj::mv(values));
+}
+
+// The wrappers of the jsg::Functions made of the timers' callbacks, which call a callback as those
+// that JSG makes of a function argument do (FunctionWrapper in jsg/function.h): with the receiver
+// they are given, and the arguments as they are.
+
+static void callWithArguments(jsg::Lock& js,
+    v8::Local<v8::Value> receiver,
+    v8::Local<v8::Function> fn,
+    jsg::Arguments<jsg::Value> args) {
+  js.withinHandleScope([&] {
+    v8::LocalVector<v8::Value> argv(js.v8Isolate);
+    argv.reserve(args.size());
+    for (auto& arg: args) {
+      argv.push_back(arg.getHandle(js));
+    }
+    jsg::check(fn->Call(js.v8Context(), receiver, argv.size(), argv.data()));
+  });
+}
+
+static void callWithoutArguments(
+    jsg::Lock& js, v8::Local<v8::Value> receiver, v8::Local<v8::Function> fn) {
+  js.withinHandleScope([&] { jsg::check(fn->Call(js.v8Context(), receiver, 0, nullptr)); });
+}
+
+// `fn` as JSG passes a function argument to ServiceWorkerGlobalScope's methods: called with the
+// global as `this`.
+template <typename Signature>
+static jsg::Function<Signature> toJsgFunction(
+    jsg::Lock& js, typename jsg::Function<Signature>::Wrapper* wrapper, jsg::JsFunction fn) {
+  return jsg::Function<Signature>(wrapper, js.v8Ref<v8::Value>(js.v8Context()->Global()),
+      js.v8Ref(v8::Local<v8::Function>(fn)));
+}
+
+static jsg::Function<void(jsg::Arguments<jsg::Value>)> toTimerCallback(
+    jsg::Lock& js, jsg::JsFunction fn) {
+  return toJsgFunction<void(jsg::Arguments<jsg::Value>)>(js, &callWithArguments, fn);
+}
+
+static const jsg::TypeHandler<jsg::Ref<api::Immediate>>& immediateHandler(jsg::Lock& js) {
+  // Immediate is registered in EW_GLOBAL_SCOPE_ISOLATE_TYPES.
+  return KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<api::Immediate>>(),
+      "Immediate is missing from the isolate type list");
+}
+
+// setTimeout(callback, delayMs, args) and setInterval(callback, delayMs, args): call `callback`, a
+// function, with the elements of `args`, an array, as its arguments, `delayMs` milliseconds from
+// now (a number, which setTimeoutImpl() clamps), and for setInterval() every `delayMs` after.
+// Return the timer's id.
+static void SetTimeout(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto callback = toTimerCallback(js, requireFunction(jsg::JsValue(args[0]), "setTimeout"_kj));
+    auto delayMs = requireNumber(jsg::JsValue(args[1]), "setTimeout"_kj);
+    auto arguments = requireArguments(js, jsg::JsValue(args[2]), "setTimeout"_kj);
+    return js.num(
+        currentGlobalScope(js).setTimeout(js, kj::mv(callback), delayMs, kj::mv(arguments)));
+  });
+}
+
+static void SetInterval(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto callback = toTimerCallback(js, requireFunction(jsg::JsValue(args[0]), "setInterval"_kj));
+    auto delayMs = requireNumber(jsg::JsValue(args[1]), "setInterval"_kj);
+    auto arguments = requireArguments(js, jsg::JsValue(args[2]), "setInterval"_kj);
+    return js.num(
+        currentGlobalScope(js).setInterval(js, kj::mv(callback), delayMs, kj::mv(arguments)));
+  });
+}
+
+// clearTimer(id): clearTimeout() and clearInterval() of `id`, a number, which clear nothing unless
+// it is a positive safe integer.
+static void ClearTimer(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto id = JSG_REQUIRE_NONNULL(jsg::JsValue(args[0]).tryCast<jsg::JsNumber>(), TypeError,
+        "clearTimer() expects a number argument.");
+    currentGlobalScope(js).clearTimeout(js, id);
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
+// setImmediate(callback, args): calls `callback`, a function, with the elements of `args`, an
+// array, as soon as possible. Returns the C++ Immediate, which node:timers' clearImmediate() also
+// accepts.
+static void SetImmediate(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto callback = toTimerCallback(js, requireFunction(jsg::JsValue(args[0]), "setImmediate"_kj));
+    auto arguments = requireArguments(js, jsg::JsValue(args[1]), "setImmediate"_kj);
+    auto immediate = currentGlobalScope(js).setImmediate(js, kj::mv(callback), kj::mv(arguments));
+    return immediateHandler(js).wrap(js, kj::mv(immediate));
+  });
+}
+
+// clearImmediate(value): clears `value` and returns true if it is an Immediate, or returns false
+// for anything else, which the bootstrap then treats as JSG does.
+static void ClearImmediate(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    KJ_IF_SOME(immediate, immediateHandler(js).tryUnwrap(js, args[0])) {
+      currentGlobalScope(js).clearImmediate(kj::mv(immediate));
+      return js.boolean(true);
+    }
+    return js.boolean(false);
+  });
+}
+
+// queueMicrotask(callback): calls `callback`, a function, with the global as `this` in a
+// microtask, and reports what it throws as reportError() does.
+static void QueueMicrotask(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto task = toJsgFunction<void()>(
+        js, &callWithoutArguments, requireFunction(jsg::JsValue(args[0]), "queueMicrotask"_kj));
+    currentGlobalScope(js).queueMicrotask(js, kj::mv(task));
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
 // The exact UTF-8 byte length of a string as TextEncoder encodes it: a lone
 // surrogate counts the 3 bytes of U+FFFD. V8 computes it with simdutf. A plain
 // method rather than a fast-API call, because V8 flattens the string first,
@@ -684,6 +839,16 @@ void initializeStreams(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "readableStreamState"_kj, ReadableStreamState);
 }
 
+// nativeOps('timers'): the timer globals, which schedule through ServiceWorkerGlobalScope.
+void initializeTimers(jsg::Lock& js, jsg::JsObject ops) {
+  setNativeOp(js, ops, "setTimeout"_kj, SetTimeout);
+  setNativeOp(js, ops, "setInterval"_kj, SetInterval);
+  setNativeOp(js, ops, "clearTimer"_kj, ClearTimer);
+  setNativeOp(js, ops, "setImmediate"_kj, SetImmediate);
+  setNativeOp(js, ops, "clearImmediate"_kj, ClearImmediate);
+  setNativeOp(js, ops, "queueMicrotask"_kj, QueueMicrotask);
+}
+
 // nativeOps('types'): V8's checks of a value's type, as fast API calls.
 void initializeTypes(jsg::Lock& js, jsg::JsObject ops) {
 #define V(Name)                                                                                    \
@@ -741,6 +906,7 @@ constexpr NativeOps NATIVE_OPS[] = {
   {"performance"_kj, &initializePerformance},
   {"serialization"_kj, &initializeSerialization},
   {"streams"_kj, &initializeStreams},
+  {"timers"_kj, &initializeTimers},
   {"types"_kj, &initializeTypes},
   {"url"_kj, &initializeUrl},
   {"urlpattern"_kj, &initializeUrlPattern},

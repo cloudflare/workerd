@@ -62,6 +62,8 @@ constexpr kj::StringPtr AUDIT_SCRIPT = R"js((function () {
     'IdentityTransformStream', 'FixedLengthStream', 'TextEncoderStream', 'TextDecoderStream',
     'CompressionStream', 'DecompressionStream', 'FileSystemWritableFileStream', 'structuredClone',
     'atob', 'btoa', 'self', 'global', 'origin', 'navigator', 'Navigator', 'Cloudflare',
+    'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask', 'setImmediate',
+    'clearImmediate',
   ]) {
     INSTALLED_GLOBALS[name] = true;
   }

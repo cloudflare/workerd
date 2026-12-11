@@ -699,11 +699,17 @@ class Immediate final: public jsg::Object {
 
   void dispose();
 
-  JSG_RESOURCE_TYPE(Immediate) {
+  JSG_RESOURCE_TYPE(Immediate, CompatibilityFlags::Reader flags) {
     JSG_METHOD(ref);
     JSG_METHOD(unref);
     JSG_METHOD(hasRef);
     JSG_DISPOSE(dispose);
+
+    // The global scope's nodejs_compat_v2 override names Immediate, but under the TS_TIMERS
+    // autogate no registered method returns one, so it is then a root of the generated types.
+    if (flags.getNodeJsCompatV2()) {
+      JSG_TS_ROOT();
+    }
   }
 
  private:
@@ -962,11 +968,17 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_METHOD(atob);
     }
 
-    JSG_METHOD(setTimeout);
-    JSG_METHOD(clearTimeout);
-    JSG_METHOD(setInterval);
-    JSG_METHOD(clearInterval);
-    JSG_METHOD(queueMicrotask);
+    // Under the TS_TIMERS autogate, the per-isolate bootstrap (src/per_isolate/main.ts) installs
+    // the TypeScript timers instead, which schedule through these methods (nativeOps('timers') in
+    // per-isolate-native-ops.c++). Their types come from the JSG_TS_OVERRIDE below, not from
+    // these methods.
+    if (!util::Autogate::isEnabled(util::AutogateKey::TS_TIMERS)) {
+      JSG_METHOD(setTimeout);
+      JSG_METHOD(clearTimeout);
+      JSG_METHOD(setInterval);
+      JSG_METHOD(clearInterval);
+      JSG_METHOD(queueMicrotask);
+    }
     // structuredClone() is the per-isolate bootstrap's (src/per_isolate/structured-clone.ts),
     // which main.ts installs here, on the prototype. types/defines/structured-clone.d.ts declares
     // it.
@@ -1062,8 +1074,11 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     if (flags.getNodeJsCompatV2()) {
       JSG_INSTANCE_PROPERTY(Buffer, getBuffer, setBuffer);
       JSG_INSTANCE_PROPERTY(process, getProcess, setProcess);
-      JSG_METHOD(setImmediate);
-      JSG_METHOD(clearImmediate);
+      // Under the TS_TIMERS autogate, src/per_isolate/main-post.ts installs the TypeScript ones.
+      if (!util::Autogate::isEnabled(util::AutogateKey::TS_TIMERS)) {
+        JSG_METHOD(setImmediate);
+        JSG_METHOD(clearImmediate);
+      }
     }
 
     if (!isTypeScriptStreamsEnabled(flags)) {
@@ -1266,7 +1281,11 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // `instantiate()` override taking a `BufferSource` and `instantiateStreaming()` are omitted.
     // `Module` is also declared `abstract` to disable its `BufferSource` constructor.
 
-    // atob() and btoa() are declared in types/defines/atob-btoa.d.ts.
+    // atob() and btoa() are declared in types/defines/atob-btoa.d.ts, and setTimeout(),
+    // clearTimeout(), setInterval(), clearInterval() and queueMicrotask() in
+    // types/defines/timers.d.ts. setImmediate() and clearImmediate(), which only nodejs_compat_v2
+    // installs, are declared by its override, which a define cannot be. These hold whether or not
+    // the methods are registered, which they are not under the TS_TIMERS autogate.
     //
     // The per-isolate bootstrap installs `self` and `origin` (src/per_isolate/main.ts) and, under
     // nodejs_compat_v2, `global` (src/per_isolate/main-post.ts), so the override declares them.
@@ -1276,13 +1295,14 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
         btoa: never;
         atob: never;
 
-        setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
-        setTimeout<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
+        setTimeout: never;
+        clearTimeout: never;
+        setInterval: never;
+        clearInterval: never;
+        queueMicrotask: never;
 
-        setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
-        setInterval<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
-
-        queueMicrotask(task: Function): void;
+        setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
+        clearImmediate(immediate: Immediate | null): void;
 
         fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
 
@@ -1299,13 +1319,11 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
         btoa: never;
         atob: never;
 
-        setTimeout(callback: (...args: any[]) => void, msDelay?: number): number;
-        setTimeout<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
-
-        setInterval(callback: (...args: any[]) => void, msDelay?: number): number;
-        setInterval<Args extends any[]>(callback: (...args: Args) => void, msDelay?: number, ...args: Args): number;
-
-        queueMicrotask(task: Function): void;
+        setTimeout: never;
+        clearTimeout: never;
+        setInterval: never;
+        clearInterval: never;
+        queueMicrotask: never;
 
         fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
 

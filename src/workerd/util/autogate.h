@@ -193,7 +193,14 @@ namespace workerd::util {
      Legacy CJK decoding (when text_decoder_cjk_decoder is off) calls ICU directly from Rust.      \
      TextDecoderStream (TypeScript streams), EventSource, and urlencoded parsing also use it;      \
      only the legacy C++ TextDecoderStream keeps the C++ decoder. */                               \
-  V(TS_TEXT_DECODER)
+  V(TS_TEXT_DECODER)                                                                               \
+  /* The globals setTimeout(), clearTimeout(), setInterval(), clearInterval() and                  \
+     queueMicrotask(), and under nodejs_compat_v2 setImmediate() and clearImmediate(), are the     \
+     TypeScript functions from the per-isolate bootstrap (src/per_isolate/timers.ts) rather than   \
+     the C++ methods in api/global-scope.h. They schedule through those methods, so timer ids      \
+     stay unique across both, and setImmediate() returns the C++ Immediate, which node:timers'     \
+     clearImmediate() also accepts. */                                                             \
+  V(TS_TIMERS)
 // clang-format on
 // --------------------------------------------------------------------------------------
 
