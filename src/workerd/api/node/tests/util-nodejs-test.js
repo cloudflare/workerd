@@ -4748,6 +4748,46 @@ export const isDeepStrictEqual = {
   },
 };
 
+export const isDeepStrictEqualComparesByReference = {
+  // Node.js compares Promises, WeakMaps and WeakSets by reference: their
+  // contents can't be inspected, so two different instances are never equal.
+  test() {
+    const cases = [
+      [Promise.resolve(1), Promise.resolve(1)],
+      [new WeakMap(), new WeakMap()],
+      [new WeakSet(), new WeakSet()],
+    ];
+    for (const [a, b] of cases) {
+      assert.strictEqual(util.isDeepStrictEqual(a, b), false);
+      assert.strictEqual(util.isDeepStrictEqual(b, a), false);
+      assert.strictEqual(util.isDeepStrictEqual(a, a), true);
+      assert.strictEqual(util.isDeepStrictEqual({ a }, { a: b }), false);
+      assert.throws(() => assert.deepStrictEqual(a, b), {
+        code: 'ERR_ASSERTION',
+      });
+      assert.throws(() => assert.deepEqual(a, b), { code: 'ERR_ASSERTION' });
+      assert.throws(() => assert.partialDeepStrictEqual(a, b), {
+        code: 'ERR_ASSERTION',
+      });
+      assert.throws(() => assert.partialDeepStrictEqual({ a }, { a: b }), {
+        code: 'ERR_ASSERTION',
+      });
+      assert.notDeepStrictEqual(a, b);
+      assert.deepStrictEqual(a, a);
+      assert.partialDeepStrictEqual(a, a);
+      assert.partialDeepStrictEqual({ a, b }, { a });
+
+      // As in Node.js, the first argument decides, so a real instance
+      // never equals an object that only inherits from its prototype.
+      const spoof = Object.create(Object.getPrototypeOf(a));
+      assert.strictEqual(util.isDeepStrictEqual(a, spoof), false);
+      assert.throws(() => assert.partialDeepStrictEqual(a, spoof), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+  },
+};
+
 export const isArray = {
   test() {
     assert.ok(util.isArray([]));

@@ -45,6 +45,9 @@ import {
   isFloat16Array,
   isFloat32Array,
   isFloat64Array,
+  isPromise,
+  isWeakMap,
+  isWeakSet,
 } from 'node-internal:internal_types';
 
 import {
@@ -303,7 +306,12 @@ function innerDeepEqual(
     isAnyArrayBuffer(val2) ||
     isBoxedPrimitive(val2) ||
     isNativeError(val2) ||
-    val2 instanceof Error
+    val2 instanceof Error ||
+    // The contents of these can't be inspected, so they're only equal to
+    // themselves, which the === check above already handled.
+    isWeakMap(val1) ||
+    isWeakSet(val1) ||
+    isPromise(val1)
   ) {
     return false;
   }

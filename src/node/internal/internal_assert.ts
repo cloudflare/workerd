@@ -50,6 +50,8 @@ import {
 
 import { inspect } from 'node-internal:internal_inspect';
 
+import { isPromise, isWeakMap, isWeakSet } from 'node-internal:internal_types';
+
 import { validateOneOf } from 'node-internal:validators';
 
 const kOptions = Symbol('options');
@@ -588,6 +590,12 @@ function isPartialDeepStrictEqual(
         }
       }
       return true;
+    }
+
+    // The contents of these can't be inspected, so they're only equal to
+    // themselves.
+    if (isWeakMap(actual) || isWeakSet(actual) || isPromise(actual)) {
+      return actual === expected;
     }
 
     // Check prototypes are the same (required for deepStrictEqual behavior)
