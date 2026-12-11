@@ -835,6 +835,52 @@ KJ_TEST("context entry finishes queued deletions before propagating a destructor
     KJ_FAIL_EXPECT("should not run after a failed deletion");
   }));
   KJ_EXPECT(destructions == 1);
+
+  // The failed drain left nothing queued, so the next entry deletes neither object again.
+  fixture.enterContext(*request, [](const TestFixture::Environment&) {});
+  KJ_EXPECT(destructions == 1);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("assigning to an IoOwn or ReverseIoOwn whose object's destructor throws deletes it once") {
+  TestFixture fixture;
+  uint destructions = 0;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto throwing = [&]() {
+    return kj::heap<DtorCallback>([&]() {
+      ++destructions;
+      kj::throwException(KJ_EXCEPTION(FAILED, "destructor failed"));
+    });
+  };
+
+  // Each handle's own destructor runs at the end of its scope, after the assignment threw, and
+  // must not delete the object a second time.
+  uint replacementDestructions = 0;
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto cleared = env.context.addObject(throwing());
+    KJ_EXPECT_THROW_MESSAGE("destructor failed", (void)(cleared = nullptr));
+
+    auto replaced = env.context.addObject(throwing());
+    auto replacement =
+        env.context.addObject(kj::heap<DtorCallback>([&]() { ++replacementDestructions; }));
+    KJ_EXPECT_THROW_MESSAGE("destructor failed", (void)(replaced = kj::mv(replacement)));
+
+    // The new object moved into `replaced`, which deletes it when cleared.
+    KJ_EXPECT(replacement.tryGet() == kj::none);  // NOLINT(workerd-use-after-move)
+    KJ_EXPECT(replacementDestructions == 0);
+    replaced = nullptr;
+    KJ_EXPECT(replacementDestructions == 1);
+  });
+  KJ_EXPECT(destructions == 2);
+  KJ_EXPECT(replacementDestructions == 1);
+
+  {
+    auto cleared = context->addObjectReverse(throwing());
+    KJ_EXPECT_THROW_MESSAGE("destructor failed", (void)(cleared = nullptr));
+  }
+  KJ_EXPECT(destructions == 3);
+
   fixture.drainAndDestroy(kj::mv(request));
 }
 
