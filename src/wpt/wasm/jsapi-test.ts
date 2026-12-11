@@ -10,6 +10,12 @@ const typeReflection = {
   expectedFailures: true,
 } as const;
 
+const esmIntegration = {
+  comment:
+    'The harness evaluates test files as scripts, so import() and import.source() of the .wasm resources fail with "Referring module not found in the registry"',
+  expectedFailures: true,
+} as const;
+
 export default {
   'assertions.js': {
     comment: 'Helper script loaded by other tests',
@@ -56,6 +62,24 @@ export default {
   'constructor/toStringTag.any.js': {},
   'constructor/validate.any.js': {},
   'error-interfaces-no-symbol-tostringtag.js': {},
+  'esm-integration/exports.tentative.any.js': esmIntegration,
+  'esm-integration/global-exports-live-bindings.tentative.any.js':
+    esmIntegration,
+  'esm-integration/global-exports.tentative.any.js': esmIntegration,
+  'esm-integration/js-wasm-cycle.tentative.any.js': esmIntegration,
+  'esm-integration/mutable-global-sharing.tentative.any.js': esmIntegration,
+  'esm-integration/namespace-instance.tentative.any.js': esmIntegration,
+  'esm-integration/reserved-import-names.tentative.any.js': esmIntegration,
+  'esm-integration/resolve-export.tentative.any.js': esmIntegration,
+  'esm-integration/source-phase-string-builtins.tentative.any.js':
+    esmIntegration,
+  'esm-integration/source-phase-string-constants.tentative.any.js':
+    esmIntegration,
+  'esm-integration/source-phase.tentative.any.js': esmIntegration,
+  'esm-integration/string-builtins.tentative.any.js': esmIntegration,
+  'esm-integration/string-constants.tentative.any.js': esmIntegration,
+  'esm-integration/v128-tdz.tentative.any.js': esmIntegration,
+  'esm-integration/wasm-import-wasm-export.tentative.any.js': esmIntegration,
   'exception/basic.tentative.any.js': {
     comment:
       'WebAssembly.compile() and instantiate() of bytes finish on a V8 foreground task, which workerd only runs when other work wakes the isolate, so these promises never settle (https://github.com/cloudflare/workerd/issues/7930)',

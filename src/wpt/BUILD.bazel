@@ -378,8 +378,6 @@ wpt_test(
     name = "wasm/jsapi",
     size = "large",
     config = "wasm/jsapi-test.ts",
-    # The ESM integration tests call import(), which fails in scripts the harness evaluates
-    exclude_test_dirs = ["esm-integration"],
     extra_wpt_directories = [
         "@wpt//:wasm/jsapi@module",
         "@wpt//:wasm/resources@module",
