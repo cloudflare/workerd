@@ -32,6 +32,7 @@
 #include <kj/parse/char.h>
 
 #include <random>
+#include <typeinfo>
 
 namespace workerd::api {
 
@@ -345,7 +346,7 @@ jsg::Ref<Request> Request::constructor(
   kj::String url;
   kj::HttpMethod method = kj::HttpMethod::GET;
   kj::Maybe<jsg::Ref<Headers>> headers;
-  kj::Maybe<jsg::Ref<Fetcher>> fetcher;
+  kj::Maybe<ServiceStub> fetcher;
   kj::Maybe<jsg::Ref<AbortSignal>> signal;
   CfProperty cf;
   kj::Maybe<Body::ExtractedBody> body;
@@ -596,8 +597,8 @@ kj::StringPtr Request::getRedirect() {
 
   KJ_UNREACHABLE;
 }
-kj::Maybe<jsg::Ref<Fetcher>> Request::getFetcher() {
-  return fetcher.map([](jsg::Ref<Fetcher>& f) { return f.addRef(); });
+kj::Maybe<ServiceStub> Request::getFetcher() {
+  return fetcher.map([](ServiceStub& f) { return f.addRef(); });
 }
 kj::Maybe<jsg::Ref<AbortSignal>> Request::getSignal() {
   return signal.map([](jsg::Ref<AbortSignal>& s) { return s.addRef(); });
@@ -1719,20 +1720,20 @@ struct ActorFetchFailure {
 template <typename T>
 using ActorFetchAttemptResult = kj::OneOf<T, ActorFetchFailure>;
 
-// The retry policy a fetch through `fetcher` runs under, or none if the target does not support
-// actor call retries. A stub's own policy applies when it was given one. Otherwise the runtime's
-// default applies.
-kj::Maybe<ActorRetryPolicy> tryGetActorRetryPolicy(Fetcher& fetcher) {
-  if (!fetcher.supportsActorCallRetries()) return kj::none;
-  KJ_IF_SOME(userPolicy, fetcher.getUserDefinedRetryPolicy()) {
+// The retry policy a fetch to `target` runs under, or none if the target does not support actor
+// call retries. A stub's own policy applies when it was given one. Otherwise the runtime's default
+// applies.
+kj::Maybe<ActorRetryPolicy> tryGetActorRetryPolicy(ServiceTarget& target) {
+  if (!target.supportsActorCallRetries()) return kj::none;
+  KJ_IF_SOME(userPolicy, target.getUserDefinedRetryPolicy()) {
     return ActorRetryPolicy::userDefined(userPolicy);
   }
   return ActorRetryPolicy::systemDefault();
 }
 
 kj::Maybe<kj::Rc<ActorCallRetryState>> makeActorCallRetryState(
-    Fetcher& fetcher, Request& request, kj::TimePoint callStart) {
-  auto policy = KJ_UNWRAP_OR_RETURN(tryGetActorRetryPolicy(fetcher), kj::none);
+    ServiceTarget& target, Request& request, kj::TimePoint callStart) {
+  auto policy = KJ_UNWRAP_OR_RETURN(tryGetActorRetryPolicy(target), kj::none);
   auto& context = IoContext::current();
   auto config = ActorCallRetryState::Config{
     .callType = ActorRetryCallType::FETCH,
@@ -1764,7 +1765,7 @@ kj::Promise<ActorFetchAttemptResult<T>> captureActorFetchAttempt(jsg::Lock& js,
 }
 
 jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::Maybe<kj::Rc<ActorCallRetryState>> retryState);
@@ -1772,13 +1773,13 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
 // `callStart` is the actor call's start, carried so that a redirect shares the call's retry
 // timeout. It is none for fetches that are not actor calls.
 jsg::Promise<jsg::Ref<Response>> handleHttpResponse(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::HttpClient::Response&& response,
     kj::Maybe<kj::TimePoint> callStart);
 jsg::Promise<jsg::Ref<Response>> handleHttpRedirectResponse(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     uint status,
@@ -1786,7 +1787,7 @@ jsg::Promise<jsg::Ref<Response>> handleHttpRedirectResponse(jsg::Lock& js,
     kj::Maybe<kj::TimePoint> callStart);
 
 jsg::Promise<jsg::Ref<Response>> handleWebSocketFetchResponse(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::Own<kj::HttpClient> client,
@@ -1820,7 +1821,7 @@ jsg::Promise<jsg::Ref<Response>> handleWebSocketFetchResponse(jsg::Lock& js,
 }
 
 jsg::Promise<jsg::Ref<Response>> handleHttpFetchResponse(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::Own<kj::HttpClient> client,
@@ -1852,7 +1853,7 @@ kj::Maybe<jsg::JsValue> getAbortReason(jsg::Lock& js, Request& request) {
 }
 
 jsg::Promise<jsg::Ref<Response>> retryActorFetch(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::Rc<ActorCallRetryState> retryState,
@@ -1868,7 +1869,7 @@ jsg::Promise<jsg::Ref<Response>> retryActorFetch(jsg::Lock& js,
     js.throwException(kj::mv(exception));
   }
   auto delay = KJ_ASSERT_NONNULL(delayOrException.tryGet<kj::Duration>());
-  fetcher->onActorCallRetry();
+  fetcher.getServiceTarget().onActorCallRetry();
   auto& ioContext = IoContext::current();
   jsRequest->rewindBody(js);
 
@@ -1888,7 +1889,7 @@ jsg::Promise<jsg::Ref<Response>> retryActorFetch(jsg::Lock& js,
 }
 
 struct WebSocketFetchState {
-  jsg::Ref<Fetcher> fetcher;
+  ServiceStub fetcher;
   jsg::Ref<Request> request;
   kj::Vector<kj::Url> urlList;
   kj::Own<kj::HttpClient> client;
@@ -1938,11 +1939,11 @@ jsg::Promise<jsg::Ref<Response>> awaitWebSocketFetchResponse(jsg::Lock& js,
 // `callStart` is set when a redirect continues an earlier call. A new call starts now, after any
 // output-gate wait.
 jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::Maybe<kj::TimePoint> callStart = kj::none) {
-  auto retryState = makeActorCallRetryState(*fetcher, *jsRequest,
+  auto retryState = makeActorCallRetryState(fetcher.getServiceTarget(), *jsRequest,
       callStart.orDefault(
           [] { return IoContext::current().getIoChannelFactory().getTimer().nowForLimitTimeout(); }));
   return fetchImplNoOutputLockAttempt(
@@ -1950,7 +1951,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
 }
 
 jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::Maybe<kj::Rc<ActorCallRetryState>> retryState) {
@@ -1979,7 +1980,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
   // Stash the payload and target retryability before we lose access to the JS-level request. This
   // is consumed only when the target is an actor; for other fetches the value is overwritten by the
   // next call. The set->getClientWithTracing->wrap*SubrequestClient sequence is synchronous.
-  auto targetRetryable = fetcher->getActorTargetRetryability()
+  auto targetRetryable = fetcher.getServiceTarget().getActorTargetRetryability()
                              .orDefault(ActorCallTargetRetryable::NO);
   ioContext.getMetrics().setNextSubrequestRetryEligibility(
       SubrequestBodyRewindable(jsRequest->canRewindBody()), targetRetryable);
@@ -1989,15 +1990,16 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
   FetchSetupTrace setupTrace;
   kj::Maybe<Fetcher::ClientWithTracing> maybeClientWithTracing;
   KJ_IF_SOME(attempt, actorCallAttempt) {
-    maybeClientWithTracing = fetcher->getClientForActorCallAttempt(
+    maybeClientWithTracing = fetcher.getServiceTarget().getClientForActorCallAttempt(
         ioContext, kj::mv(cfBlobJson), "fetch"_kjc, kj::mv(attempt),
         [&setupTrace](TraceContext& traceContext) -> kj::Maybe<SpanParent> {
       setupTrace.start(traceContext);
       return traceContext.getUserSpanParent();
     });
   } else {
-    maybeClientWithTracing = fetcher->getClientWithTracing(ioContext, kj::mv(cfBlobJson),
-        "fetch"_kjc, [&setupTrace](TraceContext& traceContext) -> kj::Maybe<SpanParent> {
+    maybeClientWithTracing =
+        fetcher.getServiceTarget().getClientWithTracing(ioContext, kj::mv(cfBlobJson), "fetch"_kjc,
+            [&setupTrace](TraceContext& traceContext) -> kj::Maybe<SpanParent> {
       setupTrace.start(traceContext);
       return kj::none;
     }, OmitUserSpan(isInternalBindingFetch(urlList.back())));
@@ -2152,7 +2154,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
 }
 
 jsg::Promise<jsg::Ref<Response>> fetchImpl(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList) {
   auto& context = IoContext::current();
@@ -2170,7 +2172,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImpl(jsg::Lock& js,
 }
 
 jsg::Promise<jsg::Ref<Response>> handleHttpResponse(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::HttpClient::Response&& response,
@@ -2218,7 +2220,7 @@ jsg::Promise<jsg::Ref<Response>> handleHttpResponse(jsg::Lock& js,
 }
 
 jsg::Promise<jsg::Ref<Response>> handleHttpRedirectResponse(jsg::Lock& js,
-    jsg::Ref<Fetcher> fetcher,
+    ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     uint status,
@@ -2397,7 +2399,7 @@ jsg::Ref<Response> makeHttpResponse(jsg::Lock& js,
 namespace {
 
 jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
-    kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+    kj::Maybe<ServiceStub> fetcher,
     Request::Info requestOrUrl,
     jsg::Optional<Request::Initializer> requestInit) {
   // This use of evalNow() is obsoleted by the capture_async_api_throws compatibility flag, but
@@ -2427,15 +2429,16 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
     // in the list is the Request's "current" URL (eventually visible to JS via Response::getUrl()).
     auto urlList = kj::Vector<kj::Url>(1 + MAX_REDIRECT_COUNT);
 
-    jsg::Ref<Fetcher> actualFetcher = nullptr;
-    KJ_IF_SOME(f, fetcher) {
-      actualFetcher = kj::mv(f);
-    } else KJ_IF_SOME(f, jsRequest->getFetcher()) {
-      actualFetcher = kj::mv(f);
-    } else {
-      actualFetcher =
-          js.alloc<Fetcher>(IoContext::NULL_CLIENT_CHANNEL, Fetcher::RequiresHostAndProtocol::YES);
-    }
+    auto actualFetcher = [&]() -> ServiceStub {
+      KJ_IF_SOME(f, fetcher) {
+        return kj::mv(f);
+      } else KJ_IF_SOME(f, jsRequest->getFetcher()) {
+        return kj::mv(f);
+      } else {
+        return newServiceStub(js,
+            ServiceTarget(IoContext::NULL_CLIENT_CHANNEL, Fetcher::RequiresHostAndProtocol::YES));
+      }
+    }();
 
     KJ_IF_SOME(dataUrl, DataUrl::tryParse(jsRequest->getUrl())) {
       // If the URL is a data URL, we need to handle it specially.
@@ -2465,7 +2468,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
           }));
     }
 
-    urlList.add(actualFetcher->parseUrl(js, jsRequest->getUrl()));
+    urlList.add(actualFetcher.getServiceTarget().parseUrl(js, jsRequest->getUrl()));
     return fetchImplNoOutputLock(js, kj::mv(actualFetcher), kj::mv(jsRequest), kj::mv(urlList));
   });
 }
@@ -2473,7 +2476,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLock(jsg::Lock& js,
 }  // namespace
 
 jsg::Promise<jsg::Ref<Response>> fetchImpl(jsg::Lock& js,
-    kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+    kj::Maybe<ServiceStub> fetcher,
     Request::Info requestOrUrl,
     jsg::Optional<Request::Initializer> requestInit) {
   auto& context = IoContext::current();
@@ -2492,7 +2495,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImpl(jsg::Lock& js,
 
 jsg::Ref<Socket> Fetcher::connect(
     jsg::Lock& js, AnySocketAddress address, jsg::Optional<SocketOptions> options) {
-  return connectImpl(js, JSG_THIS, kj::mv(address), kj::mv(options));
+  return connectImpl(js, ServiceStub(JSG_THIS), kj::mv(address), kj::mv(options));
 }
 
 kj::Maybe<kj::Own<Fetcher>> Fetcher::copyForSnapshot() const {
@@ -2510,6 +2513,8 @@ kj::Maybe<kj::Own<jsg::Wrappable>> Fetcher::snapshotClone() const {
 }
 
 kj::Maybe<jsg::Ref<Fetcher>> Fetcher::cloneForSnapshot() const {
+  // The copy is a plain Fetcher, which is not a subclass's kind.
+  if (typeid(*this) != typeid(Fetcher)) return kj::none;
   KJ_IF_SOME(copy, copyForSnapshot()) {
     return jsg::Ref<Fetcher>(kj::mv(copy));
   }
@@ -2553,7 +2558,7 @@ kj::StringPtr ExtendedFetcher::getHost(jsg::Lock& js) {
 jsg::Promise<jsg::Ref<Response>> Fetcher::fetch(jsg::Lock& js,
     kj::OneOf<jsg::Ref<Request>, kj::String> requestOrUrl,
     jsg::Optional<kj::OneOf<RequestInitializerDict, jsg::Ref<Request>>> requestInit) {
-  return fetchImpl(js, JSG_THIS, kj::mv(requestOrUrl), kj::mv(requestInit));
+  return fetchImpl(js, ServiceStub(JSG_THIS), kj::mv(requestOrUrl), kj::mv(requestInit));
 }
 
 kj::Maybe<jsg::Ref<JsRpcProperty>> Fetcher::getRpcMethod(jsg::Lock& js, kj::String name) {
@@ -2591,16 +2596,7 @@ kj::Maybe<jsg::Ref<JsRpcProperty>> Fetcher::getRpcMethod(jsg::Lock& js, kj::Stri
 }
 
 kj::Maybe<jsg::Ref<JsRpcProperty>> Fetcher::getRpcMethodInternal(jsg::Lock& js, kj::String name) {
-  // Same as getRpcMethod, but skips compatibility check to allow RPC to be used from bindings
-  // attached to workers without rpc flag.
-
-  // Do not return a method for `then`, otherwise JavaScript decides this is a thenable, i.e. a
-  // custom Promise, which will mean a Promise that resolves to this object will attempt to chain
-  // with it, which is not what you want!
-  if (name == "then"_kj) return kj::none;
-
-  return js.alloc<JsRpcProperty>(
-      js.alloc<ServiceStubRpcProvider>(JSG_THIS, addServiceTargetHolderPtr()), kj::mv(name));
+  return ServiceStub(JSG_THIS).getRpcMethodInternal(js, kj::mv(name));
 }
 
 jsg::Ref<JsRpcPromise> Fetcher::callRpcMethodInternal(
@@ -2795,7 +2791,7 @@ jsg::Promise<Fetcher::GetResult> Fetcher::get(
   RequestInitializerDict subInit;
   subInit.method = kj::str("GET");
 
-  return fetchImpl(js, JSG_THIS, kj::mv(url), kj::mv(subInit))
+  return fetchImpl(js, ServiceStub(JSG_THIS), kj::mv(url), kj::mv(subInit))
       .then(js,
           [type = kj::mv(type)](
               jsg::Lock& js, jsg::Ref<Response> response) mutable -> jsg::Promise<GetResult> {
@@ -2844,14 +2840,15 @@ jsg::Promise<void> Fetcher::put(jsg::Lock& js,
     }
 
     urlList.add(kj::mv(parsedUrl));
-    return fetchImpl(js, JSG_THIS, kj::mv(jsRequest), kj::mv(urlList));
+    return fetchImpl(js, ServiceStub(JSG_THIS), kj::mv(jsRequest), kj::mv(urlList));
   }));
 }
 
 jsg::Promise<void> Fetcher::delete_(jsg::Lock& js, kj::String url) {
   RequestInitializerDict subInit;
   subInit.method = kj::str("DELETE");
-  return throwOnError(js, "DELETE", fetchImpl(js, JSG_THIS, kj::mv(url), kj::mv(subInit)));
+  return throwOnError(
+      js, "DELETE", fetchImpl(js, ServiceStub(JSG_THIS), kj::mv(url), kj::mv(subInit)));
 }
 
 namespace {

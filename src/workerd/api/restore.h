@@ -52,7 +52,6 @@ class RestoreParamsHandler: public kj::Refcounted {
 // imbued with that token.
 jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
     jsg::JsObject params,
-    const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
     const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler);
 
 // Custom event that calls the `[restore]()` method of the entrypoint and expects that the result

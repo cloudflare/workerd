@@ -29,9 +29,8 @@ namespace workerd::api {
 
 jsg::Promise<jsg::Value> DurableObjectState::restore(jsg::Lock& js,
     jsg::JsObject params,
-    const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
     const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler) {
-  return restoreCurrentEntrypoint(js, params, fetcherHandler, rpcStubHandler);
+  return restoreCurrentEntrypoint(js, params, rpcStubHandler);
 }
 
 namespace {
@@ -242,8 +241,9 @@ DurableObjectStorage::DurableObjectStorage(jsg::Lock& js,
       ? Fetcher::RequiresHostAndProtocol::YES
       : Fetcher::RequiresHostAndProtocol::NO;
 
-  this->maybePrimary = js.alloc<DurableObject>(
-      js.alloc<DurableObjectId>(kj::mv(primaryActorId)), kj::mv(outgoingFactory), requiresHost);
+  this->maybePrimary =
+      newServiceStub(js, ServiceTarget(kj::mv(outgoingFactory), requiresHost, InHouse::YES),
+          stubkind::DurableObject{js.alloc<DurableObjectId>(kj::mv(primaryActorId))});
 }
 
 jsg::Promise<jsg::JsRef<jsg::JsValue>> DurableObjectStorageOperations::get(jsg::Lock& js,
@@ -1103,7 +1103,7 @@ class FacetOutgoingFactory final: public Fetcher::OutgoingFactory {
   }
 };
 
-jsg::Ref<Fetcher> DurableObjectFacets::get(jsg::Lock& js,
+ServiceStub DurableObjectFacets::get(jsg::Lock& js,
     kj::String name,
     jsg::Function<jsg::Promise<StartupOptions>()> getStartupOptions) {
   requireValidFacetName(name);
@@ -1175,7 +1175,8 @@ jsg::Ref<Fetcher> DurableObjectFacets::get(jsg::Lock& js,
 
   // We return a plain Fetcher, not a DurableObject, because we don't want the stub to have
   // `name` or `id` properties.
-  return js.alloc<Fetcher>(ioCtx.addObject(kj::mv(factory)), requiresHost, true /* isInHouse */);
+  return newServiceStub(
+      js, ServiceTarget(ioCtx.addObject(kj::mv(factory)), requiresHost, InHouse::YES));
 }
 
 void DurableObjectFacets::abort(jsg::Lock& js, kj::String name, jsg::JsValue reason) {

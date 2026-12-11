@@ -2645,7 +2645,7 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
             } else if (isProxyOfRpcTarget || object.isInstanceOf<JsRpcTarget>(js)) {
               // Yes. It's a JsRpcTarget.
               allowInstanceProperties = false;
-            } else if (object.isInstanceOf<JsRpcStub>(js) || object.isInstanceOf<Fetcher>(js) ||
+            } else if (object.isInstanceOf<JsRpcStub>(js) || ServiceStub::isInstance(js, object) ||
                 (inStub && object.isInstanceOf<JsRpcProperty>(js))) {
               // Yes. It's a JsRpcStub or Fetcher. We should allow descending into the stub.
               // Note that the wildcard property of a stub is a prototype property, not an instance
@@ -3024,7 +3024,7 @@ MakeCallPipeline::Result serializeJsValueWithPipeline(jsg::Lock& js,
     } else if (isFunctionForRpc(js, obj)) {
       // It's a plain function. It will be serialized as a single stub.
       return MakeCallPipeline::SingleStub();
-    } else if (obj.isInstanceOf<Fetcher>(js)) {
+    } else if (ServiceStub::isInstance(js, obj)) {
       // It's a plain fetcher. We want to allow pipelining on it, but we also actually need to
       // serialize it, so we can't use `SingleStub()`. Note we set `allowInstanceProperties` to
       // `false` here because the wildcard property of a `Fetcher` is a prototype property, and

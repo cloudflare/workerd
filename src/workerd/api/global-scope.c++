@@ -74,9 +74,8 @@ void ExecutionContext::passThroughOnException() {
 
 jsg::Promise<jsg::Value> ExecutionContext::restore(jsg::Lock& js,
     jsg::JsObject params,
-    const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
     const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler) {
-  return restoreCurrentEntrypoint(js, params, fetcherHandler, rpcStubHandler);
+  return restoreCurrentEntrypoint(js, params, rpcStubHandler);
 }
 
 jsg::Optional<RustCacheContext> currentCacheContext(jsg::Lock& js) {
@@ -186,10 +185,10 @@ jsg::Promise<jsg::Value> AccessContext::getIdentity(jsg::Lock& js,
     auto identityService = context.addObject(kj::Own<IoChannelFactory::SubrequestChannel>(
         kj::refcounted<AccessIdentityChannel>(kj::addRef(*channels), channel,
             context.getWorker().getIsolate().getFeatureFlagsForFl().clone())));
-    auto fetcher = js.alloc<Fetcher>(
-        kj::mv(identityService), Fetcher::RequiresHostAndProtocol::NO, true /* isInHouse */);
+    auto fetcher = newServiceStub(js,
+        ServiceTarget(kj::mv(identityService), Fetcher::RequiresHostAndProtocol::NO, InHouse::YES));
 
-    auto rpcProp = JSG_REQUIRE_NONNULL(fetcher->getRpcMethodInternal(js, kj::str("getIdentity")),
+    auto rpcProp = JSG_REQUIRE_NONNULL(fetcher.getRpcMethodInternal(js, kj::str("getIdentity")),
         Error, "Access binding worker is missing the getIdentity method");
 
     auto getIdentityFn = JSG_REQUIRE_NONNULL(
@@ -226,10 +225,9 @@ jsg::Optional<jsg::Ref<AccessContext>> ExecutionContext::getAccess(jsg::Lock& js
   return kj::none;
 }
 
-kj::String ExecutionContext::mapVirtualHost(
-    jsg::Lock& js, jsg::Ref<Fetcher> fetcher, uint16_t port) {
+kj::String ExecutionContext::mapVirtualHost(jsg::Lock& js, ServiceStub fetcher, uint16_t port) {
   // Set up override, or return existing magic hostname if override already exists.
-  return fetcher->mapVirtualHost(js, port);
+  return fetcher.mapVirtualHost(js, port);
 }
 
 void ExecutionContext::abort(jsg::Lock& js, jsg::Optional<jsg::Value> reason) {
@@ -618,8 +616,8 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
     // handled by this global scope and avoid the extra allocations on subsequence requests.
     // We could also consider creating it lazily when first accessed, but Fetcher is very
     // lightweight so this seems sufficient for now.
-    defaultFetcher =
-        js.alloc<Fetcher>(IoContext::NEXT_CLIENT_CHANNEL, Fetcher::RequiresHostAndProtocol::YES);
+    defaultFetcher = newServiceStub(
+        js, ServiceTarget(IoContext::NEXT_CLIENT_CHANNEL, Fetcher::RequiresHostAndProtocol::YES));
   }
 
   auto jsRequest = js.alloc<Request>(js, method, url, Request::Redirect::MANUAL, kj::mv(jsHeaders),

@@ -135,10 +135,11 @@ class JsRpcSenderHarness {
     request = sender->newIncomingRequest(*ioContext);
 
     sender->enterContext(*request, [&](const TestFixture::Environment& env) {
-      auto fetcher = env.js.alloc<Fetcher>(env.context.addObject<Fetcher::OutgoingFactory>(
-                                               kj::heap<LocalOutgoingFactory>(*receiver, callGate)),
-          Fetcher::RequiresHostAndProtocol::YES);
-      accept = wrapMethod(env.js, *fetcher, "accept"_kj);
+      auto fetcher = newServiceStub(env.js,
+          ServiceTarget(env.context.addObject<Fetcher::OutgoingFactory>(
+                            kj::heap<LocalOutgoingFactory>(*receiver, callGate)),
+              Fetcher::RequiresHostAndProtocol::YES));
+      accept = wrapMethod(env.js, fetcher, "accept"_kj);
       if (payloadSize > 0) {
         payload =
             jsg::JsRef<jsg::JsString>(env.js, env.js.str(kj::str(kj::repeat('x', payloadSize))));
@@ -187,8 +188,8 @@ class JsRpcSenderHarness {
 
  private:
   static jsg::JsRef<jsg::JsFunction> wrapMethod(
-      jsg::Lock& js, Fetcher& fetcher, kj::StringPtr name) {
-    auto method = KJ_REQUIRE_NONNULL(fetcher.getRpcMethodForTestOnly(js, kj::str(name)));
+      jsg::Lock& js, ServiceStub& fetcher, kj::StringPtr name) {
+    auto method = KJ_REQUIRE_NONNULL(fetcher.getRpcMethodInternal(js, kj::str(name)));
     auto& handler = KJ_REQUIRE_NONNULL(js.tryGetTypeHandler<jsg::Ref<JsRpcProperty>>());
     auto function = KJ_REQUIRE_NONNULL(
         jsg::JsValue(handler.wrap(js, kj::mv(method))).tryCast<jsg::JsFunction>());

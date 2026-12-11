@@ -7,6 +7,7 @@
 #include <workerd/api/basics.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
+#include <workerd/api/service-stub.h>
 #include <workerd/io/features.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/jsg.h>
@@ -636,7 +637,7 @@ class UdpConnectCustomEvent final: public WorkerInterface::CustomEvent {
 };
 
 jsg::Ref<Socket> connectImpl(jsg::Lock& js,
-    kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+    kj::Maybe<ServiceStub> fetcher,
     AnySocketAddress address,
     jsg::Optional<SocketOptions> options);
 
@@ -682,7 +683,7 @@ class SocketsModule final: public jsg::Object {
       jsg::Lock& js, AnySocketAddress address, jsg::Optional<SocketOptions> options);
 
   // Creates a Fetcher from a Socket that can perform HTTP requests over the socket connection
-  jsg::Promise<jsg::Ref<Fetcher>> internalNewHttpClient(jsg::Lock& js, jsg::Ref<Socket> socket);
+  jsg::Promise<ServiceStub> internalNewHttpClient(jsg::Lock& js, jsg::Ref<Socket> socket);
 
   // Returns the synthetic IP registered for a magic hostname, or undefined. Used by node:dns.
   jsg::Optional<kj::StringPtr> getCallerDnsOverride(jsg::Lock& js, kj::String hostname);

@@ -396,7 +396,6 @@ class ExecutionContext: public jsg::Object {
   // Dynamic Workers or Facets.
   jsg::Promise<jsg::Value> restore(jsg::Lock& js,
       jsg::JsObject params,
-      const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
       const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler);
 
   // Returns the embedder's ctx.cache for the current request (currentCacheContext()), or empty
@@ -425,7 +424,7 @@ class ExecutionContext: public jsg::Object {
 
   // Maps a virtual host to the given fetcher on the specified port. This is a no-op if an override
   // has already been installed. Returns the string <host:port> for the override.
-  kj::String mapVirtualHost(jsg::Lock& js, jsg::Ref<Fetcher> fetcher, uint16_t port);
+  kj::String mapVirtualHost(jsg::Lock& js, ServiceStub fetcher, uint16_t port);
 
   JSG_RESOURCE_TYPE(ExecutionContext, CompatibilityFlags::Reader flags) {
     JSG_METHOD(waitUntil);
@@ -1344,7 +1343,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   // 'error' event, so that a nested report (e.g. from a throwing 'error' listener) logs
   // directly instead of recursing.
   bool inErrorReportingMode = false;
-  kj::Maybe<jsg::Ref<Fetcher>> defaultFetcher;
+  kj::Maybe<ServiceStub> defaultFetcher;
   kj::HashMap<kj::String, ConnectFn> connectOverrides;
   kj::HashMap<kj::String, kj::String> dnsOverrides;
 

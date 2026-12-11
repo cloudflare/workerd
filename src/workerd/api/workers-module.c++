@@ -62,9 +62,8 @@ jsg::Optional<RustCacheContext> EntrypointsModule::getCtxCache(jsg::Lock& js) {
   return currentCacheContext(js);
 }
 
-kj::String EntrypointsModule::mapVirtualHost(
-    jsg::Lock& js, jsg::Ref<Fetcher> fetcher, uint16_t port) {
-  return fetcher->mapVirtualHost(js, port);
+kj::String EntrypointsModule::mapVirtualHost(jsg::Lock& js, ServiceStub fetcher, uint16_t port) {
+  return fetcher.mapVirtualHost(js, port);
 }
 
 void EntrypointsModule::abortIsolate(jsg::Lock& js, jsg::Optional<kj::String> reason) {

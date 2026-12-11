@@ -584,12 +584,14 @@ static v8::Local<v8::Value> createBindingValue(JsgWorkerdIsolate::Lock& lock,
 
     case Global::FETCHER:
       return lock.wrap(context,
-          lock.alloc<api::Fetcher>(global.getFetcher(), api::Fetcher::RequiresHostAndProtocol::YES,
-              /*isInHouse=*/false, api::RpcCompatGateBypassed(isInternal.toBool())));
+          api::newServiceStub(lock,
+              api::ServiceTarget(global.getFetcher(),
+                  api::ServiceTarget::RequiresHostAndProtocol::YES, api::InHouse::NO,
+                  api::RpcCompatGateBypassed(isInternal.toBool()))));
 
     case Global::LOOPBACK_SERVICE_STUB:
-      return lock.wrap(
-          context, lock.alloc<api::LoopbackServiceStub>(global.getLoopbackServiceStub()));
+      return lock.wrap(context,
+          api::newServiceStub(lock, api::stubkind::Loopback{global.getLoopbackServiceStub()}));
 
     case Global::KV_NAMESPACE:
       return lock.wrap(context,

@@ -8,6 +8,7 @@
 #include <workerd/api/basics.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
+#include <workerd/api/service-stub.h>
 #include <workerd/io/compatibility-date.capnp.h>
 #include <workerd/io/container.capnp.h>
 #include <workerd/io/io-own.h>
@@ -338,15 +339,12 @@ class Container: public jsg::Object {
   jsg::Promise<void> monitor(jsg::Lock& js);
   jsg::Promise<void> destroy(jsg::Lock& js, jsg::Optional<jsg::Value> error);
   void signal(jsg::Lock& js, int signo);
-  jsg::Ref<Fetcher> getTcpPort(jsg::Lock& js, int port);
+  ServiceStub getTcpPort(jsg::Lock& js, int port);
   jsg::Promise<void> setInactivityTimeout(jsg::Lock& js, int64_t durationMs);
-  jsg::Promise<void> interceptOutboundHttp(
-      jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding);
-  jsg::Promise<void> interceptAllOutboundHttp(jsg::Lock& js, jsg::Ref<Fetcher> binding);
-  jsg::Promise<void> interceptOutboundHttps(
-      jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding);
-  jsg::Promise<void> interceptOutboundTcp(
-      jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding);
+  jsg::Promise<void> interceptOutboundHttp(jsg::Lock& js, kj::String addr, ServiceStub binding);
+  jsg::Promise<void> interceptAllOutboundHttp(jsg::Lock& js, ServiceStub binding);
+  jsg::Promise<void> interceptOutboundHttps(jsg::Lock& js, kj::String addr, ServiceStub binding);
+  jsg::Promise<void> interceptOutboundTcp(jsg::Lock& js, kj::String addr, ServiceStub binding);
   jsg::Promise<DirectorySnapshot> snapshotDirectory(
       jsg::Lock& js, DirectorySnapshotOptions options);
   jsg::Promise<Snapshot> snapshotContainer(jsg::Lock& js, jsg::Optional<SnapshotOptions> options);

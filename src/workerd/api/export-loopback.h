@@ -43,15 +43,15 @@ class LoopbackServiceStub: public Fetcher {
   };
 
   // Create a specialized Fetcher which can be passed over RPC.
-  jsg::Ref<Fetcher> callImpl(jsg::Lock& js,
+  ServiceStub callImpl(jsg::Lock& js,
       jsg::Optional<jsg::JsRef<jsg::JsObject>> propsMaybe,
       jsg::Optional<OptionsWithVersion::Version> versionMaybe);
 
-  jsg::Ref<Fetcher> call(jsg::Lock& js, Options options) {
+  ServiceStub call(jsg::Lock& js, Options options) {
     return callImpl(js, kj::mv(options.props), kj::none);
   }
 
-  jsg::Ref<Fetcher> callWithVersion(jsg::Lock& js, OptionsWithVersion options) {
+  ServiceStub callWithVersion(jsg::Lock& js, OptionsWithVersion options) {
     return callImpl(js, kj::mv(options.props), kj::mv(options.version));
   }
 

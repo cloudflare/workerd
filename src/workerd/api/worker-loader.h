@@ -1,5 +1,6 @@
 #pragma once
 
+#include <workerd/api/service-stub.h>
 #include <workerd/io/compatibility-date.capnp.h>
 #include <workerd/io/compatibility-date.h>
 #include <workerd/io/io-channels.h>
@@ -8,7 +9,6 @@
 
 namespace workerd::api {
 
-class Fetcher;
 class DurableObjectClass;
 
 // JS stub pointing to a remote Worker loaded using WorkerLoader. This is not a stub for a specific
@@ -25,7 +25,7 @@ class WorkerStub: public jsg::Object {
     JSG_STRUCT(props, limits);
   };
 
-  jsg::Ref<Fetcher> getEntrypoint(jsg::Lock& js,
+  ServiceStub getEntrypoint(jsg::Lock& js,
       jsg::Optional<kj::Maybe<kj::String>> name,
       jsg::Optional<EntrypointOptions> options);
   jsg::Ref<DurableObjectClass> getDurableObjectClass(jsg::Lock& js,
@@ -110,11 +110,11 @@ class WorkerLoader: public jsg::Object {
     // If omitted, inherit the current worker's global outbound.
     //
     // If `null`, block the global outbound (all requests throw errors).
-    jsg::Optional<kj::Maybe<jsg::Ref<Fetcher>>> globalOutbound;
+    jsg::Optional<kj::Maybe<ServiceStub>> globalOutbound;
 
     // Specify tail workers.
-    jsg::Optional<kj::Array<jsg::Ref<Fetcher>>> tails;
-    jsg::Optional<kj::Array<jsg::Ref<Fetcher>>> streamingTails;
+    jsg::Optional<kj::Array<ServiceStub>> tails;
+    jsg::Optional<kj::Array<ServiceStub>> streamingTails;
 
     // TODO(someday): cache API outbound?
 

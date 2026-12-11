@@ -117,11 +117,10 @@ void passValueOn(const v8::FunctionCallbackInfo<v8::Value>& args) {
 jsg_cpp::MaybeLocal restore_current_entrypoint(v8::Isolate* isolate, jsg_cpp::Local params) {
   v8::MaybeLocal<v8::Value> result;
   bool succeeded = jsg_cpp::callCpp(isolate, [&](jsg::Lock& js) {
-    auto& fetcherHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<Fetcher>>());
     auto& rpcStubHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<JsRpcStub>>());
     auto promise = restoreCurrentEntrypoint(js,
         jsg::JsObject(::workerd::rust::jsg::local_from_ffi<v8::Object>(kj::mv(params))),
-        fetcherHandler, rpcStubHandler);
+        rpcStubHandler);
     // Returns the promise through a reaction, as C++ JSG returns a jsg::Promise<jsg::Value>, so
     // that it settles in the same microtask as with the C++ ExecutionContext.
     auto context = js.v8Context();

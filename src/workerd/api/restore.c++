@@ -15,10 +15,10 @@
 
 namespace workerd::api {
 
-using RestoreResult = kj::OneOf<jsg::Ref<Fetcher>, jsg::Ref<JsRpcStub>>;
+using RestoreResult = kj::OneOf<ServiceStub, jsg::Ref<JsRpcStub>>;
 
-// Invoke the entrypoint's `[restore]()` method and coerce the result to either Fetcher or
-// JsRpcStub.
+// Invoke the entrypoint's `[restore]()` method and coerce the result to either a service stub or
+// a JsRpcStub.
 static jsg::Promise<RestoreResult> invokeRestoreAndCoerce(
     jsg::Lock& js, jsg::JsObject target, jsg::JsValue params) {
   auto restoreValue = target.get(js, js.symbolInternal("cloudflare:workers:restore"));
@@ -31,8 +31,8 @@ static jsg::Promise<RestoreResult> invokeRestoreAndCoerce(
     auto object = JSG_REQUIRE_NONNULL(jsValue.tryCast<jsg::JsObject>(), TypeError,
         "The [restore]() method must return a ServiceStub or RpcStub.");
 
-    KJ_IF_SOME(fetcher, object.tryUnwrapAs<Fetcher>(js)) {
-      return fetcher.addRef();
+    KJ_IF_SOME(fetcher, ServiceStub::tryUnwrapInstance(js, object)) {
+      return kj::mv(fetcher);
     }
 
     KJ_IF_SOME(stub, object.tryUnwrapAs<JsRpcStub>(js)) {
@@ -51,14 +51,13 @@ static jsg::Promise<RestoreResult> invokeRestoreAndCoerce(
 
 jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
     jsg::JsObject params,
-    const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
     const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler) {
   auto restoreParams = Frankenvalue::fromJs(js, jsg::JsValue(params));
   auto target = IoContext::current().getEntrypointHandler(js);
 
   return invokeRestoreAndCoerce(js, target, params)
       .then(js,
-          [&fetcherHandler, &rpcStubHandler, restoreParams = kj::mv(restoreParams)](
+          [&rpcStubHandler, restoreParams = kj::mv(restoreParams)](
               jsg::Lock& js, RestoreResult result) mutable -> jsg::Value {
     auto& ioctx = IoContext::current();
     auto selfTokenFactory = JSG_REQUIRE_NONNULL(ioctx.getSelfTokenFactory(), Error,
@@ -74,12 +73,12 @@ jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
     Persistent persistent = Persistent(FeatureFlags::get(js).getAllowIrrevocableStubStorage());
 
     KJ_SWITCH_ONEOF(result) {
-      KJ_CASE_ONEOF(fetcher, jsg::Ref<Fetcher>) {
-        auto baseChannel = fetcher->getSubrequestChannel(ioctx);
+      KJ_CASE_ONEOF(fetcher, ServiceStub) {
+        auto baseChannel = fetcher.getServiceTarget().getSubrequestChannel(ioctx);
         auto channel = factory.makeRestoredSubrequestChannel(
             selfTokenFactory.clone(), kj::mv(restoreParams), kj::mv(baseChannel), persistent);
-        auto restored = js.alloc<Fetcher>(ioctx.addObject(kj::mv(channel)));
-        return jsg::Value(js.v8Isolate, fetcherHandler.wrap(js, kj::mv(restored)));
+        auto restored = newServiceStub(js, ServiceTarget(ioctx.addObject(kj::mv(channel))));
+        return jsg::Value(js.v8Isolate, restored.getHandle(js));
       }
       KJ_CASE_ONEOF(stub, jsg::Ref<JsRpcStub>) {
         auto channel = factory.makeRestoredRpcChannel(
@@ -332,8 +331,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreServiceCustomEvent::run
           invokeRestoreAndCoerce(lock, target, params)
               .then(lock, [weakIoctx = ioctx.getWeakRef()](jsg::Lock& js, RestoreResult result) {
         KJ_SWITCH_ONEOF(result) {
-          KJ_CASE_ONEOF(fetcher, jsg::Ref<Fetcher>) {
-            return fetcher->getSubrequestChannel(KJ_REQUIRE_NONNULL(
+          KJ_CASE_ONEOF(fetcher, ServiceStub) {
+            return fetcher.getServiceTarget().getSubrequestChannel(KJ_REQUIRE_NONNULL(
                 weakIoctx->tryGet(), "IoContext destroyed before [restore]() returned"));
           }
           KJ_CASE_ONEOF(stub, jsg::Ref<JsRpcStub>) {
@@ -461,7 +460,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::run
           invokeRestoreAndCoerce(lock, target, params)
               .then(lock, [](jsg::Lock& js, RestoreResult result) -> rpc::JsRpcTarget::Client {
         KJ_SWITCH_ONEOF(result) {
-          KJ_CASE_ONEOF(fetcher, jsg::Ref<Fetcher>) {
+          KJ_CASE_ONEOF(fetcher, ServiceStub) {
             JSG_FAIL_REQUIRE(TypeError,
                 "The [restore]() method originally returned an RpcStub, but on replay it "
                 "returned a ServiceStub instead. It must always return the same type.");

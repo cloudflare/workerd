@@ -150,6 +150,11 @@ export function checkShape(ctx) {
     message:
       "Failed to execute 'mapVirtualHost' on 'ExecutionContext': parameter 1 is not of type 'Fetcher'.",
   });
+  throws(() => ctx.mapVirtualHost({}, 80), {
+    name: 'TypeError',
+    message:
+      "Failed to execute 'mapVirtualHost' on 'ExecutionContext': parameter 1 is not of type 'Fetcher'.",
+  });
   strictEqual(ctx.waitUntil(1), undefined);
   strictEqual(ctx.waitUntil(Promise.resolve()), undefined);
   strictEqual(ctx.passThroughOnException(), undefined);

@@ -757,8 +757,9 @@ void runTunnelTest(ResponseMode mode,
     setUpPortPooling(env.js, *container, pooling);
     auto firstFetcher = container->getTcpPort(env.js, 8080);
     auto secondFetcher = container->getTcpPort(env.js, 8080);
-    auto first = firstFetcher->getClient(env.context, kj::none, "container"_kjc);
-    auto second = secondFetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto first = firstFetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
+    auto second =
+        secondFetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     auto& headerTable = env.context.getHeaderTable();
     return makeTwoTestRequests(*first, *second, headerTable, kj::mv(beforeSecond))
         .attach(kj::mv(first), kj::mv(second), kj::mv(firstFetcher), kj::mv(secondFetcher),
@@ -1467,7 +1468,7 @@ KJ_TEST("Container fetch completes when Port.connect() stays outstanding") {
             ResponseMode::KEEP_ALIVE, connectCount, kj::none, kj::none, /*deferConnect=*/true)),
         true);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     auto& headerTable = env.context.getHeaderTable();
     return makeTestRequest(*client, headerTable)
         .attach(kj::mv(client), kj::mv(fetcher), kj::mv(container));
@@ -1489,7 +1490,7 @@ void runFetchFailureTest(ResponseMode mode,
         true);
     setUpPortPooling(env.js, *container, pooling);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     auto& headerTable = env.context.getHeaderTable();
 
     kj::HttpHeaders headers(headerTable);
@@ -1556,7 +1557,7 @@ KJ_TEST("Container preserves Port.connect() errors when a request body is pumped
             /*deferConnect=*/false, recording)),
         true);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
 
     auto bodyPipe = kj::newOneWayPipe();
     auto bodyStream = byteStreamFactory.kjToCapnp(kj::mv(bodyPipe.out));
@@ -1593,8 +1594,9 @@ KJ_TEST("Container redirects a pumped request body to `up` once Port.connect() h
         true);
     auto firstFetcher = container->getTcpPort(env.js, 8080);
     auto secondFetcher = container->getTcpPort(env.js, 8080);
-    auto first = firstFetcher->getClient(env.context, kj::none, "container"_kjc);
-    auto second = secondFetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto first = firstFetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
+    auto second =
+        secondFetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     auto& headerTable = env.context.getHeaderTable();
 
     // Opens the tunnel that the second request reuses.
@@ -1630,7 +1632,7 @@ KJ_TEST("Container fails a raw connect() when the tunnel disconnects uncleanly")
             byteStreamFactory, ResponseMode::TRUNCATED_DISCONNECT, connectCount)),
         true);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     auto& headerTable = env.context.getHeaderTable();
 
     auto pipe = kj::newTwoWayPipe();
@@ -1681,7 +1683,7 @@ KJ_TEST("Container aborts the up tunnel when a connect() is torn down mid-reques
             ResponseMode::TRUNCATED_DISCONNECT, connectCount, kj::none, upEndedUncleanly)),
         true);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     auto& headerTable = env.context.getHeaderTable();
 
     auto pipe = kj::newTwoWayPipe();
@@ -1731,7 +1733,7 @@ KJ_TEST("Container fails a raw connect() when the upstream half-close fails") {
             byteStreamFactory, ResponseMode::UPSTREAM_END_FAILURE, connectCount)),
         true);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     auto& headerTable = env.context.getHeaderTable();
 
     auto pipe = kj::newTwoWayPipe();
@@ -1773,7 +1775,7 @@ KJ_TEST("Container redirects `down` when a raw connect() is pumped into a capnp 
                                     byteStreamFactory, ResponseMode::KEEP_ALIVE, connectCount)),
             true);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
 
     auto pipe = kj::newTwoWayPipe();
     auto responsePipe = kj::newOneWayPipe();
@@ -1819,7 +1821,7 @@ KJ_TEST("Container preserves Port.connect() errors when `down` is redirected") {
             byteStreamFactory, ResponseMode::DOWN_DROPPED_CONNECT_FAILURE, connectCount)),
         true);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
 
     auto pipe = kj::newTwoWayPipe();
     auto destination =
@@ -1871,14 +1873,14 @@ KJ_TEST("Container start invalidates pooled tunnels") {
                                     byteStreamFactory, ResponseMode::KEEP_ALIVE, connectCount)),
             false);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    first = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    first = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
   });
   makeTestRequest(*first, ioContext->getHeaderTable()).wait(fixture.getWaitScope());
 
   fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
     container->start(env.js, kj::none);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    second = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    second = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
   });
   makeTestRequest(*second, ioContext->getHeaderTable()).wait(fixture.getWaitScope());
 
@@ -1897,7 +1899,7 @@ KJ_TEST("Container TCP port fetcher keeps pooled state alive") {
             true);
     auto fetcher = container->getTcpPort(env.js, 8080);
     container = nullptr;
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     return makeTestRequest(*client, env.context.getHeaderTable())
         .attach(kj::mv(client), kj::mv(fetcher));
   });
@@ -1917,7 +1919,7 @@ KJ_TEST("Container request errors do not wait for open tunnel pumps") {
             byteStreamFactory, ResponseMode::MALFORMED_KEEP_OPEN, connectCount)),
         true);
     auto fetcher = container->getTcpPort(env.js, 8080);
-    auto client = fetcher->getClient(env.context, kj::none, "container"_kjc);
+    auto client = fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
     auto& headerTable = env.context.getHeaderTable();
     return makeTestRequest(*client, headerTable)
         .then([]() { KJ_FAIL_EXPECT("malformed response should fail"); },

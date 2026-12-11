@@ -4,15 +4,12 @@
 
 #pragma once
 
+#include <workerd/api/service-stub.h>
 #include <workerd/io/io-own.h>
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/jsg.h>
 
 #include <capnp/rpc-twoparty.h>
-
-namespace workerd::api {
-class Fetcher;
-}  // namespace workerd::api
 
 namespace workerd::server {
 
@@ -56,7 +53,7 @@ class WorkerdDebugPortClient: public jsg::Object {
   // @param entrypoint - The entrypoint name to access (if omitted, uses the default handler)
   // @param props - Optional props to pass to the entrypoint
   // @returns A Fetcher that lazily resolves on first use
-  jsg::Ref<api::Fetcher> getEntrypoint(jsg::Lock& js,
+  api::ServiceStub getEntrypoint(jsg::Lock& js,
       kj::String service,
       jsg::Optional<kj::String> entrypoint,
       jsg::Optional<jsg::JsRef<jsg::JsObject>> props);
@@ -69,7 +66,7 @@ class WorkerdDebugPortClient: public jsg::Object {
   // @param entrypoint - The entrypoint/class name to access
   // @param actorId - The actor ID (hex string for DOs, plain string for ephemeral)
   // @returns A Fetcher that lazily resolves on first use
-  jsg::Ref<api::Fetcher> getActor(
+  api::ServiceStub getActor(
       jsg::Lock& js, kj::String service, kj::String entrypoint, kj::String actorId);
 
   JSG_RESOURCE_TYPE(WorkerdDebugPortClient) {

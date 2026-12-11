@@ -942,7 +942,7 @@ kj::Rc<kj::TlsStarterCallback> setupInternalTlsRendezvous(kj::TlsStarterCallback
 }
 
 jsg::Ref<Socket> connectImpl(jsg::Lock& js,
-    kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+    kj::Maybe<ServiceStub> fetcher,
     AnySocketAddress address,
     jsg::Optional<SocketOptions> options) {
 
@@ -999,7 +999,7 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
   JSG_REQUIRE(isValidHost(addressStr), TypeError,
       "Specified address is empty string, contains unsupported characters or is too long.");
 
-  jsg::Ref<Fetcher> actualFetcher = nullptr;
+  kj::Maybe<ServiceStub> actualFetcher;
   KJ_IF_SOME(f, fetcher) {
     actualFetcher = kj::mv(f);
   } else {
@@ -1015,13 +1015,14 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
         return fn(js);
       }
     }
-    actualFetcher =
-        js.alloc<Fetcher>(IoContext::NULL_CLIENT_CHANNEL, Fetcher::RequiresHostAndProtocol::YES);
+    actualFetcher = newServiceStub(
+        js, ServiceTarget(IoContext::NULL_CLIENT_CHANNEL, Fetcher::RequiresHostAndProtocol::YES));
   }
 
   CfProperty cf;
-  kj::Own<WorkerInterface> client =
-      actualFetcher->getClient(ioContext, cf.serialize(js), "connect"_kjc);
+  kj::Own<WorkerInterface> client = KJ_ASSERT_NONNULL(actualFetcher)
+                                        .getServiceTarget()
+                                        .getClient(ioContext, cf.serialize(js), "connect"_kjc);
 
   // Set up the connection.
   auto headers = kj::heap<kj::HttpHeaders>(ioContext.getHeaderTable());
@@ -2220,7 +2221,7 @@ Fetcher::OutgoingFactory::Result StreamOutgoingFactory::newSingleUseClient(
   return {.client = kj::mv(client), .spanParents = kj::none};
 }
 
-jsg::Promise<jsg::Ref<Fetcher>> SocketsModule::internalNewHttpClient(
+jsg::Promise<ServiceStub> SocketsModule::internalNewHttpClient(
     jsg::Lock& js, jsg::Ref<Socket> socket) {
 
   // TODO(soon) check for nothing to read, this will require things using a promise so this function
@@ -2236,11 +2237,10 @@ jsg::Promise<jsg::Ref<Fetcher>> SocketsModule::internalNewHttpClient(
         kj::Own<Fetcher::OutgoingFactory> outgoingFactory = kj::refcounted<StreamOutgoingFactory>(
             socket->takeConnectionStream(js), ioctx.getEntropySource(), ioctx.getHeaderTable());
 
-        // Create a Fetcher that uses our custom factory
-        auto fetcher = js.alloc<Fetcher>(
-            ioctx.addObject(kj::mv(outgoingFactory)), Fetcher::RequiresHostAndProtocol::YES);
-
-        return kj::mv(fetcher);
+        // Create a service stub that uses our custom factory
+        return newServiceStub(js,
+            ServiceTarget(
+                ioctx.addObject(kj::mv(outgoingFactory)), Fetcher::RequiresHostAndProtocol::YES));
       }));
 }
 }  // namespace workerd::api

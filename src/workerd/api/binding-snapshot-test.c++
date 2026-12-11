@@ -184,8 +184,10 @@ KJ_TEST("a WrappedBinding transfers with a copy of its fetcher") {
 KJ_TEST("a WrappedBinding whose fetcher cannot transfer as itself does not transfer") {
   TestFixture fixture;
   fixture.runInIoContext([&](const TestFixture::Environment& env) {
-    // The subclass copies as a plain Fetcher, which the WrappedBinding refuses.
-    auto subclass = wrap(env.js, env.js.alloc<TestSubclassFetcher>(CHANNEL));
+    // A subclass that does not override Fetcher::cloneForSnapshot() does not transfer.
+    auto subclassFetcher = env.js.alloc<TestSubclassFetcher>(CHANNEL);
+    KJ_EXPECT(subclassFetcher->cloneForSnapshot() == kj::none);
+    auto subclass = wrap(env.js, kj::mv(subclassFetcher));
     KJ_EXPECT(subclass->snapshotClone() == kj::none);
 
     auto overridden = env.js.alloc<Fetcher>(CHANNEL, Fetcher::RequiresHostAndProtocol::YES);

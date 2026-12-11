@@ -12,6 +12,7 @@
 #include "headers.h"
 #include "queue.h"
 #include "request-io.h"
+#include "service-stub.h"
 #include "service-target.h"
 #include "url-bridge.h"
 #include "web-socket.h"
@@ -390,8 +391,8 @@ class Fetcher: public jsg::Object, public ServiceTargetHolder {
   kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override;
 
   // The same copy, as a jsg::Ref for the snapshotClone() of an object that holds this Fetcher (a
-  // WrappedBinding). The copy is of the type that overrides this, so a subclass that does not gets
-  // a plain Fetcher, which its holder must refuse.
+  // WrappedBinding). A subclass transfers only if it overrides this to copy itself as its own
+  // class; for any other, this returns none.
   virtual kj::Maybe<jsg::Ref<Fetcher>> cloneForSnapshot() const;
 
   JSG_RESOURCE_TYPE(Fetcher, CompatibilityFlags::Reader flags) {
@@ -527,6 +528,11 @@ class ExtendedFetcher final: public Fetcher {
     getServiceTarget().setConnectOverridePort(connectionStringOverridePort);
   }
 
+  ExtendedFetcher(ServiceTarget target, uint16_t connectionStringOverridePort)
+      : Fetcher(kj::mv(target)) {
+    getServiceTarget().setConnectOverridePort(connectionStringOverridePort);
+  }
+
   // Get port – this is guaranteed to be present for extended fetchers
   uint16_t getPort() const {
     return KJ_ASSERT_NONNULL(getServiceTarget().getPortInternal());
@@ -573,7 +579,7 @@ struct RequestInitializerDict {
   // follow, error, manual (default follow)
   jsg::Optional<kj::String> redirect;
 
-  jsg::Optional<kj::Maybe<jsg::Ref<Fetcher>>> fetcher;
+  jsg::Optional<kj::Maybe<ServiceStub>> fetcher;
 
   // Cloudflare-specific feature flags.
   jsg::Optional<jsg::V8Ref<v8::Object>> cf;
@@ -707,7 +713,7 @@ class Request final: public Body {
       kj::StringPtr url,
       Redirect redirect,
       jsg::Ref<Headers> headers,
-      kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+      kj::Maybe<ServiceStub> fetcher,
       kj::Maybe<jsg::Ref<AbortSignal>> signal,
       CfProperty&& cf,
       kj::Maybe<Body::ExtractedBody> body,
@@ -778,7 +784,7 @@ class Request final: public Body {
   kj::StringPtr getUrl();
   jsg::Ref<Headers> getHeaders(jsg::Lock& js);
   kj::StringPtr getRedirect();
-  kj::Maybe<jsg::Ref<Fetcher>> getFetcher();
+  kj::Maybe<ServiceStub> getFetcher();
 
   // getSignal() is the one that we used internally to determine if there's actually
   // an AbortSignal that can be triggered to cancel things. The getThisSignal() is
@@ -935,7 +941,9 @@ class Request final: public Body {
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
     tracker.trackField("url", url);
     tracker.trackField("headers", headers);
-    tracker.trackField("fetcher", fetcher);
+    KJ_IF_SOME(f, fetcher) {
+      f.trackField(tracker, "fetcher");
+    }
     tracker.trackField("signal", signal);
     tracker.trackField("thisSignal", thisSignal);
     tracker.trackField("cf", cf);
@@ -946,7 +954,7 @@ class Request final: public Body {
   kj::String url;
   Redirect redirect;
   jsg::Ref<Headers> headers;
-  kj::Maybe<jsg::Ref<Fetcher>> fetcher;
+  kj::Maybe<ServiceStub> fetcher;
   kj::Maybe<jsg::Ref<AbortSignal>> signal;
 
   CacheMode cacheMode = CacheMode::NONE;
@@ -1235,7 +1243,7 @@ class FetchEvent final: public ExtendableEvent {
 };
 
 jsg::Promise<jsg::Ref<Response>> fetchImpl(jsg::Lock& js,
-    kj::Maybe<jsg::Ref<Fetcher>> fetcher,  // if null, use fetcher from request object
+    kj::Maybe<ServiceStub> fetcher,  // if null, use fetcher from request object
     Request::Info requestOrUrl,
     jsg::Optional<Request::Initializer> requestInit);
 

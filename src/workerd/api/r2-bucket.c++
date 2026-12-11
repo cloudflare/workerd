@@ -584,15 +584,16 @@ jsg::Promise<kj::Maybe<jsg::Ref<R2Bucket::HeadResult>>> R2Bucket::head(jsg::Lock
 
 // Retrieves the RPC method with name methodName.
 jsg::Ref<JsRpcProperty> R2Bucket::getRpcMethod(jsg::Lock& js, kj::StringPtr methodName) {
-  auto fetcher = [&]() -> jsg::Ref<Fetcher> {
+  auto fetcher = [&]() -> ServiceStub {
     KJ_SWITCH_ONEOF(clientChannel) {
       KJ_CASE_ONEOF(channel, uint) {
-        return js.alloc<Fetcher>(
-            channel, Fetcher::RequiresHostAndProtocol::NO, true /* isInHouse */);
+        return newServiceStub(
+            js, ServiceTarget(channel, ServiceTarget::RequiresHostAndProtocol::NO, InHouse::YES));
       }
       KJ_CASE_ONEOF(channel, IoOwn<IoChannelFactory::SubrequestChannel>) {
-        return js.alloc<Fetcher>(IoContext::current().addObject(kj::addRef(*channel)),
-            Fetcher::RequiresHostAndProtocol::NO, true /* isInHouse */);
+        return newServiceStub(js,
+            ServiceTarget(IoContext::current().addObject(kj::addRef(*channel)),
+                ServiceTarget::RequiresHostAndProtocol::NO, InHouse::YES));
       }
     }
     KJ_UNREACHABLE;
@@ -602,7 +603,7 @@ jsg::Ref<JsRpcProperty> R2Bucket::getRpcMethod(jsg::Lock& js, kj::StringPtr meth
   // keep working on compat dates older than that flag. The lookup is lazy and never fails for a
   // real method name -- whether the entrypoint actually implements it is only discovered when the
   // call reaches the far side.
-  return KJ_ASSERT_NONNULL(fetcher->getRpcMethodInternal(js, kj::str(methodName)));
+  return KJ_ASSERT_NONNULL(fetcher.getRpcMethodInternal(js, kj::str(methodName)));
 }
 
 // Validates HeadResult shape from JSRPC call.

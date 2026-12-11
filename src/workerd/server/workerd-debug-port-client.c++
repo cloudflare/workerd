@@ -63,7 +63,7 @@ class WorkerdBootstrapSubrequestChannel final: public IoChannelFactory::Subreque
   kj::Own<DebugPortConnectionState> connectionState;
 };
 
-jsg::Ref<api::Fetcher> wrapBootstrapAsFetcher(jsg::Lock& js,
+api::ServiceStub wrapBootstrapAsFetcher(jsg::Lock& js,
     IoContext& context,
     rpc::WorkerdBootstrap::Client bootstrap,
     kj::Own<DebugPortConnectionState> connectionState) {
@@ -71,12 +71,13 @@ jsg::Ref<api::Fetcher> wrapBootstrapAsFetcher(jsg::Lock& js,
       kj::rc<WorkerdBootstrapSubrequestChannel>(kj::mv(bootstrap),
           context.getHttpOverCapnpFactory(), context.getByteStreamFactory(),
           kj::mv(connectionState));
-  return js.alloc<api::Fetcher>(
-      context.addObject(kj::mv(subrequestChannel)), api::Fetcher::RequiresHostAndProtocol::NO);
+  return api::newServiceStub(js,
+      api::ServiceTarget(context.addObject(kj::mv(subrequestChannel)),
+          api::ServiceTarget::RequiresHostAndProtocol::NO));
 }
 }  // namespace
 
-jsg::Ref<api::Fetcher> WorkerdDebugPortClient::getEntrypoint(jsg::Lock& js,
+api::ServiceStub WorkerdDebugPortClient::getEntrypoint(jsg::Lock& js,
     kj::String service,
     jsg::Optional<kj::String> entrypoint,
     jsg::Optional<jsg::JsRef<jsg::JsObject>> props) {
@@ -98,7 +99,7 @@ jsg::Ref<api::Fetcher> WorkerdDebugPortClient::getEntrypoint(jsg::Lock& js,
   return wrapBootstrapAsFetcher(js, context, kj::mv(bootstrap), state->addRef());
 }
 
-jsg::Ref<api::Fetcher> WorkerdDebugPortClient::getActor(
+api::ServiceStub WorkerdDebugPortClient::getActor(
     jsg::Lock& js, kj::String service, kj::String entrypoint, kj::String actorId) {
   auto& context = IoContext::current();
 

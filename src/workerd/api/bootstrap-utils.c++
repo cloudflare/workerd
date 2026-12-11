@@ -15,10 +15,7 @@
 namespace workerd::api {
 
 bool BootstrapUtils::isFetcher(jsg::Lock& js, jsg::JsValue value) {
-  // Fetcher is registered in EW_HTTP_ISOLATE_TYPES.
-  auto& handler = KJ_ASSERT_NONNULL(
-      js.tryGetTypeHandler<jsg::Ref<Fetcher>>(), "Fetcher is missing from the isolate type list");
-  return handler.tryUnwrap(js, value) != kj::none;
+  return ServiceStub::tryUnwrap(js, value) != kj::none;
 }
 
 jsg::JsValue BootstrapUtils::parseUrl(jsg::Lock& js, jsg::JsValue input) {

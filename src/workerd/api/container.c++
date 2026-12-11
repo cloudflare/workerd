@@ -641,9 +641,9 @@ jsg::Promise<void> Container::setInactivityTimeout(jsg::Lock& js, int64_t durati
 }
 
 jsg::Promise<void> Container::interceptOutboundHttp(
-    jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding) {
+    jsg::Lock& js, kj::String addr, ServiceStub binding) {
   auto& ioctx = IoContext::current();
-  auto channel = binding->getSubrequestChannel(ioctx);
+  auto channel = binding.getServiceTarget().getSubrequestChannel(ioctx);
   return ioctx.awaitIo(js, interceptOutboundHttpImpl(*rpcClient, kj::mv(addr), kj::mv(channel)));
 }
 
@@ -661,9 +661,9 @@ kj::Promise<void> Container::interceptOutboundHttpImpl(rpc::Container::Client rp
   co_await req.sendIgnoringResult();
 }
 
-jsg::Promise<void> Container::interceptAllOutboundHttp(jsg::Lock& js, jsg::Ref<Fetcher> binding) {
+jsg::Promise<void> Container::interceptAllOutboundHttp(jsg::Lock& js, ServiceStub binding) {
   auto& ioctx = IoContext::current();
-  auto channel = binding->getSubrequestChannel(ioctx);
+  auto channel = binding.getServiceTarget().getSubrequestChannel(ioctx);
   return ioctx.awaitIo(js, interceptAllOutboundHttpImpl(*rpcClient, kj::mv(channel)));
 }
 
@@ -686,9 +686,9 @@ kj::Promise<void> Container::interceptAllOutboundHttpImpl(
 }
 
 jsg::Promise<void> Container::interceptOutboundHttps(
-    jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding) {
+    jsg::Lock& js, kj::String addr, ServiceStub binding) {
   auto& ioctx = IoContext::current();
-  auto channel = binding->getSubrequestChannel(ioctx);
+  auto channel = binding.getServiceTarget().getSubrequestChannel(ioctx);
   return ioctx.awaitIo(js, interceptOutboundHttpsImpl(*rpcClient, kj::mv(addr), kj::mv(channel)));
 }
 
@@ -904,9 +904,9 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
 }
 
 jsg::Promise<void> Container::interceptOutboundTcp(
-    jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding) {
+    jsg::Lock& js, kj::String addr, ServiceStub binding) {
   auto& ioctx = IoContext::current();
-  auto channel = binding->getSubrequestChannel(ioctx);
+  auto channel = binding.getServiceTarget().getSubrequestChannel(ioctx);
   return ioctx.awaitIo(js, interceptOutboundTcpImpl(*rpcClient, kj::mv(addr), kj::mv(channel)));
 }
 
@@ -1586,7 +1586,7 @@ class Container::TcpPortOutgoingFactory final: public Fetcher::OutgoingFactory {
   kj::Rc<TcpPortState> portState;
 };
 
-jsg::Ref<Fetcher> Container::getTcpPort(jsg::Lock& js, int port) {
+ServiceStub Container::getTcpPort(jsg::Lock& js, int port) {
   JSG_REQUIRE(port > 0 && port < 65536, TypeError, "Invalid port number: ", port);
 
   auto& ioctx = IoContext::current();
@@ -1629,8 +1629,9 @@ jsg::Ref<Fetcher> Container::getTcpPort(jsg::Lock& js, int port) {
   kj::Own<Fetcher::OutgoingFactory> factory = kj::heap<TcpPortOutgoingFactory>(
       ioctx.getEntropySource(), ioctx.getHeaderTable(), kj::mv(portState));
 
-  return js.alloc<Fetcher>(
-      ioctx.addObject(kj::mv(factory)), Fetcher::RequiresHostAndProtocol::YES, true);
+  return newServiceStub(js,
+      ServiceTarget(
+          ioctx.addObject(kj::mv(factory)), Fetcher::RequiresHostAndProtocol::YES, InHouse::YES));
 }
 
 }  // namespace workerd::api

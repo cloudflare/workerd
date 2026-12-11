@@ -4,13 +4,13 @@
 
 #pragma once
 
+#include <workerd/api/service-stub.h>
 #include <workerd/io/io-context.h>
 #include <workerd/jsg/jsg.h>
 
 namespace workerd::api {
 
 class AbortSignal;
-class Fetcher;
 class Response;
 struct RequestInitializerDict;
 
@@ -34,7 +34,7 @@ class RequestIo final: public jsg::Object {
 
   // Fetches `url` with `init` through `fetcher`, or as the global fetch() does when there is none.
   jsg::Promise<jsg::Ref<Response>> fetch(jsg::Lock& js,
-      kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+      kj::Maybe<ServiceStub> fetcher,
       kj::String url,
       jsg::Optional<RequestInitializerDict> init);
 
