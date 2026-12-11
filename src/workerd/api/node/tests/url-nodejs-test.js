@@ -34,6 +34,7 @@ import url, {
   domainToASCII,
   domainToUnicode,
   URL as URLImpl,
+  URLPattern as URLPatternImpl,
   URLSearchParams as URLSearchParamsImpl,
   fileURLToPath,
   fileURLToPathBuffer,
@@ -123,6 +124,8 @@ export const urlAndSearchParams = {
       URLSearchParamsImpl,
       'URLSearchParams should be exported by node:url'
     );
+    strictEqual(URLPatternImpl, globalThis.URLPattern);
+    strictEqual(url.URLPattern, globalThis.URLPattern);
   },
 };
 
