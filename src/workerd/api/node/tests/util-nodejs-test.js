@@ -5893,6 +5893,78 @@ export const testStripVtControlCharacters = {
   },
 };
 
+// Ported from test/parallel/test-util-styletext-hex.js, without the
+// TTY and environment variable cases.
+export const testStyleTextHex = {
+  async test() {
+    const style = (format, text = 'test') =>
+      styleText(format, text, { validateStream: false });
+
+    for (const [hex, rgb] of [
+      ['#ffcc00', '255;204;0'],
+      ['#000000', '0;0;0'],
+      ['#ffffff', '255;255;255'],
+      ['#AABBCC', '170;187;204'],
+      ['#aAbBcC', '170;187;204'],
+      ['#fc0', '255;204;0'],
+      ['#000', '0;0;0'],
+      ['#fff', '255;255;255'],
+      ['#FFF', '255;255;255'],
+      ['#abc', '170;187;204'],
+    ]) {
+      assert.strictEqual(style(hex), `\u001b[38;2;${rgb}mtest\u001b[39m`);
+    }
+
+    assert.strictEqual(
+      style(['bold', '#ff0000']),
+      '\u001b[1m\u001b[38;2;255;0;0mtest\u001b[39m\u001b[22m'
+    );
+    assert.strictEqual(
+      style(['#00ff00', 'underline']),
+      '\u001b[38;2;0;255;0m\u001b[4mtest\u001b[24m\u001b[39m'
+    );
+    assert.strictEqual(
+      style(['none', '#ff0000']),
+      '\u001b[38;2;255;0;0mtest\u001b[39m'
+    );
+    assert.strictEqual(
+      style(['#ff0000', '#00ff00']),
+      '\u001b[38;2;255;0;0m\u001b[38;2;0;255;0mtest\u001b[39m\u001b[39m'
+    );
+
+    // After a nested hex color ends, the outer one is restored.
+    assert.strictEqual(
+      style('#ff0000', `before${style('#0000ff', 'inner')}after`),
+      '\u001b[38;2;255;0;0mbefore\u001b[38;2;0;0;255minner' +
+        '\u001b[38;2;255;0;0mafter\u001b[39m'
+    );
+
+    // Without '#' the string is checked against the named styles.
+    assert.throws(() => style('ffcc00'), { code: 'ERR_INVALID_ARG_VALUE' });
+
+    for (const format of [
+      '#gggggg',
+      '#ffcc',
+      '#ffcc0',
+      '#ffcc000',
+      '#',
+      ['bold', '#xyz'],
+    ]) {
+      assert.throws(() => style(format), {
+        code: 'ERR_INVALID_ARG_VALUE',
+        message: /must be a valid hex color/,
+      });
+    }
+
+    // A malformed hex color throws even when colors are not applied.
+    assert.throws(() => styleText('#ffcc0', 'test'), {
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: /must be a valid hex color/,
+    });
+    assert.strictEqual(styleText('#ffcc00', 'test'), 'test');
+  },
+};
+
 export const testStyleText = {
   async test() {
     const styled = '\u001b[31mtest\u001b[39m';
