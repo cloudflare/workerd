@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import {
+  constants,
   createSign,
   createVerify,
   createPrivateKey,
@@ -228,5 +229,88 @@ export const webCryptoKeySignVerifyP384 = {
     ok(sig instanceof Buffer);
     ok(sig.length > 0);
     ok(verify('SHA384', data, keyPair.publicKey, sig));
+  },
+};
+
+export const rsaPssOneShotSignVerify = {
+  test(_, env) {
+    const privatePem = env['rsa_private.pem'];
+    const publicPem = env['rsa_public.pem'];
+    const data = Buffer.from('hello world');
+
+    // Use a non-default saltLength (20 != SHA-256's 32-byte digest length) so the test
+    // catches both dropped rsaPadding and dropped pssSaltLength forwarding.
+    const pssSig = sign('sha256', data, {
+      key: privatePem,
+      padding: constants.RSA_PKCS1_PSS_PADDING,
+      saltLength: 20,
+    });
+    ok(
+      verify(
+        'sha256',
+        data,
+        {
+          key: publicPem,
+          padding: constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: 20,
+        },
+        pssSig
+      )
+    );
+
+    // One-shot RSA-PSS signature must interoperate with streaming createVerify and fail
+    // when verified with a different fixed saltLength.
+    const streamVerify = createVerify('sha256');
+    streamVerify.update(data);
+    ok(
+      streamVerify.verify(
+        {
+          key: publicPem,
+          padding: constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: 20,
+        },
+        pssSig
+      )
+    );
+    strictEqual(
+      verify(
+        'sha256',
+        data,
+        {
+          key: publicPem,
+          padding: constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: 16,
+        },
+        pssSig
+      ),
+      false
+    );
+
+    // Default PKCS#1 v1.5 verifier must reject an RSA-PSS signature and vice versa.
+    strictEqual(verify('sha256', data, publicPem, pssSig), false);
+    const pkcs1Sig = sign('sha256', data, privatePem);
+    strictEqual(
+      verify(
+        'sha256',
+        data,
+        {
+          key: publicPem,
+          padding: constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: 20,
+        },
+        pkcs1Sig
+      ),
+      false
+    );
+
+    // Invalid RSA padding must be rejected by setRsaPadding().
+    throws(
+      () =>
+        sign('sha256', data, {
+          key: privatePem,
+          padding: constants.RSA_PKCS1_OAEP_PADDING,
+        }),
+      { message: /Failed to set RSA parameters for signature/ }
+    );
   },
 };
