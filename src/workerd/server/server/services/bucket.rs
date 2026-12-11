@@ -429,7 +429,7 @@ impl BucketRequest {
             };
         }
         let key = &key[..];
-        match (method, param("uploads"), param("upload")) {
+        match (method.clone(), param("uploads"), param("upload")) {
             (Method::POST, Some(_), None) => {
                 let (content, metadata) = described(headers)?;
                 let id = bucket.begin(key, &content, &metadata).await?;

@@ -522,7 +522,7 @@ struct HttpCall {
   kj::HttpClient::Request request;
 };
 kj::Own<HttpCall> http_call(kj::Own<WorkerInterface> interface,
-    kj::HttpMethod::Known method,
+    kj::rust::HttpMethod method,
     ::rust::Str url,
     const kj::HttpHeaders& headers,
     uint64_t length);

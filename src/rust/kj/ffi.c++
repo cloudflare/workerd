@@ -16,6 +16,28 @@ using namespace kj_rs;
 
 namespace kj::rust {
 
+HttpMethod httpMethodToRust(const kj::HttpMethod& method) {
+  if (method.known() != HttpMethodId::OTHER) return {.id = method.known(), .other = {}};
+  auto name = method.name();
+  return {.id = HttpMethodId::OTHER, .other = ::rust::String(name.begin(), name.size())};
+}
+
+kj::HttpMethod httpMethodFromRust(const HttpMethod& method) {
+  if (method.id != HttpMethodId::OTHER) return kj::HttpMethod(method.id);
+  return kj::HttpMethod::parse(kj::arrayPtr(method.other.data(), method.other.size()));
+}
+
+kj::Promise<void> request(HttpService& service,
+    HttpMethod method,
+    ::rust::Slice<const kj::byte> url,
+    const HttpHeaders& headers,
+    AsyncInputStream& request_body,
+    HttpServiceResponse& response) {
+  auto kjMethod = httpMethodFromRust(method);
+  auto strUrl = kj::str(url.as<kj_rs::Kj>().asChars());
+  co_await service.request(kjMethod, strUrl, headers, request_body, response);
+}
+
 // This stays out-of-line because HttpConnectSettings is defined in the generated cxx bridge
 // header, and ffi.h cannot include that header without creating an include cycle.
 kj::Promise<void> connect(HttpService& service,

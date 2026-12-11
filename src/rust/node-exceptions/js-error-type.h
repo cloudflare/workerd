@@ -7,7 +7,7 @@
 // generated correspondence checks reference the enum by the bridge namespace
 // (`workerd::rust::node_exceptions`), so the real type must be visible there;
 // this alias provides it without duplicating the definition. Mirrors the
-// `using HttpMethod = kj::HttpMethod;` pattern in `src/rust/kj/ffi.h`.
+// `using HttpMethodId = kj::HttpMethod::Known;` pattern in `src/rust/kj/ffi.h`.
 namespace workerd::rust::node_exceptions {
 using ::workerd::api::node::JsErrorType;
 }  // namespace workerd::rust::node_exceptions

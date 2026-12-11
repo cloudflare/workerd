@@ -14,7 +14,6 @@
 
 namespace workerd::rust::worker {
 
-using HttpMethod = kj::HttpMethod::Known;
 using kj::HttpHeaders;
 using HttpServiceResponse = kj::HttpService::Response;
 using kj::AsyncInputStream;
@@ -40,13 +39,14 @@ kj::Own<WorkerInterface> wrapper_into_kj(::rust::Box<Wrapper> wrapper);
 // ffi.c++, since those structs are only complete in the generated bridge header.
 
 inline kj::Promise<void> worker_request(WorkerInterface& worker,
-    HttpMethod method,
+    kj::rust::HttpMethod method,
     ::rust::Slice<const kj::byte> url,
     const HttpHeaders& headers,
     AsyncInputStream& requestBody,
     HttpServiceResponse& response) {
+  auto kjMethod = kj::rust::httpMethodFromRust(method);
   auto urlStr = kj::str(url.as<kj_rs::Kj>().asChars());
-  co_await worker.request(kj::HttpMethod(method), urlStr, headers, requestBody, response);
+  co_await worker.request(kjMethod, urlStr, headers, requestBody, response);
 }
 
 inline kj::Promise<void> worker_connect(WorkerInterface& worker,

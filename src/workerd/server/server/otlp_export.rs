@@ -367,7 +367,7 @@ pub async fn post(
     let length = u64::try_from(body.len()).unwrap_or(u64::MAX);
     let mut call = ffi::http_call(
         interface,
-        Method::POST,
+        Method::POST.into(),
         url,
         headers.as_ref().as_ffi(),
         length,

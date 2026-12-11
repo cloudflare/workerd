@@ -20,7 +20,7 @@ pub use bridge::ConnectResponse;
 pub use bridge::Ecdsa;
 pub use bridge::HttpHeaderTable;
 pub use bridge::HttpHeaders;
-pub use bridge::HttpMethod;
+pub use bridge::HttpMethodId;
 pub use bridge::HttpServiceResponse;
 pub use bridge::TlsStarterCallback;
 pub use bridge::WebSocket;
@@ -110,7 +110,7 @@ mod bridge {
 
         type HttpHeaders = kj::http::ffi::HttpHeaders;
         type HttpHeaderTable = kj::http::ffi::HttpHeaderTable;
-        type HttpMethod = kj::http::ffi::HttpMethod;
+        type HttpMethodId = kj::http::ffi::HttpMethodId;
         type HttpServiceResponse = kj::http::ffi::HttpServiceResponse;
         type ConnectResponse = kj::http::ffi::ConnectResponse;
         type WebSocket = kj::http::ffi::WebSocket;
@@ -143,7 +143,7 @@ mod bridge {
             lens: &[u32],
         ) -> Result<KjOwn<HttpHeaders>>;
         /// kj's parse of a request method; false for one kj has no name for.
-        fn parse_method(name: &[u8], method: &mut HttpMethod) -> bool;
+        fn parse_method(name: &[u8], method: &mut HttpMethodId) -> bool;
         /// `BoringSSL`'s check of a DER `signature` over `message` by `public_key`, an encoded
         /// point on the algorithm's curve (a `subjectPublicKey`'s contents).
         fn ecdsa_verify(
@@ -167,7 +167,7 @@ mod bridge {
         /// ([`Borrowing`] does).
         unsafe fn new_server_response(
             response: Box<ServerResponse>,
-            method: HttpMethod,
+            method: HttpMethodId,
             headers: &HttpHeaders,
             compression: WebSocketCompression,
             errors: KjMaybe<&WebSocketErrorHandler>,
@@ -339,7 +339,7 @@ pub fn headers_from_block<'t>(
 /// acceptable. A WebSocket the response accepts reports protocol errors through `errors`.
 pub fn new_server_response<'e>(
     response: Box<ServerResponse>,
-    method: HttpMethod,
+    method: HttpMethodId,
     headers: &HttpHeaders,
     compression: WebSocketCompression,
     errors: KjMaybe<&'e WebSocketErrorHandler>,

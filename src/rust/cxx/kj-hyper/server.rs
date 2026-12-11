@@ -79,6 +79,7 @@ use kj::http::HeaderTable;
 use kj::http::HeadersRef;
 use kj::http::Method;
 use kj::http::ServiceResponse;
+use kj::http::ffi::HttpMethod;
 use kj::io::AsyncInputStream;
 use kj::io::AsyncIoStream;
 use kj_rs::KjMaybe;
@@ -101,6 +102,7 @@ use crate::body::RustBody;
 use crate::body::channel;
 use crate::ffi::ConnectResponse;
 use crate::ffi::HttpHeaders;
+use crate::ffi::HttpMethodId;
 use crate::ffi::WebSocketCompression;
 use crate::ffi::WebSocketErrorHandler;
 use crate::ffi::new_body_stream;
@@ -417,8 +419,8 @@ async fn handle(
             .connect(host.as_bytes(), HeadersRef::from(&*headers), connect)
             .await
     } else {
-        let mut method = Method::GET;
-        if !parse_method(parts.method.as_str().as_bytes(), &mut method) {
+        let mut id = HttpMethodId::GET;
+        if !parse_method(parts.method.as_str().as_bytes(), &mut id) {
             let _ = sender.send_error(
                 501,
                 b"Not Implemented",
@@ -426,11 +428,13 @@ async fn handle(
             );
             return;
         }
+        let other = String::new();
+        let method = Method::from(HttpMethod { id, other });
         let url = parts.uri.to_string();
         let mut body = new_body_stream(Box::new(RustBody::new(body)));
         let mut response = new_server_response(
             Box::new(ServerResponse(Rc::clone(&sender))),
-            method,
+            id,
             &headers,
             conn.settings.websocket_compression,
             conn.settings.websocket_errors(),

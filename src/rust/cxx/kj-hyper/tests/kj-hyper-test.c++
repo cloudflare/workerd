@@ -273,7 +273,8 @@ class RustClientService final: public kj::HttpService {
       const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody,
       Response& response) override {
-    return client->request(method.known(), slice(url), headers, requestBody, response);
+    return client->request(
+        kj::rust::httpMethodToRust(method), slice(url), headers, requestBody, response);
   }
 
   kj::Promise<void> connect(kj::StringPtr host,
@@ -1326,6 +1327,20 @@ KJ_TEST("client: a response cut short fails the body read") {
   serving.wait(f.ws);
   peer = nullptr;
   KJ_EXPECT_THROW(DISCONNECTED, response.body->readAllText().wait(f.ws));
+}
+
+// =======================================================================================
+// Methods kj doesn't know by name (kj::HttpMethod::Known::OTHER).
+
+KJ_TEST("client: a method kj doesn't know by name is sent by its name") {
+  Fixture f;
+  auto [client, peer] = f.pipeClient();
+  kj::HttpHeaders headers(*f.table);
+  headers.setPtr(kj::HttpHeaderId::HOST, "foo");
+  auto request = client->request(KJ_ASSERT_NONNULL(kj::HttpMethod::tryParse("BLOCK"_kj)), "/p",
+      headers, static_cast<uint64_t>(5));
+  KJ_EXPECT(
+      readHead(*peer).wait(f.ws) == "BLOCK /p HTTP/1.1\r\nContent-Length: 5\r\nHost: foo\r\n\r\n");
 }
 
 // =======================================================================================
