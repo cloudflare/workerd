@@ -904,12 +904,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     return js.alloc<Cloudflare>();
   }
 
-  // The origin is unknown, return "null" as described in
-  // https://html.spec.whatwg.org/multipage/browsers.html#concept-origin-opaque.
-  kj::StringPtr getOrigin() {
-    return "null";
-  }
-
   jsg::Ref<CacheStorage> getCaches(jsg::Lock& js);
 
   void reportError(jsg::Lock& js, jsg::JsValue error);
@@ -995,9 +989,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // if the user has not already set the value for the property themselves.
     // This should be the default choice for all new global properties that
     // are not methods or nested types.
-    //
-    // We make an exception for origin, and define it as a readonly instance
-    // property, because we currently do not provide any implementation for it.
 
     JSG_LAZY_INSTANCE_PROPERTY(crypto, getCrypto);
     JSG_LAZY_INSTANCE_PROPERTY(caches, getCaches);
@@ -1008,7 +999,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     if (!util::Autogate::isEnabled(util::AutogateKey::TS_CLOUDFLARE_GLOBAL)) {
       JSG_LAZY_INSTANCE_PROPERTY(Cloudflare, getCloudflare);
     }
-    JSG_READONLY_INSTANCE_PROPERTY(origin, getOrigin);
 
 #ifdef WORKERD_FUZZILLI
     if (flags.getWorkerdExperimental()) {
@@ -1278,7 +1268,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
     // atob() and btoa() are declared in types/defines/atob-btoa.d.ts.
     //
-    // The per-isolate bootstrap installs `self` (src/per_isolate/main.ts) and, under
+    // The per-isolate bootstrap installs `self` and `origin` (src/per_isolate/main.ts) and, under
     // nodejs_compat_v2, `global` (src/per_isolate/main-post.ts), so the override declares them.
     // The two overrides differ only in `global`.
     if (flags.getNodeJsCompatV2()) {
@@ -1300,6 +1290,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
         MessagePort: typeof MessagePort;
         EventSource: typeof EventSource;
 
+        readonly origin: string;
         self: ServiceWorkerGlobalScope;
         global: ServiceWorkerGlobalScope;
       });
@@ -1322,6 +1313,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
         MessagePort: typeof MessagePort;
         EventSource: typeof EventSource;
 
+        readonly origin: string;
         self: ServiceWorkerGlobalScope;
       });
     }

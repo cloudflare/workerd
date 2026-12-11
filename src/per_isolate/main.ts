@@ -78,6 +78,17 @@ ObjectDefineProperties(globalThis, {
     writable: true,
     value: globalThis,
   },
+  // The origin is unknown, so `origin` is "null", the serialization of an
+  // opaque origin
+  // (https://html.spec.whatwg.org/multipage/browsers.html#concept-origin-opaque).
+  // It is read-only, but configurable, so user code can still redefine it.
+  origin: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    writable: false,
+    value: 'null',
+  },
 });
 
 // The `Cloudflare` global is the object cloudflare-global.ts makes, which

@@ -259,7 +259,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   scheduler: Scheduler;
   performance: Performance;
   Cloudflare: Cloudflare;
-  readonly origin: string;
   Event: typeof Event;
   ExtendableEvent: typeof ExtendableEvent;
   CustomEvent: typeof CustomEvent;
@@ -332,6 +331,7 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   MessageChannel: typeof MessageChannel;
   MessagePort: typeof MessagePort;
   EventSource: typeof EventSource;
+  readonly origin: string;
   self: ServiceWorkerGlobalScope;
   global: ServiceWorkerGlobalScope;
 }
@@ -415,7 +415,6 @@ declare const scheduler: Scheduler;
  */
 declare const performance: Performance;
 declare const Cloudflare: Cloudflare;
-declare const origin: string;
 declare var Buffer: any;
 declare var process: any;
 declare function setImmediate(
@@ -424,6 +423,7 @@ declare function setImmediate(
 ): Immediate;
 declare function clearImmediate(immediate: Immediate | null): void;
 declare const navigator: Navigator;
+declare const origin: string;
 declare const self: ServiceWorkerGlobalScope;
 declare var global: ServiceWorkerGlobalScope;
 interface TestController {}

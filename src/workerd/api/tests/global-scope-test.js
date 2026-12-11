@@ -137,6 +137,17 @@ export const mutableGlobals = {
   },
 };
 
+export const origin = {
+  test() {
+    deepStrictEqual(Object.getOwnPropertyDescriptor(globalThis, 'origin'), {
+      value: 'null',
+      writable: false,
+      enumerable: true,
+      configurable: true,
+    });
+  },
+};
+
 export const queueMicrotask = {
   async test() {
     [1, undefined, 'hello'].forEach((i) => {
