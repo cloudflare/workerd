@@ -66,17 +66,17 @@ kj::Promise<kj::Own<AlarmResult>> invocation_run_alarm_handler(
 // WorkerEntrypoint::runAlarmImpl() makes it.
 kj::Own<AlarmResult> alarm_result_from_outcome(::workerd::rust::worker::AlarmOutcome outcome);
 
-// startScheduledInWaitUntil() (`io/entrypoint-invocation.h`), which
-// WorkerEntrypoint::runScheduled() also calls, for the event's request, for `scheduledTime` and
-// the cron pattern `cron`. Takes the event's entrypoint name, version info and props.
+// startScheduledInWaitUntil() (`io/entrypoint-invocation.h`), for the event's request, for
+// `scheduledTime` and the cron pattern `cron`. Takes the event's entrypoint name, version info
+// and props.
 void invocation_start_scheduled_in_wait_until(
     Invocation& invocation, kj::Date scheduledTime, ::rust::Slice<const kj::byte> cron);
 
 // Delivers the scheduled event of `invocation` to its handler from Rust, for `scheduledTime` and
-// `cron`, as WorkerEntrypoint::runScheduled() does in C++: reports it to the tracer, delivers it,
-// starts the handler in a waitUntil task and waits for the request to finish (see
-// `scheduled.rs`). Everything but the wait happens before it returns, and an exception it fails
-// with before then is thrown, as in C++. Dropping the promise cancels the request.
+// `cron`, for WorkerEntrypoint::runScheduled(): reports it to the tracer, delivers it, starts the
+// handler in a waitUntil task and waits for the request to finish (see `scheduled.rs`).
+// Everything but the wait happens before it returns, and an exception it fails with before then
+// is thrown. Dropping the promise cancels the request.
 kj::Promise<WorkerInterface::ScheduledResult> runScheduled(
     kj::Own<Invocation> invocation, kj::Date scheduledTime, kj::StringPtr cron);
 

@@ -954,39 +954,18 @@ kj::Promise<WorkerInterface::ScheduledResult> WorkerEntrypoint::runScheduled(
   // calling context->drain(). We don't ever send scheduled events to actors. If we do, we'll have
   // to think more about this.
 
-  if (util::Autogate::isEnabled(util::AutogateKey::RUST_ENTRYPOINT_SCHEDULED)) {
-    // Not wrapped with the canceler, which is set only for an actor's events. The event is
-    // cancelled by dropping the promise: that drops the Rust future, then the promise of
-    // finishScheduled(), which owns the IncomingRequest.
-    return entrypoint::runScheduled(
-        kj::heap(entrypoint::Invocation{
-          .request = kj::mv(incomingRequest),
-          .waitUntilTasks = waitUntilTasks,
-          .entrypointName = entrypointName.map([](kj::String& name) { return kj::str(name); }),
-          .versionInfo = kj::mv(versionInfo),
-          .props = kj::mv(props),
-        }),
-        scheduledTime, cron);
-  }
-
-  double eventTime = (scheduledTime - kj::UNIX_EPOCH) / kj::MILLISECONDS;
-
-  KJ_IF_SOME(t, incomingRequest->getWorkerTracer()) {
-    t.setEventInfo(*incomingRequest, tracing::ScheduledEventInfo(eventTime, kj::str(cron)));
-  }
-
-  incomingRequest->delivered("scheduled"_kj);
-
-  entrypoint::startScheduledInWaitUntil(context, scheduledTime, kj::str(cron),
-      entrypointName.clone(), kj::mv(versionInfo), kj::mv(props), incomingRequest->getAccess());
-
-  static auto constexpr waitForFinished = [](kj::Own<IoContext::IncomingRequest> request)
-      -> kj::Promise<WorkerInterface::ScheduledResult> {
-    TRACE_EVENT("workerd", "WorkerEntrypoint::runScheduled() waitForFinished()");
-    return request->finishScheduled(kj::mv(request));
-  };
-
-  return wrapWithCanceler(waitForFinished(kj::mv(incomingRequest)));
+  // Not wrapped with the canceler, which is set only for an actor's events. The event is
+  // cancelled by dropping the promise: that drops the Rust future, then the promise of
+  // finishScheduled(), which owns the IncomingRequest.
+  return entrypoint::runScheduled(
+      kj::heap(entrypoint::Invocation{
+        .request = kj::mv(incomingRequest),
+        .waitUntilTasks = waitUntilTasks,
+        .entrypointName = entrypointName.map([](kj::String& name) { return kj::str(name); }),
+        .versionInfo = kj::mv(versionInfo),
+        .props = kj::mv(props),
+      }),
+      scheduledTime, cron);
 }
 
 kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarmImpl(
