@@ -692,7 +692,7 @@ void BaseTracer::setStartInvocationSpanFunc(StartInvocationSpanFunc func) {
 void BaseTracer::startInvocationSpan(
     IoContext::IncomingRequest& incomingRequest, const tracing::EventInfo& info) {
   KJ_IF_SOME(func, startInvocationSpanFunc) {
-    auto started = func(incomingRequest.getInvocationSpanContext());
+    auto started = func(incomingRequest.getInvocationSpanContext(), info);
     invocationSpan = kj::mv(started.span);
     invocationLogs = kj::mv(started.logs);
     invocationExportsSpans = started.exportSpans;

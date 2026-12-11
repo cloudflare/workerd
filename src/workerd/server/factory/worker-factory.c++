@@ -1064,8 +1064,8 @@ kj::Maybe<kj::Rc<WorkerTracer>> makeWorkerTracer(CompiledWorker::Impl& worker,
         [&entropySource = threadContext.getEntropySource(), exporter = kj::mv(exporter),
             serviceName = kj::str(service.serviceName), resource = makeOtlpResource(service),
             identityTags = makeOtlpIdentityTags(service), exportsLogs = worker.otlpExportsLogs,
-            ratio = worker.otlpSampleRatio](
-            tracing::InvocationSpanContext& invocation) mutable -> StartedInvocationSpan {
+            ratio = worker.otlpSampleRatio](tracing::InvocationSpanContext& invocation,
+            const tracing::EventInfo&) mutable -> StartedInvocationSpan {
       // Standalone export samples traces without an upstream decision, by trace ID. Set the
       // invocation's context so user spans and subrequests inherit the same flags.
       bool sampled =

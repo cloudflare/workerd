@@ -186,7 +186,8 @@ KJ_TEST("native invocation exceptions reach streaming tails with I/O timestamps"
       kj::Array<kj::String>(), kj::none, ExecutionModel::STATELESS);
   auto tracer = kj::rc<WorkerTracer>(kj::none, kj::mv(trace), PipelineLogLevel::FULL, kj::none,
       kj::heap<tracing::TailStreamWriter>(kj::arr(tail.makeWorkerEntrypoint()), tasks));
-  tracer->setStartInvocationSpanFunc([&](tracing::InvocationSpanContext& context) {
+  tracer->setStartInvocationSpanFunc(
+      [&](tracing::InvocationSpanContext& context, const tracing::EventInfo&) {
     auto root = startExportedUserSpan(entropy, exporter.addRef(),
         tracing::SpanContext(context.getTraceId(), context.getSpanId(), context.getTraceFlags()),
         {.serviceName = "clock-test"}, "root"_kjc);
@@ -232,7 +233,8 @@ kj::Rc<RecordingExporter> exportInvocation(ExportLogs exportLogs,
       kj::Array<kj::String>(), kj::none, ExecutionModel::STATELESS);
   auto tracer =
       kj::rc<WorkerTracer>(kj::none, kj::mv(trace), PipelineLogLevel::FULL, kj::none, kj::none);
-  tracer->setStartInvocationSpanFunc([&](tracing::InvocationSpanContext& context) {
+  tracer->setStartInvocationSpanFunc(
+      [&](tracing::InvocationSpanContext& context, const tracing::EventInfo&) {
     return startExportedInvocationSpan(entropy, exporter.addRef(),
         tracing::SpanContext(context.getTraceId(), kj::none, context.getTraceFlags()),
         {
@@ -361,7 +363,8 @@ KJ_TEST("links the worker reports for the invocation's span reach its exported s
       kj::Array<kj::String>(), kj::none, ExecutionModel::STATELESS);
   auto tracer =
       kj::rc<WorkerTracer>(kj::none, kj::mv(trace), PipelineLogLevel::FULL, kj::none, kj::none);
-  tracer->setStartInvocationSpanFunc([&](tracing::InvocationSpanContext& context) {
+  tracer->setStartInvocationSpanFunc(
+      [&](tracing::InvocationSpanContext& context, const tracing::EventInfo&) {
     return startExportedInvocationSpan(entropy, exporter.addRef(),
         tracing::SpanContext(context.getTraceId(), kj::none, context.getTraceFlags()),
         {.serviceName = "link-test"}, context.getSpanId());
