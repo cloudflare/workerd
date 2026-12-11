@@ -124,7 +124,7 @@ class Body: public jsg::Object {
     // the official TypeScript types, so users might be depending on it.
     JSG_TS_OVERRIDE({
       json<T>(): Promise<T>;
-      bytes(): Promise<Uint8Array>;
+      bytes(): Promise<Uint8Array<ArrayBuffer>>;
       arrayBuffer(): Promise<ArrayBuffer>;
     });
     // Allow JSON body type to be specified

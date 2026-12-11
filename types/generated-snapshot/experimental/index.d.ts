@@ -1132,7 +1132,7 @@ declare class Blob {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/bytes)
    */
-  bytes(): Promise<Uint8Array>;
+  bytes(): Promise<Uint8Array<ArrayBuffer>>;
   /**
    * The **`text()`** method of the Blob interface returns a Promise that resolves with a string containing the contents of the blob, interpreted as UTF-8.
    *
@@ -2133,7 +2133,7 @@ declare abstract class Body {
   /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/arrayBuffer) */
   arrayBuffer(): Promise<ArrayBuffer>;
   /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/bytes) */
-  bytes(): Promise<Uint8Array>;
+  bytes(): Promise<Uint8Array<ArrayBuffer>>;
   /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/text) */
   text(): Promise<string>;
   /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/json) */
@@ -2686,7 +2686,7 @@ interface R2ObjectBody extends R2Object {
   get body(): ReadableStream;
   get bodyUsed(): boolean;
   arrayBuffer(): Promise<ArrayBuffer>;
-  bytes(): Promise<Uint8Array>;
+  bytes(): Promise<Uint8Array<ArrayBuffer>>;
   text(): Promise<string>;
   json<T>(): Promise<T>;
   blob(): Promise<Blob>;
@@ -3309,7 +3309,10 @@ declare class DecompressionStream extends TransformStream<
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream)
  */
-declare class TextEncoderStream extends TransformStream<string, Uint8Array> {
+declare class TextEncoderStream extends TransformStream<
+  string,
+  Uint8Array<ArrayBuffer>
+> {
   constructor();
   get encoding(): string;
 }
