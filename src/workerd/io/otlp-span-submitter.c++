@@ -166,8 +166,10 @@ kj::Maybe<::rust::Box<rust::otlp::LogBuffer>> newLogBuffer(
     const tracing::SpanContext& context, const OtlpSpanSubmitter::Options& options) {
   if (!options.exportLogs) return kj::none;
   auto traceId = context.getTraceId().toProtobuf();
+  auto attributes = toAttributes(options.defaultTags);
+  for (auto& tag: options.logTags) addTag(*attributes, tag);
   return rust::otlp::new_log_buffer(traceId.as<Rust>(), toRust(context.getTraceFlags()),
-      isPredictableModeForTest(), newResource(options), toAttributes(options.defaultTags));
+      isPredictableModeForTest(), newResource(options), kj::mv(attributes));
 }
 
 Span::TagValue text(kj::StringPtr value) {

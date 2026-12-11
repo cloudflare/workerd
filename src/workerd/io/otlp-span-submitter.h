@@ -91,7 +91,7 @@ kj::Array<Span::Tag> makeOtlpIdentityTags(const OtlpServiceInfo& service);
 // `span_not_ended`.
 //
 // With ExportLogs::YES it also takes the invocation's logs and exceptions as log records carrying
-// the same resource and default tags. They are batched like spans, go out when the root span
+// the same resource and default tags, and the log tags. They are batched like spans, go out when the root span
 // closes, and one at a time after that. With ExportInvocationLog::YES as well, the root span's
 // close adds a `cloudflare.invocation` record made from the root (see LogBuffer::add_invocation()
 // in src/rust/otlp/logs.rs), the counterpart of the streaming tail's invocation log.
@@ -107,6 +107,9 @@ class OtlpSpanSubmitter final: public SpanSubmitter, public InvocationLogSubmitt
     kj::ArrayPtr<const Span::Tag> resource = nullptr;
     // Applied to every span at close without overriding the span's own tags.
     kj::ArrayPtr<const Span::Tag> defaultTags = nullptr;
+    // Applied to every log record, the invocation record included, as the default tags are, after
+    // them. For what describes the logs but not the spans, such as the rate they were sampled at.
+    kj::ArrayPtr<const Span::Tag> logTags = nullptr;
     RedactQueryString redactQueryString = RedactQueryString::NO;
     // In predictable mode span ids count up from 1 with this as their top byte, so that tests can
     // tell apart the spans of submitters that share a trace.

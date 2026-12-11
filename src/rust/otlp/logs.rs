@@ -167,8 +167,11 @@ impl LogBuffer {
     /// `cloudflare.invocation` event at the time the invocation ended, with the span's name as its
     /// body and the span's attributes, which describe the trigger, the response and the outcome
     /// with its CPU and wall time. It stands for the invocation log the streaming tail assembles
-    /// from its `onset`, `return` and `outcome` events, so it has no severity.
+    /// from its `onset`, `return` and `outcome` events, so it has no severity. Like any other
+    /// record, it also gets the default attributes the span doesn't have.
     pub fn add_invocation(&mut self, root: proto::Span) -> Option<Batch> {
+        let mut attributes = root.attributes;
+        self.add_defaults(&mut attributes);
         let record = proto::LogRecord {
             time_unix_nano: root.end_time_unix_nano,
             severity_number: proto::SeverityNumber::Unspecified.into(),
@@ -176,7 +179,7 @@ impl LogBuffer {
             body: Some(proto::AnyValue {
                 value: Some(Value::String(root.name)),
             }),
-            attributes: root.attributes,
+            attributes,
             flags: root.flags,
             trace_id: root.trace_id,
             span_id: root.span_id,
@@ -192,6 +195,15 @@ impl LogBuffer {
         self.take_batch()
     }
 
+    /// Adds each default attribute that `attributes` doesn't have.
+    fn add_defaults(&self, attributes: &mut Vec<proto::KeyValue>) {
+        for default in &self.default_attributes {
+            if !attributes.iter().any(|kv| kv.key == default.key) {
+                attributes.push(default.clone());
+            }
+        }
+    }
+
     fn add(
         &mut self,
         span_id: u64,
@@ -201,11 +213,7 @@ impl LogBuffer {
         mut attributes: Vec<proto::KeyValue>,
         event_name: String,
     ) -> Option<Batch> {
-        for default in &self.default_attributes {
-            if !attributes.iter().any(|kv| kv.key == default.key) {
-                attributes.push(default.clone());
-            }
-        }
+        self.add_defaults(&mut attributes);
         let (severity, severity_text) = level.severity();
         let time = self.timestamp(time);
         let span_id = match span_id {
