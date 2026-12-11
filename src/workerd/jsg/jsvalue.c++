@@ -1646,6 +1646,9 @@ JsUint8Array JsUint8Array::slice(Lock& js, size_t offset, size_t length) const {
   auto byteOffset = inner->ByteOffset();
   JSG_REQUIRE(offset <= SIZE_MAX - byteOffset, RangeError, "offset overflow");
   checkViewBounds<sizeof(uint8_t)>(byteOffset + offset, length, buf->ByteLength());
+  auto viewSize = inner->ByteLength();
+  JSG_REQUIRE(offset <= viewSize && length <= viewSize - offset, RangeError,
+      "Slice extends beyond the Uint8Array bounds");
   return JsUint8Array(v8::Uint8Array::New(buf, byteOffset + offset, length));
 }
 
