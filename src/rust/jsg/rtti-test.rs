@@ -709,3 +709,68 @@ fn bytes_are_described_as_a_cpp_byte_array() {
     };
     assert_eq!(number.unwrap().get_name().unwrap(), "unsigned char");
 }
+
+struct FunctionHolder;
+
+impl TypeInfo for FunctionHolder {
+    fn describe(cx: &mut Context) -> Type {
+        let typescript = TypeScript {
+            ts_root: true,
+            ..TypeScript::default()
+        };
+        cx.structure::<Self>("FunctionHolder", typescript, |_, _| {
+            vec![Member::Property {
+                name: "handler",
+                ty: Type::Function {
+                    args: vec![Type::Number, Type::String],
+                    result: Box::new(Type::Promise(Box::new(Type::Void))),
+                },
+                readonly: true,
+                prototype: true,
+                lazy: false,
+            }]
+        })
+    }
+}
+
+// As C++ RTTI writes a `jsg::Function<Ret(Args...)>` (`BuildRtti<jsg::Function<Fn>>` in
+// rtti.h): a function type with its return type and its argument types in order.
+#[test]
+fn function_type_is_written_with_its_signature() {
+    let mut cx = Context::default();
+    FunctionHolder::describe(&mut cx);
+    let message = read_context(&cx);
+    let root = message
+        .get_root::<rtti_capnp::structure_groups::Reader>()
+        .unwrap();
+    let structure = root
+        .get_groups()
+        .unwrap()
+        .get(0)
+        .get_structures()
+        .unwrap()
+        .get(0);
+    let handler = property(structure.get_members().unwrap().get(0));
+    let rtti_capnp::type_::Function(function) = handler.get_type().unwrap().which().unwrap() else {
+        panic!("expected a function type");
+    };
+    let function = function.unwrap();
+    let rtti_capnp::type_::Promise(promise) = function.get_return_type().unwrap().which().unwrap()
+    else {
+        panic!("expected a promise return type");
+    };
+    assert!(matches!(
+        promise.unwrap().get_value().unwrap().which().unwrap(),
+        rtti_capnp::type_::Voidt(())
+    ));
+    let args = function.get_args().unwrap();
+    assert_eq!(args.len(), 2);
+    assert!(matches!(
+        args.get(0).which().unwrap(),
+        rtti_capnp::type_::Number(_)
+    ));
+    assert!(matches!(
+        args.get(1).which().unwrap(),
+        rtti_capnp::type_::String(_)
+    ));
+}

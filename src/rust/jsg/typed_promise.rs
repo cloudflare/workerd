@@ -151,11 +151,13 @@ pub trait PromiseArgument: PromiseValue {
     ) -> crate::Result<Local<'a, v8::Promise>>;
 
     /// A typed promise resolved with `value`, which is not a promise, or `None` if `value` is not
-    /// of the type.
+    /// of the type. `parent` is the object `value` was read from, which the conversion of `value`
+    /// gets as C++ JSG's `parentObject`; see [`FromJS::try_from_js_in`].
     #[doc(hidden)]
     fn try_from_value<'a>(
         lock: &mut Lock<'a>,
         value: Local<'a, Value>,
+        parent: Option<Local<'a, v8::Object>>,
     ) -> crate::Result<Option<Local<'a, v8::Promise>>>;
 }
 
@@ -175,6 +177,7 @@ impl PromiseArgument for () {
     fn try_from_value<'a>(
         lock: &mut Lock<'a>,
         _value: Local<'a, Value>,
+        _parent: Option<Local<'a, v8::Object>>,
     ) -> crate::Result<Option<Local<'a, v8::Promise>>> {
         let undefined = lock.undefined();
         v8::Promise::resolved(lock, undefined).map(Some)
@@ -196,6 +199,7 @@ impl PromiseArgument for v8::Value {
     fn try_from_value<'a>(
         lock: &mut Lock<'a>,
         value: Local<'a, Value>,
+        _parent: Option<Local<'a, v8::Object>>,
     ) -> crate::Result<Option<Local<'a, v8::Promise>>> {
         v8::Promise::resolved(lock, value).map(Some)
     }
@@ -218,8 +222,11 @@ where
     fn try_from_value<'a>(
         lock: &mut Lock<'a>,
         value: Local<'a, Value>,
+        parent: Option<Local<'a, v8::Object>>,
     ) -> crate::Result<Option<Local<'a, v8::Promise>>> {
-        let Some(value) = T::try_from_js(lock, value)? else {
+        // As C++ JSG's `PromiseWrapper::tryUnwrap()` does, passes the parent on, so a function
+        // read from a struct or a dictionary keeps it as its receiver.
+        let Some(value) = T::try_from_js_in(lock, value, parent)? else {
             return Ok(None);
         };
         Promise::<T>::resolved(lock, value).map(|promise| Some(promise.handle))
@@ -664,6 +671,16 @@ impl<'s, T: PromiseArgument> FromJS<'s> for Promise<'s, T> {
     }
 
     fn try_from_js(lock: &mut Lock<'s>, value: Local<'s, Value>) -> crate::Result<Option<Self>> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    /// Only a value that isn't a promise or a thenable is converted at once, and only its
+    /// conversion gets `parent`, as in C++ JSG; a promise's resolution is converted with none.
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: Local<'s, Value>,
+        parent: Option<Local<'s, v8::Object>>,
+    ) -> crate::Result<Option<Self>> {
         if let Ok(promise) = Local::<v8::Promise>::try_from(value) {
             return T::from_promise(lock, promise).map(|promise| Some(Self::new(promise)));
         }
@@ -672,7 +689,7 @@ impl<'s, T: PromiseArgument> FromJS<'s> for Promise<'s, T> {
             let promise = v8::Promise::new_resolved(lock, value)?;
             return T::from_promise(lock, promise).map(|promise| Some(Self::new(promise)));
         }
-        T::try_from_value(lock, value).map(|promise| promise.map(Self::new))
+        T::try_from_value(lock, value, parent).map(|promise| promise.map(Self::new))
     }
 }
 

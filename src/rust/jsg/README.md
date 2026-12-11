@@ -118,6 +118,15 @@ that flag, just as `None` does for an `Option<T>` field.
 type mismatch is absent rather than an error, while `null` goes through `T`. See its rustdoc
 in `lenient.rs`.
 
+### `Function<S>`
+
+C++ `jsg::Function<Ret(Args...)>`: a JavaScript function whose signature `S` is a function
+pointer type, such as `fn(f64, String) -> TracedPromise<()>`. `call()` converts the arguments
+and the result as C++ does, and passes the function's receiver as `this`: the object it was
+read from, for a `#[jsg_struct]` field or a `Dict` value, and otherwise the global object.
+`call_with_receiver()` passes another. It is traced, so a resource can keep one in a field.
+`function.rs` lists the types a signature can name.
+
 ## Safety rules
 
 Every change to Rust JSG, and to the C++ shims under it, must follow these five rules. Each rule

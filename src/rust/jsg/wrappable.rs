@@ -602,6 +602,22 @@ pub trait FromJS<'s>: Sized {
         Self::from_js(lock, value).map(Some)
     }
 
+    /// As [`FromJS::try_from_js`], for a value read from `parent`: C++ JSG's `parentObject`,
+    /// which a converted function keeps as its receiver. A `#[jsg_struct]` passes its object
+    /// to each field's conversion; `Option`, `LenientOption`, `Nullable`, `NullOrUndefined` and
+    /// `NonCoercible` pass `parent` on to `T`, as does a `Promise` to a value that isn't a
+    /// promise, and a `Dict` passes its object to each value's, as C++ JSG's wrappers do. Anything else, including `Vec` and `#[jsg_oneof]` unions, as
+    /// in C++, ignores it.
+    #[doc(hidden)]
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
+        let _ = parent;
+        Self::try_from_js(lock, value)
+    }
+
     /// The type's kind in the union conversion algorithm; see [`UnionMember`].
     #[doc(hidden)]
     const UNION_MEMBER: UnionMember = UnionMember::Fallible;
@@ -1290,10 +1306,18 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for Option<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self::ResultType>, Error> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if value.is_undefined() {
             return Ok(Some(None));
         }
-        Ok(T::try_from_js(lock, value)?.map(Some))
+        Ok(T::try_from_js_in(lock, value, parent)?.map(Some))
     }
 }
 
@@ -1335,10 +1359,18 @@ impl<'s, T: Coercible + FromJS<'s>> FromJS<'s> for NonCoercible<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self::ResultType>, Error> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if !T::is_exact(value) {
             return Ok(None);
         }
-        Ok(T::try_from_js(lock, value)?.map(<Self::ResultType>::new))
+        Ok(T::try_from_js_in(lock, value, parent)?.map(<Self::ResultType>::new))
     }
 }
 
@@ -1377,11 +1409,19 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for Nullable<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self::ResultType>, Error> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if value.is_null_or_undefined() {
             return Ok(Some(Nullable::Null));
         }
         // The flag is read only on a mismatch.
-        match T::try_from_js(lock, value)? {
+        match T::try_from_js_in(lock, value, parent)? {
             Some(value) => Ok(Some(Nullable::Some(value))),
             None if !lock.feature_flags().get_no_substitute_null() => Ok(Some(Nullable::Null)),
             None => Ok(None),
@@ -1416,10 +1456,18 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for NullOrUndefined<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self::ResultType>, Error> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if value.is_undefined() {
             return Ok(Some(NullOrUndefined::Undefined));
         }
-        Ok(Nullable::<T>::try_from_js(lock, value)?.map(NullOrUndefined::from))
+        Ok(Nullable::<T>::try_from_js_in(lock, value, parent)?.map(NullOrUndefined::from))
     }
 }
 
@@ -1440,10 +1488,18 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for LenientOption<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Self::ResultType, Error> {
+        Ok(Self::try_from_js_in(lock, value, None)?.unwrap_or(LenientOption(None)))
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if value.is_undefined() {
-            Ok(LenientOption(None))
+            Ok(Some(LenientOption(None)))
         } else {
-            Ok(LenientOption(T::try_from_js(lock, value)?))
+            Ok(Some(LenientOption(T::try_from_js_in(lock, value, parent)?)))
         }
     }
 }
@@ -1614,7 +1670,8 @@ impl<'s, V: FromJS<'s, ResultType = V>> FromJS<'s> for Dict<V> {
             let value = object.get_by_name(lock, key.into())?;
             // Like a string argument: the name is a string, so this runs no JavaScript.
             let name = String::from_js(lock, key.into())?;
-            let Some(value) = V::try_from_js(lock, value)? else {
+            // As C++ JSG's DictWrapper does, passes the dictionary on as the value's parent.
+            let Some(value) = V::try_from_js_in(lock, value, Some(object))? else {
                 return Err(Error::new_incorrect_type(
                     TypeErrorContext::DictField(&name),
                     &V::type_name(),

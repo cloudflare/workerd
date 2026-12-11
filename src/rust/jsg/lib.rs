@@ -16,6 +16,7 @@ mod dict;
 mod external_memory;
 pub mod fast_api;
 pub mod feature_flags;
+mod function;
 mod isolate_state;
 pub mod json;
 pub mod lenient;
@@ -52,6 +53,10 @@ pub use dict::Dict;
 pub use external_memory::ExternalMemoryAdjustment;
 pub use external_memory::ExternalMemoryTarget;
 pub use feature_flags::FeatureFlags;
+pub use function::Function;
+pub use function::FunctionArgument;
+pub use function::FunctionResult;
+pub use function::Signature;
 use isolate_state::IsolateState;
 pub use lenient::LenientOption;
 pub use lock_guarded::LockGuarded;
@@ -763,6 +768,10 @@ impl Error {
                 "Incorrect type for map entry '{name}': the provided value is not of type \
                  '{expected}'."
             ),
+            // C++ JSG ends this message without a period.
+            TypeErrorContext::CallbackReturn => {
+                format!("Callback returned incorrect type; expected '{expected}'")
+            }
         };
         Self::new_type_error(message)
     }
@@ -786,6 +795,8 @@ pub enum TypeErrorContext<'a> {
     ArrayElement(usize),
     /// The value of a `Dict` entry, by its key.
     DictField(&'a str),
+    /// What a [`Function`](crate::Function) returned.
+    CallbackReturn,
 }
 
 /// A wrapper type that prevents automatic type coercion when unwrapping from JavaScript.

@@ -122,6 +122,7 @@ pub fn jsg_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
                     field_type,
                     &class_name,
                     &quote! { __jsg_shape.get(lock, obj, #index)? },
+                    &quote! { Some(obj) },
                 )
             });
     let empty = empty_struct_body(&fields, &class_name);
@@ -198,19 +199,23 @@ pub fn jsg_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// The statements a `#[jsg_struct]`'s `FromJS::try_from_js` runs to convert the field's value,
-/// `prop`, and bind it to a local of the field's name. Like C++ JSG, an absent property reads as
-/// undefined, and a value that is not of the field's type is reported as that field's, while an
-/// error from converting one passes through.
+/// `prop`, read from `parent`, and bind it to a local of the field's name. Like C++ JSG, an
+/// absent property reads as undefined, the struct's object is the value's parent (see
+/// `FromJS::try_from_js_in`), and a value that is not of the field's type is reported as that
+/// field's, while an error from converting one passes through.
 fn struct_field_extraction(
     field_name: &syn::Ident,
     js_name: &str,
     field_type: &syn::Type,
     class_name: &str,
     prop: &proc_macro2::TokenStream,
+    parent: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     quote! {
         let prop = #prop;
-        let Some(#field_name) = <#field_type as jsg::FromJS<'s>>::try_from_js(lock, prop)? else {
+        let Some(#field_name) =
+            <#field_type as jsg::FromJS<'s>>::try_from_js_in(lock, prop, #parent)?
+        else {
             return Err(jsg::Error::new_incorrect_type(
                 jsg::TypeErrorContext::StructField { field: #js_name, class: #class_name },
                 &<#field_type as jsg::FromJS<'s>>::type_name(),
@@ -238,6 +243,7 @@ fn empty_struct_body(
             field_type,
             class_name,
             &quote! { __jsg_undefined },
+            &quote! { None },
         )
     });
     quote! {

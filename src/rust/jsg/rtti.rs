@@ -70,6 +70,12 @@ pub enum Type {
     /// A rest parameter, [`jsg::Arguments`](crate::Arguments), which C++ RTTI describes without
     /// its element type, so TypeScript declares it as `...name: any[]`.
     Varargs,
+    /// A function with a typed signature, [`jsg::Function<S>`](crate::Function), described as
+    /// C++ RTTI describes a `jsg::Function<Ret(Args...)>`.
+    Function {
+        args: Vec<Self>,
+        result: Box<Self>,
+    },
 }
 
 pub struct Parameter {
@@ -441,6 +447,14 @@ impl Type {
             Self::Varargs => builder
                 .init_jsg_impl()
                 .set_type(rtti_capnp::jsg_impl_type::Type::JsgVarargs),
+            Self::Function { args, result } => {
+                let mut function = builder.init_function();
+                result.write(function.reborrow().init_return_type());
+                let mut list = function.init_args(length(args.len()));
+                for (i, arg) in args.iter().enumerate() {
+                    arg.write(list.reborrow().get(length(i)));
+                }
+            }
         }
     }
 }
