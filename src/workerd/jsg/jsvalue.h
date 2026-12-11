@@ -1413,10 +1413,6 @@ inline JsMap Lock::map() {
   return JsMap(v8::Map::New(v8Isolate));
 }
 
-inline JsValue Lock::external(void* ptr) {
-  return JsValue(v8::External::New(v8Isolate, ptr, v8::kExternalPointerTypeTagDefault));
-}
-
 inline JsValue Lock::error(kj::StringPtr message) {
   return JsValue(v8::Exception::Error(v8Str(v8Isolate, message)));
 }
@@ -1431,10 +1427,6 @@ inline JsValue Lock::rangeError(kj::StringPtr message) {
 
 inline JsSymbol Lock::symbol(kj::StringPtr str) {
   return JsSymbol(v8::Symbol::New(v8Isolate, v8StrIntern(v8Isolate, str)));
-}
-
-inline JsSymbol Lock::symbolShared(kj::StringPtr str) {
-  return JsSymbol(v8::Symbol::For(v8Isolate, v8StrIntern(v8Isolate, str)));
 }
 
 inline JsSymbol Lock::symbolInternal(kj::StringPtr str) {

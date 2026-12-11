@@ -24,10 +24,6 @@ void exposeGlobalScopeType(v8::Isolate* isolate, v8::Local<v8::Context> context)
   KJ_ASSERT(check(global->Set(context, name, constructor)));
 }
 
-v8::Local<v8::Symbol> getSymbolDispose(v8::Isolate* isolate) {
-  return v8::Symbol::GetDispose(isolate);
-}
-
 void throwIfConstructorCalledAsFunction(
     const v8::FunctionCallbackInfo<v8::Value>& args, const std::type_info& type) {
   if (!args.IsConstructCall()) {

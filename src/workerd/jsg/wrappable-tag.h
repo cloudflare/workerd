@@ -76,9 +76,4 @@ constexpr v8::CppHeapPointerTagRange kNonResourceWrappableTagRange(
     static_cast<v8::CppHeapPointerTag>(kNonResourceWrappableTag),
     static_cast<v8::CppHeapPointerTag>(kNonResourceWrappableTag));
 
-// The single-tag range used to unwrap Rust JSG resources.
-constexpr v8::CppHeapPointerTagRange kRustResourceWrappableTagRange(
-    static_cast<v8::CppHeapPointerTag>(kRustResourceWrappableTag),
-    static_cast<v8::CppHeapPointerTag>(kRustResourceWrappableTag));
-
 }  // namespace workerd::jsg

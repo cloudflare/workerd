@@ -3215,14 +3215,6 @@ class Lock {
     return errorHandler(kj::mv(error));
   }
 
-  // Like tryCatch() but returns a Promise<T> that resolves to the result of func() or
-  // rejects with the result of errorHandler() if an exception is thrown.
-  template <typename T, typename Func>
-  Promise<T> tryOrReject(Func&& func) {
-    return tryCatch([&]() -> Promise<T> { return toPromise(func()); },
-        [&](Value&& error) -> Promise<T> { return rejectedPromise<T>(kj::mv(error)); });
-  }
-
   // ---------------------------------------------------------------------------
   // Promise-related stuff
 
@@ -3296,19 +3288,15 @@ class Lock {
   v8::Local<v8::Value> v8Null();
 
   v8::Local<v8::Value> v8Error(kj::StringPtr message);
-  v8::Local<v8::Value> v8TypeError(kj::StringPtr message);
 
   void v8Set(v8::Local<v8::Object> obj, V8Ref<v8::String>& name, Value& value);
   void v8Set(v8::Local<v8::Object> obj, kj::StringPtr name, v8::Local<v8::Value> value);
   void v8Set(v8::Local<v8::Object> obj, kj::StringPtr name, Value& value);
   v8::Local<v8::Value> v8Get(v8::Local<v8::Object> obj, kj::StringPtr name);
   v8::Local<v8::Value> v8Get(v8::Local<v8::Array> obj, uint idx);
-  bool v8Has(v8::Local<v8::Object> obj, kj::StringPtr name);
-  bool v8HasOwn(v8::Local<v8::Object> obj, kj::StringPtr name);
 
   template <typename T>
   V8Ref<T> v8Ref(v8::Local<T> local);
-  Data v8Data(v8::Local<v8::Data> data);
 
   kj::String serializeJson(v8::Local<v8::Value> value);
 
@@ -3527,7 +3515,6 @@ class Lock {
   JsString strExtern(kj::ArrayPtr<const uint16_t>) KJ_WARN_UNUSED_RESULT;
   JsString strExtern(kj::Arc<OwnedUtf16>) KJ_WARN_UNUSED_RESULT;
   JsSymbol symbol(kj::StringPtr) KJ_WARN_UNUSED_RESULT;
-  JsSymbol symbolShared(kj::StringPtr) KJ_WARN_UNUSED_RESULT;
   JsSymbol symbolInternal(kj::StringPtr) KJ_WARN_UNUSED_RESULT;
   JsObject obj() KJ_WARN_UNUSED_RESULT;
   JsObject obj(kj::ArrayPtr<const kj::StringPtr> keys,
@@ -3536,7 +3523,6 @@ class Lock {
   JsObject objNoProto(
       kj::ArrayPtr<kj::StringPtr> keys, kj::ArrayPtr<jsg::JsValue> values) KJ_WARN_UNUSED_RESULT;
   JsMap map() KJ_WARN_UNUSED_RESULT;
-  JsValue external(void*) KJ_WARN_UNUSED_RESULT;
   JsValue error(kj::StringPtr message) KJ_WARN_UNUSED_RESULT;
   JsValue typeError(kj::StringPtr message) KJ_WARN_UNUSED_RESULT;
   JsValue rangeError(kj::StringPtr message) KJ_WARN_UNUSED_RESULT;
@@ -3852,10 +3838,6 @@ inline kj::Maybe<T> PropertyReflection<T>::get(Lock& js, kj::StringPtr name) {
 template <typename T>
 inline V8Ref<T> Lock::v8Ref(v8::Local<T> local) {
   return V8Ref(v8Isolate, local);
-}
-
-inline Data Lock::v8Data(v8::Local<v8::Data> local) {
-  return Data(v8Isolate, local);
 }
 
 inline v8::Local<v8::Value> Lock::v8Undefined() {

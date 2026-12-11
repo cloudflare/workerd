@@ -1086,8 +1086,6 @@ constexpr bool HasConstructorMethod<T, std::void_t<decltype(&T::constructor)>> =
 //     };
 void exposeGlobalScopeType(v8::Isolate* isolate, v8::Local<v8::Context> context);
 
-v8::Local<v8::Symbol> getSymbolDispose(v8::Isolate* isolate);
-
 // A configuration type that can be derived from any input type, because it contains nothing.
 class NullConfiguration {
  public:

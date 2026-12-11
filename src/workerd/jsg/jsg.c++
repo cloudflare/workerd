@@ -256,10 +256,6 @@ v8::Local<v8::Value> Lock::v8Error(kj::StringPtr message) {
   return v8::Exception::Error(v8Str(v8Isolate, message));
 }
 
-v8::Local<v8::Value> Lock::v8TypeError(kj::StringPtr message) {
-  return v8::Exception::TypeError(v8Str(v8Isolate, message));
-}
-
 void Lock::logWarning(kj::StringPtr message) {
   IsolateBase::from(v8Isolate).logWarning(*this, message);
 }
@@ -431,14 +427,6 @@ v8::Local<v8::Value> Lock::v8Get(v8::Local<v8::Object> obj, kj::StringPtr name) 
 
 v8::Local<v8::Value> Lock::v8Get(v8::Local<v8::Array> obj, uint idx) {
   return check(obj->Get(v8Context(), idx));
-}
-
-bool Lock::v8Has(v8::Local<v8::Object> obj, kj::StringPtr name) {
-  return check(obj->Has(v8Context(), v8StrIntern(v8Isolate, name)));
-}
-
-bool Lock::v8HasOwn(v8::Local<v8::Object> obj, kj::StringPtr name) {
-  return check(obj->HasOwnProperty(v8Context(), v8StrIntern(v8Isolate, name)));
 }
 
 void Lock::runMicrotasks() {
