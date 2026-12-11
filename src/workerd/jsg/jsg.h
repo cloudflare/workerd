@@ -514,8 +514,9 @@ namespace workerd::jsg {
 //       }
 //     };
 //
-// C++ reads it with JsObject::getPrivate(js, "kUniqueSymbol"); bootstrap code uses
-// utils.getPrivate(object, "kUniqueSymbol"). Both resolve the same isolate-local key.
+// C++ reads it with JsObject::getPrivate(js, "kUniqueSymbol"); bootstrap code reads
+// object[nativeOps('util').getPrivateSymbol("kUniqueSymbol")]. Both resolve the same
+// isolate-local key.
 // Ordinary JavaScript symbols, including API-registry symbols, do not address this slot.
 #define JSG_PRIVATE_SYMBOL(name)                                                                   \
   do {                                                                                             \

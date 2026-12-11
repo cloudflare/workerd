@@ -51,10 +51,11 @@ constexpr size_t MAIN_MODULE_NAMESPACE_SNAPSHOT_INDEX = 1;
 //   the zygote's original. A stateless type (Object::jsgSnapshotStateless) is recorded by its tag
 //   alone. Slots whose index never reached the blob hold no transfer.
 // * `bootstrapStateIndex` is the context-level SnapshotCreator::AddData index of the per-isolate
-//   bootstrap's JS-held state (require(), primordials, the autogates and utils objects, the
-//   require() cache), bundled into one object and pinned by the zygote right before CreateBlob. A worker started from the snapshot rebuilds its C++ BootstrapState from it instead
-//   of running the bootstrap scripts again. None when the zygote ran without the per-isolate
-//   bootstrap.
+//   bootstrap's JS-held state (require(), nativeOps(), primordials, the autogates object, the
+//   require() cache, the native ops objects), bundled into one object and pinned by the zygote
+//   right before CreateBlob. A worker started from the snapshot rebuilds its C++ BootstrapState
+//   from it instead of running the bootstrap scripts again. None when the zygote ran without the
+//   per-isolate bootstrap.
 // * `moduleRecords` are the module-registry handles pinned into the snapshot at
 //   PREPARE_SNAPSHOT, one (specifier, type, kind) -> context-level AddData index per handle,
 //   so the loading worker can build its entries around the baked module instances instead of

@@ -66,7 +66,7 @@ v8::ScriptCompiler::CachedData* compileAsFunction(jsg::Lock& js,
     "module"_kj,
     "exports"_kj,
     "primordials"_kj,
-    "utils"_kj,
+    "nativeOps"_kj,
   };
   v8::Local<v8::String> params[kj::size(PSEUDO_GLOBAL_NAMES)];
   for (auto i: kj::indices(params)) {

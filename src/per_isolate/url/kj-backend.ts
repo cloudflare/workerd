@@ -9,7 +9,8 @@
 import type { UrlAttributes, UrlBackend } from './backend';
 import type { InternalArrayHelpers } from './internal-array';
 
-const { createLegacySearchParams, createLegacyUrl, tryCreateLegacyUrl } = utils;
+const { createLegacySearchParams, createLegacyUrl, tryCreateLegacyUrl } =
+  nativeOps('url');
 
 const {
   HREF,

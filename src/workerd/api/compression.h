@@ -318,8 +318,8 @@ class CodecStage final {
 // The synchronous codec handle for the TypeScript streams implementation's
 // CompressionStream/DecompressionStream pair (webstreams/compression.ts): a thin internal
 // JSG resource over CodecStage. Minted exclusively by the bootstrap's
-// utils.newCompressionCodec() (see newCompressionCodecCallback below and
-// per-isolate-bootstrap.c++); never registered as a global or nested type, so instances are
+// nativeOps('compression').newCompressionCodec() (see newCompressionCodecCallback below and
+// per-isolate-native-ops.c++); never registered as a global or nested type, so instances are
 // reachable only by the bootstrap module that created them — user code cannot obtain one,
 // and the type is kept out of the generated TypeScript types.
 //
@@ -367,12 +367,12 @@ class CompressionCodec final: public jsg::Object {
   CodecStage stage;
 };
 
-// The raw v8 callback behind the bootstrap's utils.newCompressionCodec(mode, format):
-// validates the mode and format (with the spec TypeErrors the legacy constructors use),
-// applies the strict_compression_checks compat flag for decompression, and allocates a
-// CompressionCodec. Defined here (rather than in per-isolate-bootstrap.c++) so the
-// compression knowledge stays with the machinery; the bootstrap only wires the utils member
-// name to this callback.
+// The raw v8 callback behind the bootstrap's
+// nativeOps('compression').newCompressionCodec(mode, format): validates the mode and format
+// (with the spec TypeErrors the legacy constructors use), applies the
+// strict_compression_checks compat flag for decompression, and allocates a CompressionCodec.
+// Defined here (rather than in per-isolate-native-ops.c++) so the compression knowledge stays
+// with the machinery; the bootstrap only wires the op's name to this callback.
 void newCompressionCodecCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 
 // =======================================================================================

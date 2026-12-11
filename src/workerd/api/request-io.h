@@ -16,9 +16,9 @@ struct RequestInitializerDict;
 
 // The I/O of an API implemented in the per-isolate bootstrap (src/per_isolate/), bound to the
 // request that created it, as a C++ API's I/O is bound to its IoContext. Obtained only from the
-// bootstrap's utils.createRequestIo(); the bootstrap never lets one reach user code. Every method
-// but isCurrent() throws, as IoContext::requireCurrentOrThrowJs() does, unless called within the
-// request it is bound to.
+// bootstrap's nativeOps('io').createRequestIo(); the bootstrap never lets one reach user code.
+// Every method but isCurrent() throws, as IoContext::requireCurrentOrThrowJs() does, unless called
+// within the request it is bound to.
 class RequestIo final: public jsg::Object {
  public:
   explicit RequestIo(IoContext::Id contextId): contextId(contextId) {}

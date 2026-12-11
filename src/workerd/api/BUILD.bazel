@@ -34,6 +34,7 @@ filegroup(
         "js-writable-stream.c++",
         "messagechannel.c++",
         "per-isolate-bootstrap.c++",
+        "per-isolate-native-ops.c++",
         "performance.c++",
         "queue.c++",
         "request-io.c++",
@@ -100,6 +101,7 @@ filegroup(
         "messagechannel.h",
         "navigator-bootstrap.h",
         "per-isolate-bootstrap.h",
+        "per-isolate-native-ops.h",
         "performance.h",
         "performance-bootstrap.h",
         "queue.h",
@@ -794,9 +796,25 @@ wd_cc_library(
     )
     for f in [
         "streams/draining-read-uaf-test.c++",
+        "streams/streams-native-source-ownership-test.c++",
+    ]
+]
+
+[
+    kj_test(
+        # Over fifty cases, each with a fixture of its own: about 10s of a medium test's 15s in a
+        # debug build with all autogates, and the whole 15s on a loaded machine.
+        size = "large",
+        src = f,
+        deps = [
+            "//src/workerd/io",
+            "//src/workerd/io:promise-wrapper",
+            "//src/workerd/tests:test-fixture",
+        ],
+    )
+    for f in [
         "streams/queue-test.c++",
         "streams/standard-test.c++",
-        "streams/streams-native-source-ownership-test.c++",
     ]
 ]
 
@@ -878,6 +896,14 @@ kj_test(
 
 kj_test(
     src = "per-isolate-bootstrap-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
+    src = "per-isolate-native-ops-test.c++",
     deps = [
         "//src/workerd/io",
         "//src/workerd/tests:test-fixture",

@@ -38,7 +38,8 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const { markPromiseHandled } = utils;
+const { markPromiseHandled } = nativeOps('util');
+const { logWarningOnce } = nativeOps('warnings');
 
 const {
   isActualObject,
@@ -109,7 +110,7 @@ const kStandardConstructorWarning =
 // IdentityTransformStream either, and it has no controller: none of its own
 // algorithms run.
 function makeIdentityFallback(warn: boolean): object {
-  if (warn) utils.logWarningOnce(kStandardConstructorWarning);
+  if (warn) logWarningOnce(kStandardConstructorWarning);
   return new IdentityTransformStream();
 }
 
@@ -460,7 +461,7 @@ class TransformStream<I = unknown, O = unknown> {
     // always standard.
     if (!isInternalRecord(transformer)) {
       if (
-        utils.getCompatFlags()[
+        nativeOps('bootstrap').getCompatFlags()[
           'transformstream_enable_standard_constructor'
         ] !== true
       ) {

@@ -8,16 +8,35 @@ at context creation, before any user code. C++ entry point:
 
 - Scripts are compiled as functions whose parameters are the
   pseudo-globals `require`, `module`, `exports`, `autogates`,
-  `primordials`, `utils` are in scope but NOT on `globalThis` (see
+  `primordials`, `nativeOps` are in scope but NOT on `globalThis` (see
   `per_isolate-env.d.ts`).
+- `nativeOps('name')` returns the object of the native ops of that name:
+  the native functions the scripts need from C++ for one area (`url`,
+  `events`, `types`, ...), as Node.js's `internalBinding()` returns a
+  binding. `NativeOpsByName` in `per_isolate-env.d.ts` declares each set,
+  and `src/workerd/api/per-isolate-native-ops.c++` implements them, but for
+  `bootstrap`, whose ops reach the bootstrap's own state, in
+  `per-isolate-bootstrap.c++`. In each context the object is created on
+  first use, is frozen, has no prototype, and is the same every time; a
+  module destructures what it needs at its top level. A new op goes into
+  the set of its area, or a set of its own, never into another area's.
+- **The nativeOps boundary is never assumed to be safe from user code.**
+  The bootstrap must never let user code reach `nativeOps`, an ops object
+  or an op, but a sandbox escape or another vulnerability could, so the
+  native side of every op is written defensively: it checks every argument
+  and throws for what it doesn't accept, never relies on a precondition
+  that only its bootstrap caller guarantees (the types in
+  `per_isolate-env.d.ts` included), and cannot crash the process or break
+  memory safety whatever it is called with. See `NativeOps` in
+  `src/workerd/api/per-isolate-native-ops.h` for the rules.
 - Two phases. `main.ts`, and every module it loads as it runs, may depend
   on autogates but not on compatibility flags, since a startup snapshot
   shares their effects between Workers with different flags.
   `runPostSnapshotBootstrap()` then runs `main-post.ts`, which installs
-  what the flags gate. `utils.getCompatFlags()` returns an object mapping
-  every enable-flag to whether it is set from then on, and throws
-  before: a module loaded in the main phase may call it only in a function
-  that runs later.
+  what the flags gate. `nativeOps('bootstrap').getCompatFlags()` returns an
+  object mapping every enable-flag to whether it is set from then on, and
+  throws before: a module loaded in the main phase may call it only in a
+  function that runs later.
 - Module system is bootstrap CommonJS: `require('webstreams/queue')` +
   `module.exports = {...}`. The `src/node/` ESM-only rule does NOT apply
   here. Circular requires are a FATAL startup error — keep modules
@@ -41,28 +60,32 @@ at context creation, before any user code. C++ entry point:
   see `urlpattern/AGENTS.md`.
 - Under the `TS_TEXT_DECODER` autogate, `main-post.ts` installs the TypeScript
   `TextDecoder` (`text-decoder.ts`), a WebIDL layer over the static methods
-  of the Rust `utils.TextDecoderUtil` (`src/rust/encoding/text_decoder.rs`),
-  replacing the C++ `TextDecoder` class. When `text_decoder_cjk_decoder` is
-  off, the Rust decoder calls ICU's `UConverter` directly for CJK encodings.
+  of the Rust `nativeOps('encoding').TextDecoderUtil`
+  (`src/rust/encoding/text_decoder.rs`), replacing the C++ `TextDecoder`
+  class. When `text_decoder_cjk_decoder` is off, the Rust decoder calls ICU's
+  `UConverter` directly for CJK encodings.
   TS `TextDecoderStream` (`webstreams/encoding.ts`), `EventSource`, and
   `url/urlencoded.ts` also use this `TextDecoder` when `TS_TEXT_DECODER` is
   enabled.
 - Under the `TS_TEXT_ENCODER` autogate, `main-post.ts` installs the TypeScript
   `TextEncoder` (`text-encoder.ts`), a WebIDL layer over the static methods
-  of the Rust `utils.TextEncoderUtil` (`src/rust/encoding/text_encoder.rs`),
+  of the Rust `nativeOps('encoding').TextEncoderUtil`
+  (`src/rust/encoding/text_encoder.rs`),
   which replaces the C++ class.
 - `main.ts` installs `structuredClone()` (`structured-clone.ts`, a WebIDL
-  layer over the native `utils.structuredClone()`); its suite is in
+  layer over the native `nativeOps('serialization').structuredClone()`); its
+  suite is in
   `src/tests/structured-clone/`, and its types in
   `types/defines/structured-clone.d.ts`.
 - Under the `TS_CLOUDFLARE_GLOBAL` autogate, the `Cloudflare` global is the
   object `cloudflare-global.ts` makes, which replaces the C++ class's; see
   `main.ts` for how it loads. Its `compatibilityFlags` is a frozen copy of
-  `utils.getCompatFlags()`. `src/tests/cloudflare-global/AGENTS.md`
+  `nativeOps('bootstrap').getCompatFlags()`. `src/tests/cloudflare-global/AGENTS.md`
   describes the behavior and keeps the ledger of differences.
 - `main-post.ts` defines `MessageChannel` and `MessagePort` (`messagechannel/`)
   under `expose_global_message_channel`, as lazy data properties
-  (`utils.defineLazyDataProperty()`): `messagechannel/messagechannel` loads
+  (`nativeOps('bootstrap').defineLazyDataProperty()`):
+  `messagechannel/messagechannel` loads
   on first use, through them or through `cloudflare-internal:messagechannel`
   (`requireBootstrapExport()` in `per-isolate-bootstrap.h`), which
   `node:worker_threads` uses. Use the same for any other global few Workers
@@ -112,8 +135,8 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
 - Order: `primordials`, workerd's `main` and `main-post`, then
   `<prefix>main`, all before the WeakRef globals are removed. The
   embedder's scripts run in the post-snapshot phase
-  (`runPostSnapshotBootstrap()`), so they may call `utils.getCompatFlags()`
-  at the top level. A failure is fatal, as for workerd's.
+  (`runPostSnapshotBootstrap()`), so they may call
+  `nativeOps('bootstrap').getCompatFlags()` at the top level. A failure is fatal, as for workerd's.
 - Every embedder script is named under the prefix; `require()` takes the
   full specifier (`require('embedder/foo')`, not `require('./foo')`).
 - Embedder scripts share the require() cache and pseudo-globals and can
@@ -181,7 +204,8 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   `Symbol.hasInstance`). A cloneable class (below) brand-checks with a
   V8-private property instead.
 - C++/bootstrap-only markers and extraction hooks are V8-private
-  properties, keyed by `utils.getPrivateSymbol(name)` (`v8::Private::ForApi`)
+  properties, keyed by `nativeOps('util').getPrivateSymbol(name)`
+  (`v8::Private::ForApi`)
   and read and written as `object[key]`; C++ reaches them by the same name.
   The properties are neither reflected nor inherited, and the keys must stay
   in module scope. Ordinary symbols, including `getApiSymbol` results, are

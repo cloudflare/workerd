@@ -23,16 +23,17 @@ of every departure from the C++, toward the URLPattern standard and WebIDL.
 Its suite runs against both implementations; change the code and the ledger
 together.
 
-- The parser is chosen once per context from `urlpattern_standard`: utils'
-  `urlPatternCompile` / `urlPatternProcessInit` (ada) or the `legacy*` pair
-  (`jsg::UrlPattern`), in `api/urlpattern-bootstrap.h`. It decides every
-  pattern, the components an init input processes to, the RegExp flags and
-  the errors. Everything else is here, the same for both.
+- The parser is chosen once per context from `urlpattern_standard`:
+  `nativeOps('urlpattern')`'s `urlPatternCompile` / `urlPatternProcessInit`
+  (ada) or the `legacy*` pair (`jsg::UrlPattern`), in
+  `api/urlpattern-bootstrap.h`. It decides every pattern, the components an
+  init input processes to, the RegExp flags and the errors. Everything else
+  is here, the same for both.
 - **Compile natively, match here.** A compiled component is its pattern
   string, its RegExp, its group names and ada's fast-path type
   (`FULL_WILDCARD`, `EXACT_MATCH`, `EMPTY`, else the RegExp); legacy
   components are always RegExps. A string input needs no native call beyond
-  `utils.urlParse`.
+  `nativeOps('url').urlParse`.
 - Matching uses `RegExpPrototypeExec`, the builtin, so a patched
   `RegExp.prototype.exec` is never called while matching. Compiling is
   native: ada's regex provider (`api/urlpattern-regex.h`) reaches the

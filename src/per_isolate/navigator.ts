@@ -36,9 +36,10 @@ const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
 const serialization: SerializationHelpers = require('serialization');
 const { markUncloneable } = serialization;
 
-const { createNavigatorNative, getPrivateSymbol } = utils;
+const { createNavigatorNative } = nativeOps('navigator');
+const { getPrivateSymbol } = nativeOps('util');
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 // V8-private, so that it is neither inherited nor forgeable: an object that
 // inherits from the navigator is not one.

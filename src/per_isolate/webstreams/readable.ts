@@ -91,12 +91,11 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const {
-  isArrayBuffer,
-  isArrayBufferView,
-  isSharedArrayBuffer,
-  markPromiseHandled,
-} = utils;
+const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
+  nativeOps('types');
+const { getPrivateSymbol, markPromiseHandled } = nativeOps('util');
+const { addAbortAlgorithm } = nativeOps('abort');
+const { logWarningOnce } = nativeOps('warnings');
 
 const {
   StreamQueue,
@@ -287,7 +286,7 @@ let isByteStreamController: (value: unknown) => boolean;
 // unwrap runs during RPC deserialization, inside V8's no-JS-execution
 // scope. Proxies deliberately do not convey it (the C++ check rejects
 // proxies up front), matching the #-brand's no-tunneling behavior.
-const kReadableStreamBrand = utils.getPrivateSymbol('kReadableStreamBrand');
+const kReadableStreamBrand = getPrivateSymbol('kReadableStreamBrand');
 
 // The Node.js stream-interop hooks, keyed by the well-known symbols Node's
 // own web streams carry. node:stream's finished()/eos() observes a web
@@ -1470,7 +1469,9 @@ function byobReadsInPlace<R>(stream: ReadableStream<R>): boolean {
   return (
     readableStreamReadsInPlaceIfLegacy(stream) &&
     // Read at each call: this module loads before the flags are known.
-    utils.getCompatFlags()['streams_byob_reader_detaches_buffer'] !== true
+    nativeOps('bootstrap').getCompatFlags()[
+      'streams_byob_reader_detaches_buffer'
+    ] !== true
   );
 }
 
@@ -1510,7 +1511,7 @@ function deliverInPlace(
   let byteOffset = info.byteOffset;
   let amount = read.byteLength;
   if (ArrayBufferPrototypeDetachedGet(buffer)) {
-    if (amount > 0) utils.logWarningOnce(kInPlaceDetachedWarning);
+    if (amount > 0) logWarningOnce(kInPlaceDetachedWarning);
     return {
       value: new viewCtor(new ArrayBuffer(0), 0, 0),
       done,
@@ -1518,7 +1519,7 @@ function deliverInPlace(
   }
   const liveLength = ArrayBufferPrototypeByteLengthGet(buffer);
   if (byteOffset > liveLength || amount > liveLength - byteOffset) {
-    if (amount > 0) utils.logWarningOnce(kInPlaceShrunkWarning);
+    if (amount > 0) logWarningOnce(kInPlaceShrunkWarning);
     if (byteOffset >= liveLength) {
       // The view's offset is past the buffer's end now.
       byteOffset = 0;
@@ -3541,7 +3542,7 @@ function pipeToInternal<R>(
     if (AbortSignalAbortedGet(signal)) {
       abortAlgorithm();
     } else {
-      abortRegistration = utils.addAbortAlgorithm(signal, abortAlgorithm);
+      abortRegistration = addAbortAlgorithm(signal, abortAlgorithm);
     }
   }
 
@@ -3585,7 +3586,7 @@ function pipeToInternal<R>(
   // destination for the cycle check of a later pipe (finalize clears it).
   if (!shuttingDown) {
     const cycleLength = pipeCycleLength(source, destination);
-    if (cycleLength > 0) utils.logWarningOnce(pipeCycleWarning(cycleLength));
+    if (cycleLength > 0) logWarningOnce(pipeCycleWarning(cycleLength));
     setReadableStreamPipeDestination(source, destination);
   }
 

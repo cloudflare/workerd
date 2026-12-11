@@ -8,9 +8,9 @@
 
 namespace workerd::api {
 
-// The native backend of the per-isolate bootstrap's URLPattern implementation, exposed as utils
-// members. Every member is stateless: compiling a pattern returns its components, and the
-// TypeScript side matches them itself.
+// The native backend of the per-isolate bootstrap's URLPattern implementation, exposed as
+// nativeOps('urlpattern'). Every member is stateless: compiling a pattern returns its components,
+// and the TypeScript side matches them itself.
 //
 // An init is a URLPatternInit as an array of INIT_LENGTH elements: protocol, username, password,
 // hostname, port, pathname, search, hash and baseURL, each a string or undefined for absent.

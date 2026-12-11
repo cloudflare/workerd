@@ -5,8 +5,8 @@
 //
 // This module is the WebIDL layer: the receiver checks and the argument
 // conversions, in the C++ class's order and with its messages. The static
-// methods of utils.TextDecoderUtil (src/rust/encoding/text_decoder.rs) resolve
-// labels and decode.
+// methods of nativeOps('encoding').TextDecoderUtil
+// (src/rust/encoding/text_decoder.rs) resolve labels and decode.
 //
 // DIFFERENCES FROM THE C++ IMPLEMENTATION
 //
@@ -51,9 +51,10 @@ const {
   uncurryThis,
 } = primordials;
 
-const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } = utils;
+const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
+  nativeOps('types');
 
-const textDecoderUtil = utils.TextDecoderUtil;
+const textDecoderUtil = nativeOps('encoding').TextDecoderUtil;
 if (textDecoderUtil === undefined) {
   throw new TypeErrorCtor('TextDecoderUtil is not available');
 }
@@ -74,7 +75,7 @@ const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 const kSpecCompliantPropertyAttributes =
   compatFlags['spec_compliant_property_attributes'] === true;

@@ -1270,13 +1270,10 @@ void SerializedBufferDisposer::disposeImpl(void* firstElement,
   free(firstElement);
 }
 
-JsValue structuredClone(
-    Lock& js, const JsValue& value, kj::Maybe<kj::Array<JsValue>> maybeTransfer) {
+JsValue structuredClone(Lock& js, const JsValue& value, kj::ArrayPtr<JsValue> transfer) {
   Serializer ser(js);
-  KJ_IF_SOME(transfers, maybeTransfer) {
-    for (auto& item: transfers) {
-      ser.transfer(js, item);
-    }
+  for (auto& item: transfer) {
+    ser.transfer(js, item);
   }
   ser.write(js, value);
   auto released = ser.release();

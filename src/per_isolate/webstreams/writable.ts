@@ -43,7 +43,9 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const { isArrayBuffer, isArrayBufferView, utf8Length } = utils;
+const { isArrayBuffer, isArrayBufferView } = nativeOps('types');
+const { utf8Length } = nativeOps('encoding');
+const { getPrivateSymbol } = nativeOps('util');
 
 // The native backend (see the fence conventions in native.ts). The cast
 // restores the real shape.
@@ -225,7 +227,7 @@ let isWritableStream: (value: unknown) => boolean;
 // unwrap runs during RPC deserialization, inside V8's no-JS-execution
 // scope. Proxies deliberately do not convey it (the C++ check rejects
 // proxies up front), matching the #-brand's no-tunneling behavior.
-const kWritableStreamBrand = utils.getPrivateSymbol('kWritableStreamBrand');
+const kWritableStreamBrand = getPrivateSymbol('kWritableStreamBrand');
 
 // The Node.js stream-interop hooks (see readable.ts for the full note):
 // node:stream observes completion through `stream[kIsClosedPromise].promise`

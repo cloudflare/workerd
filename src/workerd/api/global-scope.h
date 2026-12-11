@@ -145,8 +145,8 @@ class Navigator final: public jsg::Object {
 
 // The native half of the TypeScript Navigator (src/per_isolate/navigator.ts, under the
 // TS_NAVIGATOR autogate): what needs an IoContext, JSG's conversion of a request body, or a C++
-// object. Obtained only from the bootstrap's utils.createNavigatorNative(); the bootstrap never
-// lets one reach user code.
+// object. Obtained only from the bootstrap's nativeOps('navigator').createNavigatorNative(); the
+// bootstrap never lets one reach user code.
 class NavigatorNative final: public jsg::Object {
  public:
   // Stateless object, safe to recreate for a worker started from a snapshot.

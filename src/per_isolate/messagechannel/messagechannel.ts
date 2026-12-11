@@ -49,8 +49,9 @@
 // A port is a real EventTarget, extending the C++ one through
 // events/event-target-internals. Its listener-count hook on 'message' starts
 // the port when the first listener arrives and returns it to queueing when
-// the last leaves. Messages are cloned with utils.cloneMessageData() and
-// dispatched from reactions scheduled with utils.queueReaction(), so a throw
+// the last leaves. Messages are cloned with
+// nativeOps('serialization').cloneMessageData() and dispatched from reactions
+// scheduled with nativeOps('util').queueReaction(), so a throw
 // that escapes a delivery is an unhandled rejection. Each port is branded
 // "workerd:MessagePort" so that C++ accepts it as a MessageEvent's source or
 // one of its ports.
@@ -86,7 +87,8 @@ const {
   WeakRefPrototypeDeref,
 } = primordials;
 
-const { cloneMessageData, getPrivateSymbol, queueReaction } = utils;
+const { cloneMessageData } = nativeOps('serialization');
+const { getPrivateSymbol, queueReaction } = nativeOps('util');
 
 const {
   EventTarget,
@@ -369,7 +371,9 @@ class MessageChannel {
 // The rest makes the classes look as JSG's do.
 
 const kSpecCompliantPropertyAttributes =
-  utils.getCompatFlags()['spec_compliant_property_attributes'] === true;
+  nativeOps('bootstrap').getCompatFlags()[
+    'spec_compliant_property_attributes'
+  ] === true;
 
 // JSG methods are enumerable, and their length counts no optional
 // parameters.

@@ -578,8 +578,8 @@ JsRef<JsValue> JsValue::addRef(Lock& js) {
   return JsRef<JsValue>(js, *this);
 }
 
-JsValue JsValue::structuredClone(Lock& js, kj::Maybe<kj::Array<JsValue>> maybeTransfers) {
-  return jsg::structuredClone(js, *this, kj::mv(maybeTransfers));
+JsValue JsValue::structuredClone(Lock& js, kj::ArrayPtr<jsg::JsValue> transfer) {
+  return jsg::structuredClone(js, *this, transfer);
 }
 
 JsMessage JsMessage::create(Lock& js, const JsValue& exception) {

@@ -12,10 +12,10 @@ class Blob;
 
 namespace messageevent {
 
-// A MessagePort as a MessageEvent holds one: an instance of the per-isolate bootstrap's
-// MessagePort (src/per_isolate/messagechannel/), whose constructor marks it with the private
-// brand BRAND (`utils.setPrivate(port, BRAND, true)`). The class is named after the type users
-// know, and lives in a namespace of its own, so that JSG's conversion errors name the type.
+// A MessagePort as a MessageEvent holds one: an instance of the per-isolate bootstrap's MessagePort
+// (src/per_isolate/messagechannel/), whose constructor marks it with the private brand BRAND
+// (`port[nativeOps('util').getPrivateSymbol(BRAND)] = true`). The class is named after the type
+// users know, and lives in a namespace of its own, so that JSG's conversion errors name the type.
 //
 // RTTI describes it as an object; MessageEvent's TypeScript overrides name it MessagePort,
 // which src/per_isolate/messagechannel/messagechannel.public.d.ts declares.

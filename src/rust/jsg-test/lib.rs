@@ -895,9 +895,10 @@ impl Harness {
     }
 
     /// The key of the V8 private property `name`, as the per-isolate bootstrap's
-    /// `utils.getPrivateSymbol()` gives it to JavaScript, which can use it as a property key that
-    /// no reflection reveals. The names of the serialization protocol's properties are those of
-    /// C++ JSG's `JS_SERIALIZE_MODE_KEY`, `JS_CLONEABLE_KEY` and `DOM_EXCEPTION_PROTOTYPE_KEY`.
+    /// `nativeOps('util').getPrivateSymbol()` gives it to JavaScript, which can use it as a
+    /// property key that no reflection reveals. The names of the serialization protocol's
+    /// properties are those of C++ JSG's `JS_SERIALIZE_MODE_KEY`, `JS_CLONEABLE_KEY` and
+    /// `DOM_EXCEPTION_PROTOTYPE_KEY`.
     ///
     /// # Panics
     ///

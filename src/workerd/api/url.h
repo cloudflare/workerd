@@ -313,8 +313,8 @@ class URLSearchParams: public jsg::Object {
 };
 
 // A LegacyUrl as the per-isolate bootstrap's URL implementation holds it: the native backend of a
-// URL, and of its searchParams, on the legacy path. utils.createLegacyUrl() and its siblings
-// (api/url-bootstrap.h) make one. A URL and its searchParams share one handle.
+// URL, and of its searchParams, on the legacy path. nativeOps('url').createLegacyUrl() and its
+// siblings (api/url-bootstrap.h) make one. A URL and its searchParams share one handle.
 //
 // The members are LegacyUrl's. Their string arguments are USVStrings.
 class LegacyUrlHandle final: public jsg::Object {

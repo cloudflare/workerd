@@ -29,8 +29,8 @@ export const toStringTagBranding = {
 
 export const codecFactoryNotExposed = {
   test() {
-    // The internal C++ codec factory is injected through the bootstrap's
-    // utils pseudo-global, never a JS-visible surface.
+    // The internal C++ codec factory is reached through the bootstrap's
+    // nativeOps pseudo-global, never a JS-visible surface.
     strictEqual('newCodec' in CompressionStream, false);
     strictEqual('newCodec' in DecompressionStream, false);
     strictEqual('newCompressionCodec' in globalThis, false);

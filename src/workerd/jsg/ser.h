@@ -652,7 +652,6 @@ class SerializedBufferDisposer: public kj::ArrayDisposer {
 };
 constexpr SerializedBufferDisposer SERIALIZED_BUFFER_DISPOSER;
 
-JsValue structuredClone(
-    Lock& js, const JsValue& value, kj::Maybe<kj::Array<JsValue>> maybeTransfer = kj::none);
+JsValue structuredClone(Lock& js, const JsValue& value, kj::ArrayPtr<JsValue> transfer = nullptr);
 
 }  // namespace workerd::jsg

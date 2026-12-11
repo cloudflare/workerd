@@ -7,8 +7,8 @@
 // `typescript_implemented_streams` flag it would inherit from the wrong class.
 //
 // The hashing is done by a native context obtained from
-// utils.createDigestContext(); this module owns only the stream semantics and
-// the state machine. See DigestContextHandle in
+// nativeOps('digest').createDigestContext(); this module owns only the stream
+// semantics and the state machine. See DigestContextHandle in
 // src/workerd/api/crypto/crypto.h for the native side.
 //
 // STATE MACHINE
@@ -68,12 +68,9 @@ const {
   TypeError,
 } = primordials;
 
-const {
-  isArrayBuffer,
-  isArrayBufferView,
-  markPromiseHandled,
-  createDigestContext,
-} = utils;
+const { isArrayBuffer, isArrayBufferView } = nativeOps('types');
+const { markPromiseHandled } = nativeOps('util');
+const { createDigestContext } = nativeOps('digest');
 
 const {
   kNullProtoObject,

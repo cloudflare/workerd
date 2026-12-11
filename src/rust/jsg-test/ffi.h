@@ -185,7 +185,7 @@ bool cpp_exception_to_kj(Isolate* isolate, ::workerd::rust::jsg::Local value);
     Isolate* isolate, ::workerd::rust::jsg::Local exception);
 
 // The key of the V8 private property `name`, as the per-isolate bootstrap's
-// utils.getPrivateSymbol() gives it to JavaScript.
+// nativeOps('util').getPrivateSymbol() gives it to JavaScript.
 ::workerd::rust::jsg::Local private_symbol(Isolate* isolate, ::rust::Str name);
 
 // Disallows JavaScript execution, as jsg::DisallowJavaScriptScope does for JSG code, without V8's

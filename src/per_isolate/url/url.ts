@@ -59,7 +59,7 @@ const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 // Only the selected backend is loaded.
 const backend = require(
@@ -74,7 +74,7 @@ const kInstanceProperties =
   compatFlags['url_standard'] !== true &&
   compatFlags['workers_api_getters_setters_on_prototype'] !== true;
 
-const { getPrivateSymbol } = utils;
+const { getPrivateSymbol } = nativeOps('util');
 
 // V8-private, so user code cannot read or forge them: the C++ bridge
 // (api/url-bridge.h) recognizes an instance by its brand without running

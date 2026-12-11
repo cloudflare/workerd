@@ -171,7 +171,8 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const { isArrayBufferView, isUint8Array, markPromiseHandled } = utils;
+const { isArrayBufferView, isUint8Array } = nativeOps('types');
+const { getPrivateSymbol, markPromiseHandled } = nativeOps('util');
 
 const { isActualObject, normalizeExpectedLength, convertCallback } =
   require('webstreams/common') as CommonHelpers;
@@ -190,9 +191,9 @@ const { createReadResult, filledView, unfilledView } =
 // ---------------------------------------------------------------------------
 // The construction-time handshake
 
-// These keys name V8-private slots (see utils.getPrivateSymbol), which C++
-// reaches by the same names.
-const kNativeSource = utils.getPrivateSymbol('kNativeSource');
+// These keys name V8-private slots (see nativeOps('util').getPrivateSymbol),
+// which C++ reaches by the same names.
+const kNativeSource = getPrivateSymbol('kNativeSource');
 
 // Private markers are not inherited and cannot invoke user property traps.
 // Only native code and bootstrap utilities can install them.
@@ -228,12 +229,12 @@ function hasOwnMarker(
 //     write in flight) when the underlying connection is taken over
 //     (e.g. Socket startTls). Returns the error the stream's pending
 //     writes reject with.
-const kNativeSink = utils.getPrivateSymbol('kNativeSink');
+const kNativeSink = getPrivateSymbol('kNativeSink');
 
 // Private extraction slot for native-backed WritableStream instances.
 // It holds a shared extractor function, one-shot via locked precondition.
 // Writable has no "disturbed" concept - locked is the only precondition.
-const kExtractNativeSink = utils.getPrivateSymbol('kExtractNativeSink');
+const kExtractNativeSink = getPrivateSymbol('kExtractNativeSink');
 
 function isNativeUnderlyingSink(sink: object): boolean {
   return hasOwnMarker(sink, kNativeSink, 'sink');
@@ -247,7 +248,7 @@ function isNativeUnderlyingSink(sink: object): boolean {
 // after extraction (presence means "native-backed", not "extractable");
 // the extractor's locked/disturbed preconditions make it one-shot. The
 // slot is inaccessible to user code, including symbol reflection.
-const kExtractNativeSource = utils.getPrivateSymbol('kExtractNativeSource');
+const kExtractNativeSource = getPrivateSymbol('kExtractNativeSource');
 
 // Returns true if `source` is native-marked; false for ordinary (queued)
 // sources.

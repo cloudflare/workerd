@@ -2,7 +2,8 @@
 
 // CompressionStream and DecompressionStream - Compression Streams spec
 // pairs implemented over the synchronous C++ codec handle minted by
-// utils.newCompressionCodec (api/compression.h CompressionCodec).
+// nativeOps('compression').newCompressionCodec (api/compression.h
+// CompressionCodec).
 //
 // ARCHITECTURE: the codec core is the C++ CodecStage - eager on push,
 // buffering its own output. The pair is a JS writable sink feeding the
@@ -44,7 +45,7 @@ import type { ViewExtentHelpers } from './view-extent';
 const { ObjectDefineProperties, SymbolToStringTag, TypeError, uncurryThis } =
   primordials;
 
-const { isSharedArrayBuffer } = utils;
+const { isSharedArrayBuffer } = nativeOps('types');
 
 // Captured for primordials discipline - ToString coercion per spec.
 const StringCoerce = String;
@@ -92,7 +93,7 @@ const byteControllerError = uncurryThis(
   ReadableByteStreamController.prototype.error
 ) as (controller: object, reason: unknown) => void;
 
-// The synchronous codec handle produced by utils.newCompressionCodec: an
+// The synchronous codec handle produced by newCompressionCodec: an
 // internal JSG resource (CompressionCodec in api/compression.h). Its methods
 // live on a per-isolate JSG prototype that user code can never reach - the
 // handle instances are module-private and the type is registered as neither a
@@ -109,9 +110,9 @@ interface CodecHandle {
 // output is moved into the readable's queue in.
 const kPieceSize = 64 * 1024;
 
-// The C++ codec factory, injected through the bootstrap's utils pseudo-global
-// (never present on globalThis or any user-visible surface).
-const newCodec = utils.newCompressionCodec as (
+// The C++ codec factory, from the bootstrap's nativeOps pseudo-global (never
+// present on globalThis or any user-visible surface).
+const newCodec = nativeOps('compression').newCompressionCodec as (
   mode: 'compress' | 'decompress',
   format: string
 ) => CodecHandle;

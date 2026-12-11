@@ -284,8 +284,8 @@ struct SerTestContext: public ContextGlobalObject {
     setAlignedPointerInEmbedderData(js.v8Context(), ContextPointerSlot::BOOTSTRAP_STATE, nullptr);
   }
 
-  // The key of the V8 private property `name`, as the bootstrap's utils.getPrivateSymbol()
-  // returns it.
+  // The key of the V8 private property `name`, as the bootstrap's
+  // nativeOps('util').getPrivateSymbol() returns it.
   JsValue getPrivateSymbol(Lock& js, kj::String name) {
     v8::Local<v8::String> slot = js.strIntern("key"_kj);
     auto holder = v8::ObjectTemplate::New(js.v8Isolate);
@@ -438,11 +438,10 @@ struct SerTestContext: public ContextGlobalObject {
   // Mirror of the global `structuredClone(value, { transfer })`, for testing transfer handling.
   JsValue structuredCloneWithTransfer(
       Lock& js, JsValue value, jsg::Optional<kj::Array<JsValue>> transfer) {
-    kj::Maybe<kj::Array<JsValue>> maybeTransfer;
     KJ_IF_SOME(t, transfer) {
-      maybeTransfer = kj::mv(t);
+      return jsg::structuredClone(js, value, t);
     }
-    return jsg::structuredClone(js, value, kj::mv(maybeTransfer));
+    return jsg::structuredClone(js, value);
   }
 
   JSG_RESOURCE_TYPE(SerTestContext) {

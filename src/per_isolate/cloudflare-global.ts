@@ -26,7 +26,7 @@ const { markAsRuntimeClass, removeToStringTagUnlessFlagged } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 // A function rather than a class, so that it has the shape JSG gives the C++
 // constructor: a name and a length of 0, a `prototype` that is writable
@@ -46,12 +46,12 @@ function Cloudflare(): void {
 // constructor.
 const kPrototype = Cloudflare.prototype as object;
 
-// What `Cloudflare.compatibilityFlags` is: an object without a prototype
-// that maps the name of every compatibility enable-flag to whether it is
-// set, in schema order, and that nothing can change. That is what
-// utils.getCompatFlags() returns, so this is a frozen copy of it. The
-// properties are assigned, which on an object without a prototype runs no
-// setter.
+// What `Cloudflare.compatibilityFlags` is: an object without a prototype that
+// maps the name of every compatibility enable-flag to whether it is set, in
+// schema order, and that nothing can change. That is what
+// nativeOps('bootstrap').getCompatFlags() returns, so this is a frozen copy of
+// it. The properties are assigned, which on an object without a prototype runs
+// no setter.
 function createCompatibilityFlags(): object {
   const flags = ObjectCreate(null) as Record<string, boolean>;
   const names = ObjectKeys(compatFlags);

@@ -82,7 +82,7 @@ function installWebStreams() {
   const { Crypto } = globalThis as unknown as {
     Crypto: { prototype: object };
   };
-  utils.defineLazyDataProperty(
+  nativeOps('bootstrap').defineLazyDataProperty(
     Crypto.prototype,
     'DigestStream',
     'crypto/digest-stream',
@@ -188,7 +188,8 @@ function maybeInstallWebFileSystemStreams() {
 // pass-through (Content-Length integration). Gated by a separate
 // experimental flag that may never lose its experimental annotation.
 function maybeInstallDrainingReader() {
-  if (!utils.getCompatFlags()['expose_draining_reader']) return;
+  if (!nativeOps('bootstrap').getCompatFlags()['expose_draining_reader'])
+    return;
 
   const { ReadableStreamDrainingReader } = require('webstreams/streams');
   ObjectDefineProperties(globalThis, {

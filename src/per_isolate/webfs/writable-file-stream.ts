@@ -4,8 +4,9 @@
 // handle.
 //
 // The file semantics are done by a native context obtained from
-// utils.createFileSystemWriteContext(); this module owns only the stream
-// wiring. See FileSystemWriteContextHandle in src/workerd/api/filesystem.h.
+// nativeOps('filesystem').createFileSystemWriteContext(); this module owns only
+// the stream wiring. See FileSystemWriteContextHandle in
+// src/workerd/api/filesystem.h.
 //
 // CONSTRUCTION
 //
@@ -52,7 +53,7 @@ const {
   TypeError,
 } = primordials;
 
-const { createFileSystemWriteContext } = utils;
+const { createFileSystemWriteContext } = nativeOps('filesystem');
 
 const {
   kNullProtoObject,

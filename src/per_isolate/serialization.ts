@@ -57,9 +57,9 @@
 // instances were read. So:
 //
 // - Keep the state deserialize() restores under private symbols
-//   (utils.getPrivateSymbol), not #private fields, which an instance made
-//   without the constructor lacks; and brand-check it the same way, not with
-//   `#field in`.
+//   (nativeOps('util').getPrivateSymbol), not #private fields, which an
+//   instance made without the constructor lacks; and brand-check it the same
+//   way, not with `#field in`.
 // - Define the instance's other properties with ObjectDefineProperty(), not
 //   `=`, which calls any setter on the prototype chain, where user code may
 //   have installed one: on the class's prototype if user code can reach it,
@@ -100,7 +100,7 @@ const {
   TypedArrayPrototype,
   TypeError,
 } = primordials;
-const { getPrivateSymbol } = utils;
+const { getPrivateSymbol } = nativeOps('util');
 
 const kSerializeMode = getPrivateSymbol('workerd:serializeMode');
 const kCloneable = getPrivateSymbol('workerd:cloneable');

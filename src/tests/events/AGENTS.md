@@ -33,7 +33,8 @@ While a suite covers both implementations:
   `@all-autogates` variants still enable every other autogate.
 - **Legacy cells run on both implementations.** Unlike the streams, these
   TypeScript implementations honor the same compat flags the C++ ones do
-  (they consult them through `utils.getCompatFlags()` in the bootstrap), so
+  (they consult them through `nativeOps('bootstrap').getCompatFlags()` in the
+  bootstrap), so
   the unflagged behaviors are asserted for each, in `<name>-cpp-legacy` and
   `<name>-ts-legacy`.
 

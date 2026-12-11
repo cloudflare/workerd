@@ -30,7 +30,7 @@ v8::CppHeapPointerTagRange getPerformanceTagRangeForBootstrap(jsg::Lock& js);
 double performanceNowForBootstrap(
     jsg::Lock& js, v8::Local<v8::Object> instance, v8::CppHeapPointerTagRange tagRange);
 
-// utils.getPerformancePrototype(): Performance.prototype, without creating the
+// nativeOps('performance').getPerformancePrototype(): Performance.prototype, without creating the
 // lazily allocated globalThis.performance singleton. The Performance class is
 // only a global under the performance compat flags, so this is the only way the
 // bootstrap can reach the prototype in every configuration.

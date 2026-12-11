@@ -7,7 +7,8 @@ directory. **The tests are the normative artifact.** Both the C++
 implementation (`src/workerd/api/crypto/crypto.{h,c++}`) and the TypeScript
 implementation (`src/per_isolate/crypto/digest-stream.ts`, behind
 the `TS_WEB_STREAMS` autogate) are covered. Both drive the SAME native
-digest context (`utils.createDigestContext` → CRC/OpenSSL contexts and the
+digest context (`nativeOps('digest').createDigestContext` → CRC/OpenSSL
+contexts and the
 WTF-8/toWellFormed string encoder), so hashing, string encoding, and byte
 counting are parity by construction; divergences live in the stream
 wrapper and promise plumbing. DigestStream is non-standard: no WPT exists.

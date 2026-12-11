@@ -1,8 +1,9 @@
 // performance.now() and performance.timeOrigin (High Resolution Time), as a
 // TypeScript facade over the native Performance object. The clock stays native:
-// utils.performanceNow() reads the IoContext's Spectre-safe time, which is
-// exactly what Date.now() returns, and keeps the perf-event accounting. See
-// AGENTS.md in this directory for the contract and the divergences.
+// nativeOps('performance').performanceNow() reads the IoContext's Spectre-safe
+// time, which is exactly what Date.now() returns, and keeps the perf-event
+// accounting. See AGENTS.md in this directory for the contract and the
+// divergences.
 
 import type { RuntimeClassHelpers } from '../runtime-class';
 
@@ -13,8 +14,9 @@ const { setNameAndLength } = require('runtime-class') as RuntimeClassHelpers;
 
 // Both natives take the Performance as a signature-checked `this` (see "THE C++
 // CONTRACT" in AGENTS.md).
-const performanceNow = uncurryThis(utils.performanceNow);
-const requirePerformance = uncurryThis(utils.requirePerformance);
+const performanceOps = nativeOps('performance');
+const performanceNow = uncurryThis(performanceOps.performanceNow);
+const requirePerformance = uncurryThis(performanceOps.requirePerformance);
 
 // Object-literal methods and accessors are, like JSG members, neither
 // constructors nor carriers of a `prototype` property, and their length is 0,
@@ -66,7 +68,11 @@ function install(proto: object): void {
 // spec_compliant_property_attributes, as JSG names its getters there. It reads
 // the flags, so it may run only in the post-snapshot phase (main-post.ts).
 function nameGetterIfFlagged(): void {
-  if (utils.getCompatFlags()['spec_compliant_property_attributes'] === true) {
+  if (
+    nativeOps('bootstrap').getCompatFlags()[
+      'spec_compliant_property_attributes'
+    ] === true
+  ) {
     setNameAndLength(getTimeOrigin, 'get timeOrigin', 0);
   }
 }

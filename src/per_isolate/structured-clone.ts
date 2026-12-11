@@ -5,22 +5,21 @@
 //
 // This module is the WebIDL layer: the receiver check, the argument count, and
 // the conversion of the StructuredSerializeOptions dictionary. The clone itself
-// is the native serializer's, through utils.structuredClone(), so which values
-// clone, which objects transfer, and the errors for either are the
-// serializer's. The behavior is specified in
+// is the native serializer's, through the structuredClone() of
+// nativeOps('serialization'), so which values clone, which objects transfer,
+// and the errors for either are the serializer's. The behavior is specified in
 // src/tests/structured-clone/AGENTS.md.
 
 import type { RuntimeClassHelpers } from './runtime-class';
 
 const {
-  ArrayPrototypePush,
   FunctionPrototypeCall,
   ObjectDefineProperty,
   SymbolIterator,
   TypeError: TypeErrorCtor,
 } = primordials;
 
-const { structuredClone: nativeStructuredClone } = utils;
+const { structuredClone: nativeStructuredClone } = nativeOps('serialization');
 
 // The global proxy, which is the receiver of `globalThis.structuredClone(v)`.
 const globalReceiver: unknown = globalThis;
@@ -87,7 +86,16 @@ function toObjectSequence(value: unknown): object[] {
     if (!isObject(item)) {
       throw new TypeErrorCtor(BAD_TRANSFER_ITEM);
     }
-    ArrayPrototypePush(list, item);
+    // Defined, not pushed: push() stores by assignment, which an accessor
+    // that user code defines at the index on Array.prototype would take over,
+    // leaving a hole.
+    ObjectDefineProperty(list, list.length, {
+      __proto__: null,
+      value: item,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
   }
 }
 

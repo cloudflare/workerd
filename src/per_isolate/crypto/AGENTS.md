@@ -28,8 +28,8 @@ constructor — so that method is replaced on the prototype as well.
 
 `digest-stream.ts` owns only the stream semantics. Hashing is done by a native
 `DigestContextHandle` (`src/workerd/api/crypto/crypto.h`), reached through
-`utils.createDigestContext(name)`, which is registered in
-`src/workerd/api/per-isolate-bootstrap.c++` via the deliberately crypto-free
+`nativeOps('digest').createDigestContext(name)`, which is registered in
+`src/workerd/api/per-isolate-native-ops.c++` via the deliberately crypto-free
 declaration in `src/workerd/api/crypto/digest-bootstrap.h`.
 
 Two parts of that contract are easy to break:
@@ -78,7 +78,8 @@ would pass against the C++ implementation too.
 
 ## INTENTIONAL DIVERGENCE
 
-The digest promise is marked handled (`utils.markPromiseHandled`), so
+The digest promise is marked handled (`nativeOps('util').markPromiseHandled`),
+so
 abandoning it produces no unhandled-rejection report. The C++ implementation
 does report in that case. This is accepted: consuming `digest` is optional, an
 abort is already surfaced through the writer's `ready`/`closed` promises, and

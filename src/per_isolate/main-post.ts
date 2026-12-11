@@ -5,8 +5,10 @@
 //
 // There are several pseudo-globals available in this script:
 // - `globalThis`: the global object of the context being initialized.
-// - `utils`: native helpers, among them `utils.getCompatFlags()`, which returns an object
-//   mapping each compatibility flag to whether it is enabled for the context.
+// - `nativeOps`: returns the native ops of a name (see per_isolate-env.d.ts),
+//   among them `nativeOps('bootstrap').getCompatFlags()`, which returns an
+//   object mapping each compatibility flag to whether it is enabled for the
+//   context.
 // - `autogates`: an object containing autogates enabled for the context.
 // - `require`: a function to load other per-isolate bootstrap scripts.
 // - `module`: the commonjs-style module object for this script, used for exporting values
@@ -21,9 +23,9 @@ import type { NavigatorExports } from './navigator';
 
 const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
 
-const { defineLazyDataProperty } = utils;
+const { defineLazyDataProperty } = nativeOps('bootstrap');
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 // The bootstrap classes carry Symbol.toStringTag whatever set_tostring_tag
 // says (see markAsRuntimeClass()). This takes it off those loaded here.

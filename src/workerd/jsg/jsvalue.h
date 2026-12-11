@@ -158,7 +158,7 @@ class JsValue final {
   WeakJsRef<JsValue> getWeakRef(Lock& js) KJ_WARN_UNUSED_RESULT;
 
   JsValue structuredClone(
-      Lock& js, kj::Maybe<kj::Array<JsValue>> maybeTransfers = kj::none) KJ_WARN_UNUSED_RESULT;
+      Lock& js, kj::ArrayPtr<jsg::JsValue> transfer = nullptr) KJ_WARN_UNUSED_RESULT;
 
   template <typename T>
   static kj::Maybe<T&> tryGetExternal(Lock& js, const JsValue& value) KJ_WARN_UNUSED_RESULT;

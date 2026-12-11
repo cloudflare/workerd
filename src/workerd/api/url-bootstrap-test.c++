@@ -13,7 +13,7 @@ namespace {
 
 using Callback = jsg::Function<v8::Local<v8::Value>(const v8::FunctionCallbackInfo<v8::Value>&)>;
 
-// The helpers as JS functions, taking the same arguments as the bootstrap's utils members.
+// The helpers as JS functions, taking the same arguments as the bootstrap's nativeOps('url').
 jsg::JsObject makeHelpers(jsg::Lock& js) {
   auto helpers = js.obj();
   auto context = js.v8Context();

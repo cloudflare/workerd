@@ -23,7 +23,8 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const { isPromise, markPromiseHandled } = utils;
+const { isPromise } = nativeOps('types');
+const { markPromiseHandled } = nativeOps('util');
 
 function isActualObject(value: unknown): value is object {
   return value != null && typeof value === 'object';
@@ -515,7 +516,12 @@ function isInternalRecord(value: unknown): boolean {
 function requireStreamConstructors(
   name: 'ReadableStream' | 'WritableStream'
 ): void {
-  if (utils.getCompatFlags()['streams_enable_constructors'] === true) return;
+  if (
+    nativeOps('bootstrap').getCompatFlags()['streams_enable_constructors'] ===
+    true
+  ) {
+    return;
+  }
   throw new Error(
     `To use the new ${name}() constructor, enable the ` +
       'streams_enable_constructors compatibility flag. Refer to the docs ' +

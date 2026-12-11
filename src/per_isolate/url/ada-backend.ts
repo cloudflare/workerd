@@ -1,7 +1,7 @@
 'use strict';
 
 // The standard (url_standard) backend: a URL is its href and the offsets of
-// its components within it, which utils.urlParse() and utils.urlUpdate()
+// its components within it, which nativeOps('url').urlParse() and urlUpdate()
 // (api/url-bootstrap.h) write. The getters slice the href, as ada's
 // url_aggregator getters do; a setter is one native call. A serialized URL
 // is ASCII, so ada's byte offsets are string indices.
@@ -33,7 +33,7 @@ const {
   TypedArrayCtorByName,
 } = primordials;
 
-const { urlCanParse, urlOrigin, urlParse, urlUpdate } = utils;
+const { urlCanParse, urlOrigin, urlParse, urlUpdate } = nativeOps('url');
 
 const {
   HREF,

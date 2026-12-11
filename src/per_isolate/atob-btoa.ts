@@ -4,7 +4,7 @@
 // main-post.ts installs them under the TS_ATOB_BTOA autogate. The receiver and
 // the argument are checked and converted here, as JSG does for the C++
 // methods (api/global-scope.h), with its messages; simdutf does the base64
-// behind utils.base64().
+// behind nativeOps('encoding').base64().
 
 import type { RuntimeClassHelpers } from './runtime-class';
 
@@ -19,9 +19,9 @@ const {
 const { kIllegalInvocation, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 
-const { base64 } = utils;
+const { base64 } = nativeOps('encoding');
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 const kGlobal = globalThis;
 

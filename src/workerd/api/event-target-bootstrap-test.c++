@@ -15,8 +15,8 @@ namespace {
 
 using Callback = jsg::Function<v8::Local<v8::Value>(const v8::FunctionCallbackInfo<v8::Value>&)>;
 
-// The seam's functions as JS functions, taking the same arguments as the bootstrap's utils
-// members.
+// The seam's functions as JS functions, taking the same arguments as the bootstrap's
+// nativeOps('events').
 jsg::JsObject makeSeam(jsg::Lock& js) {
   auto seam = js.obj();
   auto context = js.v8Context();

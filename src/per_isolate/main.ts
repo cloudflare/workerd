@@ -10,7 +10,8 @@
 //
 // There are several pseudo-globals available in this script:
 // - `globalThis`: the global object of the context being initialized.
-// - `utils`: native helpers. `utils.getCompatFlags()` among them throws until
+// - `nativeOps`: returns the native ops of a name (see per_isolate-env.d.ts).
+//   `nativeOps('bootstrap').getCompatFlags()` among them throws until
 //   main-post.ts runs (see the warning below).
 // - `autogates`: an object containing autogates enabled for the context.
 // - `require`: a function to load other per-isolate bootstrap scripts.
@@ -29,14 +30,14 @@
 // bootstrap scripts, you can create a separate module and require it from both
 // scripts.
 
-// ***WARNING***: Nothing that runs in main.ts top-level scope should be
-// gated on compat flag. The top-level scope is executed while building
-// the zygote snapshot. Depending on autogates here is fine, anything
-// that requires compat flag gating must be handled in main-post.ts.
-// The same holds for the top level of every module main.ts loads.
-// utils.getCompatFlags() throws until main-post.ts runs, so code here may
-// call it only in a function that runs later. Checking whether a global
-// exists that only a flag installs depends on the flag just as much.
+// ***WARNING***: Nothing that runs in main.ts top-level scope should be gated
+// on compat flag. The top-level scope is executed while building the zygote
+// snapshot. Depending on autogates here is fine, anything that requires compat
+// flag gating must be handled in main-post.ts. The same holds for the top level
+// of every module main.ts loads. nativeOps('bootstrap').getCompatFlags() throws
+// until main-post.ts runs, so code here may call it only in a function that
+// runs later. Checking whether a global exists that only a flag installs
+// depends on the flag just as much.
 
 const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
 
@@ -46,7 +47,9 @@ require('serialization');
 
 // performance.now() and performance.timeOrigin, on Performance.prototype.
 // main-post.ts names the getter as the flags say.
-require('performance/now').install(utils.getPerformancePrototype());
+require('performance/now').install(
+  nativeOps('performance').getPerformancePrototype()
+);
 
 if (autogates['ts-web-streams']) {
   require('webstreams/installer').installWebStreams();
@@ -98,7 +101,7 @@ ObjectDefineProperties(globalThis, {
 // possibly after user code, so it may read the compatibility flags as it
 // loads but nothing user code can replace.
 if (autogates['ts-cloudflare-global']) {
-  utils.defineLazyDataProperty(
+  nativeOps('bootstrap').defineLazyDataProperty(
     globalThis,
     'Cloudflare',
     'cloudflare-global',

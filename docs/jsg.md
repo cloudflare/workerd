@@ -1766,7 +1766,7 @@ For example, a bootstrap module `example/range` that defines a cloneable
 import type { SerializationHelpers } from '../serialization';
 
 const { NumberIsFinite, TypeError } = primordials;
-const { getPrivateSymbol } = utils;
+const { getPrivateSymbol } = nativeOps('util');
 const { getOwnDataProperty, makeCloneable, markCloneable } = require(
   'serialization'
 ) as SerializationHelpers;

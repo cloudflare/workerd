@@ -9,7 +9,7 @@
 namespace workerd::api {
 
 // The DOM's "add an algorithm to signal's abort algorithms" for the per-isolate
-// bootstrap (utils.addAbortAlgorithm): `algorithm` is called with no arguments
+// bootstrap (nativeOps('abort').addAbortAlgorithm): `algorithm` is called with no arguments
 // when `signal` aborts, before the 'abort' event is dispatched, and never for a
 // synthetic 'abort' event. Returns an AbortAlgorithmHandle whose remove()
 // unregisters it. See AbortSignal::addAbortAlgorithm() in basics.h.

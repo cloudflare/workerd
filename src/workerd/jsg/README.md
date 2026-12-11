@@ -150,9 +150,9 @@ so they remain injection-only.
 
 `JSG_PRIVATE_SYMBOL(kName)` marks every instance with a V8-private property whose value is
 `true`, using `v8::Private::ForApi(isolate, "kName")`. C++ reads it with
-`JsObject::getPrivate(js, "kName")`; per-isolate bootstrap code uses
-`utils.getPrivate(object, "kName")`. The slot is not inherited, serialized, or visible to
-JavaScript reflection, including `Object.getOwnPropertySymbols` and `Reflect.ownKeys`.
+`JsObject::getPrivate(js, "kName")`; per-isolate bootstrap code reads
+`object[nativeOps('util').getPrivateSymbol("kName")]`. The slot is not inherited, serialized, or
+visible to JavaScript reflection, including `Object.getOwnPropertySymbols` and `Reflect.ownKeys`.
 An ordinary JavaScript/API symbol with the same label cannot address it. The slot has no
 `ReadOnly` or `DontDelete` attribute, which V8 deprecates for private template properties, so
 code holding the private key can overwrite or delete it. Not represented in RTTI/generated

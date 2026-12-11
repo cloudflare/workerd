@@ -5,7 +5,8 @@
 //
 // This module is the WebIDL layer: the receiver checks and the argument
 // conversions, in the C++ class's order and with its messages. The static
-// methods of utils.TextEncoderUtil (src/rust/encoding/text_encoder.rs) encode.
+// methods of nativeOps('encoding').TextEncoderUtil
+// (src/rust/encoding/text_encoder.rs) encode.
 //
 // DIFFERENCES FROM THE C++ IMPLEMENTATION
 //
@@ -28,13 +29,16 @@ const {
   TypedArrayPrototypeGetSymbolToStringTag,
 } = primordials;
 
-const { encode: nativeEncode, encodeInto: nativeEncodeInto } =
-  utils.TextEncoderUtil as NonNullable<typeof utils.TextEncoderUtil>;
+const { encode: nativeEncode, encodeInto: nativeEncodeInto } = nativeOps(
+  'encoding'
+).TextEncoderUtil as NonNullable<
+  NativeOpsByName['encoding']['TextEncoderUtil']
+>;
 const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 // What nativeEncodeInto() writes: the code units read and bytes written. One
 // array serves every call.

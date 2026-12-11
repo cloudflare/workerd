@@ -2,8 +2,8 @@
 
 // The seam between EventTarget subclasses implemented in the bootstrap and the
 // EventTarget they extend. A subclass uses nothing of EventTarget's beyond its
-// public JavaScript surface except through this module: not utils, and not the
-// EventTarget primordial.
+// public JavaScript surface except through this module: not
+// nativeOps('events'), and not the EventTarget primordial.
 //
 // EventTarget is still implemented in C++ (api/basics.h), and the functions
 // here reach the parts of it that C++ subclasses use but JavaScript cannot see,
@@ -82,11 +82,11 @@ const {
   createTrustedMessageEvent,
   createTrustedOpenEvent,
   createTrustedErrorEvent,
-} = utils;
+} = nativeOps('events');
 
 type ExceptionPolicy = 'report' | 'propagate';
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 const kSpecCompliantDispatchExceptions =
   compatFlags['spec_compliant_dispatch_exceptions'] === true;
