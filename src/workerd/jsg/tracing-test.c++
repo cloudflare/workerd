@@ -987,22 +987,38 @@ KJ_TEST("allocating short-lived wrappers eventually triggers a major GC") {
   uint majorGcCount = 0;
   Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
 
-  // A fresh isolate starts with a large global allocation limit. A full GC sets it from the live
-  // heap, which is nearly empty, so the loop below crosses it quickly.
-  e.expectEval("gc()", "undefined", "undefined");
-
   auto countMajorGc = [](v8::Isolate*, v8::GCType, v8::GCCallbackFlags, void* data) {
     ++*static_cast<uint*>(data);
   };
-  e.getIsolate().runInLockScope([&](TraceTestIsolate::Lock& lock) {
-    lock.v8Isolate->AddGCEpilogueCallback(countMajorGc, &majorGcCount, v8::kGCTypeMarkSweepCompact);
-  });
-  KJ_DEFER(e.getIsolate().runInLockScope([&](TraceTestIsolate::Lock& lock) {
-    lock.v8Isolate->RemoveGCEpilogueCallback(countMajorGc, &majorGcCount);
-  }));
+  e.run([&](TraceTestIsolate::Lock& lock) {
+    auto eval = [&](kj::StringPtr code) {
+      v8::HandleScope scope(lock.v8Isolate);
+      auto script = check(v8::Script::Compile(lock.v8Context(), v8Str(lock.v8Isolate, code)));
+      check(script->Run(lock.v8Context()));
+    };
 
-  e.expectEval("(() => { for (let i = 0; i < 1000000; ++i) new NumberBox(i); })()", "undefined",
-      "undefined");
+    // A fresh isolate starts with a large global allocation limit. A full GC sets it from the live
+    // heap, which is nearly empty, so the loop below crosses it quickly.
+    eval("gc()"_kj);
+
+    // Unmodified NumberBox wrappers are collected in minor GC and return their shims to the
+    // freelist. Disable shim reuse here so every wrapper allocates a fresh shim on cppgc rather
+    // than reusing up to kMaxShimReusesPerMajorGc (2^20); the freelist-cap tests below cover the
+    // reuse path.
+    auto& tracer = HeapTracer::getTracer(lock.v8Isolate);
+    tracer.setMaxShimReusesPerMajorGcForTest(0);
+    lock.v8Isolate->AddGCEpilogueCallback(countMajorGc, &majorGcCount, v8::kGCTypeMarkSweepCompact);
+    // The isolate is shared by every test in this file, so restore the cap afterwards.
+    KJ_DEFER({
+      lock.v8Isolate->RemoveGCEpilogueCallback(countMajorGc, &majorGcCount);
+      tracer.setMaxShimReusesPerMajorGcForTest(HeapTracer::kMaxShimReusesPerMajorGc);
+    });
+
+    constexpr uint kChunk = 50000;
+    for (uint done = 0; done < 1000000 && majorGcCount == 0; done += kChunk) {
+      eval("(() => { for (let i = 0; i < 50000; ++i) new NumberBox(i); })()"_kj);
+    }
+  });
   KJ_EXPECT(majorGcCount > 0);
 }
 
