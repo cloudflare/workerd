@@ -12,6 +12,7 @@ import {
 } from 'node:crypto';
 
 import { Buffer } from 'node:buffer';
+import { promisify } from 'node:util';
 
 export const test = {
   async test(ctrl, env, ctx) {
@@ -557,5 +558,54 @@ export const primeSharedArrayBuffer = {
     });
     strictEqual(prime % 12n, 11n);
     ok(checkPrimeSync(prime));
+  },
+};
+
+// Node checks only the range of size and offset, then truncates them.
+export const randomFractionalLengths = {
+  async test() {
+    const { randomBytes, randomFill, randomFillSync } =
+      await import('node:crypto');
+
+    strictEqual(randomBytes(1.5).length, 1);
+    strictEqual(randomBytes(0.5).length, 0);
+    const { promise, resolve, reject } = Promise.withResolvers();
+    randomBytes(1.5, (err, buf) => (err ? reject(err) : resolve(buf)));
+    strictEqual((await promise).length, 1);
+
+    // Returns the indexes that were filled at least once in 64 runs, so a
+    // random zero byte doesn't hide a filled byte.
+    async function filled(fill) {
+      const seen = new Set();
+      for (let i = 0; i < 64; i++) {
+        const buf = new Uint8Array(4);
+        await fill(buf);
+        buf.forEach((b, j) => b !== 0 && seen.add(j));
+      }
+      return [...seen].sort().join();
+    }
+    const fillAsync = promisify(randomFill);
+
+    strictEqual(await filled((b) => randomFillSync(b, 1.5)), '1,2,3');
+    strictEqual(await filled((b) => randomFillSync(b, 1, 1.5)), '1');
+    strictEqual(await filled((b) => randomFillSync(b, 1.5, 2.9)), '1,2');
+    strictEqual(await filled((b) => randomFillSync(b, 0.5, 3.6)), '0,1,2');
+    // Node takes the size from the untruncated offset in this form.
+    strictEqual(await filled((b) => fillAsync(b, 1.5)), '1,2');
+    strictEqual(await filled((b) => fillAsync(b, 0.5)), '0,1,2');
+    strictEqual(await filled((b) => fillAsync(b, 1.5, 2.9)), '1,2');
+    strictEqual(await filled((b) => fillAsync(b, 1, undefined)), '1,2,3');
+
+    // Out-of-range values still throw.
+    for (const size of [NaN, -0.5, Infinity]) {
+      throws(() => randomBytes(size), { code: 'ERR_OUT_OF_RANGE' });
+    }
+    for (const fill of [
+      (b) => randomFillSync(b, 1, 3.5),
+      (b) => randomFillSync(b, 4, 0.5),
+      (b) => randomFill(b, 4.5, () => {}),
+    ]) {
+      throws(() => fill(new Uint8Array(4)), { code: 'ERR_OUT_OF_RANGE' });
+    }
   },
 };

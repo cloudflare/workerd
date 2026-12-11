@@ -52,6 +52,17 @@ import {
 } from 'node-internal:crypto_util';
 import type { RandomUUIDOptions } from 'node:crypto';
 
+// Node checks only that a size or offset is in range, then truncates
+// it, so randomBytes(1.5) returns one byte. The range is checked on the
+// value before truncating, as Node does.
+function toLength(value: unknown, name: string, max: number): number {
+  if (typeof value === 'number' && value > 0 && value < max) {
+    value = Math.trunc(value);
+  }
+  validateInteger(value, name, 0, max);
+  return value;
+}
+
 export type RandomBytesCallback = (
   err: Error | null,
   buffer: Uint8Array
@@ -62,8 +73,7 @@ export function randomBytes(
   size: number,
   callback?: RandomBytesCallback
 ): Uint8Array | undefined {
-  validateInteger(size, 'size', 0, kMaxLength);
-  const buf = Buffer.alloc(size);
+  const buf = Buffer.alloc(toLength(size, 'size', kMaxLength));
   if (callback !== undefined) {
     randomFill(buf, callback as RandomFillCallback);
     return undefined;
@@ -88,12 +98,11 @@ export function randomFillSync(
   // Use byteLength, not length - DataView has no .length property and
   // TypedArray .length is element count, not bytes.
   const maxLength = (buffer as Uint8Array).byteLength;
-  if (offset !== undefined) {
-    validateInteger(offset, 'offset', 0, kMaxLength);
-  } else offset = 0;
-  if (size !== undefined) {
-    validateInteger(size, 'size', 0, maxLength - offset);
-  } else size = maxLength - offset;
+  offset = offset === undefined ? 0 : toLength(offset, 'offset', kMaxLength);
+  size =
+    size === undefined
+      ? maxLength - offset
+      : toLength(size, 'size', maxLength - offset);
   if (isAnyArrayBuffer(buffer)) {
     buffer = Buffer.from(buffer);
   } else if (isDataView(buffer)) {
@@ -146,15 +155,16 @@ export function randomFill(
   // TypedArray .length is element count, not bytes.
   const maxLength = (buffer as Uint8Array).byteLength;
   if (typeof callback === 'function') {
-    validateInteger(offsetOrCallback, 'offset', 0, maxLength);
-    offset = offsetOrCallback;
-
-    validateInteger(sizeOrCallback, 'size', 0, maxLength - offset);
-    size = sizeOrCallback;
+    offset = toLength(offsetOrCallback, 'offset', maxLength);
+    size =
+      sizeOrCallback === undefined
+        ? maxLength - offset
+        : toLength(sizeOrCallback, 'size', maxLength - offset);
   } else if (typeof sizeOrCallback === 'function') {
-    validateInteger(offsetOrCallback, 'offset', 0, maxLength);
-    offset = offsetOrCallback;
-    size = maxLength - offset;
+    offset = toLength(offsetOrCallback, 'offset', maxLength);
+    // Node takes the size here from the offset before truncating it, so
+    // randomFill(buf, 1.5, cb) fills one byte fewer than randomFillSync.
+    size = Math.trunc(maxLength - (offsetOrCallback as number));
     callback = sizeOrCallback;
   } else if (typeof offsetOrCallback === 'function') {
     offset = 0;
