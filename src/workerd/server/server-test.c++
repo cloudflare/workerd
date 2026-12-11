@@ -3512,9 +3512,14 @@ const kj::StringPtr FAKE_DOCKER_CONFIG = R"CONFIG((
               `    container.start();
               `    return container.monitor();
               `  }
+              `  async destroyWithReason(container) {
+              `    await container.destroy(new Error("aborted"));
+              `    return "destroyed";
+              `  }
               `  async restartAfterDestroy(container) {
               `    container.start();
               `    const monitor = settle(container.monitor());
+              `    await container.inspect();
               `    await container.destroy();
               `    const first = await monitor;
               `    container.start();
@@ -3705,6 +3710,8 @@ KJ_TEST("Server: a destroyed container's sidecar serves the next start") {
   t.docker.actorStarts();
   t.docker.start();
   auto monitor = t.docker.monitored();
+  t.docker.receive("GET /containers/{name}/json HTTP/1.1")
+      .respond("200 OK", R"({"State":{"Status":"running"},"Config":{"Image":"app"}})");
   t.docker.containerRemoved();
   monitor.respond("200 OK", R"({"StatusCode":137})");
   // The next start only tells the sidecar the egress config, then creates the container.
@@ -3712,6 +3719,23 @@ KJ_TEST("Server: a destroyed container's sidecar serves the next start") {
   t.docker.containerStarts();
   t.docker.monitored().respond("200 OK", R"({"StatusCode":0})");
   t.expectResult("ok ok Error: Container exited with unexpected exit code: 137; ok undefined");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: destroy() cancels an in-flight start() and preserves its reason") {
+  FakeDockerTest t("startAndMonitor");
+  auto monitorConn = kj::mv(t.conn);
+  t.docker.actorStarts();
+  auto bridge = t.docker.receive("GET /networks/bridge HTTP/1.1");
+  t.run("destroyWithReason");
+  char c;
+  KJ_EXPECT(t.docker.within(bridge.stream.getStream().tryRead(&c, 1, 1), "cancellation") == 0);
+  // Canceling start() triggers its cleanup removal, then destroy() runs its own removal.
+  t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1").respond("404 Not Found");
+  t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1").respond("404 Not Found");
+  t.expectResult("ok ok destroyed");
+  t.conn = kj::mv(monitorConn);
+  t.expectResult("ok Error: aborted");
   t.docker.expectNoRequest();
 }
 

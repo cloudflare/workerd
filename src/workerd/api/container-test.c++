@@ -11,6 +11,7 @@
 
 #include <capnp/compat/byte-stream.h>
 #include <capnp/message.h>
+#include <capnp/rpc-twoparty.h>
 #include <kj/test.h>
 
 namespace workerd::api {
@@ -123,12 +124,11 @@ class MockContainerServer final: public rpc::Container::Server {
 class RestartContainerServer final: public rpc::Container::Server {
  public:
   kj::Promise<void> start(StartContext context) override {
-    ++startCount;
     return kj::READY_NOW;
   }
 
   kj::Promise<void> monitor(MonitorContext context) override {
-    if (startCount > 1) {
+    if (++monitorCount > 1) {
       context.getResults().setExitCode(0);
       return kj::READY_NOW;
     }
@@ -140,14 +140,114 @@ class RestartContainerServer final: public rpc::Container::Server {
   }
 
   kj::Promise<void> destroy(DestroyContext context) override {
-    KJ_REQUIRE(startCount == 1);
+    KJ_REQUIRE(monitorCount == 1);
     KJ_REQUIRE_NONNULL(pendingMonitor).getResults().setExitCode(0);
     KJ_REQUIRE_NONNULL(monitorFulfiller)->fulfill();
     return kj::READY_NOW;
   }
 
  private:
+  uint monitorCount = 0;
+  kj::Maybe<MonitorContext> pendingMonitor;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> monitorFulfiller;
+};
+
+struct StartCancelObservations {
   uint startCount = 0;
+  bool startInFlight = false;
+  uint startCanceledCount = 0;
+  uint startCompletedCount = 0;
+  uint destroyCount = 0;
+  bool startAlreadyCanceledOnDestroyEntry = false;
+};
+
+// Simulates a container runtime where destroy() queues behind an in-flight start() until start()
+// either finishes or is canceled, then resolves monitor() with exit code 0.
+class BlockedStartContainerServer final: public rpc::Container::Server {
+ public:
+  struct Options {
+    kj::Maybe<kj::Promise<void>> firstStartGate = kj::none;
+    kj::Maybe<kj::Promise<void>> firstMonitorGate = kj::none;
+    bool resolveMonitorAfterRestart = false;
+  };
+
+  BlockedStartContainerServer(StartCancelObservations& observations, Options options)
+      : observations(observations),
+        nextStartGate(kj::mv(options.firstStartGate)),
+        resolveMonitorAfterRestart(options.resolveMonitorAfterRestart),
+        nextMonitorGate(kj::mv(options.firstMonitorGate)) {}
+
+  kj::Promise<void> start(StartContext context) override {
+    ++observations.startCount;
+    KJ_IF_SOME(gate, nextStartGate) {
+      auto wait = kj::mv(gate);
+      nextStartGate = kj::none;
+      auto unblocked = kj::newPromiseAndFulfiller<void>();
+      startUnblocked = unblocked.promise.fork();
+      observations.startInFlight = true;
+      auto onExit =
+          kj::defer([&obs = observations, fulfiller = kj::mv(unblocked.fulfiller)]() mutable {
+        if (obs.startInFlight) {
+          obs.startInFlight = false;
+          ++obs.startCanceledCount;
+        }
+        fulfiller->fulfill();
+      });
+      try {
+        co_await wait;
+      } catch (...) {
+        observations.startInFlight = false;
+        throw;
+      }
+      observations.startInFlight = false;
+      ++observations.startCompletedCount;
+      co_return;
+    }
+    ++observations.startCompletedCount;
+  }
+
+  kj::Promise<void> monitor(MonitorContext context) override {
+    KJ_IF_SOME(gate, nextMonitorGate) {
+      auto wait = kj::mv(gate);
+      nextMonitorGate = kj::none;
+      co_await wait;
+      context.getResults().setExitCode(0);
+      co_return;
+    }
+    if (resolveMonitorAfterRestart && observations.startCount > 1) {
+      context.getResults().setExitCode(0);
+      co_return;
+    }
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    pendingMonitor = kj::mv(context);
+    monitorFulfiller = kj::mv(paf.fulfiller);
+    co_await paf.promise;
+  }
+
+  kj::Promise<void> destroy(DestroyContext context) override {
+    if (!observations.startInFlight) {
+      observations.startAlreadyCanceledOnDestroyEntry = true;
+    }
+    KJ_IF_SOME(unblocked, startUnblocked) {
+      co_await unblocked.addBranch();
+    }
+    ++observations.destroyCount;
+    KJ_IF_SOME(m, pendingMonitor) {
+      m.getResults().setExitCode(0);
+      pendingMonitor = kj::none;
+    }
+    KJ_IF_SOME(f, monitorFulfiller) {
+      f->fulfill();
+      monitorFulfiller = kj::none;
+    }
+  }
+
+ private:
+  StartCancelObservations& observations;
+  kj::Maybe<kj::Promise<void>> nextStartGate;
+  bool resolveMonitorAfterRestart;
+  kj::Maybe<kj::Promise<void>> nextMonitorGate;
+  kj::Maybe<kj::ForkedPromise<void>> startUnblocked;
   kj::Maybe<MonitorContext> pendingMonitor;
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> monitorFulfiller;
 };
@@ -871,6 +971,397 @@ KJ_TEST("Container::destroy updates running before restart and clears the old re
 
     return env.context.awaitJs(env.js, kj::mv(lifecycle));
   });
+}
+
+jsg::V8Ref<v8::Promise> stashPromise(
+    const TestFixture::Environment& env, jsg::Promise<void> promise) {
+  promise.markAsHandled(env.js);
+  return {env.isolate, promise.consumeHandle(env.js)};
+}
+
+kj::Rc<Container> makeBlockedStartContainer(
+    StartCancelObservations& observations, BlockedStartContainerServer::Options options) {
+  return kj::rc<Container>(
+      rpc::Container::Client(kj::heap<BlockedStartContainerServer>(observations, kj::mv(options))),
+      false);
+}
+
+void verifyDestroyCancelsStartOverTwoParty(
+    TestFixture& fixture, IoContext::IncomingRequest& request) {
+  StartCancelObservations observations;
+  auto startGate = kj::newPromiseAndFulfiller<void>();
+  auto pipe = kj::newTwoWayPipe();
+  capnp::TwoPartyServer server(kj::heap<BlockedStartContainerServer>(observations,
+      BlockedStartContainerServer::Options{.firstStartGate = kj::mv(startGate.promise)}));
+  auto serverTask = server.accept(*pipe.ends[0]).eagerlyEvaluate(nullptr);
+  capnp::TwoPartyClient client(*pipe.ends[1]);
+  kj::Maybe<kj::Rc<Container>> container;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> monitorPromise;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> destroyPromise;
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    container = kj::rc<Container>(client.bootstrap().castAs<rpc::Container>(), false);
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+    monitorPromise = stashPromise(env, KJ_ASSERT_NONNULL(container)->monitor(env.js));
+  });
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(observations.startCount == 1);
+  KJ_EXPECT(observations.startInFlight);
+  KJ_EXPECT(observations.startCanceledCount == 0);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(KJ_ASSERT_NONNULL(container)->getRunning());
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(monitorPromise).getHandle(env.js)->State() == v8::Promise::kPending);
+    destroyPromise = stashPromise(env, KJ_ASSERT_NONNULL(container)->destroy(env.js, kj::none));
+  });
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(observations.startAlreadyCanceledOnDestroyEntry);
+  KJ_EXPECT(observations.startCanceledCount == 1);
+  KJ_EXPECT(!observations.startInFlight);
+  KJ_EXPECT(observations.startCompletedCount == 0);
+  KJ_EXPECT(observations.destroyCount == 1);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(destroyPromise).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(monitorPromise).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(container)->getRunning());
+    destroyPromise = kj::none;
+    monitorPromise = kj::none;
+    container = kj::none;
+  });
+  if (observations.startInFlight) {
+    startGate.fulfiller->fulfill();
+  }
+  fixture.pollEventLoop();
+}
+
+void verifyDestroyErrorPropagatesWhenCancelingStart(
+    TestFixture& fixture, IoContext::IncomingRequest& request) {
+  StartCancelObservations observations;
+  auto startGate = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<kj::Rc<Container>> container;
+  kj::Maybe<jsg::Value> destroyError;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> monitorPromise;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> destroyPromise;
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    container =
+        makeBlockedStartContainer(observations, {.firstStartGate = kj::mv(startGate.promise)});
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+    monitorPromise = stashPromise(env, KJ_ASSERT_NONNULL(container)->monitor(env.js));
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startInFlight);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    auto err = env.js.error("aborted start");
+    destroyError.emplace(env.js.v8Isolate, err);
+    destroyPromise = stashPromise(
+        env, KJ_ASSERT_NONNULL(container)->destroy(env.js, jsg::Value(env.js.v8Isolate, err)));
+  });
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(observations.startCanceledCount == 1);
+  KJ_EXPECT(!observations.startInFlight);
+  KJ_EXPECT(observations.destroyCount == 1);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(destroyPromise).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    auto monitor = KJ_ASSERT_NONNULL(monitorPromise).getHandle(env.js);
+    KJ_ASSERT(monitor->State() == v8::Promise::kRejected);
+    KJ_EXPECT(monitor->Result()->StrictEquals(KJ_ASSERT_NONNULL(destroyError).getHandle(env.js)));
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(container)->getRunning());
+    destroyPromise = kj::none;
+    monitorPromise = kj::none;
+    destroyError = kj::none;
+    container = kj::none;
+  });
+  if (observations.startInFlight) {
+    startGate.fulfiller->fulfill();
+  }
+  fixture.pollEventLoop();
+}
+
+void verifyConcurrentDestroyAndRestartAfterCancel(
+    TestFixture& fixture, IoContext::IncomingRequest& request) {
+  StartCancelObservations observations;
+  auto startGate = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<kj::Rc<Container>> container;
+  kj::Maybe<jsg::Value> firstError;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> firstMonitor;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> firstDestroy;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> secondDestroy;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> secondMonitor;
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    container = makeBlockedStartContainer(observations,
+        {.firstStartGate = kj::mv(startGate.promise), .resolveMonitorAfterRestart = true});
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+    firstMonitor = stashPromise(env, KJ_ASSERT_NONNULL(container)->monitor(env.js));
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startInFlight);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    auto err1 = env.js.error("first destroy");
+    firstError.emplace(env.js.v8Isolate, err1);
+    firstDestroy = stashPromise(
+        env, KJ_ASSERT_NONNULL(container)->destroy(env.js, jsg::Value(env.js.v8Isolate, err1)));
+    secondDestroy = stashPromise(env,
+        KJ_ASSERT_NONNULL(container)->destroy(
+            env.js, jsg::Value(env.js.v8Isolate, env.js.error("second destroy"))));
+  });
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(observations.startCanceledCount == 1);
+  KJ_EXPECT(!observations.startInFlight);
+  KJ_EXPECT(observations.destroyCount == 2);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(firstDestroy).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(secondDestroy).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    auto monitor1 = KJ_ASSERT_NONNULL(firstMonitor).getHandle(env.js);
+    KJ_ASSERT(monitor1->State() == v8::Promise::kRejected);
+    KJ_EXPECT(monitor1->Result()->StrictEquals(KJ_ASSERT_NONNULL(firstError).getHandle(env.js)));
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(container)->getRunning());
+
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(container)->getRunning());
+    secondMonitor = stashPromise(env, KJ_ASSERT_NONNULL(container)->monitor(env.js));
+  });
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(observations.startCount == 2);
+  KJ_EXPECT(observations.startCompletedCount == 1);
+  KJ_EXPECT(observations.startCanceledCount == 1);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(secondMonitor).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(container)->getRunning());
+    firstDestroy = kj::none;
+    secondDestroy = kj::none;
+    firstMonitor = kj::none;
+    secondMonitor = kj::none;
+    firstError = kj::none;
+    container = kj::none;
+  });
+  if (observations.startInFlight) {
+    startGate.fulfiller->fulfill();
+  }
+  fixture.pollEventLoop();
+}
+
+void verifyDestroyAfterStartFinishes(TestFixture& fixture, IoContext::IncomingRequest& request) {
+  StartCancelObservations observations;
+  auto startGate = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<kj::Rc<Container>> container;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> monitorPromise;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> destroyPromise;
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    container =
+        makeBlockedStartContainer(observations, {.firstStartGate = kj::mv(startGate.promise)});
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+    monitorPromise = stashPromise(env, KJ_ASSERT_NONNULL(container)->monitor(env.js));
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startInFlight);
+
+  startGate.fulfiller->fulfill();
+  fixture.pollEventLoop();
+  KJ_EXPECT(!observations.startInFlight);
+  KJ_EXPECT(observations.startCompletedCount == 1);
+  KJ_EXPECT(observations.startCanceledCount == 0);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(KJ_ASSERT_NONNULL(container)->getRunning());
+    destroyPromise = stashPromise(env, KJ_ASSERT_NONNULL(container)->destroy(env.js, kj::none));
+  });
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(observations.startCanceledCount == 0);
+  KJ_EXPECT(observations.destroyCount == 1);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(destroyPromise).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(monitorPromise).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(container)->getRunning());
+    destroyPromise = kj::none;
+    monitorPromise = kj::none;
+    container = kj::none;
+  });
+  fixture.pollEventLoop();
+}
+
+void verifyDroppingContainerKeepsStartAlive(
+    TestFixture& fixture, IoContext::IncomingRequest& request) {
+  StartCancelObservations observations;
+  auto startGate = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<kj::Rc<Container>> container;
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    container =
+        makeBlockedStartContainer(observations, {.firstStartGate = kj::mv(startGate.promise)});
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startInFlight);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment&) { container = kj::none; });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startInFlight);
+  KJ_EXPECT(observations.startCanceledCount == 0);
+
+  startGate.fulfiller->fulfill();
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startCompletedCount == 1);
+  KJ_EXPECT(observations.startCanceledCount == 0);
+}
+
+void verifyUncanceledStartFailurePropagates(
+    TestFixture& fixture, IoContext::IncomingRequest& request) {
+  StartCancelObservations observations;
+  auto startGate = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<kj::Rc<Container>> container;
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    container =
+        makeBlockedStartContainer(observations, {.firstStartGate = kj::mv(startGate.promise)});
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startInFlight);
+
+  {
+    KJ_EXPECT_LOG(ERROR, "start boom");
+    startGate.fulfiller->reject(KJ_EXCEPTION(FAILED, "start boom"));
+    fixture.pollEventLoop();
+  }
+
+  KJ_EXPECT(!observations.startInFlight);
+  KJ_EXPECT(observations.startCanceledCount == 0);
+  KJ_EXPECT(observations.startCompletedCount == 0);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment&) { container = kj::none; });
+  fixture.pollEventLoop();
+}
+
+void verifyEarlyMonitorExitThenDestroy(TestFixture& fixture, IoContext::IncomingRequest& request) {
+  StartCancelObservations observations;
+  auto startGate = kj::newPromiseAndFulfiller<void>();
+  auto monitorGate = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<kj::Rc<Container>> container;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> destroyPromise;
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    container = makeBlockedStartContainer(observations,
+        {.firstStartGate = kj::mv(startGate.promise),
+          .firstMonitorGate = kj::mv(monitorGate.promise)});
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startInFlight);
+
+  monitorGate.fulfiller->fulfill();
+  fixture.pollEventLoop();
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(container)->getRunning());
+    destroyPromise = stashPromise(env, KJ_ASSERT_NONNULL(container)->destroy(env.js, kj::none));
+  });
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(observations.startCanceledCount == 1);
+  KJ_EXPECT(!observations.startInFlight);
+  KJ_EXPECT(observations.destroyCount == 0);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(destroyPromise).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    destroyPromise = kj::none;
+    container = kj::none;
+  });
+  if (observations.startInFlight) {
+    startGate.fulfiller->fulfill();
+  }
+  fixture.pollEventLoop();
+}
+
+void verifyEarlyMonitorExitThenRestart(TestFixture& fixture, IoContext::IncomingRequest& request) {
+  StartCancelObservations observations;
+  auto startGate = kj::newPromiseAndFulfiller<void>();
+  auto monitorGate = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<kj::Rc<Container>> container;
+  kj::Maybe<jsg::V8Ref<v8::Promise>> secondMonitor;
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    container = makeBlockedStartContainer(observations,
+        {.firstStartGate = kj::mv(startGate.promise),
+          .firstMonitorGate = kj::mv(monitorGate.promise),
+          .resolveMonitorAfterRestart = true});
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.startInFlight);
+
+  monitorGate.fulfiller->fulfill();
+  fixture.pollEventLoop();
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(container)->getRunning());
+    KJ_ASSERT_NONNULL(container)->start(env.js, kj::none);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(container)->getRunning());
+    secondMonitor = stashPromise(env, KJ_ASSERT_NONNULL(container)->monitor(env.js));
+  });
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(observations.startCanceledCount == 1);
+  KJ_EXPECT(observations.startCount == 2);
+  KJ_EXPECT(observations.startCompletedCount == 1);
+  KJ_EXPECT(!observations.startInFlight);
+
+  fixture.enterContext(request, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(
+        KJ_ASSERT_NONNULL(secondMonitor).getHandle(env.js)->State() == v8::Promise::kFulfilled);
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(container)->getRunning());
+    secondMonitor = kj::none;
+    container = kj::none;
+  });
+  if (observations.startInFlight) {
+    startGate.fulfiller->fulfill();
+  }
+  fixture.pollEventLoop();
+}
+
+KJ_TEST("Container::destroy cancels an in-flight start RPC before Destroy arrives") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("container-destroy-cancels-start"))});
+  auto request = fixture.newIncomingRequest();
+  verifyDestroyCancelsStartOverTwoParty(fixture, *request);
+  verifyDestroyErrorPropagatesWhenCancelingStart(fixture, *request);
+  verifyConcurrentDestroyAndRestartAfterCancel(fixture, *request);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("Container start cancellation edge cases") {
+  TestFixture fixture({.actorId = Worker::Actor::Id(kj::str("container-start-cancel-edges"))});
+  auto request = fixture.newIncomingRequest();
+  verifyDestroyAfterStartFinishes(fixture, *request);
+  verifyDroppingContainerKeepsStartAlive(fixture, *request);
+  verifyUncanceledStartFailurePropagates(fixture, *request);
+  verifyEarlyMonitorExitThenDestroy(fixture, *request);
+  verifyEarlyMonitorExitThenRestart(fixture, *request);
+  fixture.drainAndDestroy(kj::mv(request));
 }
 
 KJ_TEST("Container::start forwards a named instance type") {

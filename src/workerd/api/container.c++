@@ -348,6 +348,31 @@ Container::Monitor::Monitor(kj::ForkedPromise<int32_t> promise, uint64_t generat
       stopped(observe(this->promise, running).fork()),
       background(stopped.addBranch().eagerlyEvaluate(nullptr)) {}
 
+Container::Monitor::~Monitor() noexcept(false) {
+  // Release without canceling so GC or Container teardown does not abort an in-flight start RPC.
+  startCanceler.release();
+}
+
+kj::Promise<void> Container::Monitor::trackStart(kj::Promise<void> startRpc) {
+  // Capture startRpc's outcome as a value inside startCanceler.wrap() so an outer rejection can
+  // only come from startCanceler.cancel(). That guarantees real start failures are never swallowed
+  // even if cancelStart() runs between startRpc failing and the continuation executing.
+  return startCanceler
+      .wrap(startRpc.then([]() -> kj::Maybe<kj::Exception> { return kj::none; },
+          [](kj::Exception&& e) -> kj::Maybe<kj::Exception> {
+    return kj::mv(e);
+  })).then([](kj::Maybe<kj::Exception>&& error) -> kj::Promise<void> {
+    KJ_IF_SOME(e, error) {
+      return kj::mv(e);
+    }
+    return kj::READY_NOW;
+  }, [](kj::Exception&&) -> kj::Promise<void> { return kj::READY_NOW; });
+}
+
+void Container::Monitor::cancelStart() {
+  startCanceler.cancel("Container destroyed while start was in flight"_kj);
+}
+
 bool Container::getRunning() {
   KJ_IF_SOME(monitor, currentMonitor) {
     return monitor->running;
@@ -497,15 +522,18 @@ void Container::start(jsg::Lock& js, jsg::Optional<StartupOptions> maybeOptions)
 
   req.setCompatibilityFlags(flags);
 
-  IoContext::current().addTask(req.sendIgnoringResult());
+  KJ_IF_SOME(monitor, currentMonitor) {
+    monitor->cancelStart();
+  }
+  auto startRpc = req.sendIgnoringResult();
 
   // We reset the monitor state as we are re-creating the container here.
   destroyReason = kj::none;
   currentMonitor = kj::none;
-  startMonitor();
+  startMonitor(kj::mv(startRpc));
 }
 
-void Container::startMonitor() {
+void Container::startMonitor(kj::Maybe<kj::Promise<void>> startRpc) {
   KJ_ASSERT(currentMonitor == kj::none);
 
   auto monitor = rpcClient->monitorRequest(capnp::MessageSize{4, 0})
@@ -514,8 +542,12 @@ void Container::startMonitor() {
     return results.getExitCode();
   }).fork();
 
-  currentMonitor =
-      IoContext::current().createObject<Monitor>(kj::mv(monitor), ++nextMonitorGeneration);
+  auto& ioContext = IoContext::current();
+  currentMonitor = ioContext.createObject<Monitor>(kj::mv(monitor), ++nextMonitorGeneration);
+
+  KJ_IF_SOME(start, startRpc) {
+    ioContext.addTask(KJ_ASSERT_NONNULL(currentMonitor)->trackStart(kj::mv(start)));
+  }
 }
 
 jsg::Promise<void> Container::setLabels(jsg::Lock& js, jsg::Dict<kj::String> labels) {
@@ -962,6 +994,9 @@ jsg::Promise<void> Container::monitor(jsg::Lock& js) {
 }
 
 jsg::Promise<void> Container::destroy(jsg::Lock& js, jsg::Optional<jsg::Value> error) {
+  KJ_IF_SOME(monitor, currentMonitor) {
+    monitor->cancelStart();
+  }
   if (!getRunning()) return js.resolvedPromise();
   invalidateTcpPortStates();
 

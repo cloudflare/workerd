@@ -391,6 +391,11 @@ class Container: public jsg::Object {
 
   struct Monitor final {
     Monitor(kj::ForkedPromise<int32_t> promise, uint64_t generation);
+    ~Monitor() noexcept(false);
+    KJ_DISALLOW_COPY_AND_MOVE(Monitor);
+
+    kj::Promise<void> trackStart(kj::Promise<void> startRpc);
+    void cancelStart();
 
     bool running = true;
 
@@ -411,6 +416,8 @@ class Container: public jsg::Object {
     kj::Promise<void> background;
 
    private:
+    kj::Canceler startCanceler;
+
     static kj::Promise<void> observe(kj::ForkedPromise<int32_t>& promise, bool& running);
   };
 
@@ -434,7 +441,7 @@ class Container: public jsg::Object {
   kj::Maybe<IoOwn<kj::HashMap<int, kj::Rc<TcpPortState>>>> tcpPortStates;
 
   void invalidateTcpPortStates();
-  void startMonitor();
+  void startMonitor(kj::Maybe<kj::Promise<void>> startRpc = kj::none);
   bool isCurrentMonitor(uint64_t generation);
 
   // These helpers are static since they will leave the IoContext on the first co_await, so we
