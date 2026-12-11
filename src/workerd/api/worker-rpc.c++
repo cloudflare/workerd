@@ -2363,6 +2363,8 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
       });
       auto weakParamStubs =
           paramStubs.map([](kj::Own<JsRpcParamStubs>& stubs) { return stubs->addWeak(); });
+      auto weakParamStubsForReject =
+          paramStubs.map([](kj::Own<JsRpcParamStubs>& stubs) { return stubs->addWeak(); });
 
       auto result = ctx.awaitJs(js,
           js.toPromise(invocationResult.returnValue)
@@ -2385,11 +2387,18 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
           tryCallDisposeMethod(js, resultValue);
         }
 
-        // paramStubs will be destroyed when we return (or when this lambda is destroyed as a
-        // result of the promise being rejected). This will implicitly dispose the param stubs.
+        // paramStubs is destroyed when this fulfillment handler returns, disposing the argument
+        // stubs. On rejection, V8 may not GC this closure promptly, so the rejection handler below
+        // disposes them explicitly.
       }),
-                  ctx.addFunctor([durableObjectId = getCurrentDurableObjectId()](
+                  ctx.addFunctor([durableObjectId = getCurrentDurableObjectId(),
+                                     weakParamStubs = kj::mv(weakParamStubsForReject)](
                                      jsg::Lock& js, jsg::Value&& error) {
+        KJ_IF_SOME(weak, weakParamStubs) {
+          KJ_IF_SOME(stubs, weak.tryGet()) {
+            stubs.get()->disposeAll();
+          }
+        }
         maybeAddDurableObjectId(js, error, durableObjectId);
         js.throwException(kj::mv(error));
       })));
@@ -3375,7 +3384,8 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
       kj::Maybe<kj::String> wrapperModule,
       kj::Maybe<kj::Rc<BaseTracer>> tracer,
       IoContext::IncomingRequest& incomingRequest,
-      bool isDynamicDispatch)
+      bool isDynamicDispatch,
+      kj::Weak<WeakOwner<kj::Maybe<kj::Own<void>>>> postCallPendingEvent)
       : JsRpcTargetBase(ioCtx, CantOutliveIncomingRequest()),
         ioCtx(ioCtx),
         metrics(kj::mv(metrics)),
@@ -3387,7 +3397,8 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
         wrapperModule(kj::mv(wrapperModule)),
         tracer(kj::mv(tracer)),
         incomingRequest(incomingRequest),
-        isDynamicDispatch(isDynamicDispatch) {}
+        isDynamicDispatch(isDynamicDispatch),
+        postCallPendingEvent(kj::mv(postCallPendingEvent)) {}
 
   // Override call() to emit the Return event when the top-level RPC call completes, and to note
   // whether it completed.
@@ -3396,6 +3407,16 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
   kj::Promise<void> call(CallContext callContext) override {
     topLevelCallStarted = true;
     auto weakThis = addWeakToThis();
+    // Once the top-level call ends (returns, throws, or is canceled), hold a PendingEvent on the
+    // exported top-level capability until the caller releases it so waiting for Release does not
+    // look like a Worker hang. Nothing is held while the call is running (so hanging methods still
+    // abort) or once the capability is released (so leaked outbound stubs still abort).
+    KJ_DEFER({
+      auto& self = KJ_UNWRAP_OR(weakThis.tryGet(), return);
+      if (self.ioCtx.getAbortReason() != kj::none) return;
+      auto& slot = KJ_UNWRAP_OR(self.postCallPendingEvent.tryGet(), return);
+      slot.get() = self.ioCtx.registerPendingEvent();
+    });
     KJ_TRY {
       co_await JsRpcTargetBase::call(kj::mv(callContext));
     }
@@ -3511,6 +3532,7 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
   bool isDynamicDispatch;
   bool topLevelCallStarted = false;
   bool topLevelCallCompleted = false;
+  kj::Weak<WeakOwner<kj::Maybe<kj::Own<void>>>> postCallPendingEvent;
 
   bool isReservedName(kj::StringPtr name) override {
     if (  // "fetch" and "connect" are treated specially on entrypoints.
@@ -3619,9 +3641,12 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
   // span is still emitted for the legacy buffered tail.
   auto jsRpcSessionInternalSpan = ioctx.makeTraceSpan("jsRpcSession"_kjc);
 
+  auto postCallPendingEvent = kj::heap<WeakOwner<kj::Maybe<kj::Own<void>>>>();
+
   EntrypointJsRpcTarget target(ioctx, kj::addRef(incomingRequest->getMetrics()), entrypointName,
       kj::mv(versionInfo), kj::mv(props), kj::mv(wrapperModule),
-      incomingRequest->getWorkerTracer().clone(), *incomingRequest, isDynamicDispatch);
+      incomingRequest->getWorkerTracer().clone(), *incomingRequest, isDynamicDispatch,
+      postCallPendingEvent->addWeak());
   capnp::RevocableServer<rpc::JsRpcTarget> revocableTarget(target);
 
   KJ_DEFER({
@@ -3640,7 +3665,9 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
   try {
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
-    setCap(capnp::membrane(revocableTarget.getClient(),
+    setCap(capnp::membrane(
+        rpc::JsRpcTarget::Client(capnp::ClientHook::from(revocableTarget.getClient())
+                                     .attach(kj::mv(postCallPendingEvent))),
         kj::rc<CompletionMembrane>(kj::mv(doneFulfiller), redirectPushAbortSignal)));
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client

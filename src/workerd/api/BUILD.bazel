@@ -1224,6 +1224,16 @@ kj_test(
     ],
 )
 
+kj_test(
+    src = "jsrpc-session-hang-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
+        "//src/workerd/tests:test-fixture",
+        "//src/workerd/util:stream-utils",
+    ],
+)
+
 wd_test(
     src = "streams/streams-test.wd-test",
     args = ["--experimental"],
