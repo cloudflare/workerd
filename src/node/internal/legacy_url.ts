@@ -96,10 +96,22 @@ function getHostname(self: typeof Url, rest: string, hostname: string): string {
   return rest;
 }
 
+// Url.prototype.format() calls these through String.prototype, as Node.js
+// does with primordials, so that non-string fields of a url object are
+// coerced to strings rather than throwing.
+/* eslint-disable @typescript-eslint/unbound-method */
+const {
+  charCodeAt: StringPrototypeCharCodeAt,
+  indexOf: StringPrototypeIndexOf,
+  slice: StringPrototypeSlice,
+} = String.prototype;
+/* eslint-enable @typescript-eslint/unbound-method */
+
 function isIpv6Hostname(hostname: string): boolean {
   return (
-    hostname.charCodeAt(0) === CHAR_LEFT_SQUARE_BRACKET &&
-    hostname.charCodeAt(hostname.length - 1) === CHAR_RIGHT_SQUARE_BRACKET
+    StringPrototypeCharCodeAt.call(hostname, 0) === CHAR_LEFT_SQUARE_BRACKET &&
+    StringPrototypeCharCodeAt.call(hostname, hostname.length - 1) ===
+      CHAR_RIGHT_SQUARE_BRACKET
   );
 }
 
@@ -550,6 +562,13 @@ Url.prototype.format = function format(this: typeof Url): string {
   }
 
   let protocol = this.protocol || '';
+  if (
+    protocol &&
+    StringPrototypeCharCodeAt.call(protocol, protocol.length - 1) !== 58 /* : */
+  ) {
+    protocol += ':';
+  }
+
   let pathname = this.pathname || '';
   let hash = this.hash || '';
   let host = '';
@@ -560,7 +579,8 @@ Url.prototype.format = function format(this: typeof Url): string {
   } else if (this.hostname) {
     host =
       auth +
-      (this.hostname.includes(':') && !isIpv6Hostname(this.hostname)
+      (StringPrototypeIndexOf.call(this.hostname, ':') !== -1 &&
+      !isIpv6Hostname(this.hostname)
         ? '[' + this.hostname + ']'
         : this.hostname);
     if (this.port) {
@@ -574,54 +594,66 @@ Url.prototype.format = function format(this: typeof Url): string {
 
   let search = this.search || (query && '?' + query) || '';
 
-  if (protocol && protocol.charCodeAt(protocol.length - 1) !== 58 /* : */)
-    protocol += ':';
-
-  let newPathname = '';
-  let lastPos = 0;
-  for (let i = 0; i < pathname.length; ++i) {
-    switch (pathname.charCodeAt(i)) {
-      case CHAR_HASH:
-        if (i - lastPos > 0) newPathname += pathname.slice(lastPos, i);
-        newPathname += '%23';
+  if (
+    StringPrototypeIndexOf.call(pathname, '#') !== -1 ||
+    StringPrototypeIndexOf.call(pathname, '?') !== -1
+  ) {
+    let newPathname = '';
+    let lastPos = 0;
+    const len = pathname.length;
+    for (let i = 0; i < len; i++) {
+      const code = StringPrototypeCharCodeAt.call(pathname, i);
+      if (code === CHAR_HASH || code === CHAR_QUESTION_MARK) {
+        if (i > lastPos) {
+          newPathname += StringPrototypeSlice.call(pathname, lastPos, i);
+        }
+        newPathname += code === CHAR_HASH ? '%23' : '%3F';
         lastPos = i + 1;
-        break;
-      case CHAR_QUESTION_MARK:
-        if (i - lastPos > 0) newPathname += pathname.slice(lastPos, i);
-        newPathname += '%3F';
-        lastPos = i + 1;
-        break;
+      }
     }
-  }
-  if (lastPos > 0) {
-    if (lastPos !== pathname.length)
-      pathname = newPathname + pathname.slice(lastPos);
-    else pathname = newPathname;
+    if (lastPos < len) {
+      newPathname += StringPrototypeSlice.call(pathname, lastPos);
+    }
+    pathname = newPathname;
   }
 
   // Only the slashedProtocols get the //.  Not mailto:, xmpp:, etc.
   // unless they had them to begin with.
   if (this.slashes || slashedProtocol.has(protocol)) {
     if (this.slashes || host) {
-      if (pathname && pathname.charCodeAt(0) !== CHAR_FORWARD_SLASH)
+      if (
+        pathname &&
+        StringPrototypeCharCodeAt.call(pathname, 0) !== CHAR_FORWARD_SLASH
+      )
         pathname = '/' + pathname;
       host = '//' + host;
     } else if (
       protocol.length >= 4 &&
-      protocol.charCodeAt(0) === 102 /* f */ &&
-      protocol.charCodeAt(1) === 105 /* i */ &&
-      protocol.charCodeAt(2) === 108 /* l */ &&
-      protocol.charCodeAt(3) === 101 /* e */
+      StringPrototypeCharCodeAt.call(protocol, 0) === 102 /* f */ &&
+      StringPrototypeCharCodeAt.call(protocol, 1) === 105 /* i */ &&
+      StringPrototypeCharCodeAt.call(protocol, 2) === 108 /* l */ &&
+      StringPrototypeCharCodeAt.call(protocol, 3) === 101 /* e */
     ) {
       host = '//';
     }
   }
 
-  search = search.replace(/#/g, '%23');
+  // Escape '#' in search. search may not be a string at runtime, though its
+  // type says it is.
+  if (StringPrototypeIndexOf.call(search, '#') !== -1) {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-conversion
+    search = String(search).replaceAll('#', '%23');
+  }
 
-  if (hash && hash.charCodeAt(0) !== CHAR_HASH) hash = '#' + hash;
-  if (search && search.charCodeAt(0) !== CHAR_QUESTION_MARK)
+  if (hash && StringPrototypeCharCodeAt.call(hash, 0) !== CHAR_HASH) {
+    hash = '#' + hash;
+  }
+  if (
+    search &&
+    StringPrototypeCharCodeAt.call(search, 0) !== CHAR_QUESTION_MARK
+  ) {
     search = '?' + search;
+  }
 
   return protocol + host + pathname + search + hash;
 };
