@@ -1741,7 +1741,7 @@ DigestStream::DigestContextPtr DigestStream::initContext(SubtleCrypto::HashAlgor
   return newDigestContext(algorithm.name);
 }
 
-uint32_t DigestContextHandle::update(
+double DigestContextHandle::update(
     jsg::Lock& js, kj::OneOf<jsg::JsBufferSource, jsg::JsString> chunk) {
   auto& ctx =
       *JSG_REQUIRE_NONNULL(context, TypeError, "The digest context has already been finalized.");
@@ -1750,8 +1750,14 @@ uint32_t DigestContextHandle::update(
     KJ_CASE_ONEOF(source, jsg::JsBufferSource) {
       auto bytes = source.asArrayPtr();
       if (bytes.size() == 0) return 0;
+      size_t written = 0;
+      KJ_IF_SOME(owed, encoder.flush()) {
+        auto owedBytes = owed.asBytes();
+        ctx.write(owedBytes);
+        written += owedBytes.size();
+      }
       ctx.write(bytes);
-      return bytes.size();
+      return static_cast<double>(written + bytes.size());
     }
     KJ_CASE_ONEOF(str, jsg::JsString) {
       // May be empty even for a non-empty chunk, when the whole chunk was a lead
@@ -1760,7 +1766,7 @@ uint32_t DigestContextHandle::update(
       auto bytes = converted.asBytes();
       if (bytes.size() == 0) return 0;
       ctx.write(bytes);
-      return bytes.size();
+      return static_cast<double>(bytes.size());
     }
   }
   KJ_UNREACHABLE;
@@ -1896,12 +1902,21 @@ jsg::Ref<DigestStream> DigestStream::constructor(
         if (chunk->IsArrayBuffer() || chunk->IsArrayBufferView()) {
           jsg::JsBufferSource source(chunk);
           if (source.size() == 0) return js.resolvedPromise();
+          auto bytes = source.asArrayPtr();
 
-          KJ_IF_SOME(error, stream->write(js, source.asArrayPtr())) {
+          KJ_IF_SOME(owed, stream->encoder.flush()) {
+            auto owedBytes = owed.asBytes();
+            KJ_IF_SOME(error, stream->write(js, owedBytes)) {
+              return js.rejectedPromise<void>(kj::mv(error));
+            }
+            stream->bytesWritten += owedBytes.size();
+          }
+
+          KJ_IF_SOME(error, stream->write(js, bytes)) {
             return js.rejectedPromise<void>(kj::mv(error));
           } else {
           }  // Here to silence a compiler warning
-          stream->bytesWritten += source.size();
+          stream->bytesWritten += bytes.size();
           return js.resolvedPromise();
         } else if (chunk->IsString()) {
           // Lone surrogates become WTF-8, or U+FFFD when the stream was constructed
