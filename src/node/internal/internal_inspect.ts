@@ -1276,6 +1276,7 @@ function formatRaw(
     : internal.ONLY_ENUMERABLE;
 
   let extrasType = kObjectType;
+  let extraKeys: string[] | undefined;
 
   // Iterators and the rest are split to reduce checks.
   // We have to check all values in case the constructor is set to null.
@@ -1360,6 +1361,17 @@ function formatRaw(
       // bound function is required to reconstruct missing information.
       formatter = formatTypedArray.bind(null, bound, size);
       extrasType = kArrayExtrasType;
+
+      if (ctx.showHidden) {
+        extraKeys = [
+          'BYTES_PER_ELEMENT',
+          'length',
+          'byteLength',
+          'byteOffset',
+          'buffer',
+        ];
+        typedArray = true;
+      }
     } else if (isMapIterator(value)) {
       keys = getKeys(value, ctx.showHidden);
       braces = getIteratorBraces('Map', tag);
@@ -1429,15 +1441,15 @@ function formatRaw(
       } else if (keys.length === 0 && protoProps === undefined) {
         return (
           prefix +
-          `{ byteLength: ${formatNumber(ctx.stylize, value.byteLength, false)} }`
+          `{ [byteLength]: ${formatNumber(ctx.stylize, value.byteLength, false)} }`
         );
       }
       braces[0] = `${prefix}{`;
-      keys.unshift('byteLength');
+      extraKeys = ['byteLength'];
     } else if (isDataView(value)) {
       braces[0] = `${getPrefix(constructor, tag, 'DataView')}{`;
       // .buffer goes last, it's not a primitive like the others.
-      keys.unshift('byteLength', 'byteOffset', 'buffer');
+      extraKeys = ['byteLength', 'byteOffset', 'buffer'];
     } else if (isPromise(value)) {
       braces[0] = `${getPrefix(constructor, tag, 'Promise')}{`;
       formatter = formatPromise;
@@ -1477,6 +1489,36 @@ function formatRaw(
   const indentationLvl = ctx.indentationLvl;
   try {
     output = formatter(ctx, value, recurseTimes);
+    if (extraKeys !== undefined) {
+      for (const key of extraKeys) {
+        let formatted;
+        try {
+          formatted = formatExtraProperties(
+            ctx,
+            value as Record<string, unknown>,
+            recurseTimes,
+            key,
+            typedArray
+          );
+        } catch {
+          // A detached DataView throws from its getters; read the value from
+          // its buffer instead.
+          const tempValue = {
+            [key]: (
+              (value as DataView).buffer as unknown as Record<string, unknown>
+            )[key],
+          };
+          formatted = formatExtraProperties(
+            ctx,
+            tempValue,
+            recurseTimes,
+            key,
+            typedArray
+          );
+        }
+        output.push(formatted);
+      }
+    }
     for (i = 0; i < keys!.length; i++) {
       output.push(
         formatProperty(
@@ -2263,9 +2305,7 @@ function formatArray(
 function formatTypedArray(
   value: NodeJS.TypedArray,
   length: number,
-  ctx: Context,
-  _ignored: unknown,
-  recurseTimes: number
+  ctx: Context
 ): string[] {
   const maxLength = Math.min(Math.max(0, ctx.maxArrayLength), length);
   const remaining = value.length - maxLength;
@@ -2280,22 +2320,6 @@ function formatTypedArray(
   }
   if (remaining > 0) {
     output[maxLength] = remainingText(remaining);
-  }
-  if (ctx.showHidden) {
-    // .buffer goes last, it's not a primitive like the others.
-    // All besides `BYTES_PER_ELEMENT` are actually getters.
-    ctx.indentationLvl += 2;
-    for (const key of [
-      'BYTES_PER_ELEMENT',
-      'length',
-      'byteLength',
-      'byteOffset',
-      'buffer',
-    ] as const) {
-      const str = formatValue(ctx, value[key], recurseTimes, true);
-      output.push(`[${key}]: ${str}`);
-    }
-    ctx.indentationLvl -= 2;
   }
   return output;
 }
@@ -2483,6 +2507,21 @@ function formatPromise(
     ];
   }
   return output;
+}
+
+// Formats a special property, such as an ArrayBuffer's byteLength, in square
+// brackets: it is mostly a getter, not an own property.
+function formatExtraProperties(
+  ctx: Context,
+  value: Record<string, unknown>,
+  recurseTimes: number,
+  key: string,
+  typedArray: unknown
+): string {
+  ctx.indentationLvl += 2;
+  const str = formatValue(ctx, value[key], recurseTimes, typedArray);
+  ctx.indentationLvl -= 2;
+  return `${ctx.stylize(`[${key}]`, 'string')}: ${str}`;
 }
 
 function formatProperty(

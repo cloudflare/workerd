@@ -251,54 +251,63 @@ export const utilInspect = {
       const dv = new DataView(ab, 1, 2);
       assert.strictEqual(
         util.inspect(ab, showHidden),
-        'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, byteLength: 4 }'
+        'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, [byteLength]: 4 }'
       );
       assert.strictEqual(
         util.inspect(new DataView(ab, 1, 2), showHidden),
         'DataView {\n' +
-          '  byteLength: 2,\n' +
-          '  byteOffset: 1,\n' +
-          '  buffer: ArrayBuffer {' +
-          ' [Uint8Contents]: <01 02 03 04>, byteLength: 4 }\n}'
+          '  [byteLength]: 2,\n' +
+          '  [byteOffset]: 1,\n' +
+          '  [buffer]: ArrayBuffer {' +
+          ' [Uint8Contents]: <01 02 03 04>, [byteLength]: 4 }\n}'
       );
       assert.strictEqual(
         util.inspect(ab, showHidden),
-        'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, byteLength: 4 }'
+        'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, [byteLength]: 4 }'
       );
       assert.strictEqual(
         util.inspect(dv, showHidden),
         'DataView {\n' +
-          '  byteLength: 2,\n' +
-          '  byteOffset: 1,\n' +
-          '  buffer: ArrayBuffer { [Uint8Contents]: ' +
-          '<01 02 03 04>, byteLength: 4 }\n}'
+          '  [byteLength]: 2,\n' +
+          '  [byteOffset]: 1,\n' +
+          '  [buffer]: ArrayBuffer { [Uint8Contents]: ' +
+          '<01 02 03 04>, [byteLength]: 4 }\n}'
       );
       ab.x = 42;
       dv.y = 1337;
       assert.strictEqual(
         util.inspect(ab, showHidden),
         'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, ' +
-          'byteLength: 4, x: 42 }'
+          '[byteLength]: 4, x: 42 }'
       );
       assert.strictEqual(
-        util.inspect(dv, showHidden),
+        util.inspect(dv, { showHidden, breakLength: 82 }),
         'DataView {\n' +
-          '  byteLength: 2,\n' +
-          '  byteOffset: 1,\n' +
-          '  buffer: ArrayBuffer { [Uint8Contents]: <01 02 03 04>,' +
-          ' byteLength: 4, x: 42 },\n' +
+          '  [byteLength]: 2,\n' +
+          '  [byteOffset]: 1,\n' +
+          '  [buffer]: ArrayBuffer { [Uint8Contents]: <01 02 03 04>,' +
+          ' [byteLength]: 4, x: 42 },\n' +
           '  y: 1337\n}'
       );
     }
 
     {
       const ab = new ArrayBuffer(42);
+      const dv = new DataView(ab);
       assert.strictEqual(ab.byteLength, 42);
       structuredClone(ab, { transfer: [ab] });
       assert.strictEqual(ab.byteLength, 0);
       assert.strictEqual(
         util.inspect(ab),
-        'ArrayBuffer { (detached), byteLength: 0 }'
+        'ArrayBuffer { (detached), [byteLength]: 0 }'
+      );
+      assert.strictEqual(
+        util.inspect(dv),
+        'DataView {\n' +
+          '      [byteLength]: 0,\n' +
+          '      [byteOffset]: undefined,\n' +
+          '      [buffer]: ArrayBuffer { (detached), [byteLength]: 0 }\n' +
+          '    }'
       );
     }
 
@@ -306,14 +315,22 @@ export const utilInspect = {
     {
       const ab = new ArrayBuffer(3);
       assert.strictEqual(
-        util.inspect(ab, { showHidden: true, maxArrayLength: 2 }),
+        util.inspect(ab, {
+          showHidden: true,
+          maxArrayLength: 2,
+          breakLength: 82,
+        }),
         'ArrayBuffer { [Uint8Contents]' +
-          ': <00 00 ... 1 more byte>, byteLength: 3 }'
+          ': <00 00 ... 1 more byte>, [byteLength]: 3 }'
       );
       assert.strictEqual(
-        util.inspect(ab, { showHidden: true, maxArrayLength: 1 }),
+        util.inspect(ab, {
+          showHidden: true,
+          maxArrayLength: 1,
+          breakLength: 82,
+        }),
         'ArrayBuffer { [Uint8Contents]' +
-          ': <00 ... 2 more bytes>, byteLength: 3 }'
+          ': <00 ... 2 more bytes>, [byteLength]: 3 }'
       );
     }
 
@@ -343,7 +360,7 @@ export const utilInspect = {
           `  [length]: ${length},\n` +
           `  [byteLength]: ${byteLength},\n` +
           '  [byteOffset]: 0,\n' +
-          `  [buffer]: ArrayBuffer { byteLength: ${byteLength} }\n]`
+          `  [buffer]: ArrayBuffer { [byteLength]: ${byteLength} }\n]`
       );
       assert.strictEqual(
         util.inspect(array, false),
@@ -2002,7 +2019,7 @@ export const utilInspect = {
         '    [byteLength]: 0,',
         '    [byteOffset]: 0,',
         '    [buffer]: ArrayBuffer {',
-        '      byteLength: 0,',
+        '      [byteLength]: 0,',
         '      foo: true',
         '    }',
         '  ],',
@@ -2020,7 +2037,7 @@ export const utilInspect = {
         '      [byteLength]: 0,',
         '      [byteOffset]: 0,',
         '      [buffer]: ArrayBuffer {',
-        '        byteLength: 0,',
+        '        [byteLength]: 0,',
         '        foo: true',
         '      }',
         '    ],',
@@ -2050,7 +2067,7 @@ export const utilInspect = {
         '    [length]: 0,',
         '    [byteLength]: 0,',
         '    [byteOffset]: 0,',
-        '    [buffer]: ArrayBuffer { byteLength: 0, foo: true }',
+        '    [buffer]: ArrayBuffer { [byteLength]: 0, foo: true }',
         '  ],',
         '  [Set Iterator] {',
         '    [ 1, 2, [length]: 2 ],',
@@ -2061,7 +2078,7 @@ export const utilInspect = {
         '      [length]: 0,',
         '      [byteLength]: 0,',
         '      [byteOffset]: 0,',
-        '      [buffer]: ArrayBuffer { byteLength: 0, foo: true }',
+        '      [buffer]: ArrayBuffer { [byteLength]: 0, foo: true }',
         '    ],',
         '    [Circular *1],',
         "    [Symbol(Symbol.toStringTag)]: 'Map Iterator'",
@@ -2092,7 +2109,7 @@ export const utilInspect = {
         '    [byteLength]: 0,',
         '    [byteOffset]: 0,',
         '    [buffer]: ArrayBuffer {',
-        '      byteLength: 0,',
+        '      [byteLength]: 0,',
         '      foo: true } ],',
         '  [Set Iterator] {',
         '    [ 1,',
@@ -2106,7 +2123,7 @@ export const utilInspect = {
         '      [byteLength]: 0,',
         '      [byteOffset]: 0,',
         '      [buffer]: ArrayBuffer {',
-        '        byteLength: 0,',
+        '        [byteLength]: 0,',
         '        foo: true } ],',
         '    [Circular *1],',
         '    [Symbol(Symbol.toStringTag)]:',
@@ -2453,17 +2470,17 @@ export const utilInspect = {
         new ArrayBuffer(16),
         '[ArrayBuffer: null prototype] {\n' +
           '  [Uint8Contents]: <00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00>,\n' +
-          '  byteLength: undefined\n}',
+          '  [byteLength]: undefined\n}',
       ],
       [
         new DataView(new ArrayBuffer(16)),
-        '[DataView: null prototype] {\n  byteLength: undefined,\n  ' +
-          'byteOffset: undefined,\n  buffer: undefined\n}',
+        '[DataView: null prototype] {\n  [byteLength]: undefined,\n  ' +
+          '[byteOffset]: undefined,\n  [buffer]: undefined\n}',
       ],
       [
         new SharedArrayBuffer(2),
         '[SharedArrayBuffer: null prototype] ' +
-          '{\n  [Uint8Contents]: <00 00>,\n  byteLength: undefined\n}',
+          '{\n  [Uint8Contents]: <00 00>,\n  [byteLength]: undefined\n}',
       ],
       [/foobar/, '[RegExp: null prototype] /foobar/'],
       [
@@ -2481,6 +2498,23 @@ export const utilInspect = {
       value[Symbol('foo')] = 'yeah';
       assert.notStrictEqual(util.inspect(value), expected);
     });
+
+    // Like ArrayBuffer and DataView above, the hidden keys of a typed array
+    // without a prototype have no getters to read, so they print undefined.
+    assert.strictEqual(
+      util.inspect(Object.setPrototypeOf(new Uint8Array(2), null), {
+        showHidden: true,
+      }),
+      '[Uint8Array(2): null prototype] [\n' +
+        '  0,\n' +
+        '  0,\n' +
+        '  [BYTES_PER_ELEMENT]: undefined,\n' +
+        '  [length]: undefined,\n' +
+        '  [byteLength]: undefined,\n' +
+        '  [byteOffset]: undefined,\n' +
+        '  [buffer]: undefined\n' +
+        ']'
+    );
 
     // Verify that subclasses with and without prototype produce nice results.
     [
@@ -3600,7 +3634,7 @@ export const utilInspect = {
       assert.strictEqual(
         util.inspect(o),
         '{\n' +
-          '  arrayBuffer: ArrayBuffer { [Uint8Contents]: <>, byteLength: 0 },\n' +
+          '  arrayBuffer: ArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 },\n' +
           '  buffer: <Buffer 48 65 6c 6c 6f>,\n' +
           '  typedArray: TypedArray(5) [Uint8Array] [ 72, 101, 108, 108, 111 ],\n' +
           '  array: [],\n' +
@@ -4466,7 +4500,7 @@ export const utilFormat = {
 
     assert.strictEqual(
       util.format(new SharedArrayBuffer(4)),
-      'SharedArrayBuffer { [Uint8Contents]: <00 00 00 00>, byteLength: 4 }'
+      'SharedArrayBuffer { [Uint8Contents]: <00 00 00 00>, [byteLength]: 4 }'
     );
 
     assert.strictEqual(
