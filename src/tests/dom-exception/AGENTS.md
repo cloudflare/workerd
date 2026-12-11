@@ -17,7 +17,7 @@ implementation it means to run. The C++ cells have no `@all-autogates`
 variant, since enabling every autogate enables `V8_DOM_EXCEPTION`. Every
 cell needs `--experimental`, for
 `service_binding_extra_handlers` (crafted payloads through
-`Fetcher.queue()`), `enable_web_file_system` and `enable_abortsignal_rpc`.
+`Fetcher.queue()`) and `enable_web_file_system`.
 
 What JavaScript cannot see is pinned in C++: the bytes a DOMException
 serializes to, what reading tags 7, 8 and 24 creates and which data reading

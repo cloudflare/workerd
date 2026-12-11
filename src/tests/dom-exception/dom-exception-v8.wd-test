@@ -10,8 +10,8 @@ using DomExceptionModules = import "dom-exception-modules.capnp";
 # node:util), rpc, expose_global_message_channel,
 # streams_enable_constructors, global_navigator,
 # service_binding_extra_handlers (Fetcher.queue()), enable_web_file_system
-# and enable_abortsignal_rpc. The last three are experimental, hence
-# --experimental in BUILD.bazel.
+# and enable_abortsignal_rpc. service_binding_extra_handlers and
+# enable_web_file_system are experimental, hence --experimental in BUILD.bazel.
 
 const unitTests :Workerd.Config = (
   services = [

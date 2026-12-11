@@ -123,7 +123,8 @@ event, so each copy counts as external memory until its last delivery is done (a
 
 ## Signals received over RPC
 
-`AbortSignal` is a DOM/Fetch API with no standard RPC specification. Under `enable_abortsignal_rpc`,
+`AbortSignal` is a DOM/Fetch API with no standard RPC specification. Under `enable_abortsignal_rpc`
+(on by default for compatibility dates from 2027-01-12; `disable_abortsignal_rpc` turns it off),
 passing one over JS RPC creates a linked clone on the receiver (in either direction, nested in
 values/`Request`s, or across hops) with standard local abort semantics, structured-cloned reasons
 (falling back to a fresh `DataCloneError` so `abort()` never throws), no session-lifetime

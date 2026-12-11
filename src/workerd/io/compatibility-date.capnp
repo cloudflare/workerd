@@ -783,8 +783,20 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
 
   abortSignalRpc @88 :Bool
       $compatEnableFlag("enable_abortsignal_rpc")
-      $experimental;
-  # Enables experimental support for passing AbortSignal over RPC.
+      $compatDisableFlag("disable_abortsignal_rpc")
+      $compatEnableDate("2027-01-12");
+  # Lets an AbortSignal be passed over JS RPC, on its own or inside a value or a `Request`. The
+  # receiver gets a signal of its own that aborts, with the sender's reason, when the sender's
+  # signal does, including after the call has returned. Holding the signal doesn't keep either
+  # side's request open. Without the flag, sending a signal throws a `DataCloneError`, and so does
+  # sending a `Request` that has one. The signal of an incoming request is dropped from a `Request`
+  # being sent, with or without the flag, unless `request_signal_passthrough` is on.
+  #
+  # To cancel a call that is in flight, disposing its promise (`rpc_dispose_cancels_call`) is
+  # usually the better tool: it ends the callee's request and cancels its pending I/O with no
+  # code in the callee. A signal is for work the callee has to stop itself, such as a Durable
+  # Object method, whose I/O outlives a canceled call, or work that continues after the call
+  # returns.
 
   allowEvalDuringStartup @89 :Bool
       $compatEnableFlag("allow_eval_during_startup")
@@ -1818,8 +1830,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # A Durable Object's pending I/O belongs to the object, not to the request that started it, so a
   # canceled call doesn't stop it: the method runs to completion, as a Durable Object's fetch
   # handler does when its client disconnects. To have a Durable Object stop early, pass it an
-  # `AbortSignal` (experimental, `enable_abortsignal_rpc`) and abort the signal when disposing the
-  # call. The object still receives the abort after the call is canceled.
+  # `AbortSignal` (`enable_abortsignal_rpc`) and abort the signal when disposing the call. The
+  # object still receives the abort after the call is canceled.
   #
   # The promises returned by a service binding's `scheduled()` and `queue()` methods, available
   # with `service_binding_extra_handlers`, are disposable the same way: disposing one while the

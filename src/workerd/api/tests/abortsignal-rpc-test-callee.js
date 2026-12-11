@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // The receiving end of abortsignal-rpc-test.js: a stateless entrypoint, a Durable Object, and an
-// entrypoint for a service without `enable_abortsignal_rpc`. It runs in its own services, so it
+// entrypoint for a service with `disable_abortsignal_rpc`. It runs in its own services, so it
 // has its own isolate, and the "results" tail worker reports the outcome of every session it
 // serves.
 import { WorkerEntrypoint, DurableObject, RpcTarget } from 'cloudflare:workers';
@@ -182,7 +182,7 @@ export class Callee extends WorkerEntrypoint {
   }
 }
 
-// Served by a service without `enable_abortsignal_rpc`.
+// Served by a service with `disable_abortsignal_rpc`.
 export class UnflaggedSender extends WorkerEntrypoint {
   async sendsSignal() {
     try {
@@ -200,6 +200,28 @@ export class EphemeralCaller extends WorkerEntrypoint {
     const controller = new AbortController();
     const actor = this.env.ACTOR.get(this.env.ACTOR.idFromName(name));
     return await actor.listensForEphemeral(controller.signal);
+  }
+
+  // Aborts the signal an actor holds and returns at once, so the request ends right after the
+  // abort is sent.
+  async abortsAsItReturns(name, reason) {
+    const controller = new AbortController();
+    const actor = this.env.ACTOR.get(this.env.ACTOR.idFromName(name));
+    await actor.listensAsCallerEnds(controller.signal);
+    controller.abort(reason);
+    return 'returned';
+  }
+
+  // Aborts the signal passed to a call that is still running, disposes the call, and returns at
+  // once: the way a caller stops a Durable Object method it no longer needs.
+  async abortsAndDisposes(name, reason) {
+    const controller = new AbortController();
+    const actor = this.env.ACTOR.get(this.env.ACTOR.idFromName(name));
+    const call = actor.waitsUntilDisposedCallerAborts(controller.signal);
+    await actor.started();
+    controller.abort(reason);
+    call[Symbol.dispose]();
+    return 'disposed';
   }
 }
 
@@ -235,6 +257,14 @@ export class CalleeActor extends DurableObject {
   // sessions don't count as the one listens()'s test waits for.
   async listensForEphemeral(signal) {
     return await this.listens(signal);
+  }
+
+  async listensAsCallerEnds(signal) {
+    return await this.listens(signal);
+  }
+
+  async waitsUntilDisposedCallerAborts(signal) {
+    return await this.listensAndWaits(signal);
   }
 
   async listensUntilAbort(signal) {

@@ -37,12 +37,12 @@ const unitTests :Workerd.Config = (
         streamingTails = ["results"],
       )
     ),
-    # Sends a signal without `enable_abortsignal_rpc`. The flag has no enable date, so the
-    # all-compat-flags variant leaves it off too.
+    # Sends a signal with `disable_abortsignal_rpc`, which turns the flag off in the
+    # all-compat-flags variant too.
     ( name = "unflagged",
       worker = (
         modules = .calleeModules,
-        compatibilityFlags = ["nodejs_compat", "experimental"],
+        compatibilityFlags = ["nodejs_compat", "experimental", "disable_abortsignal_rpc"],
         bindings = [
           (name = "CALLEE", service = (name = "callee", entrypoint = "Callee")),
         ],

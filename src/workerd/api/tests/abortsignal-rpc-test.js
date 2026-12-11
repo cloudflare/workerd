@@ -685,3 +685,44 @@ export const signalFromEndedRequestNeverAborts = {
     strictEqual(await actor.ping(), 'pong');
   },
 };
+
+// An abort sent just before the sender's request ends still reaches the actor holding the signal.
+export const abortAsSenderEndsReachesActor = {
+  async test(ctrl, env) {
+    strictEqual(
+      await env.EPHEMERAL.abortsAsItReturns(
+        'abort-as-sender-ends',
+        'as the sender ended'
+      ),
+      'returned'
+    );
+    assertObservedAbort(
+      await within(
+        getActor(env, 'abort-as-sender-ends').abortObserved(),
+        'the abort'
+      ),
+      'as the sender ended'
+    );
+  },
+};
+
+// A caller that aborts a running actor method's signal, disposes the call, and ends its request
+// right away still stops the method.
+export const abortThenDisposeStopsActorMethod = {
+  async test(ctrl, env) {
+    strictEqual(
+      await env.EPHEMERAL.abortsAndDisposes(
+        'abort-then-dispose',
+        'no longer needed'
+      ),
+      'disposed'
+    );
+    assertObservedAbort(
+      await within(
+        getActor(env, 'abort-then-dispose').abortObserved(),
+        'the abort'
+      ),
+      'no longer needed'
+    );
+  },
+};

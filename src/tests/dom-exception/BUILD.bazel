@@ -2,8 +2,8 @@ load("//:build/wd_test.bzl", "wd_test")
 
 # The DOMException suite runs the same test modules under a cell per
 # implementation and flag combination. See AGENTS.md. Every cell needs
-# --experimental for service_binding_extra_handlers,
-# enable_web_file_system and enable_abortsignal_rpc.
+# --experimental for service_binding_extra_handlers and
+# enable_web_file_system.
 #
 # The C++ cells disable the @all-autogates variant: enabling every autogate
 # enables V8_DOM_EXCEPTION, which swaps in V8's implementation under a cell
