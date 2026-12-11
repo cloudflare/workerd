@@ -57,7 +57,6 @@ struct CryptoAlgorithm;
 struct QueueExportedHandler;
 class WebSocket;
 class WebSocketRequestResponsePair;
-class CacheContext;
 class ExecutionContext;
 namespace pyodide {
 struct ArtifactBundler_State;
@@ -791,12 +790,8 @@ class Worker::Api {
     return false;
   }
 
-  // Hook for the embedding application to provide a CacheContext for the ctx.cache property.
-  // The default implementation returns kj::none (undefined).
-  virtual jsg::Optional<jsg::Ref<api::CacheContext>> getCtxCacheProperty(jsg::Lock& js) const;
-
-  // A typed Rust JSG implementation of the same property. The legacy hook is used when this
-  // returns none; both return none in standalone workerd.
+  // Hook for the embedding application to provide its Rust implementation of the ctx.cache
+  // property. The default implementation returns none (undefined), as in standalone workerd.
   virtual jsg::Optional<api::RustCacheContext> getCtxCacheRustProperty(jsg::Lock& js) const;
   // Whether `value` is the wrapper of the resource getCtxCacheRustProperty() returns, or none if
   // the check left an exception pending.

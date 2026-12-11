@@ -79,39 +79,12 @@ jsg::Promise<jsg::Value> ExecutionContext::restore(jsg::Lock& js,
   return restoreCurrentEntrypoint(js, params, fetcherHandler, rpcStubHandler);
 }
 
-CacheContextRef::CacheContextRef(jsg::Ref<CacheContext> cache): value(kj::mv(cache)) {}
-CacheContextRef::CacheContextRef(RustCacheContext cache): value(kj::mv(cache)) {}
-CacheContextRef::CacheContextRef(CacheContextRef&&) = default;
-CacheContextRef::~CacheContextRef() noexcept(false) = default;
-
-jsg::JsObject CacheContextRef::getHandle(jsg::Lock& js) {
-  KJ_SWITCH_ONEOF(value) {
-    KJ_CASE_ONEOF(cpp, jsg::Ref<CacheContext>) {
-      auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<CacheContext>>(),
-          "CacheContext is missing from the isolate type list");
-      return jsg::JsObject(handler.wrap(js, cpp.addRef()).As<v8::Object>());
-    }
-    KJ_CASE_ONEOF(rust, RustCacheContext) {
-      return jsg::JsObject(rust.getHandle(js));
-    }
-  }
-  KJ_UNREACHABLE;
+jsg::Optional<RustCacheContext> currentCacheContext(jsg::Lock& js) {
+  if (!IoContext::hasCurrent()) return kj::none;
+  return Worker::Isolate::from(js).getApi().getCtxCacheRustProperty(js);
 }
 
-jsg::Optional<CacheContextRef> currentCacheContext(jsg::Lock& js) {
-  if (IoContext::hasCurrent()) {
-    auto& api = Worker::Isolate::from(js).getApi();
-    KJ_IF_SOME(cache, api.getCtxCacheRustProperty(js)) {
-      return CacheContextRef(kj::mv(cache));
-    }
-    KJ_IF_SOME(cache, api.getCtxCacheProperty(js)) {
-      return CacheContextRef(kj::mv(cache));
-    }
-  }
-  return kj::none;
-}
-
-jsg::Optional<CacheContextRef> ExecutionContext::getCache(jsg::Lock& js) {
+jsg::Optional<RustCacheContext> ExecutionContext::getCache(jsg::Lock& js) {
   return currentCacheContext(js);
 }
 

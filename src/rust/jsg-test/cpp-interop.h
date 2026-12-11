@@ -193,8 +193,8 @@ bool test_cpp_greeter_fail_with_dom_syntax_error(
     v8::Isolate* isolate, const TestCppGreeter& greeter);
 bool test_cpp_base_kind(v8::Isolate* isolate, const TestCppBase& base, ::rust::String& result);
 
-// The base of the current simulated request, as `Worker::Api::getCtxCacheProperty()` returns the
-// `CacheContext` of the current request: during one, a new TestCppDerived; otherwise none.
+// A new TestCppDerived, as its base class, during a simulated request (test_cpp_set_in_request()),
+// otherwise none.
 bool test_cpp_current_base(v8::Isolate* isolate, kj::Maybe<kj::Own<jsg_cpp::CppRef>>& result);
 // A new TestCppHolder that has no wrapper, so its Wrappable has no isolate.
 bool test_cpp_holder_new_unwrapped(

@@ -58,7 +58,7 @@ void EntrypointsModule::waitUntil(kj::Promise<void> promise) {
   IoContext::current().addWaitUntil(kj::mv(promise));
 }
 
-jsg::Optional<CacheContextRef> EntrypointsModule::getCtxCache(jsg::Lock& js) {
+jsg::Optional<RustCacheContext> EntrypointsModule::getCtxCache(jsg::Lock& js) {
   return currentCacheContext(js);
 }
 

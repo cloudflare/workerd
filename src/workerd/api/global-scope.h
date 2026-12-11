@@ -399,10 +399,9 @@ class ExecutionContext: public jsg::Object {
       const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
       const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler);
 
-  // Returns a CacheContext for cache-enabled workers, or empty jsg::Optional otherwise.
-  // However, by default this always returns undefined unless the embedding application overrides
-  // the IoContext.
-  jsg::Optional<CacheContextRef> getCache(jsg::Lock& js);
+  // Returns the embedder's ctx.cache for the current request (currentCacheContext()), or empty
+  // jsg::Optional if it supplies none, as standalone workerd doesn't.
+  jsg::Optional<RustCacheContext> getCache(jsg::Lock& js);
 
   jsg::JsValue getVersion(jsg::Lock& js) {
     // TODO(soon): We should be able to assert for `version != kj::none` in the constructor when the

@@ -91,7 +91,7 @@ class EntrypointsModule final: public jsg::Object {
   // Returns the current request's CacheContext (ctx.cache), or kj::none if there is no active
   // IoContext or cache is not available. Used by the cloudflare:workers TypeScript wrapper to
   // expose an importable `cache` proxy.
-  jsg::Optional<CacheContextRef> getCtxCache(jsg::Lock& js);
+  jsg::Optional<RustCacheContext> getCtxCache(jsg::Lock& js);
 
   // Equivalent of ctx.mapVirtualHost() for internal modules, which have no access to ctx. Returns
   // `host:port`. Can be called outside of a request, so bindings can map their host when they are

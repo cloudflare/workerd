@@ -257,8 +257,7 @@ impl ffi::TestCppBase {
         Ok(result)
     }
 
-    /// The base of the current simulated request, as `ctx.cache` reads the `CacheContext` of the
-    /// current request through `Worker::Api::getCtxCacheProperty()`.
+    /// A new `TestCppDerived`, as its base class, during a simulated request, otherwise `None`.
     pub fn current(lock: &mut jsg::Lock<'_>) -> Result<Option<jsg_cpp::Ref<Self>>, jsg::Error> {
         // SAFETY: the shim instantiates callCppForRef with TestCppBase.
         unsafe {
@@ -332,7 +331,7 @@ impl Host {
         base.get(lock).kind(lock)
     }
 
-    /// Returns the C++ resource of the current request, as `ctx.cache` does.
+    /// Returns the C++ resource of the current simulated request, or `undefined` outside one.
     #[jsg_property(lazy_instance, readonly)]
     pub fn get_current<'s>(
         &self,
