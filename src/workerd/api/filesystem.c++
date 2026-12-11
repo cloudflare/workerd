@@ -480,13 +480,17 @@ void FileSystemModule::unlink(jsg::Lock& js, FilePath path) {
   KJ_IF_SOME(parent, vfs.resolve(js, relative.base)) {
     KJ_IF_SOME(dir, parent.tryGet<kj::Rc<workerd::Directory>>()) {
       kj::Path fpath(relative.name);
-      KJ_IF_SOME(stat, dir->stat(js, fpath)) {
-        KJ_SWITCH_ONEOF(stat) {
-          KJ_CASE_ONEOF(stat, workerd::Stat) {
-            if (stat.type == FsType::DIRECTORY) {
-              node::THROW_ERR_UV_EISDIR(js, "unlink"_kj, nullptr, errPath());
-            }
+      if (fpath.size() == 0) {
+        node::THROW_ERR_UV_EISDIR(js, "unlink"_kj, nullptr, errPath());
+      }
+      // Do not follow the final symlink so unlink removes directory, dangling, and cyclic links.
+      KJ_IF_SOME(node, dir->tryOpen(js, fpath, {.followLinks = false})) {
+        KJ_SWITCH_ONEOF(node) {
+          KJ_CASE_ONEOF(targetDir, kj::Rc<workerd::Directory>) {
+            node::THROW_ERR_UV_EISDIR(js, "unlink"_kj, nullptr, errPath());
           }
+          KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {}
+          KJ_CASE_ONEOF(link, kj::Rc<workerd::SymbolicLink>) {}
           KJ_CASE_ONEOF(err, workerd::FsError) {
             throwFsError(js, err, "unlink"_kj, errPath());
           }
@@ -1244,14 +1248,17 @@ void FileSystemModule::rm(jsg::Lock& js, FilePath path, RmOptions options) {
 
       kj::Path name(relative.name);
 
-      if (options.dironly) {
-        // If the dironly option is set, we will only remove the entry if it is a directory.
-        KJ_IF_SOME(stat, dir->stat(js, name)) {
-          KJ_SWITCH_ONEOF(stat) {
-            KJ_CASE_ONEOF(stat, workerd::Stat) {
-              if (stat.type != workerd::FsType::DIRECTORY) {
-                node::THROW_ERR_UV_ENOTDIR(js, "rm"_kj, nullptr, errPath());
-              }
+      if (options.dironly && name.size() != 0) {
+        // If the dironly option is set, only remove the entry if the entry itself is a directory
+        // (do not follow a final symlink). When name is empty, dir itself is the target directory.
+        KJ_IF_SOME(node, dir->tryOpen(js, name, {.followLinks = false})) {
+          KJ_SWITCH_ONEOF(node) {
+            KJ_CASE_ONEOF(targetDir, kj::Rc<workerd::Directory>) {}
+            KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
+              node::THROW_ERR_UV_ENOTDIR(js, "rm"_kj, nullptr, errPath());
+            }
+            KJ_CASE_ONEOF(link, kj::Rc<workerd::SymbolicLink>) {
+              node::THROW_ERR_UV_ENOTDIR(js, "rm"_kj, nullptr, errPath());
             }
             KJ_CASE_ONEOF(err, workerd::FsError) {
               throwFsError(js, err, "rm"_kj, errPath());
