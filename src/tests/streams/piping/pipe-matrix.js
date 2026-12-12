@@ -483,12 +483,9 @@ export const pipeToInternalToJsClose = {
 
     const ws = new WritableStream({});
 
-    readable.pipeTo(ws);
+    const pipe = readable.pipeTo(ws);
 
-    writable.close();
-
-    // Allow the close to propagate through the pipe.
-    await scheduler.wait(1);
+    await Promise.all([pipe, writable.close()]);
 
     const writer = ws.getWriter();
     await rejects(writer.write('hello'), {
@@ -504,12 +501,9 @@ export const pipeToInternalToJsClosePrevent = {
 
     const ws = new WritableStream({});
 
-    readable.pipeTo(ws, { preventClose: true });
+    const pipe = readable.pipeTo(ws, { preventClose: true });
 
-    writable.close();
-
-    // Allow the pipe to finish without closing the destination.
-    await scheduler.wait(1);
+    await Promise.all([pipe, writable.close()]);
 
     const writer = ws.getWriter();
     await writer.write('hello');
