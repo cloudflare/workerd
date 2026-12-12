@@ -42,6 +42,12 @@ export const wait = {
       strictEqual(err.message, 'The operation was aborted');
     }
 
+    const reason = { message: 'already aborted' };
+    await rejects(
+      scheduler.wait(10, { signal: AbortSignal.abort(reason) }),
+      (err) => err === reason
+    );
+
     // Verify that ties are broken in the order the timeouts are scheduled
     let order = [];
     await Promise.all([

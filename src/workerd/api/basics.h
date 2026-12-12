@@ -1069,7 +1069,7 @@ class Scheduler final: public jsg::Object {
   // Returns a promise that resolves after the `delay` milliseconds.
   // Essentially an awaitable alternative to setTimeout(). The wait
   // can be canceled using an AbortSignal.
-  kj::Promise<void> wait(jsg::Lock& js, double delay, jsg::Optional<WaitOptions> maybeOptions);
+  jsg::Promise<void> wait(jsg::Lock& js, double delay, jsg::Optional<WaitOptions> maybeOptions);
 
   JSG_RESOURCE_TYPE(Scheduler) {
     JSG_METHOD(wait);

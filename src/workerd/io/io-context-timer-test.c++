@@ -9,6 +9,30 @@ namespace {
 
 using test::TimerTest;
 
+KJ_TEST("scheduler.wait preserves equal-deadline order with and without an abort signal") {
+  TimerTest test(R"JS(
+    import { DurableObject } from 'cloudflare:workers';
+    globalThis.events = '';
+    export default class extends DurableObject {
+      async fetch() {
+        const {signal} = new AbortController();
+        await Promise.all([
+          scheduler.wait(10, {signal}).then(() => events += 'a'),
+          scheduler.wait(10).then(() => events += 'b'),
+          new Promise(resolve => setTimeout(resolve, 10)).then(() => events += 'c'),
+          scheduler.wait(10, {signal}).then(() => events += 'd'),
+          scheduler.wait(10, {}).then(() => events += 'e'),
+          scheduler.wait(10, {signal: AbortSignal.any([])}).then(() => events += 'f'),
+        ]);
+        return new Response('OK');
+      }
+    }
+  )JS"_kj);
+  test.advanceTo(10);
+  test.expectEvents("abcdef");
+  test.expectDone();
+}
+
 KJ_TEST("a queue change retries a deadline whose timer wait failed to arm") {
   TimerTest test(R"JS(
     import { DurableObject } from 'cloudflare:workers';

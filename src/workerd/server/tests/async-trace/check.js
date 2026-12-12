@@ -171,7 +171,7 @@ function checkCore(events, { withStacks }) {
     assert(turnCauses.has(operation.id), `${name} resumes the handler`);
   }
 
-  // The subrequest: scheduler.wait, bridged back to JavaScript by awaitIo.
+  // The subrequest resumes in the scheduler.wait timer's own turn.
   const wait = find(
     resources,
     byKind('timer', 'scheduler.wait'),
@@ -227,16 +227,18 @@ function checkCore(events, { withStacks }) {
       fromId: queueSend.id,
     },
   ]);
-  const waitBridge = [...resources.values()].find(
+  assert.strictEqual(wait.trigger, subrequest.id);
+  assert(turnCauses.has(wait.id), 'scheduler.wait resumes the handler');
+  const bodyBridge = [...resources.values()].find(
     (r) => r.ctx === wait.ctx && r.kind === 'kj_to_js'
   );
-  assert(waitBridge, 'scheduler.wait is awaited through awaitIo');
+  assert(bodyBridge, 'the request body is awaited through awaitIo');
   assert.strictEqual(
-    waitBridge.trigger,
-    wait.trigger,
-    'both created by the handler'
+    bodyBridge.trigger,
+    wait.id,
+    'the body read starts in the timer turn without an intervening bridge'
   );
-  assert(turnCauses.has(waitBridge.id), 'the bridge resumes the handler');
+  assert(turnCauses.has(bodyBridge.id), 'the body read resumes the handler');
   if (withStacks) {
     assert(
       stackFunctions(stacks, wait).includes('fetch'),

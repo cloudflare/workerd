@@ -20,7 +20,7 @@ export default {
       });
     }
     await scheduler.wait(1);
-    // Read after the wait, so that the wait's bridge is this context's first.
+    // The body read starts in the timer's turn.
     if ((await request.text()) !== 'ping') {
       throw new Error('unexpected request body');
     }

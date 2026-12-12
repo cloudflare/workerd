@@ -202,10 +202,12 @@ export const pipeThroughJsToInternalErroredDest = {
   async test() {
     const enc = new TextEncoder();
     const transform = new IdentityTransformStream();
+    const canceled = Promise.withResolvers();
     const rs = new ReadableStream({
       start(c) {
         c.enqueue(enc.encode('hello'));
       },
+      cancel: canceled.resolve,
     });
     const readable = rs.pipeThrough(transform);
 
@@ -214,11 +216,13 @@ export const pipeThroughJsToInternalErroredDest = {
     ok(rs.locked);
     ok(transform.writable.locked);
 
-    reader.cancel(new Error('boom'));
+    const cancel = reader.cancel(new Error('boom'));
     reader.releaseLock();
 
-    // Allow the cancel to propagate back to the source.
-    await scheduler.wait(1);
+    // pipeThrough hides the pipe promise. Wait for cancellation at the source,
+    // then let the pipe's finalization microtasks release the locks.
+    await Promise.all([cancel, canceled.promise]);
+    await scheduler.wait(0);
 
     ok(!rs.locked);
     ok(!transform.readable.locked);

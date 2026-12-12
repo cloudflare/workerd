@@ -1529,44 +1529,48 @@ void EventTarget::visitForGc(jsg::GcVisitor& visitor) {
   }
 }
 
-kj::Promise<void> Scheduler::wait(
+jsg::Promise<void> Scheduler::wait(
     jsg::Lock& js, double delay, jsg::Optional<WaitOptions> maybeOptions) {
-  KJ_IF_SOME(options, maybeOptions) {
-    KJ_IF_SOME(s, options.signal) {
-      if (s->getAborted(js)) {
-        return js.exceptionToKj(s->getReason(js));
-      }
-    }
-  }
-
-  // TODO(cleanup): Use jsg promise and resolver to avoid an unlock/relock. However, we need
-  //   the abort signal to support wrapping jsg promises.
-  auto paf = kj::newPromiseAndFulfiller<void>();
-
   auto context = js.v8Context();
-
   auto& global = jsg::extractInternalPointer<ServiceWorkerGlobalScope, true>(
       js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
-  auto timeoutId = global.setTimeoutInternal(
-      [fulfiller = IoContext::current().addObject(kj::mv(paf.fulfiller))](jsg::Lock& lock) mutable {
-    fulfiller->fulfill();
-  }, delay, "scheduler.wait"_kj);
 
-  auto promise = kj::mv(paf.promise);
+  // The timer callback already runs under the isolate lock. Resolve here so the
+  // continuation runs during this turn's microtask checkpoint.
+  auto waitForTimer = [&]() {
+    auto [promise, resolver] = js.newPromiseAndResolver<void>();
+    global.setTimeoutInternal([resolver = kj::mv(resolver)](jsg::Lock& lock) mutable {
+      resolver.resolve(lock);
+    }, delay, "scheduler.wait"_kj);
+    return kj::mv(promise);
+  };
 
   KJ_IF_SOME(options, maybeOptions) {
     KJ_IF_SOME(s, options.signal) {
-      promise = s->wrap(js, kj::mv(promise));
+      if (s->getNeverAborts()) return waitForTimer();
+      auto& ioContext = IoContext::current();
+      if (s->getAborted(js)) {
+        return js.rejectedPromise<void>(s->getReason(js));
+      }
+
+      // AbortSignal::wrap cancels a KJ promise in the originating IoContext.
+      // TODO(cleanup): Use addAbortAction to settle the JS promise directly on abort too.
+      auto paf = kj::newPromiseAndFulfiller<void>();
+      auto timeoutId = global.setTimeoutInternal(
+          [fulfiller = ioContext.addObject(kj::mv(paf.fulfiller))](jsg::Lock&) mutable {
+        fulfiller->fulfill();
+      }, delay, "scheduler.wait"_kj);
+      auto promise = s->wrap(js, kj::mv(paf.promise));
       // When the signal aborts and the canceler drops the promise, clear the underlying
       // timeout to free the quota slot. clearTimeoutImpl is a no-op if the timeout has
       // already fired, so this is safe on the normal completion path as well.
-      promise = promise.attach(kj::defer([timeoutId, &ioContext = IoContext::current()]() {
+      return ioContext.awaitIo(js, promise.attach(kj::defer([timeoutId, &ioContext]() {
         ioContext.clearTimeoutImpl(TimeoutId::fromNumber(timeoutId));
-      }));
+      })));
     }
   }
 
-  return kj::mv(promise);
+  return waitForTimer();
 }
 
 size_t EventTarget::EventHandler::jsgGetMemorySelfSize() const {

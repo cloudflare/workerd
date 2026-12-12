@@ -429,9 +429,26 @@ KJ_TEST("consuming small memory-backed bodies stays in the request turn") {
   expectComplete(events);
 }
 
-KJ_TEST("code after awaiting I/O is triggered by the awaitIo bridge") {
+KJ_TEST("scheduler.wait resumes JavaScript in the timer turn without an I/O bridge") {
   auto events = traceFetch(R"(
     await scheduler.wait(1);
+    setTimeout(() => {}, 0);
+    return new Response("ok");
+  )"_kj);
+  expectInOrder(events,
+      {
+        "init scheduler.wait#1 trigger=request exec=request"_kj,
+        "turn cause=request"_kj,
+        "settle scheduler.wait#1"_kj,
+        "init setTimeout#1 trigger=scheduler.wait#1 exec=scheduler.wait#1"_kj,
+        "turn cause=scheduler.wait#1"_kj,
+      });
+  expectComplete(events);
+}
+
+KJ_TEST("code after awaiting abortable I/O is triggered by the awaitIo bridge") {
+  auto events = traceFetch(R"(
+    await scheduler.wait(1, { signal: new AbortController().signal });
     setTimeout(() => {}, 0);
     return new Response("ok");
   )"_kj);
