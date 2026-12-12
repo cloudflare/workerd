@@ -1408,6 +1408,9 @@ bool AbortSignal::isRpcReceiverContextCurrent() {
 
 bool AbortSignal::hasPendingReason() {
   KJ_IF_SOME(pr, pendingReason) {
+    if (pr->deliveryPending.load(std::memory_order_acquire)) {
+      return false;
+    }
     return *pr->value.lockShared() != nullptr;
   }
 
@@ -1416,6 +1419,14 @@ bool AbortSignal::hasPendingReason() {
 
 kj::Maybe<jsg::JsValue> AbortSignal::deserializePendingReason(jsg::Lock& js) {
   KJ_IF_SOME(pr, pendingReason) {
+    if (pr->deliveryPending.load(std::memory_order_acquire)) {
+      return kj::none;
+    }
+
+    KJ_IF_SOME(r, reason) {
+      return r.getHandle(js);
+    }
+
     // Copy the pending state out under the mutex; the JS work below then runs without
     // holding it. (The box is written at most once, by the receiving request; it may be read
     // from any context.)
@@ -1437,16 +1448,20 @@ kj::Maybe<jsg::JsValue> AbortSignal::deserializePendingReason(jsg::Lock& js) {
     }();
 
     KJ_IF_SOME(p, pending) {
-      KJ_SWITCH_ONEOF(p) {
-        KJ_CASE_ONEOF(v8Serialized, kj::Array<kj::byte>) {
-          jsg::Deserializer des(js, v8Serialized);
-          return kj::some(des.readValue(js));
+      auto value = [&]() -> jsg::JsValue {
+        KJ_SWITCH_ONEOF(p) {
+          KJ_CASE_ONEOF(v8Serialized, kj::Array<kj::byte>) {
+            jsg::Deserializer des(js, v8Serialized);
+            return des.readValue(js);
+          }
+          KJ_CASE_ONEOF(exception, kj::Exception) {
+            return js.exceptionToJsValue(kj::mv(exception)).getHandle(js);
+          }
         }
-        KJ_CASE_ONEOF(exception, kj::Exception) {
-          return kj::some(js.exceptionToJsValue(kj::mv(exception)).getHandle(js));
-        }
-      }
-      KJ_UNREACHABLE;
+        KJ_UNREACHABLE;
+      }();
+      reason = value.addRef(js);
+      return kj::mv(value);
     }
   }
 
@@ -1485,10 +1500,22 @@ void AbortSignal::subscribeToRpcAbort(jsg::Lock& js) {
   }
 
   KJ_IF_SOME(promise, rpcAbortPromise) {
-    IoContext::current().awaitIo(js, kj::mv(*promise), [self = JSG_THIS](jsg::Lock& js) mutable {
+    // Only suppress synchronous reads of pendingReason if no remote abort has already arrived;
+    // otherwise signal.aborted would briefly flip from true back to false until awaitIo() runs.
+    kj::Maybe<PendingReason::DeliveryGuard> deliveryGuard;
+    if (!hasPendingReason()) {
+      KJ_IF_SOME(pr, pendingReason) {
+        deliveryGuard = PendingReason::DeliveryGuard(pr.addRef());
+      }
+    }
+
+    IoContext::current().awaitIo(js, kj::mv(*promise),
+        [self = JSG_THIS, guard = kj::mv(deliveryGuard)](jsg::Lock& js) mutable {
+      guard = kj::none;
       KJ_IF_SOME(r, self->deserializePendingReason(js)) {
         self->triggerAbort(js, r);
       }
+      self->pendingReason = kj::none;
     });
 
     rpcAbortPromise = kj::none;

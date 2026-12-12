@@ -348,5 +348,176 @@ KJ_TEST("registrations from other contexts queue one request per received signal
   fixture.drainAndDestroy(kj::mv(sender));
 }
 
+KJ_TEST("pending RPC abort is hidden until awaitIo delivers triggerAbort") {
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setAbortSignalRpc(true);
+  TestFixture fixture({.featureFlags = flags.asReader(),
+    .actorId = Worker::Actor::Id(kj::str("hidden-pending-abort-test"))});
+  auto actorContext = fixture.newIoContext();
+  auto statelessContext = fixture.newStatelessIoContext();
+  auto sender = fixture.newIncomingRequest(*statelessContext);
+  auto senderPendingEvent = statelessContext->registerPendingEvent();
+  auto receiving = fixture.newIncomingRequest(*actorContext);
+
+  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<jsg::Ref<AbortSignal>> clone;
+  fixture.enterContext(
+      *sender, [&](TestFixture::Environment& env) { signal = env.js.alloc<AbortSignal>(); });
+  clone = sendOverRpc(fixture, *sender, *KJ_ASSERT_NONNULL(signal), *receiving);
+
+  // Arm the RPC subscription in the receiving context.
+  uint delivered = 0;
+  kj::Own<void> registration;
+  fixture.enterContext(*receiving, [&](TestFixture::Environment& env) {
+    registration = KJ_ASSERT_NONNULL(clone)->addAbortAction(
+        env.js, [&delivered](jsg::Lock&, const kj::Exception&) { ++delivered; });
+  });
+
+  // Hold the actor's input lock so the RPC abort writes PendingAbortReasonBox and fulfills the
+  // underlying promise, while awaitIo()'s continuation waits before entering JS.
+  auto inputLock = fixture.getActor().getInputGate().wait(nullptr).wait(fixture.getWaitScope());
+
+  fixture.enterContext(*sender, [&](TestFixture::Environment& env) {
+    KJ_ASSERT_NONNULL(signal)->triggerAbort(
+        env.js, kj::OneOf<kj::Exception, jsg::JsValue>(jsg::JsValue(env.js.obj())));
+  });
+  fixture.pollEventLoop();
+
+  // While delivery is pending, synchronous polling must not expose the remote abort before
+  // triggerAbort() fires registrations/listeners.
+  KJ_EXPECT(delivered == 0, delivered);
+  fixture.enterContext(*sender, [&](TestFixture::Environment& env) {
+    auto& received = *KJ_ASSERT_NONNULL(clone);
+    KJ_EXPECT(!received.getAborted(env.js));
+    KJ_EXPECT(received.getReason(env.js).isUndefined());
+    bool threw = false;
+    env.js.tryCatch([&]() { received.throwIfAborted(env.js); }, [&](jsg::Value) { threw = true; });
+    KJ_EXPECT(!threw);
+  });
+
+  // Releasing the input lock lets awaitIo() run triggerAbort(), flipping aborted/reason and
+  // firing the registration atomically.
+  { auto released = kj::mv(inputLock); }
+  fixture.pollEventLoop();
+  KJ_EXPECT(delivered == 1, delivered);
+  fixture.enterContext(*sender, [&](TestFixture::Environment& env) {
+    auto& received = *KJ_ASSERT_NONNULL(clone);
+    KJ_EXPECT(received.getAborted(env.js));
+    auto r1 = received.getReason(env.js);
+    auto r2 = received.getReason(env.js);
+    KJ_EXPECT(!r1.isUndefined());
+    KJ_EXPECT(r1.strictEquals(r2));
+  });
+
+  fixture.drainAndDestroy(kj::mv(receiving));
+  fixture.enterContext(*sender, [&](TestFixture::Environment&) {
+    registration = nullptr;
+    clone = kj::none;
+    signal = kj::none;
+  });
+  fixture.drainAndDestroy(kj::mv(sender));
+}
+
+KJ_TEST("tearing down receiver IoContext exposes pending RPC abort to polling") {
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setAbortSignalRpc(true);
+  TestFixture fixture({.featureFlags = flags.asReader()});
+  auto receiverContext = fixture.newIoContext();
+  auto senderContext = fixture.newIoContext();
+  auto receiver = fixture.newIncomingRequest(*receiverContext);
+  auto sender = fixture.newIncomingRequest(*senderContext);
+  auto senderPendingEvent = senderContext->registerPendingEvent();
+
+  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<jsg::Ref<AbortSignal>> clone;
+  fixture.enterContext(
+      *sender, [&](TestFixture::Environment& env) { signal = env.js.alloc<AbortSignal>(); });
+  clone = sendOverRpc(fixture, *sender, *KJ_ASSERT_NONNULL(signal), *receiver);
+
+  // Arm the subscription, then tear down the receiving IoContext without delivering an abort.
+  kj::Own<void> registration;
+  fixture.enterContext(*receiver, [&](TestFixture::Environment& env) {
+    registration =
+        KJ_ASSERT_NONNULL(clone)->addAbortAction(env.js, [](jsg::Lock&, const kj::Exception&) {});
+  });
+  fixture.drainAndDestroy(kj::mv(receiver));
+  receiverContext = nullptr;
+
+  // Aborting after teardown must still be visible to synchronous polling, with cached identity.
+  fixture.enterContext(*sender, [&](TestFixture::Environment& env) {
+    KJ_ASSERT_NONNULL(signal)->triggerAbort(
+        env.js, kj::OneOf<kj::Exception, jsg::JsValue>(jsg::JsValue(env.js.obj())));
+  });
+  fixture.pollEventLoop();
+
+  fixture.enterContext(*sender, [&](TestFixture::Environment& env) {
+    auto& received = *KJ_ASSERT_NONNULL(clone);
+    KJ_EXPECT(received.getAborted(env.js));
+    auto r1 = received.getReason(env.js);
+    auto r2 = received.getReason(env.js);
+    KJ_EXPECT(!r1.isUndefined());
+    KJ_EXPECT(r1.strictEquals(r2));
+    bool threwSame = false;
+    env.js.tryCatch([&]() { received.throwIfAborted(env.js); },
+        [&](jsg::Value err) { threwSame = jsg::JsValue(err.getHandle(env.js)).strictEquals(r1); });
+    KJ_EXPECT(threwSame);
+  });
+
+  fixture.enterContext(*sender, [&](TestFixture::Environment&) {
+    registration = nullptr;
+    clone = kj::none;
+    signal = kj::none;
+  });
+  fixture.drainAndDestroy(kj::mv(sender));
+}
+
+KJ_TEST("unsubscribed RPC abort caches deserialized reason object identity") {
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setAbortSignalRpc(true);
+  TestFixture fixture({.featureFlags = flags.asReader()});
+  auto receiverContext = fixture.newIoContext();
+  auto senderContext = fixture.newIoContext();
+  auto receiver = fixture.newIncomingRequest(*receiverContext);
+  auto sender = fixture.newIncomingRequest(*senderContext);
+  auto receiverPendingEvent = receiverContext->registerPendingEvent();
+  auto senderPendingEvent = senderContext->registerPendingEvent();
+
+  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<jsg::Ref<AbortSignal>> clone;
+  fixture.enterContext(
+      *sender, [&](TestFixture::Environment& env) { signal = env.js.alloc<AbortSignal>(); });
+  clone = sendOverRpc(fixture, *sender, *KJ_ASSERT_NONNULL(signal), *receiver);
+
+  // Never subscribe on `clone`: abort remotely with an object reason and poll directly.
+  fixture.enterContext(*sender, [&](TestFixture::Environment& env) {
+    KJ_ASSERT_NONNULL(signal)->triggerAbort(
+        env.js, kj::OneOf<kj::Exception, jsg::JsValue>(jsg::JsValue(env.js.obj())));
+  });
+  fixture.pollEventLoop();
+
+  fixture.enterContext(*receiver, [&](TestFixture::Environment& env) {
+    auto& received = *KJ_ASSERT_NONNULL(clone);
+    KJ_EXPECT(received.getAborted(env.js));
+    auto r1 = received.getReason(env.js);
+    auto r2 = received.getReason(env.js);
+    KJ_EXPECT(!r1.isUndefined());
+    KJ_EXPECT(r1.strictEquals(r2));
+    bool threwSame = false;
+    env.js.tryCatch([&]() { received.throwIfAborted(env.js); },
+        [&](jsg::Value err) { threwSame = jsg::JsValue(err.getHandle(env.js)).strictEquals(r1); });
+    KJ_EXPECT(threwSame);
+  });
+
+  fixture.enterContext(*sender, [&](TestFixture::Environment&) {
+    clone = kj::none;
+    signal = kj::none;
+  });
+  fixture.drainAndDestroy(kj::mv(receiver));
+  fixture.drainAndDestroy(kj::mv(sender));
+}
+
 }  // namespace
 }  // namespace workerd::api

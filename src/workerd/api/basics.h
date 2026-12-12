@@ -960,8 +960,10 @@ class AbortSignal final: public EventTarget {
   // The box through which a serialized abort reason arrives. The abort reason is required in
   // asynchronous event handlers as well as synchronous methods like getReason(), so both sync
   // and async paths check this value. It is written by the receiving request's RPC machinery
-  // but readable — under its mutex — from any context, so a deserialized signal that has
-  // crossed request boundaries still reports getAborted()/getReason() correctly everywhere.
+  // and readable — under its mutex — from any context, except while an awaitIo() delivery is
+  // armed on an unaborted signal (`PendingReason::deliveryPending`), during which synchronous
+  // reads wait for the delivery callback to run triggerAbort() (or clear automatically on
+  // IoContext teardown).
   kj::Maybe<kj::Arc<PendingReason>> pendingReason;
 
   // Synchronously check if an abort reason was sent over RPC
