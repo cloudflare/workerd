@@ -150,8 +150,8 @@ export const valueGetterThrows = {
     strictEqual(err.message, 'r');
     strictEqual(err.retryable, true);
 
-    // A DOMException becomes a DataCloneError, including one whose name
-    // JavaScript has read, which kj::str() of the C++ DOMException then shows.
+    // A DOMException becomes a DataCloneError, whether or not JavaScript has
+    // read its name.
     const named = new DOMException('m', 'AbortError');
     strictEqual(named.name, 'AbortError');
     for (const exception of [new DOMException('m', 'AbortError'), named]) {
@@ -602,9 +602,7 @@ export const domExceptionValues = {
 
 export const quotaExceededErrorValues = {
   async test(ctrl, env) {
-    // QuotaExceededError is defined only under the V8_DOM_EXCEPTION autogate.
     const { QuotaExceededError } = globalThis;
-    if (QuotaExceededError === undefined) return;
     // It is cached as one, with its amounts.
     const error = new QuotaExceededError('m', { quota: 1, requested: 2 });
     await env.CACHE.read('quotaExceededError', () => ({ value: { error } }));

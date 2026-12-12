@@ -19,7 +19,6 @@
 #include <workerd/jsg/unwrap-args.h>
 #include <workerd/jsg/util.h>
 #include <workerd/jsg/wrappable.h>
-#include <workerd/util/autogate.h>
 
 #include <v8-template.h>
 
@@ -1674,9 +1673,7 @@ struct ResourceTypeBuilder {
     prototype->Set(isolate, name, tmpl);
 
     if constexpr (isContext) {
-      // V8 installs its own DOMException on every global object, and rejects a global template
-      // property of the same name, so hideV8DomExceptionGlobals() installs this one instead.
-      if (getSpecCompliantPropertyAttributes(isolate) && kj::StringPtr(name) != "DOMException"_kj) {
+      if (getSpecCompliantPropertyAttributes(isolate)) {
         // Per Web IDL, [Exposed] interface objects must be own properties of the global
         // object with { writable: true, enumerable: false, configurable: true }.  When
         // building the global scope (isContext == true), also install on the instance
@@ -1751,11 +1748,6 @@ struct NewContextOptions {
 void deleteWeakRefGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context);
 
 void deleteTemporalGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context);
-
-// V8 installs DOMException and QuotaExceededError as own properties of every global object.
-// Without the V8_DOM_EXCEPTION autogate, newContext() removes them, leaving the global's
-// DOMException, if any, the one a JSG_NESTED_TYPE installs.
-void hideV8DomExceptionGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context);
 
 // Whether TypeWrapper belongs to an isolate type declared with JSG_DECLARE_SPLIT_ISOLATE_TYPE.
 template <typename TypeWrapper>
@@ -1915,9 +1907,6 @@ class ResourceWrapper {
     if (!js.isStartingFromSnapshot()) {
       if (!options.enableTemporal) {
         deleteTemporalGlobals(isolate, context);
-      }
-      if (!util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION)) {
-        hideV8DomExceptionGlobals(isolate, context);
       }
     }
 

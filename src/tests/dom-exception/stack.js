@@ -6,7 +6,6 @@
 // one.
 
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { usingV8Impl } from 'which-impl';
 import { attributesOf } from 'helpers';
 
 function throwOne() {
@@ -50,25 +49,18 @@ export const subclassFrames = {
     }
     const lines = make().stack.split('\n');
     strictEqual(lines[0], 'NotFoundError: m');
-    // Ledger #9: V8 leaves out the subclass constructor's frame, as for
-    // subclasses of Error.
+    // V8 leaves out the subclass constructor's frame, as for subclasses of
+    // Error.
     const firstFrame = lines[1].trim();
-    if (usingV8Impl) {
-      strictEqual(firstFrame.startsWith('at make '), true, firstFrame);
-    } else {
-      strictEqual(firstFrame.startsWith('at new Sub '), true, firstFrame);
-    }
+    strictEqual(firstFrame.startsWith('at make '), true, firstFrame);
   },
 };
 
 export const stackProperty = {
   test() {
     const error = new DOMException('m', 'AbortError');
-    // Ledger #2: an own accessor, enumerable only in the C++.
-    strictEqual(
-      attributesOf(error, 'stack'),
-      usingV8Impl ? 'accessorc' : 'accessorec'
-    );
+    // An own, non-enumerable accessor.
+    strictEqual(attributesOf(error, 'stack'), 'accessorc');
     error.stack = 'replaced';
     strictEqual(error.stack, 'replaced');
   },

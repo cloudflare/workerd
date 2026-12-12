@@ -9,7 +9,6 @@
 #include <workerd/io/features.h>
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/async-context.h>
-#include <workerd/jsg/dom-exception.h>
 #include <workerd/jsg/ser.h>
 #include <workerd/jsg/setup.h>
 #include <workerd/jsg/snapshot.h>

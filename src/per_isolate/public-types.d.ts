@@ -8,7 +8,11 @@
 // A declaration listed here may refer only to globals and to declarations
 // listed here.
 
-export type { DOMException } from './dom-exception.public';
+export type {
+  DOMException,
+  QuotaExceededError,
+  QuotaExceededErrorOptions,
+} from './dom-exception.public';
 export type { URL, URLSearchParams } from './url/url';
 export type {
   URLPattern,

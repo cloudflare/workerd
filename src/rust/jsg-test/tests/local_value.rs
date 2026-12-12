@@ -174,7 +174,6 @@ fn to_detail_string_describes_a_value_without_running_javascript() {
 /// message it was created with, without calling accessors that shadow them.
 #[test]
 fn to_detail_string_describes_a_dom_exception_by_its_name_and_message() {
-    let _autogates = crate::set_autogates(&["v8-dom-exception"]);
     crate::Harness::new().run_in_context(|lock, ctx| {
         let cases = [
             ("new DOMException('boom', 'AbortError')", "AbortError: boom"),

@@ -232,7 +232,6 @@ declare namespace WebAssembly {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ServiceWorkerGlobalScope)
  */
 interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
-  DOMException: typeof DOMException;
   WorkerGlobalScope: typeof WorkerGlobalScope;
   EventTarget: typeof EventTarget;
   reportError(error: any): void;
@@ -312,6 +311,8 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   PerformanceResourceTiming: typeof PerformanceResourceTiming;
   PerformanceObserver: typeof PerformanceObserver;
   PerformanceObserverEntryList: typeof PerformanceObserverEntryList;
+  DOMException: typeof DOMException;
+  QuotaExceededError: typeof QuotaExceededError;
   MessageChannel: typeof MessageChannel;
   MessagePort: typeof MessagePort;
   EventSource: typeof EventSource;
@@ -4545,6 +4546,21 @@ declare var DOMException: {
   readonly INVALID_NODE_TYPE_ERR: 24;
   readonly DATA_CLONE_ERR: 25;
 };
+interface QuotaExceededError extends DOMException {
+  readonly quota: number | null;
+  readonly requested: number | null;
+}
+declare var QuotaExceededError: {
+  prototype: QuotaExceededError;
+  new (
+    message?: string,
+    options?: QuotaExceededErrorOptions,
+  ): QuotaExceededError;
+};
+interface QuotaExceededErrorOptions {
+  quota?: number;
+  requested?: number;
+}
 /**
  * The **`URL`** interface is used to parse, construct, normalize, and encode URLs. It works by providing properties which allow you to easily read and modify the components of a URL.
  *

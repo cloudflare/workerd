@@ -11,8 +11,6 @@ import type { RuntimeClassHelpers } from './runtime-class';
 const {
   DOMException,
   ErrorCaptureStackTrace,
-  ObjectDefineProperty,
-  ObjectGetOwnPropertyDescriptor,
   TypeError: TypeErrorCtor,
 } = primordials;
 
@@ -54,14 +52,7 @@ function typeError(message: string, fn: GlobalFunction): TypeError {
 
 function invalidCharacterError(message: string, fn: GlobalFunction): object {
   const error = new DOMException(message, 'InvalidCharacterError');
-  // The C++ DOMException's own `stack` is enumerable, which capturing a
-  // stack anew does not keep.
-  const enumerable =
-    ObjectGetOwnPropertyDescriptor(error, 'stack')?.enumerable === true;
   ErrorCaptureStackTrace(error, fn);
-  if (enumerable) {
-    ObjectDefineProperty(error, 'stack', { __proto__: null, enumerable: true });
-  }
   return error;
 }
 

@@ -13,8 +13,7 @@
 //! - Native errors, as host objects with their own properties (including `stack`), when the
 //!   `enhanced_error_serialization` compatibility flag is on.
 //! - Workerd API objects whose C++ type is serializable, such as `Blob` and `Headers`, through
-//!   their own serializers, and a `DOMException`, whichever implementation made it, as C++ JSG
-//!   writes it.
+//!   their own serializers, and a `DOMException` or a `QuotaExceededError`, as C++ JSG writes it.
 //! - Rust resources whose type implements [`Serializable`], through it; see below.
 //! - Instances of the runtime's classes implemented in JavaScript that opt into the per-isolate
 //!   bootstrap's protocol for them. [`serialize`] writes the data

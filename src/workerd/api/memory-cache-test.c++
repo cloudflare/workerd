@@ -9,7 +9,6 @@
 #include <workerd/io/trace.h>
 #include <workerd/rust/jsg/ffi-inl.h>
 #include <workerd/tests/test-fixture.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/thread-scopes.h>
 
 #include <kj/test.h>
@@ -377,13 +376,10 @@ KJ_TEST("the Rust MemoryCache records the spans the C++ one does") {
   KJ_EXPECT(contains("memory_cache_fallback <- memory_cache_read: fallback_error=str:Error: boom "
                      "fallback_success=bool:false key=str:c"_kj),
       describe());
-  // Rust's to_detail_string() describes a DOMException as kj::str() does: the C++ one as empty,
-  // until JavaScript reads its name or message, and V8's by its name and message.
-  auto dataCloneError = util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION)
-      ? "DataCloneError: failed to serialize symbol"_kj
-      : ""_kj;
-  KJ_EXPECT(contains(kj::str("memory_cache_fallback <- memory_cache_read: fallback_error=str:",
-                dataCloneError, " fallback_success=bool:false key=str:j")),
+  // Rust's to_detail_string() describes a DOMException as kj::str() does: by its name and message.
+  KJ_EXPECT(contains("memory_cache_fallback <- memory_cache_read: fallback_error=str:"
+                     "DataCloneError: failed to serialize symbol fallback_success=bool:false "
+                     "key=str:j"_kj),
       describe());
   KJ_EXPECT(contains("memory_cache_fallback <- memory_cache_read: fallback_error=str:RangeError: "
                      "getter fallback_success=bool:false key=str:k"_kj),

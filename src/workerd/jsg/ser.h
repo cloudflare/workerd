@@ -17,6 +17,16 @@ namespace workerd::jsg {
 // Keep in sync with jsSerializable in worker-interface.capnp.
 constexpr uint32_t SERIALIZATION_TAG_JS_SERIALIZABLE = 23;
 
+// The serialization tags that the C++ DOMException class, which V8's has replaced, wrote. Keep in
+// sync with domException and domExceptionV2 in worker-interface.capnp. Values written with them
+// may persist, so the deserializer still reads them, creating V8's DOMException.
+//
+// SERIALIZATION_TAG_DOM_EXCEPTION_V1 is written as the name, length-delimited, then an object
+// whose own `message` and `stack` are strings. SERIALIZATION_TAG_DOM_EXCEPTION_V2 is written as
+// the name, the message and the stack, all length-delimited.
+constexpr uint32_t SERIALIZATION_TAG_DOM_EXCEPTION_V1 = 7;
+constexpr uint32_t SERIALIZATION_TAG_DOM_EXCEPTION_V2 = 8;
+
 // The serialization tags of V8's DOMException and of its QuotaExceededError. Keep in sync with
 // domExceptionV3 and quotaExceededError in worker-interface.capnp.
 //
@@ -491,11 +501,6 @@ class Deserializer final: v8::ValueDeserializer::Delegate {
     return deser.GetWireFormatVersion();
   }
 
-  // Options::preserveStackInErrors, for a type's `deserialize()` that reads an error.
-  inline bool getPreserveStackInErrors() const {
-    return preserveStackInErrors;
-  }
-
  private:
   // A Deserializer that reads from `deser`, which another delegate drives; see readApiObject().
   struct Borrowed {};
@@ -525,6 +530,10 @@ class Deserializer final: v8::ValueDeserializer::Delegate {
   // Reads the rest of a SERIALIZATION_TAG_DOM_EXCEPTION_V3 or a
   // SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR, as `tag` says.
   v8::Local<v8::Object> readDomException(Lock& js, uint32_t tag);
+
+  // Reads the rest of a SERIALIZATION_TAG_DOM_EXCEPTION_V1 or a
+  // SERIALIZATION_TAG_DOM_EXCEPTION_V2, as `tag` says.
+  v8::Local<v8::Object> readLegacyDomException(Lock& js, uint32_t tag);
 
   // A class implemented in JavaScript that readJsSerializable() found.
   struct JsSerializableClass {
@@ -593,11 +602,11 @@ class Deserializer final: v8::ValueDeserializer::Delegate {
 // pending, if what it runs throws.
 
 // Writes `object` as Serializer's WriteHostObject() writes an object that is neither a native
-// error, other than V8's DOMException, nor an instance of a class implemented in JavaScript, which
-// the caller writes itself (SERIALIZATION_TAG_JS_SERIALIZABLE): a DOMException, whichever
-// implementation made it, and a serializable workerd API object through its type's serializer.
+// error, other than a DOMException, nor an instance of a class implemented in JavaScript, which
+// the caller writes itself (SERIALIZATION_TAG_JS_SERIALIZABLE): a DOMException or a
+// QuotaExceededError, and a serializable workerd API object through its type's serializer.
 // `enhancedErrorSerialization` says whether the caller uses enhanced error serialization, which
-// decides whether V8's DOMException is written with its other own properties. Values written
+// decides whether a DOMException is written with its other own properties. Values written
 // within `object` go through `ser`, and so through its delegate. Throws a DataCloneError for
 // anything else.
 v8::Maybe<bool> writeApiObject(v8::Isolate* isolate,

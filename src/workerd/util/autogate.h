@@ -111,10 +111,6 @@ namespace workerd::util {
      they stay strong roots and keep such a stream or cursor alive until its isolate is torn       \
      down, and jsg::TracedOwn behaves like kj::Own. */                                             \
   V(GC_COMPLETE_TRACING)                                                                           \
-  /* DOMException and QuotaExceededError are V8's, whose instances are native errors, rather       \
-     than the C++ DOMException class in jsg/dom-exception.h and no QuotaExceededError. V8's come   \
-     from patches/v8/2026-11-23-Implement-DOMException-and-QuotaExceededError.patch. */            \
-  V(V8_DOM_EXCEPTION)                                                                              \
   /* The globals atob() and btoa() are the TypeScript functions from the per-isolate bootstrap     \
      (src/per_isolate/atob-btoa.ts) rather than the C++ methods in api/global-scope.h. */          \
   V(TS_ATOB_BTOA)                                                                                  \

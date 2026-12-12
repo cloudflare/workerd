@@ -528,9 +528,9 @@ enum SerializationTag {
 
   domException @7;
   domExceptionV2 @8;
-  # Keep this value in sync with the DOMException::SERIALIZATION_TAG in
-  # /src/workerd/jsg/dom-exception (but we can't actually change this value
-  # without breaking things).
+  # Written by the C++ DOMException class that V8's has replaced, and still read, since values
+  # written with them may persist. Keep in sync with SERIALIZATION_TAG_DOM_EXCEPTION_V1 and
+  # SERIALIZATION_TAG_DOM_EXCEPTION_V2 in /src/workerd/jsg/ser.h.
 
   abortSignal @9;
 

@@ -220,7 +220,7 @@ side can move to Rust while embedders stay C++. See
 | Clone benchmarks       | `src/bench/serialization/`                                    | `structuredClone()`: object graphs, arrays, strings, options, cold calls                                     |
 | TypeScript types       | `types/`                                                      | Extracted from C++ RTTI + hand-written `defines/*.d.ts`; see `types/AGENTS.md` for detailed typings guidance |
 | V8 patches             | `patches/v8/`                                                 | See `docs/v8-updates.md`                                                                                     |
-| DOMException           | `src/workerd/jsg/dom-exception.{h,c++}`, `patches/v8/2026-11-23-Implement-DOMException-*`  | C++ class, or under the `V8_DOM_EXCEPTION` autogate V8's (our V8 patch, not upstream V8); create with `js.domException()` |
+| DOMException           | `patches/v8/2026-11-23-Implement-DOMException-*`, `src/workerd/jsg/dom-exception.{h,c++}` | V8's (our V8 patch, not upstream V8); create with `js.domException()`, or `jsg::newDOMException()` without a `jsg::Lock` |
 | Startup snapshot       | `src/workerd/jsg/snapshot.{h,c++}`, `setup.{h,c++}`           | Zygote bakes the top level into a V8 snapshot; `STARTUP_SNAPSHOT` autogate; see `docs/startup-snapshot.md`   |
 
 ## Coding Conventions

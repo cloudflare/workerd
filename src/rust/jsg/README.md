@@ -1272,11 +1272,11 @@ callback never throws a `DOMException`, since only a method that returns no `Res
 of C++ JSG's `jsg::Serializer` and `jsg::Deserializer`, with their default options: the bytes are
 the same, and each reads what the other writes, so the two can share stored data. Native errors
 are written as host objects when the `enhanced_error_serialization` flag is on, workerd API
-objects such as `Blob` and `Headers` through their C++ serializers, and a `DOMException`,
-whichever implementation made it, as C++ JSG writes it: V8's, and its `QuotaExceededError`, with
-their other own properties if the `enhanced_error_serialization` flag is on. Rust resources are
-written if their type is serializable (below), and otherwise throw the `DataCloneError` that a C++
-type that isn't serializable throws. Instances of the runtime's classes implemented in JavaScript
+objects such as `Blob` and `Headers` through their C++ serializers, and a `DOMException` or a
+`QuotaExceededError` as C++ JSG writes it, with its other own properties if the
+`enhanced_error_serialization` flag is on. Rust resources are written if their type is
+serializable (below), and otherwise throw the `DataCloneError` that a C++ type that isn't
+serializable throws. Instances of the runtime's classes implemented in JavaScript
 are written through the per-isolate bootstrap's protocol for them, as C++ JSG writes them: the
 data that the class's `clone` function returns follows the value. Reading one makes the copy from the
 class's prototype, which it finds among the bootstrap's loaded modules, and passes it the data

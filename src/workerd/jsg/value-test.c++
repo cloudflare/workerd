@@ -1365,7 +1365,6 @@ struct ExceptionContext: public ContextGlobalObject {
   JSG_RESOURCE_TYPE(ExceptionContext) {
     JSG_METHOD(testToException);
     JSG_METHOD(testFromException);
-    JSG_NESTED_TYPE(DOMException);
   }
 };
 JSG_DECLARE_ISOLATE_TYPE(ExceptionIsolate, ExceptionContext);

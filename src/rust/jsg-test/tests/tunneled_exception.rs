@@ -7,8 +7,6 @@
 
 use jsg::v8;
 
-use super::dom_exception::DomExceptionClass;
-use super::dom_exception::set_autogates_for;
 use crate::EvalContext;
 use crate::Harness;
 
@@ -60,11 +58,6 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "abortError",
         "Object.getPrototypeOf(v) === Object.getPrototypeOf(abortError) && \
          v.name === 'AbortError' && v.message === 'm' && v !== abortError",
-    ),
-    (
-        "Object.create(dataError)",
-        "Object.getPrototypeOf(v) === Object.getPrototypeOf(dataError) && \
-         v.name === 'DataError' && v.message === 'd'",
     ),
     (
         "({ retryable: true, message: 'x' })",
@@ -194,8 +187,7 @@ fn copies_like_cpp_jsg_with_enhanced_error_serialization() {
     assert_like_cpp(true);
 }
 
-/// Under the `V8_DOM_EXCEPTION` autogate, the copy of a `DOMException` is an instance of V8's, as
-/// C++ JSG's copy is.
+/// The copy of a `DOMException` is an instance of V8's, as C++ JSG's copy is.
 #[test]
 fn copies_v8s_dom_exception_like_cpp_jsg() {
     const IS_V8: &str = "Object.getPrototypeOf(v) === DOMException.prototype";
@@ -217,7 +209,6 @@ fn copies_v8s_dom_exception_like_cpp_jsg() {
     for enhanced in [false, true] {
         let harness =
             Harness::with_flags(|mut flags| flags.set_enhanced_error_serialization(enhanced));
-        let _autogates = set_autogates_for(DomExceptionClass::V8);
         harness.run_in_context(|lock, ctx| {
             set_up(lock, ctx);
             assert_copies_like_cpp(lock, ctx, &exceptions, enhanced);
@@ -286,6 +277,28 @@ fn reads_properties_like_cpp_jsg() {
             });
         }
     }
+}
+
+/// An object that inherits from a `DOMException` is not one, so its `name` is read through the
+/// prototype's brand-checked getter, whose `TypeError` propagates, as from C++ JSG.
+#[test]
+fn object_inheriting_from_a_dom_exception_propagates_the_brand_check() {
+    let harness = Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        set_up(lock, ctx);
+        let exception = eval(lock, ctx, "Object.create(dataError)");
+        let rust = lock.try_catch(|lock| tunnel(lock, exception))?.unwrap_err();
+        let cpp = lock
+            .try_catch(|lock| Harness::cpp_tunnel_exception(lock, exception))?
+            .unwrap_err();
+        ctx.set_global(lock, "v", rust);
+        ctx.set_global(lock, "cpp", cpp);
+        assert!(
+            ctx.eval::<bool>(lock, "v instanceof TypeError && same(v, cpp)")
+                .unwrap()
+        );
+        Ok(())
+    });
 }
 
 /// What a getter throws propagates, as from C++ JSG.

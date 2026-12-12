@@ -11,7 +11,6 @@
 
 #include "ffi.h"
 
-#include <workerd/jsg/dom-exception.h>
 #include <workerd/jsg/ser.h>
 #include <workerd/jsg/setup.h>
 #include <workerd/rust/jsg/ffi-inl.h>

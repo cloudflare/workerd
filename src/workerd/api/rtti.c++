@@ -48,7 +48,6 @@
 #include <kj/vector.h>
 
 #define EW_TYPE_GROUP_FOR_EACH(F)                                                                  \
-  F("dom-exception", jsg::DOMException)                                                            \
   F("global-scope", EW_GLOBAL_SCOPE_ISOLATE_TYPES)                                                 \
   F("durable-objects", EW_ACTOR_ISOLATE_TYPES)                                                     \
   F("durable-objects-state", EW_ACTOR_STATE_ISOLATE_TYPES)                                         \

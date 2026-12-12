@@ -6,7 +6,6 @@
 // Public API for setting up JavaScript context. Only high-level code needs to include this file.
 
 #include "async-context.h"
-#include "dom-exception.h"
 #include "jsg.h"
 #include "snapshot.h"
 #include "v8-platform-wrapper.h"
@@ -1448,47 +1447,6 @@ class Isolate: public IsolateBase {
 
    private:
     Isolate& jsgIsolate;
-
-    JsObject newCppDomException(
-        kj::String name, kj::String message, kj::Maybe<kj::String> maybeStack) override {
-      return JsObject(withinHandleScope([&]() -> v8::Local<v8::Object> {
-        v8::Local<v8::FunctionTemplate> tmpl = jsgIsolate.getWrapperByContext(*this)->getTemplate(
-            v8Isolate, static_cast<DOMException*>(nullptr));
-        KJ_DASSERT(!tmpl.IsEmpty());
-        v8::Local<v8::Object> obj = check(tmpl->InstanceTemplate()->NewInstance(v8Context()));
-        v8::Local<v8::String> stackName = str("stack"_kjc);
-
-        KJ_IF_SOME(stack, maybeStack) {
-          v8::PropertyDescriptor prop(str(stack), true);
-          prop.set_enumerable(true);
-          jsg::check(obj->DefineProperty(v8Context(), stackName, prop));
-        } else {
-          v8::Exception::CaptureStackTrace(v8Context(), obj);
-          v8::PropertyDescriptor prop;
-          prop.set_enumerable(true);
-          jsg::check(obj->DefineProperty(v8Context(), stackName, prop));
-        }
-
-        auto de = alloc<DOMException>(kj::mv(message), kj::mv(name));
-        // Wrapping through the TypeWrapper would do this, so that serialize() can read `stack`.
-        de->jsgInitReflection(*jsgIsolate.getWrapperByContext(*this));
-        de.attachWrapper(v8Isolate, obj, TypeWrapper::template wrappableTag<DOMException>());
-
-        return obj;
-      }));
-    }
-
-    kj::Maybe<DomExceptionInfo> tryGetCppDomExceptionInfo(const JsValue& value) override {
-      KJ_IF_SOME(domException,
-          jsgIsolate.getWrapperByContext(*this)->tryUnwrap(
-              *this, v8Context(), value, static_cast<DOMException*>(nullptr), kj::none)) {
-        return DomExceptionInfo{
-          .name = kj::str(domException.getName()),
-          .message = kj::str(domException.getMessage()),
-        };
-      }
-      return kj::none;
-    }
 
     virtual kj::Maybe<Object&> getInstance(
         v8::Local<v8::Object> obj, const std::type_info& type) override {

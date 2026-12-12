@@ -1,8 +1,7 @@
 using Workerd = import "/workerd/workerd.capnp";
 using DomExceptionModules = import "dom-exception-modules.capnp";
 
-# Runs the DOMException suite against V8's implementation, under
-# V8_DOM_EXCEPTION.
+# Runs the DOMException suite.
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
 # tests must hold at both extremes, so every flag the suite branches on is
@@ -15,7 +14,7 @@ using DomExceptionModules = import "dom-exception-modules.capnp";
 
 const unitTests :Workerd.Config = (
   services = [
-    ( name = "dom-exception-v8",
+    ( name = "dom-exception",
       worker = (
         modules = DomExceptionModules.modules,
         compatibilityFlags = [
@@ -31,12 +30,10 @@ const unitTests :Workerd.Config = (
           "enhanced_error_serialization",
         ],
         bindings = [
-          (name = "USING_V8_IMPL", json = "true"),
-          (name = "SELF", service = "dom-exception-v8"),
-          (name = "RPC", service = (name = "dom-exception-v8", entrypoint = "DomExceptionRpc")),
+          (name = "SELF", service = "dom-exception"),
+          (name = "RPC", service = (name = "dom-exception", entrypoint = "DomExceptionRpc")),
         ],
       )
     ),
   ],
-  autogates = ["workerd-autogate-v8-dom-exception"],
 );

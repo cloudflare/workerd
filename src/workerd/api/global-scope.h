@@ -84,9 +84,6 @@ class URL;
 class URLSearchParams;
 }  // namespace url
 
-// We need access to DOMException within this namespace so JSG_NESTED_TYPE can name it correctly.
-using jsg::DOMException;
-
 // A subset of the standard Navigator API.
 class Navigator final: public jsg::Object {
  public:
@@ -947,10 +944,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // that should be exported on globalThis should be standardized web APIs or
     // Node.js compat mode globals.
 
-    // Under the V8_DOM_EXCEPTION autogate, the global is V8's own DOMException instead.
-    if (!util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION)) {
-      JSG_NESTED_TYPE(DOMException);
-    }
     JSG_NESTED_TYPE(WorkerGlobalScope);
     if (flags.getSpecCompliantPropertyAttributes()) {
       // EventTarget is also declared on WorkerGlobalScope, but V8's
@@ -1287,6 +1280,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // installs, are declared by its override, which a define cannot be. These hold whether or not
     // the methods are registered, which they are not under the TS_TIMERS autogate.
     //
+    // V8 installs DOMException and QuotaExceededError, so no nested type declares them here; the
+    // override declares them.
+    //
     // The per-isolate bootstrap installs `self` and `origin` (src/per_isolate/main.ts) and, under
     // nodejs_compat_v2, `global` (src/per_isolate/main-post.ts), so the override declares them.
     // The two overrides differ only in `global`.
@@ -1306,6 +1302,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
         fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
 
+        DOMException: typeof DOMException;
+        QuotaExceededError: typeof QuotaExceededError;
         MessageChannel: typeof MessageChannel;
         MessagePort: typeof MessagePort;
         EventSource: typeof EventSource;
@@ -1327,6 +1325,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
         fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
 
+        DOMException: typeof DOMException;
+        QuotaExceededError: typeof QuotaExceededError;
         MessageChannel: typeof MessageChannel;
         MessagePort: typeof MessagePort;
         EventSource: typeof EventSource;

@@ -1396,8 +1396,6 @@ class SelfRefWrapper {
 // of the detail. Likewise, it can turn a kj::Exception with the correct metadata into a
 // reasonable JavaScript exception.
 
-class DOMException;
-
 template <typename TypeWrapper>
 class ExceptionWrapper {
  public:

@@ -2,7 +2,6 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-#include "dom-exception.h"
 #include "jsg-test.h"
 #include "jsg.h"
 
@@ -256,7 +255,6 @@ struct TunneledContext: public ContextGlobalObject {
   }
 
   JSG_RESOURCE_TYPE(TunneledContext) {
-    JSG_NESTED_TYPE(DOMException);
     JSG_METHOD(throwTunneledTypeError);
     JSG_METHOD(throwTunneledTypeErrorWithoutMessage);
     JSG_METHOD(throwTunneledTypeErrorLateColon);
@@ -629,9 +627,7 @@ struct InternalExceptionRecorder final: public InternalExceptionObserver {
 };
 
 struct DescribeContext: public ContextGlobalObject {
-  JSG_RESOURCE_TYPE(DescribeContext) {
-    JSG_NESTED_TYPE(DOMException);
-  }
+  JSG_RESOURCE_TYPE(DescribeContext) {}
 };
 JSG_DECLARE_ISOLATE_TYPE(DescribeIsolate, DescribeContext);
 JSG_DECLARE_ISOLATE_TYPE(EnhancedDescribeIsolate, DescribeContext);

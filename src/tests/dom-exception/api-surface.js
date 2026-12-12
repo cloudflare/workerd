@@ -6,13 +6,6 @@
 // global lives.
 
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import {
-  usingV8Impl,
-  setToStringTag,
-  specCompliantPropertyAttributes,
-  webIdlAttributes,
-  nonWritablePrototype,
-} from 'which-impl';
 import { attributesOf, kLegacyCodes, instanceKeys } from 'helpers';
 
 const kConstantNames = kLegacyCodes.map(([constant]) => constant);
@@ -25,12 +18,7 @@ export const constructorShape = {
     strictEqual(Object.getPrototypeOf(DOMException), Function.prototype);
     strictEqual(attributesOf(DOMException, 'length'), 'datac');
     strictEqual(attributesOf(DOMException, 'name'), 'datac');
-    // Ledger #10: JSG leaves the constructor's `prototype` writable unless
-    // immutable_api_prototypes is set.
-    strictEqual(
-      attributesOf(DOMException, 'prototype'),
-      nonWritablePrototype ? 'data' : 'dataw'
-    );
+    strictEqual(attributesOf(DOMException, 'prototype'), 'data');
     deepStrictEqual(
       Reflect.ownKeys(DOMException).map(String).sort(),
       ['length', 'name', 'prototype', ...kConstantNames].sort()
@@ -45,22 +33,12 @@ export const prototypeShape = {
     strictEqual(proto.constructor, DOMException);
     strictEqual(attributesOf(proto, 'constructor'), 'datawc');
 
-    // Ledger #1: WebIDL attributes are prototype accessors; the C++ makes
-    // them own properties of each instance. Ledger #5: JSG's symbols.
+    // WebIDL attributes are prototype accessors.
     const symbols = Object.getOwnPropertySymbols(proto).map(String);
-    const expectedSymbols = [];
-    if (setToStringTag) expectedSymbols.push('Symbol(Symbol.toStringTag)');
-    if (!usingV8Impl) {
-      expectedSymbols.push(
-        'Symbol(cloudflare:internal-class)',
-        'Symbol(kResourceTypeInspect)'
-      );
-    }
-    deepStrictEqual(symbols.sort(), expectedSymbols.sort());
-    const attributeNames = usingV8Impl ? ['code', 'message', 'name'] : [];
+    deepStrictEqual(symbols, ['Symbol(Symbol.toStringTag)']);
     deepStrictEqual(
       Object.getOwnPropertyNames(proto).sort(),
-      ['constructor', ...attributeNames, ...kConstantNames].sort()
+      ['constructor', 'code', 'message', 'name', ...kConstantNames].sort()
     );
   },
 };
@@ -72,10 +50,6 @@ export const attributeAccessors = {
         DOMException.prototype,
         attribute
       );
-      if (!usingV8Impl) {
-        strictEqual(descriptor, undefined);
-        continue;
-      }
       strictEqual(
         attributesOf(DOMException.prototype, attribute),
         'accessorec'
@@ -92,28 +66,19 @@ export const legacyCodeConstants = {
     for (const [constant, value] of kLegacyCodes) {
       strictEqual(DOMException[constant], value);
       strictEqual(DOMException.prototype[constant], value);
-      // Ledger #7: WebIDL constants are not configurable.
-      const expected = webIdlAttributes ? 'datae' : 'dataec';
-      strictEqual(attributesOf(DOMException, constant), expected);
-      strictEqual(attributesOf(DOMException.prototype, constant), expected);
+      // WebIDL constants are not configurable.
+      strictEqual(attributesOf(DOMException, constant), 'datae');
+      strictEqual(attributesOf(DOMException.prototype, constant), 'datae');
     }
   },
 };
 
 export const toStringTag = {
   test() {
-    if (!setToStringTag) {
-      strictEqual(
-        attributesOf(DOMException.prototype, Symbol.toStringTag),
-        'none'
-      );
-      return;
-    }
     strictEqual(DOMException.prototype[Symbol.toStringTag], 'DOMException');
-    // Ledger #11: JSG's tag is writable.
     strictEqual(
       attributesOf(DOMException.prototype, Symbol.toStringTag),
-      usingV8Impl ? 'datac' : 'datawc'
+      'datac'
     );
   },
 };
@@ -122,15 +87,8 @@ export const instanceShape = {
   test() {
     const error = new DOMException('m', 'AbortError');
     deepStrictEqual(Reflect.ownKeys(error).map(String), instanceKeys());
-    if (usingV8Impl) {
-      // Ledger #2: V8's own stack.
-      strictEqual(attributesOf(error, 'stack'), 'accessorc');
-    } else {
-      for (const key of ['code', 'name', 'message']) {
-        strictEqual(attributesOf(error, key), 'dataec');
-      }
-      strictEqual(attributesOf(error, 'stack'), 'accessorec');
-    }
+    // An own, non-enumerable accessor.
+    strictEqual(attributesOf(error, 'stack'), 'accessorc');
     ok(Object.isExtensible(error));
   },
 };
@@ -156,26 +114,11 @@ export const subclassing = {
 
 export const globalPlacement = {
   test() {
-    // Ledger #15: V8's is an own, non-enumerable property of the global,
-    // whatever the flags.
-    if (usingV8Impl) {
-      strictEqual(
-        attributesOf(Object.getPrototypeOf(globalThis), 'DOMException'),
-        'none'
-      );
-      strictEqual(attributesOf(globalThis, 'DOMException'), 'datawc');
-      return;
-    }
-    // Where JSG_NESTED_TYPE puts the C++ one: on the global scope's
-    // prototype, and under spec_compliant_property_attributes also an own,
-    // non-enumerable property of the global.
+    // An own, non-enumerable property of the global, whatever the flags.
     strictEqual(
       attributesOf(Object.getPrototypeOf(globalThis), 'DOMException'),
-      'datawec'
+      'none'
     );
-    strictEqual(
-      attributesOf(globalThis, 'DOMException'),
-      specCompliantPropertyAttributes ? 'datawc' : 'none'
-    );
+    strictEqual(attributesOf(globalThis, 'DOMException'), 'datawc');
   },
 };

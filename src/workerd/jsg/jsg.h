@@ -2912,7 +2912,6 @@ class JsRef;
   V(Dispose)                                                                                       \
   V(AsyncDispose)
 
-class DOMException;
 class ExternalMemoryAdjustment;
 
 // Used to save a reference to an isolate that is responsible for external memory usage.
@@ -3707,13 +3706,6 @@ class Lock {
   virtual v8::Local<v8::Object> getPrototypeFor(const std::type_info& type) = 0;
   virtual v8::Local<v8::FunctionTemplate> getTemplateFor(const std::type_info& type) = 0;
   virtual v8::CppHeapPointerTagRange getWrappableTagRangeFor(const std::type_info& type) = 0;
-
-  // domException() and tryGetDomExceptionInfo() for the C++ DOMException class
-  // (jsg/dom-exception.h), the global without the V8_DOM_EXCEPTION autogate, which needs the
-  // isolate's TypeWrapper.
-  virtual JsObject newCppDomException(
-      kj::String name, kj::String message, kj::Maybe<kj::String> stackValue) = 0;
-  virtual kj::Maybe<DomExceptionInfo> tryGetCppDomExceptionInfo(const JsValue& value) = 0;
 };
 
 template <typename T>

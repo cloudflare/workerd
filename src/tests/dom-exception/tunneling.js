@@ -13,7 +13,7 @@ import {
   strictEqual,
 } from 'node:assert';
 import { env } from 'cloudflare:workers';
-import { enhancedErrorSerialization, usingV8Impl } from 'which-impl';
+import { enhancedErrorSerialization } from 'flags';
 import { assertDomException } from 'helpers';
 
 export const thrownFromAFetchHandler = {
@@ -46,9 +46,9 @@ export const thrownOverRpc = {
 export const returnedOverRpc = {
   async test() {
     const error = await env.RPC.returnDomException();
-    // With enhanced error serialization, V8's has its other own properties.
+    // With enhanced error serialization, it has its other own properties.
     // RPC gives the objects it returns a disposer.
-    const hasExtra = usingV8Impl && enhancedErrorSerialization;
+    const hasExtra = enhancedErrorSerialization;
     assertDomException(
       error,
       { name: 'AbortError', message: 'returned', code: 20 },

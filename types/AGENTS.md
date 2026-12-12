@@ -145,8 +145,7 @@ The declaration must also hold across:
 - **Autogates.** The types do not vary by autogate, and a port usually sits
   behind one, with the C++ class as the fallback. The declaration must then
   be true of both classes. What only the TypeScript class provides stays
-  unpublished until the autogate is removed, as `QuotaExceededError`, which
-  only the `V8_DOM_EXCEPTION` autogate provides, does.
+  unpublished until the autogate is removed.
 - **Compatibility dates.** RTTI generates the C++ class's declaration at each
   Worker's compatibility date, from the members its `JSG_RESOURCE_TYPE`
   block registers under that date's flags, and the global scope

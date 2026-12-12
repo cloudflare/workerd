@@ -11,10 +11,9 @@ namespace {
 
 V8System v8System;
 
+// V8 installs DOMException on every global object.
 struct DOMExceptionContext: public Object, public ContextGlobal {
-  JSG_RESOURCE_TYPE(DOMExceptionContext) {
-    JSG_NESTED_TYPE(DOMException);
-  }
+  JSG_RESOURCE_TYPE(DOMExceptionContext) {}
 };
 JSG_DECLARE_ISOLATE_TYPE(DOMExceptionIsolate, DOMExceptionContext);
 
@@ -165,7 +164,7 @@ KJ_TEST("DOMException deserializes the legacy tag") {
   // clang-format off
   kj::byte payload[] = {
     0xff, 0x0f,                                    // V8 header, version 15
-    0x5c, DOMException::SERIALIZATION_TAG,         // host object, tag
+    0x5c, SERIALIZATION_TAG_DOM_EXCEPTION_V1,      // host object, tag
     10, 'A', 'b', 'o', 'r', 't', 'E', 'r', 'r', 'o', 'r',
     0x6f,                                          // begin object
     0x22, 7, 'm', 'e', 's', 's', 'a', 'g', 'e',
@@ -204,7 +203,7 @@ KJ_TEST("DOMException's legacy tag is read from the payload's own properties") {
   // clang-format off
   kj::byte payload[] = {
     0xff, 0x0f,                                    // V8 header, version 15
-    0x5c, DOMException::SERIALIZATION_TAG,         // host object, tag
+    0x5c, SERIALIZATION_TAG_DOM_EXCEPTION_V1,      // host object, tag
     10, 'A', 'b', 'o', 'r', 't', 'E', 'r', 'r', 'o', 'r',
     0x6f,                                          // begin object
     0x22, 5, 's', 't', 'a', 'c', 'k',

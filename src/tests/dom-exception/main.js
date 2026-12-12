@@ -123,8 +123,7 @@ export class DomExceptionRpc extends WorkerEntrypoint {
     return error;
   }
 
-  // The rest are only for V8's QuotaExceededError
-  // (quota-exceeded-error.js).
+  // The rest are for QuotaExceededError (quota-exceeded-error.js).
   returnQuotaExceededError() {
     return new QuotaExceededError('returned', { quota: 1, requested: 2 });
   }

@@ -12,11 +12,6 @@ const usingTsUrl = !Object.hasOwn(
   'URL'
 );
 
-// V8's DOMException (the V8_DOM_EXCEPTION autogate) brand-checks its
-// attributes, so its prototype is not a valid record for URLSearchParams; the
-// C++ one's are instance properties.
-const usingV8DomException = Error.isError(new DOMException());
-
 export default {
   'IdnaTestV2-removed.any.js': {},
   'IdnaTestV2.any.js': {},
@@ -72,12 +67,7 @@ export default {
     ],
   },
   'urlsearchparams-append.any.js': {},
-  'urlsearchparams-constructor.any.js': {
-    comment: 'The C++ DOMException.prototype converts to a record',
-    expectedFailures: usingV8DomException
-      ? []
-      : ['URLSearchParams constructor, DOMException as argument'],
-  },
+  'urlsearchparams-constructor.any.js': {},
   'urlsearchparams-delete.any.js': {},
   'urlsearchparams-foreach.any.js': {},
   'urlsearchparams-get.any.js': {},
