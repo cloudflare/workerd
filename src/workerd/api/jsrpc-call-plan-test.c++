@@ -84,7 +84,7 @@ JsRpcCallPlan makePlan(Func populate,
     kj::Maybe<size_t> serializedDataCapacity = kj::none) {
   auto message = kj::heap<capnp::MallocMessageBuilder>(
       JsRpcCallPlan::METADATA_SEGMENT_WORDS, capnp::AllocationStrategy::FIXED_SIZE);
-  populate(message->initRoot<rpc::JsRpcTarget::CallParams>());
+  populate(message->initRoot<rpc::JsValue>());
   auto capacity = serializedDataCapacity.orDefault(serializedData.size());
   return JsRpcCallPlan(kj::mv(message), kj::mv(serializedData), capacity, replayability);
 }
@@ -92,47 +92,43 @@ JsRpcCallPlan makePlan(Func populate,
 // Builds a plan for a call whose arguments produced `externalHandler`'s externals, so that a test
 // asserts on the plan's classification of them rather than on serializer-side state.
 JsRpcCallPlan makePlanWithExternals(RpcSerializerExternalHandler& externalHandler) {
-  return makePlan([&](rpc::JsRpcTarget::CallParams::Builder builder) {
-    auto args = builder.getOperation().initCallWithArgs();
+  return makePlan([&](rpc::JsValue::Builder args) {
     args.adoptExternals(externalHandler.build(capnp::Orphanage::getForMessageContaining(args)));
   }, kj::heapArray<const byte>(1), externalHandler.getReplayability());
 }
 
 KJ_TEST("JS RPC call plan copies calls and property accesses") {
-  auto noArgs = makePlan(
-      [](rpc::JsRpcTarget::CallParams::Builder builder) { builder.setMethodName("ping"); });
+  JsRpcCallPlan noArgs(kj::none, nullptr, 0, Replayability::REPLAYABLE);
+  auto ping = kj::str("ping");
   KJ_EXPECT(noArgs.getReplayable());
+  KJ_EXPECT(noArgs.getReplayReservationBytes() == 0);
   capnp::MallocMessageBuilder noArgsAttempt;
-  noArgs.copyTo(noArgsAttempt.initRoot<rpc::JsRpcTarget::CallParams>());
+  noArgs.copyTo(noArgsAttempt.initRoot<rpc::JsRpcTarget::CallParams>(),
+      {ping, nullptr, JsRpcOperation::CALL});
   auto noArgsParams = noArgsAttempt.getRoot<rpc::JsRpcTarget::CallParams>();
   KJ_EXPECT(noArgsParams.getMethodName() == "ping");
   KJ_EXPECT(noArgsParams.getOperation().isCallWithArgs());
   KJ_EXPECT(!noArgsParams.getOperation().hasCallWithArgs());
 
-  auto property = makePlan([](rpc::JsRpcTarget::CallParams::Builder builder) {
-    builder.setMethodName("value");
-    builder.getOperation().setGetProperty();
-  });
-  KJ_EXPECT(property.getReplayable());
+  auto value = kj::str("value");
   capnp::MallocMessageBuilder propertyAttempt;
-  property.copyTo(propertyAttempt.initRoot<rpc::JsRpcTarget::CallParams>());
+  noArgs.copyTo(propertyAttempt.initRoot<rpc::JsRpcTarget::CallParams>(),
+      {value, nullptr, JsRpcOperation::GET_PROPERTY});
   auto propertyParams = propertyAttempt.getRoot<rpc::JsRpcTarget::CallParams>();
   KJ_EXPECT(propertyParams.getMethodName() == "value");
   KJ_EXPECT(propertyParams.getOperation().isGetProperty());
 
   static constexpr byte SERIALIZED[] = {1, 2, 3, 4};
-  auto plain = makePlan([](rpc::JsRpcTarget::CallParams::Builder builder) {
-    auto path = builder.initMethodPath(3);
-    path.set(0, "foo");
-    path.set(1, "bar");
-    path.set(2, "baz");
-    builder.getOperation().initCallWithArgs();
-  }, kj::heapArray<const byte>(kj::arrayPtr(SERIALIZED)));
+  JsRpcCallPlan plain(kj::none, kj::heapArray<const byte>(kj::arrayPtr(SERIALIZED)),
+      kj::size(SERIALIZED), Replayability::REPLAYABLE);
   KJ_EXPECT(plain.getReplayable());
 
   for (uint attempt = 0; attempt < 2; ++attempt) {
     capnp::MallocMessageBuilder attemptMessage;
-    plain.copyTo(attemptMessage.initRoot<rpc::JsRpcTarget::CallParams>());
+    kj::StringPtr path[] = {"foo"_kj, "bar"_kj};
+    auto name = kj::str("baz");
+    plain.copyTo(attemptMessage.initRoot<rpc::JsRpcTarget::CallParams>(),
+        {name, kj::arrayPtr(path), JsRpcOperation::CALL});
     auto params = attemptMessage.getRoot<rpc::JsRpcTarget::CallParams>();
     KJ_EXPECT(params.getMethodPath().size() == 3);
     KJ_EXPECT(params.getMethodPath()[0] == "foo");
@@ -143,19 +139,47 @@ KJ_TEST("JS RPC call plan copies calls and property accesses") {
   }
 }
 
+KJ_TEST("small JS RPC requests including trace context fit in one right-sized segment") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+  // A word-aligned name needs an extra word for the NUL. Exercise unaligned data too.
+  auto name = kj::str("abcdefgh");
+  JsRpcCallPlan::Target target{name, nullptr, JsRpcOperation::CALL};
+  for (size_t size: {0, 1, 8, 1025}) {
+    auto data = kj::heapArray<byte>(size);
+    for (auto& b: data) b = 42;
+    JsRpcCallPlan plan(kj::none, kj::mv(data), 8192, Replayability::REPLAYABLE);
+    auto hint = KJ_REQUIRE_NONNULL(plan.requestSizeHint(target));
+    KJ_EXPECT(hint.wordCount < capnp::SUGGESTED_FIRST_SEGMENT_WORDS);
+    capnp::MallocMessageBuilder message(hint.wordCount);
+    auto params = message.initRoot<rpc::JsRpcTarget::CallParams>();
+    plan.copyTo(params, target);
+    auto span = params.initCallerSpanContext();
+    span.initTraceId();
+    span.initTraceFlags();
+    params.getResultsStreamHandler().setExternalPusher(
+        brokenCap().castAs<rpc::JsValue::ExternalPusher>());
+    KJ_EXPECT(message.getSegmentsForOutput().size() == 1, size);
+    KJ_EXPECT(params.asReader().totalSize().capCount == hint.capCount);
+  }
+
+  JsRpcCallPlan large(kj::none, kj::heapArray<const byte>(7800), 7800, Replayability::REPLAYABLE);
+  KJ_EXPECT(large.requestSizeHint(target) == kj::none);
+  kj::StringPtr path[] = {"nested"_kj};
+  JsRpcCallPlan noArgs(kj::none, nullptr, 0, Replayability::REPLAYABLE);
+  KJ_EXPECT(noArgs.requestSizeHint({name, kj::arrayPtr(path), JsRpcOperation::CALL}) == kj::none);
+}
+
 KJ_TEST("JS RPC call plan reserves serialized buffer capacity") {
   static constexpr byte SERIALIZED[] = {1, 2, 3, 4};
-  auto makeArgsPlan = [](kj::Maybe<size_t> capacity) {
-    return makePlan([](rpc::JsRpcTarget::CallParams::Builder builder) {
-      builder.getOperation().initCallWithArgs();
-    }, kj::heapArray<const byte>(kj::arrayPtr(SERIALIZED)), Replayability::REPLAYABLE, capacity);
-  };
-  auto plan = makeArgsPlan(64);
-
-  KJ_EXPECT(plan.getReplayReservationBytes() ==
-      makeArgsPlan(kj::none).getReplayReservationBytes() + 64 - kj::size(SERIALIZED));
+  JsRpcCallPlan plan(
+      kj::none, kj::heapArray<const byte>(kj::arrayPtr(SERIALIZED)), 64, Replayability::REPLAYABLE);
+  KJ_EXPECT(plan.getReplayReservationBytes() == 64);
   capnp::MallocMessageBuilder attemptMessage;
-  plan.copyTo(attemptMessage.initRoot<rpc::JsRpcTarget::CallParams>());
+  plan.copyTo(attemptMessage.initRoot<rpc::JsRpcTarget::CallParams>(),
+      {kj::none, nullptr, JsRpcOperation::CALL});
+  KJ_EXPECT(attemptMessage.getRoot<rpc::JsRpcTarget::CallParams>().isMethodPath());
+  KJ_EXPECT(attemptMessage.getRoot<rpc::JsRpcTarget::CallParams>().getMethodPath().size() == 0);
   KJ_EXPECT(attemptMessage.getRoot<rpc::JsRpcTarget::CallParams>()
                 .getOperation()
                 .getCallWithArgs()
@@ -178,16 +202,17 @@ KJ_TEST("JS RPC call plan copies usable external capabilities but rejects replay
   kj::EventLoop loop;
   kj::WaitScope waitScope(loop);
   uint callCount = 0;
-  auto plan = makePlan([&](rpc::JsRpcTarget::CallParams::Builder builder) {
-    auto args = builder.getOperation().initCallWithArgs();
+  auto plan = makePlan([&](rpc::JsValue::Builder args) {
     auto external = args.initExternals(1)[0].initRpcTarget();
     external.setCap(kj::heap<CountingJsRpcTarget>(callCount));
   }, kj::heapArray<const byte>(1), Replayability::INELIGIBLE);
   KJ_EXPECT(!plan.getReplayable());
+  KJ_EXPECT(plan.requestSizeHint({kj::none, nullptr, JsRpcOperation::CALL}) == kj::none);
 
   for (uint attempt = 0; attempt < 2; ++attempt) {
     capnp::MallocMessageBuilder attemptMessage;
-    plan.copyTo(attemptMessage.initRoot<rpc::JsRpcTarget::CallParams>());
+    plan.copyTo(attemptMessage.initRoot<rpc::JsRpcTarget::CallParams>(),
+        {kj::none, nullptr, JsRpcOperation::CALL});
     auto externals = attemptMessage.getRoot<rpc::JsRpcTarget::CallParams>()
                          .getOperation()
                          .getCallWithArgs()
@@ -203,8 +228,8 @@ KJ_TEST("JS RPC call plan copies usable external capabilities but rejects replay
 KJ_TEST("JS RPC call plan rejects replay for every external kind") {
   // The serializer reports REPLAYABLE so that the plan's own classifier is what rejects each kind.
   auto expectIneligible = [](auto populate) {
-    auto plan = makePlan([&](rpc::JsRpcTarget::CallParams::Builder builder) {
-      auto external = builder.getOperation().initCallWithArgs().initExternals(1)[0];
+    auto plan = makePlan([&](rpc::JsValue::Builder args) {
+      auto external = args.initExternals(1)[0];
       populate(external);
     }, kj::heapArray<const byte>(1), Replayability::REPLAYABLE);
     KJ_EXPECT(!plan.getReplayable());
@@ -232,9 +257,7 @@ KJ_TEST("JS RPC call plan rejects replay for every external kind") {
 }
 
 KJ_TEST("JS RPC call plan honors serializer ineligibility without an external entry") {
-  auto plan = makePlan([](rpc::JsRpcTarget::CallParams::Builder builder) {
-    builder.getOperation().initCallWithArgs();
-  }, kj::heapArray<const byte>(1), Replayability::INELIGIBLE);
+  JsRpcCallPlan plan(kj::none, kj::heapArray<const byte>(1), 1, Replayability::INELIGIBLE);
   KJ_EXPECT(!plan.getReplayable());
 }
 

@@ -172,15 +172,25 @@ class RpcSerializerExternalHandler final: public jsg::Serializer::ExternalHandle
   Replayability replayability = Replayability::REPLAYABLE;
 };
 
-// Owns one serialized call independently of any destination request and can copy it into attempts.
-// `message` holds the method path, operation, and external metadata; the V8-serialized argument
-// bytes are kept separately so the buffer released by the serializer is never copied into the
-// metadata message.
+enum class JsRpcOperation {
+  CALL,
+  GET_PROPERTY,
+};
+
+// Owns the serialized arguments independently of any destination request. Only calls with
+// externals need a Cap'n Proto message. The caller supplies the same method path it uses for
+// tracing each attempt; no views into the JS property chain are kept in the plan.
 class JsRpcCallPlan {
  public:
   static constexpr uint METADATA_SEGMENT_WORDS = 64;
 
-  JsRpcCallPlan(kj::Own<capnp::MallocMessageBuilder> message,
+  struct Target {
+    kj::Maybe<const kj::String&> name;
+    kj::ArrayPtr<const kj::StringPtr> path;
+    JsRpcOperation operation;
+  };
+
+  JsRpcCallPlan(kj::Maybe<kj::Own<capnp::MallocMessageBuilder>> externals,
       kj::Array<const byte> serializedData,
       size_t serializedDataCapacity,
       RpcSerializerExternalHandler::Replayability serializerReplayability);
@@ -193,21 +203,20 @@ class JsRpcCallPlan {
 
   size_t getReplayReservationBytes() {
     size_t result = serializedDataCapacity;
-    for (const auto& segment: message->getSegmentsForOutput()) {
-      result += kj::max(segment.size(), static_cast<size_t>(METADATA_SEGMENT_WORDS)) *
-          sizeof(capnp::word);
+    KJ_IF_SOME(message, externals) {
+      for (const auto& segment: message->getSegmentsForOutput()) {
+        result += kj::max(segment.size(), static_cast<size_t>(METADATA_SEGMENT_WORDS)) *
+            sizeof(capnp::word);
+      }
     }
     return result;
   }
 
-  void copyTo(rpc::JsRpcTarget::CallParams::Builder builder);
+  kj::Maybe<capnp::MessageSize> requestSizeHint(Target target) const;
+  void copyTo(rpc::JsRpcTarget::CallParams::Builder builder, Target target);
 
  private:
-  rpc::JsRpcTarget::CallParams::Reader getParams() {
-    return message->getRoot<rpc::JsRpcTarget::CallParams>().asReader();
-  }
-
-  kj::Own<capnp::MallocMessageBuilder> message;
+  kj::Maybe<kj::Own<capnp::MallocMessageBuilder>> externals;
   kj::Array<const byte> serializedData;
   size_t serializedDataCapacity;
   bool replayable;

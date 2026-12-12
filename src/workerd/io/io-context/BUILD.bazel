@@ -151,9 +151,11 @@ kj_test(
 )
 
 # The operations behind ctx.waitUntil(), ctx.passThroughOnException() and ctx.abort(), compared
-# with the C++ ExecutionContext in the requests of a real worker.
+# with the C++ ExecutionContext in the requests of a real worker. Shard the worker startups
+# across two runs to stay within the 15 s debug test timeout on loaded CI runners.
 kj_test(
     src = "request-ops-test.c++",
+    shard_count = 2,
     deps = [
         ":ffi",
         ":io-context-test-bridge",
