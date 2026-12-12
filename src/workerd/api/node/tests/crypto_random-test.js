@@ -3,11 +3,12 @@
 //     https://opensource.org/licenses/Apache-2.0
 import { ok, rejects, strictEqual, throws } from 'node:assert';
 
-import {
+import crypto, {
   generatePrime,
   generatePrimeSync,
   checkPrime,
   checkPrimeSync,
+  randomUUIDv7,
   timingSafeEqual,
 } from 'node:crypto';
 
@@ -607,5 +608,56 @@ export const randomFractionalLengths = {
     ]) {
       throws(() => fill(new Uint8Array(4)), { code: 'ERR_OUT_OF_RANGE' });
     }
+  },
+};
+
+// Ported from Node's test/parallel/test-crypto-randomuuidv7.js.
+export const randomUUIDv7Test = {
+  test() {
+    const re =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const timestampOf = (uuid) =>
+      parseInt(uuid.replace(/-/g, '').slice(0, 12), 16);
+
+    strictEqual(crypto.randomUUIDv7, randomUUIDv7);
+
+    const uuid = randomUUIDv7();
+    strictEqual(typeof uuid, 'string');
+    strictEqual(uuid.length, 36);
+    ok(re.test(uuid), uuid);
+    strictEqual(Buffer.from(uuid.slice(14, 16), 'hex')[0] & 0xf0, 0x70);
+    strictEqual(Buffer.from(uuid.slice(19, 21), 'hex')[0] & 0xc0, 0x80);
+
+    const seen = new Set();
+    for (let i = 0; i < 1000; i++) {
+      const next = randomUUIDv7();
+      ok(re.test(next), next);
+      ok(!seen.has(next), `Duplicate UUID generated: ${next}`);
+      seen.add(next);
+    }
+
+    const before = Date.now();
+    const timestamp = timestampOf(randomUUIDv7());
+    const after = Date.now();
+    ok(timestamp >= before, `${timestamp} < ${before}`);
+    ok(timestamp <= after, `${timestamp} > ${after}`);
+
+    let prev = timestampOf(randomUUIDv7());
+    for (let i = 0; i < 100; i++) {
+      const curr = timestampOf(randomUUIDv7());
+      ok(curr >= prev, `Timestamp went backwards: ${curr} < ${prev}`);
+      prev = curr;
+    }
+
+    ok(re.test(randomUUIDv7({ disableEntropyCache: true })));
+    ok(re.test(randomUUIDv7({ disableEntropyCache: false })));
+    ok(re.test(randomUUIDv7({})));
+
+    for (const options of [1, 'hello', null]) {
+      throws(() => randomUUIDv7(options), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+    throws(() => randomUUIDv7({ disableEntropyCache: '' }), {
+      code: 'ERR_INVALID_ARG_TYPE',
+    });
   },
 };

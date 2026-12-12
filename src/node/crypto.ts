@@ -32,6 +32,7 @@ import {
   randomFill,
   randomInt,
   randomUUID,
+  randomUUIDv7,
   type PrimeNum,
   type GeneratePrimeOptions,
   type CheckPrimeOptions,
@@ -116,6 +117,7 @@ export {
   randomFill,
   randomInt,
   randomUUID,
+  randomUUIDv7,
   // Primes
   type PrimeNum as primeNum,
   type GeneratePrimeOptions as generatePrimeOptions,
@@ -583,6 +585,7 @@ export default {
   randomFill,
   randomInt,
   randomUUID,
+  randomUUIDv7,
   generatePrime,
   generatePrimeSync,
   checkPrime,
@@ -725,6 +728,7 @@ export default {
 //   * [x] crypto.randomFill(buffer[, offset][, size], callback)
 //   * [x] crypto.randomInt([min, ]max[, callback])
 //   * [x] crypto.randomUUID([options])
+//   * [x] crypto.randomUUIDv7([options])
 // * Key Derivation
 //   * [x] crypto.hkdf(digest, ikm, salt, info, keylen, callback)
 //   * [x] crypto.hkdfSync(digest, ikm, salt, info, keylen)
