@@ -172,9 +172,6 @@ namespace workerd::util {
      rather than doing all of that in C++. The handler is still run by C++                         \
      entrypoint::runAlarmHandler(). */                                                             \
   V(RUST_ENTRYPOINT_ALARM)                                                                         \
-  /* MIME types are parsed and serialized by the Rust crate in util/mimetype/ rather than the      \
-     C++ code in util/mimetype-legacy.c++. See util/mimetype.c++. */                               \
-  V(RUST_MIMETYPE)                                                                                 \
   /* The `ctx` of a stateless entrypoint is the Rust ExecutionContext                              \
      (src/workerd/api/execution-context/) rather than the C++ class in api/global-scope.h. The     \
      C++ implementation is retained for rollback. The gate is read when a ctx is created, so       \

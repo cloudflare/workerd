@@ -4,6 +4,7 @@
 #include "mimetype.h"
 
 #include <kj/test.h>
+#include <kj/vector.h>
 
 namespace workerd {
 namespace {
@@ -514,6 +515,30 @@ KJ_TEST("MimeType validates tokens and parameter values") {
   KJ_EXPECT(!MimeType::isParamValue("\x7f"_kj));
   KJ_EXPECT(!MimeType::isParamValue("\xff"_kj));
   KJ_EXPECT(!MimeType::isParamValue(kj::StringPtr("a\0b", 3)));
+}
+
+KJ_TEST("MimeType serializes more parameters than it keeps on the stack") {
+  MimeType::MimeParams params;
+  kj::Vector<kj::String> expected;
+  for (unsigned i = 0; i < 40; ++i) {
+    if (i % 3 == 0) {
+      params.insert(kj::str("p", i), kj::str("needs \"quotes\" ", i));
+      expected.add(kj::str("p", i, "=\"needs \\\"quotes\\\" ", i, '"'));
+    } else {
+      params.insert(kj::str("p", i), kj::str(i));
+      expected.add(kj::str("p", i, '=', i));
+    }
+  }
+  MimeType many(kj::str("multipart"), kj::str("mixed"), kj::mv(params));
+  auto expectedParams = kj::strArray(expected, ";");
+  KJ_ASSERT(many.paramsToString() == expectedParams, many.paramsToString());
+  KJ_ASSERT(many.toString() == kj::str("multipart/mixed;", expectedParams), many.toString());
+}
+
+KJ_TEST("MimeType constants serialize to their strings") {
+  // The constants are parsed while the program starts.
+  KJ_ASSERT(MimeType::PLAINTEXT.toString() == MimeType::PLAINTEXT_STRING);
+  KJ_ASSERT(MimeType::PLAINTEXT_ASCII.toString() == MimeType::PLAINTEXT_ASCII_STRING);
 }
 
 KJ_TEST("Extract Mime Type") {
