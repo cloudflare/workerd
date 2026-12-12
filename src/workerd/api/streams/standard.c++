@@ -3786,10 +3786,7 @@ kj::Promise<void> pumpToImpl(IoContext& ioContext,
                                        jsg::Lock& js) mutable -> kj::Promise<DrainingReadResult> {
         auto& ioContext = IoContext::current();
         KJ_IF_SOME(ref, weakReader.tryGet()) {
-          // Use a 256KB limit to allow periodic yielding to the event loop,
-          // preventing a fast producer from monopolizing the thread.
-          constexpr size_t kMaxReadPerCycle = 256 * 1024;
-          return ioContext.awaitJs(js, ref.reader.read(js, kMaxReadPerCycle));
+          return ioContext.awaitJs(js, ref.reader.read(js, kMaxSyncBytes));
         } else {
           return KJ_EXCEPTION(DISCONNECTED, "The pump was canceled.");
         }

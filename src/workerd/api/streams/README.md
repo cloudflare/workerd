@@ -139,8 +139,16 @@ respects backpressure signals.
 No queue. No pull algorithm. Single pending read only (second `read()` throws).
 Backed by `ReadableStreamSource` wrapping `kj::AsyncInputStream`.
 
-`read()` -> `tryRead()` on source -> `kj::Promise<data>`. Data flows only when a
-reader is active. Each read bounded by max byte count.
+Readers try `tryReadSync()` before `tryRead()`. Each read is bounded by the
+requested byte count. A memory source can supply both data and EOF directly.
+After 256 KiB of synchronous reads it yields before returning more data.
+
+For whole-body reads, both stream implementations can use `tryGetBufferedBody()`
+after taking ownership of the native source. The returned view covers all unread
+bytes, not just a chunk. Copy the result while the source is alive, before
+signaling EOF or resolving a promise. A length hint alone cannot establish EOF.
+Memory sources decline the whole-body shortcut above 256 KiB. Splitting a
+memory source shares the immutable backing with a separate cursor per branch.
 
 ```
     +---------------+

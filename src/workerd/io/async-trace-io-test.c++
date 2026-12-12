@@ -403,6 +403,32 @@ KJ_TEST("microtasks nest inside the turn that runs them") {
   expectComplete(events);
 }
 
+KJ_TEST("consuming small memory-backed bodies stays in the request turn") {
+  auto events = traceFetch(R"(
+    const requestCopy = new Request('https://example.com', {method: 'POST', body: 'ok'});
+    const text = await requestCopy.text();
+    const reader = new Response(text).body.getReader();
+    const chunk = await reader.read();
+    if (chunk.done || new TextDecoder().decode(chunk.value) !== 'ok') throw new Error('wrong chunk');
+    if (!(await reader.read()).done) throw new Error('expected EOF');
+    const response = new Response(text);
+    const clone = response.clone();
+    const bytes = await response.arrayBuffer();
+    new Uint8Array(bytes).fill(0);
+    if (await clone.text() !== text) throw new Error('clone shares mutable output');
+    const data = await new Response('{"n":2}').json();
+    if (!requestCopy.bodyUsed || bytes.byteLength !== data.n) throw new Error('wrong body');
+    return new Response(text);
+  )"_kj);
+  for (auto& event: events) {
+    if (event.startsWith("turn cause="_kj)) {
+      KJ_EXPECT(event == "turn cause=request"_kj, joined(events));
+    }
+  }
+  KJ_EXPECT(count(events, "turn cause=request"_kj) == 1, joined(events));
+  expectComplete(events);
+}
+
 KJ_TEST("code after awaiting I/O is triggered by the awaitIo bridge") {
   auto events = traceFetch(R"(
     await scheduler.wait(1);

@@ -172,6 +172,14 @@ struct NativeCollection {
     return collectNativeSource(kj::mv(source), bound, declared);
   }
 
+  kj::Maybe<kj::ArrayPtr<const kj::byte>> tryGetBufferedBody() {
+    KJ_IF_SOME(bytes, source->tryGetBufferedBody()) {
+      // Let the collector handle limit and declared-length failures, including cancellation.
+      if (declared ? bytes.size() == bound : bytes.size() <= bound) return bytes;
+    }
+    return kj::none;
+  }
+
   static void signalEof(jsg::Lock& js, kj::Maybe<jsg::JsRef<jsg::JsFunction>>& onEof) {
     KJ_IF_SOME(resolve, onEof) {
       resolve.getHandle(js).call(js, js.undefined());
@@ -212,6 +220,11 @@ kj::Maybe<NativeCollection> tryExtractNativeSourceForCollection(
 template <typename Func>
 auto consumeReadableStreamArrayBuffer(jsg::Lock& js, jsg::JsObject obj, uint64_t limit, Func func) {
   KJ_IF_SOME(collection, tryExtractNativeSourceForCollection(js, obj, limit)) {
+    KJ_IF_SOME(bytes, collection.tryGetBufferedBody()) {
+      auto buffer = jsg::JsArrayBuffer::create(js, bytes);
+      NativeCollection::signalEof(js, collection.onEof);
+      return js.resolvedPromise(func(js, buffer));
+    }
     // The source may be fed by JavaScript in this isolate, so collecting it holds no pending
     // event; see awaitIoWithoutPendingEvent(). The legacy readAllBytes() waits the same way.
     return IoContext::current().awaitIoWithoutPendingEvent(js, collection.collect(),
@@ -259,6 +272,11 @@ jsg::Promise<kj::String> getReadableStreamText(jsg::Lock& js, jsg::JsObject obj,
   // Collects bytes rather than decoded text, matching the legacy readAllText(): see
   // JsReadableStream::text(). Bytes collected in C++ never become an ArrayBuffer.
   KJ_IF_SOME(collection, tryExtractNativeSourceForCollection(js, obj, limit)) {
+    KJ_IF_SOME(bytes, collection.tryGetBufferedBody()) {
+      auto text = consumedText(js, bytes);
+      NativeCollection::signalEof(js, collection.onEof);
+      return js.resolvedPromise(kj::mv(text));
+    }
     // As in consumeReadableStreamArrayBuffer(), collecting holds no pending event.
     return IoContext::current().awaitIoWithoutPendingEvent(js, collection.collect(),
         [onEof = kj::mv(collection.onEof)](jsg::Lock& js, CollectedNativeBytes collected) mutable {

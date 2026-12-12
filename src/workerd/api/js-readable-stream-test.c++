@@ -3876,6 +3876,21 @@ KJ_TEST("JsReadableStream onEof fires when a native TypeScript stream is read to
   KJ_EXPECT(fired);
 }
 
+KJ_TEST("buffered TypeScript body consumption signals EOF before delivering the result") {
+  auto fixture = makeTsStreamsFixture();
+  bool fired = false;
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+    JsReadableStream stream(js, kj::str(kData));
+    stream.onEof(js).then(js, [&fired](jsg::Lock&) { fired = true; }).markAsHandled(js);
+    auto promise = stream.text(js, kLimit).then(js, [&fired](jsg::Lock&, kj::String text) {
+      KJ_EXPECT(fired);
+      KJ_EXPECT(text == kData);
+    });
+    return env.context.awaitJs(js, kj::mv(promise));
+  });
+}
+
 KJ_TEST("JsReadableStream onEof fires for DrainingReader consumption of a native stream") {
   auto fixture = makeTsStreamsFixture();
   bool fired = false;

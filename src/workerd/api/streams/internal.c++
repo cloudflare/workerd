@@ -47,7 +47,6 @@ kj::Promise<void> pumpTo(
   // than iterations so that the bound on un-yielded work does not scale with the sink's cost
   // per byte (a compression sink runs the codec inline in tryWriteSync()). The budget resets
   // whenever we actually suspend (asynchronous read or write).
-  static constexpr size_t kMaxSyncBytes = 256 * 1024;
   size_t syncBytes = 0;
 
   while (true) {
@@ -188,7 +187,6 @@ class AllReader final {
     // that keeps serving reads synchronously (e.g. a decompression stream fed a small, highly
     // compressed input) would hold the lock for the entire read. The budget resets whenever we
     // actually suspend.
-    static constexpr uint64_t MAX_SYNC_BYTES = 256 * 1024;  // 256KB
     uint64_t syncBytes = 0;
 
     if (amountToRead > 0) {
@@ -202,7 +200,7 @@ class AllReader final {
         // to a rejected tryRead() promise here since both reject this coroutine's promise.
         uint64_t amount = 0;
         kj::Maybe<size_t> maybeSyncAmount;
-        if (syncBytes < MAX_SYNC_BYTES) {
+        if (syncBytes < kMaxSyncBytes) {
           maybeSyncAmount = input->tryReadSync(bytes.asBytes(), amountToRead);
         }
         KJ_IF_SOME(syncAmount, maybeSyncAmount) {
@@ -3001,6 +2999,12 @@ jsg::Promise<jsg::JsRef<jsg::JsArrayBuffer>> ReadableStreamInternalController::r
     KJ_CASE_ONEOF(readable, Readable) {
       auto source = KJ_ASSERT_NONNULL(removeSource(js));
       auto& context = IoContext::current();
+      KJ_IF_SOME(bytes, source->tryGetBufferedBody()) {
+        // AllReader rejects bodies that reach the limit, even exactly.
+        if (bytes.size() < limit) {
+          return js.resolvedPromise(jsg::JsArrayBuffer::create(js, bytes).addRef(js));
+        }
+      }
       return context.awaitIoLegacy(js, source->readAllBytes(limit).attach(kj::mv(source)))
           .then(js, [](jsg::Lock& js, kj::Array<kj::byte> bytes) -> jsg::JsRef<jsg::JsArrayBuffer> {
         auto ab = jsg::JsArrayBuffer::create(js, bytes);
@@ -3035,6 +3039,15 @@ jsg::Promise<kj::String> ReadableStreamInternalController::readAllText(
       KJ_IF_SOME(flags, FeatureFlags::tryGet(js)) {
         if (flags.getStripBomInReadAllText()) {
           option |= ReadAllTextOption::STRIP_BOM;
+        }
+      }
+      KJ_IF_SOME(bytes, source->tryGetBufferedBody()) {
+        // Match AllReader's strict limit before stripping the BOM.
+        if (bytes.size() < limit) {
+          if ((option & ReadAllTextOption::STRIP_BOM) && hasUtf8Bom(bytes)) {
+            bytes = bytes.slice(UTF8_BOM_SIZE);
+          }
+          return js.resolvedPromise(kj::heapString(bytes.asChars()));
         }
       }
       return context.awaitIoLegacy(js, source->readAllText(limit, option).attach(kj::mv(source)));

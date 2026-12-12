@@ -302,6 +302,9 @@ class WritableStreamSink: public kj::PtrTarget {
   }
 };
 
+// Bound the work a stream can do before yielding to the event loop.
+inline constexpr size_t kMaxSyncBytes = 256 * 1024;
+
 class ReadableStreamSource: public kj::PtrTarget {
  public:
   virtual kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) = 0;
@@ -325,6 +328,14 @@ class ReadableStreamSource: public kj::PtrTarget {
   // The default implementation always returns kj::none.
   virtual kj::Maybe<size_t> tryReadSync(
       kj::ArrayPtr<kj::byte> buffer, size_t minBytes) KJ_WARN_UNUSED_RESULT;
+
+  // For a consumer that has taken exclusive ownership of the source. Returns the entire
+  // remaining body, including the certainty of EOF, when already in memory. The view is
+  // borrowed from the source: copy before dropping the source or entering JavaScript.
+  // A length hint alone is not sufficient, since a stream can fail on the final read.
+  virtual kj::Maybe<kj::ArrayPtr<const kj::byte>> tryGetBufferedBody() const {
+    return kj::none;
+  }
 
   // The ReadableStreamSource version of pumpTo() has no `amount` parameter, since the Streams spec
   // only defines pumping everything.
