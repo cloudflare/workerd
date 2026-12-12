@@ -66,10 +66,10 @@ const LONE_SURROGATE_NAME: &[u8] = b"my-\xED\xA0\x80name";
 #[test]
 fn an_alarm_set_after_the_namespace_is_gone_is_stored_for_the_next_run() {
     let vfs = Vfs::in_memory().unwrap();
-    let alarms = ActorAlarms {
-        namespace: Weak::new(),
-        store: Rc::new(AlarmStore::open(&vfs, "metadata.sqlite").unwrap()),
-    };
+    let alarms = ActorAlarms::local(
+        Weak::new(),
+        Rc::new(AlarmStore::open(&vfs, "metadata.sqlite").unwrap()),
+    );
     let time = SystemTime::UNIX_EPOCH + Duration::from_hours(1);
     alarms
         .schedule(

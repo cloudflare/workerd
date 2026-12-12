@@ -102,10 +102,10 @@ pub fn store(
     factory: &Rc<Factory>,
 ) -> Result<Clustered> {
     let me = node.cluster.node();
-    let Some(timing) = Timing::divided(node.time_divisor) else {
+    let Some(timing) = Timing::divided(node.time_divisor()) else {
         return Err(kj::failed!(
             "cluster: unsafeTimeDivisor {} rounds a cache time down to 0 ms",
-            node.time_divisor
+            node.time_divisor()
         ));
     };
     let (dir, lock) = claim(root, me).map_err(|e| io_kj_error(&e))?;

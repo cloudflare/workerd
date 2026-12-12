@@ -37,6 +37,7 @@ macro_rules! socket_options {
         "  -s, --socket-addr <name>=<addr>    Serve on addr, as in -s http=*:8080
   -S, --socket-fd <name>=<fd>        Serve on an inherited fd (systemd)
       --env-file <path>              Read variables from a .env file
+      --multithreaded                Serve across a fixed pool of worker threads
 "
     };
 }

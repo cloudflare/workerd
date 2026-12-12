@@ -149,6 +149,10 @@ impl Leadership {
         }
     }
 
+    fn can_claim(&self) -> bool {
+        self.may_claim.get() && !self.registry.is_draining()
+    }
+
     /// Forgets that `node` serves the object, after it answered that it does
     /// not. The route there goes, and the next claim reads the leader record
     /// and, if that still names `node`, `node`'s own record: the listing may
@@ -225,7 +229,7 @@ impl Leadership {
                 None => (LeaderRecord::default(), Guard::Absent),
                 Some((body, version)) => {
                     let record: LeaderRecord = serde_json::from_slice(&body)?;
-                    if record.node == me && self.may_claim.get() {
+                    if record.node == me && self.can_claim() {
                         return Ok(Claim::Led(record.led()));
                     }
                     // A draining node lets its objects go, its own too. One
@@ -258,7 +262,7 @@ impl Leadership {
             };
             // No live instance leads it, and a draining one claims nothing:
             // a peer does.
-            if !self.may_claim.get() {
+            if !self.can_claim() {
                 return self.successor(&key, refused, now_ms).await;
             }
             let record = previous.successor(me);
@@ -273,7 +277,7 @@ impl Leadership {
             };
             // Draining may have started during the write: the object it
             // claimed is let go like the others this node leads.
-            if !self.may_claim.get() && written.is_some() {
+            if !self.can_claim() && written.is_some() {
                 return Ok(Claim::Releasing(record.epoch));
             }
             if let Some(guard) = written {

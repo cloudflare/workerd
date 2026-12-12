@@ -44,6 +44,7 @@ use crate::config::Deployments;
 use crate::config::Factory;
 use crate::config::Reporter;
 use crate::log::Severity;
+use crate::multithread::MultithreadHost;
 use crate::process::BenchOptions;
 use crate::process::ServeOrTestOptions;
 use crate::process::TestOptions;
@@ -58,16 +59,33 @@ pub type Watch = LocalBoxFuture<'static, Result<Infallible>>;
 /// Whether an error was reported (`error`): the exit status is then 1.
 static HAD_ERRORS: AtomicBool = AtomicBool::new(false);
 
+/// Threading mode for `workerd serve`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServeMode {
+    SingleThreaded,
+    Multithreaded,
+}
+
+enum CommandMode {
+    Serve(ServeMode),
+    Test(TestOptions),
+    Bench(BenchOptions),
+}
+
 /// Runs `workerd serve` (see the module doc); the exit status, if the process is to go on.
 pub fn serve(
     verbose: bool,
     config: Vec<u64>,
     options: ServeOrTestOptions,
-    run_options: RunOptions,
+    mut run_options: RunOptions,
+    mode: ServeMode,
     watch: Option<Watch>,
 ) -> Result<i32> {
-    let command = move |factory, structured| server_serve(factory, run_options, watch, structured);
-    run(verbose, config, options, None, None, command)
+    let command = move |factory, structured, host| {
+        run_options.multithread_host = host;
+        server_serve(factory, run_options, watch, structured)
+    };
+    run(verbose, config, options, CommandMode::Serve(mode), command)
 }
 
 /// Runs `workerd test` (see the module doc); the exit status, if the process is to go on.
@@ -81,9 +99,10 @@ pub fn test(
     patterns: (String, String),
     watch: Option<Watch>,
 ) -> Result<i32> {
-    let command =
-        move |factory, structured| server_test(factory, run_options, patterns, watch, structured);
-    run(verbose, config, options, Some(test), None, command)
+    let command = move |factory, structured, _| {
+        server_test(factory, run_options, patterns, watch, structured)
+    };
+    run(verbose, config, options, CommandMode::Test(test), command)
 }
 
 /// Runs `workerd bench` (see the module doc); the exit status, if the process is to go on.
@@ -99,7 +118,7 @@ pub fn bench(
 ) -> Result<i32> {
     let dates = bench.compat_dates()?;
     let process = bench.process(&dates);
-    let command = move |factory, structured| {
+    let command = move |factory, structured, _| {
         server_bench(
             factory,
             run_options,
@@ -109,7 +128,13 @@ pub fn bench(
             structured,
         )
     };
-    run(verbose, config, options, None, Some(process), command)
+    run(
+        verbose,
+        config,
+        options,
+        CommandMode::Bench(process),
+        command,
+    )
 }
 
 /// Runs `command`, a command that serves no config of its own (`workerd repl`).
@@ -137,30 +162,42 @@ pub fn run_pending_command(command: Box<PendingCommand>) -> Result<i32> {
 }
 
 /// The process's schedule (see the module doc): the logging, the loop, the process, the
-/// factory, the command, the exit. `test` and `bench` are the options of those commands.
+/// factory, the command, the exit.
 fn run<Fut: Future<Output = Result<()>> + 'static>(
     verbose: bool,
     config: Vec<u64>,
     options: ServeOrTestOptions,
-    test: Option<TestOptions>,
-    bench: Option<BenchOptions>,
-    command: impl FnOnce(KjOwn<ffi::WorkerFactory>, bool) -> Fut + 'static,
+    mode: CommandMode,
+    command: impl FnOnce(KjOwn<ffi::WorkerFactory>, bool, Option<MultithreadHost>) -> Fut + 'static,
 ) -> Result<i32> {
     let settings = config_settings(&config)?;
     let structured = settings.structured_logging;
     let command = move || {
         crate::log::set_structured(structured);
         let mut runtime = kj_rs_tokio::Runtime::new()?;
-        let (process_options, factory_options) = command_options(settings, options, test, bench)?;
+        let (test, bench, serve_options) = match mode {
+            CommandMode::Serve(ServeMode::SingleThreaded) => (None, None, None),
+            CommandMode::Serve(ServeMode::Multithreaded) => (None, None, Some(options.clone())),
+            CommandMode::Test(test) => (Some(test), None, None),
+            CommandMode::Bench(bench) => (None, Some(bench), None),
+        };
+        let (process_options, mut factory_options) =
+            command_options(settings, options, test, bench)?;
         let process = ffi::process_start(&process_options)?;
         let io = ffi::loop_io_new(runtime.context())?;
+        let host = serve_options.map(|serve_options| MultithreadHost {
+            process: process.clone(),
+            config: config.clone(),
+            serve_options,
+        });
+        factory_options.share_process_state = host.is_some();
         let factory = ffi::factory_new(&process, io.clone(), config, &factory_options)?;
         // The command owns the factory and drops it when it completes (`shutdown`), then the
         // loop's I/O and the process's handle go after it: the factory holds both too, so each is
         // torn down with whichever of its references goes last, V8 with the process. If the
         // command does not complete, `block_on` drops all three before returning.
         let result = runtime.block_on(async move {
-            let result = command(factory, structured).await;
+            let result = command(factory, structured, host).await;
             drop(io);
             drop(process);
             result

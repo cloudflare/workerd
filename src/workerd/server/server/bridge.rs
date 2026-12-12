@@ -131,6 +131,7 @@ pub mod ffi {
 
     /// A TCP socket bound before the services start, so a worker can learn its own address
     /// (`Worker::Api::getInboundListeners()`).
+    #[derive(Clone)]
     struct InboundListener {
         protocol: String,
         address: String,
@@ -355,6 +356,16 @@ pub mod ffi {
         LOGS,
     }
 
+    /// Where a routed Durable Object call originated across an in-process `--multithreaded` loop
+    /// session (`factory_accept_loop_port`).
+    #[derive(Hash)]
+    #[repr(u8)]
+    enum LoopOrigin {
+        Local,
+        DebugPort,
+        ClusterPeer,
+    }
+
     // =====================================================================================
     // The command line (bootstrap.h): the process, the factory, the process's logging and exit.
 
@@ -411,6 +422,9 @@ pub mod ffi {
         startup_snapshots: bool,
         /// Whether compiling a Python worker first loads the Pyodide bundle its flags select.
         python_preload: bool,
+        /// Whether this factory shares the process's channel token key and named
+        /// `MemoryCacheProvider` across replicated worker threads (`--multithreaded`).
+        share_process_state: bool,
     }
 
     /// What the binary was built from, as `workerd bench`'s report records it.
@@ -755,6 +769,8 @@ pub mod ffi {
         fn actor_id_clone(id: &ActorIdHandle) -> KjOwn<ActorIdHandle>;
         /// The key the server files the actor under: the hex id, or the name.
         fn actor_id_key(id: &ActorIdHandle) -> String;
+        /// Whether `id` carries a name from `idFromName()` (including the empty string `""`).
+        fn actor_id_has_name(id: &ActorIdHandle) -> bool;
         /// The name `idFromName()` was given, or empty: its bytes, which need not be UTF-8.
         fn actor_id_name<'a>(id: &'a ActorIdHandle) -> &'a [u8];
         fn actor_id_from_name(name: &str) -> KjOwn<ActorIdHandle>;
@@ -945,21 +961,30 @@ pub mod ffi {
             session: Box<PeerSession>,
             closing: Box<ResultTask>,
         ) -> Result<()>;
+        /// Serves an in-process `--multithreaded` loop session: `WorkerdDebugPort.getActor` for
+        /// Durable Objects owned by this worker thread (`resolve_loop_actor`), and `getEntrypoint`
+        /// for coordinator-hosted services (`resolve_loop_service`).
+        async fn factory_accept_loop_port(
+            factory: &WorkerFactory,
+            stream: KjOwn<AsyncIoStream>,
+            origin: LoopOrigin,
+        ) -> Result<()>;
         /// The client side of a capnp-over-HTTP-CONNECT connection to an external server.
         type RpcClient;
         fn new_rpc_client(
             factory: &WorkerFactory,
             stream: KjOwn<AsyncIoStream>,
         ) -> KjOwn<RpcClient>;
-        /// An actor on a cluster peer, by `WorkerdDebugPort.getActor` over `session`, a peer
-        /// session from `new_rpc_client`. Pipelined: no round trip until its first event. It
-        /// keeps the session alive. `actor_name` is as `actor_id_name` gives it.
+        /// An actor over a `WorkerdDebugPort` `session` (a cluster peer session or an in-process
+        /// `--multithreaded` loop session). Pipelined: no round trip until its first event. It
+        /// keeps the session alive. `actor_name` is `Some(bytes)` when created via `idFromName()`
+        /// (including empty `""`), or `None` when unnamed.
         fn rpc_client_debug_actor(
             session: &RpcClient,
             service: &str,
             class_name: &str,
             actor_id: &str,
-            actor_name: &[u8],
+            actor_name: KjMaybe<&[u8]>,
         ) -> Result<KjOwn<RpcClient>>;
         /// A service on a cluster peer, by `WorkerdDebugPort.getEntrypoint` over `session`: a
         /// worker's default entrypoint, or a service that is not a worker. Pipelined, and it
@@ -979,6 +1004,13 @@ pub mod ffi {
         /// Starts an event on the peer's `WorkerdBootstrap`: HTTP, WebSockets and JS RPC all
         /// cross as capnp. The client must outlive the returned interface.
         fn rpc_client_start_request(
+            client: &RpcClient,
+            metadata: KjOwn<RequestMetadata>,
+        ) -> KjOwn<WorkerInterface>;
+        /// Same as `rpc_client_start_request` for in-process multithreaded loop sessions, failing
+        /// `ctx.restore()` with a `--multithreaded`-specific error instead of a generic
+        /// Frankenvalue error.
+        fn rpc_client_start_loop_request(
             client: &RpcClient,
             metadata: KjOwn<RequestMetadata>,
         ) -> KjOwn<WorkerInterface>;
@@ -1351,6 +1383,22 @@ pub mod ffi {
             session: &PeerSession,
             service_name: &str,
         ) -> Result<Box<SubrequestChannel>>;
+        /// An in-process `--multithreaded` loop session's `getActor`: an actor owned by this
+        /// worker thread, preserving `actor_name` and `origin`.
+        fn resolve_loop_actor(
+            self: &ServerHandle,
+            service_name: &str,
+            class_name: &str,
+            actor_id: &str,
+            actor_name: KjMaybe<&[u8]>,
+            origin: LoopOrigin,
+        ) -> Result<Box<SubrequestChannel>>;
+        /// An in-process `--multithreaded` loop session's `getEntrypoint`: a coordinator-hosted
+        /// service (such as a clustered `cache` service).
+        fn resolve_loop_service(
+            self: &ServerHandle,
+            service_name: &str,
+        ) -> Result<Box<SubrequestChannel>>;
         /// A session a cluster peer has open here (`ClusterNode`).
         type PeerSession;
 
@@ -1386,7 +1434,7 @@ pub mod ffi {
         /// The channel of the worker's Cloudflare Access identity binding, whose props come from
         /// the request's access blob, if the worker has one.
         fn access_binding_channel(self: &ChannelFactory) -> KjMaybe<u32>;
-        fn abort_all_actors(self: &ChannelFactory, reason: KjMaybe<&Exception>);
+        fn abort_all_actors(self: &ChannelFactory, reason: KjMaybe<&Exception>) -> Result<()>;
         fn delete_all_actors(self: &ChannelFactory, reason: KjMaybe<&Exception>) -> Result<()>;
         async unsafe fn evict_all_actors_for_test<'a>(
             self: &'a ChannelFactory,
@@ -1495,8 +1543,9 @@ pub mod ffi {
             at_ms: u64,
         ) -> Box<ResultTask>;
 
-        /// A namespace's alarms, as a root actor's storage sets them: in the namespace's
-        /// scheduler, or once the namespace is gone in the store it kept them in.
+        /// A namespace's alarms, as a root actor's storage sets them: in the namespace's local
+        /// scheduler (or its store once the namespace is gone), or forwarded synchronously to the
+        /// coordinator thread in `--multithreaded` mode.
         type ActorAlarms;
         /// Sets root actor `actor`'s alarm (none: deletes it). `name` is the one the actor was
         /// created with by `idFromName()`, if any: its bytes, which need not be UTF-8.

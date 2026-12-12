@@ -38,15 +38,19 @@ use crate::http::Repeat;
 use crate::http::prompt;
 use crate::keeper;
 use crate::keeper::Fence;
+use crate::keeper::Held;
 #[cfg(test)]
 use crate::keeper::Keeper;
 use crate::keeper::Lessee;
+use crate::keeper::LoopWatch;
 use crate::keeper::Progress;
+use crate::keeper::WatchHandle;
 use crate::keeper::Within;
 use crate::leader::Layout;
 use crate::leader::Leaders;
 use crate::leadership::Led;
 use crate::namespace_hash;
+use crate::registry::SharedPeers;
 use crate::s3::S3;
 
 /// The bucket layout's version, the last element of every key's prefix.
@@ -91,6 +95,71 @@ pub enum Route {
     Releasing(u64),
 }
 
+/// Thread-safe handle to the process's cluster identity, lease state, peer listing table, and
+/// watchdog, used by worker and Durable Object shard threads in `--multithreaded` mode.
+#[derive(Clone)]
+pub struct SharedCluster {
+    url: String,
+    options: Vec<String>,
+    node: String,
+    address: String,
+    timing: Timing,
+    key: Vec<u8>,
+    held: Held,
+    peers: SharedPeers,
+    watch: Option<WatchHandle>,
+}
+
+impl SharedCluster {
+    pub fn node(&self) -> &str {
+        &self.node
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// Builds a worker-local [`Cluster`] sharing this process's node identity, lease expiry, and
+    /// peer table, with its own bucket client, leadership cache, and WAL capture.
+    pub fn open_worker(&self) -> Result<Rc<Cluster>> {
+        let bucket = open_bucket(&self.url, &self.options)?;
+        let registry = Registry::from_shared(
+            bucket.clone(),
+            &self.node,
+            &self.address,
+            self.timing.lease_ms,
+            self.peers.clone(),
+        )
+        .contended_pause(ms(self.timing.contended_pause_ms));
+        let registry = Rc::new(registry);
+        Ok(Rc::new(Cluster {
+            alarms: Index::new(
+                bucket.clone(),
+                &self.node,
+                2 * self.timing.lease_ms,
+                ORPHANS_EVERY_MS,
+            ),
+            leaders: Leaders::new(bucket.clone()),
+            leadership: Leadership::new(bucket.clone(), registry.clone()),
+            lessee: Lessee::Shared(self.held.clone()),
+            bucket,
+            registry,
+            claims: RefCell::new(HashMap::new()),
+            url: self.url.clone(),
+            options: self.options.clone(),
+            key: self.key.clone(),
+            timing: self.timing,
+            registered: Cell::new(None),
+        }))
+    }
+
+    /// Registers a worker or shard thread's event loop with the lease thread's watchdog until the
+    /// returned guard is dropped.
+    pub fn watch(&self, progress: Progress) -> Option<LoopWatch> {
+        self.watch.as_ref().map(|handle| handle.watch(progress))
+    }
+}
+
 pub struct Cluster {
     registry: Rc<Registry>,
     leadership: Leadership,
@@ -98,6 +167,8 @@ pub struct Cluster {
     /// Claims won but not yet taken over, for `restore_actor`.
     claims: RefCell<HashMap<String, Led>>,
     bucket: Bucket,
+    url: String,
+    options: Vec<String>,
     key: Vec<u8>,
     lessee: Lessee,
     timing: Timing,
@@ -175,10 +246,28 @@ impl Cluster {
             bucket,
             registry,
             claims: RefCell::new(HashMap::new()),
+            url: setup.url,
+            options: setup.options,
             key: setup.key,
             timing: setup.timing,
             registered: Cell::new(None),
         })
+    }
+
+    /// Returns a thread-safe handle for spawning worker-local `Cluster` clients sharing this
+    /// node's lease and peer table.
+    pub fn shared(&self) -> SharedCluster {
+        SharedCluster {
+            url: self.url.clone(),
+            options: self.options.clone(),
+            node: self.registry.node().to_owned(),
+            address: self.registry.advertise().to_owned(),
+            timing: self.timing,
+            key: self.key.clone(),
+            held: self.lessee.held().clone(),
+            peers: self.registry.shared(),
+            watch: self.lessee.watch_handle(),
+        }
     }
 
     /// The bucket below `<prefix>services/<path>/`, apart from the cluster's
@@ -456,6 +545,7 @@ impl Cluster {
     fn keep_lease(&self) {
         match &self.lessee {
             Lessee::Thread(thread) => thread.maintain(),
+            Lessee::Shared(_) => {}
             #[cfg(test)]
             Lessee::Here(_) => {}
         }
@@ -494,6 +584,7 @@ impl Cluster {
     /// they are until it hands them off; then `deregister`.
     pub fn start_draining(&self) {
         self.leadership.may_claim.set(false);
+        self.registry.start_draining();
         self.lessee.start_draining();
     }
 
@@ -531,7 +622,7 @@ impl Cluster {
 
     /// Whether `start_draining` ran: this node claims nothing more.
     pub fn is_draining(&self) -> bool {
-        !self.leadership.may_claim.get()
+        !self.leadership.may_claim.get() || self.registry.is_draining()
     }
 
     /// The first renewal, before the node links its services, and the

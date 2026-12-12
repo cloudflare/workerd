@@ -1211,22 +1211,41 @@ impl ChannelFactory {
         self.0.access_binding_channel.into()
     }
 
-    pub(crate) fn abort_all_actors(&self, reason: KjMaybe<&ffi::Exception>) {
+    pub(crate) fn abort_all_actors(&self, reason: KjMaybe<&ffi::Exception>) -> Result<()> {
         let reason = Option::<&ffi::Exception>::from(reason).map(crate::Error::from);
         if let Some(server) = self.0.server.upgrade() {
+            if server.is_multithreaded() {
+                return Err(kj::not_implemented!(
+                    "abortAllDurableObjects() is not supported in --multithreaded mode"
+                ));
+            }
             server.abort_all_actors(reason.as_ref());
         }
+        Ok(())
     }
 
     pub(crate) fn delete_all_actors(&self, reason: KjMaybe<&ffi::Exception>) -> Result<()> {
         let reason = Option::<&ffi::Exception>::from(reason).map(crate::Error::from);
         match self.0.server.upgrade() {
+            Some(server) if server.is_multithreaded() => Err(kj::not_implemented!(
+                "deleteAllDurableObjects() is not supported in --multithreaded mode"
+            )),
             Some(server) => server.delete_all_actors(reason.as_ref()),
             None => Ok(()),
         }
     }
 
     pub(crate) async fn evict_all_actors_for_test(&self, hibernate: bool) -> Result<()> {
+        if self
+            .0
+            .server
+            .upgrade()
+            .is_some_and(|server| server.is_multithreaded())
+        {
+            return Err(kj::not_implemented!(
+                "evictAllDurableObjects() is not supported in --multithreaded mode"
+            ));
+        }
         let namespaces = self.0.actor.iter().flatten();
         let evictions = namespaces.map(|namespace| namespace.evict_all_for_test(hibernate));
         futures::future::try_join_all(evictions).await?;

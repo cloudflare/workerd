@@ -1,0 +1,25 @@
+load("//:build/wd_js_test.bzl", "wd_js_test")
+
+wd_js_test(
+    name = "multithreaded-test",
+    size = "medium",
+    data = [
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests:server-harness_js_lib",
+    ],
+    entry_point = "multithreaded-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
+)
+
+wd_js_test(
+    name = "cluster-multithreaded-test",
+    size = "medium",
+    data = [
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests/cluster:fake-s3_js_lib",
+    ],
+    entry_point = "cluster-multithreaded-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
+)

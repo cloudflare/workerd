@@ -33,6 +33,10 @@
 #include <kj/compat/http.h>
 #include <kj/filesystem.h>
 
+namespace workerd::api {
+class MemoryCacheProvider;
+}
+
 namespace workerd::jsg {
 class V8System;
 }
@@ -62,6 +66,7 @@ struct WorkerStub;
 struct OtlpExportHandle;
 struct UdpFlow;
 struct ContainerHandle;
+enum class LoopOrigin : uint8_t;
 
 // The hibernation manager of an evicted actor, handed to its replacement.
 using HibernationManager = Worker::Actor::HibernationManager;
@@ -159,6 +164,13 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     // Whether compiling a Python worker first loads the Pyodide bundle its flags select. Off for
     // `workerd repl`'s own worker, which runs no Python.
     bool pythonPreload = true;
+    // Key for `ChannelTokenHandler` when `Config.cluster` is unset, shared across factories built
+    // on the same `ProcessState` so channel tokens cross threads.
+    kj::Maybe<kj::StringPtr> channelTokenKey;
+    // Process-wide `MemoryCacheProvider`, shared across factories built on the same `ProcessState`
+    // so named `memoryCache` bindings share entries across threads. When unset, the factory owns a
+    // private provider.
+    kj::Maybe<api::MemoryCacheProvider&> memoryCacheProvider;
   };
 
   // `config` is the encoded config message; the factory owns it for the run and reads it with an
@@ -310,6 +322,7 @@ kj::Promise<FacetStartInfo> facet_start_resolve(kj::Own<FacetStart> start);
 
 kj::Own<ActorIdHandle> actor_id_clone(const ActorIdHandle& id);
 ::rust::String actor_id_key(const ActorIdHandle& id);
+bool actor_id_has_name(const ActorIdHandle& id);
 ::rust::Slice<const uint8_t> actor_id_name(const ActorIdHandle& id);
 kj::Own<ActorIdHandle> actor_id_from_name(::rust::Str name);
 kj::Own<ActorIdHandle> actor_id_from_hex(::rust::Str hex);
@@ -487,6 +500,8 @@ kj::Promise<void> factory_accept_cluster_peer(const WorkerFactory& factory,
     kj::Own<kj::AsyncIoStream> stream,
     ::rust::Box<PeerSession> session,
     ::rust::Box<ResultTask> closing);
+kj::Promise<void> factory_accept_loop_port(
+    const WorkerFactory& factory, kj::Own<kj::AsyncIoStream> stream, LoopOrigin origin);
 
 // The client side of a capnp-over-HTTP-CONNECT connection.
 class RpcClient final {
@@ -509,13 +524,15 @@ kj::Own<RpcClient> rpc_client_debug_actor(const RpcClient& session,
     ::rust::Str service,
     ::rust::Str className,
     ::rust::Str actorId,
-    ::rust::Slice<const uint8_t> actorName);
+    kj::Maybe<::rust::Slice<const uint8_t>> actorName);
 kj::Own<RpcClient> rpc_client_debug_entrypoint(const RpcClient& session, ::rust::Str service);
 kj::Promise<rust::worker::CustomEventResult> rpc_client_custom_event(const RpcClient& client,
     kj::Own<WorkerInterface::CustomEvent> event,
     kj::Maybe<::rust::Str> cfBlobJson);
 kj::Promise<void> rpc_client_on_disconnect(const RpcClient& client);
 kj::Own<WorkerInterface> rpc_client_start_request(
+    const RpcClient& client, kj::Own<RequestMetadata> metadata);
+kj::Own<WorkerInterface> rpc_client_start_loop_request(
     const RpcClient& client, kj::Own<RequestMetadata> metadata);
 struct HttpCall {
   kj::Own<kj::HttpClient> client;

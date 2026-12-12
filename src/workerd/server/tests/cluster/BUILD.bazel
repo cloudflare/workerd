@@ -1,4 +1,11 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
 load("//:build/wd_js_test.bzl", "wd_js_test")
+
+js_library(
+    name = "fake-s3_js_lib",
+    srcs = ["fake-s3.mjs"],
+    visibility = ["//src/workerd/server/tests/multithreaded:__pkg__"],
+)
 
 # One suite, split by test name: cluster-test, and cluster-cron-test, whose
 # config runs a cron trigger. Each runs in shards, each of which should take

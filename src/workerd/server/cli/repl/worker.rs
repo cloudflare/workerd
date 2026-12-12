@@ -231,6 +231,7 @@ fn factory_options(experimental: bool) -> server_ffi::FactoryOptions {
         force_new_module_registry: false,
         startup_snapshots: true,
         python_preload: true,
+        share_process_state: false,
     }
 }
 

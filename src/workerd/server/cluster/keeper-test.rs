@@ -530,6 +530,88 @@ fn the_rounds_watch_the_loop_only_from_watch_on() {
     );
 }
 
+/// A secondary event loop watched through `WatchHandle` fences the node if
+/// it stops making progress, even while the primary loop keeps moving.
+#[test]
+fn a_stalled_secondary_loop_fences_the_node() {
+    let timing = watching();
+    let primary = moving();
+    let secondary = moving();
+    let (thread, _, fence) = start(timing);
+    block_on(thread.take_lease()).unwrap();
+    thread.maintain();
+    thread.watch(progress(&primary));
+    let (sampled_tx, sampled_rx) = std::sync::mpsc::sync_channel(1);
+    let secondary_progress = progress(&secondary);
+    let _shard_watch = thread.watch_handle().watch(Box::new(move || {
+        let n = secondary_progress();
+        let _ = sampled_tx.try_send(());
+        n
+    }));
+    sampled_rx
+        .recv_timeout(ms(10 * timing.stall_ms))
+        .expect("keeper should sample the secondary loop");
+    assert!(fence.try_recv().is_err());
+
+    secondary.moving.store(false, Ordering::Relaxed);
+    let (reason, fenced_ms, remaining) = fence.recv_timeout(ms(10 * timing.stall_ms)).unwrap();
+    assert!(
+        reason.starts_with("its event loop made no progress for "),
+        "{reason}"
+    );
+    let stuck_ms = secondary.last_ms.load(Ordering::Relaxed);
+    assert!(
+        fenced_ms + slack(&timing) >= stuck_ms + timing.stall_ms,
+        "fenced at {fenced_ms}, stuck since {stuck_ms}"
+    );
+    assert!(remaining > Duration::ZERO);
+}
+
+/// Disarming a secondary `LoopWatch` unregisters its loop cleanly during
+/// coordinated shutdown so it never trips the watchdog.
+#[test]
+fn disarming_a_loop_watch_unregisters_it() {
+    let timing = watching();
+    let primary = moving();
+    let secondary = moving();
+    let (thread, _, fence) = start(timing);
+    block_on(thread.take_lease()).unwrap();
+    thread.maintain();
+    thread.watch(progress(&primary));
+    let (sampled_tx, sampled_rx) = std::sync::mpsc::sync_channel(1);
+    let secondary_progress = progress(&secondary);
+    let shard_watch = thread.watch_handle().watch(Box::new(move || {
+        let n = secondary_progress();
+        let _ = sampled_tx.try_send(());
+        n
+    }));
+    sampled_rx
+        .recv_timeout(ms(10 * timing.stall_ms))
+        .expect("keeper should sample the secondary loop");
+    secondary.moving.store(false, Ordering::Relaxed);
+    shard_watch.disarm();
+    std::thread::sleep(ms(2 * timing.stall_ms));
+    assert!(fence.try_recv().is_err());
+    assert!(thread.held().holds(now_ms()));
+}
+
+/// Dropping an armed secondary `LoopWatch` without disarming (for example on an
+/// unexpected worker thread panic) fences the node immediately.
+#[test]
+fn dropping_an_armed_loop_watch_fences_the_node() {
+    let timing = watching();
+    let primary = moving();
+    let secondary = moving();
+    let (thread, _, fence) = start(timing);
+    block_on(thread.take_lease()).unwrap();
+    thread.maintain();
+    thread.watch(progress(&primary));
+    let watch = thread.watch_handle().watch(progress(&secondary));
+    drop(watch);
+    let (reason, _, _) = fence.recv_timeout(ms(10 * timing.stall_ms)).unwrap();
+    assert!(reason.contains("exited unexpectedly"), "{reason}");
+}
+
 /// How much earlier than `stall_ms` after a reading a fence may look, as
 /// the tests' wall clock sees it: the watchdog times the stall on a clock
 /// of its own, read apart from the count, by a thread a loaded machine may

@@ -379,7 +379,7 @@ fn hangup(accepted: &Accepted) -> Hangup {
 
 /// Logs a connection's failure the way workerd's `handleApplicationError` does: a peer that went
 /// away is not news.
-fn log_connection_error(what: &str, error: &crate::Error) {
+pub(crate) fn log_connection_error(what: &str, error: &crate::Error) {
     if error.exception_type() != KjExceptionType::Disconnected {
         tracing::error!("{what}: {}", error.description());
     }
@@ -456,39 +456,53 @@ pub struct HttpSocket {
     pub tls: Option<Arc<rustls::ServerConfig>>,
 }
 
+/// Default HTTP server settings: the application negotiates WebSocket compression itself.
+pub(crate) fn http_server_settings() -> ServerSettings {
+    ServerSettings {
+        websocket_errors: Some(ffi::new_jsgify_websocket_errors()),
+        websocket_compression: kj_hyper::WebSocketCompression::MANUAL,
+        ..ServerSettings::default()
+    }
+}
+
+/// Serves one accepted HTTP(S) connection on `socket`.
+pub(crate) async fn serve_http_connection(
+    context: Rc<ListenContext>,
+    socket: Rc<HttpSocket>,
+    settings: Rc<ServerSettings>,
+    shutdown: Rc<Shutdown>,
+    accepted: Accepted,
+) -> Result<()> {
+    let cf_blob = (!socket.rewriter.has_cf_blob_header())
+        .then(|| peer_cf_blob(&accepted))
+        .flatten();
+    let hangup = hangup(&accepted);
+    let io = transport(accepted, socket.tls.as_ref(), &context).await?;
+    let handler: Rc<dyn Handler> = Rc::new(HttpConnection {
+        context: Rc::clone(&context),
+        socket,
+        cf_blob,
+    });
+    let table = header_table(&context.factory);
+    kj_hyper::server::serve_connection(io, hangup, table, settings, handler, &shutdown).await
+}
+
 /// Serves HTTP on `listener` until the server drains.
 pub async fn listen_http(
     context: Rc<ListenContext>,
     listener: StreamListener,
     socket: Rc<HttpSocket>,
 ) -> Result<()> {
-    // The application negotiates WebSocket compression itself.
-    let settings = Rc::new(ServerSettings {
-        websocket_errors: Some(ffi::new_jsgify_websocket_errors()),
-        websocket_compression: kj_hyper::WebSocketCompression::MANUAL,
-        ..ServerSettings::default()
-    });
+    let settings = Rc::new(http_server_settings());
     let shutdown = Rc::new(Shutdown::new());
     let serve = |accepted: Accepted| {
-        let context = Rc::clone(&context);
-        let socket = Rc::clone(&socket);
-        let settings = Rc::clone(&settings);
-        let shutdown = Rc::clone(&shutdown);
-        async move {
-            let cf_blob = (!socket.rewriter.has_cf_blob_header())
-                .then(|| peer_cf_blob(&accepted))
-                .flatten();
-            let hangup = hangup(&accepted);
-            let io = transport(accepted, socket.tls.as_ref(), &context).await?;
-            let handler: Rc<dyn Handler> = Rc::new(HttpConnection {
-                context: Rc::clone(&context),
-                socket,
-                cf_blob,
-            });
-            let table = header_table(&context.factory);
-            kj_hyper::server::serve_connection(io, hangup, table, settings, handler, &shutdown)
-                .await
-        }
+        serve_http_connection(
+            Rc::clone(&context),
+            Rc::clone(&socket),
+            Rc::clone(&settings),
+            Rc::clone(&shutdown),
+            accepted,
+        )
     };
     accept_loop(
         &context,
@@ -621,6 +635,53 @@ pub enum TcpTls {
     StartTls(Arc<rustls::ServerConfig>),
 }
 
+/// Serves one accepted raw TCP connection as a `connect()` event addressed to `authority`.
+pub(crate) async fn serve_tcp_connection(
+    context: Rc<ListenContext>,
+    channel: Rc<dyn Channel>,
+    tls: Option<TcpTls>,
+    authority: Rc<String>,
+    accepted: Accepted,
+) -> Result<()> {
+    let peer = match &accepted {
+        Accepted::Socket(_, peer) => peer.map(|peer| peer.to_string()),
+        Accepted::Loopback(_) => None,
+    };
+    let metadata = ffi::new_request_metadata(KjMaybe::None, peer.as_deref().into());
+    let mut worker = CxxWorkerInterface::new(channel.start_request(metadata)?);
+    let hangup = Some(hangup(&accepted).shared());
+    let implicit = match &tls {
+        Some(TcpTls::Implicit(config)) => Some(config),
+        _ => None,
+    };
+    let io = transport(accepted, implicit, &context).await?;
+    // Without a STARTTLS config the settings carry no starter slot at all: an empty slot
+    // would tell the service that its peer is waiting to be told about an upgrade, which
+    // a raw TCP client is not.
+    let (mut stream, mut starter) = match &tls {
+        Some(TcpTls::StartTls(config)) => {
+            let (io, starter) = kj_hyper::StartTlsIo::server(io, Arc::clone(config));
+            (kj_hyper::into_kj_stream_with(io, hangup), Some(starter))
+        }
+        _ => (kj_hyper::into_kj_stream_with(io, hangup), None),
+    };
+    let mut response = ffi::new_null_connect_response();
+    let headers = Headers::new(header_table(&context.factory));
+    worker
+        .connect(
+            authority.as_bytes(),
+            HeadersRef::from(&headers),
+            stream.as_mut(),
+            ConnectResponse::from(response.as_mut()),
+            ConnectSettings {
+                use_tls: false,
+                tls_starter: starter.as_mut().map(KjOwn::as_mut).into(),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
 /// Serves raw TCP on `listener`: each connection is a `connect()` event on the socket's service,
 /// addressed to `authority` (the socket as bound), until the server drains.
 pub async fn listen_tcp(
@@ -632,49 +693,13 @@ pub async fn listen_tcp(
 ) -> Result<()> {
     let authority = Rc::new(authority);
     let serve = |accepted: Accepted| {
-        let context = Rc::clone(&context);
-        let channel = Rc::clone(&channel);
-        let tls = tls.clone();
-        let authority = Rc::clone(&authority);
-        async move {
-            let peer = match &accepted {
-                Accepted::Socket(_, peer) => peer.map(|peer| peer.to_string()),
-                Accepted::Loopback(_) => None,
-            };
-            let metadata = ffi::new_request_metadata(KjMaybe::None, peer.as_deref().into());
-            let mut worker = CxxWorkerInterface::new(channel.start_request(metadata)?);
-            let hangup = Some(hangup(&accepted).shared());
-            let implicit = match &tls {
-                Some(TcpTls::Implicit(config)) => Some(config),
-                _ => None,
-            };
-            let io = transport(accepted, implicit, &context).await?;
-            // Without a STARTTLS config the settings carry no starter slot at all: an empty slot
-            // would tell the service that its peer is waiting to be told about an upgrade, which
-            // a raw TCP client is not.
-            let (mut stream, mut starter) = match &tls {
-                Some(TcpTls::StartTls(config)) => {
-                    let (io, starter) = kj_hyper::StartTlsIo::server(io, Arc::clone(config));
-                    (kj_hyper::into_kj_stream_with(io, hangup), Some(starter))
-                }
-                _ => (kj_hyper::into_kj_stream_with(io, hangup), None),
-            };
-            let mut response = ffi::new_null_connect_response();
-            let headers = Headers::new(header_table(&context.factory));
-            worker
-                .connect(
-                    authority.as_bytes(),
-                    HeadersRef::from(&headers),
-                    stream.as_mut(),
-                    ConnectResponse::from(response.as_mut()),
-                    ConnectSettings {
-                        use_tls: false,
-                        tls_starter: starter.as_mut().map(KjOwn::as_mut).into(),
-                    },
-                )
-                .await?;
-            Ok(())
-        }
+        serve_tcp_connection(
+            Rc::clone(&context),
+            Rc::clone(&channel),
+            tls.clone(),
+            Rc::clone(&authority),
+            accepted,
+        )
     };
     accept_loop(
         &context,

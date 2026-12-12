@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use capnp::message::ReaderOptions;
@@ -58,9 +59,11 @@ use crate::channels::WorkerInterface;
 use crate::cluster::ClusterNode;
 use crate::cluster::PeerSession;
 use crate::cluster::SessionService;
+use crate::cluster::SharedClusterNode;
 use crate::container::registry::Containers;
 use crate::listen::loopback::Loopback;
 use crate::loader::WorkerLoaderNamespace;
+use crate::multithread::MultithreadRole;
 use crate::otlp_export::ExporterOptions;
 use crate::otlp_export::OtlpExporter;
 use crate::services::DiskDirectoryService;
@@ -280,7 +283,7 @@ pub struct Reporter {
 }
 
 /// Tracks which services came from cluster deployments.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Deployments {
     /// The deployment name for each service appended to the node's config, by service name.
     pub services: HashMap<String, String>,
@@ -297,7 +300,7 @@ pub struct Deployments {
 }
 
 /// One line of [`Deployments::log`].
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeploymentLog {
     Info(String),
     Error(String),
@@ -336,6 +339,11 @@ impl Reporter {
             deployment_warning: Some(warning),
             ..self
         }
+    }
+
+    #[must_use]
+    pub const fn deployments(&self) -> &Deployments {
+        &self.deployments
     }
 
     /// Records the services of `config` that the node's own config defines, before the services
@@ -473,6 +481,12 @@ impl Reporter {
             .is_some_and(|services| services.contains(service))
     }
 
+    /// Names of all deployment services marked broken by errors on this reporter.
+    #[must_use]
+    pub fn broken_services(&self) -> HashSet<String> {
+        self.broken.borrow().values().flatten().cloned().collect()
+    }
+
     /// Reports the broken services of each deployment.
     ///
     /// The report says that each listed service fails every request.
@@ -508,7 +522,7 @@ impl Reporter {
 }
 
 /// The CLI's substitutions for config values, by service or socket name.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Overrides {
     /// `--directory-path`: a disk or cache service's path.
     pub directories: HashMap<String, String>,
@@ -654,8 +668,20 @@ pub struct Server {
     worker_loaders: RefCell<WorkerLoaders>,
     /// This instance's cluster, in cluster mode.
     cluster: Option<Rc<ClusterNode>>,
+    /// Whether this server is part of a `--multithreaded` run.
+    multithreaded: bool,
     /// Declared last, so that it is dropped last: the services (and their isolates) refer to it.
     factory: Rc<Factory>,
+}
+
+/// How a [`Server`] participates in cluster mode.
+pub enum ClusterInit {
+    /// Primary node (single-threaded or multithreaded coordinator): joins the cluster and owns the
+    /// lease thread, cluster port, alarm index, and clustered `cache` services.
+    Coordinator { address: String },
+    /// Multithreaded worker thread: opens a worker-local `ClusterNode` sharing the coordinator's
+    /// lease and peer table, and proxies clustered `cache` services to the coordinator.
+    Worker(Arc<SharedClusterNode>),
 }
 
 struct OtlpTracing {
@@ -664,12 +690,12 @@ struct OtlpTracing {
 }
 
 impl OtlpTracing {
-    /// `node`, in a cluster, is each span's `service.instance.id`.
+    /// `instance_id`, in a cluster, is each span's `service.instance.id`.
     fn from_config(
         factory: &Rc<Factory>,
         config: config::Reader<'_>,
         services: &Services,
-        node: Option<&Rc<ClusterNode>>,
+        instance_id: &str,
         report: &Reporter,
     ) -> Result<Option<Self>> {
         let tracing = config.get_tracing().map_err(capnp_error)?;
@@ -701,7 +727,7 @@ impl OtlpTracing {
                     ),
                     sample_ratio: tracing.get_sample_ratio(),
                     batch_delay: Duration::from_millis(u64::from(tracing.get_batch_delay())),
-                    instance_id: node.map_or("", |n| n.cluster.node()),
+                    instance_id,
                 },
             ),
         }))
@@ -753,6 +779,24 @@ impl Server {
             .0
             .iter()
             .filter_map(|(name, service)| Some((name.as_str(), service.as_worker()?)))
+    }
+
+    /// Looks up a worker service by config name.
+    #[must_use]
+    pub fn worker(&self, name: &str) -> Option<&Rc<WorkerService>> {
+        self.services.0.get(name)?.as_worker()
+    }
+
+    /// Looks up a durable namespace by `uniqueKey`.
+    #[must_use]
+    pub fn namespace_by_unique_key(&self, unique_key: &str) -> Option<&Rc<ActorNamespace>> {
+        self.namespaces_by_unique_key.get(unique_key)
+    }
+
+    /// Whether this server is part of a `--multithreaded` run.
+    #[must_use]
+    pub const fn is_multithreaded(&self) -> bool {
+        self.multithreaded
     }
 
     /// Aborts every evictable actor. `reason` becomes the error of the actors' in-flight requests.
@@ -876,6 +920,65 @@ fn check_bundled(
         );
     }
     Ok(())
+}
+
+/// Validates features not supported in `--multithreaded` mode. Reports per-service errors through
+/// `report.service_error` so a cluster deployment using an unsupported feature is marked broken
+/// without preventing the node itself from starting, and returns the set of unsupported service
+/// names so `Server::start` marks them broken even under `--watch`'s tolerant reporter.
+fn check_multithread_config(
+    config: config::Reader<'_>,
+    report: &Reporter,
+) -> capnp::Result<HashSet<String>> {
+    let mut broken = HashSet::new();
+    for service in config.get_services()? {
+        let name = service.get_name()?.to_string()?;
+        let Ok(service::Which::Worker(worker)) = service.which() else {
+            continue;
+        };
+        let worker = worker?;
+        if worker.has_workflows_engine() {
+            report.service_error(&name, "--multithreaded cannot be used with Workflows.");
+            broken.insert(name.clone());
+        }
+        if matches!(
+            worker.get_durable_object_storage().which(),
+            Ok(worker::durable_object_storage::Which::InMemory(()))
+        ) {
+            report.service_error(
+                &name,
+                "--multithreaded cannot be used with inMemory Durable Object storage; \
+                 use localDisk instead.",
+            );
+            broken.insert(name.clone());
+        }
+        for ns in worker.get_durable_object_namespaces()? {
+            if ns.get_prevent_eviction() {
+                report.service_error(
+                    &name,
+                    "--multithreaded cannot be used with preventEviction Durable Objects.",
+                );
+                broken.insert(name.clone());
+                break;
+            }
+        }
+        if let Ok(worker::Which::Modules(modules)) = worker.which()
+            && modules?.iter().any(|m| {
+                matches!(
+                    m.which(),
+                    Ok(worker::module::Which::Bundled(Ok(path))) if path == "/workerd/ratelimit.js"
+                )
+            })
+        {
+            report.service_error(
+                &name,
+                "--multithreaded cannot be used with the bundled ratelimit Worker \
+                 (its counters live in isolate-local memory).",
+            );
+            broken.insert(name);
+        }
+    }
+    Ok(broken)
 }
 
 /// [`collect_actor_configs`] for the service `name`, whose config is `service_conf`.
@@ -1579,11 +1682,17 @@ impl Server {
         overrides: &Overrides,
         report: Reporter,
         mut inbound_listeners: HashMap<String, Vec<ffi::InboundListener>>,
-        cluster_address: Option<String>,
+        cluster_init: Option<ClusterInit>,
+        multithread: Option<MultithreadRole>,
     ) -> Result<Rc<Self>> {
         let message = factory.config()?;
         let config = message.get_root::<config::Reader>().map_err(capnp_error)?;
         report.set_node_services(config)?;
+        let multithread_broken = if multithread.is_some() {
+            check_multithread_config(config, &report).map_err(capnp_error)?
+        } else {
+            HashSet::new()
+        };
 
         // First pass: the actor configs, which bindings to other workers' classes are checked
         // against.
@@ -1633,41 +1742,61 @@ impl Server {
                 .insert("internet".to_owned(), Service::Leaf(internet));
         }
 
-        let cluster = match cluster_address {
-            Some(address) if config.has_cluster() => {
-                make_cluster(&factory, config, address, &report)?
+        let cluster = match cluster_init {
+            Some(ClusterInit::Coordinator { address }) if config.has_cluster() => {
+                let node = make_cluster(&factory, config, address, &report)?;
+                if let Some(node) = &node {
+                    // Actor databases open only under a lease, which the lease thread keeps from
+                    // here on, however long linking takes: it watches the event loop only once the
+                    // node serves (`ClusterNode::ready`).
+                    node.cluster
+                        .join()
+                        .await
+                        .map_err(|e| kj::failed!("joining the cluster: {e}"))?;
+                }
+                node
+            }
+            Some(ClusterInit::Worker(shared)) => {
+                Some(ClusterNode::for_worker(Rc::clone(&factory), shared)?)
             }
             _ => None,
         };
-        if let Some(cluster) = &cluster {
-            // Actor databases open only under a lease, which the lease thread keeps from here on,
-            // however long linking takes: it watches the event loop only once the node serves
-            // (`ClusterNode::ready`).
-            cluster
-                .cluster
-                .join()
-                .await
-                .map_err(|e| kj::failed!("joining the cluster: {e}"))?;
-        }
 
         // Every service exists: wire each worker's Workflows to the engine that runs them.
-        init_workflows(
-            config,
-            &services.0,
-            &actor_configs,
-            &report,
-            cluster.as_ref(),
-            &mut namespaces_by_unique_key,
-        )?;
+        if multithread.is_none() {
+            init_workflows(
+                config,
+                &services.0,
+                &actor_configs,
+                &report,
+                cluster.as_ref(),
+                &mut namespaces_by_unique_key,
+            )?;
+        }
         if let Some(cluster) = &cluster {
             for namespace in namespaces_by_unique_key.values() {
                 namespace.set_cluster(Rc::clone(cluster));
             }
         }
-        let node = cluster.as_ref();
-        cluster_services(config, &mut services, node, overrides, &factory, &report)?;
+        if let Some(role) = &multithread {
+            for worker in services.0.values().filter_map(Service::as_worker) {
+                for (_, namespace) in worker.namespaces() {
+                    namespace.set_multithread(role.clone());
+                }
+            }
+        }
+        cluster_services(
+            config,
+            &mut services,
+            cluster.as_ref(),
+            multithread.as_ref(),
+            overrides,
+            &factory,
+            &report,
+        )?;
 
-        let otlp = OtlpTracing::from_config(&factory, config, &services, node, &report)?;
+        let instance_id = cluster.as_ref().map_or("", |node| node.cluster.node());
+        let otlp = OtlpTracing::from_config(&factory, config, &services, instance_id, &report)?;
 
         let server = Rc::new(Self {
             report,
@@ -1676,6 +1805,7 @@ impl Server {
             namespaces_by_unique_key,
             worker_loaders: RefCell::new(WorkerLoaders::default()),
             cluster,
+            multithreaded: multithread.is_some(),
             factory,
         });
         let handle = Box::new(ServerHandle(Rc::downgrade(&server)));
@@ -1691,9 +1821,10 @@ impl Server {
             }
         }
 
-        // A deployment's service with errors fails every request.
+        // A deployment's service with errors — or a service incompatible with `--multithreaded`,
+        // even under `--watch`'s tolerant reporter — fails every request.
         for (name, worker) in server.workers() {
-            if server.report.is_broken(name) {
+            if server.report.is_broken(name) || multithread_broken.contains(name) {
                 worker.set_broken();
             }
         }
@@ -2244,9 +2375,64 @@ impl ServerHandle {
             service: server.debug_service(service_name)?.channel(),
         })))
     }
+
+    /// An in-process `--multithreaded` loop session's `getActor`: binds a channel to the actor
+    /// owned by this worker thread, preserving `actor_name` (including empty `""`) and `origin`.
+    pub(crate) fn resolve_loop_actor(
+        &self,
+        service_name: &str,
+        class_name: &str,
+        actor_id: &str,
+        actor_name: KjMaybe<&[u8]>,
+        origin: ffi::LoopOrigin,
+    ) -> Result<Box<SubrequestChannel>> {
+        let namespace = self.actor_namespace(service_name, class_name)?;
+        let id = match namespace.unique_key() {
+            Some(unique_key) => ffi::actor_id_for_alarm(unique_key, actor_id, actor_name)?,
+            None => ffi::actor_id_from_name(actor_id),
+        };
+        let channel = if namespace.cluster().is_some() {
+            namespace.local_routed_channel(id, origin)
+        } else {
+            namespace.local_actor_channel(id)
+        };
+        Ok(SubrequestChannel::new(channel))
+    }
+
+    /// An in-process `--multithreaded` loop session's `getEntrypoint`: a coordinator-hosted
+    /// service (such as a `cache` service).
+    pub(crate) fn resolve_loop_service(
+        &self,
+        service_name: &str,
+    ) -> Result<Box<SubrequestChannel>> {
+        Ok(SubrequestChannel::new(
+            self.server()?.service_channel(service_name)?,
+        ))
+    }
 }
 
 impl Server {
+    /// Marks every worker service named in `broken` as broken (used by `--multithreaded` worker
+    /// threads to mirror deployment workers that failed coordinator-only initialization such as
+    /// `metadata.sqlite` setup).
+    pub(crate) fn mark_workers_broken(&self, broken: &HashSet<String>) {
+        if broken.is_empty() {
+            return;
+        }
+        for (name, worker) in self.workers() {
+            if broken.contains(name) {
+                worker.set_broken();
+            }
+        }
+    }
+
+    /// Channel of the configured service named `service_name` (used by `--multithreaded` worker
+    /// threads proxying coordinator-owned services such as `cache` and local-disk `bucket`
+    /// services).
+    pub(crate) fn service_channel(&self, service_name: &str) -> Result<Rc<dyn Channel>> {
+        Ok(self.debug_service(service_name)?.channel())
+    }
+
     /// The service a debug-port request names.
     fn debug_service(&self, service_name: &str) -> Result<&Service> {
         self.services
@@ -2277,6 +2463,7 @@ fn cluster_services(
     config: config::Reader<'_>,
     services: &mut Services,
     cluster: Option<&Rc<ClusterNode>>,
+    multithread: Option<&MultithreadRole>,
     overrides: &Overrides,
     factory: &Rc<Factory>,
     report: &Reporter,
@@ -2286,6 +2473,14 @@ fn cluster_services(
         let bucket = match conf.which() {
             Ok(service::Which::Bucket(bucket)) => bucket,
             Ok(service::Which::Cache(cache)) => {
+                // Keep every cache service (clustered or local disk) on the coordinator so
+                // concurrent worker threads never race on disk expiry/rename/unlink.
+                if let Some(proxy) = multithread.and_then(|role| {
+                    role.coordinator_service_channel(Rc::clone(factory), name.clone())
+                }) {
+                    services.0.insert(name, Service::Leaf(proxy));
+                    continue;
+                }
                 let cache = cache.map_err(capnp_error)?;
                 let path = overrides
                     .directories
@@ -2302,13 +2497,23 @@ fn cluster_services(
             _ => continue,
         };
         let bucket = bucket.map_err(capnp_error)?;
+        // Proxy local-disk buckets (`Home::Disk`, non-cluster) to the coordinator just like
+        // `Cache` services so concurrent worker threads never race on the local lock file or
+        // block their event loops on `flock(2)`.
+        if cluster.is_none()
+            && let Some(proxy) = multithread
+                .and_then(|role| role.coordinator_service_channel(Rc::clone(factory), name.clone()))
+        {
+            services.0.insert(name, Service::Leaf(proxy));
+            continue;
+        }
         let disk = text(bucket.get_local_disk())?;
         let disk = match services.0.get(&disk) {
             Some(Service::Disk(disk)) => disk.writable_path().map(PathBuf::from),
             _ => None,
         };
         let home = match (cluster, &disk) {
-            (Some(node), _) => Home::Cluster(node),
+            (Some(cluster), _) => Home::Cluster(cluster),
             (None, Some(_)) if !factory.experimental() => {
                 report.service_error(&name, "A bucket service requires --experimental.");
                 continue;

@@ -120,6 +120,7 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
   // Events other than HTTP carry no cf blob.
   kj::Own<WorkerInterface> getWorker() {
     IoChannelFactory::SubrequestMetadata metadata;
+    metadata.fromPersistentStub = fromPersistentStub;
     metadata.fromHandoff = fromHandoff;
     metadata.forwardedBy = kj::mv(forwardedBy);
     metadata.causedBy = kj::mv(causedBy);
@@ -239,6 +240,46 @@ class ClusterPeerPortImpl final: public rpc::WorkerdDebugPort::Server {
   capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
 };
 
+// What an in-process multithreaded loop session serves: `getActor` for Durable Objects owned by
+// this worker thread (preserving `hasActorName()` so `idFromName("")` stays distinct from an
+// unnamed id), and `getEntrypoint` for coordinator-hosted services (such as clustered caches).
+class LoopPortImpl final: public rpc::WorkerdDebugPort::Server {
+ public:
+  LoopPortImpl(::rust::Box<ServerHandle> server,
+      LoopOrigin origin,
+      capnp::HttpOverCapnpFactory& httpOverCapnpFactory)
+      : server(kj::mv(server)),
+        origin(origin),
+        httpOverCapnpFactory(httpOverCapnpFactory) {}
+
+  kj::Promise<void> getActor(GetActorContext context) override {
+    auto params = context.getParams();
+    kj::Maybe<::rust::Slice<const uint8_t>> actorName;
+    if (params.hasActorName()) {
+      auto bytes = params.getActorName().asBytes();
+      actorName = ::rust::Slice<const uint8_t>(bytes.begin(), bytes.size());
+    }
+    auto target = subrequest_channel_into_kj(server->resolve_loop_actor(toRust(params.getService()),
+        toRust(params.getEntrypoint()), toRust(params.getActorId()), actorName, origin));
+    context.initResults(capnp::MessageSize{4, 1})
+        .setActor(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
+    return kj::READY_NOW;
+  }
+
+  kj::Promise<void> getEntrypoint(GetEntrypointContext context) override {
+    auto target = subrequest_channel_into_kj(
+        server->resolve_loop_service(toRust(context.getParams().getService())));
+    context.initResults(capnp::MessageSize{4, 1})
+        .setEntrypoint(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
+    return kj::READY_NOW;
+  }
+
+ private:
+  ::rust::Box<ServerHandle> server;
+  LoopOrigin origin;
+  capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
+};
+
 // The stream a peer's session runs over. Once `closing` fails, every read does, with its
 // exception: the session then disconnects with it as its reason, which the RPC system sends the
 // peer unless the session is idle (see below). Its write side then stays open, for the caller to
@@ -342,6 +383,14 @@ kj::Promise<void> factory_accept_cluster_peer(const WorkerFactory& factory,
   }
 }
 
+kj::Promise<void> factory_accept_loop_port(
+    const WorkerFactory& factory, kj::Own<kj::AsyncIoStream> stream, LoopOrigin origin) {
+  auto& impl = factory.getImpl();
+  capnp::TwoPartyServer rpcServer(rpc::WorkerdDebugPort::Client(
+      kj::heap<LoopPortImpl>(impl.getServer().server_clone(), origin, impl.httpOverCapnpFactory)));
+  co_await rpcServer.accept(*stream);
+}
+
 // =======================================================================================
 // RPC client
 
@@ -361,16 +410,17 @@ kj::Own<RpcClient> rpc_client_debug_actor(const RpcClient& session,
     ::rust::Str service,
     ::rust::Str className,
     ::rust::Str actorId,
-    ::rust::Slice<const uint8_t> actorName) {
+    kj::Maybe<::rust::Slice<const uint8_t>> actorName) {
   auto& impl = session.getImpl();
   auto peer = impl.session->bootstrap.castAs<rpc::WorkerdDebugPort>();
   auto request = peer.getActorRequest();
   request.setService(kj::str(service));
   request.setEntrypoint(kj::str(className));
   request.setActorId(kj::str(actorId));
-  // `Text` carries the name's bytes as they are, UTF-8 or not.
-  request.setActorName(
-      kj::heapString(reinterpret_cast<const char*>(actorName.data()), actorName.size()));
+  KJ_IF_SOME(name, actorName) {
+    // `Text` carries the name's bytes as they are, UTF-8 or not.
+    request.setActorName(kj::heapString(reinterpret_cast<const char*>(name.data()), name.size()));
+  }
   return kj::heap<RpcClient>(kj::heap<RpcClient::Impl>(
       impl.factory, kj::addRef(*impl.session), request.send().getActor()));
 }
@@ -398,8 +448,22 @@ kj::Promise<rust::worker::CustomEventResult> rpc_client_custom_event(const RpcCl
   co_return rust::worker::CustomEventResult{.outcome = rust::worker::toRustOutcome(result.outcome)};
 }
 
-kj::Own<WorkerInterface> rpc_client_start_request(
-    const RpcClient& client, kj::Own<RequestMetadata> metadata) {
+namespace {
+FrankenvalueHandler& getMultithreadUnsupportedFrankenvalueHandler() {
+  class MultithreadUnsupportedFrankenvalueHandler final: public FrankenvalueHandler {
+   public:
+    void toCapnp(Frankenvalue& value, rpc::Frankenvalue::Builder builder) override {
+      JSG_FAIL_REQUIRE(
+          Error, "ctx.restore() is not supported across threads in --multithreaded mode.");
+    }
+  };
+  static MultithreadUnsupportedFrankenvalueHandler instance;
+  return instance;
+}
+
+kj::Own<WorkerInterface> startRpcRequest(const RpcClient& client,
+    kj::Own<RequestMetadata> metadata,
+    FrankenvalueHandler& frankenvalueHandler) {
   auto& impl = client.getImpl();
   auto request = impl.target.startEventRequest(capnp::MessageSize{4, 0});
   KJ_IF_SOME(cf, metadata->cfBlobJson) request.setCfBlobJson(cf);
@@ -411,7 +475,18 @@ kj::Own<WorkerInterface> rpc_client_start_request(
   auto dispatcher = request.send().getDispatcher();
   auto& factory = impl.factory.getImpl();
   return kj::heap<RpcWorkerInterface>(factory.httpOverCapnpFactory, factory.byteStreamFactory,
-      getUnsupportedFrankenvalueHandler(), kj::mv(dispatcher));
+      frankenvalueHandler, kj::mv(dispatcher));
+}
+}  // namespace
+
+kj::Own<WorkerInterface> rpc_client_start_request(
+    const RpcClient& client, kj::Own<RequestMetadata> metadata) {
+  return startRpcRequest(client, kj::mv(metadata), getUnsupportedFrankenvalueHandler());
+}
+
+kj::Own<WorkerInterface> rpc_client_start_loop_request(
+    const RpcClient& client, kj::Own<RequestMetadata> metadata) {
+  return startRpcRequest(client, kj::mv(metadata), getMultithreadUnsupportedFrankenvalueHandler());
 }
 
 kj::Own<HttpCall> http_call(kj::Own<WorkerInterface> interface,

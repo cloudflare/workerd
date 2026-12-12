@@ -24,6 +24,10 @@ namespace workerd {
 class AsyncTraceWriter;
 }  // namespace workerd
 
+namespace workerd::api {
+class MemoryCacheProvider;
+}  // namespace workerd::api
+
 namespace workerd::jsg {
 class V8System;
 }  // namespace workerd::jsg
@@ -76,6 +80,14 @@ class ProcessState final: public kj::AtomicRefcounted {
     return v8System;
   }
   kj::Maybe<const AsyncTraceWriter&> getAsyncTraceWriter() const;
+  // Process-wide channel token key for factories that opt into sharing state across threads of one
+  // serving config, so channel tokens encoded on one thread decode on another.
+  kj::StringPtr getChannelTokenKey() const;
+  // Process-wide `MemoryCacheProvider` for factories that opt into sharing state across threads of
+  // one serving config, so named `memoryCache` bindings share entries across threads.
+  api::MemoryCacheProvider& getMemoryCacheProvider() const {
+    return memoryCacheProvider;
+  }
 
   kj::Arc<ProcessState> addRef() const {
     return addRefToThis();
@@ -84,6 +96,7 @@ class ProcessState final: public kj::AtomicRefcounted {
  private:
   kj::Own<Impl> impl;
   jsg::V8System& v8System;
+  api::MemoryCacheProvider& memoryCacheProvider;
 };
 
 // A worker factory over `config`, an encoded `Config` message the factory owns for its run, on

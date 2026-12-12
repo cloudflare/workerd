@@ -87,10 +87,12 @@ WorkerFactory::Impl::Impl(WorkerFactory& factory,
       threadContext(
           timer, entropySource, headerTableBuilder, httpOverCapnpFactory, byteStreamFactory),
       headerTable(buildHeaderTable(headerTableBuilder, this->config)),
-      memoryCacheProvider(kj::heap<api::MemoryCacheProvider>()),
+      ownedMemoryCacheProvider(this->options->memoryCacheProvider == kj::none
+              ? kj::Maybe(kj::heap<api::MemoryCacheProvider>())
+              : kj::none),
       channelTokenHandler(factory,
           this->config.hasCluster() ? kj::Maybe<kj::StringPtr>(this->config.getCluster().getKey())
-                                    : kj::none),
+                                    : this->options->channelTokenKey),
       tasks(*this) {
   // The config's logging settings go on top of the caller's.
   auto& logging = this->options->loggingOptions;
@@ -1367,6 +1369,12 @@ kj::Own<ActorIdHandle> actor_id_clone(const ActorIdHandle& id) {
   }
   KJ_UNREACHABLE;
 }
+bool actor_id_has_name(const ActorIdHandle& id) {
+  KJ_IF_SOME(obj, id.tryGet<kj::Own<ActorIdFactory::ActorId>>()) {
+    return obj->getName() != kj::none;
+  }
+  return false;
+}
 ::rust::Slice<const uint8_t> actor_id_name(const ActorIdHandle& id) {
   KJ_IF_SOME(obj, id.tryGet<kj::Own<ActorIdFactory::ActorId>>()) {
     KJ_IF_SOME(name, obj->getName()) {
@@ -1737,7 +1745,7 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
     };
     auto api = kj::heap<WorkerdApi>(factory.v8System, featureFlags, extensions,
         limitEnforcer->getCreateParams(), jsg::newIsolateGroup(),
-        kj::atomicRefcounted<JsgIsolateObserver>(), *factory.memoryCacheProvider,
+        kj::atomicRefcounted<JsgIsolateObserver>(), factory.getMemoryCacheProvider(),
         options.pythonConfig, kj::mv(listeners), kj::mv(snapshotConfig));
     Worker::LoggingOptions isolateLoggingOptions = options.loggingOptions;
     isolateLoggingOptions.consoleMode =

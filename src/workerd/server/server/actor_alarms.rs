@@ -55,6 +55,11 @@ impl AlarmEnv for NamespaceAlarmEnv {
     fn actor(&self, actor: &ActorKey) -> Result<Box<dyn worker::Interface>> {
         let id =
             ffi::actor_id_for_alarm(&self.unique_key, &actor.id, actor.name.as_deref().into())?;
+        if let Some(namespace) = self.namespace.upgrade()
+            && let Some(role) = namespace.multithread()
+        {
+            return Ok(role.pool().alarm_interface(&namespace, &id));
+        }
         let namespace = ActorNamespaceHandle(Weak::clone(&self.namespace));
         Ok(Box::new(CxxWorkerInterface::new(
             namespace.actor_for_alarm(id)?,

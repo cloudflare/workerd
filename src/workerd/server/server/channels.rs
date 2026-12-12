@@ -221,13 +221,44 @@ pub struct ServerHandle(pub Weak<Server>);
 /// A Durable Object namespace, as its storage sees it. Weak: the namespace owns its storage.
 pub struct ActorNamespaceHandle(pub Weak<ActorNamespace>);
 
+/// Where a root actor's alarm schedule updates go: locally into this thread's `AlarmStore`, or
+/// forwarded to the coordinator's `AlarmHub` in multithreaded mode.
+pub enum AlarmTarget {
+    Local {
+        namespace: Weak<ActorNamespace>,
+        store: Rc<AlarmStore>,
+    },
+    Forwarded {
+        unique_key: String,
+        hub: std::sync::Arc<crate::multithread::AlarmHub>,
+    },
+}
+
 /// A namespace's alarms, as a root actor's storage sets them.
 ///
-/// Weak to the namespace, which the actor can outlive. The store it holds, so that an alarm set
-/// after the namespace is gone is still kept for the next run.
+/// Weak to the namespace, which the actor can outlive. In single-threaded mode it holds the store,
+/// so that an alarm set after the namespace is gone is still kept for the next run.
 pub struct ActorAlarms {
-    pub namespace: Weak<ActorNamespace>,
-    pub store: Rc<AlarmStore>,
+    pub target: AlarmTarget,
+}
+
+impl ActorAlarms {
+    #[must_use]
+    pub fn local(namespace: Weak<ActorNamespace>, store: Rc<AlarmStore>) -> Self {
+        Self {
+            target: AlarmTarget::Local { namespace, store },
+        }
+    }
+
+    #[must_use]
+    pub fn forwarded(
+        unique_key: String,
+        hub: std::sync::Arc<crate::multithread::AlarmHub>,
+    ) -> Self {
+        Self {
+            target: AlarmTarget::Forwarded { unique_key, hub },
+        }
+    }
 }
 
 /// An actor's way back to its container: the requests it raises for itself (alarms, hibernated

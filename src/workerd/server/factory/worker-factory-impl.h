@@ -117,7 +117,7 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   ThreadContext threadContext;
   kj::Own<kj::HttpHeaderTable> headerTable;
 
-  kj::Own<api::MemoryCacheProvider> memoryCacheProvider;
+  kj::Maybe<kj::Own<api::MemoryCacheProvider>> ownedMemoryCacheProvider;
   ChannelTokenHandler channelTokenHandler;
   kj::Maybe<::rust::Box<ServerHandle>> server;
   kj::Maybe<kj::Own<InspectorServiceIsolateRegistrar>> inspectorRegistrar;
@@ -129,6 +129,12 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   // How many tasks factory_spawn has added; factory_settle_tasks waits for it to stop growing.
   uint64_t spawnCount = 0;
 
+  api::MemoryCacheProvider& getMemoryCacheProvider() {
+    KJ_IF_SOME(shared, options->memoryCacheProvider) {
+      return shared;
+    }
+    return *KJ_ASSERT_NONNULL(ownedMemoryCacheProvider);
+  }
   const ServerHandle& getServer() const;
 
  private:

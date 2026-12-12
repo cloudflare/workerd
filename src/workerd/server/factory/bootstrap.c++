@@ -225,6 +225,10 @@ kj::Own<WorkerFactory> factory_new(const ProcessState& process,
   auto options = kj::heap<WorkerFactory::Options>();
   options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
   applyFactoryOptions(*options, factoryOptions, io->get().fs);
+  if (factoryOptions.share_process_state) {
+    options->channelTokenKey = process.getChannelTokenKey();
+    options->memoryCacheProvider = process.getMemoryCacheProvider();
+  }
   return newWorkerFactory(process, kj::mv(io), kj::mv(options), kj::mv(config));
 }
 

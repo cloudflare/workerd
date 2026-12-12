@@ -1,0 +1,482 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
+//! Simple multithreaded serving mode (`workerd serve --multithreaded`).
+//!
+//! The main thread acts as a lightweight coordinator: it accepts HTTP(S) and TCP connections and
+//! dispatches them to the least-loaded thread in a fixed pool of `N` worker threads
+//! ([`WorkerPool`]), serves UDP sockets, owns each durable namespace's `metadata.sqlite` and
+//! `AlarmScheduler`, and owns `cache` services.
+//!
+//! Each of the `N` worker threads runs its own `kj_rs_tokio::Runtime`, `LoopIo`, `WorkerFactory`
+//! and `Server` over the process's shared `ProcessState`, serving both incoming HTTP(S)/TCP
+//! connections and the Durable Object instances deterministically hashed to its worker index.
+//! Cross-thread Durable Object calls reuse one persistent multiplexed `WorkerdDebugPort` loopback
+//! session per target worker thread, pipelining per-stub `WorkerdBootstrap` capabilities with no
+//! per-call pipe setup; same-thread calls bypass the pipe and use the local channel directly.
+//!
+//! Worker threads forward `setAlarm()` / `deleteAlarm()` updates to the coordinator through
+//! [`AlarmHub`], and fired alarms are dispatched back to the owning worker thread over its command
+//! channel. In cluster mode, the coordinator owns the single cluster node identity, lease thread,
+//! cluster peer port, peer listing loop, alarm index, and clustered `cache` services; each worker
+//! thread opens a worker-local `ClusterNode` sharing that lease and peer table, registers its
+//! event loop with the lease watchdog, and runs leadership, WAL capture, and drain handoff locally.
+
+mod alarm;
+mod pool;
+mod transfer;
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::rc::Weak;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use kj_rs::KjArc;
+use kj_rs::KjOwn;
+use tokio::sync::watch;
+
+pub use self::alarm::AlarmHub;
+pub use self::alarm::AlarmReceivers;
+pub use self::alarm::pump_alarms;
+pub use self::pool::LoopSessions;
+pub use self::pool::ShutdownMode;
+pub use self::pool::WorkerPool;
+pub use self::pool::accept_to_pool;
+use crate::Result;
+use crate::actor::ActorNamespace;
+use crate::bindings::Designator;
+use crate::bridge::ffi;
+use crate::channels::ActorIdHandle;
+use crate::channels::Channel;
+use crate::cluster::SharedClusterNode;
+use crate::config::ClusterInit;
+use crate::config::Deployments;
+use crate::config::Factory;
+use crate::config::Overrides;
+use crate::config::Reporter;
+use crate::config::Server;
+use crate::listen::TcpTls;
+use crate::process::ServeOrTestOptions;
+use crate::process::serve_factory_options;
+
+/// Process-level inputs `entry::serve` passes to `run::run` when `--multithreaded` is enabled.
+pub struct MultithreadHost {
+    pub process: KjArc<ffi::ProcessState>,
+    pub config: Vec<u64>,
+    pub serve_options: ServeOrTestOptions,
+}
+
+/// Lower bound on the fixed worker thread count so concurrent requests replicate across distinct
+/// isolates even on single-core environments.
+pub(crate) const MIN_THREAD_CAP: usize = 2;
+
+/// Upper bound on the fixed worker thread count so per-thread event loops and V8 isolates stay
+/// bounded on very high core counts.
+pub(crate) const MAX_THREAD_CAP: usize = 64;
+
+/// Default fixed worker thread count, sized to host CPU parallelism within
+/// `[MIN_THREAD_CAP, MAX_THREAD_CAP]`.
+#[must_use]
+pub fn default_thread_cap() -> usize {
+    let parallelism = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+    parallelism.clamp(MIN_THREAD_CAP, MAX_THREAD_CAP)
+}
+
+/// Identifies one Durable Object instance across threads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ActorKey {
+    pub service: String,
+    pub class_name: String,
+    /// Hex id for a durable namespace, or actor name for an ephemeral one.
+    pub key: String,
+}
+
+/// Deterministically maps `(service, class_name, key)` to a worker index in `0..worker_count`
+/// using 64-bit FNV-1a.
+#[must_use]
+pub fn worker_for_actor(service: &str, class_name: &str, key: &str, worker_count: usize) -> usize {
+    let count = u64::try_from(worker_count.max(1)).unwrap_or(u64::MAX);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in [service.as_bytes(), class_name.as_bytes(), key.as_bytes()] {
+        for byte in part {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    usize::try_from(hash % count).unwrap_or(0)
+}
+
+/// Enough information to reconstruct the actor's `ActorIdHandle` on its owning worker thread,
+/// preserving `ctx.id.name` when created via `idFromName()`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActorIdentity {
+    Durable {
+        unique_key: String,
+        id_hex: String,
+        name: Option<Vec<u8>>,
+    },
+    Ephemeral {
+        name: String,
+    },
+}
+
+impl ActorIdentity {
+    pub(crate) fn from_namespace(namespace: &ActorNamespace, id: &ActorIdHandle) -> Self {
+        let key = ffi::actor_id_key(id);
+        match namespace.unique_key() {
+            Some(unique_key) => {
+                let name = ffi::actor_id_has_name(id).then(|| ffi::actor_id_name(id).to_vec());
+                Self::Durable {
+                    unique_key: unique_key.to_owned(),
+                    id_hex: key,
+                    name,
+                }
+            }
+            None => Self::Ephemeral { name: key },
+        }
+    }
+
+    pub(crate) fn to_handle(&self) -> Result<KjOwn<ActorIdHandle>> {
+        match self {
+            Self::Durable {
+                unique_key,
+                id_hex,
+                name,
+            } => Ok(ffi::actor_id_for_alarm(
+                unique_key,
+                id_hex,
+                name.as_deref().into(),
+            )?),
+            Self::Ephemeral { name } => Ok(ffi::actor_id_from_name(name)),
+        }
+    }
+}
+
+/// Which role a thread's `Server` plays in multithreaded mode.
+#[derive(Clone)]
+pub enum MultithreadRole {
+    /// Coordinator thread: owns `metadata.sqlite`, `AlarmScheduler`, and `cache` services; accepts
+    /// sockets and routes actor calls and fired alarms to each actor's owning worker thread.
+    Coordinator {
+        pool: Arc<WorkerPool>,
+        sessions: Rc<LoopSessions>,
+    },
+    /// Fixed worker thread `worker_id` of `worker_count`: serves HTTP(S)/TCP connections, owns all
+    /// Durable Objects hashing to `worker_id`, forwards alarm updates and `cache` services to the
+    /// coordinator through `alarm_hub`, and routes calls to actors on other workers through `pool`.
+    Worker {
+        worker_id: usize,
+        worker_count: usize,
+        pool: Arc<WorkerPool>,
+        alarm_hub: Arc<AlarmHub>,
+        sessions: Rc<LoopSessions>,
+    },
+}
+
+impl MultithreadRole {
+    #[must_use]
+    pub fn pool(&self) -> &Arc<WorkerPool> {
+        match self {
+            Self::Coordinator { pool, .. } | Self::Worker { pool, .. } => pool,
+        }
+    }
+
+    #[must_use]
+    pub fn sessions(&self) -> &Rc<LoopSessions> {
+        match self {
+            Self::Coordinator { sessions, .. } | Self::Worker { sessions, .. } => sessions,
+        }
+    }
+
+    /// Whether this thread owns the given actor locally and should dispatch without an RPC hop.
+    #[must_use]
+    pub fn is_local_actor(&self, service: &str, class_name: &str, key: &str) -> bool {
+        matches!(
+            self,
+            Self::Worker {
+                worker_id,
+                worker_count,
+                ..
+            } if *worker_id == worker_for_actor(service, class_name, key, *worker_count)
+        )
+    }
+
+    /// Whether `ActorNamespace::link` should open `metadata.sqlite` and run `AlarmScheduler`.
+    /// Only the coordinator does so, avoiding concurrent `metadata.sqlite` access and duplicate
+    /// alarm firing.
+    #[must_use]
+    pub fn owns_alarm_store(&self) -> bool {
+        matches!(self, Self::Coordinator { .. })
+    }
+
+    /// Where an actor's SQLite alarm hooks send `setAlarm()` / `deleteAlarm()` and cluster alarm
+    /// index updates.
+    #[must_use]
+    pub fn alarm_hub(&self) -> Option<&Arc<AlarmHub>> {
+        match self {
+            Self::Worker { alarm_hub, .. } => Some(alarm_hub),
+            Self::Coordinator { .. } => None,
+        }
+    }
+
+    /// Returns a channel proxying a coordinator-owned service (such as a `cache` service) from a
+    /// worker thread to the coordinator; returns `None` on the coordinator itself.
+    #[must_use]
+    pub fn coordinator_service_channel(
+        &self,
+        factory: Rc<Factory>,
+        service: String,
+    ) -> Option<Rc<dyn Channel>> {
+        match self {
+            Self::Worker {
+                alarm_hub,
+                sessions,
+                ..
+            } => Some(self::pool::coordinator_service_channel(
+                factory,
+                Arc::clone(alarm_hub),
+                Rc::clone(sessions),
+                service,
+            )),
+            Self::Coordinator { .. } => None,
+        }
+    }
+}
+
+/// Shared metadata for an HTTP(S) stream socket across local and pooled listeners.
+#[derive(Clone)]
+pub struct HttpSpec {
+    pub designator: Designator,
+    /// Index in `Config.sockets` for building the thread-local `HttpRewriter`.
+    pub config_index: u32,
+    pub physical_protocol: &'static str,
+    pub tls: Option<Arc<rustls::ServerConfig>>,
+}
+
+/// Shared metadata for a raw TCP stream socket across local and pooled listeners.
+#[derive(Clone)]
+pub struct TcpSpec {
+    pub designator: Designator,
+    pub tls: Option<TcpTls>,
+    pub authority: String,
+}
+
+/// Everything a worker thread needs to handle one bound stream socket of the config.
+#[derive(Clone)]
+pub enum SocketSpec {
+    Http(HttpSpec),
+    Tcp(TcpSpec),
+}
+
+/// Immutable configuration shared across all fixed worker threads.
+pub struct ThreadConfig {
+    pub host: MultithreadHost,
+    pub overrides: Overrides,
+    pub deployments: Deployments,
+    /// Deployment services marked broken on the coordinator (for example due to coordinator-only
+    /// `metadata.sqlite` failures) so worker threads mirror the exact same broken-deployment set.
+    pub broken_services: HashSet<String>,
+    pub inbound: HashMap<String, Vec<ffi::InboundListener>>,
+    pub sockets: Vec<SocketSpec>,
+    pub draining: watch::Receiver<bool>,
+    pub pool: Arc<WorkerPool>,
+    pub alarm_hub: Arc<AlarmHub>,
+    /// Shared cluster state when `Config.cluster` is active; `None` outside cluster mode.
+    pub cluster: Option<Arc<SharedClusterNode>>,
+}
+
+/// Starts a fresh `WorkerFactory` and `Server` on the current worker thread, sharing the process's
+/// `ProcessState`.
+async fn build_thread_server(
+    config: &ThreadConfig,
+    role: MultithreadRole,
+    io: kj_rs::KjRc<ffi::LoopIo>,
+) -> Result<(Rc<Factory>, Rc<Server>)> {
+    if matches!(role, MultithreadRole::Coordinator { .. }) {
+        return Err(kj::failed!("coordinator uses Server::start directly"));
+    }
+    let mut factory_options = serve_factory_options(&config.host.serve_options);
+    factory_options.share_process_state = true;
+    let raw_factory = ffi::factory_new(
+        &config.host.process,
+        io,
+        config.host.config.clone(),
+        &factory_options,
+    )?;
+    let factory = Rc::new(Factory::new(raw_factory));
+    // The coordinator already reported all config errors and warnings; worker threads stay quiet,
+    // while keeping deployment attribution so broken deployments fail with the same error surface.
+    let report = Reporter::new(Box::new(|_| {}), Box::new(|_| {}), true).with_deployments(
+        config.deployments.clone(),
+        Box::new(|_| {}),
+        Box::new(|_| {}),
+    );
+    let cluster = config
+        .cluster
+        .as_ref()
+        .map(|shared| ClusterInit::Worker(Arc::clone(shared)));
+    let server = Server::start(
+        Rc::clone(&factory),
+        &config.overrides,
+        report,
+        config.inbound.clone(),
+        cluster,
+        Some(role),
+    )
+    .await?;
+    server.mark_workers_broken(&config.broken_services);
+    Ok((factory, server))
+}
+
+/// Boots a worker thread's `kj_rs_tokio::Runtime`, `LoopIo`, `WorkerFactory`, `Server`, and
+/// per-thread [`LoopSessions`], runs `body`, and tears them down in the required order
+/// (`sessions.clear()` -> `drop(server)` -> `entry::shutdown(factory)` -> `drop(io)` ->
+/// `drop(runtime)`).
+pub(super) fn run_thread_server<F, Fut>(
+    config: Arc<ThreadConfig>,
+    make_role: impl FnOnce(Rc<LoopSessions>) -> MultithreadRole + 'static,
+    body: F,
+) -> Result<()>
+where
+    F: FnOnce(Rc<Factory>, Rc<Server>, Rc<LoopSessions>, Arc<ThreadConfig>) -> Fut + 'static,
+    Fut: std::future::Future<Output = Result<()>> + 'static,
+{
+    let mut runtime = kj_rs_tokio::Runtime::new()?;
+    let io = ffi::loop_io_new(runtime.context())?;
+    let result = runtime.block_on(async move {
+        let sessions = Rc::new(LoopSessions::new());
+        let role = make_role(Rc::clone(&sessions));
+        let (factory, server) = build_thread_server(&config, role, io.clone()).await?;
+        let body_result = body(
+            Rc::clone(&factory),
+            Rc::clone(&server),
+            Rc::clone(&sessions),
+            config,
+        )
+        .await;
+        sessions.clear();
+        drop(server);
+        let teardown = crate::entry::shutdown(factory).await;
+        drop(io);
+        body_result.and(teardown)
+    })?;
+    drop(runtime);
+    result
+}
+
+/// Spawns a named OS thread running `body` inside the caller's KJ logger.
+pub(super) fn spawn_with_logger(
+    name: String,
+    body: impl FnOnce() + Send + 'static,
+) -> Result<JoinHandle<()>> {
+    let within = crate::log::within_thread();
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(move || within(Box::new(body)))
+        .map_err(|e| kj::failed!("spawning worker thread: {e}"))
+}
+
+/// Owns the fixed worker pool and coordinator-side outbound loop sessions for a multithreaded
+/// `serve` run.
+pub struct MultithreadRuntime {
+    pub pool: Arc<WorkerPool>,
+    pub coordinator_sessions: Rc<LoopSessions>,
+    factory: Weak<Factory>,
+    shut_down: bool,
+}
+
+impl MultithreadRuntime {
+    #[must_use]
+    pub fn new(
+        pool: Arc<WorkerPool>,
+        coordinator_sessions: Rc<LoopSessions>,
+        factory: Weak<Factory>,
+    ) -> Self {
+        Self {
+            pool,
+            coordinator_sessions,
+            factory,
+            shut_down: false,
+        }
+    }
+
+    /// Drains (or aborts) accepted HTTP(S)/TCP connections across all worker threads while
+    /// keeping Durable Objects and inter-thread RPC ports alive for in-flight requests and
+    /// cluster peer sessions.
+    pub async fn drain_connections(&self, mode: ShutdownMode) {
+        self.pool.drain_connections(mode).await;
+    }
+
+    /// Drains (or aborts) accepted HTTP(S)/TCP connections first, clears coordinator-side
+    /// outbound RPC sessions, then shuts down and joins all worker threads, bounding connection
+    /// drain to `GracefulUntil`'s deadline (or `stop_deadline`) and worker teardown/joins to
+    /// `stop_deadline`.
+    pub async fn shutdown(
+        mut self,
+        factory: &Factory,
+        mode: ShutdownMode,
+        stop_deadline: Option<tokio::time::Instant>,
+    ) {
+        if matches!(mode, ShutdownMode::Abort) {
+            self.pool.abort_connections();
+        } else {
+            let drain = self.pool.drain_connections(mode);
+            let drain_deadline = match (mode, stop_deadline) {
+                (ShutdownMode::GracefulUntil(conn), Some(stop)) => Some(conn.min(stop)),
+                (ShutdownMode::GracefulUntil(conn), None) => Some(conn),
+                (ShutdownMode::Graceful, stop) => stop,
+                (ShutdownMode::Abort, _) => unreachable!(),
+            };
+            if let Some(deadline) = drain_deadline {
+                if tokio::time::timeout_at(deadline, drain).await.is_err() {
+                    tracing::warn!(
+                        "worker connection drain timed out; aborting remaining connections"
+                    );
+                    self.pool.abort_connections();
+                }
+            } else {
+                drain.await;
+            }
+        }
+        self.coordinator_sessions.clear();
+        // Turn the coordinator's KJ loop once so any closing coordinator-side RPC streams finish
+        // dropping before worker threads tear down.
+        factory.sleep(Duration::ZERO).await;
+        let pool = Arc::clone(&self.pool);
+        let _ = tokio::task::spawn_blocking(move || {
+            if matches!(mode, ShutdownMode::Abort) {
+                pool.abort_and_join();
+            } else {
+                pool.shutdown_until(stop_deadline);
+            }
+        })
+        .await;
+        self.shut_down = true;
+    }
+}
+
+impl Drop for MultithreadRuntime {
+    fn drop(&mut self) {
+        if !self.shut_down {
+            // Fallback for early `?` failures in `start()` or task cancellation (e.g. `--watch`):
+            // drop coordinator background tasks first so `pump_alarms` closes the alarm channels
+            // and unblocks any worker waiting in `AlarmHub::schedule`, then abort and join all
+            // worker threads.
+            self.coordinator_sessions.clear();
+            if let Some(factory) = self.factory.upgrade() {
+                ffi::factory_clear_tasks(factory.raw());
+            }
+            self.pool.abort_and_join();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "mod-test.rs"]
+mod tests;

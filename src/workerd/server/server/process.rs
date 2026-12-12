@@ -22,6 +22,7 @@ use crate::config::read_words;
     clippy::struct_excessive_bools,
     reason = "one field per command-line flag"
 )]
+#[derive(Clone)]
 pub struct ServeOrTestOptions {
     pub perfetto_trace_path: Option<String>,
     pub perfetto_trace_categories: Option<String>,
@@ -120,18 +121,12 @@ pub fn command_options(
         v8_flags,
     } = settings.flags?;
 
+    let mut factory = serve_factory_options(&serve_or_test);
     let ServeOrTestOptions {
         perfetto_trace_path,
         perfetto_trace_categories,
         async_trace_path,
-        async_trace_stacks,
-        async_trace_promises,
-        experimental,
-        pyodide_bundle_disk_cache_dir,
-        python_save_snapshot,
-        python_save_baseline_snapshot,
-        python_load_snapshot,
-        python_snapshot_dir,
+        ..
     } = serve_or_test;
     let mut process = ffi::ProcessOptions {
         perfetto_trace_path: perfetto_trace_path.into(),
@@ -144,23 +139,6 @@ pub fn command_options(
         predictable: false,
         gc_stress: false,
         bench_mode: false,
-    };
-    let mut factory = ffi::FactoryOptions {
-        async_trace_stacks: async_trace_stacks.into(),
-        async_trace_promises,
-        experimental,
-        pyodide_bundle_disk_cache_dir: pyodide_bundle_disk_cache_dir.into(),
-        python_save_snapshot,
-        python_save_baseline_snapshot,
-        python_load_snapshot: python_load_snapshot.into(),
-        python_snapshot_dir: python_snapshot_dir.into(),
-        compat_date_override: None.into(),
-        default_compat_date: None.into(),
-        sync_storage: true,
-        tail_workers: true,
-        force_new_module_registry: false,
-        startup_snapshots: true,
-        python_preload: true,
     };
     if let Some(test) = test {
         // Info logging so that uncaught exceptions are displayed.
@@ -180,6 +158,29 @@ pub fn command_options(
         factory.tail_workers = bench.trace;
     }
     Ok((process, factory))
+}
+
+/// Builds `ffi::FactoryOptions` for a `serve` worker factory from `options`.
+#[must_use]
+pub fn serve_factory_options(options: &ServeOrTestOptions) -> ffi::FactoryOptions {
+    ffi::FactoryOptions {
+        async_trace_stacks: options.async_trace_stacks.into(),
+        async_trace_promises: options.async_trace_promises,
+        experimental: options.experimental,
+        pyodide_bundle_disk_cache_dir: options.pyodide_bundle_disk_cache_dir.clone().into(),
+        python_save_snapshot: options.python_save_snapshot,
+        python_save_baseline_snapshot: options.python_save_baseline_snapshot,
+        python_load_snapshot: options.python_load_snapshot.clone().into(),
+        python_snapshot_dir: options.python_snapshot_dir.clone().into(),
+        compat_date_override: None.into(),
+        default_compat_date: None.into(),
+        sync_storage: true,
+        tail_workers: true,
+        force_new_module_registry: false,
+        startup_snapshots: true,
+        python_preload: true,
+        share_process_state: false,
+    }
 }
 
 /// The texts of `list`, a list of the config's, as their bytes, whether or not they are UTF-8.

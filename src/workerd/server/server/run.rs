@@ -11,6 +11,7 @@ use std::io::Write;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::rc::Weak;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -39,6 +40,7 @@ use crate::channels::Channel;
 use crate::cluster;
 use crate::cluster::ClusterNode;
 use crate::cluster::Ready;
+use crate::config::ClusterInit;
 use crate::config::Deployments;
 use crate::config::Factory;
 use crate::config::Overrides;
@@ -53,6 +55,19 @@ use crate::listen::ListenContext;
 use crate::listen::StreamListener;
 use crate::listen::TcpTls;
 use crate::log;
+use crate::multithread::AlarmHub;
+use crate::multithread::AlarmReceivers;
+use crate::multithread::HttpSpec;
+use crate::multithread::LoopSessions;
+use crate::multithread::MultithreadHost;
+use crate::multithread::MultithreadRole;
+use crate::multithread::MultithreadRuntime;
+use crate::multithread::ShutdownMode;
+use crate::multithread::SocketSpec;
+use crate::multithread::TcpSpec;
+use crate::multithread::ThreadConfig;
+use crate::multithread::WorkerPool;
+use crate::multithread::default_thread_cap;
 use crate::services::network::tls_options;
 use crate::services::rewriter::HttpRewriter;
 use crate::worker::WorkerService;
@@ -90,6 +105,10 @@ pub struct RunOptions {
     pub started: Option<oneshot::Sender<Weak<Server>>>,
     /// Drain as soon as told to, rather than serving on through `Config.shutdownDelayMs`.
     pub drain_at_once: bool,
+    /// When `Some`, enables `--multithreaded` mode: serve stateless connections on a pool of worker
+    /// threads with replicated Workers and hash-shard each Durable Object namespace across bounded
+    /// shard threads. Populated by `entry::serve`.
+    pub multithread_host: Option<MultithreadHost>,
 }
 
 /// The control channel (`--control-fd`), written line by line; a failed write is logged. The
@@ -144,9 +163,23 @@ struct Running {
     server: Rc<Server>,
     listeners: Listeners,
     drain: watch::Sender<bool>,
+    multithread: Option<MultithreadRuntime>,
 }
 
 /// Binds the sockets, starts the inspector, builds the service graph, and starts the listeners.
+fn report_unmatched_socket_overrides(options: &RunOptions, report: &Reporter) {
+    for name in options
+        .socket_addresses
+        .keys()
+        .chain(options.socket_fds.keys())
+    {
+        report.error(format!(
+            "Config did not define any socket named \"{name}\" to match the override provided \
+             on the command line."
+        ));
+    }
+}
+
 /// Config errors go to `report`; there is nothing to run (`None`) if it refuses to serve with
 /// them. `for_test` exempts the `TEST_TMPDIR` directory override from the unmatched-override
 /// check.
@@ -168,16 +201,10 @@ async fn start(
         &report,
     )
     .await?;
-    for name in options
-        .socket_addresses
-        .keys()
-        .chain(options.socket_fds.keys())
-    {
-        report.error(format!(
-            "Config did not define any socket named \"{name}\" to match the override provided \
-             on the command line."
-        ));
-    }
+    report_unmatched_socket_overrides(&options, &report);
+
+    let (multithread_role, multithread_setup) =
+        prepare_multithread(&mut options, &bound.inbound, &report)?.unzip();
 
     // The inspector starts before any isolate exists, so that every isolate registers with it.
     if let Some(address) = &options.inspector {
@@ -196,12 +223,19 @@ async fn start(
     } else {
         None
     };
+
+    let cluster_init = cluster_port
+        .as_ref()
+        .map(|(_, address)| ClusterInit::Coordinator {
+            address: address.clone(),
+        });
     let server = Server::start(
         Rc::clone(&factory),
         &options.overrides,
         report,
         bound.inbound,
-        cluster_port.as_ref().map(|(_, address)| address.clone()),
+        cluster_init,
+        multithread_role,
     )
     .await?;
     report_unmatched_overrides(&server, &options.overrides, config, for_test)?;
@@ -211,11 +245,22 @@ async fn start(
         factory: Rc::clone(&factory),
         draining,
     });
-    let (listening, mut listeners) = socket_listeners(&context, config, bound.sockets, &server)?;
-    // Every config error is reported by now; a config that is refused gets no `listen` event.
-    if server.report().refuses() {
+    let Some(StartedListeners {
+        listening,
+        mut listeners,
+        multithread,
+    }) = start_socket_listeners(
+        &factory,
+        &context,
+        config,
+        bound.sockets,
+        &server,
+        multithread_setup,
+    )
+    .await?
+    else {
         return Ok(None);
-    }
+    };
     // The cluster's event goes before the sockets', so a consumer that stops reading at a
     // socket's has it.
     if let (Some(node), Some((listener, _))) = (server.cluster(), cluster_port) {
@@ -251,6 +296,7 @@ async fn start(
         server,
         listeners,
         drain,
+        multithread,
     }))
 }
 
@@ -281,127 +327,346 @@ struct ListeningSocket {
     url: Option<String>,
 }
 
-/// Starts the listener of every socket of the config that bound; the sockets, for their `listen`
-/// events, and the listeners. A socket whose service does not resolve is a config error.
-fn socket_listeners(
+struct PreparedSocket {
+    designator: Designator,
+    channel: Rc<dyn Channel>,
+    listening: ListeningSocket,
+}
+
+fn prepare_socket(
+    sock: socket::Reader<'_>,
+    bound: &BoundSocket,
+    address: &str,
+    server: &Server,
+) -> Result<PreparedSocket> {
+    let name = text(sock.get_name())?;
+    let mut errors = Vec::new();
+    let designator = Designator::from_reader(
+        sock.get_service().map_err(capnp_error)?,
+        format!("Socket \"{name}\""),
+        &mut errors,
+    )
+    .map_err(capnp_error)?;
+    for error in errors {
+        server.report().error(error);
+    }
+    let channel = server.lookup(&designator);
+    let port = listen::bound_port(bound)?;
+    let url = listen::url(sock, address, port);
+    Ok(PreparedSocket {
+        listening: ListeningSocket { name, port, url },
+        designator,
+        channel,
+    })
+}
+
+enum BuiltSocket {
+    Udp(LocalBoxFuture<'static, Result<()>>),
+    Http {
+        listener: StreamListener,
+        spec: HttpSpec,
+        rewriter: HttpRewriter,
+        channel: Rc<dyn Channel>,
+    },
+    Tcp {
+        listener: StreamListener,
+        spec: TcpSpec,
+        channel: Rc<dyn Channel>,
+    },
+}
+
+struct CollectedSockets {
+    listening: Vec<ListeningSocket>,
+    built: Vec<BuiltSocket>,
+}
+
+/// Validates and prepares every bound socket of the config before starting listeners. A socket
+/// whose service does not resolve is reported as a config error.
+fn collect_sockets(
     context: &Rc<ListenContext>,
     config: config::Reader<'_>,
     bound: Vec<Option<(BoundSocket, String)>>,
     server: &Server,
-) -> Result<(Vec<ListeningSocket>, Listeners)> {
+) -> Result<CollectedSockets> {
     let mut listening = Vec::new();
-    let listeners = Listeners::new();
+    let mut built = Vec::new();
     let sockets = config.get_sockets().map_err(capnp_error)?;
-    for (sock, bound) in sockets.iter().zip(bound) {
+    for (config_index, (sock, bound)) in (0u32..).zip(sockets.iter().zip(bound)) {
         // A socket that failed to bind already reported its error.
         let Some((bound, address)) = bound else {
             continue;
         };
-        let name = text(sock.get_name())?;
-        let mut errors = Vec::new();
-        let designator = Designator::from_reader(
-            sock.get_service().map_err(capnp_error)?,
-            format!("Socket \"{name}\""),
-            &mut errors,
-        )
-        .map_err(capnp_error)?;
-        for error in errors {
-            server.report().error(error);
-        }
-        let channel = server.lookup(&designator);
-        let port = listen::bound_port(&bound)?;
-        let url = listen::url(sock, &address, port);
-        listening.push(ListeningSocket { name, port, url });
-        if let Some(listener) =
-            listener(Rc::clone(context), sock, bound, &address, channel, server)?
-        {
-            listeners.push(listener);
+        let prepared = prepare_socket(sock, &bound, &address, server)?;
+        listening.push(prepared.listening);
+        if let Some(socket) = build_socket(
+            context,
+            sock,
+            config_index,
+            bound,
+            &address,
+            (prepared.designator, prepared.channel),
+            server,
+        )? {
+            built.push(socket);
         }
     }
-    Ok((listening, listeners))
+    Ok(CollectedSockets { listening, built })
 }
 
-/// The listener for one bound socket, or none for a socket whose type is unknown (reported).
-fn listener(
-    context: Rc<ListenContext>,
+struct MultithreadSetup {
+    host: MultithreadHost,
+    pool: Arc<WorkerPool>,
+    alarm_hub: Arc<AlarmHub>,
+    alarm_rx: AlarmReceivers,
+    coordinator_sessions: Rc<LoopSessions>,
+    overrides: Overrides,
+    inbound: HashMap<String, Vec<crate::bridge::ffi::InboundListener>>,
+}
+
+fn prepare_multithread(
+    options: &mut RunOptions,
+    inbound: &HashMap<String, Vec<crate::bridge::ffi::InboundListener>>,
+    report: &Reporter,
+) -> Result<Option<(MultithreadRole, MultithreadSetup)>> {
+    let Some(host) = options.multithread_host.take() else {
+        return Ok(None);
+    };
+    if options.inspector.is_some() {
+        let message = "--multithreaded cannot be used with --inspector-addr.";
+        report.error(message);
+        return Err(kj::failed!("{message}"));
+    }
+    let pool = WorkerPool::new(default_thread_cap());
+    let (alarm_hub, alarm_rx) = AlarmHub::new();
+    let coordinator_sessions = Rc::new(LoopSessions::new());
+    let role = MultithreadRole::Coordinator {
+        pool: Arc::clone(&pool),
+        sessions: Rc::clone(&coordinator_sessions),
+    };
+    let setup = MultithreadSetup {
+        host,
+        pool,
+        alarm_hub,
+        alarm_rx,
+        coordinator_sessions,
+        overrides: options.overrides.clone(),
+        inbound: inbound.clone(),
+    };
+    Ok(Some((role, setup)))
+}
+
+struct StartedListeners {
+    listening: Vec<ListeningSocket>,
+    listeners: Listeners,
+    multithread: Option<MultithreadRuntime>,
+}
+
+fn start_single_threaded_listeners(
+    context: &Rc<ListenContext>,
+    built: Vec<BuiltSocket>,
+    listeners: &Listeners,
+) {
+    for socket in built {
+        match socket {
+            BuiltSocket::Udp(listener) => listeners.push(listener),
+            BuiltSocket::Http {
+                listener,
+                spec,
+                rewriter,
+                channel,
+            } => {
+                let socket = Rc::new(HttpSocket {
+                    channel,
+                    rewriter: Rc::new(rewriter),
+                    physical_protocol: spec.physical_protocol,
+                    tls: spec.tls,
+                });
+                listeners.push(Box::pin(listen::listen_http(
+                    Rc::clone(context),
+                    listener,
+                    socket,
+                )));
+            }
+            BuiltSocket::Tcp {
+                listener,
+                spec,
+                channel,
+            } => {
+                listeners.push(Box::pin(listen::listen_tcp(
+                    Rc::clone(context),
+                    listener,
+                    channel,
+                    spec.tls,
+                    spec.authority,
+                )));
+            }
+        }
+    }
+}
+
+async fn start_socket_listeners(
+    factory: &Rc<Factory>,
+    context: &Rc<ListenContext>,
+    config: config::Reader<'_>,
+    bound: Vec<Option<(BoundSocket, String)>>,
+    server: &Rc<Server>,
+    multithread_setup: Option<MultithreadSetup>,
+) -> Result<Option<StartedListeners>> {
+    let CollectedSockets { listening, built } = collect_sockets(context, config, bound, server)?;
+    // Every config error is reported by now; a config that is refused gets no `listen` event and
+    // spawns no worker threads.
+    if server.report().refuses() {
+        return Ok(None);
+    }
+    let listeners = Listeners::new();
+    let Some(setup) = multithread_setup else {
+        start_single_threaded_listeners(context, built, &listeners);
+        return Ok(Some(StartedListeners {
+            listening,
+            listeners,
+            multithread: None,
+        }));
+    };
+
+    let mut specs = Vec::new();
+    let mut acceptors = Vec::new();
+    for socket in built {
+        match socket {
+            BuiltSocket::Udp(listener) => listeners.push(listener),
+            BuiltSocket::Http { listener, spec, .. } => {
+                let index = specs.len();
+                specs.push(SocketSpec::Http(spec));
+                acceptors.push((listener, index));
+            }
+            BuiltSocket::Tcp { listener, spec, .. } => {
+                let index = specs.len();
+                specs.push(SocketSpec::Tcp(spec));
+                acceptors.push((listener, index));
+            }
+        }
+    }
+    factory.spawn_detached(crate::multithread::pump_alarms(
+        Rc::downgrade(server),
+        setup.alarm_rx,
+    ));
+    let thread_config = Arc::new(ThreadConfig {
+        host: setup.host,
+        overrides: setup.overrides,
+        deployments: server.report().deployments().clone(),
+        broken_services: server.report().broken_services(),
+        inbound: setup.inbound,
+        sockets: specs,
+        draining: context.draining.clone(),
+        pool: Arc::clone(&setup.pool),
+        alarm_hub: setup.alarm_hub,
+        cluster: server.cluster().map(|node| node.shared()),
+    });
+    setup.pool.start(&thread_config).await?;
+    listeners.push(Box::pin(
+        Arc::clone(&setup.pool).supervise_workers(context.draining.clone()),
+    ));
+    for (stream_listener, socket_index) in acceptors {
+        listeners.push(Box::pin(crate::multithread::accept_to_pool(
+            stream_listener,
+            socket_index,
+            Arc::clone(&setup.pool),
+            context.draining.clone(),
+        )));
+    }
+    Ok(Some(StartedListeners {
+        listening,
+        listeners,
+        multithread: Some(MultithreadRuntime::new(
+            setup.pool,
+            setup.coordinator_sessions,
+            Rc::downgrade(factory),
+        )),
+    }))
+}
+
+fn tcp_tls_from_config(tcp: socket::tcp::Reader<'_>, name: &str) -> Result<Option<TcpTls>> {
+    if !tcp.has_tls_options() {
+        return Ok(None);
+    }
+    let config =
+        kj_hyper::tls::server_config(&tls_options(tcp.get_tls_options().map_err(capnp_error)?)?)?;
+    Ok(Some(match tcp.get_tls_mode() {
+        Ok(socket::TcpTlsMode::Implicit) => TcpTls::Implicit(config),
+        Ok(socket::TcpTlsMode::StartTls) => TcpTls::StartTls(config),
+        Err(capnp::NotInSchema(_)) => {
+            return Err(kj::failed!(
+                "Encountered unknown tlsMode in \"{name}\". Was the config \
+                 compiled with a newer version of the schema?"
+            ));
+        }
+    }))
+}
+
+/// Builds the neutral socket descriptor or UDP listener for one bound socket, or `None` for an
+/// unknown socket type (reported).
+fn build_socket(
+    context: &Rc<ListenContext>,
     sock: socket::Reader<'_>,
+    config_index: u32,
     bound: BoundSocket,
     address: &str,
-    channel: Rc<dyn Channel>,
+    (designator, channel): (Designator, Rc<dyn Channel>),
     server: &Server,
-) -> Result<Option<LocalBoxFuture<'static, Result<()>>>> {
+) -> Result<Option<BuiltSocket>> {
     let name = text(sock.get_name())?;
     let tls = |options: workerd_capnp::tls_options::Reader<'_>| {
         kj_hyper::tls::server_config(&tls_options(options)?)
     };
-    let http = |listener: StreamListener,
-                options: workerd_capnp::http_options::Reader<'_>,
-                physical_protocol: &'static str,
-                tls: Option<std::sync::Arc<rustls::ServerConfig>>,
-                context: Rc<ListenContext>,
-                channel: Rc<dyn Channel>| {
-        let socket = Rc::new(HttpSocket {
-            channel,
-            rewriter: Rc::new(HttpRewriter::new(options)?),
-            physical_protocol,
-            tls,
-        });
-        let listener: LocalBoxFuture<'static, Result<()>> =
-            Box::pin(listen::listen_http(context, listener, socket));
-        Ok::<_, crate::Error>(listener)
-    };
     Ok(Some(match (sock.which(), bound) {
-        (Ok(socket::Which::Http(options)), BoundSocket::Stream(listener)) => http(
+        (Ok(socket::Which::Http(options)), BoundSocket::Stream(listener)) => BuiltSocket::Http {
             listener,
-            options.map_err(capnp_error)?,
-            "http",
-            None,
-            context,
+            spec: HttpSpec {
+                designator,
+                config_index,
+                physical_protocol: "http",
+                tls: None,
+            },
+            rewriter: HttpRewriter::new(options.map_err(capnp_error)?)?,
             channel,
-        )?,
+        },
         (Ok(socket::Which::Https(https)), BoundSocket::Stream(listener)) => {
             let tls = tls(https.get_tls_options().map_err(capnp_error)?)?;
-            http(
+            BuiltSocket::Http {
                 listener,
-                https.get_options().map_err(capnp_error)?,
-                "https",
-                Some(tls),
-                context,
+                spec: HttpSpec {
+                    designator,
+                    config_index,
+                    physical_protocol: "https",
+                    tls: Some(tls),
+                },
+                rewriter: HttpRewriter::new(https.get_options().map_err(capnp_error)?)?,
                 channel,
-            )?
+            }
         }
         (Ok(socket::Which::Tcp(tcp)), BoundSocket::Stream(listener)) => {
-            let tls = if tcp.has_tls_options() {
-                let config = tls(tcp.get_tls_options().map_err(capnp_error)?)?;
-                Some(match tcp.get_tls_mode() {
-                    Ok(socket::TcpTlsMode::Implicit) => TcpTls::Implicit(config),
-                    Ok(socket::TcpTlsMode::StartTls) => TcpTls::StartTls(config),
-                    Err(capnp::NotInSchema(_)) => {
-                        return Err(kj::failed!(
-                            "Encountered unknown tlsMode in \"{name}\". Was the config compiled \
-                             with a newer version of the schema?"
-                        ));
-                    }
-                })
-            } else {
-                None
-            };
+            let tls = tcp_tls_from_config(tcp, &name)?;
             // The authority handed to the connect() handler is the endpoint as bound, so it is
             // truthful for a configured port of 0.
             let authority = format!("{}:{}", listen::host_of_address(address), listener.port()?);
-            Box::pin(listen::listen_tcp(
-                context, listener, channel, tls, authority,
-            ))
+            BuiltSocket::Tcp {
+                listener,
+                spec: TcpSpec {
+                    designator,
+                    tls,
+                    authority,
+                },
+                channel,
+            }
         }
         (Ok(socket::Which::Udp(udp)), BoundSocket::Datagram(socket)) => {
-            Box::pin(listen::udp::listen_udp(
-                context,
+            BuiltSocket::Udp(Box::pin(listen::udp::listen_udp(
+                Rc::clone(context),
                 socket,
                 channel,
                 address.to_owned(),
                 Duration::from_millis(udp.get_idle_timeout_ms().into()),
                 udp.get_max_pending_bytes() as usize,
-            ))
+            )))
         }
         (Err(capnp::NotInSchema(_)), _) => {
             server.report().error(format!(
@@ -494,6 +759,7 @@ pub async fn run(
         server,
         mut listeners,
         drain: draining,
+        multithread,
     }) = start(factory, options, report, false).await?
     else {
         return Ok(());
@@ -512,100 +778,169 @@ pub async fn run(
     let mut serving = std::pin::pin!(serve_listeners(&mut listeners).fuse());
     let mut stop = None;
     // Draining stops the accept loops; the listeners then end once their connections have.
-    match futures::future::select(serving.as_mut(), drain).await {
-        Either::Left((result, _)) => result?,
+    let serve_result = match futures::future::select(serving.as_mut(), drain).await {
+        Either::Left((result, _)) => result,
         Either::Right(((), _)) => {
-            // DevTools sessions go first: a request paused in the debugger would not finish, and
-            // a session's isolate must not outlive the server.
-            ffi::factory_stop_inspector(server.factory().raw()).await?;
-            // A draining instance claims nothing more and hands its clustered objects off,
-            // `preventEviction` or not, while it serves on: a request for one waits for it and
-            // then goes where it runs next. Then it leaves the cluster, so peers take over what
-            // it did not hand off, accepts requests until the grace period ends, as load
-            // balancers may still send some, and lets its connections finish, its peers' sessions
-            // last (`ClusterNode::stop_peer_sessions`).
-            if let Some(node) = server.cluster() {
-                let deadlines = node.start_draining();
-                let workers = server
-                    .services()
-                    .filter_map(|(_, service)| service.as_worker());
-                let namespaces: Vec<_> = workers
-                    .flat_map(|worker| worker.namespaces())
-                    .map(|(_, ns)| ns)
-                    .filter(|ns| ns.cluster().is_some())
-                    .collect();
-                let handoff = std::pin::pin!(actor::hand_off_all(&namespaces, deadlines));
-                let stopped = match futures::future::select(serving.as_mut(), handoff).await {
-                    Either::Left((result, handoff)) => {
-                        result?;
-                        handoff.await
-                    }
-                    Either::Right((stopped, _)) => stopped,
-                };
-                // Released before the lease goes, so nothing is served after it, and gone no
-                // sooner than `leave`, so no cache copy outlives it either. Until the
-                // deregistration lands (milliseconds after that, or the lease's 20 s if it fails),
-                // a peer that reads this node's record still finds it live and routes here again.
-                // With objects still running, which stopping very many can leave, it stays a
-                // member: peers take over every object it did not hand off once its lease
-                // expires, after this process exited.
-                if stopped {
-                    let deregister = async {
-                        tokio::time::sleep_until(deadlines.leave).await;
-                        node.cluster.deregister().await
-                    };
-                    match tokio::time::timeout_at(deadlines.connections, deregister).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => tracing::warn!("leaving the cluster: {e}"),
-                        Err(_) => tracing::warn!("leaving the cluster timed out"),
-                    }
-                } else {
-                    tracing::warn!(
-                        "Durable Objects still run at the release deadline: staying a cluster \
-                         member, so that peers take over its objects once this node's lease \
-                         expires"
+            async {
+                // DevTools sessions go first: a request paused in the debugger would not finish, and
+                // a session's isolate must not outlive the server.
+                ffi::factory_stop_inspector(server.factory().raw()).await?;
+                if let Some(node) = server.cluster() {
+                    stop = Some(
+                        drain_cluster(&server, node, multithread.as_ref(), serving.as_mut())
+                            .await?,
                     );
                 }
-                let grace = std::pin::pin!(tokio::time::sleep_until(deadlines.grace));
-                if let Either::Left((result, _)) =
-                    futures::future::select(serving.as_mut(), grace).await
-                {
-                    result?;
-                }
-                stop = Some((Rc::clone(node), deadlines));
-            }
-            draining.send_replace(true);
-            if let Some((node, deadlines)) = &stop {
-                let finished = async {
-                    if !serving.is_terminated() {
-                        serving.as_mut().await?;
-                    }
-                    node.stop_peer_sessions().await;
-                    Ok::<_, crate::Error>(())
-                };
-                let finished = tokio::time::timeout_at(deadlines.connections, finished);
-                if let Ok(result) = finished.await {
-                    result?;
+                draining.send_replace(true);
+                if let Some((node, deadlines)) = &stop {
+                    finish_cluster_connections(
+                        node,
+                        *deadlines,
+                        multithread.as_ref(),
+                        serving.as_mut(),
+                    )
+                    .await
                 } else {
-                    tracing::warn!(
-                        "stopping with requests in flight at the connections deadline: they end \
-                         as the process exits"
-                    );
+                    serving.await
                 }
-            } else {
-                serving.await?;
             }
+            .await
         }
-    }
+    };
 
-    stop_containers(&server, stop.map(|(_, deadlines)| deadlines.stop)).await;
+    let deadlines = stop
+        .as_ref()
+        .map(|(_, deadlines)| *deadlines)
+        .or_else(|| server.cluster().and_then(|node| node.shared().deadlines()));
+    let stop_deadline = deadlines.map(|deadlines| deadlines.stop);
+    if let Some(multithread) = multithread {
+        draining.send_replace(true);
+        let mode = if serve_result.is_ok() {
+            deadlines.map_or(ShutdownMode::Graceful, |deadlines| {
+                ShutdownMode::GracefulUntil(deadlines.connections)
+            })
+        } else {
+            ShutdownMode::Abort
+        };
+        multithread
+            .shutdown(server.factory(), mode, stop_deadline)
+            .await;
+    }
+    serve_result?;
+    stop_containers(&server, stop_deadline).await;
+    Ok(())
+}
+
+/// Hands off clustered Durable Objects while the server keeps serving, deregisters from the
+/// cluster, and serves through the grace period.
+async fn drain_cluster<F>(
+    server: &Server,
+    node: &Rc<ClusterNode>,
+    multithread: Option<&MultithreadRuntime>,
+    mut serving: std::pin::Pin<&mut F>,
+) -> Result<(Rc<ClusterNode>, cluster::Deadlines)>
+where
+    F: std::future::Future<Output = Result<()>> + futures::future::FusedFuture,
+{
+    // A draining instance claims nothing more and hands its clustered objects off,
+    // `preventEviction` or not, while it serves on: a request for one waits for it and
+    // then goes where it runs next. Then it leaves the cluster, so peers take over what
+    // it did not hand off, accepts requests until the grace period ends, as load
+    // balancers may still send some, and lets its connections finish, its peers' sessions
+    // last (`ClusterNode::stop_peer_sessions`).
+    let deadlines = node.start_draining();
+    let handoff = std::pin::pin!(async {
+        if let Some(multithread) = multithread {
+            multithread.pool.hand_off_all(deadlines).await
+        } else {
+            let workers = server
+                .services()
+                .filter_map(|(_, service)| service.as_worker());
+            let namespaces: Vec<_> = workers
+                .flat_map(|worker| worker.namespaces())
+                .map(|(_, ns)| ns)
+                .filter(|ns| ns.cluster().is_some())
+                .collect();
+            actor::hand_off_all(&namespaces, deadlines).await
+        }
+    });
+    let stopped = match futures::future::select(serving.as_mut(), handoff).await {
+        Either::Left((result, handoff)) => {
+            result?;
+            handoff.await
+        }
+        Either::Right((stopped, _)) => stopped,
+    };
+    // Released before the lease goes, so nothing is served after it, and gone no
+    // sooner than `leave`, so no cache copy outlives it either. Until the
+    // deregistration lands (milliseconds after that, or the lease's 20 s if it fails),
+    // a peer that reads this node's record still finds it live and routes here again.
+    // With objects still running, which stopping very many can leave, it stays a
+    // member: peers take over every object it did not hand off once its lease
+    // expires, after this process exited.
+    if stopped {
+        let deregister = async {
+            tokio::time::sleep_until(deadlines.leave).await;
+            node.cluster.deregister().await
+        };
+        match tokio::time::timeout_at(deadlines.connections, deregister).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("leaving the cluster: {e}"),
+            Err(_) => tracing::warn!("leaving the cluster timed out"),
+        }
+    } else {
+        tracing::warn!(
+            "Durable Objects still run at the release deadline: staying a cluster \
+             member, so that peers take over its objects once this node's lease \
+             expires"
+        );
+    }
+    let grace = std::pin::pin!(tokio::time::sleep_until(deadlines.grace));
+    if let Either::Left((result, _)) = futures::future::select(serving.as_mut(), grace).await {
+        result?;
+    }
+    Ok((Rc::clone(node), deadlines))
+}
+
+async fn finish_cluster_connections<F>(
+    node: &ClusterNode,
+    deadlines: cluster::Deadlines,
+    multithread: Option<&MultithreadRuntime>,
+    mut serving: std::pin::Pin<&mut F>,
+) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>> + futures::future::FusedFuture,
+{
+    let finished = async {
+        if !serving.is_terminated() {
+            serving.as_mut().await?;
+        }
+        if let Some(multithread) = multithread {
+            futures::join!(
+                multithread.drain_connections(ShutdownMode::GracefulUntil(deadlines.connections)),
+                node.stop_peer_sessions(),
+            );
+        } else {
+            node.stop_peer_sessions().await;
+        }
+        Ok::<_, crate::Error>(())
+    };
+    let finished = tokio::time::timeout_at(deadlines.connections, finished);
+    if let Ok(result) = finished.await {
+        result?;
+    } else {
+        tracing::warn!(
+            "stopping with requests in flight at the connections deadline: they end \
+             as the process exits"
+        );
+    }
     Ok(())
 }
 
 /// Once all incoming requests have drained, stops container-enabled actors so they cannot race
 /// their terminal Docker cleanup, then waits for it, until `until` at most, while their
 /// namespaces remain available.
-async fn stop_containers(server: &Server, until: Option<tokio::time::Instant>) {
+pub(crate) async fn stop_containers(server: &Server, until: Option<tokio::time::Instant>) {
     let workers = server
         .services()
         .filter_map(|(_, service)| service.as_worker());

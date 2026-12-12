@@ -29,6 +29,7 @@ pub mod listen;
 pub mod loader;
 pub mod log;
 pub mod moved;
+pub mod multithread;
 pub mod otlp_export;
 pub mod process;
 pub mod pyodide;

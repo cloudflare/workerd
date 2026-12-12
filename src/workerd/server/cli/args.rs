@@ -222,6 +222,9 @@ pub struct ServeArgs {
 
     #[arg(long = "env-file", value_name = "path")]
     pub env_files: Vec<String>,
+
+    #[arg(long)]
+    pub multithreaded: bool,
 }
 
 #[derive(Args, Debug)]
