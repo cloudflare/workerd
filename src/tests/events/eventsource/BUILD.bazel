@@ -6,7 +6,7 @@ load("//:build/wd_test.bzl", "wd_test")
 # turned off).
 #
 # All but the legacy cell are large: their tests wait out real reconnection
-# delays, about 9 s in all, which a loaded machine can stretch past a medium
+# delays, about 11 s in all, which a loaded machine can stretch past a medium
 # test's 15 s.
 #
 # The cells that read the C++ streams leave the ts-web-streams autogate out

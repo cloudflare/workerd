@@ -74,7 +74,7 @@ const routes = {
     return eventStream(null, { status: 204 });
   },
 
-  '/retry': () => eventStream('retry: 1000\n\ndata: first\n\n'),
+  '/retry': () => eventStream('retry: 3000\n\ndata: first\n\n'),
 
   '/messages': () => eventStream('retry: 1000\ndata: one\n\ndata: two\n\n'),
 

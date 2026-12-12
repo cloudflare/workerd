@@ -125,7 +125,7 @@ class WorkerTimerChannel final: public TimerChannel {
     return timer.atTime(monotonicClock.now() + (when - now(kj::none)));
   }
   kj::Promise<void> afterLimitTimeout(kj::Duration t) override {
-    return timer.afterDelay(t);
+    return timer.atTime(monotonicClock.now() + t);
   }
   kj::TimePoint nowForLimitTimeout() override {
     return monotonicClock.now();

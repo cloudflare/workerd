@@ -8,7 +8,7 @@
 // dispatched event's, as the standard says, with HTTP whitespace trimmed, as
 // Headers trims any value.
 
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { connect, nextEvent, record } from 'helpers';
 
 export const endOfStreamReconnects = {
@@ -70,18 +70,14 @@ export const formatDataBeforeFinalEmptyLine = {
   },
 };
 
-// `retry: 1000` sets the reconnection time below the default two seconds.
-// Only an upper bound is checked: the reconnection timer counts from the
-// event loop's cached time, so it can fire early after a stall.
 export const retrySetsTheReconnectionTime = {
   async test(ctrl, env) {
     const source = connect(env, '/retry');
+    await nextEvent(source, 'open');
+    const opened = Date.now();
     await nextEvent(source, 'error');
-    const reconnected = await Promise.race([
-      nextEvent(source, 'open').then(() => true),
-      scheduler.wait(1900).then(() => false),
-    ]);
+    await nextEvent(source, 'open');
     source.close();
-    strictEqual(reconnected, true);
+    ok(Date.now() - opened >= 3000);
   },
 };

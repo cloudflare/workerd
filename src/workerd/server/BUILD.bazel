@@ -387,6 +387,7 @@ kj_test(
     deps = [
         ":workerd_capnp",
         "//src/rust/cxx/kj-rs-io:kj-rs-io-lib",
+        "//src/workerd/server/factory:single-tenant-policy",
         "//src/workerd/server/factory:worker-factory",
         "//src/workerd/server/server:workerd-server",
         "//src/workerd/util:test-util",

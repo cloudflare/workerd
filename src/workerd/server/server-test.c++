@@ -4,6 +4,7 @@
 
 #include <workerd/jsg/jsg-test.h>
 #include <workerd/jsg/setup.h>
+#include <workerd/server/factory/single-tenant-policy.h>
 #include <workerd/server/factory/worker-factory.h>
 #include <workerd/server/server/bridge.rs.h>
 #include <workerd/server/workerd.capnp.h>
@@ -21,6 +22,7 @@
 #include <kj/compat/gzip.h>
 #include <kj/encoding.h>
 #include <kj/test.h>
+#include <kj/timer.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -1879,6 +1881,57 @@ KJ_TEST("Server: WebCrypto bindings") {
       "Requested key usage \"verify\" does not match any usage listed in this CryptoKey.\n"
       "ec verification: true\n"
       "ec extractable? false, true");
+}
+
+KJ_TEST("Server: limit timeouts start at the call, not the last event loop poll") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+  kj::TimerImpl timer(kj::origin<kj::TimePoint>());
+  kj::TimerImpl clock(timer.now() + 500 * kj::MILLISECONDS);
+  WorkerTimerChannel channel(timer, clock);
+  auto timeout = channel.afterLimitTimeout(1 * kj::SECONDS);
+  timer.advanceTo(timer.now() + 1 * kj::SECONDS);
+  KJ_EXPECT(!timeout.poll(waitScope));
+  timer.advanceTo(clock.now() + 1 * kj::SECONDS);
+  KJ_EXPECT(timeout.poll(waitScope));
+}
+
+KJ_TEST("Server: EventSource schedules the exact retry delay and ignores malformed retry fields") {
+  TestServer test(singleWorker(R"((
+    compatibilityDate = "2025-01-01",
+    bindings = [(name = "self", service = "hello")],
+    modules = [(name = "main.js", esModule =
+      `export default {
+      `  async fetch(request, env) {
+      `    if (request.headers.get('Accept') === 'text/event-stream') {
+      `      const fields = decodeURIComponent(new URL(request.url).pathname.slice(1));
+      `      return new Response(fields + '\ndata:x\n\n', {
+      `        headers: { 'Content-Type': 'text/event-stream' },
+      `      });
+      `    }
+      `    const source = new EventSource(request.url, { fetcher: env.self });
+      `    await new Promise(resolve => { source.onerror = resolve; });
+      `    await new Promise(resolve => { source.onopen = resolve; });
+      `    source.close();
+      `    return new Response('reconnected');
+      `  }
+      `}
+    )]
+  ))"_kj));
+  test.start();
+  auto check = [&](kj::StringPtr path, size_t seconds) {
+    KJ_EXPECT_LOG(INFO, "The server disconnected.");
+    auto conn = test.connect("test-addr");
+    conn.sendHttpGet(path);
+    test.ws.poll();
+    auto delay = KJ_ASSERT_NONNULL(test.timer.nextEvent()) - test.timer.now();
+    KJ_ASSERT(delay == seconds * kj::SECONDS, path);
+    test.wait(seconds);
+    conn.recvHttp200("reconnected");
+  };
+  check("/retry:03000", 3);
+  check("/retry:3000%0Aretry:1000x", 3);
+  check("/retry:1000%0Aretry:5000x", 1);
 }
 
 KJ_TEST("Server: subrequest to default outbound") {

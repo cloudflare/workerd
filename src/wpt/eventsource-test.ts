@@ -4,6 +4,16 @@
 
 import { type TestRunnerConfig } from 'harness/harness';
 
+const retryTiming = {
+  comment:
+    'The interval between open events includes a second HTTP round trip to wptserve. Check the minimum here and the exact retry delay with the virtual clock in server-test.c++.',
+  replace: (code: string): string =>
+    code.replace(
+      'assert_true(Math.abs(1 - diff / timeoutms) < 0.25)',
+      'assert_greater_than_equal(diff, timeoutms)'
+    ),
+};
+
 export default {
   'dedicated-worker/eventsource-close.js': {
     comment: 'Uses postMessage which is not available in workerd',
@@ -107,10 +117,14 @@ export default {
   'format-field-id-redirect.any.js': {},
   'format-field-id.any.js': {},
   'format-field-parsing.any.js': {},
-  'format-field-retry-bogus-2.any.js': {},
-  'format-field-retry-bogus.any.js': {},
+  'format-field-retry-bogus-2.any.js': {
+    ...retryTiming,
+    comment:
+      'This checks only the 1000 ms minimum. The virtual clock test in server-test.c++ verifies that retry:5000x does not extend the delay to 5000 ms.',
+  },
+  'format-field-retry-bogus.any.js': retryTiming,
   'format-field-retry-empty.any.js': {},
-  'format-field-retry.any.js': {},
+  'format-field-retry.any.js': retryTiming,
   'format-field-unknown.any.js': {},
   'format-leading-space.any.js': {},
   'format-mime-bogus.any.js': {},
