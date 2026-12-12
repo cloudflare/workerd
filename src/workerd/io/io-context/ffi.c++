@@ -148,9 +148,8 @@ void writeMessage(IoContext& context, uint32_t channel, kj::ArrayPtr<const capnp
 }
 
 // Calls `write(context)` now or, in a Durable Object, once the output gate opens, so that the
-// message does not leave before the storage writes that precede it are confirmed, as in
-// AnalyticsEngine::writeDataPoint(). A later write runs in a waitUntil task, which fails if it
-// throws.
+// message does not leave before the storage writes that precede it are confirmed. A later write
+// runs in a waitUntil task, which fails if it throws.
 template <typename Write>
 void afterOutputLocks(IoContext& context, Write write) {
   KJ_IF_SOME(outputLocks, context.waitForOutputLocksIfNecessary()) {

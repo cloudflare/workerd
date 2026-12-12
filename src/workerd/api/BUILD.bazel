@@ -137,20 +137,15 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# Analytics Engine's data point limits and message setters in C++, for edgeworker's Ready
+# Analytics and Ready Aggregates bindings. The Analytics Engine binding itself is Rust
+# (analytics-engine-api/).
 wd_cc_library(
-    name = "analytics-engine",
-    srcs = [
-        "analytics-engine.c++",
-        "analytics-engine-impl.c++",
-    ],
-    hdrs = [
-        "analytics-engine.h",
-        "analytics-engine-impl.h",
-    ],
+    name = "analytics-engine-impl",
+    srcs = ["analytics-engine-impl.c++"],
+    hdrs = ["analytics-engine-impl.h"],
     visibility = ["//visibility:public"],
-    deps = [
-        "//src/workerd/io",
-    ],
+    deps = ["//src/workerd/jsg"],
 )
 
 kj_test(
@@ -477,7 +472,6 @@ wd_cc_library(
         "rtti.h",
     ],
     implementation_deps = [
-        ":analytics-engine",
         ":kv",
         ":pyodide",
         ":streams",

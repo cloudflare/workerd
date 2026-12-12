@@ -6,7 +6,6 @@
 
 #include <workerd/api/actor-state.h>
 #include <workerd/api/actor.h>
-#include <workerd/api/analytics-engine.h>
 #include <workerd/api/base64.h>
 #include <workerd/api/basics.h>
 #include <workerd/api/blob.h>
@@ -83,7 +82,6 @@ namespace workerd::server {
   EW_GLOBAL_SCOPE_ISOLATE_TYPES,                        \
   EW_ACTOR_ISOLATE_TYPES,                               \
   EW_ACTOR_STATE_ISOLATE_TYPES,                         \
-  EW_ANALYTICS_ENGINE_ISOLATE_TYPES,                    \
   EW_BASE64_ISOLATE_TYPES,                              \
   EW_BASICS_ISOLATE_TYPES,                              \
   EW_BLOB_ISOLATE_TYPES,                                \

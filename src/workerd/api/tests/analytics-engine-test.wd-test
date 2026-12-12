@@ -37,7 +37,6 @@ const mainWorker :Workerd.Worker = (
   ]
 );
 
-# analytics-engine-rust-test.wd-test runs these services against the Rust AnalyticsEngine.
 const unitTests :Workerd.Config = (services = .services);
 
 const services :List(Workerd.Service) = [

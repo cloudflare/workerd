@@ -728,14 +728,6 @@ export interface FacetStartupOptions<
   id?: DurableObjectId | string;
   class: DurableObjectClass<T>;
 }
-export interface AnalyticsEngineDataset {
-  writeDataPoint(event?: AnalyticsEngineDataPoint): void;
-}
-export interface AnalyticsEngineDataPoint {
-  indexes?: ((ArrayBuffer | string) | null)[];
-  doubles?: number[];
-  blobs?: ((ArrayBuffer | string) | null)[];
-}
 /**
  * The **`Event`** interface represents an event which takes place on an EventTarget.
  *
@@ -12416,6 +12408,14 @@ export declare abstract class AiGateway {
     },
   ): Promise<Response>;
   getUrl(provider?: AIGatewayProviders | string): Promise<string>; // eslint-disable-line
+}
+export interface AnalyticsEngineDataset {
+  writeDataPoint(event?: AnalyticsEngineDataPoint): void;
+}
+export interface AnalyticsEngineDataPoint {
+  indexes?: ((ArrayBuffer | string) | null)[];
+  doubles?: number[];
+  blobs?: ((ArrayBuffer | string) | null)[];
 }
 /** A parameter accepted by an Analytics SQL query. */
 export type AnalyticsSQLParameter = string | number | boolean | null;

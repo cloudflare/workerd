@@ -221,7 +221,7 @@ void io_context_require_current(uint64_t id);
 int64_t io_context_now(uint64_t id);
 
 // IoContext::writeLogfwdr(), for a serialized Cap'n Proto message. In a Durable Object, the
-// write waits for the output gate, as AnalyticsEngine::writeDataPoint() does.
+// write waits for the output gate.
 void io_context_write_logfwdr(uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message);
 
 // Like io_context_write_logfwdr(), but writes at once, also in a Durable Object whose output gate

@@ -20,7 +20,6 @@ cc_ast_dump(
     deps = [
         "//src/cloudflare",
         "//src/node",
-        "//src/workerd/api:analytics-engine",
         "//src/workerd/api:base64",
         "//src/workerd/api:html-rewriter",
         "//src/workerd/api:hyperdrive",

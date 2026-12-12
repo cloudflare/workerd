@@ -243,7 +243,6 @@ wd_cc_library(
     implementation_deps = [
         "//src/rust/jsg:ffi",
         "//src/rust/jsg-cpp:ffi",
-        "//src/workerd/api:analytics-engine",
         "//src/workerd/api:capnp",
         "//src/workerd/api:kv",
         "//src/workerd/api:streams",

@@ -74,8 +74,7 @@ pub fn validate_indexes(indexes: &[Nullable<Bytes>], prefix: &str) -> jsg::Resul
     Ok(())
 }
 
-/// Fails as `AnalyticsEngine::writeDataPoint()` does for a data point over a limit: for the
-/// indexes, then the blobs, then the doubles.
+/// Fails for a data point over a limit: for the indexes, then the blobs, then the doubles.
 pub fn validate(point: &DataPoint, prefix: &str) -> jsg::Result<()> {
     if let Some(indexes) = &point.indexes {
         validate_indexes(indexes, prefix)?;

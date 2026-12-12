@@ -7,7 +7,6 @@
 // It must be kept up to date with the APIs exposed in src/workerd/api/rtti.c++
 #include <workerd/api/actor-state.h>
 #include <workerd/api/actor.h>
-#include <workerd/api/analytics-engine.h>
 #include <workerd/api/base64.h>
 #include <workerd/api/cache.h>
 #include <workerd/api/crypto/crypto.h>

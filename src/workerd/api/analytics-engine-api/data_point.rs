@@ -2,8 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! The argument of `writeDataPoint()`, converted from JavaScript as C++ JSG converts the
-//! `AnalyticsEngine::AnalyticsEngineEvent` struct in `analytics-engine.h`.
+//! The argument of `writeDataPoint()`, converted from JavaScript as C++ JSG converts a
+//! `JSG_STRUCT`.
 
 use jsg::FromJS;
 use jsg::Lock;
@@ -144,11 +144,9 @@ fn field<'s, T: FromJS<'s>>(
 /// It is the bytes of a buffer source, or of any other value as a string. A string is written as
 /// `kj::String` holds it: UTF-8, but with each lone surrogate as its three WTF-8 bytes rather
 /// than as U+FFFD. A buffer's bytes are read by [`DataPoint::read`], after every field has
-/// converted, as C++ reads the `kj::Array<kj::byte>` when it builds the message, so a write
-/// from a later field's getter is in the message. In a Durable Object, C++ builds the message
-/// once the output gate opens, and reads the bytes then.
-// TODO(soon): In a Durable Object, read a buffer's bytes once the output gate opens, as C++ does,
-// rather than when `writeDataPoint()` is called.
+/// converted, so a write from a later field's getter is in the message.
+// TODO(soon): In a Durable Object, read a buffer's bytes once the output gate opens rather than
+// when `writeDataPoint()` is called, so that a write to the buffer before then is in the message.
 pub struct Bytes(jsg::Bytes);
 
 impl std::ops::Deref for Bytes {

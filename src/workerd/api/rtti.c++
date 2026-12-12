@@ -6,7 +6,6 @@
 
 #include <workerd/api/actor-state.h>
 #include <workerd/api/actor.h>
-#include <workerd/api/analytics-engine.h>
 #include <workerd/api/base64.h>
 #include <workerd/api/cache.h>
 #include <workerd/api/crypto/crypto.h>
@@ -53,7 +52,6 @@
   F("global-scope", EW_GLOBAL_SCOPE_ISOLATE_TYPES)                                                 \
   F("durable-objects", EW_ACTOR_ISOLATE_TYPES)                                                     \
   F("durable-objects-state", EW_ACTOR_STATE_ISOLATE_TYPES)                                         \
-  F("analytics-engine", EW_ANALYTICS_ENGINE_ISOLATE_TYPES)                                         \
   F("basics", EW_BASICS_ISOLATE_TYPES)                                                             \
   F("blob", EW_BLOB_ISOLATE_TYPES)                                                                 \
   F("cache", EW_CACHE_ISOLATE_TYPES)                                                               \
