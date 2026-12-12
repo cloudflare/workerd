@@ -1323,6 +1323,48 @@ export const renameReplaceTest = {
   },
 };
 
+export const renameMovesTheSymlinkItself = {
+  test() {
+    const root = '/tmp/rename-symlink';
+    const target = `${root}/target`;
+    mkdirSync(`${target}/child`, { recursive: true });
+    symlinkSync(target, `${root}/link`);
+    symlinkSync(root, `${root}/alias`);
+
+    renameSync(`${root}/alias/link`, `${target}/link`);
+
+    ok(!existsSync(`${root}/link`));
+    ok(lstatSync(`${target}/link`).isSymbolicLink());
+    strictEqual(readlinkSync(`${target}/link`), target);
+    ok(statSync(`${target}/child`).isDirectory());
+    rmSync(root, { recursive: true });
+  },
+};
+
+export const renameIntoSelfThroughSymlink = {
+  test() {
+    const root = '/tmp/rename-cycle';
+    const source = `${root}/source`;
+    mkdirSync(`${source}/child`, { recursive: true });
+    mkdirSync(`${root}/outside`);
+    symlinkSync(source, `${root}/alias`);
+    symlinkSync(`${source}/child`, `${root}/child-alias`);
+    symlinkSync(`${root}/outside`, `${source}/exit`);
+
+    throws(() => renameSync(source, `${root}/alias/moved`), { code: 'EINVAL' });
+    throws(() => renameSync(source, `${root}/child-alias/moved`), {
+      code: 'EINVAL',
+    });
+    deepStrictEqual(readdirSync(source).sort(), ['child', 'exit']);
+    deepStrictEqual(readdirSync(`${source}/child`), []);
+
+    renameSync(source, `${source}/exit/moved`);
+    ok(!existsSync(source));
+    ok(statSync(`${root}/outside/moved/child`).isDirectory());
+    rmSync(root, { recursive: true });
+  },
+};
+
 export const copyAndRenameAsyncCallbackTest = {
   async test() {
     ok(!existsSync('/tmp/test.txt'));

@@ -110,6 +110,31 @@ struct NormalizedFilePath {
   }
 };
 
+// `path` has already resolved to a directory. Follow its physical ancestry by
+// restarting at the root whenever a symlink substitutes an absolute path.
+bool hasDirectoryAncestor(
+    jsg::Lock& js, const VirtualFileSystem& vfs, kj::Path path, const Directory& ancestor) {
+  SymbolicLinkRecursionGuardScope guard;
+  auto root = vfs.getRoot(js);
+  auto dir = root.addRef();
+  bool found = dir.get() == &ancestor;
+  for (size_t i = 0; i < path.size();) {
+    auto node = KJ_ASSERT_NONNULL(dir->tryOpen(js, path.slice(i, i + 1), {.followLinks = false}));
+    ++i;
+    KJ_IF_SOME(link, node.tryGet<kj::Rc<SymbolicLink>>()) {
+      KJ_ASSERT(guard.checkSeen(link.get()) == kj::none);
+      path = link->getTargetPath().append(path.slice(i, path.size()));
+      i = 0;
+      dir = root.addRef();
+      found = dir.get() == &ancestor;
+    } else {
+      dir = kj::mv(node.get<kj::Rc<Directory>>());
+      found = found || dir.get() == &ancestor;
+    }
+  }
+  return found;
+}
+
 [[noreturn]] void throwFsError(jsg::Lock& js,
     workerd::FsError error,
     kj::StringPtr syscall,
@@ -901,30 +926,10 @@ void FileSystemModule::renameOrCopy(
   auto opName = options.copy ? "copy"_kj : "rename"_kj;
 
   jsg::Url::Relative relative = fsRelative(destUrl);
+  auto destName = relative.name.size() == 0 ? kj::Path(nullptr) : kj::Path({relative.name});
 
-  // Destination-specific failures are deferred until the source has been
-  // resolved so that a missing source reports ENOENT first.
   kj::Maybe<workerd::FsType> destType;
   kj::Maybe<kj::Rc<workerd::Directory>> maybeDestDir;
-  KJ_IF_SOME(maybeDestNode, vfs.resolve(js, destUrl, {.followLinks = false})) {
-    KJ_SWITCH_ONEOF(maybeDestNode) {
-      KJ_CASE_ONEOF(err, workerd::FsError) {
-        throwFsError(js, err, opName, errPath(), errDest());
-      }
-      KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
-        destType = workerd::FsType::FILE;
-      }
-      KJ_CASE_ONEOF(dir, kj::Rc<workerd::Directory>) {
-        destType = workerd::FsType::DIRECTORY;
-        maybeDestDir = dir.addRef();
-      }
-      KJ_CASE_ONEOF(link, kj::Rc<workerd::SymbolicLink>) {
-        destType = workerd::FsType::SYMLINK;
-      }
-    }
-    // Only the pathname identifies a node; search and fragment are ignored.
-    if (!options.copy && fileUrlToPathString(srcUrl) == fileUrlToPathString(destUrl)) return;
-  }
 
   // A directory can only replace a directory; anything else can only
   // replace a non-directory.
@@ -961,12 +966,34 @@ void FileSystemModule::renameOrCopy(
         node::THROW_ERR_UV_ENOTDIR(js, opName, nullptr, errPath(), errDest());
       }
       KJ_CASE_ONEOF(dir, kj::Rc<workerd::Directory>) {
+        KJ_IF_SOME(destNode, dir->tryOpen(js, destName, {.followLinks = false})) {
+          KJ_SWITCH_ONEOF(destNode) {
+            KJ_CASE_ONEOF(err, workerd::FsError) {
+              throwFsError(js, err, opName, errPath(), errDest());
+            }
+            KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
+              destType = workerd::FsType::FILE;
+            }
+            KJ_CASE_ONEOF(destDir, kj::Rc<workerd::Directory>) {
+              destType = workerd::FsType::DIRECTORY;
+              maybeDestDir = kj::mv(destDir);
+            }
+            KJ_CASE_ONEOF(link, kj::Rc<workerd::SymbolicLink>) {
+              destType = workerd::FsType::SYMLINK;
+            }
+          }
+          // Only the pathname identifies a node; search and fragment are ignored.
+          if (!options.copy && errPath() == errDest()) return;
+        }
+
+        auto srcRelative = fsRelative(srcUrl, jsg::Url::RelativeOption::STRIP_TAILING_SLASHES);
+        auto srcName =
+            srcRelative.name.size() == 0 ? kj::Path(nullptr) : kj::Path({srcRelative.name});
         kj::Maybe<kj::Rc<Directory>> srcParent;
         if (!options.copy) {
           // If we are not copying, let's make sure that the source directory is writable
           // before we actually try moving it.
-          auto relative = fsRelative(srcUrl);
-          KJ_IF_SOME(parent, vfs.resolve(js, relative.base)) {
+          KJ_IF_SOME(parent, vfs.resolve(js, srcRelative.base)) {
             KJ_SWITCH_ONEOF(parent) {
               KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
                 node::THROW_ERR_UV_ENOTDIR(js, opName, nullptr, errPath(), errDest());
@@ -993,7 +1020,16 @@ void FileSystemModule::renameOrCopy(
           }
         }
 
-        KJ_IF_SOME(srcNode, vfs.resolve(js, normalizedSrc)) {
+        auto maybeSrcNode = [&]() {
+          KJ_IF_SOME(parent, srcParent) {
+            return parent->tryOpen(js, srcName, {.followLinks = false});
+          }
+          return vfs.resolve(js, srcUrl);
+        }();
+        KJ_IF_SOME(srcNode, maybeSrcNode) {
+          KJ_IF_SOME(parent, srcParent) {
+            if (parent.get() == dir.get() && srcName == destName) return;
+          }
           // The next part is easy. We either clone or add ref the original node and add it to the
           // destination directory.
           KJ_SWITCH_ONEOF(srcNode) {
@@ -1019,10 +1055,7 @@ void FileSystemModule::renameOrCopy(
                 node::THROW_ERR_UV_EISDIR(js, opName, nullptr, errPath(), errDest());
               }
               // A directory cannot be moved into itself or a descendant.
-              auto srcPath = fileUrlToPathString(srcUrl);
-              auto destPath = fileUrlToPathString(destUrl);
-              auto srcPrefix = srcPath.endsWith("/"_kj) ? kj::str(srcPath) : kj::str(srcPath, "/");
-              if (destPath.size() > srcPrefix.size() && destPath.startsWith(srcPrefix)) {
+              if (hasDirectoryAncestor(js, vfs, fsPath(relative.base), *srcDir)) {
                 node::THROW_ERR_UV_EINVAL(js, opName, nullptr, errPath(), errDest());
               }
               checkReplace(js, true);
@@ -1050,8 +1083,7 @@ void FileSystemModule::renameOrCopy(
           }
 
           KJ_IF_SOME(dir, srcParent) {
-            auto relative = fsRelative(srcUrl);
-            KJ_SWITCH_ONEOF(dir->remove(js, kj::Path({relative.name}), {.recursive = true})) {
+            KJ_SWITCH_ONEOF(dir->remove(js, srcName, {.recursive = true})) {
               KJ_CASE_ONEOF(_, bool) {
                 // ignore the specific return value.
                 return;
@@ -1284,45 +1316,77 @@ static constexpr int UV_DIRENT_DIR = 2;
 static constexpr int UV_DIRENT_LINK = 3;
 static constexpr int UV_DIRENT_CHAR = 6;
 void readdirImpl(jsg::Lock& js,
-    const workerd::VirtualFileSystem& vfs,
     kj::Rc<workerd::Directory> dir,
-    const kj::Path& path,
-    const kj::Path& relative,
+    kj::Path path,
     const FileSystemModule::ReadDirOptions& options,
     kj::Vector<FileSystemModule::DirEntHandle>& entries) {
-  for (auto& entry: *dir) {
-    auto name = options.recursive ? relative.append(entry.key).toString(false) : kj::str(entry.key);
+  struct Frame {
+    kj::Rc<workerd::Directory> dir;
+    kj::Path path;
+    kj::Path relative;
+    kj::ArrayPtr<workerd::Directory::Entry> remaining = kj::arrayPtr(dir->begin(), dir->end());
+  };
+
+  kj::Vector<Frame> stack;
+  stack.add(Frame{.dir = kj::mv(dir), .path = kj::mv(path), .relative = kj::Path(nullptr)});
+
+  // Nested link resolutions share the first link's guard. Keep it until traversal
+  // returns to the directory containing that link.
+  kj::Maybe<workerd::SymbolicLinkRecursionGuardScope> guard;
+  size_t symlinkParentDepth = 0;
+  while (!stack.empty()) {
+    if (stack.size() == symlinkParentDepth) {
+      guard = kj::none;
+      symlinkParentDepth = 0;
+    }
+
+    auto& frame = stack.back();
+    if (frame.remaining.empty()) {
+      stack.removeLast();
+      continue;
+    }
+
+    auto& entry = frame.remaining[0];
+    frame.remaining = frame.remaining.slice(1);
+    auto name =
+        options.recursive ? frame.relative.append(entry.key).toString(false) : kj::str(entry.key);
     KJ_SWITCH_ONEOF(entry.value) {
       KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
         auto stat = file->stat(js);
         entries.add(FileSystemModule::DirEntHandle{
           .name = kj::mv(name),
-          .parentPath = path.toString(true),
+          .parentPath = frame.path.toString(true),
           .type = stat.device ? UV_DIRENT_CHAR : UV_DIRENT_FILE,
         });
       }
       KJ_CASE_ONEOF(dir, kj::Rc<workerd::Directory>) {
         entries.add(FileSystemModule::DirEntHandle{
           .name = kj::mv(name),
-          .parentPath = path.toString(true),
+          .parentPath = frame.path.toString(true),
           .type = UV_DIRENT_DIR,
         });
 
         if (options.recursive) {
-          readdirImpl(js, vfs, dir.addRef(), path.append(entry.key), relative.append(entry.key),
-              options, entries);
+          stack.add(Frame{
+            .dir = dir.addRef(),
+            .path = frame.path.append(entry.key),
+            .relative = frame.relative.append(entry.key),
+          });
         }
       }
       KJ_CASE_ONEOF(link, kj::Rc<workerd::SymbolicLink>) {
         entries.add(FileSystemModule::DirEntHandle{
           .name = kj::mv(name),
-          .parentPath = path.toString(true),
+          .parentPath = frame.path.toString(true),
           .type = UV_DIRENT_LINK,
         });
 
         if (options.recursive) {
-          workerd::SymbolicLinkRecursionGuardScope guard;
-          KJ_IF_SOME(err, guard.checkSeen(link.get())) {
+          if (symlinkParentDepth == 0) {
+            guard.emplace();
+            symlinkParentDepth = stack.size();
+          }
+          KJ_IF_SOME(err, workerd::SymbolicLinkRecursionGuardScope::checkSeen(link.get())) {
             throwFsError(js, err, "readdir"_kj);
           }
           KJ_IF_SOME(target, link->resolve(js)) {
@@ -1331,8 +1395,11 @@ void readdirImpl(jsg::Lock& js,
                 // Do nothing
               }
               KJ_CASE_ONEOF(dir, kj::Rc<workerd::Directory>) {
-                readdirImpl(js, vfs, dir.addRef(), path.append(entry.key),
-                    relative.append(entry.key), options, entries);
+                stack.add(Frame{
+                  .dir = kj::mv(dir),
+                  .path = frame.path.append(entry.key),
+                  .relative = frame.relative.append(entry.key),
+                });
               }
               KJ_CASE_ONEOF(err, workerd::FsError) {
                 throwFsError(js, err, "readdir"_kj);
@@ -1355,7 +1422,7 @@ kj::Array<FileSystemModule::DirEntHandle> FileSystemModule::readdir(
     KJ_SWITCH_ONEOF(node) {
       KJ_CASE_ONEOF(dir, kj::Rc<workerd::Directory>) {
         kj::Vector<DirEntHandle> entries;
-        readdirImpl(js, vfs, kj::mv(dir), normalizedPath, kj::Path(nullptr), options, entries);
+        readdirImpl(js, kj::mv(dir), normalizedPath, options, entries);
         return entries.releaseAsArray();
       }
       KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
