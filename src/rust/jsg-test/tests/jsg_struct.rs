@@ -36,6 +36,45 @@ struct RawFieldStruct {
     pub r#type: Option<String>,
 }
 
+/// Has fields named like the parameters and locals of the generated `try_from_js` (`lock`,
+/// `value`, `prop`, `obj`), which shadow none of them.
+#[jsg_struct]
+#[derive(Debug, PartialEq)]
+struct GeneratedNamesFieldStruct {
+    pub lock: Option<u32>,
+    pub value: Option<u32>,
+    pub prop: Option<u32>,
+    pub obj: Option<u32>,
+}
+
+/// Names its properties in camelCase: `content_type` is `contentType`, `r#type` is `type`, and
+/// `cache_ttl`'s `#[jsg(name = "...")]` names its property `cacheTTL`, which conversion can't make.
+#[jsg_struct(rename_all = "camelCase")]
+#[derive(Debug, PartialEq)]
+struct CamelCaseStruct {
+    pub content_type: Option<String>,
+    pub delay_seconds: Option<u32>,
+    pub r#type: Option<String>,
+    #[jsg(name = "cacheTTL")]
+    pub cache_ttl: Option<u32>,
+}
+
+/// Has a camelCase-named field that only an object converts to.
+#[jsg_struct(rename_all = "camelCase")]
+struct CamelCaseObjectStruct {
+    pub target_object: v8::TracedGlobal<v8::Object>,
+}
+
+/// Without `rename_all`, a field's `#[jsg(name = "...")]` still names its property, and the
+/// others keep their names as written.
+#[jsg_struct]
+#[derive(Debug, PartialEq)]
+struct ExplicitNameStruct {
+    #[jsg(name = "$id")]
+    pub id: Option<u32>,
+    pub snake_name: Option<u32>,
+}
+
 #[jsg_struct]
 struct NestedStruct {
     pub inner: String,
@@ -217,8 +256,55 @@ fn raw_field_identifier_is_the_property_without_its_prefix() {
     });
 
     // RTTI, and so TypeScript, names the member as JavaScript sees it.
+    assert_eq!(rtti_member_names::<RawFieldStruct>(), ["type"]);
+}
+
+/// Fields named like the parameters and locals of the generated code convert in both directions,
+/// from an object and from undefined.
+#[test]
+fn fields_named_like_generated_locals_convert() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        assert_eq!(
+            convert::<GeneratedNamesFieldStruct>(
+                lock,
+                ctx,
+                "({ lock: 1, value: 2, prop: 3, obj: 4 })"
+            )?,
+            GeneratedNamesFieldStruct {
+                lock: Some(1),
+                value: Some(2),
+                prop: Some(3),
+                obj: Some(4),
+            }
+        );
+        assert_eq!(
+            convert::<GeneratedNamesFieldStruct>(lock, ctx, "undefined")?,
+            GeneratedNamesFieldStruct {
+                lock: None,
+                value: None,
+                prop: None,
+                obj: None,
+            }
+        );
+        let wrapped = GeneratedNamesFieldStruct {
+            lock: Some(5),
+            value: None,
+            prop: Some(6),
+            obj: None,
+        }
+        .to_js(lock)?;
+        let obj: v8::Local<'_, v8::Object> = wrapped.try_into().unwrap();
+        assert!(obj.has(lock, "lock").unwrap());
+        assert!(obj.has(lock, "prop").unwrap());
+        Ok(())
+    });
+}
+
+/// The names RTTI, and so TypeScript, gives `T`'s members, in order.
+fn rtti_member_names<T: jsg::TypeInfo>() -> Vec<String> {
     let mut cx = jsg::rtti::Context::default();
-    <RawFieldStruct as jsg::TypeInfo>::describe(&mut cx);
+    T::describe(&mut cx);
     let bytes = cx.encode("test");
     let message =
         capnp::serialize::read_message(&mut bytes.as_slice(), capnp::message::ReaderOptions::new())
@@ -228,11 +314,132 @@ fn raw_field_identifier_is_the_property_without_its_prefix() {
         .unwrap();
     let structures = root.get_groups().unwrap().get(0).get_structures().unwrap();
     let members = structures.get(0).get_members().unwrap();
-    assert_eq!(members.len(), 1);
-    let rtti_capnp::member::Property(property) = members.get(0).which().unwrap() else {
-        panic!("expected a property");
-    };
-    assert_eq!(property.unwrap().get_name().unwrap(), "type");
+    members
+        .iter()
+        .map(|member| {
+            let rtti_capnp::member::Property(property) = member.which().unwrap() else {
+                panic!("expected a property");
+            };
+            property
+                .unwrap()
+                .get_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Under `rename_all = "camelCase"`, a struct converts from and to the camelCase properties, with
+/// and without `fast_jsg_struct`, and never reads or writes the `snake_case` names.
+#[test]
+fn rename_all_camel_case_names_properties_in_camel_case() {
+    for fast in [false, true] {
+        let harness = crate::Harness::with_flags(|mut flags| flags.set_fast_jsg_struct(fast));
+        harness.run_in_context(|lock, ctx| {
+            assert_eq!(
+                convert::<CamelCaseStruct>(
+                    lock,
+                    ctx,
+                    "({ contentType: 'text', delaySeconds: 3, type: 't', cacheTTL: 60, \
+                     content_type: 'no', cache_ttl: 1, cacheTtl: 2 })"
+                )?,
+                CamelCaseStruct {
+                    content_type: Some("text".to_owned()),
+                    delay_seconds: Some(3),
+                    r#type: Some("t".to_owned()),
+                    cache_ttl: Some(60),
+                }
+            );
+            assert_eq!(
+                convert::<CamelCaseStruct>(lock, ctx, "({ content_type: 'no' })")?,
+                CamelCaseStruct {
+                    content_type: None,
+                    delay_seconds: None,
+                    r#type: None,
+                    cache_ttl: None,
+                }
+            );
+            let wrapped = CamelCaseStruct {
+                content_type: Some("json".to_owned()),
+                delay_seconds: Some(5),
+                r#type: Some("u".to_owned()),
+                cache_ttl: Some(7),
+            }
+            .to_js(lock)?;
+            let obj: v8::Local<'_, v8::Object> = wrapped.try_into().unwrap();
+            for name in ["contentType", "delaySeconds", "type", "cacheTTL"] {
+                assert!(obj.has(lock, name).unwrap(), "{name} is missing");
+            }
+            for name in [
+                "content_type",
+                "delay_seconds",
+                "r#type",
+                "cache_ttl",
+                "cacheTtl",
+            ] {
+                assert!(!obj.has(lock, name).unwrap(), "{name} is present");
+            }
+            Ok(())
+        });
+    }
+}
+
+/// A field of the wrong type is reported under its property's name.
+#[test]
+fn rename_all_reports_a_field_by_its_property_name() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let Err(err) = convert::<CamelCaseObjectStruct>(lock, ctx, "({ targetObject: 2 })") else {
+            panic!("2 is not an object");
+        };
+        assert_eq!(err.name, ExceptionType::TypeError);
+        assert_eq!(
+            err.message,
+            "Incorrect type for the 'targetObject' field on 'CamelCaseObjectStruct': the provided \
+             value is not of type 'Object'."
+        );
+        Ok(())
+    });
+}
+
+/// RTTI, and so TypeScript, names each member as JavaScript sees it, renamed or not.
+#[test]
+fn rtti_uses_the_property_names() {
+    assert_eq!(
+        rtti_member_names::<CamelCaseStruct>(),
+        ["contentType", "delaySeconds", "type", "cacheTTL"]
+    );
+    assert_eq!(
+        rtti_member_names::<ExplicitNameStruct>(),
+        ["$id", "snake_name"]
+    );
+}
+
+/// Without `rename_all`, `#[jsg(name = "...")]` names one field's property and the others keep
+/// their names.
+#[test]
+fn explicit_name_without_rename_all() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        assert_eq!(
+            convert::<ExplicitNameStruct>(lock, ctx, "({ $id: 1, snake_name: 2, id: 3 })")?,
+            ExplicitNameStruct {
+                id: Some(1),
+                snake_name: Some(2),
+            }
+        );
+        let wrapped = ExplicitNameStruct {
+            id: Some(4),
+            snake_name: None,
+        }
+        .to_js(lock)?;
+        let obj: v8::Local<'_, v8::Object> = wrapped.try_into().unwrap();
+        assert!(obj.has(lock, "$id").unwrap());
+        assert!(!obj.has(lock, "id").unwrap());
+        Ok(())
+    });
 }
 
 #[test]

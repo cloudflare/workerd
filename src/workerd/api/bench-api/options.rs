@@ -5,11 +5,6 @@
 //! The options JavaScript passes to `BenchController.run()`, the options it reads from
 //! `BenchController.options`, and the parsing of the budgets they set.
 
-#![expect(
-    non_snake_case,
-    reason = "the fields of the option structs are the property names JavaScript uses"
-)]
-
 use jsg::v8;
 use jsg_macros::jsg_oneof;
 use jsg_macros::jsg_struct;
@@ -23,10 +18,10 @@ pub enum BenchDuration {
 }
 
 /// Options for one case, the third argument of `BenchController.run()`.
-#[jsg_struct]
+#[jsg_struct(rename_all = "camelCase")]
 pub struct BenchCaseOptions {
     /// Sampling budget: the batch size is calibrated so that all samples take about this long.
-    pub minTime: Option<BenchDuration>,
+    pub min_time: Option<BenchDuration>,
     /// How long to call the function before calibrating and sampling, to let V8 optimize it.
     pub warmup: Option<BenchDuration>,
     /// The number of batches to time.
