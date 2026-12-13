@@ -402,6 +402,10 @@ kj::Maybe<SpanContext> SpanContext::tryFromTraceparent(kj::StringPtr tp) {
   if (tp[kVersionEnd] != '-' || tp[kTraceIdEnd] != '-' || tp[kParentIdEnd] != '-') {
     return kj::none;
   }
+  // Unlike hexToUint64(), W3C traceparent only allows lowercase hex.
+  for (char c: tp) {
+    if (c >= 'A' && c <= 'F') return kj::none;
+  }
 
   uint8_t version =
       KJ_UNWRAP_OR_RETURN(hexToUint64(tp.slice(kVersionStart, kVersionEnd)), kj::none);
