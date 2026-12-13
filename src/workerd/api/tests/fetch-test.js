@@ -53,6 +53,10 @@ export const fetchGen = {
     const resp2 = new Response([enc.encode('Hello '), enc.encode('World!')]);
     strictEqual(await resp2.text(), 'Hello World!');
 
+    // String chunks are accepted as well, and are not stringified as a whole array.
+    const respStrings = new Response(['Hello ', 'Strings!']);
+    strictEqual(await respStrings.text(), 'Hello Strings!');
+
     // Boxed strings work correctly.
     const resp3 = new Response(new String('Hello'));
     strictEqual(await resp3.text(), 'Hello');

@@ -116,7 +116,7 @@ class Body: public jsg::Object {
     JSG_METHOD(blob);
 
     if (flags.getFetchIterableTypeSupport()) {
-      JSG_TS_DEFINE(type BodyInit = ReadableStream<Uint8Array> | string | ArrayBuffer | ArrayBufferView | Blob | URLSearchParams | FormData | Iterable<ArrayBuffer|ArrayBufferView> | AsyncIterable<ArrayBuffer|ArrayBufferView>);
+      JSG_TS_DEFINE(type BodyInit = ReadableStream<Uint8Array> | string | ArrayBuffer | ArrayBufferView | Blob | URLSearchParams | FormData | Iterable<string|ArrayBuffer|ArrayBufferView> | AsyncIterable<string|ArrayBuffer|ArrayBufferView>);
     } else {
       JSG_TS_DEFINE(type BodyInit = ReadableStream<Uint8Array> | string | ArrayBuffer | ArrayBufferView | Blob | URLSearchParams | FormData);
     }
