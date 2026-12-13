@@ -3296,3 +3296,29 @@ export const nullishOptions = {
     }
   },
 };
+
+// Streaming createInflate() and createUnzip() default to windowBits = 0 (auto-size from the zlib
+// header). A mod-31-valid zlib header with CINFO > 7 (> 32 KiB window) must emit Z_DATA_ERROR
+// ("invalid window size") rather than panicking inside zlib-rs (zlib-rs#609).
+export const streamingInflateRejectsOversizedHeaderWindow = {
+  async test() {
+    // CMF = 0x88 (CM = 8 = Z_DEFLATED, CINFO = 8 -> 64 KiB window), FLG = 0x98 (0x8898 % 31 === 0).
+    const badHeader = Buffer.from([0x88, 0x98]);
+
+    for (const createStream of [zlib.createInflate, zlib.createUnzip]) {
+      for (const opts of [undefined, { windowBits: 0 }]) {
+        const err = await new Promise((resolve, reject) => {
+          const stream = createStream(opts);
+          stream.on('error', resolve);
+          stream.on('end', () => {
+            reject(new Error('expected Z_DATA_ERROR'));
+          });
+          stream.resume();
+          stream.end(badHeader);
+        });
+        assert.strictEqual(err.code, 'Z_DATA_ERROR');
+        assert.match(err.message, /invalid window size/);
+      }
+    }
+  },
+};

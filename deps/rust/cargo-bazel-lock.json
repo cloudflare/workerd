@@ -2,7 +2,7 @@
   "binary_crates": [
     "capnpc 0.28.1"
   ],
-  "checksum": "6a5804bb5c4f06ccba82e1ee1c038840e017f3042ee4b58beb40af5a55c95d1f",
+  "checksum": "a05b4be7d4c92ae52c60cfbfc0fd095fc155aa3ef30a16cb7868c84a296773e9",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -11201,6 +11201,12 @@
       "package_url": "https://github.com/trifectatechfoundation/zlib-rs",
       "repository": {
         "Http": {
+          "patch_args": [
+            "-p1"
+          ],
+          "patches": [
+            "@@//:patches/rust/crates/zlib-rs/wbits-0-validate-window-size.patch"
+          ],
           "sha256": "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac",
           "url": "https://static.crates.io/crates/zlib-rs/0.6.9/download"
         }

@@ -91,5 +91,40 @@ KJ_TEST("zlib router uses zlib-rs with the compression-rs gate on") {
   expectRoundtrip(chromium, input);
 }
 
+KJ_TEST("zlib-rs inflate with windowBits 0 or 32 rejects headers declaring > 32 KiB window") {
+  // Regression test for https://github.com/trifectatechfoundation/zlib-rs/issues/609
+  // (EDGEWORKER-RUNTIME-ZEE): zlib-rs 0.6.9 called Window::set_size(1 << len) before checking
+  // len <= MAX_WBITS when wbits == 0 (reached via windowBits == 0 or autodetect windowBits == 32),
+  // panicking across extern "C" fn inflate on any mod-31-valid header with CINFO > 7.
+  for (bool enableZlibRs: {false, true}) {
+    if (enableZlibRs) {
+      Autogate::initAutogateForTest({AutogateKey::COMPRESSION_RS});
+    } else {
+      Autogate::initAutogateNamesForTest(
+          kj::ArrayPtr<const kj::StringPtr>(), IgnoreAllAutogatesEnv::YES);
+    }
+    KJ_DEFER(Autogate::deinitAutogate());
+
+    // CMF = 0x88 (CM = 8 = Z_DEFLATED, CINFO = 8 -> 64 KiB window), FLG = 0x98
+    // (0x8898 == 34968 == 31 * 1128, valid header check).
+    kj::byte badHeader[] = {0x88, 0x98};
+    kj::byte output[64] = {};
+
+    for (int windowBits: {0, 32}) {
+      z_stream stream = {};
+      KJ_REQUIRE(inflateInit2(&stream, windowBits) == Z_OK);
+      KJ_DEFER(inflateEnd(&stream));
+
+      stream.next_in = badHeader;
+      stream.avail_in = sizeof(badHeader);
+      stream.next_out = output;
+      stream.avail_out = sizeof(output);
+
+      KJ_EXPECT(inflate(&stream, Z_NO_FLUSH) == Z_DATA_ERROR);
+      KJ_EXPECT(kj::StringPtr(stream.msg) == "invalid window size"_kj);
+    }
+  }
+}
+
 }  // namespace
 }  // namespace workerd::util
