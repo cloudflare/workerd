@@ -11,6 +11,7 @@
 // src/tests/structured-clone/AGENTS.md.
 
 import type { RuntimeClassHelpers } from './runtime-class';
+import type { IsObjectHelpers } from './is-object';
 
 const {
   FunctionPrototypeCall,
@@ -28,6 +29,7 @@ const globalReceiver: unknown = globalThis;
 // matches.
 const { kIllegalInvocation: ILLEGAL_INVOCATION } =
   require('runtime-class') as RuntimeClassHelpers;
+const { isObject } = require('is-object') as IsObjectHelpers;
 const NO_VALUE =
   "Failed to execute 'structuredClone' on 'ServiceWorkerGlobalScope': " +
   "parameter 1 is not of type 'Value'.";
@@ -44,12 +46,6 @@ const BAD_TRANSFER_ITEM =
 const ITERATOR_NOT_OBJECT =
   'Result of the Symbol.iterator method is not an object';
 const RESULT_NOT_OBJECT = 'Iterator result is not an object';
-
-function isObject(value: unknown): value is object {
-  return (
-    (typeof value === 'object' && value !== null) || typeof value === 'function'
-  );
-}
 
 // WebIDL's conversion to sequence<object>: any iterable, consumed through its
 // own iterator (the user's, by contract), into an array of our own that the

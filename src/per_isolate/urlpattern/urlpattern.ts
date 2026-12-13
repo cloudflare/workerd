@@ -18,6 +18,7 @@
 import type { UrlAttributes, UrlBackend } from '../url/backend';
 import type { RuntimeClassHelpers } from '../runtime-class';
 import type { SerializationHelpers } from '../serialization';
+import type { IsObjectHelpers } from '../is-object';
 
 const {
   ObjectDefineProperty,
@@ -37,6 +38,7 @@ const adaUrl = require('url/ada-backend') as UrlBackend<unknown>;
 const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
+const { isObject } = require('is-object') as IsObjectHelpers;
 
 const kStandard =
   nativeOps('bootstrap').getCompatFlags()['urlpattern_standard'] === true;
@@ -143,12 +145,6 @@ interface URLPatternOptions {
 
 // ---------------------------------------------------------------------------
 // WebIDL conversions
-
-function isObject(value: unknown): value is object {
-  return (
-    (typeof value === 'object' && value !== null) || typeof value === 'function'
-  );
-}
 
 // ToString, which throws for a Symbol, then lone surrogates to U+FFFD.
 function toUSVString(value: unknown): string {

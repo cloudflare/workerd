@@ -96,6 +96,10 @@ const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
 const { getPrivateSymbol, markPromiseHandled } = nativeOps('util');
 const { addAbortAlgorithm } = nativeOps('abort');
 const { logWarningOnce } = nativeOps('warnings');
+// The spec's "Type(x) is Object", which includes callables, for the iterator
+// protocol's object checks in from(); isActualObject excludes functions for
+// option-bag validation.
+const { isObject } = require('is-object') as IsObjectHelpers;
 
 const {
   StreamQueue,
@@ -121,6 +125,7 @@ import type {
   UnderlyingSourceDict,
 } from './common';
 import type { SerializationHelpers } from '../serialization';
+import type { IsObjectHelpers } from '../is-object';
 const {
   isActualObject,
   kNullProtoObject,
@@ -190,16 +195,6 @@ function makeCompositeCancelReason(reasons: unknown[]): AggregateError {
 }
 
 const kPrivateSymbol = Symbol('private');
-
-// The spec's "Type(x) is Object", which INCLUDES callables -- used for the iterator
-// protocol's object checks in from() (GetIterator/IteratorNext accept function-valued
-// iterators and results). Distinct from isActualObject, which deliberately excludes
-// functions for option-bag validation.
-function isObjectLike(value: unknown) {
-  return (
-    value !== null && (typeof value === 'object' || typeof value === 'function')
-  );
-}
 
 function assertPrivateSymbol(symbol: symbol) {
   if (symbol !== kPrivateSymbol) {
@@ -3783,12 +3778,12 @@ function openIterator(
   method: IteratorMethod
 ): { iterator: object; next: BoundNext } {
   const iterator: unknown = FunctionPrototypeCall(method, iterable);
-  if (!isObjectLike(iterator)) {
+  if (!isObject(iterator)) {
     throw new TypeError('The iterator method must return an object');
   }
   const next = (iterator as { next?: unknown }).next;
   return {
-    iterator: iterator as object,
+    iterator,
     next:
       typeof next === 'function'
         ? (uncurryThis(next as IteratorMethod) as BoundNext)
@@ -3802,10 +3797,10 @@ function iteratorNext(iterator: object, next: BoundNext): object {
     throw new TypeError('The iterator next method is not a function');
   }
   const result = next(iterator);
-  if (!isObjectLike(result)) {
+  if (!isObject(result)) {
     throw new TypeError('The result of next() must be an object');
   }
-  return result as object;
+  return result;
 }
 
 // Spec IteratorClose with a throw completion: return() runs, and anything
@@ -3896,7 +3891,7 @@ function closeAsyncIterator(iterator: object, reason: unknown): Promise<void> {
       PromisePrototypeThen(
         promiseResolvedWith(returnResult),
         (iterResult: unknown) => {
-          if (!isObjectLike(iterResult)) {
+          if (!isObject(iterResult)) {
             throw new TypeError('The return method must return an object');
           }
         }
@@ -3911,8 +3906,8 @@ function closeAsyncIterator(iterator: object, reason: unknown): Promise<void> {
 // continuation is reacted to directly (ledger #29).
 function closeSyncIterator(iterator: object, reason: unknown): Promise<void> {
   return closeIterator(iterator, reason, (result) =>
-    isObjectLike(result)
-      ? asyncFromSyncContinuation(iterator, result as object, false, () => {})
+    isObject(result)
+      ? asyncFromSyncContinuation(iterator, result, false, () => {})
       : PromiseReject(new TypeError('The return method must return an object'))
   );
 }
@@ -3921,10 +3916,10 @@ function readableStreamFromIterable<R>(
   asyncIterable: unknown
 ): ReadableStream<R> {
   // WebIDL async_sequence conversion.
-  if (!isObjectLike(asyncIterable)) {
+  if (!isObject(asyncIterable)) {
     throw new TypeError('The argument must be sync or async iterable');
   }
-  const iterable = asyncIterable as object;
+  const iterable = asyncIterable;
   const asyncMethod = getIteratorMethod(
     iterable,
     SymbolAsyncIterator,
@@ -3946,7 +3941,7 @@ function readableStreamFromIterable<R>(
       return PromisePrototypeThen(
         promiseResolvedWith(nextResult),
         (iterResult: unknown) => {
-          if (!isObjectLike(iterResult)) {
+          if (!isObject(iterResult)) {
             throw new TypeError('The result of next() must be an object');
           }
           if ((iterResult as { done?: unknown }).done) {

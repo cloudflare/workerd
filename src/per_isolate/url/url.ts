@@ -22,6 +22,7 @@ import type {
   UrlBackend,
 } from './backend';
 import type { InternalArrayHelpers } from './internal-array';
+import type { IsObjectHelpers } from '../is-object';
 import type { RuntimeClassHelpers } from '../runtime-class';
 import type { SerializationHelpers } from '../serialization';
 
@@ -58,6 +59,7 @@ const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
+const { isObject } = require('is-object') as IsObjectHelpers;
 
 const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
@@ -88,12 +90,6 @@ const kInvalidHref =
 
 // ---------------------------------------------------------------------------
 // WebIDL conversions
-
-function isObject(value: unknown): value is object {
-  return (
-    (typeof value === 'object' && value !== null) || typeof value === 'function'
-  );
-}
 
 // ToString, which throws for a Symbol, then lone surrogates to U+FFFD.
 function toUSVString(value: unknown): string {

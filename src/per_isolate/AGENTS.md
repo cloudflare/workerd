@@ -205,6 +205,12 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   other intrinsics and no bootstrap state.
 - A module that keeps a C++ API's Illegal invocation error takes its message
   from `runtime-class.ts`.
+- A module that takes over a C++ method with a `jsg::Sequence` argument
+  converts it with `tryConvertSequence()` (`jsg-sequence.ts`), which runs
+  user code and throws as C++ JSG does. Its element converter must convert
+  as the C++ type's wrapper does (a `kj::String` with ToString, for one), and
+  the array it returns is read by index. A native op or Rust handle takes the
+  array; `jsg::Sequence` is not ported to Rust JSG.
 - Internal cross-module surfaces are exported as a single namespace
   object (`internalsForPipe`, `nativeStreamInternals`), never
   re-exported to users.
