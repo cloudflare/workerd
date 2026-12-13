@@ -299,12 +299,8 @@ impl Service for ExternalHttpRequest {
         let table = header_table(&self.service.factory);
         let rewriter = &self.service.rewriter;
         let url = std::str::from_utf8(url).map_err(|_| kj::failed!("request URL is not UTF-8"))?;
-        let rewritten = rewriter.rewrite_outgoing_request(
-            table,
-            url,
-            headers,
-            cf_blob_json(&self.metadata).as_deref(),
-        )?;
+        let rewritten =
+            rewriter.rewrite_outgoing_request(table, url, headers, self.metadata.as_mut())?;
         let headers = rewritten
             .headers
             .as_deref()

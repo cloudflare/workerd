@@ -4,6 +4,7 @@
 
 use capnp::message::Builder;
 use kj::http::Headers;
+use kj_rs::KjMaybe;
 
 use super::*;
 
@@ -22,6 +23,10 @@ fn header(headers: &ffi::HttpHeaders, id: HeaderId) -> Option<Vec<u8>> {
     HeadersRef::from(headers).get(id).map(<[u8]>::to_vec)
 }
 
+fn metadata() -> kj_rs::KjOwn<RequestMetadata> {
+    ffi::new_request_metadata(KjMaybe::None, KjMaybe::None)
+}
+
 #[test]
 fn host_style_outgoing_moves_the_host_into_its_header() {
     let table = HeaderTable::builtin();
@@ -33,7 +38,7 @@ fn host_style_outgoing_moves_the_host_into_its_header() {
             &table,
             "https://user:secret@example.com:8443/a/b?c=d",
             headers.as_ref(),
-            None,
+            metadata().as_mut(),
         )
         .unwrap();
     assert_eq!(rewritten.url, "/a/b?c=d");
@@ -83,7 +88,7 @@ fn proxy_style_leaves_the_request_alone() {
     let rewriter = options(|mut o| o.set_style(http_options::Style::Proxy));
     let headers = Headers::new(&table);
     let rewritten = rewriter
-        .rewrite_outgoing_request(&table, "http://h/p", headers.as_ref(), None)
+        .rewrite_outgoing_request(&table, "http://h/p", headers.as_ref(), metadata().as_mut())
         .unwrap();
     assert_eq!(rewritten.url, "http://h/p");
     assert!(rewritten.headers.is_none());
@@ -100,7 +105,7 @@ fn a_header_the_table_lacks_is_refused() {
     let headers = Headers::new(&table);
     assert!(
         rewriter
-            .rewrite_outgoing_request(&table, "http://h/", headers.as_ref(), None)
+            .rewrite_outgoing_request(&table, "http://h/", headers.as_ref(), metadata().as_mut())
             .is_err()
     );
 }
