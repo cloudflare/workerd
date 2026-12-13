@@ -20,23 +20,25 @@ namespace workerd {
 
 namespace tracing {
 namespace {
-kj::Maybe<kj::uint> tryFromHexDigit(char c) {
+enum class HexCase { ANY, LOWER_ONLY };
+
+kj::Maybe<kj::uint> tryFromHexDigit(char c, HexCase hexCase) {
   if ('0' <= c && c <= '9') {
     return c - '0';
   } else if ('a' <= c && c <= 'f') {
     return c - ('a' - 10);
-  } else if ('A' <= c && c <= 'F') {
+  } else if (hexCase == HexCase::ANY && 'A' <= c && c <= 'F') {
     return c - ('A' - 10);
   } else {
     return kj::none;
   }
 }
 
-kj::Maybe<uint64_t> hexToUint64(kj::ArrayPtr<const char> s) {
+kj::Maybe<uint64_t> hexToUint64(kj::ArrayPtr<const char> s, HexCase hexCase = HexCase::ANY) {
   KJ_ASSERT(s.size() <= 16);
   uint64_t value = 0;
   for (auto ch: s) {
-    KJ_IF_SOME(d, tryFromHexDigit(ch)) {
+    KJ_IF_SOME(d, tryFromHexDigit(ch, hexCase)) {
       value = (value << 4) + d;
     } else {
       return kj::none;
@@ -402,20 +404,15 @@ kj::Maybe<SpanContext> SpanContext::tryFromTraceparent(kj::StringPtr tp) {
   if (tp[kVersionEnd] != '-' || tp[kTraceIdEnd] != '-' || tp[kParentIdEnd] != '-') {
     return kj::none;
   }
-  // Unlike hexToUint64(), W3C traceparent only allows lowercase hex.
-  for (char c: tp) {
-    if (c >= 'A' && c <= 'F') return kj::none;
-  }
 
-  uint8_t version =
-      KJ_UNWRAP_OR_RETURN(hexToUint64(tp.slice(kVersionStart, kVersionEnd)), kj::none);
-  uint64_t traceHigh =
-      KJ_UNWRAP_OR_RETURN(hexToUint64(tp.slice(kTraceIdStart, kTraceIdMid)), kj::none);
-  uint64_t traceLow =
-      KJ_UNWRAP_OR_RETURN(hexToUint64(tp.slice(kTraceIdMid, kTraceIdEnd)), kj::none);
-  uint64_t parentId =
-      KJ_UNWRAP_OR_RETURN(hexToUint64(tp.slice(kParentIdStart, kParentIdEnd)), kj::none);
-  uint8_t flags = KJ_UNWRAP_OR_RETURN(hexToUint64(tp.slice(kFlagsStart, kFlagsEnd)), kj::none);
+  auto parseField = [&](size_t start, size_t end) {
+    return hexToUint64(tp.slice(start, end), HexCase::LOWER_ONLY);
+  };
+  uint8_t version = KJ_UNWRAP_OR_RETURN(parseField(kVersionStart, kVersionEnd), kj::none);
+  uint64_t traceHigh = KJ_UNWRAP_OR_RETURN(parseField(kTraceIdStart, kTraceIdMid), kj::none);
+  uint64_t traceLow = KJ_UNWRAP_OR_RETURN(parseField(kTraceIdMid, kTraceIdEnd), kj::none);
+  uint64_t parentId = KJ_UNWRAP_OR_RETURN(parseField(kParentIdStart, kParentIdEnd), kj::none);
+  uint8_t flags = KJ_UNWRAP_OR_RETURN(parseField(kFlagsStart, kFlagsEnd), kj::none);
 
   if (version != 0 || (traceHigh == 0 && traceLow == 0) || parentId == 0) return kj::none;
 
