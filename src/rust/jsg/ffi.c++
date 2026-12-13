@@ -1286,8 +1286,20 @@ bool local_array_buffer_detach(Isolate* isolate, const Local& buffer) {
   // Detach() runs no JavaScript, but enters V8 with the current context, which V8 does not allow
   // while an exception or a termination is pending.
   if (exceptionPending(isolate)) return false;
-  local_as_ref_from_ffi<v8::ArrayBuffer>(buffer)->Detach(v8::Local<v8::Value>()).Check();
-  return true;
+  auto arrayBuffer = local_as_ref_from_ffi<v8::ArrayBuffer>(buffer);
+  // V8 aborts on a buffer it can't detach, so throw C++ detachInPlace()'s TypeError instead.
+  if (arrayBuffer->IsImmutable()) {
+    isolate->ThrowException(v8::Exception::TypeError(
+        v8::String::NewFromUtf8Literal(isolate, "ArrayBuffer is immutable")));
+    return false;
+  }
+  if (!arrayBuffer->IsDetachable()) {
+    isolate->ThrowException(v8::Exception::TypeError(
+        v8::String::NewFromUtf8Literal(isolate, "ArrayBuffer is not detachable")));
+    return false;
+  }
+  // V8 throws, and returns nothing, when the buffer's detach key does not match.
+  return arrayBuffer->Detach(v8::Local<v8::Value>()).IsJust();
 }
 
 bool local_array_buffer_was_detached(const Local& buffer) {

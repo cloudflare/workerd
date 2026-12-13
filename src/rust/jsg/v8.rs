@@ -3480,10 +3480,27 @@ impl<'s> Local<'s, ArrayBuffer> {
     ///
     /// # Errors
     ///
-    /// If an exception or a termination is pending, detaches nothing and fails with an error for
-    /// which [`Error::is_pending`] is true, as [`Local::<Function>::call`] does: V8 does not allow
-    /// detaching then.
+    /// If an exception or a termination is pending, it detaches nothing and fails with an error
+    /// for which [`Error::is_pending`] is true, as [`Local::<Function>::call`] does: V8 does not
+    /// allow detaching then, and a new error must not take the pending exception's place.
+    ///
+    /// Otherwise it checks the buffer, as C++ `detachInPlace()` does, and fails with its
+    /// `TypeError` instead of letting V8 abort: `"ArrayBuffer is immutable"` for an immutable
+    /// buffer, and otherwise `"ArrayBuffer is not detachable"` for one that can't be detached,
+    /// such as WebAssembly memory. If V8 refuses to detach the buffer for its detach key, it
+    /// fails with the exception V8 throws, pending.
     pub fn detach(self, lock: &mut Lock<'_>) -> crate::Result<()> {
+        if lock.is_execution_terminating() || lock.has_pending_exception() {
+            return Err(crate::Error::pending());
+        }
+        if self.is_immutable() {
+            return Err(crate::Error::new_type_error("ArrayBuffer is immutable"));
+        }
+        if !self.is_detachable() {
+            return Err(crate::Error::new_type_error(
+                "ArrayBuffer is not detachable",
+            ));
+        }
         call_into_js(lock, |lock| {
             // SAFETY: lock guarantees the isolate is locked; handle is valid.
             let ok = unsafe { ffi::local_array_buffer_detach(lock.isolate().as_ffi(), self.raw()) };
@@ -3807,6 +3824,43 @@ impl<'s> Local<'s, ArrayBufferView> {
             // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
             unsafe { ffi::local_array_buffer_view_copy_to(self.raw(), out) }
         })
+    }
+
+    /// Takes the view's visible bytes as C++
+    /// `JsBufferSource(view.isDetachable() ? view.detachAndTake(js) : view).copy()` does, so that
+    /// JavaScript can neither see nor change them after the call.
+    ///
+    /// If the view's buffer is detachable, it copies the bytes and detaches the buffer. A view
+    /// over a buffer that is already detached, or that lies out of bounds of a resizable buffer
+    /// shrunk under it, detaches the buffer and gives no bytes, as C++ does (V8 reports both
+    /// offset and length as 0 for an out-of-bounds view).
+    ///
+    /// If the buffer can't be detached, it copies the bytes and leaves the buffer as it is, as C++
+    /// does for a `SharedArrayBuffer` or WebAssembly memory, but fails with C++'s `TypeError` for
+    /// an immutable buffer, which C++ refuses to copy.
+    ///
+    /// # Errors
+    ///
+    /// If an exception or a termination is pending, it takes nothing, whatever the buffer, and
+    /// fails with an error for which [`Error::is_pending`] is true, as
+    /// [`Local::<ArrayBuffer>::detach`] does, so that no new error takes the pending exception's
+    /// place. Otherwise it fails with the `TypeError` for an immutable buffer, or, if the detach
+    /// key doesn't match, with the exception V8 throws, pending. Either way the buffer is left as
+    /// it was.
+    pub fn detach_and_take(self, lock: &mut Lock<'s>) -> crate::Result<Vec<u8>> {
+        if lock.is_execution_terminating() || lock.has_pending_exception() {
+            return Err(crate::Error::pending());
+        }
+        let buffer = self.buffer(lock);
+        if !buffer.is_detachable() {
+            if buffer.is_immutable() {
+                return Err(crate::Error::new_type_error("BufferSource is immutable"));
+            }
+            return Ok(self.to_vec());
+        }
+        let bytes = self.to_vec();
+        buffer.detach(lock)?;
+        Ok(bytes)
     }
 
     /// A raw pointer to the view's visible bytes, read from V8 in one call. It is dangling, with

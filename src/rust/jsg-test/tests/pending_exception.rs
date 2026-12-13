@@ -150,6 +150,42 @@ impl Thrower {
         })
     }
 
+    /// Detaches `buffer`, an `ArrayBuffer` that can't be detached, which leaves it attached.
+    #[jsg_method]
+    fn throw_then_detach_undetachable<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        first: v8::Local<'s, v8::Value>,
+        buffer: v8::Local<'s, v8::Value>,
+    ) -> jsg::Result<()> {
+        let buffer = v8::Local::<v8::ArrayBuffer>::try_from(buffer).unwrap();
+        self.throw_then(lock, first, |lock| {
+            let result = buffer.detach(lock);
+            assert!(!buffer.was_detached());
+            result
+        })
+    }
+
+    /// Takes the bytes of `view`, which takes nothing and leaves its buffer as it was, whatever
+    /// the buffer.
+    #[jsg_method]
+    fn throw_then_detach_and_take<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        first: v8::Local<'s, v8::Value>,
+        view: v8::Local<'s, v8::Value>,
+    ) -> jsg::Result<()> {
+        let view = v8::Local::<v8::ArrayBufferView>::try_from(view).unwrap();
+        let buffer = view.buffer(lock);
+        let byte_length = buffer.byte_length();
+        self.throw_then(lock, first, |lock| {
+            let result = view.detach_and_take(lock);
+            assert!(!buffer.was_detached());
+            assert_eq!(buffer.byte_length(), byte_length);
+            result
+        })
+    }
+
     /// Converts `value` with `Utf8Value`, whose `toString` must not run.
     #[jsg_method]
     fn throw_then_utf8_value<'s>(
@@ -255,6 +291,34 @@ fn throwing_a_dom_error_while_exception_pending_keeps_the_exception() {
 #[test]
 fn detaching_while_exception_pending_fails() {
     exception_survives("throwThenDetach(first)");
+}
+
+#[test]
+fn detaching_an_immutable_buffer_while_exception_pending_fails() {
+    exception_survives(
+        "throwThenDetachUndetachable(first, new ArrayBuffer(1).transferToImmutable())",
+    );
+}
+
+#[test]
+fn detaching_webassembly_memory_while_exception_pending_fails() {
+    exception_survives(
+        "throwThenDetachUndetachable(first, new WebAssembly.Memory({ initial: 1 }).buffer)",
+    );
+}
+
+// For each kind of buffer, including those that `detach_and_take` copies without detaching, and
+// the immutable one whose `TypeError` must not take the pending exception's place.
+#[test]
+fn taking_a_views_bytes_while_exception_pending_fails() {
+    for view in [
+        "new Uint8Array([1, 2])",
+        "new Uint8Array(new SharedArrayBuffer(2))",
+        "new Uint8Array(new WebAssembly.Memory({ initial: 1 }).buffer, 0, 1)",
+        "new Uint8Array(new ArrayBuffer(1).transferToImmutable())",
+    ] {
+        exception_survives(&format!("throwThenDetachAndTake(first, {view})"));
+    }
 }
 
 #[test]

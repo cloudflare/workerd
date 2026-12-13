@@ -733,6 +733,12 @@ bool cpp_sees_root_frame(Isolate* isolate) {
   return ::workerd::jsg::AsyncContextFrame::current(isolate) == kj::none;
 }
 
+void set_array_buffer_detach_key(
+    ::workerd::rust::jsg::Local buffer, ::workerd::rust::jsg::Local key) {
+  ::workerd::rust::jsg::local_from_ffi<v8::ArrayBuffer>(kj::mv(buffer))
+      ->SetDetachKey(::workerd::rust::jsg::local_from_ffi<v8::Value>(kj::mv(key)));
+}
+
 }  // namespace rust::jsg_test
 
 }  // namespace workerd

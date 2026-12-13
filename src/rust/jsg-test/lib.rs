@@ -318,6 +318,9 @@ mod ffi {
 
         /// Whether C++ `jsg::AsyncContextFrame::current()` finds no frame.
         pub unsafe fn cpp_sees_root_frame(isolate: *mut Isolate) -> bool;
+
+        /// Sets `buffer`'s V8 detach key to `key`, so detaching without a matching key fails.
+        pub unsafe fn set_array_buffer_detach_key(buffer: Local, key: Local);
     }
 }
 
@@ -1187,6 +1190,19 @@ impl Harness {
     pub fn cpp_sees_root_frame(lock: &mut jsg::Lock<'_>) -> bool {
         // SAFETY: the lock keeps the isolate locked.
         unsafe { ffi::cpp_sees_root_frame(lock.isolate().as_ffi()) }
+    }
+
+    /// Sets `buffer`'s V8 detach key to `key`, so detaching it without a matching key fails.
+    pub fn set_array_buffer_detach_key<'s>(
+        _lock: &mut jsg::Lock<'s>,
+        buffer: v8::Local<'s, v8::ArrayBuffer>,
+        key: v8::Local<'s, v8::Value>,
+    ) {
+        // SAFETY: the lock keeps the isolate locked with a scope open, to which both handles
+        // belong.
+        unsafe {
+            ffi::set_array_buffer_detach_key(buffer.into_ffi(), key.into_ffi());
+        }
     }
 }
 

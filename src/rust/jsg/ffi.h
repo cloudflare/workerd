@@ -700,7 +700,10 @@ const TraitObjectPtr* unwrap_resource_trait_object(Isolate* isolate, Local value
 const TraitObjectPtr* unwrap_method_receiver(Isolate* isolate, Local value);
 
 // ArrayBuffer detach/detachable/was-detached
-// Returns false, and detaches nothing, if an exception or a termination is pending.
+// Returns false, and detaches nothing, if an exception or a termination is pending, or with an
+// exception pending if the buffer can't be detached: C++ detachInPlace()'s TypeError for an
+// immutable or a non-detachable buffer, on which V8 would abort, or the exception V8 throws when
+// the buffer's detach key does not match.
 bool local_array_buffer_detach(Isolate* isolate, const Local& buffer);
 bool local_array_buffer_was_detached(const Local& buffer);
 bool local_array_buffer_is_resizable_by_user_javascript(const Local& buffer);

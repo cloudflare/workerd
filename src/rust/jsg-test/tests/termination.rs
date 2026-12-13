@@ -430,6 +430,23 @@ impl Guarded {
         self.record(&result);
         result
     }
+
+    /// Is terminated and then takes the bytes of `view`, which takes nothing and leaves its
+    /// buffer attached.
+    #[jsg_method]
+    fn terminate_then_detach_and_take<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        view: jsg::v8::Local<'s, jsg::v8::Value>,
+    ) -> Result<(), jsg::Error> {
+        let view = jsg::v8::Local::<jsg::v8::ArrayBufferView>::try_from(view).unwrap();
+        let buffer = view.buffer(lock);
+        crate::Harness::terminate_and_deliver(lock);
+        let result = view.detach_and_take(lock);
+        assert!(!buffer.was_detached());
+        self.record(&result);
+        result.map(drop)
+    }
 }
 
 /// Runs `call` on a `Guarded` as `termination_survives_call` does, and checks that the operation
@@ -466,6 +483,11 @@ fn getting_a_constructor_while_terminating_keeps_the_termination() {
 #[test]
 fn detaching_while_terminating_keeps_the_termination() {
     guarded_termination_survives("terminateThenDetach()", |_, _| {});
+}
+
+#[test]
+fn taking_a_views_bytes_while_terminating_keeps_the_termination() {
+    guarded_termination_survives("terminateThenDetachAndTake(new Uint8Array([1]))", |_, _| {});
 }
 
 #[test]

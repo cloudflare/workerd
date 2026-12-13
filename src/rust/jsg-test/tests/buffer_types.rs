@@ -205,6 +205,210 @@ fn array_buffer_to_vec() {
 // ArrayBuffer detach / is_detachable / was_detached / is_shared
 // =============================================================================
 
+/// Evaluates `script`, which must give an `ArrayBufferView`, and takes its bytes.
+fn detach_and_take_of(
+    lock: &mut jsg::Lock<'_>,
+    ctx: &crate::EvalContext<'_>,
+    script: &str,
+) -> jsg::Result<Vec<u8>> {
+    let val = ctx.eval_raw(lock, script).unwrap();
+    let view = v8::Local::<v8::ArrayBufferView>::try_from(val).unwrap();
+    view.detach_and_take(lock)
+}
+
+#[test]
+fn array_buffer_view_detach_and_take() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        // A view over part of a detachable buffer: its bytes, and the buffer detached.
+        let script = "globalThis.whole = new Uint8Array([1, 2, 3, 4]); whole.subarray(1, 3)";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, vec![2, 3]);
+        assert!(ctx.eval::<bool>(lock, "whole.buffer.detached").unwrap());
+
+        // A view of a multi-byte type at an offset: the bytes it covers, in memory order.
+        let script = "globalThis.wide = new ArrayBuffer(8); \
+                      const w = new Uint16Array(wide, 2, 2); w.set([0x0102, 0x0304]); w";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, vec![2, 1, 4, 3]);
+        assert!(ctx.eval::<bool>(lock, "wide.detached").unwrap());
+
+        // An empty view: no bytes, and the buffer detached.
+        let script = "globalThis.empty = new ArrayBuffer(4); new Uint8Array(empty, 2, 0)";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, Vec::<u8>::new());
+        assert!(ctx.eval::<bool>(lock, "empty.detached").unwrap());
+
+        // A view over a buffer that is already detached: no bytes, and no error.
+        let script = "globalThis.gone = new Uint8Array([1, 2]); gone.buffer.transfer(); gone";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, Vec::<u8>::new());
+        assert!(ctx.eval::<bool>(lock, "gone.buffer.detached").unwrap());
+
+        // A view over shared memory, which can't be detached: its bytes.
+        let script = "const shared = new Uint8Array(new SharedArrayBuffer(2)); shared[0] = 7; \
+                      shared";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, vec![7, 0]);
+
+        // A WebAssembly memory's buffer is not detachable: its bytes, and the buffer untouched.
+        let script = "globalThis.memory = new WebAssembly.Memory({initial: 1}); \
+                      new Uint8Array(memory.buffer, 0, 1)";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, vec![0]);
+        assert_eq!(
+            ctx.eval::<u32>(lock, "memory.buffer.byteLength").unwrap(),
+            65536
+        );
+        Ok(())
+    });
+}
+
+/// Views over a resizable buffer: the bytes they see when taken.
+#[test]
+fn array_buffer_view_detach_and_take_resizable() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        // A DataView over a resizable buffer: the bytes it sees now, and the buffer detached.
+        let script = "globalThis.resizable = new ArrayBuffer(2, {maxByteLength: 8}); \
+                      new Uint8Array(resizable).set([5, 6]); new DataView(resizable)";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, vec![5, 6]);
+        assert!(ctx.eval::<bool>(lock, "resizable.detached").unwrap());
+
+        // A typed array that tracks its buffer's length: the bytes after the buffer grew.
+        let script = "globalThis.tracking = new ArrayBuffer(2, {maxByteLength: 8}); \
+                      const t = new Uint8Array(tracking); tracking.resize(3); t.set([1, 2, 3]); t";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, vec![1, 2, 3]);
+        assert!(ctx.eval::<bool>(lock, "tracking.detached").unwrap());
+
+        // A view that lies out of bounds of a buffer shrunk under it: V8 reports offset and
+        // length 0, so detaching leaves the buffer detached and gives no bytes, as C++ does.
+        for (buf, script) in [
+            (
+                "shrunk",
+                "globalThis.shrunk = new ArrayBuffer(8, {maxByteLength: 8}); \
+                 const past = new Uint8Array(shrunk, 6, 2); shrunk.resize(4); past",
+            ),
+            (
+                "shrunkDv",
+                "globalThis.shrunkDv = new ArrayBuffer(8, {maxByteLength: 8}); \
+                 const pastDv = new DataView(shrunkDv, 6, 2); shrunkDv.resize(4); pastDv",
+            ),
+        ] {
+            let val = ctx.eval_raw(lock, script).unwrap();
+            let view = v8::Local::<v8::ArrayBufferView>::try_from(val).unwrap();
+            assert_eq!(view.byte_offset(), 0);
+            assert_eq!(view.byte_length(), 0);
+            assert_eq!(view.detach_and_take(lock)?, Vec::<u8>::new());
+            assert!(ctx.eval::<bool>(lock, &format!("{buf}.detached")).unwrap());
+        }
+
+        // A typed array that tracks a growable shared buffer's length: the bytes after it grew,
+        // and the buffer, which can't be detached, as it was.
+        let script = "globalThis.growable = new SharedArrayBuffer(2, {maxByteLength: 8}); \
+                      const g = new Uint8Array(growable); growable.grow(3); g.set([1, 2, 3]); g";
+        assert_eq!(detach_and_take_of(lock, ctx, script)?, vec![1, 2, 3]);
+        assert_eq!(ctx.eval::<u32>(lock, "growable.byteLength").unwrap(), 3);
+        assert_eq!(
+            ctx.eval::<u32>(lock, "new Uint8Array(growable)[2]")
+                .unwrap(),
+            3
+        );
+        Ok(())
+    });
+}
+
+/// An immutable buffer can't be detached, and C++ refuses to copy it.
+#[test]
+fn array_buffer_view_detach_and_take_immutable() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let script = "globalThis.immutable = new Uint8Array([9]).buffer.transferToImmutable(); \
+                      new Uint8Array(immutable)";
+        let error = detach_and_take_of(lock, ctx, script).unwrap_err();
+        assert_eq!(error.name, jsg::ExceptionType::TypeError);
+        assert_eq!(error.message, "BufferSource is immutable");
+        assert!(!ctx.eval::<bool>(lock, "immutable.detached").unwrap());
+        assert_eq!(ctx.eval::<u32>(lock, "immutable.byteLength").unwrap(), 1);
+        Ok(())
+    });
+}
+
+/// `detach` refuses a buffer V8 does not let anyone detach with C++ `detachInPlace()`'s
+/// `TypeError`, rather than letting V8 abort.
+#[test]
+fn array_buffer_detach_refused() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let val = ctx
+            .eval_raw(lock, "new Uint8Array([1]).buffer.transferToImmutable()")
+            .unwrap();
+        let buffer = v8::Local::<v8::ArrayBuffer>::try_from(val).unwrap();
+        assert!(!buffer.is_detachable());
+        let error = buffer.detach(lock).unwrap_err();
+        assert_eq!(error.name, jsg::ExceptionType::TypeError);
+        assert_eq!(error.message, "ArrayBuffer is immutable");
+        assert!(!buffer.was_detached());
+        assert_eq!(buffer.byte_length(), 1);
+
+        let val = ctx
+            .eval_raw(lock, "new WebAssembly.Memory({initial: 1}).buffer")
+            .unwrap();
+        let buffer = v8::Local::<v8::ArrayBuffer>::try_from(val).unwrap();
+        let error = buffer.detach(lock).unwrap_err();
+        assert_eq!(error.name, jsg::ExceptionType::TypeError);
+        assert_eq!(error.message, "ArrayBuffer is not detachable");
+        assert!(!buffer.was_detached());
+        Ok(())
+    });
+}
+
+/// A detachable buffer whose detach key does not match fails with V8's exception pending,
+/// leaving the buffer attached, for both `detach` and `detach_and_take`.
+#[test]
+fn array_buffer_detach_key_mismatch() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        let key = ctx.eval_raw(lock, "Symbol('key')").unwrap();
+        let buffer = v8::ArrayBuffer::new(lock, &[1u8, 2, 3]);
+        crate::Harness::set_array_buffer_detach_key(lock, buffer, key);
+
+        let caught = lock.try_catch(|lock| {
+            let err = buffer.detach(lock).unwrap_err();
+            assert!(err.is_pending());
+            assert!(lock.has_pending_exception());
+            Err::<(), _>(err)
+        })?;
+        let Err(exception) = caught else {
+            panic!("detach with mismatched key did not throw");
+        };
+        ctx.set_global(lock, "caught", exception);
+        assert_eq!(
+            ctx.eval::<String>(lock, "caught.name").unwrap(),
+            "TypeError"
+        );
+        assert!(!buffer.was_detached());
+        assert_eq!(buffer.byte_length(), 3);
+
+        let val = ctx.eval_raw(lock, "new Uint8Array([4, 5])").unwrap();
+        let view = v8::Local::<v8::ArrayBufferView>::try_from(val).unwrap();
+        let view_buf = view.buffer(lock);
+        crate::Harness::set_array_buffer_detach_key(lock, view_buf, key);
+
+        let caught = lock.try_catch(|lock| {
+            let err = view.detach_and_take(lock).unwrap_err();
+            assert!(err.is_pending());
+            assert!(lock.has_pending_exception());
+            Err::<(), _>(err)
+        })?;
+        let Err(exception) = caught else {
+            panic!("detach_and_take with mismatched key did not throw");
+        };
+        ctx.set_global(lock, "caught", exception);
+        assert_eq!(
+            ctx.eval::<String>(lock, "caught.name").unwrap(),
+            "TypeError"
+        );
+        assert!(!view_buf.was_detached());
+        assert_eq!(view.to_vec(), vec![4, 5]);
+        Ok(())
+    });
+}
+
 #[test]
 fn array_buffer_detach() {
     let harness = crate::Harness::new();

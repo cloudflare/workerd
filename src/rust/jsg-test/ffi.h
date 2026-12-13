@@ -241,6 +241,10 @@ void run_in_async_context(Isolate* isolate,
 // Returns whether C++ jsg::AsyncContextFrame::current() finds no frame, i.e. sees the root frame.
 bool cpp_sees_root_frame(Isolate* isolate);
 
+// Sets `buffer`'s V8 detach key to `key`, so detaching it without a matching key fails.
+void set_array_buffer_detach_key(
+    ::workerd::rust::jsg::Local buffer, ::workerd::rust::jsg::Local key);
+
 }  // namespace rust::jsg_test
 
 }  // namespace workerd
