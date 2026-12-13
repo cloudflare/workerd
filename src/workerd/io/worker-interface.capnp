@@ -1126,7 +1126,8 @@ interface WorkerdBootstrap {
   # Bootstrap interface exposed by workerd when serving Cap'n Proto RPC.
 
   startEvent @0 (cfBlobJson :Text, fromPersistentStub :Bool, fromHandoff :Bool,
-                 forwardedBy :Text, causedBy :List(Text)) -> (dispatcher :EventDispatcher);
+                 forwardedBy :Text, causedBy :List(Text), parentSpan :SpanContext)
+              -> (dispatcher :EventDispatcher);
   # Start a new event. Exactly one event should be delivered to the returned EventDispatcher.
   #
   # If the event is an HTTP request, `cfBlobJson` optionally carries the JSON-encoded `request.cf`
@@ -1142,6 +1143,9 @@ interface WorkerdBootstrap {
   #
   # `forwardedBy` names the cluster node that sent the request on, as
   # `SubrequestMetadata::forwardedBy`.
+  #
+  # `parentSpan` carries the caller's user span and sampling decision when a cluster peer
+  # forwards a request to a Durable Object. Other bootstraps ignore it.
 }
 
 interface WorkerdDebugPort {

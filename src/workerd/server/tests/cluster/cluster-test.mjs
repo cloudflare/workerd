@@ -1954,24 +1954,50 @@ test('cluster: OTEL_EXPORTER_OTLP_ENDPOINT posts spans and logs to the collector
   try {
     const { port } = collector.address();
     await withCluster(
-      1,
+      2,
       async ({ nodes }) => {
+        // Claim the object on node 0, then forward both fetch and JS RPC from node 1.
+        await fetchJson(nodes[0].httpPort, '/identity?name=collector');
         const { status, body } = await fetchJson(
-          nodes[0].httpPort,
+          nodes[1].httpPort,
           '/log?name=collector'
         );
         assert.strictEqual(status, 200, JSON.stringify(body));
+        const rpc = await fetchJson(
+          nodes[1].httpPort,
+          '/rpc-identity?name=collector'
+        );
+        assert.strictEqual(rpc.body.nodeId, nodes[0].nodeId);
+
+        let spans = [];
+        const parentOf = (name) => {
+          const child = spans.find((s) => s.name === name && s.parentSpanId);
+          if (!child) return;
+          return spans.find(
+            (s) =>
+              s.spanId === child.parentSpanId && s.traceId === child.traceId
+          )?.name;
+        };
         const deadline = Date.now() + 10_000;
-        const seen = (path) => posts.some((p) => p.path === path);
         while (Date.now() < deadline) {
-          if (seen('/base/v1/traces') && seen('/base/v1/logs')) break;
+          spans = posts
+            .filter((p) => p.path === '/base/v1/traces')
+            .flatMap((p) => JSON.parse(p.body).resourceSpans)
+            .flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
+          if (
+            parentOf('GET') &&
+            parentOf('jsrpc') &&
+            posts.some((p) => p.path === '/base/v1/logs')
+          )
+            break;
           await sleep(100);
         }
         for (const post of posts) {
           assert.strictEqual(post.type, 'application/json', post.path);
           assert.strictEqual(post.auth, 'Bearer t', post.path);
         }
-        assert(seen('/base/v1/traces'), 'no traces posted');
+        assert.strictEqual(parentOf('GET'), 'fetch');
+        assert.strictEqual(parentOf('jsrpc'), 'jsRpcCall');
         const bodies = posts
           .filter((p) => p.path === '/base/v1/logs')
           .flatMap((p) => JSON.parse(p.body).resourceLogs)
@@ -1980,7 +2006,9 @@ test('cluster: OTEL_EXPORTER_OTLP_ENDPOINT posts spans and logs to the collector
         assert(bodies.includes(`log from ${body.id}`), JSON.stringify(bodies));
       },
       {
-        nodeEnv: () => ({
+        nodeEnv: (i) => ({
+          // The owner only samples if it receives the caller's sampling decision.
+          OTEL_TRACES_SAMPLER_ARG: i === 0 ? '0' : '1',
           OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}/base/`,
           OTEL_EXPORTER_OTLP_HEADERS: 'authorization=Bearer%20t',
           OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',

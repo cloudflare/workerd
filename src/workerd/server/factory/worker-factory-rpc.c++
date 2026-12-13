@@ -32,24 +32,22 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
       Persistent fromPersistentStub,
       FromHandoff fromHandoff,
       kj::Maybe<kj::String> forwardedBy,
-      kj::Array<kj::String> causedBy)
+      kj::Array<kj::String> causedBy,
+      SpanParent userSpanParent)
       : httpOverCapnpFactory(httpOverCapnpFactory),
         service(kj::mv(service)),
         cfBlobJson(kj::mv(cfBlobJson)),
         fromPersistentStub(fromPersistentStub),
         fromHandoff(fromHandoff),
         forwardedBy(kj::mv(forwardedBy)),
-        causedBy(kj::mv(causedBy)) {}
+        causedBy(kj::mv(causedBy)),
+        userSpanParent(kj::mv(userSpanParent)) {}
 
   kj::Promise<void> getHttpService(GetHttpServiceContext context) override {
-    IoChannelFactory::SubrequestMetadata metadata;
-    metadata.cfBlobJson = cfBlobJson.clone();
-    metadata.fromPersistentStub = fromPersistentStub;
-    metadata.fromHandoff = fromHandoff;
-    metadata.forwardedBy = kj::mv(forwardedBy);
-    metadata.causedBy = kj::mv(causedBy);
+    auto worker =
+        getWorker({.cfBlobJson = kj::mv(cfBlobJson), .fromPersistentStub = fromPersistentStub});
     context.initResults(capnp::MessageSize{4, 1})
-        .setHttp(httpOverCapnpFactory.kjToCapnp(getService()->startRequest(kj::mv(metadata))));
+        .setHttp(httpOverCapnpFactory.kjToCapnp(kj::mv(worker)));
     return kj::READY_NOW;
   }
 
@@ -109,21 +107,17 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
   FromHandoff fromHandoff;
   kj::Maybe<kj::String> forwardedBy;
   kj::Array<kj::String> causedBy;
+  SpanParent userSpanParent;
 
-  kj::Rc<IoChannelFactory::SubrequestChannel> getService() {
-    auto result =
+  kj::Own<WorkerInterface> getWorker(RequestMetadata metadata = {}) {
+    auto target =
         kj::mv(KJ_ASSERT_NONNULL(service, "EventDispatcher can only be used for one request"));
     service = kj::none;
-    return result;
-  }
-
-  // Events other than HTTP carry no cf blob.
-  kj::Own<WorkerInterface> getWorker() {
-    IoChannelFactory::SubrequestMetadata metadata;
+    metadata.userSpanParent = kj::mv(userSpanParent);
     metadata.fromHandoff = fromHandoff;
     metadata.forwardedBy = kj::mv(forwardedBy);
     metadata.causedBy = kj::mv(causedBy);
-    return getService()->startRequest(kj::mv(metadata));
+    return target->startRequest(kj::mv(metadata));
   }
 
   [[noreturn]] void throwUnsupported() {
@@ -132,9 +126,11 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
 };
 
 WorkerdBootstrapImpl::WorkerdBootstrapImpl(kj::Rc<IoChannelFactory::SubrequestChannel> service,
-    capnp::HttpOverCapnpFactory& httpOverCapnpFactory)
+    capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
+    FromClusterPeer fromClusterPeer)
     : service(kj::mv(service)),
-      httpOverCapnpFactory(httpOverCapnpFactory) {}
+      httpOverCapnpFactory(httpOverCapnpFactory),
+      fromClusterPeer(fromClusterPeer) {}
 
 kj::Promise<void> WorkerdBootstrapImpl::startEvent(StartEventContext context) {
   auto params = context.getParams();
@@ -142,12 +138,16 @@ kj::Promise<void> WorkerdBootstrapImpl::startEvent(StartEventContext context) {
   if (params.hasCfBlobJson()) cfBlobJson = kj::str(params.getCfBlobJson());
   kj::Maybe<kj::String> forwardedBy;
   if (params.hasForwardedBy()) forwardedBy = kj::str(params.getForwardedBy());
+  SpanParent userSpanParent(nullptr);
+  if (fromClusterPeer && params.hasParentSpan()) {
+    userSpanParent =
+        SpanParent::fromSpanContext(tracing::SpanContext::fromCapnp(params.getParentSpan()));
+  }
   context.initResults(capnp::MessageSize{4, 1})
-      .setDispatcher(
-          kj::heap<EventDispatcherImpl>(httpOverCapnpFactory, service->addRef(), kj::mv(cfBlobJson),
-              Persistent(params.getFromPersistentStub()), FromHandoff(params.getFromHandoff()),
-              kj::mv(forwardedBy),
-              KJ_MAP(object, params.getCausedBy()) { return kj::str(object); }));
+      .setDispatcher(kj::heap<EventDispatcherImpl>(httpOverCapnpFactory, service->addRef(),
+          kj::mv(cfBlobJson), Persistent(params.getFromPersistentStub()),
+          FromHandoff(params.getFromHandoff()), kj::mv(forwardedBy),
+          KJ_MAP(object, params.getCausedBy()) { return kj::str(object); }, kj::mv(userSpanParent)));
   return kj::READY_NOW;
 }
 
@@ -221,7 +221,8 @@ class ClusterPeerPortImpl final: public rpc::WorkerdDebugPort::Server {
         toRust(params.getService()), toRust(params.getEntrypoint()), toRust(params.getActorId()),
         ::rust::Slice<const uint8_t>(name.asBytes().begin(), name.size())));
     context.initResults(capnp::MessageSize{4, 1})
-        .setActor(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
+        .setActor(kj::heap<WorkerdBootstrapImpl>(
+            kj::mv(target), httpOverCapnpFactory, FromClusterPeer::YES));
     return kj::READY_NOW;
   }
 
@@ -408,6 +409,9 @@ kj::Own<WorkerInterface> rpc_client_start_request(
   KJ_IF_SOME(node, metadata->forwardedBy) request.setForwardedBy(node);
   auto causedBy = request.initCausedBy(metadata->causedBy.size());
   for (auto i: kj::indices(metadata->causedBy)) causedBy.set(i, metadata->causedBy[i]);
+  KJ_IF_SOME(parent, metadata->userSpanParent.toSpanContext()) {
+    parent.toCapnp(request.initParentSpan());
+  }
   auto dispatcher = request.send().getDispatcher();
   auto& factory = impl.factory.getImpl();
   return kj::heap<RpcWorkerInterface>(factory.httpOverCapnpFactory, factory.byteStreamFactory,

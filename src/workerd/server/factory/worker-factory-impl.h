@@ -238,16 +238,20 @@ class RpcClient::Impl final {
   rpc::WorkerdBootstrap::Client target;
 };
 
+WD_STRONG_BOOL(FromClusterPeer);
+
 // The `WorkerdBootstrap` a peer sees over capnp: every event it starts goes to `service`.
 class WorkerdBootstrapImpl final: public rpc::WorkerdBootstrap::Server {
  public:
   WorkerdBootstrapImpl(kj::Rc<IoChannelFactory::SubrequestChannel> service,
-      capnp::HttpOverCapnpFactory& httpOverCapnpFactory);
+      capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
+      FromClusterPeer fromClusterPeer = FromClusterPeer::NO);
   kj::Promise<void> startEvent(StartEventContext context) override;
 
  private:
   kj::Rc<IoChannelFactory::SubrequestChannel> service;
   capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
+  FromClusterPeer fromClusterPeer;
   class EventDispatcherImpl;
 };
 
