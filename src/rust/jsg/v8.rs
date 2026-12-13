@@ -765,11 +765,13 @@ pub mod ffi {
         ) -> MaybeLocal;
 
         // Local<Object>
-        // Fallible: interning a key fails if it is longer than V8's string length limit or V8
-        // fails to create the string, and there must be as many keys as values.
+        // The `i`th key is `keys[key_ends[i - 1]..key_ends[i]]`, starting at 0. Fallible: there
+        // must be as many key ends as values, the ends must not decrease or pass `keys.len()`,
+        // and interning a key fails if it is longer than V8's string length limit.
         pub unsafe fn object_new_with_data_properties(
             isolate: *mut Isolate,
-            keys: &[&str],
+            keys: &[u8],
+            key_ends: &[usize],
             values: &[Local],
         ) -> Result<MaybeLocal>;
         // Leave what a setter, getter or Proxy trap throws pending; see `call_into_js()`.
@@ -1033,6 +1035,15 @@ pub mod ffi {
             isolate: *mut Isolate,
             value: Local,
             result: &mut String,
+        ) -> Result<bool>;
+        // Like unwrap_string, but writes the string as C++ JSG's kj::String holds it, as WTF-8,
+        // into the spare capacity of the empty `result`, and how many bytes it wrote to
+        // `written`. Fallible: `result` must be empty.
+        pub unsafe fn unwrap_string_wtf8(
+            isolate: *mut Isolate,
+            value: Local,
+            result: &mut Vec<u8>,
+            written: &mut usize,
         ) -> Result<bool>;
         // Infallible: ToBoolean can't throw and builds no rust::String/Vec.
         #[nothrow]
@@ -5039,24 +5050,29 @@ impl Object {
     /// Runs no JavaScript: unlike [`Local::<Object>::set`], it calls no setter that a script
     /// defined on `Object.prototype`. Each property is defined as by
     /// `v8::Object::CreateDataProperty` (writable, enumerable and configurable); a later duplicate
-    /// key replaces the earlier value.
+    /// key replaces the earlier value. A key is UTF-8, as a `&str` or as bytes; V8 decodes bytes
+    /// that aren't, such as the WTF-8 of a [`crate::Wtf8String`], as it decodes a C++ JSG
+    /// `kj::String`, each such byte becoming U+FFFD.
     ///
     /// # Errors
     ///
-    /// If a key is longer than [`String::MAX_LENGTH`], or V8 fails to create it. While an
-    /// exception or a termination is pending, it creates nothing, and the error is one for which
-    /// [`Error::is_pending`] is true, as for [`Local::<Object>::set`].
-    pub fn with_data_properties<'s>(
+    /// If a key is longer than [`String::MAX_LENGTH`]. While an exception or a termination is
+    /// pending, it creates nothing, and the error is one for which [`Error::is_pending`] is true,
+    /// as for [`Local::<Object>::set`].
+    pub fn with_data_properties<'s, K: AsRef<[u8]>>(
         lock: &mut Lock<'s>,
-        properties: &[(&str, Local<'s, Value>)],
+        properties: &[(K, Local<'s, Value>)],
     ) -> crate::Result<Local<'s, Self>> {
-        let (keys, values): (Vec<&str>, Vec<Local<'s, Value>>) = properties
-            .iter()
-            .map(|(key, value)| {
-                value.debug_assert_isolate(lock);
-                (*key, *value)
-            })
-            .unzip();
+        // The keys cross as one buffer and the offset where each ends.
+        let mut keys = Vec::new();
+        let mut key_ends = Vec::with_capacity(properties.len());
+        let mut values = Vec::with_capacity(properties.len());
+        for (key, value) in properties {
+            value.debug_assert_isolate(lock);
+            keys.extend_from_slice(key.as_ref());
+            key_ends.push(keys.len());
+            values.push(*value);
+        }
         // No JavaScript runs, but V8 doesn't allow `CreateDataProperty` while an exception or a
         // termination is pending (a debug check fails), which the shim checks for.
         call_into_js(lock, |lock| {
@@ -5067,6 +5083,7 @@ impl Object {
                 ffi::object_new_with_data_properties(
                     lock.isolate().as_ffi(),
                     &keys,
+                    &key_ends,
                     Local::raw_slice(&values),
                 )
             }?;

@@ -84,6 +84,7 @@
 
 use crate::Coercible;
 use crate::Dict;
+use crate::DictKey;
 use crate::Error;
 use crate::LenientOption;
 use crate::Lock;
@@ -236,6 +237,7 @@ impl_traced_noop!(
     (),
     bool,
     String,
+    crate::Wtf8String,
     crate::Error,
     u8,
     u16,
@@ -352,9 +354,9 @@ impl<T: Traced> Traced for Vec<T> {
 
 impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Vec<T> {}
 
-impl<V: Traced> Traced for Dict<V> {
+impl<V: Traced, K: DictKey> Traced for Dict<V, K> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
-        for (_, value) in self.iter() {
+        for (_, value) in self.entries() {
             value.trace(visitor);
         }
     }
@@ -364,7 +366,7 @@ impl<V: Traced> Traced for Dict<V> {
     }
 }
 
-impl<V: HoldsNoGcReferences> HoldsNoGcReferences for Dict<V> {}
+impl<V: HoldsNoGcReferences, K: DictKey> HoldsNoGcReferences for Dict<V, K> {}
 
 impl<K: HoldsNoGcReferences, V: Traced, S: std::hash::BuildHasher + Send> Traced
     for std::collections::HashMap<K, V, S>
@@ -936,6 +938,37 @@ fn unwrap_string<'s>(
             v8::ffi::unwrap_string(lock.isolate().as_ffi(), value.into_ffi(), &mut result)
         }?;
         Ok(ok.then_some(result))
+    })
+}
+
+/// Converts `value` with JavaScript's `ToString`, as [`unwrap_string`] does, to UTF-8 in which a
+/// lone surrogate is WTF-8, as C++ JSG converts a `kj::String`.
+pub fn unwrap_string_wtf8<'s>(
+    lock: &mut Lock<'s>,
+    value: v8::Local<'s, v8::Value>,
+) -> Result<Vec<u8>, Error> {
+    v8::call_into_js(lock, |lock| {
+        let mut bytes = Vec::new();
+        let mut written = 0;
+        // SAFETY: The isolate is locked and value is a valid V8 local handle.
+        let ok = unsafe {
+            v8::ffi::unwrap_string_wtf8(
+                lock.isolate().as_ffi(),
+                value.into_ffi(),
+                &mut bytes,
+                &mut written,
+            )
+        }?;
+        if !ok {
+            return Ok(None);
+        }
+        assert!(
+            written <= bytes.capacity(),
+            "unwrap_string_wtf8: V8 wrote past the reserved capacity"
+        );
+        // SAFETY: the shim reserved room for `written` bytes, and V8 initialized them.
+        unsafe { bytes.set_len(written) };
+        Ok(Some(bytes))
     })
 }
 
@@ -1594,7 +1627,7 @@ impl<'s, T: Type + FromJS<'s, ResultType = T>> FromJS<'s> for Vec<T> {
 // =============================================================================
 
 // Like C++ JSG's DictWrapper (jsg/value.h): any object other than an array.
-impl<V> Type for Dict<V> {
+impl<V, K: DictKey> Type for Dict<V, K> {
     const UNION_TYPES: UnionTypes = UnionTypes::RECORD;
 
     fn class_name() -> &'static str {
@@ -1602,7 +1635,7 @@ impl<V> Type for Dict<V> {
     }
 }
 
-impl<'s, V: ToJS<'s>> ToJS<'s> for Dict<V> {
+impl<'s, V: ToJS<'s>, K: DictKey> ToJS<'s> for Dict<V, K> {
     fn to_js(self, lock: &mut Lock<'s>) -> Result<v8::Local<'s, v8::Value>, Error> {
         self.to_js_with_creator(lock, None)
     }
@@ -1616,9 +1649,10 @@ impl<'s, V: ToJS<'s>> ToJS<'s> for Dict<V> {
             .into_iter()
             .map(|(key, value)| Ok((key, value.to_js_with_creator(lock, creator)?)))
             .collect::<Result<Vec<_>, Error>>()?;
-        let properties: Vec<(&str, v8::Local<'s, v8::Value>)> = entries
+        // The names are the keys' bytes, which V8 decodes as C++ JSG's are.
+        let properties: Vec<(&[u8], v8::Local<'s, v8::Value>)> = entries
             .iter()
-            .map(|(key, value)| (key.as_str(), *value))
+            .map(|(key, value)| (key.name_bytes(), *value))
             .collect();
         // As Web IDL does for a record, defines each entry as an own data property, unlike C++
         // JSG's DictWrapper, which sets it: no setter on `Object.prototype` runs, and a
@@ -1627,7 +1661,9 @@ impl<'s, V: ToJS<'s>> ToJS<'s> for Dict<V> {
     }
 }
 
-impl<'s, V: FromJS<'s, ResultType = V>> FromJS<'s> for Dict<V> {
+impl<'s, V: FromJS<'s, ResultType = V>, K: DictKey + FromJS<'s, ResultType = K>> FromJS<'s>
+    for Dict<V, K>
+{
     type ResultType = Self;
 
     fn type_name() -> String {
@@ -1669,11 +1705,16 @@ impl<'s, V: FromJS<'s, ResultType = V>> FromJS<'s> for Dict<V> {
         for key in keys {
             let value = object.get_by_name(lock, key.into())?;
             // Like a string argument: the name is a string, so this runs no JavaScript.
-            let name = String::from_js(lock, key.into())?;
+            let name = K::from_js(lock, key.into())?;
             // As C++ JSG's DictWrapper does, passes the dictionary on as the value's parent.
             let Some(value) = V::try_from_js_in(lock, value, Some(object))? else {
+                // C++ JSG names the entry by the key's WTF-8, as a C string, whatever the key
+                // type: a lone surrogate reads as three U+FFFD, and the name ends at a NUL.
+                let name = crate::Wtf8String::from_js(lock, key.into())?;
+                let name = name.to_string_lossy();
+                let name = name.split('\0').next().unwrap_or_default();
                 return Err(Error::new_incorrect_type(
-                    TypeErrorContext::DictField(&name),
+                    TypeErrorContext::DictField(name),
                     &V::type_name(),
                 ));
             };

@@ -555,6 +555,7 @@ primitive!((), Type::Void);
 primitive!(bool, Type::Boolean);
 primitive!(String, Type::String);
 primitive!(str, Type::String);
+primitive!(crate::Wtf8String, Type::String);
 primitive!(std::time::SystemTime, Type::Builtin(Builtin::KjDate));
 
 impl<T: TypeInfo + ?Sized> TypeInfo for &T {
@@ -637,7 +638,7 @@ impl<T: TypeInfo> TypeInfo for Vec<T> {
     }
 }
 
-impl<V: TypeInfo> TypeInfo for crate::Dict<V> {
+impl<V: TypeInfo, K: crate::DictKey> TypeInfo for crate::Dict<V, K> {
     fn describe(cx: &mut Context) -> Type {
         Type::Dict(Box::new(V::describe(cx)))
     }

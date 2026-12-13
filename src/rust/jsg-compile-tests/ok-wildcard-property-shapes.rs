@@ -2,8 +2,9 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// A wildcard property method may take a lock, and may return an error of any type that converts
-// into `jsg::Error`. Its return type may be an alias of `Option<T>` or `Result<Option<T>, E>`.
+// A wildcard property method may take a lock, may take the name as a `jsg::Wtf8String`, owned or
+// borrowed, and may return an error of any type that converts into `jsg::Error`. Its return type
+// may be an alias of `Option<T>` or `Result<Option<T>, E>`.
 
 use jsg_macros::jsg_resource;
 use jsg_macros::jsg_wildcard_property;
@@ -41,6 +42,28 @@ impl Borrowed {
     pub fn get<'a>(self: &'a Self, name: &str) -> Option<u32> {
         let _ = (self, name);
         None
+    }
+}
+
+#[jsg_resource]
+pub struct Wtf8Name;
+
+#[jsg_resource]
+impl Wtf8Name {
+    #[jsg_wildcard_property]
+    pub fn get(&self, name: jsg::Wtf8String) -> Option<jsg::Wtf8String> {
+        Some(name)
+    }
+}
+
+#[jsg_resource]
+pub struct BorrowedWtf8Name;
+
+#[jsg_resource]
+impl BorrowedWtf8Name {
+    #[jsg_wildcard_property]
+    pub fn get(&self, name: &jsg::Wtf8String) -> Option<bool> {
+        Some(name.as_bytes().is_empty())
     }
 }
 

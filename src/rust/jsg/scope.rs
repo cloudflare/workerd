@@ -845,6 +845,55 @@ impl<T, E: Into<Error>> WildcardLookup for Result<Option<T>, E> {
     }
 }
 
+/// A type that a `#[jsg_wildcard_property]` method takes the property name as: `String` or
+/// [`crate::Wtf8String`], which keeps lone surrogates as C++ JSG's `kj::String` does. Like C++
+/// JSG, which copies the name out of V8 as a C string, the name ends at its first NUL, so
+/// `obj['a\0b']` is looked up as `a`. The trait is sealed.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a #[jsg_wildcard_property] method takes the property name as a `String`, `&str`, \
+               `jsg::Wtf8String` or `&jsg::Wtf8String`, not `{Self}`",
+    label = "takes the name as `{Self}`"
+)]
+pub trait WildcardName: wildcard_name::Sealed + Sized {
+    /// Converts `name`, which V8 passes the interceptor and is always a string, so this runs no
+    /// JavaScript.
+    fn from_name<'s>(
+        lock: &mut crate::Lock<'s>,
+        name: v8::Local<'s, v8::Name>,
+    ) -> Result<Self, Error>;
+}
+
+mod wildcard_name {
+    pub trait Sealed {}
+    impl Sealed for String {}
+    impl Sealed for crate::Wtf8String {}
+}
+
+impl WildcardName for String {
+    fn from_name<'s>(
+        lock: &mut crate::Lock<'s>,
+        name: v8::Local<'s, v8::Name>,
+    ) -> Result<Self, Error> {
+        let mut name = <Self as crate::FromJS<'s>>::from_js(lock, name.into())?;
+        if let Some(nul) = name.find('\0') {
+            name.truncate(nul);
+        }
+        Ok(name)
+    }
+}
+
+impl WildcardName for crate::Wtf8String {
+    fn from_name<'s>(
+        lock: &mut crate::Lock<'s>,
+        name: v8::Local<'s, v8::Name>,
+    ) -> Result<Self, Error> {
+        let mut name = <Self as crate::FromJS<'s>>::from_js(lock, name.into())?;
+        name.truncate_at_nul();
+        Ok(name)
+    }
+}
+
 /// The getter of a wildcard property (`v8::NamedPropertyGetterCallback`). The `usize` is the
 /// `v8::Local` of the property name.
 pub type RawWildcardGetterCallback =

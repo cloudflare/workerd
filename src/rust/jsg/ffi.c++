@@ -800,19 +800,29 @@ MaybeLocal dictionary_template_new_instance(
   return maybe_local_to_ffi(v8::MaybeLocal<v8::Object>(object));
 }
 
-MaybeLocal object_new_with_data_properties(
-    Isolate* isolate, ::rust::Slice<const ::rust::Str> keys, ::rust::Slice<const Local> values) {
-  KJ_REQUIRE(keys.size() == values.size());
+MaybeLocal object_new_with_data_properties(Isolate* isolate,
+    ::rust::Slice<const uint8_t> keys,
+    ::rust::Slice<const size_t> keyEnds,
+    ::rust::Slice<const Local> values) {
+  KJ_REQUIRE(keyEnds.size() == values.size());
   if (exceptionPending(isolate)) return maybe_local_to_ffi(v8::MaybeLocal<v8::Object>());
   auto context = isolate->GetCurrentContext();
   auto object = v8::Object::New(isolate);
-  for (size_t i = 0; i < keys.size(); i++) {
+  auto bytes = kj::arrayPtr(reinterpret_cast<const char*>(keys.data()), keys.size());
+  size_t start = 0;
+  for (size_t i = 0; i < keyEnds.size(); i++) {
+    KJ_REQUIRE(start <= keyEnds[i] && keyEnds[i] <= bytes.size());
+    // UTF-8, decoded as C++ JSG decodes a kj::String: invalid bytes become U+FFFD.
+    auto key = bytes.slice(start, keyEnds[i]);
+    start = keyEnds[i];
     // Unlike Set(), CreateDataProperty() doesn't look up the prototype chain, so no setter runs,
     // and on an ordinary object no Proxy trap runs either: nothing here runs JavaScript, so it
     // can't throw.
-    auto defined = object->CreateDataProperty(
-        context, makeInternedStr(isolate, keys[i]), local_as_ref_from_ffi<v8::Value>(values[i]));
-    KJ_ASSERT(defined.FromMaybe(false), "defining a property of a new object failed", keys[i]);
+    KJ_REQUIRE(key.size() <= MAX_UTF8_STRING_SIZE, "name exceeds V8's string length limit");
+    auto name = newUtf8String(isolate, key, v8::NewStringType::kInternalized).ToLocalChecked();
+    auto defined =
+        object->CreateDataProperty(context, name, local_as_ref_from_ffi<v8::Value>(values[i]));
+    KJ_ASSERT(defined.FromMaybe(false), "defining a property of a new object failed", key);
   }
   return maybe_local_to_ffi(v8::MaybeLocal<v8::Object>(object));
 }
@@ -1411,6 +1421,27 @@ bool unwrap_string(Isolate* isolate, Local value, ::rust::String& result) {
     return false;
   }
   result = toRustString(isolate, v8Str);
+  return true;
+}
+
+bool unwrap_string_wtf8(
+    Isolate* isolate, Local value, ::rust::Vec<uint8_t>& result, size_t& written) {
+  // V8 writes from the start of the buffer, over any bytes already there.
+  KJ_REQUIRE(result.empty());
+  if (exceptionPending(isolate)) return false;
+  auto v8Value = local_from_ffi<v8::Value>(kj::mv(value));
+  v8::Local<v8::String> v8Str;
+  if (v8Value->IsString()) {
+    v8Str = v8Value.As<v8::String>();
+  } else if (!v8Value->ToString(isolate->GetCurrentContext()).ToLocal(&v8Str)) {
+    return false;
+  }
+  // As C++ JSG's JsString::toString() does: without kReplaceInvalidUtf8, V8 writes each lone
+  // surrogate as its three WTF-8 bytes. V8 writes at most the capacity it is given. One byte
+  // more is reserved, so that a caller can append a NUL, as kj::String has, without growing it.
+  auto capacity = v8Str->Utf8Length(isolate);
+  result.reserve(capacity + 1);
+  written = v8Str->WriteUtf8(isolate, reinterpret_cast<char*>(result.data()), capacity);
   return true;
 }
 

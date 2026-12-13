@@ -82,6 +82,7 @@ mod unwrap;
 mod wasm_module_object;
 mod weak_condemned;
 mod wildcard_property;
+mod wtf8_string;
 
 pub use serialization::register_deserializables;
 

@@ -50,6 +50,7 @@ pub use buffer::ToJsTypedArray;
 pub use cell::Cell;
 pub use cell::RefCell;
 pub use dict::Dict;
+pub use dict::DictKey;
 pub use external_memory::ExternalMemoryAdjustment;
 pub use external_memory::ExternalMemoryTarget;
 pub use feature_flags::FeatureFlags;
@@ -105,6 +106,7 @@ pub use scope::RawWildcardGetterCallback;
 pub use scope::RawWildcardQueryCallback;
 pub use scope::UnitType;
 pub use scope::WildcardLookup;
+pub use scope::WildcardName;
 pub use scope::allow_scopes_of_another_isolate;
 pub use scope::function_callback;
 pub use scope::getter_callback;
@@ -117,6 +119,7 @@ pub use snapshot::SnapshotCopy;
 pub use snapshot::SnapshotReferences;
 pub use snapshot::SnapshotTransfer;
 pub use string::JsString;
+pub use string::Wtf8String;
 #[doc(hidden)]
 pub use structs::StructShape;
 pub use tunnel::TunneledException;
@@ -881,14 +884,15 @@ impl<T> Deref for NonCoercible<T> {
 
 /// A type that [`NonCoercible<T>`] can wrap: one that JavaScript values are coerced to.
 ///
-/// These are `String`, `bool` and `f64`, as C++ JSG's `CoercibleType` (jsg/jsg.h) is
-/// `kj::String`, `bool` and `double`.
+/// These are `String`, `Wtf8String`, `bool` and `f64`, as C++ JSG's `CoercibleType`
+/// (jsg/jsg.h) is `kj::String`, `bool` and `double`. A `Wtf8String` keeps a lone surrogate as
+/// C++ JSG's `NonCoercible<kj::String>` does, where a `String` has U+FFFD.
 ///
 /// Other types, such as resources and unions, have no coercion of their own to disable. The
 /// trait is sealed.
 #[diagnostic::on_unimplemented(
     message = "`NonCoercible<{Self}>` is not supported",
-    note = "`NonCoercible<T>` takes only `String`, `bool` or `f64`. For a non-coercing JavaScript string handle, use `v8::Local<'_, v8::String>`."
+    note = "`NonCoercible<T>` takes only `String`, `Wtf8String`, `bool` or `f64`. For a non-coercing JavaScript string handle, use `v8::Local<'_, v8::String>`."
 )]
 pub trait Coercible: Type + coercible::Sealed {
     /// Whether `value` is of exactly this type, so that converting it coerces nothing.
@@ -910,7 +914,12 @@ macro_rules! impl_coercible {
     };
 }
 
-impl_coercible!(String: is_string, bool: is_boolean, f64: is_number);
+impl_coercible!(
+    String: is_string,
+    Wtf8String: is_string,
+    bool: is_boolean,
+    f64: is_number,
+);
 
 #[expect(
     unsafe_code,

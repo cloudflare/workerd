@@ -448,11 +448,15 @@ MaybeLocal dictionary_template_new_instance(
     Isolate* isolate, const Global& tmpl, ::rust::Slice<MaybeLocal> values);
 
 // Local<Object>
-// Returns a new object with `keys[i]` an own data property of value `values[i]`. Runs no
-// JavaScript: no setter on Object.prototype is called. Throws a KJ exception if a key is too
-// long for a V8 string, V8 fails to create one, or there are not as many keys as values.
-MaybeLocal object_new_with_data_properties(
-    Isolate* isolate, ::rust::Slice<const ::rust::Str> keys, ::rust::Slice<const Local> values);
+// Returns a new object with the `i`th key an own data property of value `values[i]`. The keys are
+// UTF-8 in one buffer: the `i`th is `keys[keyEnds[i - 1]..keyEnds[i]]`, starting at 0. Runs no
+// JavaScript: no setter on Object.prototype is called. Throws a KJ exception if there are not as
+// many key ends as values, an end is less than the one before or past the end of `keys`, or a key
+// is too long for a V8 string.
+MaybeLocal object_new_with_data_properties(Isolate* isolate,
+    ::rust::Slice<const uint8_t> keys,
+    ::rust::Slice<const size_t> keyEnds,
+    ::rust::Slice<const Local> values);
 // Sets `key` to `value` and returns true, or returns false if a setter or Proxy trap threw,
 // leaving the exception pending.
 bool local_object_set_property(Isolate* isolate, Local& object, ::rust::Str key, Local value);
@@ -684,6 +688,11 @@ kj::Maybe<kj::Rc<Wrappable>> wrappable_try_unwrap_opaque(Isolate* isolate, const
 // coercion threw, or an exception or a termination was already pending, leaving the exception
 // pending.
 bool unwrap_string(Isolate* isolate, Local value, ::rust::String& result);
+// Like unwrap_string, but writes the string as C++ JSG's kj::String holds it, as WTF-8, into the
+// spare capacity of `result`, which must be empty, and stores how many bytes it wrote in
+// `written`. Throws a KJ exception if `result` isn't empty.
+bool unwrap_string_wtf8(
+    Isolate* isolate, Local value, ::rust::Vec<uint8_t>& result, size_t& written);
 bool unwrap_boolean(Isolate* isolate, Local value);
 bool unwrap_number(Isolate* isolate, Local value, double& result);
 kj::Maybe<kj::Rc<Wrappable>> unwrap_resource(Isolate* isolate, Local value);

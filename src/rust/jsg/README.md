@@ -1393,9 +1393,12 @@ that stays on the V8 heap is a `v8::Local<'s, v8::Number>`, which accepts only a
 `USVString`: each lone UTF-16 surrogate becomes one U+FFFD. C++ JSG's `kj::String` differs here: it
 keeps a lone surrogate as its three WTF-8 bytes, which read back in JavaScript as three U+FFFD, so
 `'\ud800x'` returns from C++ as `'\ufffd\ufffd\ufffdx'` and from Rust as `'\ufffdx'`. A
-`jsg::JsString<'s>` parameter performs the same coercion without copying or decoding the string,
-like C++ JSG's `jsg::JsString`. It preserves lone UTF-16 surrogates and returns to JavaScript
-unchanged. It dereferences to `v8::Local<'s, v8::String>` for string operations, and converts to
+`jsg::Wtf8String` converts as C++ JSG's `kj::String` does, keeping a lone surrogate as its three
+WTF-8 bytes, for a port that must match C++ there; `to_string_lossy()` reads it as a `str`. It
+can be wrapped in `NonCoercible<T>`, as C++ JSG's `NonCoercible<kj::String>` is, and a wildcard
+property can take its name as one, as C++ JSG's takes a `kj::String`. A `jsg::JsString<'s>`
+parameter performs the same coercion without copying or decoding the string, like C++ JSG's
+`jsg::JsString`. It preserves lone UTF-16 surrogates and returns to JavaScript unchanged. It dereferences to `v8::Local<'s, v8::String>` for string operations, and converts to
 and from that handle with `From`/`Into`. Like the handle, it cannot outlive its scope. For an
 explicit coercion of a `v8::Local<'s, v8::Value>`, call `to_js_string(lock)`.
 
@@ -1413,16 +1416,18 @@ JavaScript's `ToInt32`, `ToUint32` and `ToInteger`, as the V8 methods of those n
 Like C++ JSG's `kj::Date`, `SystemTime` converts to a `Date` of the milliseconds since the epoch,
 truncated toward zero, and from a `Date` or a number of milliseconds within the range of `kj::Date`.
 
-`jsg::Dict<V>` is C++ JSG's `jsg::Dict<V>`, Web IDL's `record<DOMString, V>`: a plain object used
-as a map from strings to values. It holds its entries in order, in a `Vec<(String, V)>`. From
-JavaScript, it takes any object other than an array, and reads its own enumerable properties
-that are not symbols, as `Object.keys()` lists them; a value that is not a `V` is a `TypeError`
-naming its key. To JavaScript, it is a new plain object with each entry as an own data property
-(`Object::with_data_properties`), as Web IDL defines a record. C++ JSG's `DictWrapper` sets the
-entries instead, so with it a setter on `Object.prototype` runs and a `__proto__` entry replaces
-the prototype or is dropped; with Rust JSG, no JavaScript runs and `__proto__` is an own property,
-as with `Object.fromEntries()`. `Local<Object>::keys()` and
-`get_by_name()` list and read properties the same way.
+`jsg::Dict<V>` is C++ JSG's `jsg::Dict<V>`, Web IDL's `record<DOMString, V>`: a plain object used as
+a map from strings to values. It holds its entries in order, in a `Vec<(K, V)>`. The key type `K` is
+`String` unless given; `jsg::Dict<V, jsg::Wtf8String>` keeps lone surrogates in its keys, as C++
+JSG's `kj::String` keys do. Its `find()` takes a key's bytes, and `iter()` yields the keys as
+`Wtf8String`s. From JavaScript, it takes any object other than an array, and reads its own
+enumerable properties that are not symbols, as `Object.keys()` lists them; a value that is not a `V`
+is a `TypeError` naming its key. To JavaScript, it is a new plain object with each entry as an own
+data property (`Object::with_data_properties`), as Web IDL defines a record. C++ JSG's `DictWrapper`
+sets the entries instead, so with it a setter on `Object.prototype` runs and a `__proto__` entry
+replaces the prototype or is dropped; with Rust JSG, no JavaScript runs and `__proto__` is an own
+property, as with `Object.fromEntries()`. `Local<Object>::keys()` and `get_by_name()` list and read
+properties the same way.
 
 ### Rest parameters
 
@@ -1553,8 +1558,8 @@ So a value is coerced only when no variant takes it as it is, and coerced to a s
 in preference to a number or boolean: `StringOrNumber` takes `true` as `"true"`, and
 `null` as `"null"`. An error from a variant's conversion, such as a `Symbol` that
 cannot become a string, or an exception thrown by `toString()`, is thrown rather than
-trying another variant. A `NonCoercible<T>` variant, where `T` is `String`, `bool`
-or `f64`, takes part in `T`'s passes but converts only a value of
+trying another variant. A `NonCoercible<T>` variant, where `T` is `String`,
+`jsg::Wtf8String`, `bool` or `f64`, takes part in `T`'s passes but converts only a value of
 exactly that type. A variant that is itself a union takes part
 in each pass with its own variants, as a nested `kj::OneOf` does.
 
@@ -1765,9 +1770,11 @@ impl Headers {
 
 A wildcard property behaves as in C++ JSG:
 
-- The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String` or
-  `&str`, and returns `Option<T>` or `Result<Option<T>, E>`, or an alias of either. A type
-  has at most one, though `custom_members` may choose between several by compatibility flag.
+- The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String`,
+  `&str`, `jsg::Wtf8String` or `&jsg::Wtf8String`. As in C++ JSG, which copies the name out of
+  V8 as a C string, the name ends at its first NUL, so `obj['a\0b']` is looked up as `a`. It
+  returns `Option<T>` or `Result<Option<T>, E>`, or an alias of either. A type has at most one,
+  though `custom_members` may choose between several by compatibility flag.
 - Properties of the object and its prototypes, such as methods and `toString`, take precedence;
   the method is called only for names that neither has.
 - Only string names reach it. A symbol, or an integer key such as `obj[1]`, is looked up as
