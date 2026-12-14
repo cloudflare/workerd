@@ -658,6 +658,11 @@ class HeapTracer: public v8::EmbedderRootsHandler {
   Wrappable::CppgcShim* allocateShim(Wrappable& wrappable, v8::CppHeapPointerTag tag);
   void clearFreelistedShims();
 
+  // GC epilogue: detaches the wrappers that ResetRoot() queued during the collection, which
+  // destroys each Wrappable whose wrapper was its last owner. Those destructors must not allocate
+  // on the V8 heap or the CppHeap; see the definition.
+  void detachDroppedWrappers();
+
   // Startup-snapshot load. Allocates the CppgcShim that will back `instance`'s restored wrapper
   // ahead of Context::New(): the deserializer callback that links wrapper and shim runs under V8's
   // DisallowGarbageCollection and must not allocate. `instance` is a fresh, never-wrapped object

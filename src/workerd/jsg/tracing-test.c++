@@ -65,6 +65,32 @@ class GcDetector: public jsg::Object {
   }
 };
 
+// Allocates on the V8 heap, or starts a major GC, from its destructor. A scavenge that drops the
+// wrapper runs the destructor from the HeapTracer's GC epilogue callback, which allows neither.
+class GcEpilogueOffender: public jsg::Object {
+ public:
+  explicit GcEpilogueOffender(bool startMajorGc): startMajorGc(startMajorGc) {}
+
+  static jsg::Ref<GcEpilogueOffender> constructor(jsg::Lock& js, bool startMajorGc) {
+    return js.alloc<GcEpilogueOffender>(startMajorGc);
+  }
+
+  ~GcEpilogueOffender() noexcept(false) {
+    auto* isolate = v8::Isolate::GetCurrent();
+    if (startMajorGc) {
+      isolate->RequestGarbageCollectionForTesting(v8::Isolate::kFullGarbageCollection);
+    } else {
+      v8::HandleScope scope(isolate);
+      KJ_UNUSED auto object = v8::Object::New(isolate);
+    }
+  }
+
+  JSG_RESOURCE_TYPE(GcEpilogueOffender) {}
+
+ private:
+  bool startMajorGc;
+};
+
 // A GcDetector with properties on its instance template, as ExecutionContext has. V8 installs
 // them on each wrapper as native data properties and promotes the boilerplate's fast map to the
 // constructor's initial map.
@@ -422,6 +448,7 @@ struct TraceTestContext: public Object, public ContextGlobal {
     JSG_NESTED_TYPE(NumberBox);
     JSG_NESTED_TYPE(NumberBoxHolder);
     JSG_NESTED_TYPE(GcDetector);
+    JSG_NESTED_TYPE(GcEpilogueOffender);
     JSG_NESTED_TYPE(InstancePropertyGcDetector);
     JSG_NESTED_TYPE(ValueBox);
     JSG_NESTED_TYPE(ItemQueue);
@@ -447,6 +474,7 @@ JSG_DECLARE_ISOLATE_TYPE(TraceTestIsolate,
     NumberBox,
     NumberBoxHolder,
     GcDetector,
+    GcEpilogueOffender,
     InstancePropertyGcDetector,
     InheritedInstancePropertyGcDetector,
     ShadowingInstancePropertyGcDetector,
@@ -863,6 +891,30 @@ KJ_TEST("minor GC keeps the wrapper a WeakRef points to") {
         KJ_EXPECT(result->IsTrue(), "minor GC dropped the wrapper a WeakRef points to");
       });
     });
+  });
+}
+
+// Creates a GcEpilogueOffender and drops its wrapper in a scavenge.
+void dropGcEpilogueOffender(bool startMajorGc) {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+  e.expectEval(kj::str("(() => { new GcEpilogueOffender(", startMajorGc,
+                   "); })();"
+                   "gc({type: 'minor'});"),
+      "undefined", "undefined");
+}
+
+// V8 detects both, and the signal it dies of depends on how it was built, so any signal passes.
+KJ_TEST("a destructor run from the GC epilogue cannot allocate on the V8 heap") {
+  KJ_EXPECT_SIGNAL(kj::none, {
+    disableCoreDumps();
+    dropGcEpilogueOffender(false);
+  });
+}
+
+KJ_TEST("a destructor run from the GC epilogue cannot start a major GC") {
+  KJ_EXPECT_SIGNAL(kj::none, {
+    disableCoreDumps();
+    dropGcEpilogueOffender(true);
   });
 }
 

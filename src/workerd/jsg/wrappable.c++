@@ -478,6 +478,24 @@ void HeapTracer::clearFreelistedShims() {
   }
 }
 
+void HeapTracer::detachDroppedWrappers() {
+  if (detachLater.empty()) return;
+
+  // V8 lets a GC epilogue callback allocate, and so start another GC, for which it then calls no
+  // prologue or epilogue callbacks. A scavenge started from here would add to `detachLater` under
+  // the loop below and its wrappers would never be detached; a major GC would collect freelisted
+  // shims without clearFreelistedShims() having run. So the destructors run from here may allocate
+  // on neither heap: V8 crashes on an allocation on its heap, and cppgc on one on the CppHeap or
+  // on a major GC started some other way, such as by reporting external memory.
+  v8::Isolate::DisallowHeapAllocationScope noV8HeapAllocation;
+  cppgc::subtle::DisallowGarbageCollectionScope noGc(isolate->GetCppHeap()->GetHeapHandle());
+
+  for (Wrappable* wrappable: detachLater) {
+    wrappable->detachWrapper(true);
+  }
+  detachLater.clear();
+}
+
 void HeapTracer::forEachLiveWrapper(
     kj::FunctionParam<void(Wrappable&, v8::Object::Wrappable& shim, v8::CppHeapPointerTag tag)>
         fn) {
