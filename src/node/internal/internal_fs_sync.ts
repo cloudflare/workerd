@@ -66,6 +66,7 @@ import {
 import {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
+  ERR_EACCES,
   ERR_ENOENT,
   ERR_EBADF,
   ERR_EINVAL,
@@ -125,19 +126,18 @@ export function accessSyncImpl(
 ): void {
   // Input validation should have already been done by the caller.
 
-  // If the X_OK flag is set we will always throw because we don't
-  // support executable files.
-  if (mode & X_OK) {
+  const stat = cffs.stat(path, { followSymlinks });
+
+  if (stat == null) {
     throw new ERR_ENOENT(getPathFromURLPosix(path), { syscall: 'access' });
   }
 
-  const stat = cffs.stat(path, { followSymlinks });
-
-  // Similar to node.js, we make no differentiation between the file
-  // not existing and the file existing but not being accessible.
-  if (stat == null || (mode & W_OK && !stat.writable)) {
-    // Not found... or not writable
-    throw new ERR_ENOENT(getPathFromURLPosix(path), { syscall: 'access' });
+  // Nothing is executable, but a directory can always be searched.
+  if (
+    (mode & W_OK && !stat.writable) ||
+    (mode & X_OK && stat.type !== 'directory')
+  ) {
+    throw new ERR_EACCES(getPathFromURLPosix(path), { syscall: 'access' });
   }
 
   // We always assume that files are readable, so if we get here the

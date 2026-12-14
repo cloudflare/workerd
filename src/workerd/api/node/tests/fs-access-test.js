@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import { ok, rejects, strictEqual, throws } from 'node:assert';
+import { promisify } from 'node:util';
 
 // Tests node:fs access and exists APIs
 // These tests are not a straight up port of the Node.js tests but have
@@ -21,6 +22,8 @@ import {
   writeSync,
   writeFileSync,
   readSync,
+  mkdirSync,
+  symlinkSync,
 } from 'node:fs';
 
 const { F_OK, R_OK, W_OK, X_OK } = constants;
@@ -42,15 +45,15 @@ strictEqual(W_OK, 2);
 strictEqual(R_OK, 4);
 
 const kKnownPaths = [
-  { path: '/', writable: false },
-  { path: '/bundle', writable: false },
-  { path: '/bundle/worker', writable: false },
-  { path: '/dev', writable: false },
-  { path: '/dev/null', writable: true },
-  { path: '/dev/zero', writable: true },
-  { path: '/dev/full', writable: true },
-  { path: '/dev/random', writable: true },
-  { path: '/tmp', writable: true },
+  { path: '/', writable: false, directory: true },
+  { path: '/bundle', writable: false, directory: true },
+  { path: '/bundle/worker', writable: false, directory: false },
+  { path: '/dev', writable: false, directory: true },
+  { path: '/dev/null', writable: true, directory: false },
+  { path: '/dev/zero', writable: true, directory: false },
+  { path: '/dev/full', writable: true, directory: false },
+  { path: '/dev/random', writable: true, directory: false },
+  { path: '/tmp', writable: true, directory: true },
 ];
 
 const UV_ENOENT = -2;
@@ -58,6 +61,14 @@ const UV_ENOENT = -2;
 const kNoEntError = {
   code: 'ENOENT',
   errno: UV_ENOENT,
+  syscall: 'access',
+};
+
+const UV_EACCES = -13;
+
+const kAccessError = {
+  code: 'EACCES',
+  errno: UV_EACCES,
   syscall: 'access',
 };
 
@@ -108,7 +119,7 @@ export const accessInputValidationTest = {
 
 export const accessSyncTest = {
   test() {
-    kKnownPaths.forEach(({ path, writable }) => {
+    kKnownPaths.forEach(({ path, writable, directory }) => {
       const bufferPath = Buffer.from(path);
       const urlPath = new URL(path, 'file:///');
       accessSync(path);
@@ -127,15 +138,21 @@ export const accessSyncTest = {
         accessSync(bufferPath, W_OK);
         accessSync(urlPath, W_OK);
       } else {
-        throws(() => accessSync(path, W_OK), kNoEntError);
-        throws(() => accessSync(bufferPath, W_OK), kNoEntError);
-        throws(() => accessSync(urlPath, W_OK), kNoEntError);
+        throws(() => accessSync(path, W_OK), kAccessError);
+        throws(() => accessSync(bufferPath, W_OK), kAccessError);
+        throws(() => accessSync(urlPath, W_OK), kAccessError);
       }
 
-      // No path is executable (X_OK)
-      throws(() => accessSync(path, X_OK), kNoEntError);
-      throws(() => accessSync(bufferPath, X_OK), kNoEntError);
-      throws(() => accessSync(urlPath, X_OK), kNoEntError);
+      // Directories can be searched (X_OK), but no file is executable.
+      if (directory) {
+        accessSync(path, X_OK);
+        accessSync(bufferPath, X_OK);
+        accessSync(urlPath, X_OK);
+      } else {
+        throws(() => accessSync(path, X_OK), kAccessError);
+        throws(() => accessSync(bufferPath, X_OK), kAccessError);
+        throws(() => accessSync(urlPath, X_OK), kAccessError);
+      }
     });
 
     // Paths that don't exist...
@@ -159,7 +176,7 @@ export const accessCallbackTest = {
     };
 
     const cases = [];
-    kKnownPaths.forEach(({ path, writable }) => {
+    kKnownPaths.forEach(({ path, writable, directory }) => {
       const bufferPath = Buffer.from(path);
       const urlPath = new URL(path, 'file:///');
       cases.push(
@@ -178,17 +195,25 @@ export const accessCallbackTest = {
         );
       } else {
         cases.push(
-          rejects(doTest(path, W_OK), kNoEntError),
-          rejects(doTest(bufferPath, W_OK), kNoEntError),
-          rejects(doTest(urlPath, W_OK), kNoEntError)
+          rejects(doTest(path, W_OK), kAccessError),
+          rejects(doTest(bufferPath, W_OK), kAccessError),
+          rejects(doTest(urlPath, W_OK), kAccessError)
         );
       }
-      // No paths are executable (X_OK)
-      cases.push(
-        rejects(doTest(path, X_OK), kNoEntError),
-        rejects(doTest(bufferPath, X_OK), kNoEntError),
-        rejects(doTest(urlPath, X_OK), kNoEntError)
-      );
+      // Directories can be searched (X_OK), but no file is executable.
+      if (directory) {
+        cases.push(
+          doTest(path, X_OK),
+          doTest(bufferPath, X_OK),
+          doTest(urlPath, X_OK)
+        );
+      } else {
+        cases.push(
+          rejects(doTest(path, X_OK), kAccessError),
+          rejects(doTest(bufferPath, X_OK), kAccessError),
+          rejects(doTest(urlPath, X_OK), kAccessError)
+        );
+      }
     });
     // Paths that don't exist have no permissions.
     cases.push(
@@ -205,7 +230,7 @@ export const accessCallbackTest = {
 export const accessPromiseTest = {
   async test() {
     const cases = [];
-    kKnownPaths.forEach(({ path, writable }) => {
+    kKnownPaths.forEach(({ path, writable, directory }) => {
       const bufferPath = Buffer.from(path);
       const urlPath = new URL(path, 'file:///');
       cases.push(
@@ -224,17 +249,25 @@ export const accessPromiseTest = {
         );
       } else {
         cases.push(
-          rejects(promises.access(path, W_OK), kNoEntError),
-          rejects(promises.access(bufferPath, W_OK), kNoEntError),
-          rejects(promises.access(urlPath, W_OK), kNoEntError)
+          rejects(promises.access(path, W_OK), kAccessError),
+          rejects(promises.access(bufferPath, W_OK), kAccessError),
+          rejects(promises.access(urlPath, W_OK), kAccessError)
         );
       }
-      // No paths are executable (X_OK)
-      cases.push(
-        rejects(promises.access(path, X_OK), kNoEntError),
-        rejects(promises.access(bufferPath, X_OK), kNoEntError),
-        rejects(promises.access(urlPath, X_OK), kNoEntError)
-      );
+      // Directories can be searched (X_OK), but no file is executable.
+      if (directory) {
+        cases.push(
+          promises.access(path, X_OK),
+          promises.access(bufferPath, X_OK),
+          promises.access(urlPath, X_OK)
+        );
+      } else {
+        cases.push(
+          rejects(promises.access(path, X_OK), kAccessError),
+          rejects(promises.access(bufferPath, X_OK), kAccessError),
+          rejects(promises.access(urlPath, X_OK), kAccessError)
+        );
+      }
     });
     // Paths that don't exist have no permissions.
     cases.push(
@@ -245,6 +278,51 @@ export const accessPromiseTest = {
     );
     strictEqual(cases.length, kKnownPaths.length * 12 + 4);
     await Promise.all(cases);
+  },
+};
+
+export const accessCreatedEntriesTest = {
+  async test() {
+    mkdirSync('/tmp/access/dir', { recursive: true });
+    writeFileSync('/tmp/access/file', 'test');
+    symlinkSync('/tmp/access/dir', '/tmp/access/dir-link');
+    symlinkSync('/tmp/access/file', '/tmp/access/file-link');
+
+    // A directory made with mkdirSync can be searched, also through a
+    // symlink, and in combination with the other modes.
+    for (const path of [
+      '/tmp/access',
+      '/tmp/access/dir',
+      '/tmp/access/dir-link',
+    ]) {
+      accessSync(path, X_OK);
+      accessSync(path, R_OK | W_OK | X_OK);
+      await promises.access(path, R_OK | W_OK | X_OK);
+      await promisify(access)(path, X_OK);
+    }
+
+    // A file that can be written to still can't be executed.
+    for (const path of ['/tmp/access/file', '/tmp/access/file-link']) {
+      accessSync(path, R_OK | W_OK);
+      throws(() => accessSync(path, X_OK), {
+        ...kAccessError,
+        path,
+        message: `permission denied, access '${path}'`,
+      });
+      throws(() => accessSync(path, R_OK | W_OK | X_OK), kAccessError);
+      await rejects(promises.access(path, X_OK), kAccessError);
+    }
+
+    // A read-only directory can be searched but not written to.
+    accessSync('/bundle', R_OK | X_OK);
+    throws(() => accessSync('/bundle', W_OK | X_OK), {
+      ...kAccessError,
+      path: '/bundle',
+    });
+
+    // A missing path is ENOENT whatever the mode.
+    throws(() => accessSync('/tmp/access/missing', X_OK), kNoEntError);
+    await rejects(promises.access('/tmp/access/missing', W_OK), kNoEntError);
   },
 };
 
