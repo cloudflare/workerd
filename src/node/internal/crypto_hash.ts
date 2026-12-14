@@ -41,7 +41,10 @@ import {
   ERR_CRYPTO_HASH_UPDATE_FAILED,
   ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE,
   ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_ARG_VALUE,
 } from 'node-internal:internal_errors';
+
+import { getEncodingOps } from 'node-internal:internal_utils';
 
 import { validateString, validateUint32 } from 'node-internal:validators';
 
@@ -79,6 +82,24 @@ declare class Hash extends Transform {
     encoding?: string
   ): Hash | Hmac;
   digest(outputEncoding?: string): Buffer | string;
+}
+
+// Encodes the result of Hash.prototype.digest() and Hmac.prototype.digest().
+function encodeDigest(
+  digest: ArrayBuffer,
+  outputEncoding?: string
+): Buffer | string {
+  // Explicit conversion for backward compatibility.
+  const ret = Buffer.from(digest);
+  // As in Node.js, a falsy encoding, or one Buffer doesn't know such as
+  // 'buffer', returns the Buffer. Other values are converted to a string
+  // first, so a Symbol throws.
+  if (!outputEncoding) return ret;
+  // outputEncoding comes from the caller and need not be a string.
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-template-expression
+  const encoding = `${outputEncoding}`;
+  if (getEncodingOps(encoding) === undefined) return ret;
+  return ret.toString(encoding);
 }
 
 // These helper functions are needed because the constructors can
@@ -177,14 +198,9 @@ Hash.prototype.digest = function (
   const state = this[kState];
   if (state[kFinalized]) throw new ERR_CRYPTO_HASH_FINALIZED();
 
-  // Explicit conversion for backward compatibility.
-  const ret = Buffer.from(this[kHandle].digest());
+  const ret = encodeDigest(this[kHandle].digest(), outputEncoding);
   state[kFinalized] = true;
-  if (outputEncoding !== undefined && outputEncoding !== 'buffer') {
-    return ret.toString(outputEncoding);
-  } else {
-    return ret;
-  }
+  return ret;
 };
 
 ///////////////////////////
@@ -282,14 +298,9 @@ Hmac.prototype.digest = function (
       : '';
   }
 
-  // Explicit conversion for backward compatibility.
-  const ret = Buffer.from(this[kHandle].digest());
+  const ret = encodeDigest(this[kHandle].digest(), outputEncoding);
   state[kFinalized] = true;
-  if (outputEncoding !== undefined && outputEncoding !== 'buffer') {
-    return ret.toString(outputEncoding);
-  } else {
-    return ret;
-  }
+  return ret;
 };
 
 // eslint-disable-next-line @typescript-eslint/unbound-method
@@ -303,23 +314,26 @@ export function hash(
   outputEncoding: string = 'hex'
 ): string | Buffer {
   validateString(algorithm, 'algorithm');
+  if (typeof data !== 'string' && !isArrayBufferView(data)) {
+    throw new ERR_INVALID_ARG_TYPE(
+      'data',
+      ['string', 'Buffer', 'TypedArray', 'DataView'],
+      data
+    );
+  }
   validateString(outputEncoding, 'outputEncoding');
 
-  if (typeof data === 'string') {
-    const hash = createHash(algorithm);
-    hash.update(data, 'utf8');
-    return hash.digest(outputEncoding);
-  } else if (isArrayBufferView(data)) {
-    const hash = createHash(algorithm);
-    hash.update(data, 'utf8');
-    return hash.digest(outputEncoding);
+  // Unlike digest(), which returns a Buffer for an encoding it doesn't
+  // know, Node.js's hash() throws for one, and accepts 'buffer' in any case.
+  const returnBuffer = getEncodingOps(outputEncoding) === undefined;
+  if (returnBuffer && outputEncoding.toLowerCase() !== 'buffer') {
+    throw new ERR_INVALID_ARG_VALUE('outputEncoding', outputEncoding);
   }
 
-  throw new ERR_INVALID_ARG_TYPE(
-    'data',
-    ['string', 'Buffer', 'TypedArray', 'DataView'],
-    data
+  const digest = Buffer.from(
+    createHash(algorithm).update(data, 'utf8')[kHandle].digest()
   );
+  return returnBuffer ? digest : digest.toString(outputEncoding);
 }
 
 export { Hash, Hmac };

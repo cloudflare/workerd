@@ -619,3 +619,37 @@ export const hmacOpenSslShaAliases = {
     });
   },
 };
+
+// Like Node.js, digest() returns a Buffer for a falsy encoding or one it
+// doesn't recognise, and matches the encodings it knows in any case.
+export const hmacDigestUnknownEncoding = {
+  test() {
+    const digest = (encoding) =>
+      crypto.createHmac('sha256', 'key').update('data').digest(encoding);
+    const expected = digest();
+    const unknown = ['bogus', 'BUFFER', 'Buffer', 1, '', null, 0, false];
+    for (const encoding of unknown) {
+      const actual = digest(encoding);
+      assert.ok(Buffer.isBuffer(actual), String(encoding));
+      assert.deepStrictEqual(actual, expected, String(encoding));
+    }
+    for (const encoding of ['HEX', 'Base64', 'UCS-2', 'Latin1']) {
+      assert.strictEqual(
+        digest(encoding),
+        expected.toString(encoding),
+        encoding
+      );
+    }
+    assert.strictEqual(
+      digest({ toString: () => 'hex' }),
+      expected.toString('hex')
+    );
+    assert.throws(() => digest(Symbol('hex')), TypeError);
+
+    // After finalization, digest() returns an empty Buffer or string.
+    const h = crypto.createHmac('sha256', 'key');
+    h.digest();
+    assert.strictEqual(h.digest('bogus'), '');
+    assert.deepStrictEqual(h.digest(''), Buffer.from(''));
+  },
+};

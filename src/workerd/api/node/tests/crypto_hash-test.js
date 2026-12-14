@@ -417,3 +417,63 @@ export const hashOpenSslShaAliases = {
     }
   },
 };
+
+// Like Node.js, digest() returns a Buffer for a falsy encoding or one it
+// doesn't recognise, and matches the encodings it knows in any case.
+export const hashDigestUnknownEncoding = {
+  test() {
+    const digest = (encoding) =>
+      crypto.createHash('sha256').update('Test123').digest(encoding);
+    const expected = digest();
+    const unknown = ['bogus', 'BUFFER', 'Buffer', 1, '', null, 0, false];
+    for (const encoding of unknown) {
+      const actual = digest(encoding);
+      assert.ok(Buffer.isBuffer(actual), String(encoding));
+      assert.deepStrictEqual(actual, expected, String(encoding));
+    }
+    for (const encoding of ['HEX', 'Base64', 'UCS-2', 'Latin1']) {
+      assert.strictEqual(
+        digest(encoding),
+        expected.toString(encoding),
+        encoding
+      );
+    }
+    assert.strictEqual(
+      digest({ toString: () => 'hex' }),
+      expected.toString('hex')
+    );
+    assert.throws(() => digest(Symbol('hex')), TypeError);
+  },
+};
+
+// crypto.hash() throws for an unknown encoding instead, and accepts
+// 'buffer' in any case.
+export const hashOneShotEncoding = {
+  test() {
+    const expected = crypto.createHash('sha1').update('Node.js').digest();
+    assert.throws(() => crypto.hash('sha1', 'Node.js', 'bogus'), {
+      name: 'TypeError',
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: "The argument 'outputEncoding' is invalid. Received 'bogus'",
+    });
+    for (const encoding of ['buffer', 'Buffer', 'BUFFER']) {
+      assert.deepStrictEqual(
+        crypto.hash('sha1', 'Node.js', encoding),
+        expected,
+        encoding
+      );
+    }
+    assert.strictEqual(
+      crypto.hash('sha1', 'Node.js', 'HEX'),
+      expected.toString('hex')
+    );
+    assert.strictEqual(
+      crypto.hash('sha1', 'Node.js', ''),
+      expected.toString('utf8')
+    );
+    // The data is checked before the encoding.
+    assert.throws(() => crypto.hash('sha1', 12, 'bogus'), {
+      code: 'ERR_INVALID_ARG_TYPE',
+    });
+  },
+};
