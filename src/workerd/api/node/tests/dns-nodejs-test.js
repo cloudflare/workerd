@@ -652,3 +652,73 @@ export const testDnsLookup = {
     });
   },
 };
+
+// The argument shapes that dns.lookup() and dns.promises.lookup() accept.
+// Empty hostnames and IP literals resolve without a DNS query.
+export const lookupArgumentShapes = {
+  async test() {
+    const lookupCb = (...args) =>
+      new Promise((resolve, reject) => {
+        dns.lookup(...args, (err, address, family) => {
+          if (err) reject(err);
+          else resolve({ address, family });
+        });
+      });
+
+    for (const lookup of [dnsPromises.lookup, lookupCb]) {
+      deepStrictEqual(await lookup('1.2.3.4'), {
+        address: '1.2.3.4',
+        family: 4,
+      });
+      deepStrictEqual(await lookup('::1', null), { address: '::1', family: 6 });
+      deepStrictEqual(await lookup('1.2.3.4', undefined), {
+        address: '1.2.3.4',
+        family: 4,
+      });
+      deepStrictEqual(await lookup('', 6), { address: null, family: 6 });
+      deepStrictEqual(await lookup('', {}), { address: null, family: 4 });
+      deepStrictEqual(await lookup('', { family: 'IPv4' }), {
+        address: null,
+        family: 4,
+      });
+      deepStrictEqual(await lookup('', { family: 'IPv6' }), {
+        address: null,
+        family: 6,
+      });
+    }
+
+    const all = [{ address: '1.2.3.4', family: 4 }];
+    deepStrictEqual(await dnsPromises.lookup('1.2.3.4', { all: true }), all);
+    const allCb = Promise.withResolvers();
+    dns.lookup('1.2.3.4', { all: true }, (...args) => allCb.resolve(args));
+    deepStrictEqual(await allCb.promise, [null, all]);
+
+    // Like Node, the callback form takes a function in the options position
+    // as the callback.
+    const { promise, resolve } = Promise.withResolvers();
+    dns.lookup('', (...args) => resolve(args));
+    deepStrictEqual(await promise, [null, null, 4]);
+  },
+};
+
+// Like Node.js, dns.promises.lookup() throws for a function passed as its
+// options and never calls it.
+export const promisesLookupFunctionOptions = {
+  async test() {
+    let called = false;
+    const fn = () => {
+      called = true;
+    };
+    for (const hostname of ['', '1.2.3.4']) {
+      throws(() => dnsPromises.lookup(hostname, fn), {
+        code: 'ERR_INVALID_ARG_TYPE',
+        name: 'TypeError',
+        message:
+          'The "options" argument must be of type object or integer. ' +
+          'Received function fn',
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    strictEqual(called, false);
+  },
+};

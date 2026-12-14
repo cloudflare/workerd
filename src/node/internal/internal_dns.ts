@@ -81,66 +81,101 @@ export type LookupCallback = (
   family?: number
 ) => void;
 
+export interface ParsedLookupOptions {
+  family: 0 | 4 | 6;
+  all: boolean;
+  dnsOrder: DnsOrder;
+}
+
+function isLookupOptions(
+  options: unknown
+): options is number | dns.LookupOptions | null | undefined {
+  return (
+    options === undefined ||
+    typeof options === 'number' ||
+    typeof options === 'object'
+  );
+}
+
+// Validates the options of dns.lookup() and dns.promises.lookup(): an options
+// object, or a number that is the address family.
+export function parseLookupOptions(options: unknown): ParsedLookupOptions {
+  if (!isLookupOptions(options)) {
+    throw new ERR_INVALID_ARG_TYPE('options', ['integer', 'object'], options);
+  }
+  const parsed: ParsedLookupOptions = {
+    family: 0,
+    all: false,
+    dnsOrder: getDefaultResultOrder(),
+  };
+
+  if (typeof options === 'number') {
+    validateOneOf(options, 'family', validFamilies);
+    parsed.family = options as 0 | 4 | 6;
+    return parsed;
+  }
+
+  if (options?.hints != null) {
+    validateNumber(options.hints, 'options.hints');
+    throw new ERR_OPTION_NOT_IMPLEMENTED('options.hints');
+  }
+  if (options?.family != null) {
+    switch (options.family) {
+      case 'IPv4':
+        parsed.family = 4;
+        break;
+      case 'IPv6':
+        parsed.family = 6;
+        break;
+      default:
+        validateOneOf(options.family, 'options.family', validFamilies);
+        parsed.family = options.family as 0 | 4 | 6;
+        break;
+    }
+  }
+  if (options?.all != null) {
+    validateBoolean(options.all, 'options.all');
+    parsed.all = options.all;
+  }
+  if (options?.verbatim != null) {
+    validateBoolean(options.verbatim, 'options.verbatim');
+    parsed.dnsOrder = options.verbatim ? 'verbatim' : 'ipv4first';
+  }
+  if (options?.order != null) {
+    validateOneOf(options.order, 'options.order', validDnsOrders);
+    parsed.dnsOrder = options.order;
+  }
+  return parsed;
+}
+
 export function lookup(
   hostname: string,
   options?: dns.LookupOptions | LookupCallback,
   callback?: LookupCallback
 ): void {
-  let family: 0 | 4 | 6 = 0;
-  let all = false;
-  let dnsOrder: DnsOrder = getDefaultResultOrder();
-
-  // Parse arguments
   if (hostname) {
     validateString(hostname, 'hostname');
   }
 
   if (typeof options === 'function') {
     callback = options;
-    family = 0;
-  } else if (typeof options === 'number') {
-    validateFunction(callback, 'callback');
-
-    validateOneOf(options, 'family', validFamilies);
-    family = options;
-  } else if (options !== undefined && typeof options !== 'object') {
-    validateFunction(arguments.length === 2 ? options : callback, 'callback');
-    throw new ERR_INVALID_ARG_TYPE('options', ['integer', 'object'], options);
-  } else {
-    validateFunction(callback, 'callback');
-
-    if (options?.hints != null) {
-      validateNumber(options.hints, 'options.hints');
-      throw new ERR_OPTION_NOT_IMPLEMENTED('options.hints');
-    }
-    if (options?.family != null) {
-      switch (options.family) {
-        case 'IPv4':
-          family = 4;
-          break;
-        case 'IPv6':
-          family = 6;
-          break;
-        default:
-          validateOneOf(options.family, 'options.family', validFamilies);
-          family = options.family as 0 | 4 | 6;
-          break;
-      }
-    }
-    if (options?.all != null) {
-      validateBoolean(options.all, 'options.all');
-      all = options.all;
-    }
-    if (options?.verbatim != null) {
-      validateBoolean(options.verbatim, 'options.verbatim');
-      dnsOrder = options.verbatim ? 'verbatim' : 'ipv4first';
-    }
-    if (options?.order != null) {
-      validateOneOf(options.order, 'options.order', validDnsOrders);
-      dnsOrder = options.order;
-    }
+    options = undefined;
   }
+  // Like Node.js, report a missing callback before invalid options, and with
+  // two arguments report the second one as the callback.
+  if (!isLookupOptions(options) && arguments.length === 2) {
+    validateFunction(options, 'callback');
+  }
+  validateFunction(callback, 'callback');
+  lookupWithOptions(hostname, parseLookupOptions(options), callback);
+}
 
+// Resolves a hostname whose arguments have been validated.
+export function lookupWithOptions(
+  hostname: string,
+  { family, all, dnsOrder }: ParsedLookupOptions,
+  callback: LookupCallback
+): void {
   if (!hostname) {
     if (all) {
       process.nextTick(callback, null, []);
