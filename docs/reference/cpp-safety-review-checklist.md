@@ -72,6 +72,11 @@ These checkists are to be used when performing code reviews for memory safety, t
   strong references (`jsg::Ref<T>` or `kj::Own<T>`) to each other without GC tracing via `JSG_TRACE`.
   Causes memory leaks invisible to V8's GC. This includes transitive cycles (e.g., A holds B, B
   holds C, C holds A) and cycles involving more than two objects.
+- **Deep recursive-destruction chain (`kj::Promise` or linked ownership)**: Chaining a stored
+  `kj::Promise`/`kj::ForkedPromise` per queued item, linking owned objects (`kj::Own`/`kj::Rc`)
+  without an iterative destructor, or raising a queue/concurrency limit on an existing chain.
+  Teardown recurses down the stack and overflows it (`SIGSEGV`); use a flat queue + coroutine
+  loop, `kj::TaskSet`, or an iterative destructor (see `detail/async-patterns.md`).
 
 **MEDIUM (safety-related):**
 

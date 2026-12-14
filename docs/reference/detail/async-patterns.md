@@ -65,6 +65,29 @@ return kj::evalNow([&]() {
 });
 ```
 
+**Avoid arbitrarily deep chains that unwind recursively on destruction** — do not build
+unbounded or arbitrarily deep chains that grow with queue length or backlog, whether by
+chaining onto a stored `kj::Promise`/`kj::ForkedPromise` (`prev = prev.then(...)`,
+`kj::joinPromises({prev.addBranch(), next}).fork()`) or by linking owned objects
+(`kj::Own<Node>`/`kj::Rc<Node>`) with default destructors. Canceling or destroying a deep chain
+unwinds recursively (`PromiseNode::destroy()` or chained destructors) and overflows the thread
+stack (`SIGSEGV`).
+
+Instead, store queued async work in a flat heap container (`kj::Vector`, `workerd::RingBuffer`,
+map + sequence counter, or coalescing slot) drained by one coroutine loop—or in independent
+`kj::TaskSet` tasks—and destroy linked object chains iteratively in a loop (`O(1)` stack space).
+Whenever raising a queue or concurrency limit, verify teardown is non-recursive and test
+teardown at the hard limit.
+
+Historically, this pattern caused repeated stack-overflow crashes and backlog bugs:
+`OutputGate::pastLocksPromise` ([workerd@86f3b950ad](https://github.com/cloudflare/workerd/commit/86f3b950ad15334a0232ed27671565af544d9214)),
+`ActorSqlite::alarmLaterChain` ([workerd#6383](https://github.com/cloudflare/workerd/pull/6383)),
+`HTMLRewriter` ([workerd#3758](https://github.com/cloudflare/workerd/pull/3758), [workerd#3776](https://github.com/cloudflare/workerd/pull/3776)),
+`ReadableStream::tee` / `AsyncTee` ([capnproto#1308](https://github.com/capnproto/capnproto/pull/1308), [capnproto#1383](https://github.com/capnproto/capnproto/pull/1383)),
+WebSocket pong writes ([capnproto#1772](https://github.com/capnproto/capnproto/pull/1772), [capnproto#2625](https://github.com/capnproto/capnproto/pull/2625)),
+`InputGate::CriticalSection` ([workerd@0f48fbf4e6](https://github.com/cloudflare/workerd/commit/0f48fbf4e60d8b33a07095aab545de0f5171b600)),
+and `kj::TaskSet::~TaskSet` ([capnproto#1289](https://github.com/capnproto/capnproto/pull/1289)).
+
 ---
 
 ### In-Flight I/O Buffers
