@@ -35,7 +35,6 @@ import type {
   StatOptions,
 } from 'node-internal:internal_fs_sync';
 import {
-  validatePosition,
   validateReadPosition,
   getDate,
   validateAccessArgs,
@@ -1046,8 +1045,6 @@ export function readv<T extends NodeJS.ArrayBufferView>(
     throw new ERR_INVALID_ARG_TYPE('callback', ['function'], callback);
   }
 
-  validatePosition(positionOrCallback, 'position');
-
   try {
     const read = fssync.readvSync(fd, buffers, positionOrCallback);
     queueMicrotask(() => {
@@ -1397,7 +1394,6 @@ export function writev<T extends NodeJS.ArrayBufferView>(
 
   fd = getValidatedFd(fd);
   validateBufferArray(buffers);
-  validatePosition(positionOrCallback, 'position');
 
   try {
     const written = fssync.writevSync(fd, buffers, positionOrCallback);

@@ -39,7 +39,6 @@ import {
   type ReadDirOptions,
   type WriteSyncOptions,
   type ValidEncoding,
-  validatePosition,
   toFsPosition,
   validateAccessArgs,
   validateChownArgs,
@@ -714,11 +713,10 @@ export function readSync(
 export function readvSync(
   fd: number,
   buffers: NodeJS.ArrayBufferView[],
-  position: Position = null
+  position: unknown = null
 ): number {
   fd = getValidatedFd(fd);
   validateBufferArray(buffers);
-  validatePosition(position, 'position');
 
   if (buffers.length === 0) {
     return 0;
@@ -897,11 +895,10 @@ export function writeSync(
 export function writevSync(
   fd: number,
   buffers: NodeJS.ArrayBufferView[],
-  position: Position = null
+  position: unknown = null
 ): number {
   fd = getValidatedFd(fd);
   validateBufferArray(buffers);
-  validatePosition(position, 'position');
 
   if (buffers.length === 0) {
     return 0;

@@ -496,11 +496,6 @@ export const writeSyncTest = {
     strictEqual(stat.size, 0n);
 
     throws(() => writeSync(''), kErrInvalidArgType);
-    throws(() => writeSync(fd, 'Hello World', ''), kErrInvalidArgType);
-    throws(
-      () => writeSync(fd, 'Hello World', { position: 'hello' }),
-      kErrInvalidArgType
-    );
     throws(() => writeSync(123, 'Hello World'), kErrEBadf);
     throws(() => writeSync(fd, Buffer.alloc(2), { offset: 5 }), {
       code: 'ERR_BUFFER_OUT_OF_BOUNDS',
@@ -558,11 +553,6 @@ export const writeAsyncCallbackTest = {
     }
 
     throws(() => write(fd, 'Hello World'), kErrInvalidArgType);
-    throws(() => write(fd, 'Hello World', '', mustNotCall), kErrInvalidArgType);
-    throws(
-      () => write(fd, 'Hello World', { position: 'hello' }, mustNotCall),
-      kErrInvalidArgType
-    );
     throws(() => write(fd, Buffer.alloc(2), { offset: 5 }, mustNotCall), {
       code: 'ERR_BUFFER_OUT_OF_BOUNDS',
     });
@@ -627,12 +617,12 @@ export const writeSyncTest2 = {
 
     strictEqual(writeSync(fd, 'Hello World', 2n), 11);
 
-    // Writing to a position beyond max uint32_t is not allowed.
+    // The file system doesn't take a position beyond max uint32_t.
     throws(() => writeSync(fd, 'Hello World', 2n ** 32n), {
       code: 'EINVAL',
     });
     throws(() => writeSync(fd, 'Hello World', 2 ** 32), {
-      code: 'ERR_OUT_OF_RANGE',
+      code: 'EINVAL',
     });
 
     strictEqual(writeSync(fd, 'aa', 0, 'ascii'), 2);

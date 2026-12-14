@@ -420,17 +420,13 @@ export function validateWriteArgs(
   offsetOrOptions: WriteSyncOptions | Position | undefined,
   length: number | ValidEncoding | undefined,
   position: Position | undefined
-): { fd: number; buffer: Buffer[]; position: Position } {
+): { fd: number; buffer: Buffer[]; position: unknown } {
   fd = getValidatedFd(fd);
 
   let offset: number | undefined | null = offsetOrOptions as number;
   if (isArrayBufferView(buffer)) {
     if (typeof offsetOrOptions === 'object' && offsetOrOptions != null) {
-      ({
-        offset = 0,
-        length,
-        position = null,
-      } = offsetOrOptions as WriteSyncOptions);
+      ({ offset = 0, length, position } = offsetOrOptions as WriteSyncOptions);
       offset ??= 0;
       validateInteger(offset, 'offset', 0);
     } else {
@@ -439,10 +435,8 @@ export function validateWriteArgs(
         validateInteger(offset, 'offset', 0);
       }
       offset ??= 0;
-      position ??= null;
     }
 
-    validatePosition(position, 'position');
     if (offset > buffer.byteLength) {
       throw new ERR_BUFFER_OUT_OF_BOUNDS('offset');
     }
@@ -467,17 +461,15 @@ export function validateWriteArgs(
     );
   }
 
-  // In this case, offsetOrOptions must either be a number, bigint, or null.
-  validatePosition(offsetOrOptions, 'position');
-  position = offsetOrOptions;
-
   // In this instance, buffer is a string and the length arg specifies
   // the encoding to use.
   validateEncoding(buffer, length as string);
   return {
     fd,
     buffer: [Buffer.from(buffer, length as string /* encoding */)],
-    position,
+    // For a string, offsetOrOptions is the position. writevSync() maps any
+    // value other than a non-negative safe integer to the current position.
+    position: offsetOrOptions,
   };
 }
 
@@ -775,40 +767,18 @@ export function stringToFlags(
 
 export type Position = number | null | bigint;
 
-// A null or negative position reads or writes at the fd's current position
-// and moves it on. Node.js' write(), writev() and readv() take any negative
-// position and pass it to libuv, which treats it that way; read() takes only
-// -1 (validateReadPosition).
-export function validatePosition(
-  position: unknown,
-  name: string
-): asserts position is Position {
-  validatePositionImpl(position, name, true);
-}
-
+// A null or -1 position reads at the fd's current position and moves it on.
+// Node.js' read() validates its position like this, while write(), writev()
+// and readv() take any position (see toFsPosition()).
 export function validateReadPosition(
   position: unknown,
   name: string
 ): asserts position is Position {
-  validatePositionImpl(position, name, false);
-}
-
-function validatePositionImpl(
-  position: unknown,
-  name: string,
-  anyNegative: boolean
-): asserts position is Position {
   if (typeof position === 'number') {
-    if (
-      position < 0 &&
-      Number.isInteger(position) &&
-      (anyNegative || position === -1)
-    ) {
-      return;
-    }
+    if (position === -1) return;
     validateUint32(position, name);
   } else if (typeof position === 'bigint') {
-    if (position < -1n && !anyNegative) {
+    if (position < -1n) {
       throw new ERR_OUT_OF_RANGE(name, '>= -1', position);
     }
   } else if (position !== null) {
@@ -820,10 +790,18 @@ function validatePositionImpl(
   }
 }
 
-// Turns a negative position into null, which cffs.read() and cffs.write()
-// take as the fd's current position.
-export function toFsPosition(position: Position): Position {
-  return position !== null && position < 0 ? null : position;
+// Turns any position other than a non-negative safe integer or bigint into
+// null, which cffs.read() and cffs.write() take as the fd's current
+// position. Node.js does the same for every number that isn't a safe
+// integer, and for every other type.
+export function toFsPosition(position: unknown): Position {
+  if (typeof position === 'bigint') {
+    return position < 0n ? null : position;
+  }
+  if (Number.isSafeInteger(position) && (position as number) >= 0) {
+    return position as number;
+  }
+  return null;
 }
 
 export function getValidatedFd(fd: number, propName: string = 'fd'): number {
