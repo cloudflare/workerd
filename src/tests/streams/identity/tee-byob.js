@@ -13,7 +13,7 @@
 import { deepStrictEqual } from 'node:assert';
 import { usingTsImpl } from 'which-impl';
 
-const tick = () => scheduler.wait(5);
+const tick = () => scheduler.wait(0);
 
 function settleFlags(promises) {
   const flags = promises.map(() => false);
@@ -26,14 +26,13 @@ function settleFlags(promises) {
   return flags;
 }
 
-// Reads with the given view size, or reports 'pending' after a macrotask.
+// Reads with the given view size, then yields a turn so any write
+// settlement triggered by the read runs before callers snapshot `settled`.
 async function readStep(reader, size) {
-  const result = await Promise.race([
-    size === undefined ? reader.read() : reader.read(new Uint8Array(size)),
-    tick().then(() => 'pending'),
-  ]);
+  const promise =
+    size === undefined ? reader.read() : reader.read(new Uint8Array(size));
+  const result = await promise;
   await tick();
-  if (result === 'pending') return 'pending';
   return result.done ? 'done' : [...result.value].join('');
 }
 
@@ -165,14 +164,15 @@ export const teeCancelSlowerBranchSettlesWrites = {
     const writer = its.writable.getWriter();
     const [a, b] = its.readable.tee();
     const ra = a.getReader({ mode: 'byob' });
-    const settled = settleFlags([writer.write(new Uint8Array([1, 2, 3]))]);
+    const write = writer.write(new Uint8Array([1, 2, 3]));
+    const settled = settleFlags([write]);
     deepStrictEqual(await runSteps([[ra, 8, 'A8']], settled), [
       ['A8', '123', [!usingTsImpl]],
     ]);
     // Not awaited: under TypeScript one branch's cancel promise settles
     // only once both branches have cancelled (tee-backpressure.js).
     b.cancel(new Error('b done'));
-    await tick();
+    await write;
     deepStrictEqual(settled, [true]);
   },
 };
