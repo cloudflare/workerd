@@ -1783,3 +1783,40 @@ fn refuses_loads_and_environment_starts_once_the_drain_has_begun() {
     assert_eq!(start, closing);
     assert!(!failed.expect("draining"));
 }
+
+#[test]
+fn input_timeout_only_applies_while_awaiting_a_promise() {
+    let mut fixture = Fixture::new();
+    let timeout = Duration::from_millis(10);
+    let timed_out = fixture.run(async move |session| {
+        let (_abandon, abandoned) = oneshot::channel();
+        super::evaluate(
+            session,
+            vec![awaiting("await new Promise(() => {})")],
+            abandoned,
+            Some(timeout),
+        )
+        .await
+    });
+    assert_eq!(timed_out, Ok(super::Evaluated::TimedOut(timeout)));
+
+    // A synchronous input must not time out even with a zero budget, including on the first
+    // result that loads `node-internal:internal_inspect`.
+    let printed = fixture.run(async move |session| {
+        let (_abandon, abandoned) = oneshot::channel();
+        super::evaluate(
+            session,
+            vec![candidate("1 + 1", false)],
+            abandoned,
+            Some(Duration::ZERO),
+        )
+        .await
+    });
+    assert_eq!(
+        printed,
+        Ok(super::Evaluated::Printed {
+            text: "2".to_owned(),
+            threw: false,
+        })
+    );
+}
