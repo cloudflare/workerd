@@ -225,6 +225,11 @@ BUNDLE_VERSION_INFO = _make_bundle_version_info([
         "dedicated_numpy_vendor_snapshot_hash": "e428da5d1cf3c636db18ed972ef1b35acbc588d7709a37b7cea76b761e2f1d50",
         "vendored_packages_for_tests": VENDORED_VERSION_INDEPENDENT + [
             {
+                "name": "fastapi-workers-runtime-sdk",
+                "abi": "3.14",
+                "sha256": "47c46b862ccf5300f90d44965e3d7f2f1bcf2480bc7ebb768775e78ed160cb97",
+            },
+            {
                 "name": "numpy",
                 "abi": "3.14",
                 "sha256": "28bea03aa0a18bbc1884ea4cebe8d93a9004455c497417e172c221f0a245b439",

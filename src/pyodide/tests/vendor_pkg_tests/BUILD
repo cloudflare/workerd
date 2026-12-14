@@ -6,7 +6,26 @@ python_test_setup()
 vendored_py_wd_test(
     "fastapi",
     make_snapshot = True,
+    # FastAPI vendored on its own relies on the runtime's built-in pydantic-core entropy patch,
+    # which doesn't work with the pydantic-core of later releases. Those run the
+    # fastapi-workers-runtime-sdk test below instead.
     python_flags = ["0.28.2"],
+    use_snapshot = "baseline",
+)
+
+# The fastapi test for Python releases whose pydantic-core the runtime's own top-level entropy
+# patch doesn't support. Their archive also vendors workers-runtime-sdk, whose .pth file registers
+# a patch that does.
+vendored_py_wd_test(
+    "fastapi-workers-runtime-sdk",
+    feature_flags = ["enable_python_external_sdk"],
+    main_py_file = "fastapi.py",
+    make_snapshot = True,
+    skip_python_flags = [
+        "0.26.0a2",
+        "0.28.2",
+    ],
+    test_template = "fastapi_vendor.wd-test",
     use_snapshot = "baseline",
 )
 
