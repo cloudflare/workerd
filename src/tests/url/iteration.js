@@ -6,7 +6,6 @@
 // under mutation, and forEach().
 
 import { throws, strictEqual, deepStrictEqual, ok } from 'node:assert';
-import { usingTsImpl, fastJsgStruct } from 'which-impl';
 import { attributes } from 'helpers';
 
 const kIteratorPrototype = Object.getPrototypeOf(
@@ -26,18 +25,10 @@ export const iteratorPrototypes = {
       strictEqual(next.value.name, 'next');
       strictEqual(next.value.length, 0);
     }
-    // Ledger #6.
-    if (usingTsImpl) {
-      strictEqual(protos[0], protos[1]);
-      strictEqual(protos[0], protos[2]);
-      ok(!Object.hasOwn(protos[0], 'constructor'));
-    } else {
-      strictEqual(new Set(protos).size, 3);
-      deepStrictEqual(
-        protos.map((p) => p.constructor.name),
-        ['EntryIterator', 'KeyIterator', 'ValueIterator']
-      );
-    }
+    // One prototype serves every kind of iterator.
+    strictEqual(protos[0], protos[1]);
+    strictEqual(protos[0], protos[2]);
+    ok(!Object.hasOwn(protos[0], 'constructor'));
   },
 };
 
@@ -64,9 +55,8 @@ export const defaultIterator = {
     const it = params.keys();
     strictEqual(it[Symbol.iterator](), it);
     strictEqual(
-      URLSearchParams.prototype[Symbol.iterator] ===
-        URLSearchParams.prototype.entries,
-      usingTsImpl
+      URLSearchParams.prototype[Symbol.iterator],
+      URLSearchParams.prototype.entries
     );
   },
 };
@@ -76,11 +66,8 @@ export const iteratorResults = {
     const it = new URLSearchParams('a=1').entries();
     const first = it.next();
     strictEqual(Object.getPrototypeOf(first), Object.prototype);
-    // Ledger #24: CreateIterResultObject defines `value` first.
-    deepStrictEqual(
-      Reflect.ownKeys(first),
-      usingTsImpl ? ['value', 'done'] : ['done', 'value']
-    );
+    // CreateIterResultObject defines `value` first.
+    deepStrictEqual(Reflect.ownKeys(first), ['value', 'done']);
     for (const key of ['done', 'value']) {
       strictEqual(
         attributes(Object.getOwnPropertyDescriptor(first, key)),
@@ -89,17 +76,9 @@ export const iteratorResults = {
     }
     deepStrictEqual(first, { done: false, value: ['a', '1'] });
     ok(Array.isArray(first.value));
-    // Ledger #24: without enable_fast_jsg_struct, JSG omits the final
-    // result's `value`.
+    // The final result has its `value` too.
     const last = it.next();
-    deepStrictEqual(
-      Reflect.ownKeys(last),
-      usingTsImpl
-        ? ['value', 'done']
-        : fastJsgStruct
-          ? ['done', 'value']
-          : ['done']
-    );
+    deepStrictEqual(Reflect.ownKeys(last), ['value', 'done']);
     strictEqual(last.done, true);
     strictEqual(last.value, undefined);
   },
@@ -144,16 +123,7 @@ export const forEachCallback = {
   test() {
     for (const params of [new URLSearchParams('a=1'), new URLSearchParams()]) {
       for (const callback of [undefined, null, 1, {}]) {
-        throws(
-          () => params.forEach(callback),
-          usingTsImpl
-            ? { name: 'TypeError' }
-            : {
-                name: 'TypeError',
-                message:
-                  "Failed to execute 'forEach' on 'URLSearchParams': parameter 1 is not of type 'function'.",
-              }
-        );
+        throws(() => params.forEach(callback), { name: 'TypeError' });
       }
     }
     const params = new URLSearchParams('a=1&b=2');
@@ -181,14 +151,8 @@ export const forEachReceiver = {
     params.forEach(record, null);
     params.forEach(record, 1);
     params.forEach(record, object);
-    // Ledger #18.
-    deepStrictEqual(receivers, [
-      undefined,
-      undefined,
-      usingTsImpl ? null : undefined,
-      1,
-      object,
-    ]);
+    // Only an undefined thisArg is absent: null is the receiver.
+    deepStrictEqual(receivers, [undefined, undefined, null, 1, object]);
   },
 };
 

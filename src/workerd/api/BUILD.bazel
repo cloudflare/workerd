@@ -51,7 +51,6 @@ filegroup(
         "tracing.c++",
         "unsafe.c++",
         "url-bridge.c++",
-        "url-standard.c++",
         "web-socket.c++",
         "worker-rpc.c++",
     ] + glob(
@@ -119,7 +118,6 @@ filegroup(
         "tracing.h",
         "unsafe.h",
         "url-bridge.h",
-        "url-standard.h",
         "web-socket.h",
         "worker-rpc.h",
     ] + glob(
@@ -670,7 +668,6 @@ wd_cc_library(
     implementation_deps = [":util"],
     visibility = ["//visibility:public"],
     deps = [
-        "//src/workerd/io:compatibility-date_capnp",
         "//src/workerd/jsg",
         "@capnp-cpp//src/kj",
         "@capnp-cpp//src/kj/compat:kj-http",

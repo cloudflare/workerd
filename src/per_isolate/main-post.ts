@@ -171,11 +171,10 @@ if (autogates['ts-text-encoder']) {
   }
 }
 
-// The TypeScript URL and URLSearchParams replace the C++ ones, which
-// global-scope.h then leaves out. Installed as WebIDL installs an interface:
-// own, non-enumerable properties of the global, and not on its prototype. The
+// URL and URLSearchParams, installed as WebIDL installs an interface: own,
+// non-enumerable properties of the global, and not on its prototype. The
 // module reads the flags as it loads, the url_standard backend among them.
-if (autogates['ts-url']) {
+{
   const {
     URL,
     URLSearchParams,

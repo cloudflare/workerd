@@ -1,8 +1,6 @@
 # src/per_isolate/url/
 
-`URL` and `URLSearchParams` in TypeScript, installed by `main.ts` under the
-`TS_URL` autogate in place of both C++ implementations (`api/url-standard.h`
-and `api/url.h`), which `global-scope.h` then leaves out. Parent directory
+`URL` and `URLSearchParams`, installed by `main-post.ts`. Parent directory
 conventions apply; see `src/per_isolate/AGENTS.md`.
 
 ## MODULES
@@ -23,9 +21,8 @@ and `serialization`; the backends require only `backend`, `urlencoded` and
 
 ## SEMANTICS
 
-`src/tests/url/AGENTS.md` describes the behavior and keeps the ledger of
-every departure from the C++, toward WHATWG URL and WebIDL. Its suite runs
-against both implementations; change the code and the ledger together.
+`src/tests/url/AGENTS.md` describes the behavior. Its suite runs against
+both backends; change the code and the description together.
 
 - The backend is chosen once per context from `url_standard`. It decides
   the parser and every attribute's value; the facade decides everything

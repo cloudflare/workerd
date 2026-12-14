@@ -1,10 +1,9 @@
 using Workerd = import "/workerd/workerd.capnp";
 using UrlModules = import "url-modules.capnp";
 
-# Runs the URL suite against the C++ standard implementation with the
-# dateless opt-ins that move its surface toward WebIDL: it shows which of
-# the TypeScript implementation's ledger rows the C++ already matches with
-# them on. It has no TypeScript counterpart, which always matches WebIDL.
+# Runs the URL suite against the kj::Url backend, with its attributes as own
+# properties of each instance, and every other dated flag the suite branches
+# on off.
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
 # tests must hold at both extremes, so every flag the suite branches on is
@@ -15,7 +14,7 @@ using UrlModules = import "url-modules.capnp";
 
 const unitTests :Workerd.Config = (
   services = [
-    ( name = "url-opt-in-cpp",
+    ( name = "url-legacy-instance",
       worker = (
         modules = UrlModules.modules,
         compatibilityFlags = [
@@ -24,13 +23,11 @@ const unitTests :Workerd.Config = (
           "expose_global_message_channel",
           "enable_weak_ref",
           "urlpattern_standard",
-          "url_standard",
-          "urlsearchparams_delete_has_value_arg",
-          "set_tostring_tag",
-          "spec_compliant_property_attributes",
-          "immutable_api_prototypes",
+          "url_original",
+          "workers_api_getters_setters_on_instance",
+          "do_not_set_tostring_tag",
+          "no_urlsearchparams_delete_has_value_arg",
         ],
-        bindings = [(name = "USING_TS_IMPL", json = "false")],
       )
     ),
   ],

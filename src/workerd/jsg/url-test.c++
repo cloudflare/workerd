@@ -891,33 +891,6 @@ KJ_TEST("Valid Urls") {
   }
 }
 
-KJ_TEST("Search params (1)") {
-  UrlSearchParams params;
-  params.append("foo"_kj, "bar"_kj);
-  KJ_ASSERT(params.toStr() == "foo=bar"_kj);
-}
-
-KJ_TEST("Search params (2)") {
-  auto params = KJ_ASSERT_NONNULL(UrlSearchParams::tryParse("foo=bar&a=b&a=c"_kj));
-  KJ_ASSERT(params.has("a"_kj));
-  KJ_ASSERT(params.has("foo"_kj, kj::Maybe("bar"_kj)));
-  KJ_ASSERT(!params.has("foo"_kj, kj::Maybe("baz"_kj)));
-  KJ_ASSERT(KJ_ASSERT_NONNULL(params.get("a"_kj)) == "b"_kj);
-
-  auto all = params.getAll("a"_kj);
-  KJ_ASSERT(all.size() == 2);
-  KJ_ASSERT(all[0] == "b"_kj);
-  KJ_ASSERT(all[1] == "c"_kj);
-
-  params.delete_("foo"_kj);
-  params.delete_("a"_kj, kj::Maybe("c"_kj));
-
-  params.set("a"_kj, "z"_kj);
-  KJ_ASSERT(kj::str(params) == "a=z");
-}
-
-// ======================================================================================
-
 KJ_TEST("Minimal URL Parse") {
   auto url = KJ_ASSERT_NONNULL(Url::tryParse("https://example.org"_kj));
 

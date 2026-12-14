@@ -4,10 +4,9 @@
 
 // URL and URLSearchParams call nothing user code can patch on the
 // built-ins, and make their results without running Object.prototype
-// setters (ledger #9).
+// setters.
 
 import { strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl, fastJsgStruct } from 'which-impl';
 
 // The test's own bookkeeping uses captures and index loops, so that it does
 // not trip the patches it installs.
@@ -136,10 +135,8 @@ export const percentDecodingIgnoresSpecies = {
   },
 };
 
-// Ledger #9: without enable_fast_jsg_struct, JSG makes an iterator result
-// by assignment, so inherited setters for `done` and `value` capture both,
-// and the result has no own properties. The TypeScript results are object
-// literals.
+// Iterator results are object literals, so inherited setters for `done` and
+// `value` do not run, and the results keep both as own properties.
 export const resultsRunNoSetters = {
   test() {
     let hits = '';
@@ -165,7 +162,8 @@ export const resultsRunNoSetters = {
           });
         }
       }
-      // A fixed number of next() calls: under JSG `done` is captured too.
+      // A fixed number of next() calls, so that a captured `done` cannot
+      // keep the loop going.
       const it = new URLSearchParams('a=1&b=2').entries();
       for (let i = 0; i < 3; i++) {
         const r = it.next();
@@ -182,15 +180,7 @@ export const resultsRunNoSetters = {
       }
     }
     deepStrictEqual(all, ['1', '2']);
-    if (usingTsImpl) {
-      strictEqual(results, 'value,done;value,done;value,done;');
-      strictEqual(hits, '/');
-    } else if (fastJsgStruct) {
-      strictEqual(results, 'done,value;done,value;done,value;');
-      strictEqual(hits, '/');
-    } else {
-      strictEqual(results, ';;;');
-      strictEqual(hits, 'done;value;done;value;done;/');
-    }
+    strictEqual(results, 'value,done;value,done;value,done;');
+    strictEqual(hits, '/');
   },
 };

@@ -140,8 +140,7 @@ export const test = {
   async test(ctrl, env, ctx) {
     // Check URL with duplicate search param keys
     const url = new URL('http://user:pass@placeholder:8787/path?a=1&a=2&b=3');
-    // The members, whatever their order: the TypeScript URL lists them in
-    // WebIDL order, the C++ one origin first (src/tests/url/inspect.js).
+    // The members, whatever their order, which src/tests/url/inspect.js pins.
     const members = (inspected) =>
       inspected
         .split('\n')

@@ -94,7 +94,7 @@ const unitTests :Workerd.Config = (
         ],
       )
     ),
-    # The spec-compliant URL implementation has its own URL::snapshotClone().
+    # URL's ada backend, which keeps a URL as JavaScript state rather than in a LegacyUrlHandle.
     ( name = "state-url-standard",
       worker = (
         modules = .modules,

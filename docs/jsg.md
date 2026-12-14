@@ -2348,33 +2348,6 @@ if (a.equal(b, Option::IGNORE_FRAGMENTS)) { /* same ignoring #hash */ }
 if (a.equal(b, Option::IGNORE_FRAGMENTS | Option::IGNORE_SEARCH)) { /* ... */ }
 ```
 
-### `jsg::UrlSearchParams`
-
-```cpp
-KJ_IF_SOME(params, jsg::UrlSearchParams::tryParse("foo=1&bar=2&foo=3")) {
-  KJ_IF_SOME(value, params.get("foo")) { /* "1" (first occurrence) */ }
-  auto allFoo = params.getAll("foo");  // ["1", "3"]
-
-  // Check existence
-  bool hasFoo = params.has("foo");
-  bool hasFooWithValue = params.has("foo", "1"_kj);
-
-  // Modify
-  params.append("baz", "4");
-  params.set("foo", "new");  // Replaces all "foo" entries
-  params.delete_("bar");
-
-  // Iterate
-  auto keys = params.getKeys();
-  while (keys.hasNext()) {
-    KJ_IF_SOME(key, keys.next()) { /* ... */ }
-  }
-
-  params.sort();
-  kj::Array<const char> str = params.toStr();  // "baz=4&foo=new"
-}
-```
-
 ### `jsg::UrlPattern`
 
 ```cpp

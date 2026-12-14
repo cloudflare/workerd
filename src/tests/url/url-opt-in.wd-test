@@ -1,8 +1,10 @@
 using Workerd = import "/workerd/workerd.capnp";
 using UrlModules = import "url-modules.capnp";
 
-# Runs the URL suite against the C++ standard implementation
-# (api/url-standard.h), with the dated flags on.
+# Runs the URL suite against the ada backend, with the dated flags on and
+# the dateless WebIDL opt-ins, spec_compliant_property_attributes and
+# immutable_api_prototypes, which BUILD.bazel's --experimental allows: they
+# leave URL's and URLSearchParams' surface as the suite expects.
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
 # tests must hold at both extremes, so every flag the suite branches on is
@@ -13,7 +15,7 @@ using UrlModules = import "url-modules.capnp";
 
 const unitTests :Workerd.Config = (
   services = [
-    ( name = "url-standard-cpp",
+    ( name = "url-opt-in",
       worker = (
         modules = UrlModules.modules,
         compatibilityFlags = [
@@ -25,8 +27,9 @@ const unitTests :Workerd.Config = (
           "url_standard",
           "urlsearchparams_delete_has_value_arg",
           "set_tostring_tag",
+          "spec_compliant_property_attributes",
+          "immutable_api_prototypes",
         ],
-        bindings = [(name = "USING_TS_IMPL", json = "false")],
       )
     ),
   ],

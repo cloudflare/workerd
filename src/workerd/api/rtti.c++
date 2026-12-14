@@ -35,7 +35,7 @@
 #include <workerd/api/trace.h>
 #include <workerd/api/tracing.h>
 #include <workerd/api/unsafe.h>
-#include <workerd/api/url-standard.h>
+#include <workerd/api/url.h>
 #include <workerd/api/urlpattern-standard.h>
 #include <workerd/api/urlpattern.h>
 #include <workerd/api/worker-loader.h>
@@ -73,7 +73,6 @@
   F("streams", EW_STREAMS_ISOLATE_TYPES)                                                           \
   F("trace", EW_TRACE_ISOLATE_TYPES)                                                               \
   F("url", EW_URL_ISOLATE_TYPES)                                                                   \
-  F("url-standard", EW_URL_STANDARD_ISOLATE_TYPES)                                                 \
   F("url-pattern", EW_URLPATTERN_ISOLATE_TYPES)                                                    \
   F("url-pattern-standard", EW_URLPATTERN_STANDARD_ISOLATE_TYPES)                                  \
   F("websocket", EW_WEBSOCKET_ISOLATE_TYPES)                                                       \

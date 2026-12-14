@@ -290,8 +290,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   TextEncoder: typeof TextEncoder;
   navigator: Navigator;
   Navigator: typeof Navigator;
-  URL: typeof URL;
-  URLSearchParams: typeof URLSearchParams;
   URLPattern: typeof URLPattern;
   Blob: typeof Blob;
   File: typeof File;
@@ -313,6 +311,8 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   PerformanceObserverEntryList: typeof PerformanceObserverEntryList;
   DOMException: typeof DOMException;
   QuotaExceededError: typeof QuotaExceededError;
+  URL: typeof URL;
+  URLSearchParams: typeof URLSearchParams;
   MessageChannel: typeof MessageChannel;
   MessagePort: typeof MessagePort;
   EventSource: typeof EventSource;

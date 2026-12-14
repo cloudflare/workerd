@@ -3,10 +3,10 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // URL, URLSearchParams and their iterators are not serializable: each
-// throws DataCloneError, naming its constructor (ledger #4, #4a, #10).
+// throws DataCloneError, which names the constructor of a URL or a
+// URLSearchParams.
 
 import { throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
 
 function uncloneable(type) {
   return {
@@ -21,14 +21,8 @@ function values() {
     [new URL('http://a/'), uncloneable('URL')],
     [params, uncloneable('URLSearchParams')],
     [new URL('http://a/?q').searchParams, uncloneable('URLSearchParams')],
-    [
-      params.entries(),
-      usingTsImpl ? { name: 'DataCloneError' } : uncloneable('EntryIterator'),
-    ],
-    [
-      params.keys(),
-      usingTsImpl ? { name: 'DataCloneError' } : uncloneable('KeyIterator'),
-    ],
+    [params.entries(), { name: 'DataCloneError' }],
+    [params.keys(), { name: 'DataCloneError' }],
   ];
 }
 

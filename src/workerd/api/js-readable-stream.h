@@ -19,10 +19,6 @@ class Blob;
 class FormData;
 class JsWritableStream;
 struct JsReadableWritablePair;
-class URLSearchParams;
-namespace url {
-class URLSearchParams;
-}
 
 WD_STRONG_BOOL(EndStream);
 WD_STRONG_BOOL(IgnoreDisturbed);
@@ -90,16 +86,14 @@ class JsReadableStream final {
   JsReadableStream(jsg::Lock& js, jsg::JsRef<jsg::JsObject> obj);
 
   // Create a buffer-backed (rewindable) JsReadableStream from various in-memory data sources. The
-  // kj::String, jsg::JsRef<jsg::JsBufferSource>, and URLSearchParams overloads are conveniences
-  // that copy / serialize the source into owned bytes and delegate to the kj::Array overload. The
-  // JsBufferSource overload copies (rather than retaining a reference to the view) so the resulting
-  // stream is unaffected if the source ArrayBuffer is later detached or transferred.
+  // kj::String and jsg::JsRef<jsg::JsBufferSource> overloads are conveniences that copy the source
+  // into owned bytes and delegate to the kj::Array overload. The JsBufferSource overload copies
+  // (rather than retaining a reference to the view) so the resulting stream is unaffected if the
+  // source ArrayBuffer is later detached or transferred.
   JsReadableStream(jsg::Lock& js, kj::Array<const kj::byte> data);
   JsReadableStream(jsg::Lock& js, kj::String data);
   JsReadableStream(jsg::Lock& js, jsg::JsRef<jsg::JsBufferSource> view);
   JsReadableStream(jsg::Lock& js, jsg::Ref<Blob> blob);
-  JsReadableStream(jsg::Lock& js, jsg::Ref<api::URLSearchParams> urlSearchParams);
-  JsReadableStream(jsg::Lock& js, jsg::Ref<api::url::URLSearchParams> urlSearchParams);
 
   JsReadableStream(JsReadableStream&&) = default;
   JsReadableStream& operator=(JsReadableStream&&) = default;

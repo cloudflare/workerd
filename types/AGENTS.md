@@ -150,7 +150,7 @@ The declaration must also hold across:
   Worker's compatibility date, from the members its `JSG_RESOURCE_TYPE`
   block registers under that date's flags, and the global scope
   (`src/workerd/api/global-scope.h`) may pick a different C++ class by
-  flag, as it does for `URL` and `URLPattern`. A per-isolate declaration is
+  flag, as it does for `URLPattern`. A per-isolate declaration is
   the same at every date, and the snapshot shows only the latest date and
   experimental. Where the C++ declaration varies, publish the latest date's
   shape, and say beside it what older dates lack or ignore, as
@@ -161,7 +161,8 @@ The declaration must also hold across:
 `self.Name` is declared by `ServiceWorkerGlobalScope`'s `Name: typeof Name`,
 which RTTI generates from the C++ class's nested type in the global scope.
 An API without one, because it has no C++ class or the port deletes it, has
-no `self.Name` until the port declares it some other way; the type test's
+no `self.Name` until the port declares it some other way, as the global
+scope's `JSG_TS_OVERRIDE` does for `URL` and `EventSource`; the type test's
 `self.Name` check fails until it does.
 
 ### Naming conventions

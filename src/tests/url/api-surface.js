@@ -8,13 +8,9 @@
 
 import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 import {
-  usingTsImpl,
   urlStandard,
   gettersSettersOnPrototype,
   setToStringTag,
-  webIdlAttributes,
-  nonWritablePrototype,
-  specCompliantPropertyAttributes,
 } from 'which-impl';
 import {
   attributes,
@@ -26,39 +22,19 @@ import {
 
 const instanceLayout = !urlStandard && !gettersSettersOnPrototype;
 
-// The legacy URL's own instance properties, in the order JSG defines them.
+// The own accessors of a URL in the legacy-instance layout, in reverse
+// WebIDL order.
 const kInstanceOrder = [...kUrlAttributes].reverse();
 
 export const urlPrototypeMembers = {
   test() {
-    let expected;
-    if (usingTsImpl) {
-      // WebIDL: the attributes, the operations, then the stringifier (ledger
-      // #5), whatever the backend and layout (ledger #22).
-      expected = [...kUrlAttributes, 'toJSON', 'toString'];
-    } else if (urlStandard) {
-      expected = [
-        'origin',
-        'href',
-        'protocol',
-        'username',
-        'password',
-        'host',
-        'hostname',
-        'port',
-        'pathname',
-        'search',
-        'hash',
-        'searchParams',
-        'toJSON',
-        'toString',
-      ];
-    } else if (instanceLayout) {
-      expected = ['toString', 'toJSON'];
-    } else {
-      expected = [...kUrlAttributes, 'toString', 'toJSON'];
-    }
-    deepStrictEqual(memberNames(URL.prototype), expected);
+    // WebIDL: the attributes, the operations, then the stringifier, whatever
+    // the backend and layout.
+    deepStrictEqual(memberNames(URL.prototype), [
+      ...kUrlAttributes,
+      'toJSON',
+      'toString',
+    ]);
   },
 };
 
@@ -71,18 +47,16 @@ export const urlMemberAttributes = {
       strictEqual(d.value.name, name);
       strictEqual(d.value.length, 0, name);
     }
-    if (instanceLayout && !usingTsImpl) return;
     for (const name of kUrlAttributes) {
       const d = Object.getOwnPropertyDescriptor(proto, name);
       strictEqual(attributes(d), 'accessorec', name);
       const readonly = kReadonlyUrlAttributes.includes(name);
       strictEqual(d.set === undefined, readonly, name);
-      // Ledger #13.
-      strictEqual(d.get.name, webIdlAttributes ? `get ${name}` : '', name);
+      strictEqual(d.get.name, `get ${name}`, name);
       strictEqual(d.get.length, 0, name);
       if (!readonly) {
-        strictEqual(d.set.name, webIdlAttributes ? `set ${name}` : '', name);
-        strictEqual(d.set.length, webIdlAttributes ? 1 : 0, name);
+        strictEqual(d.set.name, `set ${name}`, name);
+        strictEqual(d.set.length, 1, name);
       }
     }
   },
@@ -90,17 +64,13 @@ export const urlMemberAttributes = {
 
 export const urlStatics = {
   test() {
+    // Whatever the backend.
     const statics = ['canParse', 'parse', 'createObjectURL', 'revokeObjectURL'];
-    if (!urlStandard && !usingTsImpl) {
-      // Ledger #15.
-      for (const name of statics) strictEqual(URL[name], undefined, name);
-      return;
-    }
     for (const name of statics) {
       const d = Object.getOwnPropertyDescriptor(URL, name);
       strictEqual(attributes(d), 'datawec', name);
       strictEqual(d.value.name, name);
-      strictEqual(d.value.length, webIdlAttributes ? 1 : 0, name);
+      strictEqual(d.value.length, 1, name);
     }
   },
 };
@@ -112,7 +82,7 @@ export const searchParamsPrototypeMembers = {
     const size = Object.getOwnPropertyDescriptor(proto, 'size');
     strictEqual(attributes(size), 'accessorec');
     strictEqual(size.set, undefined);
-    strictEqual(size.get.name, webIdlAttributes ? 'get size' : '');
+    strictEqual(size.get.name, 'get size');
 
     const lengths = {
       append: 2,
@@ -132,13 +102,12 @@ export const searchParamsPrototypeMembers = {
       const d = Object.getOwnPropertyDescriptor(proto, name);
       strictEqual(attributes(d), 'datawec', name);
       strictEqual(d.value.name, name);
-      strictEqual(d.value.length, webIdlAttributes ? lengths[name] : 0, name);
+      strictEqual(d.value.length, lengths[name], name);
     }
 
     const iterator = Object.getOwnPropertyDescriptor(proto, Symbol.iterator);
     strictEqual(attributes(iterator), 'datawc');
-    // Ledger #6.
-    strictEqual(iterator.value === proto.entries, usingTsImpl);
+    strictEqual(iterator.value, proto.entries);
   },
 };
 
@@ -157,12 +126,10 @@ export const constructorAttributes = {
         attributes(Object.getOwnPropertyDescriptor(ctor, 'length')),
         'datac'
       );
-      // Ledger #13.
-      strictEqual(ctor.length, webIdlAttributes ? length : 0, name);
-      // Ledger #2.
+      strictEqual(ctor.length, length, name);
       strictEqual(
         attributes(Object.getOwnPropertyDescriptor(ctor, 'prototype')),
-        nonWritablePrototype ? 'data' : 'dataw',
+        'data',
         name
       );
       const c = Object.getOwnPropertyDescriptor(ctor.prototype, 'constructor');
@@ -197,14 +164,8 @@ export const legacyInstanceProperties = {
     for (const name of kInstanceOrder) {
       const d = Object.getOwnPropertyDescriptor(url, name);
       const readonly = kReadonlyUrlAttributes.includes(name);
-      // Ledger #1: JSG's are native data properties; JavaScript can only
-      // make accessors.
-      if (usingTsImpl) {
-        strictEqual(attributes(d), 'accessorec', name);
-        strictEqual(d.set === undefined, readonly, name);
-      } else {
-        strictEqual(attributes(d), readonly ? 'dataec' : 'datawec', name);
-      }
+      strictEqual(attributes(d), 'accessorec', name);
+      strictEqual(d.set === undefined, readonly, name);
     }
   },
 };
@@ -249,15 +210,8 @@ export const toStringTagBranding = {
       strictEqual(d.value, name);
       strictEqual(attributes(d), 'datawc');
     }
-    // Ledger #6.
-    if (usingTsImpl) {
-      for (const it of [params.entries(), params.keys(), params.values()]) {
-        strictEqual(tag(it), '[object URLSearchParams Iterator]');
-      }
-    } else {
-      strictEqual(tag(params.entries()), '[object EntryIterator]');
-      strictEqual(tag(params.keys()), '[object KeyIterator]');
-      strictEqual(tag(params.values()), '[object ValueIterator]');
+    for (const it of [params.entries(), params.keys(), params.values()]) {
+      strictEqual(tag(it), '[object URLSearchParams Iterator]');
     }
   },
 };
@@ -286,18 +240,9 @@ export const globalsPlacement = {
     for (const name of ['URL', 'URLSearchParams']) {
       const own = Object.getOwnPropertyDescriptor(globalThis, name);
       const inherited = Object.getOwnPropertyDescriptor(globalProto, name);
-      // Ledger #14.
-      if (usingTsImpl) {
-        strictEqual(attributes(own), 'datawc', name);
-        strictEqual(inherited, undefined, name);
-      } else {
-        strictEqual(attributes(inherited), 'datawec', name);
-        if (specCompliantPropertyAttributes) {
-          strictEqual(attributes(own), 'datawc', name);
-        } else {
-          strictEqual(own, undefined, name);
-        }
-      }
+      // As WebIDL installs an interface, whatever the flags.
+      strictEqual(attributes(own), 'datawc', name);
+      strictEqual(inherited, undefined, name);
       strictEqual(globalThis[name].name, name);
     }
   },

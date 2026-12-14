@@ -1,18 +1,15 @@
 'use strict';
 
-// URL and URLSearchParams, under the TS_URL autogate. They replace both C++
-// implementations: api/url-standard.h (url_standard) and api/url.h
-// (url_original). The parser and every attribute's semantics stay those of
-// the backend the url_standard flag selects (url/backend.ts); everything
-// else follows WHATWG URL and WebIDL for both backends, honoring the dated
-// flags urlsearchparams_delete_has_value_arg,
+// URL and URLSearchParams. The parser and every attribute's semantics are
+// those of the backend the url_standard flag selects (url/backend.ts);
+// everything else follows WHATWG URL and WebIDL for both backends, honoring
+// the dated flags urlsearchparams_delete_has_value_arg,
 // workers_api_getters_setters_on_prototype and set_tostring_tag, whose tags
-// main-post.ts removes without it. Where that departs from the C++ is listed
-// in src/tests/url/AGENTS.md, whose suite runs against both
-// implementations.
+// main-post.ts removes without it. src/tests/url/AGENTS.md describes the
+// behavior, and its suite runs against both backends.
 //
 // Instances are marked uncloneable, so serializing one throws
-// DataCloneError, as it does for the C++ classes.
+// DataCloneError.
 
 import type {
   SearchParamsEntry,
@@ -70,8 +67,9 @@ const backend = require(
 
 const kDeleteHasValueArg =
   compatFlags['urlsearchparams_delete_has_value_arg'] === true;
-// The legacy C++ URL's attributes are own properties of each instance unless
-// workers_api_getters_setters_on_prototype; the standard one's never are.
+// The legacy backend's URL attributes are own properties of each instance
+// unless workers_api_getters_setters_on_prototype; the standard one's never
+// are.
 const kInstanceProperties =
   compatFlags['url_standard'] !== true &&
   compatFlags['workers_api_getters_setters_on_prototype'] !== true;
@@ -664,9 +662,9 @@ setNameAndLength(URL.parse, 'parse', 1);
 markAsRuntimeClass(URL.prototype, 'URL');
 
 // The legacy instance layout: the prototype's accessors, again as own
-// properties of each instance, in the order JSG defines them (the reverse
-// of the WebIDL order). JSG's are native data properties, which JavaScript
-// cannot make.
+// properties of each instance, in the reverse of the WebIDL order. That is
+// the order in which the original C++ implementation defined them, as native
+// data properties, which JavaScript cannot make.
 const kInstanceDescriptors = {
   __proto__: null,
 } as unknown as PropertyDescriptorMap;

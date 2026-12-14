@@ -1,8 +1,6 @@
 #include "filesystem.h"
 
 #include "blob.h"
-#include "url-standard.h"
-#include "url.h"
 
 #include <workerd/api/node/exceptions.h>
 #include <workerd/api/streams/standard.h>
@@ -48,34 +46,20 @@ kj::Path fsPath(const jsg::Url& url) {
   return JSG_REQUIRE_NONNULL(fileUrlToPath(url), TypeError, kInvalidEncodedPath);
 }
 
-// A file path is passed to the C++ layer as a URL object: either C++ implementation's, or,
-// under the TS_URL autogate, the TypeScript one's. This class wraps and abstracts over them.
+// A file path is passed to the C++ layer as a URL object. This class holds it parsed, with its
+// VFS path.
 struct NormalizedFilePath {
   const jsg::Url url;
   const kj::Path path;
 
-  // Parses a URL's serialization, resolving the legacy parser's against file:///.
-  static jsg::Url normalizeHref(kj::StringPtr href) {
-    return JSG_REQUIRE_NONNULL(jsg::Url::tryParse(href, "file:///"_kj), Error, "Invalid URL"_kj);
-  }
-
-  static jsg::Url normalize(jsg::Lock& js, FileSystemModule::FilePath path) {
-    KJ_SWITCH_ONEOF(path) {
-      KJ_CASE_ONEOF(legacy, jsg::Ref<URL>) {
-        return normalizeHref(legacy->getHref());
-      }
-      KJ_CASE_ONEOF(standard, jsg::Ref<url::URL>) {
-        return *standard;
-      }
-      KJ_CASE_ONEOF(ts, JsUrl) {
-        return normalizeHref(ts.getHref(js));
-      }
-    }
-    KJ_UNREACHABLE;
+  // Parses the URL's serialization, resolving the legacy parser's against file:///.
+  static jsg::Url normalize(jsg::Lock& js, const FileSystemModule::FilePath& path) {
+    return JSG_REQUIRE_NONNULL(
+        jsg::Url::tryParse(path.getHref(js), "file:///"_kj), Error, "Invalid URL"_kj);
   }
 
   NormalizedFilePath(jsg::Lock& js, FileSystemModule::FilePath filePath)
-      : url(normalize(js, kj::mv(filePath))),
+      : url(normalize(js, filePath)),
         path(validate(url)) {}
 
   // Checks the URL and returns its VFS path.

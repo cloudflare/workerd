@@ -499,7 +499,7 @@ fn repl_process_wide_settings() {
         "--experimental",
         "--autogate=compression-rs",
         "--autogate",
-        "ts-url",
+        "startup-snapshot",
         "--v8-flag=--expose-gc",
         // A V8 flag looks like an option of its own.
         "--v8-flag",
@@ -509,7 +509,7 @@ fn repl_process_wide_settings() {
     let Command::Repl { repl } = main.command else {
         panic!("not repl");
     };
-    assert_eq!(repl.autogates, ["compression-rs", "ts-url"]);
+    assert_eq!(repl.autogates, ["compression-rs", "startup-snapshot"]);
     assert_eq!(repl.v8_flags, ["--expose-gc", "--jitless"]);
     assert_eq!(repl.config_file.as_deref(), Some("config.capnp"));
 }

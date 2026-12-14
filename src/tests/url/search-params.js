@@ -6,11 +6,9 @@
 // delete() and has() with a value, sort() and serialization.
 
 import { throws, strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl, urlStandard, deleteHasValueArg } from 'which-impl';
+import { urlStandard, deleteHasValueArg } from 'which-impl';
 
-// The legacy C++ initializer is OneOf<URLSearchParams, string, Dict, Array
-// of Arrays>; the standard one and the TypeScript one are WebIDL's union.
-const legacyCpp = !urlStandard && !usingTsImpl;
+// The initializer is WebIDL's union, whatever the backend.
 
 const str = (init) => new URLSearchParams(init).toString();
 
@@ -26,8 +24,7 @@ export const sequenceInitializers = {
     strictEqual(str(new URLSearchParams('a=1&b=2')), 'a=1&b=2');
     strictEqual(str([[undefined, null]]), 'undefined=null');
     strictEqual(str([[1, {}]]), '1=%5Bobject+Object%5D');
-    // Ledger #16: the legacy C++ reads a non-array as a dict of its own
-    // enumerable properties, and never reads @@iterator.
+    // Any iterable is a sequence.
     const iterables = [
       new Map([['a', '1']]),
       new Set([['a', '1']]),
@@ -38,51 +35,29 @@ export const sequenceInitializers = {
       },
     ];
     for (const init of iterables) {
-      strictEqual(str(init), legacyCpp ? '' : 'a=1');
+      strictEqual(str(init), 'a=1');
     }
-    if (legacyCpp) {
-      throws(() => str([new Set(['a', 'b'])]), TypeError);
-    } else {
-      strictEqual(str([new Set(['a', 'b'])]), 'a=b');
-    }
+    strictEqual(str([new Set(['a', 'b'])]), 'a=b');
   },
 };
 
 export const badSequences = {
   test() {
-    const message = usingTsImpl
-      ? undefined
-      : urlStandard
-        ? 'Invalid URL search params sequence.'
-        : 'To initialize a URLSearchParams object from an array-of-arrays, ' +
-          'each inner array must have exactly two elements.';
     for (const init of [[['a']], [['a', 'b', 'c']], [[]]]) {
-      throws(
-        () => str(init),
-        message ? { name: 'TypeError', message } : TypeError
-      );
+      throws(() => str(init), TypeError);
     }
     // A string element is not a sequence.
     throws(() => str(['ab']), TypeError);
-    // Ledger #16: a String object is iterable, so it is a sequence whose
-    // elements are not.
-    if (legacyCpp) {
-      strictEqual(str(new String('a=1')), '0=a&1=%3D&2=1');
-    } else {
-      throws(() => str(new String('a=1')), TypeError);
-    }
-    // Ledger #21.
-    if (usingTsImpl) {
-      throws(() => str({ [Symbol.iterator]: 1 }), TypeError);
-    } else {
-      strictEqual(str({ [Symbol.iterator]: 1 }), '');
-    }
+    // A String object is iterable, so it is a sequence whose elements are
+    // not.
+    throws(() => str(new String('a=1')), TypeError);
+    // A non-callable @@iterator is neither a sequence nor a record.
+    throws(() => str({ [Symbol.iterator]: 1 }), TypeError);
   },
 };
 
 export const sequenceIteratorProtocol = {
   test() {
-    // Ledger #16: the legacy C++ reads these iterables as empty dicts.
     // The whole sequence converts before any pair's length is checked, so
     // the iterator's own error wins over the bad pair before it.
     const throwing = {
@@ -91,18 +66,13 @@ export const sequenceIteratorProtocol = {
         throw new RangeError('iterator failed');
       },
     };
-    if (legacyCpp) {
-      strictEqual(str(throwing), '');
-    } else {
-      throws(() => str(throwing), {
-        name: 'RangeError',
-        message: 'iterator failed',
-      });
-    }
+    throws(() => str(throwing), {
+      name: 'RangeError',
+      message: 'iterator failed',
+    });
 
-    // A truthy `done` ends the iteration. Ledger #27: the standard C++
-    // also appends the value of that final result, as it does a
-    // generator's return value.
+    // A truthy `done` ends the iteration, and the value of that final
+    // result is not appended, nor is a generator's return value.
     const truthyDone = {
       [Symbol.iterator]() {
         let calls = 0;
@@ -124,7 +94,7 @@ export const sequenceIteratorProtocol = {
       },
     };
     for (const init of [truthyDone, returning]) {
-      strictEqual(str(init), legacyCpp ? '' : usingTsImpl ? 'a=1' : 'a=1&b=2');
+      strictEqual(str(init), 'a=1');
     }
   },
 };
@@ -132,18 +102,15 @@ export const sequenceIteratorProtocol = {
 export const recordInitializers = {
   test() {
     strictEqual(str({ a: 1, b: 'x' }), 'a=1&b=x');
-    // Ledger #26: WebIDL converts every own enumerable key, and a Symbol
-    // does not convert to a string; JSG skips them. An undefined
-    // Symbol.iterator makes the object a record with such a key.
+    // WebIDL converts every own enumerable key, and a Symbol does not
+    // convert to a string, as WPT's headers-record.any.js requires of
+    // records. An undefined Symbol.iterator makes the object a record with
+    // such a key.
     for (const init of [
       { [Symbol('s')]: '1', a: '2' },
       { [Symbol.iterator]: undefined, a: '2' },
     ]) {
-      if (usingTsImpl) {
-        throws(() => str(init), TypeError);
-      } else {
-        strictEqual(str(init), 'a=2');
-      }
+      throws(() => str(init), TypeError);
     }
     strictEqual(
       str(
@@ -192,15 +159,16 @@ export const recordReadOrder = {
       }
     );
     strictEqual(str(init), 'a=1&b=2');
-    // Ledger #25: WebIDL reads each key's descriptor and then its value; JSG
-    // reads every descriptor first.
-    const record = usingTsImpl
-      ? ['ownKeys', 'gopd a', 'get a', 'gopd b', 'get b']
-      : ['ownKeys', 'gopd a', 'gopd b', 'get a', 'get b'];
-    deepStrictEqual(
-      log,
-      legacyCpp ? record : ['get Symbol(Symbol.iterator)', ...record]
-    );
+    // The union reads @@iterator first; the record conversion then reads
+    // each key's descriptor and then its value, as WebIDL does.
+    deepStrictEqual(log, [
+      'get Symbol(Symbol.iterator)',
+      'ownKeys',
+      'gopd a',
+      'get a',
+      'gopd b',
+      'get b',
+    ]);
   },
 };
 
@@ -243,8 +211,8 @@ export const listOperations = {
 
 export const deleteAndHasWithAValue = {
   test() {
-    // Ledger #23: the legacy C++ ignores the value under the flag too.
-    const honored = deleteHasValueArg && (urlStandard || usingTsImpl);
+    // Under the flag, whatever the backend.
+    const honored = deleteHasValueArg;
     const params = new URLSearchParams('a=1&a=2');
     params.delete('a', '1');
     strictEqual(params.toString(), honored ? 'a=2' : '');
@@ -298,8 +266,6 @@ export const serialization = {
 
 export const missingArgumentsThrow = {
   test() {
-    // Ledger #7: JSG already rejects a missing required argument.
-    const type = urlStandard || usingTsImpl ? 'USVString' : 'string';
     const params = new URLSearchParams('undefined=1');
     const cases = [
       ['append', 1, () => params.append()],
@@ -312,15 +278,7 @@ export const missingArgumentsThrow = {
       ['set', 2, () => params.set('a')],
     ];
     for (const [name, index, call] of cases) {
-      throws(
-        call,
-        usingTsImpl
-          ? { name: 'TypeError' }
-          : {
-              name: 'TypeError',
-              message: `Failed to execute '${name}' on 'URLSearchParams': parameter ${index} is not of type '${type}'.`,
-            }
-      );
+      throws(call, { name: 'TypeError' }, `${name} parameter ${index}`);
     }
     strictEqual(params.toString(), 'undefined=1');
     // An explicit undefined is converted.

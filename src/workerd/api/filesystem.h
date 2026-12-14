@@ -11,11 +11,6 @@ namespace workerd::api {
 class Blob;
 class File;
 
-class URL;  // Legacy URL class impl
-namespace url {
-class URL;
-}  // namespace url
-
 // Metadata about a file, directory, or link.
 struct Stat {
   kj::StringPtr type;  // One of either "file", "directory", or "symlink"
@@ -52,7 +47,7 @@ class FileFdHandle final: public jsg::Object {
 
 class FileSystemModule final: public jsg::Object {
  public:
-  using FilePath = kj::OneOf<jsg::Ref<URL>, jsg::Ref<url::URL>, JsUrl>;
+  using FilePath = JsUrl;
 
   struct StatOptions {
     jsg::Optional<bool> followSymlinks;

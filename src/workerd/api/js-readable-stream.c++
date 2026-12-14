@@ -8,8 +8,6 @@
 #include <workerd/api/js-writable-stream.h>
 #include <workerd/api/streams/common.h>
 #include <workerd/api/streams/standard.h>
-#include <workerd/api/url-standard.h>
-#include <workerd/api/url.h>
 #include <workerd/io/features.h>
 #include <workerd/jsg/iterator.h>
 #include <workerd/jsg/jsg.h>
@@ -896,13 +894,6 @@ JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::JsRef<jsg::JsBufferSource
 
 JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::Ref<Blob> blob)
     : impl(bufferBackedImpl(js, kj::arc<Buffer>(js, kj::mv(blob)))) {}
-
-JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::Ref<api::URLSearchParams> urlSearchParams)
-    : JsReadableStream(js, urlSearchParams->toString()) {}
-
-JsReadableStream::JsReadableStream(
-    jsg::Lock& js, jsg::Ref<api::url::URLSearchParams> urlSearchParams)
-    : JsReadableStream(js, urlSearchParams->toString()) {}
 
 JsReadableStream JsReadableStream::create(
     jsg::Lock& js, IoContext& ioContext, kj::Own<ReadableStreamSource> source) {

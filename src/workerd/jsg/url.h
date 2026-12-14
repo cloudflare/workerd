@@ -169,87 +169,8 @@ constexpr Url::EquivalenceOption operator&(Url::EquivalenceOption a, Url::Equiva
   return static_cast<Url::EquivalenceOption>(static_cast<int>(a) & static_cast<int>(b));
 }
 
-class UrlSearchParams final {
- public:
-  class KeyIterator final {
-   public:
-    bool hasNext() const;
-    kj::Maybe<kj::ArrayPtr<const char>> next() const;
-
-   private:
-    KeyIterator(kj::Own<void> inner);
-    kj::Own<void> inner;
-    friend class UrlSearchParams;
-  };
-  class ValueIterator final {
-   public:
-    bool hasNext() const;
-    kj::Maybe<kj::ArrayPtr<const char>> next() const;
-
-   private:
-    ValueIterator(kj::Own<void> inner);
-    kj::Own<void> inner;
-    friend class UrlSearchParams;
-  };
-  class EntryIterator final {
-   public:
-    struct Entry {
-      kj::ArrayPtr<const char> key;
-      kj::ArrayPtr<const char> value;
-    };
-    bool hasNext() const;
-    kj::Maybe<Entry> next() const;
-
-   private:
-    EntryIterator(kj::Own<void> inner);
-    kj::Own<void> inner;
-    friend class UrlSearchParams;
-  };
-
-  UrlSearchParams();
-  UrlSearchParams(UrlSearchParams&& other) = default;
-  KJ_DISALLOW_COPY(UrlSearchParams);
-
-  UrlSearchParams& operator=(UrlSearchParams&& other) = default;
-  bool operator==(const UrlSearchParams& other) const KJ_WARN_UNUSED_RESULT;
-
-  static kj::Maybe<UrlSearchParams> tryParse(kj::ArrayPtr<const char> input) KJ_WARN_UNUSED_RESULT;
-
-  size_t size() const;
-  void append(kj::ArrayPtr<const char> key, kj::ArrayPtr<const char> value);
-  void set(kj::ArrayPtr<const char> key, kj::ArrayPtr<const char> value);
-  void delete_(
-      kj::ArrayPtr<const char> key, kj::Maybe<kj::ArrayPtr<const char>> maybeValue = kj::none);
-  bool has(kj::ArrayPtr<const char> key,
-      kj::Maybe<kj::ArrayPtr<const char>> maybeValue = kj::none) const KJ_WARN_UNUSED_RESULT;
-  kj::Maybe<kj::ArrayPtr<const char>> get(
-      kj::ArrayPtr<const char> key) const KJ_LIFETIMEBOUND KJ_WARN_UNUSED_RESULT;
-  kj::Array<kj::ArrayPtr<const char>> getAll(
-      kj::ArrayPtr<const char> key) const KJ_LIFETIMEBOUND KJ_WARN_UNUSED_RESULT;
-  void sort();
-  KeyIterator getKeys() const KJ_LIFETIMEBOUND KJ_WARN_UNUSED_RESULT;
-  ValueIterator getValues() const KJ_LIFETIMEBOUND KJ_WARN_UNUSED_RESULT;
-  EntryIterator getEntries() const KJ_LIFETIMEBOUND KJ_WARN_UNUSED_RESULT;
-
-  kj::Array<const char> toStr() const KJ_WARN_UNUSED_RESULT;
-
-  JSG_MEMORY_INFO(Url) {
-    tracker.trackField("inner", toStr());
-  }
-
-  void reset(kj::Maybe<kj::ArrayPtr<const char>> input);
-
- private:
-  UrlSearchParams(kj::Own<void> inner);
-  kj::Own<void> inner;
-};
-
 inline kj::String KJ_STRINGIFY(const Url& url) {
   return kj::str(url.getHref());
-}
-
-inline kj::String KJ_STRINGIFY(const UrlSearchParams& searchParams) {
-  return kj::str(searchParams.toStr());
 }
 
 // ======================================================================================

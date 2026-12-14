@@ -2,30 +2,26 @@
 
 An informal specification of URL and URLSearchParams as implemented in
 workerd, kept in lockstep with the test suite in this directory. **The tests
-are the normative artifact.** The cells run the same modules
-(`url-modules.capnp`) against the C++ implementations and the TypeScript
-one:
+are the normative artifact.** The implementation is in `src/per_isolate/url/`
+(see its `AGENTS.md`): one facade over two backends, ada under
+`url_standard` and `kj::Url` (through `LegacyUrlHandle`, `api/url.h`) under
+`url_original`. The cells run the same modules (`url-modules.capnp`):
 
-| Cell | Implementation | Flags the suite branches on |
+| Cell | Backend | Flags the suite branches on |
 | --- | --- | --- |
-| `url-standard-cpp` | `api/url-standard.{h,c++}` (ada) | `url_standard`, `urlsearchparams_delete_has_value_arg`, `set_tostring_tag` |
-| `url-standard-legacy-flags-cpp` | the same | `url_standard`, `no_urlsearchparams_delete_has_value_arg`, `do_not_set_tostring_tag` |
-| `url-legacy-cpp` | `api/url.{h,c++}` (`kj::Url`) | `url_original`, `workers_api_getters_setters_on_prototype`, `set_tostring_tag`, `urlsearchparams_delete_has_value_arg` |
-| `url-legacy-instance-cpp` | the same, attributes on each instance | `url_original`, `workers_api_getters_setters_on_instance`, `do_not_set_tostring_tag`, `no_urlsearchparams_delete_has_value_arg` |
-| `url-opt-in-cpp` | standard, with the dateless WebIDL opt-ins | standard + `spec_compliant_property_attributes`, `immutable_api_prototypes` (`--experimental`) |
-| `url-standard-ts`, `url-standard-legacy-flags-ts`, `url-legacy-ts`, `url-legacy-instance-ts` | `src/per_isolate/url/`, under the `TS_URL` autogate | as the C++ cell of the same name |
+| `url-standard` | ada | `url_standard`, `urlsearchparams_delete_has_value_arg`, `set_tostring_tag` |
+| `url-standard-legacy-flags` | ada | `url_standard`, `no_urlsearchparams_delete_has_value_arg`, `do_not_set_tostring_tag` |
+| `url-legacy` | `kj::Url`, attributes on the prototype | `url_original`, `workers_api_getters_setters_on_prototype`, `set_tostring_tag`, `urlsearchparams_delete_has_value_arg` |
+| `url-legacy-instance` | `kj::Url`, attributes on each instance | `url_original`, `workers_api_getters_setters_on_instance`, `do_not_set_tostring_tag`, `no_urlsearchparams_delete_has_value_arg` |
+| `url-opt-in` | ada, with the dateless WebIDL opt-ins | as `url-standard`, plus `spec_compliant_property_attributes` and `immutable_api_prototypes` (`--experimental`) |
 
-`which-impl.js` reads the flags; a cell's `USING_TS_IMPL` binding says which
-implementation it means to run. `enable_fast_jsg_struct` is not pinned: the
-`@` and `@all-compat-flags` variants run each cell with it off and on.
+`which-impl.js` reads the flags.
 
-The TypeScript implementation honors the dated flags above and is otherwise
-WebIDL-conformant, so it differs from the C++ only toward the spec, in the
-rows of the ledger below. The exception is `Symbol.toStringTag`, which is
-writable on `URL.prototype` and `URLSearchParams.prototype`, as JSG's is,
-where WebIDL makes it non-writable. Each row is pinned on both sides with a
-`usingTsImpl` branch. The C++ cells disable the `@all-autogates` variant,
-which would run the TypeScript implementation under them.
+The implementation honors the dated flags above and is otherwise
+WebIDL-conformant, whatever the backend. The exception is
+`Symbol.toStringTag`, which is writable on `URL.prototype` and
+`URLSearchParams.prototype`, as JSG's classes' is, where WebIDL makes it
+non-writable.
 
 ## Core semantics
 
@@ -46,40 +42,30 @@ which would run the TypeScript implementation under them.
   and `search` setters reach it, and every mutator, even one that changes
   nothing, reserializes the URL's query (`?a=b%20c` becomes `?a=b+c`).
 - **Arguments:** a missing required argument is a TypeError; an explicit
-  `undefined` converts to `"undefined"`, `null` to `"null"`. The standard
-  path converts to USVStrings (a lone surrogate becomes U+FFFD); the legacy
-  one keeps the WTF-8 bytes.
+  `undefined` converts to `"undefined"`, `null` to `"null"`. Every string
+  argument is a USVString (a lone surrogate becomes U+FFFD).
+- **Initializer:** WebIDL's union, whatever the backend: any iterable is a
+  sequence, and a non-callable `@@iterator` is a TypeError. A record reads
+  each key's descriptor and then its value, and an enumerable Symbol key is
+  a TypeError, as WPT's `headers-record.any.js` requires of records. A
+  sequence ignores its iterator's final result, a generator's return value
+  included (`search-params.js`).
+- **`delete()` and `has()`** honor their value argument under
+  `urlsearchparams_delete_has_value_arg`, whatever the backend.
+- **Shape:** WebIDL's member order, accessor names and function lengths,
+  and a non-writable `prototype` on each constructor, whatever the flags.
+  `canParse()`, `parse()`, `createObjectURL()` and `revokeObjectURL()`
+  exist whatever the backend. In the legacy-instance layout each URL also
+  has the attributes as own accessors, in reverse WebIDL order. The
+  globals are own, non-enumerable properties of `globalThis`, not of its
+  prototype (`api-surface.js`, `inspect.js`).
 - **Iteration** is live by index: deleting the current entry skips the next,
-  appended entries are visited, and `done` is not sticky.
+  appended entries are visited, and `done` is not sticky. One
+  `URLSearchParams Iterator` prototype serves `entries()`, `keys()` and
+  `values()`, and `@@iterator` is `entries`. Results are `{ value, done }`
+  object literals, so no `Object.prototype` setter runs
+  (`iteration.js`, `pollution.js`). `forEach(cb, thisArg)` calls `cb` with
+  `thisArg` as the receiver, `null` included.
 - **Serialization:** every URL, URLSearchParams and iterator throws
-  `DataCloneError: Could not serialize object of type "<constructor>".`
-
-## Ledger
-
-| # | Area | C++ | TypeScript | Test |
-| --- | --- | --- | --- | --- |
-| 1 | Legacy instance layout | 12 own native data properties, reverse WebIDL order | own accessors, same order | `api-surface.js` |
-| 2 | Constructors' `prototype` | writable unless `immutable_api_prototypes` | non-writable | `api-surface.js` |
-| 3 | Calling without `new` | JSG's TypeError message | the language's | `construction.js` |
-| 4 | Serialization message | names the constructor | the same | `serialization.js` |
-| 4a | Iterator serialization message | `EntryIterator`, ... | follows #6 | `serialization.js` |
-| 5 | Member order | standard: `origin` first, `searchParams` after `hash`; legacy: WebIDL attributes, `toString` before `toJSON` | WebIDL | `api-surface.js`, `inspect.js` |
-| 6 | Iterators | three prototypes and tags (`EntryIterator`, ...), `@@iterator !== entries` | one `URLSearchParams Iterator` prototype, `@@iterator === entries` | `iteration.js`, `api-surface.js`, `illegal-invocation.js` |
-| 9 | Iterator results and `Object.prototype` setters | without `enable_fast_jsg_struct`, made by assignment: `done`/`value` setters run | object literals | `pollution.js` |
-| 13 | Function lengths, accessor names | 0 and anonymous, unless `spec_compliant_property_attributes` | WebIDL | `api-surface.js` |
-| 14 | Globals | on the global's prototype; also own under `spec_compliant_property_attributes` | own only | `api-surface.js` |
-| 15 | Legacy statics | none | `canParse`, `parse`, `createObjectURL`, `revokeObjectURL` | `api-surface.js`, `construction.js` |
-| 16 | Legacy initializer | arrays and dicts: a `Map` or other iterable is a dict of its own properties | WebIDL union | `search-params.js` |
-| 17 | Legacy lone surrogates | WTF-8 | U+FFFD | `conversions.js` |
-| 18 | `forEach(cb, null)` receiver | `undefined` | `null` | `iteration.js` |
-| 21 | Initializer with a non-callable `@@iterator` | a record | TypeError | `search-params.js` |
-| 22 | Legacy-instance `URL.prototype` | `toString`, `toJSON` only | the accessors too | `api-surface.js` |
-| 23 | Legacy `delete`/`has` value under `urlsearchparams_delete_has_value_arg` | ignored | honored | `search-params.js` |
-| 24 | Iterator result shape | `{ done, value }`; without `enable_fast_jsg_struct` the last lacks `value` | `{ value, done }` | `iteration.js` |
-| 25 | Record initializer read order | every key's descriptor, then every value | each key's descriptor, then its value | `search-params.js` |
-| 26 | Record initializer with an enumerable Symbol key | skipped | TypeError, as WPT's `headers-record.any.js` requires of records | `search-params.js` |
-| 27 | Standard sequence initializer's final iterator result | its `value` is appended, a generator's return value included | ignored | `search-params.js` |
-
-Rows the plan keeps but no test here covers: #7, #11 and #20 (now
-matches), #8 and #19 (WPT), #10 (RPC; with the TS cells) and #12 (heap
-snapshots).
+  `DataCloneError`; for a URL or a URLSearchParams, `Could not serialize
+  object of type "<constructor>".`

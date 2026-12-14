@@ -77,13 +77,6 @@ namespace urlpattern {
 class URLPattern;
 }  // namespace urlpattern
 
-class URL;
-class URLSearchParams;
-namespace url {
-class URL;
-class URLSearchParams;
-}  // namespace url
-
 // A subset of the standard Navigator API.
 class Navigator final: public jsg::Object {
  public:
@@ -1102,17 +1095,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_NESTED_TYPE(Navigator);
     }
 
-    // Under the TS_URL autogate, the per-isolate bootstrap (src/per_isolate/main-post.ts)
-    // installs the TypeScript URL and URLSearchParams instead.
-    if (!util::Autogate::isEnabled(util::AutogateKey::TS_URL)) {
-      if (flags.getSpecCompliantUrl()) {
-        JSG_NESTED_TYPE_NAMED(url::URL, URL);
-        JSG_NESTED_TYPE_NAMED(url::URLSearchParams, URLSearchParams);
-      } else {
-        JSG_NESTED_TYPE(URL);
-        JSG_NESTED_TYPE(URLSearchParams);
-      }
-    }
+    // The per-isolate bootstrap (src/per_isolate/main-post.ts) defines URL and URLSearchParams;
+    // the TypeScript override below declares them.
 
     // Under the TS_URL_PATTERN autogate, the per-isolate bootstrap installs the TypeScript
     // URLPattern instead.
@@ -1304,6 +1288,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
         DOMException: typeof DOMException;
         QuotaExceededError: typeof QuotaExceededError;
+        URL: typeof URL;
+        URLSearchParams: typeof URLSearchParams;
         MessageChannel: typeof MessageChannel;
         MessagePort: typeof MessagePort;
         EventSource: typeof EventSource;
@@ -1327,6 +1313,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
         DOMException: typeof DOMException;
         QuotaExceededError: typeof QuotaExceededError;
+        URL: typeof URL;
+        URLSearchParams: typeof URLSearchParams;
         MessageChannel: typeof MessageChannel;
         MessagePort: typeof MessagePort;
         EventSource: typeof EventSource;

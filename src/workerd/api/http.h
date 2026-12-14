@@ -20,13 +20,12 @@
 
 #include <workerd/api/cf-property.h>
 #include <workerd/api/js-readable-stream.h>
-#include <workerd/api/url-standard.h>
-#include <workerd/api/url.h>
 #include <workerd/io/compatibility-date.capnp.h>
 #include <workerd/jsg/async-context.h>
 #include <workerd/jsg/jsg.h>
 
 #include <kj/compat/http.h>
+#include <kj/compat/url.h>
 
 namespace workerd::api {
 
@@ -54,8 +53,6 @@ class Body: public jsg::Object {
       jsg::JsRef<jsg::JsBufferSource>,
       jsg::Ref<Blob>,
       jsg::Ref<FormData>,
-      jsg::Ref<URLSearchParams>,
-      jsg::Ref<url::URLSearchParams>,
       // Before the async generator, which would take a URLSearchParams as an iterable.
       JsUrlSearchParams,
       jsg::AsyncGeneratorIgnoringStrings<jsg::Value>>;

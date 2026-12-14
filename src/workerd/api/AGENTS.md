@@ -28,7 +28,7 @@ tests/               # JS integration tests (238 entries); each test = .js + .wd
 | Streams internals              | `streams/` (see `streams/README.md` for architecture) |
 | Crypto (WebCrypto)             | `crypto/crypto.h`, `crypto/impl.h`, `crypto/keys.h`   |
 | Node.js compat (C++)           | `node/node.h` (NODEJS_MODULES macro), per-module .h   |
-| URL (legacy vs standard)       | `url.h` (legacy), `url-standard.h` (spec-compliant)   |
+| URL / URLSearchParams          | `src/per_isolate/url/` (TypeScript); `url-bridge.h` (C++ side); `url.h` (legacy kj::Url backend) |
 | Encoding (TextEncoder/Dec)     | `encoding.h`; stream variants in `streams/encoding.h` |
 | Scheduled / Queue / Alarm      | `scheduled.h`, `queue.h`, `actor-state.h`             |
 | HTMLRewriter                   | `html-rewriter.h`                                     |
@@ -43,6 +43,6 @@ tests/               # JS integration tests (238 entries); each test = .js + .wd
 - `global-scope.h` forward-declares most API classes; `ServiceWorkerGlobalScope` registers all nested types
 - Event dispatch: `EventTarget::dispatchEventImpl` takes a `DispatchExceptionPolicy` (PROPAGATE for runtime top-level delivery, REPORT for spec surfaces); UA-fired WebSocket/EventSource/MessagePort dispatches use REPORT plus a fail-fast reaction via `DispatchResult::firstException`. Events are untrusted by default; runtime construction sites pass `Trusted::YES`. `on<type>` handler attributes go through `EventTarget::setEventHandlerAttribute` (positioned trampoline listeners)
 - Node.js compat: add C++ class + register in `NODEJS_MODULES(V)` macro in `node/node.h`; experimental modules go in `NODEJS_MODULES_EXPERIMENTAL(V)`
-- URL has dual impl: legacy (`url.h`) vs standard (`url-standard.h`); compat flag selects which
+- URL is TypeScript (`src/per_isolate/url/`) over two backends: ada (`url_standard`) or the legacy kj::Url one (`url.h`'s `LegacyUrlHandle`)
 - Streams has dual impl: internal (`streams/internal.h`) vs standard (`streams/standard.h`)
 - Test naming: `tests/<feature>-test.js` + `tests/<feature>-test.wd-test`; C++ unit tests: `<feature>-test.c++`

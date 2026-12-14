@@ -24,12 +24,13 @@ import unsafe from 'workerd:unsafe';
 
 const MODE = env.MODE;
 
-// Top-level state every case creates. Each object is a JSG resource whose C++ side the snapshot
-// carries either as a snapshotClone() (Headers, URL) or by recreating a stateless type (Crypto,
-// SubtleCrypto, Navigator), except TextEncoder and TextDecoder: only @all-autogates runs the
-// pipeline, and the TS_TEXT_ENCODER / TS_TEXT_DECODER autogates make them the bootstrap's
-// TypeScript classes there (an idle TextDecoder holds no native state or a flushed
-// TextDecoderState whose SnapshotTransfer clones it, while a mid-stream one refuses).
+// Top-level state every case creates. The snapshot carries a JSG resource's C++ side either as a
+// snapshotClone() (Headers, and the LegacyUrlHandle under a URL without url_standard) or by
+// recreating a stateless type (Crypto, SubtleCrypto, Navigator). URL is the bootstrap's TypeScript
+// class, and so are TextEncoder and TextDecoder under the TS_TEXT_ENCODER and TS_TEXT_DECODER
+// autogates, which only @all-autogates, the variant that runs the pipeline, turns on (an idle
+// TextDecoder holds no native state or a flushed TextDecoderState whose SnapshotTransfer clones
+// it, while a mid-stream one refuses).
 const headers = new Headers({ 'x-a': '1', 'content-type': 'text/plain' });
 headers.append('x-a', '2');
 const url = new URL('https://example.com/p/a/t/h?query=string&x=1#hash');
@@ -92,9 +93,8 @@ switch (MODE) {
     kept.decode(new Uint8Array([0x82]), { stream: true });
     break;
   case 'searchparams':
-    // The C++ URLSearchParams is not transferable either. URL::snapshotClone() drops the one it
-    // created lazily, but a reference the top level keeps makes it reachable. The TypeScript one
-    // (the TS_URL autogate) is a JavaScript object over its URL's LegacyUrlHandle, and travels.
+    // A searchParams the top level keeps: a JavaScript object over its URL's LegacyUrlHandle,
+    // which travels with the URL.
     params = url.searchParams;
     break;
   case 'cpp-streams-pending-pull':
@@ -389,13 +389,6 @@ async function test(ctrl, env) {
     pipelineOn,
     'runner: snapshotUsed'
   );
-  // Whether URL is the TypeScript implementation (the TS_URL autogate), which decides whether the
-  // searchparams case can be carried. User code cannot read an autogate, but unlike a JSG class,
-  // a TypeScript class's source text is not [native code].
-  const tsUrl = !Function.prototype.toString
-    .call(URL)
-    .includes('[native code]');
-
   // Cases whose top level the zygote can carry: started from the snapshot when the pipeline is
   // on.
   const transferable = [
@@ -419,12 +412,11 @@ async function test(ctrl, env) {
     // (src/rust/api/url.rs) marked snapshot_stateless.
     'fs',
     'cjk-legacy-decoder',
-    ...(tsUrl ? ['searchparams'] : []),
+    'searchparams',
   ];
   // Cases that fail the zygote: always plain Workers.
   const fallback = [
     'unclonable',
-    ...(tsUrl ? [] : ['searchparams']),
     'midstream-decoder',
     'midstream-cjk-legacy-decoder',
     // A recorded performance entry is JavaScript state the clone cannot carry.
