@@ -118,6 +118,23 @@ export const testDeclaredPorts = {
   },
 };
 
+// listen(cb) and listen(null, cb) bind port 0, like listen(0, cb).
+export const testListenCallbackOnly = {
+  async test() {
+    let calls = 0;
+    const onListening = () => calls++;
+    const a = net.createServer();
+    strictEqual(a.listen(onListening), a);
+    const b = net.createServer().listen(null, onListening);
+    await Promise.all([once(a, 'listening'), once(b, 'listening')]);
+    strictEqual(calls, 2);
+    ok(a.address().port > 0 && b.address().port > 0);
+    notStrictEqual(a.address().port, b.address().port);
+    a.close();
+    b.close();
+  },
+};
+
 // A real inbound connection on a declared listener reaches the net.Server that
 // listen(0)'d on it, with the socket's local port being that port.
 export const testInboundOnDeclaredPort = {

@@ -504,8 +504,12 @@ class ServerImpl extends EventEmitter {
           'only a net.BoundSocket handle is supported'
         );
       }
+      // listen(cb) leaves the callback in options.port; like listen() and
+      // listen(null), it means port 0.
       let port =
-        opts.port == null ? 0 : validatePort(opts.port, 'options.port');
+        opts.port == null || typeof args[0] === 'function'
+          ? 0
+          : validatePort(opts.port, 'options.port');
       const reusePort = opts.reusePort ?? false;
       validateBoolean(reusePort, 'options.reusePort');
       let host = opts.host;
