@@ -29,6 +29,7 @@ import {
   opendirSync,
   opendir,
 } from 'node:fs';
+import { basename } from 'node:path';
 
 strictEqual(typeof existsSync, 'function');
 strictEqual(typeof writeFileSync, 'function');
@@ -268,6 +269,43 @@ export const mkdtempSyncTest = {
     ok(existsSync(ret1));
     ok(existsSync(ret2));
     throws(() => mkdtempSync('/bundle/testdir-'), kEPermError);
+  },
+};
+
+// The prefix is only the start of a name, so it may name an existing
+// directory or file. A prefix ending in '/' creates the directory inside it.
+export const mkdtempExistingPrefixTest = {
+  async test() {
+    const base = mkdtempSync('/tmp/prefix-');
+    mkdirSync(`${base}/dir`);
+    writeFileSync(`${base}/file`, '');
+    const assertTmpDir = (path, prefix) => {
+      match(path, new RegExp(`^${prefix}\\d+$`));
+      ok(statSync(path).isDirectory());
+    };
+
+    const inDir = mkdtempSync(`${base}/dir/`);
+    assertTmpDir(inDir, `${base}/dir/`);
+    deepStrictEqual(readdirSync(`${base}/dir`), [basename(inDir)]);
+    assertTmpDir(mkdtempSync(`${base}/dir`), `${base}/dir`);
+    assertTmpDir(mkdtempSync(`${base}/file`), `${base}/file`);
+
+    assertTmpDir(await promises.mkdtemp(`${base}/dir/`), `${base}/dir/`);
+    const viaCallback = await new Promise((resolve, reject) => {
+      mkdtemp(`${base}/dir/`, (err, dir) => {
+        if (err) reject(err);
+        else resolve(dir);
+      });
+    });
+    assertTmpDir(viaCallback, `${base}/dir/`);
+    {
+      using disposable = mkdtempDisposableSync(`${base}/dir/`);
+      assertTmpDir(disposable.path, `${base}/dir/`);
+    }
+
+    throws(() => mkdtempSync(`${base}/file/`), kENotDirError);
+    throws(() => mkdtempSync(`${base}/missing/`), kENoEntError);
+    throws(() => mkdtempSync('/bundle/'), kEPermError);
   },
 };
 

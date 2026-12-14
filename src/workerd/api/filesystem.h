@@ -139,9 +139,9 @@ class FileSystemModule final: public jsg::Object {
 
   struct MkdirOptions {
     bool recursive = false;
-    // When temp is true, the directory name will be augmented with an
-    // additional random string to make it unique and the directory name
-    // will be returned.
+    // When tmp is true, the path is a name prefix, which may itself exist: a
+    // counter is appended to it to make the name unique, and the path of the
+    // new directory is returned.
     bool tmp = false;
     JSG_STRUCT(recursive, tmp);
   };
