@@ -2143,10 +2143,14 @@ wd_test(
     data = ["request-signal-passthrough.js"],
 )
 
+# The 28 cases start ~35 dynamic worker isolates; under @all-autogates in debug builds,
+# per-isolate bootstrap compilation makes a single process exceed the 15s medium timeout.
 wd_test(
     src = "worker-loader-test.wd-test",
     args = ["--experimental"],
     data = ["worker-loader-test.js"],
+    shard_count = 4,
+    supports_sharding = True,
 )
 
 # Each case starts Pyodide from scratch in a new isolate, which takes several seconds in debug and
