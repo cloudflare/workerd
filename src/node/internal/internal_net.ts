@@ -100,7 +100,10 @@ import { default as urlUtil } from 'node-internal:url';
 
 import { inspect } from 'node-internal:internal_inspect';
 import { isIP, isIPv4, isIPv6 } from 'node-internal:internal_net_ip';
-import type { FixedLengthArray } from 'node-internal:internal_utils';
+import {
+  constructCallableClass,
+  type FixedLengthArray,
+} from 'node-internal:internal_utils';
 
 export { isIP, isIPv4, isIPv6 };
 
@@ -708,28 +711,16 @@ class ServerImpl extends EventEmitter {
 
 export declare class Server extends ServerImpl {}
 
-// As in Node.js, net.Server() can be called without `new`. ServerImpl's
-// private fields can't be added to an object that already exists, so
-// Server.call(this) from a pre-ES6 subclass throws the TypeError a class
-// constructor would.
+// As in Node.js, net.Server() can be called without `new`.
 export function Server(
   this: unknown,
   options?: ServerOptions | ((socket: Socket) => void),
   connectionListener?: (socket: Socket) => void
 ): Server {
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- undefined when called without `new`
-  if (new.target === undefined && this instanceof Server) {
-    throw new TypeError(
-      "Class constructor Server cannot be invoked without 'new'"
-    );
-  }
-  const server: Server = Reflect.construct(
-    ServerImpl,
-    [options, connectionListener],
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- undefined when called without `new`
-    new.target ?? Server
-  );
-  return server;
+  return constructCallableClass(ServerImpl, Server, this, new.target, [
+    options,
+    connectionListener,
+  ]);
 }
 Server.prototype = ServerImpl.prototype;
 Server.prototype.constructor = Server;

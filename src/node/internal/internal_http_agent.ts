@@ -6,6 +6,7 @@
 import { EventEmitter } from 'node-internal:events';
 import { validateOneOf, validateNumber } from 'node-internal:validators';
 import { ERR_METHOD_NOT_IMPLEMENTED } from 'node-internal:internal_errors';
+import { constructCallableClass } from 'node-internal:internal_utils';
 import type {
   RequestOptions,
   Agent as _Agent,
@@ -18,7 +19,8 @@ import type { Duplex } from 'node:stream';
 // This is mostly a stub implementation.
 // We don't intend to support the Agent API right now beyond providing a very limited stub API.
 //
-export class Agent extends EventEmitter implements _Agent {
+// node:http exports the Agent function below, which wraps this class.
+class AgentImpl extends EventEmitter implements _Agent {
   defaultPort: number;
   protocol: string;
 
@@ -75,8 +77,6 @@ export class Agent extends EventEmitter implements _Agent {
       this.maxTotalSockets = Infinity;
     }
   }
-
-  static defaultMaxSockets: number = Infinity;
 
   createConnection(
     _options: NetConnectOpts,
@@ -136,6 +136,19 @@ export class Agent extends EventEmitter implements _Agent {
     // Not implemented. Acts as a no-op.
   }
 }
+
+export declare class Agent extends AgentImpl {
+  static defaultMaxSockets: number;
+}
+
+// As in Node.js, http.Agent() can be called without `new`.
+export function Agent(this: unknown, options?: AgentOptions): Agent {
+  return constructCallableClass(AgentImpl, Agent, this, new.target, [options]);
+}
+Agent.prototype = AgentImpl.prototype;
+Agent.prototype.constructor = Agent;
+Object.setPrototypeOf(Agent, EventEmitter);
+Agent.defaultMaxSockets = Infinity;
 
 export const globalAgent = new Agent({
   keepAlive: true,

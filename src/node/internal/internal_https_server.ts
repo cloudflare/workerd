@@ -4,9 +4,12 @@
 
 import { Server as HttpServer } from 'node-internal:internal_http_server';
 import { ERR_METHOD_NOT_IMPLEMENTED } from 'node-internal:internal_errors';
-import type { Server as _Server } from 'node:https';
+import { constructCallableClass } from 'node-internal:internal_utils';
+import type { Server as _Server, ServerOptions } from 'node:https';
+import type { RequestListener } from 'node:http';
 
-export class Server extends HttpServer implements _Server {
+// node:https exports the Server function below, which wraps this class.
+class HttpsServerImpl extends HttpServer implements _Server {
   addContext(): void {
     // Workerd don't support TLS SecureContext. It doesn't
     // make sense to support this for us.
@@ -30,3 +33,20 @@ export class Server extends HttpServer implements _Server {
     throw new ERR_METHOD_NOT_IMPLEMENTED('setTicketKeys');
   }
 }
+
+export declare class Server extends HttpsServerImpl {}
+
+// As in Node.js, https.Server() can be called without `new`.
+export function Server(
+  this: unknown,
+  options?: ServerOptions | RequestListener,
+  requestListener?: RequestListener
+): Server {
+  return constructCallableClass(HttpsServerImpl, Server, this, new.target, [
+    options,
+    requestListener,
+  ]);
+}
+Server.prototype = HttpsServerImpl.prototype;
+Server.prototype.constructor = Server;
+Object.setPrototypeOf(Server, HttpServer);

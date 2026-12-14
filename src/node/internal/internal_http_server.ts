@@ -26,6 +26,7 @@ import {
   EADDRINUSE,
 } from 'node-internal:internal_errors';
 import { EventEmitter } from 'node-internal:events';
+import { constructCallableClass } from 'node-internal:internal_utils';
 import { getDefaultHighWaterMark } from 'node-internal:streams_state';
 import {
   kErrored,
@@ -108,10 +109,8 @@ const multipleForbiddenHeaders = [
   'max-forwards',
 ];
 
-export class Server
-  extends EventEmitter
-  implements _Server, BaseWithHttpOptions
-{
+// node:http exports the Server function below, which wraps this class.
+class ServerImpl extends EventEmitter implements _Server, BaseWithHttpOptions {
   // @ts-expect-error TS2416 Server is not assignable to same property in base type.
   [kIncomingMessage]: typeof IncomingMessage = IncomingMessage;
   // @ts-expect-error TS2416 Server is not assignable to same property in base type.
@@ -418,6 +417,23 @@ export class Server
     return promise;
   }
 }
+
+export declare class Server extends ServerImpl {}
+
+// As in Node.js, http.Server() can be called without `new`.
+export function Server(
+  this: unknown,
+  options?: ServerOptions | RequestListener,
+  requestListener?: RequestListener
+): Server {
+  return constructCallableClass(ServerImpl, Server, this, new.target, [
+    options,
+    requestListener,
+  ]);
+}
+Server.prototype = ServerImpl.prototype;
+Server.prototype.constructor = Server;
+Object.setPrototypeOf(Server, EventEmitter);
 
 // We use this handler to not expose this.#fetchResponse to outside world.
 let getServerResponseFetchResponse: (

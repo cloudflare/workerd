@@ -6,10 +6,12 @@
 /* eslint-disable @typescript-eslint/no-deprecated,@typescript-eslint/restrict-plus-operands */
 
 import { Agent as HttpAgent } from 'node-internal:internal_http_agent';
+import { constructCallableClass } from 'node-internal:internal_utils';
 import type { AgentOptions } from 'node:http';
 import type { RequestOptions } from 'node:https';
 
-export class Agent extends HttpAgent {
+// node:https exports the Agent function below, which wraps this class.
+class HttpsAgentImpl extends HttpAgent {
   maxCachedSessions: number = 100;
 
   constructor(options?: AgentOptions) {
@@ -101,6 +103,18 @@ export class Agent extends HttpAgent {
     return name;
   }
 }
+
+export declare class Agent extends HttpsAgentImpl {}
+
+// As in Node.js, https.Agent() can be called without `new`.
+export function Agent(this: unknown, options?: AgentOptions): Agent {
+  return constructCallableClass(HttpsAgentImpl, Agent, this, new.target, [
+    options,
+  ]);
+}
+Agent.prototype = HttpsAgentImpl.prototype;
+Agent.prototype.constructor = Agent;
+Object.setPrototypeOf(Agent, HttpAgent);
 
 export const globalAgent = new Agent({
   keepAlive: true,

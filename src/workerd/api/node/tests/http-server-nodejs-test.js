@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { strictEqual, ok, throws, notStrictEqual, rejects } from 'node:assert';
@@ -783,6 +784,76 @@ export const testHttpServer = {
     strictEqual(await xxBar.text(), '/');
 
     strictEqual(request_number, 4);
+  },
+};
+
+// As in Node.js, http.Server() and https.Server() can be called without
+// `new`, and stay subclassable with `class extends`.
+export const testHttpServerCallWithoutNew = {
+  async test(_ctrl, env) {
+    throws(() => http.Server('foo'), { code: 'ERR_INVALID_ARG_TYPE' });
+
+    await using server = http.Server((req, res) => {
+      res.end(`http ${req.url}`);
+    });
+    ok(server instanceof http.Server);
+    strictEqual(server.constructor, http.Server);
+    strictEqual(Object.getPrototypeOf(server), http.Server.prototype);
+    await new Promise((resolve) => server.listen(0, resolve));
+    currentTestPort = server.address().port;
+    const res = await env.SERVICE.fetch('https://example.com/plain');
+    strictEqual(await res.text(), 'http /plain');
+
+    const secure = https.Server({ highWaterMark: 1234 });
+    ok(secure instanceof https.Server);
+    ok(secure instanceof http.Server);
+    strictEqual(secure.constructor, https.Server);
+    strictEqual(secure.highWaterMark, 1234);
+    strictEqual(typeof secure.setTicketKeys, 'function');
+    strictEqual(Object.getPrototypeOf(https.Server), http.Server);
+    strictEqual(
+      Object.getPrototypeOf(https.Server.prototype),
+      http.Server.prototype
+    );
+
+    // A pre-ES6 subclass can't call Server on its own `this`.
+    throws(() => http.Server.call(new http.Server()), {
+      name: 'TypeError',
+      message: "Class constructor Server cannot be invoked without 'new'",
+    });
+  },
+};
+
+export const testHttpServerSubclass = {
+  async test(_ctrl, env) {
+    class MyServer extends http.Server {
+      greeting = 'hi';
+      constructor(listener) {
+        super({ highWaterMark: 4321 }, listener);
+      }
+      address() {
+        return { ...super.address(), mine: true };
+      }
+    }
+    await using server = new MyServer((req, res) => {
+      res.end(`${server.greeting} ${req.url}`);
+    });
+    ok(server instanceof MyServer);
+    ok(server instanceof http.Server);
+    strictEqual(server.constructor, MyServer);
+    strictEqual(server.highWaterMark, 4321);
+    await new Promise((resolve) => server.listen(0, resolve));
+    strictEqual(server.address().mine, true);
+    currentTestPort = server.address().port;
+    const res = await env.SERVICE.fetch('https://example.com/sub');
+    strictEqual(await res.text(), 'hi /sub');
+
+    class MySecureServer extends https.Server {}
+    const secure = new MySecureServer();
+    ok(secure instanceof MySecureServer);
+    ok(secure instanceof https.Server);
+    ok(secure instanceof http.Server);
+    strictEqual(secure.constructor, MySecureServer);
   },
 };
 

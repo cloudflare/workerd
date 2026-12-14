@@ -132,6 +132,30 @@ export function spliceOne(list: unknown[], index: number): void {
 // object out of V8's slow dictionary mode.
 export const kNullProtoObject = Object.freeze({ __proto__: null });
 
+type AnyConstructor<I extends object = object> = new (...args: never[]) => I;
+
+// Body of the function that wraps an ES class `impl` for a Node.js class,
+// such as net.Server or http.Agent, that also constructs when called without
+// `new`. Pass `this` and `new.target`, and give `fn` impl's prototype.
+// fn.call(this) from a pre-ES6 subclass throws the TypeError a class
+// constructor does: class fields can only be set up on an object the class
+// constructs itself.
+export function constructCallableClass<I extends object>(
+  impl: AnyConstructor<I>,
+  fn: AnyConstructor,
+  self: unknown,
+  newTarget: AnyConstructor | undefined,
+  args: unknown[]
+): I {
+  if (newTarget === undefined && self instanceof fn) {
+    throw new TypeError(
+      `Class constructor ${fn.name} cannot be invoked without 'new'`
+    );
+  }
+  // newTarget and fn both inherit impl's prototype, so the result is an I.
+  return Reflect.construct(impl, args, newTarget ?? fn) as I;
+}
+
 export const kCustomPromisifiedSymbol = Symbol.for(
   'nodejs.util.promisify.custom'
 );
