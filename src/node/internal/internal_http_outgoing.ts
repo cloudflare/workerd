@@ -32,6 +32,7 @@ import {
   utcDate,
 } from 'node-internal:internal_http';
 import { IncomingMessage } from 'node-internal:internal_http_incoming';
+import type { Socket } from 'node:net';
 import { EventEmitter } from 'node-internal:events';
 import type {
   OutgoingMessage as _OutgoingMessage,
@@ -200,6 +201,9 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
 
   // @ts-expect-error TS2416 IncomingMessage is not feature complete yet.
   readonly req?: IncomingMessage | undefined;
+  // Only a ClientRequest, or a message given a socket later, has one. This
+  // is a type declaration only, so res.socket stays undefined until then.
+  declare socket: Socket | null;
   #buffer: MessageBuffer | undefined | null;
 
   // Queue that holds all currently pending data, until the response will be
@@ -496,6 +500,24 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
   // @ts-expect-error TS2611 Required for accessor
   get writableNeedDrain(): boolean {
     return !this.destroyed && !this.finished && this[kNeedDrain];
+  }
+
+  // As in Node, this sets the timeout on the message's socket, or on the
+  // socket it is given later through 'socket'. A ServerResponse made from
+  // a fetch request has no socket, so the timeout is never armed there.
+  setTimeout(msecs: number, callback?: VoidFunction): this {
+    if (callback) {
+      this.on('timeout', callback);
+    }
+
+    if (this.socket) {
+      this.socket.setTimeout(msecs);
+    } else {
+      this.once('socket', (assigned: Socket) => {
+        assigned.setTimeout(msecs);
+      });
+    }
+    return this;
   }
 
   setHeader(name: string, value: number | string | string[]): this {

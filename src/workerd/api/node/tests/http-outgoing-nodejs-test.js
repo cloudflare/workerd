@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import http from 'node:http';
-import { throws, strictEqual, ok } from 'node:assert';
+import { throws, strictEqual, deepStrictEqual, ok } from 'node:assert';
 import { httpServerHandler } from 'cloudflare:node';
 import { mock } from 'node:test';
 import stream from 'node:stream';
@@ -440,6 +440,60 @@ export const testHttpOutgoingDifferentVersions = {
   },
 };
 
+// Test is taken from test/parallel/test-http-outgoing-settimeout.js
+export const testHttpOutgoingSetTimeout = {
+  test() {
+    {
+      // With a socket, the timeout is set on it at once.
+      const msg = new http.OutgoingMessage();
+      const setTimeout = mock.fn();
+      msg.socket = { setTimeout };
+      const callback = () => {};
+      strictEqual(msg.setTimeout(42, callback), msg);
+      deepStrictEqual(
+        setTimeout.mock.calls.map((c) => c.arguments),
+        [[42]]
+      );
+      deepStrictEqual(msg.listeners('timeout'), [callback]);
+    }
+
+    {
+      // Without one, it is set on the socket the message is given later.
+      const msg = new http.OutgoingMessage();
+      strictEqual(msg.setTimeout(23), msg);
+      strictEqual(msg.listenerCount('timeout'), 0);
+      const setTimeout = mock.fn();
+      msg.emit('socket', { setTimeout });
+      deepStrictEqual(
+        setTimeout.mock.calls.map((c) => c.arguments),
+        [[23]]
+      );
+      // Only the first socket gets it.
+      msg.emit('socket', { setTimeout });
+      strictEqual(setTimeout.mock.callCount(), 1);
+    }
+  },
+};
+
+// A fetch-backed ServerResponse has no socket: res.setTimeout() registers
+// the callback and the response completes as usual.
+export const testHttpServerResponseSetTimeout = {
+  async test(_ctrl, env) {
+    const callback = mock.fn();
+    await using server = http.createServer((req, res) => {
+      strictEqual(res.setTimeout(1000, callback), res);
+      deepStrictEqual(res.listeners('timeout'), [callback]);
+      res.end('ok');
+    });
+    server.listen(8080);
+
+    const res = await env.SERVICE.fetch('https://cloudflare.com');
+    strictEqual(res.status, 200);
+    strictEqual(await res.text(), 'ok');
+    strictEqual(callback.mock.callCount(), 0);
+  },
+};
+
 export default httpServerHandler({ port: 8080 });
 
 // Relevant Node.js tests
@@ -455,6 +509,7 @@ export default httpServerHandler({ port: 8080 });
 // - [x] test/parallel/test-http-outgoing-properties.js
 // - [x] test/parallel/test-http-outgoing-proto.js
 // - [x] test/parallel/test-http-outgoing-renderHeaders.js
+// - [x] test/parallel/test-http-outgoing-settimeout.js
 // - [x] test/parallel/test-http-outgoing-writableFinished.js
 // - [x] test/parallel/test-http-outgoing-write-types.js
 
@@ -465,4 +520,3 @@ export default httpServerHandler({ port: 8080 });
 // - [ ] test/parallel/test-http-outgoing-message-capture-rejection.js
 // - [ ] test/parallel/test-http-outgoing-message-inheritance.js
 // - [ ] test/parallel/test-http-outgoing-message-write-callback.js
-// - [ ] test/parallel/test-http-outgoing-settimeout.js
