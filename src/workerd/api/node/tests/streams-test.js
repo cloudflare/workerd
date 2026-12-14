@@ -1524,6 +1524,24 @@ export const error_once = {
   },
 };
 
+export const finishedPromiseNullOptions = {
+  async test() {
+    // Like Node, finished() from node:stream/promises treats null options
+    // as no options.
+    const duplex = new Duplex({
+      read() {},
+      write(chunk, encoding, cb) {
+        cb();
+      },
+    });
+    const done = promises.finished(duplex, null);
+    duplex.push(null);
+    duplex.end();
+    duplex.resume();
+    await done;
+  },
+};
+
 export const finishedTest = {
   async test(ctrl, env, ctx) {
     const promisify = (await import('node:util')).promisify;

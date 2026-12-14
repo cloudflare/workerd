@@ -384,15 +384,15 @@ function eosWeb(
 
 export function finished(
   stream: Readable | Writable,
-  opts: EOSOptions = {}
+  opts?: EOSOptions | null
 ): Promise<void> {
   let autoCleanup = false;
-  if (opts.cleanup) {
+  if (opts?.cleanup) {
     validateBoolean(opts.cleanup, 'cleanup');
     autoCleanup = opts.cleanup;
   }
   return new Promise<void>((resolve, reject) => {
-    const cleanup = eos(stream, opts, (err: unknown) => {
+    const cleanup = eos(stream, opts ?? {}, (err: unknown) => {
       if (autoCleanup) {
         cleanup();
       }
