@@ -1213,6 +1213,9 @@ kj_test(
 
 kj_test(
     src = "jsrpc-call-plan-test.c++",
+    # Most cases start one or two TestFixture isolates; running them all in one process can exceed
+    # the 15s medium-test timeout in debug builds with all autogates enabled.
+    shard_count = 4,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
