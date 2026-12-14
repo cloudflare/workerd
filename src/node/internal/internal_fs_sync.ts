@@ -52,6 +52,8 @@ import {
   validateWriteArgs,
   validateWriteFileArgs,
   validateOpendirArgs,
+  toEncodingOptions,
+  getValidEncoding,
 } from 'node-internal:internal_fs_utils';
 import {
   parseFileMode,
@@ -152,17 +154,10 @@ export function appendFileSync(
   data: string | ArrayBufferView,
   options: ValidEncoding | WriteFileOptions = {}
 ): number {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options as BufferEncoding };
-  }
-  const {
-    encoding = 'utf8',
-    mode = 0o666,
-    flag = 'a',
-    flush = false,
-  } = options ?? {};
-  // We defer to writeFileSync for the actual implementation and validation
-  return writeFileSync(path, data, { encoding, mode, flag, flush });
+  const opts = toEncodingOptions(options);
+  // We defer to writeFileSync for the actual implementation and validation.
+  // Like Node, a falsy flag means the default one, which appends.
+  return writeFileSync(path, data, { ...opts, flag: opts.flag || 'a' });
 }
 
 export function chmodSync(path: FilePath, mode: string | number): void {
@@ -487,14 +482,9 @@ export function mkdtempSync(
   prefix: FilePath,
   options: ValidEncoding | MkdirTempSyncOptions = {}
 ): string {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const { encoding = 'utf8' } = options;
-  if (!Buffer.isEncoding(encoding) && encoding !== 'buffer') {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const encoding = getValidEncoding(opts.encoding);
   prefix = normalizePath(prefix, encoding);
   const ret = cffs.mkdir(normalizePath(prefix), {
     recursive: false,
@@ -581,9 +571,6 @@ export function readdirSync(
   path: FilePath,
   options: ValidEncoding | ReadDirOptions = {}
 ): ReadDirResult {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
   const {
     path: normalizedPath,
     encoding,
@@ -666,14 +653,9 @@ export function readlinkSync(
   path: FilePath,
   options: ValidEncoding | ReadLinkSyncOptions = {}
 ): string | Buffer {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const { encoding = 'utf8' } = options;
-  if (!Buffer.isEncoding(encoding) && encoding !== 'buffer') {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const encoding = getValidEncoding(opts.encoding);
   const dest = Buffer.from(
     cffs.readLink(normalizePath(path), { failIfNotSymlink: true })
   );
@@ -728,14 +710,9 @@ export function realpathSync(
   p: FilePath,
   options: ValidEncoding | ReadLinkSyncOptions = {}
 ): string | Buffer {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const { encoding = 'utf8' } = options;
-  if (!Buffer.isEncoding(encoding) && encoding !== 'buffer') {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const encoding = getValidEncoding(opts.encoding);
   const dest = Buffer.from(
     cffs.readLink(normalizePath(p), { failIfNotSymlink: false })
   );

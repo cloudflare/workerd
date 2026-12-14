@@ -95,6 +95,27 @@ export type RmDirOptions = NodeRmDirOptions & {
 
 export type ValidEncoding = BufferEncoding | 'buffer' | null;
 
+// Like Node, treats null options as no options and a string as the
+// encoding. Anything else is returned as is for the caller to validate.
+export function toEncodingOptions<
+  T extends { encoding?: string | null | undefined },
+>(options: T | string | null | undefined): Partial<T> {
+  if (options == null) return {};
+  if (typeof options === 'string') return { encoding: options } as Partial<T>;
+  return options;
+}
+
+// Like Node, a null or missing encoding means utf8.
+export function getValidEncoding(encoding: unknown): BufferEncoding | 'buffer' {
+  encoding ??= 'utf8';
+  if (encoding === 'buffer') return encoding;
+  if (typeof encoding === 'string' && Buffer.isEncoding(encoding)) {
+    // Buffer.isEncoding() only narrows to string, but it has checked the name.
+    return encoding as BufferEncoding;
+  }
+  throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
+}
+
 import type { Stat as InternalStat } from 'cloudflare-internal:filesystem';
 
 // A non-public symbol used to ensure that certain constructors cannot
@@ -281,11 +302,13 @@ export function validateChmodArgs(
 
 export function validateMkDirArgs(
   path: FilePath,
-  options: number | string | MakeDirectoryOptions
+  options: number | string | MakeDirectoryOptions | null | undefined
 ): { path: URL; recursive: boolean } {
   const { recursive = false, mode = 0o777 } = ((): MakeDirectoryOptions => {
     if (typeof options === 'number' || typeof options === 'string') {
       return { mode: options };
+    } else if (options == null) {
+      return {};
     } else {
       validateObject(options, 'options');
       return options;
@@ -354,25 +377,17 @@ export type ReadDirOptions = {
 
 export function validateReaddirArgs(
   path: FilePath,
-  options: ReadDirOptions | ValidEncoding
+  options: ReadDirOptions | ValidEncoding | undefined
 ): {
   path: URL;
   encoding: ValidEncoding;
   withFileTypes: boolean;
   recursive: boolean;
 } {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const {
-    encoding = 'utf8',
-    withFileTypes = false,
-    recursive = false,
-  } = options;
-  if (encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const { withFileTypes = false, recursive = false } = opts;
+  const encoding = getValidEncoding(opts.encoding);
   validateBoolean(withFileTypes, 'options.withFileTypes');
   validateBoolean(recursive, 'options.recursive');
   return {
@@ -385,17 +400,16 @@ export function validateReaddirArgs(
 
 export function validateOpendirArgs(
   path: FilePath,
-  options: OpenDirOptions
+  options: OpenDirOptions | null | undefined
 ): {
   path: URL;
   encoding: ValidEncoding;
   recursive: boolean;
 } {
+  options ??= {};
   validateObject(options, 'options');
-  const { encoding = 'utf8', bufferSize = 32, recursive = false } = options;
-  if (!Buffer.isEncoding(encoding) && encoding !== 'buffer') {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const { bufferSize = 32, recursive = false } = options;
+  const encoding = getValidEncoding(options.encoding);
 
   // We don't implement the bufferSize option in any meaningful way but we
   // do at least validate it.
@@ -489,21 +503,12 @@ export function validateWriteFileArgs(
     path = normalizePath(path);
   }
 
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options as BufferEncoding | null };
-  }
-
-  validateObject(options, 'options');
-  const {
-    encoding = 'utf8',
-    mode = 0o666,
-    flag = 'w',
-    flush = false,
-  } = options;
-  // @ts-expect-error TS2367 types does not overlap.
-  if (encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const { mode = 0o666, flush = false } = opts;
+  // Like Node, a falsy flag means the default one.
+  const flag = opts.flag || 'w';
+  const encoding = getValidEncoding(opts.encoding);
   validateBoolean(flush, 'options.flush');
   parseFileMode(mode, 'options.mode', 0o666);
   const newFlag = stringToFlags(flag);

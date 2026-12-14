@@ -814,6 +814,12 @@ wd_test(
 )
 
 wd_test(
+    src = "fs-null-options-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-null-options-test.js"],
+)
+
+wd_test(
     src = "fs-dir-test.wd-test",
     args = ["--experimental"],
     data = ["fs-dir-test.js"],

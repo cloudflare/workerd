@@ -57,6 +57,8 @@ import {
   type ReadDirOptions,
   type WriteSyncOptions,
   type ValidEncoding,
+  toEncodingOptions,
+  getValidEncoding,
   getValidatedFd,
   validateBufferArray,
   stringToFlags,
@@ -199,22 +201,19 @@ setCustomPromisifyArgs(writev, ['bytesWritten', 'buffer']);
 export function appendFile(
   path: number | FilePath,
   data: string | ArrayBufferView,
-  optionsOrCallback: WriteFileOptions | ErrorOnlyCallback,
+  optionsOrCallback: ValidEncoding | WriteFileOptions | ErrorOnlyCallback,
   callback?: ErrorOnlyCallback
 ): void {
   let options: WriteFileOptions;
   if (typeof optionsOrCallback === 'function') {
     callback = optionsOrCallback;
-    options = {
-      encoding: 'utf8',
-      mode: 0o666,
-      flag: 'a',
-      flush: false,
-    };
+    options = {};
   } else {
-    options = optionsOrCallback;
+    options = toEncodingOptions(optionsOrCallback);
+    validateObject(options, 'options');
   }
-  writeFile(path, data, options, callback);
+  // Like Node, a falsy flag means the default one, which appends.
+  writeFile(path, data, { ...options, flag: options.flag || 'a' }, callback);
 }
 
 export function chmod(
@@ -588,23 +587,11 @@ export function mkdtemp(
   } else {
     options = optionsOrCallback;
   }
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const { encoding = null } = options;
-  if (
-    encoding !== null &&
-    encoding !== 'buffer' &&
-    !Buffer.isEncoding(encoding)
-  ) {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  getValidEncoding(opts.encoding);
 
-  callWithSingleArgCallback(
-    () => fssync.mkdtempSync(prefix, options),
-    callback
-  );
+  callWithSingleArgCallback(() => fssync.mkdtempSync(prefix, opts), callback);
 }
 
 export function open(
@@ -628,7 +615,7 @@ export function open(
     mode = modeOrCallback;
   }
   path = normalizePath(path);
-  mode = parseFileMode(mode, 'mode');
+  mode = parseFileMode(mode, 'mode', 0o666);
   flags = stringToFlags(flags);
   callWithSingleArgCallback(() => fssync.openSync(path, flags, mode), callback);
 }
@@ -1012,19 +999,10 @@ export function readlink(
   } else {
     options = optionsOrCallback;
   }
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
+  const opts = toEncodingOptions(options);
   const normalizedPath = normalizePath(path);
-  validateObject(options, 'options');
-  const { encoding = 'utf8' } = options;
-  if (
-    encoding !== null &&
-    encoding !== 'buffer' &&
-    !Buffer.isEncoding(encoding)
-  ) {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  validateObject(opts, 'options');
+  const encoding = getValidEncoding(opts.encoding);
   callWithSingleArgCallback(
     () => fssync.readlinkSync(normalizedPath, { encoding }),
     callback
@@ -1071,19 +1049,9 @@ export function realpath(
     options = optionsOrCallback;
   }
 
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-
-  validateObject(options, 'options');
-  const { encoding = 'utf8' } = options;
-  if (
-    encoding !== null &&
-    encoding !== 'buffer' &&
-    !Buffer.isEncoding(encoding)
-  ) {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const encoding = getValidEncoding(opts.encoding);
 
   const normalizedPath = normalizePath(path);
 
