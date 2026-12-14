@@ -1941,4 +1941,13 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   #
   # A Worker whose top level leaves a deferred module unevaluated starts without a startup
   # snapshot: the module stays suspended in V8 until it is evaluated.
+
+  blobStringPartsUsvString @215 :Bool
+      $compatEnableFlag("blob_string_parts_usvstring")
+      $compatDisableFlag("blob_string_parts_wtf8")
+      $compatEnableDate("2027-01-26");
+  # The Blob and File constructors convert their string parts as USVString, as the File API spec
+  # requires, so an unpaired surrogate becomes U+FFFD (EF BF BD). Without the flag it is kept as
+  # WTF-8, so `new Blob(['\ud800'])` holds ED A0 80, which is not valid UTF-8. Both take 3 bytes,
+  # so a Blob's size is the same either way; only its bytes differ.
 }
