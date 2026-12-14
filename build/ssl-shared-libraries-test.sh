@@ -5,7 +5,7 @@ export LC_ALL=C
 # Inspect what the loader resolves, including dependencies of other shared libraries.
 os=$(uname -s)
 case "$os" in
-  Linux)
+  Linux|FreeBSD)
     libraries=$(ldd "$1")
     # Bazel may encode the repository and target in the SONAME, e.g.
     # libexternal_Sboringssl+_Slibcrypto_Uinternal.so.

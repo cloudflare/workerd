@@ -5,10 +5,9 @@
 #include "jsg.h"  // can't include util.h directly due to weird cyclic dependency...
 #include "ser.h"
 #include "setup.h"
+#include "simdutf.h"
 
 #include <workerd/jsg/exception-metadata.capnp.h>
-
-#include <simdutf.h>
 
 #include <capnp/message.h>
 #include <capnp/serialize.h>

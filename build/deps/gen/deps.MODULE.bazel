@@ -34,6 +34,11 @@ bazel_dep(name = "brotli", version = "1.2.1")
 # capnp-cpp
 http.archive(
     name = "capnp-cpp",
+    patch_strip = 1,
+    patches = [
+        "//:patches/capnp-cpp/include-stdio-for-fdopen.patch",
+        "//:patches/capnp-cpp/freebsd-amd64-fibers.patch",
+    ],
     sha256 = "3d334e423ea741ecfb528ea80e4f116ba7577c05cf9912c480100a0f812a7230",
     strip_prefix = "capnproto-capnproto-84eb0ca/c++",
     type = "tgz",

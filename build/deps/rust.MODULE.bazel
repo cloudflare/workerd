@@ -6,6 +6,7 @@ RUST_TARGET_TRIPLES = [
     "x86_64-apple-darwin",
     "aarch64-unknown-linux-gnu",
     "aarch64-apple-darwin",
+    "x86_64-unknown-freebsd",
     "x86_64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
 ]
@@ -47,6 +48,29 @@ use_repo(
 )
 
 register_toolchains("@rust_toolchains//:all")
+
+# wasm-tools publishes no FreeBSD binary. Build the matching release with its Cargo.lock.
+wasm_tools_source = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+wasm_tools_source(
+    name = "wasm_tools_src",
+    build_file_content = 'exports_files(["Cargo.toml", "Cargo.lock"])',
+    sha256 = "f7db4a720f0373203f0c037c963b969c3f64c28a498767ef413e5541d6048f2c",
+    strip_prefix = "wasm-tools-1.264.0",
+    type = "tar.gz",
+    urls = ["https://static.crates.io/crates/wasm-tools/wasm-tools-1.264.0.crate"],
+)
+
+cargo_bootstrap = use_repo_rule("@rules_rust//cargo/private:cargo_bootstrap.bzl", "cargo_bootstrap_repository")
+
+cargo_bootstrap(
+    name = "wasm_tools_freebsd_x64",
+    binary = "wasm-tools",
+    cargo_lockfile = "@wasm_tools_src//:Cargo.lock",
+    cargo_toml = "@wasm_tools_src//:Cargo.toml",
+    rust_toolchain_cargo_template = "@rust_host_tools//:bin/{tool}",
+    rust_toolchain_rustc_template = "@rust_host_tools//:bin/{tool}",
+)
 
 # rust-based lolhtml dependency, including the API header.
 # Presented as a separate repository to allow overrides.
@@ -209,6 +233,7 @@ crate.annotation_select(
     triples = [
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
+        "x86_64-unknown-freebsd",
         "x86_64-pc-windows-msvc",
     ],
 )

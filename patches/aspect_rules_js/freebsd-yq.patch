@@ -1,0 +1,17 @@
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -8,4 +8,14 @@
+ )
+ 
++# npm_translate_lock executes this file directly on the repository host.
++http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
++http_archive(
++    name = "yq_freebsd_amd64",
++    build_file_content = 'exports_files(["yq"])',
++    patch_cmds = ["mv yq_freebsd_amd64 yq"],
++    sha256 = "7e8bba952a572b1c6cd5a84e7dc352ceba4fd8137b8209e5c25304763d0509b8",
++    urls = ["https://github.com/mikefarah/yq/releases/download/v4.45.2/yq_freebsd_amd64.tar.gz"],
++)
++
+ # Lower-bounds (minimum) versions for direct runtime dependencies.
+ # Do not bump these unless rules_js requires a newer version to function.

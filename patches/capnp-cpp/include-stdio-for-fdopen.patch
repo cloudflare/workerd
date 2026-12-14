@@ -1,0 +1,31 @@
+--- a/src/kj/exception.c++
++++ b/src/kj/exception.c++
+@@ -42,6 +42,7 @@
+ #include "miniposix.h"
+ #include "function.h"
+ #include "main.h"
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <exception>
+@@ -103,7 +104,6 @@
+ #endif
+ 
+ #if (__linux__ || __APPLE__ || __CYGWIN__)
+-#include <stdio.h>
+ #include <pthread.h>
+ #endif
+ 
+@@ -1165,7 +1165,12 @@
+ #endif
+ #endif
+ 
++#if defined(__FreeBSD__)
++  // libcxxrt calls a null handler rather than restoring the default.
++  std::set_terminate(&abort);
++#else
+   std::set_terminate(nullptr);
++#endif
+ }
+ 
+ StringPtr KJ_STRINGIFY(Exception::Type type) {

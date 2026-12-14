@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # Test script to verify process stdio output against golden files
 set -euo pipefail

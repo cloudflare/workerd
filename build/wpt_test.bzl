@@ -299,7 +299,7 @@ _wpt_suite_gen = rule(
 ### ---------------------
 ### (Extracts patched wptserve runtime once and generates the sidecar launcher script)
 
-WPT_ENTRYPOINT_SCRIPT_TEMPLATE = """#!/bin/bash
+WPT_ENTRYPOINT_SCRIPT_TEMPLATE = """#!/usr/bin/env bash
 set -euo pipefail
 
 # Make /usr/sbin/sysctl visible (Python needs to call it on macOS)
@@ -307,7 +307,7 @@ export PATH="$PATH:/usr/sbin"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR{to_repo_root}" && pwd)"
-PYTHON="$PWD/{python}"
+PYTHON="{python}"
 DOC_ROOT="$REPO_ROOT/$WPT_DOC_ROOT"
 # pywebsocket ignores handlers whose realpath is outside ws_doc_root, and Bazel's Linux sandbox
 # stages each file as a symlink into the execroot, so give it copies. wptserve needs ws_doc_root
@@ -374,7 +374,7 @@ def _wpt_server_entrypoint_impl(ctx):
         is_executable = True,
         content = WPT_ENTRYPOINT_SCRIPT_TEMPLATE.format(
             to_repo_root = to_repo_root,
-            python = runtime_python.interpreter.short_path,
+            python = runtime_python.interpreter_path or "$PWD/" + runtime_python.interpreter.short_path,
             runtime_dir = runtime_dir.basename,
         ),
     )
@@ -382,7 +382,7 @@ def _wpt_server_entrypoint_impl(ctx):
     return DefaultInfo(
         runfiles = ctx.runfiles(
             files = [start_src, runtime_dir],
-            transitive_files = runtime_python.files,
+            transitive_files = runtime_python.files or depset(),
         ),
         executable = start_src,
     )

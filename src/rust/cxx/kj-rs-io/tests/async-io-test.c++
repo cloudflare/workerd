@@ -37,6 +37,8 @@
 #include <cstdlib>
 #if __APPLE__
 #include <mach-o/dyld.h>  // _NSGetExecutablePath, for the re-exec'd SIGPIPE child
+#elif defined(__FreeBSD__)
+#include <sys/sysctl.h>
 #endif
 #endif
 
@@ -1162,6 +1164,12 @@ kj::String currentExecutablePath() {
   auto buffer = kj::heapArray<char>(size + 1);
   KJ_REQUIRE(_NSGetExecutablePath(buffer.begin(), &size) == 0);
   return kj::heapString(buffer.begin());
+#elif defined(__FreeBSD__)
+  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+  char buffer[PATH_MAX]{};
+  size_t size = sizeof(buffer);
+  KJ_SYSCALL(sysctl(mib, 4, buffer, &size, nullptr, 0));
+  return kj::heapString(buffer);
 #else
   char buffer[PATH_MAX]{};
   ssize_t n;

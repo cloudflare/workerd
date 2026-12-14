@@ -4,13 +4,13 @@
 
 #include "modules-new.h"
 
+#include "simdutf.h"
+
 #include <workerd/jsg/compilation.h>
 #include <workerd/jsg/function.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/setup.h>
 #include <workerd/jsg/util.h>
-
-#include <simdutf.h>
 
 #include <kj/encoding.h>
 #include <kj/mutex.h>

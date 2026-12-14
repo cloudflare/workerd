@@ -264,9 +264,9 @@ class SelfUnwrap {
   // to, matching how RTTI describes it. Any other type keeps its own name: one that delegates to a
   // type such as jsg::JsObject would otherwise be named 'Object'.
   template <SelfConvertible T>
-  static constexpr decltype(auto) getName(T*) {
+  static constexpr const std::type_info& getName(T*) {
     if constexpr (requires { requires webidl::IsRef<typename T::JsgRttiDelegate>; }) {
-      return TypeWrapper::getName(static_cast<T::JsgRttiDelegate*>(nullptr));
+      return typeid(webidl::RefType<typename T::JsgRttiDelegate>);
     } else {
       return typeid(T);
     }

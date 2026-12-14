@@ -1,0 +1,21 @@
+--- a/crate_universe/extensions.bzl
++++ b/crate_universe/extensions.bzl
+@@ -1129,7 +1129,7 @@
+                 "supported_platform_triples": cfg.supported_platform_triples,
+             }
+             kwargs = {}
+-            if len(CARGO_BAZEL_URLS) == 0:
++            if not CARGO_BAZEL_URLS or (module_ctx.os.name == "freebsd" and get_host_triple(module_ctx).str not in CARGO_BAZEL_URLS):
+                 kwargs["generator"] = "@cargo_bazel_bootstrap//:" + _bootstrap_binary(module_ctx)
+             local_crate_mirror(
+                 name = crate_repo_name,
+--- a/crate_universe/private/generator.bzl
++++ b/crate_universe/private/generator.bzl
+@@ -160,6 +160,6 @@
+     binary = "cargo-bazel.exe" if "win" in ctx.os.name else "cargo-bazel"
+     if not use_environ:
+-        if len(CARGO_BAZEL_URLS) == 0:
++        if not CARGO_BAZEL_URLS or (host_triple.system == "freebsd" and host_triple.str not in CARGO_BAZEL_URLS):
+             # For Bazel 7 and below, `path` also watches files, so to avoid
+             # volatility in lock files caused by referencing host specific
+             # files, direct references are avoided.

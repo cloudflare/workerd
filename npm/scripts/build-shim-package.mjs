@@ -15,6 +15,7 @@ function buildNeutralLib() {
   package_json.optionalDependencies = {
     '@cloudflare/workerd-darwin-arm64': process.env.WORKERD_VERSION,
     '@cloudflare/workerd-darwin-64': process.env.WORKERD_VERSION,
+    '@cloudflare/workerd-freebsd-64': process.env.WORKERD_VERSION,
     '@cloudflare/workerd-linux-arm64': process.env.WORKERD_VERSION,
     '@cloudflare/workerd-linux-64': process.env.WORKERD_VERSION,
     '@cloudflare/workerd-windows-64': process.env.WORKERD_VERSION,
