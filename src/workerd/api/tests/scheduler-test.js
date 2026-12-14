@@ -6,6 +6,8 @@ import { deepStrictEqual, strictEqual, ok, rejects } from 'node:assert';
 // Test for the Event and EventTarget standard Web API implementations.
 // The implementation for these are in api/basics.{h|c++}
 
+const SUBREQUEST_TIMER_MS = 100;
+
 export const wait = {
   async test(ctrl, env, ctx) {
     strictEqual(typeof scheduler, 'object');
@@ -59,8 +61,14 @@ export const wait = {
     deepStrictEqual(order, [0, 1, 2, 3]);
 
     // Verify that timeouts are properly canceled when IoContext is destroyed.
-    await env.subrequest.fetch('http://example.com');
-    await env.subrequest.fetch('http://example.com');
+    // Consume the response body so the subrequest finishes sending and drains
+    // its IoContext instead of staying alive until GC.
+    const res1 = await env.subrequest.fetch('http://example.com');
+    strictEqual(await res1.text(), 'not waiting');
+    // Wait past the subrequest's timer delay to confirm it was canceled.
+    await scheduler.wait(SUBREQUEST_TIMER_MS + 50);
+    const res2 = await env.subrequest.fetch('http://example.com');
+    strictEqual(await res2.text(), 'not waiting');
 
     // globalThis.scheduler can be monkeypatched over...
     scheduler = 'foo';
@@ -98,7 +106,7 @@ export default {
     // If globalThis.longWait exists, that means the timer fired after the
     // IoContext was destroyed. Boo!
     ok(!globalThis.longWait);
-    scheduler.wait(10).then(() => {
+    scheduler.wait(SUBREQUEST_TIMER_MS).then(() => {
       globalThis.longWait = true;
     });
     return new Response('not waiting');
