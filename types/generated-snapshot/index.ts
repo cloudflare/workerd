@@ -1487,11 +1487,11 @@ export declare class TextEncoder {
   get encoding(): string;
 }
 export interface TextDecoderConstructorOptions {
-  fatal: boolean;
-  ignoreBOM: boolean;
+  fatal?: boolean;
+  ignoreBOM?: boolean;
 }
 export interface TextDecoderDecodeOptions {
-  stream: boolean;
+  stream?: boolean;
 }
 export interface TextEncoderEncodeIntoResult {
   read: number;

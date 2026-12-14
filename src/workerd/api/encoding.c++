@@ -285,8 +285,6 @@ constexpr int MAX_SIZE_FOR_STACK_ALLOC = 4096;
 
 }  // namespace
 
-const TextDecoder::DecodeOptions TextDecoder::DEFAULT_OPTIONS = TextDecoder::DecodeOptions();
-
 kj::Maybe<IcuDecoder> IcuDecoder::create(Encoding encoding, bool fatal, bool ignoreBom) {
   UErrorCode status = U_ZERO_ERROR;
   // Per the WHATWG encoding spec (section 10.1.1), GBK's decoder is gb18030's decoder.
@@ -450,8 +448,8 @@ Decoder& TextDecoder::getImpl() {
 jsg::Ref<TextDecoder> TextDecoder::constructor(jsg::Lock& js,
     jsg::Optional<kj::String> maybeLabel,
     jsg::Optional<ConstructorOptions> maybeOptions) {
-  static constexpr ConstructorOptions DEFAULT_OPTIONS;
-  auto options = maybeOptions.orDefault(DEFAULT_OPTIONS);
+  auto options = kj::mv(maybeOptions).orDefault({});
+  bool fatal = options.fatal.orDefault(false);
   auto encoding = Encoding::Utf8;
 
   const auto errorMessage = [](kj::StringPtr label) {
@@ -482,13 +480,13 @@ jsg::Ref<TextDecoder> TextDecoder::constructor(jsg::Lock& js,
     }
     case Encoding::X_User_Defined:
     case Encoding::Windows_1252:
-      return js.alloc<TextDecoder>(LegacyDecoder(encoding, DecoderFatal(options.fatal)), options);
+      return js.alloc<TextDecoder>(LegacyDecoder(encoding, DecoderFatal(fatal)), options);
     default:
       break;
   }
 
   return js.alloc<TextDecoder>(
-      JSG_REQUIRE_NONNULL(IcuDecoder::create(encoding, options.fatal, options.ignoreBOM),
+      JSG_REQUIRE_NONNULL(IcuDecoder::create(encoding, fatal, options.ignoreBOM.orDefault(false)),
           RangeError, errorMessage(getEncodingId(encoding))),
       options);
 }
@@ -499,7 +497,10 @@ kj::StringPtr TextDecoder::getEncoding() {
 
 jsg::JsString TextDecoder::decode(
     jsg::Lock& js, jsg::Optional<Input> maybeInput, jsg::Optional<DecodeOptions> maybeOptions) {
-  auto options = maybeOptions.orDefault(DEFAULT_OPTIONS);
+  bool stream = false;
+  KJ_IF_SOME(options, maybeOptions) {
+    stream = options.stream.orDefault(false);
+  }
   kj::ArrayPtr<const kj::byte> input;
   KJ_IF_SOME(in, maybeInput) {
     KJ_SWITCH_ONEOF(in) {
@@ -514,9 +515,9 @@ jsg::JsString TextDecoder::decode(
   // A decoder may not take a null pointer, even for empty input.
   static constexpr kj::byte DUMMY = 0;
   if (input.size() == 0) input = kj::arrayPtr(&DUMMY, static_cast<size_t>(0));
-  midStream = options.stream;
+  midStream = stream;
   return JSG_REQUIRE_NONNULL(
-      getImpl().decode(js, input, !options.stream), TypeError, "Failed to decode input.");
+      getImpl().decode(js, input, !stream), TypeError, "Failed to decode input.");
 }
 
 kj::Maybe<jsg::JsString> TextDecoder::decodePtr(
@@ -538,11 +539,10 @@ kj::Maybe<kj::Own<jsg::Wrappable>> TextDecoder::snapshotClone() const {
   KJ_SWITCH_ONEOF(decoder) {
     KJ_CASE_ONEOF(dec, LegacyDecoder) {
       return ownAsWrappable(kj::refcounted<TextDecoder>(
-          LegacyDecoder(dec.getEncoding(), DecoderFatal(ctorOptions.fatal)), ctorOptions));
+          LegacyDecoder(dec.getEncoding(), DecoderFatal(getFatal())), ctorOptions));
     }
     KJ_CASE_ONEOF(dec, IcuDecoder) {
-      KJ_IF_SOME(fresh,
-          IcuDecoder::create(dec.getEncoding(), ctorOptions.fatal, ctorOptions.ignoreBOM)) {
+      KJ_IF_SOME(fresh, IcuDecoder::create(dec.getEncoding(), getFatal(), getIgnoreBom())) {
         return ownAsWrappable(kj::refcounted<TextDecoder>(kj::mv(fresh), ctorOptions));
       }
       return kj::none;

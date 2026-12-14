@@ -1610,11 +1610,11 @@ declare class TextEncoder {
   get encoding(): string;
 }
 interface TextDecoderConstructorOptions {
-  fatal: boolean;
-  ignoreBOM: boolean;
+  fatal?: boolean;
+  ignoreBOM?: boolean;
 }
 interface TextDecoderDecodeOptions {
-  stream: boolean;
+  stream?: boolean;
 }
 interface TextEncoderEncodeIntoResult {
   read: number;

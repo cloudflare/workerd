@@ -1516,11 +1516,30 @@ export const textDecoderInterfaceTest = {
     );
     ok(optionsRead);
 
-    throws(() => new TextDecoder('utf-8', null), {
-      name: 'TypeError',
-      message:
-        'Cannot initialize ConstructorOptions with required members from an undefined or null value.',
+    // Web IDL converts null options to an empty dictionary.
+    const nullOpts = new TextDecoder('utf-8', null);
+    strictEqual(nullOpts.encoding, 'utf-8');
+    strictEqual(nullOpts.fatal, false);
+    strictEqual(nullOpts.ignoreBOM, false);
+    strictEqual(new TextDecoder(undefined, null).encoding, 'utf-8');
+    strictEqual(new TextDecoder('utf-16le', null).encoding, 'utf-16le');
+    strictEqual(
+      new TextDecoder('windows-1252', null).decode(new Uint8Array([0x80])),
+      '\u20ac'
+    );
+    const nullMembers = new TextDecoder('utf-8', {
+      fatal: null,
+      ignoreBOM: null,
     });
+    strictEqual(nullMembers.fatal, false);
+    strictEqual(nullMembers.ignoreBOM, false);
+    for (const bad of ['bad', 42]) {
+      throws(() => new TextDecoder('utf-8', bad), {
+        name: 'TypeError',
+        message:
+          "Failed to construct 'TextDecoder': constructor parameter 2 is not of type 'ConstructorOptions'.",
+      });
+    }
     throws(() => new TextDecoder(Symbol()), TypeError);
 
     // ASCII label stored in a two-byte V8 string (slice >= 13 chars from a
@@ -1560,16 +1579,31 @@ export const textDecoderInterfaceTest = {
       ''
     );
 
-    throws(() => decoder.decode(new Uint8Array(0), null), {
-      name: 'TypeError',
-      message:
-        'Cannot initialize DecodeOptions with required members from an undefined or null value.',
-    });
-    throws(() => decoder.decode(new Uint8Array(0), 'bad'), {
-      name: 'TypeError',
-      message:
-        "Failed to execute 'decode' on 'TextDecoder': parameter 2 is not of type 'DecodeOptions'.",
-    });
+    strictEqual(decoder.decode(new Uint8Array([0x61]), null), 'a');
+    strictEqual(decoder.decode(undefined, null), '');
+    // null options end a stream like undefined does: the pending lead byte is flushed.
+    const nullStream = new TextDecoder();
+    strictEqual(
+      nullStream.decode(new Uint8Array([0xc3]), { stream: true }),
+      ''
+    );
+    strictEqual(nullStream.decode(new Uint8Array([0xa9]), null), '\u00e9');
+    strictEqual(
+      nullStream.decode(new Uint8Array([0xc3]), { stream: true }),
+      ''
+    );
+    strictEqual(nullStream.decode(undefined, null), '\ufffd');
+    strictEqual(decoder.decode(new Uint8Array([0x62]), { stream: null }), 'b');
+    const nullSab = new SharedArrayBuffer(1);
+    new Uint8Array(nullSab)[0] = 0x63;
+    strictEqual(decoder.decode(nullSab, null), 'c');
+    for (const bad of ['bad', 42]) {
+      throws(() => decoder.decode(new Uint8Array([0x61]), bad), {
+        name: 'TypeError',
+        message:
+          "Failed to execute 'decode' on 'TextDecoder': parameter 2 is not of type 'DecodeOptions'.",
+      });
+    }
 
     throws(() => structuredClone(decoder), { name: 'DataCloneError' });
     const inspected = inspect(decoder);

@@ -60,15 +60,16 @@ class TextDecoder final: public jsg::Object {
  public:
   using DecoderImpl = kj::OneOf<LegacyDecoder, IcuDecoder>;
 
+  // Members are optional so that null converts to an empty dictionary, as Web IDL requires.
   struct ConstructorOptions {
-    bool fatal = false;
-    bool ignoreBOM = false;
+    jsg::Optional<bool> fatal;
+    jsg::Optional<bool> ignoreBOM;
 
     JSG_STRUCT(fatal, ignoreBOM);
   };
 
   struct DecodeOptions {
-    bool stream = false;
+    jsg::Optional<bool> stream;
 
     JSG_STRUCT(stream);
   };
@@ -86,11 +87,11 @@ class TextDecoder final: public jsg::Object {
 
   kj::StringPtr getEncoding();
 
-  bool getFatal() {
-    return ctorOptions.fatal;
+  bool getFatal() const {
+    return ctorOptions.fatal.orDefault(false);
   }
-  bool getIgnoreBom() {
-    return ctorOptions.ignoreBOM;
+  bool getIgnoreBom() const {
+    return ctorOptions.ignoreBOM.orDefault(false);
   }
 
   JSG_RESOURCE_TYPE(TextDecoder, CompatibilityFlags::Reader flags) {
@@ -135,8 +136,6 @@ class TextDecoder final: public jsg::Object {
 
   // Whether the last decode streamed, so that the decoder may hold part of an input.
   bool midStream = false;
-
-  static const DecodeOptions DEFAULT_OPTIONS;
 };
 
 // Implements the TextEncoder interface as prescribed by:

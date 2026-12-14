@@ -101,18 +101,12 @@ const kUtf8Id = utf8Id;
 const kResolvedNames: Map<number, string> = new SafeMap();
 kResolvedNames.set(kUtf8Id, 'utf-8');
 
-const kNullCtorOptions =
-  'Cannot initialize ConstructorOptions with required members from an ' +
-  'undefined or null value.';
 const kInvalidCtorOptions =
   "Failed to construct 'TextDecoder': constructor parameter 2 is not of " +
   "type 'ConstructorOptions'.";
 const kInvalidDecodeInput =
   "Failed to execute 'decode' on 'TextDecoder': parameter 1 is not of " +
   "type 'BufferSource or ArrayBuffer or ArrayBufferView'.";
-const kNullDecodeOptions =
-  'Cannot initialize DecodeOptions with required members from an ' +
-  'undefined or null value.';
 const kInvalidDecodeOptions =
   "Failed to execute 'decode' on 'TextDecoder': parameter 2 is not of " +
   "type 'DecodeOptions'.";
@@ -155,12 +149,10 @@ class TextDecoder {
     // before validating the label.
     const rawLabel = label === undefined ? undefined : `${label}`;
 
+    // Web IDL converts null, like undefined, to an empty dictionary.
     let fatal = false;
     let ignoreBOM = false;
-    if (options !== undefined) {
-      if (options === null) {
-        throw new TypeErrorCtor(kNullCtorOptions);
-      }
+    if (options !== undefined && options !== null) {
       if (typeof options !== 'object' && typeof options !== 'function') {
         throw new TypeErrorCtor(kInvalidCtorOptions);
       }
@@ -255,10 +247,7 @@ class TextDecoder {
     }
 
     let stream = false;
-    if (options !== undefined) {
-      if (options === null) {
-        throw new TypeErrorCtor(kNullDecodeOptions);
-      }
+    if (options !== undefined && options !== null) {
       if (typeof options !== 'object' && typeof options !== 'function') {
         throw new TypeErrorCtor(kInvalidDecodeOptions);
       }
