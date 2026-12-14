@@ -57,11 +57,11 @@ uint64_t le64toh(uint64_t x) {
   return OSSwapLittleToHostInt64(x);
 }
 
-#elifdef __OpenBSD__
+#elif defined(__OpenBSD__) || defined(__FreeBSD__)
 
 #include <sys/endian.h>
 
-#elif defined(__NetBSD__) || defined(__FreeBSD__) || defined(__DragonFly__)
+#elif defined(__NetBSD__) || defined(__DragonFly__)
 
 #include <sys/endian.h>
 

@@ -23,7 +23,8 @@
       // 37.0 is the first release whose EpsCopyInputStream::PopLimit() takes its LimitToken by
       // reference (protocolbuffers/protobuf#28619). Before it, ASan + UBSan builds abort while
       // registering any generated descriptor. Unfreeze once 37.0 is out.
-      "freeze_version": "37.0-rc3"
+      "freeze_version": "37.0-rc3",
+      "patches": ["//:patches/protobuf/freebsd-libcxx-feature-visibility.patch"]
     },
     // abseil is used by protobuf and tcmalloc.
     {
@@ -52,7 +53,11 @@
     },
     {
       "name": "aspect_rules_js",
-      "type": "bazel_dep"
+      "type": "bazel_dep",
+      "patches": [
+        "//:patches/aspect_rules_js/freebsd-yq.patch",
+        "//:patches/aspect_rules_js/freebsd-base-utils.patch"
+      ]
     },
     {
       "name": "aspect_rules_ts",
@@ -65,7 +70,8 @@
     // Python
     {
       "name": "rules_python",
-      "type": "bazel_dep"
+      "type": "bazel_dep",
+      "patches": ["//:patches/rules_python/freebsd-host-python.patch"]
     },
     // rules_oci and rules_multirun are used to build Docker images
     {
@@ -84,7 +90,9 @@
         "//:patches/rules_rust/0001-Propagate-coverage-info-through-link_deps.patch",
         "//:patches/rules_rust/0002-Keep-tools-that-Rustc-doesnt-run-out-of-its-inputs.patch",
         "//:patches/rules_rust/0003-Place-sysroot-symlinks-by-each-files-repository.patch",
-        "//:patches/rules_rust/0004-Add-a-flag-that-adds-inputs-to-every-Rustc-action.patch"
+        "//:patches/rules_rust/0004-Add-a-flag-that-adds-inputs-to-every-Rustc-action.patch",
+        "//:patches/rules_rust/0005-Recognize-FreeBSD-amd64-hosts.patch",
+        "//:patches/rules_rust/0006-Bootstrap-cargo-bazel-on-FreeBSD.patch"
       ]
     },
     {

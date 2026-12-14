@@ -13,6 +13,14 @@ zlib_warnings = [
 ]
 
 selects.config_setting_group(
+    name = "x86_freebsd",
+    match_all = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:freebsd",
+    ],
+)
+
+selects.config_setting_group(
     name = "x86_linux",
     match_all = [
         "@platforms//cpu:x86_64",
@@ -94,6 +102,7 @@ cc_library(
         "@platforms//cpu:x86_64": ["ADLER32_SIMD_SSSE3"],
         "@platforms//cpu:aarch64": ["ADLER32_SIMD_NEON"],
     }) + select({
+        ":x86_freebsd": ["X86_NOT_WINDOWS"],
         ":x86_linux": ["X86_NOT_WINDOWS"],
         ":x86_macos": ["X86_NOT_WINDOWS"],
         ":x86_windows": ["X86_WINDOWS"],
@@ -250,6 +259,7 @@ cc_library(
             "DEFLATE_CHUNK_WRITE_64LE",
         ],
     }) + select({
+        ":x86_freebsd": ["X86_NOT_WINDOWS"],
         ":x86_linux": ["X86_NOT_WINDOWS"],
         ":x86_macos": ["X86_NOT_WINDOWS"],
         ":x86_windows": ["X86_WINDOWS"],

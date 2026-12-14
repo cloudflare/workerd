@@ -312,6 +312,10 @@ function canUseRandomAddress() {
     case 'win32':
       return true;
 
+    case 'freebsd':
+      // Arbitrary loopback aliases are not configured on a stock FreeBSD host.
+      return false;
+
     case 'darwin':
       // Address randomization works on macOS but requires sudo, so we'll only
       // use it in CI for dev convenience.

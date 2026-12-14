@@ -15,6 +15,14 @@ bazel_dep(name = "aspect_rules_esbuild", version = "0.27.1")
 
 # aspect_rules_js
 bazel_dep(name = "aspect_rules_js", version = "3.6.1")
+single_version_override(
+    module_name = "aspect_rules_js",
+    patch_strip = 1,
+    patches = [
+        "//:patches/aspect_rules_js/freebsd-yq.patch",
+        "//:patches/aspect_rules_js/freebsd-base-utils.patch",
+    ],
+)
 
 # aspect_rules_ts
 bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
@@ -91,6 +99,13 @@ bazel_dep(name = "platforms", version = "1.1.0")
 
 # protobuf
 bazel_dep(name = "protobuf", version = "37.0-rc3")
+single_version_override(
+    module_name = "protobuf",
+    patch_strip = 1,
+    patches = [
+        "//:patches/protobuf/freebsd-libcxx-feature-visibility.patch",
+    ],
+)
 
 # rules_cc
 bazel_dep(name = "rules_cc", version = "0.2.28")
@@ -109,6 +124,13 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 
 # rules_python
 bazel_dep(name = "rules_python", version = "2.5.1")
+single_version_override(
+    module_name = "rules_python",
+    patch_strip = 1,
+    patches = [
+        "//:patches/rules_python/freebsd-host-python.patch",
+    ],
+)
 
 # rules_rust
 bazel_dep(name = "rules_rust", version = "0.75.0")
@@ -120,6 +142,8 @@ single_version_override(
         "//:patches/rules_rust/0002-Keep-tools-that-Rustc-doesnt-run-out-of-its-inputs.patch",
         "//:patches/rules_rust/0003-Place-sysroot-symlinks-by-each-files-repository.patch",
         "//:patches/rules_rust/0004-Add-a-flag-that-adds-inputs-to-every-Rustc-action.patch",
+        "//:patches/rules_rust/0005-Recognize-FreeBSD-amd64-hosts.patch",
+        "//:patches/rules_rust/0006-Bootstrap-cargo-bazel-on-FreeBSD.patch",
     ],
 )
 

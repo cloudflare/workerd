@@ -631,14 +631,14 @@ def _wpt_server_entrypoint_impl(ctx):
         output = start_src,
         is_executable = True,
         content = WPT_ENTRYPOINT_SCRIPT_TEMPLATE.format(
-            python = python.interpreter.short_path,
+            python = python.interpreter_path or python.interpreter.short_path,
         ),
     )
 
     return DefaultInfo(
         runfiles = ctx.runfiles(
             files = [start_src],
-            transitive_files = depset(ctx.files.srcs, transitive = [python.files]),
+            transitive_files = depset(ctx.files.srcs, transitive = [python.files] if python.files else []),
         ),
         executable = start_src,
     )

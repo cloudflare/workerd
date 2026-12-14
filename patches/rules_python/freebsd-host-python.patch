@@ -1,0 +1,38 @@
+--- a/python/private/python.bzl
++++ b/python/private/python.bzl
+@@ -39,6 +39,21 @@
+     "sorted_host_platforms",
+ )
+ load(":version.bzl", "version")
++
++# python-build-standalone has no FreeBSD interpreter. Resolve the matching
++# ports interpreter lazily, so unused transitive versions need not be installed.
++def _ports_python_impl(rctx):
++    exe = rctx.which("python" + rctx.attr.minor_version)
++    if not exe:
++        fail("Install the FreeBSD python{} package".format(rctx.attr.minor_version.replace(".", "")))
++    rctx.symlink(exe, "python")
++    rctx.file("BUILD.bazel", 'exports_files(["python"])')
++
++_ports_python = repository_rule(
++    implementation = _ports_python_impl,
++    attrs = {"minor_version": attr.string(mandatory = True)},
++    local = True,
++)
+ 
+ def parse_modules(
+         *,
+@@ -371,6 +386,13 @@
+     for host_repo_name, info in needed_host_repos.items():
+         choices = []
+         if info.compatible_version not in all_host_compatible_impls:
++            if module_ctx.os.name == "freebsd":
++                _ports_python(
++                    name = host_repo_name,
++                    minor_version = ".".join(info.full_python_version.split(".")[:2]),
++                )
++                all_host_compatible_repo_names.append(host_repo_name)
++                continue
+             logger.warn("No host compatible runtime found compatible with version {}".format(info.compatible_version))
+             continue
+ 

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Call abortIsolate() and check for:
 #  * exit code nonzero
 #  * fatal uncaught exception message present with the abort reason.

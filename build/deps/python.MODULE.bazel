@@ -2,6 +2,19 @@ python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.13")
 use_repo(python, "python_3_13")
 
+# python-build-standalone does not publish a FreeBSD runtime.
+local_runtime = use_repo_rule("@rules_python//python/local_toolchains:repos.bzl", "local_runtime_repo")
+local_runtime(name = "freebsd_python", interpreter_path = "python3.13")
+
+local_toolchains = use_repo_rule("@rules_python//python/local_toolchains:repos.bzl", "local_runtime_toolchains_repo")
+local_toolchains(
+    name = "freebsd_python_toolchains",
+    exec_compatible_with = {"freebsd_python": ["@platforms//os:freebsd"]},
+    runtimes = ["freebsd_python"],
+    target_compatible_with = {"freebsd_python": ["@platforms//os:freebsd"]},
+)
+register_toolchains("@freebsd_python_toolchains//:all")
+
 # Python actions can run on a Linux remote executor even when the host isn't Linux (see
 # build/bazelflare), so each hub also resolves wheels for linux_x86_64. Wheels are fetched lazily,
 # only for platforms a build selects.
@@ -11,6 +24,15 @@ PIP_TARGET_PLATFORMS = [
 ]
 
 pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.default(
+    platform = "freebsd_x86_64",
+    arch_name = "x86_64",
+    os_name = "freebsd",
+    config_settings = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    whl_abi_tags = ["abi3", "cp{major}{minor}"],
+    # Do not assume a native wheel built on another FreeBSD release is compatible.
+    whl_platform_tags = ["any"],
+)
 pip.parse(
     hub_name = "v8_python_deps",
     python_version = "3.13",
