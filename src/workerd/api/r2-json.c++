@@ -7,6 +7,27 @@
 namespace workerd::api::public_beta {
 namespace {
 
+// Serde includes rejected values in its errors. Only return fixed labels, even if a value
+// happens to contain the same wording as an expected type.
+kj::StringPtr rejectionReason(kj::StringPtr message) {
+  if (message.contains(", expected hex digits"_kj)) return "invalid-hex"_kj;
+  if (message.contains(", expected an integer of type u64"_kj)) {
+    return "invalid-u64"_kj;
+  }
+  if (message.startsWith("duplicate field"_kj)) return "duplicate-field"_kj;
+  if (message.startsWith("invalid type"_kj)) return "wrong-type"_kj;
+  if (message.startsWith("invalid value"_kj)) return "invalid-value"_kj;
+  if (message.startsWith("number out of range"_kj)) return "number-out-of-range"_kj;
+  if (message.startsWith("trailing characters"_kj)) return "trailing-data"_kj;
+  if (message.startsWith("EOF while parsing"_kj)) return "unexpected-end"_kj;
+  if (message.startsWith("invalid escape"_kj)) return "invalid-escape"_kj;
+  if (message.startsWith("invalid unicode"_kj)) return "invalid-unicode"_kj;
+  if (message.startsWith("lone leading surrogate"_kj) ||
+      message.startsWith("unexpected end of hex escape"_kj))
+    return "invalid-surrogate"_kj;
+  return "unknown"_kj;
+}
+
 // Compare by length and bytes so that embedded NULs in metadata are included.
 kj::Maybe<kj::String> findR2JsonDifference(capnp::Text::Reader cpp, ::rust::Str rust) {
   if (cpp.asArray() != rust.as<kj_rs::Kj>()) return kj::str("");
@@ -92,6 +113,20 @@ kj::Maybe<kj::String> findR2JsonDifference(CppList cpp, ::rust::Slice<const Rust
 }
 
 }  // namespace
+
+_::R2RejectionHints _::classifyR2Rejection(kj::StringPtr message) {
+  R2RejectionHints hints;
+  hints.reason = rejectionReason(message);
+  for (const auto& prefix: {"invalid type: "_kj, "invalid value: "_kj}) {
+    if (!message.startsWith(prefix)) continue;
+    auto actual = message.slice(prefix.size());
+    for (const auto& token: {"string"_kj, "integer"_kj, "floating point"_kj, "boolean"_kj,
+           "null"_kj, "map"_kj, "sequence"_kj}) {
+      if (actual.startsWith(token)) hints.token = token;
+    }
+  }
+  return hints;
+}
 
 kj::Maybe<kj::String> findR2JsonDifference(
     R2HeadResponse::Reader cpp, const serde::R2HeadResponse& rust) {

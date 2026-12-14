@@ -66,7 +66,7 @@ KJ_TEST("R2 JSON falls back to JsonCodec when only Serde rejects") {
   util::Autogate::initAutogateNamesForTest({}, util::IgnoreAllAutogatesEnv::YES);
   KJ_DEFER(util::Autogate::deinitAutogate());
   {
-    KJ_EXPECT_LOG(ERROR, "rejectedBy = capnp-serde-json");
+    KJ_EXPECT_LOG(ERROR, "rejectedBy = capnp-serde-json; reason = duplicate-field");
     KJ_EXPECT(decodeEtag(duplicateKey) == "last");
   }
   util::Autogate::initAutogateForTest({util::AutogateKey::R2_SERDE_JSON});
@@ -243,6 +243,31 @@ KJ_TEST("R2 JSON comparison covers every response field") {
       serde::parseR2CreateMultipartUploadResponse);
   expectEveryFieldCompared<R2UploadPartResponse>(serde::parseR2UploadPartResponse);
   expectEveryFieldCompared<R2ErrorResponse>(serde::parseR2ErrorResponse);
+}
+
+KJ_TEST("R2 JSON rejection hints use fixed labels, not metadata or error text") {
+  auto classify = [](kj::StringPtr json) {
+    auto error = kj::runCatchingExceptions(
+        [&] { (void)serde::parseR2HeadResponse(json.asBytes().as<kj_rs::Rust>()); });
+    return _::classifyR2Rejection(KJ_ASSERT_NONNULL(error).getDescription());
+  };
+  auto expiry =
+      classify(R"({"httpFields":{"cacheExpiry":"duplicate field \"size\": private"}})"_kj);
+  KJ_EXPECT(expiry.reason == "invalid-u64"_kj);
+  KJ_EXPECT(expiry.token == "string"_kj);
+
+  auto checksum = classify(R"({"checksums":{"2":"not-hex"}})"_kj);
+  KJ_EXPECT(checksum.reason == "invalid-hex"_kj);
+  KJ_EXPECT(checksum.token == "string"_kj);
+
+  auto unknown =
+      _::classifyR2Rejection("invalid type: null, expected private at line 1 column 19"_kj);
+  KJ_EXPECT(unknown.reason == "wrong-type"_kj);
+  KJ_EXPECT(unknown.token == "null"_kj);
+
+  auto malformed = _::classifyR2Rejection("private"_kj);
+  KJ_EXPECT(malformed.reason == "unknown"_kj);
+  KJ_EXPECT(malformed.token == "unknown"_kj);
 }
 
 KJ_TEST("R2 JSON Serde errors redact rejected response values") {

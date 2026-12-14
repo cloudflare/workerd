@@ -48,6 +48,13 @@ kj::Maybe<kj::String> findR2JsonDifference(
 
 namespace _ {  // private
 
+// Only fixed labels may cross the boundary from decoder errors to logs.
+struct R2RejectionHints {
+  kj::StringPtr reason = "unknown"_kj;
+  kj::StringPtr token = "unknown"_kj;
+};
+R2RejectionHints classifyR2Rejection(kj::StringPtr message);
+
 // Logs how the two decoders' results for one response differ. A systematic difference, such as
 // integers above 2^53, would recur on every R2 call, so each kind of report is limited to one per
 // hour per process. The limit is keyed by response type because each instantiation of this
@@ -58,14 +65,23 @@ namespace _ {  // private
 // Diagnostics are best-effort: a failed log write must leave the decode outcome intact.
 template <typename Capnp, typename Serde>
 void logR2JsonParity(bool capnpRejected,
-    bool serdeRejected,
+    const kj::Maybe<kj::Exception>& serdeError,
     typename Capnp::Reader capnpResponse,
     const kj::Maybe<::rust::Box<Serde>>& serdeResponse) {
   const auto responseType = capnp::Schema::from<Capnp>().getShortDisplayName();
   (void)kj::runCatchingExceptions([&] {
+    bool serdeRejected = serdeError != kj::none;
     if (capnpRejected != serdeRejected) {
       auto rejectedBy = serdeRejected ? "capnp-serde-json" : "JsonCodec";
-      LOG_ERROR_PERIODICALLY("R2 JSON decoder disagreement", responseType, rejectedBy);
+      // Rate-limit before scanning potentially large error messages.
+      static const LogPeriodically limiter;
+      if (!limiter.shouldLog()) return;
+      R2RejectionHints hints;
+      KJ_IF_SOME(error, serdeError) {
+        hints = classifyR2Rejection(error.getDescription());
+      }
+      auto [reason, token] = hints;
+      KJ_LOG(ERROR, "R2 JSON decoder disagreement", responseType, rejectedBy, reason, token);
     } else if (!serdeRejected) {
       kj::Maybe<kj::String> difference;
       auto comparisonError = kj::runCatchingExceptions([&] {
@@ -102,17 +118,16 @@ auto withR2JsonResponse(kj::ArrayPtr<const char> payload,
   });
   kj::Maybe<::rust::Box<Serde>> serdeResponse;
   // Serde's error description can contain values from the response.
-  const bool serdeRejected = kj::runCatchingExceptions([&] {
-    serdeResponse = parseSerde(payload.asBytes().as<kj_rs::Rust>());
-  }) != kj::none;
+  auto serdeError = kj::runCatchingExceptions(
+      [&] { serdeResponse = parseSerde(payload.asBytes().as<kj_rs::Rust>()); });
 
   // Called through a helper templated only on the response types, so that call sites decoding
   // the same response type share one rate limit.
   _::logR2JsonParity<Capnp, Serde>(
-      capnpError != kj::none, serdeRejected, capnpResponse, serdeResponse);
+      capnpError != kj::none, serdeError, capnpResponse, serdeResponse);
 
   if (util::Autogate::isEnabled(util::AutogateKey::R2_SERDE_JSON)) {
-    if (!serdeRejected) {
+    if (serdeError == kj::none) {
       return consume(*KJ_ASSERT_NONNULL(serdeResponse));
     }
     if (capnpError != kj::none) {
