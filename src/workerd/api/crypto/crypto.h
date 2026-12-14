@@ -368,12 +368,13 @@ class SubtleCrypto final: public jsg::Object {
   // first argument. This can usually be a raw string algorithm name, or an object with a `name`
   // field and other fields. The other fields differ based on which algorithm is named and which
   // function is being called. We achieve polymorphism here by making all the fields except `name`
-  // be `jsg::Optional`... ugly, but it works.
+  // be `jsg::Optional`... ugly, but it works. `name` is `jsg::Required`, so an algorithm object
+  // without one throws a TypeError.
 
   // Type of the `algorithm` parameter passed to `digest()`. Also used as the type of the `hash`
   // parameter of many other algorithm structs.
   struct HashAlgorithm {
-    kj::String name;
+    jsg::Required<kj::String> name;
 
     JSG_STRUCT(name);
   };
@@ -397,7 +398,7 @@ class SubtleCrypto final: public jsg::Object {
   // algorithms call for different fields.
   struct EncryptAlgorithm {
     // E.g. "AES-GCM"
-    kj::String name;
+    jsg::Required<kj::String> name;
 
     // For AES: The initialization vector use. May be up to 2^64-1 bytes long.
     jsg::Optional<jsg::JsRef<jsg::JsBufferSource>> iv;
@@ -426,7 +427,7 @@ class SubtleCrypto final: public jsg::Object {
   // algorithms call for different fields.
   struct SignAlgorithm {
     // E.g. "RSASSA-PKCS1-v1_5", "ECDSA"
-    kj::String name;
+    jsg::Required<kj::String> name;
 
     // ECDSA wants the hash to be specified at call time rather than import
     // time.
@@ -449,7 +450,7 @@ class SubtleCrypto final: public jsg::Object {
   // different fields.
   struct GenerateKeyAlgorithm {
     // E.g. "HMAC", "RSASSA-PKCS1-v1_5", "ECDSA", ...
-    kj::String name;
+    jsg::Required<kj::String> name;
 
     // For signing algorithms where the hash is specified at import time, identifies the hash
     // function to use, e.g. "SHA-256".
@@ -475,7 +476,7 @@ class SubtleCrypto final: public jsg::Object {
   // fields.
   struct ImportKeyAlgorithm {
     // E.g. "HMAC", "RSASSA-PKCS1-v1_5", "ECDSA", ...
-    kj::String name;
+    jsg::Required<kj::String> name;
 
     // For signing algorithms where the hash is specified at import time, identifies the hash
     // function to use, e.g. "SHA-256".
@@ -498,7 +499,7 @@ class SubtleCrypto final: public jsg::Object {
   // different fields.
   struct DeriveKeyAlgorithm {
     // e.g. "PBKDF2", "ECDH", etc
-    kj::String name;
+    jsg::Required<kj::String> name;
 
     // PBKDF2 parameters
     jsg::Optional<jsg::JsRef<jsg::JsBufferSource>> salt;

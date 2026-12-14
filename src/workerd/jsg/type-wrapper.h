@@ -667,6 +667,7 @@ class TypeWrapper: public DynamicResourceTypeMap<Self>,
                    public FunctionWrapper<Self>,
                    public PromiseWrapper<Self>,
                    public NonCoercibleWrapper,
+                   public RequiredWrapper,
                    public MemoizedIdentityWrapper,
                    public IdentifiedWrapper,
                    public SelfRefWrapper,
@@ -790,6 +791,7 @@ class TypeWrapper: public DynamicResourceTypeMap<Self>,
   USING_WRAPPER(FunctionWrapper<Self>);
   USING_WRAPPER(PromiseWrapper<Self>);
   USING_WRAPPER(NonCoercibleWrapper);
+  USING_WRAPPER(RequiredWrapper);
   USING_WRAPPER(MemoizedIdentityWrapper);
   USING_WRAPPER(IdentifiedWrapper);
   USING_WRAPPER(SelfRefWrapper);

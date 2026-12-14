@@ -1287,6 +1287,50 @@ KJ_TEST("NonCoercible Values") {
 
 // ========================================================================================
 
+struct RequiredContext: public ContextGlobalObject {
+  struct RequiredStruct {
+    Required<kj::String> str;
+    Optional<kj::String> opt;
+
+    JSG_STRUCT(str, opt);
+  };
+
+  kj::String readStruct(RequiredStruct s) {
+    return kj::str(s.str, ", ", s.opt.orDefault(kj::str("none")));
+  }
+
+  RequiredStruct returnStruct() {
+    return {.str = kj::str("struct")};
+  }
+
+  JSG_RESOURCE_TYPE(RequiredContext) {
+    JSG_METHOD(readStruct);
+    JSG_METHOD(returnStruct);
+  }
+};
+JSG_DECLARE_ISOLATE_TYPE(RequiredIsolate, RequiredContext, RequiredContext::RequiredStruct);
+
+KJ_TEST("Required Values") {
+  Evaluator<RequiredContext, RequiredIsolate> e(v8System);
+  e.expectEval("readStruct({str: 'foo', opt: 'bar'})", "string", "foo, bar");
+  e.expectEval("readStruct({str: 'foo'})", "string", "foo, none");
+  // Values other than undefined are still coerced.
+  e.expectEval("readStruct({str: 123})", "string", "123, none");
+  e.expectEval("readStruct({str: null})", "string", "null, none");
+  e.expectEval("readStruct({str: 'undefined'})", "string", "undefined, none");
+
+  e.expectEval("readStruct({})", "throws",
+      "TypeError: Incorrect type for the 'str' field on 'RequiredStruct': the provided value is "
+      "not of type 'string'.");
+  e.expectEval("readStruct({str: undefined, opt: 'bar'})", "throws",
+      "TypeError: Incorrect type for the 'str' field on 'RequiredStruct': the provided value is "
+      "not of type 'string'.");
+
+  e.expectEval("JSON.stringify(returnStruct())", "string", "{\"str\":\"struct\"}");
+}
+
+// ========================================================================================
+
 struct MemoizedIdentityContext: public ContextGlobalObject {
   static constexpr kj::Date DATE = kj::UNIX_EPOCH + 123 * kj::MILLISECONDS;
   MemoizedIdentity<kj::Date> date = DATE;

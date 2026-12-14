@@ -2746,6 +2746,18 @@ struct NonCoercible {
   T value;
 };
 
+// A Required<T> is a `required` member of a Web IDL dictionary. A JSG_STRUCT field of a type
+// like kj::String converts an undefined value like any other value, so a missing member becomes
+// the string "undefined". A Required<T> field rejects undefined with a TypeError instead, and
+// otherwise converts exactly like T, coercion included. It derives from T, so it can be read
+// wherever a T can. T must be a class type, such as kj::String.
+template <typename T>
+class Required: public T {
+ public:
+  Required() = default;
+  Required(T&& value): T(kj::mv(value)) {}
+};
+
 // -----------------------------------------------------------------------------
 
 // A Sequence<T> in C++ corresponds to a Sequence IDL type. A sequence is a list of values

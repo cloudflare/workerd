@@ -1276,6 +1276,40 @@ class NonCoercibleWrapper {
 };
 
 // =======================================================================================
+// Required<T>
+
+class RequiredWrapper {
+ public:
+  template <typename T>
+  auto getName(this auto&& self, Required<T>*) {
+    return self.getName(static_cast<T*>(nullptr));
+  }
+
+  template <typename T>
+  v8::Local<v8::Value> wrap(this auto&& self,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      kj::Maybe<v8::Local<v8::Object>> creator,
+      Required<T> value) {
+    return self.wrap(js, context, creator, T(kj::mv(value)));
+  }
+
+  template <typename T>
+  kj::Maybe<Required<T>> tryUnwrap(this auto&& self,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      v8::Local<v8::Value> handle,
+      Required<T>*,
+      kj::Maybe<v8::Local<v8::Object>> parentObject) {
+    if (handle->IsUndefined()) return kj::none;
+    KJ_IF_SOME(value, self.tryUnwrap(js, context, handle, static_cast<T*>(nullptr), parentObject)) {
+      return Required<T>(kj::mv(value));
+    }
+    return kj::none;
+  }
+};
+
+// =======================================================================================
 // MemoizedIdentity<T>
 
 template <typename T>
