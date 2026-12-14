@@ -6550,6 +6550,117 @@ export const sliceOffsetLimits = {
   },
 };
 
+// The *Slice() and *Write() methods parse their index arguments as Node.js
+// does. The expected values come from Node.js 24.
+// Ref: https://github.com/cloudflare/workerd/issues/6875
+export const sliceWriteArgCoercion = {
+  test() {
+    const sliceCases = [
+      // [hex, method, args, expected string | error code]
+      ['', 'latin1Slice', ['1', '1'], ''],
+      ['', 'asciiSlice', [null, 1], ''],
+      ['', 'base64urlSlice', [0, 4], ''],
+      ['', 'utf8Slice', [-1, 100], ''],
+      ['9d136ccd7e', 'asciiSlice', [1.5, 4], '\u0013lM'],
+      ['6d', 'asciiSlice', [7, 1.5], ''],
+      ['edfabf', 'latin1Slice', [8, 3], ''],
+      ['7e', 'base64urlSlice', [Infinity, Infinity], ''],
+      ['a60f1b6daf0f0ff18307', 'latin1Slice', [3, NaN], ''],
+      ['61626364', 'utf8Slice', [null, null], ''],
+      ['61626364', 'utf8Slice', [-0.5, 2], 'ab'],
+      ['61626364', 'hexSlice', ['1', '3.9'], '6263'],
+      ['61626364', 'utf8Slice', [{ valueOf: () => 2 }], 'cd'],
+      ['61626364', 'utf8Slice', [NaN], 'abcd'],
+      ['61626364', 'base64Slice', [undefined, 3], 'YWJj'],
+      ['61626364', 'ucs2Slice', [0, 4], '扡摣'],
+      ['61626364', 'utf8Slice', [3, 1], ''],
+      ['61626364', 'utf8Slice', [0, 4], 'abcd'],
+      ['61626364', 'latin1Slice', [-1, 2], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [0, 5], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [0, Infinity], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [Infinity, -1], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [-Infinity], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [1n, 2], 'TypeError'],
+    ];
+
+    const writeCases = [
+      // [hex, method, args, [returned, buffer hex] | error code]
+      ['000000', 'utf8Write', ['zz', 1], [2, '007a7a']],
+      ['00000000', 'utf8Write', ['zz', NaN, Infinity], [2, '7a7a0000']],
+      ['00000000', 'utf8Write', ['zz', NaN], [0, '00000000']],
+      ['00000000', 'asciiWrite', ['zz', '1', '1.9'], [1, '007a0000']],
+      ['00000000', 'latin1Write', ['zz', 2.5], [1, '00007a00']],
+      ['00000000', 'utf8Write', ['zz', 1n, 1n], [1, '007a0000']],
+      ['00000000', 'utf8Write', ['zz', 4], [0, '00000000']],
+      ['9aa900', 'utf8Write', ['..', 8, 2], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['00000000', 'utf8Write', ['zz', -1], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['00000000', 'utf8Write', ['zz', 1, 4], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['00000000', 'latin1Write', ['zz', 0, -0.5], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['', 'utf8Write', ['中', '1', Infinity], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['e61e107c', 'hexWrite', ['#', 4, 8], [0, 'e61e107c']],
+      ['00000000', 'hexWrite', ['abcd', 1], [2, '00abcd00']],
+      ['00000000', 'hexWrite', ['abcdef', '1', 100], [3, '00abcdef']],
+      ['00000000', 'hexWrite', ['abcd', 1.9, 1.9], [1, '00ab0000']],
+      ['00000000', 'base64Write', ['YWJj', NaN, Infinity], [3, '61626300']],
+      ['00000000', 'base64urlWrite', ['YWJj', 2], [2, '00006162']],
+      ['00000000', 'ucs2Write', ['ab', 1, 3], [2, '00610000']],
+      ['00000000', 'ucs2Write', ['zz', 1.9, 1.9], [0, '00000000']],
+      ['6696', 'hexWrite', ['foo bar', 2, -1], 'ERR_OUT_OF_RANGE'],
+      ['00000000', 'hexWrite', ['ab', -1], 'ERR_OUT_OF_RANGE'],
+      ['50', 'hexWrite', ['foo bar', 4, 7], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      [
+        '00000000',
+        'base64Write',
+        ['YWJj', Infinity],
+        'ERR_BUFFER_OUT_OF_BOUNDS',
+      ],
+      ['00000000', 'hexWrite', ['ab', 1n], 'TypeError'],
+    ];
+
+    const run = (hex, method, args) => {
+      const buf = Buffer.from(hex, 'hex');
+      try {
+        return [buf[method](...args), buf.toString('hex')];
+      } catch (err) {
+        return err.code ?? err.name;
+      }
+    };
+    for (const [hex, method, args, expected] of sliceCases) {
+      const result = run(hex, method, args);
+      strictEqual(
+        Array.isArray(result) ? result[0] : result,
+        expected,
+        `${hex}.${method}(${util.inspect(args)})`
+      );
+    }
+    for (const [hex, method, args, expected] of writeCases) {
+      deepStrictEqual(
+        run(hex, method, args),
+        expected,
+        `${hex}.${method}(${util.inspect(args)})`
+      );
+    }
+
+    // The protobufjs pattern: a string at a non-zero offset, with no length.
+    const buf = Buffer.allocUnsafe(100);
+    strictEqual(buf.utf8Write('x'.repeat(45), 40), 45);
+    strictEqual(buf.toString('utf8', 40, 85), 'x'.repeat(45));
+
+    // These differ from Node.js on purpose, for compatibility with existing
+    // Workers: a null length means the rest of the buffer, and the string is
+    // coerced.
+    const utf8 = Buffer.alloc(4);
+    strictEqual(utf8.utf8Write('abcd', 0, null), 4);
+    strictEqual(utf8.toString(), 'abcd');
+    const hex = Buffer.alloc(4);
+    strictEqual(hex.hexWrite('1234', 1, null), 2);
+    strictEqual(hex.toString('hex'), '00123400');
+    const dst = Buffer.alloc(2);
+    strictEqual(dst.utf8Write(12), 2);
+    strictEqual(dst.toString(), '12');
+  },
+};
+
 // Ref: https://github.com/unjs/unenv/pull/325
 // Without `.bind(globalThis)` the following tests fail.
 export const invalidThisTests = {
