@@ -107,6 +107,38 @@ function areSimilarTypedArrays(a: ArrayBufferView, b: ArrayBufferView) {
   );
 }
 
+// Whether the bytes of `expected` appear in `actual` in the same order, not
+// necessarily next to each other, as assert.partialDeepStrictEqual requires.
+// Views of the same length match only when their bytes are equal.
+export function isPartialArrayBufferView(
+  actual: ArrayBufferView,
+  expected: ArrayBufferView
+): boolean {
+  if (actual.byteLength === expected.byteLength) {
+    return areSimilarTypedArrays(actual, expected);
+  }
+  const a = new Uint8Array(actual.buffer, actual.byteOffset, actual.byteLength);
+  const b = new Uint8Array(
+    expected.buffer,
+    expected.byteOffset,
+    expected.byteLength
+  );
+  if (a.length < b.length) {
+    return false;
+  }
+  let offsetA = 0;
+  for (let offsetB = 0; offsetB < b.length; offsetB++) {
+    while (a[offsetA] !== b[offsetB]) {
+      offsetA++;
+      if (offsetA > a.length - b.length + offsetB) {
+        return false;
+      }
+    }
+    offsetA++;
+  }
+  return true;
+}
+
 function areEqualArrayBuffers(buf1: AnyArrayBuffer, buf2: AnyArrayBuffer) {
   return (
     buf1.byteLength === buf2.byteLength &&

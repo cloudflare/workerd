@@ -426,6 +426,219 @@ export const test_partial_deep_strict_equal = {
   },
 };
 
+export const partialDeepStrictEqualInheritedBuiltins = {
+  test() {
+    // Objects that only inherit from a Set, Map, Date or RegExp have none of
+    // their internal slots, and are compared as plain objects.
+    const shapes = [
+      () => new Set([1]),
+      () => new Map([[1, 2]]),
+      () => new Date(0),
+      () => /a/g,
+    ];
+    for (const make of shapes) {
+      const proto = make();
+      partialDeepStrictEqual(
+        { __proto__: proto, a: 1, b: 2 },
+        { __proto__: proto, a: 1 }
+      );
+      throws(
+        () =>
+          partialDeepStrictEqual(
+            { __proto__: proto, a: 1 },
+            { __proto__: proto, a: 2 }
+          ),
+        { code: 'ERR_ASSERTION' }
+      );
+    }
+
+    // Type tags are compared, not prototypes.
+    partialDeepStrictEqual(
+      { __proto__: new Set([1]), a: 1 },
+      { __proto__: new Set([2]), a: 1 }
+    );
+    partialDeepStrictEqual({ __proto__: [], a: 1 }, { __proto__: [], a: 1 });
+    class Point {
+      constructor() {
+        this.x = 1;
+        this.y = 2;
+      }
+    }
+    partialDeepStrictEqual(new Point(), { x: 1 });
+    partialDeepStrictEqual({ x: 1 }, { __proto__: null, x: 1 });
+    throws(
+      () => partialDeepStrictEqual({ a: 1 }, { __proto__: new Set(), a: 1 }),
+      { code: 'ERR_ASSERTION' }
+    );
+    throws(
+      () => partialDeepStrictEqual({ __proto__: new Map(), a: 1 }, { a: 1 }),
+      { code: 'ERR_ASSERTION' }
+    );
+    // The same prototype is not enough when the tags or brands differ.
+    throws(
+      () =>
+        partialDeepStrictEqual({ a: 1, [Symbol.toStringTag]: 'X' }, { a: 1 }),
+      { code: 'ERR_ASSERTION' }
+    );
+    throws(
+      () =>
+        partialDeepStrictEqual(
+          (function () {
+            return arguments;
+          })(1),
+          { 0: 1 }
+        ),
+      { code: 'ERR_ASSERTION' }
+    );
+    throws(() => partialDeepStrictEqual([1], { __proto__: Array.prototype }), {
+      code: 'ERR_ASSERTION',
+    });
+
+    // A real Set, Map or ArrayBuffer does not match an object that inherits
+    // from one, although their type tags are the same.
+    for (const real of [new Set([1]), new Map([[1, 2]]), new ArrayBuffer(1)]) {
+      throws(() => partialDeepStrictEqual({ __proto__: real }, real), {
+        code: 'ERR_ASSERTION',
+      });
+      throws(() => partialDeepStrictEqual(real, { __proto__: real }), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+  },
+};
+
+export const partialDeepStrictEqualTypedArrays = {
+  test() {
+    // Buffer and Uint8Array have different prototypes but the same type tag.
+    partialDeepStrictEqual(new Uint8Array(0), Buffer.alloc(0));
+    partialDeepStrictEqual(Buffer.alloc(0), new Uint8Array(0));
+    partialDeepStrictEqual(new Uint8Array([1, 2]), Buffer.from([1, 2]));
+    partialDeepStrictEqual(Buffer.from([1, 2]), new Uint8Array([1, 2]));
+
+    // The expected bytes must appear in the actual ones in the same order.
+    partialDeepStrictEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 3]));
+    partialDeepStrictEqual(new Uint8Array([1, 2, 3]), new Uint8Array([2]));
+    partialDeepStrictEqual(
+      new Uint8Array([9, 1, 2, 3]).subarray(1),
+      new Uint8Array([9, 2]).subarray(1)
+    );
+    for (const [actual, expected] of [
+      [new Uint8Array([1, 2, 3]), new Uint8Array([3, 1])],
+      [new Uint8Array([1, 2]), new Uint8Array([1, 2, 3])],
+      [new Uint8Array([1, 2]), new Uint8Array([1, 3])],
+      [new Uint8Array([1, 2]), new Uint16Array([1, 2])],
+      [new Uint8Array([1, 2]), [1, 2]],
+      [{ 0: 1, 1: 2 }, new Uint8Array([1, 2])],
+    ]) {
+      throws(() => partialDeepStrictEqual(actual, expected), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+
+    // Non-index properties of the expected value are still compared.
+    const actual = new Uint8Array([1, 2]);
+    actual.extra = { a: 1, b: 2 };
+    const expected = new Uint8Array([2]);
+    expected.extra = { a: 1 };
+    partialDeepStrictEqual(actual, expected);
+    expected.extra = { a: 2 };
+    throws(() => partialDeepStrictEqual(actual, expected), {
+      code: 'ERR_ASSERTION',
+    });
+
+    // The intrinsic tag is compared, so an own Symbol.toStringTag neither
+    // makes views of different types match nor stops a subclass matching.
+    const tagged = new Uint8Array([1, 2]);
+    Object.defineProperty(tagged, Symbol.toStringTag, { value: 'Uint16Array' });
+    throws(() => partialDeepStrictEqual(tagged, new Uint16Array([0x201])), {
+      code: 'ERR_ASSERTION',
+    });
+    throws(() => partialDeepStrictEqual(new Uint16Array([0x201]), tagged), {
+      code: 'ERR_ASSERTION',
+    });
+    class Custom extends Uint8Array {
+      get [Symbol.toStringTag]() {
+        return 'Custom';
+      }
+    }
+    partialDeepStrictEqual(new Custom([1]), new Uint8Array([1]));
+    partialDeepStrictEqual(new Uint8Array([1]), new Custom([1]));
+
+    // DataViews only match DataViews.
+    const view = (...bytes) => new DataView(new Uint8Array(bytes).buffer);
+    partialDeepStrictEqual(view(1, 2, 3), view(1, 3));
+    throws(() => partialDeepStrictEqual(view(1, 2), view(3)), {
+      code: 'ERR_ASSERTION',
+    });
+    throws(() => partialDeepStrictEqual(view(1), new Uint8Array([1])), {
+      code: 'ERR_ASSERTION',
+    });
+    throws(() => partialDeepStrictEqual(new Uint8Array([1]), view(1)), {
+      code: 'ERR_ASSERTION',
+    });
+
+    // Multi-byte views are compared by their bytes, not their elements.
+    partialDeepStrictEqual(new Uint16Array([1, 2, 3]), new Uint16Array([1, 3]));
+    partialDeepStrictEqual(
+      new Uint16Array([0x0102, 0x0304]),
+      new Uint16Array([0x0401])
+    );
+    partialDeepStrictEqual(new Float64Array([-0]), new Float64Array([-0]));
+    partialDeepStrictEqual(new Float64Array([NaN]), new Float64Array([NaN]));
+    partialDeepStrictEqual(new Float32Array([-0, 1]), new Float32Array([0]));
+    partialDeepStrictEqual(new Float32Array([1, NaN]), new Float32Array([NaN]));
+    partialDeepStrictEqual(
+      new BigInt64Array([1n, 2n]),
+      new BigInt64Array([2n])
+    );
+    for (const [actual, expected] of [
+      [new Float64Array([-0]), new Float64Array([0])],
+      [new BigInt64Array([1n, 2n]), new BigInt64Array([3n])],
+      [new Uint32Array([1]), new Uint32Array([1, 2])],
+    ]) {
+      throws(() => partialDeepStrictEqual(actual, expected), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+  },
+};
+
+export const partialDeepStrictEqualArrayBuffers = {
+  test() {
+    const buffer = (...bytes) => new Uint8Array(bytes).buffer;
+    partialDeepStrictEqual(buffer(1), buffer(1));
+    partialDeepStrictEqual(buffer(1, 2, 3), buffer(1, 3));
+    for (const [actual, expected] of [
+      [buffer(1), buffer(2)],
+      [buffer(1, 2, 3), buffer(3, 1)],
+      [buffer(1), buffer(1, 2)],
+      [new SharedArrayBuffer(1), new ArrayBuffer(1)],
+    ]) {
+      throws(() => partialDeepStrictEqual(actual, expected), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+
+    // Their own properties are compared too.
+    const actual = buffer(1);
+    actual.x = 1;
+    const expected = buffer(1);
+    expected.x = 2;
+    throws(() => partialDeepStrictEqual(actual, expected), {
+      code: 'ERR_ASSERTION',
+    });
+  },
+};
+
+export const partialDeepStrictEqualInvalidDates = {
+  test() {
+    partialDeepStrictEqual(new Date(NaN), new Date(NaN));
+    throws(() => partialDeepStrictEqual(new Date(NaN), new Date(0)), {
+      code: 'ERR_ASSERTION',
+    });
+  },
+};
+
 function trimMessage(msg) {
   return msg
     .trim()
