@@ -571,7 +571,10 @@ void Serializer::writeJsSerializable(
 
 Serializer::JsSerializableClass& Serializer::getJsSerializableClass(
     Lock& js, v8::Local<v8::Object> object, v8::Local<v8::Value> mark) {
-  // The mark of a cloneable instance is its class's descriptor.
+  // The mark of a cloneable instance is its class's descriptor. A string mark is the message.
+  if (mark->IsString()) {
+    js.throwException(JsValue(check(newDataCloneError(js.v8Isolate, mark.As<v8::String>()))));
+  }
   if (!mark->IsObject()) throwDataCloneErrorForObject(js, object);
   auto descriptor = mark.As<v8::Object>();
   for (auto& cls: jsSerializableClasses) {

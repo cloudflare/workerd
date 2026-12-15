@@ -399,7 +399,7 @@ fn invalid_instances_throw_data_clone_error() {
                  serialization."
             )
         };
-        // An instance whose mark is not a descriptor.
+        // An instance whose mark is neither a descriptor nor a string.
         assert_serialization_throws(
             lock,
             ctx,
@@ -407,13 +407,20 @@ fn invalid_instances_throw_data_clone_error() {
             "DataCloneError",
             &not_supported("Opaque"),
         );
+        // A string mark is the message.
+        assert_serialization_throws(
+            lock,
+            ctx,
+            "(() => { const n = new NoDeserialize(); n[kMode] = 'not today'; return n; })()",
+            "DataCloneError",
+            "not today",
+        );
         // Nor is one whose descriptor lacks a clone function or a deserializeInfo string, or isn't
         // frozen, so that the serializer reads each descriptor once. Nor is a descriptor that is a
         // workerd API object, whose interceptors could run code, or whose clone is an accessor.
         let api_object = jsg::Rc::new(lock, Unserializable);
         ctx.set_global(lock, "apiObject", api_object);
         for mark in [
-            "'yes'",
             "{}",
             "descriptor('test:Point')",
             "descriptor(1, () => 1)",

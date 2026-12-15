@@ -46,7 +46,8 @@ constexpr uint32_t QUOTA_EXCEEDED_ERROR_HAS_REQUESTED = 2;
 constexpr kj::StringPtr JS_SERIALIZE_MODE_KEY = "workerd:serializeMode"_kj;
 constexpr kj::StringPtr JS_CLONEABLE_KEY = "workerd:cloneable"_kj;
 // The JS_SERIALIZE_MODE_KEY mark of an uncloneable instance, as serialization.ts's kUncloneable.
-// Any mark but a cloneable class's descriptor would do.
+// Any mark but a cloneable class's descriptor or a string would do: a string mark is the message
+// of the DataCloneError that serializing the instance throws.
 constexpr double JS_SERIALIZE_MODE_UNCLONEABLE = 0;
 
 // The runtime's internal JavaScript modules loaded in a context (the per-isolate bootstrap's, see
@@ -149,12 +150,13 @@ WD_STRONG_BOOL(EnhancedErrorSerialization);
 //   are constants, neither writable nor configurable, as freezing it makes them.
 // * An instance carries a mark under JS_SERIALIZE_MODE_KEY. If the instance is cloneable, the mark
 //   is its class's descriptor, so the class that marked an instance decides how it is written,
-//   whatever its prototype is now. Any other mark makes serializing it throw DataCloneError,
-//   unless the ExternalHandler serializes it (trySerializeClassInstance()). An object whose
-//   prototype is Object.prototype or null is not checked for the property, which keeps plain
-//   objects cheap, so it is never an instance. Nor is an instance of a built-in that V8
-//   serializes itself, such as a Map, even of a subclass: V8 never offers it to the Serializer.
-//   Nor is an error: makeCloneable() rejects a class that inherits from Error.
+//   whatever its prototype is now. Any other mark makes serializing it throw DataCloneError, whose
+//   message is the mark if the mark is a string, unless the ExternalHandler serializes it
+//   (trySerializeClassInstance()). An object whose prototype is Object.prototype or null is not
+//   checked for the property, which keeps plain objects cheap, so it is never an instance. Nor is
+//   an instance of a built-in that V8 serializes itself, such as a Map, even of a subclass: V8
+//   never offers it to the Serializer. Nor is an error: makeCloneable() rejects a class that
+//   inherits from Error.
 //
 // An instance is written as SERIALIZATION_TAG_JS_SERIALIZABLE and its `deserializeInfo`. The
 // instance's `data` follows the top-level value (as in Node.js), so that it can refer back to the
@@ -348,7 +350,7 @@ class Serializer final: v8::ValueSerializer::Delegate {
   };
 
   // Returns the class that `mark`, the mark of `object`, describes, or throws DataCloneError for
-  // `object` if it describes none.
+  // `object` if it describes none: with `mark` as its message, if `mark` is a string.
   JsSerializableClass& getJsSerializableClass(
       Lock& js, v8::Local<v8::Object> object, v8::Local<v8::Value> mark);
 

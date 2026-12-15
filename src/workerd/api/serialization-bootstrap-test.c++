@@ -131,6 +131,26 @@ KJ_TEST("An uncloneable instance throws DataCloneError") {
       "serialization."_kj);
 }
 
+KJ_TEST("An uncloneable instance marked with a message throws DataCloneError with it") {
+  expectScript(R"js(
+    class Binding {
+      constructor() { markUncloneable(this, 'A binding cannot be serialized.'); }
+    }
+    const errors = [];
+    for (const value of [new Binding(), { nested: [new Binding()] }]) {
+      try {
+        structuredClone(value);
+        errors.push('cloned');
+      } catch (e) {
+        errors.push(e.name + ': ' + e.message);
+      }
+    }
+    return errors.join('; ');
+  )js"_kj,
+      "DataCloneError: A binding cannot be serialized.; "
+      "DataCloneError: A binding cannot be serialized."_kj);
+}
+
 KJ_TEST("A class inheriting from a built-in that V8 serializes itself cannot be cloneable") {
   // V8 serializes the instances itself, whatever their marks: an uncloneable Map is cloned as a
   // Map, so makeCloneable() rejects such a class rather than have it cloned as the built-in.

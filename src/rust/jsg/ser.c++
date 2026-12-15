@@ -392,7 +392,11 @@ class Serializer final: public v8::ValueSerializer::Delegate {
   v8::Maybe<JsSerializableClass*> getJsSerializableClass(
       v8::Local<v8::Object> object, v8::Local<v8::Value> mark) {
     using Result = JsSerializableClass*;
-    // The mark of a cloneable instance is its class's descriptor.
+    // The mark of a cloneable instance is its class's descriptor. A string mark is the message.
+    if (mark->IsString()) {
+      throwDataCloneError(isolate, mark.As<v8::String>());
+      return v8::Nothing<Result>();
+    }
     if (!mark->IsObject()) {
       throwDataCloneErrorForObject(isolate, object);
       return v8::Nothing<Result>();

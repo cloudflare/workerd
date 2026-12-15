@@ -1741,8 +1741,9 @@ Classes that the runtime implements in JavaScript, in the per-isolate bootstrap
 part through a protocol modelled on Node.js's js_transferable, which
 `src/per_isolate/serialization.ts` sets up:
 
-- `markUncloneable(instance)`: serializing the instance throws `DataCloneError`
-  (unless the `ExternalHandler`, such as RPC's, serializes it as an external).
+- `markUncloneable(instance, message?)`: serializing the instance throws
+  `DataCloneError`, with `message` if given (unless the `ExternalHandler`, such
+  as RPC's, serializes it as an external).
 - `makeCloneable(ctor, 'module:Export', clone, deserialize)` once per class
   returns the class's `Cloneable`, and `markCloneable(instance, cloneable)` in
   the constructor marks each instance with it. The instance is written as
