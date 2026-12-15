@@ -54,6 +54,9 @@ use crate::listen::HttpSocket;
 use crate::listen::ListenContext;
 use crate::listen::StreamListener;
 use crate::listen::TcpTls;
+use crate::listen::stream::Acceptor;
+use crate::listen::stream::AcceptorPhase;
+use crate::listen::stream::SharedStream;
 use crate::log;
 use crate::multithread::AlarmHub;
 use crate::multithread::AlarmReceivers;
@@ -162,7 +165,7 @@ type Listeners = FuturesUnordered<LocalBoxFuture<'static, Result<()>>>;
 struct Running {
     server: Rc<Server>,
     listeners: Listeners,
-    drain: watch::Sender<bool>,
+    drain: Rc<watch::Sender<bool>>,
     multithread: Option<MultithreadRuntime>,
 }
 
@@ -193,18 +196,23 @@ async fn start(
     let config = message.get_root::<config::Reader>().map_err(capnp_error)?;
     let mut control = Control(options.control.take(), options.announce.take());
 
+    let (drain, draining) = watch::channel(false);
+    let drain = Rc::new(drain);
+    let (multithread_role, mut multithread_setup) =
+        prepare_multithread(&mut options, &report, Rc::clone(&drain))?.unzip();
     let bound = listen::bind_sockets(
         config,
         &mut options.socket_addresses,
         &mut options.socket_fds,
         factory.loopback(),
         &report,
+        multithread_setup.as_mut().map(|setup| &mut setup.acceptor),
     )
     .await?;
     report_unmatched_socket_overrides(&options, &report);
-
-    let (multithread_role, multithread_setup) =
-        prepare_multithread(&mut options, &bound.inbound, &report)?.unzip();
+    if let Some(setup) = &mut multithread_setup {
+        setup.inbound.clone_from(&bound.inbound);
+    }
 
     // The inspector starts before any isolate exists, so that every isolate registers with it.
     if let Some(address) = &options.inspector {
@@ -240,7 +248,6 @@ async fn start(
     .await?;
     report_unmatched_overrides(&server, &options.overrides, config, for_test)?;
 
-    let (drain, draining) = watch::channel(false);
     let context = Rc::new(ListenContext {
         factory: Rc::clone(&factory),
         draining,
@@ -364,15 +371,15 @@ enum BuiltSocket {
     Udp(LocalBoxFuture<'static, Result<()>>),
     Http {
         listener: StreamListener,
-        spec: HttpSpec,
-        rewriter: HttpRewriter,
-        channel: Rc<dyn Channel>,
+        socket: Rc<HttpSocket>,
     },
     Tcp {
         listener: StreamListener,
         spec: TcpSpec,
         channel: Rc<dyn Channel>,
     },
+    SharedHttp(SharedStream, HttpSpec),
+    SharedTcp(SharedStream, TcpSpec),
 }
 
 struct CollectedSockets {
@@ -414,6 +421,9 @@ fn collect_sockets(
 }
 
 struct MultithreadSetup {
+    acceptor: Acceptor,
+    acceptor_phase: watch::Sender<AcceptorPhase>,
+    draining: Rc<watch::Sender<bool>>,
     host: MultithreadHost,
     pool: Arc<WorkerPool>,
     alarm_hub: Arc<AlarmHub>,
@@ -425,8 +435,8 @@ struct MultithreadSetup {
 
 fn prepare_multithread(
     options: &mut RunOptions,
-    inbound: &HashMap<String, Vec<crate::bridge::ffi::InboundListener>>,
     report: &Reporter,
+    draining: Rc<watch::Sender<bool>>,
 ) -> Result<Option<(MultithreadRole, MultithreadSetup)>> {
     let Some(host) = options.multithread_host.take() else {
         return Ok(None);
@@ -437,6 +447,8 @@ fn prepare_multithread(
         return Err(kj::failed!("{message}"));
     }
     let pool = WorkerPool::new(default_thread_cap());
+    let (acceptor_phase, phase) = watch::channel(AcceptorPhase::Starting);
+    let acceptor = Acceptor::start(phase, pool.worker_count())?;
     let (alarm_hub, alarm_rx) = AlarmHub::new();
     let coordinator_sessions = Rc::new(LoopSessions::new());
     let role = MultithreadRole::Coordinator {
@@ -444,13 +456,16 @@ fn prepare_multithread(
         sessions: Rc::clone(&coordinator_sessions),
     };
     let setup = MultithreadSetup {
+        acceptor,
+        acceptor_phase,
+        draining,
         host,
         pool,
         alarm_hub,
         alarm_rx,
         coordinator_sessions,
         overrides: options.overrides.clone(),
-        inbound: inbound.clone(),
+        inbound: HashMap::new(),
     };
     Ok(Some((role, setup)))
 }
@@ -461,26 +476,17 @@ struct StartedListeners {
     multithread: Option<MultithreadRuntime>,
 }
 
-fn start_single_threaded_listeners(
+/// Starts the coordinator's listeners and collects the sockets served on the worker pool.
+fn start_local_listeners(
     context: &Rc<ListenContext>,
     built: Vec<BuiltSocket>,
     listeners: &Listeners,
-) {
+) -> Vec<(SocketSpec, SharedStream)> {
+    let mut shared = Vec::new();
     for socket in built {
         match socket {
             BuiltSocket::Udp(listener) => listeners.push(listener),
-            BuiltSocket::Http {
-                listener,
-                spec,
-                rewriter,
-                channel,
-            } => {
-                let socket = Rc::new(HttpSocket {
-                    channel,
-                    rewriter: Rc::new(rewriter),
-                    physical_protocol: spec.physical_protocol,
-                    tls: spec.tls,
-                });
+            BuiltSocket::Http { listener, socket } => {
                 listeners.push(Box::pin(listen::listen_http(
                     Rc::clone(context),
                     listener,
@@ -500,8 +506,11 @@ fn start_single_threaded_listeners(
                     spec.authority,
                 )));
             }
+            BuiltSocket::SharedHttp(stream, spec) => shared.push((SocketSpec::Http(spec), stream)),
+            BuiltSocket::SharedTcp(stream, spec) => shared.push((SocketSpec::Tcp(spec), stream)),
         }
     }
+    shared
 }
 
 async fn start_socket_listeners(
@@ -519,8 +528,8 @@ async fn start_socket_listeners(
         return Ok(None);
     }
     let listeners = Listeners::new();
+    let shared = start_local_listeners(context, built, &listeners);
     let Some(setup) = multithread_setup else {
-        start_single_threaded_listeners(context, built, &listeners);
         return Ok(Some(StartedListeners {
             listening,
             listeners,
@@ -528,21 +537,16 @@ async fn start_socket_listeners(
         }));
     };
 
-    let mut specs = Vec::new();
-    let mut acceptors = Vec::new();
-    for socket in built {
-        match socket {
-            BuiltSocket::Udp(listener) => listeners.push(listener),
-            BuiltSocket::Http { listener, spec, .. } => {
-                let index = specs.len();
-                specs.push(SocketSpec::Http(spec));
-                acceptors.push((listener, index));
-            }
-            BuiltSocket::Tcp { listener, spec, .. } => {
-                let index = specs.len();
-                specs.push(SocketSpec::Tcp(spec));
-                acceptors.push((listener, index));
-            }
+    let mut worker_shares: Vec<_> = (0..setup.pool.worker_count())
+        .map(|_| Vec::with_capacity(shared.len()))
+        .collect();
+    let mut specs = Vec::with_capacity(shared.len());
+    let mut fatals = Vec::with_capacity(shared.len());
+    for (index, (spec, stream)) in shared.into_iter().enumerate() {
+        specs.push(spec);
+        fatals.push(stream.fatal);
+        for (worker, share) in worker_shares.iter_mut().zip(stream.shares) {
+            worker.push((index, share));
         }
     }
     factory.spawn_detached(crate::multithread::pump_alarms(
@@ -561,26 +565,29 @@ async fn start_socket_listeners(
         alarm_hub: setup.alarm_hub,
         cluster: server.cluster().map(|node| node.shared()),
     });
-    setup.pool.start(&thread_config).await?;
+    // Own the threads before waiting for readiness so cancelling startup joins them too.
+    let runtime = MultithreadRuntime::new(
+        setup.pool,
+        setup.coordinator_sessions,
+        setup.acceptor,
+        setup.acceptor_phase,
+        setup.draining,
+        Rc::downgrade(factory),
+    );
+    runtime.pool.start(&thread_config, worker_shares).await?;
     listeners.push(Box::pin(
-        Arc::clone(&setup.pool).supervise_workers(context.draining.clone()),
+        Arc::clone(&runtime.pool).supervise_workers(context.draining.clone()),
     ));
-    for (stream_listener, socket_index) in acceptors {
-        listeners.push(Box::pin(crate::multithread::accept_to_pool(
-            stream_listener,
-            socket_index,
-            Arc::clone(&setup.pool),
+    if !fatals.is_empty() {
+        listeners.push(Box::pin(crate::multithread::supervise_acceptor(
+            fatals,
             context.draining.clone(),
         )));
     }
     Ok(Some(StartedListeners {
         listening,
         listeners,
-        multithread: Some(MultithreadRuntime::new(
-            setup.pool,
-            setup.coordinator_sessions,
-            Rc::downgrade(factory),
-        )),
+        multithread: Some(runtime),
     }))
 }
 
@@ -602,8 +609,7 @@ fn tcp_tls_from_config(tcp: socket::tcp::Reader<'_>, name: &str) -> Result<Optio
     }))
 }
 
-/// Builds the neutral socket descriptor or UDP listener for one bound socket, or `None` for an
-/// unknown socket type (reported).
+/// Builds a local listener or the settings each worker needs to serve a shared socket.
 fn build_socket(
     context: &Rc<ListenContext>,
     sock: socket::Reader<'_>,
@@ -614,69 +620,84 @@ fn build_socket(
     server: &Server,
 ) -> Result<Option<BuiltSocket>> {
     let name = text(sock.get_name())?;
-    let tls = |options: workerd_capnp::tls_options::Reader<'_>| {
-        kj_hyper::tls::server_config(&tls_options(options)?)
-    };
-    Ok(Some(match (sock.which(), bound) {
-        (Ok(socket::Which::Http(options)), BoundSocket::Stream(listener)) => BuiltSocket::Http {
-            listener,
-            spec: HttpSpec {
-                designator,
-                config_index,
-                physical_protocol: "http",
-                tls: None,
-            },
-            rewriter: HttpRewriter::new(options.map_err(capnp_error)?)?,
-            channel,
-        },
-        (Ok(socket::Which::Https(https)), BoundSocket::Stream(listener)) => {
-            let tls = tls(https.get_tls_options().map_err(capnp_error)?)?;
-            BuiltSocket::Http {
-                listener,
-                spec: HttpSpec {
-                    designator,
-                    config_index,
-                    physical_protocol: "https",
-                    tls: Some(tls),
-                },
-                rewriter: HttpRewriter::new(https.get_options().map_err(capnp_error)?)?,
-                channel,
-            }
+    let wrong_kind = || kj::failed!("socket \"{name}\" was bound as the wrong kind");
+    let (options, physical_protocol, tls) = match sock.which() {
+        Ok(socket::Which::Http(options)) => (options.map_err(capnp_error)?, "http", None),
+        Ok(socket::Which::Https(https)) => {
+            let options = tls_options(https.get_tls_options().map_err(capnp_error)?)?;
+            let tls = kj_hyper::tls::server_config(&options)?;
+            (
+                https.get_options().map_err(capnp_error)?,
+                "https",
+                Some(tls),
+            )
         }
-        (Ok(socket::Which::Tcp(tcp)), BoundSocket::Stream(listener)) => {
+        Ok(socket::Which::Tcp(tcp)) => {
             let tls = tcp_tls_from_config(tcp, &name)?;
-            // The authority handed to the connect() handler is the endpoint as bound, so it is
-            // truthful for a configured port of 0.
-            let authority = format!("{}:{}", listen::host_of_address(address), listener.port()?);
-            BuiltSocket::Tcp {
-                listener,
-                spec: TcpSpec {
-                    designator,
-                    tls,
-                    authority,
+            // Use the bound port for the connect() authority even when configured with port 0.
+            let authority = format!(
+                "{}:{}",
+                listen::host_of_address(address),
+                listen::bound_port(&bound)?
+            );
+            let spec = TcpSpec {
+                designator,
+                tls,
+                authority,
+            };
+            return Ok(Some(match bound {
+                BoundSocket::Stream(listener) => BuiltSocket::Tcp {
+                    listener,
+                    spec,
+                    channel,
                 },
-                channel,
-            }
+                BoundSocket::Shared(stream) => BuiltSocket::SharedTcp(stream, spec),
+                BoundSocket::Datagram(_) => return Err(wrong_kind()),
+            }));
         }
-        (Ok(socket::Which::Udp(udp)), BoundSocket::Datagram(socket)) => {
-            BuiltSocket::Udp(Box::pin(listen::udp::listen_udp(
+        Ok(socket::Which::Udp(udp)) => {
+            let BoundSocket::Datagram(socket) = bound else {
+                return Err(wrong_kind());
+            };
+            let listener = listen::udp::listen_udp(
                 Rc::clone(context),
                 socket,
                 channel,
                 address.to_owned(),
                 Duration::from_millis(udp.get_idle_timeout_ms().into()),
                 udp.get_max_pending_bytes() as usize,
-            )))
+            );
+            return Ok(Some(BuiltSocket::Udp(Box::pin(listener))));
         }
-        (Err(capnp::NotInSchema(_)), _) => {
+        Err(capnp::NotInSchema(_)) => {
             server.report().error(format!(
                 "Encountered unknown socket type in \"{name}\". Was the config compiled with a \
                  newer version of the schema?"
             ));
             return Ok(None);
         }
-        // bind_sockets binds a datagram socket for UDP and a stream listener otherwise.
-        _ => return Err(kj::failed!("socket \"{name}\" was bound as the wrong kind")),
+    };
+    let rewriter = HttpRewriter::new(options)?;
+    Ok(Some(match bound {
+        BoundSocket::Stream(listener) => BuiltSocket::Http {
+            listener,
+            socket: Rc::new(HttpSocket {
+                channel,
+                rewriter: Rc::new(rewriter),
+                physical_protocol,
+                tls,
+            }),
+        },
+        BoundSocket::Shared(stream) => BuiltSocket::SharedHttp(
+            stream,
+            HttpSpec {
+                designator,
+                config_index,
+                physical_protocol,
+                tls,
+            },
+        ),
+        BoundSocket::Datagram(_) => return Err(wrong_kind()),
     }))
 }
 
@@ -771,6 +792,9 @@ pub async fn run(
     tokio::task::yield_now().await;
     let mut drain = std::pin::pin!(drain);
     let pending = drain.next().now_or_never().is_some();
+    if !pending && let Some(mt) = multithread.as_ref() {
+        mt.begin_serving();
+    }
     // From here on the lease thread watches the event loop. The cluster port answers ready
     // until the instance is told to drain or this returns.
     let ready = server.cluster().map(ClusterNode::ready);
@@ -791,7 +815,11 @@ pub async fn run(
                             .await?,
                     );
                 }
-                draining.send_replace(true);
+                if let Some(mt) = multithread.as_ref() {
+                    mt.begin_draining();
+                } else {
+                    draining.send_replace(true);
+                }
                 if let Some((node, deadlines)) = &stop {
                     finish_cluster_connections(
                         node,
@@ -814,7 +842,6 @@ pub async fn run(
         .or_else(|| server.cluster().and_then(|node| node.shared().deadlines()));
     let stop_deadline = deadlines.map(|deadlines| deadlines.stop);
     if let Some(multithread) = multithread {
-        draining.send_replace(true);
         let mode = if serve_result.is_ok() {
             deadlines.map_or(ShutdownMode::Graceful, |deadlines| {
                 ShutdownMode::GracefulUntil(deadlines.connections)

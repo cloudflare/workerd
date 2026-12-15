@@ -8,12 +8,14 @@
 //! Sockets are kj-rs-io's (`TokioAddress`: KJ's address grammar, resolver, socket options and
 //! accept retries over tokio) but for a `loopback:name` address, which names a queue of this
 //! server's registry (`listen::loopback`). They are bound before the services start so that a
-//! worker can learn its own address. A listener is one future: its accept loop and every
-//! connection it accepted, so that `run()` can wait for the connections to finish once draining
-//! has stopped the accept loop. A failure of the accept loop itself is the listener's failure,
-//! and fatal to the server; a failure of one connection is logged and ends that connection only.
+//! worker can learn its own address. A local listener drives both its accept loop and every
+//! connection it accepts. For shared sockets, [`stream::Acceptor`] accepts connections and the
+//! worker threads drive them. An accept loop failure is fatal to the server. A connection
+//! failure is logged and ends only that connection.
 
 pub mod loopback;
+pub mod spread;
+pub mod stream;
 pub mod udp;
 
 use std::collections::HashMap;
@@ -125,9 +127,9 @@ pub enum StreamListener {
     Loopback(LoopbackListener),
 }
 
-/// An accepted connection and, of a TCP one, who it came from.
+/// An accepted connection with its TCP peer, if any, and its share of the worker's load.
 pub enum Accepted {
-    Socket(Socket, Option<SocketAddr>),
+    Socket(Socket, Option<SocketAddr>, Option<spread::Slot>),
     Loopback(LoopbackStream),
 }
 
@@ -145,7 +147,7 @@ impl StreamListener {
         match self {
             Self::Socket(listener) => {
                 let (socket, peer) = listener.accept().await?;
-                Ok(Accepted::Socket(socket, peer))
+                Ok(Accepted::Socket(socket, peer, None))
             }
             Self::Loopback(listener) => Ok(Accepted::Loopback(listener.accept().await?)),
         }
@@ -155,6 +157,7 @@ impl StreamListener {
 /// A socket of the config, bound.
 pub enum BoundSocket {
     Stream(StreamListener),
+    Shared(stream::SharedStream),
     Datagram(UdpSocket),
 }
 
@@ -179,11 +182,11 @@ async fn bind_udp(address: &str, default_port: u16) -> Result<UdpSocket> {
 
 /// A listening socket inherited from the CLI (`--socket-fd`) as a listener; its family decides
 /// what it accepts.
-fn wrap_inherited(socket: socket2::Socket) -> Result<StreamListener> {
+fn wrap_inherited(socket: socket2::Socket) -> Result<Box<kj_rs_io::TokioListener>> {
     socket
         .set_nonblocking(true)
         .map_err(|e| kj::failed!("--socket-fd: {e}"))?;
-    Ok(StreamListener::Socket(kj_rs_io::wrap_listener(socket)?))
+    Ok(kj_rs_io::wrap_listener(socket)?)
 }
 
 // =====================================================================================
@@ -197,8 +200,10 @@ pub struct BoundSockets {
     pub inbound: HashMap<String, Vec<ffi::InboundListener>>,
 }
 
-/// Binds every socket of the config, taking the CLI's overrides for it out of `addresses` and
-/// `inherited` (what is left in them matched no socket). Bind failures are config errors.
+/// Binds every socket of the config, consuming matching overrides from `addresses` and `inherited`.
+///
+/// Entries left in `addresses` or `inherited` matched no socket. Bind failures are config errors.
+/// When `acceptor` is present, it binds all stream sockets except `loopback:` addresses.
 #[expect(
     clippy::implicit_hasher,
     reason = "the maps are the command line's, with the default hasher"
@@ -209,6 +214,7 @@ pub async fn bind_sockets(
     inherited: &mut HashMap<String, socket2::Socket>,
     loopback: &Loopback,
     report: &Reporter,
+    acceptor: Option<&mut stream::Acceptor>,
 ) -> Result<BoundSockets> {
     let mut bound = BoundSockets {
         sockets: Vec::new(),
@@ -256,9 +262,24 @@ pub async fn bind_sockets(
             continue;
         }
 
-        let listener = match inherited_listener {
-            Some(socket) => wrap_inherited(socket),
-            None => listen(&address, default_port_for(sock), loopback).await,
+        let is_loopback = inherited_listener.is_none() && address.starts_with("loopback:");
+        let listener = if let Some(acceptor) = acceptor.as_deref()
+            && !is_loopback
+        {
+            let spec = match inherited_listener {
+                Some(socket) => stream::BindSpec::Inherited(socket),
+                None => stream::BindSpec::Address {
+                    address: address.clone(),
+                    default_port: default_port_for(sock),
+                },
+            };
+            acceptor.bind(spec).await.map(BoundSocket::Shared)
+        } else {
+            match inherited_listener {
+                Some(socket) => wrap_inherited(socket).map(StreamListener::Socket),
+                None => listen(&address, default_port_for(sock), loopback).await,
+            }
+            .map(BoundSocket::Stream)
         };
         let listener = match listener {
             Ok(listener) => listener,
@@ -272,7 +293,7 @@ pub async fn bind_sockets(
         // A loopback socket is not a listener another process could reach.
         let designator = sock.get_service().map_err(capnp_error)?;
         if matches!(sock.which(), Ok(socket::Which::Tcp(_)))
-            && !matches!(listener, StreamListener::Loopback(_))
+            && !is_loopback
             && designator.has_name()
         {
             let service = text(designator.get_name())?;
@@ -283,12 +304,13 @@ pub async fn bind_sockets(
                 .push(ffi::InboundListener {
                     protocol: "tcp".to_owned(),
                     address: host_of_address(&address),
-                    port: listener.port()?,
+                    port: bound_port(&listener)?,
                 });
         }
-        bound
-            .sockets
-            .push(Some((BoundSocket::Stream(listener), address)));
+        bound.sockets.push(Some((listener, address)));
+    }
+    if let Some(acceptor) = acceptor {
+        acceptor.finish_binding();
     }
     Ok(bound)
 }
@@ -297,6 +319,7 @@ pub async fn bind_sockets(
 pub fn bound_port(socket: &BoundSocket) -> Result<u16> {
     match socket {
         BoundSocket::Stream(listener) => listener.port(),
+        BoundSocket::Shared(shared) => Ok(shared.port()),
         BoundSocket::Datagram(socket) => socket
             .local_addr()
             .map(|addr| addr.port())
@@ -315,15 +338,87 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + ?Sized> Io
 /// or the TLS stream over it.
 type Transport = Pin<Box<dyn Io>>;
 
+/// Keeps a connection counted against its worker while TLS, HTTP, a WebSocket or a raw TCP
+/// handler owns the stream.
+struct Slotted<T> {
+    stream: T,
+    _slot: spread::Slot,
+}
+
+impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Slotted<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Slotted<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// Boxes the stream before TLS, retaining the worker's [`Slotted`] transport through upgrades.
+fn boxed(accepted: Accepted) -> Transport {
+    match accepted {
+        Accepted::Socket(Socket::Tcp(stream), _, None) => Box::pin(stream),
+        Accepted::Socket(Socket::Tcp(stream), _, Some(slot)) => Box::pin(Slotted {
+            stream,
+            _slot: slot,
+        }),
+        #[cfg(unix)]
+        Accepted::Socket(Socket::Unix(stream), _, None) => Box::pin(stream),
+        #[cfg(unix)]
+        Accepted::Socket(Socket::Unix(stream), _, Some(slot)) => Box::pin(Slotted {
+            stream,
+            _slot: slot,
+        }),
+        Accepted::Loopback(stream) => Box::pin(stream),
+    }
+}
+
 /// The cf blob describing a peer that sent none itself: its address for a network peer, its
 /// process credentials for a local one. A loopback peer has no identity to describe.
 fn peer_cf_blob(accepted: &Accepted) -> Option<String> {
     match accepted {
-        Accepted::Socket(_, Some(peer)) => {
+        Accepted::Socket(_, Some(peer), _) => {
             Some(serde_json::json!({ "clientIp": peer.to_string() }).to_string())
         }
         #[cfg(unix)]
-        Accepted::Socket(Socket::Unix(stream), None) => {
+        Accepted::Socket(Socket::Unix(stream), None, _) => {
             let mut blob = serde_json::Map::new();
             if let Ok(cred) = stream.peer_cred() {
                 if let Some(pid) = cred.pid() {
@@ -344,12 +439,7 @@ async fn transport(
     tls: Option<&Arc<rustls::ServerConfig>>,
     context: &ListenContext,
 ) -> Result<Transport> {
-    let io: Transport = match accepted {
-        Accepted::Socket(Socket::Tcp(stream), _) => Box::pin(stream),
-        #[cfg(unix)]
-        Accepted::Socket(Socket::Unix(stream), _) => Box::pin(stream),
-        Accepted::Loopback(stream) => Box::pin(stream),
-    };
+    let io = boxed(accepted);
     let Some(config) = tls else {
         return Ok(io);
     };
@@ -366,11 +456,11 @@ async fn transport(
 /// connection is served (kj-rs-io/stream.rs, "whenWriteDisconnected costs a descriptor").
 fn hangup(accepted: &Accepted) -> Hangup {
     match accepted {
-        Accepted::Socket(Socket::Tcp(stream), _) => {
+        Accepted::Socket(Socket::Tcp(stream), _, _) => {
             kj_rs_io::when_write_disconnected(stream).err_into().boxed()
         }
         #[cfg(unix)]
-        Accepted::Socket(Socket::Unix(stream), _) => {
+        Accepted::Socket(Socket::Unix(stream), _, _) => {
             kj_rs_io::when_write_disconnected(stream).err_into().boxed()
         }
         Accepted::Loopback(stream) => stream.hangup(),
@@ -644,7 +734,7 @@ pub(crate) async fn serve_tcp_connection(
     accepted: Accepted,
 ) -> Result<()> {
     let peer = match &accepted {
-        Accepted::Socket(_, peer) => peer.map(|peer| peer.to_string()),
+        Accepted::Socket(_, peer, _) => peer.map(|peer| peer.to_string()),
         Accepted::Loopback(_) => None,
     };
     let metadata = ffi::new_request_metadata(KjMaybe::None, peer.as_deref().into());

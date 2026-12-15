@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! Fixed-size worker + Durable Object thread pool, persistent inter-thread `WorkerdDebugPort`
-//! sessions, and coordinator accept loop.
+//! sessions, and supervision of worker threads and shared listeners.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -15,14 +15,12 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::SystemTime;
 
 use cxx::KjException;
-use cxx::KjExceptionType;
 use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::LocalBoxFuture;
@@ -60,7 +58,6 @@ use super::TcpSpec;
 use super::ThreadConfig;
 use super::run_thread_server;
 use super::spawn_with_logger;
-use super::transfer::StdAccepted;
 use super::worker_for_actor;
 use crate::Result;
 use crate::actor::ActorNamespace;
@@ -79,17 +76,15 @@ use crate::config::Factory;
 use crate::config::Server;
 use crate::config::capnp_error;
 use crate::listen;
+use crate::listen::Accepted;
 use crate::listen::HttpSocket;
 use crate::listen::ListenContext;
-use crate::listen::StreamListener;
 use crate::listen::TcpTls;
 use crate::listen::loopback::LoopbackStream;
+use crate::listen::stream::StreamShare;
 use crate::services::not_transferable;
 use crate::services::rewriter::HttpRewriter;
 use crate::tasks::TaskHandle;
-
-/// Capacity of each worker thread's accepted-connection channel.
-const CONN_CHANNEL_CAPACITY: usize = 256;
 
 /// Capacity of each worker thread's command channel (alarms, evictions, handoff).
 const CMD_CHANNEL_CAPACITY: usize = 256;
@@ -97,19 +92,16 @@ const CMD_CHANNEL_CAPACITY: usize = 256;
 /// Capacity of each worker thread's inter-thread `WorkerdDebugPort` loopback-port channel.
 const PORT_CHANNEL_CAPACITY: usize = 256;
 
-/// Backoff after a transient `accept()` or dispatch queue overload before retrying.
-const ACCEPT_OVERLOAD_BACKOFF: Duration = Duration::from_millis(50);
-
 /// Grace period for in-flight commands and Docker container cleanup on a worker thread at shutdown.
-const WORKER_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+pub(super) const WORKER_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Minimum window reserved for healthy worker threads to wake from `ShutdownSignal::Shutdown` and
 /// complete V8/KJ/SQLite teardown before a deadline-bounded join leaves wedged threads behind.
-const WORKER_JOIN_GRACE: Duration = Duration::from_millis(250);
+pub(super) const WORKER_JOIN_GRACE: Duration = Duration::from_millis(250);
 
 /// Maximum time `abort_and_join` waits for worker threads to finish fast teardown before leaving a
 /// wedged thread behind.
-const WORKER_ABORT_JOIN_GRACE: Duration = Duration::from_secs(1);
+pub(super) const WORKER_ABORT_JOIN_GRACE: Duration = Duration::from_secs(1);
 
 /// How [`WorkerPool::drain_connections`] handles in-flight HTTP(S)/TCP connections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,22 +226,6 @@ impl LoopSessions {
     }
 }
 
-/// RAII guard tracking one accepted HTTP(S)/TCP connection assigned to a worker thread.
-struct ActiveGuard(Arc<AtomicUsize>);
-
-impl ActiveGuard {
-    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
-        counter.fetch_add(1, Ordering::AcqRel);
-        Self(Arc::clone(counter))
-    }
-}
-
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 /// Ensures every spawned worker thread signals connection-drain completion exactly once, even if
 /// it exits early during startup.
 struct DrainedGuard(Option<watch::Sender<usize>>);
@@ -266,12 +242,6 @@ impl Drop for DrainedGuard {
     fn drop(&mut self) {
         self.signal();
     }
-}
-
-struct PendingConnection {
-    socket_index: usize,
-    accepted: StdAccepted,
-    active: ActiveGuard,
 }
 
 enum WorkerCommand {
@@ -302,10 +272,8 @@ enum WorkerCommand {
 }
 
 struct WorkerSlot {
-    conn_tx: mpsc::Sender<PendingConnection>,
     cmd_tx: mpsc::Sender<WorkerCommand>,
     port_tx: mpsc::Sender<(ffi::LoopOrigin, LoopbackStream)>,
-    active: Arc<AtomicUsize>,
 }
 
 /// Fixed-size pool of `N` worker threads, each running replicated Workers and owning the Durable
@@ -415,22 +383,27 @@ impl WorkerPool {
     /// its sockets, and waits for every worker to initialize its factory, server, and sockets
     /// before returning. If any worker fails to initialize, aborts and joins the pool and returns
     /// that error.
-    pub async fn start(self: &Arc<Self>, config: &Arc<ThreadConfig>) -> Result<()> {
+    pub async fn start(
+        self: &Arc<Self>,
+        config: &Arc<ThreadConfig>,
+        worker_shares: Vec<Vec<(usize, StreamShare)>>,
+    ) -> Result<()> {
+        if worker_shares.len() != self.worker_count {
+            return Err(kj::failed!("expected one set of socket shares per worker"));
+        }
         let mut slots = Vec::with_capacity(self.worker_count);
         let mut handles = Vec::with_capacity(self.worker_count);
         let mut ready_rxs = Vec::with_capacity(self.worker_count);
-        for worker_id in 0..self.worker_count {
-            let (conn_tx, conn_rx) = mpsc::channel(CONN_CHANNEL_CAPACITY);
+        for (worker_id, shares) in worker_shares.into_iter().enumerate() {
             let (cmd_tx, cmd_rx) = mpsc::channel(CMD_CHANNEL_CAPACITY);
             let (port_tx, port_rx) = mpsc::channel(PORT_CHANNEL_CAPACITY);
             let (ready_tx, ready_rx) = oneshot::channel();
-            let active = Arc::new(AtomicUsize::new(0));
             let args = WorkerThreadArgs {
                 config: Arc::clone(config),
                 worker_id,
                 worker_count: self.worker_count,
+                shares,
                 channels: WorkerChannels {
-                    conns: conn_rx,
                     cmds: cmd_rx,
                     ports: port_rx,
                     drain: self.drain_tx.subscribe(),
@@ -452,12 +425,7 @@ impl WorkerPool {
                     return Err(error);
                 }
             };
-            slots.push(WorkerSlot {
-                conn_tx,
-                cmd_tx,
-                port_tx,
-                active,
-            });
+            slots.push(WorkerSlot { cmd_tx, port_tx });
             handles.push(handle);
             ready_rxs.push((worker_id, ready_rx));
         }
@@ -486,52 +454,6 @@ impl WorkerPool {
             return Err(error);
         }
         Ok(())
-    }
-
-    fn dispatch_connection(&self, socket_index: usize, mut accepted: StdAccepted) -> Result<()> {
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let Some(workers) = self.workers.get() else {
-            return Err(kj::failed!("multithreaded worker pool is not started"));
-        };
-        let mut candidates: Vec<(usize, usize)> = workers
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| !slot.conn_tx.is_closed())
-            .map(|(idx, slot)| (slot.active.load(Ordering::Acquire), idx))
-            .collect();
-        if candidates.is_empty() {
-            return Err(kj::disconnected!("all worker threads have exited"));
-        }
-        candidates.sort_unstable_by_key(|&(load, _)| load);
-
-        let mut any_full = false;
-        for (_, idx) in candidates {
-            let slot = &workers[idx];
-            let active = ActiveGuard::acquire(&slot.active);
-            match slot.conn_tx.try_send(PendingConnection {
-                socket_index,
-                accepted,
-                active,
-            }) {
-                Ok(()) => return Ok(()),
-                Err(mpsc::error::TrySendError::Full(pending)) => {
-                    accepted = pending.accepted;
-                    any_full = true;
-                }
-                Err(mpsc::error::TrySendError::Closed(pending)) => {
-                    accepted = pending.accepted;
-                }
-            }
-        }
-        if any_full {
-            Err(kj::overloaded!(
-                "all worker connection dispatch queues are full"
-            ))
-        } else {
-            Err(kj::disconnected!("all worker threads have exited"))
-        }
     }
 
     fn open_loop_port(
@@ -815,7 +737,6 @@ fn build_local_sockets(
 }
 
 struct WorkerChannels {
-    conns: mpsc::Receiver<PendingConnection>,
     cmds: mpsc::Receiver<WorkerCommand>,
     ports: mpsc::Receiver<(ffi::LoopOrigin, LoopbackStream)>,
     drain: watch::Receiver<Option<ShutdownMode>>,
@@ -826,6 +747,7 @@ struct WorkerThreadArgs {
     config: Arc<ThreadConfig>,
     worker_id: usize,
     worker_count: usize,
+    shares: Vec<(usize, StreamShare)>,
     channels: WorkerChannels,
     drained: DrainedGuard,
 }
@@ -872,6 +794,8 @@ fn run_worker_thread(args: WorkerThreadArgs, ready: oneshot::Sender<Result<()>>)
     }
 }
 
+type ShareAccept = (usize, Rc<StreamShare>, Result<Accepted>);
+
 struct WorkerState {
     factory: Rc<Factory>,
     server: Rc<Server>,
@@ -879,6 +803,8 @@ struct WorkerState {
     sockets: Rc<Vec<LocalSocket>>,
     settings: Rc<kj_hyper::server::ServerSettings>,
     http_shutdown: Rc<Shutdown>,
+    shares: Vec<(usize, Rc<StreamShare>)>,
+    accept_futs: FuturesUnordered<LocalBoxFuture<'static, ShareAccept>>,
     in_flight_conns: FuturesUnordered<LocalBoxFuture<'static, ()>>,
     in_flight_cmds: FuturesUnordered<LocalBoxFuture<'static, ()>>,
     loop_ports: FuturesUnordered<LocalBoxFuture<'static, ()>>,
@@ -889,17 +815,19 @@ struct WorkerState {
 }
 
 impl WorkerState {
-    fn spawn_connection(&self, work: PendingConnection) {
+    fn arm_accept(&self, socket_index: usize, share: Rc<StreamShare>) {
+        self.accept_futs.push(Box::pin(async move {
+            let result = share.accept().await;
+            (socket_index, share, result)
+        }));
+    }
+
+    fn spawn_connection(&self, socket_index: usize, accepted: Accepted) {
         let context = Rc::clone(&self.context);
         let sockets = Rc::clone(&self.sockets);
         let settings = Rc::clone(&self.settings);
         let shutdown = Rc::clone(&self.http_shutdown);
         self.in_flight_conns.push(Box::pin(async move {
-            let PendingConnection {
-                socket_index,
-                accepted,
-                active,
-            } = work;
             serve_connection(
                 &context,
                 &sockets,
@@ -909,22 +837,27 @@ impl WorkerState {
                 accepted,
             )
             .await;
-            drop(active);
         }));
     }
 
-    fn begin_conn_drain(
-        &mut self,
-        mode: ShutdownMode,
-        conn_rx: &mut mpsc::Receiver<PendingConnection>,
-    ) {
+    fn begin_conn_drain(&mut self, mode: ShutdownMode) {
         self.last_drain_mode = Some(mode);
         if !self.conns_draining {
             self.conns_draining = true;
-            conn_rx.close();
-            if !matches!(mode, ShutdownMode::Abort) {
-                while let Ok(work) = conn_rx.try_recv() {
-                    self.spawn_connection(work);
+            self.accept_futs.clear();
+            if matches!(mode, ShutdownMode::Abort) {
+                for (_, share) in &self.shares {
+                    share.close();
+                }
+            } else {
+                let mut queued = Vec::new();
+                for &(socket_index, ref share) in &self.shares {
+                    for accepted in share.close_and_drain() {
+                        queued.push((socket_index, accepted));
+                    }
+                }
+                for (socket_index, accepted) in queued {
+                    self.spawn_connection(socket_index, accepted);
                 }
             }
             self.http_shutdown.shutdown();
@@ -1079,7 +1012,7 @@ enum WorkerEvent {
     ConnDone,
     CmdDone,
     PortDone,
-    Connection(Option<PendingConnection>),
+    Connection(ShareAccept),
     Command(Option<WorkerCommand>),
     LoopPort(Option<(ffi::LoopOrigin, LoopbackStream)>),
 }
@@ -1152,10 +1085,10 @@ async fn next_worker_event(state: &mut WorkerState, channels: &mut WorkerChannel
     );
     let mut recv_conn = std::pin::pin!(
         async {
-            if state.conns_draining {
-                std::future::pending().await
+            if !state.conns_draining && !state.accept_futs.is_empty() {
+                state.accept_futs.select_next_some().await
             } else {
-                channels.conns.recv().await
+                std::future::pending().await
             }
         }
         .fuse()
@@ -1182,7 +1115,7 @@ async fn drive_worker_loop(
     loop {
         match next_worker_event(state, channels).await {
             WorkerEvent::Shutdown(deadline) => return deadline,
-            WorkerEvent::DrainConns(mode) => state.begin_conn_drain(mode, &mut channels.conns),
+            WorkerEvent::DrainConns(mode) => state.begin_conn_drain(mode),
             WorkerEvent::ConnDeadline => {
                 state.in_flight_conns.clear();
                 state.conn_deadline = None;
@@ -1194,11 +1127,14 @@ async fn drive_worker_loop(
                     state.drained.signal();
                 }
             }
-            WorkerEvent::CmdDone | WorkerEvent::PortDone => {}
-            WorkerEvent::Connection(Some(work)) => state.spawn_connection(work),
-            WorkerEvent::Connection(None) => {
-                state.begin_conn_drain(ShutdownMode::Graceful, &mut channels.conns);
+            WorkerEvent::Connection((index, share, Ok(accepted))) => {
+                state.arm_accept(index, share);
+                state.spawn_connection(index, accepted);
             }
+            // The coordinator observes the same fatal error and aborts the run.
+            WorkerEvent::Connection((_, _, Err(_)))
+            | WorkerEvent::CmdDone
+            | WorkerEvent::PortDone => {}
             WorkerEvent::LoopPort(Some((origin, stream))) => state.spawn_loop_port(origin, stream),
             WorkerEvent::Command(Some(cmd)) => state.dispatch_command(cmd),
             WorkerEvent::Command(None) | WorkerEvent::LoopPort(None) => {
@@ -1260,6 +1196,7 @@ fn run_worker_thread_inner(
         config,
         worker_id,
         worker_count,
+        shares,
         mut channels,
         drained,
     } = args;
@@ -1291,8 +1228,6 @@ fn run_worker_thread_inner(
                 shutdown_on_drain.shutdown();
             });
 
-            send_ready(&ready, Ok(()));
-
             let mut state = WorkerState {
                 factory: Rc::clone(&factory),
                 server: Rc::clone(&server),
@@ -1300,6 +1235,8 @@ fn run_worker_thread_inner(
                 sockets,
                 settings,
                 http_shutdown,
+                shares: Vec::with_capacity(shares.len()),
+                accept_futs: FuturesUnordered::new(),
                 in_flight_conns: FuturesUnordered::new(),
                 in_flight_cmds: FuturesUnordered::new(),
                 loop_ports: FuturesUnordered::new(),
@@ -1309,10 +1246,16 @@ fn run_worker_thread_inner(
                 drained,
             };
 
-            let shutdown_deadline = drive_worker_loop(&mut state, &mut channels).await;
+            for (index, share) in shares {
+                let share = Rc::new(share);
+                state.arm_accept(index, Rc::clone(&share));
+                state.shares.push((index, share));
+            }
+            send_ready(&ready, Ok(()));
 
-            state.in_flight_conns.clear();
-            state.drained.signal();
+            let shutdown_deadline = drive_worker_loop(&mut state, &mut channels).await;
+            // Shutdown can win the race with the connection drain signal.
+            state.begin_conn_drain(ShutdownMode::Abort);
             let deadline = shutdown_deadline
                 .unwrap_or_else(|| tokio::time::Instant::now() + WORKER_SHUTDOWN_GRACE);
             drain_worker_commands(
@@ -1361,18 +1304,11 @@ async fn serve_connection(
     settings: &Rc<kj_hyper::server::ServerSettings>,
     shutdown: &Rc<Shutdown>,
     socket_index: usize,
-    accepted: StdAccepted,
+    accepted: Accepted,
 ) {
     let Some(socket) = sockets.get(socket_index) else {
         tracing::error!("unknown socket index {socket_index}");
         return;
-    };
-    let accepted = match accepted.into_accepted() {
-        Ok(accepted) => accepted,
-        Err(error) => {
-            listen::log_connection_error("attaching connection to worker thread", &error);
-            return;
-        }
     };
     match socket {
         LocalSocket::Http(http) => {
@@ -1408,81 +1344,30 @@ async fn serve_connection(
     }
 }
 
-/// Runs an accept loop on the coordinator thread for one stream socket, handing every accepted
-/// connection to `pool` to run on the least-loaded worker thread.
-///
-/// Transient `Overloaded` errors from `accept()` (such as `EMFILE` / `ENFILE`) back off briefly
-/// and retry rather than crashing the server.
-pub async fn accept_to_pool(
-    listener: StreamListener,
-    socket_index: usize,
-    pool: Arc<WorkerPool>,
+/// Reports the first fatal accept error from any shared listener, even when every worker is
+/// busy. Draining takes priority over a concurrent failure.
+pub async fn supervise_acceptor(
+    fatals: Vec<watch::Receiver<Option<crate::Error>>>,
     mut draining: watch::Receiver<bool>,
 ) -> Result<()> {
-    let mut drained = std::pin::pin!(
-        async move {
-            let _ = draining.wait_for(|d| *d).await;
-        }
-        .fuse()
-    );
+    let mut drained = std::pin::pin!(draining.wait_for(|draining| *draining).fuse());
+    let mut failures: FuturesUnordered<_> = fatals
+        .into_iter()
+        .map(|mut fatal| async move {
+            let _ = fatal.wait_for(Option::is_some).await;
+            fatal.borrow().clone()
+        })
+        .collect();
     loop {
-        let mut accepting = std::pin::pin!(listener.accept().fuse());
-        let accepted = match futures::select_biased! {
-            () = drained => break,
-            accepted = accepting => accepted,
-        } {
-            Ok(accepted) => accepted,
-            Err(error) if error.exception_type() == KjExceptionType::Overloaded => {
-                tracing::warn!(
-                    "accept() overloaded, backing off briefly: {}",
-                    error.description()
-                );
-                let mut backoff =
-                    std::pin::pin!(tokio::time::sleep(ACCEPT_OVERLOAD_BACKOFF).fuse());
-                futures::select_biased! {
-                    () = drained => break,
-                    () = backoff => continue,
+        futures::select_biased! {
+            _ = drained => return Ok(()),
+            failure = failures.select_next_some() => {
+                if let Some(error) = failure {
+                    return Err(error);
                 }
-            }
-            Err(error) => return Err(error),
-        };
-        match StdAccepted::from_accepted(accepted) {
-            Ok(accepted) => {
-                if let Err(error) = pool.dispatch_connection(socket_index, accepted) {
-                    match error.exception_type() {
-                        KjExceptionType::Overloaded => {
-                            tracing::warn!(
-                                "worker connection queues overloaded, backing off briefly: {}",
-                                error.description()
-                            );
-                            let mut backoff =
-                                std::pin::pin!(tokio::time::sleep(ACCEPT_OVERLOAD_BACKOFF).fuse());
-                            futures::select_biased! {
-                                () = drained => break,
-                                () = backoff => {}
-                            }
-                        }
-                        KjExceptionType::Disconnected => {
-                            if pool.is_shutting_down() {
-                                break;
-                            }
-                            return Err(error);
-                        }
-                        _ => {
-                            listen::log_connection_error(
-                                "dispatching connection to worker thread",
-                                &error,
-                            );
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                listen::log_connection_error("detaching accepted connection", &error);
             }
         }
     }
-    Ok(())
 }
 
 /// A stub's channel to a Durable Object running on another worker thread.

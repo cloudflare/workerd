@@ -4,10 +4,9 @@
 
 //! Simple multithreaded serving mode (`workerd serve --multithreaded`).
 //!
-//! The main thread acts as a lightweight coordinator: it accepts HTTP(S) and TCP connections and
-//! dispatches them to the least-loaded thread in a fixed pool of `N` worker threads
-//! ([`WorkerPool`]), serves UDP sockets, owns each durable namespace's `metadata.sqlite` and
-//! `AlarmScheduler`, and owns `cache` services.
+//! The coordinator serves UDP and `loopback:` sockets, owns each durable namespace's
+//! `metadata.sqlite` and `AlarmScheduler`, and owns `cache` services. A dedicated acceptor
+//! hands HTTP(S) and TCP connections to the least-loaded worker in the [`WorkerPool`].
 //!
 //! Each of the `N` worker threads runs its own `kj_rs_tokio::Runtime`, `LoopIo`, `WorkerFactory`
 //! and `Server` over the process's shared `ProcessState`, serving both incoming HTTP(S)/TCP
@@ -25,7 +24,6 @@
 
 mod alarm;
 mod pool;
-mod transfer;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -45,7 +43,7 @@ pub use self::alarm::pump_alarms;
 pub use self::pool::LoopSessions;
 pub use self::pool::ShutdownMode;
 pub use self::pool::WorkerPool;
-pub use self::pool::accept_to_pool;
+pub use self::pool::supervise_acceptor;
 use crate::Result;
 use crate::actor::ActorNamespace;
 use crate::bindings::Designator;
@@ -60,6 +58,8 @@ use crate::config::Overrides;
 use crate::config::Reporter;
 use crate::config::Server;
 use crate::listen::TcpTls;
+use crate::listen::stream::Acceptor;
+use crate::listen::stream::AcceptorPhase;
 use crate::process::ServeOrTestOptions;
 use crate::process::serve_factory_options;
 
@@ -165,8 +165,8 @@ impl ActorIdentity {
 /// Which role a thread's `Server` plays in multithreaded mode.
 #[derive(Clone)]
 pub enum MultithreadRole {
-    /// Coordinator thread: owns `metadata.sqlite`, `AlarmScheduler`, and `cache` services; accepts
-    /// sockets and routes actor calls and fired alarms to each actor's owning worker thread.
+    /// The coordinator owns `metadata.sqlite`, `AlarmScheduler`, and `cache` services. It routes
+    /// actor calls and fired alarms to each actor's owning worker thread.
     Coordinator {
         pool: Arc<WorkerPool>,
         sessions: Rc<LoopSessions>,
@@ -386,11 +386,13 @@ pub(super) fn spawn_with_logger(
         .map_err(|e| kj::failed!("spawning worker thread: {e}"))
 }
 
-/// Owns the fixed worker pool and coordinator-side outbound loop sessions for a multithreaded
-/// `serve` run.
+/// Owns the acceptor, fixed worker pool and coordinator-side outbound loop sessions.
 pub struct MultithreadRuntime {
     pub pool: Arc<WorkerPool>,
     pub coordinator_sessions: Rc<LoopSessions>,
+    acceptor: Acceptor,
+    acceptor_phase: watch::Sender<AcceptorPhase>,
+    draining: Rc<watch::Sender<bool>>,
     factory: Weak<Factory>,
     shut_down: bool,
 }
@@ -400,14 +402,31 @@ impl MultithreadRuntime {
     pub fn new(
         pool: Arc<WorkerPool>,
         coordinator_sessions: Rc<LoopSessions>,
+        acceptor: Acceptor,
+        acceptor_phase: watch::Sender<AcceptorPhase>,
+        draining: Rc<watch::Sender<bool>>,
         factory: Weak<Factory>,
     ) -> Self {
         Self {
             pool,
             coordinator_sessions,
+            acceptor,
+            acceptor_phase,
+            draining,
             factory,
             shut_down: false,
         }
+    }
+
+    /// Releases the shared listeners once every worker has initialized its sockets.
+    pub(crate) fn begin_serving(&self) {
+        self.acceptor_phase.send_replace(AcceptorPhase::Serving);
+    }
+
+    /// Signals coordinator listeners, workers, and the acceptor to stop accepting new connections.
+    pub fn begin_draining(&self) {
+        self.draining.send_replace(true);
+        self.acceptor_phase.send_replace(AcceptorPhase::Draining);
     }
 
     /// Drains (or aborts) accepted HTTP(S)/TCP connections across all worker threads while
@@ -417,7 +436,7 @@ impl MultithreadRuntime {
         self.pool.drain_connections(mode).await;
     }
 
-    /// Drains (or aborts) accepted HTTP(S)/TCP connections first, clears coordinator-side
+    /// Stops the acceptor, drains or aborts accepted connections, clears coordinator-side
     /// outbound RPC sessions, then shuts down and joins all worker threads, bounding connection
     /// drain to `GracefulUntil`'s deadline (or `stop_deadline`) and worker teardown/joins to
     /// `stop_deadline`.
@@ -427,6 +446,18 @@ impl MultithreadRuntime {
         mode: ShutdownMode,
         stop_deadline: Option<tokio::time::Instant>,
     ) {
+        self.begin_draining();
+        let now = std::time::Instant::now();
+        let acceptor_deadline = if matches!(mode, ShutdownMode::Abort) {
+            now + pool::WORKER_ABORT_JOIN_GRACE
+        } else {
+            stop_deadline.map_or(now + pool::WORKER_SHUTDOWN_GRACE, |stop| {
+                stop.into_std().max(now + pool::WORKER_JOIN_GRACE)
+            })
+        };
+        if !self.acceptor.stop_async(acceptor_deadline).await {
+            tracing::warn!("acceptor thread did not stop by the shutdown deadline");
+        }
         if matches!(mode, ShutdownMode::Abort) {
             self.pool.abort_connections();
         } else {
@@ -468,10 +499,13 @@ impl MultithreadRuntime {
 impl Drop for MultithreadRuntime {
     fn drop(&mut self) {
         if !self.shut_down {
-            // Fallback for early `?` failures in `start()` or task cancellation (e.g. `--watch`):
-            // drop coordinator background tasks first so `pump_alarms` closes the alarm channels
-            // and unblocks any worker waiting in `AlarmHub::schedule`, then abort and join all
-            // worker threads.
+            self.begin_draining();
+            let deadline = std::time::Instant::now() + pool::WORKER_ABORT_JOIN_GRACE;
+            if !self.acceptor.stop_sync(deadline) {
+                tracing::warn!("acceptor thread did not stop by the abort deadline");
+            }
+            // On startup failure or cancellation, dropping the coordinator tasks closes the
+            // alarm channels and unblocks workers waiting in `AlarmHub::schedule`.
             self.coordinator_sessions.clear();
             if let Some(factory) = self.factory.upgrade() {
                 ffi::factory_clear_tasks(factory.raw());
