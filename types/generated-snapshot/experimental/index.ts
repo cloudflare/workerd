@@ -13957,10 +13957,14 @@ export type BrowserRunJsonErrorResponse = BrowserRunErrorResponse & {
 };
 /** Session-scoped guardrails applied when acquiring a browser session. */
 export type BrowserRunAcquireGuardrails = {
-  /** Domains that the browser may access. An empty list denies all domains. */
+  /** Domains that the browser may access (up to 50 hostname patterns). An empty list denies all domains. */
   allowedDomains?: string[];
-  /** Named domain sets that the browser may access. */
+  /** Named domain sets or HTTPS URLs of domains that the browser may access (up to 4 entries). */
   allowedDomainSets?: string[];
+  /** Domains that the browser may not access (up to 50 hostname patterns). Takes precedence over allowlists; does not block WebRTC UDP on its own. */
+  deniedDomains?: string[];
+  /** Named domain sets or HTTPS URLs of domains that the browser may not access (up to 4 entries). */
+  deniedDomainSets?: string[];
 };
 /** Options for acquiring a new browser session. */
 export type BrowserRunAcquireOptions = {
