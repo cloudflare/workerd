@@ -33,6 +33,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use futures::future::Either;
+use kj_hyper::client::Dialed;
 use kj_rs::KjArc;
 use kj_rs::KjOwn;
 use tokio::sync::watch;
@@ -57,11 +59,14 @@ use crate::config::Factory;
 use crate::config::Overrides;
 use crate::config::Reporter;
 use crate::config::Server;
+use crate::listen;
 use crate::listen::TcpTls;
+use crate::listen::loopback::LoopbackStream;
 use crate::listen::stream::Acceptor;
 use crate::listen::stream::AcceptorPhase;
 use crate::process::ServeOrTestOptions;
 use crate::process::serve_factory_options;
+use crate::tasks::TaskHandle;
 
 /// Process-level inputs `entry::serve` passes to `run::run` when `--multithreaded` is enabled.
 pub struct MultithreadHost {
@@ -388,7 +393,32 @@ pub(super) fn spawn_with_logger(
         .map_err(|e| kj::failed!("spawning worker thread: {e}"))
 }
 
-/// Owns the acceptor, fixed worker pool and coordinator-side outbound loop sessions.
+/// Serves one accepted in-process `WorkerdDebugPort` loopback session until either the peer closes
+/// the stream or `stop_serving` flips to `true` (or its sender is dropped).
+pub(super) async fn serve_loop_port(
+    factory: Rc<Factory>,
+    stream: LoopbackStream,
+    origin: ffi::LoopOrigin,
+    mut stop_serving: watch::Receiver<bool>,
+    error_context: &str,
+) {
+    if *stop_serving.borrow() {
+        return;
+    }
+    let kj_stream = Dialed::from(stream).into_kj();
+    let stopped = std::pin::pin!(stop_serving.wait_for(|&stopped| stopped));
+    let serve = std::pin::pin!(ffi::factory_accept_loop_port(
+        factory.raw(),
+        kj_stream,
+        origin,
+    ));
+    if let Either::Right((Err(error), _)) = futures::future::select(stopped, serve).await {
+        listen::log_connection_error(error_context, &error.into());
+    }
+}
+
+/// Owns the acceptor, fixed worker pool, coordinator-side outbound loop sessions, and coordinator
+/// alarm and loop-port serving state for a multithreaded `serve` run.
 pub struct MultithreadRuntime {
     pub pool: Arc<WorkerPool>,
     pub coordinator_sessions: Rc<LoopSessions>,
@@ -396,11 +426,17 @@ pub struct MultithreadRuntime {
     acceptor_phase: watch::Sender<AcceptorPhase>,
     draining: Rc<watch::Sender<bool>>,
     factory: Weak<Factory>,
+    stop_serving: watch::Sender<bool>,
+    pump_task: Option<TaskHandle>,
     shut_down: bool,
 }
 
 impl MultithreadRuntime {
     #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal constructor wiring startup-created runtime components"
+    )]
     pub fn new(
         pool: Arc<WorkerPool>,
         coordinator_sessions: Rc<LoopSessions>,
@@ -408,6 +444,8 @@ impl MultithreadRuntime {
         acceptor_phase: watch::Sender<AcceptorPhase>,
         draining: Rc<watch::Sender<bool>>,
         factory: Weak<Factory>,
+        stop_serving: watch::Sender<bool>,
+        pump_task: TaskHandle,
     ) -> Self {
         Self {
             pool,
@@ -416,6 +454,8 @@ impl MultithreadRuntime {
             acceptor_phase,
             draining,
             factory,
+            stop_serving,
+            pump_task: Some(pump_task),
             shut_down: false,
         }
     }
@@ -431,6 +471,14 @@ impl MultithreadRuntime {
         self.acceptor_phase.send_replace(AcceptorPhase::Draining);
     }
 
+    /// Notes why the run failed, if `result` is an error, so a wedged-worker timeout exit logs the
+    /// failure before calling `cli_exit(1)`.
+    pub fn noting<T>(&self, result: &Result<T>) {
+        if let Err(error) = result {
+            self.pool.note_failure(error.description());
+        }
+    }
+
     /// Drains (or aborts) accepted HTTP(S)/TCP connections across all worker threads while
     /// keeping Durable Objects and inter-thread RPC ports alive for in-flight requests and
     /// cluster peer sessions.
@@ -438,20 +486,37 @@ impl MultithreadRuntime {
         self.pool.drain_connections(mode).await;
     }
 
-    /// Stops the acceptor, drains or aborts accepted connections, clears coordinator-side
-    /// outbound RPC sessions, then shuts down and joins all worker threads, bounding connection
-    /// drain to `GracefulUntil`'s deadline (or `stop_deadline`) and worker teardown/joins to
-    /// `stop_deadline`.
+    async fn stop_coordinator_serving(&mut self, factory: &Factory) {
+        self.coordinator_sessions.clear();
+        let _ = self.stop_serving.send_replace(true);
+        self.pump_task = None;
+        // Turn the coordinator's KJ loop once so cancelled disconnect watchers, `pump_alarms`, and
+        // detached `factory_accept_loop_port` tasks drop their `RpcClient` / `TwoPartyServer`
+        // handles and close loopback pipes promptly before worker threads tear down.
+        factory.sleep(Duration::ZERO).await;
+    }
+
+    /// Stops the acceptor, drains (or aborts) accepted HTTP(S)/TCP connections first, then shuts
+    /// down and joins all worker threads asynchronously up to the sticky stop deadline.
+    ///
+    /// On graceful shutdown, outbound coordinator sessions are cleared before stopping workers,
+    /// while `pump_alarms` and coordinator-hosted loop ports stay active until worker teardown
+    /// completes so draining worker commands can still persist alarms and call coordinator
+    /// services. On abort, coordinator loop serving and `pump_alarms` stop before waiting on
+    /// workers so any worker blocked in `AlarmHub::schedule` or a coordinator RPC unblocks
+    /// immediately.
+    ///
+    /// Returns the first late failure reported by any worker thread during drain or teardown.
     pub async fn shutdown(
         mut self,
         factory: &Factory,
         mode: ShutdownMode,
         stop_deadline: Option<tokio::time::Instant>,
-    ) {
+    ) -> Result<()> {
         self.begin_draining();
         let now = std::time::Instant::now();
         let acceptor_deadline = if matches!(mode, ShutdownMode::Abort) {
-            now + pool::WORKER_ABORT_JOIN_GRACE
+            now + Duration::from_secs(1)
         } else {
             stop_deadline.map_or(now + pool::WORKER_SHUTDOWN_GRACE, |stop| {
                 stop.into_std().max(now + pool::WORKER_JOIN_GRACE)
@@ -462,6 +527,7 @@ impl MultithreadRuntime {
         }
         if matches!(mode, ShutdownMode::Abort) {
             self.pool.abort_connections();
+            self.stop_coordinator_serving(factory).await;
         } else {
             let drain = self.pool.drain_connections(mode);
             let drain_deadline = match (mode, stop_deadline) {
@@ -480,39 +546,40 @@ impl MultithreadRuntime {
             } else {
                 drain.await;
             }
+            self.coordinator_sessions.clear();
+            factory.sleep(Duration::ZERO).await;
         }
-        self.coordinator_sessions.clear();
-        // Turn the coordinator's KJ loop once so any closing coordinator-side RPC streams finish
-        // dropping before worker threads tear down.
-        factory.sleep(Duration::ZERO).await;
-        let pool = Arc::clone(&self.pool);
-        let _ = tokio::task::spawn_blocking(move || {
-            if matches!(mode, ShutdownMode::Abort) {
-                pool.abort_and_join();
-            } else {
-                pool.shutdown_until(stop_deadline);
-            }
-        })
-        .await;
+        let result = self.pool.stop_async(mode, stop_deadline).await;
+        if !matches!(mode, ShutdownMode::Abort) {
+            self.stop_coordinator_serving(factory).await;
+        }
         self.shut_down = true;
+        result
     }
 }
 
 impl Drop for MultithreadRuntime {
     fn drop(&mut self) {
         if !self.shut_down {
+            // Fallback for early `?` failures in `start()` or task cancellation (e.g. `--watch`):
+            // stop accepting, cancel coordinator loop sessions and `pump_alarms` first so any
+            // worker blocked in `AlarmHub::schedule` or an inter-thread RPC unblocks immediately,
+            // then wait synchronously via `Condvar` (exiting via `cli_exit(1)` if any worker
+            // thread is wedged past the sticky stop deadline).
             self.begin_draining();
-            let deadline = std::time::Instant::now() + pool::WORKER_ABORT_JOIN_GRACE;
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
             if !self.acceptor.stop_sync(deadline) {
                 tracing::warn!("acceptor thread did not stop by the abort deadline");
             }
-            // On startup failure or cancellation, dropping the coordinator tasks closes the
-            // alarm channels and unblocks workers waiting in `AlarmHub::schedule`.
             self.coordinator_sessions.clear();
-            if let Some(factory) = self.factory.upgrade() {
+            let _ = self.stop_serving.send_replace(true);
+            self.pump_task = None;
+            if !self.pool.is_idle()
+                && let Some(factory) = self.factory.upgrade()
+            {
                 ffi::factory_clear_tasks(factory.raw());
             }
-            self.pool.abort_and_join();
+            self.pool.stop_sync();
         }
     }
 }

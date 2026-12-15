@@ -2,7 +2,54 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+use kj_rs::KjMaybe;
+use workerd_capnp::config;
+
 use super::*;
+pub(in crate::multithread) use crate::config::tests::PROCESS;
+
+pub(in crate::multithread) fn test_factory_options() -> ffi::FactoryOptions {
+    ffi::FactoryOptions {
+        console_mode: ffi::ConsoleMode::STDOUT,
+        async_trace_stacks: KjMaybe::None,
+        async_trace_promises: false,
+        experimental: false,
+        pyodide_bundle_disk_cache_dir: KjMaybe::None,
+        python_save_snapshot: false,
+        python_save_baseline_snapshot: false,
+        python_load_snapshot: KjMaybe::None,
+        python_snapshot_dir: KjMaybe::None,
+        compat_date_override: KjMaybe::None,
+        default_compat_date: KjMaybe::None,
+        sync_storage: false,
+        tail_workers: false,
+        force_new_module_registry: false,
+        startup_snapshots: false,
+        python_preload: false,
+        share_process_state: true,
+    }
+}
+
+pub(in crate::multithread) fn config_words(build: impl FnOnce(config::Builder<'_>)) -> Vec<u64> {
+    let mut message = capnp::message::Builder::new_default();
+    build(message.init_root::<config::Builder>());
+    let words = capnp::serialize::write_message_to_words(&message);
+    words
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .copied()
+        .map(u64::from_ne_bytes)
+        .collect()
+}
+
+pub(in crate::multithread) const ECHO_WORKER: &str = r#"
+export default {
+  fetch() {
+    return new Response("ok");
+  },
+};
+"#;
 
 #[test]
 fn multithread_role_predicates() {
@@ -113,4 +160,268 @@ fn worker_for_actor_distributes_uniformly_across_workers() {
             key
         });
     }
+}
+
+fn echo_worker_words() -> Vec<u64> {
+    config_words(|root| {
+        let mut services = root.init_services(1);
+        let mut svc = services.reborrow().get(0);
+        svc.set_name("svc");
+        let mut worker = svc.init_worker();
+        worker.set_compatibility_date("2025-01-01");
+        let mut modules = worker.init_modules(1);
+        modules.reborrow().get(0).set_name("worker.js");
+        modules.reborrow().get(0).set_es_module(ECHO_WORKER);
+    })
+}
+
+pub(in crate::multithread) async fn loop_get_status(
+    factory: &Factory,
+    entrypoint: &ffi::RpcClient,
+    url: &str,
+) -> u32 {
+    let metadata = ffi::new_request_metadata(KjMaybe::None, KjMaybe::None);
+    let interface = ffi::rpc_client_start_loop_request(entrypoint, metadata);
+    let headers = kj::http::Headers::new(crate::services::header_table(factory));
+    let call = ffi::http_call(
+        interface,
+        kj::http::Method::GET.into(),
+        url,
+        headers.as_ref().as_ffi(),
+        0,
+    )
+    .expect("http_call");
+    let answer = tokio::time::timeout(
+        Duration::from_secs(2),
+        ffi::http_call_response(call, "x-unused"),
+    )
+    .await
+    .expect("loop port HTTP call should complete promptly")
+    .expect("http_call_response");
+    answer.status
+}
+
+#[test]
+fn serve_loop_port_cancels_accepted_session_on_stop_serving() {
+    let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
+    let io = ffi::loop_io_new(runtime.context()).expect("loop io");
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        echo_worker_words(),
+        &test_factory_options(),
+    )
+    .expect("factory");
+    let factory = Rc::new(Factory::new(raw));
+    let result = runtime.block_on(async move {
+        let report = Reporter::new(
+            Box::new(|err| panic!("config error: {err}")),
+            Box::new(drop),
+            false,
+        );
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            report,
+            HashMap::new(),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .expect("server start");
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (client_stream, server_stream) = LoopbackStream::pair();
+        factory.spawn_detached(serve_loop_port(
+            Rc::clone(&factory),
+            server_stream,
+            ffi::LoopOrigin::Local,
+            stop_rx.clone(),
+            "test loop RPC session failed",
+        ));
+
+        let client = ffi::new_rpc_client(factory.raw(), Dialed::from(client_stream).into_kj());
+        let entrypoint = ffi::rpc_client_debug_entrypoint(&client, "svc").expect("entrypoint");
+        assert_eq!(
+            loop_get_status(&factory, &entrypoint, "http://loop-test/").await,
+            200
+        );
+
+        // Flipping `stop_serving` cancels the accepted `LoopPortImpl` session promptly while
+        // `server` and `factory` remain alive.
+        let _ = stop_tx.send_replace(true);
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            ffi::rpc_client_on_disconnect(&client),
+        )
+        .await
+        .expect("accepted LoopPortImpl session should disconnect promptly on stop_serving");
+
+        // A session passed to `serve_loop_port` after `stop_serving` is already true disconnects
+        // immediately without accepting RPC traffic.
+        let (late_client_stream, late_server_stream) = LoopbackStream::pair();
+        factory.spawn_detached(serve_loop_port(
+            Rc::clone(&factory),
+            late_server_stream,
+            ffi::LoopOrigin::Local,
+            stop_rx,
+            "late test loop RPC session failed",
+        ));
+        let late_client =
+            ffi::new_rpc_client(factory.raw(), Dialed::from(late_client_stream).into_kj());
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            ffi::rpc_client_on_disconnect(&late_client),
+        )
+        .await
+        .expect("late LoopPortImpl session should disconnect immediately");
+
+        drop(late_client);
+        drop(entrypoint);
+        drop(client);
+        factory.sleep(Duration::ZERO).await;
+        drop(server);
+        crate::entry::shutdown(factory).await.expect("shutdown");
+        drop(io);
+    });
+    drop(runtime);
+    result.expect("runtime block_on");
+}
+
+fn new_test_multithread_runtime(
+    pool: Arc<WorkerPool>,
+    factory: &Rc<Factory>,
+    stop_tx: watch::Sender<bool>,
+    pump_task: TaskHandle,
+) -> MultithreadRuntime {
+    let (acceptor_phase, acceptor_phase_rx) = watch::channel(AcceptorPhase::Starting);
+    let acceptor = Acceptor::start(acceptor_phase_rx, 1).expect("acceptor");
+    let draining = Rc::new(watch::channel(false).0);
+    MultithreadRuntime::new(
+        pool,
+        Rc::new(LoopSessions::new()),
+        acceptor,
+        acceptor_phase,
+        draining,
+        Rc::downgrade(factory),
+        stop_tx,
+        pump_task,
+    )
+}
+
+#[test]
+fn graceful_shutdown_keeps_pump_alarms_and_loop_ports_alive_during_worker_drain() {
+    let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
+    let io = ffi::loop_io_new(runtime.context()).expect("loop io");
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        echo_worker_words(),
+        &test_factory_options(),
+    )
+    .expect("factory");
+    let factory = Rc::new(Factory::new(raw));
+    let result = runtime.block_on(async move {
+        let report = Reporter::new(
+            Box::new(|err| panic!("config error: {err}")),
+            Box::new(drop),
+            false,
+        );
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            report,
+            HashMap::new(),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .expect("server start");
+
+        let (hub, receivers) = AlarmHub::new();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let pump_task = factory.spawn(pump_alarms(Rc::downgrade(&server), receivers, stop_rx));
+        let pool = WorkerPool::new(1);
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (alarm_err_tx, alarm_err_rx) = tokio::sync::oneshot::channel();
+        let worker_hub = Arc::clone(&hub);
+        pool.spawn_test_worker(move || {
+            let _ = entered_tx.send(());
+            // While draining during `stop_async`, `pump_alarms` must still serve alarm updates
+            // rather than returning `Disconnected`.
+            let err = worker_hub
+                .schedule("missing".to_owned(), "actor".to_owned(), None, None)
+                .expect_err("unknown namespace should fail cleanly via pump_alarms");
+            let _ = alarm_err_tx.send(err.exception_type());
+            let _ = release_rx.recv();
+        });
+
+        let (client_stream, server_stream) = LoopbackStream::pair();
+        hub.open_loop_port(server_stream).expect("open_loop_port");
+        let client = ffi::new_rpc_client(factory.raw(), Dialed::from(client_stream).into_kj());
+        let entrypoint = ffi::rpc_client_debug_entrypoint(&client, "svc").expect("entrypoint");
+
+        let mt = new_test_multithread_runtime(Arc::clone(&pool), &factory, stop_tx, pump_task);
+        let shutdown_factory = Rc::clone(&factory);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let _shutdown_task = factory.spawn(async move {
+            let res = mt
+                .shutdown(&shutdown_factory, ShutdownMode::Graceful, None)
+                .await;
+            let _ = done_tx.send(res);
+        });
+
+        // Wait until `stop_async` has signaled the worker and it is in its drain phase.
+        tokio::time::timeout(Duration::from_secs(2), entered_rx)
+            .await
+            .expect("worker should enter drain phase")
+            .expect("entered_tx");
+
+        let alarm_err_type = tokio::time::timeout(Duration::from_secs(2), alarm_err_rx)
+            .await
+            .expect("pump_alarms should remain responsive during worker drain")
+            .expect("alarm_err_tx");
+        assert_eq!(alarm_err_type, cxx::KjExceptionType::Failed);
+
+        // Coordinator-hosted loop ports must also remain responsive while the worker drains.
+        assert_eq!(
+            loop_get_status(&factory, &entrypoint, "http://drain-test/").await,
+            200
+        );
+
+        // Once the worker exits, `MultithreadRuntime::shutdown` finishes and tears down
+        // coordinator loop ports and `pump_alarms`.
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), done_rx)
+            .await
+            .expect("graceful shutdown should complete once worker exits")
+            .expect("done_tx")
+            .expect("graceful shutdown result");
+
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            ffi::rpc_client_on_disconnect(&client),
+        )
+        .await
+        .expect("coordinator loop port should disconnect after worker teardown completes");
+
+        let (_c, s) = LoopbackStream::pair();
+        let err = hub
+            .open_loop_port(s)
+            .expect_err("open_loop_port should fail once shutdown finishes");
+        assert_eq!(err.exception_type(), cxx::KjExceptionType::Disconnected);
+
+        drop(entrypoint);
+        drop(client);
+        factory.sleep(Duration::ZERO).await;
+        drop(server);
+        crate::entry::shutdown(factory).await.expect("shutdown");
+        drop(io);
+    });
+    drop(runtime);
+    result.expect("runtime block_on");
 }

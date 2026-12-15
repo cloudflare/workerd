@@ -573,7 +573,7 @@ fn peer_actor_id_distinguishes_empty_name_from_unnamed_and_rejects_forgeries() {
 
 /// Shared `ProcessState` for tests that spin up a `WorkerFactory` (V8 initializes once per
 /// process). Never dropped: the process exits with it.
-static PROCESS: LazyLock<KjArc<ffi::ProcessState>> = LazyLock::new(|| {
+pub static PROCESS: LazyLock<KjArc<ffi::ProcessState>> = LazyLock::new(|| {
     let options = ffi::ProcessOptions {
         perfetto_trace_path: KjMaybe::None,
         perfetto_trace_categories: KjMaybe::None,

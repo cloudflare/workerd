@@ -162,11 +162,16 @@ type Listeners = FuturesUnordered<LocalBoxFuture<'static, Result<()>>>;
 
 /// Everything set up before either command diverges: the graph, the listeners, the drain
 /// signal.
+///
+/// Field order is drop order: `drain` and `listeners` drop before `multithread` so
+/// `supervise_workers` restores the worker exit receiver before `MultithreadRuntime::drop` runs
+/// `stop_sync()`, and `server` drops last so the coordinator factory stays alive until worker
+/// threads have stopped.
 struct Running {
-    server: Rc<Server>,
-    listeners: Listeners,
     drain: Rc<watch::Sender<bool>>,
+    listeners: Listeners,
     multithread: Option<MultithreadRuntime>,
+    server: Rc<Server>,
 }
 
 /// Binds the sockets, starts the inspector, builds the service graph, and starts the listeners.
@@ -253,10 +258,12 @@ async fn start(
         factory: Rc::clone(&factory),
         draining,
     });
+    // Binding order is reverse drop order: on an early `?`, `listeners` drops before `multithread`
+    // (closing accept sockets and listener futures before `stop_sync()`), and `server` drops last.
     let Some(StartedListeners {
-        listening,
-        mut listeners,
         multithread,
+        mut listeners,
+        listening,
     }) = start_socket_listeners(
         &factory,
         &context,
@@ -301,10 +308,10 @@ async fn start(
     }
 
     Ok(Some(Running {
-        server,
-        listeners,
         drain,
+        listeners,
         multithread,
+        server,
     }))
 }
 
@@ -554,9 +561,11 @@ async fn start_socket_listeners(
             worker.push((index, share));
         }
     }
-    factory.spawn_detached(crate::multithread::pump_alarms(
+    let (stop_serving, stop_serving_rx) = watch::channel(false);
+    let pump_task = factory.spawn(crate::multithread::pump_alarms(
         Rc::downgrade(server),
         setup.alarm_rx,
+        stop_serving_rx,
     ));
     let thread_config = Arc::new(ThreadConfig {
         host: setup.host,
@@ -570,7 +579,7 @@ async fn start_socket_listeners(
         alarm_hub: setup.alarm_hub,
         cluster: server.cluster().map(|node| node.shared()),
     });
-    // Own the threads before waiting for readiness so cancelling startup joins them too.
+    // Own the threads and acceptor before waiting for readiness so cancelling startup joins them.
     let runtime = MultithreadRuntime::new(
         setup.pool,
         setup.coordinator_sessions,
@@ -578,6 +587,8 @@ async fn start_socket_listeners(
         setup.acceptor_phase,
         setup.draining,
         Rc::downgrade(factory),
+        stop_serving,
+        pump_task,
     );
     runtime.pool.start(&thread_config, worker_shares).await?;
     listeners.push(Box::pin(
@@ -781,11 +792,14 @@ pub async fn run(
     } else {
         shutdown_delay(&factory)?
     };
+    // Binding order is reverse drop order: on cancellation or an early `?`, `draining` and
+    // `listeners` drop before `multithread` (so `supervise_workers` restores `pool.exits` before
+    // `MultithreadRuntime::drop` runs `stop_sync()`), and `server` drops last.
     let Some(Running {
         server,
+        multithread,
         mut listeners,
         drain: draining,
-        multithread,
     }) = start(factory, options, report, false).await?
     else {
         return Ok(());
@@ -804,49 +818,57 @@ pub async fn run(
     // until the instance is told to drain or this returns.
     let ready = server.cluster().map(ClusterNode::ready);
     let drain = std::pin::pin!(drain_due(server.factory(), delay, pending, ready, drain));
-    let mut serving = std::pin::pin!(serve_listeners(&mut listeners).fuse());
     let mut stop = None;
     // Draining stops the accept loops; the listeners then end once their connections have.
-    let serve_result = match futures::future::select(serving.as_mut(), drain).await {
-        Either::Left((result, _)) => result,
-        Either::Right(((), _)) => {
-            async {
-                // DevTools sessions go first: a request paused in the debugger would not finish, and
-                // a session's isolate must not outlive the server.
-                ffi::factory_stop_inspector(server.factory().raw()).await?;
-                if let Some(node) = server.cluster() {
-                    stop = Some(
-                        drain_cluster(&server, node, multithread.as_ref(), serving.as_mut())
-                            .await?,
-                    );
+    let serve_result = {
+        let mut serving = std::pin::pin!(serve_listeners(&mut listeners).fuse());
+        match futures::future::select(serving.as_mut(), drain).await {
+            Either::Left((result, _)) => result,
+            Either::Right(((), _)) => {
+                async {
+                    // DevTools sessions go first: a request paused in the debugger would not finish,
+                    // and a session's isolate must not outlive the server.
+                    ffi::factory_stop_inspector(server.factory().raw()).await?;
+                    if let Some(node) = server.cluster() {
+                        stop = Some(
+                            drain_cluster(&server, node, multithread.as_ref(), serving.as_mut())
+                                .await?,
+                        );
+                    }
+                    if let Some(mt) = multithread.as_ref() {
+                        mt.begin_draining();
+                    } else {
+                        draining.send_replace(true);
+                    }
+                    if let Some((node, deadlines)) = &stop {
+                        finish_cluster_connections(
+                            node,
+                            *deadlines,
+                            multithread.as_ref(),
+                            serving.as_mut(),
+                        )
+                        .await
+                    } else {
+                        serving.await
+                    }
                 }
-                if let Some(mt) = multithread.as_ref() {
-                    mt.begin_draining();
-                } else {
-                    draining.send_replace(true);
-                }
-                if let Some((node, deadlines)) = &stop {
-                    finish_cluster_connections(
-                        node,
-                        *deadlines,
-                        multithread.as_ref(),
-                        serving.as_mut(),
-                    )
-                    .await
-                } else {
-                    serving.await
-                }
+                .await
             }
-            .await
         }
     };
+    // Drop any remaining listener futures (such as a timed-out or cancelled `supervise_workers`)
+    // before shutting down the worker pool so `RestoreExits` restores the worker exit receiver for
+    // `MultithreadRuntime::shutdown`.
+    drop(listeners);
 
     let deadlines = stop
         .as_ref()
         .map(|(_, deadlines)| *deadlines)
         .or_else(|| server.cluster().and_then(|node| node.shared().deadlines()));
     let stop_deadline = deadlines.map(|deadlines| deadlines.stop);
-    if let Some(multithread) = multithread {
+    let stopped = if let Some(multithread) = multithread {
+        multithread.begin_draining();
+        multithread.noting(&serve_result);
         let mode = if serve_result.is_ok() {
             deadlines.map_or(ShutdownMode::Graceful, |deadlines| {
                 ShutdownMode::GracefulUntil(deadlines.connections)
@@ -856,9 +878,11 @@ pub async fn run(
         };
         multithread
             .shutdown(server.factory(), mode, stop_deadline)
-            .await;
-    }
-    serve_result?;
+            .await
+    } else {
+        Ok(())
+    };
+    serve_result.and(stopped)?;
     stop_containers(&server, stop_deadline).await;
     Ok(())
 }

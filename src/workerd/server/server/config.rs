@@ -2541,7 +2541,7 @@ impl Server {
 
 #[cfg(test)]
 #[path = "config-test.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// Replaces the stand-ins of the services made once the cluster, if any, is joined: each `bucket`
 /// with the directory it names, of the cluster's bucket or without a cluster of its `localDisk`,

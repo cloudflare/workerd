@@ -11,14 +11,14 @@ use std::sync::mpsc as std_mpsc;
 use std::time::SystemTime;
 
 use futures::FutureExt;
-use kj_hyper::client::Dialed;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 
+use super::serve_loop_port;
 use crate::Result;
 use crate::bridge::ffi;
 use crate::config::Server;
-use crate::listen;
 use crate::listen::loopback::LoopbackStream;
 
 /// Capacity of each bounded channel carrying alarm and coordinator-service updates to the
@@ -106,10 +106,11 @@ impl AlarmHub {
     /// Sends an alarm update to the coordinator and blocks the calling DO thread until the
     /// coordinator has persisted it in `metadata.sqlite`.
     ///
-    /// Safe to call from inside a DO thread's Tokio runtime because the coordinator never blocks
-    /// synchronously on DO threads (its shutdown joins DO threads on `spawn_blocking`, keeping
-    /// [`pump_alarms`] running) and `std::sync::mpsc` does not conflict with Tokio's runtime
-    /// context.
+    /// Safe to call from inside a DO thread's Tokio runtime because graceful coordinator shutdown
+    /// awaits worker exit via [`tokio::sync::Notify`] while keeping [`pump_alarms`] running, and
+    /// abort or drop paths close the coordinator's alarm receiver before blocking on worker
+    /// shutdown so any blocked caller returns `Disconnected`; `std::sync::mpsc` does not conflict
+    /// with Tokio's runtime context.
     pub fn schedule(
         &self,
         unique_key: String,
@@ -220,32 +221,63 @@ impl AlarmHub {
 }
 
 enum AlarmEvent {
+    Stop,
     Schedule(Option<AlarmSchedule>),
     Index(Option<AlarmIndexUpdate>),
     Port(Option<LoopbackStream>),
 }
 
-/// Drives forwarded alarm updates and coordinator-hosted service streams on the coordinator.
+/// Drives forwarded alarm updates and coordinator-hosted service streams on the coordinator until
+/// all senders close or `stop_serving` flips to `true`.
 ///
 /// Uses fair `select!` across the schedule, cluster-index, and loop-port channels so sustained
-/// synchronous alarm writes cannot starve async index updates or service streams.
-pub async fn pump_alarms(server: Weak<Server>, mut receivers: AlarmReceivers) {
+/// synchronous alarm writes cannot starve async index updates or service streams, while biasing
+/// `stop_serving` ahead of new work.
+pub async fn pump_alarms(
+    server: Weak<Server>,
+    mut receivers: AlarmReceivers,
+    mut stop_serving: watch::Receiver<bool>,
+) {
+    if *stop_serving.borrow() {
+        return;
+    }
     loop {
         let next = {
-            let mut sched = std::pin::pin!(receivers.schedule.recv().fuse());
-            let mut index = std::pin::pin!(receivers.index.recv().fuse());
-            let mut port = std::pin::pin!(receivers.ports.recv().fuse());
-            futures::select! {
-                s = sched => AlarmEvent::Schedule(s),
-                i = index => AlarmEvent::Index(i),
-                p = port => AlarmEvent::Port(p),
+            let mut stop = std::pin::pin!(
+                async {
+                    let _ = stop_serving.wait_for(|&stopped| stopped).await;
+                }
+                .fuse()
+            );
+            let mut work = std::pin::pin!(
+                async {
+                    let mut sched = std::pin::pin!(receivers.schedule.recv().fuse());
+                    let mut index = std::pin::pin!(receivers.index.recv().fuse());
+                    let mut port = std::pin::pin!(receivers.ports.recv().fuse());
+                    futures::select! {
+                        s = sched => AlarmEvent::Schedule(s),
+                        i = index => AlarmEvent::Index(i),
+                        p = port => AlarmEvent::Port(p),
+                    }
+                }
+                .fuse()
+            );
+            futures::select_biased! {
+                () = stop => AlarmEvent::Stop,
+                event = work => event,
             }
         };
         match next {
+            AlarmEvent::Stop => break,
             AlarmEvent::Schedule(Some(schedule)) => dispatch_alarm_schedule(&server, &schedule),
             AlarmEvent::Index(Some(update)) => dispatch_alarm_update(&server, update),
-            AlarmEvent::Port(Some(stream)) => dispatch_loop_port(&server, stream),
+            AlarmEvent::Port(Some(stream)) => {
+                dispatch_loop_port(&server, stream, stop_serving.clone());
+            }
             AlarmEvent::Schedule(None) | AlarmEvent::Index(None) | AlarmEvent::Port(None) => {
+                if *stop_serving.borrow() {
+                    break;
+                }
                 // All three senders live on the same `Arc<AlarmHub>`, so one closing means all are
                 // closing; drain any buffered items before returning.
                 while let Ok(schedule) = receivers.schedule.try_recv() {
@@ -255,7 +287,7 @@ pub async fn pump_alarms(server: Weak<Server>, mut receivers: AlarmReceivers) {
                     dispatch_alarm_update(&server, update);
                 }
                 while let Ok(stream) = receivers.ports.try_recv() {
-                    dispatch_loop_port(&server, stream);
+                    dispatch_loop_port(&server, stream, stop_serving.clone());
                 }
                 break;
             }
@@ -292,19 +324,25 @@ fn dispatch_alarm_update(server: &Weak<Server>, update: AlarmIndexUpdate) {
     handle_alarm_update(&server, update);
 }
 
-fn dispatch_loop_port(server: &Weak<Server>, stream: LoopbackStream) {
+fn dispatch_loop_port(
+    server: &Weak<Server>,
+    stream: LoopbackStream,
+    stop_serving: watch::Receiver<bool>,
+) {
+    if *stop_serving.borrow() {
+        return;
+    }
     let Some(server) = server.upgrade() else {
         return;
     };
     let factory = Rc::clone(server.factory());
-    server.factory().spawn_detached(async move {
-        let kj_stream = Dialed::from(stream).into_kj();
-        if let Err(error) =
-            ffi::factory_accept_loop_port(factory.raw(), kj_stream, ffi::LoopOrigin::Local).await
-        {
-            listen::log_connection_error("coordinator loop RPC session failed", &error.into());
-        }
-    });
+    server.factory().spawn_detached(serve_loop_port(
+        factory,
+        stream,
+        ffi::LoopOrigin::Local,
+        stop_serving,
+        "coordinator loop RPC session failed",
+    ));
 }
 
 fn fail_alarm_update(update: AlarmIndexUpdate, err: crate::Error) {
