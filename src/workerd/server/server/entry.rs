@@ -338,6 +338,8 @@ async fn server_serve(
     }));
     let report = reporter(watch.is_some(), structured, deployments);
     let factory = Rc::new(Factory::new(factory));
+    #[cfg(target_os = "linux")]
+    factory.spawn_detached(crate::memory::watch());
     let result = with_watch(
         crate::run::run(Rc::clone(&factory), options, report, sigterm()),
         watch.as_mut(),

@@ -120,6 +120,7 @@ impl ReplWorker {
             inbound_listeners: Vec::new(),
             globals: globals.clone(),
             access_blob_header: None.into(),
+            memory_limit_mb: 0,
         };
         let mut table = ChannelTable::default();
         let worker = server_ffi::factory_new_worker(

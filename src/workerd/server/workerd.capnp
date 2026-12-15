@@ -1057,6 +1057,10 @@ struct Worker {
         # from it, they'll end up sharing the same loaded Worker.
         #
         # (If omitted, the binding will not share a cache with any other binding.)
+
+        limits @29 :Limits;
+        # Optional resource limits for Workers loaded through this binding. Bindings sharing an
+        # `id` must specify matching limits.
       }
 
       workerdDebugPort @28 :Void;
@@ -1326,11 +1330,8 @@ struct Worker {
     # inherited by other workers, who will specify `durableObjectStorage`).
 
     inMemory @10 :Void;
-    # The `state.storage` API stores in-memory only. All stored data will persist for the
-    # lifetime of the process, but will be lost upon process exit.
-    #
-    # Individual objects will still shut down when idle as normal -- only data stored with the
-    # `state.storage` interface is persistent for the lifetime of the process.
+    # The `state.storage` API stores data in memory only. Recycling the Worker's isolate after
+    # a memory limit error can discard that data. All data is lost when the process exits.
     #
     # This mode is intended for local testing purposes.
 
@@ -1416,6 +1417,17 @@ struct Worker {
 
   workflowsEngine @20 :WorkflowsEngine;
   # the externally-supplied service responsible for running Workflows defined in this worker
+
+  limits @21 :Limits;
+  # Resource limits for this Worker's isolate.
+
+  struct Limits {
+    memoryMb @0 :UInt32 = 0;
+    # Per-isolate limit in MiB (at most 3584). At 0 (the default), V8 uses its own limits
+    # and can terminate the entire process if it runs out of memory. V8 can temporarily exceed
+    # a positive limit. If GC cannot reclaim enough heap and external memory (ArrayBuffers,
+    # Wasm), workerd restarts the isolate or unloads the dynamic Worker.
+  }
 }
 
 struct ExternalServer {

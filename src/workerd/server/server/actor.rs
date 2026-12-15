@@ -436,6 +436,7 @@ impl ActorNamespace {
         if self.is_broken() {
             return Err(invalid_config_error());
         }
+        self.actor_class.start_recycle();
         let key = ffi::actor_id_key(&id);
         if let Some(container) = self.led_container(&key) {
             return Ok(Resolved::Here(Client(container)));
@@ -600,6 +601,7 @@ impl ActorNamespace {
 
     /// The container of the actor with `id`, created if the namespace has none.
     fn container_for(&self, id: KjOwn<ActorIdHandle>) -> Rc<ActorContainer> {
+        self.actor_class.start_recycle();
         let key = ffi::actor_id_key(&id);
         let mut actors = self.actors.borrow_mut();
         if let Some(container) = actors.get(&key) {
@@ -1646,6 +1648,7 @@ pub struct ActorContainer {
     /// Set once the actor broke or was aborted; every later use of the container fails with it.
     broken_reason: RefCell<Option<crate::Error>>,
     facets: RefCell<LinkedHashMap<String, Rc<Self>>>,
+    isolate_facets: OnceCell<IsolateFacets>,
     /// A facet's number within the root's storage, once looked up. The root has none.
     facet_id: Cell<Option<u32>>,
     /// Whether a request holds the actor, per the actor's `ActorHooks`.
@@ -1728,6 +1731,7 @@ impl ActorContainer {
             manager: RefCell::new(None),
             broken_reason: RefCell::new(None),
             facets: RefCell::new(LinkedHashMap::new()),
+            isolate_facets: OnceCell::new(),
             facet_id: Cell::new(None),
             active: Cell::new(false),
             idle: Notify::new(),
@@ -1895,7 +1899,7 @@ impl ActorContainer {
     }
 
     /// The running actor, started first if it is not running.
-    async fn get_actor(&self) -> Result<Rc<KjOwn<ffi::ActorHandle>>> {
+    async fn get_actor(self: &Rc<Self>) -> Result<Rc<KjOwn<ffi::ActorHandle>>> {
         loop {
             let retirement = self.retirement.borrow().clone();
             if let Some(retirement) = retirement {
@@ -1914,7 +1918,11 @@ impl ActorContainer {
                 self.require_not_broken()?;
             }
             let class = self.class()?;
-            class.when_ready().await?;
+            class.when_ready().await.inspect_err(|reason| {
+                if !self.is_root() && self.broken_reason.borrow().is_none() {
+                    self.broken(reason);
+                }
+            })?;
             self.require_not_broken()?;
             // Actors ended via `ActorNamespace::defer` (`abort_all`, `database_reset`, and
             // `abort_facet`) are aborted on a later turn. Until then no actor starts, or takes
@@ -2171,15 +2179,12 @@ impl ActorContainer {
         // `get_actor()` fails from now on, so nothing recreates the actor.
         let actor = self.actor.borrow_mut().take();
         let manager = self.manager.borrow_mut().take();
-        match self.parent.as_ref().and_then(Weak::upgrade) {
-            Some(parent) => {
-                parent.facets.borrow_mut().remove(&self.key);
+        if self.is_root() {
+            if let Some(ns) = self.namespace.upgrade() {
+                ns.remove_container(self);
             }
-            None => {
-                if let Some(ns) = self.namespace.upgrade() {
-                    ns.remove_container(self);
-                }
-            }
+        } else {
+            self.detach_facet();
         }
         drop(manager);
         drop(self.release(actor.as_deref()));
@@ -2714,6 +2719,9 @@ impl Drop for Aborted {
 
 impl Drop for ActorContainer {
     fn drop(&mut self) {
+        if let Some(facets) = self.isolate_facets.get() {
+            facets.0.borrow_mut().remove(&self.this.as_ptr());
+        }
         for facet in self.facets.get_mut().values() {
             facet.abort(None);
         }
@@ -2728,13 +2736,63 @@ impl Drop for ActorContainer {
 // =====================================================================================
 // Facets
 
+type FacetMap = HashMap<*const ActorContainer, Weak<ActorContainer>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct IsolateFacets(Rc<RefCell<FacetMap>>);
+
+impl IsolateFacets {
+    pub(crate) fn track(&self, hooks: &ActorHooks) {
+        if let Some(facet) = hooks.0.upgrade()
+            && !facet.is_root()
+        {
+            facet.isolate_facets.get_or_init(|| {
+                self.0
+                    .borrow_mut()
+                    .insert(hooks.0.as_ptr(), Weak::clone(&hooks.0));
+                self.clone()
+            });
+        }
+    }
+
+    pub(crate) fn abort_all(&self, reason: Option<&crate::Error>) {
+        let facets = self.0.take();
+        for facet in facets.values().filter_map(Weak::upgrade) {
+            facet.detach_facet();
+            if let Some(aborted) = facet.begin_abort(reason.cloned(), None) {
+                facet.defer(aborted);
+            }
+        }
+    }
+}
+
 impl ActorContainer {
+    fn detach_facet(self: &Rc<Self>) {
+        if let Some(parent) = self.parent.as_ref().and_then(Weak::upgrade) {
+            let mut facets = parent.facets.borrow_mut();
+            if facets
+                .get(&self.key)
+                .is_some_and(|facet| Rc::ptr_eq(facet, self))
+            {
+                facets.remove(&self.key);
+            }
+        }
+    }
+
     /// The facet `name`, created with `start` if new. An existing facet's `start` is dropped
     /// unused. Fails once this container has ended, as do `delete_facet` and `clone_facet`: the
     /// code of an ended actor may run on until it is aborted on a later turn
     /// (`ActorNamespace::defer`), and the storage of its facets is its successor's.
     fn facet_container(&self, name: &str, start: KjOwn<FacetStart>) -> Result<Rc<Self>> {
         self.require_not_broken()?;
+        // A parent can retry before the termination notification arrives. Recycling
+        // detaches the old facet, so release the map borrow before starting it.
+        let cached = self.facets.borrow().get(name).cloned();
+        if let Some(facet) = cached
+            && let ClassState::Ready { class, .. } = &*facet.class_and_id.borrow()
+        {
+            class.start_recycle();
+        }
         let mut facets = self.facets.borrow_mut();
         if let Some(facet) = facets.get(name) {
             return Ok(Rc::clone(facet));

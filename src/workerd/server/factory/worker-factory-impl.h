@@ -163,6 +163,7 @@ class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::Er
   kj::Maybe<kj::String> accessBlobHeader;
   bool isDynamic = false;
 
+  kj::Maybe<kj::Rc<kj::ForkedPromise<void>>> termination;
   kj::Maybe<kj::Own<const Worker>> worker;
   // Held from compilation until `worker_set_ctx_exports()` fills the object in; none for a worker
   // whose script failed to compile.

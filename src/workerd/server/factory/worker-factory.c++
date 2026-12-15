@@ -168,6 +168,7 @@ uint64_t factory_timer_now(const WorkerFactory& factory) {
 kj::Promise<void> factory_sleep(const WorkerFactory& factory, uint64_t nanos) {
   return factory.getImpl().timer.afterDelay(nanos * kj::NANOSECONDS);
 }
+
 WorkerFactory::Impl& WorkerFactory::getImpl() const {
   return *impl;
 }
@@ -1099,6 +1100,11 @@ kj::Maybe<kj::Rc<WorkerTracer>> makeWorkerTracer(CompiledWorker::Impl& worker,
   return kj::mv(tracer);
 }
 
+kj::Own<SingleTenantLimitEnforcer> makeLimitEnforcer(CompiledWorker::Impl& worker) {
+  return kj::heap<SingleTenantLimitEnforcer>(
+      worker.getWorker().getIsolate(), worker.termination.clone());
+}
+
 kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
     IoChannelFactory::SubrequestMetadata metadata,
     kj::Maybe<kj::StringPtr> entrypointName,
@@ -1129,8 +1135,9 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
 
   auto ioChannelFactory = kj::rc<RustIoChannelFactory>(kj::addRef(worker), kj::mv(channels),
       accessInfo.map([](kj::Own<AccessInfo>& info) { return kj::addRef(*info); }));
+  auto limitEnforcer = makeLimitEnforcer(worker);
   return newWorkerEntrypoint(threadContext, kj::atomicAddRef(worker.getWorker()),
-      entrypointName.clone(), kj::mv(props), kj::mv(actor), kj::refcounted<NullLimitEnforcer>(), {},
+      entrypointName.clone(), kj::mv(props), kj::mv(actor), kj::mv(limitEnforcer), {},
       kj::mv(ioChannelFactory), kj::mv(observer), worker.waitUntilTasks, true, kj::mv(workerTracer),
       kj::mv(metadata.cfBlobJson), kj::none, kj::mv(triggerContext), IsDynamicDispatch::NO,
       kj::mv(accessInfo), kj::mv(metadata.restoredSelfTokenFactory), metadata.fromPersistentStub,
@@ -1181,9 +1188,9 @@ kj::Own<IoContext_IncomingRequest> worker_new_incoming_request(
     const CompiledWorker& worker, ::rust::Box<ChannelFactory> channels) {
   TRACE_EVENT("workerd", "worker_new_incoming_request()");
   auto& impl = worker.getImpl();
-  auto context = kj::refcounted<IoContext>(impl.factory.getImpl().threadContext,
-      kj::atomicAddRef(impl.getWorker()), kj::none, kj::refcounted<NullLimitEnforcer>());
   auto ioChannelFactory = kj::rc<RustIoChannelFactory>(kj::addRef(impl), kj::mv(channels));
+  auto context = kj::refcounted<IoContext>(impl.factory.getImpl().threadContext,
+      kj::atomicAddRef(impl.getWorker()), kj::none, makeLimitEnforcer(impl));
   return kj::heap<IoContext_IncomingRequest>(kj::mv(context), kj::mv(ioChannelFactory),
       kj::refcounted<RequestObserver>(), kj::none, kj::none);
 }
@@ -1662,6 +1669,10 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
   CompatibilityFlags::Reader featureFlags;
   kj::Maybe<WorkerSource> source;
   kj::Maybe<kj::StringPtr> moduleFallback;
+  kj::Maybe<size_t> heapLimit;
+  if (spec.memory_limit_mb > 0) {
+    heapLimit = static_cast<size_t>(spec.memory_limit_mb) << 20;
+  }
   capnp::List<config::Extension>::Reader extensions;
   kj::Function<void(jsg::Lock&, const Worker::Api&, v8::Local<v8::Object>)> compileBindings;
   KJ_IF_SOME(index, configService) {
@@ -1756,8 +1767,10 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
 
   // The isolate of the Worker, or of the zygote that snapshots its startup.
   auto makeIsolate = [&](kj::StringPtr isolateName, Worker::Isolate::InspectorPolicy policy,
-                         kj::Maybe<jsg::SnapshotConfig> snapshotConfig) {
-    auto limitEnforcer = kj::refcounted<NullIsolateLimitEnforcer>();
+                         kj::Maybe<jsg::SnapshotConfig> snapshotConfig,
+                         kj::Own<kj::CrossThreadPromiseFulfiller<void>> fulfiller = {}) {
+    auto limitEnforcer =
+        kj::refcounted<SingleTenantIsolateLimitEnforcer>(heapLimit, kj::mv(fulfiller));
     auto listeners = KJ_MAP(listener, spec.inbound_listeners) {
       return Worker::Api::InboundListener{
         .protocol = kj::str(listener.protocol),
@@ -1848,7 +1861,14 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
   }
 
   auto isolateStart = bench_clock_now();
-  auto isolate = makeIsolate(impl->name, inspectorPolicy, kj::mv(snapshotConfig));
+  kj::Own<kj::CrossThreadPromiseFulfiller<void>> fulfiller;
+  if (heapLimit != kj::none) {
+    auto pair = kj::newPromiseAndCrossThreadFulfiller<void>();
+    impl->termination = kj::rc<kj::ForkedPromise<void>>(pair.promise.fork());
+    fulfiller = kj::mv(pair.fulfiller);
+  }
+  auto isolate =
+      makeIsolate(impl->name, inspectorPolicy, kj::mv(snapshotConfig), kj::mv(fulfiller));
   timing.isolate = since(isolateStart);
   KJ_IF_SOME(r, registrar) {
     r.registerIsolate(impl->name, *isolate);
@@ -2022,6 +2042,22 @@ void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const ui
     // The handle is dropped now, under the lock.
     impl.ctxExportsHandle = kj::none;
   });
+}
+
+bool worker_is_condemned(const CompiledWorker& worker) {
+  return worker.getImpl()
+      .getWorker()
+      .getIsolate()
+      .getLimitEnforcer()
+      .hasExcessivelyExceededHeapLimit();
+}
+
+void worker_watch_termination(const CompiledWorker& worker, ::rust::Box<WorkerHandle> handle) {
+  auto& impl = worker.getImpl();
+  KJ_IF_SOME(promise, impl.termination) {
+    impl.waitUntilTasks.add(
+        promise->addBranch().then([handle = kj::mv(handle)]() { handle->condemn_isolate(); }));
+  }
 }
 
 void worker_unlink(const CompiledWorker& worker) {

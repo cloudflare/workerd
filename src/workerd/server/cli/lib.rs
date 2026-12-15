@@ -125,10 +125,10 @@ fn run_compiled(
     let (options, inherited_sockets) = serve_options::<T>(args.serve, &args.serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
     watch_env_files::<T>(&process, &env_read);
-    let config = with_environment(config);
     let (config, options) =
         with_cluster::<T>(config, &args.serve_or_test, options, &process, false);
     let config = with_telemetry(config, None, args.serve_or_test.experimental);
+    let config = with_environment(config);
     entry::serve(
         args.global.verbose,
         config.into_words(),
@@ -358,9 +358,9 @@ fn run_serve(
         &process,
         LoadTarget::Serve(&options, serve_or_test, &env),
     );
-    let config = with_environment(config);
     let (config, options) = with_cluster::<T>(config, serve_or_test, options, &process, true);
     let config = with_telemetry(config, state.as_deref(), serve_or_test.experimental);
+    let config = with_environment(config);
     entry::serve(
         verbose,
         config.into_words(),
@@ -587,6 +587,7 @@ fn load_config<T: CommandFactory>(
 fn with_environment(config: Config) -> Config {
     config
         .with_shutdown_delay_environment(|name: &str| std::env::var_os(name))
+        .and_then(|config| config.with_isolate_memory_environment(&cluster_var))
         .unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(1);

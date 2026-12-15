@@ -1,0 +1,27 @@
+load("//:build/wd_js_test.bzl", "wd_js_test")
+
+wd_js_test(
+    name = "memory-limits-test",
+    size = "large",
+    data = [
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests:server-harness_js_lib",
+        "//src/workerd/server/tests:wrangler-serve_js_lib",
+        "//src/workerd/server/tests/inspector:cdp-client",
+    ],
+    entry_point = "memory-limits-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
+)
+
+wd_js_test(
+    name = "facets-test",
+    size = "large",
+    data = [
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests:server-harness_js_lib",
+    ],
+    entry_point = "facets-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
+)

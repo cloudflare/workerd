@@ -105,6 +105,8 @@ pub struct WorkerEntrypoint<'a> {
 /// A Durable Object class, from which actors are made. The runtime's
 /// `IoChannelFactory::ActorClassChannel`.
 pub trait ActorClass {
+    fn start_recycle(&self) {}
+
     /// Resolves once the class can make actors (a dynamic worker's class waits for its worker to
     /// start).
     fn when_ready(&self) -> LocalBoxFuture<'_, Result<()>> {

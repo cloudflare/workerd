@@ -54,6 +54,7 @@ pub use crate::otlp_export::otlp_export;
 pub use crate::pyodide::pyodide_bundle_fetch;
 pub use crate::tasks::SpawnedTask;
 pub use crate::tasks::task_run;
+pub use crate::worker::WorkerHandle;
 pub use crate::worker::bench_clock_now;
 
 #[cxx::bridge(namespace = "workerd::server")]
@@ -171,6 +172,8 @@ pub mod ffi {
         /// `accessBlobHeader`, when set: requests carrying this header have it parsed into the
         /// request's access info.
         access_blob_header: KjMaybe<String>,
+        /// Optional per-isolate memory limit in MiB (`0` uses V8's own limits).
+        memory_limit_mb: u32,
     }
 
     /// A header the rewriter sets to `value`, or removes when it has none. `name` is a header
@@ -677,6 +680,9 @@ pub mod ffi {
         /// loaded it. Releases the worker's OTLP exporter reference too. Called when the server
         /// unlinks the worker.
         fn worker_unlink(worker: &CompiledWorker);
+        /// Whether this worker's isolate has exceeded its V8 heap limit and been terminated.
+        fn worker_is_condemned(worker: &CompiledWorker) -> bool;
+        fn worker_watch_termination(worker: &CompiledWorker, handle: Box<WorkerHandle>);
         /// Starts a request on the worker. `channels` is the worker's I/O channel table for this
         /// request; `tails` receive the request's trace once it completes (the server passes none
         /// for a request that is itself a tail worker's, so that tails do not trace themselves,
@@ -1430,6 +1436,7 @@ pub mod ffi {
 
         /// A worker's I/O channel table for one request: what its bindings reach.
         type ChannelFactory;
+        type WorkerHandle;
         fn subrequest_channel(
             self: &ChannelFactory,
             channel: u32,
@@ -1469,6 +1476,9 @@ pub mod ffi {
         /// Aborts the isolate. A dynamic worker unloads; a static worker cannot be replaced, so
         /// the error is what ends the process.
         fn abort_isolate(self: &ChannelFactory, reason: &str) -> Result<()>;
+        /// Called once when the worker's isolate exceeds its V8 heap limit: unloads a dynamic
+        /// worker or recycles a config worker's isolate.
+        fn condemn_isolate(self: &WorkerHandle);
         /// Loads a dynamic worker, reachable as the returned stub's entrypoints and classes.
         fn load_isolate(
             self: &ChannelFactory,

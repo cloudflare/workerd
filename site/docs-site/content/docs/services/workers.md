@@ -32,6 +32,36 @@ If you built your Worker with `cf build`, run `npx workerd serve .` in
 the project directory. workerd reads `worker.config.json` from the build
 output.
 
+## Memory limits
+
+By default, workerd uses V8's own limits. If V8 runs out of heap space,
+the entire process can stop. To limit individual isolates instead, set
+`WORKERD_ISOLATE_MEMORY_MB` when you start workerd. For example, to allow
+128 MiB per isolate:
+
+```sh
+WORKERD_ISOLATE_MEMORY_MB=128 npx workerd serve ./hello/wrangler.json
+```
+
+All requests running in an isolate share its limit. If GC cannot free enough
+memory, workerd terminates the isolate and starts a fresh one. Requests
+in progress can fail. The Worker loses its JavaScript state. If a configured
+Worker fails to restart, it rejects requests until you reload the configuration.
+
+Use `durableObjectStorage.localDisk` to keep committed Durable Object data
+across restarts. With `durableObjectStorage.inMemory`, recycling an
+isolate can also discard that data.
+
+In `config.capnp`, a `limits` block on a `Worker` or a
+[dynamic Worker loader](dynamic-workers.md#memory-limits) overrides the
+environment variable. For example, set `limits = (memoryMb = 512)` on a
+Worker to allow 512 MiB for that Worker alone.
+
+The maximum setting is 3584 MiB. Set `0` to use V8's own limits. An
+isolate can temporarily exceed its limit, and the limit does not cap
+the total memory used by the process. A single allocation too large for
+V8 to retry can still stop the process.
+
 ## Differences from Cloudflare
 
 - A `wrangler.json` project serves plain HTTP. To serve HTTPS, put a

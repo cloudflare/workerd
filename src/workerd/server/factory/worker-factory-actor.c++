@@ -546,7 +546,7 @@ Worker::Actor::MakeActorCacheFunc makeActorCacheFunc(kj::Own<ActorStorage::Impl>
              SqliteObserver& sqliteObserver) mutable -> kj::Maybe<kj::Own<ActorCacheInterface>> {
     if (!durable) return kj::none;
     if (storage->directory == kj::none) {
-      // The cache never flushes (see NullIsolateLimitEnforcer), so this is in-memory storage.
+      // The cache never flushes (see SingleTenantIsolateLimitEnforcer), so this is in-memory storage.
       return kj::heap<ActorCache>(newEmptyReadOnlyActorStorage(), sharedLru, outputGate, hooks);
     }
 

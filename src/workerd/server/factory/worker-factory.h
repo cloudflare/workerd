@@ -7,9 +7,9 @@
 // The worker factory: the part of workerd's server that needs the isolate, kept in C++ and driven
 // by the Rust server through the cxx bridge in server/bridge.rs. It compiles workers, starts
 // requests on them, constructs actors and their storage, speaks the capnp RPC protocols, encodes
-// channel tokens and runs the inspector. Policy that is workerd's alone (the unlimited
-// LimitEnforcer, the clock-corrected TimerChannel, the null IsolateLimitEnforcer, the default
-// observers) lives here too: the production runtime supplies its own.
+// channel tokens and runs the inspector. Policy that is workerd's alone (the optional memory
+// limit enforcers, the clock-corrected TimerChannel, the default observers) lives here too:
+// the production runtime supplies its own.
 //
 // Every function the bridge declares is a free function in this namespace taking the object as its
 // first argument, and is documented on its declaration there. One that can throw is declared
@@ -51,6 +51,7 @@ namespace workerd::server {
 // Rust types of the bridge, defined in server/channels.rs and server/tasks.rs.
 struct ServerHandle;
 struct ChannelFactory;
+struct WorkerHandle;
 struct SubrequestChannel;
 struct SpawnedTask;
 struct ActorClassChannel;
@@ -255,6 +256,8 @@ void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const ui
 void worker_set_otlp_exporter(const CompiledWorker& worker,
     ::rust::Box<OtlpExportHandle> exporter,
     const OtlpExportSettings& settings);
+bool worker_is_condemned(const CompiledWorker& worker);
+void worker_watch_termination(const CompiledWorker& worker, ::rust::Box<WorkerHandle> handle);
 void worker_unlink(const CompiledWorker& worker);
 kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
     kj::Maybe<::rust::Str> entrypoint,

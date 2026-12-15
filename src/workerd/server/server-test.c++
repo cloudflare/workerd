@@ -1202,6 +1202,47 @@ KJ_TEST("Server: wrapped bindings work under the new module registry") {
   conn.httpGet200("/", "wrapped: object");
 }
 
+KJ_TEST("Server: Worker memory limit exceeds the maximum") {
+  TestServer test(singleWorker(R"((
+    compatibilityDate = "2025-01-01",
+    modules = [(name = "main.js", esModule = "export default { fetch() {} }")],
+    limits = (memoryMb = 3585)
+  ))"_kj));
+
+  test.expectErrors(R"(
+    service hello: Worker "hello" limits.memoryMb (3585) cannot exceed 3584 MiB.
+  )"_blockquote);
+}
+
+KJ_TEST("Server: workerLoader memory limit exceeds the maximum") {
+  TestServer test(singleWorker(R"((
+    compatibilityDate = "2025-01-01",
+    modules = [(name = "main.js", esModule = "export default { fetch() {} }")],
+    bindings = [(name = "LOADER", workerLoader = (limits = (memoryMb = 3585)))]
+  ))"_kj));
+
+  test.server.allowExperimental();
+  test.expectErrors(R"(
+    service hello: workerLoader binding "LOADER" limits.memoryMb (3585) cannot exceed 3584 MiB.
+  )"_blockquote);
+}
+
+KJ_TEST("Server: workerLoader bindings sharing an id must agree on the memory limit") {
+  TestServer test(singleWorker(R"((
+    compatibilityDate = "2025-01-01",
+    modules = [(name = "main.js", esModule = "export default { fetch() {} }")],
+    bindings = [
+      (name = "FIRST", workerLoader = (id = "shared")),
+      (name = "SECOND", workerLoader = (id = "shared", limits = (memoryMb = 128)))
+    ]
+  ))"_kj));
+
+  test.server.allowExperimental();
+  test.expectErrors(R"(
+    service hello: workerLoader bindings sharing id "shared" must specify the same limits.memoryMb.
+  )"_blockquote);
+}
+
 KJ_TEST("Server: duplicate module names are reported as config errors (new module registry)") {
   // Errors thrown while building the new module registry (which happens
   // before the Worker::Script is constructed) must be reported as config
@@ -10340,12 +10381,100 @@ KJ_TEST("Server: structured logging with console methods") {
 
 #endif  // __linux__
 
+KJ_TEST("Server: repeated V8 heap limit callbacks leave room for termination") {
+  constexpr size_t limit = size_t{512} << 20;
+  auto adjust = [](size_t current, size_t used) {
+    return SingleTenantIsolateLimitEnforcer::adjustHeapLimit(current, limit, used, limit);
+  };
+
+  auto first = adjust(limit, limit - 1);
+  KJ_EXPECT(!first.terminate);
+  KJ_EXPECT(first.newLimit == 2 * limit);
+
+  auto repeated = adjust(first.newLimit, limit - 1);
+  KJ_EXPECT(repeated.terminate);
+  KJ_EXPECT(repeated.newLimit > first.newLimit);
+
+  auto over = adjust(limit, limit);
+  KJ_EXPECT(over.terminate);
+  KJ_EXPECT(over.newLimit > limit);
+  auto unwinding = adjust(over.newLimit, limit);
+  KJ_EXPECT(unwinding.terminate);
+  KJ_EXPECT(unwinding.newLimit > over.newLimit);
+
+  constexpr size_t max = size_t{3584} << 20;
+  auto high = SingleTenantIsolateLimitEnforcer::adjustHeapLimit(max, max, max, max);
+  auto next = SingleTenantIsolateLimitEnforcer::adjustHeapLimit(high.newLimit, max, max, max);
+  KJ_EXPECT(high.newLimit > max);
+  KJ_EXPECT(next.newLimit > high.newLimit);
+  KJ_EXPECT(next.newLimit < (size_t{4096} << 20));
+}
+
 // Helper types for V8 serialization in tests
 class SerializationContextGlobalObject: public jsg::Object, public jsg::ContextGlobal {};
 struct SerializationTestContext: public SerializationContextGlobalObject {
   JSG_RESOURCE_TYPE(SerializationTestContext) {}
 };
 JSG_DECLARE_ISOLATE_TYPE(SerializationTestIsolate, SerializationTestContext);
+
+KJ_TEST("Server: a single large old-generation allocation fits on V8's last retry") {
+  auto enforcer = kj::refcounted<SingleTenantIsolateLimitEnforcer>(
+      size_t{32} << 20, kj::Own<kj::CrossThreadPromiseFulfiller<void>>());
+  SerializationTestIsolate isolate(
+      v8System, kj::heap<jsg::IsolateObserver>(), enforcer->getCreateParams());
+  isolate.runInLockScope([&](SerializationTestIsolate::Lock& lock) {
+    enforcer->customizeIsolate(lock.v8Isolate);
+    lock.withinHandleScope([&] {
+      // Interned strings go directly into old space. Keep the first live through GC.
+      auto text = kj::heapString(22 << 20);
+      text.asArray().fill('a');
+      auto first = lock.strIntern(text);
+      text[0] = 'b';
+      auto second = lock.strIntern(text);
+      KJ_EXPECT(first != second);
+      v8::HeapStatistics stats;
+      lock.v8Isolate->GetHeapStatistics(&stats);
+      KJ_EXPECT(stats.heap_size_limit() >= (size_t{64} << 20));
+    });
+  });
+}
+
+KJ_TEST("Server: failed ArrayBuffer allocation below the memory limit leaves the isolate usable") {
+  class FailingAllocator final: public v8::ArrayBuffer::Allocator {
+   public:
+    void* Allocate(size_t length) override {
+      failed = true;
+      return nullptr;
+    }
+    void* AllocateUninitialized(size_t length) override {
+      return Allocate(length);
+    }
+    void Free(void*, size_t) override {}
+    bool failed = false;
+  } allocator;
+
+  auto enforcer = kj::refcounted<SingleTenantIsolateLimitEnforcer>(
+      size_t{32} << 20, kj::Own<kj::CrossThreadPromiseFulfiller<void>>());
+  auto params = enforcer->getCreateParams();
+  params.array_buffer_allocator = &allocator;
+  SerializationTestIsolate isolate(v8System, kj::heap<jsg::IsolateObserver>(), params);
+  isolate.runInLockScope([&](SerializationTestIsolate::Lock& lock) {
+    enforcer->customizeIsolate(lock.v8Isolate);
+    JSG_WITHIN_CONTEXT_SCOPE(lock,
+        lock.newContext<SerializationTestContext>().getHandle(lock.v8Isolate), [&](jsg::Lock& js) {
+      auto source = jsg::v8Str(js.v8Isolate,
+          "try { new ArrayBuffer(1024); false } catch (e) { e instanceof RangeError }"_kj);
+      auto script = jsg::check(v8::Script::Compile(js.v8Context(), source));
+      // The last-resort GC should restore the limit between failed reservations.
+      for (auto i KJ_UNUSED: kj::zeroTo(2)) {
+        allocator.failed = false;
+        KJ_EXPECT(jsg::check(script->Run(js.v8Context()))->IsTrue());
+        KJ_EXPECT(allocator.failed);
+        KJ_EXPECT(!enforcer->exitJs(js));
+      }
+    });
+  });
+}
 
 // Helper function to serialize JavaScript values using V8
 kj::Array<kj::byte> serializeJsArguments(

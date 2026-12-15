@@ -681,13 +681,19 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
         }
         auto decoded = kj::decodeUriComponent(path);
         kj::StringPtr id = decoded;
-        kj::Maybe<kj::Own<const Worker::Isolate::WeakIsolateRef>&> found;
-        if (!decoded.hadErrors) {
-          found = isolates.find(id);
-        }
-        if (found == kj::none) {
-          id = url.slice(pos + 1);
-          found = isolates.find(id);
+        kj::Maybe<kj::Own<const Worker::Isolate::WeakIsolateRef>> found;
+        {
+          auto locked = isolates.lockShared();
+          auto lookup = [&](kj::StringPtr name) {
+            return locked->find(name).map([](auto& weak) { return weak->addRef(); });
+          };
+          if (!decoded.hadErrors) {
+            found = lookup(id);
+          }
+          if (found == kj::none) {
+            id = url.slice(pos + 1);
+            found = lookup(id);
+          }
         }
         KJ_IF_SOME(isolate, found) {
           // The isolate is held weakly so that it need not know about the inspector; a weak ref
@@ -709,7 +715,7 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
               kj::throwException(kj::mv(exception));
             }
           } else {
-            isolates.erase(id);
+            removeIsolate(id, *isolate);
           }
         }
         KJ_LOG(INFO, kj::str("Unknown worker session [", id, "]"));
@@ -733,9 +739,11 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
       auto baseWsUrl = KJ_UNWRAP_OR(headers.get(kj::HttpHeaderId::HOST),
           { co_return co_await response.sendError(400, "Bad Request", responseHeaders); });
 
-      kj::Vector<kj::String> entries(isolates.size());
-      kj::Vector<kj::String> toRemove;
-      for (auto& entry: isolates) {
+      auto snapshot = KJ_MAP(entry, *isolates.lockShared()) {
+        return IsolateMap::Entry{kj::str(entry.key), entry.value->addRef()};
+      };
+      kj::Vector<kj::String> entries(snapshot.size());
+      for (auto& entry: snapshot) {
         // Upgrading the weak ref tells whether the isolate still exists.
         KJ_IF_SOME(ref, entry.value->tryAddStrongRef()) {
           (void)ref;
@@ -755,11 +763,8 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
           fields.add(kj::str("\"url\":\"https://workers.dev\""));
           entries.add(kj::str('{', kj::strArray(fields, ","), '}'));
         } else {
-          toRemove.add(kj::str(entry.key));
+          removeIsolate(entry.key, *entry.value);
         }
-      }
-      for (auto& key: toRemove) {
-        isolates.erase(key);
       }
 
       auto content = kj::str('[', kj::strArray(entries, ","), ']');
@@ -777,7 +782,7 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
   }
 
   void registerIsolate(kj::StringPtr name, Worker::Isolate& isolate) {
-    isolates.insert(kj::str(name), isolate.getWeakRef());
+    isolates.lockExclusive()->upsert(kj::str(name), isolate.getWeakRef());
   }
 
   // Ends every session as its client closing it would, and stops listening. Resolves once the
@@ -799,11 +804,21 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
   kj::Own<const kj::Executor> isolateThreadExecutor;
   kj::Timer& timer;
   kj::HttpHeaderTable& headerTable;
-  kj::HashMap<kj::String, kj::Own<const Worker::Isolate::WeakIsolateRef>> isolates;
+  using IsolateMap = kj::HashMap<kj::String, kj::Own<const Worker::Isolate::WeakIsolateRef>>;
+  kj::MutexGuarded<IsolateMap> isolates;
   kj::HttpServer server;
   kj::Maybe<InspectorServiceIsolateRegistrar&> registrar;
   kj::StickyFlag closing;
   kj::Maybe<kj::ForkedPromise<void>> stopped;
+
+  void removeIsolate(kj::StringPtr id, const Worker::Isolate::WeakIsolateRef& isolate) {
+    auto locked = isolates.lockExclusive();
+    KJ_IF_SOME(current, locked->find(id)) {
+      if (current.get() == &isolate) {
+        locked->erase(id);
+      }
+    }
+  }
 };
 
 InspectorServiceIsolateRegistrar::~InspectorServiceIsolateRegistrar() noexcept(true) {

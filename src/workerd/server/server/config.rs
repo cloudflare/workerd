@@ -1457,7 +1457,7 @@ impl<'a> WorkflowEngine<'a> {
             config.clone(),
             actor_class,
             storage_path,
-            self.engine.persistent_self_tokens(),
+            self.engine,
             cluster,
         )
     }
@@ -1728,7 +1728,10 @@ impl Server {
             )
             .await;
             let service = match service {
-                Err(error) if report.from_deployment(&name) => {
+                Err(error)
+                    if report.from_deployment(&name)
+                        || error.exception_type() == cxx::KjExceptionType::Overloaded =>
+                {
                     invalid_on_error(&name, &report, Err(error))
                 }
                 service => service?,
@@ -2000,7 +2003,7 @@ impl Server {
             .bindings
             .worker_loaders
             .iter()
-            .map(|designator| self.worker_loader(designator))
+            .map(|designator| self.worker_loader(name, designator))
             .collect();
 
         worker.link_channels(LinkedChannels {
@@ -2117,15 +2120,31 @@ impl Server {
     /// id, or the binding's own when it has none.
     fn worker_loader(
         self: &Rc<Self>,
+        service: &str,
         designator: &WorkerLoaderDesignator,
     ) -> Rc<WorkerLoaderNamespace> {
         let mut loaders = self.worker_loaders.borrow_mut();
+        let create = || {
+            WorkerLoaderNamespace::new(
+                Rc::downgrade(self),
+                designator.name.clone(),
+                designator.memory_limit_mb,
+            )
+        };
         if let Some(id) = &designator.id {
-            return Rc::clone(loaders.by_id.entry(id.clone()).or_insert_with(|| {
-                WorkerLoaderNamespace::new(Rc::downgrade(self), designator.name.clone())
-            }));
+            let loader = loaders.by_id.entry(id.clone()).or_insert_with(create);
+            if loader.memory_limit_mb() != designator.memory_limit_mb {
+                self.report.service_error(
+                    service,
+                    format!(
+                        "workerLoader bindings sharing id \"{id}\" must specify the same \
+                         limits.memoryMb."
+                    ),
+                );
+            }
+            return Rc::clone(loader);
         }
-        let loader = WorkerLoaderNamespace::new(Rc::downgrade(self), designator.name.clone());
+        let loader = create();
         loaders.anonymous.push(Rc::clone(&loader));
         loader
     }

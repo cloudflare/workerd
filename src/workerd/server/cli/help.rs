@@ -69,6 +69,19 @@ Cluster (experimental):
     };
 }
 
+macro_rules! memory_options {
+    () => {
+        "\
+Memory:
+  Worker.limits.memoryMb and workerLoader.limits.memoryMb set a per-isolate
+  limit of up to 3584 MiB. At 0 (the default), V8 can terminate the entire
+  process if it runs out of memory. WORKERD_ISOLATE_MEMORY_MB sets the
+  default only for Workers and loader bindings without a limits block.
+  On Linux, serve warns at 90% of a finite cgroup limit (working set).
+"
+    };
+}
+
 macro_rules! stopping {
     () => {
         "\
@@ -286,6 +299,8 @@ Usage:
     "\n",
     capnp_options!(),
     "\n",
+    memory_options!(),
+    "\n",
     stopping!(),
     "\n",
     cluster_setup!(),
@@ -500,6 +515,8 @@ Options:
     trace_options!(),
     "\n",
     python_options!(),
+    "\n",
+    memory_options!(),
     "\n",
     stopping!(),
 );

@@ -28,6 +28,8 @@ pub mod in_process;
 pub mod listen;
 pub mod loader;
 pub mod log;
+#[cfg(target_os = "linux")]
+mod memory;
 pub mod moved;
 pub mod multithread;
 pub mod otlp_export;
@@ -38,6 +40,8 @@ pub mod services;
 pub mod tasks;
 pub mod telemetry;
 pub mod worker;
+
+pub use bindings::MAX_ISOLATE_MEMORY_MB;
 
 pub type Error = cxx::KjError;
 pub type Result<T> = std::result::Result<T, Error>;

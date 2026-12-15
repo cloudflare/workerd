@@ -35,6 +35,19 @@ a writable `disk` service named `do-storage`. Each instance compiles the
 code that it loads, and a loaded Worker never moves to another instance. A
 loaded Worker's modules can total 64 MiB, and its `env` 1 MiB.
 
+## Memory limits
+
+Each loaded isolate uses the same [default memory limit](workers.md#memory-limits)
+as a regular Worker: `WORKERD_ISOLATE_MEMORY_MB` if set, otherwise V8's own limits.
+Setting a limit on the host Worker changes only the host's limit.
+
+To allow 64 MiB per loaded isolate, replace `workerLoader = ()` in the
+example with `workerLoader = (limits = (memoryMb = 64))`. This overrides
+the environment variable. Bindings that share an `id` must use the same limit.
+
+If workerd terminates a loaded isolate for exceeding its limit, the host
+Worker can load a fresh isolate under the same name.
+
 ## Differences from Cloudflare
 
 - The loaded isolate runs in the workerd process, and workerd is not a

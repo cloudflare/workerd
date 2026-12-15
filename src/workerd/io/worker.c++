@@ -3591,7 +3591,7 @@ class Worker::Isolate::InspectorChannelImpl final: public v8_inspector::V8Inspec
     ioHandler.disconnect();
   }
 
-  void dispatchProtocolMessage(kj::String message,
+  [[nodiscard]] bool dispatchProtocolMessage(kj::String message,
       v8_inspector::V8InspectorSession& session,
       Isolate& isolate,
       jsg::V8StackScope& stackScope,
@@ -3662,7 +3662,7 @@ class Worker::Isolate::InspectorChannelImpl final: public v8_inspector::V8Inspec
 
     if (!cmd.isUnknown()) {
       sendNotification(cmd);
-      return;
+      return false;
     }
 
     auto& lock = recordedLock.lock;
@@ -3714,9 +3714,7 @@ class Worker::Isolate::InspectorChannelImpl final: public v8_inspector::V8Inspec
       KJ_CASE_ONEOF(startupTimeElapsed, kj::Duration) {}
     }
 
-    if (recordedLock.checkInWithLimitEnforcer(isolate)) {
-      disconnect();
-    }
+    return recordedLock.checkInWithLimitEnforcer(isolate);
   }
 
   kj::Promise<void> messagePump() {
@@ -3738,7 +3736,13 @@ class Worker::Isolate::InspectorChannelImpl final: public v8_inspector::V8Inspec
 
       auto messages = lockedQueue->messages.slice(lockedQueue->head, lockedQueue->messages.size());
       for (auto& message: messages) {
-        dispatchProtocolMessage(kj::mv(message), session, isolate, stackScope, recordedLock);
+        bool condemned =
+            dispatchProtocolMessage(kj::mv(message), session, isolate, stackScope, recordedLock);
+        if (condemned) {
+          lockedQueue.release();
+          disconnect();
+          return;
+        }
       }
       lockedQueue->messages.clear();
       lockedQueue->head = 0;
@@ -4124,7 +4128,9 @@ bool Worker::Isolate::InspectorChannelImpl::dispatchOneMessageDuringPause() {
     Worker::Lock& workerLock = IoContext::current().getCurrentLock();
     Isolate::Impl::Lock& recordedLock = workerLock.impl->recordedLock;
     jsg::runInV8Stack([&](jsg::V8StackScope& stackScope) {
-      dispatchProtocolMessage(kj::mv(message), session, isolate, stackScope, recordedLock);
+      bool condemned =
+          dispatchProtocolMessage(kj::mv(message), session, isolate, stackScope, recordedLock);
+      if (condemned) disconnect();
     });
     return true;
   } else {
@@ -5473,9 +5479,9 @@ kj::Promise<void> Worker::Isolate::notifyV8WhenIdle(kj::Own<const WeakIsolateRef
     if (isolate->inFlightRequests.load() == 0) {
       js.v8Isolate->SetIsLoading(false);
       isolate->v8Loading.store(false);
-      // Lets the enforcer account for memory that a GC just freed. Condemnation is left for the
-      // next request to act on.
-      (void)isolate->getLimitEnforcer().exitJs(js);
+      if (isolate->getLimitEnforcer().exitJs(js)) {
+        const_cast<Isolate&>(*isolate).disconnectInspector();
+      }
     }
   });
 }

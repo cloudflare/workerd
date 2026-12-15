@@ -16,6 +16,8 @@ use workerd_capnp::config;
 use workerd_capnp::external_server;
 use workerd_capnp::service;
 use workerd_capnp::tracing_options;
+use workerd_capnp::worker::binding;
+use workerd_server::MAX_ISOLATE_MEMORY_MB;
 use workerd_server::telemetry;
 
 use crate::bridge::ffi;
@@ -196,6 +198,44 @@ impl Config {
         )))
     }
 
+    pub fn with_isolate_memory_environment(self, var: Env<'_>) -> Result<Self, String> {
+        let name = "WORKERD_ISOLATE_MEMORY_MB";
+        let Some(value) = var(name) else {
+            return Ok(self);
+        };
+        let mb = value
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("{name}: expected a nonnegative integer"))?;
+        if mb > MAX_ISOLATE_MEMORY_MB {
+            return Err(format!(
+                "{name}={mb}: cannot exceed {MAX_ISOLATE_MEMORY_MB} MiB."
+            ));
+        }
+        self.with_isolate_memory(mb)
+            .map_err(|error| error.to_string())
+    }
+
+    fn with_isolate_memory(self, mb: u32) -> capnp::Result<Self> {
+        let bytes = self.to_bytes();
+        let source = capnp::serialize::read_message(bytes.as_slice(), reader_options())?;
+        let mut message = capnp::message::Builder::new_default();
+        message.set_root(source.get_root::<config::Reader>()?)?;
+        let mut services = message.get_root::<config::Builder>()?.get_services()?;
+        for index in 0..services.len() {
+            if let service::Which::Worker(worker) = services.reborrow().get(index).which()? {
+                let mut worker = worker?;
+                set_loader_defaults(worker.reborrow().get_bindings()?, mb)?;
+                if !worker.has_limits() {
+                    worker.init_limits().set_memory_mb(mb);
+                }
+            }
+        }
+        Ok(Self(words_from_bytes(
+            &capnp::serialize::write_message_to_words(&message),
+        )))
+    }
+
     /// Takes `shutdownDelayMs` from `SHUTDOWN_DELAY_MS` where that is set, over the config's, then
     /// checks it. See `Config` in workerd.capnp. `var` reads an environment variable. A variable
     /// that is unset, or empty once trailing whitespace is trimmed, leaves the config's delay. One
@@ -358,6 +398,24 @@ impl Config {
         }
         out.flush()
     }
+}
+
+fn set_loader_defaults(
+    mut bindings: capnp::struct_list::Builder<'_, binding::Owned>,
+    mb: u32,
+) -> capnp::Result<()> {
+    for index in 0..bindings.len() {
+        match bindings.reborrow().get(index).which()? {
+            binding::Which::WorkerLoader(loader) if !loader.has_limits() => {
+                loader.init_limits().set_memory_mb(mb);
+            }
+            binding::Which::Wrapped(wrapped) => {
+                set_loader_defaults(wrapped?.get_inner_bindings()?, mb)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The telemetry Worker that `WORKERD_OTEL=1` adds, and the prefix of its services' names.

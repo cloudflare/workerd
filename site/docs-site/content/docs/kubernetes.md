@@ -576,6 +576,18 @@ To deploy the pods, do the following:
    kubectl rollout status deployment/workerd
    ```
 
+The manifest requests `128Mi` of memory. This is a scheduling request,
+not a container limit. If you set `resources.limits.memory`, leave room
+for all the [Worker isolates](services/workers.md#memory-limits) in the
+container and for workerd itself.
+
+On Linux, workerd checks the container and each visible parent cgroup
+with a finite memory limit at startup. Once a second, it checks whether
+any group's working set (memory usage minus inactive file pages) has
+reached 90% of that group's limit. It logs a warning at most once a minute.
+It does not lower isolate limits or evict Workers. A sudden increase in
+memory use can cause Linux to kill the process before workerd warns.
+
 After SIGTERM, a pod keeps serving for `WORKERD_SHUTDOWN_DELAY_MS` while
 the load balancer stops sending it requests, and then hands its Durable
 Objects to the other pods within `WORKERD_CLUSTER_STOP_TIMEOUT_MS`. If you

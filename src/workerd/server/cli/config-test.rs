@@ -5,6 +5,114 @@ fn read(config: &Config) -> capnp::message::Reader<capnp::serialize::OwnedSegmen
         .unwrap()
 }
 
+#[test]
+fn isolate_memory_default_preserves_explicit_limits() {
+    let mut message = capnp::message::Builder::new_default();
+    let mut services = message.init_root::<config::Builder>().init_services(3);
+    services.reborrow().get(0).init_worker();
+    for (index, mb) in [(1, 0), (2, 64)] {
+        let worker = services.reborrow().get(index).init_worker();
+        worker.init_limits().set_memory_mb(mb);
+    }
+    let bytes = capnp::serialize::write_message_to_words(&message);
+    for (value, default) in [(None, 0), (Some("0"), 0), (Some("3584"), 3584)] {
+        let config = Config::from_message_bytes(&bytes)
+            .unwrap()
+            .with_isolate_memory_environment(&|_| value.map(str::to_owned))
+            .unwrap();
+        let message = read(&config);
+        let root = message.get_root::<config::Reader>().unwrap();
+        let services = root.get_services().unwrap();
+        for (service, expected) in services.iter().zip([default, 0, 64]) {
+            let service::Which::Worker(worker) = service.which().unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                worker.unwrap().get_limits().unwrap().get_memory_mb(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn excessive_isolate_memory_default_fails_even_with_explicit_limits() {
+    let mut message = capnp::message::Builder::new_default();
+    let mut worker = message
+        .init_root::<config::Builder>()
+        .init_services(1)
+        .get(0)
+        .init_worker();
+    worker.reborrow().init_limits().set_memory_mb(64);
+    worker
+        .init_bindings(1)
+        .get(0)
+        .init_worker_loader()
+        .init_limits()
+        .set_memory_mb(0);
+    let config =
+        Config::from_message_bytes(&capnp::serialize::write_message_to_words(&message)).unwrap();
+    let Err(error) =
+        config.with_isolate_memory_environment(&env(&[("WORKERD_ISOLATE_MEMORY_MB", "3585")]))
+    else {
+        panic!()
+    };
+    assert_eq!(
+        error,
+        "WORKERD_ISOLATE_MEMORY_MB=3585: cannot exceed 3584 MiB."
+    );
+}
+
+#[test]
+fn loaders_use_the_process_default_not_the_host_limit() {
+    use workerd_capnp::worker::binding::Which;
+
+    let mut message = capnp::message::Builder::new_default();
+    let mut host = message
+        .init_root::<config::Builder>()
+        .init_services(1)
+        .get(0)
+        .init_worker();
+    host.reborrow().init_limits().set_memory_mb(512);
+    let mut bindings = host.init_bindings(3);
+    bindings.reborrow().get(0).init_worker_loader();
+    bindings
+        .reborrow()
+        .get(1)
+        .init_worker_loader()
+        .init_limits()
+        .set_memory_mb(0);
+    bindings
+        .get(2)
+        .init_wrapped()
+        .init_inner_bindings(1)
+        .get(0)
+        .init_worker_loader();
+
+    let config = Config::from_message_bytes(&capnp::serialize::write_message_to_words(&message))
+        .unwrap()
+        .with_isolate_memory_environment(&env(&[("WORKERD_ISOLATE_MEMORY_MB", "256")]))
+        .unwrap();
+    let message = read(&config);
+    let root = message.get_root::<config::Reader>().unwrap();
+    let service::Which::Worker(host) = root.get_services().unwrap().get(0).which().unwrap() else {
+        panic!()
+    };
+    let host = host.unwrap();
+    assert_eq!(host.get_limits().unwrap().get_memory_mb(), 512);
+    let bindings = host.get_bindings().unwrap();
+    let Which::Wrapped(wrapped) = bindings.get(2).which().unwrap() else {
+        panic!()
+    };
+    let inner = wrapped.unwrap().get_inner_bindings().unwrap().get(0);
+    for (binding, expected) in [(bindings.get(0), 256), (bindings.get(1), 0), (inner, 256)] {
+        let Which::WorkerLoader(loader) = binding.which().unwrap() else {
+            panic!()
+        };
+        assert_eq!(loader.get_limits().unwrap().get_memory_mb(), expected);
+    }
+}
+
 /// A config with one service named "main".
 fn one_service_config() -> Config {
     let mut message = capnp::message::Builder::new_default();
