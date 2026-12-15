@@ -462,11 +462,11 @@ function getValidatedFsOptions(fs: FsOperations): RealizedFsOperations {
     const write = function (...args: unknown[]): void {
       const cb = args[args.length - 1] as DoubleArgCallback<
         number,
-        NodeJS.ArrayBufferView
+        NodeJS.ArrayBufferView | string
       >;
       // @ts-expect-error TS2556
       handle.write(...args.slice(1, -1)).then(
-        (result: { bytesWritten: number; buffer: NodeJS.ArrayBufferView }) => {
+        (result) => {
           cb(null, result.bytesWritten, result.buffer);
         },
         (err: unknown) => cb(err)

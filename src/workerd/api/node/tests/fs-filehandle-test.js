@@ -1,7 +1,13 @@
 // Copyright (c) 2017-2022 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
-import { ok, notStrictEqual, strictEqual, rejects } from 'node:assert';
+import {
+  ok,
+  notStrictEqual,
+  strictEqual,
+  deepStrictEqual,
+  rejects,
+} from 'node:assert';
 
 // sync and datasync are generally non-ops. The most they do is
 // verify that the file descriptor is valid.
@@ -129,6 +135,59 @@ export const writeReadTest = {
       buffer5.toString('utf8', 0, bytesRead3),
       'Hello, World!!!!\nMore data to write\n'
     );
+  },
+};
+
+// filehandle.write(string[, position[, encoding]]): the second and third
+// arguments are a file position and an encoding, not a buffer offset and
+// length.
+export const writeStringPositionEncodingTest = {
+  async test() {
+    const path = '/tmp/write-string.txt';
+    async function writeTo(...args) {
+      await promises.writeFile(path, 'XXXXXX');
+      await using fh = await promises.open(path, 'r+');
+      const result = await fh.write(...args);
+      return { result, contents: await promises.readFile(path, 'latin1') };
+    }
+
+    let { result, contents } = await writeTo('line1\n', null, 'utf8');
+    deepStrictEqual(result, { bytesWritten: 6, buffer: 'line1\n' });
+    strictEqual(contents, 'line1\n');
+
+    ({ result, contents } = await writeTo('abc', 1));
+    deepStrictEqual(result, { bytesWritten: 3, buffer: 'abc' });
+    strictEqual(contents, 'XabcXX');
+
+    ({ result, contents } = await writeTo('abc', 2, 'latin1'));
+    strictEqual(result.bytesWritten, 3);
+    strictEqual(contents, 'XXabcX');
+
+    ({ result, contents } = await writeTo('6869', 0, 'hex'));
+    deepStrictEqual(result, { bytesWritten: 2, buffer: '6869' });
+    strictEqual(contents, 'hiXXXX');
+
+    ({ result, contents } = await writeTo('abc', undefined));
+    strictEqual(result.bytesWritten, 3);
+    strictEqual(contents, 'abcXXX');
+
+    // An encoding that isn't a string means UTF-8.
+    ({ result, contents } = await writeTo('1', undefined, 2));
+    deepStrictEqual(result, { bytesWritten: 1, buffer: '1' });
+    strictEqual(contents, '1XXXXX');
+
+    ({ result, contents } = await writeTo('', 0));
+    deepStrictEqual(result, { bytesWritten: 0, buffer: '' });
+    strictEqual(contents, 'XXXXXX');
+
+    // An options object is applied as the buffer form's options.
+    ({ result, contents } = await writeTo('abc', { position: 1 }));
+    deepStrictEqual(result, { bytesWritten: 3, buffer: 'abc' });
+    strictEqual(contents, 'XabcXX');
+
+    await rejects(writeTo('686', 0, 'hex'), {
+      code: 'ERR_INVALID_ARG_VALUE',
+    });
   },
 };
 

@@ -428,6 +428,21 @@ export type WriteSyncOptions = {
   position?: Position | undefined;
 };
 
+// Node ignores an options object given with a string to fs.write() or
+// filehandle.write(), but workerd has always applied it as the buffer form's
+// options, so those two keep turning the string into a Buffer for it.
+export function stringWithWriteOptionsToBuffer(
+  buffer: NodeJS.ArrayBufferView | string,
+  offsetOrOptions: WriteSyncOptions | Position | undefined,
+  encoding: number | ValidEncoding | undefined
+): NodeJS.ArrayBufferView | string {
+  return typeof buffer === 'string' &&
+    typeof offsetOrOptions === 'object' &&
+    offsetOrOptions !== null
+    ? Buffer.from(buffer, typeof encoding === 'string' ? encoding : undefined)
+    : buffer;
+}
+
 export function validateWriteArgs(
   fd: number,
   buffer: NodeJS.ArrayBufferView | string,

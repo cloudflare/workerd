@@ -607,6 +607,51 @@ export const writeAsyncCallbackTest = {
   },
 };
 
+// write(fd, string[, position[, encoding]], callback): the third and fourth
+// arguments are a file position and an encoding, not a buffer offset and
+// length.
+export const writeStringPositionEncodingCallbackTest = {
+  async test() {
+    const path = '/tmp/write-string-callback.txt';
+    async function writeTo(...args) {
+      writeFileSync(path, 'XXXXXX');
+      const fd = openSync(path, 'r+');
+      try {
+        const [written, buffer] = await new Promise((resolve, reject) => {
+          write(fd, ...args, (err, written, buffer) => {
+            if (err) return reject(err);
+            resolve([written, buffer]);
+          });
+        });
+        return { written, buffer, contents: readFileSync(path, 'latin1') };
+      } finally {
+        closeSync(fd);
+      }
+    }
+
+    deepStrictEqual(await writeTo('abc', 1), {
+      written: 3,
+      buffer: 'abc',
+      contents: 'XabcXX',
+    });
+    deepStrictEqual(await writeTo('6869', 2, 'hex'), {
+      written: 2,
+      buffer: '6869',
+      contents: 'XXhiXX',
+    });
+    deepStrictEqual(await writeTo('line1\n', null, 'utf8'), {
+      written: 6,
+      buffer: 'line1\n',
+      contents: 'line1\n',
+    });
+    deepStrictEqual(await writeTo('abc', { position: 1 }), {
+      written: 3,
+      buffer: 'abc',
+      contents: 'XabcXX',
+    });
+  },
+};
+
 export const writeSyncTest2 = {
   test() {
     const fd = openSync('/tmp/test.txt', 'w+');

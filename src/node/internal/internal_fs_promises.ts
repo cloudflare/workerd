@@ -46,6 +46,7 @@ import {
   kFileHandle,
   Stats,
   validateReadPosition,
+  stringWithWriteOptionsToBuffer,
   type Position,
   type RawTime,
   type SymlinkType,
@@ -271,19 +272,23 @@ export class FileHandle extends EventEmitter {
     offsetPositionOrOptions: WriteSyncOptions | Position = null,
     lengthOrEncoding?: number | ValidEncoding,
     position: Position = null
-  ): Promise<{ bytesWritten: number; buffer: NodeJS.ArrayBufferView }> {
+  ): Promise<{
+    bytesWritten: number;
+    buffer: NodeJS.ArrayBufferView | string;
+  }> {
     try {
       if (this.#fd === undefined) {
         throw new ERR_EBADF({ syscall: 'stat' });
       }
 
-      if (typeof buffer === 'string') {
-        buffer = Buffer.from(buffer, lengthOrEncoding as string);
-      }
-
+      const data = stringWithWriteOptionsToBuffer(
+        buffer,
+        offsetPositionOrOptions,
+        lengthOrEncoding
+      );
       const bytesWritten = fssync.writeSync(
         this.#fd,
-        buffer,
+        data,
         offsetPositionOrOptions,
         lengthOrEncoding,
         position

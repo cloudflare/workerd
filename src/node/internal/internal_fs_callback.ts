@@ -48,6 +48,7 @@ import {
   validateReaddirArgs,
   validateWriteArgs,
   validateWriteFileArgs,
+  stringWithWriteOptionsToBuffer,
   normalizePath,
   Stats,
   type FilePath,
@@ -1271,29 +1272,16 @@ export function write<T extends NodeJS.ArrayBufferView>(
   if (typeof callback !== 'function') {
     throw new ERR_INVALID_ARG_TYPE('callback', ['function'], callback);
   }
-  // Because the callback expects the buffer to be returned in the callback,
-  // we need to make sure that the buffer is not a string here rather than
-  // relying on the transformation in the writeSync call.
-  if (typeof buffer === 'string') {
-    let encoding = 'utf8';
-    if (typeof lengthOrEncoding === 'string') {
-      encoding = lengthOrEncoding;
-      lengthOrEncoding = undefined;
-    }
-    buffer = Buffer.from(buffer, encoding) as unknown as T;
-  }
-
+  const data = stringWithWriteOptionsToBuffer(
+    buffer,
+    offsetOrOptions,
+    lengthOrEncoding
+  );
   const {
     fd: validatedFd,
     buffer: actualBuffer,
     position: actualPosition,
-  } = validateWriteArgs(
-    fd,
-    buffer,
-    offsetOrOptions,
-    lengthOrEncoding,
-    position
-  );
+  } = validateWriteArgs(fd, data, offsetOrOptions, lengthOrEncoding, position);
 
   try {
     const written = fssync.writevSync(
