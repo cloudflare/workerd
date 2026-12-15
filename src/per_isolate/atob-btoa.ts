@@ -1,10 +1,9 @@
 'use strict';
 
 // The globals atob() and btoa() (HTML's WindowOrWorkerGlobalScope), as
-// main-post.ts installs them under the TS_ATOB_BTOA autogate. The receiver and
-// the argument are checked and converted here, as JSG does for the C++
-// methods (api/global-scope.h), with its messages; simdutf does the base64
-// behind nativeOps('encoding').base64().
+// main-post.ts installs them. The receiver and the argument are checked and
+// converted here, as JSG does for a C++ method, with its messages; simdutf
+// does the base64 behind nativeOps('encoding').base64().
 
 import type { RuntimeClassHelpers } from './runtime-class';
 
@@ -23,7 +22,8 @@ const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 const kGlobal = globalThis;
 
-// JSG names the parameter's type after the C++ one, which differs.
+// The messages JSG gave the C++ methods these replaced, which named the
+// parameter's type after its C++ type, different in each.
 const kAtobMissingArgument =
   "Failed to execute 'atob' on 'ServiceWorkerGlobalScope': parameter 1 is " +
   "not of type 'string'.";

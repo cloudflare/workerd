@@ -101,10 +101,9 @@ at context creation, before any user code. C++ entry point:
   (`performance/`), which the C++ `Performance` class does not register, and
   `main-post.ts` names the getter as the flags say; see
   `performance/AGENTS.md`.
-- Under the `TS_ATOB_BTOA` autogate, `main-post.ts` installs the TypeScript
-  `atob()` and `btoa()` (`atob-btoa.ts`), which replace the C++ methods of
-  the global scope; see `src/tests/atob-btoa/AGENTS.md`. Their types are in
-  `types/defines/atob-btoa.d.ts`.
+- `main-post.ts` installs `atob()` and `btoa()` (`atob-btoa.ts`) on the
+  global scope's prototype; see `src/tests/atob-btoa/AGENTS.md`. Their types
+  are in `types/defines/atob-btoa.d.ts`.
 - Under the `TS_TIMERS` autogate, `main.ts` installs the TypeScript
   `setTimeout()`, `clearTimeout()`, `setInterval()`, `clearInterval()` and
   `queueMicrotask()` (`timers.ts`), and `main-post.ts`, under

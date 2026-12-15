@@ -4,8 +4,6 @@
 
 #include "global-scope.h"
 
-#include "simdutf.h"
-
 #include <workerd/api/cache.h>
 #include <workerd/api/crypto/crypto.h>
 #include <workerd/api/events.h>
@@ -1248,44 +1246,12 @@ kj::Maybe<kj::StringPtr> ServiceWorkerGlobalScope::getDnsOverride(kj::StringPtr 
   return dnsOverrides.find(hostname);
 }
 
-jsg::JsString ServiceWorkerGlobalScope::btoa(jsg::Lock& js, jsg::JsString str) {
-  // We could implement btoa() by accepting a kj::String, but then we'd have to check that it
-  // doesn't have any multibyte code points. Easier to perform that test using v8::String's
-  // ContainsOnlyOneByte() function.
-  JSG_REQUIRE(str.containsOnlyOneByte(), DOMInvalidCharacterError,
-      "btoa() can only operate on characters in the Latin1 (ISO/IEC 8859-1) range.");
-  auto strArray = str.toArray<kj::byte>(js);
-  auto expected_length = simdutf::base64_length_from_binary(strArray.size());
-  KJ_STACK_ARRAY(kj::byte, result, expected_length, 1024, 1024);
-  auto written = simdutf::binary_to_base64(
-      strArray.asChars().begin(), strArray.size(), result.asChars().begin());
-  return js.str(result.first(written));
-}
-
 #ifdef WORKERD_FUZZILLI
 void ServiceWorkerGlobalScope::fuzzilli(jsg::Lock& js, jsg::Arguments<jsg::Value> args) {
   // Delegate to the fuzzilli handler in fuzzilli.c++
   fuzzilli_handler(js, args);
 }
 #endif
-
-jsg::JsString ServiceWorkerGlobalScope::atob(jsg::Lock& js, kj::String data) {
-  auto size = simdutf::maximal_binary_length_from_base64(data.begin(), data.size());
-  auto decoded = kj::heapArray<kj::byte>(size);
-  auto result = simdutf::base64_to_binary(
-      data.begin(), data.size(), decoded.asChars().begin(), simdutf::base64_default);
-
-  JSG_REQUIRE(result.error == simdutf::SUCCESS, DOMInvalidCharacterError,
-      "atob() called with invalid base64-encoded data. (Only whitespace, '+', '/', alphanumeric "
-      "ASCII, and up to two terminal '=' signs when the input data length is divisible by 4 are "
-      "allowed.)");
-
-  // Similar to btoa() taking a v8::Value, we return a v8::String directly, as this allows us to
-  // construct a string from the non-nul-terminated array returned from base64_to_binary(). This avoids
-  // making a copy purely to append a nul byte.
-  KJ_ASSERT(result.count <= size);
-  return js.str(decoded.first(result.count));
-}
 
 void ServiceWorkerGlobalScope::queueMicrotask(jsg::Lock& js, jsg::Function<void()> task) {
   // Nests inside the turn that runs it, rather than causing a turn.

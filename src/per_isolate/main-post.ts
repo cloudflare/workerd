@@ -285,12 +285,10 @@ if (autogates['ts-timers']) {
   }
 }
 
-// The TypeScript atob() and btoa() replace the C++ methods, which
-// global-scope.h then leaves out. Installed where JSG_METHOD installs those,
-// in its order and with the same attributes whatever the flags: on the global
-// scope's prototype, with all three true. The module reads the flags as it
-// loads.
-if (autogates['ts-atob-btoa']) {
+// atob() and btoa(), installed as JSG_METHOD installs a method, with the same
+// attributes whatever the flags: on the global scope's prototype, with all
+// three true, btoa first. The module reads the flags as it loads.
+{
   const { atob, btoa } = require('atob-btoa');
   ObjectDefineProperties(globalPrototype, {
     __proto__: null,

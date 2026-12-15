@@ -845,9 +845,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   // ---------------------------------------------------------------------------
   // JS API
 
-  jsg::JsString btoa(jsg::Lock& js, jsg::JsString data);
-  jsg::JsString atob(jsg::Lock& js, kj::String data);
-
   void queueMicrotask(jsg::Lock& js, jsg::Function<void()> task);
 
 #ifdef WORKERD_FUZZILLI
@@ -936,14 +933,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // (src/per_isolate/main-post.ts) also defines EventTarget, a nested type of WorkerGlobalScope,
     // on this prototype and as an own property of globalThis.
 
-    // Under the TS_ATOB_BTOA autogate, the per-isolate bootstrap (src/per_isolate/main-post.ts)
-    // installs the TypeScript atob() and btoa() instead. Their types come from
-    // types/defines/atob-btoa.d.ts, not from these methods (the JSG_TS_OVERRIDE below omits them),
-    // so they do not depend on whether these methods are registered.
-    if (!util::Autogate::isEnabled(util::AutogateKey::TS_ATOB_BTOA)) {
-      JSG_METHOD(btoa);
-      JSG_METHOD(atob);
-    }
+    // atob() and btoa() are the per-isolate bootstrap's (src/per_isolate/atob-btoa.ts), which
+    // main-post.ts installs here, on the prototype. types/defines/atob-btoa.d.ts declares them.
 
     // Under the TS_TIMERS autogate, the per-isolate bootstrap (src/per_isolate/main.ts) installs
     // the TypeScript timers instead, which schedule through these methods (nativeOps('timers') in
@@ -1243,11 +1234,10 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // `instantiate()` override taking a `BufferSource` and `instantiateStreaming()` are omitted.
     // `Module` is also declared `abstract` to disable its `BufferSource` constructor.
 
-    // atob() and btoa() are declared in types/defines/atob-btoa.d.ts, and setTimeout(),
-    // clearTimeout(), setInterval(), clearInterval() and queueMicrotask() in
-    // types/defines/timers.d.ts. setImmediate() and clearImmediate(), which only nodejs_compat_v2
-    // installs, are declared by its override, which a define cannot be. These hold whether or not
-    // the methods are registered, which they are not under the TS_TIMERS autogate.
+    // setTimeout(), clearTimeout(), setInterval(), clearInterval() and queueMicrotask() are
+    // declared in types/defines/timers.d.ts. setImmediate() and clearImmediate(), which only
+    // nodejs_compat_v2 installs, are declared by its override, which a define cannot be. These hold
+    // whether or not the methods are registered, which they are not under the TS_TIMERS autogate.
     //
     // V8 installs DOMException and QuotaExceededError, so no nested type declares them here; the
     // override declares them.
@@ -1257,9 +1247,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // The two overrides differ only in `global`.
     if (flags.getNodeJsCompatV2()) {
       JSG_TS_OVERRIDE({
-        btoa: never;
-        atob: never;
-
         setTimeout: never;
         clearTimeout: never;
         setInterval: never;
@@ -1286,9 +1273,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       });
     } else {
       JSG_TS_OVERRIDE({
-        btoa: never;
-        atob: never;
-
         setTimeout: never;
         clearTimeout: never;
         setInterval: never;

@@ -104,9 +104,6 @@ namespace workerd::util {
      they stay strong roots and keep such a stream or cursor alive until its isolate is torn       \
      down, and jsg::TracedOwn behaves like kj::Own. */                                             \
   V(GC_COMPLETE_TRACING)                                                                           \
-  /* The globals atob() and btoa() are the TypeScript functions from the per-isolate bootstrap     \
-     (src/per_isolate/atob-btoa.ts) rather than the C++ methods in api/global-scope.h. */          \
-  V(TS_ATOB_BTOA)                                                                                  \
   /* The `navigator` global and its Navigator class are the TypeScript implementation from the     \
      per-isolate bootstrap (src/per_isolate/navigator.ts) rather than the C++ class in             \
      api/global-scope.h. */                                                                        \

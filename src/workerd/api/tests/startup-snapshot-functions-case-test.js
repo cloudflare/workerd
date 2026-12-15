@@ -21,8 +21,7 @@ const require = MODE === 'create-require' ? createRequire('/worker.js') : null;
 // function and receiver, which cannot be copied.
 const bound = MODE === 'bind' ? AsyncLocalStorage.bind(() => 'bound') : null;
 
-// The globals atob() and btoa(), which the top level keeps, calls, and makes throw. They are C++
-// methods of the global scope, or under the TS_ATOB_BTOA autogate (in the @all-autogates variant)
+// The globals atob() and btoa(), which the top level keeps, calls, and makes throw. They are
 // functions of the per-isolate bootstrap that call into C++.
 function caught(fn, input) {
   try {

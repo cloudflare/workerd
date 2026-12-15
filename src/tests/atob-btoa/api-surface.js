@@ -6,7 +6,7 @@
 
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { attributesOf } from 'helpers';
-import { specCompliantPropertyAttributes, usingTsImpl } from 'which-impl';
+import { specCompliantPropertyAttributes } from 'flags';
 
 const kNames = ['atob', 'btoa'];
 
@@ -31,14 +31,10 @@ export const globalPlacement = {
     // btoa comes first.
     const keys = Object.getOwnPropertyNames(proto);
     strictEqual(keys.indexOf('atob'), keys.indexOf('btoa') + 1);
-    // Ledger #3: where among the prototype's properties, which is the
-    // order `for...in` over the global visits them in.
-    if (usingTsImpl) {
-      ok(keys.indexOf('btoa') > keys.indexOf('structuredClone'));
-    } else {
-      strictEqual(keys[keys.indexOf('atob') + 1], 'setTimeout');
-      ok(keys.indexOf('btoa') < keys.indexOf('structuredClone'));
-    }
+    // Where among the prototype's properties, which is the order
+    // `for...in` over the global visits them in: after the properties JSG
+    // registers.
+    ok(keys.indexOf('btoa') > keys.indexOf('structuredClone'));
   },
 };
 
@@ -83,15 +79,11 @@ export const notConstructors = {
 
 export const sourceText = {
   test() {
-    // Ledger #1.
+    // The function's source, not that of a native function.
     for (const name of kNames) {
       const source = Function.prototype.toString.call(globalThis[name]);
-      if (usingTsImpl) {
-        ok(source.startsWith(`${name}(`), source);
-        ok(!source.includes('[native code]'));
-      } else {
-        strictEqual(source, `function ${name}() { [native code] }`);
-      }
+      ok(source.startsWith(`${name}(`), source);
+      ok(!source.includes('[native code]'));
     }
   },
 };
