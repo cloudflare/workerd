@@ -180,6 +180,12 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
      held to this rule.
 
   The failure names what changed, such as `Array.prototype.foo: added`.
+- **WebIDL sequences**: convert an iterable argument to a `sequence<T>`
+  with `forEachOfIterable()` from `webidl-iterable`, which steps the
+  iterator as WebIDL does, not as `for...of` does, nor as C++ JSG's
+  `jsg::Sequence` does (`jsg-sequence.ts`, below). Readable
+  streams step one pull at a time, so `webstreams/readable.ts` keeps its
+  own steps.
 - **JSG property capture trap**: readonly JSG properties live on the
   PROTOTYPE only under modern compat
   (`workers_api_getters_setters_on_prototype`, default-on 2022-01-31).

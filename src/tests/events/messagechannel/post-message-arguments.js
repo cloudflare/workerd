@@ -6,10 +6,11 @@
 // `optional (sequence<any> or PostMessageOptions)`, and a non-empty transfer
 // list is refused, since transferring is unsupported. Unlike JSG, which
 // converts a proxy for an array as a PostMessageOptions dictionary, the
-// conversion recognizes it as an array (Array.isArray()).
+// conversion recognizes it as an array (Array.isArray()), and the options'
+// `transfer` may be any iterable, as WebIDL allows, where JSG took only an
+// array.
 
-import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import { mock } from 'node:test';
+import { deepStrictEqual, throws } from 'node:assert';
 
 const kBadOptions =
   "Failed to execute 'postMessage' on 'MessagePort': parameter 2 is not " +
@@ -37,8 +38,6 @@ export const primitiveOptionsAreRejected = {
 export const emptyTransferListsAreAccepted = {
   async test() {
     const { port1, port2 } = new MessageChannel();
-    const received = mock.fn();
-    port2.onmessage = received;
     const accepted = [
       undefined,
       null,
@@ -48,20 +47,40 @@ export const emptyTransferListsAreAccepted = {
       { transfer: [] },
       () => {},
       new Set(),
+      { transfer: { *[Symbol.iterator]() {} } },
+      { transfer: new Set() },
+      { transfer: (function* () {})() },
+      {
+        transfer: {
+          [Symbol.iterator]: () => ({ next: () => ({ done: true }) }),
+        },
+      },
+      { transfer: Object.assign(() => {}, { *[Symbol.iterator]() {} }) },
     ];
+    const { promise, resolve } = Promise.withResolvers();
+    let received = 0;
+    port2.onmessage = () => {
+      if (++received === accepted.length) resolve();
+    };
     for (const options of accepted) {
       port1.postMessage(1, options);
     }
-    await scheduler.wait(10);
-    strictEqual(received.mock.callCount(), accepted.length);
+    await promise;
     port1.close();
   },
 };
 
-export const transferMustBeAnArray = {
+export const transferMustBeIterable = {
   test() {
     const { port1 } = new MessageChannel();
-    for (const transfer of [5, null, 'x', {}]) {
+    for (const transfer of [
+      5,
+      null,
+      'x',
+      {},
+      { [Symbol.iterator]: 1 },
+      () => {},
+    ]) {
       throws(() => port1.postMessage(1, { transfer }), {
         name: 'TypeError',
         message: kBadTransfer,
@@ -70,11 +89,64 @@ export const transferMustBeAnArray = {
   },
 };
 
+export const transferIterableErrorsPropagate = {
+  test() {
+    const { port1 } = new MessageChannel();
+    const error = new Error('iterator');
+    const throwing = [
+      {
+        [Symbol.iterator]() {
+          throw error;
+        },
+      },
+      {
+        [Symbol.iterator]: () => ({
+          next() {
+            throw error;
+          },
+        }),
+      },
+    ];
+    for (const transfer of throwing) {
+      throws(() => port1.postMessage(1, { transfer }), error);
+    }
+    throws(
+      () => port1.postMessage(1, { transfer: { [Symbol.iterator]: () => 1 } }),
+      {
+        name: 'TypeError',
+        message: 'Result of the Symbol.iterator method is not an object',
+      }
+    );
+    throws(
+      () =>
+        port1.postMessage(1, {
+          transfer: { [Symbol.iterator]: () => ({ next: () => 1 }) },
+        }),
+      { name: 'TypeError', message: 'Iterator result is not an object' }
+    );
+    throws(
+      () =>
+        port1.postMessage(1, {
+          transfer: { [Symbol.iterator]: () => ({ next: 1 }) },
+        }),
+      { name: 'TypeError', message: "Iterator's next method is not a function" }
+    );
+    // An iterator and a step result may be functions: any Object will do.
+    const done = Object.assign(() => {}, { done: true });
+    const iterator = Object.assign(() => {}, { next: () => done });
+    port1.postMessage(1, { transfer: { [Symbol.iterator]: () => iterator } });
+  },
+};
+
 export const nonEmptyTransferListsAreUnsupported = {
   test() {
     const { port1 } = new MessageChannel();
     throws(() => port1.postMessage(1, [1]), kTransferUnsupported);
     throws(() => port1.postMessage(1, { transfer: [1] }), kTransferUnsupported);
+    throws(
+      () => port1.postMessage(1, { transfer: new Set([1]) }),
+      kTransferUnsupported
+    );
   },
 };
 
@@ -110,6 +182,21 @@ export const conversionReadsBeforeRefusing = {
       kTransferUnsupported
     );
     deepStrictEqual(reads, ['transfer', 'element0', 'element1']);
+
+    // An iterable that is not an array is stepped to the end.
+    reads.length = 0;
+    function* transfer() {
+      for (const value of [0, 1]) {
+        reads.push(`yield${value}`);
+        yield value;
+      }
+      reads.push('done');
+    }
+    throws(
+      () => port1.postMessage(data, { transfer: transfer() }),
+      kTransferUnsupported
+    );
+    deepStrictEqual(reads, ['yield0', 'yield1', 'done']);
 
     throws(
       () =>

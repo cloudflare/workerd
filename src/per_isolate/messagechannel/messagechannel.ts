@@ -34,9 +34,11 @@
 // requires, where a JSG constructor's [[Prototype]] is Function.prototype;
 // both constructors' `prototype` is non-writable even without
 // immutable_api_prototypes; calling either without `new` throws the
-// language's TypeError rather than JSG's; and an array passed as
+// language's TypeError rather than JSG's; an array passed as
 // postMessage()'s options is recognized by Array.isArray(), which sees
-// through a proxy, where JSG's conversion does not.
+// through a proxy, where JSG's conversion does not; and the options'
+// `transfer` may be any iterable, as WebIDL allows, where JSG's conversion
+// takes only an array.
 //
 // src/tests/events/messagechannel/ specifies the behavior, and its AGENTS.md
 // indexes which test pins what.
@@ -67,7 +69,9 @@ import type {
   EventTargetInternals,
   ExceptionPolicy,
 } from '../events/event-target-internals';
+import type { IsObjectHelpers } from '../is-object';
 import type { RuntimeClassHelpers } from '../runtime-class';
+import type { WebIdlIterableHelpers } from '../webidl-iterable';
 import type {
   MessageChannel as PublishedMessageChannel,
   MessagePort as PublishedMessagePort,
@@ -82,6 +86,7 @@ const {
   ObjectGetOwnPropertyDescriptor,
   ObjectSetPrototypeOf,
   Symbol,
+  SymbolIterator,
   TypeError,
   WeakRef,
   WeakRefPrototypeDeref,
@@ -106,6 +111,9 @@ const {
   removeToStringTagUnlessFlagged,
   setNameAndLength,
 } = require('runtime-class') as RuntimeClassHelpers;
+const { isObject } = require('is-object') as IsObjectHelpers;
+const { forEachOfIterable, kForOfMessages } =
+  require('webidl-iterable') as WebIdlIterableHelpers;
 
 // JSG's messages, so that misuse reads as it does with the runtime's C++
 // classes.
@@ -135,6 +143,26 @@ function transferListLength(list: unknown[]): number {
   return length;
 }
 
+// The number of elements in a transfer list that is not an array, converted
+// as WebIDL converts any object to a sequence<any>: its @@iterator is called
+// and stepped to the end, reading each value.
+function transferIterableLength(list: unknown): number {
+  if (!isObject(list)) throw new TypeError(kBadTransfer);
+  const method = (list as Record<symbol, unknown>)[SymbolIterator];
+  if (typeof method !== 'function') throw new TypeError(kBadTransfer);
+  let length = 0;
+  forEachOfIterable(
+    list,
+    method as (this: object) => unknown,
+    kForOfMessages,
+    (value) => {
+      ignoreElement(value);
+      length++;
+    }
+  );
+  return length;
+}
+
 // Converts postMessage()'s second argument, an optional
 // `(sequence<any> or PostMessageOptions)`, as JSG converts such a union, and
 // reports whether it names anything to transfer.
@@ -148,8 +176,10 @@ function hasTransfer(options: unknown): boolean {
   }
   const transfer = (options as { transfer?: unknown }).transfer;
   if (transfer === undefined) return false;
-  if (!ArrayIsArray(transfer)) throw new TypeError(kBadTransfer);
-  return transferListLength(transfer as unknown[]) > 0;
+  if (ArrayIsArray(transfer)) {
+    return transferListLength(transfer as unknown[]) > 0;
+  }
+  return transferIterableLength(transfer) > 0;
 }
 
 type PortState = 'pending' | 'started' | 'closed';

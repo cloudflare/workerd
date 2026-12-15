@@ -22,6 +22,10 @@ import type { InternalArrayHelpers } from './internal-array';
 import type { IsObjectHelpers } from '../is-object';
 import type { RuntimeClassHelpers } from '../runtime-class';
 import type { SerializationHelpers } from '../serialization';
+import type {
+  IterableMessages,
+  WebIdlIterableHelpers,
+} from '../webidl-iterable';
 
 const {
   BlobPrototypeSlice,
@@ -57,6 +61,8 @@ const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
 const { isObject } = require('is-object') as IsObjectHelpers;
+const { forEachOfIterable } =
+  require('webidl-iterable') as WebIdlIterableHelpers;
 
 const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
@@ -109,39 +115,14 @@ function requireArguments(count: number, required: number, what: string): void {
 
 const kConstructSearchParams = "Failed to construct 'URLSearchParams'";
 
-// Iterates `iterable` with `method`, its @@iterator, as WebIDL creates a
-// sequence: without closing the iterator if a conversion throws.
-function forEachOfIterable(
-  iterable: object,
-  method: unknown,
-  each: (value: unknown) => void
-): void {
-  const iterator = FunctionPrototypeCall(
-    method as (this: object) => unknown,
-    iterable
-  );
-  if (!isObject(iterator)) {
-    throw new TypeError(
-      `${kConstructSearchParams}: the iterator is not an object.`
-    );
-  }
-  const next = (iterator as { next: unknown }).next;
-  for (;;) {
-    const result = FunctionPrototypeCall(
-      next as (this: object) => unknown,
-      iterator
-    );
-    if (!isObject(result)) {
-      throw new TypeError(
-        `${kConstructSearchParams}: the iterator result is not an object.`
-      );
-    }
-    if ((result as IteratorResult<unknown>).done) return;
-    each((result as IteratorResult<unknown>).value);
-  }
-}
+const kSearchParamsMessages: IterableMessages = {
+  iteratorNotObject: `${kConstructSearchParams}: the iterator is not an object.`,
+  resultNotObject: `${kConstructSearchParams}: the iterator result is not an object.`,
+};
 
-function getIteratorMethod(value: object): unknown {
+type IteratorMethod = (this: object) => unknown;
+
+function getIteratorMethod(value: object): IteratorMethod | undefined {
   const method = (value as { [SymbolIterator]?: unknown })[SymbolIterator];
   if (method === undefined || method === null) return undefined;
   if (typeof method !== 'function') {
@@ -149,19 +130,22 @@ function getIteratorMethod(value: object): unknown {
       `${kConstructSearchParams}: the value's Symbol.iterator is not a function.`
     );
   }
-  return method;
+  return method as IteratorMethod;
 }
 
 // sequence<sequence<USVString>>, then each inner sequence must be a pair.
-function sequenceInit(init: object, method: unknown): SearchParamsEntry[] {
+function sequenceInit(
+  init: object,
+  method: IteratorMethod
+): SearchParamsEntry[] {
   const sequences = internalArray<string[]>();
-  forEachOfIterable(init, method, (element) => {
+  forEachOfIterable(init, method, kSearchParamsMessages, (element) => {
     const notASequence = `${kConstructSearchParams}: the value cannot be converted to a sequence.`;
     if (!isObject(element)) throw new TypeError(notASequence);
     const inner = getIteratorMethod(element);
     if (inner === undefined) throw new TypeError(notASequence);
     const strings = internalArray<string>();
-    forEachOfIterable(element, inner, (item) => {
+    forEachOfIterable(element, inner, kSearchParamsMessages, (item) => {
       strings[strings.length] = toUSVString(item);
     });
     sequences[sequences.length] = strings;
