@@ -157,8 +157,108 @@ fn worker_pool_hand_off_all_returns_false_on_worker_failure() {
         connections: now + Duration::from_secs(5),
         stop: now + Duration::from_secs(6),
     };
-    assert!(!rt.block_on(pool.hand_off_all(deadlines)));
+    let slots = Arc::new(Semaphore::new(crate::cluster::HANDOFFS_AT_ONCE));
+    assert!(!rt.block_on(pool.hand_off_all(deadlines, &slots)));
     pool.shutdown_until(None);
+}
+
+#[test]
+fn worker_pool_hand_off_all_shares_slots_across_workers() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("tokio runtime");
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&rt, async {
+        let pool = WorkerPool::new(3);
+        let mut worker_slots = Vec::new();
+        let mut cmd_rxs = Vec::new();
+        for _ in 0..3 {
+            let (conn_tx, _conn_rx) = mpsc::channel(1);
+            let (cmd_tx, cmd_rx) = mpsc::channel(1);
+            let (port_tx, _port_rx) = mpsc::channel(1);
+            worker_slots.push(WorkerSlot {
+                conn_tx,
+                cmd_tx,
+                port_tx,
+                active: Arc::new(AtomicUsize::new(0)),
+            });
+            cmd_rxs.push(cmd_rx);
+        }
+        let _ = pool.workers.set(worker_slots);
+
+        let expected = Arc::new(Semaphore::new(2));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let total = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, mut entered_rx) = watch::channel(0usize);
+        let (release_tx, _) = watch::channel(false);
+
+        let workers: Vec<_> = cmd_rxs
+            .into_iter()
+            .map(|mut crx| {
+                let expected = Arc::clone(&expected);
+                let in_flight = Arc::clone(&in_flight);
+                let peak = Arc::clone(&peak);
+                let total = Arc::clone(&total);
+                let entered_tx = entered_tx.clone();
+                let mut release_rx = release_tx.subscribe();
+                tokio::task::spawn_local(async move {
+                    let Some(WorkerCommand::HandOff { slots, reply, .. }) = crx.recv().await else {
+                        panic!("expected HandOff command");
+                    };
+                    assert!(Arc::ptr_eq(&slots, &expected));
+                    let permit = slots.acquire().await.expect("acquire shared handoff slot");
+                    let cur = in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+                    peak.fetch_max(cur, Ordering::AcqRel);
+                    let seen = total.fetch_add(1, Ordering::AcqRel) + 1;
+                    let _ = entered_tx.send(seen);
+                    let _ = release_rx.wait_for(|&released| released).await;
+                    in_flight.fetch_sub(1, Ordering::AcqRel);
+                    drop(permit);
+                    let _ = reply.send(true);
+                })
+            })
+            .collect();
+
+        let now = tokio::time::Instant::now();
+        let deadlines = Deadlines {
+            in_flight: now + Duration::from_secs(1),
+            handoff: now + Duration::from_secs(2),
+            release: now + Duration::from_secs(5),
+            leave: now + Duration::from_secs(5),
+            grace: now + Duration::from_secs(6),
+            connections: now + Duration::from_secs(7),
+            stop: now + Duration::from_secs(8),
+        };
+        let handoff = {
+            let pool = Arc::clone(&pool);
+            let slots = Arc::clone(&expected);
+            tokio::task::spawn_local(async move { pool.hand_off_all(deadlines, &slots).await })
+        };
+
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.wait_for(|&n| n >= 2))
+            .await
+            .expect("timed out waiting for two workers to acquire slots")
+            .expect("two workers acquire slots");
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(in_flight.load(Ordering::Acquire), 2);
+        assert_eq!(peak.load(Ordering::Acquire), 2);
+        assert_eq!(total.load(Ordering::Acquire), 2);
+        assert_eq!(expected.available_permits(), 0);
+
+        release_tx.send_replace(true);
+        assert!(handoff.await.expect("hand_off_all task"));
+        for worker in workers {
+            worker.await.expect("worker task");
+        }
+        assert_eq!(total.load(Ordering::Acquire), 3);
+        assert_eq!(peak.load(Ordering::Acquire), 2);
+        assert_eq!(in_flight.load(Ordering::Acquire), 0);
+        assert_eq!(expected.available_permits(), 2);
+    });
 }
 
 #[test]

@@ -778,3 +778,321 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
 fn every_takeover_inherits_what_was_acknowledged() {
     crate::dst::seeds(6, |seed| run(seed, 1500));
 }
+
+struct GateState {
+    match_substr: &'static str,
+    enabled: std::sync::atomic::AtomicBool,
+    in_flight: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    total: std::sync::atomic::AtomicUsize,
+    entered: tokio::sync::watch::Sender<usize>,
+    release: tokio::sync::watch::Sender<bool>,
+}
+
+impl GateState {
+    fn new(match_substr: &'static str) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            match_substr,
+            enabled: std::sync::atomic::AtomicBool::new(false),
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+            total: std::sync::atomic::AtomicUsize::new(0),
+            entered: tokio::sync::watch::channel(0).0,
+            release: tokio::sync::watch::channel(false).0,
+        })
+    }
+}
+
+struct GateStore {
+    inner: crate::bucket::memory::Memory,
+    gate: std::sync::Arc<GateState>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl crate::Store for GateStore {
+    async fn get(
+        &self,
+        key: &str,
+        to: Option<&std::path::Path>,
+    ) -> crate::Result<Option<(Vec<u8>, crate::Version)>> {
+        self.inner.get(key, to).await
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: crate::Payload,
+        guard: Option<crate::Guard>,
+        metadata: &[(&str, String)],
+    ) -> crate::Result<Option<crate::Version>> {
+        use std::sync::atomic::Ordering;
+        if self.gate.enabled.load(Ordering::Acquire) && key.contains(self.gate.match_substr) {
+            let cur = self.gate.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+            self.gate.peak.fetch_max(cur, Ordering::AcqRel);
+            let total = self.gate.total.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = self.gate.entered.send(total);
+            let mut rx = self.gate.release.subscribe();
+            let _ = rx.wait_for(|&released| released).await;
+            let result = self.inner.put(key, body, guard, metadata).await;
+            self.gate.in_flight.fetch_sub(1, Ordering::AcqRel);
+            return result;
+        }
+        self.inner.put(key, body, guard, metadata).await
+    }
+
+    async fn list(&self, prefix: &str) -> crate::Result<Vec<crate::Entry>> {
+        self.inner.list(prefix).await
+    }
+
+    async fn delete(&self, key: &str) -> crate::Result<()> {
+        self.inner.delete(key).await
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "workerd-cluster-limits-{tag}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct ActorLayout {
+    dir: PathBuf,
+    actor: String,
+}
+
+impl Layout for ActorLayout {
+    fn place(&self, lane: &str) -> crate::Result<PathBuf> {
+        let name = if lane == DB {
+            format!("{}.sqlite", self.actor)
+        } else {
+            format!("{}.{lane}.sqlite", self.actor)
+        };
+        Ok(self.dir.join(name))
+    }
+
+    fn clear(&self) -> crate::Result<()> {
+        if self.dir.exists() {
+            std::fs::remove_dir_all(&self.dir)?;
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        Ok(())
+    }
+}
+
+/// Writes one SQLite WAL transaction for `actor` and reports it to `leaders`.
+fn write_single_wal_commit(leaders: &super::Leaders, actor: &str, db_path: &std::path::Path) {
+    let page_data = vec![0x42u8; PAGE];
+    std::fs::write(db_path, &page_data).unwrap();
+    let file = format!("{actor}.sqlite");
+    let mut header = vec![0u8; 32];
+    header[8..12].copy_from_slice(&(PAGE as u32).to_be_bytes());
+    leaders.wal_write(NS, actor, &file, 0, &header);
+    let mut frame = vec![0u8; 24];
+    frame[0..4].copy_from_slice(&1u32.to_be_bytes());
+    frame[4..8].copy_from_slice(&1u32.to_be_bytes());
+    frame.extend_from_slice(&page_data);
+    leaders.wal_write(NS, actor, &file, 32, &frame);
+}
+
+async fn open_actor_on_leader(
+    bucket: &crate::Bucket,
+    registry: &Rc<crate::Registry>,
+    leaders: &super::Leaders,
+    actor: &str,
+    dir: &std::path::Path,
+) -> (crate::Leadership, ActorLayout, u64) {
+    let leadership = crate::Leadership::new(bucket.clone(), Rc::clone(registry));
+    let crate::Claim::Led(led) = leadership.acquire_or_route(NS, actor, 1).await.unwrap() else {
+        panic!("expected to claim {actor}");
+    };
+    assert!(
+        leaders
+            .open_fresh(&leadership, NS, actor, &led)
+            .await
+            .unwrap()
+    );
+    let layout = ActorLayout {
+        dir: dir.to_path_buf(),
+        actor: actor.to_owned(),
+    };
+    leaders
+        .take_over(&leadership, NS, actor, &led, &layout)
+        .await
+        .unwrap();
+    (leadership, layout, led.epoch)
+}
+
+#[test]
+fn shared_leader_limits_cap_tier_concurrency_across_leaders() {
+    use std::sync::atomic::Ordering;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&rt, async {
+        let gate = GateState::new("/snapshot/");
+        let bucket = crate::Bucket::new(
+            GateStore {
+                inner: crate::bucket::memory::Memory::default(),
+                gate: std::sync::Arc::clone(&gate),
+            },
+            "",
+        );
+        let registry = Rc::new(crate::Registry::new(bucket.clone(), "node-a", "a:1", LEASE));
+        registry.renew(1).await.unwrap();
+        let limits = super::LeaderLimits::with_permits(2, 2);
+        let root = TempDir::new("tier");
+        let mut leaders = Vec::new();
+        for i in 0..3 {
+            let actor = format!("t{i}");
+            let dir = root.0.join(&actor);
+            std::fs::create_dir_all(&dir).unwrap();
+            let leader = Rc::new(super::Leaders::with_limits(bucket.clone(), limits.clone()));
+            let (leadership, layout, _) =
+                open_actor_on_leader(&bucket, &registry, &leader, &actor, &dir).await;
+            let db_path = layout.place(DB).unwrap();
+            write_single_wal_commit(&leader, &actor, &db_path);
+            leader.commit(&leadership, NS, &actor).await.unwrap();
+            leaders.push(leader);
+        }
+
+        let idle_dir = root.0.join("idle");
+        std::fs::create_dir_all(&idle_dir).unwrap();
+        let idle_leader = super::Leaders::with_limits(bucket.clone(), limits.clone());
+        open_actor_on_leader(&bucket, &registry, &idle_leader, "idle", &idle_dir).await;
+
+        gate.enabled.store(true, Ordering::Release);
+        let tasks: Vec<_> = leaders
+            .iter()
+            .map(|leader| {
+                let leader = Rc::clone(leader);
+                tokio::task::spawn_local(async move { leader.tier().await })
+            })
+            .collect();
+
+        let mut entered = gate.entered.subscribe();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            entered.wait_for(|&n| n >= 2),
+        )
+        .await
+        .expect("timed out waiting for two tier compactions to enter gate")
+        .unwrap();
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(gate.in_flight.load(Ordering::Acquire), 2);
+        assert_eq!(gate.peak.load(Ordering::Acquire), 2);
+        assert_eq!(gate.total.load(Ordering::Acquire), 2);
+        assert_eq!(limits.tier_semaphore().available_permits(), 0);
+
+        // An object with nothing to prune or compact must not wait on the shared tier permit.
+        tokio::time::timeout(std::time::Duration::from_secs(5), idle_leader.tier())
+            .await
+            .expect("idle object should not wait for a tier permit");
+
+        gate.release.send_replace(true);
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(gate.total.load(Ordering::Acquire), 3);
+        assert_eq!(gate.peak.load(Ordering::Acquire), 2);
+        assert_eq!(gate.in_flight.load(Ordering::Acquire), 0);
+        assert_eq!(limits.tier_semaphore().available_permits(), 2);
+    });
+}
+
+#[test]
+fn shared_leader_limits_cap_evict_concurrency_across_leaders() {
+    use std::sync::atomic::Ordering;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&rt, async {
+        let gate = GateState::new("/log/");
+        let bucket = crate::Bucket::new(
+            GateStore {
+                inner: crate::bucket::memory::Memory::default(),
+                gate: std::sync::Arc::clone(&gate),
+            },
+            "",
+        );
+        let registry = Rc::new(crate::Registry::new(bucket.clone(), "node-a", "a:1", LEASE));
+        registry.renew(1).await.unwrap();
+        let limits = super::LeaderLimits::with_permits(2, 2);
+        let root = TempDir::new("evict");
+        let mut leaders = Vec::new();
+        for i in 0..3 {
+            let actor = format!("e{i}");
+            let dir = root.0.join(&actor);
+            std::fs::create_dir_all(&dir).unwrap();
+            let leader = Rc::new(super::Leaders::with_limits(bucket.clone(), limits.clone()));
+            let (_, layout, epoch) =
+                open_actor_on_leader(&bucket, &registry, &leader, &actor, &dir).await;
+            let db_path = layout.place(DB).unwrap();
+            write_single_wal_commit(&leader, &actor, &db_path);
+            leader.retire(NS, &actor);
+            leaders.push((leader, actor, epoch));
+        }
+
+        gate.enabled.store(true, Ordering::Release);
+        let tasks: Vec<_> = leaders
+            .iter()
+            .map(|(leader, actor, epoch)| {
+                let leader = Rc::clone(leader);
+                let actor = actor.clone();
+                let epoch = *epoch;
+                tokio::task::spawn_local(async move { leader.evict(NS, &actor, epoch).await })
+            })
+            .collect();
+
+        let mut entered = gate.entered.subscribe();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            entered.wait_for(|&n| n >= 2),
+        )
+        .await
+        .expect("timed out waiting for two evictions to enter gate")
+        .unwrap();
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(gate.in_flight.load(Ordering::Acquire), 2);
+        assert_eq!(gate.peak.load(Ordering::Acquire), 2);
+        assert_eq!(gate.total.load(Ordering::Acquire), 2);
+        assert_eq!(limits.evictions_semaphore().available_permits(), 0);
+
+        gate.release.send_replace(true);
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(gate.total.load(Ordering::Acquire), 3);
+        assert_eq!(gate.peak.load(Ordering::Acquire), 2);
+        assert_eq!(gate.in_flight.load(Ordering::Acquire), 0);
+        assert_eq!(limits.evictions_semaphore().available_permits(), 2);
+        for (leader, actor, epoch) in &leaders {
+            assert_eq!(leader.dormant(NS, actor), Some(*epoch));
+        }
+    });
+}

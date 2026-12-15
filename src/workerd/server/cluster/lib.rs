@@ -103,6 +103,7 @@ pub use keeper::LoopWatch;
 pub use keeper::Progress;
 pub use keeper::Within;
 pub use leader::Layout;
+pub use leader::LeaderLimits;
 pub use leader::Leaders;
 pub use leadership::Claim;
 pub use leadership::Leadership;

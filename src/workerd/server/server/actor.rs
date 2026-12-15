@@ -106,8 +106,6 @@ const EVICT_RETRY_DELAY: Duration = Duration::from_millis(1);
 
 /// How often a handoff checks whether the object's requests ended.
 const HANDOFF_POLL: Duration = Duration::from_millis(10);
-/// How many objects a draining instance releases at once.
-const HANDOFFS_AT_ONCE: usize = 32;
 /// How many actors a stopping instance stops between turns of its event loop.
 const STOPS_AT_ONCE: usize = 64;
 
@@ -672,7 +670,7 @@ impl ActorNamespace {
     fn handoffs(
         &self,
         in_flight: Instant,
-        slots: &Rc<tokio::sync::Semaphore>,
+        slots: &Arc<tokio::sync::Semaphore>,
     ) -> Vec<(Heat, LocalBoxFuture<'static, ()>)> {
         let cluster = self.cluster().cloned();
         let ns_hash = self.unique_key().map(cluster::namespace_hash);
@@ -683,7 +681,7 @@ impl ActorNamespace {
                 node.mark_handing_off(format!("{hash}/{}", c.key));
             }
             let ns = Weak::clone(&self.this);
-            let handoff = Rc::clone(c).hand_off(ns, in_flight, Rc::clone(slots));
+            let handoff = Rc::clone(c).hand_off(ns, in_flight, Arc::clone(slots));
             (c.heat.get(), handoff.boxed_local())
         });
         handoffs.collect()
@@ -2103,7 +2101,7 @@ impl ActorContainer {
         self: Rc<Self>,
         ns: Weak<ActorNamespace>,
         in_flight: Instant,
-        slots: Rc<tokio::sync::Semaphore>,
+        slots: Arc<tokio::sync::Semaphore>,
     ) {
         // However the handoff ends, the requests waiting for it go on.
         let _done = HandedOff(&self);
@@ -2786,11 +2784,14 @@ impl Channel for ActorChannel {
 /// to take over once this instance left the cluster, until the release deadline. Objects still
 /// running then must keep this instance a member: a peer that took one over would run it
 /// alongside them.
-pub async fn hand_off_all(namespaces: &[Rc<ActorNamespace>], deadlines: Deadlines) -> bool {
-    let slots = Rc::new(tokio::sync::Semaphore::new(HANDOFFS_AT_ONCE));
+pub async fn hand_off_all(
+    namespaces: &[Rc<ActorNamespace>],
+    deadlines: Deadlines,
+    slots: &Arc<tokio::sync::Semaphore>,
+) -> bool {
     let mut handoffs: Vec<_> = namespaces
         .iter()
-        .flat_map(|ns| ns.handoffs(deadlines.in_flight, &slots))
+        .flat_map(|ns| ns.handoffs(deadlines.in_flight, slots))
         .map(Some)
         .collect();
     tracing::info!(

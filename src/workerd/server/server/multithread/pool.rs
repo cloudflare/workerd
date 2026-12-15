@@ -37,6 +37,7 @@ use kj::io::AsyncIoStream;
 use kj_hyper::client::Dialed;
 use kj_hyper::server::Shutdown;
 use kj_rs::KjOwn;
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
@@ -295,6 +296,7 @@ enum WorkerCommand {
     },
     HandOff {
         deadlines: Deadlines,
+        slots: Arc<Semaphore>,
         reply: oneshot::Sender<bool>,
     },
 }
@@ -636,9 +638,11 @@ impl WorkerPool {
         })
     }
 
-    /// Hands off every running clustered Durable Object across all `N` worker threads in parallel,
-    /// returning whether every worker stopped all its objects before `deadlines.release`.
-    pub async fn hand_off_all(&self, deadlines: Deadlines) -> bool {
+    /// Hands off every running clustered Durable Object across all `N` worker threads in parallel.
+    ///
+    /// Shares `slots` across every worker thread and returns whether every worker stopped all its
+    /// objects before `deadlines.release`.
+    pub async fn hand_off_all(&self, deadlines: Deadlines, slots: &Arc<Semaphore>) -> bool {
         let Some(workers) = self.workers.get() else {
             return true;
         };
@@ -646,10 +650,15 @@ impl WorkerPool {
             .iter()
             .map(|slot| {
                 let tx = slot.cmd_tx.clone();
+                let slots = Arc::clone(slots);
                 async move {
                     let (reply, rx) = oneshot::channel();
                     if tx
-                        .send(WorkerCommand::HandOff { deadlines, reply })
+                        .send(WorkerCommand::HandOff {
+                            deadlines,
+                            slots,
+                            reply,
+                        })
                         .await
                         .is_err()
                     {
@@ -1005,7 +1014,11 @@ impl WorkerState {
                     let _ = reply.send(result);
                 }));
             }
-            WorkerCommand::HandOff { deadlines, reply } => {
+            WorkerCommand::HandOff {
+                deadlines,
+                slots,
+                reply,
+            } => {
                 let namespaces: Vec<_> = self
                     .server
                     .services()
@@ -1015,7 +1028,7 @@ impl WorkerState {
                     .filter(|ns| ns.cluster().is_some())
                     .collect();
                 self.in_flight_cmds.push(Box::pin(async move {
-                    let stopped = crate::actor::hand_off_all(&namespaces, deadlines).await;
+                    let stopped = crate::actor::hand_off_all(&namespaces, deadlines, &slots).await;
                     let _ = reply.send(stopped);
                 }));
             }

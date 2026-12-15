@@ -47,6 +47,7 @@ use crate::keeper::Progress;
 use crate::keeper::WatchHandle;
 use crate::keeper::Within;
 use crate::leader::Layout;
+use crate::leader::LeaderLimits;
 use crate::leader::Leaders;
 use crate::leadership::Led;
 use crate::namespace_hash;
@@ -95,8 +96,10 @@ pub enum Route {
     Releasing(u64),
 }
 
-/// Thread-safe handle to the process's cluster identity, lease state, peer listing table, and
-/// watchdog, used by worker and Durable Object shard threads in `--multithreaded` mode.
+/// Thread-safe handle to the process's shared cluster state in `--multithreaded` mode.
+///
+/// Carries the node identity, lease state, peer listing table, watchdog, and tier/evict
+/// concurrency limits for worker and Durable Object shard threads.
 #[derive(Clone)]
 pub struct SharedCluster {
     url: String,
@@ -107,6 +110,7 @@ pub struct SharedCluster {
     key: Vec<u8>,
     held: Held,
     peers: SharedPeers,
+    limits: LeaderLimits,
     watch: Option<WatchHandle>,
 }
 
@@ -119,10 +123,16 @@ impl SharedCluster {
         &self.address
     }
 
-    /// Builds a worker-local [`Cluster`] sharing this process's node identity, lease expiry, and
-    /// peer table, with its own bucket client, leadership cache, and WAL capture.
+    /// Builds a worker-local [`Cluster`] from this shared handle.
+    ///
+    /// Shares the node identity, lease expiry, peer table, and tier/evict concurrency limits while
+    /// keeping a per-thread bucket client, leadership cache, and WAL capture.
     pub fn open_worker(&self) -> Result<Rc<Cluster>> {
         let bucket = open_bucket(&self.url, &self.options)?;
+        Ok(self.open_worker_with_bucket(bucket))
+    }
+
+    fn open_worker_with_bucket(&self, bucket: Bucket) -> Rc<Cluster> {
         let registry = Registry::from_shared(
             bucket.clone(),
             &self.node,
@@ -132,14 +142,14 @@ impl SharedCluster {
         )
         .contended_pause(ms(self.timing.contended_pause_ms));
         let registry = Rc::new(registry);
-        Ok(Rc::new(Cluster {
+        Rc::new(Cluster {
             alarms: Index::new(
                 bucket.clone(),
                 &self.node,
                 2 * self.timing.lease_ms,
                 ORPHANS_EVERY_MS,
             ),
-            leaders: Leaders::new(bucket.clone()),
+            leaders: Leaders::with_limits(bucket.clone(), self.limits.clone()),
             leadership: Leadership::new(bucket.clone(), registry.clone()),
             lessee: Lessee::Shared(self.held.clone()),
             bucket,
@@ -150,7 +160,7 @@ impl SharedCluster {
             key: self.key.clone(),
             timing: self.timing,
             registered: Cell::new(None),
-        }))
+        })
     }
 
     /// Registers a worker or shard thread's event loop with the lease thread's watchdog until the
@@ -255,7 +265,7 @@ impl Cluster {
     }
 
     /// Returns a thread-safe handle for spawning worker-local `Cluster` clients sharing this
-    /// node's lease and peer table.
+    /// node's lease, peer table, and tier/evict concurrency limits.
     pub fn shared(&self) -> SharedCluster {
         SharedCluster {
             url: self.url.clone(),
@@ -266,6 +276,7 @@ impl Cluster {
             key: self.key.clone(),
             held: self.lessee.held().clone(),
             peers: self.registry.shared(),
+            limits: self.leaders.limits(),
             watch: self.lessee.watch_handle(),
         }
     }

@@ -851,7 +851,10 @@ where
     let deadlines = node.start_draining();
     let handoff = std::pin::pin!(async {
         if let Some(multithread) = multithread {
-            multithread.pool.hand_off_all(deadlines).await
+            multithread
+                .pool
+                .hand_off_all(deadlines, node.handoff_slots())
+                .await
         } else {
             let workers = server
                 .services()
@@ -861,7 +864,7 @@ where
                 .map(|(_, ns)| ns)
                 .filter(|ns| ns.cluster().is_some())
                 .collect();
-            actor::hand_off_all(&namespaces, deadlines).await
+            actor::hand_off_all(&namespaces, deadlines, node.handoff_slots()).await
         }
     });
     let stopped = match futures::future::select(serving.as_mut(), handoff).await {

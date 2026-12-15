@@ -606,3 +606,46 @@ fn a_timed_out_list_round_stalls_routes() {
         assert!(!a.registry.stalled());
     });
 }
+
+#[test]
+fn shared_cluster_shares_leader_limits_with_workers() {
+    let bucket = Bucket::memory("");
+    let coord = cluster(&bucket, "a");
+    let shared = coord.shared();
+    let w1 = shared.open_worker_with_bucket(bucket.clone());
+    let w2 = shared.open_worker_with_bucket(bucket);
+
+    let coord_limits = coord.leaders.limits();
+    let w1_limits = w1.leaders.limits();
+    let w2_limits = w2.leaders.limits();
+
+    assert!(std::sync::Arc::ptr_eq(
+        coord_limits.tier_semaphore(),
+        w1_limits.tier_semaphore()
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        coord_limits.tier_semaphore(),
+        w2_limits.tier_semaphore()
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        coord_limits.evictions_semaphore(),
+        w1_limits.evictions_semaphore()
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        coord_limits.evictions_semaphore(),
+        w2_limits.evictions_semaphore()
+    ));
+
+    let tier_before = w1_limits.tier_semaphore().available_permits();
+    let evict_before = w1_limits.evictions_semaphore().available_permits();
+    let _t = coord_limits.tier_semaphore().try_acquire().unwrap();
+    let _e = coord_limits.evictions_semaphore().try_acquire().unwrap();
+    assert_eq!(
+        w2_limits.tier_semaphore().available_permits(),
+        tier_before - 1
+    );
+    assert_eq!(
+        w2_limits.evictions_semaphore().available_permits(),
+        evict_before - 1
+    );
+}
