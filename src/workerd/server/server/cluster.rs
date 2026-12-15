@@ -846,7 +846,7 @@ impl ClusterNode {
         service: &str,
         class: &str,
         actor: &str,
-        name: &[u8],
+        name: Option<&[u8]>,
     ) -> Result<Leader> {
         let now = cluster::now_ms();
         let route = self
@@ -886,7 +886,7 @@ impl ClusterNode {
                 service,
                 class,
                 actor,
-                (!name.is_empty()).then_some(name).into(),
+                name.into(),
             )?,
             down: Rc::clone(&session.down),
         };

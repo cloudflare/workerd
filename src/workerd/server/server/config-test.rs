@@ -509,3 +509,49 @@ fn a_deployments_warnings_and_broken_services_are_attributed_to_it() {
         ]
     );
 }
+
+#[test]
+fn peer_actor_id_distinguishes_empty_name_from_unnamed_and_rejects_forgeries() {
+    let unique_key = "cluster-peer-test-ns";
+    let empty_handle = ffi::actor_id_from_durable_name(unique_key, b"");
+    let empty_hex = ffi::actor_id_key(&empty_handle);
+    let named_handle = ffi::actor_id_from_durable_name(unique_key, b"alpha");
+    let named_hex = ffi::actor_id_key(&named_handle);
+    assert_ne!(empty_hex, named_hex);
+
+    // Matching empty name (`idFromName("")`) is preserved.
+    let resolved_empty = peer_actor_id(Some(unique_key), &empty_hex, Some(b"")).unwrap();
+    assert_eq!(ffi::actor_id_key(&resolved_empty), empty_hex);
+    assert!(ffi::actor_id_has_name(&resolved_empty));
+    assert_eq!(ffi::actor_id_name(&resolved_empty), b"");
+
+    // Matching non-empty name is preserved.
+    let resolved_named = peer_actor_id(Some(unique_key), &named_hex, Some(b"alpha")).unwrap();
+    assert_eq!(ffi::actor_id_key(&resolved_named), named_hex);
+    assert!(ffi::actor_id_has_name(&resolved_named));
+    assert_eq!(ffi::actor_id_name(&resolved_named), b"alpha");
+
+    // Absent name stays unnamed even when the hex id equals `idFromName("")`'s id.
+    let resolved_unnamed = peer_actor_id(Some(unique_key), &empty_hex, None).unwrap();
+    assert_eq!(ffi::actor_id_key(&resolved_unnamed), empty_hex);
+    assert!(!ffi::actor_id_has_name(&resolved_unnamed));
+
+    // A forged empty name for another actor id is dropped rather than renaming the object.
+    let forged_empty = peer_actor_id(Some(unique_key), &named_hex, Some(b"")).unwrap();
+    assert_eq!(ffi::actor_id_key(&forged_empty), named_hex);
+    assert!(!ffi::actor_id_has_name(&forged_empty));
+
+    // A forged non-empty name for `idFromName("")`'s actor id is dropped.
+    let forged_non_empty = peer_actor_id(Some(unique_key), &empty_hex, Some(b"forged")).unwrap();
+    assert_eq!(ffi::actor_id_key(&forged_non_empty), empty_hex);
+    assert!(!ffi::actor_id_has_name(&forged_non_empty));
+
+    // Without a namespace unique key, the name cannot be verified and is dropped.
+    let no_key = peer_actor_id(None, &empty_hex, Some(b"")).unwrap();
+    assert_eq!(ffi::actor_id_key(&no_key), empty_hex);
+    assert!(!ffi::actor_id_has_name(&no_key));
+
+    // Invalid hex fails regardless of whether a name was sent.
+    assert!(peer_actor_id(Some(unique_key), "not-valid-hex", None).is_err());
+    assert!(peer_actor_id(Some(unique_key), "not-valid-hex", Some(b"")).is_err());
+}

@@ -217,10 +217,14 @@ class ClusterPeerPortImpl final: public rpc::WorkerdDebugPort::Server {
 
   kj::Promise<void> getActor(GetActorContext context) override {
     auto params = context.getParams();
-    auto name = params.getActorName();
-    auto target = subrequest_channel_into_kj(server->resolve_peer_actor(*session,
-        toRust(params.getService()), toRust(params.getEntrypoint()), toRust(params.getActorId()),
-        ::rust::Slice<const uint8_t>(name.asBytes().begin(), name.size())));
+    kj::Maybe<::rust::Slice<const uint8_t>> actorName;
+    if (params.hasActorName()) {
+      auto bytes = params.getActorName().asBytes();
+      actorName = ::rust::Slice<const uint8_t>(bytes.begin(), bytes.size());
+    }
+    auto target =
+        subrequest_channel_into_kj(server->resolve_peer_actor(*session, toRust(params.getService()),
+            toRust(params.getEntrypoint()), toRust(params.getActorId()), actorName));
     context.initResults(capnp::MessageSize{4, 1})
         .setActor(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
     return kj::READY_NOW;

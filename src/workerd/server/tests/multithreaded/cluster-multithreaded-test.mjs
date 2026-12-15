@@ -6,7 +6,8 @@
 // Runs two multithreaded cluster nodes backed by a fake S3 bucket and verifies:
 //   1. Stateless worker threads replicate and scale concurrently on each node.
 //   2. Durable Objects shard across multiple threads on each node, preserve single-writer SQLite
-//      state across cross-node forwarding, and support cross-DO / self calls.
+//      state across cross-node forwarding, preserve empty names (`idFromName("")`) distinctly
+//      from unnamed IDs over cluster peer RPC, and support cross-DO / self calls.
 //   3. Broken DO isolation: a held stub to a remote DO keeps failing after abort, while a fresh
 //      stub re-instantiates the DO cleanly with persisted state.
 //   4. Clustered Cache API (proxied from worker threads through the coordinator) shares entries
@@ -47,6 +48,7 @@ function getIsolateId() {
 export class Counter extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.instanceId = crypto.randomUUID();
     this.held = new Map();
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER)"
@@ -66,9 +68,12 @@ export class Counter extends DurableObject {
       next
     );
     return {
+      id: this.ctx.id.toString(),
       nodeId: this.env.NODE_ID,
       isolateId: getIsolateId(),
-      idName: this.ctx.id.name,
+      instanceId: this.instanceId,
+      hasName: this.ctx.id.name !== undefined,
+      idName: this.ctx.id.name ?? null,
       count: next,
     };
   }
@@ -78,8 +83,12 @@ export class Counter extends DurableObject {
       .exec("SELECT v FROM kv WHERE k = 'n'")
       .toArray();
     return {
+      id: this.ctx.id.toString(),
       nodeId: this.env.NODE_ID,
       isolateId: getIsolateId(),
+      instanceId: this.instanceId,
+      hasName: this.ctx.id.name !== undefined,
+      idName: this.ctx.id.name ?? null,
       count: rows.length > 0 ? rows[0].v : 0,
     };
   }
@@ -133,6 +142,8 @@ export class Counter extends DurableObject {
   }
 }
 
+export class CounterB extends Counter {}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -183,8 +194,17 @@ export default {
         });
       }
 
-      const name = url.searchParams.get("name") || "default";
-      const stub = env.COUNTER.get(env.COUNTER.idFromName(name));
+      const ns = url.searchParams.get("ns") === "b" ? env.COUNTER_B : env.COUNTER;
+      let doId;
+      if (url.searchParams.has("unique")) {
+        doId = ns.newUniqueId();
+      } else if (url.searchParams.has("id")) {
+        doId = ns.idFromString(url.searchParams.get("id"));
+      } else {
+        const name = url.searchParams.get("name") ?? "default";
+        doId = ns.idFromName(name);
+      }
+      const stub = ns.get(doId);
       if (url.pathname === "/inc") {
         return Response.json(await stub.increment());
       }
@@ -247,10 +267,12 @@ const config :Workerd.Config = (
         cacheApiOutbound = "cache",
         durableObjectNamespaces = [
           ( className = "Counter", uniqueKey = "mt-cluster-counter", enableSql = true ),
+          ( className = "CounterB", uniqueKey = "mt-cluster-counter-b", enableSql = true ),
         ],
         durableObjectStorage = ( localDisk = "local" ),
         bindings = [
           ( name = "COUNTER", durableObjectNamespace = "Counter" ),
+          ( name = "COUNTER_B", durableObjectNamespace = "CounterB" ),
           ( name = "NODE_ID", fromEnvironment = "NODE_ID" ),
           ( name = "R2", r2Bucket = ( name = "r2", props = ( json = "{\\"bucket\\": \\"mt-r2\\"}" ) ) ),
         ],
@@ -562,6 +584,102 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
     assert.equal(cross.body.callerNodeId, 'node0');
     assert.equal(cross.body.other.nodeId, 'node1');
     assert.equal(cross.body.other.count, 2);
+
+    // 2b. Empty DO name (`idFromName("")`) over cluster peer RPC: verify in both directions
+    //     (node0-led accessed from node1, and node1-led accessed from node0 via COUNTER_B) that
+    //     evicting the DO on its leader and waking it via peer RPC preserves `ctx.id.name === ""`
+    //     and routes to the same instance, distinct from unnamed IDs (`newUniqueId()`/`idFromString`).
+    const emptyOn0 = await fetchJson(node0.httpPort, '/inc?name=');
+    assert.equal(emptyOn0.status, 200, JSON.stringify(emptyOn0.body));
+    assert.equal(emptyOn0.body.nodeId, 'node0');
+    assert.equal(emptyOn0.body.hasName, true);
+    assert.equal(emptyOn0.body.idName, '');
+    assert.equal(emptyOn0.body.count, 1);
+
+    const breakEmpty0 = await fetchJson(node0.httpPort, '/break?name=');
+    assert.equal(breakEmpty0.status, 500, JSON.stringify(breakEmpty0.body));
+
+    const emptyFrom1 = await fetchJson(node1.httpPort, '/inc?name=');
+    assert.equal(emptyFrom1.status, 200, JSON.stringify(emptyFrom1.body));
+    assert.equal(emptyFrom1.body.nodeId, 'node0');
+    assert.equal(emptyFrom1.body.id, emptyOn0.body.id);
+    assert.equal(emptyFrom1.body.isolateId, emptyOn0.body.isolateId);
+    assert.notEqual(emptyFrom1.body.instanceId, emptyOn0.body.instanceId);
+    assert.equal(emptyFrom1.body.hasName, true);
+    assert.equal(emptyFrom1.body.idName, '');
+    assert.equal(emptyFrom1.body.count, 2);
+
+    // Waking the same `idFromName("")` hex ID via `idFromString` over peer RPC must remain unnamed.
+    const breakEmpty0Again = await fetchJson(node0.httpPort, '/break?name=');
+    assert.equal(
+      breakEmpty0Again.status,
+      500,
+      JSON.stringify(breakEmpty0Again.body)
+    );
+
+    const emptyByIdFrom1 = await fetchJson(
+      node1.httpPort,
+      `/inc?id=${emptyOn0.body.id}`
+    );
+    assert.equal(
+      emptyByIdFrom1.status,
+      200,
+      JSON.stringify(emptyByIdFrom1.body)
+    );
+    assert.equal(emptyByIdFrom1.body.nodeId, 'node0');
+    assert.equal(emptyByIdFrom1.body.id, emptyOn0.body.id);
+    assert.equal(emptyByIdFrom1.body.isolateId, emptyOn0.body.isolateId);
+    assert.notEqual(emptyByIdFrom1.body.instanceId, emptyFrom1.body.instanceId);
+    assert.equal(emptyByIdFrom1.body.hasName, false);
+    assert.equal(emptyByIdFrom1.body.idName, null);
+    assert.equal(emptyByIdFrom1.body.count, 3);
+
+    const emptyOn1 = await fetchJson(node1.httpPort, '/inc?ns=b&name=');
+    assert.equal(emptyOn1.status, 200, JSON.stringify(emptyOn1.body));
+    assert.equal(emptyOn1.body.nodeId, 'node1');
+    assert.equal(emptyOn1.body.hasName, true);
+    assert.equal(emptyOn1.body.idName, '');
+    assert.equal(emptyOn1.body.count, 1);
+
+    const breakEmpty1 = await fetchJson(node1.httpPort, '/break?ns=b&name=');
+    assert.equal(breakEmpty1.status, 500, JSON.stringify(breakEmpty1.body));
+
+    const emptyFrom0 = await fetchJson(node0.httpPort, '/inc?ns=b&name=');
+    assert.equal(emptyFrom0.status, 200, JSON.stringify(emptyFrom0.body));
+    assert.equal(emptyFrom0.body.nodeId, 'node1');
+    assert.equal(emptyFrom0.body.id, emptyOn1.body.id);
+    assert.equal(emptyFrom0.body.isolateId, emptyOn1.body.isolateId);
+    assert.notEqual(emptyFrom0.body.instanceId, emptyOn1.body.instanceId);
+    assert.equal(emptyFrom0.body.hasName, true);
+    assert.equal(emptyFrom0.body.idName, '');
+    assert.equal(emptyFrom0.body.count, 2);
+
+    const unnamedOn0 = await fetchJson(node0.httpPort, '/inc?unique=1');
+    assert.equal(unnamedOn0.status, 200, JSON.stringify(unnamedOn0.body));
+    assert.equal(unnamedOn0.body.nodeId, 'node0');
+    assert.equal(unnamedOn0.body.hasName, false);
+    assert.equal(unnamedOn0.body.idName, null);
+    assert.notEqual(unnamedOn0.body.id, emptyOn0.body.id);
+    assert.equal(unnamedOn0.body.count, 1);
+
+    const breakUnnamed0 = await fetchJson(
+      node0.httpPort,
+      `/break?id=${unnamedOn0.body.id}`
+    );
+    assert.equal(breakUnnamed0.status, 500, JSON.stringify(breakUnnamed0.body));
+
+    const unnamedFrom1 = await fetchJson(
+      node1.httpPort,
+      `/inc?id=${unnamedOn0.body.id}`
+    );
+    assert.equal(unnamedFrom1.status, 200, JSON.stringify(unnamedFrom1.body));
+    assert.equal(unnamedFrom1.body.nodeId, 'node0');
+    assert.equal(unnamedFrom1.body.id, unnamedOn0.body.id);
+    assert.equal(unnamedFrom1.body.isolateId, unnamedOn0.body.isolateId);
+    assert.notEqual(unnamedFrom1.body.instanceId, unnamedOn0.body.instanceId);
+    assert.equal(unnamedFrom1.body.hasName, false);
+    assert.equal(unnamedFrom1.body.idName, null);
+    assert.equal(unnamedFrom1.body.count, 2);
 
     // 3. Broken DO isolation: held stub stays broken after abort, fresh stub recovers.
     const held = await fetchJson(

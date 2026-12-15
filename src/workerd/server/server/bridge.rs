@@ -1367,14 +1367,14 @@ pub mod ffi {
             actor_id: &str,
         ) -> Result<Box<SubrequestChannel>>;
         /// A cluster peer's `getActor`: an actor of a clustered namespace, by its hex id and
-        /// name (its bytes, which need not be UTF-8), whose requests `session` counts.
+        /// optional name (its bytes, which need not be UTF-8), whose requests `session` counts.
         fn resolve_peer_actor(
             self: &ServerHandle,
             session: &PeerSession,
             service_name: &str,
             class_name: &str,
             actor_id: &str,
-            actor_name: &[u8],
+            actor_name: KjMaybe<&[u8]>,
         ) -> Result<Box<SubrequestChannel>>;
         /// A cluster peer's `getEntrypoint`: a clustered `cache` service, whose requests
         /// `session` counts.

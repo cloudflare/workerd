@@ -2321,6 +2321,25 @@ pub enum ActorKey<'a> {
     Id(&'a str),
 }
 
+/// Builds the `ActorIdHandle` for a cluster peer's `getActor` call.
+///
+/// Uses `actor_name` (including empty `b""` from `idFromName("")`) only if hashing it under
+/// `unique_key` reproduces `actor_id`, so that a peer with a bug cannot rename the object.
+fn peer_actor_id(
+    unique_key: Option<&str>,
+    actor_id: &str,
+    actor_name: Option<&[u8]>,
+) -> Result<KjOwn<ActorIdHandle>> {
+    let named = unique_key
+        .zip(actor_name)
+        .map(|(key, name)| ffi::actor_id_from_durable_name(key, name))
+        .filter(|id| ffi::actor_id_key(id) == actor_id);
+    match named {
+        Some(id) => Ok(id),
+        None => Ok(ffi::actor_id_from_hex(actor_id)?),
+    }
+}
+
 impl ServerHandle {
     pub(crate) fn resolve_peer_actor(
         &self,
@@ -2328,7 +2347,7 @@ impl ServerHandle {
         service_name: &str,
         class_name: &str,
         actor_id: &str,
-        actor_name: &[u8],
+        actor_name: KjMaybe<&[u8]>,
     ) -> Result<Box<SubrequestChannel>> {
         let server = self.server()?;
         let namespace = server
@@ -2342,16 +2361,7 @@ impl ServerHandle {
                      \"{service_name}\""
                 )
             })?;
-        // The name only if it gives this id, so that a peer with a bug cannot rename the object.
-        let named = namespace
-            .unique_key()
-            .filter(|_| !actor_name.is_empty())
-            .map(|key| ffi::actor_id_from_durable_name(key, actor_name))
-            .filter(|id| ffi::actor_id_key(id) == actor_id);
-        let id = match named {
-            Some(id) => id,
-            None => ffi::actor_id_from_hex(actor_id)?,
-        };
+        let id = peer_actor_id(namespace.unique_key(), actor_id, actor_name.into())?;
         let session = Rc::clone(&session.requests);
         Ok(SubrequestChannel::new(
             namespace.peer_channel(id, Some(session)),

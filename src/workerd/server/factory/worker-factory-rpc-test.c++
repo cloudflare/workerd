@@ -72,5 +72,57 @@ KJ_TEST("a peer session whose connection failed with a call out fails later acto
   KJ_EXPECT(KJ_ASSERT_NONNULL(failed).getType() == kj::Exception::Type::DISCONNECTED);
 }
 
+KJ_TEST("rpc_client_debug_actor distinguishes empty actorName from omitted actorName") {
+  struct RecordedCall {
+    bool hasName;
+    kj::String name;
+  };
+  kj::Vector<RecordedCall> recorded;
+
+  class RecordingDebugPort final: public rpc::WorkerdDebugPort::Server {
+   public:
+    explicit RecordingDebugPort(kj::Vector<RecordedCall>& recorded): recorded(recorded) {}
+
+    kj::Promise<void> getActor(GetActorContext context) override {
+      auto params = context.getParams();
+      bool hasName = params.hasActorName();
+      kj::String name = hasName ? kj::str(params.getActorName()) : kj::str();
+      recorded.add(RecordedCall{hasName, kj::mv(name)});
+      context.initResults();
+      return kj::READY_NOW;
+    }
+
+   private:
+    kj::Vector<RecordedCall>& recorded;
+  };
+
+  auto io = kj::setupAsyncIo();
+  TestFactory test(*io.provider);
+  auto pipe = io.provider->newTwoWayPipe();
+  capnp::TwoPartyServer server(
+      rpc::WorkerdDebugPort::Client(kj::heap<RecordingDebugPort>(recorded)));
+  auto acceptTask = server.accept(*pipe.ends[1]);
+
+  auto session = new_rpc_client(*test.factory, kj::mv(pipe.ends[0]));
+
+  auto unnamed = rpc_client_debug_actor(*session, "svc", "Counter", "id-unnamed", kj::none);
+  ::rust::Slice<const uint8_t> emptySlice;
+  auto emptyNamed = rpc_client_debug_actor(*session, "svc", "Counter", "id-empty", emptySlice);
+  const char alpha[] = "alpha";
+  ::rust::Slice<const uint8_t> alphaSlice(reinterpret_cast<const uint8_t*>(alpha), 5);
+  auto alphaNamed = rpc_client_debug_actor(*session, "svc", "Counter", "id-alpha", alphaSlice);
+
+  unnamed->getImpl().target.whenResolved().wait(io.waitScope);
+  emptyNamed->getImpl().target.whenResolved().wait(io.waitScope);
+  alphaNamed->getImpl().target.whenResolved().wait(io.waitScope);
+
+  KJ_ASSERT(recorded.size() == 3);
+  KJ_EXPECT(!recorded[0].hasName);
+  KJ_EXPECT(recorded[1].hasName);
+  KJ_EXPECT(recorded[1].name == "");
+  KJ_EXPECT(recorded[2].hasName);
+  KJ_EXPECT(recorded[2].name == "alpha");
+}
+
 }  // namespace
 }  // namespace workerd::server
