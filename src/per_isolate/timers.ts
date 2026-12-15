@@ -46,7 +46,10 @@ const kQueueMicrotaskNotFunction = notOfType('queueMicrotask', 'function');
 const kSetImmediateNotFunction = notOfType('setImmediate', 'function');
 const kClearTimeoutMissingArgument = notOfType('clearTimeout', 'Number');
 const kClearIntervalMissingArgument = notOfType('clearInterval', 'Number');
-const kNotImmediate = notOfType('clearImmediate', 'Immediate');
+const kClearImmediateMissingArgument = notOfType(
+  'clearImmediate',
+  'Immediate or Value'
+);
 const kSymbolArgument = 'Cannot convert a Symbol value to a number';
 const kBigIntArgument = 'Cannot convert a BigInt value to a number';
 
@@ -117,11 +120,6 @@ function clearTimer(timeoutId: unknown, fn: GlobalFunction): void {
     throw thrownBy(error, fn);
   }
 }
-
-// Whether clearImmediate() takes a value that is not an Immediate as null,
-// as JSG does for its kj::Maybe argument unless
-// dont_substitute_null_on_type_error is set. applyCompatFlags() sets it.
-let substituteNullOnTypeError = false;
 
 // Methods, which unlike function declarations are not constructors. Each
 // makes JSG's checks of its arguments in JSG's order, and a missing argument
@@ -207,21 +205,19 @@ const functions = {
     }
   },
 
+  // Like Node.js, ignores a value that isn't an Immediate rather than
+  // throwing.
   clearImmediate(this: unknown, immediate?: unknown): void {
     checkReceiver(this, functions.clearImmediate);
     if (arguments.length === 0) {
-      throw typeError(kNotImmediate, functions.clearImmediate);
+      throw typeError(kClearImmediateMissingArgument, functions.clearImmediate);
     }
     if (immediate === undefined || immediate === null) return;
-    let cleared: boolean;
     try {
-      cleared = timers.clearImmediate(immediate);
+      timers.clearImmediate(immediate);
     } catch (error) {
       // An Immediate of another request.
       throw thrownBy(error, functions.clearImmediate);
-    }
-    if (!cleared && !substituteNullOnTypeError) {
-      throw typeError(kNotImmediate, functions.clearImmediate);
     }
   },
 };
@@ -253,8 +249,6 @@ setLengths(0);
 function applyCompatFlags(): void {
   const flags = nativeOps('bootstrap').getCompatFlags();
   if (flags['spec_compliant_property_attributes'] === true) setLengths(1);
-  substituteNullOnTypeError =
-    flags['dont_substitute_null_on_type_error'] !== true;
 }
 
 export type TimersExports = typeof functions & {

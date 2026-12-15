@@ -86,7 +86,7 @@ export const missingArgument = {
     if (nodeJsCompatV2) {
       throws(() => clearImmediate(), {
         name: 'TypeError',
-        message: notOfType('clearImmediate', 'Immediate'),
+        message: notOfType('clearImmediate', 'Immediate or Value'),
       });
     }
   },

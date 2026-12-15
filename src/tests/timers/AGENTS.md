@@ -8,7 +8,7 @@ run the same modules (`timers-modules.capnp`):
 
 | Cell | Implementation | Flags the suite branches on |
 | --- | --- | --- |
-| `timers-cpp` | `api/global-scope.{h,c++}` | `nodejs_compat_v2`, `dont_substitute_null_on_type_error` (from the date) |
+| `timers-cpp` | `api/global-scope.{h,c++}` | `nodejs_compat_v2` |
 | `timers-opt-in-cpp` | the same, with the dateless WebIDL opt-in | also `spec_compliant_property_attributes` (`--experimental`); `nodejs_compat`, which implies `nodejs_compat_v2` only at the newest date |
 | `timers-ts`, `timers-opt-in-ts` | `src/per_isolate/timers.ts`, under the `TS_TIMERS` autogate | as the C++ cell of the same name |
 
@@ -57,10 +57,9 @@ behaves the same, and both draw ids from the global scope's generator.
 - **`setImmediate()`:** returns the C++ `Immediate`, as node:timers'
   `setImmediate()` does, with `ref()`, `unref()`, `hasRef()` and
   `[Symbol.dispose]()`; each `clearImmediate()` accepts the other's
-  (`immediate.js`). `clearImmediate()` requires an argument; `null` and
-  `undefined` clear nothing, and anything that is not an Immediate throws a
-  `TypeError`, or under `substitute_null_on_type_error`, which dates before
-  2022-06-01 have, clears nothing.
+  (`immediate.js`). `clearImmediate()` requires an argument; like Node.js,
+  anything that is not an Immediate, `null` and `undefined` included, clears
+  nothing.
 - **Errors:** the stack of every error the functions throw starts at the
   caller, the runtime's own included, such as the error for setting a timer
   at the top level and the `QuotaExceededError` for too many active timeouts

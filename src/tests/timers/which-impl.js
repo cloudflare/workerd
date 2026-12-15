@@ -18,8 +18,3 @@ export const specCompliantPropertyAttributes =
 
 // setImmediate() and clearImmediate() are globals.
 export const nodeJsCompatV2 = flags['nodejs_compat_v2'] === true;
-
-// JSG takes an argument of the wrong type for clearImmediate()'s optional
-// Immediate as null, unless dont_substitute_null_on_type_error is set.
-export const substituteNullOnTypeError =
-  flags['dont_substitute_null_on_type_error'] !== true;

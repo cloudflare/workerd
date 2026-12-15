@@ -6,11 +6,7 @@
 
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { attributesOf, catching, noop } from 'helpers';
-import {
-  nodeJsCompatV2,
-  substituteNullOnTypeError,
-  usingTsImpl,
-} from 'which-impl';
+import { nodeJsCompatV2, usingTsImpl } from 'which-impl';
 
 // At the top level, outside of a request, setting a timer is disallowed;
 // queueMicrotask() is not.
@@ -80,9 +76,6 @@ const kTypeErrorThrowers = [
   () => clearInterval.call(1, 1),
   () => queueMicrotask(),
   ...(nodeJsCompatV2 ? [() => setImmediate(1), () => clearImmediate()] : []),
-  ...(nodeJsCompatV2 && !substituteNullOnTypeError
-    ? [() => clearImmediate({})]
-    : []),
 ].map(
   (call) =>
     function thrower() {

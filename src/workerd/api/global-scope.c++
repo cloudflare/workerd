@@ -1678,8 +1678,9 @@ jsg::Ref<Immediate> ServiceWorkerGlobalScope::setImmediate(jsg::Lock& js,
   return js.alloc<Immediate>(context, timeoutId);
 }
 
-void ServiceWorkerGlobalScope::clearImmediate(kj::Maybe<jsg::Ref<Immediate>> maybeImmediate) {
-  KJ_IF_SOME(immediate, maybeImmediate) {
+void ServiceWorkerGlobalScope::clearImmediate(
+    kj::OneOf<jsg::Ref<Immediate>, jsg::JsValue> maybeImmediate) {
+  KJ_IF_SOME(immediate, maybeImmediate.tryGet<jsg::Ref<Immediate>>()) {
     immediate->dispose();
   }
 }

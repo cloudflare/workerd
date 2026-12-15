@@ -11,7 +11,7 @@
 
 import { ok, strictEqual } from 'node:assert';
 import { afterTimer, kIllegalInvocation, notOfType } from 'helpers';
-import { nodeJsCompatV2, substituteNullOnTypeError } from 'which-impl';
+import { nodeJsCompatV2 } from 'which-impl';
 
 const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Object;
 const { deleteProperty } = Reflect;
@@ -19,7 +19,6 @@ const { deleteProperty } = Reflect;
 const kCalled = new Error('a replaced built-in was called');
 const kHolder = {};
 const kSymbol = Symbol('id');
-const kThrowsForNotImmediate = nodeJsCompatV2 && !substituteNullOnTypeError;
 
 function fail() {
   throw kCalled;
@@ -77,9 +76,6 @@ function setTimeoutReceiver() {
 function clearTimeoutSymbol() {
   clearTimeout(kSymbol);
 }
-function clearImmediateNotImmediate() {
-  clearImmediate({});
-}
 
 // Everything the globals do synchronously, and a timer that fires later
 // with `argument`, collected without anything a test here replaces. Arrays
@@ -101,7 +97,6 @@ function exercise(fired, argument) {
       caught(setTimeoutMissing),
       caught(setTimeoutReceiver),
       caught(clearTimeoutSymbol),
-      kThrowsForNotImmediate ? caught(clearImmediateNotImmediate) : null,
     ],
   };
 }
@@ -119,10 +114,9 @@ async function check(replacements) {
     notOfType('setTimeout', 'function'),
     kIllegalInvocation,
     'Cannot convert a Symbol value to a number',
-    notOfType('clearImmediate', 'Immediate'),
   ];
-  strictEqual(errors[3] === null, !kThrowsForNotImmediate);
-  for (let i = 0; i < (kThrowsForNotImmediate ? 4 : 3); i++) {
+  strictEqual(errors.length, 3);
+  for (let i = 0; i < 3; i++) {
     ok(errors[i] !== kCalled, `error ${i}`);
     strictEqual(getPrototypeOf(errors[i]), TypeError.prototype);
     strictEqual(errors[i].message, messages[i]);

@@ -921,7 +921,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   jsg::Ref<Immediate> setImmediate(jsg::Lock& js,
       jsg::Function<void(jsg::Arguments<jsg::Value>)> function,
       jsg::Arguments<jsg::Value> args);
-  void clearImmediate(kj::Maybe<jsg::Ref<Immediate>> immediate);
+  // Like Node.js, ignores a value that isn't an Immediate rather than throwing.
+  void clearImmediate(kj::OneOf<jsg::Ref<Immediate>, jsg::JsValue> immediate);
 
   JSG_RESOURCE_TYPE(ServiceWorkerGlobalScope, CompatibilityFlags::Reader flags) {
     JSG_INHERIT(WorkerGlobalScope);

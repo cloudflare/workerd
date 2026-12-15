@@ -640,3 +640,35 @@ export const testTimeoutOverflow = {
     }
   },
 };
+
+// Adapted from Node.js' test-timers-invalid-clear.js and
+// test-timers-clear-object-does-not-throw-error.js: clearImmediate() ignores a
+// value that isn't an Immediate.
+export const testClearImmediateInvalid = {
+  async test() {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const immediate = timers.setImmediate(reject);
+    const timeout = timers.setTimeout(() => {}, 1);
+    timers.clearTimeout(timeout);
+    const values = [
+      undefined,
+      null,
+      {},
+      [],
+      1,
+      'x',
+      true,
+      Symbol('x'),
+      () => {},
+      timeout,
+    ];
+    for (const clear of [timers.clearImmediate, globalThis.clearImmediate]) {
+      for (const value of values) {
+        clear(value);
+      }
+    }
+    timers.clearImmediate(immediate);
+    timers.setImmediate(resolve);
+    await promise;
+  },
+};

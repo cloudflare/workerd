@@ -342,9 +342,9 @@ interface NativeOpsByName {
       callback: (...args: unknown[]) => unknown,
       args: unknown[]
     ): NativeImmediate;
-    // clearImmediate() of anything but null or undefined: false if `value` is
-    // not an Immediate.
-    clearImmediate(value: unknown): boolean;
+    // clearImmediate() of anything but null or undefined: ignores `value` if
+    // it is not an Immediate.
+    clearImmediate(value: unknown): void;
     queueMicrotask(callback: (...args: unknown[]) => unknown): void;
   };
 

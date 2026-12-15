@@ -570,16 +570,14 @@ static void SetImmediate(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
-// clearImmediate(value): clears `value` and returns true if it is an Immediate, or returns false
-// for anything else, which the bootstrap then treats as JSG does.
+// clearImmediate(value): clears `value` if it is an Immediate, and ignores anything else.
 static void ClearImmediate(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
     KJ_IF_SOME(immediate, immediateHandler(js).tryUnwrap(js, args[0])) {
       currentGlobalScope(js).clearImmediate(kj::mv(immediate));
-      return js.boolean(true);
     }
-    return js.boolean(false);
+    return v8::Local<v8::Value>(js.undefined());
   });
 }
 

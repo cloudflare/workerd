@@ -18,7 +18,8 @@ jsg::Ref<Immediate> TimersUtil::setImmediate(jsg::Lock& js,
   return global.setImmediate(js, kj::mv(function), kj::mv(args));
 }
 
-void TimersUtil::clearImmediate(jsg::Lock& js, kj::Maybe<jsg::Ref<Immediate>> maybeImmediate) {
+void TimersUtil::clearImmediate(
+    jsg::Lock& js, kj::OneOf<jsg::Ref<Immediate>, jsg::JsValue> maybeImmediate) {
   auto context = js.v8Context();
   auto& global = jsg::extractInternalPointer<ServiceWorkerGlobalScope, true>(
       js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
