@@ -1,8 +1,10 @@
 using Workerd = import "/workerd/workerd.capnp";
 using UrlPatternModules = import "urlpattern-modules.capnp";
 
-# Runs the URLPattern suite against the TypeScript implementation
-# (src/per_isolate/urlpattern/) with its legacy (jsg::UrlPattern) parser.
+# Runs the URLPattern suite with the standard (ada) parser and the dateless
+# WebIDL opt-ins, spec_compliant_property_attributes and
+# immutable_api_prototypes, which BUILD.bazel's --experimental allows: they
+# leave URLPattern's surface as the suite expects.
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
 # tests must hold at both extremes, so every flag the suite branches on is
@@ -11,18 +13,18 @@ using UrlPatternModules = import "urlpattern-modules.capnp";
 
 const unitTests :Workerd.Config = (
   services = [
-    ( name = "urlpattern-legacy-ts",
+    ( name = "urlpattern-opt-in",
       worker = (
         modules = UrlPatternModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
           "expose_global_message_channel",
-          "urlpattern_original",
-          "do_not_set_tostring_tag",
+          "urlpattern_standard",
+          "set_tostring_tag",
+          "spec_compliant_property_attributes",
+          "immutable_api_prototypes",
         ],
-        bindings = [(name = "USING_TS_IMPL", json = "true")],
       )
     ),
   ],
-  autogates = ["workerd-autogate-ts-url-pattern"],
 );

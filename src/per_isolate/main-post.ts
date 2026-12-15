@@ -235,10 +235,9 @@ if (autogates['ts-text-encoder']) {
   });
 }
 
-// The TypeScript URLPattern replaces the C++ ones, which global-scope.h then
-// leaves out, installed as URL is. The module reads the flags as it loads,
+// URLPattern, installed as URL is. The module reads the flags as it loads,
 // the urlpattern_standard parser among them.
-if (autogates['ts-url-pattern']) {
+{
   const { URLPattern } = require('urlpattern/urlpattern');
   removeToStringTagUnlessFlagged(URLPattern.prototype);
   ObjectDefineProperties(globalThis, {

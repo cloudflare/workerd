@@ -18,15 +18,8 @@
 
 import { strictEqual, ok } from 'node:assert';
 
-// The TypeScript URLPattern (the TS_URL_PATTERN autogate, in the
-// @all-autogates variant) matches with the builtin RegExp exec, so the
-// patched one is never called (src/tests/urlpattern/AGENTS.md, ledger #4).
-// It is an own property of the global; JSG puts the C++ one on the
-// global's prototype.
-const usingTsUrlPattern = !Object.hasOwn(
-  Object.getPrototypeOf(globalThis),
-  'URLPattern'
-);
+// URLPattern (src/per_isolate/urlpattern/) matches with the builtin RegExp
+// exec, so the patched one is never called while matching.
 
 export const urlpatternRegexSearchOobRegression = {
   async test() {
@@ -92,9 +85,8 @@ export const urlpatternRegexSearchOobRegression = {
       armed = true;
       // Should not crash — the hardened code rejects non-Array results.
       const result2 = p2.exec({ pathname: '/y' });
-      // After the fix, non-array results are treated as no-match (null).
-      // The TypeScript implementation does not call the patched exec.
-      strictEqual(result2 === null, !usingTsUrlPattern);
+      // Matching does not call the patched exec, so the pattern matches.
+      ok(result2 !== null);
     } finally {
       armed = false;
       RegExp.prototype.exec = realExec;

@@ -24,7 +24,7 @@ export function attributes(descriptor) {
 }
 
 // The string-keyed own properties of `object`, in order, but for
-// `constructor`, whose position JSG and a class put differently.
+// `constructor`, which a class defines first.
 export function memberNames(object) {
   return Object.getOwnPropertyNames(object).filter((k) => k !== 'constructor');
 }

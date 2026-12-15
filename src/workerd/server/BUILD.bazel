@@ -247,8 +247,6 @@ wd_cc_library(
         "//src/workerd/api:capnp",
         "//src/workerd/api:kv",
         "//src/workerd/api:streams",
-        "//src/workerd/api:urlpattern",
-        "//src/workerd/api:urlpattern-standard",
         "//src/workerd/api:worker-loader",
         "//src/workerd/api:wrapped-binding",
         "//src/workerd/api/analytics-engine-api",

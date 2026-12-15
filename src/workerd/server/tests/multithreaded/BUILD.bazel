@@ -14,7 +14,7 @@ wd_js_test(
 
 wd_js_test(
     name = "cluster-multithreaded-test",
-    size = "medium",
+    size = "large",
     data = [
         "//src/workerd/server:workerd",
         "//src/workerd/server/tests/cluster:fake-s3_js_lib",

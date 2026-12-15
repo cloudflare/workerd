@@ -1,10 +1,7 @@
 using Workerd = import "/workerd/workerd.capnp";
 using UrlPatternModules = import "urlpattern-modules.capnp";
 
-# Runs the URLPattern suite against the C++ standard implementation with the dateless
-# opt-ins that move its surface toward WebIDL: it shows which of the
-# TypeScript implementation's ledger rows the C++ already matches with
-# them on. It has no TypeScript counterpart, which always matches WebIDL.
+# Runs the URLPattern suite with the standard (ada) parser.
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
 # tests must hold at both extremes, so every flag the suite branches on is
@@ -13,7 +10,7 @@ using UrlPatternModules = import "urlpattern-modules.capnp";
 
 const unitTests :Workerd.Config = (
   services = [
-    ( name = "urlpattern-opt-in-cpp",
+    ( name = "urlpattern-standard",
       worker = (
         modules = UrlPatternModules.modules,
         compatibilityFlags = [
@@ -21,10 +18,7 @@ const unitTests :Workerd.Config = (
           "expose_global_message_channel",
           "urlpattern_standard",
           "set_tostring_tag",
-          "spec_compliant_property_attributes",
-          "immutable_api_prototypes",
         ],
-        bindings = [(name = "USING_TS_IMPL", json = "false")],
       )
     ),
   ],

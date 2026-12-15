@@ -32,8 +32,6 @@
 #include <workerd/api/trace.h>
 #include <workerd/api/tracing.h>
 #include <workerd/api/unsafe.h>
-#include <workerd/api/urlpattern-standard.h>
-#include <workerd/api/urlpattern.h>
 #include <workerd/api/worker-loader.h>
 #include <workerd/api/worker-rpc.h>
 #include <workerd/api/workers-module.h>

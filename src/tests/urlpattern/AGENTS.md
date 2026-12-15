@@ -2,28 +2,23 @@
 
 An informal specification of URLPattern as implemented in workerd, kept in
 lockstep with the test suite in this directory. **The tests are the
-normative artifact.** The cells run the same modules
-(`urlpattern-modules.capnp`) against the C++ implementations and the
-TypeScript one:
+normative artifact.** The implementation is in `src/per_isolate/urlpattern/`
+(see its `AGENTS.md`), over the parser `urlpattern_standard` selects: ada,
+or the legacy `jsg::UrlPattern` under `urlpattern_original`. The cells run
+the same modules (`urlpattern-modules.capnp`):
 
-| Cell | Implementation | Flags the suite branches on |
+| Cell | Parser | Flags the suite branches on |
 | --- | --- | --- |
-| `urlpattern-standard-cpp` | `api/urlpattern-standard.{h,c++}` (ada) | `urlpattern_standard`, `set_tostring_tag` |
-| `urlpattern-legacy-cpp` | `api/urlpattern.{h,c++}` (`jsg::UrlPattern`) | `urlpattern_original`, `do_not_set_tostring_tag` |
-| `urlpattern-opt-in-cpp` | standard, with the dateless WebIDL opt-ins | standard + `spec_compliant_property_attributes`, `immutable_api_prototypes` (`--experimental`) |
-| `urlpattern-standard-ts`, `urlpattern-legacy-ts` | `src/per_isolate/urlpattern/`, under the `TS_URL_PATTERN` autogate | as the C++ cell of the same name |
+| `urlpattern-standard` | ada | `urlpattern_standard`, `set_tostring_tag` |
+| `urlpattern-legacy` | `jsg::UrlPattern` | `urlpattern_original`, `do_not_set_tostring_tag` |
+| `urlpattern-opt-in` | ada, with the dateless WebIDL opt-ins | as `urlpattern-standard`, plus `spec_compliant_property_attributes` and `immutable_api_prototypes` (`--experimental`) |
 
-`which-impl.js` reads the flags; a cell's `USING_TS_IMPL` binding says which
-implementation it means to run. `enable_fast_jsg_struct` is not pinned: the
-`@` and `@all-compat-flags` variants run each cell with it off and on.
+`which-impl.js` reads the flags.
 
-The TypeScript implementation honors the dated flags above and is otherwise
-WebIDL-conformant, so it differs from the C++ only toward the spec, in the
-rows of the ledger below. The exception is `Symbol.toStringTag`, which is
-writable, as JSG's is, where WebIDL makes it non-writable. Each row is
-pinned on both sides with a `usingTsImpl` branch. The C++ cells disable the
-`@all-autogates` variant, which would run the TypeScript implementation
-under them.
+The implementation honors the dated flags above and is otherwise
+WebIDL-conformant, whatever the parser. The exception is
+`Symbol.toStringTag`, which is writable, as JSG's classes' is, where WebIDL
+makes it non-writable.
 
 ## Core semantics
 
@@ -36,42 +31,41 @@ under them.
   baseURL's search and hash as well.
 - **Errors:** every standard failure is `TypeError: Failed to construct
   URLPattern` (or `Failed to exec URLPattern` / `Failed to test URLPattern`);
-  the legacy parser's messages say what failed.
+  the legacy parser's messages say what failed. Calling the constructor
+  without `new` is the language's TypeError.
 - **RegExp flags:** `v` (standard) and `u` (legacy), plus `i` under
   `ignoreCase`.
-- **Construction and `RegExp.prototype.exec`:** the standard parser asks a
-  protocol pattern that compiles to a RegExp (not `*` or an exact protocol)
-  whether it matches each special scheme, through the current
-  `RegExp.prototype.exec`, in both implementations. What a patched `exec`
-  returns decides whether the pathname compiles as an opaque path's, and
-  what it throws escapes the constructor (`pollution.js`). The legacy
-  parser calls nothing while it compiles.
+- **`RegExp.prototype.exec`:** matching uses the builtin, so a patched
+  `exec` is never called while matching. Compiling, the standard parser asks
+  a protocol pattern that compiles to a RegExp (not `*` or an exact
+  protocol) whether it matches each special scheme, through the current
+  `RegExp.prototype.exec`: what a patched `exec` returns decides whether the
+  pathname compiles as an opaque path's, and what it throws escapes the
+  constructor (`pollution.js`). The legacy parser calls nothing while it
+  compiles.
 - **Inputs:** an object, `null` or `undefined` is a `URLPatternInit`
-  (a URL included, read through its getters); anything else a string. A
+  (a URL included, read through its getters), whose members are read in
+  lexicographic order; anything else a string. Every string is a
+  USVString (a lone surrogate becomes U+FFFD), whatever the parser. A
   string input is parsed as a URL; one that does not parse, or a baseURL
   that does not, does not match. An init input is processed as URL
   components; when that fails the standard parser does not match and the
   legacy one throws its message. An init with a baseURL throws.
-- **Results:** `inputs` holds the string input and baseURL, or a copy of
-  the init. Groups are named by the pattern's names, wildcards and regexp
-  groups numbered; an unmatched optional group is `undefined` (standard) or
-  `''` (legacy).
 - **Constructor overloads:** with two arguments, a second that is an
   object, `null` or `undefined` is the options, anything else the baseURL.
+  With three, the second is the baseURL, converted to a string whatever its
+  type, and the third the options.
+- **Results:** `inputs` holds the string input and baseURL, or a copy of
+  the init with only the members it has. Groups are named by the pattern's
+  names, in its order, wildcards and regexp groups numbered; an unmatched
+  optional group is `undefined` (standard) or `''` (legacy). Results, their
+  components and the init's copy have their members in lexicographic order,
+  and, like the groups, are made without running a setter on
+  `Object.prototype` or `Array.prototype` (`results.js`, `pollution.js`).
+- **Shape:** WebIDL's member order, accessor names and function lengths,
+  and a non-writable `prototype` on the constructor, whatever the flags. The
+  legacy parser has no `hasRegExpGroups`. The global is an own,
+  non-enumerable property of `globalThis`, not of its prototype
+  (`api-surface.js`).
 - **Serialization:** a URLPattern throws `DataCloneError: Could not
   serialize object of type "<constructor>".`; results are plain objects.
-
-## Ledger
-
-| # | Area | C++ | TypeScript | Test |
-| --- | --- | --- | --- | --- |
-| 1 | Standard group order | ada's `std::unordered_map` order | the pattern's | `results.js` |
-| 2 | `URLPatternInit` read order | declared (`protocol` … `hash`, `baseURL`) | lexicographic | `conversions.js` |
-| 3 | Result and `inputs` copy member order | declared (`inputs`, `protocol` …; `input`, `groups`) | lexicographic | `results.js` |
-| 4 | Patched `RegExp.prototype.exec` while matching | called for each component ada's fast paths do not cover; legacy all eight | not called | `pollution.js` |
-| 5 | Legacy lone surrogates | WTF-8 | U+FFFD | `conversions.js` |
-| 6 | Three arguments | an object or `undefined` second argument is the options (`undefined`: no baseURL); the third is read and ignored | the second is the baseURL (`ToUSVString`) | `construction.js`, `conversions.js` |
-| 7 | Accessor names, constructor `prototype`, global | JSG: anonymous, writable, on the global's prototype (WebIDL under the opt-ins) | WebIDL | `api-surface.js` |
-| 8 | Calling without `new` | JSG's TypeError message | the language's | `construction.js` |
-| 9 | `Object.prototype` setters | groups always set, so a setter takes them; without `enable_fast_jsg_struct` results assigned too | data properties | `pollution.js` |
-| 10 | `inputs` copy of an init under `enable_fast_jsg_struct` | every member, those absent `undefined` | the members present | `results.js` |

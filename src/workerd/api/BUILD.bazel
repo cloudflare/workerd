@@ -476,8 +476,6 @@ wd_cc_library(
         ":streams",
         ":streams-compression",
         ":streams-encoding",
-        ":urlpattern",
-        ":urlpattern-standard",
         ":worker-loader",
         "//src/workerd/jsg:rtti",
     ],
@@ -697,31 +695,6 @@ wd_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//src/workerd/jsg",
-        "@capnp-cpp//src/kj",
-    ],
-)
-
-wd_cc_library(
-    name = "urlpattern",
-    srcs = ["urlpattern.c++"],
-    hdrs = ["urlpattern.h"],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":url",
-        "//src/workerd/jsg",
-        "@capnp-cpp//src/kj",
-    ],
-)
-
-wd_cc_library(
-    name = "urlpattern-standard",
-    srcs = ["urlpattern-standard.c++"],
-    hdrs = ["urlpattern-standard.h"],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":urlpattern-regex",
-        "//src/workerd/jsg",
-        "@ada-url",
         "@capnp-cpp//src/kj",
     ],
 )
@@ -1129,8 +1102,6 @@ kj_test(
         ":html-rewriter",
         ":rtti",
         ":streams",
-        ":urlpattern",
-        ":urlpattern-standard",
         "//src/rust/jsg-cpp:ffi",
         "//src/workerd/io",
         "//src/workerd/jsg:rtti",

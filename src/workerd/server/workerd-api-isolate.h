@@ -43,8 +43,6 @@
 #include <workerd/api/tracing.h>
 #include <workerd/api/unsafe.h>
 #include <workerd/api/url.h>
-#include <workerd/api/urlpattern-standard.h>
-#include <workerd/api/urlpattern.h>
 #include <workerd/api/web-socket.h>
 #include <workerd/api/worker-loader.h>
 #include <workerd/api/worker-rpc.h>
@@ -107,8 +105,6 @@ namespace workerd::server {
   EW_MEMORY_CACHE_ISOLATE_TYPES,                        \
   EW_SNAPSHOT_ISOLATE_TYPES,                            \
   EW_URL_ISOLATE_TYPES,                                 \
-  EW_URLPATTERN_ISOLATE_TYPES,                          \
-  EW_URLPATTERN_STANDARD_ISOLATE_TYPES,                 \
   EW_WEB_FILESYSTEM_ISOLATE_TYPE,                       \
   EW_FILESYSTEM_ISOLATE_TYPES,                          \
   EW_WEBSOCKET_ISOLATE_TYPES,                           \

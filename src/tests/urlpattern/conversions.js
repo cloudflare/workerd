@@ -6,7 +6,6 @@
 // URLPatternOptions dictionaries, and USVStrings.
 
 import { throws, strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl, urlPatternStandard } from 'which-impl';
 import { kComponents, kInitMembers, kLoneSurrogate } from 'helpers';
 
 // An init whose every member logs its read.
@@ -26,8 +25,7 @@ function loggingInit(log) {
 
 export const initReadOrder = {
   test() {
-    // Ledger #2.
-    const expected = usingTsImpl ? kInitMembers : [...kComponents, 'baseURL'];
+    // WebIDL reads a dictionary's members in lexicographic order.
     for (const use of [
       (init) => new URLPattern(init),
       (init) => new URLPattern({}).exec(init),
@@ -35,7 +33,7 @@ export const initReadOrder = {
     ]) {
       const log = [];
       use(loggingInit(log));
-      deepStrictEqual(log, expected);
+      deepStrictEqual(log, kInitMembers);
     }
   },
 };
@@ -87,16 +85,9 @@ export const argumentConversionOrder = {
           return false;
         },
       });
-    // Ledger #6: the C++ takes an object second argument as the options,
-    // reads the third and ignores it, so the relative pattern has no
-    // baseURL.
-    if (usingTsImpl) {
-      make();
-      deepStrictEqual(log, ['base', 'base2', 'ignoreCase']);
-    } else {
-      throws(make, { name: 'TypeError' });
-      deepStrictEqual(log, ['base', 'ignoreCase']);
-    }
+    // With three arguments the second is the baseURL, whatever its type.
+    make();
+    deepStrictEqual(log, ['base', 'base2', 'ignoreCase']);
   },
 };
 
@@ -119,25 +110,24 @@ export const optionsReadOnlyIgnoreCase = {
 
 export const loneSurrogates = {
   test() {
-    // Ledger #5: the legacy C++ keeps WTF-8 bytes; USVStrings replace the
-    // surrogate with U+FFFD, which the pattern percent-encodes.
-    const usv = urlPatternStandard || usingTsImpl;
+    // Whatever the parser, USVStrings replace the surrogate with U+FFFD,
+    // which the pattern percent-encodes.
     const replacement = '/%EF%BF%BD';
     strictEqual(
       new URLPattern({ pathname: `/${kLoneSurrogate}` }).pathname,
-      usv ? replacement : '/%ED%A0%80'
+      replacement
     );
     strictEqual(
       new URLPattern({ pathname: replacement }).test({
         pathname: `/${kLoneSurrogate}`,
       }),
-      usv
+      true
     );
     strictEqual(
       new URLPattern({ pathname: replacement }).test(
         `https://a/${kLoneSurrogate}`
       ),
-      usv
+      true
     );
   },
 };

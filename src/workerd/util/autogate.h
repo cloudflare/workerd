@@ -95,10 +95,6 @@ namespace workerd::util {
   /* Enables the V8 startup-snapshot pipeline: a throwaway zygote Worker is built to produce a     \
      startup snapshot, and the real Worker's isolate is then created from it. */                   \
   V(STARTUP_SNAPSHOT)                                                                              \
-  /* URLPattern is the TypeScript implementation from the per-isolate bootstrap                    \
-     (src/per_isolate/urlpattern/) rather than the C++ classes in api/urlpattern.h and             \
-     api/urlpattern-standard.h. */                                                                 \
-  V(TS_URL_PATTERN)                                                                                \
   /* Enables the TypeScript web streams implementation */                                          \
   V(TS_WEB_STREAMS)                                                                                \
   /* Visits handles that would otherwise stay unvisited strong roots, so cycles through them can   \

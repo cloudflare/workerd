@@ -289,7 +289,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   TextEncoder: typeof TextEncoder;
   navigator: Navigator;
   Navigator: typeof Navigator;
-  URLPattern: typeof URLPattern;
   Blob: typeof Blob;
   File: typeof File;
   FormData: typeof FormData;
@@ -312,6 +311,7 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   QuotaExceededError: typeof QuotaExceededError;
   URL: typeof URL;
   URLSearchParams: typeof URLSearchParams;
+  URLPattern: typeof URLPattern;
   MessageChannel: typeof MessageChannel;
   MessagePort: typeof MessagePort;
   EventSource: typeof EventSource;

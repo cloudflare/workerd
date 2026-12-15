@@ -128,7 +128,7 @@ class (see `src/per_isolate/AGENTS.md` for the bootstrap's conventions):
    `JSG_TS_OVERRIDE(type Name = never);` to its `JSG_RESOURCE_TYPE` block, and
    `JSG_STRUCT_TS_OVERRIDE(type Name = never);` after each `JSG_STRUCT` the
    manifest now publishes, each with a comment naming the file that declares
-   it (see `src/workerd/api/urlpattern-standard.h`). The generator rejects a
+   it (see `src/workerd/jsg/dom-exception.h`). The generator rejects a
    name that both RTTI and the manifest declare.
 3. Delete the API's file in `defines/`, if it has one. The generator rejects
    a name that both a define and the manifest declare.
@@ -150,7 +150,7 @@ The declaration must also hold across:
   Worker's compatibility date, from the members its `JSG_RESOURCE_TYPE`
   block registers under that date's flags, and the global scope
   (`src/workerd/api/global-scope.h`) may pick a different C++ class by
-  flag, as it does for `URLPattern`. A per-isolate declaration is
+  flag. A per-isolate declaration is
   the same at every date, and the snapshot shows only the latest date and
   experimental. Where the C++ declaration varies, publish the latest date's
   shape, and say beside it what older dates lack or ignore, as
@@ -162,8 +162,8 @@ The declaration must also hold across:
 which RTTI generates from the C++ class's nested type in the global scope.
 An API without one, because it has no C++ class or the port deletes it, has
 no `self.Name` until the port declares it some other way, as the global
-scope's `JSG_TS_OVERRIDE` does for `URL` and `EventSource`; the type test's
-`self.Name` check fails until it does.
+scope's `JSG_TS_OVERRIDE` does for `URL`, `URLPattern` and `EventSource`;
+the type test's `self.Name` check fails until it does.
 
 ### Naming conventions
 

@@ -2,9 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// util.inspect() of a URLPattern and its prototype. Both implementations
-// format through formatJsgResourceType, which lists the prototype's
-// accessors in order.
+// util.inspect() of a URLPattern and its prototype. It formats through
+// formatJsgResourceType, which lists the prototype's accessors in order.
 
 import { inspect } from 'node:util';
 import { strictEqual } from 'node:assert';

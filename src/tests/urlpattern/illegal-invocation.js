@@ -3,8 +3,8 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Every member is brand-checked: any other receiver, an object inheriting
-// from the prototype included, throws JSG's illegal-invocation TypeError,
-// before any argument is converted.
+// from the prototype included, throws the illegal-invocation TypeError that
+// JSG's classes throw, before any argument is converted.
 
 import { throws } from 'node:assert';
 import { kIllegalInvocation, kAttributes } from 'helpers';
