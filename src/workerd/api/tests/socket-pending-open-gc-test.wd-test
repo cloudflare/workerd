@@ -16,13 +16,12 @@ const unitTests :Workerd.Config = (
         bindings = [
           (name = "SELF", service = "socket-pending-open-gc-test"),
           (name = "openedStateWeak", json = "true"),
+          ( name = "REJECTS",
+            service = (name = "socket-pending-open-gc-test", entrypoint = "Rejects")),
           ( name = "NEVER_ACCEPTS",
             service = (name = "socket-pending-open-gc-test", entrypoint = "NeverAccepts")),
         ],
       )
-    ),
-    ( name = "internet",
-      network = (allow = ["private"]),
     ),
   ],
   autogates = ["workerd-autogate-socket-opened-state-weak"],

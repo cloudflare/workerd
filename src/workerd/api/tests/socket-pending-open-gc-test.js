@@ -6,12 +6,19 @@
 // collected. With the socket-opened-state-weak autogate off, the continuations that record the
 // `opened` outcome keep it alive instead; `env.openedStateWeak` says which to expect.
 
-import { connect } from 'cloudflare:sockets';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { strictEqual } from 'node:assert';
+import { rejects, strictEqual } from 'node:assert';
 
 const ROUNDS = 20;
 const kept = [];
+
+// Closes without accepting, so a peer asking for secureTransport 'on' sees `opened` reject
+// immediately in-process.
+export class Rejects extends WorkerEntrypoint {
+  async connect(socket) {
+    await socket.close();
+  }
+}
 
 // Never accepts the connection, so the peer's `opened` can't settle while the peer's request is
 // alive. A connection whose peer asked for secureTransport 'on' opens only once the handler calls
@@ -31,9 +38,11 @@ export default {
     const url = new URL(req.url);
     let socket;
     if (url.pathname === '/settled') {
-      // Control: wait for `opened` to settle before the request ends. Nothing listens on port 1.
-      socket = connect('localhost:1');
-      await socket.opened.catch(() => {});
+      // Control: wait for `opened` to settle before the request ends.
+      socket = env.REJECTS.connect('db.example:5432', {
+        secureTransport: 'on',
+      });
+      await rejects(socket.opened);
     } else {
       socket = env.NEVER_ACCEPTS.connect('db.example:5432', {
         secureTransport: 'on',

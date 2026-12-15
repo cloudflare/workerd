@@ -593,6 +593,7 @@ static PROCESS: LazyLock<KjArc<ffi::ProcessState>> = LazyLock::new(|| {
 /// unless a test enables experimental features such as cluster mode.
 fn test_factory_options(experimental: bool) -> ffi::FactoryOptions {
     ffi::FactoryOptions {
+        console_mode: ffi::ConsoleMode::STDOUT,
         async_trace_stacks: KjMaybe::None,
         async_trace_promises: false,
         experimental,
