@@ -1950,4 +1950,15 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # requires, so an unpaired surrogate becomes U+FFFD (EF BF BD). Without the flag it is kept as
   # WTF-8, so `new Blob(['\ud800'])` holds ED A0 80, which is not valid UTF-8. Both take 3 bytes,
   # so a Blob's size is the same either way; only its bytes differ.
+
+  nodeEventsArgsStandard @216 :Bool
+      $compatEnableFlag("node_events_args_standard")
+      $compatDisableFlag("node_events_args_legacy")
+      $compatEnableDate("2027-01-12");
+  # The `node:events` helpers `listenerCount()` and `getMaxListeners()` throw a TypeError with code
+  # ERR_INVALID_ARG_TYPE when the emitter argument is neither an EventEmitter nor an EventTarget,
+  # as Node.js does. `setMaxListeners()`, static and on an EventEmitter, throws a TypeError for a
+  # limit that is not a number and a RangeError for a negative or NaN limit, with Node.js's error
+  # messages. Without the flag, the helpers return 0 and the default limit for such arguments, and
+  # `setMaxListeners()` throws a RangeError for any invalid limit.
 }
