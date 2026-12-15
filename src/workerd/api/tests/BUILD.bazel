@@ -1594,6 +1594,10 @@ wd_test(
 # its snapshot, start in parallel. The @all-compat-flags variant would turn the temporal flag
 # on, which the cases without that flag expect to be off.
 [wd_test(
+    # Each group starts 6-13 worker services before any case runs, compiling the per-isolate
+    # bootstrap from source under --predictable; in arm64 debug builds with @all-autogates that
+    # can exceed the 15s medium timeout.
+    size = "large",
     src = "startup-snapshot-globals-%s-test.wd-test" % group,
     args = ["--experimental"],
     data = [
