@@ -6,13 +6,10 @@
 // of its own because the handler needs the experimental compatibility flag.
 //   /on-hibernate/start    Starts the object.
 //   /on-hibernate/evict    Evicts the object, which runs its handler.
-//   /on-hibernate/started  Whether the handler has started.
 
 import { DurableObject } from 'cloudflare:workers';
 import { onHibernate } from 'cloudflare:durable-objects';
 import unsafe from 'workerd:unsafe';
-
-let handlerStarted = false;
 
 export class Sleeper extends DurableObject {
   fetch() {
@@ -20,7 +17,7 @@ export class Sleeper extends DurableObject {
   }
 
   async [onHibernate]() {
-    handlerStarted = true;
+    console.error('onHibernate started');
     await scheduler.wait(60_000);
   }
 }
@@ -38,8 +35,6 @@ export default {
         } catch (err) {
           return new Response(String(err), { status: 500 });
         }
-      case '/on-hibernate/started':
-        return Response.json(handlerStarted);
     }
     return new Response('Not found', { status: 404 });
   },
