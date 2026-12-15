@@ -6,6 +6,7 @@
 //! graph, listen, and either wait for the drain signal or run the tests or benchmarks.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
@@ -244,6 +245,7 @@ async fn start(
         bound.inbound,
         cluster_init,
         multithread_role,
+        &HashSet::new(),
     )
     .await?;
     report_unmatched_overrides(&server, &options.overrides, config, for_test)?;

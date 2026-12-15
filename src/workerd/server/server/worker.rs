@@ -384,22 +384,19 @@ impl WorkerService {
                 this.loopback_actor_class(class_name)?,
             ));
         }
-        this.link(
-            LinkedChannels {
-                tables: table.finish()?,
-                actor: Vec::new(),
-                first_with_props,
-                cache: None,
-                tails: Vec::new(),
-                streaming_tails: Vec::new(),
-                worker_loaders: Vec::new(),
-                access_binding_channel: None,
-                has_debug_port: false,
-                server,
-                abort_isolate: Some(abort_isolate),
-            },
-            None,
-        )?;
+        this.link_channels(LinkedChannels {
+            tables: table.finish()?,
+            actor: Vec::new(),
+            first_with_props,
+            cache: None,
+            tails: Vec::new(),
+            streaming_tails: Vec::new(),
+            worker_loaders: Vec::new(),
+            access_binding_channel: None,
+            has_debug_port: false,
+            server,
+            abort_isolate: Some(abort_isolate),
+        })?;
         Ok(this)
     }
 }
@@ -533,7 +530,7 @@ impl WorkerService {
         storage_path: Option<&str>,
         persistent_self_tokens: Persistent,
         cluster: Option<&Rc<ClusterNode>>,
-    ) -> Result<Rc<ActorNamespace>> {
+    ) -> Result<()> {
         let namespace = ActorNamespace::new(
             Rc::clone(&self.factory),
             self.service_name.clone().unwrap_or_default(),
@@ -548,8 +545,8 @@ impl WorkerService {
         namespace.link(storage_path)?;
         self.namespaces
             .borrow_mut()
-            .insert(key.to_owned(), Rc::clone(&namespace));
-        Ok(namespace)
+            .insert(key.to_owned(), namespace);
+        Ok(())
     }
 
     /// The factory the worker was compiled by, for its namespaces' storage, containers and
@@ -764,12 +761,11 @@ impl WorkerService {
         self.pending.borrow_mut().take()
     }
 
-    /// Installs the channel table and opens the namespaces' storage. `storage_path` is the
-    /// directory of the worker's `localDisk` storage service, if any. A Workflow's namespace
-    /// opened its own when it was created (`init_workflow_namespace`).
-    pub fn link(&self, channels: LinkedChannels, storage_path: Option<&str>) -> Result<()> {
+    /// Installs the worker's channel table and OTLP exporter. Call [`Self::link_namespaces`]
+    /// afterwards to open its Durable Object namespaces' storage.
+    pub fn link_channels(&self, channels: LinkedChannels) -> Result<()> {
         if self.channels.borrow().is_some() {
-            return Err(kj::failed!("already called link()"));
+            return Err(kj::failed!("already called link_channels()"));
         }
         let server = channels.server.upgrade();
         let exporter = server
@@ -779,6 +775,13 @@ impl WorkerService {
             ffi::worker_set_otlp_exporter(&self.worker, exporter.handle(), &exporter.settings);
         }
         *self.channels.borrow_mut() = Some(Rc::new(channels));
+        Ok(())
+    }
+
+    /// Opens the namespaces' storage. `storage_path` is the directory of the worker's `localDisk`
+    /// storage service, if any. A Workflow's namespace opened its own when it was created
+    /// (`init_workflow_namespace`).
+    pub fn link_namespaces(&self, storage_path: Option<&str>) -> Result<()> {
         for namespace in self.namespaces.borrow().values() {
             if !namespace.is_linked() {
                 namespace.link(storage_path)?;
@@ -986,6 +989,10 @@ struct ActorClassImpl {
 }
 
 impl ActorClass for ActorClassImpl {
+    fn is_broken(&self) -> bool {
+        self.worker.broken.get()
+    }
+
     fn new_actor(&self, request: NewActor<'_>) -> Result<KjOwn<ffi::ActorHandle>> {
         if self.worker.broken.get() {
             return Err(invalid_config_error());

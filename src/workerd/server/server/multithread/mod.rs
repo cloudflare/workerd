@@ -332,9 +332,9 @@ async fn build_thread_server(
         config.inbound.clone(),
         cluster,
         Some(role),
+        &config.broken_services,
     )
     .await?;
-    server.mark_workers_broken(&config.broken_services);
     Ok((factory, server))
 }
 

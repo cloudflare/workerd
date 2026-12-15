@@ -805,6 +805,12 @@ impl ClusterNode {
         self.namespaces.borrow_mut().insert(hash, namespace);
     }
 
+    #[cfg(test)]
+    pub(crate) fn namespace(&self, unique_key: &str) -> Option<Rc<ActorNamespace>> {
+        let hash = cluster::namespace_hash(unique_key);
+        self.namespaces.borrow().get(&hash).and_then(Weak::upgrade)
+    }
+
     pub fn mark_handing_off(&self, object: String) {
         self.shared.mark_handing_off(object);
     }

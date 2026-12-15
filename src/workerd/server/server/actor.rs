@@ -208,12 +208,44 @@ impl ActorNamespace {
         self.broken.set(true);
     }
 
+    /// Whether this namespace or the worker implementing its actor class (for example a Workflow's
+    /// engine worker) cannot handle requests.
+    #[must_use]
+    pub fn is_broken(&self) -> bool {
+        self.broken.get() || self.actor_class.is_broken()
+    }
+
     /// Puts a durable namespace on disk under the cluster's control; before `link`.
+    ///
+    /// Does not register the namespace with `ClusterNode::namespaces`; call
+    /// [`Self::register_cluster_alarms`] for healthy namespaces once linking completes so broken
+    /// deployments cannot shadow healthy ones or receive adopted alarms.
     pub fn set_cluster(&self, cluster: Rc<ClusterNode>) {
-        if let Some(unique_key) = self.unique_key() {
+        let _ = self.cluster.set(cluster);
+    }
+
+    /// Registers a healthy durable namespace with the single-loop or coordinator `ClusterNode` so
+    /// `alarms_loop` can adopt dead peers' alarms and `hands_off` can inspect local namespaces.
+    ///
+    /// Must only be called in cluster mode after [`Self::set_cluster`] and [`Self::link`].
+    pub fn register_cluster_alarms(&self) {
+        // Only the single-loop or coordinator thread runs `alarms_loop`; cross-thread handoff
+        // tracking uses `SharedClusterNode::handing_off`.
+        if !self
+            .multithread()
+            .is_none_or(MultithreadRole::owns_alarm_store)
+        {
+            return;
+        }
+        debug_assert!(
+            self.cluster.get().is_some(),
+            "register_cluster_alarms called before set_cluster"
+        );
+        if let Some(cluster) = self.cluster()
+            && let Some(unique_key) = self.unique_key()
+        {
             cluster.add_namespace(unique_key, Weak::clone(&self.this));
         }
-        let _ = self.cluster.set(cluster);
     }
 
     /// Configures this namespace for multithreaded mode; must be called before `link`.
@@ -306,7 +338,7 @@ impl ActorNamespace {
 
     /// Schedules an alarm adopted from a dead peer: it claims the object when it fires.
     pub fn adopt_alarm(&self, actor: &str, name: Option<&[u8]>, at_ms: u64) -> Result<()> {
-        if self.broken.get() {
+        if self.is_broken() {
             return Err(kj::failed!(
                 "the namespace cannot adopt alarms because its worker cannot handle requests"
             ));
@@ -350,7 +382,7 @@ impl ActorNamespace {
     /// is no hop to another: the peer is answered as `moved`, so that it finds the leader itself
     /// and its route cache stops pointing here.
     async fn resolve(&self, id: KjOwn<ActorIdHandle>, remote: bool) -> Result<Resolved> {
-        if self.broken.get() {
+        if self.is_broken() {
             return Err(invalid_config_error());
         }
         let key = ffi::actor_id_key(&id);

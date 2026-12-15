@@ -111,6 +111,11 @@ pub trait ActorClass {
         Box::pin(async { Ok(()) })
     }
 
+    /// Whether the worker implementing this class cannot handle requests.
+    fn is_broken(&self) -> bool {
+        false
+    }
+
     /// Constructs an actor of this class.
     fn new_actor(&self, request: NewActor<'_>) -> Result<KjOwn<ffi::ActorHandle>>;
 

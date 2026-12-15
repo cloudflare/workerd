@@ -10,6 +10,7 @@
 //! debug-port requests into it.
 
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -592,6 +593,10 @@ impl Channel for InvalidConfigChannel {
 pub struct InvalidConfigActorClass;
 
 impl ActorClass for InvalidConfigActorClass {
+    fn is_broken(&self) -> bool {
+        true
+    }
+
     fn new_actor(&self, request: NewActor<'_>) -> Result<KjOwn<ffi::ActorHandle>> {
         let _ = request;
         Err(kj::failed!(
@@ -663,8 +668,9 @@ pub struct Server {
     report: Reporter,
     otlp: Option<OtlpTracing>,
     services: Services,
-    /// Durable namespaces by `uniqueKey`, for actor tokens.
-    namespaces_by_unique_key: HashMap<String, Rc<ActorNamespace>>,
+    /// Durable namespaces by `uniqueKey`, for actor tokens and cross-thread alarm scheduling;
+    /// populated once after Pass 3 linking (`finalize_workers`).
+    namespaces_by_unique_key: OnceCell<HashMap<String, Rc<ActorNamespace>>>,
     worker_loaders: RefCell<WorkerLoaders>,
     /// This instance's cluster, in cluster mode.
     cluster: Option<Rc<ClusterNode>>,
@@ -790,7 +796,9 @@ impl Server {
     /// Looks up a durable namespace by `uniqueKey`.
     #[must_use]
     pub fn namespace_by_unique_key(&self, unique_key: &str) -> Option<&Rc<ActorNamespace>> {
-        self.namespaces_by_unique_key.get(unique_key)
+        self.namespaces_by_unique_key
+            .get()
+            .and_then(|namespaces| namespaces.get(unique_key))
     }
 
     /// Whether this server is part of a `--multithreaded` run.
@@ -1218,7 +1226,6 @@ fn init_workflows(
     actor_configs: &ActorConfigs,
     report: &Reporter,
     cluster: Option<&Rc<ClusterNode>>,
-    namespaces_by_unique_key: &mut HashMap<String, Rc<ActorNamespace>>,
 ) -> Result<()> {
     for service_conf in config.get_services().map_err(capnp_error)? {
         let name = text(service_conf.get_name())?;
@@ -1230,15 +1237,7 @@ fn init_workflows(
                 return Ok(());
             }
             let conf = worker_conf.get_workflows_engine().map_err(capnp_error)?;
-            init_service_workflows(
-                &name,
-                conf,
-                services,
-                actor_configs,
-                report,
-                cluster,
-                namespaces_by_unique_key,
-            )
+            init_service_workflows(&name, conf, services, actor_configs, report, cluster)
         });
         tolerate_deployment(report, &name, result)?;
     }
@@ -1253,7 +1252,6 @@ fn init_service_workflows(
     actor_configs: &ActorConfigs,
     report: &Reporter,
     cluster: Option<&Rc<ClusterNode>>,
-    namespaces_by_unique_key: &mut HashMap<String, Rc<ActorNamespace>>,
 ) -> Result<()> {
     let Some(Service::Worker(app)) = services.get(name) else {
         report.service_error(
@@ -1273,9 +1271,7 @@ fn init_service_workflows(
         else {
             continue;
         };
-        if let Some(namespace) = engine.init_workflow(workflow, key, config, cluster)? {
-            namespaces_by_unique_key.insert(key.clone(), namespace);
-        }
+        engine.init_workflow(workflow, key, config, cluster)?;
     }
     Ok(())
 }
@@ -1369,15 +1365,15 @@ impl<'a> WorkflowEngine<'a> {
         }))
     }
 
-    /// Creates the namespace backing `workflow`, keyed `key`, on the app worker; or none after
-    /// reporting why it cannot.
+    /// Creates the namespace backing `workflow`, keyed `key`, on the app worker; or reports why it
+    /// cannot.
     fn init_workflow(
         &self,
         workflow: &Workflow,
         key: &str,
         config: &ActorConfig,
         cluster: Option<&Rc<ClusterNode>>,
-    ) -> Result<Option<Rc<ActorNamespace>>> {
+    ) -> Result<()> {
         let (workflow_name, class_name) = (workflow.name.as_str(), workflow.class_name.as_str());
         if self.app.has_actor_class(key) {
             self.report.service_error(
@@ -1387,7 +1383,7 @@ impl<'a> WorkflowEngine<'a> {
                      Durable Object class."
                 ),
             );
-            return Ok(None);
+            return Ok(());
         }
         if !self.app.has_workflow_class(class_name) {
             self.report.service_error(
@@ -1397,10 +1393,10 @@ impl<'a> WorkflowEngine<'a> {
                      Worker exports no such WorkflowEntrypoint."
                 ),
             );
-            return Ok(None);
+            return Ok(());
         }
         let Some(disk) = self.binding_storage(workflow_name, &workflow.binding_service) else {
-            return Ok(None);
+            return Ok(());
         };
 
         // The one engine class serves every Workflow, so a Workflow's identity travels in its
@@ -1430,7 +1426,7 @@ impl<'a> WorkflowEngine<'a> {
                     engine_class.unwrap_or("default")
                 ),
             );
-            return Ok(None);
+            return Ok(());
         };
         // The namespace's storage is the `bindingService` worker's directory.
         let storage_path = match self.services.get(disk) {
@@ -1447,16 +1443,14 @@ impl<'a> WorkflowEngine<'a> {
             );
         }
         // Restore-token persistence follows the engine's compatibility flags, not the app's.
-        self.app
-            .init_workflow_namespace(
-                key,
-                config.clone(),
-                actor_class,
-                storage_path,
-                self.engine.persistent_self_tokens(),
-                cluster,
-            )
-            .map(Some)
+        self.app.init_workflow_namespace(
+            key,
+            config.clone(),
+            actor_class,
+            storage_path,
+            self.engine.persistent_self_tokens(),
+            cluster,
+        )
     }
 
     /// The `localDisk` storage service of the worker a Workflow's `bindingService` names (which
@@ -1675,7 +1669,8 @@ impl Server {
     /// report every error before it refuses to serve.
     ///
     /// `inbound_listeners` are the sockets bound ahead of the services, by the service they
-    /// serve, for `Worker::Api::getInboundListeners()`.
+    /// serve, for `Worker::Api::getInboundListeners()`. `broken_services` names services already
+    /// known to be broken on the coordinator (for `--multithreaded` worker threads).
     #[expect(clippy::too_many_lines, reason = "the config's passes, in order")]
     pub async fn start(
         factory: Rc<Factory>,
@@ -1684,6 +1679,7 @@ impl Server {
         mut inbound_listeners: HashMap<String, Vec<ffi::InboundListener>>,
         cluster_init: Option<ClusterInit>,
         multithread: Option<MultithreadRole>,
+        broken_services: &HashSet<String>,
     ) -> Result<Rc<Self>> {
         let message = factory.config()?;
         let config = message.get_root::<config::Reader>().map_err(capnp_error)?;
@@ -1701,7 +1697,6 @@ impl Server {
 
         // Second pass: the services.
         let mut services = Services::default();
-        let mut namespaces_by_unique_key = HashMap::new();
         let service_confs = config.get_services().map_err(capnp_error)?;
         for (index, service_conf) in (0..).zip(service_confs) {
             let name = text(service_conf.get_name())?;
@@ -1722,13 +1717,6 @@ impl Server {
                 }
                 service => service?,
             };
-            if let Service::Worker(worker) = &service {
-                for (_, namespace) in worker.namespaces() {
-                    if let Some(unique_key) = namespace.unique_key() {
-                        namespaces_by_unique_key.insert(unique_key.to_owned(), namespace);
-                    }
-                }
-            }
             // A service of the same name (the first pass reported it) is replaced.
             if let Some(Service::Worker(replaced)) = services.0.insert(name, service) {
                 replaced.unlink();
@@ -1770,13 +1758,7 @@ impl Server {
                 &actor_configs,
                 &report,
                 cluster.as_ref(),
-                &mut namespaces_by_unique_key,
             )?;
-        }
-        if let Some(cluster) = &cluster {
-            for namespace in namespaces_by_unique_key.values() {
-                namespace.set_cluster(Rc::clone(cluster));
-            }
         }
         if let Some(role) = &multithread {
             for worker in services.0.values().filter_map(Service::as_worker) {
@@ -1802,7 +1784,7 @@ impl Server {
             report,
             otlp,
             services,
-            namespaces_by_unique_key,
+            namespaces_by_unique_key: OnceCell::new(),
             worker_loaders: RefCell::new(WorkerLoaders::default()),
             cluster,
             multithreaded: multithread.is_some(),
@@ -1811,9 +1793,16 @@ impl Server {
         let handle = Box::new(ServerHandle(Rc::downgrade(&server)));
         ffi::factory_set_server(server.factory.raw(), handle);
 
-        // Third pass: the links.
+        // Third pass: link worker channels first so binding and reference errors are recorded
+        // before attaching winning namespaces to the cluster and opening their storage.
+        let mut worker_storage = Vec::new();
         for (name, worker) in server.workers() {
-            tolerate_deployment(&server.report, name, server.link_worker(name, worker))?;
+            match server.link_worker_channels(name, worker) {
+                Ok(storage_path) => {
+                    worker_storage.push((name.to_owned(), Rc::clone(worker), storage_path));
+                }
+                Err(error) => tolerate_deployment(&server.report, name, Err(error))?,
+            }
         }
         for (name, service) in &server.services.0 {
             if let Service::Assets(assets) = service {
@@ -1821,19 +1810,109 @@ impl Server {
             }
         }
 
-        // A deployment's service with errors — or a service incompatible with `--multithreaded`,
-        // even under `--watch`'s tolerant reporter — fails every request.
-        for (name, worker) in server.workers() {
-            if server.report.is_broken(name) || multithread_broken.contains(name) {
-                worker.set_broken();
-            }
+        // Mark workers already known to be broken before picking cluster winners so
+        // `ActorNamespace::is_broken()` also reflects broken Workflow engine workers.
+        server.mark_broken_workers(&multithread_broken, broken_services);
+        let cluster_winners = server.attach_cluster_namespaces();
+        for (name, worker, storage_path) in worker_storage {
+            tolerate_deployment(
+                &server.report,
+                &name,
+                worker.link_namespaces(storage_path.as_deref()),
+            )?;
         }
+
+        server.finalize_workers(&multithread_broken, broken_services, cluster_winners);
         server.report.report_broken();
         Ok(server)
     }
 
-    /// Resolves everything `worker`'s config names into its channel table.
-    fn link_worker(self: &Rc<Self>, name: &str, worker: &Rc<WorkerService>) -> Result<()> {
+    /// Marks workers known to be broken from config/linking errors, `--multithreaded`
+    /// incompatibilities, or coordinator-reported failures.
+    fn mark_broken_workers(
+        &self,
+        multithread_broken: &HashSet<String>,
+        broken_services: &HashSet<String>,
+    ) {
+        for (name, worker) in self.workers() {
+            if self.report.is_broken(name)
+                || multithread_broken.contains(name)
+                || broken_services.contains(name)
+            {
+                worker.set_broken();
+            }
+        }
+    }
+
+    /// Collects the winning healthy durable namespace per `uniqueKey` (last healthy worker wins).
+    fn healthy_unique_key_namespaces(&self) -> HashMap<String, Rc<ActorNamespace>> {
+        let mut winners = HashMap::new();
+        for (_, worker) in self.workers() {
+            for (_, namespace) in worker.namespaces() {
+                if namespace.is_broken() {
+                    continue;
+                }
+                if let Some(unique_key) = namespace.unique_key() {
+                    winners.insert(unique_key.to_owned(), namespace);
+                }
+            }
+        }
+        winners
+    }
+
+    /// Attaches only the winning healthy durable namespace per `uniqueKey` to the cluster before
+    /// [`WorkerService::link_namespaces`] opens storage, and returns those winners so
+    /// [`Self::finalize_workers`] indexes only cluster-attached namespaces.
+    fn attach_cluster_namespaces(&self) -> Option<HashMap<String, Rc<ActorNamespace>>> {
+        let cluster = self.cluster.as_ref()?;
+        let winners = self.healthy_unique_key_namespaces();
+        for namespace in winners.values() {
+            namespace.set_cluster(Rc::clone(cluster));
+        }
+        Some(winners)
+    }
+
+    /// Marks broken workers and indexes surviving, healthy durable namespaces by `uniqueKey`.
+    ///
+    /// Runs after Pass 3 linking so duplicate replacements, deployment link failures,
+    /// `--multithreaded`-incompatible services, coordinator-reported `broken_services`, and
+    /// Workflow namespaces whose engine worker broke are all excluded from
+    /// `namespaces_by_unique_key` and cluster alarm adoption.
+    fn finalize_workers(
+        &self,
+        multithread_broken: &HashSet<String>,
+        broken_services: &HashSet<String>,
+        cluster_winners: Option<HashMap<String, Rc<ActorNamespace>>>,
+    ) {
+        // Re-mark broken workers in case `link_namespaces` failed for a tolerated deployment.
+        self.mark_broken_workers(multithread_broken, broken_services);
+
+        let namespaces_by_unique_key = match cluster_winners {
+            Some(mut winners) => {
+                winners.retain(|_, namespace| !namespace.is_broken());
+                winners
+            }
+            None => self.healthy_unique_key_namespaces(),
+        };
+        if self.cluster.is_some() {
+            for namespace in namespaces_by_unique_key.values() {
+                namespace.register_cluster_alarms();
+            }
+        }
+        let inserted = self
+            .namespaces_by_unique_key
+            .set(namespaces_by_unique_key)
+            .is_ok();
+        debug_assert!(inserted, "namespaces_by_unique_key populated twice");
+    }
+
+    /// Resolves everything `worker`'s config names into its channel table and returns the
+    /// directory of its `localDisk` Durable Object storage service, if any.
+    fn link_worker_channels(
+        self: &Rc<Self>,
+        name: &str,
+        worker: &Rc<WorkerService>,
+    ) -> Result<Option<String>> {
         let Some(pending) = worker.take_pending_link() else {
             return Err(kj::failed!("service \"{name}\" was already linked"));
         };
@@ -1915,22 +1994,20 @@ impl Server {
             .map(|designator| self.worker_loader(designator))
             .collect();
 
-        worker.link(
-            LinkedChannels {
-                tables: table.finish()?,
-                actor,
-                first_with_props: FirstWithProps::default(),
-                cache,
-                tails,
-                streaming_tails,
-                worker_loaders,
-                access_binding_channel,
-                has_debug_port: pending.bindings.has_debug_port,
-                server: Rc::downgrade(self),
-                abort_isolate: None,
-            },
-            storage_path.as_deref(),
-        )
+        worker.link_channels(LinkedChannels {
+            tables: table.finish()?,
+            actor,
+            first_with_props: FirstWithProps::default(),
+            cache,
+            tails,
+            streaming_tails,
+            worker_loaders,
+            access_binding_channel,
+            has_debug_port: pending.bindings.has_debug_port,
+            server: Rc::downgrade(self),
+            abort_isolate: None,
+        })?;
+        Ok(storage_path)
     }
 
     /// The entrypoint of the `accessBindingService` `designator` of worker `name`, or `None`
@@ -2208,15 +2285,12 @@ impl ServerHandle {
         persistent: bool,
     ) -> Result<Box<SubrequestChannel>> {
         let server = self.server()?;
-        let namespace = server
-            .namespaces_by_unique_key
-            .get(unique_key)
-            .ok_or_else(|| {
-                kj::failed!(
-                    "couldn't deserialize actor stub pointing at unknown namespace; namespaceKey = \
+        let namespace = server.namespace_by_unique_key(unique_key).ok_or_else(|| {
+            kj::failed!(
+                "couldn't deserialize actor stub pointing at unknown namespace; namespaceKey = \
                  {unique_key}"
-                )
-            })?;
+            )
+        })?;
         Ok(SubrequestChannel::new(namespace.channel(id, persistent)))
     }
 
@@ -2422,20 +2496,6 @@ impl ServerHandle {
 }
 
 impl Server {
-    /// Marks every worker service named in `broken` as broken (used by `--multithreaded` worker
-    /// threads to mirror deployment workers that failed coordinator-only initialization such as
-    /// `metadata.sqlite` setup).
-    pub(crate) fn mark_workers_broken(&self, broken: &HashSet<String>) {
-        if broken.is_empty() {
-            return;
-        }
-        for (name, worker) in self.workers() {
-            if broken.contains(name) {
-                worker.set_broken();
-            }
-        }
-    }
-
     /// Channel of the configured service named `service_name` (used by `--multithreaded` worker
     /// threads proxying coordinator-owned services such as `cache` and local-disk `bucket`
     /// services).
