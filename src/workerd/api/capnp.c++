@@ -22,7 +22,7 @@ namespace workerd::api {
       name##_heap = kj::heapArray<char>(len + 1);                                                  \
       ptr = name##_heap.begin();                                                                   \
     }                                                                                              \
-    v8str->WriteUtf8(js.v8Isolate, ptr, len);                                                      \
+    v8str->WriteUtf8(js.v8Isolate, ptr, len + 1, v8::String::WriteFlags::kNullTerminate);          \
     name = kj::StringPtr(ptr, len);                                                                \
   }
 
