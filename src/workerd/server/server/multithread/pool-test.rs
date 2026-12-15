@@ -2,6 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+use std::sync::atomic::AtomicUsize;
+
 use super::*;
 
 #[test]
@@ -66,15 +68,9 @@ fn worker_pool_hand_off_all_shares_slots_across_workers() {
         let mut worker_slots = Vec::new();
         let mut cmd_rxs = Vec::new();
         for _ in 0..3 {
-            let (conn_tx, _conn_rx) = mpsc::channel(1);
             let (cmd_tx, cmd_rx) = mpsc::channel(1);
             let (port_tx, _port_rx) = mpsc::channel(1);
-            worker_slots.push(WorkerSlot {
-                conn_tx,
-                cmd_tx,
-                port_tx,
-                active: Arc::new(AtomicUsize::new(0)),
-            });
+            worker_slots.push(WorkerSlot { cmd_tx, port_tx });
             cmd_rxs.push(cmd_rx);
         }
         let _ = pool.workers.set(worker_slots);
