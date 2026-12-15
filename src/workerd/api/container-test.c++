@@ -6,6 +6,7 @@
 
 #include <workerd/api/http.h>
 #include <workerd/io/observer.h>
+#include <workerd/io/worker-interface.h>
 #include <workerd/tests/test-fixture.h>
 #include <workerd/util/stream-utils.h>
 
@@ -2022,6 +2023,16 @@ KJ_TEST("Container preserves non-pooled Port.connect() errors") {
       ResponseMode::CONNECT_FAILURE, PortPooling::UNPOOLED, "jsg.Error: Testing error path"_kj);
 }
 
+KJ_TEST("Container preserves pooled Port.connect() errors when down is dropped first") {
+  runFetchFailureTest(ResponseMode::DOWN_DROPPED_CONNECT_FAILURE, PortPooling::POOLED,
+      "jsg.Error: Testing error path"_kj);
+}
+
+KJ_TEST("Container preserves non-pooled Port.connect() errors when down is dropped first") {
+  runFetchFailureTest(ResponseMode::DOWN_DROPPED_CONNECT_FAILURE, PortPooling::UNPOOLED,
+      "jsg.Error: Testing error path"_kj);
+}
+
 KJ_TEST("Container propagates pooled upstream pump failures") {
   runFetchFailureTest(
       ResponseMode::UPSTREAM_FAILURE, PortPooling::POOLED, "jsg.Error: Upstream write failed"_kj);
@@ -2342,6 +2353,40 @@ KJ_TEST("Container preserves Port.connect() errors when `down` is redirected") {
 
   KJ_EXPECT(connectCount == 1);
   KJ_EXPECT(substreamRequested);
+}
+
+KJ_TEST("Container reads data and clean EOF from a raw connect()") {
+  auto fixture = makeFixture();
+  capnp::ByteStreamFactory byteStreamFactory;
+  size_t connectCount = 0;
+
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto container = env.js.alloc<Container>(
+        rpc::Container::Client(kj::heap<TestContainerServer>(
+            byteStreamFactory, ResponseMode::CLOSE_AFTER_RESPONSE, connectCount)),
+        true);
+    auto fetcher = container->getTcpPort(env.js, 8080);
+    auto client =
+        asHttpClient(fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc));
+    kj::HttpHeaders headers(env.context.getHeaderTable());
+    auto request = client->connect("container"_kj, headers, {.useTls = false});
+    auto status = co_await request.status;
+    KJ_EXPECT(status.statusCode == 200);
+
+    co_await request.connection->write("GET / HTTP/1.1\r\n\r\n"_kjb);
+
+    constexpr auto EXPECTED_RESPONSE = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"_kj;
+    kj::Vector<char> received;
+    char buf[64]{};
+    for (;;) {
+      auto n = co_await request.connection->tryRead(buf, 1, sizeof(buf));
+      if (n == 0) break;
+      received.addAll(kj::arrayPtr(buf, n));
+    }
+    KJ_EXPECT(kj::heapString(received.asPtr()) == EXPECTED_RESPONSE);
+  });
+
+  KJ_EXPECT(connectCount == 1);
 }
 
 KJ_TEST("Container does not reuse tunnels for ports beyond the pool limit") {
