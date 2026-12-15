@@ -858,6 +858,58 @@ pub async fn run(
     Ok(())
 }
 
+/// Best-effort target window for `deregister` once all Durable Objects are stopped and
+/// `deadlines.leave` has passed, even if stopping them ran up to `deadlines.connections`. Capped
+/// at `deadlines.stop - PEER_SESSION_FLUSH` (without shortening `deadlines.connections`), so on a
+/// short or very late drain `deregister` may get less than this.
+const DEREGISTER_MIN_WAIT: Duration = Duration::from_millis(500);
+
+/// Best-effort flush window for `ClusterNode::stop_peer_sessions` after `deadlines.connections`
+/// expires, capped at `deadlines.stop`, so peer requests woken as handoffs ended get a turn to
+/// answer `moved` and close their sessions cleanly instead of failing as `Peer disconnected.`.
+const PEER_SESSION_FLUSH: Duration = Duration::from_millis(250);
+
+/// Best-effort deadline for `Cluster::deregister` once all Durable Objects are stopped and
+/// `deadlines.leave` has passed: up to `DEREGISTER_MIN_WAIT` from `now`, capped at
+/// `deadlines.stop - PEER_SESSION_FLUSH` (never shortening `deadlines.connections`) so a slow
+/// deregistration cannot starve `stop_peer_sessions()` or overrun `deadlines.stop`.
+fn deregister_deadline(
+    now: tokio::time::Instant,
+    deadlines: cluster::Deadlines,
+) -> tokio::time::Instant {
+    let reserve = deadlines
+        .stop
+        .checked_sub(PEER_SESSION_FLUSH)
+        .unwrap_or(deadlines.connections);
+    let cap = reserve.max(deadlines.connections).min(deadlines.stop);
+    let min_leave = now + DEREGISTER_MIN_WAIT;
+    deadlines.connections.max(min_leave).min(cap)
+}
+
+/// Best-effort deadline for flushing `ClusterNode::stop_peer_sessions` after
+/// `deadlines.connections` expires: up to `PEER_SESSION_FLUSH` from `now`, capped at
+/// `deadlines.stop`.
+fn peer_session_flush_deadline(
+    now: tokio::time::Instant,
+    deadlines: cluster::Deadlines,
+) -> tokio::time::Instant {
+    (now + PEER_SESSION_FLUSH).min(deadlines.stop)
+}
+
+/// Waits until `deadlines.leave` has passed, returning `false` if `deadlines.leave` is after
+/// `deadlines.connections` (and not yet reached) so a node with active cache read leases does not
+/// wait past `connections` or deregister early.
+async fn wait_until_leave_due(deadlines: cluster::Deadlines) -> bool {
+    if tokio::time::Instant::now() >= deadlines.leave {
+        return true;
+    }
+    if deadlines.leave > deadlines.connections {
+        return false;
+    }
+    tokio::time::sleep_until(deadlines.leave).await;
+    true
+}
+
 /// Hands off clustered Durable Objects while the server keeps serving, deregisters from the
 /// cluster, and serves through the grace period.
 async fn drain_cluster<F>(
@@ -909,14 +961,22 @@ where
     // member: peers take over every object it did not hand off once its lease
     // expires, after this process exited.
     if stopped {
-        let deregister = async {
-            tokio::time::sleep_until(deadlines.leave).await;
-            node.cluster.deregister().await
-        };
-        match tokio::time::timeout_at(deadlines.connections, deregister).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => tracing::warn!("leaving the cluster: {e}"),
-            Err(_) => tracing::warn!("leaving the cluster timed out"),
+        if wait_until_leave_due(deadlines).await {
+            // All Durable Objects are already stopped: even if stopping them ran up to
+            // `connections`, give deregistration a best-effort window (capped before `stop` to
+            // preserve peer-session flushing) to expire the node's record so peers take over its
+            // unreleased objects at once rather than waiting out the lease.
+            let leave_by = deregister_deadline(tokio::time::Instant::now(), deadlines);
+            match tokio::time::timeout_at(leave_by, node.cluster.deregister()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!("leaving the cluster: {e}"),
+                Err(_) => tracing::warn!("leaving the cluster timed out"),
+            }
+        } else {
+            tracing::warn!(
+                "skipping cluster deregistration: the connections deadline came before the \
+                 leave deadline"
+            );
         }
     } else {
         tracing::warn!(
@@ -963,6 +1023,17 @@ where
             "stopping with requests in flight at the connections deadline: they end \
              as the process exits"
         );
+        // Peer requests woken as handoffs ended have not run on their objects and only need a
+        // turn to answer `moved` and close their sessions cleanly; otherwise exiting drops the
+        // peer sockets and peers treat the disconnect as after delivery.
+        let flush_by = peer_session_flush_deadline(tokio::time::Instant::now(), deadlines);
+        let flush = tokio::time::timeout_at(flush_by, node.stop_peer_sessions());
+        if flush.await.is_err() {
+            tracing::warn!(
+                "stopping with peer sessions still open after the flush deadline: they end \
+                 as the process exits"
+            );
+        }
     }
     Ok(())
 }
@@ -1213,3 +1284,7 @@ pub async fn bench(
         .await?;
     Ok(Some(results))
 }
+
+#[cfg(test)]
+#[path = "run-test.rs"]
+mod tests;

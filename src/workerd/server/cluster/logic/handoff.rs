@@ -22,8 +22,10 @@
 //!   expires, after it exited;
 //! - until `grace_ms` at least, the instance accepts requests, as load
 //!   balancers take a while to stop sending them;
-//! - at `connections_ms` the instance stops waiting for its connections,
-//!   and the containers' cleanup gets what is left of the deadline.
+//! - at `connections_ms` the instance stops waiting for its connections
+//!   (still allowing a brief bounded flush of peer sessions and, on a late
+//!   stop, cluster deregistration within `stop_ms`), and the containers'
+//!   cleanup gets what is left of the deadline.
 
 /// The stop deadline when the config sets none: within the 10 s that
 /// `docker stop` and Docker Compose give a stopping container by default,
@@ -57,7 +59,8 @@ impl Budget {
     }
 
     /// The instance stops no more objects, and leaves the cluster, which
-    /// may take until `connections_ms`.
+    /// may take until `connections_ms` (or a brief bounded window past it,
+    /// capped at `stop_ms`, if stopping ran late).
     #[must_use]
     pub const fn release_ms(&self) -> u64 {
         self.stop_ms * 33 / 40
@@ -74,7 +77,8 @@ impl Budget {
         }
     }
 
-    /// The instance stops waiting for its open connections; the containers'
+    /// The instance stops waiting for its open connections (apart from a
+    /// brief peer-session flush capped at `stop_ms`); the containers'
     /// cleanup takes the rest.
     #[must_use]
     pub const fn connections_ms(&self) -> u64 {
