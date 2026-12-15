@@ -9,6 +9,11 @@
 //! unknown field anywhere; a binding, export, trigger or module that workerd cannot run, or a value
 //! it does not know, is an error.
 
+#![expect(
+    clippy::empty_enums,
+    reason = "serde derives an empty field enum for Env::Secret {}"
+)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -25,6 +30,7 @@ use super::Check;
 use super::Class;
 use super::Consumer;
 use super::DurableObject;
+use super::EnvFiles;
 use super::Kind;
 use super::Retention;
 use super::SimpleLimit;
@@ -74,6 +80,11 @@ enum Env {
     Json {
         value: Value,
     },
+    #[expect(
+        clippy::empty_enum_variants_with_brackets,
+        reason = "serde ignores unknown fields on a unit variant of an internally tagged enum"
+    )]
+    Secret {},
     Kv {
         id: Option<String>,
         dev: Option<IgnoredAny>,
@@ -242,6 +253,7 @@ pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, St
         compatibility_date: c.compatibility_date,
         compatibility_flags: c.compatibility_flags,
         env,
+        env_files: EnvFiles::None,
         classes,
         workflows,
         crons,
@@ -249,7 +261,7 @@ pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, St
         assets,
         modules: vec![],
     };
-    check(&worker)?;
+    check(&mut worker)?;
     // As the reference reader does, a Worker without both is served as assets only.
     worker.modules = match (c.manifest, bundle.is_dir()) {
         (Some(m), true) => modules(file, &bundle, parse(file, m, "manifest")?, watch)?,
@@ -339,6 +351,7 @@ fn bindings(
         let binding = match parse(file, b, &at)? {
             Env::Text { value } => Binding::Text(value),
             Env::Json { value } => Binding::Json(value),
+            Env::Secret {} => Binding::Secret,
             Env::Kv { id, .. } => Binding::Kv { id },
             Env::R2 { name: bucket, .. } => Binding::R2 { bucket },
             Env::D1 { id, .. } => Binding::D1 { id },

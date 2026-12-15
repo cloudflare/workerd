@@ -160,7 +160,7 @@ Kubernetes manifest and `workerd serve --help` for all cluster options.
 | Cron Triggers | Scheduled handlers | Experimental |
 | Static assets | Files served from a directory | Experimental |
 | Cache API | The `caches` API, kept on disk | Experimental |
-| Secrets Store | Read-only secrets from `WORKERD_SECRET_*` env vars | Experimental |
+| Secrets Store | Read-only secrets from environment variables | Experimental |
 | Rate limits | Request counters, kept in memory | Experimental |
 | Dynamic Workers | Workers loaded at runtime (`config.capnp`) | Experimental |
 | Python Workers | Workers written in Python (`config.capnp`) | Experimental |

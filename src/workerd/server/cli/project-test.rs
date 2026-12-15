@@ -54,6 +54,49 @@ pub(super) fn load(
     )
 }
 
+/// [`super::translate`] for `serve` with a test environment predicate.
+pub(super) fn load_with_env(
+    path: &str,
+    experimental: bool,
+    env: &Vars,
+    has_env: &dyn Fn(&str) -> bool,
+) -> Result<Config, String> {
+    let process = Process::new(None, None, Vec::new());
+    let options = RunOptions::default();
+    let target = Target::Serve {
+        options: &options,
+        data_dir: None,
+        experimental,
+        env,
+        secrets: SecretEnv::Require(has_env),
+    };
+    translate(path, &process, &target).map(|(_, config)| config)
+}
+
+/// The first Worker's bindings as `name=kind[:value]` strings.
+pub(super) fn bound_entries(config: Config) -> Vec<String> {
+    let message = read(config);
+    let services = (message.get_root::<config::Reader>().unwrap().get_services()).unwrap();
+    let service::Which::Worker(w) = services.get(0).which().unwrap() else {
+        panic!("not a worker");
+    };
+    (w.unwrap().get_bindings().unwrap().iter())
+        .map(|b| {
+            let name = b.get_name().unwrap().to_str().unwrap();
+            match b.which().unwrap() {
+                worker::binding::Which::Text(t) => {
+                    format!("{name}=text:{}", t.unwrap().to_str().unwrap())
+                }
+                worker::binding::Which::FromEnvironment(v) => {
+                    format!("{name}=env:{}", v.unwrap().to_str().unwrap())
+                }
+                worker::binding::Which::KvNamespace(_) => format!("{name}=kv"),
+                _ => panic!("unexpected binding"),
+            }
+        })
+        .collect()
+}
+
 pub(super) const MAIN: &str = "export default { fetch() { return new Response('hi') } }";
 
 /// The entry Worker of a project's build output.
@@ -238,6 +281,7 @@ fn a_build_output_serves_no_bundle_from_outside_it() {
 fn unknown_fields_in_a_build_output_are_ignored() {
     let config = r#"{ "name": "app", "compatibilityDate": "2026-01-01",
         "env": { "KV": { "type": "kv", "idd": "x" },
+                 "S": { "type": "secret", "newField": 1 },
                  "RL": { "type": "rate-limit", "namespace": "1",
                          "simple": { "limit": 1, "period": 60, "burst": 2 } } },
         "exports": { "C": { "type": "durable-object", "storage": "sqlite", "newField": 1 } },
@@ -251,58 +295,67 @@ fn unknown_fields_in_a_build_output_are_ignored() {
         (&format!("{WORKER}/bundle/a.js"), ""),
         (&format!("{WORKER}/bundle/b.js"), ""),
     ]);
-    load_worker(&dir, true).unwrap();
+    let path = named_config(dir.to_str().unwrap()).unwrap().unwrap();
+    load_with_env(path.to_str().unwrap(), true, &Vars::default(), &|n| {
+        n == "S"
+    })
+    .unwrap();
 }
 
 #[test]
-fn env_files_bind_strings_on_a_build_output() {
-    let load_env = |env: &str| {
-        let config = format!(
-            r#"{{ "name": "app", "compatibilityDate": "2026-01-01", "env": {{ {env} }},
-                "manifest": {{ "type": "partial", "mainModule": "index.js", "modules": {{}} }} }}"#
-        );
-        let dir = project(&[
-            (&format!("{WORKER}/worker.config.json"), &config),
-            (&format!("{WORKER}/bundle/index.js"), MAIN),
-        ]);
-        let path = named_config(dir.to_str().unwrap()).unwrap().unwrap();
-        let vars = Vars(vec![
-            ("A".to_owned(), "env".to_owned()),
-            ("WORKERD_CLUSTER_KEY".to_owned(), "k".to_owned()),
-        ]);
-        let process = Process::new(None, None, Vec::new());
-        let options = RunOptions::default();
-        super::load(
-            path.to_str().unwrap(),
-            &process,
-            &options,
-            None,
-            true,
-            &vars,
-        )
-    };
-    let message = read(load_env(r#""A": { "type": "text", "value": "a" }"#).unwrap());
-    let services = (message.get_root::<config::Reader>().unwrap().get_services()).unwrap();
-    let service::Which::Worker(w) = services.get(0).which().unwrap() else {
-        panic!("not a worker");
-    };
-    let bound: Vec<_> = (w.unwrap().get_bindings().unwrap().iter())
-        .map(|b| {
-            let worker::binding::Which::Text(t) = b.which().unwrap() else {
-                panic!("not text");
-            };
-            let name = b.get_name().unwrap().to_str().unwrap();
-            format!("{name}={}", t.unwrap().to_str().unwrap())
-        })
-        .collect();
-    assert_eq!(bound, ["A=env"]);
-    let e = load_env(r#""A": { "type": "kv", "id": "x" }"#)
+fn secrets_and_env_files_on_a_build_output() {
+    let config = r#"{ "name": "app", "compatibilityDate": "2026-01-01",
+        "env": { "A": { "type": "text", "value": "a" },
+                 "S": { "type": "secret" },
+                 "T": { "type": "secret" } },
+        "manifest": { "type": "partial", "mainModule": "index.js", "modules": {} } }"#;
+    let dir = project(&[
+        (&format!("{WORKER}/worker.config.json"), config),
+        (&format!("{WORKER}/bundle/index.js"), MAIN),
+    ]);
+    let path = named_config(dir.to_str().unwrap()).unwrap().unwrap();
+    let path = path.to_str().unwrap();
+    let empty = Vars::default();
+
+    // Missing secrets fail at startup; deployments refuse secret bindings.
+    let e = load_with_env(path, false, &empty, &|_| false)
         .err()
         .unwrap();
+    assert!(e.contains("missing secrets: S, T"), "{e}");
+    let e = load_with_env(path, false, &empty, &|n| n == "S")
+        .err()
+        .unwrap();
+    assert!(e.contains("missing secret: T"), "{e}");
+    let process = Process::new(None, None, Vec::new());
+    let e = load_deployment(path, Some("app"), &process).err().unwrap();
     assert!(
-        e.contains(r#"--env-file: "A" is bound more than once"#),
+        e.contains("env.S: A deployment cannot have secret bindings."),
         "{e}"
     );
+
+    // Secrets bind `fromEnvironment` without `--experimental`; `--env-file` neither overrides
+    // `text` bindings nor adds undeclared keys; `compile` skips the missing-secret check.
+    let vars = Vars(vec![
+        ("A".to_owned(), "env".to_owned()),
+        ("S".to_owned(), "from-file".to_owned()),
+        ("EXTRA".to_owned(), "x".to_owned()),
+        ("WORKERD_CLUSTER_KEY".to_owned(), "k".to_owned()),
+    ]);
+    let served = load_with_env(path, false, &vars, &|n| n == "S" || n == "T").unwrap();
+    assert_eq!(bound_entries(served), ["A=text:a", "S=env:S", "T=env:T"]);
+    let compiled = super::compile(path, &process).unwrap();
+    assert_eq!(bound_entries(compiled), ["A=text:a", "S=env:S", "T=env:T"]);
+
+    // `test`/`bench`/`repl` warn and omit only the missing secret.
+    let target = Target::Serve {
+        options: &RunOptions::default(),
+        data_dir: None,
+        experimental: false,
+        env: &empty,
+        secrets: SecretEnv::Warn(&|n| n == "S"),
+    };
+    let (_, warned) = translate(path, &process, &target).unwrap();
+    assert_eq!(bound_entries(warned), ["A=text:a", "S=env:S"]);
 }
 
 #[test]

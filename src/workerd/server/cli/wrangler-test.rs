@@ -8,7 +8,9 @@ use workerd_capnp::worker;
 
 use super::super::named_config;
 use super::super::tests::MAIN;
+use super::super::tests::bound_entries;
 use super::super::tests::load;
+use super::super::tests::load_with_env;
 use super::super::tests::project;
 use super::super::tests::read;
 use super::super::*;
@@ -45,6 +47,7 @@ fn a_build_output_translates_as_its_wrangler_config_does() {
             r#"{ "name": "app", "main": "bundle/index.js", "no_bundle": true,
                  "compatibility_date": "2026-01-01", "compatibility_flags": ["nodejs_compat"],
                  "vars": { "GREETING": "hi", "N": 3 },
+                 "secrets": { "required": ["SECRET"] },
                  "kv_namespaces": [{ "binding": "KV", "id": "kv1" }],
                  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "b1" }],
                  "d1_databases": [{ "binding": "DB", "database_id": "db1" }],
@@ -68,6 +71,7 @@ fn a_build_output_translates_as_its_wrangler_config_does() {
                  "env": {
                    "GREETING": { "type": "text", "value": "hi" },
                    "N": { "type": "json", "value": 3 },
+                   "SECRET": { "type": "secret" },
                    "KV": { "type": "kv", "id": "kv1" },
                    "BUCKET": { "type": "r2", "name": "b1" },
                    "DB": { "type": "d1", "id": "db1" },
@@ -98,12 +102,11 @@ fn a_build_output_translates_as_its_wrangler_config_does() {
         ("assets/index.html", "hi"),
     ]);
     let words = |file: &str| {
-        load(
+        load_with_env(
             dir.join(file).to_str().unwrap(),
-            &Process::new(None, None, Vec::new()),
-            &RunOptions::default(),
-            None,
             true,
+            &Vars::default(),
+            &|n| n == "SECRET",
         )
         .unwrap()
         .into_words()
@@ -1437,13 +1440,7 @@ fn secrets_store_secrets_bind_the_secrets_store_worker() {
             r#"C app-secrets-store SecretsStoreSecret {"secret_name":"Db_2","store_id":"s1"}"#,
         ]
     );
-    assert_eq!(
-        bound(1),
-        [
-            "env:Db_2 WORKERD_SECRET_DB_2",
-            "env:api-key WORKERD_SECRET_API_KEY",
-        ]
-    );
+    assert_eq!(bound(1), ["env:Db_2 DB_2", "env:api-key API_KEY"]);
 }
 
 #[test]
@@ -1460,7 +1457,7 @@ fn secrets_store_secrets_cannot_share_a_variable() {
     ])
     .err()
     .unwrap();
-    assert!(error.contains("WORKERD_SECRET_API_KEY"), "{error}");
+    assert!(error.contains("API_KEY"), "{error}");
 }
 
 #[test]
@@ -2412,4 +2409,83 @@ fn env_files_bind_strings_over_vars() {
     let dir = project(&[("wrangler.jsonc", wrangler)]);
     let path = dir.join("wrangler.jsonc");
     super::super::load(path.to_str().unwrap(), &process, &options, None, true, &env).unwrap();
+}
+
+#[test]
+fn secrets_in_wrangler_config() {
+    let wrangler = r#"{ "name": "app", "main": "index.js", "compatibility_date": "2026-01-01",
+        "no_bundle": true, "vars": { "A": 1, "B": "b" },
+        "secrets": { "required": ["S", "T"] },
+        "kv_namespaces": [{ "binding": "KV", "id": "kv1" }] }"#;
+    let dir = project(&[("wrangler.jsonc", wrangler), ("index.js", "")]);
+    let path = dir.join("wrangler.jsonc");
+    let path = path.to_str().unwrap();
+
+    // With `secrets` defined, `--env-file` overrides existing `vars`, excludes undeclared keys,
+    // and leaves `secret` and non-var bindings alone.
+    let env = Vars(vec![
+        ("A".to_owned(), "env".to_owned()),
+        ("S".to_owned(), "file".to_owned()),
+        ("KV".to_owned(), "k".to_owned()),
+        ("EXTRA".to_owned(), "e".to_owned()),
+        ("WORKERD_CLUSTER_KEY".to_owned(), "w".to_owned()),
+    ]);
+    let config = load_with_env(path, true, &env, &|n| n == "S" || n == "T").unwrap();
+    assert_eq!(
+        bound_entries(config),
+        ["A=text:env", "B=text:b", "KV=kv", "S=env:S", "T=env:T"]
+    );
+
+    // `secrets: {}` enables explicit secrets mode without `--experimental` or required secrets.
+    let wrangler = r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+        "vars": { "A": "a" }, "secrets": {} }"#;
+    let dir = project(&[("wrangler.jsonc", wrangler), ("index.js", "")]);
+    let config = load_with_env(
+        dir.join("wrangler.jsonc").to_str().unwrap(),
+        false,
+        &env,
+        &|_| false,
+    )
+    .unwrap();
+    assert_eq!(bound_entries(config), ["A=text:env"]);
+
+    // Collisions, duplicates, reserved `WORKERD_*` names and unknown fields are errors.
+    for (config, want) in [
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "vars": { "A": "a" }, "secrets": { "required": ["A"] } }"#,
+            r#""A" is bound more than once"#,
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets": { "required": ["A", "A"] } }"#,
+            r#""A" is bound more than once"#,
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets": { "required": ["WORKERD_CLUSTER_KEY"] } }"#,
+            "WORKERD_* variables are reserved",
+        ),
+        #[cfg(windows)]
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets": { "required": ["workerd_cluster_key"] } }"#,
+            "WORKERD_* variables are reserved",
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets_store_secrets": [{ "binding": "K", "store_id": "s", "secret_name": "workerd-cluster-key" }] }"#,
+            "WORKERD_* variables are reserved",
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets": { "optional": ["A"] } }"#,
+            "unknown field `optional`",
+        ),
+    ] {
+        let e = load_project(&[("wrangler.jsonc", config), ("index.js", "")])
+            .err()
+            .unwrap();
+        assert!(e.contains(want), "{e}");
+    }
 }

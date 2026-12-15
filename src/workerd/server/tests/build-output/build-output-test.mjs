@@ -12,6 +12,7 @@
 // a lazily imported chunk in bundle/assets/ and public/hello.txt, which is in
 // assets/ with no assets field in worker.config.json.
 
+import { execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -117,4 +118,73 @@ test("cf build's output with a Durable Object, KV, a chunk and assets", async (t
   assert.strictEqual(await get(server), 'Hello World! 2');
   assert.strictEqual(await get(server, '/kv'), 'v');
   assert.strictEqual(await get(server, '/hello.txt'), 'hello asset\n');
+});
+
+test('a build output with secret bindings', async (t) => {
+  const dir = await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'bo-secrets-'));
+  const config = {
+    name: 'app',
+    compatibilityDate: '2026-01-01',
+    env: {
+      GREETING: { type: 'text', value: 'hi' },
+      API_KEY: { type: 'secret' },
+    },
+    manifest: { type: 'partial', mainModule: 'index.js', modules: {} },
+  };
+  await write(dir, {
+    [`${WORKER}/worker.config.json`]: JSON.stringify(config),
+    [`${WORKER}/bundle/index.js`]:
+      'export default { fetch: (_, env) => Response.json(env) };',
+  });
+  const file = join(dir, '.env');
+  await writeFile(
+    file,
+    'API_KEY=from-file\nGREETING=override\nAWS_SECRET_ACCESS_KEY=nope\n'
+  );
+
+  // Missing secret fails at startup without requiring --experimental.
+  const clear = { API_KEY: undefined };
+  const missing = await serve(dir, [], clear, '');
+  t.after(() => missing.stop?.());
+  assert.strictEqual(missing.code, 1);
+  assert.match(missing.stderr, /missing secret: API_KEY/);
+
+  const fetchEnv = async (args, extraEnv = {}, target = '') => {
+    const server = await serve(dir, args, { ...clear, ...extraEnv }, target);
+    t.after(server.stop);
+    const body = JSON.parse(await get(server));
+    await server.stop();
+    return body;
+  };
+  // --env-file supplies the secret without overriding text bindings or leaking
+  // undeclared keys; process env beats --env-file.
+  assert.deepStrictEqual(await fetchEnv([`--env-file=${file}`]), {
+    GREETING: 'hi',
+    API_KEY: 'from-file',
+  });
+  assert.deepStrictEqual(
+    await fetchEnv([`--env-file=${file}`], { API_KEY: 'from-process' }),
+    { GREETING: 'hi', API_KEY: 'from-process' }
+  );
+
+  // compile succeeds with or without the secret set and never embeds its value.
+  const cleanEnv = { ...env };
+  delete cleanEnv.API_KEY;
+  execFileSync(env.WORKERD_BINARY, ['compile', '--config-only', dir], {
+    env: cleanEnv,
+  });
+  await writeFile(
+    join(dir, 'app.bin'),
+    execFileSync(env.WORKERD_BINARY, ['compile', '--config-only', dir], {
+      env: { ...cleanEnv, API_KEY: 'compile-time' },
+    })
+  );
+  assert.deepStrictEqual(
+    await fetchEnv(
+      ['-b', '--experimental', `--env-file=${file}`],
+      {},
+      'app.bin'
+    ),
+    { GREETING: 'hi', API_KEY: 'from-file' }
+  );
 });

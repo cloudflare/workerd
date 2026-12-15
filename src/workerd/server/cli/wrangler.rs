@@ -15,10 +15,10 @@
 //! are found by scanning its directory with wrangler's default module rules. A module keeps the
 //! file it was read from (for a module esbuild copied, the input the metafile names), so that
 //! `--inspector-addr` can make a `.wasm` module's source map URL absolute. Supported fields:
-//! `name`, `main`, `compatibility_date`, `compatibility_flags`, `vars`, `durable_objects`,
-//! `exports`, `migrations`, `kv_namespaces`, `r2_buckets`, `triggers` (`crons`), `queues`,
-//! `workflows`, `d1_databases`,
-//! `secrets_store_secrets`, `ratelimits`, `assets`, `no_bundle` and `$schema`. Fields that apply
+//! `name`, `main`, `compatibility_date`, `compatibility_flags`, `vars`, `secrets`,
+//! `durable_objects`, `exports`, `migrations`, `kv_namespaces`, `r2_buckets`, `triggers` (`crons`),
+//! `queues`, `workflows`, `d1_databases`, `secrets_store_secrets`, `ratelimits`, `assets`,
+//! `no_bundle` and `$schema`. Fields that apply
 //! only to deploys to Cloudflare ([`deploy_only`]) are ignored with a warning. Any other field is
 //! an error rather than silently ignored. `preview_id`, `preview_bucket_name`, `jurisdiction` and
 //! `remote` are ignored; a D1 database is named by its `preview_database_id`, else its
@@ -38,6 +38,7 @@ use super::Binding;
 use super::Check;
 use super::Class;
 use super::DurableObject;
+use super::EnvFiles;
 use super::HtmlHandling;
 use super::Kind;
 use super::NotFoundHandling;
@@ -65,6 +66,7 @@ struct Wrangler {
     compatibility_flags: Vec<String>,
     #[serde(default)]
     vars: BTreeMap<String, Value>,
+    secrets: Option<Secrets>,
     durable_objects: Option<DurableObjects>,
     #[serde(default)]
     exports: BTreeMap<String, Export>,
@@ -114,6 +116,13 @@ fn deploy_only(wrangler: &Wrangler) -> Vec<&'static str> {
     .into_iter()
     .filter_map(|(field, value)| value.is_some().then_some(field))
     .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Secrets {
+    #[serde(default)]
+    required: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -396,11 +405,22 @@ pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, St
     let bound = w.durable_objects.map_or_default(|d| d.bindings);
     let classes = classes(w.exports, &w.migrations, &bound)?;
 
+    let env_files = if w.secrets.is_some() {
+        EnvFiles::VarsOnly
+    } else {
+        EnvFiles::All
+    };
     let vars = (w.vars.into_iter()).map(|(name, value)| match value {
         Value::String(text) => (name, Binding::Text(text)),
         value => (name, Binding::Json(value)),
     });
     let bindings = vars
+        .chain(
+            w.secrets
+                .into_iter()
+                .flat_map(|s| s.required)
+                .map(|name| (name, Binding::Secret)),
+        )
         .chain(bound.into_iter().map(|d| {
             let class = d.class_name;
             (d.name, Binding::DurableObject { class })
@@ -501,6 +521,7 @@ pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, St
         compatibility_date: w.compatibility_date,
         compatibility_flags: w.compatibility_flags,
         env,
+        env_files,
         classes,
         workflows,
         crons: w.triggers.crons,
@@ -508,7 +529,7 @@ pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, St
         assets,
         modules: vec![],
     };
-    check(&worker)?;
+    check(&mut worker)?;
     worker.modules = match &w.main {
         None => vec![],
         Some(main) if w.no_bundle => unbundled(root, main, watch)?,

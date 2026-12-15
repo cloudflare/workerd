@@ -28,10 +28,6 @@ Run each command yourself. Ask the user only where a step tells you to.
    - Only `wrangler.toml`: workerd does not read this file. Tell the user.
      Ask before you convert it to `wrangler.jsonc`.
    - None: work in a new, empty directory.
-
-   workerd will soon support `worker.config.json`, the file of the `cf`
-   command, in place of `wrangler.json`. See
-   [Upcoming changes](limitations.md#upcoming-changes).
 3. **Port 8787.** workerd listens on `localhost:8787`. Make sure that no
    other process, for example `wrangler dev`, listens on this port. If the
    port is in use, add `-s http=localhost:8788`, or another free port, to
@@ -152,9 +148,12 @@ Start the project. If the file is `wrangler.json`, use `./wrangler.json`.
 npx workerd serve ./wrangler.jsonc
 ```
 
-workerd does not read `.dev.vars` or `.env`. If the project keeps local
-values in these files, tell the user. To rebuild and restart workerd on a
-change, add `--watch`. Add `.cloudflare/state/` to `.gitignore`.
+workerd does not read `.dev.vars` or `.env` automatically; pass
+`--env-file <path>` to load variables from a file. Declared secrets
+(`secrets.required` in `wrangler.json` or `{ "type": "secret" }` in a
+build output) read the matching environment variable at startup and stop
+`serve` if unset. To rebuild and restart workerd on a change, add
+`--watch`. Add `.cloudflare/state/` to `.gitignore`.
 
 workerd does not migrate stored state. After a configuration change, an
 error that looks unrelated can come from old state in

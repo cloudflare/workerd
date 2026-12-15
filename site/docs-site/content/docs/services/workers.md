@@ -28,9 +28,9 @@ it, workerd bundles `main` with esbuild, as Wrangler does. The `workerd`
 npm package does not include esbuild. Install it with
 `npm install -D esbuild`.
 
-workerd will soon support `worker.config.json`, the file of the `cf`
-command, in place of `wrangler.json`. See
-[Upcoming changes](../limitations.md#upcoming-changes).
+If you built your Worker with `cf build`, run `npx workerd serve .` in
+the project directory. workerd reads `worker.config.json` from the build
+output.
 
 ## Differences from Cloudflare
 

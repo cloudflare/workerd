@@ -104,7 +104,7 @@ document.querySelector('#app').innerHTML = `
             ${codeFile('index-js', 'app/index.js', INDEX_JS, 'js')}
             <ol class="do-steps" data-grid="cells">
               <li>Run a command above, then <code>curl localhost:8787/alice</code>.</li>
-              <li>workerd will soon support <code>worker.config.json</code>, the file of the <code>cf</code> command, in place of <code>wrangler.json</code>. <a href="${doc('limitations#upcoming-changes')}">Upcoming changes</a></li>
+              <li>To serve the output of <code>cf build</code>, run <code>npx workerd serve .</code> in the project directory.</li>
             </ol>
           </div>
           <div class="do-copy" data-grid="box">

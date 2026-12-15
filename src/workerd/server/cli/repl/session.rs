@@ -22,7 +22,6 @@ use super::input::ReplCandidate;
 use super::server;
 use crate::bridge::ffi;
 use crate::config::Config;
-use crate::dotenv::Vars;
 use crate::process::Process;
 use crate::project;
 use crate::watch::Watcher;
@@ -213,8 +212,8 @@ fn load_config(
         }
         let experimental = features == Features::Experimental;
         let file = file.to_string_lossy();
-        let (options, vars) = (RunOptions::default(), Vars::default());
-        return project::load(&file, &process, &options, None, experimental, &vars)
+        let options = RunOptions::default();
+        return project::load_optional_secrets(&file, &process, &options, None, experimental)
             .map(Config::into_words)
             .map_err(|error| format!("{path}: {error}"));
     }

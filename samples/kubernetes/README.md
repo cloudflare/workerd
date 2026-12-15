@@ -217,17 +217,20 @@ requirements:
   directory or a subdirectory. Every `.js`, `.mjs`, `.cjs`, `.wasm`, `.txt`, `.html`, `.sql`, and
   `.bin` file in that directory tree becomes a module.
 - Use only the Wrangler fields that workerd supports in a cluster: `$schema`, `name`, `main`,
-  `compatibility_date`, `compatibility_flags`, `vars`, `durable_objects`, `exports`, `migrations`,
-  `kv_namespaces`, `r2_buckets`, `d1_databases`, `queues`, `workflows`, `triggers` (`crons`),
-  `secrets_store_secrets`, `ratelimits`, `assets`, and `no_bundle`. Some of these fields require
-  the `--experimental` flag, which the manifest passes. Any other field is an error. The objects
-  of an R2 bucket are stored in the cluster's bucket. KV stores values over 64 KiB in the cluster's
-  bucket and caches them on each pod. After a KV write on one pod, a pod that read the key before
-  can return the old value for up to that read's `cacheTtl`, 60 seconds by default. Each pod
-  counts `ratelimits` separately.
+  `compatibility_date`, `compatibility_flags`, `vars`, `secrets`, `durable_objects`, `exports`,
+  `migrations`, `kv_namespaces`, `r2_buckets`, `d1_databases`, `queues`, `workflows`, `triggers`
+  (`crons`), `secrets_store_secrets`, `ratelimits`, `assets`, and `no_bundle`. Some of these fields
+  require the `--experimental` flag, which the manifest passes. Any other field is an error. The
+  objects of an R2 bucket are stored in the cluster's bucket. KV stores values over 64 KiB in the
+  cluster's bucket and caches them on each pod. After a KV write on one pod, a pod that read the
+  key before can return the old value for up to that read's `cacheTtl`, 60 seconds by default. Each
+  pod counts `ratelimits` separately.
 - Convert a `wrangler.toml` file to `wrangler.jsonc`. The image doesn't read `wrangler.toml`.
 - Keep the `.wrangler` and `.cloudflare/state` directories out of the image, as `app/.dockerignore`
   does.
+
+Only run projects you trust with the pod's bucket credentials. Both `secrets.required` and
+`secrets_store_secrets` can give the Worker access to the pod's `AWS_SECRET_ACCESS_KEY`.
 
 To deploy a new version of the same project to a running cluster, see
 [Roll out a new version](#roll-out-a-new-version). To run a different project, start a new cluster,

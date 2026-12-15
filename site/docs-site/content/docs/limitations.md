@@ -8,11 +8,6 @@ release. For the supported services, APIs, and Wrangler configuration, see
 
 workerd is experimental. It will soon change in these ways:
 
-- **The configuration file.** workerd reads `wrangler.json` and
-  `wrangler.jsonc` now. It will soon support `worker.config.json`, the file
-  that the `cf` command writes when it builds a Worker. Then one file
-  works with workerd and with `cf`. The examples on this site will move to
-  the new file.
 - **KV and Queues in a cluster.** A configuration with `kv_namespaces` or
   `queues` will join a cluster. In a cluster, a KV read can be stale for
   up to its `cacheTtl`, 60 seconds by default.

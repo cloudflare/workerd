@@ -14,7 +14,7 @@
 //! disks and the Cache API's entries are in the state directory too. `workerd compile` translates
 //! for a server that joins no cluster. Joined, KV keeps its large values in the cluster's bucket.
 //!
-//! Every binding but `text`, `json` and `durable-object`, every trigger and assets need
+//! Every binding but `text`, `json`, `secret` and `durable-object`, every trigger and assets need
 //! `--experimental`. `kv` bindings are bindings to the Worker `<name>-kv` (the bundled module
 //! `/workerd/kv.js`), with the namespace's `id` (else its binding name) in their props. Its objects
 //! are in the state directory's `kv/`, and its large values in `kv/blobs/` there. `r2` bindings
@@ -28,7 +28,9 @@
 //! on the Worker `<name>-workflows` (the bundled module `/workerd/workflows.js`), the engine of
 //! this Worker's `workflowsEngine`; each `workflow` binding is the Workflow API over it, and its
 //! instances are in the state directory's `workflows/`. Its step limit and default retention
-//! apply.
+//! apply. `secret` bindings become `fromEnvironment` bindings of the same name. If unset,
+//! `serve` fails and `test`, `bench`, and `repl` warn and omit the binding. `compile` defers
+//! the lookup to runtime.
 //! `d1` bindings are the D1 API over the Worker `<name>-d1` (the bundled module `/workerd/d1.js`),
 //! with the database's `id`, else the binding name, in their props; migrations are not applied. Its
 //! databases are in the state directory's `d1/`. `secrets-store-secret` bindings are the entrypoint
@@ -52,6 +54,7 @@
 //! node's own config defines. A deployment cannot have the bindings, triggers and assets that need
 //! `--experimental` yet.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
@@ -103,6 +106,8 @@ struct Worker {
     compatibility_flags: Vec<String>,
     /// The bindings, by name.
     env: BTreeMap<String, Binding>,
+    /// How `--env-file` variables apply to `env`.
+    env_files: EnvFiles,
     /// The Durable Object classes, each with the key its objects are stored under.
     classes: Vec<Class>,
     /// The Workflows that bindings name, by name.
@@ -121,9 +126,20 @@ impl Worker {
     }
 }
 
+/// How `--env-file` variables apply to a Worker's bindings: build outputs ignore them, wrangler
+/// configs with `secrets` override existing `vars`, and wrangler configs without `secrets` bind
+/// every non-`WORKERD_*` key over `vars`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnvFiles {
+    None,
+    VarsOnly,
+    All,
+}
+
 enum Binding {
     Text(String),
     Json(Value),
+    Secret,
     Kv {
         id: Option<String>,
     },
@@ -159,6 +175,7 @@ impl Binding {
         match self {
             Self::Text(_) => "text",
             Self::Json(_) => "json",
+            Self::Secret => "secret",
             Self::Kv { .. } => "kv",
             Self::R2 { .. } => "r2",
             Self::D1 { .. } => "d1",
@@ -381,17 +398,26 @@ pub fn named_config(path: &str) -> Result<Option<PathBuf>, String> {
     wrangler::named_config(path)
 }
 
+/// How `check_bindings` handles declared `secret` bindings missing from the environment.
+enum SecretEnv<'a> {
+    Require(&'a dyn Fn(&str) -> bool),
+    Warn(&'a dyn Fn(&str) -> bool),
+    Skip,
+}
+
 /// What a project's Worker is translated into.
 enum Target<'a> {
     /// A config to serve with `options`: the worker named after the config's `name`, else `main`,
     /// a socket, and a disk service for Durable Objects (see [`served_storage`]). Its state is
     /// under `data_dir` (`--data-dir`), else under `.cloudflare/state/workerd/v1` in the project.
-    /// Its Worker also gets `env`, the `--env-file` variables, but not the `WORKERD_*` ones.
+    /// Its Worker also gets `env` according to `Worker::env_files`; `secrets` controls whether
+    /// declared `secret` bindings must be present in the environment.
     Serve {
         options: &'a RunOptions,
         data_dir: Option<&'a Path>,
         experimental: bool,
         env: &'a Vars,
+        secrets: SecretEnv<'a>,
     },
     /// A cluster deployment, services only: the worker named `name`, else after the config's
     /// `name`, and its Durable Objects stored on the node's [`CLUSTER_STORAGE`].
@@ -446,11 +472,48 @@ pub fn load(
     experimental: bool,
     env: &Vars,
 ) -> Result<Config, String> {
+    let has_env = |name: &str| std::env::var_os(name).is_some();
     let target = Target::Serve {
         options,
         data_dir,
         experimental,
         env,
+        secrets: SecretEnv::Require(&has_env),
+    };
+    translate(path, process, &target).map(|(_, config)| config)
+}
+
+/// Like [`load`], but warns and omits missing secrets for `test`, `bench`, and `repl`.
+pub fn load_optional_secrets(
+    path: &str,
+    process: &Process,
+    options: &RunOptions,
+    data_dir: Option<&Path>,
+    experimental: bool,
+) -> Result<Config, String> {
+    let has_env = |name: &str| std::env::var_os(name).is_some();
+    let env = Vars::default();
+    let target = Target::Serve {
+        options,
+        data_dir,
+        experimental,
+        env: &env,
+        secrets: SecretEnv::Warn(&has_env),
+    };
+    translate(path, process, &target).map(|(_, config)| config)
+}
+
+/// The config `workerd compile` builds for the project config at `path`; skips the missing-secret
+/// check since the compiled binary reads declared secrets from its runtime environment.
+pub fn compile(path: &str, process: &Process) -> Result<Config, String> {
+    let options = RunOptions::default();
+    let env = Vars::default();
+    let target = Target::Serve {
+        options: &options,
+        data_dir: None,
+        experimental: true,
+        env: &env,
+        secrets: SecretEnv::Skip,
     };
     translate(path, process, &target).map(|(_, config)| config)
 }
@@ -502,9 +565,9 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
     // Not `canonicalize`, whose `\\?\` paths on Windows kj cannot parse.
     let file = std::path::absolute(path).map_err(|e| e.to_string())?;
     watch(&file)?;
-    let check = |w: &Worker| {
+    let check = |w: &mut Worker| {
         check_experimental(w, target)?;
-        check_bindings(w)
+        check_bindings(w, target)
     };
     let mut w = if file.ends_with("worker.config.json") {
         build_output::read(&file, &watch, &check)?
@@ -513,12 +576,30 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
     };
     if let Target::Serve { env, .. } = target
         && !w.modules.is_empty()
+        && w.env_files != EnvFiles::None
     {
-        // Each but the `WORKERD_*` ones, which configure workerd, binds a string over vars.
-        for (k, v) in env.0.iter().filter(|(k, _)| !k.starts_with("WORKERD_")) {
-            let old = w.env.insert(k.clone(), Binding::Text(v.clone()));
-            if old.is_some_and(|b| !matches!(b, Binding::Text(_) | Binding::Json(_))) {
-                return Err(format!("--env-file: \"{k}\" is bound more than once"));
+        let store_vars: BTreeSet<String> = (w.env.values())
+            .filter_map(|b| match b {
+                Binding::SecretsStoreSecret { secret_name, .. } => {
+                    Some(secret_variable(secret_name))
+                }
+                _ => None,
+            })
+            .collect();
+        for (k, v) in &env.0 {
+            let key = env_key(k);
+            if key.starts_with("WORKERD_") || store_vars.contains(key.as_ref()) {
+                continue;
+            }
+            match w.env.get_mut(k) {
+                Some(b @ (Binding::Text(_) | Binding::Json(_))) => *b = Binding::Text(v.clone()),
+                Some(_) if w.env_files == EnvFiles::All => {
+                    return Err(format!("--env-file: \"{k}\" is bound more than once"));
+                }
+                None if w.env_files == EnvFiles::All => {
+                    w.env.insert(k.clone(), Binding::Text(v.clone()));
+                }
+                _ => {}
             }
         }
     }
@@ -718,11 +799,11 @@ fn set_modules(worker: worker::Builder<'_>, sources: &[Source]) -> Result<(), St
     Ok(())
 }
 
-/// Bindings other than `text`, `json` and `durable-object`, triggers and assets need
+/// Bindings other than `text`, `json`, `secret` and `durable-object`, triggers and assets need
 /// `--experimental`, and a deployment cannot have them yet.
 fn check_experimental(w: &Worker, target: &Target) -> Result<(), String> {
     let bindings = (w.env.iter())
-        .filter(|(_, b)| !matches!(b.kind(), "text" | "json" | "durable-object"))
+        .filter(|(_, b)| !matches!(b.kind(), "text" | "json" | "secret" | "durable-object"))
         .map(|(name, b)| (format!("env.{name}"), format!("{} bindings", b.kind())));
     let others = [
         (!w.crons.is_empty(), "triggers", "scheduled triggers"),
@@ -747,34 +828,75 @@ fn check_experimental(w: &Worker, target: &Target) -> Result<(), String> {
     }
 }
 
-/// The environment variable holding the secret `secret_name`: `WORKERD_SECRET_` and the name
-/// upper-cased, other characters than letters and digits as `_`. The prefix keeps every other
-/// variable, the node's own credentials included, out of a Worker's reach.
+/// Compare environment names with the uppercase workerd and Secrets Store names.
+fn env_key(name: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        Cow::Owned(name.to_ascii_uppercase())
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// The environment variable holding the secret `secret_name`: upper-cased, with characters other
+/// than letters and digits as `_`.
 fn secret_variable(secret_name: &str) -> String {
-    let name: String = (secret_name.chars())
+    (secret_name.chars())
         .map(|c| match c {
             'a'..='z' | 'A'..='Z' | '0'..='9' => c.to_ascii_uppercase(),
             _ => '_',
         })
-        .collect();
-    format!("WORKERD_SECRET_{name}")
+        .collect()
 }
 
-/// A rate limit's period is 10 or 60 seconds, as on Cloudflare. Two secrets of different names
-/// cannot read the same variable, and a variable that is not set is a warning.
-fn check_bindings(w: &Worker) -> Result<(), String> {
+/// A rate limit's period is 10 or 60 seconds, as on Cloudflare. Two Secrets Store secrets of
+/// different names cannot read the same variable, and an unset one is a warning. Declared `secret`
+/// bindings are forbidden in deployments. Warn mode omits missing secrets as Miniflare does.
+fn check_bindings(w: &mut Worker, target: &Target) -> Result<(), String> {
     let mut names = BTreeMap::new();
+    let mut missing = Vec::new();
     for (binding, b) in &w.env {
         match b {
+            Binding::Secret => {
+                if env_key(binding).starts_with("WORKERD_") {
+                    return Err(format!(
+                        "env.{binding}: WORKERD_* variables are reserved for workerd"
+                    ));
+                }
+                match target {
+                    Target::Deployment { .. } => {
+                        return Err(format!(
+                            "env.{binding}: A deployment cannot have secret bindings."
+                        ));
+                    }
+                    Target::Serve {
+                        secrets: SecretEnv::Require(has) | SecretEnv::Warn(has),
+                        ..
+                    } if !has(binding) => missing.push(binding.clone()),
+                    Target::Serve { .. } => {}
+                }
+            }
             Binding::RateLimit { simple, .. } if ![10, 60].contains(&simple.period) => {
                 return Err(format!("env.{binding}: simple.period must be 10 or 60"));
             }
             Binding::SecretsStoreSecret { secret_name, .. } => {
                 let variable = secret_variable(secret_name);
+                if variable.starts_with("WORKERD_") {
+                    return Err(format!(
+                        "env.{binding}: WORKERD_* variables are reserved for workerd"
+                    ));
+                }
                 if std::env::var_os(&variable).is_none() {
-                    eprintln!(
-                        "env.{binding}: {variable} is not set; \"{secret_name}\" is not found"
-                    );
+                    let old = format!("WORKERD_SECRET_{variable}");
+                    if std::env::var_os(&old).is_some() {
+                        eprintln!(
+                            "env.{binding}: {variable} is not set ({old} is set; the \
+                             WORKERD_SECRET_ prefix was removed); \"{secret_name}\" is not found"
+                        );
+                    } else {
+                        eprintln!(
+                            "env.{binding}: {variable} is not set; \"{secret_name}\" is not found"
+                        );
+                    }
                 }
                 match names.insert(variable.clone(), secret_name) {
                     Some(other) if other != secret_name => {
@@ -787,6 +909,27 @@ fn check_bindings(w: &Worker) -> Result<(), String> {
                 }
             }
             _ => {}
+        }
+    }
+    if !missing.is_empty() {
+        let s = if missing.len() == 1 { "" } else { "s" };
+        let list = missing.join(", ");
+        match target {
+            Target::Serve {
+                secrets: SecretEnv::Warn(_),
+                ..
+            } => {
+                eprintln!("warning: missing secret{s}: {list} (not set in the environment)");
+                for name in missing {
+                    w.env.remove(&name);
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "missing secret{s}: {list}. Set the missing variables in --env-file or \
+                     export them in the shell and restart workerd."
+                ));
+            }
         }
     }
     Ok(())
@@ -1144,6 +1287,7 @@ fn set_bindings(worker: worker::Builder<'_>, w: &Worker, name: &str) {
         match b {
             Binding::Text(text) => out.set_text(text),
             Binding::Json(value) => out.set_json(value.to_string()),
+            Binding::Secret => out.set_from_environment(binding),
             Binding::DurableObject { class } => {
                 out.init_durable_object_namespace().set_class_name(class);
             }
@@ -1375,7 +1519,7 @@ struct Source {
 type Watch<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
 /// What a front end calls on its [`Worker`] before it reads the modules, so that a Worker that
 /// workerd refuses is never bundled.
-type Check<'a> = &'a dyn Fn(&Worker) -> Result<(), String>;
+type Check<'a> = &'a dyn Fn(&mut Worker) -> Result<(), String>;
 
 /// Every file under `dir`, outside `node_modules` and dot-directories, in a stable order.
 fn files(dir: &Path) -> Vec<PathBuf> {

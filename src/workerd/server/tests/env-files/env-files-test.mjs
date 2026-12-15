@@ -6,6 +6,7 @@
 // config's string bindings and join workerd's environment, as wrangler dev
 // reads them.
 
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +23,7 @@ const WRANGLER = {
   secrets_store_secrets: [{ binding: 'S', store_id: 'x', secret_name: 'sec' }],
 };
 
-// GET / answers the string bindings, and as S the variable WORKERD_SECRET_SEC
+// GET / answers the string bindings, and as S the variable SEC
 // of workerd's environment.
 const WORKER = `export default {
   async fetch(request, env) {
@@ -50,7 +51,7 @@ const get = async (port) => (await fetch(`http://127.0.0.1:${port}/`)).json();
 test('without --env-file', async (t) => {
   const dir = await project();
   await writeFile(join(dir, '.env'), 'A=env\n');
-  const server = await serve(dir, ['--experimental']);
+  const server = await serve(dir, ['--experimental'], { SEC: undefined });
   t.after(() => server.stop());
   const want = { A: 'from-vars', V: 'v', S: 'Secret "sec" not found' };
   assert.deepStrictEqual(await get(server.port), want);
@@ -59,8 +60,11 @@ test('without --env-file', async (t) => {
 test('--env-file', async (t) => {
   const dir = await project();
   const file = join(dir, 'x.env');
-  await writeFile(file, 'A=x\nB=${A}y\nH=$HOME\nWORKERD_SECRET_SEC=file\n');
-  const vars = { WORKERD_SECRET_SEC: 'process', HOME: '/home' };
+  await writeFile(
+    file,
+    'A=x\nB=${A}y\nH=$HOME\nSEC=file\nWORKERD_FOO=ignored\n'
+  );
+  const vars = { SEC: 'process', HOME: '/home' };
   const server = await serve(
     dir,
     ['--experimental', `--env-file=${file}`],
@@ -68,7 +72,8 @@ test('--env-file', async (t) => {
   );
   t.after(() => server.stop());
   // Bindings are expanded without the process's environment, and leave out
-  // WORKERD_* variables; a variable the process already has keeps its value.
+  // WORKERD_* and Secrets Store variables; a variable the process already has
+  // keeps its value.
   assert.deepStrictEqual(await get(server.port), {
     A: 'x',
     B: 'xy',
@@ -76,6 +81,28 @@ test('--env-file', async (t) => {
     V: 'v',
     S: 'process',
   });
+});
+
+test('--env-file matches reserved and Secrets Store names as the OS does', async (t) => {
+  const dir = await project();
+  const file = join(dir, '.env');
+  await writeFile(file, 'sec=lower\nworkerd_mode=mode\n');
+  const server = await serve(dir, ['--experimental', `--env-file=${file}`], {
+    SEC: undefined,
+    sec: undefined,
+  });
+  t.after(server.stop);
+  const vars = { A: 'from-vars', V: 'v' };
+  const want =
+    process.platform === 'win32'
+      ? { ...vars, S: 'lower' }
+      : {
+          ...vars,
+          S: 'Secret "sec" not found',
+          sec: 'lower',
+          workerd_mode: 'mode',
+        };
+  assert.deepStrictEqual(await get(server.port), want);
 });
 
 test('--env-file of a missing file', async () => {
@@ -92,9 +119,9 @@ test(
   async (t) => {
     const dir = await project();
     const file = join(dir, '.env');
-    await writeFile(file, 'WORKERD_SECRET_SEC=one\n');
+    await writeFile(file, 'SEC=one\n');
     const args = ['--experimental', '--watch', `--env-file=${file}`];
-    const server = await serve(dir, args);
+    const server = await serve(dir, args, { SEC: undefined });
     t.after(() => server.stop());
     const want = {
       A: 'from-vars',
@@ -105,8 +132,112 @@ test(
     // The reload starts from the environment workerd started with, so the
     // edited value wins over the one the first run set.
     const port = server.relisten();
-    await writeFile(file, 'WORKERD_SECRET_SEC=two\n');
+    await writeFile(file, 'SEC=two\n');
     const two = { ...want, S: 'two' };
     assert.deepStrictEqual(await get(await port), two);
   }
 );
+
+test(
+  '--watch recovers from a misspelled secret without --env-file',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const dir = await project();
+    const config = join(dir, 'wrangler.jsonc');
+    const write = (name) =>
+      writeFile(
+        config,
+        JSON.stringify({ ...WRANGLER, secrets: { required: [name] } })
+      );
+    await write('API_KEY');
+    const server = await serve(dir, ['--experimental', '--watch'], {
+      API_KEY: 'from-process',
+      API_KEYY: undefined,
+    });
+    t.after(server.stop);
+    await write('API_KEYY');
+    await server.waitForStderr('waiting for config files to change');
+    assert.match(server.stderr(), /missing secret: API_KEYY.*restart workerd/);
+    const port = server.relisten();
+    await write('API_KEY');
+    assert.strictEqual((await get(await port)).API_KEY, 'from-process');
+  }
+);
+
+test('wrangler.jsonc with secrets.required', async (t) => {
+  const dir = await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'env-secrets-'));
+  await writeFile(
+    join(dir, 'wrangler.jsonc'),
+    JSON.stringify({
+      main: 'index.js',
+      compatibility_date: '2026-01-01',
+      no_bundle: true,
+      vars: { A: 'from-vars', V: 'v' },
+      secrets: { required: ['API_KEY'] },
+    })
+  );
+  await writeFile(
+    join(dir, 'index.js'),
+    `export default {
+      fetch: (_, env) => Response.json(env),
+      test(_, env) {
+        if ('API_KEY' in env) throw new Error('API_KEY should be absent');
+      },
+    };`
+  );
+
+  // Without --watch, a missing secret stops serve.
+  const clear = { API_KEY: undefined };
+  const watch = process.platform === 'win32' ? [] : ['--watch'];
+  const missing = await serve(dir, [], clear);
+  t.after(() => missing.stop?.());
+  assert.strictEqual(missing.code, 1);
+  assert.match(missing.stderr, /missing secret: API_KEY.*--env-file/);
+
+  // `workerd test` warns and omits a missing secret from env.
+  const testEnv = { ...env };
+  delete testEnv.API_KEY;
+  const tested = spawnSync(
+    env.WORKERD_BINARY,
+    ['test', join(dir, 'wrangler.jsonc')],
+    { env: testEnv, encoding: 'utf8' }
+  );
+  assert.strictEqual(tested.status, 0, tested.stderr);
+  assert.match(tested.stderr, /warning: missing secret: API_KEY/);
+
+  // With secrets declared, --env-file supplies API_KEY and overrides existing
+  // vars, while excluding undeclared keys; --watch reloads edits to the secret.
+  const file = join(dir, '.env');
+  await writeFile(
+    file,
+    'API_KEY=from-file\nA=from-env-file\nEXTRA=ignored\nAWS_SECRET_ACCESS_KEY=nope\n'
+  );
+  let server = await serve(dir, [...watch, `--env-file=${file}`], clear);
+  t.after(server.stop);
+  assert.deepStrictEqual(await get(server.port), {
+    A: 'from-env-file',
+    V: 'v',
+    API_KEY: 'from-file',
+  });
+  if (watch.length) {
+    const port = server.relisten();
+    await writeFile(file, 'API_KEY=reloaded\nA=from-env-file\n');
+    assert.deepStrictEqual(await get(await port), {
+      A: 'from-env-file',
+      V: 'v',
+      API_KEY: 'reloaded',
+    });
+  }
+  await server.stop();
+
+  // A nonempty shell value wins verbatim, even if it contains a dotenv escape.
+  server = await serve(dir, [`--env-file=${file}`], {
+    API_KEY: 'from\\$process',
+  });
+  t.after(server.stop);
+  assert.deepStrictEqual(await get(server.port), {
+    A: 'from-env-file',
+    V: 'v',
+    API_KEY: 'from\\$process',
+  });
+});

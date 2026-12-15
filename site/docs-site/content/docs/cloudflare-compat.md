@@ -48,7 +48,9 @@ feature does not cause an error, that is a bug.
 
 Experimental services need `--experimental`. Python Workers run without
 it. Rate limits count in memory, on each instance. The value of a Secrets
-Store secret comes from an environment variable at startup.
+Store secret comes from an upper-cased environment variable at startup
+(for example `api-key` reads `API_KEY`), and `WORKERD_*` variable names
+are reserved.
 
 In a cluster, D1, R2, and Workflows keep their data in the bucket. KV and
 Queues do not work in a cluster yet: if the configuration has
@@ -90,9 +92,27 @@ Queues do not work in a cluster yet: if the configuration has
 
 ### [Bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/)
 
-A Wrangler configuration gives `vars` and the bindings of the services in
-the [services table](#services). A `config.capnp` has more binding types,
-for example service bindings and `hyperdrive`.
+A Wrangler configuration gives `vars`, `secrets` (`secrets.required`), and
+the bindings of the services in the [services table](#services). A build
+output (`worker.config.json`) declares secrets as `{ "type": "secret" }`.
+Declared secrets read the matching process environment variable at startup.
+You can also supply values with `--env-file`. Nonempty environment variables
+take precedence. If a secret is missing, `serve` exits or, with `--watch`,
+waits for a config or env file edit. Restart workerd after changing the
+shell environment. `test`, `bench`, and `repl` warn and omit missing
+secrets from `env`.
+
+When you compile a project, run the resulting binary with `--experimental`
+for its cache service. It reads secrets at runtime and binds `null` for
+missing values.
+
+Only run project configurations you trust with workerd's environment.
+Both declared secrets and Secrets Store bindings can expose credentials
+such as `AWS_SECRET_ACCESS_KEY` to the Worker. Only `WORKERD_*` names are
+reserved. Environment names are case-insensitive on Windows.
+
+A `config.capnp` has more binding types, for example service bindings and
+`hyperdrive`.
 
 ### [Handlers](https://developers.cloudflare.com/workers/runtime-apis/handlers/)
 
@@ -142,8 +162,9 @@ or after the newest date that the binary supports, stops startup.
 ## Wrangler configuration
 
 workerd reads a `wrangler.jsonc` or `wrangler.json`. It does not read
-`wrangler.toml`. workerd will soon support `worker.config.json`, the file
-of the `cf` command, in place of `wrangler.json`. See [Upcoming changes](limitations.md#upcoming-changes).
+`wrangler.toml`. To serve the build output from `cf build`, run
+`npx workerd serve .` in the project directory. To use the Wrangler
+configuration directly, pass its path.
 
 ```sh
 npx workerd serve ./app/wrangler.jsonc

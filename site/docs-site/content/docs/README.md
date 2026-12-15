@@ -38,9 +38,6 @@ Start workerd. It reads the `wrangler.jsonc` in the directory:
 npx workerd serve .
 ```
 
-workerd will soon support `worker.config.json`, the file of the `cf`
-command, in place of `wrangler.json`. See [Upcoming changes](limitations.md#upcoming-changes).
-
 In another terminal, call the object twice:
 
 ```sh

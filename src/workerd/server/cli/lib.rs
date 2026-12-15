@@ -188,10 +188,7 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
                 config,
                 None,
                 &process,
-                &options,
-                serve_or_test.data_dir.as_deref(),
-                serve_or_test.experimental,
-                &Vars::default(),
+                LoadTarget::Test(&options, &serve_or_test),
             );
             entry::test(
                 verbose,
@@ -286,15 +283,7 @@ fn run_deploy(
                 binary: args.binary,
                 config_file,
             };
-            let config = load_config::<T>(
-                config,
-                const_name,
-                &process,
-                &RunOptions::default(),
-                None,
-                true,
-                &Vars::default(),
-            );
+            let config = load_config::<T>(config, const_name, &process, LoadTarget::Compile);
             (name, config)
         }
         Err(error) => usage_error::<T>(error),
@@ -339,16 +328,7 @@ fn run_compile(
     }
     let process = Process::new(executable, None, Vec::new());
     // The binary checks `--experimental` when it runs (the server, for bundled modules).
-    let options = RunOptions::default();
-    let config = load_config::<T>(
-        config,
-        const_name,
-        &process,
-        &options,
-        None,
-        true,
-        &Vars::default(),
-    );
+    let config = load_config::<T>(config, const_name, &process, LoadTarget::Compile);
     let written = if config_only {
         config.write_to_stdout()
     } else {
@@ -384,10 +364,7 @@ fn run_serve(
         config,
         const_name,
         &process,
-        &options,
-        serve_or_test.data_dir.as_deref(),
-        serve_or_test.experimental,
-        &env,
+        LoadTarget::Serve(&options, serve_or_test, &env),
     );
     let config = with_environment(config);
     let (config, options) = with_cluster::<T>(config, serve_or_test, options, &process, true);
@@ -424,10 +401,7 @@ fn run_test(
         config,
         filter.const_name.clone(),
         &process,
-        &options,
-        serve_or_test.data_dir.as_deref(),
-        serve_or_test.experimental,
-        &Vars::default(),
+        LoadTarget::Test(&options, serve_or_test),
     );
     entry::test(
         verbose,
@@ -459,10 +433,7 @@ fn run_bench(
         config,
         filter.test.const_name.clone(),
         &process,
-        &options,
-        serve_or_test.data_dir.as_deref(),
-        serve_or_test.experimental,
-        &Vars::default(),
+        LoadTarget::Test(&options, serve_or_test),
     );
     entry::bench(
         verbose,
@@ -515,25 +486,33 @@ pub(crate) fn release_version() -> &'static str {
     VERSION.get_or_init(|| String::from_utf8_lossy(ffi::release_version()).into_owned())
 }
 
+#[derive(Clone, Copy)]
+enum LoadTarget<'a> {
+    Serve(&'a RunOptions, &'a args::ServeOrTestArgs, &'a Vars),
+    Test(&'a RunOptions, &'a args::ServeOrTestArgs),
+    Compile,
+}
+
 /// The config to run: a schema file compiled now (the compiler registers every file it reads with
 /// the process's watcher before reading it), a build output or wrangler config translated now for
-/// a run with `options`, or an encoded message read from a file or stdin. Exits with a usage error
-/// on a problem with the file itself. Parse errors in a schema file are printed; without `--watch`
-/// they end the process, with it the process waits for the files to change and reloads.
+/// `target`, or an encoded message read from a file or stdin. Exits with a usage error on a
+/// problem with the file itself. Parse errors in a schema file are printed; without `--watch` they
+/// end the process, with it the process waits for the files to change and reloads.
 fn load_config<T: CommandFactory>(
     config: args::ConfigFileArgs,
     const_name: Option<String>,
     process: &Process,
-    options: &RunOptions,
-    data_dir: Option<&str>,
-    experimental: bool,
-    env: &Vars,
+    target: LoadTarget<'_>,
 ) -> Config {
     let args::ConfigFileArgs {
         import_paths,
         binary,
         config_file,
     } = config;
+    let data_dir = match target {
+        LoadTarget::Serve(_, s, ..) | LoadTarget::Test(_, s) => s.data_dir.as_deref(),
+        LoadTarget::Compile => None,
+    };
     if data_dir.is_some() && (binary || !project::is_project_config(&config_file)) {
         usage_error::<T>(
             "--data-dir: only a build output or wrangler config keeps its state there. A Cap'n \
@@ -572,8 +551,25 @@ fn load_config<T: CommandFactory>(
             ));
         }
         let path = path.to_string_lossy();
-        let data_dir = data_dir.map(std::path::Path::new);
-        return project::load(&path, process, options, data_dir, experimental, env)
+        let loaded = match target {
+            LoadTarget::Serve(options, serve_or_test, env) => project::load(
+                &path,
+                process,
+                options,
+                serve_or_test.data_dir.as_deref().map(Path::new),
+                serve_or_test.experimental,
+                env,
+            ),
+            LoadTarget::Test(options, serve_or_test) => project::load_optional_secrets(
+                &path,
+                process,
+                options,
+                serve_or_test.data_dir.as_deref().map(Path::new),
+                serve_or_test.experimental,
+            ),
+            LoadTarget::Compile => project::compile(&path, process),
+        };
+        return loaded
             .unwrap_or_else(|error| config_errors(&[format!("{path}: {error}")], process));
     }
 
