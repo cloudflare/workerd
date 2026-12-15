@@ -15,6 +15,7 @@
 #include <workerd/api/navigator-bootstrap.h>
 #include <workerd/api/performance-bootstrap.h>
 #include <workerd/api/request-io.h>
+#include <workerd/api/scheduler-bootstrap.h>
 #include <workerd/api/url-bootstrap.h>
 #include <workerd/api/urlpattern-bootstrap.h>
 #include <workerd/io/io-context.h>
@@ -149,6 +150,17 @@ static void AddAbortAlgorithm(const v8::FunctionCallbackInfo<v8::Value>& args) {
       args.GetReturnValue().Set(v8::Local<v8::Value>(
           api::addAbortAlgorithmForBootstrap(js, jsg::JsValue(args[0]), jsg::JsValue(args[1]))));
     });
+  });
+}
+
+// scheduler.wait() once the TypeScript layer has converted its arguments (see
+// scheduler-bootstrap.h). Plain method: it allocates and can throw.
+static void SchedulerWait(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    JSG_REQUIRE(args[0]->IsNumber(), TypeError, "wait() expects a number");
+    return v8::Local<v8::Value>(api::schedulerWaitForBootstrap(
+        js, args[0].As<v8::Number>()->Value(), jsg::JsValue(args[1])));
   });
 }
 
@@ -828,6 +840,11 @@ void initializePerformance(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "getPerformancePrototype"_kj, GetPerformancePrototype);
 }
 
+// nativeOps('scheduler'): scheduler-bootstrap.h.
+void initializeScheduler(jsg::Lock& js, jsg::JsObject ops) {
+  setNativeOp(js, ops, "wait"_kj, SchedulerWait);
+}
+
 // nativeOps('serialization'): structured cloning (jsg/ser.h).
 void initializeSerialization(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "cloneMessageData"_kj, CloneMessageData);
@@ -904,6 +921,7 @@ constexpr NativeOps NATIVE_OPS[] = {
   {"mime"_kj, &initializeMime},
   {"navigator"_kj, &initializeNavigator},
   {"performance"_kj, &initializePerformance},
+  {"scheduler"_kj, &initializeScheduler},
   {"serialization"_kj, &initializeSerialization},
   {"streams"_kj, &initializeStreams},
   {"timers"_kj, &initializeTimers},

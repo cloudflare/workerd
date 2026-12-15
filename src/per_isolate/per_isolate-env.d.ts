@@ -287,6 +287,15 @@ interface NativeOpsByName {
     getPerformancePrototype(): object;
   };
 
+  // scheduler-bootstrap.h.
+  scheduler: {
+    // scheduler.wait() once its arguments are converted: the promise the C++
+    // Scheduler::wait() returns for `milliseconds` and `signal`. Throws a
+    // TypeError if `signal` is neither undefined nor an AbortSignal, and
+    // outside of a request. Consumed by scheduler.
+    wait(milliseconds: number, signal: unknown): Promise<void>;
+  };
+
   // Structured cloning (jsg/ser.h).
   serialization: {
     // Structured-clones a MessagePort message (CloneMessageData in

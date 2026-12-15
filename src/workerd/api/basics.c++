@@ -6,6 +6,7 @@
 
 #include "abort-bootstrap.h"
 #include "global-scope.h"
+#include "scheduler-bootstrap.h"
 
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
@@ -1558,6 +1559,15 @@ void EventTarget::visitForGc(jsg::GcVisitor& visitor) {
 
 jsg::Promise<void> Scheduler::wait(
     jsg::Lock& js, double delay, jsg::Optional<WaitOptions> maybeOptions) {
+  kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
+  KJ_IF_SOME(options, maybeOptions) {
+    maybeSignal = kj::mv(options.signal);
+  }
+  return waitImpl(js, delay, kj::mv(maybeSignal));
+}
+
+jsg::Promise<void> Scheduler::waitImpl(
+    jsg::Lock& js, double delay, kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal) {
   auto context = js.v8Context();
   auto& global = jsg::extractInternalPointer<ServiceWorkerGlobalScope, true>(
       js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
@@ -1572,32 +1582,43 @@ jsg::Promise<void> Scheduler::wait(
     return kj::mv(promise);
   };
 
-  KJ_IF_SOME(options, maybeOptions) {
-    KJ_IF_SOME(s, options.signal) {
-      if (s->getNeverAborts()) return waitForTimer();
-      auto& ioContext = IoContext::current();
-      if (s->getAborted(js)) {
-        return js.rejectedPromise<void>(s->getReason(js));
-      }
-
-      // AbortSignal::wrap cancels a KJ promise in the originating IoContext.
-      // TODO(cleanup): Use addAbortAction to settle the JS promise directly on abort too.
-      auto paf = kj::newPromiseAndFulfiller<void>();
-      auto timeoutId = global.setTimeoutInternal(
-          [fulfiller = ioContext.addObject(kj::mv(paf.fulfiller))](jsg::Lock&) mutable {
-        fulfiller->fulfill();
-      }, delay, "scheduler.wait"_kj);
-      auto promise = s->wrap(js, kj::mv(paf.promise));
-      // When the signal aborts and the canceler drops the promise, clear the underlying
-      // timeout to free the quota slot. clearTimeoutImpl is a no-op if the timeout has
-      // already fired, so this is safe on the normal completion path as well.
-      return ioContext.awaitIo(js, promise.attach(kj::defer([timeoutId, &ioContext]() {
-        ioContext.clearTimeoutImpl(TimeoutId::fromNumber(timeoutId));
-      })));
+  KJ_IF_SOME(s, maybeSignal) {
+    if (s->getNeverAborts()) return waitForTimer();
+    auto& ioContext = IoContext::current();
+    if (s->getAborted(js)) {
+      return js.rejectedPromise<void>(s->getReason(js));
     }
+
+    // AbortSignal::wrap cancels a KJ promise in the originating IoContext.
+    // TODO(cleanup): Use addAbortAction to settle the JS promise directly on abort too.
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    auto timeoutId = global.setTimeoutInternal(
+        [fulfiller = ioContext.addObject(kj::mv(paf.fulfiller))](jsg::Lock&) mutable {
+      fulfiller->fulfill();
+    }, delay, "scheduler.wait"_kj);
+    auto promise = s->wrap(js, kj::mv(paf.promise));
+    // When the signal aborts and the canceler drops the promise, clear the underlying
+    // timeout to free the quota slot. clearTimeoutImpl is a no-op if the timeout has
+    // already fired, so this is safe on the normal completion path as well.
+    return ioContext.awaitIo(js, promise.attach(kj::defer([timeoutId, &ioContext]() {
+      ioContext.clearTimeoutImpl(TimeoutId::fromNumber(timeoutId));
+    })));
   }
 
   return waitForTimer();
+}
+
+jsg::JsValue schedulerWaitForBootstrap(jsg::Lock& js, double delay, jsg::JsValue signal) {
+  kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
+  if (!signal.isUndefined()) {
+    // AbortSignal is registered in EW_BASICS_ISOLATE_TYPES.
+    auto& signalHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<AbortSignal>>(),
+        "AbortSignal is missing from the isolate type list");
+    maybeSignal = JSG_REQUIRE_NONNULL(signalHandler.tryUnwrap(js, signal), TypeError,
+        "Incorrect type for the 'signal' field on 'WaitOptions': the provided value is not of "
+        "type 'AbortSignal'.");
+  }
+  return jsg::JsValue(Scheduler::waitImpl(js, delay, kj::mv(maybeSignal)).consumeHandle(js));
 }
 
 size_t EventTarget::EventHandler::jsgGetMemorySelfSize() const {

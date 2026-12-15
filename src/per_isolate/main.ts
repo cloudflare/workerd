@@ -151,6 +151,19 @@ ObjectDefineProperties(globalThis, {
   },
 });
 
+// The TypeScript scheduler replaces the C++ one, which global-scope.h then
+// leaves out. Defined as JSG_LAZY_INSTANCE_PROPERTY defines it: an own lazy
+// data property of the global with all three attributes true, an ordinary
+// data property once read. The module loads on that first read.
+if (autogates['ts-scheduler']) {
+  nativeOps('bootstrap').defineLazyDataProperty(
+    globalThis,
+    'scheduler',
+    'scheduler',
+    true
+  );
+}
+
 // The `Cloudflare` global is the object cloudflare-global.ts makes, which
 // replaces the C++ one that global-scope.h then leaves out. It is a lazy data
 // property of the global, as JSG_LAZY_INSTANCE_PROPERTY defines the C++ one:

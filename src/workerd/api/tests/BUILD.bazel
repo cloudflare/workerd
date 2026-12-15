@@ -1678,6 +1678,18 @@ wd_test(
     ],
 )
 
+# The `scheduler` global across a startup snapshot, kept by the top level or first read by a
+# request. Only the @all-autogates variant runs the pipeline, and with it the TypeScript object
+# (TS_SCHEDULER).
+wd_test(
+    src = "startup-snapshot-scheduler-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "startup-snapshot-scheduler-case-test.js",
+        "startup-snapshot-scheduler-test.js",
+    ],
+)
+
 # Functions implemented in C++ across a startup snapshot. Only the @all-autogates variant runs the
 # pipeline. The @all-compat-flags variant would turn new_module_registry on, under which the
 # function createRequire('/worker.js') returns does not find ./lib.cjs.
@@ -1990,6 +2002,11 @@ wd_test(
         "new-module-registry-lazy-globals-top-level-test.js",
         "new-module-registry-lazy-globals-warning-test.js",
     ],
+)
+
+wd_test(
+    src = "per-isolate-require-exports-test.wd-test",
+    data = ["per-isolate-require-exports-test.js"],
 )
 
 wd_test(

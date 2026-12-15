@@ -118,6 +118,10 @@ namespace workerd::util {
   /* The `Cloudflare` global is the TypeScript implementation from the per-isolate bootstrap       \
      (src/per_isolate/cloudflare-global.ts) rather than the C++ class in api/global-scope.h. */    \
   V(TS_CLOUDFLARE_GLOBAL)                                                                          \
+  /* The `scheduler` global is the TypeScript implementation from the per-isolate bootstrap        \
+     (src/per_isolate/scheduler.ts), a WebIDL layer over the same native timer and abort           \
+     handling, rather than the C++ Scheduler class in api/basics.h. */                             \
+  V(TS_SCHEDULER)                                                                                  \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default, each Durable Object instance can have at most 32768 non-hibernatable WebSockets   \
      open, whether accepted with accept() or opened with `new WebSocket(url)`; accepting or        \

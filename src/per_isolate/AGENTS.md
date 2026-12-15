@@ -81,6 +81,13 @@ at context creation, before any user code. C++ entry point:
   `main.ts` for how it loads. Its `compatibilityFlags` is a frozen copy of
   `nativeOps('bootstrap').getCompatFlags()`. `src/tests/cloudflare-global/AGENTS.md`
   describes the behavior and keeps the ledger of differences.
+- Under the `TS_SCHEDULER` autogate, the `scheduler` global is the object
+  `scheduler.ts` makes, which replaces the C++ class's. `main.ts` defines it
+  as a lazy data property
+  (`nativeOps('bootstrap').defineLazyDataProperty()`), so the module loads
+  when the global is first read. Its `wait()` is the WebIDL layer over the
+  native `nativeOps('scheduler').wait()`. `src/tests/scheduler/AGENTS.md`
+  describes the behavior and keeps the ledger of differences.
 - `main-post.ts` defines `MessageChannel` and `MessagePort` (`messagechannel/`)
   under `expose_global_message_channel`, as lazy data properties
   (`nativeOps('bootstrap').defineLazyDataProperty()`):

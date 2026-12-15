@@ -107,6 +107,7 @@ filegroup(
         "request-io.h",
         "restore.h",
         "scheduled.h",
+        "scheduler-bootstrap.h",
         "service-stub.h",
         "service-target.h",
         "snapshot.h",
