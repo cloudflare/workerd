@@ -745,6 +745,9 @@ pub mod ffi {
         /// Shuts the actor down without a reason: its background work stops, and nothing is
         /// failed.
         fn actor_stop(actor: &ActorHandle);
+        /// Stops the actor's storage, as aborting it with `reason` does first: writes it has yet
+        /// to flush fail with `reason`, and so does any later use.
+        fn actor_shut_down_storage(actor: &ActorHandle, reason: KjException);
         fn actor_has_on_hibernate_handler(actor: &ActorHandle) -> bool;
         fn actor_is_shared(actor: &ActorHandle) -> bool;
         /// The isolate lock hibernating the actor's WebSockets takes, with no request to take
@@ -761,7 +764,8 @@ pub mod ffi {
             lock: KjMaybe<KjOwn<ActorLock>>,
         ) -> Result<bool>;
         /// Resets the actor's SQLite database while its connection is open (`deleteAllActors`).
-        fn actor_reset_storage(actor: &ActorHandle);
+        /// Fails if it cannot, as while a transaction is open.
+        fn actor_reset_storage(actor: &ActorHandle) -> Result<()>;
         /// Closes the actor's database, if it has one; later use of it throws.
         fn actor_close_storage(actor: &ActorHandle);
         /// The actor's hibernation manager, to hand to the actor that replaces it after eviction.

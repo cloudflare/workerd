@@ -13,6 +13,7 @@
 //! while one has started or finished is queued behind it, and runs once the handler is done,
 //! instead of any retry.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -175,9 +176,25 @@ impl AlarmScheduler {
     }
 
     /// Cancels every alarm and removes them from the storage.
+    ///
+    /// Waiting and finished alarms are dropped at once. Started alarms are dropped on a later
+    /// turn: `delete_all` may be called from inside a running alarm handler
+    /// (`deleteAllDurableObjects()` from `alarm()`), where dropping the handler's future
+    /// synchronously would cancel the request currently on the stack.
     pub fn delete_all(&self) -> Result<()> {
         let alarms = std::mem::take(&mut *self.0.alarms.borrow_mut());
-        drop(alarms);
+        let mut started = Vec::new();
+        for alarm in alarms.into_values() {
+            if alarm.status == Status::Started {
+                alarm.task.0.cancelled.set(true);
+                started.push(alarm);
+            }
+        }
+        if !started.is_empty() {
+            self.0.env.spawn(Box::pin(async move {
+                drop(started);
+            }));
+        }
         self.0.storage.clear()
     }
 }
@@ -514,14 +531,19 @@ async fn abandon_alarm(
 /// end.
 ///
 /// This is not a `crate::tasks::TaskHandle`, which cancels its task only at the task's next
-/// poll: dropping a scheduler's alarm must cancel its handler in the same call, as destroying
-/// the C++ scheduler's promise did, and `delete_all` relies on that.
+/// poll: dropping a scheduler or replacing a waiting/finished alarm cancels its future in the
+/// same call, as destroying the C++ scheduler's promise did. `delete_all` defers dropping
+/// `Status::Started` alarms to a later turn so a handler that calls `deleteAllDurableObjects()`
+/// does not destroy its own request on the stack.
 struct Task(Rc<TaskCell>);
 
 struct TaskCell {
     future: RefCell<Option<LocalBoxFuture<'static, ()>>>,
     /// The waker of the spawned task's last poll, so that a cancelled task ends.
     waker: RefCell<Option<Waker>>,
+    /// Set by `AlarmScheduler::delete_all` for a started alarm so its future is dropped instead
+    /// of polled again if woken before the deferred drop runs.
+    cancelled: Cell<bool>,
 }
 
 impl Task {
@@ -529,6 +551,7 @@ impl Task {
         let cell = Rc::new(TaskCell {
             future: RefCell::new(Some(Box::pin(future))),
             waker: RefCell::new(None),
+            cancelled: Cell::new(false),
         });
         env.spawn(Box::pin(Spawned(Rc::clone(&cell))));
         Self(cell)
@@ -563,6 +586,13 @@ impl Drop for Spawned {
 impl TaskCell {
     fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
         let mut future = self.future.borrow_mut();
+        if self.cancelled.get() {
+            let cancelled = future.take();
+            drop(future);
+            drop(cancelled);
+            self.forget_waker();
+            return Poll::Ready(());
+        }
         let Some(running) = future.as_mut() else {
             drop(future);
             self.forget_waker();

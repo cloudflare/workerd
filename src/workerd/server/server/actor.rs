@@ -150,6 +150,13 @@ pub struct ActorNamespace {
     broken: Cell<bool>,
     /// Actors a stop left as they were at its deadline: they end as the process exits.
     left_behind: RefCell<Vec<Rc<ActorContainer>>>,
+    /// The actors ended but still to abort, on a later turn (`ActorNamespace::defer`).
+    aborting: RefCell<Vec<Aborted>>,
+    /// How many of them `defer` has queued, and how many of those `finish_aborts` has aborted.
+    aborts_queued: Cell<u64>,
+    aborts_done: Cell<u64>,
+    /// Notified as `finish_aborts` aborts them.
+    aborted: Notify,
 }
 
 /// The first resolution of an actor: its end, however it ends, wakes the requests that waited.
@@ -199,6 +206,10 @@ impl ActorNamespace {
             resolving: RefCell::new(HashMap::new()),
             broken: Cell::new(false),
             left_behind: RefCell::new(Vec::new()),
+            aborting: RefCell::new(Vec::new()),
+            aborts_queued: Cell::new(0),
+            aborts_done: Cell::new(0),
+            aborted: Notify::new(),
         })
     }
 
@@ -490,6 +501,23 @@ impl ActorNamespace {
         }
     }
 
+    /// Removes the databases of the object `key`, whose connections `abort_all` closed: a delete
+    /// whose reset failed with `error` (`ActorContainer::reset_storage`). A clustered object's
+    /// stay, as only a reset reaches the cluster that replicates them.
+    fn clear_closed_storage(&self, key: &str, error: &crate::Error) {
+        if self.cluster().is_some() {
+            let unique_key = self.unique_key().unwrap_or_default();
+            tracing::warn!(
+                "deleteAllDurableObjects(): {unique_key}/{key} keeps its data: its database could \
+                 not be reset ({})",
+                error.description()
+            );
+            return;
+        }
+        tracing::debug!("resetting {key}'s database: {}", error.description());
+        self.clear_storage(key);
+    }
+
     fn led_container(&self, key: &str) -> Option<Rc<ActorContainer>> {
         let actors = self.actors.borrow();
         let container = actors.get(key)?;
@@ -657,11 +685,72 @@ impl ActorNamespace {
         }
     }
 
-    /// `reason` becomes the error of the actors' in-flight requests.
+    /// `reason` becomes the error of the actors' in-flight requests. They are aborted on a later
+    /// turn (`ActorNamespace::defer`): the caller may be the code of one of them
+    /// (`abortAllDurableObjects()`), or of an object that one of them waits for.
     pub fn abort_all(&self, reason: Option<&crate::Error>) {
         let actors = std::mem::take(&mut *self.actors.borrow_mut());
         for container in actors.values() {
+            if let Some(aborted) = container.begin_abort(reason.cloned(), None) {
+                self.defer(aborted);
+            }
+        }
+    }
+
+    /// Aborts `aborted`'s actors on a later turn. Aborting an actor cancels its requests, and
+    /// with them those it waits for: neither may end under the code they run, which may be what
+    /// ended it. Until then, they fail every new request. Their databases are closed now, so that
+    /// nothing they write from here on reaches their files, and a clustered object's leadership
+    /// goes now too: dropped later, it would stop capturing a successor that claimed the object
+    /// meanwhile, as `Led` closes the object by its key alone. No actor of the namespace that
+    /// starts from now on does so until they are aborted (`aborts_finished`). Containers that no
+    /// actor ran in are dropped now: there is nothing of theirs to abort, or to wait for.
+    fn defer(&self, mut aborted: Aborted) {
+        aborted.close_storage();
+        drop(aborted.led.take());
+        if aborted.is_empty() {
+            return;
+        }
+        self.aborting.borrow_mut().push(aborted);
+        self.aborts_queued.set(self.aborts_queued.get() + 1);
+        let namespace = Weak::clone(&self.this);
+        self.factory.spawn_detached(async move {
+            if let Some(namespace) = namespace.upgrade() {
+                namespace.finish_aborts();
+            }
+        });
+    }
+
+    /// `abort_all` with the actors aborted at once, for a shutdown, which no actor's code is
+    /// running.
+    pub fn abort_all_now(&self, reason: Option<&crate::Error>) {
+        self.finish_aborts();
+        let actors = std::mem::take(&mut *self.actors.borrow_mut());
+        for container in actors.values() {
             container.abort(reason.cloned());
+        }
+    }
+
+    /// Aborts the actors `defer` left to a later turn.
+    pub fn finish_aborts(&self) {
+        let queued = self.aborts_queued.get();
+        let aborted = std::mem::take(&mut *self.aborting.borrow_mut());
+        drop(aborted);
+        self.aborts_done.set(self.aborts_done.get().max(queued));
+        self.aborted.notify_waiters();
+    }
+
+    /// Resolves once every actor that `defer` left to a later turn before this call is aborted.
+    /// Those it defers later are not waited for: an object that ends facets over and over would
+    /// otherwise hold back every start in the namespace.
+    async fn aborts_finished(&self) {
+        let queued = self.aborts_queued.get();
+        loop {
+            let aborted = self.aborted.notified();
+            if self.aborts_done.get() >= queued {
+                return;
+            }
+            aborted.await;
         }
     }
 
@@ -723,10 +812,19 @@ impl ActorNamespace {
     pub fn delete_all(&self, reason: Option<&crate::Error>) -> Result<()> {
         // The databases are reset while their connections are open, before the abort closes
         // them: Windows releases file locks late.
-        for container in self.actors.borrow().values() {
-            container.reset_storage();
-        }
+        let unreset: Vec<(String, crate::Error)> = self
+            .actors
+            .borrow()
+            .values()
+            .filter_map(|container| {
+                let reset = container.reset_storage();
+                reset.err().map(|e| (container.key.clone(), e))
+            })
+            .collect();
         self.abort_all(reason);
+        for (key, error) in unreset {
+            self.clear_closed_storage(&key, &error);
+        }
         self.alarms.get().map_or(Ok(()), AlarmScheduler::delete_all)
     }
 
@@ -1092,11 +1190,15 @@ impl ActorNamespaceHandle {
             return;
         };
         // The facets beneath the database go with it: their connections close before their
-        // files are removed.
+        // files are removed. A delete resets the database, perhaps from the code of one of the
+        // facets, and so they are aborted on a later turn (`ActorNamespace::defer`).
         if let Some(container) = ns.database_container(file) {
-            let names: Vec<String> = container.facets.borrow().keys().cloned().collect();
-            for name in names {
-                container.abort_facet(&name, kj::failed!("jsg.Error: Facet was deleted."));
+            let facets = std::mem::take(&mut *container.facets.borrow_mut());
+            let reason = kj::failed!("jsg.Error: Facet was deleted.");
+            for facet in facets.values() {
+                if let Some(aborted) = facet.begin_abort(Some(reason.clone()), None) {
+                    ns.defer(aborted);
+                }
             }
         }
         if let (Some(node), Some(unique_key)) = (ns.cluster(), ns.unique_key()) {
@@ -1492,6 +1594,10 @@ pub struct ActorContainer {
     this: Weak<Self>,
     key: String,
     namespace: Weak<ActorNamespace>,
+    /// The namespace's factory, which runs what is left of aborting a facet once the namespace
+    /// is gone (`ActorContainer::defer`). Dangling for a facet created after that, which never
+    /// runs.
+    factory: Weak<Factory>,
     /// None for a root actor.
     parent: Option<Weak<Self>>,
     /// The key of the root actor whose storage this one shares: its own for a root.
@@ -1574,10 +1680,14 @@ impl ActorContainer {
         last_access: Rc<Cell<Duration>>,
         class_and_id: ClassState,
     ) -> Self {
+        let factory = namespace
+            .upgrade()
+            .map_or_else(Weak::new, |ns| Rc::downgrade(&ns.factory));
         Self {
             this,
             key,
             namespace,
+            factory,
             parent,
             root_key,
             last_access,
@@ -1773,6 +1883,12 @@ impl ActorContainer {
             }
             let class = self.class()?;
             class.when_ready().await?;
+            self.require_not_broken()?;
+            // Actors ended via `ActorNamespace::defer` (`abort_all`, `database_reset`, and
+            // `abort_facet`) are aborted on a later turn. Until then no actor starts, or takes
+            // its object over (`prepare_storage`): it could take over what the ended one still
+            // holds, such as its Docker container's client.
+            self.namespace()?.aborts_finished().await;
             self.require_not_broken()?;
             self.prepare_storage().await?;
             self.require_not_broken()?;
@@ -2042,14 +2158,18 @@ impl ActorContainer {
     /// so nothing writes behind the next leader.
     fn release(&self, actor: Option<&KjOwn<ffi::ActorHandle>>) -> Option<Led> {
         if let Some(actor) = actor
-            && self
-                .namespace
-                .upgrade()
-                .is_some_and(|ns| ns.cluster().is_some())
+            && self.closes_storage()
         {
             ffi::actor_close_storage(actor);
         }
         self.led.borrow_mut().take()
+    }
+
+    /// Whether the actor's database is closed as it ends (`release`).
+    fn closes_storage(&self) -> bool {
+        self.namespace
+            .upgrade()
+            .is_some_and(|ns| ns.cluster().is_some())
     }
 
     /// Aborts the actor and its facets; every request on them fails with `reason`. Without one
@@ -2069,39 +2189,58 @@ impl ActorContainer {
 
     /// `abort_then`, which gives the leadership the actor held to the caller.
     fn stop(&self, reason: Option<crate::Error>, later: Option<crate::Error>) -> Option<Led> {
+        let mut aborted = self.begin_abort(reason, later)?;
+        let led = aborted.led.take();
+        drop(aborted);
+        led
+    }
+
+    /// The part of `abort_then` that ends the container: every later use of it fails, and what is
+    /// left, aborting the actor and its facets and dropping them, is the returned `Aborted`'s, to
+    /// drop when no code of theirs runs. None if the container had ended.
+    fn begin_abort(
+        &self,
+        reason: Option<crate::Error>,
+        later: Option<crate::Error>,
+    ) -> Option<Aborted> {
         if self.broken_reason.borrow().is_some() {
             return None;
         }
         let actor = self.actor.borrow_mut().take();
-        if let Some(actor) = &actor {
-            // Only an error cancels a committed hook, which must stop before leadership is
-            // released.
-            let actor_reason = reason.clone().or_else(|| {
-                self.retirement.borrow().as_ref().map(|_| {
-                    kj::disconnected!(
-                        "the Durable Object was shut down during its onHibernate handler"
-                    )
-                })
-            });
-            match actor_reason {
-                Some(reason) => ffi::actor_abort(actor, cxx::KjException::from(reason)),
-                None => ffi::actor_stop(actor),
-            }
+        // Only an error cancels a committed hook, which must stop before leadership is released.
+        let actor_reason = reason.clone().or_else(|| {
+            self.retirement.borrow().as_ref().map(|_| {
+                kj::disconnected!("the Durable Object was shut down during its onHibernate handler")
+            })
+        });
+        // Nothing the actor writes from now on is flushed, even while it runs on to its abort.
+        if let Some(actor) = &actor
+            && let Some(reason) = &actor_reason
+        {
+            ffi::actor_shut_down_storage(actor, cxx::KjException::from(reason.clone()));
         }
-        for facet in self.facets.borrow().values() {
-            facet.abort(reason.clone());
-        }
+        let facets = self.facets.borrow();
+        let facets = facets
+            .values()
+            .filter_map(|facet| facet.begin_abort(reason.clone(), None))
+            .collect();
         self.cancel_on_broken();
         self.cancel_shutdown();
-        *self.manager.borrow_mut() = None;
+        let manager = self.manager.borrow_mut().take();
         *self.broken_reason.borrow_mut() = Some(
             later
                 .or(reason)
                 .unwrap_or_else(|| kj::failed!("jsg.Error: Actor aborted for unknown reason.")),
         );
-        let led = self.release(actor.as_deref());
-        drop(actor);
-        led
+        let closes_storage = actor.is_some() && self.closes_storage();
+        Some(Aborted {
+            actor,
+            reason: actor_reason,
+            facets,
+            manager,
+            closes_storage,
+            led: self.led.borrow_mut().take(),
+        })
     }
 
     /// Whether this actor or a facet of it has a request in flight.
@@ -2160,11 +2299,13 @@ impl ActorContainer {
     }
 
     /// Resets the actor's SQLite database while its connection is open, ahead of an abort that
-    /// closes it.
-    fn reset_storage(&self) {
-        if let Some(actor) = &*self.actor.borrow() {
-            ffi::actor_reset_storage(actor);
-        }
+    /// closes it. Fails if it cannot: a transaction is open, such as the one the actor's latest
+    /// writes opened, which only the close rolls back.
+    fn reset_storage(&self) -> Result<()> {
+        let Some(actor) = &*self.actor.borrow() else {
+            return Ok(());
+        };
+        Ok(ffi::actor_reset_storage(actor)?)
     }
 
     /// Test hook: evicts the actor now, bypassing the idle delay. Fails if the actor is not
@@ -2478,6 +2619,67 @@ async fn resolve_facet_start(
     Ok(())
 }
 
+/// What is left of aborting an ended container (`ActorContainer::begin_abort`), done as this is
+/// dropped: the actor is aborted, which cancels its requests, then its facets, and the actor's
+/// database is closed where its container closes it (`release`) before the leadership goes.
+struct Aborted {
+    actor: Option<Rc<KjOwn<ffi::ActorHandle>>>,
+    /// The error the actor's requests fail with; none to shut it down instead.
+    reason: Option<crate::Error>,
+    facets: Vec<Self>,
+    manager: Option<KjRc<ffi::HibernationManager>>,
+    /// Whether the drop closes the actor's database.
+    closes_storage: bool,
+    led: Option<Led>,
+}
+
+impl Aborted {
+    /// Whether nothing is left to abort: no actor ran in the container or its facets, and none
+    /// holds a hibernation manager. Leadership is not counted: `defer` releases it first.
+    fn is_empty(&self) -> bool {
+        self.actor.is_none() && self.manager.is_none() && self.facets.iter().all(Self::is_empty)
+    }
+
+    /// Closes the databases of the actor and its facets now, rather than as they are aborted,
+    /// which rolls back what they wrote but did not commit: nothing they do as they run on until
+    /// then reaches their files, or holds them. Their storage is shut down first, as
+    /// `begin_abort` does for an abort with a reason, so that nothing of it touches the closed
+    /// database.
+    fn close_storage(&mut self) {
+        if let Some(actor) = &self.actor {
+            if self.reason.is_none() {
+                let reason = kj::failed!("jsg.Error: Actor aborted for unknown reason.");
+                ffi::actor_shut_down_storage(actor, cxx::KjException::from(reason));
+            }
+            ffi::actor_close_storage(actor);
+        }
+        self.closes_storage = false;
+        for facet in &mut self.facets {
+            facet.close_storage();
+        }
+    }
+}
+
+impl Drop for Aborted {
+    fn drop(&mut self) {
+        if let Some(actor) = &self.actor {
+            match self.reason.take() {
+                Some(reason) => ffi::actor_abort(actor, cxx::KjException::from(reason)),
+                None => ffi::actor_stop(actor),
+            }
+        }
+        self.facets.clear();
+        self.manager = None;
+        if let Some(actor) = &self.actor
+            && self.closes_storage
+        {
+            ffi::actor_close_storage(actor);
+        }
+        self.actor = None;
+        self.led = None;
+    }
+}
+
 impl Drop for ActorContainer {
     fn drop(&mut self) {
         for facet in self.facets.get_mut().values() {
@@ -2496,15 +2698,18 @@ impl Drop for ActorContainer {
 
 impl ActorContainer {
     /// The facet `name`, created with `start` if new. An existing facet's `start` is dropped
-    /// unused.
-    fn facet_container(&self, name: &str, start: KjOwn<FacetStart>) -> Rc<Self> {
+    /// unused. Fails once this container has ended, as do `delete_facet` and `clone_facet`: the
+    /// code of an ended actor may run on until it is aborted on a later turn
+    /// (`ActorNamespace::defer`), and the storage of its facets is its successor's.
+    fn facet_container(&self, name: &str, start: KjOwn<FacetStart>) -> Result<Rc<Self>> {
+        self.require_not_broken()?;
         let mut facets = self.facets.borrow_mut();
         if let Some(facet) = facets.get(name) {
-            return Rc::clone(facet);
+            return Ok(Rc::clone(facet));
         }
         let facet = Self::new_facet(name.to_owned(), self, start);
         facets.insert(name.to_owned(), Rc::clone(&facet));
-        facet
+        Ok(facet)
     }
 
     /// This facet's number within the root's storage; `None` for the root, and for a facet of
@@ -2529,12 +2734,31 @@ impl ActorContainer {
         Ok(id)
     }
 
-    /// Aborts the facet `name` with `reason` and drops it, if it is running.
+    /// Aborts the facet `name` with `reason` and drops it, if it is running. The facet ends at
+    /// once: its stubs and new requests fail with `reason`, and its storage is shut down and its
+    /// database closed. Aborting its actor, which cancels its requests, happens on a later turn
+    /// (`ActorNamespace::defer`): the caller is the code of this actor (`ctx.facets`), which may
+    /// be serving a call that the facet waits for, and so would end under its own code. The
+    /// facet's code may run on until then, but reaches neither its storage nor its facets.
     fn abort_facet(&self, name: &str, reason: crate::Error) {
         let facet = self.facets.borrow_mut().remove(name);
-        if let Some(facet) = facet {
-            facet.abort(Some(reason));
+        if let Some(aborted) = facet.and_then(|facet| facet.begin_abort(Some(reason), None)) {
+            self.defer(aborted);
         }
+    }
+
+    /// Aborts `aborted`, a facet's, on a later turn (`ActorNamespace::defer`). Once the
+    /// namespace is gone, and with it every start that could wait for the abort, a task of the
+    /// factory's aborts it instead, its storage closed now all the same.
+    fn defer(&self, mut aborted: Aborted) {
+        if let Some(ns) = self.namespace.upgrade() {
+            ns.defer(aborted);
+        } else if let Some(factory) = self.factory.upgrade() {
+            aborted.close_storage();
+            factory.spawn_detached(async move { drop(aborted) });
+        }
+        // Otherwise `aborted` drops here: the factory is gone only as the server shuts down, which
+        // no actor's code is running.
     }
 
     /// Whether a stub to this actor may be serialized: facets and ephemeral actors cannot be.
@@ -2573,14 +2797,12 @@ impl ActorContainer {
     }
 
     fn delete_facet(&self, name: &str) -> Result<()> {
-        self.abort_facet(name, kj::failed!("jsg.Error: Facet was deleted."));
+        self.require_not_broken()?;
         let ns = self.namespace()?;
-        ffi::actor_storage_delete_facet(
-            ns.storage()?,
-            &self.root_key,
-            self.facet_id()?.into(),
-            name,
-        )?;
+        let storage = ns.storage()?;
+        let parent_id = self.facet_id()?;
+        self.abort_facet(name, kj::failed!("jsg.Error: Facet was deleted."));
+        ffi::actor_storage_delete_facet(storage, &self.root_key, parent_id.into(), name)?;
         if let Some(node) = ns.cluster() {
             let prefix = self.lane_prefix()? + &cluster::facet_prefix([name]);
             let unique_key = ns.unique_key().unwrap_or_default();
@@ -2592,21 +2814,20 @@ impl ActorContainer {
     }
 
     fn clone_facet(&self, src: &str, dst: &str) -> Result<()> {
+        self.require_not_broken()?;
         let ns = self.namespace()?;
-        // Replacing a facet implies aborting it.
-        self.abort_facet(dst, kj::failed!("jsg.Error: Facet was cloned-over."));
         if src == dst {
-            // Cloning a facet onto itself replaces it with an exact copy of its own data: the
-            // abort matches `delete(dst)`, and the storage stays as it is.
+            // Replacing a facet implies aborting it. Cloning a facet onto itself replaces it with
+            // an exact copy of its own data: the abort matches `delete(dst)`, and the storage
+            // stays as it is.
+            self.abort_facet(dst, kj::failed!("jsg.Error: Facet was cloned-over."));
             return Ok(());
         }
-        ffi::actor_storage_clone_facet(
-            ns.storage()?,
-            &self.root_key,
-            self.facet_id()?.into(),
-            src,
-            dst,
-        )?;
+        let storage = ns.storage()?;
+        let parent_id = self.facet_id()?;
+        // Replacing a facet implies aborting it.
+        self.abort_facet(dst, kj::failed!("jsg.Error: Facet was cloned-over."));
+        ffi::actor_storage_clone_facet(storage, &self.root_key, parent_id.into(), src, dst)?;
         if let Some(node) = ns.cluster() {
             let prefix = self.lane_prefix()?;
             let [src, dst] = [src, dst].map(|n| prefix.clone() + &cluster::facet_prefix([n]));
@@ -2708,7 +2929,7 @@ impl ActorHooks {
         start: KjOwn<FacetStart>,
     ) -> Result<Box<SubrequestChannel>> {
         Ok(SubrequestChannel::new(Rc::new(ActorChannel {
-            container: Client(self.container()?.facet_container(name, start)),
+            container: Client(self.container()?.facet_container(name, start)?),
             persistent: Some(false),
         })))
     }

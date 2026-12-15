@@ -192,6 +192,17 @@ wd_cc_library(
     alwayslink = True,
 )
 
+kj_test(
+    src = "worker-factory-actor-test.c++",
+    deps = [
+        ":worker-factory",
+        "//src/workerd/server:facet-tree-index",
+        # The Rust half of the bridge that :worker-factory links against.
+        "//src/workerd/server/server:workerd-server",
+        "@capnp-cpp//src/kj",
+    ],
+)
+
 # Links the Rust server, whose bridge the factory calls, as server-test does.
 kj_test(
     src = "worker-factory-rpc-test.c++",

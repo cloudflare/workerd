@@ -205,8 +205,13 @@ class ActorStorage::Impl final: public kj::Refcounted {
   kj::Maybe<kj::Own<FacetTreeIndex>> getFacetTreeIndexIfNotEmpty(
       const kj::Directory& dir, kj::StringPtr rootKey);
 
-  kj::Path getSqlitePath(kj::StringPtr rootKey, uint facetId, kj::StringPtr suffix = ""_kj);
-  void deleteFacet(
+  static kj::Path getSqlitePath(kj::StringPtr rootKey, uint facetId, kj::StringPtr suffix = ""_kj);
+
+  // Removes the databases of the root actor `rootKey` and of its facets from `dir`, and the facet
+  // index once every facet's are gone (`actor_storage_clear`).
+  static void clear(const kj::Directory& dir, kj::StringPtr rootKey);
+  // Removes the databases of facet `facetId` of the root actor `rootKey` and of its descendants.
+  static void deleteFacet(
       const kj::Directory& dir, kj::StringPtr rootKey, FacetTreeIndex& index, uint facetId);
   void deleteDescendantStorage(const kj::Directory& dir, kj::StringPtr rootKey, uint parentId);
   void cloneFacet(const kj::Directory& dir,

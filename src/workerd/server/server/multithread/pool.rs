@@ -1268,7 +1268,7 @@ fn run_worker_thread_inner(
             drop(state);
             sessions.clear();
             crate::run::stop_containers(&server, Some(deadline)).await;
-            server.abort_all_actors(None);
+            server.abort_all_actors_now(None);
             if config.pool.is_shutting_down()
                 && let Some(watch) = loop_watch
             {

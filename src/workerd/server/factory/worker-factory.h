@@ -311,6 +311,7 @@ kj::Own<ActorBroken> actor_on_broken(const ActorHandle& actor);
 kj::Promise<void> actor_broken(kj::Own<ActorBroken> broken);
 void actor_abort(const ActorHandle& actor, kj::Exception reason);
 void actor_stop(const ActorHandle& actor);
+void actor_shut_down_storage(const ActorHandle& actor, kj::Exception reason);
 bool actor_has_on_hibernate_handler(const ActorHandle& actor);
 bool actor_is_shared(const ActorHandle& actor);
 kj::Promise<kj::Own<ActorLock>> actor_lock(const ActorHandle& actor);

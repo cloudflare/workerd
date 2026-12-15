@@ -1259,6 +1259,36 @@ test(
 );
 
 test(
+  'cluster: a DO asked for in the turn that aborts it keeps what it writes next',
+  SIGTERM_DRAINS,
+  async () => {
+    await withCluster(2, async ({ nodes: [leader, peer] }) => {
+      const count = async (node, path) => {
+        const { status, body } = await fetchJson(
+          node.httpPort,
+          `/on-hibernate/${path}?name=successor`,
+          { timeoutMs: 5_000 }
+        );
+        assert.strictEqual(status, 200, JSON.stringify(body));
+        return body.count;
+      };
+      assert.strictEqual(await count(leader, 'increment'), 1);
+
+      // The successor claims the object while its predecessor is still to be
+      // aborted, whose leadership must not take the successor's with it.
+      assert.strictEqual(await count(leader, 'abort-then-increment'), 2);
+      assert.strictEqual(await count(leader, 'increment'), 3);
+
+      // What the successor wrote reached the bucket, for the peer the object
+      // is handed off to.
+      const exit = await leader.stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
+      assert.deepStrictEqual(exit, { code: 0, signal: null });
+      assert.strictEqual(await count(peer, 'increment'), 4);
+    });
+  }
+);
+
+test(
   'cluster: a DO whose node drains while restoring it does not start there',
   SIGTERM_DRAINS,
   async () => {

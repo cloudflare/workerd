@@ -12,6 +12,8 @@
 #include <workerd/server/workerd-api.h>
 #include <workerd/util/wal-reporting-directory.h>
 
+#include <algorithm>
+
 namespace workerd::server {
 
 // =======================================================================================
@@ -127,6 +129,17 @@ kj::Own<const kj::Directory> newClusterDirectory(
       newWalReportingDirectory(kj::mv(inner), kj::arc<ClusterWalObserver>(actors)), actors);
 }
 
+// Removes the node at `path` in `dir` unless it is a directory. A directory at the name of one of
+// an object's files is not the object's: a config may put another namespace's directory in this
+// one, under any name, and `tryRemove` would remove it with everything in it. Anything else at the
+// name goes, a symlink too: `tryRemove` unlinks it and leaves its target alone, and one left
+// behind would give the next database of the name the target's data.
+void removeUnlessDirectory(const kj::Directory& dir, kj::PathPtr path) {
+  KJ_IF_SOME(metadata, dir.tryLstat(path)) {
+    if (metadata.type != kj::FsNode::Type::DIRECTORY) dir.tryRemove(path);
+  }
+}
+
 }  // namespace
 
 ActorStorage::Impl::Impl(const WorkerFactory& factory,
@@ -162,10 +175,11 @@ void ActorStorage::Impl::deleteFacet(
     const kj::Directory& dir, kj::StringPtr rootKey, FacetTreeIndex& index, uint facetId) {
   index.forEachChild(
       facetId, [&](uint childId, kj::StringPtr) { deleteFacet(dir, rootKey, index, childId); });
-  // The database may not exist at all if the facet never ran.
-  dir.tryRemove(getSqlitePath(rootKey, facetId));
-  dir.tryRemove(getSqlitePath(rootKey, facetId, "-wal"));
-  dir.tryRemove(getSqlitePath(rootKey, facetId, "-shm"));
+  // The database may not exist at all if the facet never ran. Its WAL goes first: one left
+  // behind would be replayed into the next database of the name.
+  removeUnlessDirectory(dir, getSqlitePath(rootKey, facetId, "-wal"));
+  removeUnlessDirectory(dir, getSqlitePath(rootKey, facetId, "-shm"));
+  removeUnlessDirectory(dir, getSqlitePath(rootKey, facetId));
 }
 
 void ActorStorage::Impl::deleteDescendantStorage(
@@ -252,19 +266,94 @@ void actor_storage_delete_facet(const ActorStorage& storage,
   auto key = kj::str(rootKey);
   // Without an index there can be no facet storage.
   KJ_IF_SOME(index, impl.getFacetTreeIndexIfNotEmpty(dir, key)) {
-    impl.deleteFacet(dir, key, *index, index->getId(parentFacetId.orDefault(0), kj::str(name)));
+    ActorStorage::Impl::deleteFacet(
+        dir, key, *index, index->getId(parentFacetId.orDefault(0), kj::str(name)));
+  }
+}
+
+void ActorStorage::Impl::clear(const kj::Directory& dir, kj::StringPtr rootKey) {
+  // Each database is removed even if another could not be, and the failures are reported
+  // together. Of one database the WAL goes first and a failure keeps the rest: a WAL left behind
+  // would be replayed into the next database of the name. The facet index goes only once every
+  // facet's files have: the index gives a new facet the ID of its position, so a facet's database
+  // left behind would be another's.
+  //
+  // A directory at one of the object's names is left (`removeUnlessDirectory`) and not counted as
+  // a failure, so it does not keep the index.
+  kj::Vector<kj::Exception> errors;
+  auto attempt = [&](auto&& remove) {
+    KJ_IF_SOME(e, kj::runCatchingExceptions(remove)) {
+      errors.add(kj::mv(e));
+      return false;
+    }
+    return true;
+  };
+  auto removeFile = [&](kj::PathPtr path) {
+    return attempt([&]() { removeUnlessDirectory(dir, path); });
+  };
+  auto removeDatabase = [&](uint facetId) {
+    for (const auto& suffix: {"-wal"_kj, "-shm"_kj, ""_kj}) {
+      if (!removeFile(getSqlitePath(rootKey, facetId, suffix))) return false;
+    }
+    return true;
+  };
+  // Without an index there are no facets' databases, and only the root's are removed: a facet's
+  // ID comes from `FacetTreeIndex::getId`, which syncs the index before it returns, and the index
+  // is removed last. With one, the facets' databases are found by their files' names,
+  // `<rootKey>.<id>.sqlite[-wal|-shm]` (`getSqlitePath`), not through the index, so that a
+  // damaged index, unreadable or cut short, leaves no facet's database behind. No other object's
+  // file has the prefix `<rootKey>.`: the root key of an object with a directory is its hex ID,
+  // with no '.'. That of an ephemeral object may be any string, but its namespace has no directory
+  // (`ActorNamespace::link` in actor.rs), so `actor_storage_clear` never gets here with it.
+  //
+  // Only the names are listed: listing the types too may stat every entry in the directory, and
+  // fail on one that goes meanwhile. `removeFile` looks at only the names that match, and one that
+  // has gone by then counts as removed.
+  auto indexPath = kj::Path({kj::str(rootKey, ".facets")});
+  bool hasIndex = true;
+  kj::Vector<uint> ids;
+  bool facetsRemoved = attempt([&]() {
+    if (dir.tryLstat(indexPath) == kj::none) {
+      hasIndex = false;
+      return;
+    }
+    auto prefix = kj::str(rootKey, '.');
+    for (auto& name: dir.listNames()) {
+      if (!name.startsWith(prefix)) continue;
+      auto rest = name.slice(prefix.size());
+      auto dot = KJ_UNWRAP_OR(rest.findFirst('.'), continue);
+      auto suffix = rest.slice(dot);
+      if (suffix != ".sqlite"_kj && suffix != ".sqlite-wal"_kj && suffix != ".sqlite-shm"_kj) {
+        continue;
+      }
+      auto digits = kj::str(rest.first(dot));
+      KJ_IF_SOME(id, digits.tryParseAs<uint>()) {
+        // Only the names `getSqlitePath` gives a facet, whose ID is not the root's 0.
+        if (id != 0 && kj::str(id) == digits) ids.add(id);
+      }
+    }
+  });
+  std::sort(ids.begin(), ids.end());
+  for (auto i: kj::indices(ids)) {
+    // Each of a database's files gave its ID.
+    if (i > 0 && ids[i] == ids[i - 1]) continue;
+    facetsRemoved = removeDatabase(ids[i]) && facetsRemoved;
+  }
+  removeDatabase(0);
+  if (hasIndex && facetsRemoved) {
+    removeFile(indexPath);
+  }
+  if (errors.size() == 1) {
+    kj::throwFatalException(kj::mv(errors[0]));
+  } else if (errors.size() > 1) {
+    auto descriptions = KJ_MAP(e, errors) { return kj::str(e.getDescription()); };
+    KJ_FAIL_REQUIRE("removing databases", kj::strArray(descriptions, "; "));
   }
 }
 
 void actor_storage_clear(const ActorStorage& storage, ::rust::Str rootKey) {
-  auto& impl = storage.getImpl();
-  auto& dir = *KJ_UNWRAP_OR(impl.directory, return);
-  auto key = kj::str(rootKey);
-  impl.deleteDescendantStorage(dir, key, 0);
-  for (const auto& suffix: {""_kj, "-wal"_kj, "-shm"_kj}) {
-    dir.tryRemove(impl.getSqlitePath(key, 0, suffix));
-  }
-  dir.tryRemove(kj::Path({kj::str(key, ".facets")}));
+  auto& dir = *KJ_UNWRAP_OR(storage.getImpl().directory, return);
+  ActorStorage::Impl::clear(dir, kj::str(rootKey));
 }
 
 void actor_storage_clone_facet(const ActorStorage& storage,
@@ -281,7 +370,7 @@ void actor_storage_clone_facet(const ActorStorage& storage,
     // The destination's storage goes first, as deleting the facet would; then the copy. A source
     // without a database has no data, which the emptied destination matches.
     uint dstId = index->getId(parentId, kj::str(dst));
-    impl.deleteFacet(dir, key, *index, dstId);
+    ActorStorage::Impl::deleteFacet(dir, key, *index, dstId);
     impl.cloneFacet(dir, key, *index, index->getId(parentId, kj::str(src)), dstId);
   }
 }
@@ -473,15 +562,17 @@ Worker::Actor::MakeActorCacheFunc makeActorCacheFunc(kj::Own<ActorStorage::Impl>
       sqliteHooks = kj::heap<FacetAlarmHooks>();
     }
 
-    auto db = kj::heap<SqliteDatabase>(storage->vfs, storage->getSqlitePath(rootKey, selfId),
-        kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+    auto db =
+        kj::heap<SqliteDatabase>(storage->vfs, ActorStorage::Impl::getSqlitePath(rootKey, selfId),
+            kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
     // The database runs in WAL mode, also after `reset()` (which `deleteAll()` uses, and which
     // also deletes the child facets' storage; that is not transactional with the reset, as it is
     // in production).
     db->run("PRAGMA journal_mode=WAL;");
     db->afterReset([storage = kj::addRef(*storage), rootKey = kj::str(rootKey), selfId](
                        SqliteDatabase& db) mutable {
-      storage->actors->database_reset(toRust(storage->getSqlitePath(rootKey, selfId).toString()));
+      storage->actors->database_reset(
+          toRust(ActorStorage::Impl::getSqlitePath(rootKey, selfId).toString()));
       db.run("PRAGMA journal_mode=WAL;");
       storage->deleteDescendantStorage(*KJ_ASSERT_NONNULL(storage->directory), rootKey, selfId);
     });
@@ -612,6 +703,10 @@ void actor_stop(const ActorHandle& actor) {
   actor.getActor().shutdown(0, kj::none);
 }
 
+void actor_shut_down_storage(const ActorHandle& actor, kj::Exception reason) {
+  actor.getActor().shutdownActorCache(reason);
+}
+
 bool actor_has_on_hibernate_handler(const ActorHandle& actor) {
   return actor.getActor().hasOnHibernateHandler();
 }
@@ -642,7 +737,7 @@ bool actor_shutdown(
 void actor_reset_storage(const ActorHandle& actor) {
   KJ_IF_SOME(cache, actor.getActor().getPersistent()) {
     KJ_IF_SOME(db, cache.getSqliteDatabase()) {
-      kj::runCatchingExceptions([&]() { db.reset(); });
+      db.reset();
     }
   }
 }

@@ -808,11 +808,28 @@ impl Server {
     }
 
     /// Aborts every evictable actor. `reason` becomes the error of the actors' in-flight requests.
+    /// The actors are aborted on a later turn (`ActorNamespace::abort_all`).
     pub fn abort_all_actors(&self, reason: Option<&crate::Error>) {
         for (_, worker) in self.workers() {
             for (_, namespace) in worker.namespaces() {
                 if namespace.is_evictable() {
                     namespace.abort_all(reason);
+                }
+            }
+        }
+    }
+
+    /// `abort_all_actors` with the actors aborted at once, as the server or a worker thread shuts
+    /// down. Every namespace's deferred aborts end too, those of a namespace with `preventEviction`
+    /// included (facets ended by `ctx.facets` or a database reset), before the tasks that would
+    /// have ended them are cleared.
+    pub fn abort_all_actors_now(&self, reason: Option<&crate::Error>) {
+        for (_, worker) in self.workers() {
+            for (_, namespace) in worker.namespaces() {
+                if namespace.is_evictable() {
+                    namespace.abort_all_now(reason);
+                } else {
+                    namespace.finish_aborts();
                 }
             }
         }
@@ -838,7 +855,7 @@ impl Drop for Server {
         }
         // Actors may have background work, which aborting them cancels. The run's background
         // tasks (tasks.rs) go too: one may hold an actor, and so its class's worker.
-        self.abort_all_actors(Some(&kj::disconnected!("Server shutting down.")));
+        self.abort_all_actors_now(Some(&kj::disconnected!("Server shutting down.")));
         ffi::factory_clear_tasks(self.factory.raw());
         // The dynamic workers go before `services` unlinks the config's.
         let loaders = std::mem::take(&mut *self.worker_loaders.borrow_mut());

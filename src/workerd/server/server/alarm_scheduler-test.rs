@@ -1203,14 +1203,43 @@ fn delete_all_cancels_running_and_waiting_alarms_and_empties_storage() {
     assert!(!run.is_canceled());
 
     f.scheduler().delete_all().unwrap();
-    // The running handler's future is dropped at once.
-    assert!(run.is_canceled());
+    // Waiting alarms and storage are cleared at once; the started handler's future is deferred
+    // to a later turn so a handler calling deleteAllDurableObjects() does not cancel itself on
+    // the stack.
+    assert!(f.env.timer.sleeps.borrow()[0].1.is_canceled());
+    assert!(!run.is_canceled());
     assert_eq!(f.get_alarm(), None);
     assert_eq!(f.scheduler().get_alarm("other"), None);
+
+    f.pool.run_until_stalled();
+    assert!(run.is_canceled());
 
     f.advance_to(t0 + hours(24));
     assert_eq!(f.actors().runs(), 1);
     let reopened = f.open();
     assert_eq!(reopened.get_alarm("actor"), None);
     assert_eq!(reopened.get_alarm("other"), None);
+}
+
+#[test]
+fn delete_all_does_not_clobber_alarm_set_before_deferred_cancel() {
+    let mut f = Fixture::new();
+    let run = f.actors().then_hang();
+    let t0 = f.t0;
+    f.set_alarm(t0);
+    f.advance_to(t0);
+    assert_eq!(f.actors().runs(), 1);
+
+    f.scheduler().delete_all().unwrap();
+    f.set_alarm(t0 + hours(1));
+    // Waking the deleted handler before the deferred drop runs must drop it without running
+    // `alarm_ran` on the newly scheduled alarm.
+    let _ = run.send(succeeded());
+    f.pool.run_until_stalled();
+
+    assert_eq!(f.get_alarm(), Some(t0 + hours(1)));
+    assert_eq!(f.actors().runs(), 1);
+    f.advance_to(t0 + hours(1));
+    assert_eq!(f.actors().runs(), 2);
+    assert_eq!(f.get_alarm(), None);
 }
