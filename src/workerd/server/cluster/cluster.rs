@@ -534,6 +534,11 @@ impl Cluster {
         self.alarms.round(&self.registry, now_ms, adopted).await;
     }
 
+    /// Whether a live peer currently leads `(ns, actor)` in the bucket, without claiming.
+    pub async fn led_elsewhere(&self, ns: &str, actor: &str, now_ms: u64) -> Result<bool> {
+        self.leadership.led_elsewhere(ns, actor, now_ms).await
+    }
+
     pub async fn refresh_route(&self, ns: &str, actor: &str, now_ms: u64) -> Result<()> {
         self.leadership.refresh_route(ns, actor, now_ms).await
     }

@@ -325,11 +325,51 @@ impl ActorNamespace {
 
     /// Evicts the local container for `id` on its owning Durable Object worker thread.
     pub(crate) fn local_evict_for_test(
-        &self,
-        id: KjOwn<ActorIdHandle>,
+        self: &Rc<Self>,
+        id: &ActorIdHandle,
         hibernate: bool,
     ) -> LocalBoxFuture<'static, Result<()>> {
-        let container = self.container_for(id);
+        if !self.is_evictable() {
+            return Box::pin(async {
+                Err(kj::failed!(
+                    "jsg.Error: Cannot evict Durable Object: its namespace has preventEviction set."
+                ))
+            });
+        }
+        let key = ffi::actor_id_key(id);
+        if let Some(cluster) = self.cluster() {
+            if self.broken.get() {
+                return Box::pin(async { Err(invalid_config_error()) });
+            }
+            if let Some(container) = self.led_container(&key) {
+                return Box::pin(async move { container.evict_for_test(hibernate).await });
+            }
+            let cluster = Rc::clone(cluster);
+            let unique_key = self.unique_key().unwrap_or_default().to_owned();
+            return Box::pin(async move {
+                let elsewhere = cluster
+                    .cluster
+                    .led_elsewhere(&unique_key, &key, cluster::now_ms())
+                    .await
+                    .map_err(|e| kj::disconnected!("{unique_key}/{key}: {e}"))?;
+                if elsewhere {
+                    Err(kj::failed!(
+                        "jsg.Error: Cannot evict a Durable Object another instance owns."
+                    ))
+                } else {
+                    Err(kj::failed!(
+                        "jsg.Error: Cannot evict Durable Object: it is not currently running."
+                    ))
+                }
+            });
+        }
+        let Some(container) = self.actors.borrow().get(&key).cloned() else {
+            return Box::pin(async {
+                Err(kj::failed!(
+                    "jsg.Error: Cannot evict Durable Object: it is not currently running."
+                ))
+            });
+        };
         Box::pin(async move { container.evict_for_test(hibernate).await })
     }
 
@@ -1519,15 +1559,7 @@ impl Channel for RoutedChannel {
                 .namespace
                 .upgrade()
                 .ok_or_else(|| kj::disconnected!("the Durable Object namespace is gone"))?;
-            match namespace
-                .resolve(ffi::actor_id_clone(&self.id), false)
-                .await?
-            {
-                Resolved::Here(container) => container.evict_for_test(hibernate).await,
-                Resolved::Remote(..) => Err(kj::failed!(
-                    "jsg.Error: Cannot evict a Durable Object another instance owns."
-                )),
-            }
+            namespace.local_evict_for_test(&self.id, hibernate).await
         })
     }
 }

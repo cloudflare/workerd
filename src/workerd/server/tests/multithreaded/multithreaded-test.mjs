@@ -21,6 +21,7 @@ assert.ok(env.WORKERD_BINARY, 'WORKERD_BINARY must be set');
 
 const WORKER_JS = `
 import { DurableObject } from "cloudflare:workers";
+import unsafe from "workerd:unsafe";
 
 let isolateId = null;
 function getIsolateId() {
@@ -28,6 +29,36 @@ function getIsolateId() {
     isolateId = crypto.randomUUID();
   }
   return isolateId;
+}
+
+// Each object holds its peer's stub and has active subrequests when the server shuts down.
+class ProtectedCounter extends DurableObject {
+  count = 0;
+  timer = setInterval(() => {}, 60000);
+  background = false;
+
+  fetch(request) {
+    if (new URL(request.url).pathname === "/hold") {
+      return new Promise(() => {});
+    }
+    if (!this.background) {
+      this.background = true;
+      this.ctx.waitUntil(this.peer.fetch("http://do/hold").catch(() => {}));
+      if (this.self) {
+        this.ctx.waitUntil(this.self.fetch("http://do/hold").catch(() => {}));
+      }
+    }
+    return Response.json({ count: ++this.count, isolateId: getIsolateId() });
+  }
+}
+
+export class Resident extends ProtectedCounter {
+  peer = this.env.LOCAL.get("local");
+  self = this.env.RESIDENT.get(this.ctx.id);
+}
+
+export class Local extends ProtectedCounter {
+  peer = this.env.RESIDENT.getByName("resident");
 }
 
 export class Counter extends DurableObject {
@@ -136,6 +167,38 @@ export default {
         await res.text();
       }
       return Response.json({ isolateId: getIsolateId() });
+    }
+
+    if (url.pathname === "/resident") {
+      const stub = url.searchParams.has("local")
+        ? env.LOCAL.get("local")
+        : env.RESIDENT.getByName("resident");
+      const barrier = url.searchParams.get("barrier");
+      if (barrier) await (await fetch(barrier)).text();
+      const state = await (await stub.fetch("http://do/")).json();
+      try {
+        await unsafe.evict(stub);
+      } catch (err) {
+        return Response.json({ ...state, caller: getIsolateId(), error: err.message });
+      }
+      throw new Error("evicted a protected namespace");
+    }
+
+    if (url.pathname === "/dynamic") {
+      const python = url.searchParams.has("python");
+      const worker = env.LOADER.get(python ? "python" : "inspector", () => ({
+        compatibilityDate: "2026-01-01",
+        allowExperimental: true,
+        compatibilityFlags: python ? ["python_workers"] :
+            ["nodejs_compat", "enable_nodejs_inspector_local_dev"],
+        mainModule: python ? "main.py" : "main.js",
+        modules: python ? { "main.py": "pass" } : { "main.js": "export default {}" },
+      }));
+      try {
+        return await worker.getEntrypoint().fetch(request);
+      } catch (err) {
+        return Response.json({ error: err.message });
+      }
     }
 
     if (url.pathname === "/do/inc") {
@@ -253,11 +316,17 @@ const config :Workerd.Config = (
           ( name = "worker.js", esModule = embed "worker.js" ),
         ],
         compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["experimental", "unsafe_module"],
         durableObjectNamespaces = [
+          ( className = "Resident", uniqueKey = "resident", preventEviction = true ),
+          ( className = "Local", ephemeralLocal = void, preventEviction = true ),
           ( className = "Counter", uniqueKey = "counter-ns", enableSql = true ),
         ],
         durableObjectStorage = ( localDisk = "storage" ),
         bindings = [
+          ( name = "RESIDENT", durableObjectNamespace = "Resident" ),
+          ( name = "LOCAL", durableObjectNamespace = "Local" ),
+          ( name = "LOADER", workerLoader = () ),
           ( name = "COUNTER", durableObjectNamespace = "Counter" ),
           ( name = "CACHE", memoryCache = (
               id = "shared-cache",
@@ -508,6 +577,7 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
     listenPortNames: ['http'],
     extraArgs: ['--multithreaded', '--experimental'],
     inspector: false,
+    captureStderr: true,
   });
 
   let stopped = false;
@@ -818,8 +888,38 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
       socket.destroy();
     }
 
-    // 11. Clean SIGTERM shutdown (code 0, not SIGKILL). On Windows, Node's child.kill('SIGTERM')
-    //     terminates the process via TerminateProcess so exit code is null.
+    // 11. preventEviction DO namespaces (durable and ephemeral) reject unsafe.evict(stub), and
+    //     dynamic workerLoader workers refuse unsupported multithreaded compatibility flags.
+    //     Two callers on distinct threads guarantee at least one routed eviction per namespace.
+    for (const kind of ['durable', 'local']) {
+      const path = `/resident?${kind}&barrier=${barrierUrl}`;
+      const pair = await Promise.all([
+        freshGetJson(port, path),
+        freshGetJson(port, path),
+      ]);
+      assert.notEqual(pair[0].caller, pair[1].caller);
+      assert.equal(pair[0].isolateId, pair[1].isolateId);
+      assert.deepEqual(pair.map((r) => r.count).sort(), [1, 2]);
+      for (const result of pair) {
+        assert.match(result.error, /namespace has preventEviction set/);
+      }
+      assert.equal((await freshGetJson(port, `/resident?${kind}`)).count, 3);
+    }
+
+    for (const [kind, reason] of [
+      ['python', /Python Workers are not supported with --multithreaded/],
+      [
+        'inspector',
+        /enable_nodejs_inspector_local_dev is not supported with --multithreaded/,
+      ],
+    ]) {
+      const result = await freshGetJson(port, `/dynamic?${kind}`);
+      assert.match(result.error, reason);
+    }
+
+    // 12. Clean SIGTERM shutdown (code 0, not SIGKILL) with no leaked services. On Windows,
+    //     Node's child.kill('SIGTERM') terminates the process via TerminateProcess so exit code is
+    //     null.
     const [code, signal] = await harness.stop();
     stopped = true;
     if (platform !== 'win32') {
@@ -829,6 +929,11 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
         'workerd --multithreaded should exit cleanly on SIGTERM'
       );
       assert.equal(signal, null);
+      assert.doesNotMatch(
+        harness.stderr,
+        /a service leaked/,
+        'workerd --multithreaded should break preventEviction stub cycles on shutdown'
+      );
     }
   } finally {
     for (const socket of keepAliveSockets) {
@@ -870,59 +975,61 @@ test('workerd serve --multithreaded rejects --inspector-addr', async () => {
   }
 });
 
-test('workerd serve --multithreaded rejects inMemory Durable Object storage', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-inmem-'));
-  await writeFile(join(dir, 'worker.js'), WORKER_JS);
-  const configPath = join(dir, 'config.capnp');
-  await writeFile(
-    configPath,
-    `using Workerd = import "/workerd/workerd.capnp";
-
-const config :Workerd.Config = (
-  services = [
-    ( name = "main",
-      worker = (
-        modules = [
-          ( name = "worker.js", esModule = embed "worker.js" ),
-        ],
-        compatibilityDate = "2026-01-01",
-        durableObjectNamespaces = [
-          ( className = "Counter", uniqueKey = "counter-ns" ),
-        ],
-        durableObjectStorage = ( inMemory = void ),
-        bindings = [
-          ( name = "COUNTER", durableObjectNamespace = "Counter" ),
-        ],
-      ) ),
+for (const [feature, settings, reason] of [
+  [
+    'inMemory Durable Object storage',
+    'durableObjectStorage = (inMemory = void)',
+    '--multithreaded cannot be used with inMemory Durable Object storage; use localDisk instead.',
   ],
-  sockets = [
-    ( name = "http",
-      address = "127.0.0.1:0",
-      http = (),
-      service = "main" ),
+  [
+    'Workflows',
+    'workflowsEngine = (workflows = [(className = "Flow", name = "flow")])',
+    'Workflows are not supported with --multithreaded.',
   ],
-);
-`
-  );
-
-  try {
+  [
+    'Python Workers',
+    'compatibilityFlags = ["python_workers"]',
+    'Python Workers are not supported with --multithreaded.',
+  ],
+  [
+    'enable_nodejs_inspector_local_dev',
+    'compatibilityFlags = ["nodejs_compat", "enable_nodejs_inspector_local_dev"]',
+    'enable_nodejs_inspector_local_dev is not supported with --multithreaded.',
+  ],
+]) {
+  test(`workerd serve --multithreaded refuses node-owned ${feature} before binding`, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-refused-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const configPath = join(dir, 'config.capnp');
+    // A socket with no address would itself fail if the server tried to bind it.
+    await writeFile(
+      configPath,
+      `using Workerd = import "/workerd/workerd.capnp";
+      const config :Workerd.Config = (
+        services = [(name = "main", worker = (
+          modules = [(name = "main.js", esModule = "throw new Error('top level ran')")],
+          compatibilityDate = "2026-01-01",
+          ${settings},
+        ))],
+        sockets = [(name = "http", http = (), service = "main")],
+      );`
+    );
     await assert.rejects(
       execFileAsync(env.WORKERD_BINARY, [
         'serve',
+        '--experimental',
         '--multithreaded',
         configPath,
       ]),
       (err) => {
-        assert.notEqual(err.code, 0);
-        const output = `${err.stdout ?? ''}\n${err.stderr ?? ''}`;
-        assert.match(output, /--multithreaded.*inMemory/i);
+        assert.equal(err.code, 1, err.stderr);
+        assert.ok(err.stderr.includes(`service main: ${reason}`), err.stderr);
+        assert.doesNotMatch(err.stderr, /top level ran|socket "http"/i);
         return true;
       }
     );
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+  });
+}
 
 test('workerd serve --multithreaded --loops=1 runs single-threaded and skips obstacle checks', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-loops1-'));

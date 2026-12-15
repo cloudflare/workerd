@@ -23,7 +23,7 @@
 //      losing state and exits cleanly.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env, platform } from 'node:process';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 
 import { FakeS3Server } from '../cluster/fake-s3.mjs';
 
@@ -82,6 +83,7 @@ async function s3ListKeys(s3Port, prefix) {
 
 const WORKER_JS = `
 import { DurableObject } from "cloudflare:workers";
+import unsafe from "workerd:unsafe";
 
 let isolateId = null;
 function getIsolateId() {
@@ -104,6 +106,8 @@ export class Counter extends DurableObject {
     );
   }
 
+  memoryCount = 0;
+
   async increment() {
     const rows = this.ctx.storage.sql
       .exec("SELECT v FROM kv WHERE k = 'n'")
@@ -121,6 +125,7 @@ export class Counter extends DurableObject {
       hasName: this.ctx.id.name !== undefined,
       idName: this.ctx.id.name ?? null,
       count: next,
+      memoryCount: ++this.memoryCount,
     };
   }
 
@@ -215,6 +220,7 @@ export class Counter extends DurableObject {
 }
 
 export class CounterB extends Counter {}
+export class PinnedCounter extends Counter {}
 
 export default {
   async fetch(request, env) {
@@ -266,7 +272,13 @@ export default {
         });
       }
 
-      const ns = url.searchParams.get("ns") === "b" ? env.COUNTER_B : env.COUNTER;
+      const nsParam = url.searchParams.get("ns");
+      const ns =
+        nsParam === "b"
+          ? env.COUNTER_B
+          : nsParam === "pinned"
+            ? env.PINNED
+            : env.COUNTER;
       let doId;
       if (url.searchParams.has("unique")) {
         doId = ns.newUniqueId();
@@ -279,6 +291,10 @@ export default {
       const stub = ns.get(doId);
       if (url.pathname === "/inc") {
         return Response.json(await stub.increment());
+      }
+      if (url.pathname === "/evict") {
+        await unsafe.evict(stub);
+        return Response.json({ evicted: true });
       }
       if (url.pathname === "/get") {
         return Response.json(await stub.get());
@@ -320,6 +336,44 @@ export default {
 `;
 
 function makeConfig() {
+  return nodeConfig(`
+    ( name = "main",
+      worker = (
+        modules = [
+          ( name = "worker.js", esModule = embed "worker.js" ),
+        ],
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["unsafe_module"],
+        cacheApiOutbound = "cache",
+        durableObjectNamespaces = [
+          ( className = "Counter", uniqueKey = "mt-cluster-counter", enableSql = true ),
+          ( className = "CounterB", uniqueKey = "mt-cluster-counter-b", enableSql = true ),
+          ( className = "PinnedCounter", uniqueKey = "mt-cluster-pinned-counter", enableSql = true, preventEviction = true ),
+        ],
+        durableObjectStorage = ( localDisk = "local" ),
+        bindings = [
+          ( name = "COUNTER", durableObjectNamespace = "Counter" ),
+          ( name = "COUNTER_B", durableObjectNamespace = "CounterB" ),
+          ( name = "PINNED", durableObjectNamespace = "PinnedCounter" ),
+          ( name = "NODE_ID", fromEnvironment = "NODE_ID" ),
+          ( name = "R2", r2Bucket = ( name = "r2", props = ( json = "{\\"bucket\\": \\"mt-r2\\"}" ) ) ),
+        ],
+      )
+    ),
+    ( name = "r2",
+      worker = (
+        modules = [ ( name = "r2.js", bundled = "/workerd/r2.js" ) ],
+        compatibilityDate = "2026-01-01",
+        bindings = [
+          ( name = "BLOBS", service = "r2-blobs" ),
+        ],
+      )
+    ),
+    ( name = "r2-blobs", bucket = ( path = "r2" ) ),
+  `);
+}
+
+function nodeConfig(services, extensions = '') {
   return `using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
@@ -335,38 +389,10 @@ const config :Workerd.Config = (
         allowDotfiles = true,
       )
     ),
-    ( name = "main",
-      worker = (
-        modules = [
-          ( name = "worker.js", esModule = embed "worker.js" ),
-        ],
-        compatibilityDate = "2026-01-01",
-        cacheApiOutbound = "cache",
-        durableObjectNamespaces = [
-          ( className = "Counter", uniqueKey = "mt-cluster-counter", enableSql = true ),
-          ( className = "CounterB", uniqueKey = "mt-cluster-counter-b", enableSql = true ),
-        ],
-        durableObjectStorage = ( localDisk = "local" ),
-        bindings = [
-          ( name = "COUNTER", durableObjectNamespace = "Counter" ),
-          ( name = "COUNTER_B", durableObjectNamespace = "CounterB" ),
-          ( name = "NODE_ID", fromEnvironment = "NODE_ID" ),
-          ( name = "R2", r2Bucket = ( name = "r2", props = ( json = "{\\"bucket\\": \\"mt-r2\\"}" ) ) ),
-        ],
-      )
-    ),
     ( name = "cache", cache = () ),
-    ( name = "r2",
-      worker = (
-        modules = [ ( name = "r2.js", bundled = "/workerd/r2.js" ) ],
-        compatibilityDate = "2026-01-01",
-        bindings = [
-          ( name = "BLOBS", service = "r2-blobs" ),
-        ],
-      )
-    ),
-    ( name = "r2-blobs", bucket = ( path = "r2" ) ),
+    ${services}
   ],
+  extensions = [${extensions}],
   sockets = [
     ( name = "http",
       address = "127.0.0.1:0",
@@ -534,7 +560,7 @@ async function startClusterNode({
   });
 
   const exited = new Promise((resolve) => {
-    child.once('exit', (code, signal) => resolve({ code, signal }));
+    child.once('close', (code, signal) => resolve({ code, signal }));
   });
 
   let httpPort = null;
@@ -1048,7 +1074,71 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
     assert.equal(alarmFired.idName, 'do-2');
     assert.equal(helper.alarmCount(), 1);
 
-    // 8. Graceful SIGTERM drain hands off node0's DOs to node1 with preserved SQLite state.
+    // 7b. A preventEviction DO namespace runs in cluster mode, rejects unsafe.evict(stub)
+    //     on both the owning node and a peer, and still hands off on drain.
+    const pinned0 = await fetchJson(
+      node0.httpPort,
+      '/inc?ns=pinned&name=pinned-0'
+    );
+    assert.equal(pinned0.status, 200, JSON.stringify(pinned0.body));
+    assert.equal(pinned0.body.nodeId, 'node0');
+    assert.equal(pinned0.body.count, 1);
+    assert.equal(pinned0.body.memoryCount, 1);
+
+    const pinnedFwd = await fetchJson(
+      node1.httpPort,
+      '/inc?ns=pinned&name=pinned-0'
+    );
+    assert.equal(pinnedFwd.status, 200, JSON.stringify(pinnedFwd.body));
+    assert.equal(pinnedFwd.body.nodeId, 'node0');
+    assert.equal(pinnedFwd.body.count, 2);
+    assert.equal(pinnedFwd.body.memoryCount, 2);
+
+    for (const port of [node0.httpPort, node1.httpPort]) {
+      const evicted = await fetchJson(port, '/evict?ns=pinned&name=pinned-0');
+      assert.equal(evicted.status, 500, JSON.stringify(evicted.body));
+      assert.match(evicted.body.error, /namespace has preventEviction set/);
+    }
+
+    // Evicting a cold evictable DO fails as not running without claiming leadership on node0,
+    // so node1 can claim it cleanly afterwards, and node0 then sees it owned by another instance.
+    const coldEvict = await fetchJson(node0.httpPort, '/evict?name=cold-evict');
+    assert.equal(coldEvict.status, 500, JSON.stringify(coldEvict.body));
+    assert.match(coldEvict.body.error, /not currently running/);
+
+    const claimedOnNode1 = await fetchJson(
+      node1.httpPort,
+      '/inc?name=cold-evict'
+    );
+    assert.equal(
+      claimedOnNode1.status,
+      200,
+      JSON.stringify(claimedOnNode1.body)
+    );
+    assert.equal(claimedOnNode1.body.nodeId, 'node1');
+
+    const remoteEvict = await fetchJson(
+      node0.httpPort,
+      '/evict?name=cold-evict'
+    );
+    assert.equal(remoteEvict.status, 500, JSON.stringify(remoteEvict.body));
+    assert.match(remoteEvict.body.error, /another instance owns/);
+
+    const pinnedAfterEvict = await fetchJson(
+      node0.httpPort,
+      '/inc?ns=pinned&name=pinned-0'
+    );
+    assert.equal(
+      pinnedAfterEvict.status,
+      200,
+      JSON.stringify(pinnedAfterEvict.body)
+    );
+    assert.equal(pinnedAfterEvict.body.nodeId, 'node0');
+    assert.equal(pinnedAfterEvict.body.count, 3);
+    assert.equal(pinnedAfterEvict.body.memoryCount, 3);
+
+    // 8. Graceful SIGTERM drain hands off node0's DOs (both evictable and preventEviction) to
+    //    node1 with preserved SQLite state.
     if (platform !== 'win32') {
       const exit0 = await node0.stop('SIGTERM');
       assert.deepEqual(exit0, { code: 0, signal: null });
@@ -1056,22 +1146,35 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
       // Unlike stub.fetch(), a JS RPC call is not retried automatically in workerd serve.
       // If node1's peer listing has not yet observed node0's deregistration, the first call
       // hits the stale cached route to node0, forgets it, and fails as retryable; the next
-      // call claims do-0 on node1 (matching cluster-test.mjs).
-      let afterDrain = await fetchJson(node1.httpPort, '/inc?name=do-0');
-      if (afterDrain.status === 500) {
-        assert.equal(
-          afterDrain.body.retryable,
-          true,
-          JSON.stringify(afterDrain.body)
-        );
-        afterDrain = await fetchJson(node1.httpPort, '/inc?name=do-0');
+      // call claims the DO on node1 (matching cluster-test.mjs).
+      async function claimAfterDrain(path) {
+        let res = await fetchJson(node1.httpPort, path);
+        if (res.status === 500) {
+          assert.equal(res.body.retryable, true, JSON.stringify(res.body));
+          res = await fetchJson(node1.httpPort, path);
+        }
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        return res.body;
       }
-      assert.equal(afterDrain.status, 200, JSON.stringify(afterDrain.body));
-      assert.equal(afterDrain.body.nodeId, 'node1');
-      assert.equal(afterDrain.body.count, 3);
+
+      const afterDrain = await claimAfterDrain('/inc?name=do-0');
+      assert.equal(afterDrain.nodeId, 'node1');
+      assert.equal(afterDrain.count, 3);
+      assert.equal(afterDrain.memoryCount, 1);
+
+      // Cluster drain hands off preventEviction objects too: the new leader recovers SQLite
+      // state and starts a fresh in-memory instance.
+      const pinnedAfterDrain = await claimAfterDrain(
+        '/inc?ns=pinned&name=pinned-0'
+      );
+      assert.equal(pinnedAfterDrain.nodeId, 'node1');
+      assert.equal(pinnedAfterDrain.count, 4);
+      assert.equal(pinnedAfterDrain.memoryCount, 1);
 
       const exit1 = await node1.stop('SIGTERM');
       assert.deepEqual(exit1, { code: 0, signal: null });
+      assert.doesNotMatch(node0.stderr, /a service leaked/);
+      assert.doesNotMatch(node1.stderr, /a service leaked/);
     }
     // Re-check after the drain/stop cycle to catch any delayed duplicate alarm delivery.
     assert.equal(helper.alarmCount(), 1);
@@ -1082,4 +1185,311 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
     await s3.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+function worker(name, source, settings = '') {
+  return `(name = "${name}", worker = (
+    modules = [(name = "${name}.js", esModule = ${JSON.stringify(source)})],
+    compatibilityDate = "2026-01-01",
+    ${settings}
+  ))`;
+}
+
+function workflow(name, engine = name, className = 'Flow') {
+  return worker(
+    name,
+    `
+    import { WorkflowEntrypoint } from 'cloudflare:workers';
+    export class Flow extends WorkflowEntrypoint { async run() {} }
+    ${engine === name ? '' : "throw new Error('refused Workflow ran');"}
+    export default { fetch() { return new Response("flow"); } }
+  `,
+    `workflowsEngine = (
+    actorClass = (name = "${engine}", entrypoint = "Engine"),
+    workflows = [(className = "${className}", name = "${name}",
+      bindingService = (name = "${engine}", entrypoint = "WorkflowBinding",
+        props = (json = ${JSON.stringify(JSON.stringify({ workflow: name }))})))],
+  )`
+  );
+}
+
+const BINDER = worker(
+  'binder',
+  `
+  import { DurableObject } from "cloudflare:workers";
+  export class Parent extends DurableObject {
+    async check() {
+      try {
+        const child = this.ctx.facets.get("child", () => ({ class: this.env.CLASS }));
+        await child.ping();
+      } catch (err) {
+        return String(err);
+      }
+    }
+  }
+  export default {
+    async fetch(request, env) {
+      const binding = new URL(request.url).pathname.slice(1);
+      if (!binding) return new Response("binder");
+      try {
+        if (binding === "CLASS") {
+          return new Response(await env.PARENT.getByName("parent").check());
+        }
+        const target = binding === "NS" ? env.NS.getByName("child") : env[binding];
+        return await target.fetch(request);
+      } catch (err) {
+        return new Response(String(err));
+      }
+    }
+  };
+`,
+  `
+  compatibilityFlags = ["experimental"],
+  durableObjectNamespaces = [(className = "Parent", uniqueKey = "parent")],
+  durableObjectStorage = (localDisk = "local"),
+  accessBindingService = (name = "inspected", entrypoint = "Access"),
+  tails = ["inspected"],
+  bindings = [
+    (name = "PARENT", durableObjectNamespace = "Parent"),
+    (name = "ENTRYPOINT", service = (name = "inspected", entrypoint = "Named")),
+    (name = "PROPS", service = (name = "inspected", props = (json = "{\\"a\\":1}"))),
+    (name = "CLASS", durableObjectClass = (name = "inspected", entrypoint = "Obj")),
+    (name = "NS", durableObjectNamespace = (className = "Obj", serviceName = "inspected")),
+  ]`
+);
+
+const DEPLOYMENTS = {
+  healthy: worker(
+    'healthy',
+    'export default { fetch() { return new Response("healthy") } }'
+  ),
+  binder: BINDER,
+  flow: workflow('flow'),
+  missing: workflow('missing', 'missing', 'NoSuchClass'),
+  app: `${workflow('app', 'app-workflows')},
+    (name = "app-workflows", worker = (
+      modules = [(name = "workflows.js", bundled = "/workerd/workflows.js")],
+      compatibilityDate = "2026-01-01",
+      bindings = [
+        (name = "workflow:app", durableObjectNamespace = (className = "miniflare-workflows-app", serviceName = "app")),
+        (name = "WORKFLOWS", json = "{}"),
+      ],
+      durableObjectStorage = (localDisk = "local"),
+    ))`,
+  inspected: worker(
+    'inspected',
+    'export class Obj {}',
+    `
+    compatibilityFlags = ["nodejs_compat", "enable_nodejs_inspector_local_dev"],
+    durableObjectNamespaces = [(className = "Obj", uniqueKey = "inspected")],
+    durableObjectStorage = (localDisk = "local"),
+    bindings = [(name = "PROBE", wrapped = (moduleName = "probe:binding"))]`
+  ),
+  python: `(name = "python", worker = (
+    modules = [(name = "main.py", pythonModule = "raise Exception('refused Python ran')")],
+    compatibilityDate = "2026-01-01",
+    compatibilityFlags = ["python_workers"],
+  ))`,
+};
+
+const REFUSED = [
+  'flow',
+  'missing',
+  'app',
+  'app-workflows',
+  'inspected',
+  'python',
+];
+
+function deploymentNode() {
+  const bindings = [...REFUSED, 'binder', 'healthy'].map(
+    (name) => `(name = "${name}", service = "${name}")`
+  );
+  const router = worker(
+    'main',
+    `
+    let isolate;
+    export default {
+      async fetch(request, env) {
+        const url = new URL(request.url);
+        const [, service, binding = ""] = url.pathname.split("/");
+        if (service === "own") return new Response(isolate ??= crypto.randomUUID());
+        url.pathname = "/" + binding;
+        try {
+          return await env[service].fetch(url);
+        } catch (err) {
+          return new Response(String(err), {status: 500});
+        }
+      }
+    };
+  `,
+    `bindings = [${bindings.join(',')}]`
+  );
+  return nodeConfig(
+    router,
+    `(modules = [
+    (name = "probe:binding", internal = true,
+     esModule = "export default function () { throw new Error('extension binding factory ran'); }"),
+  ])`
+  );
+}
+
+// Publish the encoded services and manifests before the cluster catalog selects them.
+async function deploy(dir, port) {
+  async function put(key, body) {
+    const res = await fetch(
+      `http://127.0.0.1:${port}/wdtest/cluster/v1/deploy/${key}`,
+      { method: 'PUT', body }
+    );
+    assert.equal(res.status, 200, key);
+  }
+
+  const catalog = { format: 1, revision: 1, deployments: {} };
+  for (const [name, services] of Object.entries(DEPLOYMENTS)) {
+    const path = join(dir, `${name}.capnp`);
+    await writeFile(
+      path,
+      `using Workerd = import "/workerd/workerd.capnp";
+      const deployment :Workerd.Config = (services = [${services}]);`
+    );
+    const { stdout } = await promisify(execFile)(
+      env.WORKERD_BINARY,
+      ['compile', '--config-only', path],
+      { encoding: 'buffer' }
+    );
+    const version = createHash('sha256').update(stdout).digest('hex');
+    await put(`${name}/${version}/config.bin`, stdout);
+    await put(
+      `${name}/${version}/manifest.json`,
+      JSON.stringify({ format: 1, name, version, requires: [] })
+    );
+    catalog.deployments[name] = { version };
+  }
+  await put('catalog.json', JSON.stringify(catalog));
+}
+
+function request(agent, port, path) {
+  return new Promise((resolve, reject) => {
+    http
+      .get({ agent, host: '127.0.0.1', port, path }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('error', reject);
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      })
+      .on('error', reject);
+  });
+}
+
+test('multithreaded cluster workers isolate refused deployment services', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-deploy-'));
+  const s3 = new FakeS3Server();
+  const agents = Array.from(
+    { length: 2 },
+    () => new http.Agent({ keepAlive: true, maxSockets: 1 })
+  );
+  let node;
+  let exit;
+  try {
+    await s3.listen();
+    await deploy(dir, s3.port);
+    const configPath = join(dir, 'node.capnp');
+    const localPath = join(dir, 'local');
+    const cachePath = join(dir, 'cache');
+    await mkdir(localPath);
+    await mkdir(cachePath);
+    await writeFile(configPath, deploymentNode());
+    node = await startClusterNode({
+      configPath,
+      localPath,
+      cachePath,
+      s3Port: s3.port,
+      nodeId: 'deploy',
+    });
+
+    // Each open connection occupies a worker slot, so the pool chooses distinct isolates.
+    const isolates = await Promise.all(
+      agents.map(async (agent) => {
+        const get = (path) => request(agent, node.httpPort, path);
+        const own = await get('/own');
+        assert.equal(own.status, 200);
+        for (const name of REFUSED) {
+          const res = await get('/' + name);
+          assert.equal(res.status, 500, name);
+          assert.match(
+            res.body,
+            /Service cannot handle requests because its config is invalid/,
+            name
+          );
+        }
+        for (const name of ['healthy', 'binder']) {
+          assert.deepEqual(await get('/' + name), { status: 200, body: name });
+        }
+        for (const [binding, reason] of [
+          [
+            'ENTRYPOINT',
+            /Service cannot handle requests because its config is invalid/,
+          ],
+          [
+            'PROPS',
+            /Service cannot handle requests because its config is invalid/,
+          ],
+          ['NS', /Actor namespace configuration was invalid/],
+          [
+            'CLASS',
+            /Cannot instantiate Durable Object class because its config is invalid/,
+          ],
+        ]) {
+          const res = await get('/binder/' + binding);
+          assert.equal(res.status, 200, res.body);
+          assert.match(res.body, reason, binding);
+        }
+        assert.deepEqual(await get('/own'), own);
+        return own.body;
+      })
+    );
+    assert.notEqual(isolates[0], isolates[1]);
+  } finally {
+    for (const agent of agents) agent.destroy();
+    exit = await node?.stop();
+    s3.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+  if (platform !== 'win32') assert.deepEqual(exit, { code: 0, signal: null });
+  const log = node.stderr;
+  assert.doesNotMatch(log, /a service leaked/);
+  assert.doesNotMatch(
+    log,
+    /refused Workflow ran|refused Python ran|extension binding factory ran/
+  );
+  assert.match(
+    log,
+    /deployment "app": services "app", "app-workflows" cannot handle requests/
+  );
+  assert.deepEqual(log.match(/deployment "binder":.*/g), [
+    'deployment "binder": service binder: binds refused service inspected',
+  ]);
+  for (const name of ['flow', 'missing', 'app']) {
+    assert.ok(
+      log.includes(
+        `deployment "${name}": service ${name}: Workflows are not supported with --multithreaded.`
+      ),
+      log
+    );
+  }
+  assert.match(
+    log,
+    /deployment "app": service app-workflows: Workflows are not supported with --multithreaded, and this Worker runs those of service app\./
+  );
+  assert.match(
+    log,
+    /deployment "inspected": service inspected: enable_nodejs_inspector_local_dev is not supported with --multithreaded\./
+  );
+  assert.match(
+    log,
+    /deployment "python": service python: Python Workers are not supported with --multithreaded\./
+  );
 });

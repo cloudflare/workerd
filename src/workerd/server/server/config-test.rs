@@ -306,11 +306,12 @@ fn invalid_services_fail_requests_with_a_js_error() {
     let (report, errors) = collecting_reporter();
     let channel = lookup_service(&services, &report, None, &designator("bad", None));
     assert!(errors.borrow().is_empty());
+    let expected = "jsg.Error: Service cannot handle requests because its config is invalid.";
     let error = channel.start_request(dummy_metadata()).err().unwrap();
-    assert_eq!(
-        error.description(),
-        "jsg.Error: Service cannot handle requests because its config is invalid."
-    );
+    assert_eq!(error.description(), expected);
+    let with_props = channel.for_props(ffi::frankenvalue_new(), false).unwrap();
+    let error = with_props.start_request(dummy_metadata()).err().unwrap();
+    assert_eq!(error.description(), expected);
 }
 
 /// What a reporter's sink collected.
@@ -591,7 +592,7 @@ pub static PROCESS: LazyLock<KjArc<ffi::ProcessState>> = LazyLock::new(|| {
 
 /// Factory options for in-process `Server::start` tests; `experimental` defaults to `false`
 /// unless a test enables experimental features such as cluster mode.
-fn test_factory_options(experimental: bool) -> ffi::FactoryOptions {
+fn test_factory_options(experimental: bool, multithreaded: bool) -> ffi::FactoryOptions {
     ffi::FactoryOptions {
         console_mode: ffi::ConsoleMode::STDOUT,
         async_trace_stacks: KjMaybe::None,
@@ -610,6 +611,7 @@ fn test_factory_options(experimental: bool) -> ffi::FactoryOptions {
         startup_snapshots: false,
         python_preload: false,
         share_process_state: true,
+        multithreaded,
     }
 }
 
@@ -825,11 +827,16 @@ fn start_test_server(
         &PROCESS,
         io.clone(),
         words,
-        &test_factory_options(options.experimental),
+        &test_factory_options(options.experimental, options.multithread.is_some()),
     )
     .unwrap();
     let factory = Rc::new(Factory::new(raw));
     let result = runtime.block_on(async move {
+        if options.multithread.is_some() {
+            let message = factory.config().unwrap();
+            let config = message.get_root::<config::Reader>().unwrap();
+            crate::multithread::refuse_obstacles(&factory, config, &report).unwrap();
+        }
         let server = Server::start(
             Rc::clone(&factory),
             &Overrides::default(),
@@ -1180,7 +1187,8 @@ fn namespaces_by_unique_key_skips_multithread_incompatible_and_coordinator_broke
         ..StartOptions::default()
     };
     start_test_server(words, quiet_reporter(&[]), options, |server| {
-        assert!(server.worker("bad-mt").unwrap().namespace("Box").is_some());
+        assert!(server.report().is_refused("bad-mt"));
+        assert!(server.worker("bad-mt").is_none());
         assert!(server.namespace_by_unique_key("mt-inmem-key").is_none());
 
         let coord_broken_ns = server
@@ -1363,12 +1371,17 @@ fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator
         &PROCESS,
         io.clone(),
         words.clone(),
-        &test_factory_options(true),
+        &test_factory_options(true, false),
     )
     .unwrap();
     let coord_factory = Rc::new(Factory::new(coord_raw));
-    let worker_raw =
-        ffi::factory_new(&PROCESS, io.clone(), words, &test_factory_options(true)).unwrap();
+    let worker_raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        words,
+        &test_factory_options(true, true),
+    )
+    .unwrap();
     let worker_factory = Rc::new(Factory::new(worker_raw));
     let deps = [("bad-shadow", "broken-dep-1"), ("bad-disk", "broken-dep-2")];
     let result = runtime.block_on(async move {
@@ -1482,7 +1495,13 @@ fn cluster_duplicate_unique_key_keeps_losing_namespace_local() {
 
     let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
     let io = ffi::loop_io_new(runtime.context()).unwrap();
-    let raw = ffi::factory_new(&PROCESS, io.clone(), words, &test_factory_options(true)).unwrap();
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        words,
+        &test_factory_options(true, false),
+    )
+    .unwrap();
     let factory = Rc::new(Factory::new(raw));
     let winner_marker = winner_dir.0.join("dup-disk-key").join(".cluster");
     let loser_marker = loser_ns_dir.join(".cluster");
@@ -1580,7 +1599,13 @@ fn cluster_link_namespaces_failure_does_not_index_unattached_namespace() {
 
     let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
     let io = ffi::loop_io_new(runtime.context()).unwrap();
-    let raw = ffi::factory_new(&PROCESS, io.clone(), words, &test_factory_options(true)).unwrap();
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        words,
+        &test_factory_options(true, false),
+    )
+    .unwrap();
     let factory = Rc::new(Factory::new(raw));
     let result = runtime.block_on(async move {
         let server = Server::start(
@@ -1619,4 +1644,65 @@ fn cluster_link_namespaces_failure_does_not_index_unattached_namespace() {
     });
     drop(runtime);
     result.unwrap();
+}
+
+#[test]
+fn refused_targets_fail_calls_and_warn_each_referrer_once() {
+    let (report, errors, logged) = cluster_reporter(Deployments {
+        services: HashMap::from([("binder".to_owned(), "client".to_owned())]),
+        ..Deployments::default()
+    });
+    report.refuse_in("net", "unsupported");
+    assert!(report.is_refused("net"));
+    assert!(report.is_broken("net"));
+    assert!(!report.is_refused("other"));
+    report.warn_binds_refused(Some("binder"), "other");
+    let services = leaf_services();
+    let mut target = designator("net", Some("Named"));
+    target.props_json = Some("{}".to_owned());
+    let channel = lookup_service(&services, &report, Some("binder"), &target);
+    let error = channel.start_request(dummy_metadata()).err().unwrap();
+    assert_eq!(error.description(), invalid_config_error().description());
+    lookup_actor_class(&services, &report, Some("binder"), &target);
+    assert!(!report.is_broken("binder"));
+    assert!(!report.refuses());
+    assert!(errors.borrow().is_empty());
+    assert_eq!(
+        *logged.borrow(),
+        [
+            "deployment \"app\": unsupported",
+            "warning: deployment \"client\": service binder: binds refused service net",
+        ]
+    );
+}
+
+#[test]
+fn refused_node_services_are_never_built_even_with_a_tolerant_reporter() {
+    let (strict, _, _) = deployment_reporter();
+    strict.refuse_in("main", "unsupported");
+    assert!(strict.refuses());
+    assert!(strict.is_refused("main"));
+
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&warnings);
+    let report = Reporter::new(
+        Box::new(|_| {}),
+        Box::new(move |w| sink.borrow_mut().push(w)),
+        true,
+    );
+    report.refuse_in("main", "unsupported");
+    assert!(!report.refuses());
+    assert!(!report.is_broken("main"));
+    for _ in 0..2 {
+        assert!(report.is_refused("main"));
+        report.warn_binds_refused(None, "main");
+        report.warn_binds_refused(Some("router"), "main");
+    }
+    assert_eq!(
+        *warnings.borrow(),
+        [
+            "a socket binds refused service main",
+            "service router: binds refused service main",
+        ]
+    );
 }

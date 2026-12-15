@@ -27,6 +27,7 @@ pub(in crate::multithread) fn test_factory_options() -> ffi::FactoryOptions {
         startup_snapshots: false,
         python_preload: false,
         share_process_state: true,
+        multithreaded: false,
     }
 }
 

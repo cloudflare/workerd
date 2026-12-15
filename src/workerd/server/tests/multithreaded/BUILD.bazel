@@ -8,7 +8,10 @@ wd_js_test(
         "//src/workerd/server/tests:server-harness_js_lib",
     ],
     entry_point = "multithreaded-test.mjs",
-    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    env = {
+        "KJ_CLEAN_SHUTDOWN": "1",
+        "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
+    },
     tags = ["js-test"],
 )
 

@@ -34,6 +34,7 @@ struct ThreadBody;
 
 namespace workerd::server::cli {
 
+struct ProcessLogging;
 struct ProcessOptions;
 struct FactoryOptions;
 struct BuildInfo;
@@ -43,7 +44,7 @@ bool perfetto_supported();
 bool fuzzilli_supported();
 
 // See the bridge (server/bridge.rs).
-int32_t with_process_context(bool verbose, bool structured, ::rust::Box<PendingCommand> command);
+int32_t with_process_context(const ProcessLogging& logging, ::rust::Box<PendingCommand> command);
 kj::Arc<ProcessState> process_start(const ProcessOptions& options);
 ::rust::Vec<::rust::String> autogate_keys();
 kj::Rc<LoopIo> loop_io_new(kj_rs_tokio::TokioAsyncIoContext& loop);

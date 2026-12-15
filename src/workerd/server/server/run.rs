@@ -71,6 +71,7 @@ use crate::multithread::SocketSpec;
 use crate::multithread::TcpSpec;
 use crate::multithread::ThreadConfig;
 use crate::multithread::WorkerPool;
+use crate::multithread::refuse_obstacles;
 use crate::services::network::tls_options;
 use crate::services::rewriter::HttpRewriter;
 use crate::worker::WorkerService;
@@ -188,6 +189,25 @@ fn report_unmatched_socket_overrides(options: &RunOptions, report: &Reporter) {
     }
 }
 
+/// Validates `--multithreaded` prerequisites before binding sockets or building services.
+/// Returns `true` when the server should refuse to start.
+fn check_multithread(
+    factory: &Factory,
+    config: config::Reader<'_>,
+    options: &RunOptions,
+    report: &Reporter,
+) -> Result<bool> {
+    if options.multithread_host.is_none() {
+        return Ok(false);
+    }
+    if options.inspector.is_some() {
+        report.error("--multithreaded cannot be used with --inspector-addr.");
+        return Ok(true);
+    }
+    refuse_obstacles(factory, config, report)?;
+    Ok(report.refuses())
+}
+
 /// Config errors go to `report`; there is nothing to run (`None`) if it refuses to serve with
 /// them. `for_test` exempts the `TEST_TMPDIR` directory override from the unmatched-override
 /// check.
@@ -199,12 +219,15 @@ async fn start(
 ) -> Result<Option<Running>> {
     let message = factory.config()?;
     let config = message.get_root::<config::Reader>().map_err(capnp_error)?;
+    if check_multithread(&factory, config, &options, &report)? {
+        return Ok(None);
+    }
     let mut control = Control(options.control.take(), options.announce.take());
 
     let (drain, draining) = watch::channel(false);
     let drain = Rc::new(drain);
     let (multithread_role, mut multithread_setup) =
-        prepare_multithread(&mut options, &report, Rc::clone(&drain))?.unzip();
+        prepare_multithread(&mut options, Rc::clone(&drain))?.unzip();
     let bound = listen::bind_sockets(
         config,
         &mut options.socket_addresses,
@@ -227,22 +250,13 @@ async fn start(
         control.listen_inspector(port);
     }
 
-    // The cluster port is bound before the services, like the sockets: its address goes in the
-    // lease record.
-    let cluster_port = if config.has_cluster() {
-        let conf = config.get_cluster().map_err(capnp_error)?;
-        let (address, advertise) = (&options.cluster_address, &options.cluster_advertise);
-        Some(cluster::bind(conf, address.as_deref(), advertise.as_deref()).await?)
-    } else {
-        None
-    };
-
+    let cluster_port = bind_cluster(config, &options).await?;
     let cluster_init = cluster_port
         .as_ref()
         .map(|(_, address)| ClusterInit::Coordinator {
             address: address.clone(),
         });
-    let server = Server::start(
+    let server = Box::pin(Server::start(
         Rc::clone(&factory),
         &options.overrides,
         report,
@@ -250,7 +264,7 @@ async fn start(
         cluster_init,
         multithread_role,
         &HashSet::new(),
-    )
+    ))
     .await?;
     report_unmatched_overrides(&server, &options.overrides, config, for_test)?;
 
@@ -313,6 +327,20 @@ async fn start(
         multithread,
         server,
     }))
+}
+
+/// Bind before building services so the joining node can publish its address in the lease.
+async fn bind_cluster(
+    config: config::Reader<'_>,
+    options: &RunOptions,
+) -> Result<Option<(tokio::net::TcpListener, String)>> {
+    if !config.has_cluster() {
+        return Ok(None);
+    }
+    let conf = config.get_cluster().map_err(capnp_error)?;
+    let address = options.cluster_address.as_deref();
+    let advertise = options.cluster_advertise.as_deref();
+    cluster::bind(conf, address, advertise).await.map(Some)
 }
 
 /// Runs this instance's part in the cluster: the peer port, the peer listing, and compaction. They
@@ -443,7 +471,6 @@ struct MultithreadSetup {
 
 fn prepare_multithread(
     options: &mut RunOptions,
-    report: &Reporter,
     draining: Rc<watch::Sender<bool>>,
 ) -> Result<Option<(MultithreadRole, MultithreadSetup)>> {
     let Some(host) = options.multithread_host.take() else {
@@ -453,11 +480,6 @@ fn prepare_multithread(
         host.worker_count >= 2,
         "multithread host requires at least 2 worker threads"
     );
-    if options.inspector.is_some() {
-        let message = "--multithreaded cannot be used with --inspector-addr.";
-        report.error(message);
-        return Err(kj::failed!("{message}"));
-    }
     let pool = WorkerPool::new(host.worker_count);
     let (acceptor_phase, phase) = watch::channel(AcceptorPhase::Starting);
     let acceptor = Acceptor::start(phase, pool.worker_count())?;
@@ -1150,7 +1172,7 @@ async fn start_local(
         glob::Pattern::new(pattern).map_err(|e| kj::failed!("{handler} filter \"{pattern}\": {e}"))
     };
     let (services, entrypoints) = (glob(service_pattern)?, glob(entrypoint_pattern)?);
-    let Some(running) = start(factory, options, report, true).await? else {
+    let Some(running) = Box::pin(start(factory, options, report, true)).await? else {
         return Ok(None);
     };
 

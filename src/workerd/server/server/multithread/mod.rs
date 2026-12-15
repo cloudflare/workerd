@@ -23,6 +23,7 @@
 //! event loop with the lease watchdog, and runs leadership, WAL capture, and drain handoff locally.
 
 mod alarm;
+mod obstacles;
 mod pool;
 
 use std::collections::HashMap;
@@ -38,10 +39,12 @@ use kj_hyper::client::Dialed;
 use kj_rs::KjArc;
 use kj_rs::KjOwn;
 use tokio::sync::watch;
+use workerd_capnp::config;
 
 pub use self::alarm::AlarmHub;
 pub use self::alarm::AlarmReceivers;
 pub use self::alarm::pump_alarms;
+pub(crate) use self::obstacles::refuse_obstacles;
 pub use self::pool::LoopSessions;
 pub use self::pool::ShutdownMode;
 pub use self::pool::WorkerPool;
@@ -59,6 +62,7 @@ use crate::config::Factory;
 use crate::config::Overrides;
 use crate::config::Reporter;
 use crate::config::Server;
+use crate::config::capnp_error;
 use crate::listen;
 use crate::listen::TcpTls;
 use crate::listen::loopback::LoopbackStream;
@@ -314,6 +318,7 @@ async fn build_thread_server(
     }
     let mut factory_options = serve_factory_options(&config.host.serve_options);
     factory_options.share_process_state = true;
+    factory_options.multithreaded = true;
     let raw_factory = ffi::factory_new(
         &config.host.process,
         io,
@@ -328,6 +333,12 @@ async fn build_thread_server(
         Box::new(|_| {}),
         Box::new(|_| {}),
     );
+    let message = factory.config()?;
+    refuse_obstacles(
+        &factory,
+        message.get_root::<config::Reader>().map_err(capnp_error)?,
+        &report,
+    )?;
     let cluster = config
         .cluster
         .as_ref()

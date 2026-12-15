@@ -146,7 +146,11 @@ pub fn without_config(
     command: impl FnOnce() -> Result<i32> + 'static,
 ) -> Result<i32> {
     let command = Box::new(PendingCommand(Box::new(command)));
-    Ok(ffi::with_process_context(verbose, false, command)?)
+    let logging = ffi::ProcessLogging {
+        verbose,
+        structured: false,
+    };
+    Ok(ffi::with_process_context(&logging, command)?)
 }
 
 /// A command's Rust half, for the C++ frame that sets up the process's logging around it
@@ -194,6 +198,7 @@ fn run<Fut: Future<Output = Result<()>> + 'static>(
             worker_count,
         });
         factory_options.share_process_state = host.is_some();
+        factory_options.multithreaded = host.is_some();
         let factory = ffi::factory_new(&process, io.clone(), config, &factory_options)?;
         // The command owns the factory and drops it when it completes (`shutdown`), then the
         // loop's I/O and the process's handle go after it: the factory holds both too, so each is
@@ -218,7 +223,11 @@ fn run<Fut: Future<Output = Result<()>> + 'static>(
         Ok(code)
     };
     let command = Box::new(PendingCommand(Box::new(command)));
-    Ok(ffi::with_process_context(verbose, structured, command)?)
+    let logging = ffi::ProcessLogging {
+        verbose,
+        structured,
+    };
+    Ok(ffi::with_process_context(&logging, command)?)
 }
 
 /// Reports an error -- a config error, failed tests, the run's failure -- and makes the exit

@@ -52,6 +52,7 @@ use crate::channels::Channel;
 use crate::channels::Frankenvalue;
 use crate::channels::NewActor;
 use crate::channels::PendingToken;
+use crate::channels::Persistent;
 use crate::channels::RequestMetadata;
 use crate::channels::ServerHandle;
 use crate::channels::SubrequestChannel;
@@ -179,6 +180,12 @@ impl Factory {
         )?)
     }
 
+    /// Why the compatibility flags of `services[service]` preclude multithreaded serving.
+    pub fn refused_in_multithreaded(&self, service: u32) -> Result<Option<String>> {
+        let reason = ffi::factory_refused_in_multithreaded(&self.inner, service)?;
+        Ok((!reason.is_empty()).then_some(reason))
+    }
+
     /// Whether requests get tail workers: not under `workerd bench`, unless given `--trace`.
     #[must_use]
     pub fn tail_workers(&self) -> bool {
@@ -281,6 +288,10 @@ pub struct Reporter {
     broken: RefCell<BTreeMap<String, BTreeSet<String>>>,
     /// The services the node's own config defines (`set_node_services`).
     node_services: RefCell<HashSet<String>>,
+    /// Services that must never be built, even with a tolerant reporter.
+    refused: RefCell<HashSet<String>>,
+    /// Each referrer gets one warning per refused target. Sockets share the referrer `None`.
+    refused_referrers: RefCell<HashSet<(Option<String>, String)>>,
 }
 
 /// Tracks which services came from cluster deployments.
@@ -320,6 +331,8 @@ impl Reporter {
             deployment_warning: None,
             broken: RefCell::new(BTreeMap::new()),
             node_services: RefCell::default(),
+            refused: RefCell::default(),
+            refused_referrers: RefCell::default(),
         }
     }
 
@@ -391,6 +404,32 @@ impl Reporter {
                 self.deployment_log(deployment, &message.into());
             }
             None => self.error(message),
+        }
+    }
+
+    /// Records an error that prevents building the service or running its binding factories.
+    pub fn refuse_in(&self, service: &str, message: impl Into<String>) {
+        self.refused.borrow_mut().insert(service.to_owned());
+        self.error_in(service, message);
+    }
+
+    #[must_use]
+    pub fn is_refused(&self, service: &str) -> bool {
+        self.refused.borrow().contains(service)
+    }
+
+    /// Warns once per `(referrer, target)` pair when `referrer` binds a refused service `target`.
+    pub fn warn_binds_refused(&self, referrer: Option<&str>, target: &str) {
+        if !self.is_refused(target) {
+            return;
+        }
+        let key = (referrer.map(str::to_owned), target.to_owned());
+        if self.refused_referrers.borrow_mut().insert(key) {
+            let message = format!("binds refused service {target}");
+            match referrer {
+                Some(name) => self.service_warning(name, message),
+                None => self.warning(format!("a socket {message}")),
+            }
         }
     }
 
@@ -587,6 +626,14 @@ impl Channel for InvalidConfigChannel {
             "a service with an invalid config has no channel token"
         ))
     }
+
+    fn for_props(
+        &self,
+        _props: KjOwn<Frankenvalue>,
+        _persistent: Persistent,
+    ) -> Result<Rc<dyn Channel>> {
+        Ok(Rc::new(Self))
+    }
 }
 
 /// The actor class of a designator the config got wrong.
@@ -654,6 +701,15 @@ struct WorkerLoaders {
 /// and when the graph is abandoned half built.
 #[derive(Default)]
 pub struct Services(LinkedHashMap<String, Service>);
+
+impl Services {
+    fn insert(&mut self, name: String, service: Service) {
+        // The first pass reports duplicate names.
+        if let Some(Service::Worker(replaced)) = self.0.insert(name, service) {
+            replaced.unlink();
+        }
+    }
+}
 
 impl Drop for Services {
     fn drop(&mut self) {
@@ -819,18 +875,13 @@ impl Server {
         }
     }
 
-    /// `abort_all_actors` with the actors aborted at once, as the server or a worker thread shuts
-    /// down. Every namespace's deferred aborts end too, those of a namespace with `preventEviction`
-    /// included (facets ended by `ctx.facets` or a database reset), before the tasks that would
-    /// have ended them are cleared.
-    pub fn abort_all_actors_now(&self, reason: Option<&crate::Error>) {
+    /// Aborts every actor at once, including namespaces with `preventEviction`, as the server or a
+    /// worker thread shuts down. Finishes any deferred aborts, cancels background work, and breaks
+    /// stub cycles between actors before the tasks that would have run them are cleared.
+    pub fn shutdown_all_actors(&self, reason: Option<&crate::Error>) {
         for (_, worker) in self.workers() {
             for (_, namespace) in worker.namespaces() {
-                if namespace.is_evictable() {
-                    namespace.abort_all_now(reason);
-                } else {
-                    namespace.finish_aborts();
-                }
+                namespace.abort_all_now(reason);
             }
         }
     }
@@ -855,7 +906,7 @@ impl Drop for Server {
         }
         // Actors may have background work, which aborting them cancels. The run's background
         // tasks (tasks.rs) go too: one may hold an actor, and so its class's worker.
-        self.abort_all_actors_now(Some(&kj::disconnected!("Server shutting down.")));
+        self.shutdown_all_actors(Some(&kj::disconnected!("Server shutting down.")));
         ffi::factory_clear_tasks(self.factory.raw());
         // The dynamic workers go before `services` unlinks the config's.
         let loaders = std::mem::take(&mut *self.worker_loaders.borrow_mut());
@@ -945,65 +996,6 @@ fn check_bundled(
         );
     }
     Ok(())
-}
-
-/// Validates features not supported in `--multithreaded` mode. Reports per-service errors through
-/// `report.service_error` so a cluster deployment using an unsupported feature is marked broken
-/// without preventing the node itself from starting, and returns the set of unsupported service
-/// names so `Server::start` marks them broken even under `--watch`'s tolerant reporter.
-fn check_multithread_config(
-    config: config::Reader<'_>,
-    report: &Reporter,
-) -> capnp::Result<HashSet<String>> {
-    let mut broken = HashSet::new();
-    for service in config.get_services()? {
-        let name = service.get_name()?.to_string()?;
-        let Ok(service::Which::Worker(worker)) = service.which() else {
-            continue;
-        };
-        let worker = worker?;
-        if worker.has_workflows_engine() {
-            report.service_error(&name, "--multithreaded cannot be used with Workflows.");
-            broken.insert(name.clone());
-        }
-        if matches!(
-            worker.get_durable_object_storage().which(),
-            Ok(worker::durable_object_storage::Which::InMemory(()))
-        ) {
-            report.service_error(
-                &name,
-                "--multithreaded cannot be used with inMemory Durable Object storage; \
-                 use localDisk instead.",
-            );
-            broken.insert(name.clone());
-        }
-        for ns in worker.get_durable_object_namespaces()? {
-            if ns.get_prevent_eviction() {
-                report.service_error(
-                    &name,
-                    "--multithreaded cannot be used with preventEviction Durable Objects.",
-                );
-                broken.insert(name.clone());
-                break;
-            }
-        }
-        if let Ok(worker::Which::Modules(modules)) = worker.which()
-            && modules?.iter().any(|m| {
-                matches!(
-                    m.which(),
-                    Ok(worker::module::Which::Bundled(Ok(path))) if path == "/workerd/ratelimit.js"
-                )
-            })
-        {
-            report.service_error(
-                &name,
-                "--multithreaded cannot be used with the bundled ratelimit Worker \
-                 (its counters live in isolate-local memory).",
-            );
-            broken.insert(name);
-        }
-    }
-    Ok(broken)
 }
 
 /// [`collect_actor_configs`] for the service `name`, whose config is `service_conf`.
@@ -1546,6 +1538,10 @@ pub fn lookup_service(
         );
         return Rc::new(InvalidConfigChannel);
     };
+    if report.is_refused(target) {
+        report.warn_binds_refused(referrer, target);
+        return Rc::new(InvalidConfigChannel);
+    }
     let props = configured_props(props_json.as_deref());
 
     if let Service::Assets(assets) = service
@@ -1629,6 +1625,10 @@ pub fn lookup_actor_class(
         );
         return Rc::new(InvalidConfigActorClass);
     };
+    if report.is_refused(target) {
+        report.warn_binds_refused(referrer, target);
+        return Rc::new(InvalidConfigActorClass);
+    }
     let props = configured_props(props_json.as_deref());
 
     let Service::Worker(worker) = service else {
@@ -1701,11 +1701,6 @@ impl Server {
         let message = factory.config()?;
         let config = message.get_root::<config::Reader>().map_err(capnp_error)?;
         report.set_node_services(config)?;
-        let multithread_broken = if multithread.is_some() {
-            check_multithread_config(config, &report).map_err(capnp_error)?
-        } else {
-            HashSet::new()
-        };
 
         // First pass: the actor configs, which bindings to other workers' classes are checked
         // against.
@@ -1717,6 +1712,10 @@ impl Server {
         let service_confs = config.get_services().map_err(capnp_error)?;
         for (index, service_conf) in (0..).zip(service_confs) {
             let name = text(service_conf.get_name())?;
+            if report.is_refused(&name) {
+                services.insert(name, Service::Leaf(Rc::new(InvalidConfigChannel)));
+                continue;
+            }
             let service = make_service(
                 &factory,
                 &name,
@@ -1734,10 +1733,7 @@ impl Server {
                 }
                 service => service?,
             };
-            // A service of the same name (the first pass reported it) is replaced.
-            if let Some(Service::Worker(replaced)) = services.0.insert(name, service) {
-                replaced.unlink();
-            }
+            services.insert(name, service);
         }
 
         if !services.0.contains_key("internet") {
@@ -1829,7 +1825,7 @@ impl Server {
 
         // Mark workers already known to be broken before picking cluster winners so
         // `ActorNamespace::is_broken()` also reflects broken Workflow engine workers.
-        server.mark_broken_workers(&multithread_broken, broken_services);
+        server.mark_broken_workers(broken_services);
         let cluster_winners = server.attach_cluster_namespaces();
         for (name, worker, storage_path) in worker_storage {
             tolerate_deployment(
@@ -1839,23 +1835,16 @@ impl Server {
             )?;
         }
 
-        server.finalize_workers(&multithread_broken, broken_services, cluster_winners);
+        server.finalize_workers(broken_services, cluster_winners);
         server.report.report_broken();
         Ok(server)
     }
 
-    /// Marks workers known to be broken from config/linking errors, `--multithreaded`
-    /// incompatibilities, or coordinator-reported failures.
-    fn mark_broken_workers(
-        &self,
-        multithread_broken: &HashSet<String>,
-        broken_services: &HashSet<String>,
-    ) {
+    /// Marks workers known to be broken from config/linking errors or coordinator-reported
+    /// failures.
+    fn mark_broken_workers(&self, broken_services: &HashSet<String>) {
         for (name, worker) in self.workers() {
-            if self.report.is_broken(name)
-                || multithread_broken.contains(name)
-                || broken_services.contains(name)
-            {
+            if self.report.is_broken(name) || broken_services.contains(name) {
                 worker.set_broken();
             }
         }
@@ -1892,17 +1881,15 @@ impl Server {
     /// Marks broken workers and indexes surviving, healthy durable namespaces by `uniqueKey`.
     ///
     /// Runs after Pass 3 linking so duplicate replacements, deployment link failures,
-    /// `--multithreaded`-incompatible services, coordinator-reported `broken_services`, and
-    /// Workflow namespaces whose engine worker broke are all excluded from
-    /// `namespaces_by_unique_key` and cluster alarm adoption.
+    /// coordinator-reported `broken_services`, and Workflow namespaces whose engine worker broke
+    /// are all excluded from `namespaces_by_unique_key` and cluster alarm adoption.
     fn finalize_workers(
         &self,
-        multithread_broken: &HashSet<String>,
         broken_services: &HashSet<String>,
         cluster_winners: Option<HashMap<String, Rc<ActorNamespace>>>,
     ) {
         // Re-mark broken workers in case `link_namespaces` failed for a tolerated deployment.
-        self.mark_broken_workers(multithread_broken, broken_services);
+        self.mark_broken_workers(broken_services);
 
         let namespaces_by_unique_key = match cluster_winners {
             Some(mut winners) => {
@@ -1981,6 +1968,11 @@ impl Server {
         // bindings compiler; its channel stays empty.
         let mut actor: Vec<Option<Rc<ActorNamespace>>> = Vec::new();
         for designator in &pending.bindings.actors {
+            if let Some(service) = &designator.service
+                && report.is_refused(service)
+            {
+                report.warn_binds_refused(Some(name), service);
+            }
             let target = match &designator.service {
                 Some(service) => services.get(service).and_then(Service::as_worker),
                 None => Some(worker),
@@ -2037,6 +2029,10 @@ impl Server {
         let target = &designator.service;
         let context = &designator.error_context;
         let entrypoint = designator.entrypoint.as_deref();
+        if self.report.is_refused(target) {
+            self.report.warn_binds_refused(Some(name), target);
+            return Ok(Some(Rc::new(InvalidConfigChannel)));
+        }
         let error = match self.services.0.get(target) {
             Some(Service::Worker(worker)) if worker.has_loopback_entrypoint(entrypoint) => {
                 return worker.loopback_entrypoint(entrypoint).map(Some);
@@ -2069,7 +2065,10 @@ impl Server {
     fn tail(&self, name: &str, designator: &Designator) -> Option<Rc<dyn Channel>> {
         let channel = lookup_service(&self.services.0, &self.report, Some(name), designator);
         let target = &designator.service;
-        (self.services.0.contains_key(target) && !self.report.is_broken(target)).then_some(channel)
+        (self.services.0.contains_key(target)
+            && !self.report.is_broken(target)
+            && !self.report.is_refused(target))
+        .then_some(channel)
     }
 
     /// The directory a worker's Durable Objects persist to: the writable path of its

@@ -1264,7 +1264,7 @@ impl WorkerState {
                 };
                 self.in_flight_cmds.push(Box::pin(async move {
                     let result = match identity.to_handle() {
-                        Ok(id) => namespace.local_evict_for_test(id, hibernate).await,
+                        Ok(id) => namespace.local_evict_for_test(&id, hibernate).await,
                         Err(error) => Err(error),
                     };
                     let _ = reply.send(result);
@@ -1594,7 +1594,7 @@ fn run_worker_thread_inner(
             sessions.clear();
             factory.sleep(Duration::ZERO).await;
             crate::run::stop_containers(&server, Some(deadline)).await;
-            server.abort_all_actors_now(None);
+            server.shutdown_all_actors(Some(&kj::disconnected!("Server shutting down.")));
             if config.pool.is_shutting_down()
                 && let Some(watch) = loop_watch
             {

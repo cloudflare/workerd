@@ -124,6 +124,7 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
  public:
   struct Options {
     bool experimental = false;
+    bool multithreaded = false;
     // When set, every worker uses this compatibility date and none may specify its own.
     kj::Maybe<kj::String> testCompatibilityDateOverride;
     // When set, the compatibility date of workers that don't specify one, which is otherwise an
@@ -245,6 +246,9 @@ class CompiledWorker final {
 };
 
 bool factory_assets_navigation_prefers_asset_serving(
+    const WorkerFactory& factory, uint32_t configService);
+// Returns the compatibility flag refusal for services[configService], or an empty string.
+::rust::String factory_refused_in_multithreaded(
     const WorkerFactory& factory, uint32_t configService);
 WorkerInfo worker_info(const CompiledWorker& worker);
 void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const uint64_t> globals);

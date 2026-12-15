@@ -181,6 +181,7 @@ pub fn serve_factory_options(options: &ServeOrTestOptions) -> ffi::FactoryOption
         startup_snapshots: true,
         python_preload: true,
         share_process_state: false,
+        multithreaded: false,
     }
 }
 

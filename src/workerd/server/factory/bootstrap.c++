@@ -149,6 +149,7 @@ void applyFactoryOptions(
   options.forceNewModuleRegistry = from.force_new_module_registry;
   options.startupSnapshots = from.startup_snapshots;
   options.pythonPreload = from.python_preload;
+  options.multithreaded = from.multithreaded;
 }
 
 }  // namespace
@@ -173,16 +174,16 @@ bool fuzzilli_supported() {
 #endif
 }
 
-int32_t with_process_context(bool verbose, bool structured, ::rust::Box<PendingCommand> command) {
+int32_t with_process_context(const ProcessLogging& logging, ::rust::Box<PendingCommand> command) {
   kj::printStackTraceOnCrash();
 #if defined(WORKERD_FUZZILLI) && defined(__linux__)
   initSignalHandlers();
 #endif
-  if (verbose) {
+  if (logging.verbose) {
     kj::_::Debug::setLogLevel(kj::LogSeverity::INFO);
   }
   kj::Maybe<JsonLogger> jsonLogger;
-  if (structured) {
+  if (logging.structured) {
     jsonLogger.emplace();
   }
   return run_pending_command(kj::mv(command));

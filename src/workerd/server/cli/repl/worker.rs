@@ -233,6 +233,7 @@ fn factory_options(experimental: bool) -> server_ffi::FactoryOptions {
         startup_snapshots: true,
         python_preload: true,
         share_process_state: false,
+        multithreaded: false,
     }
 }
 

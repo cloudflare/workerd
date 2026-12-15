@@ -412,6 +412,7 @@ impl Server {
                 startup_snapshots: true,
                 python_preload: true,
                 share_process_state: false,
+                multithreaded: false,
             },
         )
         .expect("building the worker factory");

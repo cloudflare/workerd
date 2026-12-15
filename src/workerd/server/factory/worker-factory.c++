@@ -1629,6 +1629,17 @@ bool supportsStartupSnapshot(kj::StringPtr name,
   return false;
 }
 
+// Pyodide cannot run across the worker pool. An in-process inspector can pause a worker thread.
+kj::Maybe<kj::StringPtr> refusedInMultithreaded(CompatibilityFlags::Reader flags) {
+  if (flags.getPythonWorkers()) {
+    return "Python Workers are not supported with --multithreaded."_kj;
+  }
+  if (flags.getEnableNodeJsInspectorLocalDev()) {
+    return "enable_nodejs_inspector_local_dev is not supported with --multithreaded."_kj;
+  }
+  return kj::none;
+}
+
 // `factory_new_worker()`, which records the timing of each phase in the worker's
 // `startupTiming`. The isolate gets an inspector, and is registered with it, only if `registrar` is
 // given. A dynamic worker's channels go into `channels`.
@@ -1658,6 +1669,12 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
     extensions = factory.config.getExtensions();
     impl->flagsArena = kj::heap<capnp::MallocMessageBuilder>();
     featureFlags = compileFlags(options, conf, *impl->flagsArena, errorReporter);
+    if (options.multithreaded) {
+      KJ_IF_SOME(refused, refusedInMultithreaded(featureFlags)) {
+        // Defense in depth: callers that bypass config validation must not compile a refused Worker.
+        KJ_FAIL_REQUIRE(refused);
+      }
+    }
     source = WorkerdApi::extractSource(impl->name, conf, errorReporter);
     if (conf.hasModuleFallback()) moduleFallback = conf.getModuleFallback();
     compileBindings = [globals = spec.globals.as<KjCopy>()](
@@ -1666,14 +1683,19 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
     };
   } else {
     auto fetched = co_await (*KJ_ASSERT_NONNULL(dynamicSource))();
+    if (options.multithreaded) {
+      KJ_IF_SOME(refused, refusedInMultithreaded(fetched.compatibilityFlags)) {
+        JSG_FAIL_REQUIRE(Error, refused);
+      }
+    }
     co_await fetched.ensureAllResolved();
     auto& dynamic = impl->dynamicSource.emplace(kj::mv(fetched));
     if (!options.tailWorkers) {
       dynamic.tails = nullptr;
       dynamic.streamingTails = nullptr;
     }
-    indexDynamicChannels(dynamic, channels);
     featureFlags = dynamic.compatibilityFlags;
+    indexDynamicChannels(dynamic, channels);
     source = kj::mv(dynamic.source);
     compileBindings = [&env = dynamic.env](
                           jsg::Lock& js, const Worker::Api&, v8::Local<v8::Object> target) {
@@ -1966,6 +1988,21 @@ bool factory_assets_navigation_prefers_asset_serving(
     kj::throwFatalException(KJ_EXCEPTION(FAILED, kj::strArray(errorReporter.errors, "; ")));
   }
   return flags.getAssetsSecFetchModeNavigateHeaderPrefersAssetServing();
+}
+
+::rust::String factory_refused_in_multithreaded(
+    const WorkerFactory& constFactory, uint32_t configService) {
+  auto& factory = constFactory.getImpl();
+  auto service = factory.config.getServices()[configService];
+  if (!service.isWorker()) return {};
+  capnp::MallocMessageBuilder arena;
+  // The compiler reports any unrelated flag errors when it builds the Worker.
+  ErrorReporter errorReporter;
+  auto flags = compileFlags(*factory.options, service.getWorker(), arena, errorReporter);
+  KJ_IF_SOME(refused, refusedInMultithreaded(flags)) {
+    return ::rust::String(refused.cStr());
+  }
+  return {};
 }
 
 WorkerInfo worker_info(const CompiledWorker& worker) {

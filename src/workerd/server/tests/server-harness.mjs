@@ -17,6 +17,7 @@ export class WorkerdServerHarness {
   #startupTimeoutMs = null;
   #inspector = null;
   #verbose = null;
+  #captureStderr = false;
 
   // Properties set by `start()` and cleared by `stop()`.
   #child = null;
@@ -25,6 +26,7 @@ export class WorkerdServerHarness {
   #closed = null;
   #pendingReadiness = null;
   #lastControlMessage = null;
+  #stderr = '';
 
   constructor({
     workerdBinary,
@@ -35,6 +37,7 @@ export class WorkerdServerHarness {
     // Whether workerd accepts DevTools connections, on a port getListenInspectorPort() answers.
     inspector = true,
     verbose = true,
+    captureStderr = false,
   }) {
     this.#workerdBinary = workerdBinary;
     this.#workerdConfig = workerdConfig;
@@ -43,6 +46,11 @@ export class WorkerdServerHarness {
     this.#startupTimeoutMs = startupTimeoutMs;
     this.#inspector = inspector;
     this.#verbose = verbose;
+    this.#captureStderr = captureStderr;
+  }
+
+  get stderr() {
+    return this.#stderr;
   }
 
   // Spawn our workerd process and wait for it to start.
@@ -65,7 +73,7 @@ export class WorkerdServerHarness {
       stdio: [
         'inherit',
         'inherit',
-        'inherit',
+        this.#captureStderr ? 'pipe' : 'inherit',
         // One more for our control FD.
         'pipe',
       ],
@@ -73,7 +81,15 @@ export class WorkerdServerHarness {
 
     // Start the subprocess.
     console.log('[HARNESS] Starting workerd with args:', args);
+    this.#stderr = '';
     this.#child = childProcess.spawn(this.#workerdBinary, args, options);
+    if (this.#captureStderr) {
+      this.#child.stderr.setEncoding('utf8');
+      this.#child.stderr.on('data', (chunk) => {
+        this.#stderr += chunk;
+        process.stderr.write(chunk);
+      });
+    }
     this.#pendingReadiness = new Map();
     this.#lastControlMessage = 'none';
     this.#listenPorts = new Map(

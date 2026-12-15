@@ -376,6 +376,12 @@ pub mod ffi {
         bytes: Vec<u8>,
     }
 
+    #[namespace = "workerd::server::cli"]
+    struct ProcessLogging {
+        verbose: bool,
+        structured: bool,
+    }
+
     /// What the process sets up once (`process_start`, factory/per-process.h), in that order: the
     /// perfetto session, the async trace file, tcmalloc, the autogates, the modes, V8.
     #[namespace = "workerd::server::cli"]
@@ -435,6 +441,8 @@ pub mod ffi {
         /// Whether this factory shares the process's channel token key and named
         /// `MemoryCacheProvider` across replicated worker threads (`--multithreaded`).
         share_process_state: bool,
+        /// Whether this factory runs under `--multithreaded`.
+        multithreaded: bool,
     }
 
     /// What the binary was built from, as `workerd bench`'s report records it.
@@ -493,8 +501,7 @@ pub mod ffi {
         /// `structured` (KJ requires a `kj::ExceptionCallback` to live on the stack of the
         /// thread that installs it). The command's result is the result.
         fn with_process_context(
-            verbose: bool,
-            structured: bool,
+            logging: &ProcessLogging,
             command: Box<PendingCommand>,
         ) -> Result<i32>;
 
@@ -642,6 +649,11 @@ pub mod ffi {
             factory: &WorkerFactory,
             config_service: u32,
         ) -> Result<bool>;
+        /// Empty unless the Worker's compatibility flags preclude multithreaded serving.
+        fn factory_refused_in_multithreaded(
+            factory: &WorkerFactory,
+            config_service: u32,
+        ) -> Result<String>;
 
         /// A compiled worker: the isolate, script and `Worker` plus what was learned compiling
         /// them.

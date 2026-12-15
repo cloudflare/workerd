@@ -159,9 +159,19 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   (`fallback-client/client.rs`) on a `kj_rs_tokio::Runtime` of its own. Module resolution is
   synchronous and runs on the loop thread, which blocks until that thread has the service's
   answer.
-- With `workerd serve --multithreaded` (`server/multithread/`, incompatible with
-  `--inspector-addr`, Workflows, `inMemory` Durable Object storage, `preventEviction` Durable
-  Objects, and the bundled `ratelimit` Worker), a dedicated `"workerd-accept"` OS thread
+- `workerd serve --multithreaded` rejects `--inspector-addr`. The coordinator and every worker
+  check services before building them (`server/multithread/obstacles.rs` inspects config-level
+  obstacles — Workflows, `inMemory` Durable Object storage, and the bundled `ratelimit` Worker —
+  while `Factory::refused_in_multithreaded` checks compiled compatibility flags for Python
+  Workers and `enable_nodejs_inspector_local_dev`). In the node's own config, any of these prevent
+  startup outside `--watch`. In cluster deployments, only the affected services and any Workflow
+  engine Workers in the same deployment are refused. They never run and answer requests with 500.
+  Other services can bind them with a warning, and calls through those bindings fail.
+- Durable and ephemeral namespaces support `preventEviction` on the worker pool. Their objects
+  stay alive when idle and reject `unsafe.evict(stub)` (while bulk `evict_all_for_test` skips
+  them). Cluster drain hands off durable objects regardless of that flag, and shutdown aborts all
+  remaining actors to cancel background work and break stub cycles.
+- In multithreaded mode (`server/multithread/`), a dedicated `"workerd-accept"` OS thread
   (`server/listen/stream.rs`, bare `kj_rs_tokio::Runtime` with no V8, `WorkerFactory`, or `LoopIo`)
   binds and accepts non-loopback stream sockets with pre-accept bounded per-worker backlogs (64) and
   dispatches connections via `Spread` (`server/listen/spread.rs`) to the least-loaded worker; the
