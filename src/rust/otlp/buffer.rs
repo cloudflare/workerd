@@ -242,7 +242,9 @@ impl SpanBuffer {
     /// Adds a closed span to the batch in its OTLP form.
     fn write(&mut self, span_id: u64, span: OpenSpan, end: i64, mut attributes: Attributes) {
         let is_root = span_id == self.options.root_span_id;
-        rules::add_url_attributes(&mut attributes, self.options.redact_query_string);
+        if self.options.redact_query_string {
+            rules::redact_url_query(&mut attributes);
+        }
         attributes.set_defaults(&self.default_attributes);
         attributes.set(
             "cloudflare.invocation.sequence.number",

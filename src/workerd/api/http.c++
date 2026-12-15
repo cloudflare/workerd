@@ -14,6 +14,7 @@
 
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
+#include <workerd/io/span-url-tags.h>
 #include <workerd/io/stored-value.h>
 #include <workerd/jsg/exception.h>
 #include <workerd/jsg/ser.h>
@@ -1649,7 +1650,7 @@ PreparedFetchRequest prepareFetchRequest(Request& request,
     if (urlList.size() == 1) {
       // case: No redirect
       // The original URL also preserves legacy relative Durable Object requests.
-      ctx.setTag("url.full"_kjc, request.getUrl());
+      setUrlTags(ctx, request.getUrl());
     } else {
       // Use the dispatch URL so redirect userinfo is not added to telemetry. Fragments are
       // retained for tracing even though they are not transmitted.
@@ -1657,7 +1658,7 @@ PreparedFetchRequest prepareFetchRequest(Request& request,
       KJ_IF_SOME(fragment, urlList.back().fragment) {
         spanUrl = kj::str(spanUrl, '#', uriEncodeControlChars(fragment.asBytes()));
       }
-      ctx.setTag("url.full"_kjc, kj::mv(spanUrl));
+      setUrlTags(ctx, spanUrl);
     }
 
     KJ_IF_SOME(userAgent, headers.get(headerIds.userAgent)) {

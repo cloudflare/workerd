@@ -69,10 +69,24 @@ wd_cc_library(
 )
 
 wd_cc_library(
+    name = "span-url-tags",
+    srcs = ["span-url-tags.c++"],
+    hdrs = ["span-url-tags.h"],
+    implementation_deps = [
+        "//src/workerd/jsg:url",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":trace",
+    ],
+)
+
+wd_cc_library(
     name = "invocation-span",
     srcs = ["invocation-span.c++"],
     hdrs = ["invocation-span.h"],
     implementation_deps = [
+        ":span-url-tags",
         "//src/workerd/util:thread-scopes",
         "@capnp-cpp//src/capnp/compat:json",
     ],
@@ -129,6 +143,7 @@ wd_cc_library(
         ":async-trace-perfetto",
         ":async-trace-stacks",
         ":invocation-span",
+        ":span-url-tags",
         "//src/per_isolate",
         "//src/rust/jsg",
         "//src/workerd/api:compression",
@@ -806,6 +821,14 @@ kj_test(
 )
 
 kj_test(
+    src = "span-url-tags-test.c++",
+    deps = [
+        ":span-test-util",
+        ":span-url-tags",
+    ],
+)
+
+kj_test(
     src = "invocation-span-test.c++",
     deps = [
         ":invocation-span",
@@ -827,6 +850,7 @@ kj_test(
         ":invocation-span",
         ":otlp-span-submitter",
         ":span-test-util",
+        ":span-url-tags",
         "//src/opentelemetry:otlp_cc_proto",
         "//src/workerd/util:thread-scopes",
         "@protobuf//:differencer",

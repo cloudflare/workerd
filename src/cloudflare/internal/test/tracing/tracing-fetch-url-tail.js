@@ -30,6 +30,17 @@ export const validate = {
         'http://origin/x#f',
       ].sort()
     );
+    // Each span also reports the parts of its URL, unless the URL is relative.
+    for (const span of spans) {
+      const full = span['url.full'];
+      const url = full.startsWith('http://') ? new URL(full) : undefined;
+      assert.equal(span['url.scheme'], url?.protocol.slice(0, -1), full);
+      assert.equal(span['server.address'], url?.hostname, full);
+      assert.equal(span['server.port'], undefined, full);
+      assert.equal(span['url.path'], url?.pathname, full);
+      assert.equal(span['url.query'], url?.search.slice(1) || undefined, full);
+    }
+    assert.equal(spans.filter((span) => span['url.scheme']).length, 8);
     assert.ok(spans.every(({ closed }) => closed));
   },
 };

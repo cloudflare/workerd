@@ -226,14 +226,14 @@ fn a_batch_is_handed_out_once_it_is_large() {
 }
 
 #[test]
-fn kind_status_and_url_rules_apply_at_close() {
+fn kind_and_status_rules_apply_at_close() {
     let mut buffer = buffer();
     assert!(buffer.open(ROOT, 0, "scheduled".to_owned(), T0));
     for (id, name) in [(1, "fetch"), (3, "queue_send"), (6, "fetch")] {
         assert!(buffer.open(id, ROOT, name.to_owned(), T0));
     }
 
-    // A 4xx child becomes an error with error.type; its URL is split into parts.
+    // A 4xx child becomes an error with error.type.
     buffer.close(
         1,
         T0,
@@ -275,14 +275,6 @@ fn kind_status_and_url_rules_apply_at_close() {
     assert_eq!(
         attribute(&fetch.attributes, "error.type"),
         Some(&string("404"))
-    );
-    assert_eq!(
-        attribute(&fetch.attributes, "server.port"),
-        Some(&Value::Int(8443))
-    );
-    assert_eq!(
-        attribute(&fetch.attributes, "url.query"),
-        Some(&string("x=1&y"))
     );
 
     let queue_send = named(&request, "queue_send");
@@ -524,7 +516,7 @@ fn a_buffer_that_exports_no_spans_still_keeps_its_root() {
     assert!(buffer.close(ROOT, T0 + 1, closed).is_none());
     assert!(buffer.finish(T0 + 2).is_none());
 
-    // The root's OTLP form: the URL rules, the derived error and the sequence number apply.
+    // The root's OTLP form: the redaction, the derived error and the sequence number apply.
     let root = buffer.take_root().unwrap();
     assert_eq!(root.name, "GET");
     assert_eq!(root.end_time_unix_nano, (T0 + 1).cast_unsigned());
@@ -677,4 +669,77 @@ fn a_span_closed_by_finish_keeps_its_links() {
     buffer.add_link(1, link(1, 1, 1, Attributes::default()));
     let request = decode(&buffer.finish(T0 + 2).unwrap());
     assert_eq!(named(&request, "late").links.len(), 1);
+}
+
+#[test]
+fn a_span_is_exported_with_the_url_attributes_it_was_given() {
+    const DERIVED: [&str; 6] = [
+        "url.scheme",
+        "server.address",
+        "server.port",
+        "url.path",
+        "url.query",
+        "network.protocol.name",
+    ];
+    let url = "https://user:pass@example.com:8443/p?secret=1#frag";
+    for redact in [false, true] {
+        let mut buffer = buffer_with(redact, Attributes::default());
+        assert!(buffer.open(ROOT, 0, "GET".to_owned(), T0));
+        assert!(buffer.open(1, ROOT, "only-url-full".to_owned(), T0));
+        assert!(buffer.open(2, ROOT, "with-parts".to_owned(), T0));
+
+        // A span that carries url.full alone gets nothing derived from it.
+        let only_url_full = attributes(&[("url.full", string(url))]);
+        assert!(buffer.close(1, T0, only_url_full).is_none());
+        // The parts a span carries are exported as given, apart from a redacted query.
+        let with_parts = attributes(&[
+            ("url.full", string(url)),
+            ("url.scheme", string("https")),
+            ("server.address", string("example.com")),
+            ("server.port", Value::Int(8443)),
+            ("url.path", string("/p")),
+            ("url.query", string("secret=1")),
+        ]);
+        assert!(buffer.close(2, T0, with_parts).is_none());
+        let batch = buffer.close(ROOT, T0, Attributes::default()).unwrap();
+        let request = decode(&batch);
+
+        let expected_url = if redact {
+            "https://example.com:8443/p"
+        } else {
+            url
+        };
+        let expected_query = (!redact).then(|| string("secret=1"));
+
+        let only_url_full = named(&request, "only-url-full");
+        assert_eq!(
+            attribute(&only_url_full.attributes, "url.full"),
+            Some(&string(expected_url))
+        );
+        for key in DERIVED {
+            assert_eq!(attribute(&only_url_full.attributes, key), None, "{key}");
+        }
+
+        let with_parts = named(&request, "with-parts");
+        assert_eq!(
+            attribute(&with_parts.attributes, "url.full"),
+            Some(&string(expected_url))
+        );
+        assert_eq!(
+            attribute(&with_parts.attributes, "url.query"),
+            expected_query.as_ref()
+        );
+        assert_eq!(
+            attribute(&with_parts.attributes, "server.port"),
+            Some(&Value::Int(8443))
+        );
+        assert_eq!(
+            attribute(&with_parts.attributes, "url.path"),
+            Some(&string("/p"))
+        );
+        assert_eq!(
+            attribute(&with_parts.attributes, "network.protocol.name"),
+            None
+        );
+    }
 }
