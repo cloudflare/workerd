@@ -57,7 +57,7 @@ export const writeFileNullOptions = {
       code: 'ERR_INVALID_ARG_VALUE',
       message: "The property 'options.encoding' is invalid. Received 'bogus'",
     });
-    throws(() => fs.writeFileSync(path, 'x', { flag: 'r' }), {
+    throws(() => fs.writeFileSync(path, 'x', { flag: 'bogus' }), {
       code: 'ERR_INVALID_ARG_VALUE',
     });
   },

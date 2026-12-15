@@ -533,6 +533,10 @@ uint32_t FileSystemModule::write(
   auto& vfs = workerd::VirtualFileSystem::current(js);
 
   KJ_IF_SOME(opened, vfs.tryGetFd(js, fd)) {
+    if (!opened->write) {
+      node::THROW_ERR_UV_EBADF(js, "write"_kj);
+    }
+
     static const auto getPosition = [](jsg::Lock& js, auto opened, auto file,
                                         const WriteOptions& options) -> uint32_t {
       if (opened->append) {

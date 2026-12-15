@@ -25,7 +25,6 @@
 import * as fssync from 'node-internal:internal_fs_sync';
 import { default as cffs } from 'cloudflare-internal:filesystem';
 import { getPathFromURLPosix } from 'node-internal:internal_url';
-import { isStdioFd, writeStdio } from 'node-internal:internal_fs_stdio';
 import type {
   FStatOptions,
   MkdirTempSyncOptions,
@@ -1321,15 +1320,11 @@ export function writeFile(
   const {
     path: validatedPath,
     data: validatedData,
-    append,
-    exclusive,
+    openOptions,
   } = validateWriteFileArgs(path, data, options);
 
   callWithSingleArgCallback<number>(
-    () =>
-      isStdioFd(validatedPath)
-        ? writeStdio(validatedPath, [validatedData])
-        : cffs.writeAll(validatedPath, validatedData, { append, exclusive }),
+    () => fssync.writeFileImpl(validatedPath, validatedData, openOptions),
     callback
   );
 }

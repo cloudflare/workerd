@@ -808,6 +808,12 @@ wd_test(
 )
 
 wd_test(
+    src = "fs-flag-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-flag-test.js"],
+)
+
+wd_test(
     src = "fs-link-test.wd-test",
     args = ["--experimental"],
     data = ["fs-link-test.js"],

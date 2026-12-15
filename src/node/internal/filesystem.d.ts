@@ -38,18 +38,17 @@ export function link(
 
 export function unlink(path: URL): void;
 
-export function open(
-  path: URL,
-  options: {
-    read: boolean;
-    write: boolean;
-    append: boolean;
-    create: boolean;
-    exclusive: boolean;
-    truncate: boolean;
-    followSymlinks: boolean;
-  }
-): number;
+export interface OpenOptions {
+  read: boolean;
+  write: boolean;
+  append: boolean;
+  create: boolean;
+  exclusive: boolean;
+  truncate: boolean;
+  followSymlinks: boolean;
+}
+
+export function open(path: URL, options: OpenOptions): number;
 
 export function close(fd: number): void;
 

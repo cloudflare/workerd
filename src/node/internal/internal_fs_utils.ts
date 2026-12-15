@@ -116,7 +116,10 @@ export function getValidEncoding(encoding: unknown): BufferEncoding | 'buffer' {
   throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
 }
 
-import type { Stat as InternalStat } from 'cloudflare-internal:filesystem';
+import type {
+  OpenOptions,
+  Stat as InternalStat,
+} from 'cloudflare-internal:filesystem';
 
 // A non-public symbol used to ensure that certain constructors cannot
 // be called from user-code
@@ -509,8 +512,7 @@ export function validateWriteFileArgs(
 ): {
   path: number | URL;
   data: NodeJS.ArrayBufferView;
-  append: boolean;
-  exclusive: boolean;
+  openOptions: OpenOptions;
 } {
   if (typeof path === 'number') {
     path = getValidatedFd(path);
@@ -526,23 +528,7 @@ export function validateWriteFileArgs(
   const encoding = getValidEncoding(opts.encoding);
   validateBoolean(flush, 'options.flush');
   parseFileMode(mode, 'options.mode', 0o666);
-  const newFlag = stringToFlags(flag);
-
-  const append = Boolean(newFlag & O_APPEND);
-  const write = Boolean(newFlag & O_WRONLY || newFlag & O_RDWR) || append;
-  const exclusive = Boolean(newFlag & O_EXCL);
-
-  if (!write) {
-    throw new ERR_INVALID_ARG_VALUE(
-      'flag',
-      flag,
-      'must be indicate write or append'
-    );
-  }
-
-  // We're not currently implementing the exclusive flag. We're validating
-  // it here just to use it so the compiler doesn't complain.
-  validateBoolean(exclusive, 'options.exclusive');
+  const openOptions = flagsToOpenOptions(stringToFlags(flag));
 
   if (typeof data === 'string') {
     data = Buffer.from(data, encoding);
@@ -559,8 +545,7 @@ export function validateWriteFileArgs(
   return {
     path,
     data: data as NodeJS.ArrayBufferView,
-    append,
-    exclusive,
+    openOptions,
   };
 }
 
@@ -783,6 +768,20 @@ export function stringToFlags(
   }
 
   throw new ERR_INVALID_ARG_VALUE('flags', flags);
+}
+
+// Turns open(2)-style flags, as returned by stringToFlags, into the options
+// cffs.open() takes.
+export function flagsToOpenOptions(flags: number): OpenOptions {
+  return {
+    read: !(flags & O_WRONLY) || Boolean(flags & O_RDWR),
+    write: Boolean(flags & (O_WRONLY | O_RDWR)),
+    append: Boolean(flags & O_APPEND),
+    create: Boolean(flags & O_CREAT),
+    exclusive: Boolean(flags & O_EXCL),
+    truncate: Boolean(flags & O_TRUNC),
+    followSymlinks: true,
+  };
 }
 
 export type Position = number | null | bigint;
