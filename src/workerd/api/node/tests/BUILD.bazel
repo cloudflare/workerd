@@ -312,6 +312,12 @@ wd_test(
 )
 
 wd_test(
+    src = "zlib-string-utf8-legacy-test.wd-test",
+    args = ["--experimental"],
+    data = ["zlib-string-utf8-legacy-test.js"],
+)
+
+wd_test(
     src = "zlib-resizable-buffer-test.wd-test",
     args = ["--experimental"],
     data = ["zlib-resizable-buffer-test.js"],

@@ -1970,4 +1970,16 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # loose (`==`) comparison, as in Node.js: `assert.equal(1, '1')` passes, `assert.notEqual(1, '1')`
   # throws, and `assert.deepEqual()` ignores prototypes and symbol keys. Without the flag they
   # behave like their strict counterparts. `node:assert/strict` and `assert.strict` are unchanged.
+
+  zlibStringUtf8 @218 :Bool
+      $compatEnableFlag("zlib_string_utf8_standard")
+      $compatDisableFlag("zlib_string_utf8_legacy")
+      $compatEnableDate("2027-01-19");
+  # `node:zlib` encodes string input to its one-shot functions (`deflateSync()`, `gzip()`,
+  # `brotliCompressSync()`, `zstdCompress()` and the rest) and to `crc32()` as UTF-8, the way
+  # `Buffer.from(string)` does, so a lone surrogate becomes U+FFFD (EF BF BD), as in Node.js.
+  # Without the flag, these calls encode a lone surrogate as its own three bytes (for example
+  # ED A0 80 for U+D800), which is not valid UTF-8, and give different compressed output and
+  # checksums. Calls with `info: true` and the stream classes already used `Buffer.from()`, so
+  # they give U+FFFD either way.
 }

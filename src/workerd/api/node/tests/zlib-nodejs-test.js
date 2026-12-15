@@ -3322,3 +3322,40 @@ export const streamingInflateRejectsOversizedHeaderWindow = {
     }
   },
 };
+
+// Strings are encoded like Buffer.from(str, 'utf8'): a lone surrogate
+// becomes U+FFFD (ef bf bd), not its WTF-8 bytes (ed a0 80).
+export const loneSurrogateStringInput = {
+  async test() {
+    const inputs = ['\ud800', 'a\udc00b', '\udbff\ud800'];
+    const roundTrips = [
+      [zlib.deflateSync, zlib.inflateSync],
+      [zlib.gzipSync, zlib.gunzipSync],
+      [zlib.deflateRawSync, zlib.inflateRawSync],
+      [zlib.brotliCompressSync, zlib.brotliDecompressSync],
+      [zlib.zstdCompressSync, zlib.zstdDecompressSync],
+    ];
+    for (const str of inputs) {
+      const expected = Buffer.from(str, 'utf8');
+      for (const [compress, decompress] of roundTrips) {
+        assert.deepStrictEqual(
+          decompress(compress(str)),
+          expected,
+          `${compress.name}(${JSON.stringify(str)})`
+        );
+      }
+      assert.deepStrictEqual(
+        zlib.inflateSync(await promisify(zlib.deflate)(str)),
+        expected
+      );
+      assert.strictEqual(zlib.crc32(str), zlib.crc32(expected));
+    }
+    // Pin the exact bytes and checksum Node.js gives, in case Buffer.from
+    // itself encodes a lone surrogate differently.
+    assert.deepStrictEqual(
+      zlib.inflateSync(zlib.deflateSync('\ud800')),
+      Buffer.from([0xef, 0xbf, 0xbd])
+    );
+    assert.strictEqual(zlib.crc32('\ud800'), 2339517385);
+  },
+};

@@ -46,6 +46,18 @@ const {
 const enableNodejsProcessV2 =
   !!Cloudflare.compatibilityFlags['enable_nodejs_process_v2'];
 
+// Node encodes string input with Buffer.from(data, 'utf8'), which writes a
+// lone surrogate as U+FFFD. Without the flag the string goes to C++ as is,
+// which writes it as the surrogate's three bytes (WTF-8).
+const utf8StringInput =
+  !!Cloudflare.compatibilityFlags['zlib_string_utf8_standard'];
+
+function toInput(data: ArrayBufferView | string): ArrayBufferView | string {
+  return utf8StringInput && typeof data === 'string'
+    ? Buffer.from(data, 'utf8')
+    : data;
+}
+
 const ZlibMode = {
   DEFLATE: 1,
   INFLATE: 2,
@@ -61,10 +73,12 @@ export function crc32(
   value: number = 0
 ): number {
   validateUint32(value, 'value');
-  return zlibUtil.crc32(data, value);
+  return zlibUtil.crc32(toInput(data), value);
 }
 
-function validateInput(data: unknown): void {
+function validateInput(
+  data: ArrayBufferView | string
+): ArrayBufferView | string {
   if (
     typeof data !== 'string' &&
     !ArrayBuffer.isView(data) &&
@@ -76,6 +90,7 @@ function validateInput(data: unknown): void {
       data
     );
   }
+  return toInput(data);
 }
 
 function processChunk(
@@ -97,7 +112,7 @@ function zlibSyncImpl(
   options: ZlibOptions | null | undefined,
   mode: (typeof ZlibMode)[keyof typeof ZlibMode]
 ): ZlibResult {
-  validateInput(data);
+  data = validateInput(data);
   options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
@@ -162,7 +177,7 @@ export function brotliDecompressSync(
   data: ArrayBufferView | string,
   options?: BrotliOptions | null
 ): ZlibResult {
-  validateInput(data);
+  data = validateInput(data);
   options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
@@ -177,7 +192,7 @@ export function brotliCompressSync(
   data: ArrayBufferView | string,
   options?: BrotliOptions | null
 ): ZlibResult {
-  validateInput(data);
+  data = validateInput(data);
   options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
@@ -235,7 +250,7 @@ function zlibImpl(
     optionsOrCallback,
     callbackOrUndefined
   );
-  validateInput(data);
+  data = validateInput(data);
 
   if (!options.info) {
     // Fast path
@@ -321,7 +336,7 @@ export function brotliDecompress(
     optionsOrCallback,
     callbackOrUndefined
   );
-  validateInput(data);
+  data = validateInput(data);
 
   if (!options.info) {
     // Fast path
@@ -350,7 +365,7 @@ export function brotliCompress(
     optionsOrCallback,
     callbackOrUndefined
   );
-  validateInput(data);
+  data = validateInput(data);
 
   if (!options.info) {
     // Fast path
@@ -374,7 +389,7 @@ export function zstdDecompressSync(
   data: ArrayBufferView | string,
   options?: ZstdOptions | null
 ): ZlibResult {
-  validateInput(data);
+  data = validateInput(data);
   options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
@@ -389,7 +404,7 @@ export function zstdCompressSync(
   data: ArrayBufferView | string,
   options?: ZstdOptions | null
 ): ZlibResult {
-  validateInput(data);
+  data = validateInput(data);
   options ??= {};
   if (!options.info) {
     // Fast path, where we send the data directly to C++
@@ -409,7 +424,7 @@ export function zstdDecompress(
     optionsOrCallback,
     callbackOrUndefined
   );
-  validateInput(data);
+  data = validateInput(data);
 
   if (!options.info) {
     // Fast path
@@ -438,7 +453,7 @@ export function zstdCompress(
     optionsOrCallback,
     callbackOrUndefined
   );
-  validateInput(data);
+  data = validateInput(data);
 
   if (!options.info) {
     // Fast path
