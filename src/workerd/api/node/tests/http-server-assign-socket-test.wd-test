@@ -1,0 +1,14 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "http-server-assign-socket-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "http-server-assign-socket-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "enable_nodejs_http_modules", "enable_nodejs_http_server_modules"],
+      )
+    ),
+  ],
+);

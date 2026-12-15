@@ -18,6 +18,7 @@ import {
   ERR_STREAM_PREMATURE_CLOSE,
   ERR_HTTP_HEADERS_SENT,
   ERR_HTTP_INVALID_STATUS_CODE,
+  ERR_HTTP_SOCKET_ASSIGNED,
   ERR_INVALID_CHAR,
   ERR_INVALID_ARG_VALUE,
   ERR_OUT_OF_RANGE,
@@ -30,9 +31,11 @@ import { constructCallableClass } from 'node-internal:internal_utils';
 import { getDefaultHighWaterMark } from 'node-internal:streams_state';
 import {
   kErrored,
+  kSocket,
   kUniqueHeaders,
   OutgoingMessage,
   parseUniqueHeadersOption,
+  type HttpSocket,
 } from 'node-internal:internal_http_outgoing';
 import {
   validateBoolean,
@@ -65,6 +68,7 @@ import {
 } from 'node-internal:internal_http';
 import { _normalizeArgs, bindPort } from 'node-internal:internal_net';
 import { Buffer } from 'node-internal:internal_buffer';
+import { strictEqual } from 'node-internal:internal_assert';
 
 import type {
   Server as _Server,
@@ -439,6 +443,13 @@ Object.setPrototypeOf(Server, EventEmitter);
 let getServerResponseFetchResponse: (
   response: ServerResponse
 ) => Promise<Response>;
+let emitServerResponseClose: (response: ServerResponse) => void;
+
+// As in Node, a socket closing closes the response assigned to it.
+function onServerResponseClose(this: HttpSocket): void {
+  const response = this._httpMessage;
+  if (response) emitServerResponseClose(response as ServerResponse);
+}
 
 // Data flow:
 // 1. Before headers are sent: Data is buffered in a chunks array
@@ -470,6 +481,11 @@ export class ServerResponse<Req extends IncomingMessage = IncomingMessage>
   // standard reason phrase for the status code.
   statusMessage!: string;
 
+  // Set by assignSocket() only, as own properties, so a response on the
+  // fetch path has neither (as before).
+  declare socket: Socket | null;
+  declare connection: Socket | null;
+
   #fetchResponse: Promise<Response>;
 
   static {
@@ -477,6 +493,9 @@ export class ServerResponse<Req extends IncomingMessage = IncomingMessage>
       response: ServerResponse
     ): Promise<Response> => {
       return response.#fetchResponse;
+    };
+    emitServerResponseClose = (response: ServerResponse): void => {
+      response.#emitClose();
     };
   }
 
@@ -618,6 +637,8 @@ export class ServerResponse<Req extends IncomingMessage = IncomingMessage>
       return this;
     }
     super.destroy(err);
+    // As in Node, destroying the response destroys its socket.
+    this[kSocket]?.destroy(err as Error | undefined);
     queueMicrotask(() => {
       this.#emitClose();
     });
@@ -695,16 +716,33 @@ export class ServerResponse<Req extends IncomingMessage = IncomingMessage>
     return data ?? Buffer.alloc(0);
   }
 
-  assignSocket(_socket: Socket): void {
-    // We don't plan to support this method, since our
-    // implementation is based on fetch and not Node.js sockets.
-    throw new ERR_METHOD_NOT_IMPLEMENTED('assignSocket');
+  // As in Node, the raw output (the header block, then the body) goes to
+  // socket.write() from now on, rather than to the fetch Response.
+  assignSocket(socket: Socket): void {
+    const httpSocket = socket as unknown as HttpSocket;
+    if (httpSocket._httpMessage) {
+      throw new ERR_HTTP_SOCKET_ASSIGNED();
+    }
+    httpSocket._httpMessage = this;
+    socket.on('close', onServerResponseClose);
+    this[kSocket] = httpSocket;
+    // eslint-disable-next-line @typescript-eslint/no-deprecated
+    this.socket = this.connection = socket;
+    // The fetch Response is not used from here on; nothing awaits it, so
+    // its rejection on 'close' must not be reported as unhandled.
+    this.#fetchResponse.catch(() => {});
+    this.emit('socket', socket);
+    this._flush();
   }
 
-  detachSocket(_socket: Socket): void {
-    // We don't plan to support this method, since our
-    // implementation is based on fetch and not Node.js sockets.
-    throw new ERR_METHOD_NOT_IMPLEMENTED('detachSocket');
+  detachSocket(socket: Socket): void {
+    const httpSocket = socket as unknown as HttpSocket;
+    strictEqual(httpSocket._httpMessage, this);
+    socket.removeListener('close', onServerResponseClose);
+    httpSocket._httpMessage = null;
+    this[kSocket] = null;
+    // eslint-disable-next-line @typescript-eslint/no-deprecated
+    this.socket = this.connection = null;
   }
 
   writeContinue(_cb: VoidFunction): void {

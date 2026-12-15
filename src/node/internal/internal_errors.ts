@@ -1125,6 +1125,15 @@ export class ERR_DIR_CLOSED extends NodeError {
   }
 }
 
+export class ERR_HTTP_SOCKET_ASSIGNED extends NodeError {
+  constructor() {
+    super(
+      'ERR_HTTP_SOCKET_ASSIGNED',
+      'ServerResponse has an already assigned socket'
+    );
+  }
+}
+
 export class ERR_HTTP_HEADERS_SENT extends NodeError {
   constructor(action: string) {
     super(
