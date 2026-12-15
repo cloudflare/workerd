@@ -249,16 +249,20 @@ class RpcClient::Impl final {
   rpc::WorkerdBootstrap::Client target;
 };
 
+WD_STRONG_BOOL(TrustCallerTrace);
+
 // The `WorkerdBootstrap` a peer sees over capnp: every event it starts goes to `service`.
 class WorkerdBootstrapImpl final: public rpc::WorkerdBootstrap::Server {
  public:
   WorkerdBootstrapImpl(kj::Rc<IoChannelFactory::SubrequestChannel> service,
-      capnp::HttpOverCapnpFactory& httpOverCapnpFactory);
+      capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
+      TrustCallerTrace trustCallerTrace);
   kj::Promise<void> startEvent(StartEventContext context) override;
 
  private:
   kj::Rc<IoChannelFactory::SubrequestChannel> service;
   capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
+  TrustCallerTrace trustCallerTrace;
   class EventDispatcherImpl;
 };
 

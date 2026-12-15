@@ -4,6 +4,7 @@
 
 #include "worker-factory-impl.h"
 
+#include <workerd/api/worker-rpc.h>
 #include <workerd/jsg/setup.h>
 #include <workerd/server/factory/worker-factory.h>
 #include <workerd/server/workerd.capnp.h>
@@ -11,8 +12,10 @@
 #include <kj-rs/convert.h>
 
 #include <capnp/message.h>
+#include <capnp/rpc-twoparty.h>
 #include <capnp/serialize.h>
 #include <kj/async-io.h>
+#include <kj/compat/http.h>
 #include <kj/filesystem.h>
 #include <kj/test.h>
 
@@ -122,6 +125,215 @@ KJ_TEST("rpc_client_debug_actor distinguishes empty actorName from omitted actor
   KJ_EXPECT(recorded[1].name == "");
   KJ_EXPECT(recorded[2].hasName);
   KJ_EXPECT(recorded[2].name == "alpha");
+}
+
+// A service that records the span each request continues, and fails it.
+class RecordingChannel final: public IoChannelFactory::SubrequestChannel {
+ public:
+  kj::Own<WorkerInterface> startRequest(IoChannelFactory::SubrequestMetadata metadata) override {
+    userSpans.add(metadata.userSpanParent.toSpanContext());
+    return WorkerInterface::fromException(KJ_EXCEPTION(FAILED, "recorded"));
+  }
+  void requireAllowsTransfer() override {}
+  kj::OneOf<kj::Array<byte>, kj::Promise<kj::Array<byte>>> getTokenMaybeSync(
+      IoChannelFactory::ChannelTokenUsage) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+
+  kj::Vector<kj::Maybe<tracing::SpanContext>> userSpans;
+};
+
+// A session with a `WorkerdBootstrapImpl` whose service is `channel`.
+struct TestSession {
+  TestSession(kj::AsyncIoProvider& provider,
+      TestFactory& test,
+      kj::Rc<RecordingChannel>& channel,
+      TrustCallerTrace trustCallerTrace = TrustCallerTrace::YES)
+      : pipe(provider.newTwoWayPipe()),
+        server(kj::heap<WorkerdBootstrapImpl>(
+            channel.addRef(), test.factory->getImpl().httpOverCapnpFactory, trustCallerTrace)) {
+    server.accept(kj::mv(pipe.ends[1]));
+    client = new_rpc_client(*test.factory, kj::mv(pipe.ends[0]));
+  }
+
+  kj::TwoWayPipe pipe;
+  capnp::TwoPartyServer server;
+  kj::Own<RpcClient> client;
+};
+
+// Starts a GET on `worker` and waits for it to answer or fail.
+void get(kj::WaitScope& waitScope, kj::Own<WorkerInterface> worker) {
+  kj::HttpHeaderTable table;
+  auto client = kj::newHttpClient(*worker);
+  client->request(
+            kj::HttpMethod::GET, "http://x/", kj::HttpHeaders(table), static_cast<uint64_t>(0))
+      .response.then([](auto) {}, [](kj::Exception&&) {
+  }).wait(waitScope);
+}
+
+// Starts a JS RPC session on `worker` and waits for it to answer or fail.
+void jsRpcSession(kj::WaitScope& waitScope, kj::Own<WorkerInterface> worker) {
+  worker
+      ->customEvent(kj::refcounted<api::JsRpcSessionCustomEvent>(
+          api::JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE))
+      .then([](auto) {}, [](kj::Exception&&) {
+  }).wait(waitScope);
+}
+
+// A Durable Object or service that a cluster peer or another loop runs continues the trace of
+// the request that called it, as one in the caller's own process does: the session carries the
+// caller's user span, which the target gets for an HTTP request as for a JS RPC session, across
+// both cluster (`rpc_client_start_request`) and multithreaded loop
+// (`rpc_client_start_loop_request`) calls.
+KJ_TEST("an event continues its caller's trace across a trusted session") {
+  auto io = kj::setupAsyncIo();
+  TestFactory test(*io.provider);
+  auto channel = kj::rc<RecordingChannel>();
+  TestSession session(*io.provider, test, channel, TrustCallerTrace::YES);
+  const tracing::TraceId traceId(0x1111, 0x2222);
+  const tracing::SpanId spanId(0x3333);
+  auto metadata = [&](kj::Maybe<tracing::SpanContext> context) {
+    auto metadata = kj::heap<RequestMetadata>();
+    KJ_IF_SOME(ctx, context) {
+      metadata->userSpanParent = SpanParent::fromSpanContext(kj::mv(ctx));
+    }
+    return metadata;
+  };
+
+  using StartFn = kj::Own<WorkerInterface> (*)(const RpcClient&, kj::Own<RequestMetadata>);
+  for (StartFn start: {&rpc_client_start_request, &rpc_client_start_loop_request}) {
+    get(io.waitScope,
+        start(*session.client,
+            metadata(tracing::SpanContext(traceId, spanId, tracing::TraceFlags(1)))));
+    get(io.waitScope, start(*session.client, metadata(kj::none)));
+    jsRpcSession(io.waitScope,
+        start(*session.client,
+            metadata(tracing::SpanContext(traceId, spanId, tracing::TraceFlags(1)))));
+    get(io.waitScope,
+        start(*session.client,
+            metadata(tracing::SpanContext(traceId, spanId, tracing::TraceFlags(0)))));
+    get(io.waitScope,
+        start(*session.client, metadata(tracing::SpanContext(traceId, spanId, kj::none))));
+  }
+
+  KJ_ASSERT(channel->userSpans.size() == 10);
+  for (size_t base: {0, 5}) {
+    for (size_t offset: {0, 2}) {
+      auto& context = KJ_ASSERT_NONNULL(channel->userSpans[base + offset]);
+      KJ_EXPECT(context.getTraceId() == traceId);
+      KJ_EXPECT(KJ_ASSERT_NONNULL(context.getSpanId()) == spanId);
+      KJ_EXPECT(KJ_ASSERT_NONNULL(context.getTraceFlags()).isSampled());
+    }
+    KJ_EXPECT(channel->userSpans[base + 1] == kj::none);
+    {
+      auto& unsampled = KJ_ASSERT_NONNULL(channel->userSpans[base + 3]);
+      KJ_EXPECT(unsampled.getTraceId() == traceId);
+      KJ_EXPECT(KJ_ASSERT_NONNULL(unsampled.getSpanId()) == spanId);
+      KJ_EXPECT(!KJ_ASSERT_NONNULL(unsampled.getTraceFlags()).isSampled());
+    }
+    {
+      auto& noFlags = KJ_ASSERT_NONNULL(channel->userSpans[base + 4]);
+      KJ_EXPECT(noFlags.getTraceId() == traceId);
+      KJ_EXPECT(KJ_ASSERT_NONNULL(noFlags.getSpanId()) == spanId);
+      KJ_EXPECT(noFlags.getTraceFlags() == kj::none);
+    }
+  }
+}
+
+// External Cap'n Proto sockets and the debug port do not trust caller-supplied trace contexts,
+// so external clients cannot choose trace IDs or force sampling.
+KJ_TEST("an untrusted bootstrap ignores the caller's trace") {
+  auto io = kj::setupAsyncIo();
+  TestFactory test(*io.provider);
+  auto channel = kj::rc<RecordingChannel>();
+  TestSession session(*io.provider, test, channel, TrustCallerTrace::NO);
+  const tracing::TraceId traceId(0x1111, 0x2222);
+  const tracing::SpanId spanId(0x3333);
+
+  auto metadata = [&]() {
+    auto metadata = kj::heap<RequestMetadata>();
+    metadata->userSpanParent =
+        SpanParent::fromSpanContext(tracing::SpanContext(traceId, spanId, tracing::TraceFlags(1)));
+    return metadata;
+  };
+  get(io.waitScope, rpc_client_start_request(*session.client, metadata()));
+  jsRpcSession(io.waitScope, rpc_client_start_request(*session.client, metadata()));
+  {
+    auto start = session.client->getImpl().target.startEventRequest();
+    tracing::SpanContext(traceId, spanId, tracing::TraceFlags(1))
+        .toCapnp(start.initUserSpanContext());
+    auto http = start.send().getDispatcher().getHttpServiceRequest().send();
+    http.then([](auto) {}, [](kj::Exception&&) {}).wait(io.waitScope);
+  }
+
+  KJ_ASSERT(channel->userSpans.size() == 3);
+  for (auto& context: channel->userSpans) KJ_EXPECT(context == kj::none);
+}
+
+// A peer or caller may have a span context with a null trace id or no span: the target continues
+// no trace, as an in-process caller without a trace passes none, rather than one with trace id 0.
+KJ_TEST("a session's span context without a trace or a span continues none") {
+  auto io = kj::setupAsyncIo();
+  TestFactory test(*io.provider);
+  auto channel = kj::rc<RecordingChannel>();
+  TestSession session(*io.provider, test, channel, TrustCallerTrace::YES);
+  const tracing::TraceId traceId(0x1111, 0x2222);
+  const tracing::SpanId spanId(0x3333);
+
+  tracing::SpanContext contexts[] = {
+    tracing::SpanContext(tracing::TraceId::nullId, spanId),
+    tracing::SpanContext(traceId, kj::none),
+    tracing::SpanContext(traceId, tracing::SpanId::nullId),
+  };
+  for (auto& context: contexts) {
+    // Raw wire startEvent exercises server-side filtering in WorkerdBootstrapImpl::startEvent.
+    auto start = session.client->getImpl().target.startEventRequest();
+    context.toCapnp(start.initUserSpanContext());
+    auto http = start.send().getDispatcher().getHttpServiceRequest().send();
+    http.then([](auto) {}, [](kj::Exception&&) {}).wait(io.waitScope);
+  }
+  KJ_ASSERT(channel->userSpans.size() == 3);
+  for (auto& context: channel->userSpans) KJ_EXPECT(context == kj::none);
+
+  // Inspect raw startEvent wire params to verify sender-side filtering directly (independent of
+  // WorkerdBootstrapImpl::startEvent's receiver-side check).
+  kj::Vector<bool> wireHasUserSpanContext;
+  class RecordingBootstrap final: public rpc::WorkerdBootstrap::Server {
+   public:
+    explicit RecordingBootstrap(kj::Vector<bool>& seen): seen(seen) {}
+
+    kj::Promise<void> startEvent(StartEventContext context) override {
+      seen.add(context.getParams().hasUserSpanContext());
+      KJ_FAIL_REQUIRE("recorded");
+    }
+
+   private:
+    kj::Vector<bool>& seen;
+  };
+  auto pipe = io.provider->newTwoWayPipe();
+  capnp::TwoPartyServer wireServer(
+      rpc::WorkerdBootstrap::Client(kj::heap<RecordingBootstrap>(wireHasUserSpanContext)));
+  auto acceptTask = wireServer.accept(*pipe.ends[1]);
+  auto wireClient = new_rpc_client(*test.factory, kj::mv(pipe.ends[0]));
+
+  for (auto& context: contexts) {
+    for (auto fn: {&rpc_client_start_request, &rpc_client_start_loop_request}) {
+      auto metadata = kj::heap<RequestMetadata>();
+      metadata->userSpanParent = SpanParent::fromSpanContext(tracing::SpanContext::clone(context));
+      get(io.waitScope, fn(*wireClient, kj::mv(metadata)));
+    }
+  }
+  // Control check: a valid span context is sent on the wire.
+  {
+    auto metadata = kj::heap<RequestMetadata>();
+    metadata->userSpanParent =
+        SpanParent::fromSpanContext(tracing::SpanContext(traceId, spanId, tracing::TraceFlags(1)));
+    get(io.waitScope, rpc_client_start_request(*wireClient, kj::mv(metadata)));
+  }
+
+  KJ_ASSERT(wireHasUserSpanContext.size() == 7);
+  for (size_t i = 0; i < 6; ++i) KJ_EXPECT(!wireHasUserSpanContext[i]);
+  KJ_EXPECT(wireHasUserSpanContext[6]);
 }
 
 }  // namespace

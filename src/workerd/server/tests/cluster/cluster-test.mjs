@@ -2086,14 +2086,46 @@ test('cluster: OTEL_EXPORTER_OTLP_ENDPOINT posts spans and logs to the collector
   try {
     const { port } = collector.address();
     await withCluster(
-      1,
+      2,
       async ({ nodes }) => {
-        const { status, body } = await fetchJson(
+        // Claim the object on node 0, then forward both fetch and JS RPC from node 1.
+        const claim = await fetchJson(
           nodes[0].httpPort,
+          '/identity?name=collector'
+        );
+        assert.strictEqual(claim.status, 200, JSON.stringify(claim.body));
+        assert.strictEqual(claim.body.nodeId, nodes[0].nodeId);
+        const { status, body } = await fetchJson(
+          nodes[1].httpPort,
           '/log?name=collector'
         );
         assert.strictEqual(status, 200, JSON.stringify(body));
-        const seen = (path) => posts.some((p) => p.path === path);
+        const rpc = await fetchJson(
+          nodes[1].httpPort,
+          '/rpc-identity?name=collector'
+        );
+        assert.strictEqual(rpc.status, 200, JSON.stringify(rpc.body));
+        assert.strictEqual(rpc.body.nodeId, nodes[0].nodeId);
+
+        const spans = () =>
+          posts
+            .filter((p) => p.path === '/base/v1/traces')
+            .flatMap((p) => JSON.parse(p.body).resourceSpans)
+            .flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
+        const hasParent = (name, expectedParent) => {
+          const all = spans();
+          return all.some(
+            (child) =>
+              child.name === name &&
+              child.parentSpanId &&
+              all.some(
+                (parent) =>
+                  parent.spanId === child.parentSpanId &&
+                  parent.traceId === child.traceId &&
+                  parent.name === expectedParent
+              )
+          );
+        };
         const logged = () =>
           posts
             .filter((p) => p.path === '/base/v1/logs')
@@ -2105,9 +2137,12 @@ test('cluster: OTEL_EXPORTER_OTLP_ENDPOINT posts spans and logs to the collector
                 `log from ${body.id}`
             );
         await until(
-          () => logged() && seen('/base/v1/traces'),
+          () =>
+            hasParent('GET', 'fetch') &&
+            hasParent('jsrpc', 'jsRpcCall') &&
+            logged(),
           10_000,
-          'no log line or no traces posted'
+          'forwarded fetch/jsrpc spans or log line not posted'
         );
         for (const post of posts) {
           assert.strictEqual(post.type, 'application/json', post.path);
@@ -2115,7 +2150,9 @@ test('cluster: OTEL_EXPORTER_OTLP_ENDPOINT posts spans and logs to the collector
         }
       },
       {
-        nodeEnv: () => ({
+        nodeEnv: (i) => ({
+          // The owner only samples if it receives the caller's sampling decision.
+          OTEL_TRACES_SAMPLER_ARG: i === 0 ? '0' : '1',
           OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}/base/`,
           OTEL_EXPORTER_OTLP_HEADERS: 'authorization=Bearer%20t',
           OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
