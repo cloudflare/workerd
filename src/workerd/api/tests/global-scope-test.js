@@ -27,12 +27,18 @@ export const cacheWithoutEmbedder = {
 
 export const timeoutClamping = {
   async test() {
-    // p2 should resolve, p1 should never resolve.
+    // Under enable_nodejs_global_timers, delays above 2 ** 31 - 1 overflow to
+    // 1 ms (matching Node.js), so 2 ** 31 - 1 is the largest delay that stays
+    // long. Without that flag, workerd clamps delays to 3153600000000 ms.
+    const nodeTimers =
+      Cloudflare.compatibilityFlags['enable_nodejs_global_timers'];
+    const longDelay = nodeTimers ? 2 ** 31 - 1 : 9223372036854775808;
 
+    // p2 should resolve, p1 should never resolve.
     const p1 = new Promise((resolve) => {
       setTimeout(() => {
         resolve('b');
-      }, 9223372036854775808); // Will be clamped to a max of 3153600000000
+      }, longDelay);
     });
 
     const p2 = new Promise((resolve) => {
