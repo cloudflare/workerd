@@ -938,12 +938,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // Node.js compat mode globals.
 
     JSG_NESTED_TYPE(WorkerGlobalScope);
-    if (flags.getSpecCompliantPropertyAttributes()) {
-      // EventTarget is also declared on WorkerGlobalScope, but V8's
-      // FunctionTemplate::Inherit() does not propagate instance-template
-      // properties.  Redeclare here so it becomes an own property of globalThis.
-      JSG_NESTED_TYPE(EventTarget);
-    }
+    // Under spec_compliant_property_attributes, the per-isolate bootstrap
+    // (src/per_isolate/main-post.ts) also defines EventTarget, a nested type of WorkerGlobalScope,
+    // on this prototype and as an own property of globalThis.
 
     // Under the TS_ATOB_BTOA autogate, the per-isolate bootstrap (src/per_isolate/main-post.ts)
     // installs the TypeScript atob() and btoa() instead. Their types come from

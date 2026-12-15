@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "event-target-global-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "event-target-global-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat"]
+      )
+    ),
+    # Under this flag the global scope has its own EventTarget property. No test variant enables
+    # it.
+    ( name = "event-target-global-test-spec-compliant",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "event-target-global-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "spec_compliant_property_attributes"]
+      )
+    ),
+  ],
+);

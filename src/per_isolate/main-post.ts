@@ -22,7 +22,8 @@
 import type { NavigatorExports } from './navigator';
 import type { TimersExports } from './timers';
 
-const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
+const { EventTarget, ObjectDefineProperties, ObjectGetPrototypeOf } =
+  primordials;
 
 const { defineLazyDataProperty } = nativeOps('bootstrap');
 
@@ -36,6 +37,36 @@ const globalPrototype = ObjectGetPrototypeOf(globalThis) as object;
 
 // main.ts installed performance.now() and performance.timeOrigin.
 require('performance/now').nameGetterIfFlagged();
+
+// EventTarget, a nested type of WorkerGlobalScope, is on that prototype
+// whatever the flags. Under spec_compliant_property_attributes it is also
+// defined as JSG_NESTED_TYPE would define it on the leaf global scope: on the
+// global scope's prototype, with all three attributes true, and as an own
+// property of the global, non-enumerable per Web IDL. JSG cannot do this
+// itself, since V8's FunctionTemplate::Inherit() does not propagate the parent
+// type's instance-template properties.
+if (compatFlags['spec_compliant_property_attributes']) {
+  ObjectDefineProperties(globalPrototype, {
+    __proto__: null,
+    EventTarget: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: EventTarget,
+    },
+  });
+  ObjectDefineProperties(globalThis, {
+    __proto__: null,
+    EventTarget: {
+      __proto__: null,
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: EventTarget,
+    },
+  });
+}
 
 if (
   autogates['ts-web-streams'] ||

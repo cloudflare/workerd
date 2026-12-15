@@ -233,7 +233,6 @@ export declare namespace WebAssembly {
  */
 export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   WorkerGlobalScope: typeof WorkerGlobalScope;
-  EventTarget: typeof EventTarget;
   reportError(error: any): void;
   fetch(
     input: RequestInfo | URL,

@@ -114,6 +114,10 @@ at context creation, before any user code. C++ entry point:
   C++ ones, as data properties defined when the context is created.
   `src/tests/navigator/AGENTS.md` describes the behavior and keeps the
   ledger of differences.
+- Under `spec_compliant_property_attributes`, `main-post.ts` defines the
+  (still C++) `EventTarget` on the global scope's prototype and as an own
+  property of the global, which JSG cannot do for a nested type of the
+  parent `WorkerGlobalScope`.
 - EventTarget subclasses reach the (still C++) EventTarget they extend only
   through `events/event-target-internals`; see `events/AGENTS.md`.
 - Files are auto-discovered (`BUILD.bazel` and `tsconfig.json` both glob
