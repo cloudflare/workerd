@@ -120,6 +120,9 @@ void applyFactoryOptions(
   KJ_IF_SOME(frames, from.async_trace_stacks) {
     options.asyncTraceStackDepth = frames;
   }
+  options.loggingOptions.consoleMode = from.console_mode == ConsoleMode::STDOUT
+      ? Worker::ConsoleMode::STDOUT
+      : Worker::ConsoleMode::INSPECTOR_ONLY;
   options.asyncTracePromises = from.async_trace_promises;
   options.experimental = from.experimental;
   auto& python = options.pythonConfig;
@@ -223,7 +226,6 @@ kj::Own<WorkerFactory> factory_new(const ProcessState& process,
     ::rust::Vec<uint64_t> config,
     const FactoryOptions& factoryOptions) {
   auto options = kj::heap<WorkerFactory::Options>();
-  options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
   applyFactoryOptions(*options, factoryOptions, io->get().fs);
   if (factoryOptions.share_process_state) {
     options->channelTokenKey = process.getChannelTokenKey();
@@ -238,7 +240,6 @@ kj::Own<WorkerFactory> factory_new_hosted(const ProcessState& process,
     const FactoryOptions& factoryOptions,
     ::rust::Box<HostFactory> host) {
   auto options = kj::heap<WorkerFactory::Options>();
-  options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
   applyFactoryOptions(*options, factoryOptions, io->get().fs);
   options->hostHeaderTable = host_factory_header_table(*host);
   // The factory refers to the host's header table, so the host is destroyed after it.

@@ -193,6 +193,9 @@ mod bridge {
         #[cxx_name = "blockOn"]
         fn block_on(self: Pin<&mut TokioAsyncIoContext>, task: Box<BlockOnTask>) -> Result<()>;
 
+        /// `kj::WaitScope::poll()`. `Result` as for `block_on`.
+        fn poll(self: Pin<&mut TokioAsyncIoContext>) -> Result<()>;
+
         /// Loop thread only: starts this thread's port's progress probe (`crate::Progress`), and
         /// arms it. Fails if no `TokioEventPort` drives this thread.
         #[cxx_name = "startProgressProbe"]

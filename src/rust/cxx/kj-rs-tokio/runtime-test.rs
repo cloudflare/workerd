@@ -121,3 +121,19 @@ fn a_second_runtime_on_the_thread_is_refused() {
     // The first one gone, the thread takes a Runtime again.
     drop(Runtime::new().unwrap());
 }
+
+#[test]
+fn run_until_idle_runs_ready_tasks_but_not_timers() {
+    let mut runtime = Runtime::new().unwrap();
+    let (sender, receiver) = oneshot::channel();
+    // A chain of tasks, each made ready by the one before: all of them run before the loop idles.
+    let relayed = crate::spawn(async move { receiver.await.unwrap() + 1 });
+    let sent = crate::spawn(async move { sender.send(1).unwrap() });
+    let sleeping = crate::spawn(tokio::time::sleep(Duration::from_secs(3600)));
+    runtime.run_until_idle().unwrap();
+    assert!(sent.is_finished());
+    assert!(relayed.is_finished());
+    assert!(!sleeping.is_finished());
+    assert_eq!(runtime.block_on(relayed).unwrap().unwrap(), 2);
+    sleeping.abort();
+}

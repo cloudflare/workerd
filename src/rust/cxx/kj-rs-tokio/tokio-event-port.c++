@@ -246,6 +246,10 @@ void TokioAsyncIoContext::blockOn(::rust::Box<BlockOnTask> task) {
   block_on_task_join(kj::mv(task)).wait(*waitScope);
 }
 
+void TokioAsyncIoContext::poll() {
+  waitScope->poll();
+}
+
 TokioAsyncIoContext setupTokioAsyncIo() {
   return TokioAsyncIoContext();
 }

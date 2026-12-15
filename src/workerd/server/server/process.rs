@@ -164,6 +164,7 @@ pub fn command_options(
 #[must_use]
 pub fn serve_factory_options(options: &ServeOrTestOptions) -> ffi::FactoryOptions {
     ffi::FactoryOptions {
+        console_mode: ffi::ConsoleMode::STDOUT,
         async_trace_stacks: options.async_trace_stacks.into(),
         async_trace_promises: options.async_trace_promises,
         experimental: options.experimental,

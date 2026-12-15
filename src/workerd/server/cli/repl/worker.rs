@@ -216,6 +216,7 @@ impl ConfigFactories {
 /// The options of a factory of the session, as `workerd serve` builds one without flags.
 fn factory_options(experimental: bool) -> server_ffi::FactoryOptions {
     server_ffi::FactoryOptions {
+        console_mode: server_ffi::ConsoleMode::STDOUT,
         async_trace_stacks: None.into(),
         async_trace_promises: false,
         experimental,

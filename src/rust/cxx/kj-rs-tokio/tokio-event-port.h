@@ -233,6 +233,10 @@ struct TokioAsyncIoContext {
   // For `kj_rs_tokio::Runtime::block_on` (runtime.rs): blocks in promise.wait() on the WaitScope
   // until the task block_on spawned on the LocalSet has ended (`task` awaits it).
   void blockOn(::rust::Box<BlockOnTask> task);
+
+  // `kj::WaitScope::poll()`: turns events until none is queued, giving tokio a bounded pass
+  // between rounds (TokioEventPort::poll()); never sleeps.
+  void poll();
 };
 
 TokioAsyncIoContext setupTokioAsyncIo();

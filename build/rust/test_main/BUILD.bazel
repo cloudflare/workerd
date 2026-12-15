@@ -1,0 +1,13 @@
+load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
+
+# The test main of a wd_rust_test with `main_thread_setup = True` (//build:wd_rust_test.bzl), in
+# place of libtest's.
+wd_rust_crate(
+    name = "wd_test_main",
+    testonly = True,
+    srcs = [
+        "lib.rs",
+        "lib-test.rs",
+    ],
+    visibility = ["//visibility:public"],
+)

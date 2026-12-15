@@ -102,6 +102,7 @@ mod tests;
 - Production files contain no `#[test]` functions and no inline `#[cfg(test)]` modules. A helper that only tests use belongs in the test file.
 - `wd_rust_crate`, `wd_rust_binary` and `wd_rust_proc_macro` take the `*-test.rs` files out of the crate's `srcs` and compile them only into its `<name>_test` target (`split_rust_test_srcs` in `build/wd_rust_test.bzl`). A crate defined with `rust_library` directly does the same by hand: `exclude = ["*-test.rs"]` in the library's `srcs` glob, and `compile_data = glob(["*-test.rs"])` on its `wd_rust_test` (a `rust_test` built from a `crate` rejects `srcs`). An unconditional `mod` declaration of a test file therefore fails the production build.
 - Crates that are test code throughout are exempt: a test-support crate in a `tests/` directory (e.g. `cxx/kj-rs/tests/`), and a `wd_rust_test` built from its own `srcs` (e.g. `tsan/`).
+- A test binary that must set up process state on the main thread before any test runs, such as one that starts V8 (whose memory LeakSanitizer reads from the main thread at exit), takes `main_thread_setup = True` on its `wd_rust_test`. It then has no libtest: it declares its tests with `wd_test_main::tests![...]` in each module and its `main` with `wd_test_main::main!(setup = ...; modules)` (`build/rust/test_main/`). Filters, `--exact`, `--skip`, `--list` and sharding work as with libtest; an unregistered test function is dead code, which the lint build rejects.
 
 ## CXX BRIDGE: ASYNC AND ERROR HANDLING
 

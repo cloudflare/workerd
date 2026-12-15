@@ -396,9 +396,19 @@ pub mod ffi {
         bench_mode: bool,
     }
 
+    /// Where workers' `console` output goes (`Worker::ConsoleMode`): to an attached inspector
+    /// only, or to stdout and stderr too.
+    #[namespace = "workerd::server::cli"]
+    #[repr(u8)]
+    enum ConsoleMode {
+        INSPECTOR_ONLY,
+        STDOUT,
+    }
+
     /// What one worker factory is built with (`factory_new`).
     #[namespace = "workerd::server::cli"]
     struct FactoryOptions {
+        console_mode: ConsoleMode,
         async_trace_stacks: KjMaybe<u32>,
         async_trace_promises: bool,
         experimental: bool,
