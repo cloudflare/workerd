@@ -71,7 +71,6 @@ use crate::multithread::SocketSpec;
 use crate::multithread::TcpSpec;
 use crate::multithread::ThreadConfig;
 use crate::multithread::WorkerPool;
-use crate::multithread::default_thread_cap;
 use crate::services::network::tls_options;
 use crate::services::rewriter::HttpRewriter;
 use crate::worker::WorkerService;
@@ -443,12 +442,16 @@ fn prepare_multithread(
     let Some(host) = options.multithread_host.take() else {
         return Ok(None);
     };
+    debug_assert!(
+        host.worker_count >= 2,
+        "multithread host requires at least 2 worker threads"
+    );
     if options.inspector.is_some() {
         let message = "--multithreaded cannot be used with --inspector-addr.";
         report.error(message);
         return Err(kj::failed!("{message}"));
     }
-    let pool = WorkerPool::new(default_thread_cap());
+    let pool = WorkerPool::new(host.worker_count);
     let (acceptor_phase, phase) = watch::channel(AcceptorPhase::Starting);
     let acceptor = Acceptor::start(phase, pool.worker_count())?;
     let (alarm_hub, alarm_rx) = AlarmHub::new();

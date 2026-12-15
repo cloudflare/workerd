@@ -68,14 +68,16 @@ pub struct MultithreadHost {
     pub process: KjArc<ffi::ProcessState>,
     pub config: Vec<u64>,
     pub serve_options: ServeOrTestOptions,
+    pub worker_count: usize,
 }
 
 /// Lower bound on the fixed worker thread count so concurrent requests replicate across distinct
 /// isolates even on single-core environments.
 pub(crate) const MIN_THREAD_CAP: usize = 2;
 
-/// Upper bound on the fixed worker thread count so per-thread event loops and V8 isolates stay
-/// bounded on very high core counts.
+/// Upper bound on the default fixed worker thread count so per-thread event loops and V8 isolates
+/// stay bounded on very high core counts (the hidden `--loops` flag may override up to 256 for
+/// testing and benchmarking).
 pub(crate) const MAX_THREAD_CAP: usize = 64;
 
 /// Default fixed worker thread count, sized to host CPU parallelism within

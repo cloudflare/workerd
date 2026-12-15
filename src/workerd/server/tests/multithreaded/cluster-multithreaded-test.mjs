@@ -8,19 +8,23 @@
 //   2. Durable Objects shard across multiple threads on each node, preserve single-writer SQLite
 //      state across cross-node forwarding, preserve empty names (`idFromName("")`) distinctly
 //      from unnamed IDs over cluster peer RPC, and support cross-DO / self calls.
-//   3. Broken DO isolation: a held stub to a remote DO keeps failing after abort, while a fresh
-//      stub re-instantiates the DO cleanly with persisted state.
-//   4. Clustered Cache API (proxied from worker threads through the coordinator) shares entries
+//   3. Broken DO isolation: a held stub to a remote DO keeps failing after abort (including under
+//      concurrent calls racing an abort on a freshly created stub), while a fresh stub
+//      re-instantiates the DO cleanly with persisted state.
+//   4. Dormant leadership preservation: evicted DOs on distinct worker threads resume epoch 1 in
+//      place without creating epoch-2 session snapshots.
+//   5. Clustered Cache API (proxied from worker threads through the coordinator) shares entries
 //      across nodes.
-//   5. Clustered bucket service (R2 on stateless threads via SharedCluster) shares objects across
+//   6. Clustered bucket service (R2 on stateless threads via SharedCluster) shares objects across
 //      nodes.
-//   6. Durable Object alarms fire once on the owning leader (forwarded through the coordinator's
+//   7. Durable Object alarms fire once on the owning leader (forwarded through the coordinator's
 //      alarm hub and cluster alarm index).
-//   7. Graceful SIGTERM drain hands off DOs from the stopping node to the surviving node without
+//   8. Graceful SIGTERM drain hands off DOs from the stopping node to the surviving node without
 //      losing state and exits cleanly.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -33,6 +37,48 @@ import { FakeS3Server } from '../cluster/fake-s3.mjs';
 assert.ok(env.WORKERD_BINARY, 'WORKERD_BINARY must be set');
 
 const CONTROL_FD = 3;
+const COUNTER_UNIQUE_KEY = 'mt-cluster-counter';
+
+function objectPrefix(id, uniqueKey = COUNTER_UNIQUE_KEY) {
+  const hash = createHash('sha256');
+  for (const part of ['workerd cluster namespace v1', '', uniqueKey]) {
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64BE(BigInt(Buffer.byteLength(part)));
+    hash.update(length).update(part);
+  }
+  return `do/${hash.digest().subarray(0, 16).toString('base64url')}/${id}`;
+}
+
+async function s3GetText(s3Port, key) {
+  const res = await fetch(
+    `http://127.0.0.1:${s3Port}/wdtest/cluster/v1/${key}`
+  );
+  if (res.status === 404) return null;
+  const text = await res.text();
+  assert.equal(
+    res.status,
+    200,
+    `s3GetText(${key}) returned HTTP ${res.status}: ${text}`
+  );
+  return text;
+}
+
+async function s3ListKeys(s3Port, prefix) {
+  const query = new URLSearchParams({
+    'list-type': '2',
+    prefix: `cluster/v1/${prefix}`,
+  });
+  const res = await fetch(`http://127.0.0.1:${s3Port}/wdtest/?${query}`);
+  const xml = await res.text();
+  assert.equal(
+    res.status,
+    200,
+    `s3ListKeys(${prefix}) returned HTTP ${res.status}: ${xml}`
+  );
+  return [...xml.matchAll(/<Key>([^<]*)<\/Key>/g)].map((m) =>
+    m[1].slice('cluster/v1/'.length)
+  );
+}
 
 const WORKER_JS = `
 import { DurableObject } from "cloudflare:workers";
@@ -102,6 +148,32 @@ export class Counter extends DurableObject {
   async callHeld(targetName) {
     const stub = this.held.get(targetName);
     return await stub.get();
+  }
+
+  async concurrentAbortRace(targetName) {
+    const stub = this.env.COUNTER.get(this.env.COUNTER.idFromName(targetName));
+    this.held.set(targetName, stub);
+    // Fire concurrent calls on one freshly created stub while it is still
+    // unbound/dialing, with one call triggering ctx.abort() on the remote DO.
+    const [firstGet, abortRes, secondGet, thirdGet] = await Promise.allSettled([
+      stub.get(),
+      stub.triggerAbort(),
+      stub.get(),
+      stub.get(),
+    ]);
+    let afterAbortError = null;
+    try {
+      await stub.get();
+    } catch (err) {
+      afterAbortError = String(err);
+    }
+    return {
+      callerNodeId: this.env.NODE_ID,
+      callerIsolateId: getIsolateId(),
+      abortStatus: abortRes.status,
+      concurrentStatuses: [firstGet.status, secondGet.status, thirdGet.status],
+      afterAbortError,
+    };
   }
 
   async callOther(otherName) {
@@ -216,6 +288,11 @@ export default {
       }
       if (url.pathname === "/call-held") {
         return Response.json(await stub.callHeld(url.searchParams.get("target")));
+      }
+      if (url.pathname === "/concurrent-abort-race") {
+        return Response.json(
+          await stub.concurrentAbortRace(url.searchParams.get("target"))
+        );
       }
       if (url.pathname === "/call-other") {
         return Response.json(
@@ -419,13 +496,41 @@ async function startClusterNode({
     },
   });
   let stderr = '';
+  let closedInfo = null;
+  const stderrWaiters = [];
+  const checkStderrWaiters = () => {
+    for (let i = stderrWaiters.length - 1; i >= 0; i--) {
+      const waiter = stderrWaiters[i];
+      if (waiter.pattern.test(stderr)) {
+        stderrWaiters.splice(i, 1);
+        clearTimeout(waiter.timer);
+        waiter.resolve();
+      }
+    }
+  };
   child.stderr.on('data', (chunk) => {
     const text = chunk.toString('utf8');
     stderr += text;
     process.stderr.write(`[${nodeId}] ${text}`);
+    checkStderrWaiters();
   });
   child.stdout.on('data', (chunk) => {
     process.stdout.write(`[${nodeId}] ${chunk.toString('utf8')}`);
+  });
+
+  // Reject pending stderr waiters on `close` (not `exit`) so final buffered stderr chunks flush
+  // before deciding a pattern was not matched.
+  child.once('close', (code, signal) => {
+    closedInfo = { code, signal };
+    checkStderrWaiters();
+    for (const waiter of stderrWaiters.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(
+        new Error(
+          `${nodeId} closed (code=${code}, signal=${signal}) before stderr matched ${waiter.pattern}`
+        )
+      );
+    }
   });
 
   const exited = new Promise((resolve) => {
@@ -475,6 +580,32 @@ async function startClusterNode({
     nodeId,
     httpPort,
     clusterPort,
+    get stderr() {
+      return stderr;
+    },
+    waitForStderr(pattern, timeoutMs = 10_000) {
+      if (pattern.test(stderr)) return Promise.resolve();
+      if (closedInfo !== null) {
+        return Promise.reject(
+          new Error(
+            `${nodeId} closed (code=${closedInfo.code}, signal=${closedInfo.signal}) before stderr matched ${pattern}`
+          )
+        );
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const idx = stderrWaiters.indexOf(waiter);
+          if (idx !== -1) stderrWaiters.splice(idx, 1);
+          reject(
+            new Error(
+              `${nodeId} stderr did not match ${pattern} within ${timeoutMs}ms`
+            )
+          );
+        }, timeoutMs);
+        const waiter = { pattern, timer, resolve, reject };
+        stderrWaiters.push(waiter);
+      });
+    },
     async stop(signal = 'SIGTERM') {
       if (stopped) return await exited;
       stopped = true;
@@ -703,7 +834,180 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
     assert.equal(freshAfter.status, 200, JSON.stringify(freshAfter.body));
     assert.equal(freshAfter.body.count, 2);
 
-    // 4. Clustered Cache API (proxied from worker threads to coordinator) shares entries
+    // 3b. Concurrent calls racing ctx.abort() on a held stub: create a remote DO led by node1,
+    //     warm the route on node0, then run concurrent requests (one triggering ctx.abort()) on
+    //     one freshly created held stub from two dedicated holder DOs on distinct worker threads
+    //     of node0. Verify the held stub stays broken with the abort reason both before and after
+    //     a fresh stub recovers cleanly.
+    const raceHolders = [];
+    for (let i = 0; i < 12 && raceHolders.length < 2; i++) {
+      const name = `race-holder-${i}`;
+      const r = await fetchJson(node0.httpPort, `/inc?name=${name}`);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.nodeId, 'node0');
+      if (
+        raceHolders.length === 0 ||
+        r.body.isolateId !== raceHolders[0].isolateId
+      ) {
+        raceHolders.push({ name, isolateId: r.body.isolateId });
+      }
+    }
+    assert.equal(
+      raceHolders.length,
+      2,
+      'expected two race holder DOs on distinct worker threads of node0'
+    );
+
+    const raceInit = await fetchJson(node1.httpPort, '/inc?name=race-target');
+    assert.equal(raceInit.status, 200, JSON.stringify(raceInit.body));
+    assert.equal(raceInit.body.nodeId, 'node1');
+    assert.equal(raceInit.body.count, 1);
+    const warmRoute = await fetchJson(node0.httpPort, '/get?name=race-target');
+    assert.equal(warmRoute.status, 200, JSON.stringify(warmRoute.body));
+    assert.equal(warmRoute.body.nodeId, 'node1');
+
+    let expectedRaceCount = 1;
+    for (const holder of raceHolders) {
+      const race = await fetchJson(
+        node0.httpPort,
+        `/concurrent-abort-race?name=${holder.name}&target=race-target`
+      );
+      assert.equal(race.status, 200, JSON.stringify(race.body));
+      assert.equal(race.body.callerNodeId, 'node0');
+      assert.equal(race.body.callerIsolateId, holder.isolateId);
+      assert.equal(
+        race.body.abortStatus,
+        'rejected',
+        JSON.stringify(race.body)
+      );
+      assert.deepEqual(
+        race.body.concurrentStatuses.slice(1),
+        ['rejected', 'rejected'],
+        `calls queued after triggerAbort() on ${holder.name} must reject: ${JSON.stringify(race.body)}`
+      );
+      assert.match(
+        race.body.afterAbortError ?? '',
+        /broken on purpose/,
+        `held stub on ${holder.name} must stay broken with abort reason: ${JSON.stringify(race.body)}`
+      );
+
+      const heldRaceBeforeRecovery = await fetchJson(
+        node0.httpPort,
+        `/call-held?name=${holder.name}&target=race-target`
+      );
+      assert.equal(
+        heldRaceBeforeRecovery.status,
+        500,
+        `subsequent call on held stub (${holder.name}) must still fail: ${JSON.stringify(heldRaceBeforeRecovery.body)}`
+      );
+      assert.match(
+        heldRaceBeforeRecovery.body.error ?? '',
+        /broken on purpose/,
+        JSON.stringify(heldRaceBeforeRecovery.body)
+      );
+
+      expectedRaceCount += 1;
+      const freshRaceAfter = await fetchJson(
+        node0.httpPort,
+        '/inc?name=race-target'
+      );
+      assert.equal(
+        freshRaceAfter.status,
+        200,
+        JSON.stringify(freshRaceAfter.body)
+      );
+      assert.equal(freshRaceAfter.body.nodeId, 'node1');
+      assert.equal(freshRaceAfter.body.count, expectedRaceCount);
+
+      // The previously held stub must remain broken even after a fresh stub has recovered the DO.
+      const heldRaceAfterRecovery = await fetchJson(
+        node0.httpPort,
+        `/call-held?name=${holder.name}&target=race-target`
+      );
+      assert.equal(
+        heldRaceAfterRecovery.status,
+        500,
+        `held stub (${holder.name}) must remain broken after fresh stub recovery: ${JSON.stringify(heldRaceAfterRecovery.body)}`
+      );
+      assert.match(
+        heldRaceAfterRecovery.body.error ?? '',
+        /broken on purpose/,
+        JSON.stringify(heldRaceAfterRecovery.body)
+      );
+    }
+
+    // 4. Leaders::dormant preservation across worker threads: evict two DOs on distinct worker
+    //    threads of node0, observe the dormancy log, wake both on node0, and verify leader.json
+    //    stays at epoch 1 with no epoch-2 session snapshots.
+    const dormantPair = [];
+    for (let i = 0; i < 12 && dormantPair.length < 2; i++) {
+      const name = `dormant-${i}`;
+      const first = await fetchJson(node0.httpPort, `/inc?name=${name}`);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      if (
+        dormantPair.length === 0 ||
+        first.body.isolateId !== dormantPair[0].isolateId
+      ) {
+        const second = await fetchJson(node0.httpPort, `/inc?name=${name}`);
+        assert.equal(second.status, 200, JSON.stringify(second.body));
+        assert.equal(second.body.count, 2);
+        dormantPair.push({
+          name,
+          id: second.body.id,
+          isolateId: second.body.isolateId,
+        });
+      }
+    }
+    assert.equal(
+      dormantPair.length,
+      2,
+      'expected two dormant test DOs on distinct worker threads of node0'
+    );
+
+    for (const d of dormantPair) {
+      const beforeRaw = await s3GetText(
+        s3.port,
+        `${objectPrefix(d.id)}/leader.json`
+      );
+      assert.ok(
+        beforeRaw !== null,
+        `expected leader.json for ${d.name} (${d.id}) before eviction`
+      );
+      const beforeRecord = JSON.parse(beforeRaw);
+      assert.equal(beforeRecord.epoch, 1, JSON.stringify(beforeRecord));
+      // Breaking drops the container and closes SQLite, running Leaders::evict into dormancy.
+      const brk = await fetchJson(node0.httpPort, `/break?name=${d.name}`);
+      assert.equal(brk.status, 500, JSON.stringify(brk.body));
+    }
+    for (const d of dormantPair) {
+      await node0.waitForStderr(new RegExp(`/${d.id} epoch 1 dormant at \\d+`));
+    }
+
+    for (const d of dormantPair) {
+      const woken = await fetchJson(node0.httpPort, `/inc?name=${d.name}`);
+      assert.equal(woken.status, 200, JSON.stringify(woken.body));
+      assert.equal(woken.body.nodeId, 'node0');
+      assert.equal(woken.body.isolateId, d.isolateId);
+      assert.equal(woken.body.count, 3);
+
+      const prefix = objectPrefix(d.id);
+      const afterRaw = await s3GetText(s3.port, `${prefix}/leader.json`);
+      assert.ok(
+        afterRaw !== null,
+        `expected leader.json for ${d.name} (${d.id}) after wake`
+      );
+      const afterRecord = JSON.parse(afterRaw);
+      assert.equal(
+        afterRecord.epoch,
+        1,
+        `dormant DO ${d.name} should resume epoch 1: ${JSON.stringify(afterRecord)}`
+      );
+      // No session 2 (`zd`) snapshot should have been created.
+      assert.deepEqual(await s3ListKeys(s3.port, `${prefix}/snapshot/zd/`), []);
+      await node0.waitForStderr(new RegExp(`/${d.id} epoch 1 resumes at \\d+`));
+    }
+
+    // 5. Clustered Cache API (proxied from worker threads to coordinator) shares entries
     //    once both nodes have passed the cluster cache join window.
     const cacheDeadline = Date.now() + 20_000;
     let cacheSeen = false;
@@ -723,7 +1027,7 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
     }
     assert.ok(cacheSeen, 'node1 never saw node0 clustered cache entry');
 
-    // 5. Clustered bucket service (R2 on stateless threads via SharedCluster) shares objects.
+    // 6. Clustered bucket service (R2 on stateless threads via SharedCluster) shares objects.
     const r2Put = await fetchJson(node0.httpPort, '/r2?key=obj1', {
       method: 'PUT',
       body: 'r2-payload-across-nodes',
@@ -733,7 +1037,7 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
     assert.equal(r2Get.status, 200, JSON.stringify(r2Get.body));
     assert.equal(r2Get.body.value, 'r2-payload-across-nodes');
 
-    // 6. DO alarm fires once on its owning leader through AlarmHub + cluster alarm index.
+    // 7. DO alarm fires once on its owning leader through AlarmHub + cluster alarm index.
     const alarmReq = await fetchJson(
       node0.httpPort,
       `/alarm?name=do-2&cb=${encodeURIComponent(helper.baseUrl + '/alarm')}`
@@ -744,7 +1048,7 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
     assert.equal(alarmFired.idName, 'do-2');
     assert.equal(helper.alarmCount(), 1);
 
-    // 7. Graceful SIGTERM drain hands off node0's DOs to node1 with preserved SQLite state.
+    // 8. Graceful SIGTERM drain hands off node0's DOs to node1 with preserved SQLite state.
     if (platform !== 'win32') {
       const exit0 = await node0.stop('SIGTERM');
       assert.deepEqual(exit0, { code: 0, signal: null });

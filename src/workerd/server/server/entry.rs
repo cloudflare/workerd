@@ -63,7 +63,7 @@ static HAD_ERRORS: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServeMode {
     SingleThreaded,
-    Multithreaded,
+    Multithreaded { loops: usize },
 }
 
 enum CommandMode {
@@ -175,9 +175,11 @@ fn run<Fut: Future<Output = Result<()>> + 'static>(
     let command = move || {
         crate::log::set_structured(structured);
         let mut runtime = kj_rs_tokio::Runtime::new()?;
-        let (test, bench, serve_options) = match mode {
+        let (test, bench, multithread) = match mode {
             CommandMode::Serve(ServeMode::SingleThreaded) => (None, None, None),
-            CommandMode::Serve(ServeMode::Multithreaded) => (None, None, Some(options.clone())),
+            CommandMode::Serve(ServeMode::Multithreaded { loops }) => {
+                (None, None, Some((options.clone(), loops)))
+            }
             CommandMode::Test(test) => (Some(test), None, None),
             CommandMode::Bench(bench) => (None, Some(bench), None),
         };
@@ -185,10 +187,11 @@ fn run<Fut: Future<Output = Result<()>> + 'static>(
             command_options(settings, options, test, bench)?;
         let process = ffi::process_start(&process_options)?;
         let io = ffi::loop_io_new(runtime.context())?;
-        let host = serve_options.map(|serve_options| MultithreadHost {
+        let host = multithread.map(|(serve_options, worker_count)| MultithreadHost {
             process: process.clone(),
             config: config.clone(),
             serve_options,
+            worker_count,
         });
         factory_options.share_process_state = host.is_some();
         let factory = ffi::factory_new(&process, io.clone(), config, &factory_options)?;

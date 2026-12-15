@@ -121,11 +121,7 @@ fn run_compiled(
     });
     let (_, env_read) = env_files::<T>(&args.serve.env_files);
     let watcher = watcher::<T>(&args.serve_or_test, executable.as_ref());
-    let mode = if args.serve.multithreaded {
-        entry::ServeMode::Multithreaded
-    } else {
-        entry::ServeMode::SingleThreaded
-    };
+    let mode = args.serve.serve_mode();
     let (options, inherited_sockets) = serve_options::<T>(args.serve, &args.serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
     watch_env_files::<T>(&process, &env_read);
@@ -351,11 +347,7 @@ fn run_serve(
     check_serve_or_test::<T>(serve_or_test);
     let (env, env_read) = env_files::<T>(&serve.env_files);
     let watcher = watcher::<T>(serve_or_test, executable.as_ref());
-    let mode = if serve.multithreaded {
-        entry::ServeMode::Multithreaded
-    } else {
-        entry::ServeMode::SingleThreaded
-    };
+    let mode = serve.serve_mode();
     let (options, inherited_sockets) = serve_options::<T>(serve, serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
     watch_env_files::<T>(&process, &env_read);

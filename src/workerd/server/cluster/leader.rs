@@ -637,34 +637,36 @@ impl Leaders {
     /// Keep an object workerd evicted for being idle: upload what the bucket
     /// lacks, and remember that this node's file holds the epoch. The record
     /// still names this node, so other nodes route here, and the next
-    /// request wakes it without a restore.
-    pub async fn evict(&self, ns: &str, actor: &str, epoch: Epoch) {
-        let Ok(_permit) = self.limits.evictions.acquire().await else {
-            return;
-        };
+    /// request wakes it without a restore. Returns the contiguous sequence
+    /// tiered to the bucket if the object was recorded as dormant.
+    pub async fn evict(&self, ns: &str, actor: &str, epoch: Epoch) -> Option<Sequence> {
+        let _permit = self.limits.evictions.acquire().await.ok()?;
         let key = object_key(ns, actor);
-        let Some(slot) = self.retiring.borrow().get(&key).cloned() else {
-            return;
-        };
+        let slot = self.retiring.borrow().get(&key).cloned()?;
         self.tier_one(&slot).await;
         // Still retiring: no takeover here cleared its files meanwhile.
         let current = self.retiring.borrow().get(&key).cloned();
         if !current.is_some_and(|r| Rc::ptr_eq(&r, &slot)) {
-            return;
+            return None;
         }
         self.retiring.borrow_mut().remove(&key);
-        let mut guard = slot.object.lock().await;
-        let last = slot.capture.borrow().last();
-        guard.cursor = slot.capture.borrow().cursor();
-        guard.databases = slot.capture.borrow().databases();
-        if guard.epoch == epoch && last.is_ok_and(|last| guard.tiered >= last) {
-            // Bounded: a forgotten entry costs its object a restore.
-            let mut map = self.dormant.borrow_mut();
-            if map.len() >= DORMANT_MAX {
-                map.clear();
-            }
-            map.insert(key, guard.clone());
+        let dormant = {
+            let mut guard = slot.object.lock().await;
+            let last = slot.capture.borrow().last();
+            guard.cursor = slot.capture.borrow().cursor();
+            guard.databases = slot.capture.borrow().databases();
+            (guard.epoch == epoch && last.is_ok_and(|last| guard.tiered >= last))
+                .then(|| guard.clone())
+        };
+        let object = dormant?;
+        let tiered = object.tiered;
+        // Bounded: a forgotten entry costs its object a restore.
+        let mut map = self.dormant.borrow_mut();
+        if map.len() >= DORMANT_MAX {
+            map.clear();
         }
+        map.insert(key, object);
+        Some(tiered)
     }
 
     /// The epoch this node evicted an object at, with the bucket holding it.

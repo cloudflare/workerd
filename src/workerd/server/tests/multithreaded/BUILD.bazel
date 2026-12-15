@@ -2,7 +2,7 @@ load("//:build/wd_js_test.bzl", "wd_js_test")
 
 wd_js_test(
     name = "multithreaded-test",
-    size = "medium",
+    size = "large",
     data = [
         "//src/workerd/server:workerd",
         "//src/workerd/server/tests:server-harness_js_lib",

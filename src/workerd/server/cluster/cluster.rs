@@ -381,7 +381,7 @@ impl Cluster {
     /// leader's epoch fences anything else. Answers whether it was released.
     pub async fn hand_off_actor(&self, ns: &str, actor: &str, epoch: u64) -> Result<bool> {
         self.leaders.retire(ns, actor);
-        self.leaders.evict(ns, actor, epoch).await;
+        let _ = self.leaders.evict(ns, actor, epoch).await;
         self.release_actor(ns, actor, epoch).await
     }
 
@@ -482,7 +482,9 @@ impl Cluster {
 
     /// Keep an object workerd evicted, uploading what the bucket lacks.
     pub async fn evict_actor(&self, ns: &str, actor: &str, epoch: u64) {
-        self.leaders.evict(ns, actor, epoch).await;
+        if let Some(tiered) = self.leaders.evict(ns, actor, epoch).await {
+            tracing::info!("cluster: {ns}/{actor} epoch {epoch} dormant at {tiered}");
+        }
     }
 
     /// Index an object's alarm, `None` once cleared, so that peers

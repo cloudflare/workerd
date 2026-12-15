@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import http from 'node:http';
+import net from 'node:net';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -279,8 +280,8 @@ const config :Workerd.Config = (
 `;
 }
 
-// A tiny HTTP server with a 2-party barrier (/barrier) and an alarm callback catcher (/alarm-cb).
-async function startHelperServer() {
+// A tiny HTTP server with an N-party barrier (/barrier) and an alarm callback catcher (/alarm-cb).
+async function startHelperServer(barrierSize = 2) {
   let barrierWaiters = [];
   let alarmResolve;
   const alarmFired = new Promise((resolve) => {
@@ -290,7 +291,7 @@ async function startHelperServer() {
   const server = http.createServer((req, res) => {
     if (req.url === '/barrier') {
       barrierWaiters.push(res);
-      if (barrierWaiters.length === 2) {
+      if (barrierWaiters.length === barrierSize) {
         const toRelease = barrierWaiters;
         barrierWaiters = [];
         for (const r of toRelease) {
@@ -327,7 +328,7 @@ async function startHelperServer() {
 
 // Performs an HTTP GET over a fresh TCP connection (Connection: close) so concurrent calls are
 // guaranteed to use distinct connections and exercise multiple stateless worker threads.
-function freshGetJson(port, path) {
+function freshGetJson(port, path, timeoutMs = 15_000) {
   return new Promise((resolve, reject) => {
     const req = http.get(
       {
@@ -356,7 +357,139 @@ function freshGetJson(port, path) {
         });
       }
     );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`HTTP GET ${path} timed out after ${timeoutMs}ms`));
+    });
     req.on('error', reject);
+  });
+}
+
+// Sends one HTTP/1.1 keep-alive GET over an existing TCP socket and waits for a complete
+// 200 JSON response without `Connection: close`, bounded by `timeoutMs`.
+function sendKeepAliveGet(socket, port, path = '/isolate', timeoutMs = 15_000) {
+  return new Promise((resolve, reject) => {
+    let buf = Buffer.alloc(0);
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.off('data', onData);
+      socket.off('error', fail);
+      socket.off('close', onClose);
+      socket.off('end', onEnd);
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      socket.destroy();
+      reject(err);
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error(`keep-alive request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    const onClose = () => {
+      fail(new Error('keep-alive socket closed before response completed'));
+    };
+
+    const onEnd = () => {
+      fail(new Error('keep-alive socket ended before response completed'));
+    };
+
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const headerEnd = buf.indexOf('\r\n\r\n');
+      if (headerEnd === -1) return;
+      const head = buf.subarray(0, headerEnd).toString('utf8');
+      const statusMatch = head.match(/^HTTP\/1\.1 (\d+)/);
+      if (!statusMatch || Number(statusMatch[1]) !== 200) {
+        fail(new Error(`unexpected keep-alive status: ${head}`));
+        return;
+      }
+      if (/^connection:\s*close\b/im.test(head)) {
+        fail(new Error(`server closed keep-alive connection: ${head}`));
+        return;
+      }
+      const lenMatch = head.match(/^content-length:\s*(\d+)/im);
+      if (!lenMatch) {
+        fail(new Error(`missing Content-Length header: ${head}`));
+        return;
+      }
+      const expectedTotal = headerEnd + 4 + Number(lenMatch[1]);
+      if (buf.length < expectedTotal) return;
+      const body = buf.subarray(headerEnd + 4, expectedTotal).toString('utf8');
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch (err) {
+        fail(err);
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(parsed);
+    };
+
+    socket.on('error', fail);
+    socket.on('close', onClose);
+    socket.on('end', onEnd);
+    socket.on('data', onData);
+    socket.write(
+      `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: keep-alive\r\n\r\n`
+    );
+  });
+}
+
+// Opens a raw HTTP/1.1 keep-alive TCP socket, completes one GET /isolate request so the server
+// has accepted and routed the connection onto a worker thread, and returns the live idle socket.
+function openIdleKeepAlive(
+  port,
+  { path = '/isolate', timeoutMs = 15_000, track = null } = {}
+) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port });
+    if (track) track.push(socket);
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      reject(err);
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error(`keep-alive connect timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    const onClose = () => {
+      fail(new Error('keep-alive socket closed before connecting'));
+    };
+
+    socket.once('error', fail);
+    socket.once('close', onClose);
+
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      socket.off('error', fail);
+      socket.off('close', onClose);
+      sendKeepAliveGet(socket, port, path, timeoutMs).then(
+        (body) => {
+          settled = true;
+          // Ignore late errors after test cleanup destroys the socket.
+          socket.on('error', () => {});
+          resolve({ socket, body, lastActiveAt: Date.now() });
+        },
+        (err) => {
+          settled = true;
+          reject(err);
+        }
+      );
+    });
   });
 }
 
@@ -378,6 +511,7 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
   });
 
   let stopped = false;
+  const keepAliveSockets = [];
   try {
     await harness.start();
     const port = await harness.getListenPort('http');
@@ -595,7 +729,96 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
       `stateless isolate count (${churnIsolates.size}) outside [1, ${maxExpectedIsolates}]`
     );
 
-    // 10. Clean SIGTERM shutdown (code 0, not SIGKILL). On Windows, Node's child.kill('SIGTERM')
+    // 10. Hold 300 simultaneous process-wide idle keep-alive connections and verify new HTTP
+    //     requests continue to be accepted and served cleanly while all 300 remain live. Open in
+    //     bounded batches of 32 so macOS/Windows `SOMAXCONN = 128` listen backlogs do not drop or
+    //     retry SYNs, and refresh any held socket approaching hyper's 15 s `header_timeout` so a
+    //     slow CI runner cannot trip legitimate idle expiry during setup.
+    const IDLE_KEEP_ALIVE_COUNT = 300;
+    const OPEN_BATCH_SIZE = 32;
+    const KEEP_ALIVE_REFRESH_MS = 5_000;
+    const opened = [];
+    let unexpectedKeepAliveClosures = 0;
+    const onUnexpectedClose = () => {
+      unexpectedKeepAliveClosures += 1;
+    };
+    while (opened.length < IDLE_KEEP_ALIVE_COUNT) {
+      const batchSize = Math.min(
+        OPEN_BATCH_SIZE,
+        IDLE_KEEP_ALIVE_COUNT - opened.length
+      );
+      const batch = await Promise.all(
+        Array.from({ length: batchSize }, () =>
+          openIdleKeepAlive(port, { track: keepAliveSockets })
+        )
+      );
+      for (const entry of batch) {
+        const { socket, body } = entry;
+        assert.ok(body.isolateId);
+        assert.equal(socket.destroyed, false);
+        assert.equal(socket.readableEnded, false);
+        assert.equal(socket.writableEnded, false);
+        socket.once('end', onUnexpectedClose);
+        socket.once('close', onUnexpectedClose);
+        opened.push(entry);
+      }
+      const now = Date.now();
+      const stale = opened.filter(
+        (entry) => now - entry.lastActiveAt >= KEEP_ALIVE_REFRESH_MS
+      );
+      if (stale.length > 0) {
+        await Promise.all(
+          stale.map(async (entry) => {
+            const refreshed = await sendKeepAliveGet(entry.socket, port);
+            assert.equal(refreshed.isolateId, entry.body.isolateId);
+            entry.lastActiveAt = Date.now();
+          })
+        );
+      }
+    }
+    assert.equal(keepAliveSockets.length, IDLE_KEEP_ALIVE_COUNT);
+
+    // While all 300 keep-alive connections remain open and idle, issue fresh requests to both
+    // stateless Workers and a Durable Object.
+    const [freshStateless, freshDo] = await Promise.all([
+      freshGetJson(port, '/isolate'),
+      freshGetJson(port, '/do/inc?name=counter-a'),
+    ]);
+    assert.ok(freshStateless.isolateId);
+    assert.equal(freshDo.isolateId, doAIsolate);
+    assert.equal(freshDo.sqlCount, 23);
+
+    // Confirm none of the 300 held sockets were closed by the server and that a held socket can
+    // still serve another request on the same keep-alive connection.
+    assert.equal(
+      unexpectedKeepAliveClosures,
+      0,
+      'held keep-alive sockets must remain open while fresh requests are served'
+    );
+    for (const socket of keepAliveSockets) {
+      assert.equal(socket.destroyed, false);
+      assert.equal(socket.readableEnded, false);
+      assert.equal(socket.writableEnded, false);
+      socket.off('end', onUnexpectedClose);
+      socket.off('close', onUnexpectedClose);
+    }
+    const reusedFirst = await sendKeepAliveGet(opened[0].socket, port);
+    assert.equal(reusedFirst.isolateId, opened[0].body.isolateId);
+    const reusedLast = await sendKeepAliveGet(
+      opened[opened.length - 1].socket,
+      port
+    );
+    assert.equal(
+      reusedLast.isolateId,
+      opened[opened.length - 1].body.isolateId
+    );
+
+    // Close the held idle keep-alive sockets before SIGTERM drain.
+    for (const socket of keepAliveSockets.splice(0)) {
+      socket.destroy();
+    }
+
+    // 11. Clean SIGTERM shutdown (code 0, not SIGKILL). On Windows, Node's child.kill('SIGTERM')
     //     terminates the process via TerminateProcess so exit code is null.
     const [code, signal] = await harness.stop();
     stopped = true;
@@ -608,6 +831,9 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
       assert.equal(signal, null);
     }
   } finally {
+    for (const socket of keepAliveSockets) {
+      socket.destroy();
+    }
     if (!stopped) {
       await harness.stop();
     }
@@ -695,5 +921,208 @@ const config :Workerd.Config = (
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('workerd serve --multithreaded --loops=1 runs single-threaded and skips obstacle checks', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-loops1-'));
+  await writeFile(
+    join(dir, 'worker.js'),
+    `import { DurableObject } from "cloudflare:workers";
+
+let isolateId = null;
+function getIsolateId() {
+  if (isolateId === null) {
+    isolateId = crypto.randomUUID();
+  }
+  return isolateId;
+}
+
+export class Counter extends DurableObject {
+  async increment() {
+    const next = ((await this.ctx.storage.get("n")) ?? 0) + 1;
+    await this.ctx.storage.put("n", next);
+    return { isolateId: getIsolateId(), count: next };
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/isolate") {
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    if (url.pathname === "/do/inc") {
+      const name = url.searchParams.get("name") ?? "default";
+      const stub = env.COUNTER.get(env.COUNTER.idFromName(name));
+      return Response.json(await stub.increment());
+    }
+    return new Response("not found", { status: 404 });
+  },
+};
+`
+  );
+  const configPath = join(dir, 'config.capnp');
+  await writeFile(
+    configPath,
+    `using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    ( name = "main",
+      worker = (
+        modules = [
+          ( name = "worker.js", esModule = embed "worker.js" ),
+        ],
+        compatibilityDate = "2026-01-01",
+        durableObjectNamespaces = [
+          ( className = "Counter", uniqueKey = "counter-ns" ),
+        ],
+        durableObjectStorage = ( inMemory = void ),
+        bindings = [
+          ( name = "COUNTER", durableObjectNamespace = "Counter" ),
+        ],
+      ) ),
+  ],
+  sockets = [
+    ( name = "http",
+      address = "127.0.0.1:0",
+      http = (),
+      service = "main" ),
+  ],
+);
+`
+  );
+
+  // Both `--inspector-addr` (enabled by `inspector: true`) and `inMemory` DO storage are
+  // multithreaded obstacles; `--loops=1` runs single-threaded and skips them.
+  const harness = new WorkerdServerHarness({
+    workerdBinary: env.WORKERD_BINARY,
+    workerdConfig: configPath,
+    listenPortNames: ['http'],
+    extraArgs: ['--multithreaded', '--loops=1'],
+    inspector: true,
+  });
+
+  let stopped = false;
+  try {
+    await harness.start();
+    const inspectorPort = await harness.getListenInspectorPort();
+    assert.ok(
+      inspectorPort > 0,
+      `expected --loops=1 to start inspector listener, got port ${inspectorPort}`
+    );
+    const port = await harness.getListenPort('http');
+
+    const stateless = await freshGetJson(port, '/isolate');
+    assert.ok(stateless.isolateId);
+    const doResults = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        freshGetJson(port, `/do/inc?name=single-${i}`)
+      )
+    );
+    const isolates = new Set([
+      stateless.isolateId,
+      ...doResults.map((r) => r.isolateId),
+    ]);
+    assert.equal(
+      isolates.size,
+      1,
+      `--loops=1 must run on a single isolate, saw ${isolates.size}`
+    );
+
+    const [code, signal] = await harness.stop();
+    stopped = true;
+    if (platform !== 'win32') {
+      assert.equal(code, 0);
+      assert.equal(signal, null);
+    }
+  } finally {
+    if (!stopped) {
+      await harness.stop();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('workerd serve --multithreaded --loops overrides default worker thread count', async () => {
+  // Check two distinct explicit counts (2 and 3) so the test proves `--loops` controls the worker
+  // pool size regardless of host CPU count or cgroup CPU quota.
+  for (const explicitLoops of [2, 3]) {
+    const dir = await mkdtemp(
+      join(tmpdir(), `workerd-mt-loops-${explicitLoops}-`)
+    );
+    const storageDir = join(dir, 'storage');
+    await mkdir(storageDir);
+    await writeFile(join(dir, 'worker.js'), WORKER_JS);
+    const configPath = join(dir, 'config.capnp');
+    await writeFile(configPath, makeConfig(storageDir));
+
+    const helper = await startHelperServer(explicitLoops);
+    const harness = new WorkerdServerHarness({
+      workerdBinary: env.WORKERD_BINARY,
+      workerdConfig: configPath,
+      listenPortNames: ['http'],
+      extraArgs: [
+        '--multithreaded',
+        `--loops=${explicitLoops}`,
+        '--experimental',
+      ],
+      inspector: false,
+    });
+
+    let stopped = false;
+    try {
+      await harness.start();
+      const port = await harness.getListenPort('http');
+
+      const barrierUrl = encodeURIComponent(
+        `http://127.0.0.1:${helper.port}/barrier`
+      );
+      const statelessResults = await Promise.all(
+        Array.from({ length: explicitLoops }, () =>
+          freshGetJson(port, `/isolate?barrier=${barrierUrl}`)
+        )
+      );
+      const statelessIsolates = new Set(
+        statelessResults.map((r) => r.isolateId)
+      );
+      assert.equal(
+        statelessIsolates.size,
+        explicitLoops,
+        `--loops=${explicitLoops} must serve ${explicitLoops} concurrent stateless requests on ${explicitLoops} distinct isolates, saw ${statelessIsolates.size}`
+      );
+
+      const probeResults = await Promise.all(
+        Array.from({ length: explicitLoops * 8 }, (_, i) =>
+          freshGetJson(port, `/do/inc?name=counter-loop-${i}`)
+        )
+      );
+      const doIsolates = new Set(probeResults.map((r) => r.isolateId));
+      assert.equal(
+        doIsolates.size,
+        explicitLoops,
+        `--loops=${explicitLoops} must shard DOs across exactly ${explicitLoops} isolates, saw ${doIsolates.size}`
+      );
+      const allIsolates = new Set([...statelessIsolates, ...doIsolates]);
+      assert.equal(
+        allIsolates.size,
+        explicitLoops,
+        `--loops=${explicitLoops} must stay bounded to ${explicitLoops} total worker isolates, saw ${allIsolates.size}`
+      );
+
+      const [code, signal] = await harness.stop();
+      stopped = true;
+      if (platform !== 'win32') {
+        assert.equal(code, 0);
+        assert.equal(signal, null);
+      }
+    } finally {
+      if (!stopped) {
+        await harness.stop();
+      }
+      await helper.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 });

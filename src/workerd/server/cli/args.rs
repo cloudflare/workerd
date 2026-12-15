@@ -12,6 +12,8 @@ use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
 use workerd_server::bench;
+use workerd_server::entry;
+use workerd_server::multithread;
 use workerd_server::process as server;
 
 use crate::help;
@@ -225,6 +227,38 @@ pub struct ServeArgs {
 
     #[arg(long)]
     pub multithreaded: bool,
+
+    #[arg(
+        long,
+        hide = true,
+        value_name = "count",
+        requires = "multithreaded",
+        value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_LOOPS))
+    )]
+    pub loops: Option<u32>,
+}
+
+/// Upper bound accepted by `--loops`.
+pub const MAX_LOOPS: u32 = 256;
+
+impl ServeArgs {
+    /// Resolves `--multithreaded` and `--loops` into the server's threading mode.
+    /// `--loops 1` runs single-threaded, skipping multithreaded obstacle checks and worker pool
+    /// startup.
+    #[must_use]
+    pub fn serve_mode(&self) -> entry::ServeMode {
+        if !self.multithreaded {
+            return entry::ServeMode::SingleThreaded;
+        }
+        let loops = self
+            .loops
+            .map_or_else(multithread::default_thread_cap, |count| count as usize);
+        if loops <= 1 {
+            entry::ServeMode::SingleThreaded
+        } else {
+            entry::ServeMode::Multithreaded { loops }
+        }
+    }
 }
 
 #[derive(Args, Debug)]
