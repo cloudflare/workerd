@@ -69,6 +69,11 @@ import {
 
 import { validateOneOf } from 'node-internal:validators';
 
+// With the flag, the module-level equal, notEqual, deepEqual and notDeepEqual
+// are the loose assertions, as in Node. Without it they are strict.
+const kLooseEquality =
+  !!Cloudflare.compatibilityFlags['node_assert_loose_equality'];
+
 const kOptions = Symbol('options');
 
 export interface AssertOptions {
@@ -270,6 +275,10 @@ export function equal(
   expected: unknown,
   message?: string | Error
 ) {
+  if (kLooseEquality) {
+    // Forward arguments so the loose check sees the real argument count.
+    return Reflect.apply(looseEqual, undefined, arguments);
+  }
   return strictEqual(actual, expected, message);
 }
 
@@ -278,6 +287,9 @@ export function notEqual(
   expected: unknown,
   message?: string | Error
 ) {
+  if (kLooseEquality) {
+    return Reflect.apply(looseNotEqual, undefined, arguments);
+  }
   return notStrictEqual(actual, expected, message);
 }
 
@@ -365,6 +377,9 @@ export function deepEqual(
   expected: unknown,
   message?: string | Error
 ) {
+  if (kLooseEquality) {
+    return Reflect.apply(looseDeepEqual, undefined, arguments);
+  }
   return deepStrictEqual(actual, expected, message);
 }
 
@@ -373,6 +388,9 @@ export function notDeepEqual(
   expected: unknown,
   message?: string | Error
 ) {
+  if (kLooseEquality) {
+    return Reflect.apply(looseNotDeepEqual, undefined, arguments);
+  }
   return notDeepStrictEqual(actual, expected, message);
 }
 
@@ -431,8 +449,8 @@ export function notDeepStrictEqual(
 }
 
 // Loose (==) comparisons used by Assert instances created with
-// `strict: false`. The module-level equal, notEqual, deepEqual and
-// notDeepEqual are always strict.
+// `strict: false`, and by the module-level equal, notEqual, deepEqual and
+// notDeepEqual under the node_assert_loose_equality flag.
 function looseEqual(
   this: unknown,
   actual: unknown,

@@ -55,6 +55,21 @@ import { default as strictAssert } from 'node:assert/strict';
 const _strictEqualMessageStart = 'Expected values to be strictly equal:\n';
 const start = 'Expected values to be strictly deep-equal:';
 const actExp = '+ actual - expected';
+const looseEquality =
+  Cloudflare.compatibilityFlags['node_assert_loose_equality'];
+
+// The trimmed message deepEqual() gives for a mismatch: the
+// deepStrictEqual() one, or under node_assert_loose_equality the loose one
+// built from its `+ actual` and `- expected` lines.
+function deepEqualMessage(strictMessage) {
+  if (!looseEquality) return strictMessage;
+  return [
+    'Expected values to be loosely deep-equal:',
+    strictMessage[2].slice(2),
+    'should loosely deep-equal',
+    strictMessage[3].slice(2),
+  ];
+}
 
 export const test_ok = {
   test(ctrl, env, ctx) {
@@ -79,12 +94,13 @@ export const test_ok = {
 
 export const test_equal = {
   test(ctrl, env, ctx) {
+    const sameObject = { a: 1 };
     [
       { a: 1, b: 1 },
-      { a: 1, b: '1', fails: true },
-      { a: 1, b: '1', fails: true, message: 'boom' },
+      { a: 1, b: 2, fails: true },
+      { a: 1, b: 2, fails: true, message: 'boom' },
       { a: 'a', b: 'a' },
-      { a: ctx, b: ctx },
+      { a: sameObject, b: sameObject },
     ].forEach(({ a, b, fails, message }) => {
       if (!fails) {
         equal(a, b);
@@ -230,7 +246,10 @@ export const test_deep_equal_errors = {
         () => deepEqual(a, b),
         (err) => {
           assert(err instanceof AssertionError);
-          deepEqual(trimMessage(err.message), expectedError);
+          deepStrictEqual(
+            trimMessage(err.message),
+            deepEqualMessage(expectedError)
+          );
           return true;
         }
       );
@@ -258,7 +277,10 @@ export const test_deep_equal_errors = {
         () => deepEqual(a, b),
         (err) => {
           assert(err instanceof AssertionError);
-          deepEqual(trimMessage(err.message), expectedError);
+          deepStrictEqual(
+            trimMessage(err.message),
+            deepEqualMessage(expectedError)
+          );
           return true;
         }
       );
@@ -2322,5 +2344,60 @@ export const assertionErrorDiff = {
         return true;
       }
     );
+  },
+};
+
+// With node_assert_loose_equality, the module-level equal, notEqual,
+// deepEqual and notDeepEqual are the loose assertions, as in Node.
+// node:assert/strict keeps the strict ones either way.
+export const test_module_loose_assertions = {
+  test() {
+    const sym = Symbol('k');
+
+    // The named exports are the default export's functions.
+    strictEqual(deepEqual, assert.deepEqual);
+    strictEqual(equal, assert.equal);
+
+    // node:assert/strict doesn't depend on the flag.
+    strictEqual(strictAssert.deepEqual, strictAssert.deepStrictEqual);
+    strictEqual(strictAssert.equal, strictAssert.strictEqual);
+    strictEqual(assert.strict.deepEqual, assert.deepStrictEqual);
+    throws(() => strictAssert.deepEqual(1, '1'), AssertionError);
+    throws(() => strictAssert.equal(1, '1'), AssertionError);
+
+    if (!looseEquality) {
+      throws(() => assert.equal(1, '1'), { operator: 'strictEqual' });
+      assert.notEqual(1, '1');
+      throws(() => assert.deepEqual({ a: 1 }, { a: '1' }), {
+        operator: 'deepStrictEqual',
+      });
+      assert.notDeepEqual({ a: 1 }, { a: '1' });
+      return;
+    }
+
+    assert.equal(1, '1');
+    assert.equal(null, undefined);
+    assert.equal(NaN, NaN);
+    throws(() => assert.notEqual(1, '1'), {
+      code: 'ERR_ASSERTION',
+      operator: '!=',
+    });
+    throws(() => assert.equal(1), { code: 'ERR_MISSING_ARGS' });
+
+    assert.deepEqual(1, '1');
+    assert.deepEqual({ a: 1 }, { a: '1' });
+    assert.deepEqual({ [sym]: 1 }, { [sym]: 2 });
+    assert.deepEqual(Object.create({ x: 1 }), {});
+    throws(() => assert.deepEqual({ a: 1 }, { a: 2 }), {
+      code: 'ERR_ASSERTION',
+      operator: 'deepEqual',
+      message: /^Expected values to be loosely deep-equal:/,
+    });
+    throws(() => assert.notDeepEqual({ a: 1 }, { a: '1' }), {
+      code: 'ERR_ASSERTION',
+      operator: 'notDeepEqual',
+      message: /^Expected values not to be loosely deep-equal:/,
+    });
+    throws(() => assert.deepEqual(1), { code: 'ERR_MISSING_ARGS' });
   },
 };

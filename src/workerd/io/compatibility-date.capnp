@@ -1961,4 +1961,13 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # limit that is not a number and a RangeError for a negative or NaN limit, with Node.js's error
   # messages. Without the flag, the helpers return 0 and the default limit for such arguments, and
   # `setMaxListeners()` throws a RangeError for any invalid limit.
+
+  nodeAssertLooseEquality @217 :Bool
+      $compatEnableFlag("node_assert_loose_equality")
+      $compatDisableFlag("no_node_assert_loose_equality")
+      $compatEnableDate("2027-01-26");
+  # `equal()`, `notEqual()`, `deepEqual()` and `notDeepEqual()` exported from `node:assert` use
+  # loose (`==`) comparison, as in Node.js: `assert.equal(1, '1')` passes, `assert.notEqual(1, '1')`
+  # throws, and `assert.deepEqual()` ignores prototypes and symbol keys. Without the flag they
+  # behave like their strict counterparts. `node:assert/strict` and `assert.strict` are unchanged.
 }

@@ -3,5 +3,13 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 export * from 'node-internal:internal_assert';
-import { default as assert } from 'node-internal:internal_assert';
-export default assert;
+// These shadow the module-level equal, notEqual, deepEqual and notDeepEqual
+// from the star export, which are loose under node_assert_loose_equality.
+export {
+  strictEqual as equal,
+  notStrictEqual as notEqual,
+  deepStrictEqual as deepEqual,
+  notDeepStrictEqual as notDeepEqual,
+} from 'node-internal:internal_assert';
+import { strict } from 'node-internal:internal_assert';
+export default strict;
