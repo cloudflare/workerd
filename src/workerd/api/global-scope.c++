@@ -171,9 +171,8 @@ class AccessIdentityChannel final: public IoChannelFactory::SubrequestChannel {
 
 }  // namespace
 
-jsg::Promise<jsg::Value> AccessContext::getIdentity(jsg::Lock& js,
-    const jsg::TypeHandler<jsg::Ref<JsRpcProperty>>& rpcPropHandler,
-    const jsg::TypeHandler<jsg::Function<jsg::Value()>>& getIdentityFnHandler) {
+jsg::Promise<jsg::Value> AccessContext::getIdentity(
+    jsg::Lock& js, const jsg::TypeHandler<jsg::Ref<JsRpcPromise>>& rpcPromiseHandler) {
   // Dispatch `getIdentity` JS-RPC on the Access binding worker's subrequest channel, through the
   // channels of this AccessContext's request, which add that request's identity as the binding's
   // props. Resolves to `undefined` when no identity service channel is configured.
@@ -188,17 +187,13 @@ jsg::Promise<jsg::Value> AccessContext::getIdentity(jsg::Lock& js,
     auto fetcher = newServiceStub(js,
         ServiceTarget(kj::mv(identityService), Fetcher::RequiresHostAndProtocol::NO, InHouse::YES));
 
-    auto rpcProp = JSG_REQUIRE_NONNULL(fetcher.getRpcMethodInternal(js, kj::str("getIdentity")),
-        Error, "Access binding worker is missing the getIdentity method");
-
-    auto getIdentityFn = JSG_REQUIRE_NONNULL(
-        getIdentityFnHandler.tryUnwrap(js, rpcPropHandler.wrap(js, kj::mv(rpcProp))), Error,
-        "Access binding worker getIdentity is not callable");
+    auto rpcPromise = fetcher.callRpcMethodInternal(js, "getIdentity"_kj, nullptr);
 
     // The RPC method returns a `JsRpcPromise` (custom thenable). Normalize it into a real promise
     // via a resolver so we're independent of the `unwrapCustomThenables` compat flag.
     auto paf = js.newPromiseAndResolver<jsg::Value>();
-    paf.resolver.resolve(js, getIdentityFn(js));
+    paf.resolver.resolve(
+        js, jsg::Value(js.v8Isolate, rpcPromiseHandler.wrap(js, kj::mv(rpcPromise))));
     return context.attachSpans(js, kj::mv(paf.promise), kj::mv(span));
   }
 

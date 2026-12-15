@@ -39,6 +39,7 @@ class Tracing;
 class TailEvent;
 class Cache;
 class CacheStorage;
+class JsRpcPromise;
 class JsRpcProperty;
 class Crypto;
 class CryptoKey;
@@ -307,13 +308,10 @@ class AccessContext: public jsg::Object {
   // JS `undefined` value. The TS type is pinned to `CloudflareAccessIdentity | undefined` via the
   // JSG_TS_OVERRIDE below.
   //
-  // `rpcPropHandler` wraps the `JsRpcProperty` returned by `Fetcher::getRpcMethodInternal` into a
-  // JS value; `getIdentityFnHandler` then adapts it into a `jsg::Function` so we can invoke the
-  // RPC method as a C++ functor without hand-rolling raw `v8::Function` casts. Both are injected
-  // automatically by JSG.
-  jsg::Promise<jsg::Value> getIdentity(jsg::Lock& js,
-      const jsg::TypeHandler<jsg::Ref<JsRpcProperty>>& rpcPropHandler,
-      const jsg::TypeHandler<jsg::Function<jsg::Value()>>& getIdentityFnHandler);
+  // `rpcPromiseHandler`, which JSG injects, wraps the `JsRpcPromise` of the call made with
+  // `Fetcher::callRpcMethodInternal` into a JS value.
+  jsg::Promise<jsg::Value> getIdentity(
+      jsg::Lock& js, const jsg::TypeHandler<jsg::Ref<JsRpcPromise>>& rpcPromiseHandler);
 
   JSG_RESOURCE_TYPE(AccessContext) {
     JSG_READONLY_INSTANCE_PROPERTY(aud, getAud);

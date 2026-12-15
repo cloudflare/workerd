@@ -2593,9 +2593,7 @@ kj::Maybe<jsg::Ref<JsRpcProperty>> Fetcher::getRpcMethodInternal(jsg::Lock& js, 
 
 jsg::Ref<JsRpcPromise> Fetcher::callRpcMethodInternal(
     jsg::Lock& js, kj::ArrayPtr<const char> name, kj::ArrayPtr<v8::Local<v8::Value>> args) {
-  auto method = JSG_REQUIRE_NONNULL(
-      getRpcMethodInternal(js, kj::str(name)), Error, "missing ", name, " method");
-  return method->callInternal(js, args);
+  return ServiceStub(JSG_THIS).callRpcMethodInternal(js, name, args);
 }
 
 void Fetcher::serialize(jsg::Lock& js, jsg::Serializer& serializer) {

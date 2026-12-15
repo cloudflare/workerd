@@ -13,6 +13,7 @@ namespace workerd::api {
 class DurableObject;
 class DurableObjectId;
 class Fetcher;
+class JsRpcPromise;
 class JsRpcProperty;
 class ServiceTarget;
 class ServiceTargetHolder;
@@ -62,6 +63,13 @@ class Fetcher {
   // A JS RPC method of the stub, without the `fetcher_rpc` compatibility gate that the stub's
   // wildcard property applies, for bindings implemented over a service stub.
   kj::Maybe<jsg::Ref<JsRpcProperty>> getRpcMethodInternal(jsg::Lock& js, kj::String name);
+
+  // Calls the JS RPC method `name` of the stub with `args`, as `stub[name](...args)` would, for
+  // bindings implemented over a service stub: without a JavaScript property lookup, so that
+  // nothing user code sets on the stub's prototype intercepts it, and, as getRpcMethodInternal(),
+  // without the compatibility gate. An empty `args` is a call with no arguments.
+  jsg::Ref<JsRpcPromise> callRpcMethodInternal(
+      jsg::Lock& js, kj::ArrayPtr<const char> name, kj::ArrayPtr<v8::Local<v8::Value>> args);
 
   // Registers the stub's connection string override (if not already registered) and returns the
   // mapped `host:port`. Shared by ctx.mapVirtualHost() and the internal Hyperdrive binding.

@@ -89,6 +89,13 @@ kj::Maybe<jsg::Ref<JsRpcProperty>> Fetcher::getRpcMethodInternal(jsg::Lock& js, 
   KJ_UNREACHABLE;
 }
 
+jsg::Ref<JsRpcPromise> Fetcher::callRpcMethodInternal(
+    jsg::Lock& js, kj::ArrayPtr<const char> name, kj::ArrayPtr<v8::Local<v8::Value>> args) {
+  auto method = JSG_REQUIRE_NONNULL(
+      getRpcMethodInternal(js, kj::str(name)), Error, "missing ", name, " method");
+  return method->callInternal(js, args);
+}
+
 kj::String Fetcher::mapVirtualHost(jsg::Lock& js, uint16_t port) {
   KJ_SWITCH_ONEOF(impl) {
     KJ_CASE_ONEOF(cpp, jsg::Ref<api::Fetcher>) {
