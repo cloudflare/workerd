@@ -44,6 +44,7 @@ export default {
       // Used by buildTree to match a child invocation's parentSpanId to this invocation.
       allSpanIds: new Set([topLevelSpanId]),
       events: JSON.stringify(event.event),
+      completed: false,
     };
     allInvocations.push(entry);
 
@@ -56,6 +57,7 @@ export default {
       // must match the span opened by the Onset event.
       if (event.event.type == 'outcome') {
         assert.strictEqual(event.spanContext.spanId, topLevelSpanId);
+        entry.completed = true;
       } else if (event.event.type == 'spanOpen') {
         // Every SpanOpen event must have another span or the Onset as its parent, as described by
         // the SpanContext spanId.
@@ -547,9 +549,19 @@ sortTreeChildren(expected);
 
 export const test = {
   async test() {
-    // HACK: The prior tests terminates once the scheduled() invocation has returned a response, but
-    // propagating the outcome of the invocation may take longer. Wait briefly so this can go ahead.
-    await scheduler.wait(50);
+    // Prior tests resolve once their handler returns, while outcome propagation (plus debug
+    // per-request GC passes during drain) can exceed a single 50ms wait. Poll until all
+    // observed invocations have reported their outcome, bounded at ~5s so a missing outcome
+    // still fails the assertions below.
+    for (let i = 0; i < 100; i++) {
+      await scheduler.wait(50);
+      if (
+        allInvocations.length > 0 &&
+        allInvocations.every((inv) => inv.completed)
+      ) {
+        break;
+      }
+    }
 
     verifyTraceIds(allInvocations);
 
