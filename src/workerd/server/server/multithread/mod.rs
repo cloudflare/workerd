@@ -95,8 +95,9 @@ pub struct ActorKey {
     pub key: String,
 }
 
-/// Deterministically maps `(service, class_name, key)` to a worker index in `0..worker_count`
-/// using 64-bit FNV-1a.
+/// Deterministically maps `(service, class_name, key)` to a worker index in `0..worker_count`.
+///
+/// Uses 64-bit FNV-1a followed by a `SplitMix64` finalizer for uniform low-bit distribution.
 #[must_use]
 pub fn worker_for_actor(service: &str, class_name: &str, key: &str, worker_count: usize) -> usize {
     let count = u64::try_from(worker_count.max(1)).unwrap_or(u64::MAX);
@@ -109,6 +110,9 @@ pub fn worker_for_actor(service: &str, class_name: &str, key: &str, worker_count
         hash ^= 0xff;
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^= hash >> 31;
     usize::try_from(hash % count).unwrap_or(0)
 }
 
