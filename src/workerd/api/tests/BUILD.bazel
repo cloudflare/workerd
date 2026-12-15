@@ -287,6 +287,10 @@ CONNECT_HANDLER_PORT_BINDINGS = {
 }
 
 wd_test(
+    # Eight worker services build startup snapshots before any case runs, compiling the
+    # per-isolate bootstrap from source under --predictable; in arm64 debug builds with
+    # @all-autogates that can exceed the 15s medium timeout.
+    size = "large",
     src = "connect-handler-test.wd-test",
     args = ["--experimental"],
     data = [
