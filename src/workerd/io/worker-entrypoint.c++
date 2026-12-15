@@ -331,6 +331,9 @@ void WorkerEntrypoint::init(kj::Own<const Worker> worker,
 
   kj::Own<IoContext> context;
   KJ_IF_SOME(a, actor) {
+    // A request that got the actor before it aborted mustn't join its aborted IoContext, or create
+    // a new one after abort() released it, which would run the aborted actor's code again.
+    a.get()->requireNotAborted();
     KJ_IF_SOME(rc, a.get()->getIoContext()) {
       context = kj::addRef(rc);
     } else {

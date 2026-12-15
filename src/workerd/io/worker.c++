@@ -4438,6 +4438,10 @@ struct Worker::Actor::Impl {
   // `ioContext` is constructed, this will be fulfilled with `ioContext.onAbort()`.
   kj::Maybe<kj::Own<kj::PromiseFulfiller<kj::Promise<void>>>> abortFulfiller;
 
+  // The exception abort() stopped the actor with, unless the actor had already aborted itself, in
+  // which case its IoContext has the reason. See requireNotAborted().
+  kj::Maybe<kj::Exception> abortedWith;
+
   // Task which periodically flushes metrics. Initialized after `ioContext` is initialized.
   kj::Maybe<kj::Promise<void>> metricsFlushLoopTask;
 
@@ -4773,21 +4777,33 @@ void Worker::Actor::shutdownActorCache(kj::Maybe<const kj::Exception&> error) {
   }
 }
 
-void Worker::Actor::abort(const kj::Exception& error) {
+void Worker::Actor::abort(const kj::Exception& error, uint16_t reasonCode) {
   KJ_IF_SOME(ctx, impl->ioContext) {
-    impl->metrics->shutdown(0, ctx->getLimitEnforcer());
+    if (ctx->getAbortReason() != kj::none) {
+      // The actor already aborted its execution, and its in-flight events are failing with their
+      // own outcomes. They end on their own as abort unwinds them, and IoContext is released with
+      // the actor.
+      impl->shutdownFlag.signal();
+      return;
+    }
+    impl->metrics->shutdown(reasonCode, ctx->getLimitEnforcer());
     ctx->abort(error.clone());
   } else {
     shutdownActorCache(error);
   }
+  impl->abortedWith = error.clone();
   impl->shutdownFlag.signal();
 
-  // Now hard-cancel everything that might be using the actor.
+  // Now hard-cancel everything that might be using the actor. Every event the canceler holds had
+  // entered the actor, so its handler may have run: mark the failure so that callers do not retry
+  // it as one that was never delivered.
   //
   // Canceling tasks can queue more tasks (especially drain() tasks), so keep canceling until
   // nothing more is queued.
+  auto inFlightError = error.clone();
+  jsg::setActorDeliveryPosition(inFlightError, jsg::ActorDeliveryPosition::MAY_HAVE_RUN_USER_CODE);
   while (!impl->abortCanceler.isEmpty()) {
-    impl->abortCanceler.cancel(error);
+    impl->abortCanceler.cancel(inFlightError);
   }
 
   KJ_IF_SOME(ctx, impl->ioContext) {
@@ -5121,6 +5137,25 @@ InputGate& Worker::Actor::getInputGate() {
 
 OutputGate& Worker::Actor::getOutputGate() {
   return impl->outputGate;
+}
+
+void Worker::Actor::requireNotAborted() {
+  // A hard abort keeps its reason even after it releases the IoContext. An existing IoContext can
+  // also have aborted on its own.
+  auto reason = impl->abortedWith.map([](kj::Exception& e) { return e.clone(); });
+  if (reason == kj::none) {
+    KJ_IF_SOME(ctx, impl->ioContext) {
+      reason = ctx->getAbortReason();
+    }
+  }
+
+  KJ_IF_SOME(e, reason) {
+    // A new exception, so that the events already failing with the abort keep their own.
+    auto refusal = kj::Exception(
+        kj::Exception::Type::DISCONNECTED, __FILE__, __LINE__, kj::str(e.getDescription()));
+    jsg::setActorDeliveryPosition(refusal, jsg::ActorDeliveryPosition::NOT_DELIVERED);
+    kj::throwException(kj::mv(refusal));
+  }
 }
 
 kj::Maybe<IoContext&> Worker::Actor::getIoContext() {

@@ -1210,11 +1210,19 @@ class Worker::Actor final: public kj::Refcounted {
   void shutdownActorCache(kj::Maybe<const kj::Exception&> error);
 
   // Immediately, synchronously abort all work going on in the actor. All requests throw the
-  // given exception. All background work stops. Any async task that holds a strong reference on
-  // the Actor is canceled, so that there should be no more references floating around.
-  void abort(const kj::Exception& error);
+  // given exception, marked as delivered to the actor. All background work stops. Any async task
+  // that holds a strong reference on the Actor is canceled, so that there should be no more
+  // references floating around.
+  //
+  // `reasonCode` says why the actor stopped. It is passed to ActorObserver::shutdown(), so that
+  // the embedder's metrics can record it.
+  //
+  // If the actor's IoContext already aborted, abort() only resolves onShutdown(). The requests keep
+  // their own failures and end as that abort unwinds them. abort() then doesn't report the shutdown
+  // to the ActorObserver. An embedder that wants it reported can call shutdown() too.
+  void abort(const kj::Exception& error, uint16_t reasonCode = 0);
 
-  // Get a promise that resolves when `shutdown()` has been called.
+  // Get a promise that resolves when `shutdown()` or `abort()` has been called.
   kj::Promise<void> onShutdown();
 
   // Get a promise that rejects when this actor becomes broken in some way. See doc comments for
@@ -1254,6 +1262,13 @@ class Worker::Actor final: public kj::Refcounted {
 
   InputGate& getInputGate();
   OutputGate& getOutputGate();
+
+  // Throws if the actor aborted: abort() stopped it, or its IoContext aborted, as through
+  // ctx.abort(), a resource limit or a failed constructor. A request that got the actor before the
+  // abort then can't start or join it. The exception has the abort's description, is DISCONNECTED,
+  // and is marked as not delivered to the actor, so the caller can retry the request against a new
+  // instance.
+  void requireNotAborted();
 
   // Get the IoContext which should be used for all activity in this Actor. Returns null if
   // setIoContext() hasn't been called yet.
