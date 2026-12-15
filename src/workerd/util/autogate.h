@@ -191,7 +191,12 @@ namespace workerd::util {
      the C++ methods in api/global-scope.h. They schedule through those methods, so timer ids      \
      stay unique across both, and setImmediate() returns the C++ Immediate, which node:timers'     \
      clearImmediate() also accepts. */                                                             \
-  V(TS_TIMERS)
+  V(TS_TIMERS)                                                                                     \
+  /* The continuations that record a Socket's `opened` outcome hold the Socket weakly, so a        \
+     Socket whose request ended before `opened` settled can be collected. When disabled, they      \
+     hold it strongly and keep it, with its streams, alive until its isolate is torn down. See     \
+     Socket::trackOpenedState(). */                                                                \
+  V(SOCKET_OPENED_STATE_WEAK)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

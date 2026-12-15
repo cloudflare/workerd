@@ -340,6 +340,20 @@ wd_test(
 )
 
 wd_test(
+    src = "socket-pending-open-gc-test.wd-test",
+    args = ["--experimental"],
+    data = ["socket-pending-open-gc-test.js"],
+)
+
+wd_test(
+    src = "socket-pending-open-gc-gate-off-test.wd-test",
+    args = ["--experimental"],
+    data = ["socket-pending-open-gc-test.js"],
+    # Every gate is on in that variant.
+    generate_all_autogates_variant = False,
+)
+
+wd_test(
     src = "socket-disconnect-gc-test.wd-test",
     args = ["--experimental"],
     data = ["socket-disconnect-gc-test.js"],

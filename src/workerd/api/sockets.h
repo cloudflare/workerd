@@ -381,8 +381,9 @@ class Socket: public jsg::Object {
   void wireClosedToDisconnect(jsg::Lock& js, kj::Promise<bool> disconnected);
 
   // Observes the `opened` promise and records its settled state in `openedState`. Must be called
-  // after allocation (it uses JSG_THIS, which requires an initialized refcount). This lets
-  // serialize() reject transfers of sockets that haven't finished connecting.
+  // after allocation (it refers to this Socket through JSG_THIS or JSG_THIS_WEAK, which require an
+  // initialized refcount). This lets serialize() reject transfers of sockets that haven't finished
+  // connecting.
   void trackOpenedState(jsg::Lock& js);
 
   // RPC serialization support

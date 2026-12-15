@@ -1,0 +1,29 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  v8Flags = ["--expose-gc"],
+  services = [
+    ( name = "socket-pending-open-gc-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "socket-pending-open-gc-test.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat_v2",
+          "enable_weak_ref",
+          "connect_handler_immediate_tls",
+        ],
+        bindings = [
+          (name = "SELF", service = "socket-pending-open-gc-test"),
+          (name = "openedStateWeak", json = "true"),
+          ( name = "NEVER_ACCEPTS",
+            service = (name = "socket-pending-open-gc-test", entrypoint = "NeverAccepts")),
+        ],
+      )
+    ),
+    ( name = "internet",
+      network = (allow = ["private"]),
+    ),
+  ],
+  autogates = ["workerd-autogate-socket-opened-state-weak"],
+);
