@@ -992,6 +992,9 @@ kj_test(
 
 kj_test(
     src = "worker-entrypoint-test.c++",
+    # Each case creates a fresh TestFixture isolate; running them all in one process can exceed
+    # the 15s medium-test timeout in debug builds with all autogates enabled.
+    shard_count = 4,
     deps = [
         ":bench_capnp",
         ":timer-test-fixture",
