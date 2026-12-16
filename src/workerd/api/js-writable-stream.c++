@@ -46,8 +46,8 @@ jsg::Promise<void> writableStreamAbort(
 }
 
 // The forcible close: the TS-side internal close algorithm (spec WritableStreamClose
-// equivalent), likewise lock-blind. Already closed-or-closing resolves (idempotent);
-// errored rejects with the stored error -- matching the legacy controller's close().
+// equivalent), likewise lock-blind. A pending close is awaited; already closed resolves,
+// and errored rejects with the stored error.
 jsg::Promise<void> writableStreamClose(jsg::Lock& js, jsg::JsObject obj) {
   jsg::JsValue result = webstreams::dispatchCall(js, "writableStreamClose", obj);
   // The result must be a promise
@@ -308,13 +308,15 @@ JsWritableStream JsWritableStream::create(jsg::Lock& js,
       ioContext, kj::mv(sink), kj::mv(observer), maybeHighWaterMark, kj::mv(maybeClosureWaitable)));
 }
 
-JsWritableStream JsWritableStream::fromWrite(
-    jsg::Lock& js, kj::Function<jsg::Promise<void>(jsg::Lock&, jsg::JsValue)> write) {
+JsWritableStream JsWritableStream::fromWrite(jsg::Lock& js,
+    kj::Function<jsg::Promise<void>(jsg::Lock&, jsg::JsValue)> write,
+    kj::Function<jsg::Promise<void>(jsg::Lock&)> close) {
   if (!isTypeScriptStreamsEnabled(js)) {
     UnderlyingSink underlyingSink;
+    underlyingSink.close = [close = kj::mv(close)](jsg::Lock& js) mutable { return close(js); };
     underlyingSink.write = [write = kj::mv(write)](jsg::Lock& js, jsg::JsValue chunk,
                                UnderlyingSink::Controller) mutable { return write(js, chunk); };
-    return JsWritableStream(WritableStream::constructor(js, kj::mv(underlyingSink), kj::none));
+    return JsWritableStream(WritableStream::createJsBacked(js, kj::mv(underlyingSink), kj::none));
   }
 
   // TypeScript arm
@@ -326,11 +328,14 @@ JsWritableStream JsWritableStream::fromWrite(
     });
   });
 
-  auto sinkObj = js.obj();
-  sinkObj.set(js, "write"_kj, jsg::JsValue(tsWrite));
-
-  auto constructor = webstreams::getCppExport(js, "WritableStream");
-  return JsWritableStream(js, constructor.newInstance(js, jsg::JsValue(sinkObj)).addRef(js));
+  auto tsClose = js.wrapPromiseReturningFunction(js.v8Context(),
+      [close = kj::mv(close)](jsg::Lock& js,
+          const v8::FunctionCallbackInfo<v8::Value>&) mutable -> jsg::Promise<jsg::Value> {
+    return close(js).then(js, [](jsg::Lock& js) { return js.v8Ref<v8::Value>(js.v8Undefined()); });
+  });
+  auto stream = webstreams::dispatchCall(
+      js, "createInternalWritableStream", jsg::JsValue(tsWrite), jsg::JsValue(tsClose));
+  return JsWritableStream(js, KJ_REQUIRE_NONNULL(JSG_TRY_CAST_OBJECT(stream)).addRef(js));
 }
 
 JsWritableStream JsWritableStream::addRef(jsg::Lock& js) {
@@ -462,7 +467,7 @@ jsg::Promise<void> JsWritableStream::forceClose(jsg::Lock& js) {
     KJ_CASE_ONEOF(stream, jsg::Ref<WritableStream>) {
       // Going through the controller (rather than WritableStream::close()) deliberately
       // bypasses the "is locked to a writer" check.
-      return stream->getController().close(js);
+      return stream->getController().closeForTeardown(js);
     }
     KJ_CASE_ONEOF(obj, jsg::JsRef<jsg::JsObject>) {
       // The TS-side internal close algorithm is likewise lock-blind.

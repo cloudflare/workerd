@@ -1982,4 +1982,12 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # ED A0 80 for U+D800), which is not valid UTF-8, and give different compressed output and
   # checksums. Calls with `info: true` and the stream classes already used `Buffer.from()`, so
   # they give U+FFFD either way.
+
+  udpEgress @219 :Bool
+      $compatEnableFlag("udp_egress")
+      $experimental;
+  # Enables connect(address, { protocol: "udp" }). UDP sockets use value-mode streams of
+  # Uint8Array reads and BufferSource writes, with one chunk per packet.
+  # Temporary rollout flag for this additive API. At general availability, remove its checks
+  # and rename the field obsolete instead of assigning a compatibility enable date.
 }

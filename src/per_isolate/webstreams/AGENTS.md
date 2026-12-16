@@ -216,9 +216,10 @@ connection.
     record classes (`isInternalRecord`, a private brand check that runs
     no trap of a Proxy argument), which the transform, identity,
     compression, encoding, digest and file-system writable streams use,
-    and those over native sources and sinks. The C++ bridge's `from()`,
-    `fromPull()` and `fromWrite()` arms pass plain objects, so they are
-    gated, as C++ gates those paths. The five controller and BYOB-request
+    and those over native sources and sinks. The C++ bridge's `from()`
+    is gated. Internal `fromPull()` and `fromWrite()` use private
+    `cppExports` factories with record-class sources and sinks, matching
+    C++'s internal factories. The five controller and BYOB-request
     globals are installed whatever the flag says, unlike C++'s (readable
     ledger #39).
   - `transformstream_enable_standard_constructor`: without it, user

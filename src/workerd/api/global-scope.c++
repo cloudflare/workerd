@@ -511,8 +511,8 @@ kj::Promise<void> ServiceWorkerGlobalScope::connectUdp(kj::String host,
     auto& ioContext = IoContext::current();
     jsg::Lock& js = lock;
 
-    jsg::Ref<Socket> jsSocket =
-        setupDatagramSocket(js, ownChannel.addRef().toOwn(), kj::mv(clientAddress), kj::mv(host));
+    jsg::Ref<Socket> jsSocket = setupDatagramSocket(js, ownChannel.addRef().toOwn(),
+        kj::mv(clientAddress), kj::mv(host), kj::Maybe<kj::Exception>(kj::none));
 
     kj::Maybe<SpanBuilder> span = ioContext.makeTraceSpan("connect_handler"_kjc);
     auto promise = handler(js, kj::mv(jsSocket), eh.env.addRef(js), eh.getCtx(js));

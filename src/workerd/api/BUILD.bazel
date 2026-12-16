@@ -1079,10 +1079,12 @@ kj_test(
 
 kj_test(
     src = "sockets-test.c++",
+    shard_count = 2,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
-        "//src/workerd/tests:test-fixture",
+        "//src/workerd/tests:test-fixture-expose-gc",
+        "@capnp-cpp//src/capnp:capnp-rpc",
     ],
 )
 
