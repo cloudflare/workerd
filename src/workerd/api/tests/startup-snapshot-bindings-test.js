@@ -81,6 +81,9 @@ switch (MODE) {
   case 'analytics-engine':
     captured = env.AE;
     break;
+  case 'queue':
+    captured = env.QUEUE;
+    break;
   default:
     throw new Error(`unknown MODE ${MODE}`);
 }
@@ -223,6 +226,17 @@ async function checks() {
         blob: text(point.blob1) === 'b',
       };
     }
+    case 'queue': {
+      // The binding sends the message to this Worker's fetch handler.
+      const arrived = new Promise((resolve) => {
+        deliverMessage = resolve;
+      });
+      await captured.send('m', { contentType: 'text' });
+      return {
+        sameBinding: captured === env.QUEUE,
+        works: (await arrived) === 'm',
+      };
+    }
   }
 }
 
@@ -241,10 +255,25 @@ async function connectMock(socket) {
   await writer.close();
 }
 
+// Set while the queue case waits for its message.
+let deliverMessage;
+
 async function fetch(request) {
   if (MODE === 'analytics-engine' && request.method === 'POST') {
     deliverDataPoint(await request.json());
     return new Response('');
+  }
+  if (MODE === 'queue' && new URL(request.url).pathname === '/message') {
+    deliverMessage(await request.text());
+    return Response.json({
+      metadata: {
+        metrics: {
+          backlogCount: 0,
+          backlogBytes: 0,
+          oldestMessageTimestamp: 0,
+        },
+      },
+    });
   }
   return Response.json({
     mode: MODE,
@@ -269,6 +298,7 @@ async function test(ctrl, env) {
     'wrapped-subclass-nmr',
     'wrapped-no-rpc-flag',
     'wrapped-plain',
+    'queue',
   ];
   // Cases that fail the zygote, or whose bindings keep them out of the pipeline: always plain
   // Workers.

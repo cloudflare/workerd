@@ -45,6 +45,7 @@ const unitTests :Workerd.Config = (
           (name = "wrapped-hyperdrive", service = "wrapped-hyperdrive"),
           (name = "crypto-key", service = "crypto-key"),
           (name = "analytics-engine", service = "analytics-engine"),
+          (name = "queue", service = "queue"),
         ],
       )
     ),
@@ -270,6 +271,24 @@ const unitTests :Workerd.Config = (
           # The binding writes each data point to this Worker's own fetch handler, with the
           # service's name as its dataset.
           (name = "AE", analyticsEngine = "analytics-engine"),
+        ],
+      )
+    ),
+    ( name = "queue",
+      worker = (
+        modules = .modules,
+        # The message the case sends settles a promise its request created.
+        compatibilityFlags = [
+          "nodejs_compat",
+          "typescript_implemented_streams",
+          "experimental",
+          "unsafe_module",
+          "handle_cross_request_promise_resolution",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"queue\""),
+          # The binding sends its requests to this Worker's own fetch handler.
+          (name = "QUEUE", queue = "queue"),
         ],
       )
     ),

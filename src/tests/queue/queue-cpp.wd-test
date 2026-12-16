@@ -1,0 +1,48 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Queue = import "queue-modules.capnp";
+
+# Runs the queue suite against the C++ WorkerQueue (api/queue.h).
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "queue-cpp",
+      worker = (
+        modules = Queue.modules,
+        compatibilityFlags = Queue.flags,
+        bindings = [
+          (name = "QUEUE", queue = "queue-cpp"),
+        ],
+      )
+    ),
+    ( name = "queue-cpp-legacy",
+      worker = (
+        modules = Queue.modules,
+        compatibilityFlags = Queue.legacyFlags,
+        bindings = [
+          (name = "QUEUE", queue = "queue-cpp-legacy"),
+          (name = "LEGACY_FLAGS", json = "true"),
+        ],
+      )
+    ),
+    ( name = "queue-cpp-no-error-codes",
+      worker = (
+        modules = Queue.modules,
+        compatibilityFlags = Queue.noErrorCodesFlags,
+        bindings = [
+          (name = "QUEUE", queue = "queue-cpp-no-error-codes"),
+          (name = "NO_ERROR_CODES", json = "true"),
+        ],
+      )
+    ),
+    ( name = "queue-cpp-spec-attributes",
+      worker = (
+        modules = Queue.specAttributesModules,
+        compatibilityFlags = Queue.specAttributesFlags,
+        bindings = [(name = "QUEUE", queue = "queue-cpp")],
+      )
+    ),
+    (name = "queue-spans", worker = Queue.spansWorker),
+    (name = "queue-spans-backend", worker = Queue.spansBackendWorker),
+    (name = "queue-spans-tail", worker = Queue.spansTailWorker),
+  ],
+);
