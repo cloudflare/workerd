@@ -1342,7 +1342,10 @@ kj::Array<FileSystemModule::DirEntHandle> FileSystemModule::readdir(
   auto& vfs = workerd::VirtualFileSystem::current(js);
   NormalizedFilePath normalizedPath(js, kj::mv(path));
 
-  KJ_IF_SOME(node, vfs.resolve(js, normalizedPath, {.followLinks = false})) {
+  // Like Node.js, follow symbolic links in the path, the last component included: a link
+  // to a directory lists the target, under the path as passed. A dangling link resolves to
+  // nothing (ENOENT), a link to a file to the file (ENOTDIR), and a loop to an error (ELOOP).
+  KJ_IF_SOME(node, vfs.resolve(js, normalizedPath, {.followLinks = true})) {
     KJ_SWITCH_ONEOF(node) {
       KJ_CASE_ONEOF(dir, kj::Rc<workerd::Directory>) {
         kj::Vector<DirEntHandle> entries;
@@ -1354,8 +1357,8 @@ kj::Array<FileSystemModule::DirEntHandle> FileSystemModule::readdir(
             js, "readdir"_kj, nullptr, fileUrlToPathString(normalizedPath.url));
       }
       KJ_CASE_ONEOF(link, kj::Rc<workerd::SymbolicLink>) {
-        node::THROW_ERR_UV_EINVAL(
-            js, "readdir"_kj, nullptr, fileUrlToPathString(normalizedPath.url));
+        // Links are followed above, so resolve() never returns one here.
+        KJ_UNREACHABLE;
       }
       KJ_CASE_ONEOF(err, workerd::FsError) {
         throwFsError(js, err, "readdir"_kj, fileUrlToPathString(normalizedPath.url));
