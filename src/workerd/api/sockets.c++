@@ -1788,7 +1788,12 @@ jsg::Promise<void> Socket::maybeCloseWriteSide(jsg::Lock& js) {
   // The writable is closed, or has a close() or a flush() (from startTls() or
   // internalNewHttpClient()) queued, so don't close it again. In the last two cases its write side
   // hasn't been shut down yet. The readable has reached the peer's EOF, so resolve `closed`, and
-  // cancel the disconnect watcher, whose only job is to settle it.
+  // cancel the disconnect watcher, whose only job is to settle it. Keep the connection: the queued
+  // operation still needs it, startTls() and internalNewHttpClient() take it over, and close()
+  // destroys it.
+  //
+  // TODO(soon): STOR-6005 follow-up. On a half-closed socket the connection stays open until
+  // close() or garbage collection. Release it once the writable's close() has completed.
   if (writable.isClosedOrClosing(js)) {
     cancelDisconnectWatcher();
     closedResolver.resolve(js);
@@ -1806,8 +1811,12 @@ jsg::Promise<void> Socket::maybeCloseWriteSide(jsg::Lock& js) {
                 ref->closedResolver.reject(js, exc.getHandle(js));
               }))
       .then(js, JSG_VISITABLE_LAMBDA((ref = JSG_THIS), (ref), (jsg::Lock& js) {
-        ref->cancelDisconnectWatcher();
         ref->closedResolver.resolve(js);
+        // Both directions have ended: the readable has reached the peer's EOF, and forceClose()
+        // has flushed what was queued on the writable and shut its write side down. Nothing uses
+        // the connection any more, so destroy it now, as close() does, instead of leaving it to
+        // garbage collection or the IoContext's teardown.
+        ref->connectionData = kj::none;
       }));
 }
 
@@ -1815,9 +1824,8 @@ void Socket::cancelDisconnectWatcher() {
   // The watcher can't be left to finish on its own: on an in-process pipe, whenWriteDisconnected()
   // never resolves once the local write side has been shut down. Canceling it resolves
   // `disconnected` as canceled (see handleDisconnected()), so the task that awaits it in
-  // wireClosedToDisconnect() finishes. The connection itself stays open until close() or garbage
-  // collection, so a write or close still queued on the writable completes, and the peer sees it
-  // before the connection goes away.
+  // wireClosedToDisconnect() finishes. The connection itself stays open, so the close() or flush()
+  // still queued on the writable completes, and the peer sees it before the connection goes away.
   KJ_IF_SOME(data, connectionData) {
     data->watchForDisconnectTask = kj::none;
   }
