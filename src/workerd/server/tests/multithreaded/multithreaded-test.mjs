@@ -433,12 +433,57 @@ function freshGetJson(port, path, timeoutMs = 15_000) {
   });
 }
 
+// Decodes a complete HTTP/1.1 chunked body from `buf`, returning `null` if more data is needed.
+function tryDecodeChunkedBody(buf) {
+  const parts = [];
+  let offset = 0;
+  while (offset < buf.length) {
+    const lineEnd = buf.indexOf('\r\n', offset);
+    if (lineEnd === -1) return null;
+    const sizeText = buf
+      .subarray(offset, lineEnd)
+      .toString('ascii')
+      .split(';', 1)[0]
+      .trim();
+    if (!/^[0-9a-fA-F]+$/.test(sizeText)) {
+      return buf.toString('utf8');
+    }
+    const size = Number.parseInt(sizeText, 16);
+    offset = lineEnd + 2;
+    if (size === 0) {
+      if (buf.subarray(offset, offset + 2).toString('ascii') === '\r\n') {
+        return Buffer.concat(parts).toString('utf8');
+      }
+      const trailerEnd = buf.indexOf('\r\n\r\n', offset);
+      if (trailerEnd === -1) return null;
+      return Buffer.concat(parts).toString('utf8');
+    }
+    if (buf.length < offset + size + 2) return null;
+    parts.push(buf.subarray(offset, offset + size));
+    offset += size + 2;
+  }
+  return null;
+}
+
 // Sends one HTTP/1.1 keep-alive GET over an existing TCP socket and waits for a complete
 // 200 JSON response without `Connection: close`, bounded by `timeoutMs`.
 function sendKeepAliveGet(socket, port, path = '/isolate', timeoutMs = 15_000) {
   return new Promise((resolve, reject) => {
+    if (socket.destroyed || socket.readableEnded || socket.writableEnded) {
+      const err = new Error(
+        `keep-alive socket already closed before GET ${path} ` +
+          `(destroyed=${socket.destroyed}, ` +
+          `readableEnded=${socket.readableEnded}, ` +
+          `writableEnded=${socket.writableEnded})`
+      );
+      socket.destroy();
+      reject(err);
+      return;
+    }
+
     let buf = Buffer.alloc(0);
     let settled = false;
+    let non200Head = null;
 
     const cleanup = () => {
       clearTimeout(timer);
@@ -456,15 +501,41 @@ function sendKeepAliveGet(socket, port, path = '/isolate', timeoutMs = 15_000) {
       reject(err);
     };
 
+    const failNon200 = (head, body) => {
+      const suffix = body ? `\n${body}` : '';
+      fail(
+        new Error(`unexpected keep-alive status for ${path}: ${head}${suffix}`)
+      );
+    };
+
+    const bufferedBody = () => {
+      const headerEnd = buf.indexOf('\r\n\r\n');
+      return headerEnd === -1
+        ? ''
+        : buf.subarray(headerEnd + 4).toString('utf8');
+    };
+
     const timer = setTimeout(() => {
+      if (non200Head !== null) {
+        failNon200(non200Head, bufferedBody());
+        return;
+      }
       fail(new Error(`keep-alive request timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
     const onClose = () => {
+      if (non200Head !== null) {
+        failNon200(non200Head, bufferedBody());
+        return;
+      }
       fail(new Error('keep-alive socket closed before response completed'));
     };
 
     const onEnd = () => {
+      if (non200Head !== null) {
+        failNon200(non200Head, bufferedBody());
+        return;
+      }
       fail(new Error('keep-alive socket ended before response completed'));
     };
 
@@ -474,15 +545,35 @@ function sendKeepAliveGet(socket, port, path = '/isolate', timeoutMs = 15_000) {
       if (headerEnd === -1) return;
       const head = buf.subarray(0, headerEnd).toString('utf8');
       const statusMatch = head.match(/^HTTP\/1\.1 (\d+)/);
+      const lenMatch = head.match(/^content-length:\s*(\d+)/im);
       if (!statusMatch || Number(statusMatch[1]) !== 200) {
-        fail(new Error(`unexpected keep-alive status: ${head}`));
+        non200Head = head;
+        const rawBody = buf.subarray(headerEnd + 4);
+        if (lenMatch) {
+          const expectedBodyLen = Number(lenMatch[1]);
+          if (rawBody.length < expectedBodyLen) return;
+          failNon200(
+            head,
+            rawBody.subarray(0, expectedBodyLen).toString('utf8')
+          );
+          return;
+        }
+        if (/^transfer-encoding:.*\bchunked\b/im.test(head)) {
+          const decoded = tryDecodeChunkedBody(rawBody);
+          if (decoded === null) return;
+          failNon200(head, decoded);
+          return;
+        }
+        if (/^connection:\s*close\b/im.test(head)) {
+          return;
+        }
+        failNon200(head, rawBody.toString('utf8'));
         return;
       }
       if (/^connection:\s*close\b/im.test(head)) {
         fail(new Error(`server closed keep-alive connection: ${head}`));
         return;
       }
-      const lenMatch = head.match(/^content-length:\s*(\d+)/im);
       if (!lenMatch) {
         fail(new Error(`missing Content-Length header: ${head}`));
         return;
@@ -507,7 +598,10 @@ function sendKeepAliveGet(socket, port, path = '/isolate', timeoutMs = 15_000) {
     socket.on('end', onEnd);
     socket.on('data', onData);
     socket.write(
-      `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: keep-alive\r\n\r\n`
+      `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: keep-alive\r\n\r\n`,
+      (err) => {
+        if (err) fail(err);
+      }
     );
   });
 }
@@ -872,37 +966,66 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
       socket.off('end', onUnexpectedClose);
       socket.off('close', onUnexpectedClose);
     }
-    const reusedFirst = await sendKeepAliveGet(opened[0].socket, port);
+    // Pick a second held socket on a distinct worker isolate before refreshing so both sockets
+    // retained for Step 11 start with a fresh idle timer. Step 11 cannot rely on two fresh
+    // connections landing on distinct threads while 300 keep-alive sockets are still closing
+    // asynchronously on worker threads (which can transiently skew Spread's least-loaded pick).
+    const otherCaller = opened.findLast(
+      (entry) => entry.body.isolateId !== opened[0].body.isolateId
+    );
+    assert.ok(
+      otherCaller,
+      'expected held keep-alive sockets to span at least two worker isolates'
+    );
+    const lastEntry = opened[opened.length - 1];
+    if (lastEntry !== otherCaller) {
+      const reusedLast = await sendKeepAliveGet(lastEntry.socket, port);
+      assert.equal(reusedLast.isolateId, lastEntry.body.isolateId);
+    }
+    const [reusedFirst, reusedOther] = await Promise.all([
+      sendKeepAliveGet(opened[0].socket, port),
+      sendKeepAliveGet(otherCaller.socket, port),
+    ]);
     assert.equal(reusedFirst.isolateId, opened[0].body.isolateId);
-    const reusedLast = await sendKeepAliveGet(
-      opened[opened.length - 1].socket,
-      port
-    );
-    assert.equal(
-      reusedLast.isolateId,
-      opened[opened.length - 1].body.isolateId
-    );
+    assert.equal(reusedOther.isolateId, otherCaller.body.isolateId);
 
-    // Close the held idle keep-alive sockets before SIGTERM drain.
+    const residentCallers = [opened[0], otherCaller];
+    const kept = new Set(residentCallers.map((entry) => entry.socket));
     for (const socket of keepAliveSockets.splice(0)) {
-      socket.destroy();
+      if (kept.has(socket)) {
+        keepAliveSockets.push(socket);
+      } else {
+        socket.destroy();
+      }
     }
 
     // 11. preventEviction DO namespaces (durable and ephemeral) reject unsafe.evict(stub), and
     //     dynamic workerLoader workers refuse unsupported multithreaded compatibility flags.
     //     Two callers on distinct threads guarantee at least one routed eviction per namespace.
-    for (const kind of ['durable', 'local']) {
+    const residentKinds = ['durable', 'local'];
+    for (const kind of residentKinds) {
       const path = `/resident?${kind}&barrier=${barrierUrl}`;
       const pair = await Promise.all([
-        freshGetJson(port, path),
-        freshGetJson(port, path),
+        sendKeepAliveGet(residentCallers[0].socket, port, path),
+        sendKeepAliveGet(residentCallers[1].socket, port, path),
       ]);
+      assert.equal(pair[0].caller, residentCallers[0].body.isolateId);
+      assert.equal(pair[1].caller, residentCallers[1].body.isolateId);
       assert.notEqual(pair[0].caller, pair[1].caller);
       assert.equal(pair[0].isolateId, pair[1].isolateId);
       assert.deepEqual(pair.map((r) => r.count).sort(), [1, 2]);
       for (const result of pair) {
         assert.match(result.error, /namespace has preventEviction set/);
       }
+    }
+
+    // Close the retained keep-alive sockets immediately after the barrier pairs, before the
+    // follow-up checks and SIGTERM drain.
+    for (const socket of keepAliveSockets.splice(0)) {
+      socket.destroy();
+    }
+
+    for (const kind of residentKinds) {
       assert.equal((await freshGetJson(port, `/resident?${kind}`)).count, 3);
     }
 
