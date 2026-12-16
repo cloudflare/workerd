@@ -120,7 +120,7 @@ export const cancelPendingReadsByteReaders = {
       const { body } = await env.SELF.fetch('http://test/delayed');
       const reader = body.getReader(mode ? { mode } : undefined);
       const read = startRead(reader);
-      reader.cancel();
+      const cancelled = reader.cancel();
       if (usingTsImpl) {
         const { done, value } = await read;
         ok(done);
@@ -128,6 +128,8 @@ export const cancelPendingReadsByteReaders = {
       } else {
         await rejects(read, { message: 'Stream was cancelled.' });
       }
+      await cancelled;
+      await env.SELF.fetch('http://test/release-delayed');
     }
   },
 };

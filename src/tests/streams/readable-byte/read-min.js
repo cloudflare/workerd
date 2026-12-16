@@ -331,24 +331,33 @@ export const byobReaderConstraints = {
   },
 };
 
-// readAtLeast() across a real fetch response (the SELF /chunked
-// endpoint; migrated from streams-test.js): waits across chunk
-// boundaries, returns early at stream end, and resolves done with an
-// empty view (the pinned internal_stream_byob_return_view behavior).
+// readAtLeast() across a real fetch response (the SELF /chunked-gated
+// + /chunked-next endpoints; migrated from streams-test.js): waits
+// across chunk boundaries, returns early at stream end, and resolves
+// done with an empty view (the pinned internal_stream_byob_return_view
+// behavior).
 export const readAtLeastByobReader = {
   async test(ctrl, env) {
-    const response = await env.SELF.fetch('http://test/chunked');
+    const response = await env.SELF.fetch('http://test/chunked-gated');
     const reader = response.body.getReader({ mode: 'byob' });
-    // Server chunks: foo, bar, b, a, z.
-    let result = await reader.readAtLeast(4, new Uint8Array(20));
+    // Server chunks: foo, bar, b, a, z (+ close), one per /chunked-next.
+    const firstRead = reader.readAtLeast(4, new Uint8Array(20));
+    await env.SELF.fetch('http://test/chunked-next');
+    await env.SELF.fetch('http://test/chunked-next');
+    let result = await firstRead;
     let value = new TextDecoder().decode(result.value);
     strictEqual(result.done, false);
     strictEqual(value, 'foobar');
-    result = await reader.read(new Uint8Array(20));
+    const secondRead = reader.read(new Uint8Array(20));
+    await env.SELF.fetch('http://test/chunked-next');
+    result = await secondRead;
     value = new TextDecoder().decode(result.value);
     strictEqual(value, 'b');
     strictEqual(result.done, false);
-    result = await reader.readAtLeast(4, new Uint8Array(20));
+    const thirdRead = reader.readAtLeast(4, new Uint8Array(20));
+    await env.SELF.fetch('http://test/chunked-next');
+    await env.SELF.fetch('http://test/chunked-next');
+    result = await thirdRead;
     value = new TextDecoder().decode(result.value);
     strictEqual(value, 'az');
     // End-of-stream tail shape (the tail contract, parity): the

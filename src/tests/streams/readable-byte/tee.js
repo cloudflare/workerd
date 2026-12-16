@@ -567,7 +567,9 @@ export const teeNativeBodyAfterReleaseMidRead = {
       const read = mode ? reader.read(new Uint8Array(16)) : reader.read();
       if (!usingTsImpl) {
         throws(() => reader.releaseLock(), TypeError);
+        await env.SELF.fetch('http://test/release-delayed');
         await read;
+        await reader.cancel();
         return undefined;
       }
       reader.releaseLock();
@@ -579,19 +581,17 @@ export const teeNativeBodyAfterReleaseMidRead = {
       const response = await releasedMidRead(mode);
       if (response === undefined) continue;
       const [a, b] = response.body.tee();
-      deepStrictEqual(await Promise.all([text(a), text(b)]), [
-        'foobarbaz',
-        'foobarbaz',
-      ]);
+      const drained = Promise.all([text(a), text(b)]);
+      await env.SELF.fetch('http://test/release-delayed');
+      deepStrictEqual(await drained, ['foobarbaz', 'foobarbaz']);
     }
 
     const response = await releasedMidRead(undefined);
     if (response !== undefined) {
       const clone = response.clone();
-      deepStrictEqual(await Promise.all([response.text(), clone.text()]), [
-        'foobarbaz',
-        'foobarbaz',
-      ]);
+      const drained = Promise.all([response.text(), clone.text()]);
+      await env.SELF.fetch('http://test/release-delayed');
+      deepStrictEqual(await drained, ['foobarbaz', 'foobarbaz']);
     }
   },
 };

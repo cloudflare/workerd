@@ -8,13 +8,67 @@
 
 import { compressedByteResponse } from 'expected-length';
 
-// Set by a request to /fail-now: the /failing body errors once it is set.
-let failNow = false;
+// Cross-request gate for SELF test endpoints. Each open() starts a new
+// generation; waitFor() polls until advance() reaches the target step,
+// returning false (and closing the controller if superseded) when the
+// stream is cancelled or replaced by a newer request.
+function createGate() {
+  let gen = 0;
+  let step = 0;
+  let emitted = 0;
+  let done = true;
+  return {
+    open() {
+      const myGen = ++gen;
+      step = 0;
+      emitted = 0;
+      done = false;
+      let cancelled = false;
+      return {
+        cancel() {
+          cancelled = true;
+          if (gen === myGen) done = true;
+        },
+        markEmitted(finished = false) {
+          if (gen === myGen) {
+            emitted++;
+            if (finished) done = true;
+          }
+        },
+        async waitFor(target, controller) {
+          while (!cancelled && gen === myGen && step < target) {
+            await scheduler.wait(1);
+          }
+          if (cancelled) return false;
+          if (gen !== myGen) {
+            controller.close();
+            return false;
+          }
+          return true;
+        },
+      };
+    },
+    advance() {
+      step++;
+    },
+    async advanceAndWait() {
+      const myGen = gen;
+      const target = ++step;
+      while (gen === myGen && !done && emitted < target) {
+        await scheduler.wait(1);
+      }
+    },
+  };
+}
+
+const chunkedGate = createGate();
+const delayedGate = createGate();
+const failGate = createGate();
 
 export default {
   async fetch(request) {
     const url = new URL(request.url);
-    // Chunked byte-source endpoint for the readAtLeast tests.
+    // Chunked byte-source endpoint for streaming multi-byte view tests.
     if (url.pathname === '/chunked') {
       const enc = new TextEncoder();
       const rs = new ReadableStream({
@@ -29,27 +83,64 @@ export default {
       });
       return new Response(rs);
     }
-    // Chunks foo, bar, baz, each after a delay, so a read of the body is
-    // still in flight well after it starts.
+    // Gated chunked endpoint for readAtLeastByobReader: emits one chunk per
+    // /chunked-next request so chunk boundaries neither coalesce across reads
+    // nor collapse multi-chunk readAtLeast deliveries under runner load.
+    if (url.pathname === '/chunked-gated') {
+      const session = chunkedGate.open();
+      const enc = new TextEncoder();
+      const chunks = ['foo', 'bar', 'b', 'a', 'z'];
+      let index = 0;
+      const rs = new ReadableStream({
+        type: 'bytes',
+        async pull(controller) {
+          if (!(await session.waitFor(index + 1, controller))) return;
+          controller.enqueue(enc.encode(chunks[index++]));
+          const finished = index >= chunks.length;
+          if (finished) {
+            controller.close();
+          }
+          session.markEmitted(finished);
+        },
+        cancel() {
+          session.cancel();
+        },
+      });
+      return new Response(rs);
+    }
+    if (url.pathname === '/chunked-next') {
+      await chunkedGate.advanceAndWait();
+      return new Response(null);
+    }
+    // Chunks foo, bar, baz held until /release-delayed, so a read of the body
+    // stays in flight until the test cancels or releases the reader.
     if (url.pathname === '/delayed') {
+      const session = delayedGate.open();
       const enc = new TextEncoder();
       const chunks = ['foo', 'bar', 'baz'];
       const rs = new ReadableStream({
         async pull(controller) {
-          await scheduler.wait(20);
+          if (!(await session.waitFor(1, controller))) return;
           if (chunks.length > 0) {
             controller.enqueue(enc.encode(chunks.shift()));
           } else {
             controller.close();
           }
         },
+        cancel() {
+          session.cancel();
+        },
       });
       return new Response(rs);
+    }
+    if (url.pathname === '/release-delayed') {
+      delayedGate.advance();
+      return new Response(null);
     }
     // Chunk foo, then an error once the test requests /fail-now, so a read
     // of the body stays in flight until the test is ready for the failure.
     if (url.pathname === '/failing') {
-      failNow = false;
+      const session = failGate.open();
       let sent = false;
       const rs = new ReadableStream({
         async pull(controller) {
@@ -58,16 +149,17 @@ export default {
             controller.enqueue(new TextEncoder().encode('foo'));
             return;
           }
-          while (!failNow) {
-            await scheduler.wait(1);
-          }
+          if (!(await session.waitFor(1, controller))) return;
           controller.error(new Error('the body failed'));
+        },
+        cancel() {
+          session.cancel();
         },
       });
       return new Response(rs);
     }
     if (url.pathname === '/fail-now') {
-      failNow = true;
+      failGate.advance();
       return new Response(null);
     }
     if (url.pathname === '/gzip') {
