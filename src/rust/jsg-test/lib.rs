@@ -186,11 +186,11 @@ mod ffi {
         #[allow(dead_code)]
         pub fn print_stack_trace_on_crash();
 
-        /// Creates a V8 object with C++ JSG's internal field count that was never wrapped.
-        /// Used to test that Rust unwrap correctly rejects objects that are not Rust wrappables.
+        /// Creates the wrapper of a C++ `Wrappable`, whose `CppHeap` pointer has a C++ tag.
+        /// Used to test that Rust unwrap rejects the wrappers of C++ objects.
         #[expect(clippy::allow_attributes)]
         #[allow(dead_code)]
-        pub unsafe fn create_unwrapped_jsg_shaped_object(isolate: *mut Isolate) -> Local;
+        pub unsafe fn create_cpp_wrapped_object(isolate: *mut Isolate) -> Local;
 
         /// Calls a function that C++ JSG wrapped and returns whether
         /// `jsg::v8::ffi::fci_get_data_wrappable` finds a Rust Wrappable in its data.
@@ -884,15 +884,13 @@ impl Harness {
         ffi::rust_wrappable_size()
     }
 
-    /// Creates a V8 object with C++ JSG's internal field count that was never wrapped.
-    /// Used to test that Rust unwrap rejects objects that are not Rust wrappables.
-    pub fn create_unwrapped_jsg_shaped_object<'s>(
-        lock: &mut jsg::Lock<'s>,
-    ) -> v8::Local<'s, v8::Value> {
+    /// Creates the wrapper of a C++ `Wrappable`, whose `CppHeap` pointer has a C++ tag.
+    /// Used to test that Rust unwrap rejects the wrappers of C++ objects.
+    pub fn create_cpp_wrapped_object<'s>(lock: &mut jsg::Lock<'s>) -> v8::Local<'s, v8::Value> {
         let isolate = lock.isolate();
         // SAFETY: `lock` proves the isolate is locked and a HandleScope for `'s` is open.
         unsafe {
-            let local = ffi::create_unwrapped_jsg_shaped_object(isolate.as_ffi());
+            let local = ffi::create_cpp_wrapped_object(isolate.as_ffi());
             v8::Local::from_ffi(local)
         }
     }

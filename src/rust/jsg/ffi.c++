@@ -1379,8 +1379,7 @@ void wrappable_attach_wrapper(kj::Rc<Wrappable> wrappable, FunctionCallbackInfo&
   // that wraps one keeps it alive through its one CppHeap pointer, and the callbacks running on
   // the object borrow from it, so it is never replaced.
   KJ_REQUIRE(args.IsConstructCall(), "a resource is attached to `this` only in a construct call");
-  KJ_REQUIRE(object->InternalFieldCount() == ::workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT,
-      "`this` was not made from a resource's instance template");
+  KJ_REQUIRE(object->IsApiWrapper(), "`this` was not made from a resource's instance template");
   KJ_REQUIRE(::workerd::jsg::Wrappable::unwrapFromShimAnyType(isolate, object) == nullptr,
       "`this` already wraps a resource");
 
@@ -1473,7 +1472,9 @@ bool unwrap_number(Isolate* isolate, Local value, double& result) {
 }
 
 namespace {
-// Creates no handles, so fast callbacks can use it without a HandleScope.
+// The Rust Wrappable that `v8_val` is the wrapper of, or kj::none for any other value: the
+// wrappers of Rust resources, and nothing else, have kRustResourceWrappableTag. Creates no
+// handles, so fast callbacks can use it without a HandleScope.
 kj::Maybe<Wrappable&> tryUnwrapRustWrappable(Isolate* isolate, v8::Local<v8::Value> v8_val) {
   // Non-object values (numbers, strings, booleans, etc.) are never wrapped resources.
   if (!v8_val->IsObject()) return kj::none;
@@ -1494,15 +1495,6 @@ kj::Maybe<kj::Rc<Wrappable>> unwrap_resource(Isolate* isolate, Local value) {
 }
 
 const TraitObjectPtr* unwrap_resource_trait_object(Isolate* isolate, Local value) {
-  KJ_IF_SOME(wrappable, tryUnwrapRustWrappable(isolate, local_from_ffi<v8::Value>(kj::mv(value)))) {
-    return &wrappable.trait_object;
-  }
-  return nullptr;
-}
-
-const TraitObjectPtr* unwrap_method_receiver(Isolate* isolate, Local value) {
-  // A method callback registered without the type's Signature gets any value, which is not found
-  // rather than aborting.
   KJ_IF_SOME(wrappable, tryUnwrapRustWrappable(isolate, local_from_ffi<v8::Value>(kj::mv(value)))) {
     return &wrappable.trait_object;
   }
@@ -2006,8 +1998,6 @@ Global create_resource_template(Isolate* isolate, const ResourceDescriptor& desc
   auto signature = v8::Signature::New(isolate, constructor);
 
   auto instance = constructor->InstanceTemplate();
-
-  instance->SetInternalFieldCount(workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT);
 
   // A resource's name comes from Rust source, so it is far shorter than V8's limit.
   auto classname = newUtf8String(isolate,

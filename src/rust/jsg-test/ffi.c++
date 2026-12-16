@@ -498,11 +498,9 @@ size_t rust_wrappable_size() {
   return sizeof(::workerd::rust::jsg::Wrappable);
 }
 
-::workerd::rust::jsg::Local create_unwrapped_jsg_shaped_object(Isolate* isolate) {
-  auto tmpl = v8::ObjectTemplate::New(isolate);
-  tmpl->SetInternalFieldCount(::workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT);
-  auto obj = ::workerd::jsg::check(tmpl->NewInstance(isolate->GetCurrentContext()));
-  return ::workerd::rust::jsg::to_ffi(v8::Local<v8::Value>::Cast(obj));
+::workerd::rust::jsg::Local create_cpp_wrapped_object(Isolate* isolate) {
+  return ::workerd::rust::jsg::to_ffi(
+      ::workerd::jsg::wrapOpaque(isolate->GetCurrentContext(), kj::str("a C++ value")));
 }
 
 bool cpp_wrapped_function_data_is_rust_wrappable(Isolate* isolate) {

@@ -375,6 +375,51 @@ KJ_TEST("a stateful object's state and a stateless object survive a snapshot rou
   });
 }
 
+KJ_TEST("ArrayBuffers and their views survive a snapshot round trip beside a wrapper") {
+  // Nothing is stored in the internal fields V8 gives ArrayBuffers and their views, and a wrapper
+  // has none, so the internal-field serializer finds no aligned pointer to fail the zygote for, and
+  // the deserializer is never called.
+  auto artifact = bakeSnapshot("globalThis.buffer = new ArrayBuffer(8);"
+                               "globalThis.bytes = new Uint8Array(buffer);"
+                               "bytes.set([1, 2, 3]);"
+                               "globalThis.view = new DataView(buffer);"
+                               "globalThis.small = new Uint8Array([4, 5]);"
+                               "globalThis.stateful = new StatefulThing(7);"_kj);
+
+  auto restored = newIsolateFromSnapshot(*artifact);
+  inRestoredContext(*restored, [&](Lock& js) {
+    KJ_EXPECT(eval(js, "[...bytes].join()"_kj) == "1,2,3,0,0,0,0,0"_kj);
+    KJ_EXPECT(eval(js, "view.getUint8(2)"_kj) == "3"_kj);
+    KJ_EXPECT(eval(js, "bytes.buffer === buffer && view.buffer === buffer"_kj) == "true"_kj);
+    KJ_EXPECT(eval(js, "[...small].join()"_kj) == "4,5"_kj);
+    KJ_EXPECT(eval(js, "stateful.getValue()"_kj) == "7"_kj);
+  });
+}
+
+KJ_TEST("wrappers at every depth of the object graph survive a snapshot round trip") {
+  // V8's serializer defers an object it reaches too deep in the graph and writes it later. A
+  // wrapper must not be deferred: the API-wrapper serializer names it by its place in the blob
+  // as soon as it is reached. A wrapper has no internal fields, which is what upstream V8 exempts
+  // from deferral, so this relies on the V8 patch "[snapshot] Don't defer API wrapper objects".
+  // With a chain of every length, a wrapper is reached at every depth.
+  auto artifact = bakeSnapshot("globalThis.chains = [];"
+                               "for (let length = 0; length < 100; ++length) {"
+                               "  let chain = new StatefulThing(length);"
+                               "  for (let i = 0; i < length; ++i) chain = {next: chain};"
+                               "  chains.push(chain);"
+                               "}"_kj);
+  KJ_EXPECT(countTransfers(*artifact) == 100, countTransfers(*artifact));
+
+  auto restored = newIsolateFromSnapshot(*artifact);
+  inRestoredContext(*restored, [&](Lock& js) {
+    KJ_EXPECT(eval(js,
+                  "chains.every((chain, length) => {"
+                  "  for (let i = 0; i < length; ++i) chain = chain.next;"
+                  "  return chain instanceof StatefulThing && chain.getValue() === length;"
+                  "})"_kj) == "true"_kj);
+  });
+}
+
 KJ_TEST("an object the context no longer reaches at CreateBlob is dropped from the artifact") {
   StatefulThing::cloneCalls = 0;
   // The held instance is reachable through the HolderThing's handle alone: live when the
