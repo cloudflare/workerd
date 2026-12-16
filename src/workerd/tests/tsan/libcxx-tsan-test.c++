@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <thread>
 
+namespace {
+
 // TSan invokes this hook before applying halt_on_error. Reaching it proves that the concurrent
 // writes performed by libc++'s out-of-line floating-point formatter were instrumented.
 extern "C" void __tsan_on_report(void*) {
@@ -31,3 +33,5 @@ KJ_TEST("libc++ is instrumented by ThreadSanitizer") {
 
   KJ_FAIL_ASSERT("ThreadSanitizer did not detect libc++'s concurrent writes");
 }
+
+}  // namespace

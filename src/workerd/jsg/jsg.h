@@ -87,7 +87,9 @@ namespace workerd::jsg {
     jsgSuper::jsgVisitForGc(visitor);                                                              \
     ::workerd::jsg::visitSubclassForGc<Type>(this, visitor);                                       \
   }                                                                                                \
-  static void jsgConfiguration(__VA_ARGS__);                                                       \
+  /* Declared only so that JSG can read its parameter type in unevaluated contexts; it is never */ \
+  /* defined or called. */                                                                         \
+  [[maybe_unused]] static void jsgConfiguration(__VA_ARGS__);                                      \
   /* This declaration is part of JSG's registration protocol but is not instantiated for every */  \
   /* resource type, so retaining it and allowing it to be unused is intentional. */                \
   template <typename Registry, typename Self>                                                      \
@@ -672,7 +674,8 @@ using HasGetTemplateOverload = decltype(kj::instance<T&>().getTemplate(
 // Like JSG_STRUCT_TS_OVERRIDE, however it enables dynamic selection of TS_OVERRIDE.
 // Should be placed adjacent to the JSG_STRUCT declaration, inside the same struct definition.
 #define JSG_STRUCT_TS_OVERRIDE_DYNAMIC(...)                                                        \
-  static void jsgConfiguration(__VA_ARGS__);                                                       \
+  /* Declared only for its parameter type; see JSG_RESOURCE_TYPE. */                               \
+  [[maybe_unused]] static void jsgConfiguration(__VA_ARGS__);                                      \
   template <typename Registry>                                                                     \
   static void registerTypeScriptDynamicOverride(Registry& registry, ##__VA_ARGS__)
 

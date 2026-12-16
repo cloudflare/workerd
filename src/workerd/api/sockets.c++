@@ -785,7 +785,6 @@ class TlsRendezvous {
           side(side) {}
     KJ_DISALLOW_COPY(Claim);
     Claim(Claim&& other) = default;
-    Claim& operator=(Claim&& other) = default;
     ~Claim() noexcept(false) {
       // A moved-from Claim holds a null Own and no longer speaks for its side.
       if (rendezvous.get() != nullptr) {

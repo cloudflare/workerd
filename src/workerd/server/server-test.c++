@@ -172,12 +172,6 @@ class TestStream {
     KJ_EXPECT_AT(actual == expected, loc);
   }
 
-  void recvWebSocketRegex(kj::StringPtr matcher, kj::SourceLocation loc = {}) {
-    auto actual = readWebSocketMessage();
-    std::regex target(matcher.cStr());
-    KJ_EXPECT(std::regex_match(actual.cStr(), target), actual, matcher, loc);
-  }
-
   void recvWebSocketClose(int expectedCode) {
     auto actual = readWebSocketMessage();
     KJ_EXPECT(actual.size() >= 2);
@@ -438,9 +432,6 @@ class Server: public kj::PtrTarget {
   }
   void disableTailWorkers() {
     options->tailWorkers = false;
-  }
-  void setDefaultCompatibilityDate(kj::String date) {
-    options->defaultCompatibilityDate = kj::mv(date);
   }
   void setTestCompatibilityDateOverride(kj::String date) {
     options->testCompatibilityDateOverride = kj::mv(date);

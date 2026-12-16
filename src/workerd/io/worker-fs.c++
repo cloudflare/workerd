@@ -943,10 +943,6 @@ class FileImpl final: public File {
     return KJ_REQUIRE_NONNULL(ownedOrView.tryGet<Owned>()).data.asPtr();
   }
 
-  jsg::ExternalMemoryAdjustment& getAdjustment() {
-    return KJ_REQUIRE_NONNULL(ownedOrView.tryGet<Owned>()).adjustment;
-  }
-
   kj::ArrayPtr<const kj::byte> readableView() const {
     KJ_SWITCH_ONEOF(ownedOrView) {
       KJ_CASE_ONEOF(view, kj::ArrayPtr<const kj::byte>) {

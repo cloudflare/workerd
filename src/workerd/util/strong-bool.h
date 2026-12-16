@@ -48,11 +48,12 @@ namespace workerd {
     constexpr bool toBool() const {                                                                \
       return value == YES;                                                                         \
     }                                                                                              \
-    constexpr auto operator<=>(const Type&) const = default;                                       \
-    constexpr Type operator&&(const Type& other) const {                                           \
+    [[maybe_unused]] constexpr auto operator<=>(const Type&) const = default;                      \
+    /* A type declared in an anonymous namespace may never combine two values. */                  \
+    [[maybe_unused]] constexpr Type operator&&(const Type& other) const {                          \
       return Type(value == YES && other.value == YES);                                             \
     }                                                                                              \
-    constexpr Type operator||(const Type& other) const {                                           \
+    [[maybe_unused]] constexpr Type operator||(const Type& other) const {                          \
       return Type(value == YES || other.value == YES);                                             \
     }                                                                                              \
                                                                                                    \

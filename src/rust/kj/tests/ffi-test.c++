@@ -112,6 +112,8 @@ class TestConnectResponse: public kj::HttpService::ConnectResponse {
   }
 };
 
+namespace {
+
 KJ_TEST("get header by id round-trip through Rust") {
   // Register a custom header and a second one we'll leave unset.
   kj::HttpHeaderTable::Builder builder;
@@ -357,3 +359,5 @@ KJ_TEST("an OTHER method from Rust that kj refuses fails the request") {
           .wait(waitScope));
   KJ_EXPECT(mockRef.requestMethod == kj::none);
 }
+
+}  // namespace

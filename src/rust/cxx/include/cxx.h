@@ -1247,16 +1247,17 @@ union MaybeUninit {
 namespace {
 
 // Converts between a `Str` or a `Slice` and its Rust representation; both classes befriend
-// `impl` for this.
+// `impl` for this. Only translation units that convert a `Str` call these, so they are
+// [[maybe_unused]].
 template <>
 class impl<Str> final {
  public:
-  static Str new_unchecked(repr::Fat repr) noexcept {
+  [[maybe_unused]] static Str new_unchecked(repr::Fat repr) noexcept {
     Str str = Str::uninit{};
     str.repr = repr;
     return str;
   }
-  static repr::Fat repr(Str str) noexcept {
+  [[maybe_unused]] static repr::Fat repr(Str str) noexcept {
     return str.repr;
   }
 };

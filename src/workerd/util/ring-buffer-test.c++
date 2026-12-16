@@ -75,7 +75,6 @@ KJ_TEST("RingBuffer push_back with copy") {
 KJ_TEST("RingBuffer emplace_back") {
   struct TestStruct {
     int a = 0;
-    TestStruct() = default;
     TestStruct(int a): a(a) {}
     TestStruct(const TestStruct&) = default;
     TestStruct& operator=(const TestStruct&) = default;
@@ -319,9 +318,6 @@ KJ_TEST("RingBuffer with non-trivial types") {
       vec.add(1);
       vec.add(2);
     }
-
-    ComplexType(ComplexType&& other) = default;
-    ComplexType& operator=(ComplexType&& other) = default;
 
     KJ_DISALLOW_COPY(ComplexType);
   };

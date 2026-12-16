@@ -55,7 +55,7 @@ kj::Promise<void> new_cancellation_detecting_promise_void() {
   return kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([]() { ++cancellationCounter; }));
 }
 
-kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> storedFulfiller;
+static kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> storedFulfiller;
 
 kj::Promise<void> new_fulfillable_promise_void() {
   auto paf = kj::newPromiseAndFulfiller<void>();

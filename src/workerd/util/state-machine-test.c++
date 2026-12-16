@@ -25,7 +25,6 @@ struct Running {
   kj::String taskName;
   int progress = 0;
 
-  Running() = default;
   explicit Running(kj::String name): taskName(kj::mv(name)) {}
 };
 
@@ -594,10 +593,6 @@ using StreamLockState = StateMachine<Unlocked, Locked, ReaderLocked>;
 // Simulated controller showing combined usage
 class MockReadableStreamController {
  public:
-  MockReadableStreamController()
-      : dataState(StreamDataState::create<Readable>(kj::heap<MockSource>())),
-        lockState(StreamLockState::create<Unlocked>()) {}
-
   explicit MockReadableStreamController(kj::Own<MockSource> source)
       : dataState(StreamDataState::create<Readable>(kj::mv(source))),
         lockState(StreamLockState::create<Unlocked>()) {}

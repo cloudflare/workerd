@@ -13,6 +13,8 @@
 
 constexpr kj::byte zero32[SHA256_DIGEST_LENGTH] = {0};
 
+namespace {
+
 KJ_TEST("ActorIdImpl equals test") {
   using ActorIdImpl = workerd::server::ActorIdFactoryImpl::ActorIdImpl;
   struct ActorEqualsTest {
@@ -105,3 +107,5 @@ KJ_TEST("ActorIdImplFactory idFromString test") {
     }
   }
 }
+
+}  // namespace

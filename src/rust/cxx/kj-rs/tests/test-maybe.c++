@@ -29,7 +29,7 @@ kj::Maybe<int64_t> return_maybe_none() {
 }
 
 // Static var to return non-dangling pointer without heap allocating
-int64_t var = 14;
+static int64_t var = 14;
 
 static_assert(sizeof(kj::Maybe<const int64_t&>) == sizeof(const int64_t&));
 kj::Maybe<const int64_t&> return_maybe_ref_none() {
