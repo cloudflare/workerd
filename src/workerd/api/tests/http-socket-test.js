@@ -135,21 +135,29 @@ export const multipleConcurrentRequests = {
     const socket = connect(`localhost:${env.HTTP_SOCKET_SERVER_PORT}`);
     const httpClient = await internalNewHttpClient(socket);
 
+    // Issue two pipelined requests concurrently. The first resolves once its
+    // headers arrive, while the second waits in kj's HttpInputStreamImpl until
+    // the first response body finishes. Aborting the first request
+    // deterministically drops its unread body (triggering abortRead() and
+    // rejecting the second request with an internal error).
     // TODO(cleanup) when multiple fetches are enabled make sure this message is changed
-    await assert.rejects(
-      Promise.all([
-        httpClient.fetch('https://example.com/ping', {
-          signal: AbortSignal.timeout(500),
-        }),
-        httpClient.fetch('https://example.com/json', {
-          signal: AbortSignal.timeout(500),
-        }),
-      ]),
-      {
-        name: 'Error',
-        message: /internal error/,
-      }
-    );
+    const controller = new AbortController();
+    const first = httpClient.fetch('https://example.com/ping', {
+      signal: controller.signal,
+    });
+    const second = httpClient.fetch('https://example.com/json');
+    const secondRejection = assert.rejects(second, {
+      name: 'Error',
+      message: /internal error/,
+    });
+
+    await Promise.all([
+      secondRejection,
+      first.then((response1) => {
+        assert.equal(response1.status, 200);
+        controller.abort();
+      }),
+    ]);
   },
 };
 
