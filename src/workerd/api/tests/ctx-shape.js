@@ -262,3 +262,33 @@ export function checkMapVirtualHost(ctx, fetcher) {
     message: 'Value out of range. Must be less than or equal to 65535.',
   });
 }
+
+// How each member behaves when JavaScript reaches it through an object that
+// wraps ctx, as instrumentation does: an object inheriting from ctx (Sentry's
+// instrumentContext() returns `Object.create(ctx, descriptors)`) and a Proxy of
+// ctx. Each entry is the member's type, or the name and message of what it
+// threw.
+export function wrappedBehavior(ctx) {
+  const outcome = (f) => {
+    try {
+      return typeof f();
+    } catch (e) {
+      return `${e.name}: ${e.message.split(':')[0]}`;
+    }
+  };
+  const result = {};
+  for (const [kind, wrapper] of [
+    ['inherits', Object.create(ctx)],
+    ['proxy', new Proxy(ctx, {})],
+  ]) {
+    result[kind] = {
+      props: outcome(() => wrapper.props),
+      tracing: outcome(() => wrapper.tracing),
+      cache: outcome(() => wrapper.cache),
+      access: outcome(() => wrapper.access),
+      waitUntil: outcome(() => wrapper.waitUntil(Promise.resolve())),
+      passThroughOnException: outcome(() => wrapper.passThroughOnException()),
+    };
+  }
+  return result;
+}
