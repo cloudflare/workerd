@@ -73,7 +73,12 @@
 #include <kj/win32-api-version.h>
 #include <kj/windows-sanity.h>
 #else
+#if defined(__FreeBSD__)
+#include <pthread.h>
+#include <pthread_np.h>
+#else
 #include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -404,10 +409,11 @@ void reportStartupError(kj::StringPtr id,
 uint64_t getCurrentThreadId() {
 #if __linux__
   return syscall(SYS_gettid);
+#elif defined(__FreeBSD__)
+  return pthread_getthreadid_np();
 #elif _WIN32
   return GetCurrentThreadId();
 #else
-  // Assume MacOS or BSD
   uint64_t tid;
   pthread_threadid_np(nullptr, &tid);
   return tid;

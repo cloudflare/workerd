@@ -1,0 +1,47 @@
+name: FreeBSD release build
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ github.repository == 'cloudflare/workerd' && 'ubuntu-24.04-16core' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The VM syncs the workspace both ways. Cache Bazel actions, not the VM or output tree.
+      - uses: actions/cache@v5
+        with:
+          path: bazel-disk-cache
+          key: bazel-disk-cache-release-FreeBSD-15.1-X64-${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel', 'build/deps/v8.MODULE.bazel', 'patches/v8/*.patch') }}
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: '15.1'
+          arch: x86_64
+          # AnyVM caps automatic CPU detection at 8 vCPUs.
+          cpu: ${{ github.repository == 'cloudflare/workerd' && '16' || '' }}
+          mem: ${{ github.repository == 'cloudflare/workerd' && '49152' || '12288' }}
+          prepare: |
+            set -eu
+            pkg install -y bazel9 bash git node24 openjdk21 python3 python313 rust-coreutils
+            pkg clean -ay
+          run: |
+            set -eu
+            export JAVA_HOME=/usr/local/openjdk21
+            bazel --version
+            test "$(bazel --version)" = "bazel $(cat .bazelversion)"
+            bazel --batch test --disk_cache="$PWD/bazel-disk-cache" --nocache_test_results \
+              --config=release_freebsd_x64 --strip=always //src/workerd/server:workerd //src/wpt/...
+            cp bazel-bin/src/workerd/server/workerd workerd
+            version=$(./workerd --version)
+            test "$(printf '%s\n' "$version" | head -n 1)" = "workerd $(cat src/workerd/io/release-version.txt)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FreeBSD-X64-binary
+          path: workerd
+          if-no-files-found: error

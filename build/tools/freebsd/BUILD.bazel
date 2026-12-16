@@ -1,0 +1,58 @@
+load("@bazel_lib//lib/private:coreutils_toolchain.bzl", "coreutils_toolchain")
+load("@rules_nodejs//nodejs:toolchain.bzl", "nodejs_toolchain")
+load("@tar.bzl//tar/toolchain:toolchain.bzl", "tar_toolchain")
+
+tar_toolchain(
+    name = "base_tar",
+    binary = "bsdtar.sh",
+)
+
+toolchain(
+    name = "tar_toolchain",
+    exec_compatible_with = ["@platforms//os:freebsd"],
+    toolchain = ":base_tar",
+    toolchain_type = "@tar.bzl//tar/toolchain:type",
+)
+
+nodejs_toolchain(
+    name = "ports_node",
+    node_path = "/usr/local/bin/node",
+    npm = "@freebsd_npm//:bin/npm-cli.js",
+    npm_srcs = ["@freebsd_npm//:srcs"],
+)
+
+toolchain(
+    name = "node_toolchain",
+    exec_compatible_with = ["@platforms//os:freebsd"],
+    toolchain = ":ports_node",
+    toolchain_type = "@rules_nodejs//nodejs:toolchain_type",
+)
+
+toolchain(
+    name = "node_runtime_toolchain",
+    target_compatible_with = ["@platforms//os:freebsd"],
+    toolchain = ":ports_node",
+    toolchain_type = "@rules_nodejs//nodejs:runtime_toolchain_type",
+)
+
+coreutils_toolchain(
+    name = "ports_coreutils",
+    binary = "coreutils.sh",
+)
+
+toolchain(
+    name = "coreutils_toolchain",
+    exec_compatible_with = ["@platforms//os:freebsd"],
+    toolchain = ":ports_coreutils",
+    toolchain_type = "@bazel_lib//lib:coreutils_toolchain_type",
+)
+
+toolchain(
+    name = "esbuild_toolchain",
+    exec_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:freebsd",
+    ],
+    toolchain = "@esbuild_freebsd_x64//:esbuild_toolchain",
+    toolchain_type = "@aspect_rules_esbuild//esbuild:toolchain_type",
+)

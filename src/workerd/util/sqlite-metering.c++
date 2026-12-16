@@ -12,6 +12,9 @@
 #if defined(__linux__) || defined(__GLIBC__)
 #include <malloc.h>
 #define SQLITE_METERING_MALLOC_USABLE_SIZE(p) malloc_usable_size(p)
+#elifdef __FreeBSD__
+#include <malloc_np.h>
+#define SQLITE_METERING_MALLOC_USABLE_SIZE(p) malloc_usable_size(p)
 #elifdef __APPLE__
 #include <malloc/malloc.h>
 #define SQLITE_METERING_MALLOC_USABLE_SIZE(p) malloc_size(p)

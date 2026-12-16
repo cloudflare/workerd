@@ -200,7 +200,7 @@ goto next_workerd_argument
 exit /b %ERRORLEVEL%
 """
 
-SH_TEMPLATE = """#!/bin/bash
+SH_TEMPLATE = """#!/usr/bin/env bash
 set -euo pipefail
 {shard_status}
 # Set up coverage for workerd subprocess

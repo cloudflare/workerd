@@ -1237,6 +1237,10 @@ kj::Maybe<kj::StringPtr> getJsStackTrace(void* ucontext, kj::ArrayPtr<char> scra
   state.pc = reinterpret_cast<void*>(arm_thread_state64_get_pc(mcontext->__ss));
   state.sp = reinterpret_cast<void*>(arm_thread_state64_get_sp(mcontext->__ss));
   state.fp = reinterpret_cast<void*>(arm_thread_state64_get_fp(mcontext->__ss));
+#elif defined(__FreeBSD__) && defined(__x86_64__)
+  state.pc = reinterpret_cast<void*>(mcontext.mc_rip);
+  state.sp = reinterpret_cast<void*>(mcontext.mc_rsp);
+  state.fp = reinterpret_cast<void*>(mcontext.mc_rbp);
 #elif defined(__linux__) && defined(__x86_64__)
   state.pc = reinterpret_cast<void*>(mcontext.gregs[REG_RIP]);
   state.sp = reinterpret_cast<void*>(mcontext.gregs[REG_RSP]);

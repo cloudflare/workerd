@@ -16,6 +16,11 @@ To build `workerd`, you need:
   no compiler or libraries from the host.
 - **macOS:** Xcode 27 (available on macOS 26 and higher). Building with only
   the Xcode Command Line Tools is not tested, though it should work.
+- **FreeBSD (15.x amd64):** Install `bazel9`, `bash`, `node24`, `python3`, `python313`, and
+  `rust-coreutils` with `pkg`. Check that `bazel --version` matches `.bazelversion`
+  and set `JAVA_HOME=/usr/local/openjdk21` in the build environment. The build uses
+  FreeBSD's base Clang and bsdtar. Bazel builds `cargo-bazel` from the pinned
+  `rules_rust` sources on first use; no separate generator installation is needed.
 - **Windows:**
   - Install
     [App Installer](https://learn.microsoft.com/en-us/windows/package-manager/winget/#install-winget)

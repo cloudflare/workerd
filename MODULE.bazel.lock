@@ -403,7 +403,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "10zQlbZ5tKue9LUXjvc1FZVrjluO88mge5T/HhbCvSg=",
+        "usagesDigest": "tUlFigAD7sl35EU0wjGMIgZjXikn82qJj358L6GXZkA=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -422,9 +422,12 @@
               "patch_args": [],
               "patch_cmds": [],
               "patch_cmds_win": [],
-              "patch_strip": 0,
+              "patch_strip": 1,
               "patch_tool": "",
-              "patches": [],
+              "patches": [
+                "@@//:patches/capnp-cpp/include-stdio-for-fdopen.patch",
+                "@@//:patches/capnp-cpp/freebsd-amd64-fibers.patch"
+              ],
               "remote_file_integrity": {},
               "remote_file_urls": {},
               "remote_module_file_integrity": "",
@@ -1597,8 +1600,8 @@
     },
     "@@aspect_rules_esbuild+//esbuild:extensions.bzl%esbuild": {
       "general": {
-        "bzlTransitiveDigest": "w/8BpGHTamNqmdY8cUKScJ97DuROozLGMnAmKqFNlkM=",
-        "usagesDigest": "ZqBbSnzAi8ZyBL3PXnAGtDMIdC2pcuieJWMY3/94lvA=",
+        "bzlTransitiveDigest": "T/HRJOWRtkMhImNDbA/++EPka5pU/zdqGhEsLqYzvtQ=",
+        "usagesDigest": "zYVkxjZ6RGCGtedF8iO9ENE/bmsKja87d6l9eEUx2XE=",
         "recordedInputs": [
           "REPO_MAPPING:aspect_rules_esbuild+,aspect_rules_js aspect_rules_js+",
           "REPO_MAPPING:aspect_rules_esbuild+,aspect_tools_telemetry_report aspect_tools_telemetry++telemetry+aspect_tools_telemetry_report",
@@ -1817,7 +1820,7 @@
     },
     "@@rules_rust+//crate_universe/private:internal_extensions.bzl%cu_nr": {
       "general": {
-        "bzlTransitiveDigest": "xnYrSm1ss6/E2NUdJ9UB64V6GF/70ZF9sZhUC2EMjRs=",
+        "bzlTransitiveDigest": "seX8oWQj4qz+gGm+RAsdmkcRozyl3WCRHAEo3xEXHbc=",
         "usagesDigest": "/bGmDj4Nr856OGWTjcSOPnxG0gSTFtYse380wG1a98A=",
         "recordedInputs": [
           "REPO_MAPPING:apple_support+,bazel_skylib bazel_skylib+",

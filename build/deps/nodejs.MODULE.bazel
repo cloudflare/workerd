@@ -17,6 +17,38 @@ node.toolchain(
 # tools/cross/format.py runs prettier with this node where none is on PATH.
 use_repo(node, "nodejs")
 
+# FreeBSD packages Node separately from npm. Use the npm CLI shipped in NODE_VERSION
+# for lifecycle actions that request it.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_archive(
+    name = "freebsd_npm",
+    build_file_content = """
+exports_files(["bin/npm-cli.js"])
+filegroup(
+    name = "srcs",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    integrity = "sha512-ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/npm/-/npm-11.19.1.tgz"],
+)
+
+# npm package-store actions need bsdtar on the execution platform. FreeBSD ships it in base.
+bazel_dep(name = "tar.bzl", version = "0.10.4")
+# Use the same esbuild JS launcher and binary version as the other execution platforms.
+esbuild = use_extension("@aspect_rules_esbuild//esbuild:extensions.bzl", "esbuild")
+use_repo(esbuild, "npm__esbuild_0.19.9")
+esbuild_repo = use_repo_rule("@aspect_rules_esbuild//esbuild:repositories.bzl", "esbuild_repositories")
+esbuild_repo(
+    name = "esbuild_freebsd_x64",
+    esbuild_version = "0.19.9",
+    integrity = "sha512-WMLgWAtkdTbTu1AWacY7uoj/YtHthgqrqhf1OaEWnZb7PQgpt8eaA/F3LkV0E6K/Lc0cUr/uaVP/49iE4M4asA==",
+    platform = "freebsd-x64",
+)
+register_toolchains("//build/tools/freebsd:all")
+
 npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
 npm.npm_translate_lock(
     name = "npm",

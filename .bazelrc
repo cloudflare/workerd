@@ -415,6 +415,7 @@ build:unix --cxxopt='-Wno-unused-parameter' --host_cxxopt='-Wno-unused-parameter
 build:unix --cxxopt='-Wno-missing-field-initializers' --host_cxxopt='-Wno-missing-field-initializers'
 build:unix --cxxopt='-Wsuggest-override'
 
+build:freebsd --config=unix
 build:linux --config=unix
 build:macos --config=unix
 
@@ -544,6 +545,8 @@ build:x64-cross-release --copt=-msse4.2 --host_copt=-mcrc
 # performance, but -O3 should generally be expected to be faster for at least parts of the workerd API.
 build:release_unix --copt='-O3'
 build:release_unix --config=release
+
+build:release_freebsd_x64 --config=release_unix --config=x64-release
 
 # The Linux release build is optimized with ThinLTO and Clang's instrumentation-based PGO, with a
 # profile that Bazel downloads (build/pgo/README.md). release_linux-without-pgo is the same build

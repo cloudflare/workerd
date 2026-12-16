@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Dupre <ale@FreeBSD.org>
+Date: Wed, 9 Dec 2026 12:00:00 +0100
+Subject: Select FreeBSD libbase sources in Bazel
+
+Select the FreeBSD platform implementation and link libexecinfo for
+POSIX stack traces. Define the target OS explicitly for V8 headers.
+
+diff --git a/BUILD.bazel b/BUILD.bazel
+index fa5b26b4cdafdb25f40af0ce1861b519cb38af46..6bafaf0aee8a09bb462b11dee6191e2d84790a74 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -764,6 +764,10 @@ v8_config(
+                 "V8_HAVE_TARGET_OS",
+                 "V8_TARGET_OS_ANDROID",
+             ],
++            "@v8//bazel/config:v8_target_freebsd": [
++                "V8_HAVE_TARGET_OS",
++                "V8_TARGET_OS_FREEBSD",
++            ],
+             "@v8//bazel/config:v8_target_linux": [
+                 "V8_HAVE_TARGET_OS",
+                 "V8_TARGET_OS_LINUX",
+@@ -1169,6 +1173,10 @@ filegroup(
+         ],
+         "//conditions:default": [],
+     }) + select({
++        "@v8//bazel/config:is_freebsd": [
++            "src/base/debug/stack_trace_posix.cc",
++            "src/base/platform/platform-freebsd.cc",
++        ],
+         "@v8//bazel/config:is_linux": [
+             "src/base/debug/stack_trace_posix.cc",
+             "src/base/platform/platform-linux.cc",
+@@ -5044,6 +5052,10 @@ v8_library(
+         ":v8_shared_internal_headers",
+     ],
+     copts = ["-Wno-implicit-fallthrough"],
++    linkopts = select({
++        "@v8//bazel/config:is_freebsd": ["-lexecinfo"],
++        "//conditions:default": [],
++    }),
+     # Only src/base/ieee754.cc includes llvm-libc, so its headers needn't reach every dependent's
+     # compiles.
+     implementation_deps = ["@llvm-libc"],
+diff --git a/bazel/config/BUILD.bazel b/bazel/config/BUILD.bazel
+index 73ebaddb7068a7eb20155c28cf166e5050978874..3d74b2a22cdcd6d6202b8b170ef9b4a8fef67ef8 100644
+--- a/bazel/config/BUILD.bazel
++++ b/bazel/config/BUILD.bazel
+@@ -145,6 +145,11 @@ selects.config_setting_group(
+     ],
+ )
+ 
++config_setting(
++    name = "is_freebsd",
++    constraint_values = ["@platforms//os:freebsd"],
++)
++
+ config_setting(
+     name = "is_linux",
+     constraint_values = ["@platforms//os:linux"],
+@@ -171,6 +176,7 @@ string_flag(
+     scope = "universal",
+     values = [
+         "android",
++        "freebsd",
+         "linux",
+         "macos",
+         "windows",
+@@ -206,6 +212,7 @@ config_setting(
+     ]
+     for os in [
+         "android",
++        "freebsd",
+         "linux",
+         "macos",
+         "windows",
+@@ -235,6 +242,7 @@ selects.config_setting_group(
+ selects.config_setting_group(
+     name = "is_posix",
+     match_any = [
++        ":is_freebsd",
+         ":is_linux",
+         ":is_android",
+         ":is_macos",
+@@ -244,6 +252,7 @@ selects.config_setting_group(
+ selects.config_setting_group(
+     name = "is_not_android",
+     match_any = [
++        ":is_freebsd",
+         ":is_windows",
+         ":is_linux",
+         ":is_macos",
+@@ -254,6 +263,7 @@ selects.config_setting_group(
+     name = "v8_target_is_not_android",
+     match_any = [
+         ":v8_target_windows",
++        ":v8_target_freebsd",
+         ":v8_target_linux",
+         ":v8_target_macos",
+     ],
+diff --git a/bazel/defs.bzl b/bazel/defs.bzl
+index ee7158cf59e5bcaccfb37d4e8f59cac4dc02af30..2c2e73e84e4a9bcee43e7e7b861839ecefc77ef5 100644
+--- a/bazel/defs.bzl
++++ b/bazel/defs.bzl
+@@ -475,6 +475,7 @@ def v8_mksnapshot(name, args, suffix = ""):
+     })
+     default_target_os = select({
+         "@v8//bazel/config:is_android": "android",
++        "@v8//bazel/config:is_freebsd": "freebsd",
+         "@v8//bazel/config:is_linux": "linux",
+         "@v8//bazel/config:is_macos": "macos",
+         "@v8//bazel/config:is_windows": "windows",
+diff --git a/include/v8config.h b/include/v8config.h
+index 3063b20885ceddbd82a1edd8218bf14768364fc6..e2d808b3193b2aeeb45d29cd428262404a8dab08 100644
+--- a/include/v8config.h
++++ b/include/v8config.h
+@@ -192,6 +192,7 @@ path. Add it with -I<path> to the command line
+ //  V8_TARGET_OS_FUCHSIA
+ //  V8_TARGET_OS_IOS
+ //  V8_TARGET_OS_TVOS (also sets V8_TARGET_OS_IOS)
++//  V8_TARGET_OS_FREEBSD
+ //  V8_TARGET_OS_LINUX
+ //  V8_TARGET_OS_MACOS
+ //  V8_TARGET_OS_WIN
+@@ -206,6 +207,7 @@ path. Add it with -I<path> to the command line
+   && !defined(V8_TARGET_OS_FUCHSIA) \
+   && !defined(V8_TARGET_OS_IOS) \
+   && !defined(V8_TARGET_OS_TVOS) \
++  && !defined(V8_TARGET_OS_FREEBSD) \
+   && !defined(V8_TARGET_OS_LINUX) \
+   && !defined(V8_TARGET_OS_MACOS) \
+   && !defined(V8_TARGET_OS_WIN) \
+@@ -219,6 +221,7 @@ path. Add it with -I<path> to the command line
+   || defined(V8_TARGET_OS_FUCHSIA) \
+   || defined(V8_TARGET_OS_IOS) \
+   || defined(V8_TARGET_OS_TVOS) \
++  || defined(V8_TARGET_OS_FREEBSD) \
+   || defined(V8_TARGET_OS_LINUX) \
+   || defined(V8_TARGET_OS_MACOS) \
+   || defined(V8_TARGET_OS_WIN) \
+@@ -243,6 +246,9 @@ path. Add it with -I<path> to the command line
+ # define V8_TARGET_OS_TVOS
+ #endif
+ 
++#ifdef V8_OS_FREEBSD
++# define V8_TARGET_OS_FREEBSD
++#endif
+ #ifdef V8_OS_LINUX
+ # define V8_TARGET_OS_LINUX
+ #endif
+@@ -263,6 +269,8 @@ path. Add it with -I<path> to the command line
+ # define V8_TARGET_OS_STRING "fuchsia"
+ #elif defined(V8_TARGET_OS_IOS)
+ # define V8_TARGET_OS_STRING "ios"
++#elif defined(V8_TARGET_OS_FREEBSD)
++# define V8_TARGET_OS_STRING "freebsd"
+ #elif defined(V8_TARGET_OS_LINUX)
+ # define V8_TARGET_OS_STRING "linux"
+ #elif defined(V8_TARGET_OS_MACOS)

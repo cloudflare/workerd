@@ -1,0 +1,17 @@
+{
+  "name": "@cloudflare/workerd-freebsd-64",
+  "description": "👷 workerd for FreeBSD 15 64-bit, Cloudflare's JavaScript/Wasm Runtime",
+  "repository": "https://github.com/cloudflare/workerd",
+  "license": "Apache-2.0",
+  "preferUnplugged": false,
+  "engines": {
+    "node": ">=16"
+  },
+  "os": [
+    "freebsd"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "version": "1.20220926.0"
+}

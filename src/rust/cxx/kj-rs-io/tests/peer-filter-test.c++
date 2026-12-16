@@ -18,6 +18,7 @@
 #include <kj/windows-sanity.h>
 #else
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #endif

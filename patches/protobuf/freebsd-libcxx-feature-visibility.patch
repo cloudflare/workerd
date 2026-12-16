@@ -1,0 +1,13 @@
+--- a/src/google/protobuf/io/zero_copy_stream_impl.cc
++++ b/src/google/protobuf/io/zero_copy_stream_impl.cc
+@@ -10,7 +10,10 @@
+ //  Sanjay Ghemawat, Jeff Dean, and others.
+ 
+ // We request posix_close if available. See the comment on "robust_close".
++// On FreeBSD, strict POSIX visibility hides isascii(), which libc++ uses.
++#ifndef __FreeBSD__
+ #define _POSIX_C_SOURCE 202405L
++#endif
+ 
+ #ifndef _MSC_VER
+ #include <fcntl.h>
