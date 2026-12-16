@@ -83,13 +83,18 @@ export const microtasksRunBeforeTimers = {
 export const timersFireInDeadlineOrder = {
   async test() {
     // Shorter delays first; equal ones in the order they were set.
+    // Space distinct delays well apart because workerd's test TimerChannel
+    // uses the live calendar clock rather than clamping time across a turn,
+    // so a multi-millisecond pause between setTimeout() calls could invert
+    // tight 1 ms deadlines.
+    const step = 100;
     const order = [];
-    setTimeout(() => order.push('3'), 3);
-    setTimeout(() => order.push('1a'), 1);
+    setTimeout(() => order.push('3'), 3 * step);
+    setTimeout(() => order.push('1a'), 1 * step);
     setTimeout(() => order.push('0'), 0);
-    setTimeout(() => order.push('1b'), 1);
-    setTimeout(() => order.push('2'), 2);
-    await afterTimer(4);
+    setTimeout(() => order.push('1b'), 1 * step);
+    setTimeout(() => order.push('2'), 2 * step);
+    await afterTimer(3 * step);
     deepStrictEqual(order, ['0', '1a', '1b', '2', '3']);
   },
 };
@@ -115,9 +120,10 @@ export const clearingCancels = {
     clearTimeout(setInterval(callback, 0));
     clearInterval(setInterval(callback, 0));
     // A timer can clear another that is due.
-    const later = setTimeout(callback, 1);
+    let later;
     setTimeout(() => clearTimeout(later), 0);
-    await afterTimer(2);
+    later = setTimeout(callback, 0);
+    await afterTimer(1);
     strictEqual(calls.length, 0);
   },
 };

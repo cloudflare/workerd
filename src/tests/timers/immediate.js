@@ -41,7 +41,6 @@ export const immediatesCallTheirCallback = {
     const argument = {};
     const order = [];
     const { calls, called, callback } = recorder();
-    setTimeout(() => order.push('timeout'), 1);
     setImmediate(
       function (...args) {
         order.push('immediate');
@@ -50,6 +49,7 @@ export const immediatesCallTheirCallback = {
       argument,
       2
     );
+    setTimeout(() => order.push('timeout'), 1);
     const { self, args } = await called;
     strictEqual(self, globalThis);
     strictEqual(args.length, 2);
