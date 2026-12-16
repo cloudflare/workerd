@@ -25,6 +25,10 @@ void record_drop_context();
 // (keptChannel in test-bridge-state.h).
 void keep_channel(kj::Rc<IoChannelFactory::SubrequestChannel> channel);
 
+// How many times the fixture's limit enforcer has topped up an actor (topUpCount in
+// test-bridge-state.h).
+uint32_t top_up_count();
+
 // A prelude for run_in_wait_until() that returns the number 42, or, if `throws`, throws a
 // JavaScript Error ("the prelude threw"), leaving it pending, as a class entrypoint's constructor
 // does when it throws.

@@ -221,6 +221,11 @@ pub trait NoGcReferences {}
 // Not `Traced`: GC must not drop a `LoopChecked`. Holds no GC references when its value holds none.
 impl<T: NoGcReferences> NoGcReferences for kj_rs::LoopChecked<T> {}
 
+// Neither is `Traced`: a `WeakOwner` owns its value and a `WeakRef` can reach it, so each holds no
+// GC references when the value holds none.
+impl<T: NoGcReferences> NoGcReferences for kj_rs::WeakOwner<T> {}
+impl<T: NoGcReferences> NoGcReferences for kj_rs::WeakRef<T> {}
+
 /// What `#[jsg_resource]`'s compile-time check that a resource holding GC references has no
 /// `Drop` impl asks about a type `T`. An inherent associated const whose impl's bound holds is
 /// picked over the one of [`DropCheckFallback`], which must be in scope, so each const is true

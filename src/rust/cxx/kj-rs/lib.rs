@@ -19,6 +19,8 @@ pub use promise::new_callbacks_promise_future;
 pub use refcount::repr::KjArc;
 pub use refcount::repr::KjRc;
 pub use refcount::repr::KjWeakRc;
+pub use weak_owner::WeakOwner;
+pub use weak_owner::WeakRef;
 
 pub use crate::ffi::KjWaker;
 
@@ -31,6 +33,7 @@ mod own;
 mod promise;
 pub mod refcount;
 mod waker;
+mod weak_owner;
 
 pub mod repr {
     pub use crate::future::repr::*;

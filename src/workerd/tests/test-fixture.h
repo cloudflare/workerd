@@ -86,6 +86,8 @@ struct TestFixture {
         waitUntilTaskTrackerFactory;
     // If set, incremented whenever the fixture's limit enforcer checks a new subrequest.
     kj::Maybe<uint&> checkedSubrequestCount;
+    // If set, incremented whenever the fixture's limit enforcer tops up an actor.
+    kj::Maybe<uint&> topUpCount;
     // If set, the fixture's limit enforcer delegates tryReserveActorCallReplayMemory() to this.
     // Otherwise it refuses every reservation.
     kj::Maybe<ActorCallReplayMemoryReserver> actorCallReplayMemoryReserver;
@@ -362,6 +364,7 @@ struct TestFixture {
   kj::Maybe<kj::Function<kj::Own<Worker::Actor::WaitUntilTaskTracker>()>>
       waitUntilTaskTrackerFactory;
   kj::Maybe<uint&> checkedSubrequestCount;
+  kj::Maybe<uint&> topUpCount;
   kj::Maybe<ActorCallReplayMemoryReserver> actorCallReplayMemoryReserver;
   kj::Maybe<EventOutcome> limitsExceeded;
   kj::Maybe<EventOutcome> limitsExceededOnLeavingJs;

@@ -170,10 +170,28 @@ kj_test(
     ],
 )
 
+wd_cc_library(
+    name = "event-loop-threads",
+    testonly = True,
+    hdrs = ["event-loop-threads.h"],
+    deps = ["@capnp-cpp//src/kj:kj-async-core"],
+)
+
 kj_test(
     src = "loop-checked-test.c++",
     deps = [
         ":bridge",
+        ":event-loop-threads",
+        ":tests",
+        "@@//deps:rust_runtime",
+    ],
+)
+
+kj_test(
+    src = "weak-owner-test.c++",
+    deps = [
+        ":bridge",
+        ":event-loop-threads",
         ":tests",
         "@@//deps:rust_runtime",
     ],

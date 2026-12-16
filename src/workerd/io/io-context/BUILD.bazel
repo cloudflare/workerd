@@ -83,6 +83,7 @@ wd_rust_compile_test(
         ":io-context",
         "//src/rust/cxx/kj-rs",
         "//src/rust/jsg",
+        "@crates_vendor//static_assertions",
     ],
 )
 

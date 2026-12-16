@@ -25,6 +25,9 @@ extern kj::Maybe<kj::Maybe<uint64_t>> reactionDataDropContextId;
 // Fulfilled when an await_io_and_run() callback runs, if set.
 extern kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> onAwaitCallback;
 
+// Counts the limit enforcer's actor top-ups, for a fixture given it as its `topUpCount`.
+extern uint topUpCount;
+
 // The channel keep_channel() last kept, if any.
 extern kj::Maybe<kj::Rc<IoChannelFactory::SubrequestChannel>> keptChannel;
 

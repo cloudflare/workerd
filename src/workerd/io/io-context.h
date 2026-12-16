@@ -993,6 +993,14 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   template <TopUpFlag topUp = NO_TOP_UP, typename Func>
   auto makeReentryCallbackWeak(Func func);
 
+  // Wraps `promise` so that it is canceled, and what it owns destroyed, with this IoContext's
+  // pending work, as the promises of makeReentryCallback() callbacks are: once an aborted request
+  // is destroyed (abort() alone cancels nothing), or when this IoContext is destroyed.
+  template <typename T>
+  kj::Promise<T> wrapCanceledWithContext(kj::Promise<T> promise) {
+    return canceler.wrap(kj::mv(promise));
+  }
+
   // Returns the number of times addTask() has been called (even if the tasks have completed).
   uint taskCount() {
     return addTaskCounter;
