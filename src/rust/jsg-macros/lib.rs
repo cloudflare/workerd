@@ -718,19 +718,12 @@ fn invocation(
             let result = self_.#fn_name(#(#arg_exprs),*);
         },
         Receiver::This => quote! {
-            // Converts the JS `this` with `FromJS`, which only succeeds for a wrapper of this
-            // resource type, so the `jsg::Rc` always points into jsg's own allocation. Any
-            // other `this` throws the same `TypeError` as for `&self` methods.
-            let this = match <jsg::Rc<Self> as jsg::FromJS<'_>>::try_from_js(lock, args.this()) {
-                Ok(Some(this)) => this,
-                Ok(None) => {
-                    lock.throw_exception(&jsg::Error::new_illegal_invocation());
-                    return;
-                }
-                Err(err) => {
-                    lock.throw_exception(&err);
-                    return;
-                }
+            // Only succeeds for a wrapper of this resource type, not an object inheriting from
+            // one, so the `jsg::Rc` always points into jsg's own allocation. Any other `this`
+            // throws the same `TypeError` as for `&self` methods.
+            let Some(this) = jsg::Rc::<Self>::try_from_wrapper(lock, args.this()) else {
+                lock.throw_exception(&jsg::Error::new_illegal_invocation());
+                return;
             };
             let result = Self::#fn_name(#(#arg_exprs),*);
         },

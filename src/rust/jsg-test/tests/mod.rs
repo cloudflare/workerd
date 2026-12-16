@@ -59,6 +59,7 @@ mod resource_conversion;
 mod resource_from_cpp;
 mod resource_lazy_properties;
 mod resource_properties;
+mod resource_prototype_chain;
 mod resource_template;
 mod resource_this;
 mod rest_arguments;

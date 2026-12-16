@@ -696,6 +696,18 @@ bool unwrap_string_wtf8(
 bool unwrap_boolean(Isolate* isolate, Local value);
 bool unwrap_number(Isolate* isolate, Local value, double& result);
 kj::Maybe<kj::Rc<Wrappable>> unwrap_resource(Isolate* isolate, Local value);
+// The object to look at after `value` when looking for a resource's wrapper in `value`'s prototype
+// chain, as C++ JSG's unwrapping does with FindInstanceInPrototypeChain(): `value`'s prototype,
+// or empty where that search stops, if either `value` or its prototype is not an object or is a
+// Proxy. Reads [[Prototype]] directly, so it runs no `getPrototypeOf` trap.
+v8::MaybeLocal<v8::Object> prototypeForInstanceSearch(v8::Local<v8::Value> value);
+// Like unwrap_resource(), but for the first object in `value`'s prototype chain, starting at
+// `value` itself, that is the wrapper of a Rust resource whose type is the `TypeId` that
+// `type_id_lo` and `type_id_hi` split, as C++ JSG finds a C++ resource's wrapper with
+// FindInstanceInPrototypeChain(). The search stops where prototypeForInstanceSearch() does. The
+// prototypes' handles live in a HandleScope of its own, so the caller's scope gains none.
+kj::Maybe<kj::Rc<Wrappable>> unwrap_resource_in_prototype_chain(
+    Isolate* isolate, Local value, size_t type_id_lo, size_t type_id_hi);
 const TraitObjectPtr* unwrap_resource_trait_object(Isolate* isolate, Local value);
 
 // ArrayBuffer detach/detachable/was-detached

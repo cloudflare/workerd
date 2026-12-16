@@ -258,18 +258,14 @@ ExecutionContext ExecutionContext::fromRust(jsg::Lock& js, jsg::JsObject wrapper
 
 kj::Maybe<ExecutionContext> ExecutionContext::tryUnwrapRust(
     jsg::Lock& js, v8::Local<v8::Value> handle) {
-  // Like JSG's unwrapping of the C++ class, which uses FindInstanceInPrototypeChain(), this
-  // accepts an object that inherits from the ctx, such as `Object.create(ctx)`, and stops at a
-  // Proxy. Instrumentation libraries pass such objects to a Workflow's constructor.
+  // Like JSG's unwrapping of the C++ class, this accepts an object that inherits from the ctx,
+  // such as `Object.create(ctx)`, which instrumentation libraries pass to a Workflow's constructor.
   auto& api = Worker::Isolate::from(js).getApi();
-  while (handle->IsObject() && !handle->IsProxy()) {
-    auto object = handle.As<v8::Object>();
-    if (api.isRustExecutionContext(js, object)) {
-      return fromRust(js, jsg::JsObject(object));
-    }
-    handle = object->GetPrototype();
-  }
-  return kj::none;
+  auto isInstance = [&](v8::Isolate*, v8::Local<v8::Object> object) {
+    return api.isRustExecutionContext(js, object);
+  };
+  return rust::jsg_cpp::findRustInstance(js.v8Isolate, handle, isInstance)
+      .map([&](v8::Local<v8::Object> instance) { return fromRust(js, jsg::JsObject(instance)); });
 }
 
 ExecutionContext ExecutionContext::addRef(jsg::Lock& js) {

@@ -1494,6 +1494,42 @@ kj::Maybe<kj::Rc<Wrappable>> unwrap_resource(Isolate* isolate, Local value) {
   return kj::none;
 }
 
+v8::MaybeLocal<v8::Object> prototypeForInstanceSearch(v8::Local<v8::Value> value) {
+  if (!value->IsObject() || value->IsProxy()) return {};
+  auto prototype = value.As<v8::Object>()->GetPrototype();
+  if (!prototype->IsObject() || prototype->IsProxy()) return {};
+  return prototype.As<v8::Object>();
+}
+
+kj::Maybe<kj::Rc<Wrappable>> unwrap_resource_in_prototype_chain(
+    Isolate* isolate, Local value, size_t type_id_lo, size_t type_id_hi) {
+  auto resourceOfType = [&](v8::Local<v8::Value> object) -> kj::Maybe<Wrappable&> {
+    KJ_IF_SOME(wrappable, tryUnwrapRustWrappable(isolate, object)) {
+      const auto& trait = wrappable.trait_object;
+      // A cleared trait object no longer holds its resource, as `TraitObjectPtr::resolve()` in
+      // v8.rs treats it.
+      if (trait.data_ptr != 0 && trait.type_id_lo == type_id_lo && trait.type_id_hi == type_id_hi) {
+        return wrappable;
+      }
+    }
+    return kj::none;
+  };
+  auto current = local_from_ffi<v8::Value>(kj::mv(value));
+  // Checking `value` itself creates no handles.
+  KJ_IF_SOME(wrappable, resourceOfType(current)) {
+    return wrappable.toRc();
+  }
+  v8::HandleScope scope(isolate);
+  v8::Local<v8::Object> prototype;
+  while (prototypeForInstanceSearch(current).ToLocal(&prototype)) {
+    KJ_IF_SOME(wrappable, resourceOfType(prototype)) {
+      return wrappable.toRc();
+    }
+    current = prototype;
+  }
+  return kj::none;
+}
+
 const TraitObjectPtr* unwrap_resource_trait_object(Isolate* isolate, Local value) {
   KJ_IF_SOME(wrappable, tryUnwrapRustWrappable(isolate, local_from_ffi<v8::Value>(kj::mv(value)))) {
     return &wrappable.trait_object;

@@ -1486,6 +1486,16 @@ pub mod ffi {
             isolate: *mut Isolate,
             value: Local, /* v8::LocalValue */
         ) -> KjMaybe<KjRc<Wrappable>>;
+        // Like `unwrap_resource`, but for the first wrapper in `value`'s prototype chain of a
+        // resource whose `TypeId` `type_id_lo` and `type_id_hi` split; see
+        // `WrappableRc::from_js_in_prototype_chain`.
+        #[nothrow]
+        pub unsafe fn unwrap_resource_in_prototype_chain(
+            isolate: *mut Isolate,
+            value: Local, /* v8::LocalValue */
+            type_id_lo: usize,
+            type_id_hi: usize,
+        ) -> KjMaybe<KjRc<Wrappable>>;
         // Like `unwrap_resource`, but borrows: the pointer is into the Wrappable of `value`'s
         // wrapper, or null when `value` is not a Rust resource.
         #[nothrow]
@@ -6606,6 +6616,30 @@ impl WrappableRc {
         // SAFETY: isolate is valid and locked (guaranteed by Lock); value handle is valid.
         let handle: Option<kj_rs::KjRc<ffi::Wrappable>> =
             unsafe { ffi::unwrap_resource(lock.isolate().as_ffi(), value.into_ffi()) }.into();
+        handle.map(|handle| Self { handle })
+    }
+
+    /// Like [`from_js`](Self::from_js), but for the first object in `value`'s prototype chain,
+    /// starting at `value` itself, that is the wrapper of a resource of type `R`, as C++ JSG's
+    /// unwrapping finds a wrapper with V8's `FindInstanceInPrototypeChain()`: an object that
+    /// inherits from one, such as `Object.create(wrapper)`, counts, and the search stops at a
+    /// non-object and at a `Proxy`, reading `[[Prototype]]` directly, so no `getPrototypeOf` trap
+    /// runs. The walk is one call into C++, whose handles don't outlive it.
+    pub(crate) fn from_js_in_prototype_chain<R: 'static>(
+        lock: &mut Lock<'_>,
+        value: Local<'_, Value>,
+    ) -> Option<Self> {
+        let [type_id_lo, type_id_hi] = split_type_id(std::any::TypeId::of::<R>());
+        // SAFETY: isolate is valid and locked (guaranteed by Lock); value handle is valid.
+        let handle: Option<kj_rs::KjRc<ffi::Wrappable>> = unsafe {
+            ffi::unwrap_resource_in_prototype_chain(
+                lock.isolate().as_ffi(),
+                value.into_ffi(),
+                type_id_lo,
+                type_id_hi,
+            )
+        }
+        .into();
         handle.map(|handle| Self { handle })
     }
 
