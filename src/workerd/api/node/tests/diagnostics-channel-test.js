@@ -247,6 +247,67 @@ export const test_subscriber_order_after_unsubscribe = {
   },
 };
 
+export const test_channel_unsubscribe_returns_boolean = {
+  test() {
+    const ch = channel('unsubscribe-result');
+    const listener = () => {};
+    strictEqual(ch.unsubscribe(listener), false);
+    ch.subscribe(listener);
+    strictEqual(ch.unsubscribe(listener), true);
+    strictEqual(ch.unsubscribe(listener), false);
+    strictEqual(ch.hasSubscribers(), false);
+  },
+};
+
+export const test_module_unsubscribe_returns_boolean = {
+  test() {
+    const listener = () => {};
+    // A channel that has never been created.
+    strictEqual(unsubscribe('unsubscribe-never-created', listener), false);
+    strictEqual(unsubscribe(Symbol('unsubscribe-symbol'), listener), false);
+
+    subscribe('unsubscribe-module', listener);
+    strictEqual(
+      unsubscribe('unsubscribe-module', () => {}),
+      false
+    );
+    strictEqual(unsubscribe('unsubscribe-module', listener), true);
+    strictEqual(unsubscribe('unsubscribe-module', listener), false);
+    ok(!hasSubscribers('unsubscribe-module'));
+  },
+};
+
+export const test_tracingChannel_unsubscribe_returns_boolean = {
+  test() {
+    const tc = tracingChannel('unsubscribe-tracing');
+    const handlers = {
+      start() {},
+      end() {},
+      asyncStart() {},
+      asyncEnd() {},
+      error() {},
+    };
+
+    tc.subscribe(handlers);
+    strictEqual(tc.unsubscribe(handlers), true);
+    strictEqual(tc.hasSubscribers(), false);
+    strictEqual(tc.unsubscribe(handlers), false);
+
+    // An object with no handlers removes nothing and returns true.
+    strictEqual(tc.unsubscribe({}), true);
+
+    // One handler that was never subscribed makes the result false, but the
+    // others, including the ones after it, are still removed.
+    tc.subscribe({ end: handlers.end, error: handlers.error });
+    strictEqual(
+      tc.unsubscribe({ start() {}, end: handlers.end, error: handlers.error }),
+      false
+    );
+    strictEqual(tc.end.hasSubscribers(), false);
+    strictEqual(tc.error.hasSubscribers(), false);
+  },
+};
+
 export const test_subscriber_arguments = {
   test() {
     const sym = Symbol('sym');
