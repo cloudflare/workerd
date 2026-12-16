@@ -191,6 +191,7 @@ wpt_test(
 
 wpt_test(
     name = "compression",
+    size = "large",
     # Leaves out ts-web-streams, which would swap in the TypeScript streams that the -ts
     # target runs against its own expectations.
     all_autogates_variant_excludes = ["ts-web-streams"],
