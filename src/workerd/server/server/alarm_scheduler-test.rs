@@ -1063,6 +1063,238 @@ fn does_not_store_the_queued_alarm_when_one_is_deleted_during_its_backoff() {
 }
 
 #[test]
+fn ensure_alarm_schedules_when_missing_and_moves_earlier_only() {
+    let mut f = Fixture::new();
+    let t0 = f.t0;
+    let later = t0 + minutes(10);
+    let earlier = t0 - minutes(5);
+
+    // Missing alarm is scheduled and persisted.
+    assert!(
+        f.scheduler()
+            .ensure_alarm(&f.actor, later)
+            .expect("ensure missing")
+    );
+    assert_eq!(f.get_alarm(), Some(later));
+
+    // Equal or later time is a no-op (does not replace the waiting alarm).
+    assert!(
+        !f.scheduler()
+            .ensure_alarm(&f.actor, later)
+            .expect("ensure equal")
+    );
+    assert!(
+        !f.scheduler()
+            .ensure_alarm(&f.actor, later + minutes(5))
+            .expect("ensure later")
+    );
+    assert_eq!(f.get_alarm(), Some(later));
+
+    // Strictly earlier time reschedules earlier.
+    assert!(
+        f.scheduler()
+            .ensure_alarm(&f.actor, earlier)
+            .expect("ensure earlier")
+    );
+    assert_eq!(f.get_alarm(), Some(earlier));
+
+    f.advance_to(earlier);
+    assert_eq!(f.actors().runs(), 1);
+    assert_eq!(f.actors().last_run().scheduled_time, earlier);
+    assert_eq!(f.get_alarm(), None);
+}
+
+#[test]
+fn ensure_alarm_does_not_queue_behind_running_alarm_for_same_or_later_time() {
+    let mut f = Fixture::new();
+    let run = f.actors().then_hang();
+    let t0 = f.t0;
+    f.set_alarm(t0);
+    f.advance_to(t0);
+    assert_eq!(f.actors().runs(), 1);
+    assert_eq!(f.get_alarm(), None);
+
+    // Opening the evicted actor during its own alarm run calls `ensure_alarm(t0)`: it must NOT
+    // queue a replacement behind the running alarm, or a failed handler would skip backoff and
+    // reset `retry_count` to 0.
+    assert!(
+        !f.scheduler()
+            .ensure_alarm(&f.actor, t0)
+            .expect("ensure equal while running")
+    );
+    assert!(
+        !f.scheduler()
+            .ensure_alarm(&f.actor, t0 + minutes(1))
+            .expect("ensure later while running")
+    );
+    assert_eq!(f.get_alarm(), None);
+
+    run.send(failed_counted()).unwrap();
+    f.advance_to(t0);
+    assert_eq!(f.actors().runs(), 1);
+    assert_eq!(f.get_alarm(), Some(t0));
+
+    // Still retries with backoff and retry_count == 1.
+    f.expect_retry(t0, seconds(2));
+    assert_eq!(f.actors().last_run().scheduled_time, t0);
+    assert_eq!(f.actors().last_run().retry_count, 1);
+    assert_eq!(f.get_alarm(), None);
+}
+
+#[test]
+fn ensure_alarm_does_not_clobber_retry_backoff_or_abandonment() {
+    let mut f = Fixture::new();
+    f.actors().then(failed_counted());
+    let t0 = f.t0;
+    f.set_alarm(t0);
+    f.advance_to(t0);
+    assert_eq!(f.get_alarm(), Some(t0));
+
+    // In Status::Finished (waiting for retry backoff), ensure_alarm(t0) must be a no-op.
+    assert!(
+        !f.scheduler()
+            .ensure_alarm(&f.actor, t0)
+            .expect("ensure equal during backoff")
+    );
+    f.expect_retry(t0, seconds(2));
+    assert_eq!(f.actors().last_run().scheduled_time, t0);
+    assert_eq!(f.actors().last_run().retry_count, 1);
+    assert_eq!(f.get_alarm(), None);
+}
+
+#[test]
+fn ensure_alarm_queues_earlier_time_behind_running_alarm() {
+    let mut f = Fixture::new();
+    let run = f.actors().then_hang();
+    let t0 = f.t0;
+    let earlier = t0 - minutes(5);
+    f.set_alarm(t0);
+    f.advance_to(t0);
+    assert_eq!(f.actors().runs(), 1);
+
+    // An alarm strictly earlier than the running one IS queued so it fires right after.
+    assert!(
+        f.scheduler()
+            .ensure_alarm(&f.actor, earlier)
+            .expect("ensure earlier while running")
+    );
+    assert_eq!(f.get_alarm(), Some(earlier));
+
+    run.send(succeeded()).unwrap();
+    f.advance_to(t0);
+    assert_eq!(f.actors().runs(), 2);
+    assert_eq!(f.actors().last_run().scheduled_time, earlier);
+    assert_eq!(f.get_alarm(), None);
+}
+
+#[test]
+fn ensure_alarm_updates_queued_replacement_when_reopened_time_is_earlier() {
+    let mut f = Fixture::new();
+    let run = f.actors().then_hang();
+    let t_a = f.t0;
+    let t_b = t_a + minutes(5);
+    let t_c = t_a + minutes(10);
+    f.set_alarm(t_a);
+    f.advance_to(t_a);
+    assert_eq!(f.actors().runs(), 1);
+
+    // Queue replacement C behind the running alarm A.
+    f.set_alarm(t_c);
+    assert_eq!(f.get_alarm(), Some(t_c));
+
+    // Reopening with stored time B (A < B < C) must move the queued replacement to B, since A is
+    // already running and `alarm_ran()` will promote the queued alarm unconditionally.
+    assert!(
+        f.scheduler()
+            .ensure_alarm(&f.actor, t_b)
+            .expect("ensure between running and queued")
+    );
+    assert_eq!(f.get_alarm(), Some(t_b));
+
+    // A later ensure (>= B) leaves the queued replacement at B.
+    assert!(
+        !f.scheduler()
+            .ensure_alarm(&f.actor, t_c)
+            .expect("ensure later than queued")
+    );
+    assert_eq!(f.get_alarm(), Some(t_b));
+
+    run.send(succeeded()).unwrap();
+    f.advance_to(t_b);
+    assert_eq!(f.actors().runs(), 2);
+    assert_eq!(f.actors().last_run().scheduled_time, t_b);
+    assert_eq!(f.get_alarm(), None);
+}
+
+#[test]
+fn ensure_alarm_fills_in_missing_actor_name_without_resetting_covered_alarm() {
+    let mut f = Fixture::new();
+    let t0 = f.t0;
+    let nameless = ActorKey {
+        id: f.actor.id.clone(),
+        name: None,
+    };
+    let named = ActorKey {
+        id: f.actor.id.clone(),
+        name: Some(b"learned-name".to_vec()),
+    };
+
+    f.actors().then(failed_counted());
+    f.scheduler().set_alarm(&nameless, t0).expect("set");
+    // Fire once so the alarm is retrying (backoff 2s).
+    f.advance_to(t0);
+    assert_eq!(f.actors().runs(), 1);
+
+    // Ensure with a covered (later) time and a learned name must persist the name without
+    // changing the scheduled time or queueing a replacement behind the retry.
+    assert!(
+        f.scheduler()
+            .ensure_alarm(&named, t0 + minutes(5))
+            .expect("ensure fills missing name")
+    );
+    assert_eq!(f.get_alarm(), Some(t0));
+
+    // A restart observes the newly-persisted name and the original alarm time.
+    let loaded = f.store.load().expect("load");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].actor, named);
+    assert_eq!(loaded[0].scheduled_time, t0);
+
+    // The retry still fires on its original backoff schedule (no queued replacement) and delivers
+    // the newly-learned actor name to the handler.
+    f.expect_retry(t0, seconds(2));
+    assert_eq!(f.actors().last_run().retry_count, 1);
+    assert_eq!(f.actors().last_run().actor, named);
+    assert_eq!(f.get_alarm(), None);
+}
+
+#[test]
+fn ensure_alarm_delivers_learned_actor_name_to_waiting_alarm_task() {
+    let mut f = Fixture::new();
+    let t0 = f.t0;
+    let nameless = ActorKey {
+        id: f.actor.id.clone(),
+        name: None,
+    };
+    let named = ActorKey {
+        id: f.actor.id.clone(),
+        name: Some(b"waiting-learned-name".to_vec()),
+    };
+
+    f.scheduler().set_alarm(&nameless, t0).expect("set");
+    assert!(
+        f.scheduler()
+            .ensure_alarm(&named, t0 + minutes(5))
+            .expect("ensure fills missing name on waiting alarm")
+    );
+
+    f.advance_to(t0);
+    assert_eq!(f.actors().runs(), 1);
+    assert_eq!(f.actors().last_run().actor, named);
+    assert_eq!(f.get_alarm(), None);
+}
+
+#[test]
 fn keeps_an_alarm_whose_abandonment_failed_but_runs_it_only_after_restart() {
     let mut f = Fixture::new();
     f.actors().then(not_retried(EventOutcome::Aborted));

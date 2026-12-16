@@ -1580,17 +1580,28 @@ pub mod ffi {
         ) -> Box<ResultTask>;
 
         /// A namespace's alarms, as a root actor's storage sets them: in the namespace's local
-        /// scheduler (or its store once the namespace is gone), or forwarded synchronously to the
+        /// scheduler (or its store once the namespace is gone), or forwarded asynchronously to the
         /// coordinator thread in `--multithreaded` mode.
         type ActorAlarms;
         /// Sets root actor `actor`'s alarm (none: deletes it). `name` is the one the actor was
-        /// created with by `idFromName()`, if any: its bytes, which need not be UTF-8.
+        /// created with by `idFromName()`, if any: its bytes, which need not be UTF-8. The task
+        /// resolves once the alarm is stored: at once for a local namespace, or in
+        /// `--multithreaded` mode once the coordinator has persisted it.
         fn schedule(
             self: &ActorAlarms,
             actor: &str,
             name: KjMaybe<&[u8]>,
             scheduled_time_ns: KjMaybe<i64>,
-        ) -> Result<()>;
+        ) -> Result<Box<ResultTask>>;
+        /// Ensures root actor `actor` has an alarm scheduled at `scheduled_time_ns` or earlier
+        /// when opening its SQLite database, without clobbering a waiting, running, or retrying
+        /// alarm that already covers it.
+        fn ensure(
+            self: &ActorAlarms,
+            actor: &str,
+            name: KjMaybe<&[u8]>,
+            scheduled_time_ns: i64,
+        ) -> Result<Box<ResultTask>>;
 
         /// An actor's way back to the server: the requests it raises for itself, its facets
         /// (named child actors sharing its storage), and its transitions between idle and active.
@@ -1625,8 +1636,9 @@ pub mod ffi {
         type Committer;
         /// Makes the commits captured so far durable.
         fn commit(self: &Committer) -> Box<ResultTask>;
-        /// A Rust future C++ awaits with `result_task_run`.
+        /// A Rust future C++ awaits with `result_task_run`, or already complete (`is_ready()`).
         type ResultTask;
+        fn is_ready(self: &ResultTask) -> bool;
         async fn result_task_run(task: Box<ResultTask>) -> Result<()>;
 
         /// What a request's interface keeps alive (`worker_interface_attach`).

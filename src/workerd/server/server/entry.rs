@@ -24,7 +24,6 @@
 //! destructors, like `kj::ProcessContext::exit()`; with it, the Runtime is torn down and `main`
 //! returns the status.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
@@ -50,11 +49,15 @@ use crate::process::ServeOrTestOptions;
 use crate::process::TestOptions;
 use crate::process::command_options;
 use crate::process::config_settings;
+use crate::run::PreReload;
 use crate::run::RunOptions;
 
-/// `--watch`: fails if watching does; a config change replaces the process with a fresh run of
-/// the same command line instead.
-pub type Watch = LocalBoxFuture<'static, Result<Infallible>>;
+/// Replaces the current process with a fresh run of the same command line under `--watch`.
+pub type Reload = Box<dyn FnOnce() -> !>;
+
+/// `--watch`: fails if watching does; a config change resolves to a [`Reload`] action so the
+/// server can flush coordinator-side state before `exec` replaces the process.
+pub type Watch = LocalBoxFuture<'static, Result<Reload>>;
 
 /// Whether an error was reported (`error`): the exit status is then 1.
 static HAD_ERRORS: AtomicBool = AtomicBool::new(false);
@@ -272,10 +275,12 @@ fn reporter(watching: bool, structured: bool, deployments: Deployments) -> Repor
     )
 }
 
-/// Runs `command` alongside the watcher, if any: a config change reloads the process instead.
+/// Runs `command` alongside the watcher, if any: a config change runs `before_reload` and then
+/// replaces the process instead.
 async fn with_watch<T>(
     command: impl Future<Output = Result<T>>,
     watch: Option<&mut Watch>,
+    before_reload: impl FnOnce(),
 ) -> Result<T> {
     let Some(watch) = watch else {
         return command.await;
@@ -283,7 +288,11 @@ async fn with_watch<T>(
     let command = std::pin::pin!(command);
     match futures::future::select(command, watch).await {
         Either::Left((result, _)) => result,
-        Either::Right((failed, _)) => failed.map(|never| match never {}),
+        Either::Right((Ok(reload), _)) => {
+            before_reload();
+            reload()
+        }
+        Either::Right((Err(err), _)) => Err(err),
     }
 }
 
@@ -340,9 +349,21 @@ async fn server_serve(
     let factory = Rc::new(Factory::new(factory));
     #[cfg(target_os = "linux")]
     factory.spawn_detached(crate::memory::watch());
+    let pre_reload = watch.as_ref().map(|_| PreReload::default());
     let result = with_watch(
-        crate::run::run(Rc::clone(&factory), options, report, sigterm()),
+        crate::run::run_with_pre_reload(
+            Rc::clone(&factory),
+            options,
+            report,
+            sigterm(),
+            pre_reload.clone(),
+        ),
         watch.as_mut(),
+        || {
+            if let Some(hook) = &pre_reload {
+                hook.run();
+            }
+        },
     )
     .await;
     let shutdown = shutdown(factory).await;
@@ -377,7 +398,7 @@ async fn run_local<T, Fut: Future<Output = Result<T>>>(
     let factory = Rc::new(Factory::new(factory));
     // Loopback sockets are for tests and benchmarks only.
     factory.loopback().enable();
-    let result = with_watch(command(Rc::clone(&factory), report), watch.as_mut()).await;
+    let result = with_watch(command(Rc::clone(&factory), report), watch.as_mut(), || {}).await;
     let shutdown = shutdown(factory).await;
     let result = result?;
     shutdown?;
@@ -408,7 +429,7 @@ async fn server_test(
     }
     if let Some(watch) = watch {
         // Under --watch the process stays for the next change rather than exiting.
-        watch.await?;
+        watch.await?();
     }
     Ok(())
 }
@@ -444,7 +465,7 @@ async fn server_bench(
     }
     if let Some(watch) = watch {
         // Under --watch the process stays for the next change rather than exiting.
-        watch.await?;
+        watch.await?();
     }
     Ok(())
 }

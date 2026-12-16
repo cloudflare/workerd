@@ -1264,14 +1264,11 @@ impl Handler for PeerConnection {
         // Closes once the instance stops its peers' sessions and no request started on this one
         // is in flight.
         let refusing = Rc::clone(&node.refusing_peers);
-        let closing = Box::new(ResultTask(
-            async move {
-                refusing.wait().await;
-                requests.none().await;
-                Err(moved("this instance stopped"))
-            }
-            .boxed_local(),
-        ));
+        let closing = Box::new(ResultTask::new(async move {
+            refusing.wait().await;
+            requests.none().await;
+            Err(moved("this instance stopped"))
+        }));
         // A peer holds the cluster key, so it reaches the clustered objects here.
         let factory = node.factory.raw();
         Ok(ffi::factory_accept_cluster_peer(factory, tunnel.into_kj(), session, closing).await?)
@@ -1298,11 +1295,32 @@ pub struct PeerSession {
     pub(crate) requests: Rc<Count>,
 }
 
-/// A Rust future C++ awaits (`result_task_run`).
-pub struct ResultTask(pub LocalBoxFuture<'static, Result<()>>);
+/// A Rust future C++ awaits (`result_task_run`), or `None` when the operation already completed
+/// synchronously (`ResultTask::ready()`).
+pub struct ResultTask(pub Option<LocalBoxFuture<'static, Result<()>>>);
+
+impl ResultTask {
+    #[must_use]
+    pub fn new(fut: impl Future<Output = Result<()>> + 'static) -> Self {
+        Self(Some(Box::pin(fut)))
+    }
+
+    #[must_use]
+    pub fn ready() -> Self {
+        Self(None)
+    }
+
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.0.is_none()
+    }
+}
 
 pub async fn result_task_run(task: Box<ResultTask>) -> Result<()> {
-    task.0.await
+    match task.0 {
+        Some(fut) => fut.await,
+        None => Ok(()),
+    }
 }
 
 /// What makes one actor's commits durable: `sync_actor` on its object.
@@ -1316,15 +1334,12 @@ impl Committer {
     pub fn commit(&self) -> Box<ResultTask> {
         let cluster = Rc::clone(&self.cluster);
         let (namespace, object) = (self.namespace.clone(), self.object.clone());
-        Box::new(ResultTask(
-            async move {
-                cluster
-                    .sync_actor(&namespace, &object)
-                    .await
-                    .map_err(|e| kj::failed!("{namespace}/{object}: commit failed: {e}"))
-            }
-            .boxed_local(),
-        ))
+        Box::new(ResultTask::new(async move {
+            cluster
+                .sync_actor(&namespace, &object)
+                .await
+                .map_err(|e| kj::failed!("{namespace}/{object}: commit failed: {e}"))
+        }))
     }
 }
 

@@ -187,11 +187,11 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   over the shared `ProcessState` (which supplies a process-wide channel token key and named
   `MemoryCacheProvider`), with cross-thread DO calls and coordinator `cache` requests multiplexed
   over persistent `WorkerdDebugPort` loopback sessions (`LoopPortImpl`) and alarm updates
-  forwarded synchronously through `AlarmHub`. In cluster mode, the coordinator keeps the single
-  cluster node identity, lease thread, cluster peer port, peer listing loop, alarm index, and
-  clustered `cache` services, while each worker thread opens a worker-local `ClusterNode` sharing
-  that peer registry and lease (registering its event loop with the lease thread's watchdog) and
-  manages leadership, WAL capture, and handoff locally.
+  forwarded asynchronously through `AlarmHub`'s coalescing FIFO outbox. In cluster mode, the
+  coordinator keeps the single cluster node identity, lease thread, cluster peer port, peer
+  listing loop, alarm index, and clustered `cache` services, while each worker thread opens a
+  worker-local `ClusterNode` sharing that peer registry and lease (registering its event loop with
+  the lease thread's watchdog) and manages leadership, WAL capture, and handoff locally.
 - `kj::setupAsyncIo()` (which `//src/workerd/util:setup-async-io` supplies over kj-rs-tokio and
   kj-rs-io) is the same loop for the threads that block on a `kj::WaitScope` from C++: the
   inspector thread, and every `kj_test` binary.

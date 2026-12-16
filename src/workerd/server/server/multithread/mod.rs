@@ -41,6 +41,7 @@ use kj_rs::KjOwn;
 use tokio::sync::watch;
 use workerd_capnp::config;
 
+pub use self::alarm::AlarmDrain;
 pub use self::alarm::AlarmHub;
 pub use self::alarm::AlarmReceivers;
 pub use self::alarm::pump_alarms;
@@ -437,6 +438,8 @@ pub struct MultithreadRuntime {
     acceptor_phase: watch::Sender<AcceptorPhase>,
     draining: Rc<watch::Sender<bool>>,
     factory: Weak<Factory>,
+    server: Weak<Server>,
+    alarm_drain: AlarmDrain,
     stop_serving: watch::Sender<bool>,
     pump_task: Option<TaskHandle>,
     shut_down: bool,
@@ -455,6 +458,8 @@ impl MultithreadRuntime {
         acceptor_phase: watch::Sender<AcceptorPhase>,
         draining: Rc<watch::Sender<bool>>,
         factory: Weak<Factory>,
+        server: Weak<Server>,
+        alarm_drain: AlarmDrain,
         stop_serving: watch::Sender<bool>,
         pump_task: TaskHandle,
     ) -> Self {
@@ -465,6 +470,8 @@ impl MultithreadRuntime {
             acceptor_phase,
             draining,
             factory,
+            server,
+            alarm_drain,
             stop_serving,
             pump_task: Some(pump_task),
             shut_down: false,
@@ -501,6 +508,7 @@ impl MultithreadRuntime {
         self.coordinator_sessions.clear();
         let _ = self.stop_serving.send_replace(true);
         self.pump_task = None;
+        self.alarm_drain.drain(&self.server);
         // Turn the coordinator's KJ loop once so cancelled disconnect watchers, `pump_alarms`, and
         // detached `factory_accept_loop_port` tasks drop their `RpcClient` / `TwoPartyServer`
         // handles and close loopback pipes promptly before worker threads tear down.
@@ -513,9 +521,9 @@ impl MultithreadRuntime {
     /// On graceful shutdown, outbound coordinator sessions are cleared before stopping workers,
     /// while `pump_alarms` and coordinator-hosted loop ports stay active until worker teardown
     /// completes so draining worker commands can still persist alarms and call coordinator
-    /// services. On abort, coordinator loop serving and `pump_alarms` stop before waiting on
-    /// workers so any worker blocked in `AlarmHub::schedule` or a coordinator RPC unblocks
-    /// immediately.
+    /// services. On abort, buffered alarm updates are flushed and coordinator loop serving and
+    /// `pump_alarms` stop before waiting on workers so any worker awaiting an alarm update or
+    /// coordinator RPC unblocks immediately.
     ///
     /// Returns the first late failure reported by any worker thread during drain or teardown.
     pub async fn shutdown(
@@ -572,11 +580,13 @@ impl MultithreadRuntime {
 impl Drop for MultithreadRuntime {
     fn drop(&mut self) {
         if !self.shut_down {
-            // Fallback for early `?` failures in `start()` or task cancellation (e.g. `--watch`):
-            // stop accepting, cancel coordinator loop sessions and `pump_alarms` first so any
-            // worker blocked in `AlarmHub::schedule` or an inter-thread RPC unblocks immediately,
-            // then wait synchronously via `Condvar` (exiting via `cli_exit(1)` if any worker
-            // thread is wedged past the sticky stop deadline).
+            // Fallback for early `?` failures in `start()` or task cancellation (`--watch` reloads
+            // flush buffered alarms via the pre-reload hook before `exec` without running `Drop`):
+            // stop accepting, close the schedule outbox and flush any buffered updates into
+            // `metadata.sqlite`, cancel coordinator loop sessions and `pump_alarms` so any worker
+            // awaiting an alarm update or inter-thread RPC unblocks immediately, then wait
+            // synchronously via `Condvar` (exiting via `cli_exit(1)` if any worker thread is wedged
+            // past the sticky stop deadline).
             self.begin_draining();
             let deadline = std::time::Instant::now() + Duration::from_secs(1);
             if !self.acceptor.stop_sync(deadline) {
@@ -585,6 +595,7 @@ impl Drop for MultithreadRuntime {
             self.coordinator_sessions.clear();
             let _ = self.stop_serving.send_replace(true);
             self.pump_task = None;
+            self.alarm_drain.drain(&self.server);
             if !self.pool.is_idle()
                 && let Some(factory) = self.factory.upgrade()
             {

@@ -102,3 +102,21 @@ fn wait_until_leave_due_respects_leave_and_connections() {
     let leave_after_future = deadlines_from(now, 10_000, 5_000, 6_000);
     assert!(!rt.block_on(wait_until_leave_due(leave_after_future)));
 }
+
+#[test]
+fn pre_reload_runs_registered_hook_once() {
+    use std::cell::Cell;
+
+    let count = Rc::new(Cell::new(0usize));
+    let hook = PreReload::default();
+    // Running before anything is registered is a no-op.
+    hook.run();
+
+    let cloned = hook.clone();
+    let seen = Rc::clone(&count);
+    cloned.set(move || seen.set(seen.get() + 1));
+
+    hook.run();
+    hook.run();
+    assert_eq!(count.get(), 1);
+}

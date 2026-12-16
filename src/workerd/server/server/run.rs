@@ -5,6 +5,7 @@
 //! `workerd serve`, `workerd test` and `workerd bench`: bind the sockets, build the service
 //! graph, listen, and either wait for the drain signal or run the tests or benchmarks.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::future::Future;
@@ -78,6 +79,27 @@ use crate::worker::WorkerService;
 
 /// Where `serve` prints a line for a person.
 pub type Announce = Box<dyn Fn(&str)>;
+
+type PreReloadHook = Box<dyn FnOnce()>;
+
+/// Coordinator-side callback run right before `--watch` replaces the process with `exec`.
+///
+/// Used in `--multithreaded` mode to flush buffered alarm schedules into `metadata.sqlite`
+/// synchronously without waiting on worker threads (which may be wedged during development).
+#[derive(Clone, Default)]
+pub(crate) struct PreReload(Rc<RefCell<Option<PreReloadHook>>>);
+
+impl PreReload {
+    pub(crate) fn set(&self, hook: impl FnOnce() + 'static) {
+        *self.0.borrow_mut() = Some(Box::new(hook));
+    }
+
+    pub(crate) fn run(&self) {
+        if let Some(hook) = self.0.borrow_mut().take() {
+            hook();
+        }
+    }
+}
 
 /// The command line's choices for a run.
 #[derive(Default)]
@@ -166,8 +188,8 @@ type Listeners = FuturesUnordered<LocalBoxFuture<'static, Result<()>>>;
 ///
 /// Field order is drop order: `drain` and `listeners` drop before `multithread` so
 /// `supervise_workers` restores the worker exit receiver before `MultithreadRuntime::drop` runs
-/// `stop_sync()`, and `server` drops last so the coordinator factory stays alive until worker
-/// threads have stopped.
+/// `stop_sync()`, and `server` drops last so the coordinator factory and namespaces stay alive
+/// until worker threads have stopped and buffered alarms have been flushed.
 struct Running {
     drain: Rc<watch::Sender<bool>>,
     listeners: Listeners,
@@ -216,6 +238,7 @@ async fn start(
     mut options: RunOptions,
     report: Reporter,
     for_test: bool,
+    pre_reload: Option<PreReload>,
 ) -> Result<Option<Running>> {
     let message = factory.config()?;
     let config = message.get_root::<config::Reader>().map_err(capnp_error)?;
@@ -227,7 +250,7 @@ async fn start(
     let (drain, draining) = watch::channel(false);
     let drain = Rc::new(drain);
     let (multithread_role, mut multithread_setup) =
-        prepare_multithread(&mut options, Rc::clone(&drain))?.unzip();
+        prepare_multithread(&mut options, Rc::clone(&drain), pre_reload)?.unzip();
     let bound = listen::bind_sockets(
         config,
         &mut options.socket_addresses,
@@ -467,11 +490,13 @@ struct MultithreadSetup {
     coordinator_sessions: Rc<LoopSessions>,
     overrides: Overrides,
     inbound: HashMap<String, Vec<crate::bridge::ffi::InboundListener>>,
+    pre_reload: Option<PreReload>,
 }
 
 fn prepare_multithread(
     options: &mut RunOptions,
     draining: Rc<watch::Sender<bool>>,
+    pre_reload: Option<PreReload>,
 ) -> Result<Option<(MultithreadRole, MultithreadSetup)>> {
     let Some(host) = options.multithread_host.take() else {
         return Ok(None);
@@ -500,6 +525,7 @@ fn prepare_multithread(
         coordinator_sessions,
         overrides: options.overrides.clone(),
         inbound: HashMap::new(),
+        pre_reload,
     };
     Ok(Some((role, setup)))
 }
@@ -583,7 +609,17 @@ async fn start_socket_listeners(
             worker.push((index, share));
         }
     }
+    let alarm_drain = setup.alarm_rx.drain_handle();
     let (stop_serving, stop_serving_rx) = watch::channel(false);
+    if let Some(pre_reload) = setup.pre_reload {
+        let drain_server = Rc::downgrade(server);
+        let drain_handle = alarm_drain.clone();
+        let drain_stop = stop_serving.clone();
+        pre_reload.set(move || {
+            let _ = drain_stop.send_replace(true);
+            drain_handle.drain(&drain_server);
+        });
+    }
     let pump_task = factory.spawn(crate::multithread::pump_alarms(
         Rc::downgrade(server),
         setup.alarm_rx,
@@ -609,6 +645,8 @@ async fn start_socket_listeners(
         setup.acceptor_phase,
         setup.draining,
         Rc::downgrade(factory),
+        Rc::downgrade(server),
+        alarm_drain,
         stop_serving,
         pump_task,
     );
@@ -809,6 +847,16 @@ pub async fn run(
     report: Reporter,
     drain: impl Stream<Item = ()>,
 ) -> Result<()> {
+    run_with_pre_reload(factory, options, report, drain, None).await
+}
+
+pub(crate) async fn run_with_pre_reload(
+    factory: Rc<Factory>,
+    options: RunOptions,
+    report: Reporter,
+    drain: impl Stream<Item = ()>,
+    pre_reload: Option<PreReload>,
+) -> Result<()> {
     let delay = if options.drain_at_once {
         Duration::ZERO
     } else {
@@ -822,7 +870,7 @@ pub async fn run(
         multithread,
         mut listeners,
         drain: draining,
-    }) = start(factory, options, report, false).await?
+    }) = start(factory, options, report, false, pre_reload).await?
     else {
         return Ok(());
     };
@@ -1172,7 +1220,7 @@ async fn start_local(
         glob::Pattern::new(pattern).map_err(|e| kj::failed!("{handler} filter \"{pattern}\": {e}"))
     };
     let (services, entrypoints) = (glob(service_pattern)?, glob(entrypoint_pattern)?);
-    let Some(running) = Box::pin(start(factory, options, report, true)).await? else {
+    let Some(running) = Box::pin(start(factory, options, report, true, None)).await? else {
         return Ok(None);
     };
 

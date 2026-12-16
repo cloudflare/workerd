@@ -202,6 +202,25 @@ pub(in crate::multithread) async fn loop_get_status(
     answer.status
 }
 
+async fn start_echo_server(factory: &Rc<Factory>) -> Rc<Server> {
+    let report = Reporter::new(
+        Box::new(|err| panic!("config error: {err}")),
+        Box::new(drop),
+        false,
+    );
+    Server::start(
+        Rc::clone(factory),
+        &Overrides::default(),
+        report,
+        HashMap::new(),
+        None,
+        None,
+        &HashSet::new(),
+    )
+    .await
+    .expect("server start")
+}
+
 #[test]
 fn serve_loop_port_cancels_accepted_session_on_stop_serving() {
     let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
@@ -215,22 +234,7 @@ fn serve_loop_port_cancels_accepted_session_on_stop_serving() {
     .expect("factory");
     let factory = Rc::new(Factory::new(raw));
     let result = runtime.block_on(async move {
-        let report = Reporter::new(
-            Box::new(|err| panic!("config error: {err}")),
-            Box::new(drop),
-            false,
-        );
-        let server = Server::start(
-            Rc::clone(&factory),
-            &Overrides::default(),
-            report,
-            HashMap::new(),
-            None,
-            None,
-            &HashSet::new(),
-        )
-        .await
-        .expect("server start");
+        let server = start_echo_server(&factory).await;
 
         let (stop_tx, stop_rx) = watch::channel(false);
         let (client_stream, server_stream) = LoopbackStream::pair();
@@ -292,7 +296,9 @@ fn serve_loop_port_cancels_accepted_session_on_stop_serving() {
 
 fn new_test_multithread_runtime(
     pool: Arc<WorkerPool>,
-    factory: &Rc<Factory>,
+    factory: Weak<Factory>,
+    server: Weak<Server>,
+    alarm_drain: AlarmDrain,
     stop_tx: watch::Sender<bool>,
     pump_task: TaskHandle,
 ) -> MultithreadRuntime {
@@ -305,7 +311,9 @@ fn new_test_multithread_runtime(
         acceptor,
         acceptor_phase,
         draining,
-        Rc::downgrade(factory),
+        factory,
+        server,
+        alarm_drain,
         stop_tx,
         pump_task,
     )
@@ -324,24 +332,10 @@ fn graceful_shutdown_keeps_pump_alarms_and_loop_ports_alive_during_worker_drain(
     .expect("factory");
     let factory = Rc::new(Factory::new(raw));
     let result = runtime.block_on(async move {
-        let report = Reporter::new(
-            Box::new(|err| panic!("config error: {err}")),
-            Box::new(drop),
-            false,
-        );
-        let server = Server::start(
-            Rc::clone(&factory),
-            &Overrides::default(),
-            report,
-            HashMap::new(),
-            None,
-            None,
-            &HashSet::new(),
-        )
-        .await
-        .expect("server start");
+        let server = start_echo_server(&factory).await;
 
         let (hub, receivers) = AlarmHub::new();
+        let alarm_drain = receivers.drain_handle();
         let (stop_tx, stop_rx) = watch::channel(false);
         let pump_task = factory.spawn(pump_alarms(Rc::downgrade(&server), receivers, stop_rx));
         let pool = WorkerPool::new(1);
@@ -354,8 +348,10 @@ fn graceful_shutdown_keeps_pump_alarms_and_loop_ports_alive_during_worker_drain(
             let _ = entered_tx.send(());
             // While draining during `stop_async`, `pump_alarms` must still serve alarm updates
             // rather than returning `Disconnected`.
-            let err = worker_hub
+            let task = worker_hub
                 .schedule("missing".to_owned(), "actor".to_owned(), None, None)
+                .expect("pump_alarms should stay open during worker drain");
+            let err = futures::executor::block_on(task.0.expect("pending schedule future"))
                 .expect_err("unknown namespace should fail cleanly via pump_alarms");
             let _ = alarm_err_tx.send(err.exception_type());
             let _ = release_rx.recv();
@@ -366,7 +362,14 @@ fn graceful_shutdown_keeps_pump_alarms_and_loop_ports_alive_during_worker_drain(
         let client = ffi::new_rpc_client(factory.raw(), Dialed::from(client_stream).into_kj());
         let entrypoint = ffi::rpc_client_debug_entrypoint(&client, "svc").expect("entrypoint");
 
-        let mt = new_test_multithread_runtime(Arc::clone(&pool), &factory, stop_tx, pump_task);
+        let mt = new_test_multithread_runtime(
+            Arc::clone(&pool),
+            Rc::downgrade(&factory),
+            Rc::downgrade(&server),
+            alarm_drain,
+            stop_tx,
+            pump_task,
+        );
         let shutdown_factory = Rc::clone(&factory);
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let _shutdown_task = factory.spawn(async move {
@@ -425,4 +428,305 @@ fn graceful_shutdown_keeps_pump_alarms_and_loop_ports_alive_during_worker_drain(
     });
     drop(runtime);
     result.expect("runtime block_on");
+}
+
+#[test]
+fn multithread_runtime_drop_drains_buffered_alarms() {
+    use std::time::SystemTime;
+
+    use futures::FutureExt;
+
+    let pool = WorkerPool::new(2);
+    let (hub, rx) = AlarmHub::new();
+    let drain = rx.drain_handle();
+    let (stop_tx, _stop_rx) = watch::channel(false);
+    let (_pending_task, pump_task) = std::future::pending::<()>().remote_handle();
+
+    let task = hub
+        .schedule(
+            "ns".to_owned(),
+            "actor".to_owned(),
+            Some(b"n".to_vec()),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(10)),
+        )
+        .expect("coordinator open");
+    let fut = task.0.expect("pending schedule future");
+
+    let rt =
+        new_test_multithread_runtime(pool, Weak::new(), Weak::new(), drain, stop_tx, pump_task);
+    // Drop while `rx` is still alive: `MultithreadRuntime::drop` must synchronously close the
+    // schedule outbox and drain buffered schedules before coordinator background tasks (`rx`)
+    // are cleared.
+    drop(rt);
+
+    let err = fut
+        .now_or_never()
+        .expect("MultithreadRuntime::drop should have drained the queued schedule")
+        .unwrap_err();
+    assert_eq!(err.exception_type(), cxx::KjExceptionType::Disconnected);
+
+    let late_err = hub
+        .schedule("ns".to_owned(), "actor".to_owned(), None, None)
+        .err()
+        .expect("schedule should fail synchronously after MultithreadRuntime::drop");
+    assert_eq!(
+        late_err.exception_type(),
+        cxx::KjExceptionType::Disconnected
+    );
+    drop(rx);
+}
+
+fn durable_do_config_words(storage_path: &str, unique_key: &str) -> Vec<u64> {
+    config_words(|root| {
+        let mut services = root.init_services(2);
+        {
+            let mut disk = services.reborrow().get(0);
+            disk.set_name("storage");
+            let mut dir = disk.init_disk();
+            dir.set_path(storage_path);
+            dir.set_writable(true);
+        }
+        {
+            let mut svc = services.reborrow().get(1);
+            svc.set_name("svc");
+            let mut worker = svc.init_worker();
+            worker.set_compatibility_date("2025-01-01");
+            worker
+                .reborrow()
+                .init_durable_object_storage()
+                .set_local_disk("storage");
+            let mut ns = worker.reborrow().init_durable_object_namespaces(1).get(0);
+            ns.set_class_name("Counter");
+            ns.set_unique_key(unique_key);
+            let mut modules = worker.init_modules(1);
+            modules.reborrow().get(0).set_name("worker.js");
+            modules.reborrow().get(0).set_es_module(
+                r#"
+                export class Counter {
+                  fetch() { return new Response("ok"); }
+                }
+                export default {
+                  fetch() { return new Response("ok"); }
+                };
+                "#,
+            );
+        }
+    })
+}
+
+#[test]
+fn multithread_runtime_drop_persists_buffered_schedules_to_alarm_store() {
+    use std::collections::HashMap;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::time::SystemTime;
+
+    use futures::FutureExt;
+
+    use crate::alarm_scheduler::ActorKey as AlarmActorKey;
+    use crate::alarm_scheduler::AlarmStorage;
+    use crate::alarm_scheduler::StoredAlarm;
+    use crate::alarm_store::AlarmStore;
+    use crate::config::Overrides;
+    use crate::config::Reporter;
+
+    let root = std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let storage_dir = root.join(format!("mt-drop-drain-alarm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&storage_dir);
+    std::fs::create_dir_all(&storage_dir).expect("create temp storage dir");
+    let storage_path = storage_dir.to_str().expect("utf8 path").to_owned();
+    let words = durable_do_config_words(&storage_path, "drop-drain-ns");
+
+    let scheduled_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
+    let io = ffi::loop_io_new(runtime.context()).expect("loop io");
+    let raw =
+        ffi::factory_new(&PROCESS, io.clone(), words, &test_factory_options()).expect("factory");
+    let factory = Rc::new(Factory::new(raw));
+    let result = runtime.block_on(async move {
+        let report = Reporter::new(
+            Box::new(|err| panic!("config error: {err}")),
+            Box::new(drop),
+            false,
+        );
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            report,
+            HashMap::new(),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .expect("server start");
+
+        let pool = WorkerPool::new(2);
+        let (hub, rx) = AlarmHub::new();
+        let drain = rx.drain_handle();
+        let (stop_tx, _stop_rx) = watch::channel(false);
+        let (_pending_task, pump_task) = std::future::pending::<()>().remote_handle();
+
+        let task = hub
+            .schedule(
+                "drop-drain-ns".to_owned(),
+                "0123456789abcdef0123456789abcdef".to_owned(),
+                Some(b"persisted-name".to_vec()),
+                Some(scheduled_time),
+            )
+            .expect("coordinator open");
+        let fut = task.0.expect("pending schedule future");
+
+        let rt = new_test_multithread_runtime(
+            pool,
+            Rc::downgrade(&factory),
+            Rc::downgrade(&server),
+            drain,
+            stop_tx,
+            pump_task,
+        );
+        // Dropping `MultithreadRuntime` while `server` is still alive must synchronously persist
+        // buffered schedules into the live namespace's `metadata.sqlite` before closing.
+        drop(rt);
+
+        fut.now_or_never()
+            .expect("MultithreadRuntime::drop should resolve buffered schedule")
+            .expect("live namespace should persist alarm during drop drain");
+
+        drop(rx);
+        drop(server);
+        crate::entry::shutdown(factory).await.expect("shutdown");
+        drop(io);
+    });
+    drop(runtime);
+    result.expect("runtime block_on");
+
+    // Reopen `metadata.sqlite` on disk to prove the alarm row survived shutdown.
+    let vfs = sqlite_rs::Vfs::on_disk(&storage_path).expect("os vfs");
+    let store = AlarmStore::open(&vfs, "drop-drain-ns/metadata.sqlite").expect("open alarm store");
+    assert_eq!(
+        store.load().expect("load alarms"),
+        [StoredAlarm {
+            actor: AlarmActorKey {
+                id: "0123456789abcdef0123456789abcdef".to_owned(),
+                name: Some(b"persisted-name".to_vec()),
+            },
+            scheduled_time,
+        }]
+    );
+    let _ = std::fs::remove_dir_all(&storage_dir);
+}
+
+#[test]
+fn pre_reload_hook_persists_buffered_schedules_without_dropping_runtime() {
+    use std::collections::HashMap;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::time::SystemTime;
+
+    use futures::FutureExt;
+
+    use crate::alarm_scheduler::ActorKey as AlarmActorKey;
+    use crate::alarm_scheduler::AlarmStorage;
+    use crate::alarm_scheduler::StoredAlarm;
+    use crate::alarm_store::AlarmStore;
+    use crate::config::Overrides;
+    use crate::config::Reporter;
+    use crate::run::PreReload;
+
+    let root = std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let storage_dir = root.join(format!("mt-pre-reload-alarm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&storage_dir);
+    std::fs::create_dir_all(&storage_dir).expect("create temp storage dir");
+    let storage_path = storage_dir.to_str().expect("utf8 path").to_owned();
+    let words = durable_do_config_words(&storage_path, "reload-drain-ns");
+
+    let scheduled_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_123);
+    let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
+    let io = ffi::loop_io_new(runtime.context()).expect("loop io");
+    let raw =
+        ffi::factory_new(&PROCESS, io.clone(), words, &test_factory_options()).expect("factory");
+    let factory = Rc::new(Factory::new(raw));
+    let result = runtime.block_on(async move {
+        let report = Reporter::new(
+            Box::new(|err| panic!("config error: {err}")),
+            Box::new(drop),
+            false,
+        );
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            report,
+            HashMap::new(),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .expect("server start");
+
+        let (hub, rx) = AlarmHub::new();
+        let alarm_drain = rx.drain_handle();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let pre_reload = PreReload::default();
+        {
+            let drain_server = Rc::downgrade(&server);
+            let drain_handle = alarm_drain.clone();
+            let drain_stop = stop_tx.clone();
+            pre_reload.set(move || {
+                let _ = drain_stop.send_replace(true);
+                drain_handle.drain(&drain_server);
+            });
+        }
+
+        let task = hub
+            .schedule(
+                "reload-drain-ns".to_owned(),
+                "fedcba9876543210fedcba9876543210".to_owned(),
+                Some(b"watch-reload-name".to_vec()),
+                Some(scheduled_time),
+            )
+            .expect("coordinator open");
+        let fut = task.0.expect("pending schedule future");
+
+        // Simulate `--watch` firing while `server` is still alive: run the pre-reload hook
+        // before `exec` (no `MultithreadRuntime::drop` or `pool.stop()`).
+        pre_reload.run();
+        assert!(*stop_rx.borrow(), "pre-reload must signal stop_serving");
+        fut.now_or_never()
+            .expect("pre-reload should resolve buffered schedule")
+            .expect("live namespace should persist alarm before reload");
+        assert!(
+            hub.schedule(
+                "reload-drain-ns".to_owned(),
+                "fedcba9876543210fedcba9876543210".to_owned(),
+                None,
+                None,
+            )
+            .is_err(),
+            "outbox must reject new schedules once pre-reload has closed it"
+        );
+
+        drop(rx);
+        drop(server);
+        crate::entry::shutdown(factory).await.expect("shutdown");
+        drop(io);
+    });
+    drop(runtime);
+    result.expect("runtime block_on");
+
+    let vfs = sqlite_rs::Vfs::on_disk(&storage_path).expect("os vfs");
+    let store =
+        AlarmStore::open(&vfs, "reload-drain-ns/metadata.sqlite").expect("open alarm store");
+    assert_eq!(
+        store.load().expect("load alarms"),
+        [StoredAlarm {
+            actor: AlarmActorKey {
+                id: "fedcba9876543210fedcba9876543210".to_owned(),
+                name: Some(b"watch-reload-name".to_vec()),
+            },
+            scheduled_time,
+        }]
+    );
+    let _ = std::fs::remove_dir_all(&storage_dir);
 }

@@ -37,6 +37,7 @@ const CREATE_TABLE: &str = "
 pub struct AlarmStore {
     // The statements hold the database, so the order of the fields does not matter.
     set: RefCell<Statement>,
+    ensure: RefCell<Statement>,
     remove: RefCell<Statement>,
     db: Database,
 }
@@ -79,6 +80,22 @@ impl AlarmStore {
                 actor_name = COALESCE(excluded.actor_name, _cf_ALARM.actor_name);
             ",
         )?;
+        let ensure = db.prepare(
+            "
+            INSERT INTO _cf_ALARM VALUES(?, ?, ?)
+              ON CONFLICT DO UPDATE SET
+                scheduled_time = CASE
+                  WHEN _cf_ALARM.scheduled_time IS NULL
+                    OR excluded.scheduled_time < _cf_ALARM.scheduled_time
+                  THEN excluded.scheduled_time
+                  ELSE _cf_ALARM.scheduled_time
+                END,
+                actor_name = COALESCE(excluded.actor_name, _cf_ALARM.actor_name)
+              WHERE _cf_ALARM.scheduled_time IS NULL
+                OR excluded.scheduled_time < _cf_ALARM.scheduled_time
+                OR (_cf_ALARM.actor_name IS NULL AND excluded.actor_name IS NOT NULL);
+            ",
+        )?;
         let remove = db.prepare(
             "
             DELETE FROM _cf_ALARM WHERE actor_id = ?
@@ -87,9 +104,24 @@ impl AlarmStore {
 
         Ok(Self {
             set: RefCell::new(set),
+            ensure: RefCell::new(ensure),
             remove: RefCell::new(remove),
             db,
         })
+    }
+
+    /// Ensures `actor` has a persisted alarm at `scheduled_time` or earlier, without moving an
+    /// already-earlier stored alarm later. Preserves any stored `actor_name` when `actor.name` is
+    /// `None`.
+    pub fn ensure(&self, actor: &ActorKey, scheduled_time: SystemTime) -> Result<bool> {
+        let mut ensure = self.ensure.borrow_mut();
+        let rows = ensure.run(&[
+            actor.id.as_str().into(),
+            KjDate::from(scheduled_time).nanoseconds().into(),
+            // As the C++ scheduler bound it: text, whose bytes need not be UTF-8.
+            actor.name.as_deref().map_or(Param::Null, Param::TextBytes),
+        ])?;
+        Ok(rows.change_count()? > 0)
     }
 }
 

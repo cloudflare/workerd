@@ -157,14 +157,64 @@ impl AlarmScheduler {
                     None
                 }
                 Some(alarm) if alarm.status != Status::Waiting => {
+                    if alarm.actor.name.is_none() && actor.name.is_some() {
+                        alarm.actor.name.clone_from(&actor.name);
+                    }
                     alarm.queued_alarm = Some(scheduled_time);
                     None
                 }
-                Some(alarm) => Some(self.0.reschedule(now, alarm, scheduled_time)),
+                Some(alarm) => {
+                    if alarm.actor.name.is_none() && actor.name.is_some() {
+                        alarm.actor.name.clone_from(&actor.name);
+                    }
+                    Some(self.0.reschedule(now, alarm, scheduled_time))
+                }
             }
         };
         drop(replaced);
         Ok(changed)
+    }
+
+    /// Ensures `actor` has an alarm scheduled at `scheduled_time` or earlier, without replacing a
+    /// waiting alarm or queueing behind a running or retrying alarm that already covers
+    /// `scheduled_time`. When the covered alarm lacks a persisted name and `actor` supplies one,
+    /// fills in the name in storage and in memory without changing the alarm time or resetting
+    /// retries. Used when opening an existing database that carries an alarm. Returns whether the
+    /// storage changed.
+    pub fn ensure_alarm(&self, actor: &ActorKey, scheduled_time: SystemTime) -> Result<bool> {
+        let covered_for_name_fill = {
+            let alarms = self.0.alarms.borrow();
+            match alarms.get(&actor.id) {
+                None => None,
+                Some(alarm) => {
+                    // When a replacement is already queued behind a running or retrying alarm,
+                    // `alarm_ran()` will promote `queued_alarm` unconditionally when the current
+                    // run finishes, so compare against `queued_alarm` rather than the in-flight
+                    // `scheduled_time`.
+                    let covered = alarm.queued_alarm.unwrap_or(alarm.scheduled_time);
+                    if covered > scheduled_time {
+                        None
+                    } else if alarm.actor.name.is_none() && actor.name.is_some() {
+                        Some(Some(covered))
+                    } else {
+                        Some(None)
+                    }
+                }
+            }
+        };
+        match covered_for_name_fill {
+            None => self.set_alarm(actor, scheduled_time),
+            Some(None) => Ok(false),
+            Some(Some(covered)) => {
+                let changed = self.0.storage.set(actor, covered)?;
+                if let Some(alarm) = self.0.alarms.borrow_mut().get_mut(&actor.id)
+                    && alarm.actor.name.is_none()
+                {
+                    alarm.actor.name.clone_from(&actor.name);
+                }
+                Ok(changed)
+            }
+        }
     }
 
     /// Deletes the actor's alarm. A running alarm stays, and only an alarm queued behind it is
@@ -347,7 +397,7 @@ impl Inner {
                 if alarm.counted_retry >= RETRY_MAX_TRIES {
                     // The actor clears its own alarm state, so that `getAlarm()` reflects the
                     // deletion. If telling it fails, the alarm stays here, not silently lost.
-                    let task = self.abandon_task(actor.clone(), scheduled_time);
+                    let task = self.abandon_task(alarm.actor.clone(), scheduled_time);
                     garbage.tasks.push(std::mem::replace(&mut alarm.task, task));
                     return Ok(());
                 }
@@ -368,13 +418,13 @@ impl Inner {
                 let delay = delay + Duration::from_millis(jitter);
                 alarm.backoff += 1;
 
-                let task = self.alarm_task(delay, actor.clone(), scheduled_time);
+                let task = self.alarm_task(delay, alarm.actor.clone(), scheduled_time);
                 garbage.tasks.push(std::mem::replace(&mut alarm.task, task));
                 return Ok(());
             }
 
             if outcome.outcome == EventOutcome::Aborted {
-                let task = self.abandon_task(actor.clone(), scheduled_time);
+                let task = self.abandon_task(alarm.actor.clone(), scheduled_time);
                 garbage.tasks.push(std::mem::replace(&mut alarm.task, task));
                 return Ok(());
             }
@@ -418,7 +468,7 @@ async fn run_alarm(
     scheduled_time: SystemTime,
 ) {
     check_timestamp(&*env, deadline, scheduled_time).await;
-    let retry_count = {
+    let (actor, retry_count) = {
         let Some(inner) = this.upgrade() else {
             return;
         };
@@ -428,7 +478,9 @@ async fn run_alarm(
             return;
         };
         alarm.status = Status::Started;
-        alarm.counted_retry
+        // Read the current `ActorKey` from `alarms` so a name filled in by `ensure_alarm`
+        // while this task was waiting reaches the handler and any retry/abandonment.
+        (alarm.actor.clone(), alarm.counted_retry)
     };
 
     let outcome = run_handler(&*env, &actor, scheduled_time, retry_count).await;

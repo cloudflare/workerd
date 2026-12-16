@@ -454,10 +454,11 @@ class ActorHooksImpl final: public Worker::Actor::Loopback,
   }
 };
 
-// Schedules a root actor's alarms with the namespace's scheduler, at once, and in a cluster indexes
-// them after `priorTask`, as production's alarm manager orders its requests: the index takes them
-// in the order they were made.
-class ActorSqliteHooks final: public ActorSqlite::Hooks {
+// Starts scheduling a root actor's alarms with the namespace's scheduler at once, and in a cluster
+// indexes them after `priorTask`, as production's alarm manager orders its requests: the index
+// takes them in the order they were made. Under `workerd serve --multithreaded` the scheduler runs
+// on the coordinator thread, and `scheduleRun` waits asynchronously until it has stored the alarm.
+class ActorSqliteHooks final: public ActorSqlite::Hooks, private kj::TaskSet::ErrorHandler {
  public:
   ActorSqliteHooks(kj::Own<ActorStorage::Impl> storage,
       ::rust::Box<ActorAlarms> alarms,
@@ -466,34 +467,46 @@ class ActorSqliteHooks final: public ActorSqlite::Hooks {
       : storage(kj::mv(storage)),
         alarms(kj::mv(alarms)),
         actorId(kj::mv(actorId)),
-        name(kj::mv(name)) {}
+        name(kj::mv(name)),
+        tasks(*this) {}
 
   kj::Promise<void> scheduleRun(
       kj::Maybe<kj::Date> newAlarmTime, kj::Promise<void> priorTask) override {
-    schedule(newAlarmTime);
-    if (!storage->actors->replicated()) return kj::READY_NOW;
+    auto scheduled = schedule(newAlarmTime);
+    if (!storage->actors->replicated()) return kj::mv(scheduled);
     uint64_t atMs = 0;
     KJ_IF_SOME(scheduledTime, newAlarmTime) {
       atMs = (scheduledTime - kj::UNIX_EPOCH) / kj::MILLISECONDS;
     }
     // A new or earlier alarm is in the cluster's index before the commit setting it starts, so
     // that a peer wakes the object if this instance dies once it is durable, acknowledged or not.
-    return priorTask.then([storage = kj::addRef(*storage), id = kj::str(actorId),
-                              name = kj::str(namePtr().orDefault(""_kj)), atMs]() {
+    auto indexed = priorTask.then([storage = kj::addRef(*storage), id = kj::str(actorId),
+                                      name = kj::str(namePtr().orDefault(""_kj)), atMs]() {
       return result_task_run(storage->actors->alarm_set(toRust(id), bytes(name), atMs));
     });
+    return kj::joinPromisesFailFast(kj::arr(kj::mv(scheduled), kj::mv(indexed)));
   }
 
-  // The object came here with an alarm at `time`, which this instance has not scheduled. A failed
-  // index write is written again by the index's next tidy.
-  void opened(kj::Date time) {
-    schedule(time);
-    auto atMs = (time - kj::UNIX_EPOCH) / kj::MILLISECONDS;
-    result_task_run(
-        storage->actors->alarm_opened(toRust(actorId), bytes(namePtr().orDefault(""_kj)), atMs))
-        .detach([](kj::Exception&& e) {
-      KJ_LOG(WARNING, "indexing an alarm that came with its object failed", e);
-    });
+  // The object opened with an alarm at `time` in its SQLite database; ensure the namespace's
+  // scheduler has an alarm at `time` or earlier (for cluster handoffs, prior coordinator write
+  // errors, or crash recovery), and in a cluster also record it in the cluster's alarm index.
+  // Synchronous scheduling failures propagate to fail actor open; in `--multithreaded` mode, async
+  // failures break `outputGate` so the request fails and retries instead of leaving an unscheduled
+  // alarm. A failed cluster index write is written again by the index's next tidy.
+  void opened(kj::Date time, OutputGate& outputGate) {
+    auto timeNs = (time - kj::UNIX_EPOCH) / kj::NANOSECONDS;
+    auto task = alarms->ensure(toRust(actorId), namePtr().map(bytes), timeNs);
+    if (!task->is_ready()) {
+      tasks.add(outputGate.lockWhile(result_task_run(kj::mv(task)), nullptr));
+    }
+    if (storage->actors->replicated()) {
+      auto atMs = (time - kj::UNIX_EPOCH) / kj::MILLISECONDS;
+      result_task_run(
+          storage->actors->alarm_opened(toRust(actorId), bytes(namePtr().orDefault(""_kj)), atMs))
+          .detach([](kj::Exception&& e) {
+        KJ_LOG(WARNING, "indexing an alarm that came with its object failed", e);
+      });
+    }
   }
 
  private:
@@ -503,6 +516,12 @@ class ActorSqliteHooks final: public ActorSqlite::Hooks {
   kj::String actorId;
   // The name the actor was created with by `idFromName()`, if any.
   kj::Maybe<kj::String> name;
+  // Declared last so pending open-time reconciliation tasks cancel before member state tears down.
+  kj::TaskSet tasks;
+
+  void taskFailed(kj::Exception&& e) override {
+    KJ_LOG(WARNING, "scheduling an alarm that came with its object failed", e);
+  }
 
   kj::Maybe<kj::StringPtr> namePtr() {
     return name.map([](kj::String& n) -> kj::StringPtr { return n; });
@@ -514,11 +533,15 @@ class ActorSqliteHooks final: public ActorSqlite::Hooks {
   }
 
   // Sets the alarm (none: deletes it) with the namespace's scheduler, or once the namespace is
-  // gone in its storage, for the next run.
-  void schedule(kj::Maybe<kj::Date> time) {
+  // gone in its storage, for the next run; resolves once it is stored. Returns `kj::READY_NOW`
+  // when already committed synchronously (single-threaded / local mode) to avoid an extra
+  // event-loop turn.
+  kj::Promise<void> schedule(kj::Maybe<kj::Date> time) {
     auto timeNs =
         time.map([](kj::Date t) -> int64_t { return (t - kj::UNIX_EPOCH) / kj::NANOSECONDS; });
-    alarms->schedule(toRust(actorId), namePtr().map(bytes), timeNs);
+    auto task = alarms->schedule(toRust(actorId), namePtr().map(bytes), timeNs);
+    if (task->is_ready()) return kj::READY_NOW;
+    return result_task_run(kj::mv(task));
   }
 };
 
@@ -586,11 +609,9 @@ Worker::Actor::MakeActorCacheFunc makeActorCacheFunc(kj::Own<ActorStorage::Impl>
     }
     auto sqlite = kj::heap<ActorSqlite>(kj::mv(db), outputGate, kj::mv(commit), *sqliteHooks);
     KJ_IF_SOME(root, rootHooks) {
-      if (storage->actors->replicated()) {
-        KJ_IF_SOME(alarm, sqlite->getAlarm({}).tryGet<kj::Maybe<kj::Date>>()) {
-          KJ_IF_SOME(time, alarm) {
-            root.opened(time);
-          }
+      KJ_IF_SOME(alarm, sqlite->getAlarm({}).tryGet<kj::Maybe<kj::Date>>()) {
+        KJ_IF_SOME(time, alarm) {
+          root.opened(time, outputGate);
         }
       }
     }

@@ -91,6 +91,30 @@ pub fn schedule_alarm(
     Ok(())
 }
 
+/// Reconciles root actor `actor`'s alarm when opening an existing database that carries `time`.
+///
+/// While the namespace lives this delegates to [`AlarmScheduler::ensure_alarm`], which keeps any
+/// waiting, running, or retrying alarm already covering `time`. Once the namespace is gone there
+/// is no live scheduler, so it reconciles directly against `store` without moving an already
+/// earlier stored alarm later.
+pub fn ensure_alarm(
+    scheduler: Option<&AlarmScheduler>,
+    store: &AlarmStore,
+    actor: &str,
+    name: Option<&[u8]>,
+    time: SystemTime,
+) -> Result<()> {
+    let key = ActorKey {
+        id: actor.to_owned(),
+        name: name.map(<[u8]>::to_vec),
+    };
+    match scheduler {
+        Some(scheduler) => scheduler.ensure_alarm(&key, time)?,
+        None => store.ensure(&key, time)?,
+    };
+    Ok(())
+}
+
 /// Schedules an alarm adopted from a dead peer, unless the actor's own is due no later.
 ///
 /// The alarm is root actor `actor`'s (created with `name`, if not empty), `at_ms` milliseconds

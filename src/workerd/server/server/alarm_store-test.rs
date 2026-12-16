@@ -243,6 +243,37 @@ fn clear_removes_every_alarm() {
 }
 
 #[test]
+fn ensure_keeps_earlier_alarm_and_preserves_name() {
+    let vfs = Vfs::in_memory().unwrap();
+    let store = open(&vfs);
+    let earlier = t0() - Duration::from_secs(60);
+    let later = t0() + Duration::from_secs(60);
+
+    // Inserts when absent.
+    assert!(store.ensure(&key("a", Some("named")), t0()).unwrap());
+    // Equal or later time is a no-op and preserves the stored name.
+    assert!(!store.ensure(&key("a", None), t0()).unwrap());
+    assert!(!store.ensure(&key("a", None), later).unwrap());
+    assert_eq!(
+        store.load().unwrap(),
+        [StoredAlarm {
+            actor: key("a", Some("named")),
+            scheduled_time: t0(),
+        }]
+    );
+
+    // Earlier time moves the alarm earlier and still preserves the stored name when incoming is None.
+    assert!(store.ensure(&key("a", None), earlier).unwrap());
+    assert_eq!(
+        store.load().unwrap(),
+        [StoredAlarm {
+            actor: key("a", Some("named")),
+            scheduled_time: earlier,
+        }]
+    );
+}
+
+#[test]
 fn migrates_a_database_created_before_the_actor_name_column_existed() {
     let vfs = Vfs::in_memory().unwrap();
 

@@ -387,6 +387,20 @@ impl ActorNamespace {
         actor_alarms::schedule_alarm(self.alarms.get(), store, actor, name, time)
     }
 
+    /// Reconciles an open-time alarm forwarded from a Durable Object thread on the coordinator.
+    pub(crate) fn ensure_forwarded_alarm(
+        &self,
+        actor: &str,
+        name: Option<&[u8]>,
+        time: SystemTime,
+    ) -> Result<()> {
+        let store = self
+            .alarm_store
+            .get()
+            .ok_or_else(|| kj::failed!("the Durable Object namespace is not linked"))?;
+        actor_alarms::ensure_alarm(self.alarms.get(), store, actor, name, time)
+    }
+
     /// Schedules an alarm adopted from a dead peer: it claims the object when it fires.
     pub fn adopt_alarm(&self, actor: &str, name: Option<&[u8]>, at_ms: u64) -> Result<()> {
         if self.is_broken() {
@@ -1052,15 +1066,16 @@ fn claim_directory(directory: &str) -> Result<()> {
 }
 
 impl ActorAlarms {
-    /// Schedules or deletes a root actor's alarm synchronously, either directly in the local
-    /// namespace's `AlarmScheduler` / `AlarmStore` or forwarded through the coordinator's
-    /// `AlarmHub` in `--multithreaded` mode.
+    /// Schedules or deletes a root actor's alarm. For a local namespace, commits immediately in
+    /// the local `AlarmScheduler` / `AlarmStore`; on `--multithreaded` worker threads, enqueues
+    /// the update in the coordinator's [`AlarmHub`] and resolves the returned task once the
+    /// coordinator has persisted it.
     pub fn schedule(
         &self,
         actor: &str,
         name: KjMaybe<&[u8]>,
         scheduled_time_ns: KjMaybe<i64>,
-    ) -> Result<()> {
+    ) -> Result<Box<ResultTask>> {
         let time = Option::from(scheduled_time_ns).map(|ns: i64| KjDate::from(ns).into());
         match &self.target {
             AlarmTarget::Local { namespace, store } => {
@@ -1071,14 +1086,46 @@ impl ActorAlarms {
                     actor,
                     name.into(),
                     time,
-                )
+                )?;
+                Ok(Box::new(ResultTask::ready()))
             }
-            AlarmTarget::Forwarded { unique_key, hub } => hub.schedule(
+            AlarmTarget::Forwarded { unique_key, hub } => Ok(Box::new(hub.schedule(
                 unique_key.clone(),
                 actor.to_owned(),
                 Option::from(name).map(<[u8]>::to_vec),
                 time,
-            ),
+            )?)),
+        }
+    }
+
+    /// Ensures a root actor's alarm discovered when opening its SQLite database is scheduled at
+    /// `scheduled_time_ns` or earlier, without clobbering a waiting, running, or retrying alarm
+    /// that already covers that time.
+    pub fn ensure(
+        &self,
+        actor: &str,
+        name: KjMaybe<&[u8]>,
+        scheduled_time_ns: i64,
+    ) -> Result<Box<ResultTask>> {
+        let time: SystemTime = KjDate::from(scheduled_time_ns).into();
+        match &self.target {
+            AlarmTarget::Local { namespace, store } => {
+                let namespace = namespace.upgrade();
+                actor_alarms::ensure_alarm(
+                    namespace.as_ref().and_then(|ns| ns.alarms.get()),
+                    store,
+                    actor,
+                    name.into(),
+                    time,
+                )?;
+                Ok(Box::new(ResultTask::ready()))
+            }
+            AlarmTarget::Forwarded { unique_key, hub } => Ok(Box::new(hub.ensure(
+                unique_key.clone(),
+                actor.to_owned(),
+                Option::from(name).map(<[u8]>::to_vec),
+                time,
+            )?)),
         }
     }
 }
@@ -1163,9 +1210,9 @@ impl ActorNamespaceHandle {
         let name = (!name.is_empty()).then_some(name);
         let at_ms = (at_ms != 0).then_some(at_ms);
         if let Some((hub, unique_key)) = self.forwarded_alarm_index() {
-            return Box::new(ResultTask(Box::pin(async move {
+            return Box::new(ResultTask::new(async move {
                 hub.arm_alarm(unique_key, actor, name, at_ms).await
-            })));
+            }));
         }
         Box::new(self.index_alarm(move |cluster, unique_key| async move {
             cluster
@@ -1178,9 +1225,9 @@ impl ActorNamespaceHandle {
         let (actor, name) = (actor.to_owned(), name.to_owned());
         let name = (!name.is_empty()).then_some(name);
         if let Some((hub, unique_key)) = self.forwarded_alarm_index() {
-            return Box::new(ResultTask(Box::pin(async move {
+            return Box::new(ResultTask::new(async move {
                 hub.opened_alarm(unique_key, actor, name, at_ms).await
-            })));
+            }));
         }
         Box::new(self.index_alarm(move |cluster, unique_key| async move {
             cluster
@@ -1207,12 +1254,12 @@ impl ActorNamespaceHandle {
             let unique_key = ns.unique_key()?.to_owned();
             Some((Rc::clone(&ns.cluster()?.cluster), unique_key))
         });
-        ResultTask(Box::pin(async move {
+        ResultTask::new(async move {
             let Some((cluster, unique_key)) = target else {
                 return Ok(());
             };
             (index(cluster, unique_key).await).map_err(|e| kj::failed!("indexing an alarm: {e}"))
-        }))
+        })
     }
 
     fn namespace(&self) -> Option<Rc<ActorNamespace>> {

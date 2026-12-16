@@ -833,12 +833,13 @@ fn patterns(filter: args::TestFilter) -> (String, String) {
     )
 }
 
-/// `process` as the server's `--watch` half, when watching: a config change reloads it.
+/// `process` as the server's `--watch` half, when watching: a config change resolves to a reload
+/// action so the server can flush coordinator-side state before `exec`.
 fn watching(process: Process) -> Option<entry::Watch> {
     process.is_watching().then(|| -> entry::Watch {
         Box::pin(async move {
             process::wait_for_changes(&process).await?;
-            process.reload()
+            Ok(Box::new(move || process.reload()) as entry::Reload)
         })
     })
 }
