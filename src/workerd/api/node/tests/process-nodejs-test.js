@@ -2,7 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import assert from 'node:assert';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import * as processMod from 'node:process';
 
 const processBuiltin = processMod.getBuiltinModule('process');
@@ -996,6 +997,26 @@ export const processCwd = {
       },
       { code: 'ENOENT' }
     );
+  },
+};
+
+export const pathResolveUsesCwd = {
+  test() {
+    const originalCwd = process.cwd();
+    assert.strictEqual(originalCwd, '/bundle');
+
+    assert.strictEqual(path.resolve(''), '/bundle');
+    assert.strictEqual(path.resolve('foo'), '/bundle/foo');
+    assert.strictEqual(path.relative(process.cwd(), path.resolve('')), '');
+
+    try {
+      process.chdir('/tmp');
+      assert.strictEqual(path.resolve(''), '/tmp');
+      writeFileSync('path-resolve-cwd.txt', 'hi');
+      assert.ok(existsSync(path.resolve('path-resolve-cwd.txt')));
+    } finally {
+      process.chdir(originalCwd);
+    }
   },
 };
 

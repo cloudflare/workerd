@@ -4,6 +4,11 @@
 import { ok, strictEqual, throws } from 'node:assert';
 
 import { default as path } from 'node:path';
+import process from 'node:process';
+
+// Without enable_nodejs_process_v2 there is no process.cwd(), and relative
+// paths resolve against '/'.
+const cwd = typeof process.cwd === 'function' ? process.cwd() : '/';
 
 export const test_path = {
   test(ctrl, env, ctx) {
@@ -75,12 +80,12 @@ export const test_path_zero_length_strings = {
 
     // Resolve, internally ignores all the zero-length strings and returns the
     // current working directory
-    strictEqual(path.resolve(''), '/');
-    strictEqual(path.resolve('', ''), '/');
+    strictEqual(path.resolve(''), cwd);
+    strictEqual(path.resolve('', ''), cwd);
 
     // Relative, internally calls resolve. So, '' is actually the current directory
-    strictEqual(path.relative('', '/'), '');
-    strictEqual(path.relative('/', ''), '');
+    strictEqual(path.relative('', cwd), '');
+    strictEqual(path.relative(cwd, ''), '');
     strictEqual(path.relative('/', '/'), '');
   },
 };
@@ -89,7 +94,7 @@ export const test_path_zero_length_strings = {
 export const test_path_resolve = {
   test(ctrl, env, ctx) {
     const failures = [];
-    const posixyCwd = '/';
+    const posixyCwd = cwd;
 
     const resolveTests = [
       [['/var/lib', '../', 'file/'], '/var/file'],

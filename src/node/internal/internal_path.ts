@@ -37,6 +37,10 @@ import {
 
 import { validateObject, validateString } from 'node-internal:validators';
 import { GlobMatcher } from 'node-internal:internal_glob_pattern';
+import processImpl from 'node-internal:process';
+
+const enableNodejsProcessV2 =
+  !!Cloudflare.compatibilityFlags['enable_nodejs_process_v2'];
 
 function isPathSeparator(code: number): boolean {
   return code === CHAR_FORWARD_SLASH || code === CHAR_BACKWARD_SLASH;
@@ -1089,7 +1093,9 @@ const posix = {
     }
 
     if (!resolvedAbsolute) {
-      const cwd = '/';
+      // Resolve against the working directory that process.cwd() and node:fs
+      // use. Without process v2, keep resolving against '/'.
+      const cwd = enableNodejsProcessV2 ? processImpl.getCwd() : '/';
       resolvedPath = `${cwd}/${resolvedPath}`;
       resolvedAbsolute = true;
     }
