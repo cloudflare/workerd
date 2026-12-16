@@ -16,8 +16,8 @@ reorder data as they grow and wrap.
 ## Cells
 
 `scaling-cpp.wd-test` and `scaling-ts.wd-test` share `scaling-modules.capnp`.
-Both run with `size = "enormous"`, are tagged `no-asan` and
-`no-tsan`, and have no `@gc-stress` variant: a GC per continuation
+Both run with `size = "enormous"`, are tagged `no-asan`, `no-tsan`,
+and `no-ubsan`, and have no `@gc-stress` variant: a GC per continuation
 would drown the timing. Sanitizers slow C++ far more than JIT-compiled
 JavaScript, so under them a run's time stops tracking the queue. The
 assertion is a ratio and holds on slow machines, but the runs are long:

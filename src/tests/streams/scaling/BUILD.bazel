@@ -29,6 +29,7 @@ wd_test(
     tags = [
         "no-asan",
         "no-tsan",
+        "no-ubsan",
         "off-by-default",
     ],
 )
@@ -42,5 +43,6 @@ wd_test(
     tags = [
         "no-asan",
         "no-tsan",
+        "no-ubsan",
     ],
 )
