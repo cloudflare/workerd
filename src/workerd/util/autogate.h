@@ -97,13 +97,6 @@ namespace workerd::util {
   V(STARTUP_SNAPSHOT)                                                                              \
   /* Enables the TypeScript web streams implementation */                                          \
   V(TS_WEB_STREAMS)                                                                                \
-  /* Visits handles that would otherwise stay unvisited strong roots, so cycles through them can   \
-     be collected; jsg::TracedOwn makes these visits safe when their owner moves. Today this       \
-     covers the resolvers of a stream's pending reads, so a ReadableStream whose read never        \
-     settles can be collected, and the Cursor held by a SQL cursor's iterators. When disabled,     \
-     they stay strong roots and keep such a stream or cursor alive until its isolate is torn       \
-     down, and jsg::TracedOwn behaves like kj::Own. */                                             \
-  V(GC_COMPLETE_TRACING)                                                                           \
   /* The `navigator` global and its Navigator class are the TypeScript implementation from the     \
      per-isolate bootstrap (src/per_isolate/navigator.ts) rather than the C++ class in             \
      api/global-scope.h. */                                                                        \

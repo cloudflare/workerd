@@ -4,6 +4,8 @@
 
 #include "r2-json.h"
 
+#include <workerd/util/autogate.h>
+
 #include <capnp/dynamic.h>
 #include <kj/test.h>
 

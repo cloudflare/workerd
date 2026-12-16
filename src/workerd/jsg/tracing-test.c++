@@ -920,8 +920,6 @@ KJ_TEST("a destructor run from the GC epilogue cannot start a major GC") {
 
 KJ_TEST("TracedOwn keeps an object's handles alive after it leaves the owner that visited it") {
   Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
-  util::Autogate::initAutogateForTest({util::AutogateKey::GC_COMPLETE_TRACING});
-  KJ_DEFER(util::Autogate::deinitAutogate());
 
   // A jsg::Value taken out of a traced queue stays alive after the queue is collected.
   e.expectEval(R"(
@@ -984,8 +982,6 @@ KJ_TEST("TracedOwn keeps an object's handles alive after it leaves the owner tha
 #ifndef KJ_DEBUG
 KJ_TEST("moving a TracedOwn during GC finalization logs an error in release builds") {
   Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
-  util::Autogate::initAutogateForTest({util::AutogateKey::GC_COMPLETE_TRACING});
-  KJ_DEFER(util::Autogate::deinitAutogate());
   KJ_EXPECT_LOG(ERROR, "TracedOwn moved during GC finalization");
   e.expectEval(R"(
     (() => {

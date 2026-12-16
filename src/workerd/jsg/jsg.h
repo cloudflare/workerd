@@ -13,7 +13,6 @@
 #include <workerd/jsg/exception.h>
 #include <workerd/jsg/macro-meta.h>
 #include <workerd/jsg/memory.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/sentry.h>
 #include <workerd/util/strong-bool.h>
 #include <workerd/util/thread-scopes.h>
@@ -2518,9 +2517,6 @@ bool isInGcDestructor();
 // example a `RingBuffer` element relocated as the buffer grows, is traced again by the
 // container's next visit.
 //
-// Making handles strong is behind the gc-complete-tracing autogate; with the gate disabled, a
-// `TracedOwn<T>` behaves like a `kj::Own<T>`.
-//
 // `T` must not be refcounted. Another `kj::Own` from `kj::addRef()` could keep the object alive
 // after the `TracedOwn` is destroyed, with traced handles that nothing visits any more.
 template <typename T>
@@ -2569,20 +2565,17 @@ class TracedOwn {
   // Makes the object's handles strong now, for an owner that is about to stop visiting it while
   // still holding it.
   void makeStrong() {
-    if (visitedIn != nullptr) {
-      if (inner.get() != nullptr &&
-          util::Autogate::isEnabled(util::AutogateKey::GC_COMPLETE_TRACING)) {
-        KJ_ASSERT(v8::Locker::IsLocked(visitedIn), "TracedOwn moved without the isolate lock");
-        // The handles' targets may have died in the GC that is finalizing the owner, so the moved
-        // object would fail later, far from this move. Release builds log it rather than abort,
-        // since a move whose targets are still alive works.
-        if (isInGcDestructor()) {
-          DEBUG_FATAL_RELEASE_LOG(ERROR, "TracedOwn moved during GC finalization");
-        }
-        GcVisitor::makeStrong(visitedIn, *inner);
+    if (visitedIn != nullptr && inner.get() != nullptr) {
+      KJ_ASSERT(v8::Locker::IsLocked(visitedIn), "TracedOwn moved without the isolate lock");
+      // The handles' targets may have died in the GC that is finalizing the owner, so the moved
+      // object would fail later, far from this move. Release builds log it rather than abort,
+      // since a move whose targets are still alive works.
+      if (isInGcDestructor()) {
+        DEBUG_FATAL_RELEASE_LOG(ERROR, "TracedOwn moved during GC finalization");
       }
-      visitedIn = nullptr;
+      GcVisitor::makeStrong(visitedIn, *inner);
     }
+    visitedIn = nullptr;
   }
 
   // Hands out the object with its handles strong, so it can outlive the owner that visited it.

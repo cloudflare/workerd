@@ -38,13 +38,6 @@ wd_test(
 )
 
 wd_test(
-    src = "streams-pending-gc-gate-off-test.wd-test",
-    data = ["streams-pending-gc-test.js"],
-    # Every gate is on in that variant.
-    generate_all_autogates_variant = False,
-)
-
-wd_test(
     src = "streams-byob-progress-test.wd-test",
     # Runs the C++ streams, which the ts-web-streams autogate would replace.
     all_autogates_variant_excludes = ["ts-web-streams"],
@@ -868,14 +861,6 @@ wd_test(
     src = "sql-cursor-gc-test.wd-test",
     args = ["--experimental"],
     data = ["sql-cursor-gc-test.js"],
-)
-
-wd_test(
-    src = "sql-cursor-gc-gate-off-test.wd-test",
-    args = ["--experimental"],
-    data = ["sql-cursor-gc-test.js"],
-    # Every gate is on in that variant.
-    generate_all_autogates_variant = False,
 )
 
 wd_test(

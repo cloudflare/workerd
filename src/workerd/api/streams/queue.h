@@ -7,7 +7,6 @@
 #include "common.h"
 
 #include <workerd/jsg/jsg.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/consume.h>
 #include <workerd/util/ring-buffer.h>
 #include <workerd/util/small-weak-vector.h>
@@ -270,9 +269,7 @@ class QueueImpl final: public kj::PtrTarget {
   // visited last. close(), error(), and a controller about to drop the queue call
   // makePendingReadsStrong() before the queue stops being visited.
   void visitForGc(jsg::GcVisitor& visitor) {
-    if (util::Autogate::isEnabled(util::AutogateKey::GC_COMPLETE_TRACING)) {
-      allConsumers.forEach([&](auto& consumer) { consumer.visitPendingReads(visitor); });
-    }
+    allConsumers.forEach([&](auto& consumer) { consumer.visitPendingReads(visitor); });
   }
 
   // Makes the consumers' pending reads strong, for a queue about to stop being visited.

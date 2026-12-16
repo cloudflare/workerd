@@ -8,7 +8,6 @@
 #include <workerd/io/compatibility-date.capnp.h>
 #include <workerd/io/io-context.h>
 #include <workerd/jsg/jsg.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/sqlite.h>
 
 namespace workerd::api {
@@ -236,9 +235,7 @@ class SqlStorage::Cursor final: public jsg::Object {
     jsg::Ref<Cursor> cursor;
 
     void visitForGc(jsg::GcVisitor& visitor) {
-      if (util::Autogate::isEnabled(util::AutogateKey::GC_COMPLETE_TRACING)) {
-        visitor.visit(cursor);
-      }
+      visitor.visit(cursor);
     }
   };
 
