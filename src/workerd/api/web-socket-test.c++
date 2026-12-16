@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+#include <workerd/io/legacy-hibernation-manager.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/tests/test-fixture.h>
 
@@ -20,6 +21,7 @@ constexpr kj::StringPtr OUTBOUND_WEB_SOCKET_SOURCE = R"SCRIPT(
     async fetch(request) {
       const manualReply = new URL(request.url).searchParams.has("manual-reply");
       const clientClose = new URL(request.url).searchParams.has("client-close");
+      const sendOnly = new URL(request.url).searchParams.has("send");
       const response = await fetch("https://peer.example/", {
         headers: { Upgrade: "websocket" },
       });
@@ -32,16 +34,24 @@ constexpr kj::StringPtr OUTBOUND_WEB_SOCKET_SOURCE = R"SCRIPT(
         ws.addEventListener("close", (event) => {
           globalThis.events +=
               `close:${event.code}:${event.reason}:${event.wasClean}:${ws.readyState};`;
-          if (manualReply) {
+          if (manualReply && sendOnly) {
+            ws.send("half-open data");
+          } else if (manualReply) {
             ws.close(event.code, event.reason);
           }
           resolve();
         });
         if (clientClose) {
           ws.close(1000, "normal shutdown");
+        } else if (sendOnly && !manualReply) {
+          ws.addEventListener("message", () => ws.close(1000, "normal shutdown"));
+          ws.send("ready");
         }
       });
       await fetch("https://peer.example/barrier");
+      if (sendOnly && !manualReply) {
+        globalThis.events += `final:${ws.readyState};`;
+      }
       return new Response("OK");
     }
   };
@@ -146,8 +156,8 @@ kj::String getJsEvents(TestFixture& fixture) {
 
 // Whether the Worker replies to the peer's Close automatically, or from its close listener.
 enum class CloseReply { AUTOMATIC, MANUAL };
-// Which end starts closing the WebSocket.
-enum class CloseInitiator { PEER, CLIENT };
+// With NONE, the Worker sends a data message, waiting for the peer's Close in manual reply mode.
+enum class CloseInitiator { PEER, CLIENT, NONE };
 
 // The close event that the Worker records for the peer's Close.
 kj::String cleanCloseEvent(CloseReply reply) {
@@ -156,7 +166,8 @@ kj::String cleanCloseEvent(CloseReply reply) {
 
 // A request whose Worker has opened a WebSocket to `peer`. For a peer-initiated close, both Close
 // frames have crossed, but the Worker's close() is still pending. For a client-initiated close,
-// the Worker has queued its Close, which the peer has not yet received.
+// the Worker has queued its Close, which the peer has not yet received. With NONE, the Worker has
+// queued a message or, in manual reply mode, is waiting for the peer's Close before sending it.
 class ClosingWebSocket {
  public:
   explicit ClosingWebSocket(CloseReply reply, CloseInitiator initiator = CloseInitiator::PEER)
@@ -174,7 +185,9 @@ class ClosingWebSocket {
         entrypoint(fixture.makeWorkerEntrypoint()),
         headers(headerTable) {
     auto url = kj::str("https://example.com/?", reply == CloseReply::MANUAL ? "manual-reply&" : "",
-        initiator == CloseInitiator::CLIENT ? "client-close" : "");
+        initiator == CloseInitiator::CLIENT     ? "client-close"
+            : initiator == CloseInitiator::NONE ? "send"
+                                                : "");
     request = entrypoint->request(kj::HttpMethod::GET, url, headers, requestBody, response)
                   .attach(kj::mv(url))
                   .eagerlyEvaluate(nullptr);
@@ -297,6 +310,288 @@ KJ_TEST(
     test.fixture.pollEventLoop();
     KJ_EXPECT(test.finish() == cleanCloseEvent(CloseReply::AUTOMATIC), disconnectBeforeDispatch);
   }
+}
+
+KJ_TEST("a delayed data pump callback leaves disconnect reporting to the pump writing Close") {
+  for (bool closeSucceeds: {false, true}) {
+    ClosingWebSocket test(CloseReply::AUTOMATIC, CloseInitiator::NONE);
+    auto& waitScope = test.fixture.getWaitScope();
+    auto& gate = test.fixture.getActor().getInputGate();
+
+    // Queue the message handler, a second input lock, then the data pump's success callback.
+    // The handler calls close() after the data pump exits, so Close starts a new pump.
+    kj::Maybe<InputGate::Lock> firstLock = gate.wait(nullptr).wait(waitScope);
+    test.peer.socket->send("please close"_kj).wait(waitScope);
+    test.fixture.pollEventLoop();
+    auto secondLock = gate.wait(nullptr);
+    auto message = test.peer.socket->receive().wait(waitScope);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(message.tryGet<kj::String>()) == "ready");
+    test.fixture.pollEventLoop();
+    firstLock = kj::none;
+
+    {
+      auto lock = secondLock.wait(waitScope);
+      // Send the peer's Close before reading the Worker's Close. The HTTP adapter then holds
+      // the Worker's Close write on upgradeDone while the peer disconnects.
+      test.peer.socket->close(1000, "normal shutdown").wait(waitScope);
+      test.fixture.pollEventLoop();
+      auto reply = test.peer.socket->receive().wait(waitScope);
+      KJ_ASSERT(reply.is<kj::WebSocket::Close>());
+      test.peer.socket = nullptr;
+      test.fixture.pollEventLoop();
+    }
+
+    // The data callback runs before JavaScript receives the peer's Close.
+    test.fixture.pollEventLoop();
+    auto closeEvent = cleanCloseEvent(CloseReply::AUTOMATIC);
+    KJ_EXPECT(test.events() == closeEvent, closeSucceeds);
+    if (closeSucceeds) {
+      test.peer.upgradeDone->fulfill();
+    } else {
+      test.peer.upgradeDone->reject(KJ_EXCEPTION(DISCONNECTED, "peer reset"));
+    }
+    test.fixture.pollEventLoop();
+    KJ_EXPECT(test.finish() == kj::str(closeEvent, closeSucceeds ? "" : "error:3;", "final:3;"));
+  }
+}
+
+KJ_TEST("half-open WebSocket reports losing its write side after receiving the peer's Close") {
+  for (bool receiveData: {false, true}) {
+    ClosingWebSocket test(CloseReply::MANUAL, CloseInitiator::NONE);
+    auto& waitScope = test.fixture.getWaitScope();
+    test.peer.socket->close(1000, "normal shutdown").wait(waitScope);
+    test.fixture.pollEventLoop();
+    auto closeEvent = cleanCloseEvent(CloseReply::MANUAL);
+    KJ_ASSERT(test.peer.barrier.get() != nullptr);
+    KJ_ASSERT(test.events() == closeEvent);
+
+    {
+      // Keep the pump's JavaScript continuation pending until the peer disconnects. Reading
+      // the data lets the write complete successfully. Otherwise the write itself fails.
+      auto inputLock = test.fixture.getActor().getInputGate().wait(nullptr).wait(waitScope);
+      if (receiveData) {
+        auto message = test.peer.socket->receive().wait(waitScope);
+        KJ_ASSERT(KJ_ASSERT_NONNULL(message.tryGet<kj::String>()) == "half-open data");
+        test.fixture.pollEventLoop();
+      }
+      test.peer.socket = nullptr;
+      test.fixture.pollEventLoop();
+    }
+    test.fixture.pollEventLoop();
+    KJ_EXPECT(test.finish() == kj::str(closeEvent, "error:3;"), receiveData);
+  }
+}
+
+KJ_TEST("outbound WebSocket emits no further events when a data write succeeds after read loss") {
+  for (bool disconnectBeforeDispatch: {false, true}) {
+    ClosingWebSocket test(CloseReply::AUTOMATIC, CloseInitiator::NONE);
+
+    // The peer ends its sending direction, but can still receive the Worker's pending write.
+    test.peer.socket->disconnect();
+    test.fixture.pollEventLoop();
+    KJ_ASSERT(test.peer.barrier.get() != nullptr);
+    auto terminalEvents = test.events();
+
+    {
+      kj::Maybe<InputGate::Lock> inputLock;
+      if (disconnectBeforeDispatch) {
+        // Hold the write's success callback until the peer stops accepting writes.
+        inputLock =
+            test.fixture.getActor().getInputGate().wait(nullptr).wait(test.fixture.getWaitScope());
+      }
+      auto message = test.peer.socket->receive().wait(test.fixture.getWaitScope());
+      KJ_ASSERT(KJ_ASSERT_NONNULL(message.tryGet<kj::String>()) == "ready");
+      if (disconnectBeforeDispatch) {
+        test.fixture.pollEventLoop();
+        test.peer.socket = nullptr;
+        test.fixture.pollEventLoop();
+      }
+    }
+    test.fixture.pollEventLoop();
+    test.peer.socket = nullptr;
+    test.fixture.pollEventLoop();
+    KJ_EXPECT(test.finish() == kj::str(terminalEvents, "final:3;"), disconnectBeforeDispatch);
+  }
+}
+
+// A Durable Object that accepts the server end of a WebSocketPair for hibernation, records that
+// end's error events and its close events, and replies to the peer's Close. With an X-Close
+// header, the server end instead starts closing immediately. A message precedes each Close, so
+// the peer decides when the Close leaves the outgoing pump by reading that message.
+constexpr kj::StringPtr HIBERNATABLE_WEB_SOCKET_SOURCE = R"SCRIPT(
+  import { DurableObject } from "cloudflare:workers";
+  globalThis.events = "";
+  export default class extends DurableObject {
+    fetch(request) {
+      const [client, server] = Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(server);
+      server.addEventListener("error", (event) => {
+        globalThis.events += `error:${event.message};`;
+      });
+      if (request.headers.get("X-Close") !== null) {
+        this.clientClosed = true;
+        server.send("last");
+        server.close(1000, "normal shutdown");
+      }
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    webSocketClose(ws, code, reason, wasClean) {
+      globalThis.events += `close:${code}:${reason}:${wasClean};`;
+      if (!this.clientClosed) {
+        ws.send("last");
+        ws.close(code, reason);
+      }
+    }
+  }
+)SCRIPT"_kj;
+
+// Delivers hibernation events to the fixture's own actor, as production's loopback does.
+class FixtureLoopback final: public Worker::Actor::Loopback, public kj::Refcounted {
+ public:
+  kj::Own<WorkerInterface> getWorker(IoChannelFactory::SubrequestMetadata metadata) override {
+    return KJ_ASSERT_NONNULL(fixture).makeWorkerEntrypoint();
+  }
+
+  kj::Own<Worker::Actor::Loopback> addRef() override {
+    return kj::addRef(*this);
+  }
+
+  kj::Maybe<TestFixture&> fixture;
+};
+
+class WebSocketResponse final: public kj::HttpService::Response {
+ public:
+  explicit WebSocketResponse(kj::Own<kj::WebSocket> webSocket): webSocket(kj::mv(webSocket)) {}
+
+  kj::Own<kj::AsyncOutputStream> send(uint statusCode,
+      kj::StringPtr statusText,
+      const kj::HttpHeaders& headers,
+      kj::Maybe<uint64_t> expectedBodySize) override {
+    KJ_FAIL_REQUIRE("request unexpectedly did not return a WebSocket", statusCode);
+  }
+
+  kj::Own<kj::WebSocket> acceptWebSocket(const kj::HttpHeaders& headers) override {
+    return kj::mv(webSocket);
+  }
+
+ private:
+  kj::Own<kj::WebSocket> webSocket;
+};
+
+// An upgrade request to HIBERNATABLE_WEB_SOCKET_SOURCE whose client end is coupled to `peer`.
+class HibernatableWebSocketRequest {
+ public:
+  explicit HibernatableWebSocketRequest(CloseInitiator initiator)
+      : loopback(kj::refcounted<FixtureLoopback>()),
+        fixture(TestFixture::SetupParams{
+          .mainModuleSource = HIBERNATABLE_WEB_SOCKET_SOURCE,
+          .actorId = Worker::Actor::Id(kj::str("hibernatable-close")),
+          .actorClassName = "default"_kj,
+          .useRealTimers = false,
+          .actorLoopback = kj::addRef(*loopback),
+        }),
+        headers(headerTable),
+        pipe(kj::newTwoWayPipe()),
+        response(kj::newWebSocket(kj::mv(pipe.ends[0]), kj::none)),
+        peer(kj::newWebSocket(kj::mv(pipe.ends[1]), kj::none)) {
+    loopback->fixture = fixture;
+    auto& actor = fixture.getActor();
+    actor.setHibernationManager(
+        kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
+    entrypoint = fixture.makeWorkerEntrypoint();
+
+    headers.setPtr(kj::HttpHeaderId::UPGRADE, "websocket");
+    if (initiator == CloseInitiator::CLIENT) {
+      headers.addPtrPtr("X-Close", "1");
+    }
+    request =
+        entrypoint
+            ->request(kj::HttpMethod::GET, "https://example.com", headers, requestBody, response)
+            .eagerlyEvaluate(nullptr);
+    fixture.pollEventLoop();
+
+    // The coupling delivers the peer's first message through a different path from later ones,
+    // one which does not end the pump at a Close. Send a message first, as most peers do.
+    peer->send("hello"_kj).wait(fixture.getWaitScope());
+    fixture.pollEventLoop();
+  }
+
+  kj::Promise<InputGate::Lock> waitForInputGate() {
+    return fixture.getActor().getInputGate().wait(nullptr);
+  }
+
+  // Receives the server end's last message and then its Close, which leaves the server's outgoing
+  // pump only once the message has been read.
+  void receiveClose() {
+    auto message = peer->receive().wait(fixture.getWaitScope());
+    KJ_ASSERT(KJ_ASSERT_NONNULL(message.tryGet<kj::String>()) == "last");
+    message = peer->receive().wait(fixture.getWaitScope());
+    auto& close = KJ_ASSERT_NONNULL(message.tryGet<kj::WebSocket::Close>());
+    KJ_EXPECT(close.code == 1000);
+    KJ_EXPECT(close.reason == "normal shutdown");
+    fixture.pollEventLoop();
+  }
+
+  // Ends the request, which can fail with the disconnect, and returns the events that its
+  // WebSocket dispatched.
+  kj::String finish() {
+    peer = nullptr;
+    fixture.pollEventLoop();
+    KJ_IF_SOME(exception,
+        kj::runCatchingExceptions([&]() { request.wait(fixture.getWaitScope()); })) {
+      KJ_EXPECT(exception.getType() == kj::Exception::Type::DISCONNECTED, exception);
+    }
+    fixture.pollEventLoop();
+    return getJsEvents(fixture);
+  }
+
+  kj::Own<FixtureLoopback> loopback;
+  TestFixture fixture;
+  kj::Own<WorkerInterface> entrypoint;
+  kj::HttpHeaderTable headerTable;
+  kj::HttpHeaders headers;
+  kj::NullStream requestBody;
+  kj::TwoWayPipe pipe;
+  WebSocketResponse response;
+  kj::Own<kj::WebSocket> peer;
+  kj::Promise<void> request = nullptr;
+};
+
+KJ_TEST("hibernatable WebSocket reports no error when the peer disconnects after a clean close") {
+  HibernatableWebSocketRequest test(CloseInitiator::PEER);
+  test.peer->close(1000, "normal shutdown").wait(test.fixture.getWaitScope());
+  test.fixture.pollEventLoop();
+  KJ_ASSERT(getJsEvents(test.fixture) == "close:1000:normal shutdown:true;");
+
+  {
+    // Once the server's reply Close has crossed the coupling in both directions, the coupling ends
+    // and the server end observes the disconnect. The input gate holds the outgoing pump's success
+    // continuation until then.
+    auto inputLock = test.waitForInputGate().wait(test.fixture.getWaitScope());
+    test.receiveClose();
+  }
+
+  test.fixture.pollEventLoop();
+  KJ_EXPECT(test.finish() == "close:1000:normal shutdown:true;");
+}
+
+KJ_TEST("client-initiated hibernatable WebSocket close reports no error when the peer disconnects "
+        "before dispatch") {
+  HibernatableWebSocketRequest test(CloseInitiator::CLIENT);
+
+  {
+    // The server's Close completes its outgoing pump, and then the peer's reply ends the coupling,
+    // so the server end observes the disconnect. The input gate holds both the pump's success
+    // continuation and the webSocketClose() event meanwhile.
+    auto inputLock = test.waitForInputGate().wait(test.fixture.getWaitScope());
+    test.receiveClose();
+    test.peer->close(1000, "normal shutdown").wait(test.fixture.getWaitScope());
+    test.fixture.pollEventLoop();
+    KJ_ASSERT(getJsEvents(test.fixture) == "");
+  }
+
+  test.fixture.pollEventLoop();
+  KJ_EXPECT(test.finish() == "close:1000:normal shutdown:true;");
 }
 
 }  // namespace
