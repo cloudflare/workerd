@@ -353,6 +353,32 @@ KJ_TEST("runTunnelingExceptions") {
   e.expectEval("throwHugeExternalString()", "throws", "Error: String allocation failed");
 }
 
+KJ_TEST("Cap'n Proto RPC wraps only non-JSG failures and preserves retry information") {
+  auto failure = KJ_EXCEPTION(DISCONNECTED, "remote exception: unavailable");
+  wrapCapnpRpcException(failure);
+  KJ_EXPECT(failure.getDescription() == "remote.jsg.Error: capnp RPC exception: unavailable");
+  KJ_EXPECT(isRetryable(failure));
+  unwrapJsgException(failure);
+  KJ_EXPECT(failure.getDescription() == "Error: capnp RPC exception: unavailable");
+
+  auto internal = KJ_EXCEPTION(FAILED, "remote exception: jsg-internal.Error: private");
+  wrapCapnpRpcException(internal);
+  KJ_EXPECT(internal.getDescription() == "remote exception: jsg-internal.Error: private");
+}
+
+KJ_TEST("output gate failures preserve operation-specific prefixes") {
+  auto original = KJ_EXCEPTION(FAILED, "remote exception: broken.limit; jsg.Error: full");
+  auto flush = original.clone();
+  annotateOutputGateBroken(flush, OutputGateFailure::CACHE_FLUSH);
+  KJ_EXPECT(flush.getDescription() == original.getDescription());
+  auto deletion = original.clone();
+  annotateOutputGateBroken(deletion, OutputGateFailure::CACHE_DELETE_ALL);
+  KJ_EXPECT(deletion.getDescription() == "broken.outputGateBroken; broken.limit; jsg.Error: full");
+  annotateOutputGateBroken(original, OutputGateFailure::SQLITE);
+  KJ_EXPECT(original.getDescription() ==
+      "broken.outputGateBroken; remote exception: broken.limit; jsg.Error: full");
+}
+
 KJ_TEST("isTunneledException") {
   auto context = kj::rc<TunneledContext>();
   try {

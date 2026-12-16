@@ -683,13 +683,7 @@ v8::Local<v8::Value> CapnpCapability::call(jsg::Lock& js,
     //   created by CapnpTypeWrapper::wrap() and immediately have a wrapper added.
     auto responsePromise = parts.promise.catch_(
         [](kj::Exception&& ex) -> kj::Promise<capnp::Response<capnp::DynamicStruct>> {
-      auto errorType = jsg::tunneledErrorType(ex.getDescription());
-      if (!errorType.isJsgError) {
-        // Wrap any non-JS exceptions as JS errors
-        auto newDescription =
-            kj::str("remote." JSG_EXCEPTION(Error) ": capnp RPC exception: "_kj, errorType.message);
-        ex.setDescription(kj::mv(newDescription));
-      }
+      jsg::wrapCapnpRpcException(ex);
       return kj::mv(ex);
     });
     auto result =

@@ -4727,12 +4727,7 @@ kj::Promise<void> Worker::Actor::ensureConstructedImpl(IoContext& context, Actor
     // Get the KJ exception
     auto e = kj::getCaughtExceptionAsKj();
 
-    auto msg = e.getDescription();
-    if (!msg.startsWith("broken."_kj) && !msg.startsWith("remote.broken."_kj)) {
-      // If we already set up a brokenness reason, we shouldn't override it.
-      auto description = jsg::annotateBroken(msg, "broken.constructorFailed");
-      e.setDescription(kj::mv(description));
-    }
+    jsg::annotateBroken(e, "broken.constructorFailed");
 
     context.abort(e.clone());
     impl->classInstance = kj::mv(e);

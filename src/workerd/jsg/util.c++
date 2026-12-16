@@ -764,9 +764,13 @@ kj::Maybe<kj::String> getDurableObjectId(const kj::Exception& exception) {
 
 namespace {
 
-// Returns the first `size` bytes of `text`, or fewer so as not to end in the middle of a UTF-8
-// sequence. `size` must be less than the size of `text`.
-kj::String truncateUtf8(kj::StringPtr text, size_t size) {
+// Returns `text` truncated to at most `maxSize` bytes without ending in the middle of a UTF-8
+// sequence.
+kj::String truncateUtf8(kj::String text, size_t maxSize) {
+  if (text.size() <= maxSize) {
+    return kj::mv(text);
+  }
+  size_t size = maxSize;
   while (size > 0 && (static_cast<kj::byte>(text[size]) & 0xc0) == 0x80) {
     --size;
   }
@@ -804,21 +808,15 @@ void addJsExceptionMetadata(Lock& js, kj::Exception& exception, v8::Local<v8::Va
   }
   KJ_IF_SOME(errorType, maybeErrorType) {
     // Truncate to 4KB if needed
-    if (errorType.size() > JS_EXCEPTION_METADATA_MAX_FIELD_SIZE) {
-      errorType = truncateUtf8(errorType, JS_EXCEPTION_METADATA_MAX_FIELD_SIZE);
-    }
-    metadata.setErrorType(errorType);
+    metadata.setErrorType(truncateUtf8(kj::mv(errorType), JS_EXCEPTION_METADATA_MAX_FIELD_SIZE));
   }
 
   // Extract stack trace string
   auto stackProp = errorObj.get(js, "stack"_kj);
   if (stackProp.isString()) {
-    auto stackTrace = stackProp.toString(js);
     // Truncate to 4KB if needed
-    if (stackTrace.size() > JS_EXCEPTION_METADATA_MAX_FIELD_SIZE) {
-      stackTrace = truncateUtf8(stackTrace, JS_EXCEPTION_METADATA_MAX_FIELD_SIZE);
-    }
-    metadata.setStackTrace(stackTrace);
+    metadata.setStackTrace(
+        truncateUtf8(stackProp.toString(js), JS_EXCEPTION_METADATA_MAX_FIELD_SIZE));
   }
 
   // Extract error message
@@ -833,10 +831,7 @@ void addJsExceptionMetadata(Lock& js, kj::Exception& exception, v8::Local<v8::Va
   }
   KJ_IF_SOME(errorMessage, maybeErrorMessage) {
     // Truncate to 4KB if needed
-    if (errorMessage.size() > JS_EXCEPTION_METADATA_MAX_FIELD_SIZE) {
-      errorMessage = truncateUtf8(errorMessage, JS_EXCEPTION_METADATA_MAX_FIELD_SIZE);
-    }
-    metadata.setMessage(errorMessage);
+    metadata.setMessage(truncateUtf8(kj::mv(errorMessage), JS_EXCEPTION_METADATA_MAX_FIELD_SIZE));
   }
 
   metadata.setIsNativeError(handle->IsNativeError());

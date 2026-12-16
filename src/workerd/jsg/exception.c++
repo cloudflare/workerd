@@ -144,36 +144,92 @@ bool isDoNotLogException(kj::StringPtr internalMessage) {
   return internalMessage.contains("worker_do_not_log"_kjc);
 }
 
-kj::String annotateBroken(kj::StringPtr internalMessage, kj::StringPtr brokennessReason) {
+// Each rewrite must release all views of the old description before setDescription() frees it.
+void wrapCapnpRpcException(kj::Exception& exception) {
+  kj::String replacement;
+  {
+    auto error = tunneledErrorType(exception.getDescription());
+    if (error.isJsgError) return;
+    replacement =
+        kj::str("remote." JSG_EXCEPTION(Error) ": capnp RPC exception: "_kj, error.message);
+  }
+  exception.setDescription(kj::mv(replacement));
+}
+
+void redactInternalRequestError(kj::Exception& exception) {
+  exception.setDescription(kj::str("worker_do_not_log; Request failed due to internal error"));
+}
+
+void appendInternalErrorContext(kj::Exception& exception, kj::Maybe<kj::StringPtr> context) {
+  KJ_IF_SOME(detail, context) {
+    if (isTunneledException(exception.getDescription())) return;
+    auto replacement = kj::str(exception.getDescription(), ERROR_PREFIX_DELIM, detail);
+    exception.setDescription(kj::mv(replacement));
+  }
+}
+
+void annotateBroken(kj::Exception& exception, kj::StringPtr brokennessReason) {
   // TODO(soon) Once we support multiple brokenness reasons, we can make this much simpler.
+  kj::String replacement;
+  {
+    auto internalMessage = exception.getDescription();
+    if (internalMessage.startsWith("broken."_kj) || internalMessage.startsWith("remote.broken."_kj))
+      return;
+    KJ_LOG(INFO, "Annotating with brokenness", internalMessage, brokennessReason);
+    auto tunneledInfo = tunneledErrorType(internalMessage);
 
-  KJ_LOG(INFO, "Annotating with brokenness", internalMessage, brokennessReason);
-  auto tunneledInfo = tunneledErrorType(internalMessage);
-
-  kj::StringPtr remotePrefix;
-  if (tunneledInfo.isFromRemote) {
-    remotePrefix = ERROR_REMOTE_PREFIX;
-  }
-
-  kj::StringPtr prefixType = ERROR_TUNNELED_PREFIX_JSG;
-  kj::StringPtr internalErrorType;
-  if (tunneledInfo.isInternal) {
-    prefixType = ERROR_INTERNAL_SOURCE_PREFIX_JSG;
-    if (!tunneledInfo.isJsgError) {
-      // This is not a JSG error, so we need to give it a type.
-      internalErrorType = "Error: "_kj;
+    kj::StringPtr remotePrefix;
+    if (tunneledInfo.isFromRemote) {
+      remotePrefix = ERROR_REMOTE_PREFIX;
     }
-  }
 
-  return kj::str(remotePrefix, brokennessReason, ERROR_PREFIX_DELIM, prefixType, internalErrorType,
-      tunneledInfo.message);
+    kj::StringPtr prefixType = ERROR_TUNNELED_PREFIX_JSG;
+    kj::StringPtr internalErrorType;
+    if (tunneledInfo.isInternal) {
+      prefixType = ERROR_INTERNAL_SOURCE_PREFIX_JSG;
+      if (!tunneledInfo.isJsgError) {
+        // This is not a JSG error, so we need to give it a type.
+        internalErrorType = "Error: "_kj;
+      }
+    }
+
+    replacement = kj::str(remotePrefix, brokennessReason, ERROR_PREFIX_DELIM, prefixType,
+        internalErrorType, tunneledInfo.message);
+  }
+  exception.setDescription(kj::mv(replacement));
+}
+
+void annotateOutputGateBroken(kj::Exception& exception, OutputGateFailure failure) {
+  kj::String replacement;
+  {
+    auto message = exception.getDescription();
+    if (failure != OutputGateFailure::SQLITE) {
+      message = stripRemoteExceptionPrefix(message);
+    }
+    if (failure == OutputGateFailure::CACHE_FLUSH && message.startsWith("broken."_kj)) return;
+    replacement = kj::str("broken.outputGateBroken; "_kj, message);
+  }
+  exception.setDescription(kj::mv(replacement));
+}
+
+void unwrapJsgException(kj::Exception& exception) {
+  kj::String replacement;
+  {
+    auto error = tunneledErrorType(exception.getDescription());
+    if (!error.isJsgError) return;
+    replacement = error.message.clone();
+  }
+  exception.setDescription(kj::mv(replacement));
 }
 
 void addRemoteExceptionPrefix(kj::Exception& exception) {
-  auto description = stripRemoteExceptionPrefix(exception.getDescription());
-  if (!description.startsWith(ERROR_REMOTE_PREFIX)) {
-    exception.setDescription(kj::str(ERROR_REMOTE_PREFIX, description));
+  kj::String replacement;
+  {
+    auto description = stripRemoteExceptionPrefix(exception.getDescription());
+    if (description.startsWith(ERROR_REMOTE_PREFIX)) return;
+    replacement = kj::str(ERROR_REMOTE_PREFIX, description);
   }
+  exception.setDescription(kj::mv(replacement));
 }
 
 void addRemoteExceptionPrefixIfTunneled(kj::Exception& exception) {
