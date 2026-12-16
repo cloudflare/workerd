@@ -12949,6 +12949,95 @@ export interface ArtifactsTreeEntry {
   hash: string;
   /** Classification derived from `mode`. */
   type: ArtifactsTreeEntryType;
+  /** Uncompressed blob byte size when available (omitted for trees and gitlinks). */
+  size?: number;
+}
+/** A decoded Git tree entry with its path relative to the requested tree root. */
+export interface ArtifactsTreePathEntry extends ArtifactsTreeEntry {
+  /** Path relative to the resolved directory (equals `name` at the top level). */
+  path: string;
+}
+/** Options for path-resolved, recursive, and cursor-paginated tree listing. */
+export interface ArtifactsTreeLookup {
+  /** Branch, tag, commit hash, or omitted for `HEAD`. */
+  ref?: string;
+  /** Optional directory path relative to the repository root (omitted or empty for root). */
+  path?: string;
+  /** When `true`, expand subtrees recursively up to `maxDepth`. */
+  recursive?: boolean;
+  /** Maximum entries returned in this page (1–1000, default 1000). */
+  limit?: number;
+  /** Optional depth cap for recursive traversal (1–64, default 64). */
+  maxDepth?: number;
+  /**
+   * Opaque pagination cursor returned in the previous page's `cursor`.
+   * Repeat the original `ref`, `path`, `recursive`, and `maxDepth` when resuming;
+   * the tree stays pinned to the original snapshot even if the ref moves.
+   */
+  cursor?: string;
+}
+/** Result of a path-resolved tree listing returned by {@link ArtifactsRepo.readTree}. */
+export interface ArtifactsTreeListing {
+  /** Lowercase, 40-character SHA-1 hash of the resolved tree object. */
+  treeHash: string;
+  /** Normalized directory path relative to the repository root (empty string for root). */
+  path: string;
+  /** True when more entries remain (see `cursor`) or traversal stopped at `maxDepth`. */
+  truncated: boolean;
+  /** Entries under the resolved tree for this page. */
+  entries: ArtifactsTreePathEntry[];
+  /** Opaque pagination cursor when additional entries follow this page. */
+  cursor?: string;
+  /**
+   * True when this page stopped early on backfill budgets, skipped a missing
+   * subtree, or omitted blob sizes. Callers should not emit strong ETags or
+   * long-lived immutable cache headers for incomplete listings.
+   */
+  incomplete?: boolean;
+}
+/** Coarse Git ref classification derived from the full ref namespace. */
+export type ArtifactsGitRefKind = "branch" | "tag" | "other";
+/** One ref returned by {@link ArtifactsRepo.listRefs}. */
+export interface ArtifactsGitRefEntry {
+  /** Full Git ref name, e.g. `refs/heads/main` or `refs/tags/v1.0.0`. */
+  name: string;
+  /** Short display name with `refs/heads/` or `refs/tags/` stripped; equals `name` for other refs. */
+  shortName: string;
+  /** Coarse classification derived from `name`. */
+  kind: ArtifactsGitRefKind;
+  /** Lowercase, 40-character SHA-1 object hash stored by the ref (commit or tag object). */
+  hash: string;
+  /**
+   * Lowercase, 40-character SHA-1 of the target commit when an annotated tag peels
+   * to a commit within peel limits; omitted for lightweight tags, non-commit tag
+   * targets (trees/blobs), or unpeelable tags.
+   */
+  peeledHash?: string;
+}
+/** Symbolic `HEAD` target and its stored object hash. */
+export interface ArtifactsGitHeadRef {
+  /** Full symbolic target ref name, e.g. `refs/heads/main`. */
+  target: string;
+  /** Stored SHA-1 without tag peeling, or `null` when the target ref does not exist. */
+  hash: string | null;
+}
+/** Options for paginated repository ref listing. */
+export interface ArtifactsListRefsOptions {
+  /** Optional ref prefix filter starting with `refs/`, e.g. `refs/heads/` or `refs/tags/`. */
+  prefix?: string;
+  /** Maximum number of refs to return (1–100, default 100). */
+  limit?: number;
+  /** Opaque cursor returned by a previous {@link ArtifactsRepo.listRefs} call. */
+  cursor?: string;
+}
+/** One page of repository refs alongside the repository `HEAD` target. */
+export interface ArtifactsListRefsResult {
+  /** Symbolic `HEAD` target and stored object hash. */
+  head: ArtifactsGitHeadRef;
+  /** Matching ref entries in ascending UTF-8 code-point order. */
+  refs: ArtifactsGitRefEntry[];
+  /** Opaque cursor for the next page; omitted when no more refs remain. */
+  cursor?: string;
 }
 /** Decoded metadata returned by {@link ArtifactsRepo.readCommit} and {@link ArtifactsRepo.log}. */
 export interface ArtifactsCommitMetadata {
@@ -13025,20 +13114,33 @@ export interface ArtifactsRepo extends Disposable {
    */
   readBlob(hash: string): Promise<Blob | null>;
   /**
-   * Read the immediate children of a Git tree by object ID.
-   * @param hash Lowercase, 40-character SHA-1 tree ID.
+   * Read a tree resolved by optional ref, directory path, recursion flag, and cursor pagination.
+   * Passing no argument or `undefined` lists the `HEAD` root tree.
+   * @param opts Optional ref (defaults to `HEAD`), path, recursive flag, limit (1–1000),
+   * maxDepth (1–64), and opaque cursor from a previous page.
+   * @returns Tree listing with entries and optional next cursor, or `null` if absent.
+   * @throws {ArtifactsError} `INVALID_INPUT` for invalid options, `OPS_LIMIT_EXCEEDED` when
+   * free-tier limits are reached, `UPSTREAM_UNAVAILABLE` during mixed-version rolling deployments,
+   * or `INTERNAL_ERROR` on an unexpected read failure.
+   * @see {@link ArtifactsTreeListing}
+   */
+  readTree(opts?: ArtifactsTreeLookup): Promise<ArtifactsTreeListing | null>;
+  /**
+   * Read the immediate children of a Git tree by object ID. A commit hash reads that commit's
+   * root tree.
+   * @param hash Lowercase, 40-character SHA-1 tree or commit ID.
    * @returns Tree entries, or `null` if the object is missing.
-   * @throws {ArtifactsError} `INVALID_INPUT` for a malformed hash, or `INTERNAL_ERROR` if the
-   * object is not a valid tree or the read fails unexpectedly.
+   * @throws {ArtifactsError} `INVALID_INPUT` for a malformed hash or if the object is a blob or
+   * tag, or `INTERNAL_ERROR` if the read fails unexpectedly.
    * @see {@link ArtifactsTreeEntry}
    */
   readTree(hash: string): Promise<ArtifactsTreeEntry[] | null>;
   /**
    * Decode a Git commit by object ID.
    * @param hash Lowercase, 40-character SHA-1 commit ID.
-   * @returns Commit metadata, or `null` if the object is missing.
+   * @returns Commit metadata, or `null` if the object is missing or is not a Git commit.
    * @throws {ArtifactsError} `INVALID_INPUT` for a malformed hash, or `INTERNAL_ERROR` if the
-   * object is not a valid commit or the read fails unexpectedly.
+   * read fails unexpectedly.
    * @see {@link ArtifactsCommitMetadata}
    */
   readCommit(hash: string): Promise<ArtifactsCommitMetadata | null>;
@@ -13068,6 +13170,21 @@ export interface ArtifactsRepo extends Disposable {
     limit?: number;
     offset?: number;
   }): Promise<ArtifactsCommitMetadata[]>;
+  /**
+   * List repository refs (branches, tags, and `HEAD` target) with optional prefix filtering
+   * and cursor pagination.
+   *
+   * `peeledHash` is populated only when an annotated tag peels to a commit within peel limits
+   * (omitted for lightweight tags, tags targeting trees/blobs, or tags that cannot be peeled).
+   * @param opts Optional ref prefix filter (starting with `refs/`), page limit (1–100, default 100),
+   * and opaque pagination cursor.
+   * @returns `HEAD` target, matching ref entries, and an optional cursor for the next page.
+   * @throws {ArtifactsError} `INVALID_INPUT` for invalid options, `OPS_LIMIT_EXCEEDED` when
+   * free-tier limits are reached, `UPSTREAM_UNAVAILABLE` during mixed-version rolling deployments,
+   * or `INTERNAL_ERROR` when listing fails unexpectedly.
+   * @see {@link ArtifactsListRefsResult}
+   */
+  listRefs(opts?: ArtifactsListRefsOptions): Promise<ArtifactsListRefsResult>;
   // ── Fork ──
   /**
    * Fork this repo to a new repo.
@@ -13098,6 +13215,9 @@ export type ArtifactsErrorCode =
   | "CREATE_IN_PROGRESS"
   | "IMPORT_IN_PROGRESS"
   | "FORK_IN_PROGRESS"
+  | "OPS_LIMIT_EXCEEDED"
+  | "STORAGE_LIMIT_EXCEEDED"
+  | "REPO_COUNT_LIMIT_EXCEEDED"
   | "INVALID_INPUT"
   | "INVALID_REPO_NAME"
   | "INVALID_TTL"
@@ -13105,7 +13225,8 @@ export type ArtifactsErrorCode =
   | "REMOTE_AUTH_REQUIRED"
   | "UPSTREAM_UNAVAILABLE"
   | "MEMORY_LIMIT"
-  | "INTERNAL_ERROR";
+  | "INTERNAL_ERROR"
+  | "RATE_LIMITED";
 /**
  * Error thrown by Artifacts binding operations.
  *
