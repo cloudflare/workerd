@@ -1,0 +1,18 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Traced by cache-async-trace.sh; async-trace-check.js checks the trace. The
+# worker is its own cache and fetch() target, so that the requests they get
+# are traced in contexts of their own.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "scenario",
+      worker = (
+        modules = [(name = "worker", esModule = embed "async-trace-scenario.js")],
+        compatibilityDate = "2024-01-01",
+        cacheApiOutbound = "scenario",
+        bindings = [(name = "SELF", service = "scenario")],
+      ),
+    ),
+  ],
+);

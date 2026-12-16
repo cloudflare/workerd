@@ -1,0 +1,22 @@
+load("@workerd//:build/lint_test.bzl", "lint_test")
+
+# JS modules that more than one suite under src/tests embeds. A wd_test lints
+# only its own package's sources, so these are linted here.
+
+common_srcs = glob(["*.js"])
+
+exports_files(
+    common_srcs,
+    visibility = ["//src/tests:__subpackages__"],
+)
+
+lint_test(
+    name = "common",
+    srcs = common_srcs,
+    eslintrc_json = "@workerd//tools:base.eslint.config.mjs",
+    no_copy_to_bin = [
+        "@workerd//tools:base.eslint.config.mjs",
+        "@workerd//tools:base.tsconfig.json",
+    ],
+    tsconfig_json = "@workerd//tools:base.tsconfig.json",
+)

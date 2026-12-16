@@ -100,6 +100,7 @@ const spansWorker :Workerd.Worker = (
 const spansTailWorker :Workerd.Worker = (
   modules = [
     (name = "spans-tail", esModule = embed "spans-tail.js"),
+    (name = "spans-recorder", esModule = embed "../common/spans-recorder.js"),
     (name = "harness", esModule = embed "harness.js"),
     (name = "which-impl", esModule = embed "which-impl.js"),
   ],

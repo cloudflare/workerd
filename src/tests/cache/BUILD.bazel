@@ -1,0 +1,83 @@
+load("//:build/wd_sh_test.bzl", "wd_sh_test")
+load("//:build/wd_test.bzl", "wd_test")
+
+# The cache suite runs the same test modules under every cell:
+#   cache-cpp: the C++ Cache and CacheStorage on C++ streams, and the spans
+#     services, which only this cell runs;
+#   cache-cpp-ts-streams: the C++ Cache and CacheStorage on TypeScript
+#     streams (the TS_WEB_STREAMS autogate);
+#   cache-cpp-legacy: the C++ Cache and CacheStorage on C++ streams, with
+#     the date-gated flags the suite pins (capture_async_api_throws,
+#     set_tostring_tag, fetch_standard_url) off;
+#   cache-cpp-opt-in: the C++ Cache and CacheStorage on C++ streams, with
+#     the dateless opt-ins that change the classes' shapes.
+#
+# The C++-streams cells' @all-autogates variants leave out the ts-web-streams
+# autogate, which would swap in TypeScript streams under a cell that runs on
+# C++ streams. The legacy cell has no @all-autogates variant: its point is
+# the flags, which the other cells' @all-autogates variants already cross
+# with the autogates.
+#
+# "large" leaves margin for slow debug and arm64 CI runners: KV's parity
+# test, which makes self-subrequests in sequence as this suite does, timed
+# out there with less.
+
+cache_suite_srcs = glob(
+    ["*.js"],
+    exclude = ["async-trace-*.js"],
+) + [
+    "cache-modules.capnp",
+    "//src/tests/common:spans-recorder.js",
+]
+
+wd_test(
+    size = "large",
+    src = "cache-cpp.wd-test",
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    args = ["--experimental"],
+    data = cache_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "cache-cpp-ts-streams.wd-test",
+    args = ["--experimental"],
+    data = cache_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "cache-cpp-opt-in.wd-test",
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    args = ["--experimental"],
+    data = cache_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "cache-cpp-legacy.wd-test",
+    args = ["--experimental"],
+    data = cache_suite_srcs,
+    generate_all_autogates_variant = False,
+)
+
+# put()'s async trace operation, which only workerd's --async-trace output
+# shows: runs async-trace-scenario.wd-test with it, then checks the trace with
+# async-trace-check.wd-test.
+wd_sh_test(
+    name = "cache-async-trace-test",
+    size = "medium",
+    srcs = ["cache-async-trace.sh"],
+    args = [
+        "$(location //src/workerd/server:workerd)",
+        "$(location async-trace-scenario.wd-test)",
+        "$(location async-trace-check.wd-test)",
+    ],
+    data = [
+        "async-trace-check.js",
+        "async-trace-check.wd-test",
+        "async-trace-scenario.js",
+        "async-trace-scenario.wd-test",
+        "//src/workerd/server:workerd",
+    ],
+)

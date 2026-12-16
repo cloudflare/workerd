@@ -3,15 +3,12 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Streaming tail worker for the spans service: records the spans of each
-// invocation, with their attributes, then checks the KV spans that each test
-// in spans.js produced. Integer attributes arrive as BigInts and are
-// recorded as strings with an `n` suffix.
-//
-// Tail events can arrive after the test that caused them has finished, and
-// the streams of different invocations interleave in any order. So kvSpans
-// waits for an outcome from every invocation it expects, the tests named in
-// its table, and groups spans by invocation, keyed by the invocation's
-// entrypoint (the spans.js test's name), in the order they opened within it.
+// invocation, with their attributes, in a SpansRecorder (spans-recorder.js),
+// then checks the KV spans that each test in spans.js produced. Integer
+// attributes arrive as BigInts and are recorded as strings with an `n`
+// suffix. kvSpans waits for an outcome from every invocation it expects,
+// the tests named in its table, whose spans are keyed by the invocation's
+// entrypoint (the spans.js test's name).
 //
 // Current behaviour, pinned on purpose: a span is made before the key is
 // validated, so an invalid key leaves a span with only the binding tags; a
@@ -19,75 +16,17 @@
 // in its place; deleteBulk() makes no KV span.
 
 import { pinner } from 'harness';
+import { SpansRecorder } from 'spans-recorder';
 
-// How long kvSpans waits for the expected invocations' outcomes: they
-// normally arrive within milliseconds, and a failure should be reported well
-// before the test's own timeout.
-const ARRIVAL_TIMEOUT_MS = 3_000;
-const POLL_MS = 10;
-
-// Entrypoint name to { spans: Map(spanId -> span), done }.
-const invocations = new Map();
-// Events for spans that were never seen open, which the test reports.
-const orphans = [];
-
-function plain(value) {
-  return typeof value === 'bigint' ? `${value}n` : value;
-}
+const recorder = new SpansRecorder({
+  value: (value) => (typeof value === 'bigint' ? `${value}n` : value),
+});
 
 export default {
   tailStream(onset) {
-    const name = onset.event.entrypoint ?? '<no entrypoint>';
-    const topLevelSpanId = onset.event.spanId;
-    const invocation = { spans: new Map(), done: false };
-    invocations.set(name, invocation);
-    const spanOf = (event, kind) => {
-      const span = invocation.spans.get(event.spanContext.spanId);
-      if (span === undefined) orphans.push({ invocation: name, kind });
-      return span;
-    };
-    return (event) => {
-      switch (event.event.type) {
-        case 'spanOpen':
-          invocation.spans.set(event.event.spanId, {
-            name: event.event.name,
-            attributes: [],
-          });
-          break;
-        case 'attributes': {
-          if (event.spanContext.spanId === topLevelSpanId) break;
-          const span = spanOf(event, 'attributes');
-          for (const { name, value } of event.event.info) {
-            span?.attributes.push([name, plain(value)]);
-          }
-          break;
-        }
-        case 'spanClose': {
-          const span = spanOf(event, 'spanClose');
-          if (span !== undefined) span.closed = true;
-          break;
-        }
-        case 'outcome':
-          invocation.done = true;
-          break;
-      }
-    };
+    return recorder.record(onset);
   },
 };
-
-// Waits until every name in `names` has an invocation with an outcome, or
-// until the timeout, and returns the names still missing. It polls with its
-// own timers, so that nothing resolves the test's promises from a tail
-// event's request.
-async function waitForInvocations(names) {
-  const missing = () =>
-    names.filter((name) => invocations.get(name)?.done !== true);
-  for (let waited = 0; waited < ARRIVAL_TIMEOUT_MS; waited += POLL_MS) {
-    if (missing().length === 0) break;
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  }
-  return missing();
-}
 
 export const kvSpans = {
   async test() {
@@ -95,24 +34,16 @@ export const kvSpans = {
     const expected = Object.keys(EXPECTED.kvSpans).filter(
       (name) => name !== 'orphans' && name !== 'unexpected invocations'
     );
-    const missing = await waitForInvocations(expected);
-    if (missing.length > 0) {
-      throw new Error(
-        `No outcome within ${ARRIVAL_TIMEOUT_MS} ms from: ${missing.join(', ')}`
-      );
-    }
+    await recorder.waitFor(expected);
     for (const name of expected) {
-      const spans = [...invocations.get(name).spans.values()];
+      const spans = [...recorder.invocations.get(name).spans.values()];
       pin(
         name,
         spans.filter((s) => s.name.startsWith('kv_'))
       );
     }
-    pin(
-      'unexpected invocations',
-      [...invocations.keys()].filter((name) => !expected.includes(name))
-    );
-    pin('orphans', orphans);
+    pin('unexpected invocations', recorder.unexpected(expected));
+    pin('orphans', recorder.orphans);
     pin.done();
   },
 };

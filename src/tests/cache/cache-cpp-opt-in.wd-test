@@ -1,0 +1,19 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Cache = import "cache-modules.capnp";
+
+# Runs the cache suite against the C++ Cache and CacheStorage on C++ streams,
+# with the opt-ins that change the classes' shapes (Cache.optInFlags), which
+# OPT_IN_FLAGS declares (which-impl.js).
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "cache-cpp-opt-in",
+      worker = (
+        modules = Cache.modules,
+        compatibilityFlags = Cache.optInFlags,
+        cacheApiOutbound = "cache-cpp-opt-in",
+        bindings = [(name = "OPT_IN_FLAGS", json = "true")],
+      )
+    ),
+  ],
+);
