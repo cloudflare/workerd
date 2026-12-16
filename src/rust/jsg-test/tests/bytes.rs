@@ -152,6 +152,25 @@ fn bytes_copies_what_it_takes() {
 }
 
 #[test]
+fn try_to_vec_copies_as_to_vec_does() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let sources = [
+            "new Uint8Array([1, 2, 3]).subarray(1)",
+            "new Uint8Array(new ArrayBuffer(2, { maxByteLength: 4 })).fill(7)",
+            "new Uint8Array(new SharedArrayBuffer(2)).fill(9).buffer",
+        ];
+        for source in sources {
+            let value = ctx.eval_raw(lock, source).unwrap();
+            let bytes = jsg::Bytes::from_js(lock, value)?;
+            let copy = bytes.to_vec(lock);
+            assert_eq!(bytes.try_to_vec(lock)?, copy);
+            assert_eq!(bytes.try_into_vec(lock)?, copy);
+        }
+        Ok(())
+    });
+}
+
+#[test]
 fn bytes_rejects_anything_else_as_cpp_does() {
     crate::Harness::new().run_in_context(|lock, ctx| {
         define(lock, ctx)?;

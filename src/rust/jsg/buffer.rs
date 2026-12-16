@@ -159,29 +159,38 @@ impl Bytes {
 
     /// The bytes of `value`, or `None` if it is not a buffer source, in C++'s order: a view,
     /// then an `ArrayBuffer`, then a `SharedArrayBuffer`.
-    fn of<'s>(lock: &mut Lock<'s>, value: v8::Local<'s, v8::Value>) -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory` if bytes it copies cannot be allocated.
+    fn of<'s>(lock: &mut Lock<'s>, value: v8::Local<'s, v8::Value>) -> crate::Result<Option<Self>> {
         if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
             let (offset, length) = (view.byte_offset(), view.byte_length());
             let buffer = view.buffer(lock);
             if buffer.is_resizable_by_user_javascript() || buffer.is_immutable() {
-                return Some(Self(Content::Copied(view.to_vec())));
+                return Ok(Some(Self(Content::Copied(view.try_to_vec()?))));
             }
-            return Some(Self::range(lock, buffer.backing_store(), offset, length));
+            return Ok(Some(Self::range(
+                lock,
+                buffer.backing_store(),
+                offset,
+                length,
+            )));
         }
         if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
             if buffer.is_resizable_by_user_javascript() || buffer.is_immutable() {
-                return Some(Self(Content::Copied(buffer.to_vec())));
+                return Ok(Some(Self(Content::Copied(buffer.try_to_vec()?))));
             }
             let store = buffer.backing_store();
             let length = store.byte_length();
-            return Some(Self::range(lock, store, 0, length));
+            return Ok(Some(Self::range(lock, store, 0, length)));
         }
         if let Ok(buffer) = v8::Local::<v8::SharedArrayBuffer>::try_from(value) {
             let store = buffer.backing_store();
             let length = store.byte_length();
-            return Some(Self::range(lock, store, 0, length));
+            return Ok(Some(Self::range(lock, store, 0, length)));
         }
-        None
+        Ok(None)
     }
 
     fn range(lock: &mut Lock<'_>, store: v8::BackingStore, offset: usize, length: usize) -> Self {
@@ -229,6 +238,53 @@ impl Bytes {
         }
     }
 
+    /// Like [`Self::to_vec`], but fails rather than aborting when the copy cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the one the bytes were converted in.
+    #[track_caller]
+    pub fn try_to_vec(&self, lock: &Lock<'_>) -> crate::Result<Vec<u8>> {
+        match &self.0 {
+            Content::Copied(bytes) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(bytes.len())
+                    .map_err(|_| crate::Error::new_range_error("Failed to allocate memory"))?;
+                copy.extend_from_slice(bytes);
+                Ok(copy)
+            }
+            Content::Range {
+                store,
+                offset,
+                length,
+                isolate,
+            } => {
+                assert_in_isolate_of(lock, isolate);
+                store.try_copy_range(lock, *offset, *length)
+            }
+        }
+    }
+
+    /// Like [`Self::into_vec`], but fails rather than aborting when the copy cannot be
+    /// allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    ///
+    /// # Panics
+    /// Panics if `lock` belongs to an isolate other than the one the bytes were converted in.
+    #[track_caller]
+    pub fn try_into_vec(self, lock: &Lock<'_>) -> crate::Result<Vec<u8>> {
+        match self.0 {
+            Content::Copied(bytes) => Ok(bytes),
+            Content::Range { .. } => self.try_to_vec(lock),
+        }
+    }
+
     /// The bytes as they are now, copied unless conversion already copied them.
     ///
     /// # Panics
@@ -273,6 +329,93 @@ impl From<Vec<u8>> for Bytes {
     }
 }
 
+/// An `ArrayBuffer` or a view of one, borrowed: C++ `jsg::JsBufferSource`. Unlike [`Bytes`], it
+/// is never copied at conversion, and it rejects a `SharedArrayBuffer` itself (but not a view of
+/// one), as C++ does.
+pub enum BufferSource<'s> {
+    Buffer(v8::Local<'s, v8::ArrayBuffer>),
+    View(v8::Local<'s, v8::ArrayBufferView>),
+}
+
+impl<'s> BufferSource<'s> {
+    /// Whether the bytes are shared memory, which another agent may write at any time.
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        match self {
+            Self::Buffer(buffer) => buffer.is_shared(),
+            Self::View(view) => view.as_unshared_raw_slice().is_none(),
+        }
+    }
+
+    /// Whether the bytes are immutable, as `transferToImmutable()` makes them, which C++
+    /// `JsBufferSource::isImmutable()` reports. C++'s writable accessors refuse such bytes.
+    #[must_use]
+    pub fn is_immutable(&self, lock: &mut Lock<'s>) -> bool {
+        match self {
+            Self::Buffer(buffer) => buffer.is_immutable(),
+            Self::View(view) => view.buffer(lock).is_immutable(),
+        }
+    }
+
+    /// The bytes, unborrowed, under the rules of the handle's `as_raw_slice()`.
+    #[must_use]
+    pub fn as_raw_slice(&self) -> *mut [u8] {
+        match self {
+            Self::Buffer(buffer) => buffer.as_raw_slice(),
+            Self::View(view) => view.as_raw_slice(),
+        }
+    }
+
+    /// Runs `f` on the bytes: borrowed, or copied first if they are shared memory, which Rust
+    /// must not borrow.
+    ///
+    /// # Errors
+    ///
+    /// A `RangeError` if the copy of shared memory could not be allocated.
+    pub fn with_bytes<R>(&self, lock: &Lock<'s>, f: impl FnOnce(&[u8]) -> R) -> crate::Result<R> {
+        Ok(match self {
+            Self::Buffer(buffer) if !buffer.is_shared() => f(buffer.as_slice(lock)),
+            Self::Buffer(buffer) => f(&buffer.try_to_vec()?),
+            Self::View(view) if view.as_unshared_raw_slice().is_some() => f(view.as_slice(lock)),
+            Self::View(view) => f(&view.try_to_vec()?),
+        })
+    }
+}
+
+impl crate::TypeInfo for BufferSource<'_> {
+    fn describe(_cx: &mut crate::rtti::Context) -> crate::rtti::Type {
+        crate::rtti::Type::Builtin(crate::rtti::Builtin::JsgBufferSource)
+    }
+}
+
+impl<'s> crate::FromJS<'s> for BufferSource<'s> {
+    type ResultType = Self;
+
+    fn type_name() -> String {
+        "BufferSource".to_owned()
+    }
+
+    fn from_js(lock: &mut Lock<'s>, value: v8::Local<'s, v8::Value>) -> crate::Result<Self> {
+        let type_of = value.type_of(lock);
+        Self::try_from_js(lock, value)?.ok_or_else(|| {
+            crate::Error::new_type_error(format!("Expected BufferSource but got {type_of}"))
+        })
+    }
+
+    fn try_from_js(
+        _lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+    ) -> crate::Result<Option<Self>> {
+        if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
+            return Ok(Some(Self::Buffer(buffer)));
+        }
+        if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
+            return Ok(Some(Self::View(view)));
+        }
+        Ok(None)
+    }
+}
+
 impl crate::TypeInfo for Bytes {
     fn describe(_cx: &mut crate::rtti::Context) -> crate::rtti::Type {
         crate::rtti::Type::Bytes
@@ -300,7 +443,7 @@ impl<'s> crate::FromJS<'s> for Bytes {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> crate::Result<Option<Self>> {
-        Ok(Self::of(lock, value))
+        Self::of(lock, value)
     }
 }
 

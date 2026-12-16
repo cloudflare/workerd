@@ -783,6 +783,13 @@ pub mod ffi {
             key: &str,
             value: Local,
         ) -> Result<bool>;
+        // Fallible as `local_object_set_property` is.
+        pub unsafe fn local_object_set_read_only_property(
+            isolate: *mut Isolate,
+            object: &mut Local,
+            key: &str,
+            value: Local,
+        ) -> Result<bool>;
         // Leaves what a setter or Proxy trap throws pending.
         pub unsafe fn local_object_set_property_by_global_name(
             isolate: *mut Isolate,
@@ -2055,6 +2062,24 @@ impl BackingStore {
         })
     }
 
+    /// Like [`copy_range`](Self::copy_range), but fails rather than aborting when the copy
+    /// cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    pub(crate) fn try_copy_range(
+        &self,
+        _lock: &crate::Lock<'_>,
+        offset: usize,
+        length: usize,
+    ) -> crate::Result<Vec<u8>> {
+        try_copy_to_vec(length, |out| {
+            // SAFETY: ptr is valid and owned by self, and `out` is empty.
+            unsafe { ffi::backing_store_copy_to(self.ptr.get(), offset, length, out) }
+        })
+    }
+
     /// A new `ArrayBuffer` over up to `length` bytes of the store, from byte `offset`, none past
     /// its end, as C++ JSG wraps a `kj::Array<kj::byte>` that views a buffer's memory: the new
     /// buffer shares the memory and keeps the store alive, so a write to either is in both. An
@@ -3225,6 +3250,36 @@ impl ArrayBuffer {
         }
     }
 
+    /// Creates a new `ArrayBuffer` by copying `data`, or fails with C++ JSG's `RangeError` if V8
+    /// cannot allocate its memory, as `jsg::Lock::allocBackingStore()` does where
+    /// [`new`](Self::new) would abort the process.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate ArrayBuffer backing store`.
+    #[expect(unsafe_code, reason = "copies the bytes into the new buffer")]
+    pub fn try_new<'s>(lock: &mut crate::Lock<'s>, data: &[u8]) -> crate::Result<Local<'s, Self>> {
+        let buffer = Self::new_with_mode(
+            lock,
+            data.len(),
+            ffi::BackingStoreInitializationMode::Uninitialized,
+        )
+        .ok_or_else(|| {
+            crate::Error::new_range_error("Failed to allocate ArrayBuffer backing store")
+        })?;
+        let bytes = buffer.as_raw_slice();
+        if !data.is_empty() {
+            // SAFETY: the buffer is new, so nothing else refers to it, and holds `data.len()`
+            // bytes.
+            unsafe {
+                bytes
+                    .cast::<u8>()
+                    .copy_from_nonoverlapping(data.as_ptr(), data.len());
+            }
+        }
+        Ok(buffer)
+    }
+
     /// Attempts to create a new `ArrayBuffer` with `byte_length` bytes using
     /// the given initialization mode (zeroed or uninitialized).
     ///
@@ -3323,7 +3378,23 @@ impl ArrayBuffer {
 /// be shared memory that another agent writes at any time. C++ reads the source's length once, so
 /// a `SharedArrayBuffer` that another agent grows meanwhile can't make the copy overrun.
 fn copy_to_vec(copy: impl FnOnce(&mut Vec<u8>) -> usize) -> Vec<u8> {
+    copy_into_vec(Vec::new(), copy)
+}
+
+/// Like `copy_to_vec()`, but reserves `length` bytes first, so that the copy into them does not
+/// allocate. When the allocator refuses them it returns an error rather than aborting.
+fn try_copy_to_vec(
+    length: usize,
+    copy: impl FnOnce(&mut Vec<u8>) -> usize,
+) -> crate::Result<Vec<u8>> {
     let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| crate::Error::new_range_error("Failed to allocate memory"))?;
+    Ok(copy_into_vec(bytes, copy))
+}
+
+fn copy_into_vec(mut bytes: Vec<u8>, copy: impl FnOnce(&mut Vec<u8>) -> usize) -> Vec<u8> {
     let copied = copy(&mut bytes);
     assert!(copied <= bytes.capacity());
     // SAFETY: `copy` reserved room for `copied` bytes and initialized them.
@@ -3351,6 +3422,18 @@ impl Local<'_, SharedArrayBuffer> {
     /// copies the bytes, as C++ JSG reads them.
     pub fn to_vec(&self) -> Vec<u8> {
         copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_shared_array_buffer_copy_to(self.raw(), out) }
+        })
+    }
+
+    /// Like [`Self::to_vec`], but fails rather than aborting when the copy cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    pub fn try_to_vec(&self) -> crate::Result<Vec<u8>> {
+        try_copy_to_vec(self.byte_length(), |out| {
             // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
             unsafe { ffi::local_shared_array_buffer_copy_to(self.raw(), out) }
         })
@@ -3446,6 +3529,18 @@ impl<'s> Local<'s, ArrayBuffer> {
     /// agent may write to at any time, so C++ copies the bytes and Rust never borrows them.
     pub fn to_vec(&self) -> Vec<u8> {
         copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_array_buffer_copy_to(self.raw(), out) }
+        })
+    }
+
+    /// Like [`Self::to_vec`], but fails rather than aborting when the copy cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    pub fn try_to_vec(&self) -> crate::Result<Vec<u8>> {
+        try_copy_to_vec(self.byte_length(), |out| {
             // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
             unsafe { ffi::local_array_buffer_copy_to(self.raw(), out) }
         })
@@ -3824,6 +3919,18 @@ impl<'s> Local<'s, ArrayBufferView> {
     /// time, so C++ copies the bytes and Rust never borrows them.
     pub fn to_vec(&self) -> Vec<u8> {
         copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_array_buffer_view_copy_to(self.raw(), out) }
+        })
+    }
+
+    /// Like [`Self::to_vec`], but fails rather than aborting when the copy cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    pub fn try_to_vec(&self) -> crate::Result<Vec<u8>> {
+        try_copy_to_vec(self.byte_length(), |out| {
             // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
             unsafe { ffi::local_array_buffer_view_copy_to(self.raw(), out) }
         })
@@ -5198,6 +5305,37 @@ impl<'s> Local<'s, Object> {
             // SAFETY: isolate is valid and locked (guaranteed by Lock); handles are valid in 's.
             let ok = unsafe {
                 ffi::local_object_set_property(
+                    lock.isolate().as_ffi(),
+                    &mut handle,
+                    key,
+                    value.into_ffi(),
+                )
+            }?;
+            Ok(ok.then_some(()))
+        })
+    }
+
+    /// Defines `key` as a read-only data property that can't be deleted, holding `value`, as C++
+    /// `JsObject::setReadOnly()` does. It defines the property on the object itself, so no
+    /// setter on the prototype chain runs.
+    ///
+    /// # Errors
+    ///
+    /// If a Proxy trap throws, or an exception or a termination is already pending, as for
+    /// [`set`](Self::set).
+    pub fn set_read_only(
+        self,
+        lock: &mut Lock<'s>,
+        key: &str,
+        value: Local<'s, Value>,
+    ) -> crate::Result<()> {
+        self.debug_assert_isolate(lock);
+        value.debug_assert_isolate(lock);
+        call_into_js(lock, |lock| {
+            let mut handle = *self.raw();
+            // SAFETY: isolate is valid and locked (guaranteed by Lock); handles are valid in 's.
+            let ok = unsafe {
+                ffi::local_object_set_read_only_property(
                     lock.isolate().as_ffi(),
                     &mut handle,
                     key,

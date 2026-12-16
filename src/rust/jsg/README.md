@@ -1510,7 +1510,7 @@ To port a C++ JSG signature:
 | --- | --- |
 | `kj::Array<kj::byte>` returned | `jsg::Bytes`, or `v8::Local<'s, v8::ArrayBuffer>` from `to_js_array_buffer` |
 | `kj::Array<kj::byte>` or `kj::Array<const kj::byte>` parameter | `jsg::Bytes`: it takes what C++ JSG takes, and reads the bytes when Rust reads them, under the lock, as `asBytes()` views them; a resizable or immutable buffer's bytes are copied at conversion |
-| `jsg::BufferSource` | `v8::Local<'s, v8::Value>`; check `is_array_buffer()` / `is_array_buffer_view()` and `try_into()` each |
+| `jsg::BufferSource` | `jsg::BufferSource`: an `ArrayBuffer` or a view of one, borrowed; `with_bytes()` reads it, copying shared memory first |
 | `v8::Local<v8::Uint8Array>` returned | `v8::Local<'s, v8::Uint8Array>`, from `to_js_typed_array` |
 | `kj::Array<T>` of other numbers returned | `Vec<T>`, an `Array` |
 | `kj::Array<T>` of integers parameter | `Vec<T>` |

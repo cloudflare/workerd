@@ -1,0 +1,15 @@
+load("//:build/wd_bench.bzl", "wd_bench")
+
+# The node:zlib benchmarks run the same module under two configs: zlib-cpp
+# against the C++ node-internal:zlib, zlib-rust against the Rust one.
+
+wd_bench(
+    src = "zlib-cpp.wd-bench",
+    all_autogates_variant_excludes = ["node-zlib-rust"],
+    data = ["zlib.js"],
+)
+
+wd_bench(
+    src = "zlib-rust.wd-bench",
+    data = ["zlib.js"],
+)

@@ -460,6 +460,10 @@ MaybeLocal object_new_with_data_properties(Isolate* isolate,
 // Sets `key` to `value` and returns true, or returns false if a setter or Proxy trap threw,
 // leaving the exception pending.
 bool local_object_set_property(Isolate* isolate, Local& object, ::rust::Str key, Local value);
+// Defines `key` as a read-only, non-deletable data property with `value`, as C++
+// `JsObject::setReadOnly()` does, and returns true, or false if an exception is pending.
+bool local_object_set_read_only_property(
+    Isolate* isolate, Local& object, ::rust::Str key, Local value);
 // The same for a key held in a `v8::Global<v8::Name>`, such as a cached struct field name.
 bool local_object_set_property_by_global_name(
     Isolate* isolate, const Local& object, const Global& name, Local value);

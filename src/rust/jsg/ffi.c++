@@ -838,6 +838,18 @@ bool local_object_set_property(Isolate* isolate, Local& object, ::rust::Str key,
   return v8_obj->Set(context, v8_key, local_from_ffi<v8::Value>(kj::mv(value))).IsJust();
 }
 
+bool local_object_set_read_only_property(
+    Isolate* isolate, Local& object, ::rust::Str key, Local value) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  auto v8_key = makeInternedStr(isolate, key);
+  return v8_obj
+      ->DefineOwnProperty(context, v8_key, local_from_ffi<v8::Value>(kj::mv(value)),
+          static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontDelete))
+      .IsJust();
+}
+
 bool local_object_set_property_by_global_name(
     Isolate* isolate, const Local& object, const Global& name, Local value) {
   if (exceptionPending(isolate)) return false;
@@ -1061,7 +1073,9 @@ MaybeLocal local_array_get(Isolate* isolate, const Local& array, uint32_t index)
 
 // Local<ArrayBuffer>
 Local local_new_array_buffer(Isolate* isolate, const uint8_t* data, size_t length) {
-  auto backingStore = v8::ArrayBuffer::NewBackingStore(isolate, length);
+  // The copy below fills the store, so V8 needn't zero it first.
+  auto backingStore = v8::ArrayBuffer::NewBackingStore(
+      isolate, length, v8::BackingStoreInitializationMode::kUninitialized);
   if (length > 0) {
     memcpy(backingStore->Data(), data, length);
   }

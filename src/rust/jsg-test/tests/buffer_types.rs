@@ -39,6 +39,56 @@ fn array_buffer_new_copies_data() {
 }
 
 #[test]
+fn array_buffer_try_new_copies_data() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        for src in [&[][..], &[7u8, 8, 9][..]] {
+            let buf = v8::ArrayBuffer::try_new(lock, src)?;
+            ctx.set_global(lock, "buf", buf);
+            assert_eq!(
+                ctx.eval::<String>(lock, "new Uint8Array(buf).join()")
+                    .unwrap(),
+                src.iter().map(u8::to_string).collect::<Vec<_>>().join(",")
+            );
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn try_to_vec_copies_as_to_vec_does() {
+    crate::Harness::new().run_in_context(|lock, ctx| {
+        let val = ctx
+            .eval_raw(
+                lock,
+                "const ab = new ArrayBuffer(4, { maxByteLength: 8 }); \
+                 new Uint8Array(ab).set([1, 2, 3, 4]); ab",
+            )
+            .unwrap();
+        let buf = v8::Local::<v8::ArrayBuffer>::try_from(val).unwrap();
+        assert_eq!(buf.try_to_vec()?, vec![1u8, 2, 3, 4]);
+
+        let val = ctx.eval_raw(lock, "new Uint8Array(ab, 1, 2)").unwrap();
+        let view = v8::Local::<v8::ArrayBufferView>::try_from(val).unwrap();
+        assert_eq!(view.try_to_vec()?, vec![2u8, 3]);
+
+        let val = ctx
+            .eval_raw(
+                lock,
+                "const sab = new SharedArrayBuffer(3); \
+                 new Uint8Array(sab).set([5, 6, 7]); sab",
+            )
+            .unwrap();
+        let shared = v8::Local::<v8::SharedArrayBuffer>::try_from(val).unwrap();
+        assert_eq!(shared.try_to_vec()?, vec![5u8, 6, 7]);
+
+        let val = ctx.eval_raw(lock, "new SharedArrayBuffer(0)").unwrap();
+        let empty = v8::Local::<v8::SharedArrayBuffer>::try_from(val).unwrap();
+        assert_eq!(empty.try_to_vec()?, Vec::<u8>::new());
+        Ok(())
+    });
+}
+
+#[test]
 fn array_buffer_new_zeroed_is_zeroed() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {

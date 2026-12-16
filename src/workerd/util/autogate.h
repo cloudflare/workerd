@@ -186,7 +186,18 @@ namespace workerd::util {
      Socket whose request ended before `opened` settled can be collected. When disabled, they      \
      hold it strongly and keep it, with its streams, alive until its isolate is torn down. See     \
      Socket::trackOpenedState(). */                                                                \
-  V(SOCKET_OPENED_STATE_WEAK)
+  V(SOCKET_OPENED_STATE_WEAK)                                                                      \
+  /* node-internal:zlib, the native half of node:zlib, is the Rust module (src/rust/api/zlib.rs    \
+     and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). The Rust module      \
+     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when an        \
+     isolate's modules are registered, so a toggle applies to isolates created after it. */        \
+  V(NODE_ZLIB_RUST)                                                                                \
+  /* The codec behind the TypeScript CompressionStream and DecompressionStream, which              \
+     nativeOps('compression').newCompressionCodec() returns, is the Rust CompressionCodec          \
+     (src/rust/compression-codec) rather than the C++ one (api/compression.h). The Rust codec      \
+     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when a         \
+     codec is created. The legacy C++ CompressionStream keeps the C++ codec. */                    \
+  V(COMPRESSION_CODEC_RUST)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

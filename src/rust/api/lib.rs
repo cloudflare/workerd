@@ -8,11 +8,15 @@ use crate::dns::DnsUtil;
 use crate::histogram::HistogramModule;
 use crate::inspector::InspectorModule;
 use crate::url::UrlUtil;
+use crate::zlib::ZlibUtil;
 
 pub mod dns;
 pub mod histogram;
 pub mod inspector;
 pub mod url;
+pub mod zlib;
+mod zlib_constants;
+pub mod zlib_stream;
 
 #[cxx::bridge(namespace = "workerd::rust::api")]
 #[expect(unsafe_code, reason = "the cxx bridge expands to unsafe FFI glue")]
@@ -49,6 +53,9 @@ mod ffi {
     }
     extern "Rust" {
         pub fn register_nodejs_modules(registry: Pin<&mut ModuleRegistry>);
+        /// Registers `node-internal:zlib`, which C++ registers itself unless the
+        /// `NODE_ZLIB_RUST` autogate is on.
+        pub fn register_nodejs_zlib_module(registry: Pin<&mut ModuleRegistry>);
     }
 }
 
@@ -79,6 +86,15 @@ pub fn register_nodejs_modules(mut registry: Pin<&mut ffi::ModuleRegistry>) {
         registry,
         "node-internal:url",
         |lock| Ok(UrlUtil::new(lock)),
+        jsg::modules::ModuleType::Internal,
+    );
+}
+
+pub fn register_nodejs_zlib_module(registry: Pin<&mut ffi::ModuleRegistry>) {
+    jsg::modules::add_builtin(
+        registry,
+        "node-internal:zlib",
+        |lock| Ok(ZlibUtil::new(lock)),
         jsg::modules::ModuleType::Internal,
     );
 }
