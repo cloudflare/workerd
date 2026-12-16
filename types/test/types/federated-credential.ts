@@ -8,6 +8,7 @@ declare const aws: AwsCredentialBinding;
 declare const gcp: GcpCredentialBinding;
 declare const anthropic: AnthropicCredentialBinding;
 declare const openai: OpenAiCredentialBinding;
+declare const azure: AzureCredentialBinding;
 
 // SDKs take a fetch with the global fetch's signature.
 type SdkFetch = (
@@ -18,6 +19,10 @@ expectType<SdkFetch>((input, init) => aws.fetch(input, init));
 expectType<SdkFetch>((input, init) => gcp.fetch(input, init));
 expectType<SdkFetch>((input, init) => anthropic.fetch(input, init));
 expectType<SdkFetch>((input, init) => openai.fetch(input, init));
+expectType<SdkFetch>((input, init) => azure.fetch(input, init));
+
+// Each provider's binding is a FederatedCredentialBinding.
+expectType<FederatedCredentialBinding[]>([aws, gcp, anthropic, openai, azure]);
 
 // An AWS SDK v3 HttpRequest, as handle({ ...request }) passes it.
 const sdkRequest = {
@@ -44,3 +49,5 @@ async function readResponse() {
 aws.handle({ method: 'GET', protocol: 'https:', path: '/', headers: {} });
 // @ts-expect-error Only the AWS binding is an SDK request handler.
 gcp.handle(sdkRequest);
+// @ts-expect-error Only the AWS binding is an SDK request handler.
+azure.handle(sdkRequest);
