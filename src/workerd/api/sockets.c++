@@ -1073,33 +1073,44 @@ jsg::Promise<void> Socket::close(jsg::Lock& js) {
   KJ_IF_SOME(a, acceptance) {
     a->fail("The connect() handler's socket closed before it accepted the connection."_kj);
   }
-  writable.setPendingClosure(js);
-  readable.setPendingClosure(js);
+  if (protocol == SocketProtocol::TCP) {
+    writable.setPendingClosure(js);
+    readable.setPendingClosure(js);
+  }
 
   // Cancel the readable now rather than after the flush, so that a pending read() settles without
   // waiting for it. Cancelling can throw, e.g. when close() is called from a request other than
   // the one that created the socket; turn that into a rejection so it reaches catch_() below.
-  // The chain only subscribes once the flush is done, so mark it handled to avoid reporting the
-  // rejection as unhandled in the meantime.
+  // The chain only subscribes once the write side drains, so mark it handled in the meantime.
   auto cancelPromise = js.tryCatch([&] {
     return readable.forceCancel(js, js.typeError("This socket has been closed."_kj));
   }, [&](jsg::Value error) { return js.rejectedPromise<void>(kj::mv(error)); });
   cancelPromise.markAsHandled(js);
 
-  // Wait until the socket connects (successfully or otherwise)
-  // Note: `self` (jsg::Ref) is captured in each continuation to prevent GC from collecting
-  // this object while the promise chain is pending. Without it, the bare `this` pointer dangles.
-  return openedPromiseCopy.whenResolved(js)
-      .then(js,
-          [self = JSG_THIS](jsg::Lock& js) mutable {
-    if (!self->writable.isClosedOrClosing(js)) {
-      return self->writable.forceFlush(js);
-    } else {
-      return js.resolvedPromise();
+  // UDP is already connected and has a value-mode writable. Queue a graceful close now so
+  // pending datagrams are sent and subsequent writes are rejected. TCP waits for the connection
+  // before flushing, then aborts the writable as part of tearing down the byte stream.
+  auto drainWritable = [&]() -> jsg::Promise<void> {
+    if (protocol == SocketProtocol::UDP) {
+      return js.tryCatch([&] { return writable.forceClose(js, /* waitForPendingClose = */ true); },
+          [&](jsg::Value error) { return js.rejectedPromise<void>(kj::mv(error)); });
     }
-  })
+    return openedPromiseCopy.whenResolved(js).then(js, [self = JSG_THIS](jsg::Lock& js) mutable {
+      if (!self->writable.isClosedOrClosing(js)) {
+        return self->writable.forceFlush(js);
+      }
+      return js.resolvedPromise();
+    });
+  };
+
+  // The continuations hold the socket alive until its streams and connection are closed.
+  return drainWritable()
       .then(js,
           [self = JSG_THIS, cancelPromise = kj::mv(cancelPromise)](jsg::Lock& js) mutable {
+    if (self->protocol == SocketProtocol::UDP) {
+      return kj::mv(cancelPromise);
+    }
+
     // Forcibly abort the writable stream. Operations still queued on it (a pipe's pending
     // close, for instance) are rejected with this reason, so it must be a real error rather
     // than the undefined that a reasonless abort() produces.
@@ -1119,6 +1130,11 @@ jsg::Promise<void> Socket::close(jsg::Lock& js) {
     self->resolveFulfiller(js, kj::none);
     return js.resolvedPromise();
   }).catch_(js, [self = JSG_THIS](jsg::Lock& js, jsg::Value err) mutable {
+    if (self->protocol == SocketProtocol::UDP) {
+      self->connectionData = kj::none;
+      self->closedResolver.reject(js, err.getHandle(js));
+      js.throwException(kj::mv(err));
+    }
     self->errorHandler(js, kj::mv(err));
   });
 }

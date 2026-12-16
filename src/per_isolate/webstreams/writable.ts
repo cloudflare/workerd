@@ -210,6 +210,7 @@ let writableStreamFinishInFlightCloseWithError: StreamOp<
   void
 >;
 let writableStreamCloseQueuedOrInFlight: StreamOp<[], boolean>;
+let getWritableStreamPendingClose: StreamOp<[], Promise<void> | undefined>;
 let writableStreamWriteQueuedOrInFlight: StreamOp<[], boolean>;
 let writableStreamUpdateBackpressure: StreamOp<[backpressure: boolean], void>;
 let writableStreamHasOperationMarkedInFlight: StreamOp<[], boolean>;
@@ -523,6 +524,9 @@ class WritableStream<W = unknown> {
         stream.#inFlightCloseRequest !== undefined
       );
     };
+
+    getWritableStreamPendingClose = (stream) =>
+      (stream.#inFlightCloseRequest ?? stream.#closeRequest)?.promise;
 
     // Includes writes queued before the controller has started. Ignores
     // flush markers, which do no sink I/O; a native sink's flush can be
@@ -1804,10 +1808,17 @@ function isWritableStreamClosedOrClosing<W>(
 // The forcible close (JsWritableStream::forceClose's TS arm): the internal
 // close algorithm, deliberately blind to the writer lock. Terminal-state
 // behavior mirrors WritableStreamInternalController::closeImpl exactly:
-// already closed-or-closing resolves (idempotent -- NOT the public close()'s
-// "Stream is already closing" rejection), errored rejects with the stored
-// error.
-function writableStreamClose<W>(stream: WritableStream<W>): Promise<void> {
+// already closed-or-closing resolves by default, and errored rejects with
+// the stored error. A caller tearing down the underlying transport can opt
+// in to waiting for a queued or in-flight close.
+function writableStreamClose<W>(
+  stream: WritableStream<W>,
+  waitForPendingClose: boolean
+): Promise<void> {
+  if (waitForPendingClose) {
+    const pending = getWritableStreamPendingClose(stream);
+    if (pending !== undefined) return pending;
+  }
   if (isWritableStreamClosedOrClosing(stream)) {
     return PromiseResolve();
   }

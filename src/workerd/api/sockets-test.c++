@@ -1,4 +1,5 @@
 #include "global-scope.h"
+#include "js-streams-bridge.h"
 #include "sockets.h"
 
 #include <workerd/io/io-context.h>
@@ -93,8 +94,8 @@ kj::Promise<size_t> turnTimeout(int n) {
 }
 
 struct AsyncSendState {
-  bool called = false;
   size_t callCount = 0;
+  size_t failOnCall = 0;
   kj::Array<kj::byte> observed;
 };
 
@@ -108,11 +109,14 @@ class AsyncObservingDatagramChannel final: public DatagramChannel {
 
   kj::Promise<void> send(kj::ArrayPtr<const kj::byte> datagram) override {
     auto& sendState = KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed");
-    sendState.called = true;
     sendState.callCount++;
-    return kj::evalLater([state = state, datagram]() {
-      KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed").observed =
-          kj::heapArray<kj::byte>(datagram);
+    return kj::evalLater([state = state, datagram]() -> kj::Promise<void> {
+      auto& sendState = KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed");
+      if (sendState.callCount == sendState.failOnCall) {
+        return JSG_KJ_EXCEPTION(FAILED, Error, "test UDP send failed");
+      }
+      sendState.observed = kj::heapArray<kj::byte>(datagram);
+      return kj::READY_NOW;
     });
   }
 
@@ -162,13 +166,117 @@ KJ_TEST("UDP writable stream snapshots bytes before asynchronous send") {
     auto data = jsg::JsUint8Array::create(env.js, "before"_kjb);
     auto writePromise = socket->getWritable(env.js).writeForTest(env.js, jsg::JsValue(data));
     env.js.runMicrotasks();
-    KJ_REQUIRE(state->called);
+    KJ_REQUIRE(state->callCount == 1);
 
     data.asArrayPtr().copyFrom("after!"_kjb);
     return env.context.awaitJs(env.js, kj::mv(writePromise));
   });
 
   KJ_EXPECT(state->observed.asPtr() == "before"_kjb);
+}
+
+TestFixture makeUdpCloseFixture(bool useTsStreams) {
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setUdpIngress(true);
+  flags.setStreamsJavaScriptControllers(true);
+  flags.setTypeScriptImplementedStreams(useTsStreams);
+  return TestFixture({
+    .featureFlags = flags.asReader(),
+    .excludedFromAllAutogates = kj::arr(util::AutogateKey::TS_WEB_STREAMS),
+  });
+}
+
+KJ_TEST("UDP socket close drains queued datagrams") {
+  for (bool useTsStreams: {false, true}) {
+    KJ_CONTEXT(useTsStreams);
+    auto fixture = makeUdpCloseFixture(useTsStreams);
+    for (bool startWritableClose: {false, true}) {
+      KJ_CONTEXT(startWritableClose);
+      kj::Pin<AsyncSendState> state;
+
+      fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+        KJ_ASSERT(isTypeScriptStreamsEnabled(env.js) == useTsStreams);
+        auto socket = setupDatagramSocket(
+            env.js, kj::heap<AsyncObservingDatagramChannel>(state.addWeak()), kj::none, kj::none);
+        auto& handler = KJ_ASSERT_NONNULL(env.js.tryGetTypeHandler<jsg::Ref<Socket>>());
+        auto socketObject = KJ_ASSERT_NONNULL(
+            jsg::JsValue(handler.wrap(env.js, socket.addRef())).tryCast<jsg::JsObject>());
+        auto readable =
+            KJ_ASSERT_NONNULL(JSG_TRY_CAST_OBJECT(socketObject.get(env.js, "readable"_kj)));
+        auto reader = KJ_ASSERT_NONNULL(
+            JSG_TRY_CAST_OBJECT(webstreams::invokeMethod(env.js, readable, "getReader"_kj)));
+        auto readPromise = KJ_ASSERT_NONNULL(
+            JSG_TRY_CAST_PROMISE(webstreams::invokeMethod(env.js, reader, "read"_kj)));
+
+        // The channel never delivers a datagram, so socket.close() must settle this read.
+        env.js.runMicrotasks();
+        KJ_REQUIRE(readPromise.state() == jsg::PromiseState::PENDING);
+        auto readDone =
+            env.js.toPromise(readPromise).then(env.js, [](jsg::Lock& js, jsg::Value value) {
+          auto result = KJ_ASSERT_NONNULL(JSG_TRY_CAST_OBJECT(jsg::JsValue(value.getHandle(js))));
+          KJ_EXPECT(result.get(js, "done"_kj).isTrue());
+        });
+
+        auto writable = socket->getWritable(env.js);
+        writable.writeForTest(env.js, jsg::JsUint8Array::create(env.js, "first"_kjb))
+            .markAsHandled(env.js);
+        writable.writeForTest(env.js, jsg::JsUint8Array::create(env.js, "second"_kjb))
+            .markAsHandled(env.js);
+        if (startWritableClose) {
+          writable.forceClose(env.js).markAsHandled(env.js);
+        }
+
+        auto closeAndExpectDrained = [&] {
+          return socket->close(env.js).then(env.js, [&state](jsg::Lock&) {
+            KJ_EXPECT(state->callCount == 2);
+            KJ_EXPECT(state->observed.asPtr() == "second"_kjb);
+          });
+        };
+        auto closing = closeAndExpectDrained();
+        auto closeAgain = closeAndExpectDrained();
+        auto socketClosed = env.js.toVoidPromise(socketObject.get(env.js, "closed"_kj));
+        return kj::joinPromises(kj::arr(env.context.awaitJs(env.js, kj::mv(closing)),
+            env.context.awaitJs(env.js, kj::mv(closeAgain)),
+            env.context.awaitJs(env.js, kj::mv(socketClosed)),
+            env.context.awaitJs(env.js, kj::mv(readDone))));
+      });
+    }
+  }
+}
+
+KJ_TEST("UDP socket close callers see the same send failure") {
+  for (bool useTsStreams: {false, true}) {
+    KJ_CONTEXT(useTsStreams);
+    auto fixture = makeUdpCloseFixture(useTsStreams);
+    kj::Pin<AsyncSendState> state;
+    state->failOnCall = 2;
+
+    fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      KJ_ASSERT(isTypeScriptStreamsEnabled(env.js) == useTsStreams);
+      auto socket = setupDatagramSocket(
+          env.js, kj::heap<AsyncObservingDatagramChannel>(state.addWeak()), kj::none, kj::none);
+      auto writable = socket->getWritable(env.js);
+      writable.writeForTest(env.js, jsg::JsUint8Array::create(env.js, "first"_kjb))
+          .markAsHandled(env.js);
+      writable.writeForTest(env.js, jsg::JsUint8Array::create(env.js, "second"_kjb))
+          .markAsHandled(env.js);
+
+      auto expectFailure = [&](jsg::Promise<void> promise) {
+        return env.context.awaitJs(env.js, kj::mv(promise)).then([] {
+          KJ_FAIL_EXPECT("UDP close fulfilled despite a failed send");
+        }, [](kj::Exception&& error) {
+          KJ_EXPECT(error.getDescription().contains("test UDP send failed"));
+        });
+      };
+      auto first = expectFailure(socket->close(env.js));
+      auto second = expectFailure(socket->close(env.js));
+      return kj::joinPromises(kj::arr(kj::mv(first), kj::mv(second)));
+    });
+
+    KJ_EXPECT(state->callCount == 2);
+    KJ_EXPECT(state->observed.asPtr() == "first"_kjb);
+  }
 }
 
 KJ_TEST("UDP writable stream accepts BufferSource and rejects other chunks") {

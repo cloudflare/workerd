@@ -46,10 +46,10 @@ jsg::Promise<void> writableStreamAbort(
 }
 
 // The forcible close: the TS-side internal close algorithm (spec WritableStreamClose
-// equivalent), likewise lock-blind. Already closed-or-closing resolves (idempotent);
-// errored rejects with the stored error -- matching the legacy controller's close().
-jsg::Promise<void> writableStreamClose(jsg::Lock& js, jsg::JsObject obj) {
-  jsg::JsValue result = webstreams::dispatchCall(js, "writableStreamClose", obj);
+// equivalent), likewise lock-blind. Callers can opt in to waiting for a pending close.
+jsg::Promise<void> writableStreamClose(jsg::Lock& js, jsg::JsObject obj, bool waitForPendingClose) {
+  jsg::JsValue result =
+      webstreams::dispatchCall(js, "writableStreamClose", obj, js.boolean(waitForPendingClose));
   // The result must be a promise
   jsg::JsPromise promise = KJ_REQUIRE_NONNULL(JSG_TRY_CAST_PROMISE(result));
   return js.toVoidPromise(promise);
@@ -456,17 +456,28 @@ jsg::Promise<void> JsWritableStream::forceAbort(jsg::Lock& js, jsg::Optional<jsg
   return js.resolvedPromise();
 }
 
-jsg::Promise<void> JsWritableStream::forceClose(jsg::Lock& js) {
+jsg::Promise<void> JsWritableStream::forceClose(jsg::Lock& js, bool waitForPendingClose) {
   auto& i = KJ_ASSERT_NONNULL(impl, "forceClose() called on a null JsWritableStream");
   KJ_SWITCH_ONEOF(i.stream) {
     KJ_CASE_ONEOF(stream, jsg::Ref<WritableStream>) {
       // Going through the controller (rather than WritableStream::close()) deliberately
       // bypasses the "is locked to a writer" check.
-      return stream->getController().close(js);
+      auto& controller = stream->getController();
+      if (waitForPendingClose) {
+        KJ_REQUIRE(!controller.isByteOriented(),
+            "Waiting for a pending close requires a value-mode stream.");
+        KJ_IF_SOME(pending, controller.getPendingClose(js)) {
+          return kj::mv(pending);
+        }
+        if (controller.isClosedOrClosing()) {
+          return js.resolvedPromise();
+        }
+      }
+      return controller.close(js);
     }
     KJ_CASE_ONEOF(obj, jsg::JsRef<jsg::JsObject>) {
       // The TS-side internal close algorithm is likewise lock-blind.
-      return writableStreamClose(js, obj.getHandle(js));
+      return writableStreamClose(js, obj.getHandle(js), waitForPendingClose);
     }
   }
   KJ_UNREACHABLE;

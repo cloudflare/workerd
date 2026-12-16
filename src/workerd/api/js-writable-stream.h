@@ -135,8 +135,10 @@ class JsWritableStream final {
   // Closes the stream once all pending writes complete, bypassing the writer-lock check by going
   // through the controller. Used when the stream must be closed regardless of what JavaScript is
   // doing with it (e.g. closing a Socket's write side when its readable side reaches EOF).
+  // Value-mode streams can set waitForPendingClose to join an existing close and accept an
+  // already-closed stream.
   // Precondition: !isNull().
-  jsg::Promise<void> forceClose(jsg::Lock& js);
+  jsg::Promise<void> forceClose(jsg::Lock& js, bool waitForPendingClose = false);
 
   // Mark the stream as being in the process of shutting down (e.g. the Socket it belongs to is
   // closing), before the closure has actually completed. A no-op on a null stream.

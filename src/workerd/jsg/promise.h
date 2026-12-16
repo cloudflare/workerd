@@ -369,6 +369,14 @@ class Promise {
     JSG_NO_JS Resolver addRef(Lock& js) {
       return {js.v8Isolate, v8Resolver.getHandle(js)};
     }
+
+    // Return the resolver's existing promise so callers can observe the same completion or rejection.
+    JSG_NO_JS Promise<void> whenResolved(Lock& js)
+      requires(isVoid<T>())
+    {
+      return Promise<void>(js.v8Isolate, v8Resolver.getHandle(js)->GetPromise());
+    }
+
     void visitForGc(GcVisitor& visitor) {
       visitor.visit(v8Resolver);
     }

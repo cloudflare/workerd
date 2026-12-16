@@ -298,6 +298,8 @@ class WritableImpl {
 
   jsg::Promise<void> close(jsg::Lock& js, jsg::Ref<Self> self);
 
+  kj::Maybe<jsg::Promise<void>> getPendingClose(jsg::Lock& js);
+
   void dealWithRejection(jsg::Lock& js, jsg::Ref<Self> self, jsg::JsValue reason);
 
   WriteRequest dequeueWriteRequest();
@@ -655,6 +657,8 @@ class WritableStreamDefaultController: public jsg::Object {
   jsg::Promise<void> abort(jsg::Lock& js, jsg::JsValue reason);
 
   jsg::Promise<void> close(jsg::Lock& js);
+
+  kj::Maybe<jsg::Promise<void>> getPendingClose(jsg::Lock& js);
 
   void error(jsg::Lock& js, jsg::Optional<jsg::JsValue> reason);
 

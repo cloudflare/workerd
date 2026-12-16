@@ -1065,6 +1065,7 @@ class WritableStreamJsController final: public WritableStreamController {
   void visitForGc(jsg::GcVisitor& visitor) override;
 
   bool isClosedOrClosing() override;
+  kj::Maybe<jsg::Promise<void>> getPendingClose(jsg::Lock& js) override;
   bool isErrored() override;
 
   inline bool isByteOriented() const override {
@@ -1724,6 +1725,17 @@ void WritableImpl<Self>::finishInFlightWrite(
 template <typename Self>
 bool WritableImpl<Self>::isCloseQueuedOrInFlight() {
   return closeRequest != kj::none || inFlightClose != kj::none;
+}
+
+template <typename Self>
+kj::Maybe<jsg::Promise<void>> WritableImpl<Self>::getPendingClose(jsg::Lock& js) {
+  KJ_IF_SOME(close, inFlightClose) {
+    return close.whenResolved(js);
+  }
+  KJ_IF_SOME(close, closeRequest) {
+    return close.whenResolved(js);
+  }
+  return kj::none;
 }
 
 template <typename Self>
@@ -4030,6 +4042,10 @@ jsg::Promise<void> WritableStreamDefaultController::close(jsg::Lock& js) {
   return impl.close(js, JSG_THIS);
 }
 
+kj::Maybe<jsg::Promise<void>> WritableStreamDefaultController::getPendingClose(jsg::Lock& js) {
+  return impl.getPendingClose(js);
+}
+
 void WritableStreamDefaultController::error(jsg::Lock& js, jsg::Optional<jsg::JsValue> reason) {
   impl.error(js, JSG_THIS, reason.orDefault(js.undefined()));
 }
@@ -4135,6 +4151,13 @@ jsg::Ref<WritableStream> WritableStreamJsController::addRef() {
 
 bool WritableStreamJsController::isClosedOrClosing() {
   return state.is<StreamStates::Closed>();
+}
+
+kj::Maybe<jsg::Promise<void>> WritableStreamJsController::getPendingClose(jsg::Lock& js) {
+  KJ_IF_SOME(controller, state.tryGetUnsafe<Controller>()) {
+    return controller->getPendingClose(js);
+  }
+  return kj::none;
 }
 
 bool WritableStreamJsController::isErrored() {

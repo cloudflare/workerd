@@ -862,6 +862,11 @@ class WritableStreamController {
   // existing pending writes should be allowed to complete.
   virtual jsg::Promise<void> close(jsg::Lock& js, bool markAsHandled = false) = 0;
 
+  // For value-mode streams, returns the completion promise of a queued or in-flight close.
+  virtual kj::Maybe<jsg::Promise<void>> getPendingClose(jsg::Lock&) {
+    return kj::none;
+  }
+
   // Waits for pending data to be written. The returned promise is resolved when all pending writes
   // have completed.
   virtual jsg::Promise<void> flush(jsg::Lock& js, bool markAsHandled = false) = 0;
