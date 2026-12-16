@@ -831,6 +831,12 @@ wd_test(
 )
 
 wd_test(
+    src = "fs-symlink-paths-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-symlink-paths-test.js"],
+)
+
+wd_test(
     src = "fs-null-options-test.wd-test",
     args = ["--experimental"],
     data = ["fs-null-options-test.js"],

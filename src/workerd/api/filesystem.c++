@@ -335,37 +335,30 @@ void FileSystemModule::truncate(jsg::Lock& js, kj::OneOf<int, FilePath> pathOrFd
 kj::String FileSystemModule::readLink(jsg::Lock& js, FilePath path, ReadLinkOptions options) {
   auto& vfs = workerd::VirtualFileSystem::current(js);
   NormalizedFilePath normalizedPath(js, kj::mv(path));
-  KJ_IF_SOME(node, vfs.resolve(js, normalizedPath, {.followLinks = false})) {
-    KJ_SWITCH_ONEOF(node) {
-      KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
-        if (options.failIfNotSymlink) {
-          node::THROW_ERR_UV_EINVAL(js, "readlink"_kj);
-        }
-        kj::Path path = normalizedPath;
-        return path.toString(true);
+  auto errPath = [&] { return fileUrlToPathString(normalizedPath.url); };
+
+  if (!options.failIfNotSymlink) {
+    // realpath: follow every link in the path.
+    KJ_IF_SOME(result, vfs.realpath(js, normalizedPath)) {
+      KJ_IF_SOME(err, result.tryGet<workerd::FsError>()) {
+        throwFsError(js, err, "readlink"_kj, errPath());
       }
-      KJ_CASE_ONEOF(dir, kj::Rc<workerd::Directory>) {
-        if (options.failIfNotSymlink) {
-          node::THROW_ERR_UV_EINVAL(js, "readlink"_kj);
-        }
-        kj::Path path = normalizedPath;
-        return path.toString(true);
-      }
-      KJ_CASE_ONEOF(link, kj::Rc<workerd::SymbolicLink>) {
-        if (options.failIfNotSymlink) {
-          return link->getRawTarget();
-        }
-        return link->getTargetPath().toString(true);
-      }
-      KJ_CASE_ONEOF(err, workerd::FsError) {
-        // If we got here, then the path was not found.
-        throwFsError(js, err, "readlink"_kj, fileUrlToPathString(normalizedPath.url));
-      }
+      return result.get<kj::Path>().toString(true);
     }
-    KJ_UNREACHABLE;
-  } else {
-    node::THROW_ERR_UV_ENOENT(js, "readlink"_kj, nullptr, fileUrlToPathString(normalizedPath.url));
+    node::THROW_ERR_UV_ENOENT(js, "readlink"_kj, nullptr, errPath());
   }
+
+  KJ_IF_SOME(node, vfs.resolve(js, normalizedPath, {.followLinks = false})) {
+    KJ_IF_SOME(err, node.tryGet<workerd::FsError>()) {
+      throwFsError(js, err, "readlink"_kj, errPath());
+    }
+    KJ_IF_SOME(link, node.tryGet<kj::Rc<workerd::SymbolicLink>>()) {
+      return link->getRawTarget();
+    }
+    // A file or directory: not a link.
+    node::THROW_ERR_UV_EINVAL(js, "readlink"_kj);
+  }
+  node::THROW_ERR_UV_ENOENT(js, "readlink"_kj, nullptr, errPath());
 }
 
 void FileSystemModule::link(jsg::Lock& js,
@@ -959,14 +952,20 @@ void FileSystemModule::renameOrCopy(
               KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
                 node::THROW_ERR_UV_ENOTDIR(js, opName, nullptr, errPath(), errDest());
               }
-              KJ_CASE_ONEOF(dir, kj::Rc<workerd::Directory>) {
+              KJ_CASE_ONEOF(srcDir, kj::Rc<workerd::Directory>) {
+                // The two paths can name the same entry through a link to a directory. As
+                // with rename(2), renaming an entry onto itself does nothing.
+                if (destType != kj::none && srcDir.get() == dir.get() &&
+                    relative.name == fsRelative(destUrl).name) {
+                  return;
+                }
                 // We can only rename a file or directory if the parent is writable.
                 // If the parent is not writable, we throw an error.
-                auto stat = dir->stat(js);
+                auto stat = srcDir->stat(js);
                 if (!stat.writable) {
                   node::THROW_ERR_UV_EPERM(js, opName, nullptr, errPath(), errDest());
                 }
-                srcParent = dir.addRef();
+                srcParent = srcDir.addRef();
               }
               KJ_CASE_ONEOF(link, kj::Rc<workerd::SymbolicLink>) {
                 node::THROW_ERR_UV_ENOTDIR(js, opName, nullptr, errPath(), errDest());

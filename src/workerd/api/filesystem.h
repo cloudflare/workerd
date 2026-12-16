@@ -62,8 +62,8 @@ class FileSystemModule final: public jsg::Object {
   struct ReadLinkOptions {
     // The readLink method is used for both realpath and readlink. The readlink
     // API will throw an error if the path is not a symlink. The realpath API
-    // will return the resolved path either way. For a symlink, readlink gets
-    // the target as written and realpath gets the absolute target path.
+    // will return the canonical path either way: readlink gets a link's target
+    // as written, and realpath follows every link in the path.
     bool failIfNotSymlink = false;
     JSG_STRUCT(failIfNotSymlink);
   };
