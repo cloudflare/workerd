@@ -2659,21 +2659,14 @@ test(
       assert.strictEqual(fetched.body.target.nodeId, nodes[1].nodeId);
       assert.strictEqual(fetched.body.target.count, 2);
 
-      // A JS RPC call is not sent again. One that reaches the drained leader
-      // while the DO is handed off waits and is sent on; one that arrives once
-      // it was released fails as retryable, and the stub's next call finds the
-      // DO's new leader.
-      const call = () =>
-        fetchJson(
-          nodes[1].httpPort,
-          '/call-held-stub?name=holder&target=follow-rpc&rpc',
-          { timeoutMs: HANG_TIMEOUT_MS }
-        );
-      let called = await call();
-      if (called.status === 500) {
-        assert.strictEqual(called.body.retryable, true);
-        called = await call();
-      }
+      // So does a JS RPC call: one that reaches the drained leader while the
+      // DO is handed off waits and is sent on; one that arrives once it was
+      // released is refused before it ran, and sent again where the DO runs.
+      const called = await fetchJson(
+        nodes[1].httpPort,
+        '/call-held-stub?name=holder&target=follow-rpc&rpc',
+        { timeoutMs: HANG_TIMEOUT_MS }
+      );
       assert.strictEqual(called.status, 200, JSON.stringify(called.body));
       assert.strictEqual(called.body.target.nodeId, nodes[1].nodeId);
 

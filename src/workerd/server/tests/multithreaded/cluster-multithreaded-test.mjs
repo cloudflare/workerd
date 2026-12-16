@@ -213,10 +213,7 @@ export default {
       }
       return new Response("not found", { status: 404 });
     } catch (err) {
-      return Response.json(
-        { error: String(err), retryable: err?.retryable === true },
-        { status: 500 }
-      );
+      return Response.json({ error: String(err) }, { status: 500 });
     }
   },
 };
@@ -631,19 +628,10 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
       const exit0 = await node0.stop('SIGTERM');
       assert.deepEqual(exit0, { code: 0, signal: null });
 
-      // Unlike stub.fetch(), a JS RPC call is not retried automatically in workerd serve.
-      // If node1's peer listing has not yet observed node0's deregistration, the first call
-      // hits the stale cached route to node0, forgets it, and fails as retryable; the next
-      // call claims do-0 on node1 (matching cluster-test.mjs).
-      let afterDrain = await fetchJson(node1.httpPort, '/inc?name=do-0');
-      if (afterDrain.status === 500) {
-        assert.equal(
-          afterDrain.body.retryable,
-          true,
-          JSON.stringify(afterDrain.body)
-        );
-        afterDrain = await fetchJson(node1.httpPort, '/inc?name=do-0');
-      }
+      // If node1's peer listing has not yet observed node0's deregistration, the call
+      // hits the stale cached route to node0, forgets it, and is sent again, as a
+      // stub.fetch() is: it claims do-0 on node1.
+      const afterDrain = await fetchJson(node1.httpPort, '/inc?name=do-0');
       assert.equal(afterDrain.status, 200, JSON.stringify(afterDrain.body));
       assert.equal(afterDrain.body.nodeId, 'node1');
       assert.equal(afterDrain.body.count, 3);
