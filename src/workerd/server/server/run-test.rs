@@ -30,55 +30,91 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn deregister_deadline_extends_past_connections_with_flush_reserve() {
+fn deregister_deadline_keeps_connections_or_grants_min_wait() {
     let start = tokio::time::Instant::now();
-    // Default budget: connections at 7200 ms, stop at 8000 ms (800 ms slack).
+    // Default budget: connections at 7200 ms, stop at 8000 ms.
     let default = deadlines_from(start, 0, 7_200, 8_000);
     // On time: keeps connections when it is still further out than DEREGISTER_MIN_WAIT.
     let early = start + Duration::from_millis(6_000);
     assert_eq!(deregister_deadline(early, default), default.connections);
-    // Late drain with enough slack before stop - PEER_SESSION_FLUSH: gets DEREGISTER_MIN_WAIT.
-    let late = start + Duration::from_millis(7_200);
-    assert_eq!(
-        deregister_deadline(late, default),
-        late + DEREGISTER_MIN_WAIT
-    );
-    // Very late drain: capped at stop - PEER_SESSION_FLUSH so peer flush keeps its reserve.
-    let very_late = start + Duration::from_millis(7_500);
-    assert_eq!(
-        deregister_deadline(very_late, default),
-        default.stop - PEER_SESSION_FLUSH
-    );
+    // Approaching, at, or past connections/stop: always grants DEREGISTER_MIN_WAIT.
+    for offset_ms in [7_000, 7_200, 7_800, 8_100] {
+        let now = start + Duration::from_millis(offset_ms);
+        assert_eq!(deregister_deadline(now, default), now + DEREGISTER_MIN_WAIT);
+    }
 
-    // shortStop budget: connections at 3600 ms, stop at 4000 ms (400 ms slack).
-    let short = deadlines_from(start, 0, 3_600, 4_000);
-    let at_connections = start + Duration::from_millis(3_600);
-    assert_eq!(
-        deregister_deadline(at_connections, short),
-        short.stop - PEER_SESSION_FLUSH
-    );
-
-    // Tight slack (< PEER_SESSION_FLUSH): never shortens the pre-connections deadline.
-    let tight = deadlines_from(start, 0, 1_800, 2_000);
-    let before = start + Duration::from_millis(1_500);
-    assert_eq!(deregister_deadline(before, tight), tight.connections);
-    let at_tight = start + Duration::from_millis(1_800);
-    assert_eq!(deregister_deadline(at_tight, tight), tight.connections);
+    // Tight budget (stop - connections < DEREGISTER_MIN_WAIT): keeps connections when on time,
+    // and still grants DEREGISTER_MIN_WAIT when near or past connections/stop.
+    let tight = deadlines_from(start, 0, 3_600, 4_000);
+    let early_tight = start + Duration::from_millis(2_000);
+    assert_eq!(deregister_deadline(early_tight, tight), tight.connections);
+    for offset_ms in [3_400, 3_600, 4_100] {
+        let now = start + Duration::from_millis(offset_ms);
+        assert_eq!(deregister_deadline(now, tight), now + DEREGISTER_MIN_WAIT);
+    }
 }
 
 #[test]
-fn peer_session_flush_deadline_caps_at_stop() {
-    let start = tokio::time::Instant::now();
-    let short = deadlines_from(start, 0, 3_600, 4_000);
-    let at_connections = start + Duration::from_millis(3_600);
-    assert_eq!(
-        peer_session_flush_deadline(at_connections, short),
-        at_connections + PEER_SESSION_FLUSH
-    );
-    let near_stop = start + Duration::from_millis(3_900);
-    assert_eq!(peer_session_flush_deadline(near_stop, short), short.stop);
-    let past_stop = start + Duration::from_millis(4_100);
-    assert_eq!(peer_session_flush_deadline(past_stop, short), short.stop);
+fn finish_cluster_connections_skips_flush_when_connections_finish_in_time() {
+    use std::cell::Cell;
+
+    let rt = runtime();
+    rt.block_on(async {
+        let now = tokio::time::Instant::now();
+        let deadlines = deadlines_from(now, 0, 5_000, 6_000);
+        let flushed = Cell::new(false);
+        finish_cluster_connections_with(deadlines, async { Ok(()) }, || async {
+            flushed.set(true);
+        })
+        .await
+        .unwrap();
+        assert!(!flushed.get());
+    });
+}
+
+#[test]
+fn finish_cluster_connections_grants_full_peer_flush_window_past_stop() {
+    use std::cell::Cell;
+
+    let rt = runtime();
+    rt.block_on(async {
+        let start = tokio::time::Instant::now();
+        let past_stop = deadlines_from(start, 0, 0, 1);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(tokio::time::Instant::now() > past_stop.stop);
+
+        // Even past `deadlines.stop`, a peer-session flush that takes async turns still completes
+        // within `PEER_SESSION_FLUSH` instead of timing out immediately.
+        let flushed = Cell::new(false);
+        finish_cluster_connections_with(past_stop, std::future::pending(), || async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            flushed.set(true);
+        })
+        .await
+        .unwrap();
+        assert!(flushed.get());
+
+        // A flush that stalls past `PEER_SESSION_FLUSH` is still bounded and returns cleanly.
+        let before = tokio::time::Instant::now();
+        let called = Cell::new(false);
+        tokio::time::timeout(
+            PEER_SESSION_FLUSH + Duration::from_secs(5),
+            finish_cluster_connections_with(past_stop, std::future::pending(), || {
+                called.set(true);
+                std::future::pending::<()>()
+            }),
+        )
+        .await
+        .expect("peer session flush should time out instead of hanging")
+        .unwrap();
+        assert!(called.get());
+        // Allow small timer-wheel rounding slack while ensuring the full flush window was granted.
+        assert!(
+            before.elapsed() >= PEER_SESSION_FLUSH.saturating_sub(Duration::from_millis(50)),
+            "flush timed out too early: {:?}",
+            before.elapsed()
+        );
+    });
 }
 
 #[test]
