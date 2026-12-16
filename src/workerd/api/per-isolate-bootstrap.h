@@ -13,6 +13,10 @@
 
 namespace workerd {
 
+// Every bootstrap script, workerd's or the embedder's, is named with this prefix, which V8 reports
+// as its resource name in messages and stack traces.
+constexpr kj::StringPtr PER_ISOLATE_SCRIPT_ORIGIN_PREFIX = "workerd:per-isolate/"_kj;
+
 // Bootstrap scripts contributed by the embedder: a bundle built with wd_ts_script_bundle() and an
 // `embedder_prefix`, so that every script in it is named under that prefix (e.g.
 // "embedder/main"). Its entry point, `<prefix>main`, runs after workerd's own `main`, as part of

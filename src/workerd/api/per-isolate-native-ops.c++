@@ -442,6 +442,21 @@ static void QueueReaction(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+static api::ServiceWorkerGlobalScope& currentGlobalScope(jsg::Lock& js) {
+  auto context = js.v8Context();
+  return jsg::extractInternalPointer<api::ServiceWorkerGlobalScope, true>(
+      js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
+}
+
+static void ReportError(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto& global = currentGlobalScope(js);
+    global.reportError(js, jsg::JsValue(args[0]));
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
 // Logs the string argument as a warning about the Worker's code, through
 // IoContext::logWarningOnce(), which logs each message once per isolate. Outside a request it logs
 // nothing, as the C++ streams implementation's warnings do. Throws a TypeError for a non-string.
@@ -464,12 +479,6 @@ static void LogWarningOnce(const v8::FunctionCallbackInfo<v8::Value>& args) {
 // whichever global set it, and both draw ids from the same generator. The bootstrap checks the
 // receiver and converts the arguments, with JSG's messages, before it calls an op, which still
 // checks what it uses. Plain methods: they allocate and can throw.
-
-static api::ServiceWorkerGlobalScope& currentGlobalScope(jsg::Lock& js) {
-  auto context = js.v8Context();
-  return jsg::extractInternalPointer<api::ServiceWorkerGlobalScope, true>(
-      js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
-}
 
 static jsg::JsFunction requireFunction(jsg::JsValue value, kj::StringPtr op) {
   return JSG_REQUIRE_NONNULL(
@@ -914,6 +923,7 @@ void initializeUtil(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "getApiSymbol"_kj, GetApiSymbol);
   setNativeOp(js, ops, "getPrivateSymbol"_kj, GetPrivateSymbol);
   setNativeOp(js, ops, "queueReaction"_kj, QueueReaction);
+  setNativeOp(js, ops, "reportError"_kj, ReportError);
 }
 
 constexpr NativeOps NATIVE_OPS[] = {

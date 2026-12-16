@@ -61,7 +61,7 @@ export const order = {
     if (usingTsImpl) {
       ok(first > keys.indexOf('fetch'));
     } else {
-      strictEqual(keys[first + kNames.length], 'reportError');
+      strictEqual(keys[first + kNames.length], 'fetch');
     }
   },
 };

@@ -233,7 +233,6 @@ declare namespace WebAssembly {
  */
 interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   WorkerGlobalScope: typeof WorkerGlobalScope;
-  reportError(error: any): void;
   fetch(
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
@@ -338,8 +337,6 @@ declare function removeEventListener<
 declare function dispatchEvent(
   event: WorkerGlobalScopeEventMap[keyof WorkerGlobalScopeEventMap],
 ): boolean;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/reportError) */
-declare function reportError(error: any): void;
 /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/fetch) */
 declare function fetch(
   input: RequestInfo | URL,
@@ -16813,6 +16810,11 @@ interface RealtimeKitSummarizationConfig {
     | "lecture"
     | "code_review";
 }
+interface ServiceWorkerGlobalScope {
+  reportError(error: any): void;
+}
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/reportError) */
+declare function reportError(error: any): void;
 // Namespace for RPC utility types. Unfortunately, we can't use a `module` here as these types need
 // to referenced by `Fetcher`. This is included in the "importable" version of the types which
 // strips all `module` blocks.

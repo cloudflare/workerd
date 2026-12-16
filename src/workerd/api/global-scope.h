@@ -954,8 +954,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     }
     // structuredClone() is the per-isolate bootstrap's (src/per_isolate/structured-clone.ts),
     // which main.ts installs here, on the prototype. types/defines/structured-clone.d.ts declares
-    // it.
-    JSG_METHOD(reportError);
+    // it. So is reportError(), which main.ts installs here too, and which calls the reportError()
+    // below through nativeOps('util'). types/defines/report-error.d.ts declares it.
 
     JSG_METHOD(fetch);
 

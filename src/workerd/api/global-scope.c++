@@ -13,6 +13,7 @@
 #include <workerd/api/hibernatable-web-socket.h>
 #include <workerd/api/http.h>
 #include <workerd/api/navigator-bootstrap.h>
+#include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/api/restore.h>
 #include <workerd/api/scheduled.h>
 #include <workerd/api/sockets.h>
@@ -1387,6 +1388,81 @@ jsg::Promise<jsg::Ref<Response>> ServiceWorkerGlobalScope::fetch(jsg::Lock& js,
   return fetchImpl(js, kj::none, kj::mv(requestOrUrl), kj::mv(requestInit));
 }
 
+namespace {
+
+// Whether `resourceName`, a script's name as V8 reports it, names a per-isolate bootstrap script.
+bool isBootstrapScript(jsg::Lock& js, v8::Local<v8::Value> resourceName) {
+  KJ_IF_SOME(name, jsg::JsValue(resourceName).tryCast<jsg::JsString>()) {
+    return name.toString(js).startsWith(PER_ISOLATE_SCRIPT_ORIGIN_PREFIX);
+  }
+  return false;
+}
+
+// Whether `message` is located at `frame`.
+bool isLocatedAt(jsg::Lock& js, v8::Local<v8::Message> message, v8::Local<v8::StackFrame> frame) {
+  return message->GetScriptOrigin().ScriptId() == frame->GetScriptId() &&
+      jsg::check(message->GetLineNumber(js.v8Context())) == frame->GetLineNumber() &&
+      // A StackFrame counts columns from 1, a Message from 0.
+      jsg::check(message->GetStartColumn(js.v8Context())) == frame->GetColumn() - 1;
+}
+
+// Sets the location in `init` to the innermost frame of `stack` outside the bootstrap, or to no
+// location if there is no such frame.
+void setLocationOutsideBootstrap(
+    jsg::Lock& js, ErrorEvent::ErrorEventInit& init, v8::Local<v8::StackTrace> stack) {
+  for (auto i: kj::zeroTo(stack->GetFrameCount())) {
+    auto frame = stack->GetFrame(js.v8Isolate, i);
+    // A frame gives an unnamed script's name as an empty handle, a Message as undefined.
+    v8::Local<v8::Value> scriptName = frame->GetScriptName();
+    if (scriptName.IsEmpty()) {
+      scriptName = js.v8Undefined();
+    }
+    if (!isBootstrapScript(js, scriptName)) {
+      init.filename = kj::str(scriptName);
+      init.lineno = frame->GetLineNumber();
+      // A StackFrame counts columns from 1, a Message from 0.
+      init.colno = frame->GetColumn() - 1;
+      return;
+    }
+  }
+
+  // What a Message without a location reports.
+  init.filename = kj::str(js.v8Undefined());
+  init.lineno = int32_t{v8::Message::kNoLineNumberInfo};
+  init.colno = -1;
+}
+
+// Sets the location in `init` from `message`, V8's message about the error. V8 takes the location
+// of a value with a stack of its own, such as an Error, from the innermost frame of that stack,
+// and the location of any other value, such as a string, from the innermost frame of the current
+// stack. When the bootstrap's reportError() reports such a value, that frame is the bootstrap's,
+// standing in for the C++ method it replaced, which had no frame. So a location V8 took from the
+// current stack, if it is in the bootstrap, is moved to the innermost frame outside it, where the
+// C++ method's location came from. A location from the value's own stack is kept, even in the
+// bootstrap, as the C++ method kept it. Skipping the bootstrap's frames there would need that
+// stack's frames, which v8::Exception::GetStackTrace() returns only while V8 captures detailed
+// stack traces, as it does for the inspector.
+void setErrorEventLocation(
+    jsg::Lock& js, ErrorEvent::ErrorEventInit& init, v8::Local<v8::Message> message) {
+  auto resourceName = message->GetScriptResourceName();
+  if (isBootstrapScript(js, resourceName)) {
+    // The bootstrap's frames are a few calls deep at most.
+    constexpr int MAX_FRAMES = 10;
+    auto stack = v8::StackTrace::CurrentStackTrace(js.v8Isolate, MAX_FRAMES);
+    // A location from the value's own stack is at that frame only if the stack was captured at the
+    // very call that is reporting the value.
+    if (stack->GetFrameCount() > 0 && isLocatedAt(js, message, stack->GetFrame(js.v8Isolate, 0))) {
+      setLocationOutsideBootstrap(js, init, stack);
+      return;
+    }
+  }
+  init.filename = kj::str(resourceName);
+  init.lineno = jsg::check(message->GetLineNumber(js.v8Context()));
+  init.colno = jsg::check(message->GetStartColumn(js.v8Context()));
+}
+
+}  // namespace
+
 void ServiceWorkerGlobalScope::reportError(jsg::Lock& js, jsg::JsValue error) {
   // Per the spec, we are going to first emit an error event on the global object.
   // If that event is not prevented, we will log the error to the console. Note
@@ -1439,11 +1515,12 @@ void ServiceWorkerGlobalScope::reportError(jsg::Lock& js, jsg::JsValue error) {
   // these aren't triggering user code so it's unlikely unless we're in a fatal
   // state. Just allow the error to propagate in these cases.
   auto message = v8::Exception::CreateMessage(js.v8Isolate, error);
-  auto event = js.alloc<ErrorEvent>(ErrorEvent::ErrorEventInit{.message = kj::str(message->Get()),
-    .filename = kj::str(message->GetScriptResourceName()),
-    .lineno = jsg::check(message->GetLineNumber(js.v8Context())),
-    .colno = jsg::check(message->GetStartColumn(js.v8Context())),
-    .error = jsg::JsRef(js, error)});
+  ErrorEvent::ErrorEventInit init{
+    .message = kj::str(message->Get()),
+    .error = jsg::JsRef(js, error),
+  };
+  setErrorEventLocation(js, init, message);
+  auto event = js.alloc<ErrorEvent>(kj::mv(init));
   if (dispatchEventImpl(
           js, kj::mv(event), effectiveExceptionPolicy(js, DispatchExceptionPolicy::REPORT))
           .result) {

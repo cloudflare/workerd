@@ -72,6 +72,16 @@ at context creation, before any user code. C++ entry point:
   suite is in
   `src/tests/structured-clone/`, and its types in
   `types/defines/structured-clone.d.ts`.
+- `main.ts` installs `reportError()`, which calls the C++
+  `ServiceWorkerGlobalScope::reportError()` through
+  `nativeOps('util').reportError()`; its types are in
+  `types/defines/report-error.d.ts`. V8 would place a reported value
+  that has no stack of its own, such as a string, at the wrapper's
+  frame, so the C++ method takes the ErrorEvent's location from the
+  first frame outside the bootstrap instead. A value with a stack of
+  its own, such as an Error the bootstrap made, keeps V8's location,
+  the innermost frame of that stack. Its suite is
+  `src/workerd/api/tests/reporterror-test.js`.
 - Under the `TS_CLOUDFLARE_GLOBAL` autogate, the `Cloudflare` global is the
   object `cloudflare-global.ts` makes, which replaces the C++ class's; see
   `main.ts` for how it loads. Its `compatibilityFlags` is a frozen copy of

@@ -428,6 +428,10 @@ interface NativeOpsByName {
     // Promise::Then(), so scheduling runs no user code (no species lookup). A
     // throw rejects the reaction's promise, reported as unhandled.
     queueReaction(fn: () => void): void;
+    // ServiceWorkerGlobalScope::reportError(): dispatches an ErrorEvent for
+    // `error` at the global, and logs `error` unless a listener cancels the
+    // event. A missing argument is undefined; the bootstrap rejects one first.
+    reportError(error: unknown): void;
   };
 
   // Warnings about the Worker's code.

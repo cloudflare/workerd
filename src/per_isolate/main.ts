@@ -41,7 +41,11 @@
 
 import type { TimersExports } from './timers';
 
-const { ObjectDefineProperties, ObjectGetPrototypeOf } = primordials;
+const {
+  ObjectDefineProperties,
+  ObjectGetPrototypeOf,
+  TypeError: TypeErrorCtor,
+} = primordials;
 
 const globalPrototype = ObjectGetPrototypeOf(globalThis) as object;
 
@@ -57,11 +61,28 @@ if (autogates['ts-web-streams']) {
   require('webstreams/installer').installWebStreams();
 }
 
-// structuredClone(), installed where JSG_METHOD installed the C++ method it
-// replaced, on ServiceWorkerGlobalScope.prototype, with the same attributes
-// (all three true).
+// structuredClone() and reportError(), installed where JSG_METHOD installed
+// the C++ methods they replaced, on ServiceWorkerGlobalScope.prototype, with
+// the same attributes (all three true). reportError() wraps the op of
+// nativeOps('util'), which user code must not reach, and rejects a missing
+// argument with the C++ method's message, as the op does not.
 {
   const { structuredClone } = require('structured-clone');
+  const { reportError: nativeReportError } = nativeOps('util');
+  const kReportErrorNoValue =
+    "Failed to execute 'reportError' on 'ServiceWorkerGlobalScope': " +
+    "parameter 1 is not of type 'Value'.";
+  // A method, so the function has no `prototype` and is not a constructor,
+  // like the JSG method it replaced. Its one named parameter gives it a
+  // length of 1, as WebIDL requires.
+  const { reportError } = {
+    reportError(error: unknown): void {
+      if (arguments.length === 0) {
+        throw new TypeErrorCtor(kReportErrorNoValue);
+      }
+      nativeReportError(error);
+    },
+  };
   ObjectDefineProperties(globalPrototype, {
     __proto__: null,
     structuredClone: {
@@ -70,6 +91,13 @@ if (autogates['ts-web-streams']) {
       enumerable: true,
       writable: true,
       value: structuredClone,
+    },
+    reportError: {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: reportError,
     },
   });
 }
