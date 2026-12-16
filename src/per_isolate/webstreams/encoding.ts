@@ -3,12 +3,11 @@
 // TextEncoderStream and TextDecoderStream - WHATWG Encoding Standard
 // stream wrappers, implemented purely in JS/TS over TextDecoder (the TS/Rust
 // implementation when ts-text-decoder is enabled, else the captured C++
-// TextDecoder) and nativeOps('encoding').encodeUtf8, which encodes non-Latin-1
-// text with simdutf as the C++ TextEncoderStream does (TextEncoder.encode()
-// does only under an autogate). These are standard category-3 transforms (not
-// elidable, not native-backed): the codec work dominates, and the readable side
-// yields values (strings for TDS, Uint8Array for TES), not bytes - so they
-// deliberately do NOT use the native-backed byte-stream path.
+// TextDecoder) and nativeOps('encoding').TextEncoderUtil.encode. These are
+// standard category-3 transforms (not elidable, not native-backed): the codec
+// work dominates, and the readable side yields values (strings for TDS,
+// Uint8Array for TES), not bytes - so they deliberately do NOT use the
+// native-backed byte-stream path.
 //
 // The C++ stream wrappers these replace are legacy artifacts predating
 // the per-isolate bootstrap; the codec primitives stay native (C++/Rust).
@@ -56,7 +55,7 @@ function getTextDecoderHelpers(): TextDecoderHelpers {
   return kCppTextDecoder;
 }
 
-const { encodeUtf8 } = nativeOps('encoding');
+const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
 const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
   nativeOps('types');
 

@@ -165,7 +165,6 @@ interface NativeOpsByName {
     // lone surrogate counts the 3 bytes of U+FFFD), without encoding it.
     // Throws a TypeError for a non-string.
     utf8Length(str: string): number;
-    encodeUtf8(str: string): Uint8Array;
     // The global atob() (`decode` true) or btoa() (`decode` false) for an
     // argument already converted to a string: the result, or undefined where
     // the global throws an InvalidCharacterError. Throws a TypeError for a
@@ -192,18 +191,11 @@ interface NativeOpsByName {
     // The Rust TextEncoderUtil (src/rust/encoding/text_encoder.rs), whose
     // static methods are TextEncoder's encode() and encodeInto() without the
     // argument conversions. encodeInto() writes the code units read and bytes
-    // written to `counts`. Undefined unless the TS_TEXT_ENCODER autogate is
-    // on.
-    TextEncoderUtil:
-      | {
-          encode(input: string): Uint8Array;
-          encodeInto(
-            input: string,
-            dest: Uint8Array,
-            counts: Uint32Array
-          ): void;
-        }
-      | undefined;
+    // written to `counts`.
+    TextEncoderUtil: {
+      encode(input: string): Uint8Array<ArrayBuffer>;
+      encodeInto(input: string, dest: Uint8Array, counts: Uint32Array): void;
+    };
   };
 
   // The EventTarget seam (event-target-bootstrap.h). Bootstrap code reaches

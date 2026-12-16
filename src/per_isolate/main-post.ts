@@ -172,10 +172,11 @@ if (autogates['ts-text-decoder']) {
   }
 }
 
-// The TypeScript TextEncoder replaces the C++ one on the global, keeping the
-// property's place. The C++ class stays registered for primordials.ts, which
-// captures it before main.ts runs. The module reads the flags as it loads.
-if (autogates['ts-text-encoder']) {
+// TextEncoder, installed as JSG_NESTED_TYPE installs a global class: on the
+// global scope's prototype, with all three attributes true, and under
+// spec_compliant_property_attributes also as an own property of the global,
+// non-enumerable per Web IDL. The module reads the flags as it loads.
+{
   const { TextEncoder } = require('text-encoder');
   removeToStringTagUnlessFlagged(TextEncoder.prototype);
   ObjectDefineProperties(globalPrototype, {

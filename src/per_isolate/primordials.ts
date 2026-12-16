@@ -298,6 +298,7 @@ const FinalizationRegistryPrototypeUnregister = uncurryThis(
 
 // Reflect
 const ReflectConstruct = Reflect.construct;
+const ReflectDeleteProperty = Reflect.deleteProperty;
 const ReflectOwnKeys = Reflect.ownKeys;
 
 // Error
@@ -676,12 +677,6 @@ const BlobPrototypeSlice = uncurryThis(globalThis.Blob.prototype.slice) as (
 ) => Blob;
 
 const TextDecoderCtor = globalThis.TextDecoder;
-const TextEncoderCtor = globalThis.TextEncoder;
-
-const TextEncoderEncode = uncurryThis(TextEncoderCtor.prototype.encode) as (
-  encoder: TextEncoder,
-  input: string
-) => Uint8Array;
 
 const TextDecoderDecode = uncurryThis(TextDecoderCtor.prototype.decode) as (
   decoder: TextDecoder,
@@ -765,7 +760,6 @@ module.exports = ObjectFreeze({
   String: StringCtor,
   Symbol: SymbolCtor,
   TextDecoder: TextDecoderCtor,
-  TextEncoder: TextEncoderCtor,
   TypeError: TypeErrorCtor,
   Uint8Array: Uint8ArrayCtor,
   WeakMap: WeakMapCtor,
@@ -864,6 +858,7 @@ module.exports = ObjectFreeze({
 
   // Reflect
   ReflectConstruct,
+  ReflectDeleteProperty,
   ReflectOwnKeys,
 
   // Error
@@ -931,11 +926,10 @@ module.exports = ObjectFreeze({
   AbortSignalAbortedGet,
   AbortSignalReasonGet,
 
-  // TextDecoder/TextEncoder
+  // TextDecoder
   TextDecoderEncodingGet,
   TextDecoderFatalGet,
   TextDecoderIgnoreBOMGet,
-  TextEncoderEncode,
   TextDecoderDecode,
 
   // Response

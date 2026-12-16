@@ -286,7 +286,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   AbortController: typeof AbortController;
   AbortSignal: typeof AbortSignal;
   TextDecoder: typeof TextDecoder;
-  TextEncoder: typeof TextEncoder;
   navigator: Navigator;
   Navigator: typeof Navigator;
   Blob: typeof Blob;
@@ -309,6 +308,7 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   PerformanceObserverEntryList: typeof PerformanceObserverEntryList;
   DOMException: typeof DOMException;
   QuotaExceededError: typeof QuotaExceededError;
+  TextEncoder: typeof TextEncoder;
   URL: typeof URL;
   URLSearchParams: typeof URLSearchParams;
   URLPattern: typeof URLPattern;
@@ -1587,37 +1587,12 @@ declare class TextDecoder {
   get fatal(): boolean;
   get ignoreBOM(): boolean;
 }
-/**
- * The **`TextEncoder`** interface enables you to encode a JavaScript string using UTF-8.
- *
- * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder)
- */
-declare class TextEncoder {
-  constructor();
-  /**
-   * The **`TextEncoder.encode()`** method takes a string as input, and returns a Uint8Array containing the string encoded using UTF-8.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder/encode)
-   */
-  encode(input?: string): Uint8Array<ArrayBuffer>;
-  /**
-   * The **`TextEncoder.encodeInto()`** method takes a string to encode and a destination Uint8Array to put resulting UTF-8 encoded text into, and returns an object indicating the progress of the encoding. This is potentially more performant than the encode() method — especially when the target buffer is a view into a Wasm heap.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder/encodeInto)
-   */
-  encodeInto(input: string, buffer: Uint8Array): TextEncoderEncodeIntoResult;
-  get encoding(): string;
-}
 interface TextDecoderConstructorOptions {
   fatal?: boolean;
   ignoreBOM?: boolean;
 }
 interface TextDecoderDecodeOptions {
   stream?: boolean;
-}
-interface TextEncoderEncodeIntoResult {
-  read: number;
-  written: number;
 }
 /**
  * The **`ExtendableEvent`** interface extends the lifetime of the install and activate events dispatched on the global scope as part of the service worker lifecycle. This ensures that any functional events (like FetchEvent) are not dispatched until it upgrades database schemas and deletes the outdated cache entries.
@@ -4559,6 +4534,31 @@ declare var QuotaExceededError: {
 interface QuotaExceededErrorOptions {
   quota?: number;
   requested?: number;
+}
+/**
+ * The **`TextEncoder`** interface enables you to encode a JavaScript string using UTF-8.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder)
+ */
+declare class TextEncoder {
+  constructor();
+  /**
+   * The **`TextEncoder.encode()`** method takes a string as input, and returns a Uint8Array containing the string encoded using UTF-8.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder/encode)
+   */
+  encode(input?: string): Uint8Array<ArrayBuffer>;
+  /**
+   * The **`TextEncoder.encodeInto()`** method takes a string to encode and a destination Uint8Array to put resulting UTF-8 encoded text into, and returns an object indicating the progress of the encoding. This is potentially more performant than the encode() method — especially when the target buffer is a view into a Wasm heap.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder/encodeInto)
+   */
+  encodeInto(input: string, buffer: Uint8Array): TextEncoderEncodeIntoResult;
+  get encoding(): string;
+}
+interface TextEncoderEncodeIntoResult {
+  read: number;
+  written: number;
 }
 /**
  * The **`URL`** interface is used to parse, construct, normalize, and encode URLs. It works by providing properties which allow you to easily read and modify the components of a URL.

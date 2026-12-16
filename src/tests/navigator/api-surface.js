@@ -69,9 +69,9 @@ export const globalPlacement = {
     const index = scopeKeys.indexOf('Navigator');
     if (usingTsImpl) {
       ok(index > scopeKeys.indexOf('URL'));
-      ok(index > scopeKeys.indexOf('TextEncoder') + 1);
+      ok(index > scopeKeys.indexOf('TextDecoder') + 1);
     } else {
-      strictEqual(index, scopeKeys.indexOf('TextEncoder') + 1);
+      strictEqual(index, scopeKeys.indexOf('TextDecoder') + 1);
     }
   },
 };

@@ -64,11 +64,9 @@ at context creation, before any user code. C++ entry point:
   TS `TextDecoderStream` (`webstreams/encoding.ts`), `EventSource`, and
   `url/urlencoded.ts` also use this `TextDecoder` when `TS_TEXT_DECODER` is
   enabled.
-- Under the `TS_TEXT_ENCODER` autogate, `main-post.ts` installs the TypeScript
-  `TextEncoder` (`text-encoder.ts`), a WebIDL layer over the static methods
-  of the Rust `nativeOps('encoding').TextEncoderUtil`
-  (`src/rust/encoding/text_encoder.rs`),
-  which replaces the C++ class.
+- `main-post.ts` installs `TextEncoder` (`text-encoder.ts`), a WebIDL layer
+  over the static methods of the Rust `nativeOps('encoding').TextEncoderUtil`
+  (`src/rust/encoding/text_encoder.rs`).
 - `main.ts` installs `structuredClone()` (`structured-clone.ts`, a WebIDL
   layer over the native `nativeOps('serialization').structuredClone()`); its
   suite is in

@@ -138,53 +138,6 @@ class TextDecoder final: public jsg::Object {
   bool midStream = false;
 };
 
-// Implements the TextEncoder interface as prescribed by:
-// https://encoding.spec.whatwg.org/#interface-textencoder
-class TextEncoder final: public jsg::Object {
- public:
-  struct EncodeIntoResult {
-    int read;
-    int written;
-    // TODO(conform): Perhaps use unsigned long long.
-
-    JSG_STRUCT(read, written);
-  };
-
-  static jsg::Ref<TextEncoder> constructor(jsg::Lock& js);
-
-  jsg::JsUint8Array encode(jsg::Lock& js, jsg::Optional<jsg::JsString> input);
-
-  EncodeIntoResult encodeInto(jsg::Lock& js, jsg::JsString input, jsg::JsUint8Array buffer);
-
-  // UTF-8 is the only encoding type supported by the WHATWG spec.
-  kj::StringPtr getEncoding() {
-    return "utf-8";
-  }
-
-  // TextEncoder is stateless, so a fresh instance is indistinguishable from the original.
-  static constexpr bool jsgSnapshotStateless = true;
-
-  JSG_RESOURCE_TYPE(TextEncoder, CompatibilityFlags::Reader flags) {
-    JSG_METHOD(encode);
-    JSG_METHOD(encodeInto);
-    if (flags.getJsgPropertyOnPrototypeTemplate()) {
-      JSG_READONLY_PROTOTYPE_PROPERTY(encoding, getEncoding);
-    } else {
-      JSG_READONLY_INSTANCE_PROPERTY(encoding, getEncoding);
-    }
-
-    // `encode()` always returns a view over a fresh, non-shared `ArrayBuffer`, so declare the
-    // precise `Uint8Array<ArrayBuffer>`, as TypeScript's lib.dom.d.ts does, instead of the bare
-    // `Uint8Array`, which since TypeScript 5.7 means `Uint8Array<ArrayBufferLike>`.
-    JSG_TS_OVERRIDE({
-      encode(input?: string): Uint8Array<ArrayBuffer>;
-      encodeInto(input: string, buffer: Uint8Array): TextEncoderEncodeIntoResult;
-    });
-  }
-};
-
-jsg::JsUint8Array encodeUtf8Chunk(jsg::Lock& js, jsg::JsString str);
-
 // The Rust TextEncoderUtil class (src/rust/encoding/text_encoder.rs), whose static encode() and
 // encodeInto() the TypeScript TextEncoder (src/per_isolate/text-encoder.ts) calls.
 jsg::JsValue getTextEncoderUtil(jsg::Lock& js);
@@ -194,6 +147,5 @@ jsg::JsValue getTextEncoderUtil(jsg::Lock& js);
 jsg::JsValue getTextDecoderUtil(jsg::Lock& js);
 
 #define EW_ENCODING_ISOLATE_TYPES                                                                  \
-  api::TextDecoder, api::TextEncoder, api::TextDecoder::ConstructorOptions,                        \
-      api::TextDecoder::DecodeOptions, api::TextEncoder::EncodeIntoResult
+  api::TextDecoder, api::TextDecoder::ConstructorOptions, api::TextDecoder::DecodeOptions
 }  // namespace workerd::api

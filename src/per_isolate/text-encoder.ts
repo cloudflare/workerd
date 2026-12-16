@@ -1,39 +1,25 @@
 'use strict';
 
-// The global TextEncoder, installed by main.ts under the TS_TEXT_ENCODER
-// autogate in place of the C++ class (api/encoding.h).
+// The global TextEncoder, installed by main-post.ts.
 //
 // This module is the WebIDL layer: the receiver checks and the argument
-// conversions, in the C++ class's order and with its messages. The static
-// methods of nativeOps('encoding').TextEncoderUtil
+// conversions. The static methods of nativeOps('encoding').TextEncoderUtil
 // (src/rust/encoding/text_encoder.rs) encode.
-//
-// DIFFERENCES FROM THE C++ IMPLEMENTATION
-//
-// - The constructor's `prototype` is non-writable even without
-//   immutable_api_prototypes, and `constructor` is the prototype's first
-//   property rather than the last of its members. Calling the constructor
-//   without `new` throws the language's TypeError rather than JSG's, and
-//   util.inspect() shows the constructor as a class.
-// - Under workers_api_getters_setters_on_prototype, assigning to `encoding` in
-//   strict mode throws V8's TypeError for a property with only a getter,
-//   rather than the one for a read-only property.
 
 import type { RuntimeClassHelpers } from './runtime-class';
 import type { SerializationHelpers } from './serialization';
 
 const {
   ObjectDefineProperties,
+  ObjectGetOwnPropertyDescriptor,
+  ReflectDeleteProperty,
   TypeError: TypeErrorCtor,
   TypedArrayCtorByName,
   TypedArrayPrototypeGetSymbolToStringTag,
 } = primordials;
 
-const { encode: nativeEncode, encodeInto: nativeEncodeInto } = nativeOps(
-  'encoding'
-).TextEncoderUtil as NonNullable<
-  NativeOpsByName['encoding']['TextEncoderUtil']
->;
+const { encode: nativeEncode, encodeInto: nativeEncodeInto } =
+  nativeOps('encoding').TextEncoderUtil;
 const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
@@ -69,6 +55,11 @@ const kDestinationNotUint8Array =
   "Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of " +
   "type 'Uint8Array'.";
 
+interface TextEncoderEncodeIntoResult {
+  read: number;
+  written: number;
+}
+
 let requireTextEncoder: (receiver: unknown) => void;
 
 class TextEncoder {
@@ -93,15 +84,17 @@ class TextEncoder {
     };
   }
 
-  encode(input?: unknown): Uint8Array {
+  encode(input?: string): Uint8Array<ArrayBuffer>;
+  encode(input?: unknown): Uint8Array<ArrayBuffer> {
     requireTextEncoder(this);
     return nativeEncode(input === undefined ? '' : `${input}`);
   }
 
+  encodeInto(input: string, buffer: Uint8Array): TextEncoderEncodeIntoResult;
   encodeInto(
     source: unknown,
     destination: unknown
-  ): { read: number; written: number } {
+  ): TextEncoderEncodeIntoResult {
     requireTextEncoder(this);
     if (arguments.length === 0) {
       throw new TypeErrorCtor(kSourceNotString);
@@ -116,43 +109,50 @@ class TextEncoder {
       written: kEncodeIntoCounts[1] as number,
     };
   }
+
+  // Published as a prototype getter at every compatibility date, though
+  // without workers_api_getters_setters_on_prototype it is an own read-only
+  // property of each instance instead.
+  get encoding(): string {
+    requireTextEncoder(this);
+    return 'utf-8';
+  }
 }
 
-function getEncoding(this: unknown): string {
-  requireTextEncoder(this);
-  return 'utf-8';
-}
-
-// The rest makes the class look as JSG's does: its members are enumerable,
-// and functions have JSG's names and lengths, which count arguments only under
-// spec_compliant_property_attributes.
+// The rest makes the class's members enumerable and sets function names and
+// lengths, which count arguments only under spec_compliant_property_attributes.
 setNameAndLength(TextEncoder.prototype.encode, 'encode', 0);
 setNameAndLength(
   TextEncoder.prototype.encodeInto,
   'encodeInto',
   kSpecCompliantPropertyAttributes ? 2 : 0
 );
-setNameAndLength(
-  getEncoding,
-  kSpecCompliantPropertyAttributes ? 'get encoding' : '',
-  0
-);
 ObjectDefineProperties(TextEncoder.prototype, {
   __proto__: null,
   encode: { __proto__: null, enumerable: true },
   encodeInto: { __proto__: null, enumerable: true },
 });
-if (!kInstanceProperty) {
+if (kInstanceProperty) {
+  ReflectDeleteProperty(TextEncoder.prototype, 'encoding');
+} else {
+  const getEncoding = ObjectGetOwnPropertyDescriptor(
+    TextEncoder.prototype,
+    'encoding'
+  )?.get;
+  if (typeof getEncoding === 'function') {
+    setNameAndLength(
+      getEncoding,
+      kSpecCompliantPropertyAttributes ? 'get encoding' : '',
+      0
+    );
+  }
   ObjectDefineProperties(TextEncoder.prototype, {
     __proto__: null,
-    encoding: {
-      __proto__: null,
-      get: getEncoding,
-      enumerable: true,
-      configurable: true,
-    },
+    encoding: { __proto__: null, enumerable: true },
   });
 }
 markAsRuntimeClass(TextEncoder.prototype, 'TextEncoder');
+
+export type { TextEncoder, TextEncoderEncodeIntoResult };
 
 module.exports = { TextEncoder };

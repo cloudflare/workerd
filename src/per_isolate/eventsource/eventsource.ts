@@ -76,8 +76,6 @@ const {
   StringPrototypeSlice,
   Symbol,
   SymbolDispose,
-  TextEncoder,
-  TextEncoderEncode,
   TypeError,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
@@ -86,6 +84,7 @@ const {
   uncurryThis,
 } = primordials;
 
+const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
 const { createRequestIo, isFetcher } = nativeOps('io');
 const { isAnyArrayBuffer, isArrayBufferView, isDataView } = nativeOps('types');
 const { markPromiseHandled } = nativeOps('util');
@@ -306,12 +305,10 @@ class EventStreamParser {
   }
 }
 
-const encoder = new TextEncoder();
-
 // A chunk as bytes, as a draining read converts it: a string as its UTF-8,
 // any buffer or view as its bytes. Undefined for anything else.
 function chunkBytes(chunk: unknown): Uint8Array | undefined {
-  if (typeof chunk === 'string') return TextEncoderEncode(encoder, chunk);
+  if (typeof chunk === 'string') return encodeUtf8(chunk);
   if (isAnyArrayBuffer(chunk)) return new Uint8Array(chunk);
   if (isArrayBufferView(chunk)) {
     if (isDataView(chunk)) {

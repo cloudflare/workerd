@@ -3558,7 +3558,7 @@ class Lock {
   // - You have raw pointers to V8 heap data (e.g., from view.data8(), view.data16())
   //
   // Safe pattern: Copy V8 string data to off-heap memory FIRST (e.g., via JsString::writeInto()
-  // into kj::SmallArray), THEN call allocBackingStore(). See TextEncoder::encode() for example.
+  // into kj::SmallArray), THEN call allocBackingStore().
   std::unique_ptr<v8::BackingStore> allocBackingStore(
       size_t size, AllocOption init_mode = AllocOption::ZERO_INITIALIZED) KJ_WARN_UNUSED_RESULT;
 

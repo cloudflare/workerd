@@ -9,9 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 
-// The simdutf calls `text_encoder.rs` and `text_decoder.rs` make, forwarding to what
-// `api/encoding.c++` calls. cxx has no `char` or `char16_t`, so the bridges pass `uint8_t` and
-// `uint16_t` pointers.
+// The simdutf calls `text_encoder.rs` and `text_decoder.rs` make. cxx has no `char` or
+// `char16_t`, so the bridges pass `uint8_t` and `uint16_t` pointers.
 
 namespace workerd::rust::encoding {
 

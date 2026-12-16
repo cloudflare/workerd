@@ -29,7 +29,7 @@ tests/               # JS integration tests (238 entries); each test = .js + .wd
 | Crypto (WebCrypto)             | `crypto/crypto.h`, `crypto/impl.h`, `crypto/keys.h`   |
 | Node.js compat (C++)           | `node/node.h` (NODEJS_MODULES macro), per-module .h   |
 | URL / URLSearchParams          | `src/per_isolate/url/` (TypeScript); `url-bridge.h` (C++ side); `url.h` (legacy kj::Url backend) |
-| Encoding (TextEncoder/Dec)     | `encoding.h`; stream variants in `streams/encoding.h` |
+| Encoding (TextEncoder/Dec)     | `src/per_isolate/text-encoder.ts` + `src/rust/encoding/text_encoder.rs`; `encoding.h` (`TextDecoder`); stream variants in `streams/encoding.h` |
 | Scheduled / Queue / Alarm      | `scheduled.h`, `queue.h`, `actor-state.h`             |
 | HTMLRewriter                   | `html-rewriter.h`                                     |
 | R2 storage                     | `r2-bucket.h`, `r2-multipart.h`                       |

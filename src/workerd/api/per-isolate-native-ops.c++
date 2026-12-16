@@ -606,16 +606,6 @@ static void Utf8Length(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
-// TextEncoder.encode() for the TypeScript TextEncoderStream: see api::encodeUtf8Chunk.
-static void EncodeUtf8(const v8::FunctionCallbackInfo<v8::Value>& args) {
-  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
-    auto& js = jsg::Lock::from(args.GetIsolate());
-    auto str = JSG_REQUIRE_NONNULL(
-        jsg::JsValue(args[0]).tryCast<jsg::JsString>(), TypeError, "encodeUtf8() expects a string");
-    return api::encodeUtf8Chunk(js, str);
-  });
-}
-
 // The V8 private symbol of the given name (v8::Private::ForApi), as a value the bootstrap
 // scripts use as a property key: `object[key]` reads or writes the slot that
 // jsg::JsObject::getPrivate() and setPrivate() reach with that name, without a call into C++
@@ -780,16 +770,12 @@ void initializeDigest(jsg::Lock& js, jsg::JsObject ops) {
 // nativeOps('encoding'): UTF-8 and base64.
 void initializeEncoding(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "utf8Length"_kj, Utf8Length);
-  setNativeOp(js, ops, "encodeUtf8"_kj, EncodeUtf8);
   setNativeOp(js, ops, "base64"_kj, Base64);
   setOp(js, ops, "TextDecoderUtil"_kj,
       util::Autogate::isEnabled(util::AutogateKey::TS_TEXT_DECODER)
           ? v8::Local<v8::Value>(api::getTextDecoderUtil(js))
           : js.v8Undefined());
-  setOp(js, ops, "TextEncoderUtil"_kj,
-      util::Autogate::isEnabled(util::AutogateKey::TS_TEXT_ENCODER)
-          ? v8::Local<v8::Value>(api::getTextEncoderUtil(js))
-          : js.v8Undefined());
+  setOp(js, ops, "TextEncoderUtil"_kj, v8::Local<v8::Value>(api::getTextEncoderUtil(js)));
 }
 
 // nativeOps('events'): event-target-bootstrap.h.

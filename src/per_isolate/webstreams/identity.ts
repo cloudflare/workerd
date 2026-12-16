@@ -107,8 +107,6 @@ const {
   RangeError,
   Symbol,
   SymbolToStringTag,
-  TextEncoder,
-  TextEncoderEncode,
   TypeError,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
@@ -118,6 +116,8 @@ const {
   getProtoGetter,
   uncurryThis,
 } = primordials;
+
+const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
 
 const {
   ReadableStream,
@@ -176,23 +176,20 @@ const byobRequestRespond = uncurryThis(
   ReadableStreamBYOBRequest.prototype.respond
 ) as (request: object, bytesWritten: number) => void;
 
-// TextEncoder instance for string -> UTF-8 conversion.
-const textEncoderInstance = new TextEncoder();
-
 // ---------------------------------------------------------------------------
 // Chunk validation and copy
 //
-// Returns a COPIED Uint8Array for byte inputs, a TextEncoder result for
-// strings, or undefined for zero-length inputs (write no-op). An undefined
-// chunk (`write()`, `write(undefined)`) is a no-op too, as in C++, where
-// the internal controller's chunk argument is optional. Throws TypeError
-// for anything else. Never detaches the input buffer.
+// Returns a COPIED Uint8Array for byte inputs, UTF-8 bytes for strings, or
+// undefined for zero-length inputs (write no-op). An undefined chunk
+// (`write()`, `write(undefined)`) is a no-op too, as in C++, where the
+// internal controller's chunk argument is optional. Throws TypeError for
+// anything else. Never detaches the input buffer.
 
 function validateAndCopyChunk(chunk: unknown): Uint8Array | undefined {
   if (chunk === undefined) return undefined;
   if (typeof chunk === 'string') {
     if (chunk.length === 0) return undefined;
-    return TextEncoderEncode(textEncoderInstance, chunk);
+    return encodeUtf8(chunk);
   }
   // A detached or out-of-bounds input is empty (see view-extent.ts).
   const extent = bufferSourceExtent(chunk);

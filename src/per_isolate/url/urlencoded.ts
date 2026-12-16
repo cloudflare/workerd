@@ -13,14 +13,14 @@ const {
   StringPrototypeCharCodeAt,
   StringPrototypeIndexOf,
   StringPrototypeSlice,
-  TextEncoder,
-  TextEncoderEncode,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteOffset,
   TypedArrayPrototypeGetLength,
   Uint8Array,
   uncurryThis,
 } = primordials;
+
+const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
 
 // Whichever TextDecoder main-post.ts installed before loading url/url.ts,
 // captured before any user code can patch it.
@@ -33,7 +33,6 @@ const TextDecoderDecode: (
 
 const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
 
-const kEncoder = new TextEncoder();
 // UTF-8 decode without BOM: a leading U+FEFF is kept.
 const kDecoder = new TextDecoder('utf-8', {
   __proto__: null,
@@ -74,7 +73,7 @@ function decodeComponent(input: string): string {
       ? input
       : replacePlus(input);
   }
-  const bytes = TextEncoderEncode(kEncoder, input);
+  const bytes = encodeUtf8(input);
   const length = TypedArrayPrototypeGetLength(bytes);
   let out = 0;
   for (let i = 0; i < length; i++) {
@@ -189,7 +188,7 @@ function serializeComponent(input: string): string {
     i++;
   }
   if (i === length) return result;
-  const bytes = TextEncoderEncode(kEncoder, StringPrototypeSlice(input, i));
+  const bytes = encodeUtf8(StringPrototypeSlice(input, i));
   const byteLength = TypedArrayPrototypeGetLength(bytes);
   for (let b = 0; b < byteLength; b++) {
     result += kByteEncodings[bytes[b] as number] as string;

@@ -216,7 +216,7 @@ is not carried by the snapshot, and rather than run or drop its cleanup, the zyg
 A JSG resource type whose instance can be alive when top-level evaluation ends needs one of:
 
 - `static constexpr bool jsgSnapshotStateless = true;` when any fresh instance is
-  interchangeable with any other (`SubtleCrypto`, `Navigator`, `TextEncoder`, ...). The snapshot
+  interchangeable with any other (`SubtleCrypto`, `Navigator`, `Crypto`, ...). The snapshot
   records only the wrapper's tag; the worker started from it attaches an instance built by the
   type's `Lock&` constructor, or its default constructor. The type must be `final` (a
   `static_assert` enforces it), since a subclass would inherit the flag.

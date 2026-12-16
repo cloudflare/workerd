@@ -47,7 +47,6 @@ class ErrorEvent;
 class FixedLengthStream;
 class SubtleCrypto;
 class TextDecoder;
-class TextEncoder;
 class HTMLRewriter;
 class IdentityTransformStream;
 class Response;
@@ -1072,7 +1071,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     JSG_NESTED_TYPE(AbortSignal);
 
     JSG_NESTED_TYPE(TextDecoder);
-    JSG_NESTED_TYPE(TextEncoder);
+    // The per-isolate bootstrap (src/per_isolate/main-post.ts) defines TextEncoder; the
+    // TypeScript override below declares it.
 
     // Under the TS_NAVIGATOR autogate, the per-isolate bootstrap (src/per_isolate/main-post.ts)
     // installs the `navigator` global and the TypeScript Navigator instead.
@@ -1260,6 +1260,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
         DOMException: typeof DOMException;
         QuotaExceededError: typeof QuotaExceededError;
+        TextEncoder: typeof TextEncoder;
         URL: typeof URL;
         URLSearchParams: typeof URLSearchParams;
         URLPattern: typeof URLPattern;
@@ -1283,6 +1284,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
         DOMException: typeof DOMException;
         QuotaExceededError: typeof QuotaExceededError;
+        TextEncoder: typeof TextEncoder;
         URL: typeof URL;
         URLSearchParams: typeof URLSearchParams;
         URLPattern: typeof URLPattern;

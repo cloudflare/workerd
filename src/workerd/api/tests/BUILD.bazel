@@ -1072,12 +1072,6 @@ wd_test(
 )
 
 wd_test(
-    src = "encoding-ts-text-encoder-test.wd-test",
-    args = ["--experimental"],
-    data = ["encoding-test.js"],
-)
-
-wd_test(
     src = "encoding-ts-text-decoder-test.wd-test",
     args = ["--experimental"],
     data = [
@@ -2430,11 +2424,6 @@ wd_sh_test(
 
 wd_bench(
     src = "text-encoder-bench.wd-bench",
-    data = ["text-encoder-bench.js"],
-)
-
-wd_bench(
-    src = "text-encoder-ts-bench.wd-bench",
     data = ["text-encoder-bench.js"],
 )
 

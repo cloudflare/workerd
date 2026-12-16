@@ -13,6 +13,7 @@ export type {
   QuotaExceededError,
   QuotaExceededErrorOptions,
 } from './dom-exception.public';
+export type { TextEncoder, TextEncoderEncodeIntoResult } from './text-encoder';
 export type { URL, URLSearchParams } from './url/url';
 export type {
   URLPattern,

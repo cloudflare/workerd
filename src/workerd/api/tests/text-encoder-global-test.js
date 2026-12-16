@@ -4,7 +4,7 @@
 
 import { deepStrictEqual, strictEqual } from 'node:assert';
 
-// The TextEncoder global is defined as TextDecoder's is and follows it: on the global scope's
+// The TextEncoder global is defined as TextDecoder's is: on the global scope's
 // prototype, and under spec_compliant_property_attributes on the global scope too.
 export const textEncoderGlobal = {
   test() {
@@ -16,8 +16,6 @@ export const textEncoderGlobal = {
         continue;
       }
       deepStrictEqual(encoder, { ...decoder, value: TextEncoder });
-      const keys = Reflect.ownKeys(target);
-      strictEqual(keys[keys.indexOf('TextDecoder') + 1], 'TextEncoder');
     }
   },
 };

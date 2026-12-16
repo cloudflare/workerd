@@ -26,11 +26,11 @@ const MODE = env.MODE;
 
 // Top-level state every case creates. The snapshot carries a JSG resource's C++ side either as a
 // snapshotClone() (Headers, and the LegacyUrlHandle under a URL without url_standard) or by
-// recreating a stateless type (Crypto, SubtleCrypto, Navigator). URL is the bootstrap's TypeScript
-// class, and so are TextEncoder and TextDecoder under the TS_TEXT_ENCODER and TS_TEXT_DECODER
-// autogates, which only @all-autogates, the variant that runs the pipeline, turns on (an idle
-// TextDecoder holds no native state or a flushed TextDecoderState whose SnapshotTransfer clones
-// it, while a mid-stream one refuses).
+// recreating a stateless type (Crypto, SubtleCrypto, Navigator). URL and TextEncoder are the
+// bootstrap's TypeScript classes, and so is TextDecoder under the TS_TEXT_DECODER autogate, which
+// only @all-autogates, the variant that runs the pipeline, turns on (an idle TextDecoder holds no
+// native state or a flushed TextDecoderState whose SnapshotTransfer clones it, while a mid-stream
+// one refuses).
 const headers = new Headers({ 'x-a': '1', 'content-type': 'text/plain' });
 headers.append('x-a', '2');
 const url = new URL('https://example.com/p/a/t/h?query=string&x=1#hash');

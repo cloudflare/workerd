@@ -124,14 +124,25 @@ impl TextEncoderUtil {
     /// Encodes as much of `input` as fits in `dest`, never splitting a code point, and writes
     /// the code units read and bytes written to the first two elements of `counts`, which saves
     /// creating a result object here.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a `TypeError` if `dest` or `counts` is backed by an immutable `ArrayBuffer`.
     #[jsg_method]
     pub fn encode_into<'s>(
         lock: &mut jsg::Lock<'s>,
         input: jsg::JsString<'s>,
         dest: v8::Local<'s, v8::Uint8Array>,
         mut counts: v8::Local<'s, v8::Uint32Array>,
-    ) {
+    ) -> jsg::Result<()> {
         let mut dest: v8::Local<'_, v8::ArrayBufferView> = dest.into();
+        if dest.buffer(lock).is_immutable()
+            || v8::Local::<'_, v8::ArrayBufferView>::from(counts)
+                .buffer(lock)
+                .is_immutable()
+        {
+            return Err(jsg::Error::new_type_error("ArrayBufferView is immutable"));
+        }
         let (read, written) = encode_utf8_prefix(lock, input.into(), &mut dest);
         // SAFETY: no other Rust reference to the memory of `counts` is live, since
         // `encode_utf8_prefix()` has returned, and the TypeScript caller's `counts` is not shared.
@@ -141,6 +152,7 @@ impl TextEncoderUtil {
             *r = u32::try_from(read).unwrap_or(u32::MAX);
             *w = u32::try_from(written).unwrap_or(u32::MAX);
         }
+        Ok(())
     }
 }
 
@@ -202,9 +214,8 @@ pub(crate) fn try_with_scratch<T: Copy + Default, R>(
     }))
 }
 
-/// Encodes `input` as UTF-8, replacing lone surrogates with U+FFFD, as
-/// `encodeUtf8WithSimdutf()` in `api/encoding.c++` does, except that it reads a flat one-byte
-/// string in place twice, to measure it and then to encode it, where C++ encodes a copy.
+/// Encodes `input` as UTF-8, replacing lone surrogates with U+FFFD. Reads a flat one-byte
+/// string in place twice (to measure it and then to encode it).
 fn encode_utf8<'s>(
     lock: &mut jsg::Lock<'s>,
     input: v8::Local<'s, v8::String>,
@@ -395,8 +406,7 @@ fn encode_utf16_copy<'s>(
     v8::Uint8Array::from_buffer(lock, &buffer, 0, utf8_length)
 }
 
-/// Encodes as much of `input` as fits in `dest`, as `TextEncoder::encodeInto()` in
-/// `api/encoding.c++` does. Returns the code units read and bytes written.
+/// Encodes as much of `input` as fits in `dest`, returning the code units read and bytes written.
 fn encode_utf8_prefix<'s>(
     lock: &mut jsg::Lock<'s>,
     input: v8::Local<'s, v8::String>,
@@ -417,8 +427,8 @@ fn encode_utf8_prefix<'s>(
     })
 }
 
-/// Encodes as much of the Latin-1 `input` as fits in `output`, as `encodeLatin1Prefix()` in
-/// `api/encoding.c++` does. Returns the code units read and bytes written.
+/// Encodes as much of the Latin-1 `input` as fits in `output`, returning the code units read and
+/// bytes written.
 fn encode_latin1_prefix(input: &[u8], output: &mut [u8]) -> (usize, usize) {
     // SAFETY: `input` is valid for at least this many bytes.
     let ascii =
@@ -452,8 +462,7 @@ fn encode_latin1_prefix(input: &[u8], output: &mut [u8]) -> (usize, usize) {
 }
 
 /// Encodes as much of the UTF-16 `input` as fits in `output`, replacing lone surrogates with
-/// U+FFFD, as `encodeUtf16Prefix()` in `api/encoding.c++` does. Returns the code units read and
-/// bytes written.
+/// U+FFFD, and returning the code units read and bytes written.
 fn encode_utf16_prefix(input: &[u16], output: &mut [u8]) -> (usize, usize) {
     let (read, written) = if output.len() / 3 >= input.len() {
         let mut ok = false;
