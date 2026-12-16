@@ -3072,6 +3072,10 @@ class Lock {
     return Ref<T>(kj::refcounted<T>(kj::fwd<Params>(params)...));
   }
 
+  // Like alloc, except it returns the wrapped JS object.
+  template <typename T, typename... Params>
+  JsObject allocWrapped(Params&&... params);
+
   // Like alloc() but attaches an external memory adjustment of size indicated by `accountedSize`.
   template <typename T, typename... Params>
   Ref<T> allocAccounted(size_t accountedSize, Params&&... params) {

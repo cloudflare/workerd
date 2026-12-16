@@ -179,30 +179,24 @@ ObjectDefineProperties(globalThis, {
   },
 });
 
-// The TypeScript scheduler replaces the C++ one, which global-scope.h then
-// leaves out. Defined as JSG_LAZY_INSTANCE_PROPERTY defines it: an own lazy
-// data property of the global with all three attributes true, an ordinary
-// data property once read. The module loads on that first read.
-if (autogates['ts-scheduler']) {
-  nativeOps('bootstrap').defineLazyDataProperty(
-    globalThis,
-    'scheduler',
-    'scheduler',
-    true
-  );
-}
-
-// The `Cloudflare` global is the object cloudflare-global.ts makes, which
-// replaces the C++ one that global-scope.h then leaves out. It is a lazy data
-// property of the global, as JSG_LAZY_INSTANCE_PROPERTY defines the C++ one:
-// the module loads when it is first read, after main-post.ts has run and
-// possibly after user code, so it may read the compatibility flags as it
-// loads but nothing user code can replace.
-if (autogates['ts-cloudflare-global']) {
-  nativeOps('bootstrap').defineLazyDataProperty(
-    globalThis,
-    'Cloudflare',
-    'cloudflare-global',
-    true
-  );
-}
+// `crypto`, `scheduler`, `performance`, `caches` and `Cloudflare` are lazy
+// data properties of the global, writable, configurable and enumerable, as
+// JSG_LAZY_INSTANCE_PROPERTY defined them. native-globals.ts creates each
+// value when its global is first read, except under the ts-scheduler and
+// ts-cloudflare-global autogates, where the TypeScript scheduler
+// (scheduler.ts) and Cloudflare (cloudflare-global.ts) replace the C++ ones.
+// CacheStorage does not support startup snapshots, so `caches` must stay
+// lazy. The others stay lazy so that a Worker that never reads them does not
+// pay for them, at startup or in its snapshot.
+const { defineLazyDataProperty } = nativeOps('bootstrap');
+const schedulerModule = autogates['ts-scheduler']
+  ? 'scheduler'
+  : 'native-globals';
+const cloudflareModule = autogates['ts-cloudflare-global']
+  ? 'cloudflare-global'
+  : 'native-globals';
+defineLazyDataProperty(globalThis, 'crypto', 'native-globals', true);
+defineLazyDataProperty(globalThis, 'scheduler', schedulerModule, true);
+defineLazyDataProperty(globalThis, 'performance', 'native-globals', true);
+defineLazyDataProperty(globalThis, 'caches', 'native-globals', true);
+defineLazyDataProperty(globalThis, 'Cloudflare', cloudflareModule, true);

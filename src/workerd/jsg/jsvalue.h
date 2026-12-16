@@ -1504,6 +1504,13 @@ void MemoryTracker::trackField(
   trackField(edgeName, handle, nodeName);
 }
 
+template <typename T, typename... Params>
+JsObject Lock::allocWrapped(Params&&... params) {
+  auto ref = alloc<T>(*this, kj::fwd<Params>(params)...);
+  const TypeHandler<Ref<T>>& handler = KJ_ASSERT_NONNULL(tryGetTypeHandler<Ref<T>>());
+  return JsObject(handler.wrap(*this, kj::mv(ref)).template As<v8::Object>());
+}
+
 }  // namespace workerd::jsg
 
 // Convenience macros for JsValue::tryCast<T>() at call sites where the jsg:: qualification

@@ -6,7 +6,7 @@
 // the unimplemented members of CacheStorage and Cache, and calls made outside
 // a request.
 
-/* global Cache, CacheStorage */
+/* global Cache */
 
 import { deepStrictEqual, notStrictEqual, strictEqual } from 'node:assert';
 import { DISALLOWED_IO, early, late, resolved, settle } from 'harness';

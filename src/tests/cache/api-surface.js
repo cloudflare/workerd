@@ -14,7 +14,7 @@
 // runs the C++ classes, so they need no switch on which implementation is
 // running; they get one when a cell for a TypeScript Cache is added.
 
-/* global Cache, CacheStorage */
+/* global Cache */
 
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import { inspect } from 'node:util';

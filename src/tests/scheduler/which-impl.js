@@ -29,6 +29,6 @@ export const capturesThrows = flags['capture_async_api_throws'] === true;
 
 // `aborted` and `reason` are accessors of AbortSignal.prototype. The
 // TypeScript wait() then rejects for a signal that has already aborted
-// without the native call (ledger row 4).
+// without the native call (ledger row 3).
 export const rejectsAbortedInTs =
   usingTsImpl && flags['workers_api_getters_setters_on_prototype'] === true;

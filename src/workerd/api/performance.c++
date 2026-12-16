@@ -23,7 +23,8 @@ kj::Maybe<kj::Own<jsg::Wrappable>> Performance::snapshotClone() const {
   // the same reason the stored copy refers to a dead enforcer, and nothing but this method may be
   // called on it.
   auto& js = jsg::Lock::current();
-  return ownAsWrappable(kj::refcounted<Performance>(Worker::Isolate::from(js).getLimitEnforcer()));
+  return ownAsWrappable(
+      kj::refcounted<Performance>(js, Worker::Isolate::from(js).getLimitEnforcer()));
 }
 
 double Performance::now(jsg::Lock& js) {

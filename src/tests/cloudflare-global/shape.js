@@ -24,18 +24,12 @@ export const globalPlacement = {
     // An own, writable, enumerable, configurable data property of the
     // global.
     strictEqual(attributesOf(globalThis, 'Cloudflare'), 'datawec');
-    // Ledger: the C++ one is where global-scope.h registers it, next to
-    // `performance`; the TypeScript one comes after the properties JSG
-    // registers on the global.
+    // The per-isolate bootstrap's main.ts defines it after `performance`, so
+    // it comes after the properties JSG registers on the global, such as
+    // `console`.
     const ownKeys = Reflect.ownKeys(globalThis);
-    const distance =
-      ownKeys.indexOf('Cloudflare') - ownKeys.indexOf('performance');
-    if (usingTsImpl) {
-      ok(distance > 1);
-      ok(ownKeys.indexOf('Cloudflare') > ownKeys.indexOf('console'));
-    } else {
-      strictEqual(Math.abs(distance), 1);
-    }
+    ok(ownKeys.indexOf('Cloudflare') > ownKeys.indexOf('console'));
+    ok(ownKeys.indexOf('Cloudflare') > ownKeys.indexOf('performance'));
     const scope = Object.getPrototypeOf(globalThis);
     strictEqual(attributesOf(scope, 'Cloudflare'), 'none');
     strictEqual('Cloudflare' in scope, false);

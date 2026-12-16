@@ -237,11 +237,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
-  crypto: Crypto;
-  caches: CacheStorage;
-  scheduler: Scheduler;
-  performance: Performance;
-  Cloudflare: Cloudflare;
   Event: typeof Event;
   ExtendableEvent: typeof ExtendableEvent;
   CustomEvent: typeof CustomEvent;
@@ -285,7 +280,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   AbortController: typeof AbortController;
   AbortSignal: typeof AbortSignal;
   TextDecoder: typeof TextDecoder;
-  navigator: Navigator;
   Navigator: typeof Navigator;
   Blob: typeof Blob;
   File: typeof File;
@@ -305,6 +299,12 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   PerformanceResourceTiming: typeof PerformanceResourceTiming;
   PerformanceObserver: typeof PerformanceObserver;
   PerformanceObserverEntryList: typeof PerformanceObserverEntryList;
+  crypto: Crypto;
+  caches: CacheStorage;
+  scheduler: Scheduler;
+  performance: Performance;
+  Cloudflare: Cloudflare;
+  navigator: Navigator;
   DOMException: typeof DOMException;
   QuotaExceededError: typeof QuotaExceededError;
   TextEncoder: typeof TextEncoder;

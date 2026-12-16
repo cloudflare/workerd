@@ -441,6 +441,21 @@ interface NativeOpsByName {
     // do. Throws a TypeError for a non-string.
     logWarningOnce(message: string): void;
   };
+
+  globals: {
+    getCrypto(): object;
+    getCaches(): object;
+    getScheduler(): object;
+    getPerformance(): object;
+    getCloudflare(): object;
+    getNavigator(): object;
+    // The values of the `Buffer` and `process` globals under
+    // nodejs_compat_v2 (node-globals.ts): node:buffer's Buffer and the process
+    // object, or undefined without a module registry. Each call resolves the
+    // module.
+    getBuffer(): unknown;
+    getProcess(): unknown;
+  };
 }
 
 /**

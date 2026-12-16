@@ -54,7 +54,7 @@ implementation through the snapshot pipeline.
   4. Outside of a request the call fails with the runtime's "Disallowed
      operation called within global scope" `Error`.
   5. A signal that has aborted rejects the promise with its `reason`
-     itself, at once (ledger row 4 for the TypeScript implementation, which
+     itself, at once (ledger row 3 for the TypeScript implementation, which
      rejects it before step 4). Otherwise the promise resolves with
      `undefined` after `delay` milliseconds on the request's timers, among
      those of `setTimeout()`, or rejects when the signal aborts first, which
@@ -79,6 +79,5 @@ on both sides with a `usingTsImpl` branch.
 | # | Area | C++ | TypeScript | Test |
 | --- | --- | --- | --- | --- |
 | 1 | `Function.prototype.toString()` of `scheduler.constructor` and of `wait`, and the error messages that quote it, such as that of assigning the constructor's `prototype` under `immutable_api_prototypes` | `function Scheduler() { [native code] }`, `function wait() { [native code] }` | the function's source, which V8 abbreviates in a message | `shape.js` |
-| 2 | Position of `scheduler` among the global's own properties, which `for...in` over the global follows | where `global-scope.h` registers it, before `performance` | after the properties JSG registers | `shape.js` |
-| 3 | Stack of the errors of the delay's conversion and of a `signal` that is no `AbortSignal` | starts at the caller | starts at the implementation's `wait()`, then the caller | `wait.js` |
-| 4 | A `signal` that has already aborted, under `workers_api_getters_setters_on_prototype` | rejects natively, with the signal's `reason` itself; outside of a request the call fails with the global-scope `Error` instead | rejects without the native call, with the signal's `reason` itself, outside of a request too. Without the flag the signal's getters cannot tell an `AbortSignal` from another object, and the rejection is native | `wait.js` |
+| 2 | Stack of the errors of the delay's conversion and of a `signal` that is no `AbortSignal` | starts at the caller | starts at the implementation's `wait()`, then the caller | `wait.js` |
+| 3 | A `signal` that has already aborted, under `workers_api_getters_setters_on_prototype` | rejects natively, with the signal's `reason` itself; outside of a request the call fails with the global-scope `Error` instead | rejects without the native call, with the signal's `reason` itself, outside of a request too. Without the flag the signal's getters cannot tell an `AbortSignal` from another object, and the rejection is native | `wait.js` |

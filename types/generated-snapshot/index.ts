@@ -237,11 +237,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
-  crypto: Crypto;
-  caches: CacheStorage;
-  scheduler: Scheduler;
-  performance: Performance;
-  Cloudflare: Cloudflare;
   Event: typeof Event;
   ExtendableEvent: typeof ExtendableEvent;
   CustomEvent: typeof CustomEvent;
@@ -266,8 +261,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   ReadableByteStreamController: typeof ReadableByteStreamController;
   WritableStreamDefaultController: typeof WritableStreamDefaultController;
   TransformStreamDefaultController: typeof TransformStreamDefaultController;
-  Buffer: any;
-  process: any;
   setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
   clearImmediate(immediate: Immediate | null): void;
   CompressionStream: typeof CompressionStream;
@@ -284,7 +277,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   AbortController: typeof AbortController;
   AbortSignal: typeof AbortSignal;
   TextDecoder: typeof TextDecoder;
-  navigator: Navigator;
   Navigator: typeof Navigator;
   Blob: typeof Blob;
   File: typeof File;
@@ -304,6 +296,12 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   PerformanceResourceTiming: typeof PerformanceResourceTiming;
   PerformanceObserver: typeof PerformanceObserver;
   PerformanceObserverEntryList: typeof PerformanceObserverEntryList;
+  crypto: Crypto;
+  caches: CacheStorage;
+  scheduler: Scheduler;
+  performance: Performance;
+  Cloudflare: Cloudflare;
+  navigator: Navigator;
   DOMException: typeof DOMException;
   QuotaExceededError: typeof QuotaExceededError;
   TextEncoder: typeof TextEncoder;
@@ -316,6 +314,8 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   readonly origin: string;
   self: ServiceWorkerGlobalScope;
   global: ServiceWorkerGlobalScope;
+  Buffer: any;
+  process: any;
 }
 export declare function addEventListener<
   Type extends keyof WorkerGlobalScopeEventMap,
@@ -344,6 +344,11 @@ export declare function fetch(
   input: RequestInfo | URL,
   init?: RequestInit<RequestInitCfProperties>,
 ): Promise<Response>;
+export declare function setImmediate(
+  callback: (...args: any[]) => void,
+  ...args: any[]
+): Immediate;
+export declare function clearImmediate(immediate: Immediate | null): void;
 /**
  * The Web Crypto API provides a set of low-level functions for common cryptographic tasks.
  * The Workers runtime implements the full surface of this API, but with some differences in
@@ -369,17 +374,12 @@ export declare const scheduler: Scheduler;
  */
 export declare const performance: Performance;
 export declare const Cloudflare: Cloudflare;
-export declare var Buffer: any;
-export declare var process: any;
-export declare function setImmediate(
-  callback: (...args: any[]) => void,
-  ...args: any[]
-): Immediate;
-export declare function clearImmediate(immediate: Immediate | null): void;
 export declare const navigator: Navigator;
 export declare const origin: string;
 export declare const self: ServiceWorkerGlobalScope;
 export declare var global: ServiceWorkerGlobalScope;
+export declare var Buffer: any;
+export declare var process: any;
 export interface TestController {}
 export interface ExecutionContext<Props = unknown> {
   waitUntil(promise: Promise<any>): void;

@@ -83,10 +83,13 @@ at context creation, before any user code. C++ entry point:
   the innermost frame of that stack. Its suite is
   `src/workerd/api/tests/reporterror-test.js`.
 - Under the `TS_CLOUDFLARE_GLOBAL` autogate, the `Cloudflare` global is the
-  object `cloudflare-global.ts` makes, which replaces the C++ class's; see
-  `main.ts` for how it loads. Its `compatibilityFlags` is a frozen copy of
-  `nativeOps('bootstrap').getCompatFlags()`. `src/tests/cloudflare-global/AGENTS.md`
-  describes the behavior and keeps the ledger of differences.
+  object `cloudflare-global.ts` makes, which replaces the C++ class's.
+  `main.ts` defines it as a lazy data property
+  (`nativeOps('bootstrap').defineLazyDataProperty()`), so the module loads
+  when the global is first read. Its `compatibilityFlags` is a frozen copy of
+  `nativeOps('bootstrap').getCompatFlags()`.
+  `src/tests/cloudflare-global/AGENTS.md` describes the behavior and keeps
+  the ledger of differences.
 - Under the `TS_SCHEDULER` autogate, the `scheduler` global is the object
   `scheduler.ts` makes, which replaces the C++ class's. `main.ts` defines it
   as a lazy data property
@@ -105,6 +108,13 @@ at context creation, before any user code. C++ entry point:
   must not read what user code can change, such as a constructor's
   `prototype`, which `extends` reads; see `EventTargetHeritage` in
   `messagechannel/messagechannel.ts`.
+- `main.ts` defines `crypto`, `scheduler`, `performance`, `caches` and
+  `Cloudflare` as lazy data properties of the global, as
+  `JSG_LAZY_INSTANCE_PROPERTY` did. `native-globals.ts` creates each value,
+  the C++ instance (`nativeOps('globals')`), when its global is first read,
+  except `scheduler` under the `TS_SCHEDULER` autogate and `Cloudflare`
+  under the `TS_CLOUDFLARE_GLOBAL` autogate, which the TypeScript modules
+  make.
 - `main.ts` installs `performance.now()` and `performance.timeOrigin`
   (`performance/`), which the C++ `Performance` class does not register, and
   `main-post.ts` names the getter as the flags say; see
@@ -121,9 +131,11 @@ at context creation, before any user code. C++ entry point:
   in `types/defines/timers.d.ts`, but for `setImmediate()` and
   `clearImmediate()`, which the global scope's `nodejs_compat_v2` override
   declares.
-- Under the `TS_NAVIGATOR` autogate, `main-post.ts` installs the `navigator`
-  global and the TypeScript `Navigator` (`navigator.ts`), which replace the
-  C++ ones, as data properties defined when the context is created.
+- Under `global_navigator`, `main-post.ts` installs the `navigator` global.
+  Under the `TS_NAVIGATOR` autogate it is the TypeScript one, with the
+  TypeScript `Navigator` (`navigator.ts`), which replace the C++ ones, made
+  when the context is created. Otherwise it is a lazy data property whose
+  C++ instance `native-globals.ts` makes on the first read.
   `src/tests/navigator/AGENTS.md` describes the behavior and keeps the
   ledger of differences.
 - Under `spec_compliant_property_attributes`, `main-post.ts` defines the
@@ -141,10 +153,18 @@ at context creation, before any user code. C++ entry point:
   prototype chain reaches. `nativeOps('entrypoints')` checks the `ctx`
   argument as the C++ constructors' parameter types do.
   See `src/tests/entrypoints/AGENTS.md`.
+- Under `nodejs_compat_v2`, `main-post.ts` defines `Buffer` and `process` as
+  lazy data properties of the global, as `JSG_INSTANCE_PROPERTY` made them
+  native data properties before. `node-globals.ts` resolves each one's
+  module (`nativeOps('globals')`) when that global is first read. V8 then
+  holds the value, or what user code assigned, as a data property of the
+  global, so a startup snapshot carries it with the context.
 - EventTarget subclasses reach the (still C++) EventTarget they extend only
   through `events/event-target-internals`; see `events/AGENTS.md`.
 - Files are auto-discovered (`BUILD.bazel` and `tsconfig.json` both glob
-  `**/*.ts`). No registration needed for new files.
+  `**/*.ts`). No registration needed for new files. A file can't share its
+  name with a directory, such as `crypto.ts` beside `crypto/`: their
+  outputs in the bundle would clash.
 - Local convention: no copyright headers in this directory's bootstrap
   scripts (deviation from the repo-wide new-file rule; keep consistent).
 - `public-types.d.ts` lists the declarations the bootstrap contributes to
