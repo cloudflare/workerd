@@ -349,9 +349,12 @@ impl<'s> IoContextRef<'s> {
     /// Once `promise` is fulfilled, `map` runs with its value, in the reaction to the promise and
     /// under the isolate lock, and the future resolves with what `map` returns. `map` is `Copy`,
     /// so that what it captures holds no GC references, and `Send`, as the reaction's data must
-    /// be. What it returns holds no GC references either ([`jsg::HoldsNoGcReferences`]), since
-    /// nothing traces it while the future holds it. For a conversion that needs the `IoContext`,
-    /// or whose output holds GC references, use
+    /// be. What it returns is [`jsg::NoGcReferences`] and `Send` but need not be `Traced`: GC
+    /// never reaches it, since the reaction hands it to the future, which holds it untraced.
+    /// A C++ object that belongs to the event loop goes in a [`kj_rs::LoopChecked`]; the future
+    /// and its output must then be dropped on this `IoContext`'s event loop, since a
+    /// `LoopChecked` dropped off its loop aborts the process.
+    /// For a conversion that needs the `IoContext`, or whose output holds GC references, use
     /// [`await_js_with_context`](Self::await_js_with_context).
     ///
     /// The future fails with a [`cxx::KjException`], so that an exception C++ created reaches C++
@@ -389,7 +392,7 @@ impl<'s> IoContextRef<'s> {
         map: M,
     ) -> jsg::Result<AwaitJs<T>>
     where
-        T: jsg::HoldsNoGcReferences + 'static,
+        T: jsg::NoGcReferences + Send + 'static,
         M: Copy
             + Send
             + 'static
@@ -434,7 +437,7 @@ impl<'s> IoContextRef<'s> {
         promise: impl Into<v8::Local<'s, v8::Promise>>,
     ) -> jsg::Result<AwaitJs<T>>
     where
-        T: for<'a> jsg::FromJS<'a, ResultType = T> + jsg::HoldsNoGcReferences + 'static,
+        T: for<'a> jsg::FromJS<'a, ResultType = T> + jsg::NoGcReferences + Send + 'static,
     {
         self.await_js(lock, promise, |lock, value| T::from_js(lock, value))
     }
@@ -673,8 +676,9 @@ impl<'s> IoContextRef<'s> {
     ///
     /// `value` must hold no JavaScript handles ([`jsg::NoGcReferences`]): nothing traces it. It
     /// need not be `Traced`, since GC never reaches it: the `IoContext` drops it, on its own
-    /// thread. So it may be something GC must not drop, such as a [`kj_rs::LoopChecked`], while
-    /// the returned handle, which is `Traced`, sits in a resource or a reaction's data.
+    /// thread. So it may be something GC must not drop, such as a [`kj_rs::LoopChecked`] or a
+    /// [`SpanBuilder`], while the returned handle, which is `Traced`, sits in a resource or a
+    /// reaction's data.
     ///
     /// # Errors
     /// Fails with an internal error if this `IoContext` is no longer the current one.
@@ -695,8 +699,8 @@ impl<'s> IoContextRef<'s> {
     }
 
     /// Gives this `IoContext` ownership of `span`, a span of its request, as
-    /// [`add_object`](Self::add_object) does for other values. The span then ends no later than
-    /// the `IoContext` does, and on its event loop.
+    /// [`add_object`](Self::add_object) does. The span then ends no later than the `IoContext`
+    /// does, and on its event loop.
     ///
     /// Hold a span this way when something whose lifetime the garbage collector decides, such
     /// as the reaction to a promise, keeps it. Such a holder can be dropped on whichever thread
@@ -704,10 +708,13 @@ impl<'s> IoContextRef<'s> {
     /// returned handle is `Send` and `Sync`, so that it can be held there, and dropped anywhere,
     /// as an [`IoOwned`] can: the span stays behind, for the `IoContext` to end.
     ///
+    /// This is the same as `add_object(span)`, and is kept on purpose, so that spans have a
+    /// method of their own to find.
+    ///
     /// # Errors
     /// Fails with an internal error if this `IoContext` is no longer the current one.
     pub fn add_span(&self, span: SpanBuilder) -> jsg::Result<IoOwnedSpan> {
-        Ok(IoOwnedSpan(self.add_object(OwnedSpan(span))?))
+        self.add_object(span)
     }
 
     /// Has the request wait for `promise` after the response, as `ctx.waitUntil()` does through
@@ -1331,9 +1338,12 @@ struct AwaitJsSender<T> {
     abort_watcher: LoopBoundAbortWatcher,
 }
 
-// The sender's own fields are C++ objects and an `Arc` of the wait's state, which holds GC
-// references only if `T` does, which the macro bounds out.
-jsg::jsg_traced_unchecked!(<T> AwaitJsSender<T>);
+// The sender's own fields are C++ objects that hold no JavaScript handles and an `Arc` of the
+// wait's state, which holds GC references only if `T` does. Not `Traced`: the sender only goes
+// into `IoContextRef::add_object`, and its `IoOwned` is what the reactions' data holds. Written
+// out rather than with `#[jsg_no_gc_references]`, since jsg deliberately doesn't claim
+// `NoGcReferences` for a `KjOwn`, a C++ object it can't see into.
+impl<T: jsg::NoGcReferences> jsg::NoGcReferences for AwaitJsSender<T> {}
 
 /// The abort watcher of an [`AwaitJsSender`].
 struct LoopBoundAbortWatcher(KjOwn<bridge::AbortWatcher>);
@@ -1502,22 +1512,13 @@ impl<T> Future for AwaitJsWithContext<T> {
 /// The output of an [`AwaitJsWithContext`], while the wait's shared state holds it.
 struct Untraced<T>(T);
 
-// These impls exist only so that the wait's state can sit in the data of a reaction, whose sender
-// `IoOwned` holds the state outside any traced value. `Untraced` is private, and only the state of
-// an `AwaitJsWithContext` wait holds one: never a resource, a reaction's data or anything else
-// that GC traces. So a `T` that holds a `jsg::Rc` or a `TracedGlobal` is never visited, and its
-// references stay strong, as in any untraced Rust value, until the caller of the future drops
-// them. Written out rather than with `jsg_traced_unchecked!`, which would bound `T` by
-// `HoldsNoGcReferences`.
-impl<T: Send> jsg::Traced for Untraced<T> {
-    fn trace(&self, _visitor: &mut v8::GcVisitor) {}
-
-    fn holds_gc_references() -> bool {
-        false
-    }
-}
-
-impl<T: Send> jsg::NoGcReferences for Untraced<T> {}
+// A deliberate, unchecked claim for every `T`, which exists only so that the wait's state can go
+// into the sender that `IoContextRef::add_object` takes. `Untraced` is private, and only the
+// state of an `AwaitJsWithContext` wait holds one, which GC never traces or drops: a reaction
+// settles the wait, and the future takes the output. So a `T` that holds a `jsg::Rc` or a
+// `TracedGlobal` is never visited, and its references stay strong, as in any untraced Rust value,
+// until the caller of the future drops them. Not `Traced`, so it can't go into a resource.
+impl<T> jsg::NoGcReferences for Untraced<T> {}
 
 /// The data of the reactions [`IoContextRef::await_js`] registers.
 struct AwaitJsReaction<T, M> {
@@ -1527,8 +1528,9 @@ struct AwaitJsReaction<T, M> {
 
 // A `Copy` `map` holds no `jsg::Rc` or `TracedGlobal`, neither of which is `Copy`, and an `IoOwned`
 // holds no JavaScript handles. Written out rather than with `jsg_traced_unchecked!`, which would
-// bound `M` by `HoldsNoGcReferences`, which a closure or a function item can't implement.
-impl<T: jsg::HoldsNoGcReferences, M: Copy + Send> jsg::Traced for AwaitJsReaction<T, M> {
+// bound `M` by `HoldsNoGcReferences`, which a closure or a function item can't implement, and `T`
+// too, which need only be `NoGcReferences`.
+impl<T: jsg::NoGcReferences + Send, M: Copy + Send> jsg::Traced for AwaitJsReaction<T, M> {
     fn trace(&self, _visitor: &mut v8::GcVisitor) {}
 
     fn holds_gc_references() -> bool {
@@ -1623,8 +1625,7 @@ fn reject_with_js_exception<'a>(
 /// - **Threads:** the value is shared with the `IoContext`, which drops it, unless it was taken,
 ///   on its own thread and without the isolate lock. The handle, held by a resource, may be
 ///   dropped wherever the resource is, such as by GC on another thread that has locked the
-///   isolate. So a mutex guards the value, which must be `Send`. A span, which a resource must not
-///   hold directly, has [`IoOwnedSpan`].
+///   isolate. So a mutex guards the value, which must be `Send`.
 pub struct IoOwned<T> {
     slot: Arc<Mutex<Option<T>>>,
     // The id of the IoContext that owns the value.
@@ -1715,42 +1716,9 @@ impl<D: jsg::Traced> jsg::Traced for InContext<D> {
     }
 }
 
-/// A span an `IoContext` owns, from [`IoContextRef::add_span`].
-///
-/// Unlike the span, the handle is `Sync`, and can be dropped anywhere, since it reaches the span
-/// only while the `IoContext` is current, and otherwise leaves the span for the `IoContext` to
-/// drop.
-#[jsg_macros::jsg_traced]
-pub struct IoOwnedSpan(IoOwned<OwnedSpan>);
-
-impl IoOwnedSpan {
-    /// Takes the span, or returns `None` if it was already taken, as [`IoOwned::take`] does.
-    ///
-    /// # Errors
-    /// As for [`IoOwned::take`].
-    pub fn take(&self, lock: &mut jsg::Lock<'_>) -> jsg::Result<Option<SpanBuilder>> {
-        Ok(self.0.take(lock)?.map(|span| span.0))
-    }
-
-    /// Calls `f` with the span, in place, as [`IoOwned::with`] does.
-    ///
-    /// # Errors
-    /// As for [`IoOwned::with`].
-    pub fn with<R>(
-        &self,
-        lock: &mut jsg::Lock<'_>,
-        f: impl FnOnce(&mut SpanBuilder) -> R,
-    ) -> jsg::Result<Option<R>> {
-        self.0.with(lock, |span| f(&mut span.0))
-    }
-}
-
-/// The span of an [`IoOwnedSpan`].
-struct OwnedSpan(SpanBuilder);
-
-// A span holds no JavaScript handles. Not `Traced`: it must end on its request's event loop, so
-// only its `IoOwned` may sit where GC drops it.
-impl jsg::NoGcReferences for OwnedSpan {}
+/// A span an `IoContext` owns, from [`IoContextRef::add_span`]. Kept on purpose as the name for
+/// it.
+pub type IoOwnedSpan = IoOwned<SpanBuilder>;
 
 impl<T> Drop for SlotRef<T> {
     fn drop(&mut self) {

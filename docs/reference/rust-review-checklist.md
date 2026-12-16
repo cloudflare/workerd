@@ -167,8 +167,10 @@ some violations, and the README says which. Reviewers flag these:
   that a hand-written `impl Traced` visits through `borrow()`. A `jsg::Rc` or `TracedGlobal` in
   a std cell field of a `#[jsg_resource]` or `#[jsg_struct]` does not compile; these are the
   paths the compiler cannot see ([#7976](https://github.com/cloudflare/workerd/issues/7976)).
-- A hand-written `impl NoGcReferences` on a type that holds a GC reference, `Traced` or not
-  (such as an `IoOwned` value like io-context's `OwnedSpan` or the REPL's `Checked<T>`).
+- A hand-written `impl NoGcReferences` on a type that holds a GC reference, `Traced` or not.
+  The compiler doesn't check these impls, so check each new one. io-context's `Untraced<T>` and
+  the REPL's `Checked<T>` claim it deliberately for every `T`; io-context's `SpanBuilder`, which
+  holds only a C++ object, is the sound pattern.
 - A `jsg::v8::Global` inside a type with a hand-written `impl Traced`.
 - New C++ JSG (`jsg::Lock`, `JSG_TRY`/`JSG_CATCH`, `jsg::check`, `JsExceptionThrown`,
   `createTunneledException`, `makeInternalError`, `jsg::Data`/`jsg::Value`) in a `.c++` or `.h`
