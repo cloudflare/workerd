@@ -354,6 +354,15 @@ if (autogates['ts-navigator'] && compatFlags['global_navigator']) {
   }
 }
 
+// WorkerEntrypoint, DurableObject and WorkflowEntrypoint replace the C++
+// classes, which workers-module.h then leaves out. They are no globals:
+// the runtime reads them from the module's exports, for
+// cloudflare-internal:workers (EntrypointsModule) and
+// api::getEntrypointClasses(). The module reads the flags as it loads.
+if (autogates['ts-rpc-entrypoints']) {
+  require('entrypoints');
+}
+
 // Internal-only: a cloneable class for testing the serialization protocol
 // (serialization.ts), such as over RPC. Gated by an experimental flag that
 // may never lose its experimental annotation.

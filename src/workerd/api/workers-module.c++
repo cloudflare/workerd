@@ -5,6 +5,7 @@
 #include "workers-module.h"
 
 #include <workerd/api/actor-state.h>
+#include <workerd/api/entrypoints-bootstrap.h>
 #include <workerd/api/global-scope.h>
 
 namespace workerd::api {
@@ -84,6 +85,29 @@ void EntrypointsModule::retryable(jsg::Lock& js, jsg::Arguments<jsg::Value> meth
     KJ_ASSERT_NONNULL(jsg::JsValue(method.getHandle(js)).tryCast<jsg::JsObject>())
         .setPrivate(js, RETRYABLE_METHOD_PRIVATE_KEY, js.boolean(true));
   }
+}
+
+EntrypointClasses getBootstrapEntrypointClasses(jsg::Lock& js) {
+  return {
+    .workerEntrypoint =
+        EntrypointsBootstrap::getClass(js, EntrypointsBootstrap::Class::WORKER_ENTRYPOINT),
+    .durableObject =
+        EntrypointsBootstrap::getClass(js, EntrypointsBootstrap::Class::DURABLE_OBJECT),
+    .workflowEntrypoint =
+        EntrypointsBootstrap::getClass(js, EntrypointsBootstrap::Class::WORKFLOW_ENTRYPOINT),
+  };
+}
+
+jsg::JsValue EntrypointsModule::getWorkerEntrypoint(jsg::Lock& js) {
+  return EntrypointsBootstrap::getClass(js, EntrypointsBootstrap::Class::WORKER_ENTRYPOINT);
+}
+
+jsg::JsValue EntrypointsModule::getWorkflowEntrypoint(jsg::Lock& js) {
+  return EntrypointsBootstrap::getClass(js, EntrypointsBootstrap::Class::WORKFLOW_ENTRYPOINT);
+}
+
+jsg::JsValue EntrypointsModule::getDurableObject(jsg::Lock& js) {
+  return EntrypointsBootstrap::getClass(js, EntrypointsBootstrap::Class::DURABLE_OBJECT);
 }
 
 jsg::JsSymbol EntrypointsModule::getRestoreSymbol(jsg::Lock& js) {

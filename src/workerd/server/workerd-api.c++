@@ -258,13 +258,7 @@ NamedExport WorkerdApi::unwrapExport(jsg::Lock& lock, v8::Local<v8::Value> expor
       lock.v8Context(), exportVal);
 }
 EntrypointClasses WorkerdApi::getEntrypointClasses(jsg::Lock& lock) const {
-  auto& typedLock = kj::downcast<JsgWorkerdIsolate::Lock>(lock);
-
-  return {
-    .workerEntrypoint = typedLock.getConstructor<api::WorkerEntrypoint>(lock.v8Context()),
-    .durableObject = typedLock.getConstructor<api::DurableObjectBase>(lock.v8Context()),
-    .workflowEntrypoint = typedLock.getConstructor<api::WorkflowEntrypoint>(lock.v8Context()),
-  };
+  return api::getEntrypointClasses(kj::downcast<JsgWorkerdIsolate::Lock>(lock));
 }
 const jsg::TypeHandler<Worker::Api::ErrorInterface>& WorkerdApi::getErrorInterfaceTypeHandler(
     jsg::Lock& lock) const {

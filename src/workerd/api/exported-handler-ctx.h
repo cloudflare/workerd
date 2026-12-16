@@ -74,12 +74,13 @@ class ExecutionContext {
 
   void visitForGc(jsg::GcVisitor& visitor);
 
+  // `handle` as a Rust ExecutionContext, if it is one or inherits from one; asks Worker::Api, so
+  // that only the binaries that create Rust ExecutionContexts link the Rust crate. Public so that
+  // the TypeScript entrypoint classes check `ctx` as the C++ ones do (entrypoints-bootstrap.c++).
+  static kj::Maybe<ExecutionContext> tryUnwrapRust(jsg::Lock& js, v8::Local<v8::Value> handle);
+
  private:
   explicit ExecutionContext(jsg::JsRef<jsg::JsObject> rust);
-
-  // `handle` as a Rust ExecutionContext, if it is one; asks Worker::Api, so that only the
-  // binaries that create Rust ExecutionContexts link the Rust crate.
-  static kj::Maybe<ExecutionContext> tryUnwrapRust(jsg::Lock& js, v8::Local<v8::Value> handle);
 
   kj::OneOf<jsg::Ref<api::ExecutionContext>, jsg::JsRef<jsg::JsObject>> impl;
 };

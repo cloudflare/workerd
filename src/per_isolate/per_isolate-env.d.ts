@@ -198,6 +198,14 @@ interface NativeOpsByName {
     };
   };
 
+  // entrypoints-bootstrap.h: the checks entrypoints.ts makes of a `ctx`.
+  entrypoints: {
+    // Whether `value` is a DurableObjectState.
+    isDurableObjectState(value: unknown): boolean;
+    // Whether `value` is an ExecutionContext, the C++ one or the Rust one.
+    isExecutionContext(value: unknown): boolean;
+  };
+
   // The EventTarget seam (event-target-bootstrap.h). Bootstrap code reaches
   // these only through events/event-target-internals, which documents them.
   events: {

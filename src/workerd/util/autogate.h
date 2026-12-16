@@ -197,7 +197,11 @@ namespace workerd::util {
      (src/rust/compression-codec) rather than the C++ one (api/compression.h). The Rust codec      \
      always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when a         \
      codec is created. The legacy C++ CompressionStream keeps the C++ codec. */                    \
-  V(COMPRESSION_CODEC_RUST)
+  V(COMPRESSION_CODEC_RUST)                                                                        \
+  /* WorkerEntrypoint, DurableObject and WorkflowEntrypoint, the base classes that                 \
+     cloudflare:workers exports, are the TypeScript classes from the per-isolate bootstrap         \
+     (src/per_isolate/entrypoints.ts) rather than the C++ classes in api/workers-module.h. */       \
+  V(TS_RPC_ENTRYPOINTS)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

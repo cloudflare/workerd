@@ -1,0 +1,38 @@
+using Workerd = import "/workerd/workerd.capnp";
+using EntrypointsModules = import "entrypoints-modules.capnp";
+
+# Runs the entrypoints suite against the C++ implementation
+# (api/workers-module.h), with
+# the flags the wd_test variants' dates give.
+# Also spec_compliant_property_attributes and immutable_api_prototypes,
+# which need --experimental.
+#
+# No compatibilityDate: the wd_test variants supply the date axis and the
+# tests must hold at both extremes. nodejs_compat is for node:assert and
+# node:util, rpc for the dispatch checks under old dates.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "entrypoints-opt-in-cpp",
+      worker = (
+        modules = EntrypointsModules.modules,
+        compatibilityFlags = ["nodejs_compat", "rpc", "spec_compliant_property_attributes", "immutable_api_prototypes"],
+        durableObjectNamespaces = [
+          (className = "Checks", uniqueKey = "entrypoints-opt-in-cpp-checks"),
+          (className = "Legacy", uniqueKey = "entrypoints-opt-in-cpp-legacy"),
+        ],
+        durableObjectStorage = (inMemory = void),
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "SERVICE_NAME", text = "entrypoints-opt-in-cpp"),
+          (name = "GREETER", service = (name = "entrypoints-opt-in-cpp", entrypoint = "Greeter")),
+          (name = "INDIRECT_GREETER",
+           service = (name = "entrypoints-opt-in-cpp", entrypoint = "IndirectGreeter")),
+          (name = "FLOW", service = (name = "entrypoints-opt-in-cpp", entrypoint = "Flow")),
+          (name = "CHECKS", durableObjectNamespace = "Checks"),
+          (name = "LEGACY", durableObjectNamespace = "Legacy"),
+        ],
+      )
+    ),
+  ],
+);

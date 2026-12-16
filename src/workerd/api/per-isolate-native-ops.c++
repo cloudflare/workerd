@@ -9,6 +9,7 @@
 #include <workerd/api/compression.h>
 #include <workerd/api/crypto/digest-bootstrap.h>
 #include <workerd/api/encoding.h>
+#include <workerd/api/entrypoints-bootstrap.h>
 #include <workerd/api/event-target-bootstrap.h>
 #include <workerd/api/filesystem-bootstrap.h>
 #include <workerd/api/global-scope.h>
@@ -241,6 +242,21 @@ static void CreateTrustedErrorEvent(const v8::FunctionCallbackInfo<v8::Value>& a
     auto& js = jsg::Lock::from(args.GetIsolate());
     return v8::Local<v8::Value>(
         api::EventTargetBootstrap::createTrustedErrorEvent(js, jsg::JsValue(args[0])));
+  });
+}
+
+// The checks of the TypeScript entrypoint base classes' `ctx` (see entrypoints-bootstrap.h).
+static void IsDurableObjectState(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return js.boolean(api::EntrypointsBootstrap::isDurableObjectState(js, jsg::JsValue(args[0])));
+  });
+}
+
+static void IsExecutionContext(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return js.boolean(api::EntrypointsBootstrap::isExecutionContext(js, jsg::JsValue(args[0])));
   });
 }
 
@@ -778,6 +794,12 @@ void initializeEncoding(jsg::Lock& js, jsg::JsObject ops) {
   setOp(js, ops, "TextEncoderUtil"_kj, v8::Local<v8::Value>(api::getTextEncoderUtil(js)));
 }
 
+// nativeOps('entrypoints'): entrypoints-bootstrap.h.
+void initializeEntrypoints(jsg::Lock& js, jsg::JsObject ops) {
+  setNativeOp(js, ops, "isDurableObjectState"_kj, IsDurableObjectState);
+  setNativeOp(js, ops, "isExecutionContext"_kj, IsExecutionContext);
+}
+
 // nativeOps('events'): event-target-bootstrap.h.
 void initializeEvents(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "setListenerCountHook"_kj, SetListenerCountHook);
@@ -899,6 +921,7 @@ constexpr NativeOps NATIVE_OPS[] = {
   {"compression"_kj, &initializeCompression},
   {"digest"_kj, &initializeDigest},
   {"encoding"_kj, &initializeEncoding},
+  {"entrypoints"_kj, &initializeEntrypoints},
   {"events"_kj, &initializeEvents},
   {"filesystem"_kj, &initializeFilesystem},
   {"io"_kj, &initializeIo},

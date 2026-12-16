@@ -7,6 +7,7 @@
 #include <workerd/api/cache-context-ref.h>
 #include <workerd/api/http.h>
 #include <workerd/api/worker-rpc.h>
+#include <workerd/util/autogate.h>
 
 namespace workerd::api {
 
@@ -110,10 +111,24 @@ class EntrypointsModule final: public jsg::Object {
   jsg::JsSymbol getRestoreSymbol(jsg::Lock& js);
   jsg::JsSymbol getOnHibernateSymbol(jsg::Lock& js);
 
+  // Under the TS_RPC_ENTRYPOINTS autogate, the module's WorkerEntrypoint, WorkflowEntrypoint and
+  // DurableObject properties are the TypeScript classes (src/per_isolate/entrypoints.ts), which
+  // these return, in place of the C++ classes that JSG_NESTED_TYPE makes them otherwise. The module
+  // has the same three properties either way; cloudflare:workers re-exports their values.
+  jsg::JsValue getWorkerEntrypoint(jsg::Lock& js);
+  jsg::JsValue getWorkflowEntrypoint(jsg::Lock& js);
+  jsg::JsValue getDurableObject(jsg::Lock& js);
+
   JSG_RESOURCE_TYPE(EntrypointsModule, CompatibilityFlags::Reader flags) {
-    JSG_NESTED_TYPE(WorkerEntrypoint);
-    JSG_NESTED_TYPE(WorkflowEntrypoint);
-    JSG_NESTED_TYPE_NAMED(DurableObjectBase, DurableObject);
+    if (util::Autogate::isEnabled(util::AutogateKey::TS_RPC_ENTRYPOINTS)) {
+      JSG_LAZY_READONLY_INSTANCE_PROPERTY(WorkerEntrypoint, getWorkerEntrypoint);
+      JSG_LAZY_READONLY_INSTANCE_PROPERTY(WorkflowEntrypoint, getWorkflowEntrypoint);
+      JSG_LAZY_READONLY_INSTANCE_PROPERTY(DurableObject, getDurableObject);
+    } else {
+      JSG_NESTED_TYPE(WorkerEntrypoint);
+      JSG_NESTED_TYPE(WorkflowEntrypoint);
+      JSG_NESTED_TYPE_NAMED(DurableObjectBase, DurableObject);
+    }
     JSG_NESTED_TYPE_NAMED(JsRpcPromise, RpcPromise);
     JSG_NESTED_TYPE_NAMED(JsRpcProperty, RpcProperty);
     JSG_NESTED_TYPE_NAMED(JsRpcStub, RpcStub);
@@ -136,6 +151,25 @@ class EntrypointsModule final: public jsg::Object {
 
 #define EW_WORKERS_MODULE_ISOLATE_TYPES                                                            \
   api::WorkerEntrypoint, api::WorkflowEntrypoint, api::DurableObjectBase, api::EntrypointsModule
+
+// The TypeScript base classes (src/per_isolate/entrypoints.ts), which main-post.ts loads under
+// the TS_RPC_ENTRYPOINTS autogate.
+EntrypointClasses getBootstrapEntrypointClasses(jsg::Lock& js);
+
+// The classes that a Worker's exported classes extend to be entrypoints, for
+// Worker::Api::getEntrypointClasses(): the TypeScript ones under the TS_RPC_ENTRYPOINTS autogate,
+// else the C++ ones, which `lock`, the isolate's typed jsg::Lock, has the constructors of.
+template <typename TypedLock>
+EntrypointClasses getEntrypointClasses(TypedLock& lock) {
+  if (util::Autogate::isEnabled(util::AutogateKey::TS_RPC_ENTRYPOINTS)) {
+    return getBootstrapEntrypointClasses(lock);
+  }
+  return {
+    .workerEntrypoint = lock.template getConstructor<WorkerEntrypoint>(lock.v8Context()),
+    .durableObject = lock.template getConstructor<DurableObjectBase>(lock.v8Context()),
+    .workflowEntrypoint = lock.template getConstructor<WorkflowEntrypoint>(lock.v8Context()),
+  };
+}
 
 template <class Registry>
 void registerWorkersModule(Registry& registry, CompatibilityFlags::Reader flags) {

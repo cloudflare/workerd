@@ -120,6 +120,17 @@ at context creation, before any user code. C++ entry point:
   (still C++) `EventTarget` on the global scope's prototype and as an own
   property of the global, which JSG cannot do for a nested type of the
   parent `WorkerGlobalScope`.
+- Under the `TS_RPC_ENTRYPOINTS` autogate, `main-post.ts` loads
+  `entrypoints.ts`, whose `WorkerEntrypoint`, `DurableObject` and
+  `WorkflowEntrypoint` replace the C++ classes in `api/workers-module.h`.
+  They are not globals: the module exports them to C++, which reads them by
+  name (`EntrypointsBootstrap::getClass()`), so that
+  `cloudflare-internal:workers` hands them out and
+  `api::getEntrypointClasses()` gives them to the runtime, which recognizes a
+  Worker's exported class by which of these constructors the class's own
+  prototype chain reaches. `nativeOps('entrypoints')` checks the `ctx`
+  argument as the C++ constructors' parameter types do.
+  See `src/tests/entrypoints/AGENTS.md`.
 - EventTarget subclasses reach the (still C++) EventTarget they extend only
   through `events/event-target-internals`; see `events/AGENTS.md`.
 - Files are auto-discovered (`BUILD.bazel` and `tsconfig.json` both glob
