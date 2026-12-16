@@ -827,21 +827,23 @@ class DurableObjectState: public jsg::Object {
     JSG_TS_ROOT();
 
     // Type overrides:
-    // * Define Props/Exports type parameters.
+    // * Define Props/Exports type parameters. Both branches declare `Exports`, which
+    //   `DurableObject` passes at every compatibility date. As in ExecutionContext, `never`
+    //   stands for `Cloudflare.Exports`.
     // * Make `storage` non-optional
     // * Make `id` strictly `DurableObjectId` (it's only a string for colo-local actors which are
     //   not available publicly).
     if (flags.getEnableCtxExports()) {
-      JSG_TS_OVERRIDE(<Props = unknown> {
+      JSG_TS_OVERRIDE(<Props = unknown, Exports = never> {
         readonly props: Props;
-        readonly exports: Cloudflare.Exports;
+        readonly exports: [Exports] extends [never] ? Cloudflare.Exports : Exports;
         readonly id: DurableObjectId;
         readonly storage: DurableObjectStorage;
         blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
       });
     } else {
       // No ctx.exports yet.
-      JSG_TS_OVERRIDE(<Props = unknown> {
+      JSG_TS_OVERRIDE(<Props = unknown, Exports = never> {
         readonly props: Props;
         readonly id: DurableObjectId;
         readonly storage: DurableObjectStorage;

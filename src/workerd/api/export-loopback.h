@@ -79,7 +79,7 @@ class LoopbackServiceStub: public Fetcher {
         type LoopbackServiceStub<
           T extends Rpc.WorkerEntrypointBranded | undefined = undefined
         > = Fetcher<T> &
-          ( T extends CloudflareWorkersModule.WorkerEntrypoint<any, infer Props>
+          ( T extends CloudflareWorkersModule.WorkerEntrypoint<any, infer Props, any>
           ? (opts: {props?: Props, version?: { cohort?: string | null }}) => Fetcher<T>
           : (opts: {props?: any, version?: { cohort?: string | null }}) => Fetcher<T>);
       );
@@ -88,7 +88,7 @@ class LoopbackServiceStub: public Fetcher {
         type LoopbackServiceStub<
           T extends Rpc.WorkerEntrypointBranded | undefined = undefined
         > = Fetcher<T> &
-          ( T extends CloudflareWorkersModule.WorkerEntrypoint<any, infer Props>
+          ( T extends CloudflareWorkersModule.WorkerEntrypoint<any, infer Props, any>
           ? (opts: {props?: Props}) => Fetcher<T>
           : (opts: {props?: any}) => Fetcher<T>);
       );
@@ -100,12 +100,12 @@ class LoopbackServiceStub: public Fetcher {
       type LoopbackForExport<
         T extends
           | (new (...args: any[]) => Rpc.EntrypointBranded)
-          | ExportedHandler<any, any, any>
+          | ExportedHandler<any, any, any, unknown, any>
           | undefined = undefined
       > = T extends new (...args: any[]) => Rpc.WorkerEntrypointBranded ? LoopbackServiceStub<InstanceType<T>>
         : T extends new (...args: any[]) => Rpc.DurableObjectBranded ? LoopbackDurableObjectClass<InstanceType<T>>
-        : T extends new (...args: any[]) => CloudflareWorkersModule.WorkflowEntrypoint<any, infer Params> ? Workflow<Params>
-        : T extends ExportedHandler<any, any, any> ? LoopbackServiceStub<undefined>
+        : T extends new (...args: any[]) => CloudflareWorkersModule.WorkflowEntrypoint<any, infer Params, any> ? Workflow<Params>
+        : T extends ExportedHandler<any, any, any, unknown, any> ? LoopbackServiceStub<undefined>
         : undefined;
     );
   }
@@ -155,7 +155,7 @@ class LoopbackDurableObjectClass: public DurableObjectClass {
           | Rpc.DurableObjectBranded
           | undefined = undefined
       > = DurableObjectClass<T> &
-        ( T extends CloudflareWorkersModule.DurableObject<any, infer Props>
+        ( T extends CloudflareWorkersModule.DurableObject<any, infer Props, any>
         ? (opts: {props?: Props}) => DurableObjectClass<T>
         : (opts: {props?: any}) => DurableObjectClass<T>);
     );

@@ -207,13 +207,24 @@ declare namespace Cloudflare {
   type MainModule = GlobalProp<"mainModule", {}>;
 
   // The type of ctx.exports, which contains loopback bindings for all top-level exports.
-  type Exports = {
-    [K in keyof MainModule]:
-        & LoopbackForExport<MainModule[K]>
+  type Exports = ExportsOf<MainModule, GlobalProp<"durableNamespaces", never>>;
 
-        // If the export is listed in `durableNamespaces`, then it is also a
+  // The type of ctx.exports for the given main module and names of its Durable Object namespaces.
+  // A project that type-checks several Workers together can pass each Worker's own, since
+  // `GlobalProps` can only describe one Worker.
+  type ExportsOf<MainModule, DurableNamespaces = never> = {
+    [K in keyof MainModule]:
+        // LoopbackForExport's constraint can't be checked against a generic module up front.
+        & (MainModule[K] extends infer Export extends
+            | (new (...args: any[]) => Rpc.EntrypointBranded)
+            | ExportedHandler<any, any, any, unknown, any>
+            | undefined
+            ? LoopbackForExport<Export>
+            : undefined)
+
+        // If the export is listed in `DurableNamespaces`, then it is also a
         // DurableObjectNamespace.
-        & (K extends GlobalProp<"durableNamespaces", never>
+        & (K extends DurableNamespaces
             ?  MainModule[K] extends new (...args: any[]) => infer DoInstance
                 ? DoInstance extends Rpc.DurableObjectBranded
                     ? DurableObjectNamespace<DoInstance>
@@ -238,11 +249,12 @@ declare namespace CloudflareWorkersModule {
   export abstract class WorkerEntrypoint<
     Env = Cloudflare.Env,
     Props = {},
+    Exports = never,
   > implements Rpc.WorkerEntrypointBranded
   {
     [Rpc.__WORKER_ENTRYPOINT_BRAND]: never;
 
-    protected ctx: ExecutionContext<Props>;
+    protected ctx: ExecutionContext<Props, Exports>;
     protected env: Env;
     constructor(ctx: ExecutionContext, env: Env);
 
@@ -260,11 +272,12 @@ declare namespace CloudflareWorkersModule {
   export abstract class DurableObject<
     Env = Cloudflare.Env,
     Props = {},
+    Exports = never,
   > implements Rpc.DurableObjectBranded
   {
     [Rpc.__DURABLE_OBJECT_BRAND]: never;
 
-    protected ctx: DurableObjectState<Props>;
+    protected ctx: DurableObjectState<Props, Exports>;
     protected env: Env;
     constructor(ctx: DurableObjectState, env: Env);
 
@@ -485,11 +498,12 @@ declare namespace CloudflareWorkersModule {
   export abstract class WorkflowEntrypoint<
     Env = unknown,
     T extends Rpc.Serializable<T> | unknown = unknown,
+    Exports = never,
   > implements Rpc.WorkflowEntrypointBranded
   {
     [Rpc.__WORKFLOW_ENTRYPOINT_BRAND]: never;
 
-    protected ctx: ExecutionContext;
+    protected ctx: ExecutionContext<unknown, Exports>;
     protected env: Env;
 
     constructor(ctx: ExecutionContext, env: Env);
