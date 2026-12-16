@@ -10,6 +10,7 @@
 #include <workerd/api/bench-api/ffi.rs.h>
 #include <workerd/api/crypto/impl.h>
 #include <workerd/api/execution-context/execution-context.h>
+#include <workerd/api/hyperdrive.h>
 #include <workerd/api/memory-cache-api/ffi.rs.h>
 #include <workerd/api/streams/standard.h>
 #include <workerd/io/features.h>
@@ -517,11 +518,15 @@ WD_STRONG_BOOL(IsInternalBinding);
 //   too), which no snapshotClone() copies.
 // * MEMORY_CACHE: a MemoryCache holds a binding into the factory-wide shared cache, acquired
 //   from the provider at construction.
-// * WRAPPED: the binding is whatever JS an internal module returns, and the Hyperdrive wrapper
-//   registers a connect override on the zygote's global scope, which the restored Worker's
-//   fresh global scope would lack.
 // * LOOPBACK_*: only ever `ctx.exports` entries, built for the real Worker after the zygote has
 //   run; their classes do not transfer.
+//
+// A WRAPPED binding is whatever an internal module returns for its inner bindings, so its kind
+// says nothing about the object: it qualifies when every inner binding does, and the zygote then
+// holds what the module returned to the same checks as anything else the top level leaves
+// behind (see docs/startup-snapshot.md). The Hyperdrive wrappers are refused up front: each maps
+// a virtual host when it is built, which always fails the zygote, so letting one in would only
+// run the Worker's top level twice.
 bool WorkerdApi::isBindingTransferableThroughSnapshot(Global::Reader global) {
   switch (global.which()) {
     case Global::TEXT:
@@ -540,9 +545,14 @@ bool WorkerdApi::isBindingTransferableThroughSnapshot(Global::Reader global) {
     case Global::WORKER_LOADER:
     case Global::WORKERD_DEBUG_PORT:
       return true;
+    case Global::WRAPPED:
+      if (api::isHyperdriveWrapperModule(global.getWrapped().getModuleName())) return false;
+      for (auto inner: global.getWrapped().getInnerBindings()) {
+        if (!isBindingTransferableThroughSnapshot(inner)) return false;
+      }
+      return true;
     case Global::CRYPTO_KEY:
     case Global::MEMORY_CACHE:
-    case Global::WRAPPED:
     case Global::LOOPBACK_SERVICE_STUB:
     case Global::LOOPBACK_EPHEMERAL_ACTOR_NAMESPACE:
     case Global::LOOPBACK_DURABLE_ACTOR_NAMESPACE:

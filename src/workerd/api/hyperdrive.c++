@@ -171,4 +171,9 @@ kj::Maybe<kj::Own<jsg::Wrappable>> Hyperdrive::snapshotClone() const {
   return ownAsWrappable(kj::refcounted<Hyperdrive>(SnapshotCloneTag{}, *this));
 }
 
+bool isHyperdriveWrapperModule(kj::StringPtr moduleName) {
+  return moduleName == "cloudflare-internal:hyperdrive-postgres-api"_kj ||
+      moduleName == "cloudflare-internal:hyperdrive-mysql-api"_kj;
+}
+
 }  // namespace workerd::api

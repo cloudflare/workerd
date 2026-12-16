@@ -100,4 +100,11 @@ class Hyperdrive: public jsg::Object {
   kj::Promise<kj::Own<kj::AsyncIoStream>> connectToDb();
 };
 #define EW_HYPERDRIVE_ISOLATE_TYPES api::Hyperdrive
+
+// Whether `moduleName` is one of the internal modules that wrap a Hyperdrive fetcher in a binding
+// (`cloudflare-internal:hyperdrive-postgres-api` and `cloudflare-internal:hyperdrive-mysql-api`,
+// see src/cloudflare/internal/hyperdrive.ts). Building such a binding maps a virtual host on the
+// global scope, which a startup snapshot cannot carry, so a snapshot capture would always fail.
+bool isHyperdriveWrapperModule(kj::StringPtr moduleName);
+
 }  // namespace workerd::api

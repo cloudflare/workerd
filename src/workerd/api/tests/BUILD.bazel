@@ -1677,7 +1677,11 @@ wd_test(
 wd_test(
     src = "startup-snapshot-bindings-test.wd-test",
     args = ["--experimental"],
-    data = ["startup-snapshot-bindings-test.js"],
+    data = [
+        "startup-snapshot-bindings-extension.capnp",
+        "startup-snapshot-bindings-test.js",
+        "startup-snapshot-bindings-wrapper.js",
+    ],
 )
 
 # The `Cloudflare` global across a startup snapshot, kept by the top level or first read by a
