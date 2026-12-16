@@ -221,6 +221,11 @@ class CompiledWorker::Impl final: public kj::Refcounted,
   double otlpSampleRatio = 1;
   kj::String otlpInstanceId;
   kj::TaskSet waitUntilTasks;
+  // Kept separate from `waitUntilTasks` so a memory-limit termination watcher does not make an
+  // idle worker look busy to `worker_is_idle()`. Declared last so it cancels before
+  // `waitUntilTasks`, and as a derived member it always destroys before base-class
+  // `WorkerProgram::termination`.
+  kj::Maybe<kj::Promise<void>> terminationWatcher;
 
  private:
   void taskFailed(kj::Exception&& exception) override;

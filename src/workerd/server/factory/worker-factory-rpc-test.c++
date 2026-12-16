@@ -118,6 +118,171 @@ KJ_TEST("lazy compilation binds tasks to the requesting loop and stops before pu
   KJ_EXPECT_THROW_MESSAGE("server stopped", compile().wait(io.waitScope));
 }
 
+KJ_TEST("worker_is_idle tracks impl, waitUntilTasks, worker, script, and isolate references") {
+  auto io = kj::setupAsyncIo();
+  capnp::MallocMessageBuilder message;
+  auto root = message.initRoot<config::Config>();
+  auto service = root.initServices(1)[0];
+  service.setName("idle-check");
+  auto worker = service.initWorker();
+  worker.setCompatibilityDate("2025-06-01");
+  worker.initLimits().setMemoryMb(128);
+  auto module = worker.initModules(1)[0];
+  module.setName("main.js");
+  module.setEsModule("export default { fetch() { return new Response('ok'); } };");
+  TestFactory test(*io.provider, root.asReader());
+
+  capnp::MallocMessageBuilder globals;
+  globals.initRoot<Globals>();
+  auto words = capnp::messageToFlatArray(globals);
+  WorkerSpec spec{};
+  spec.name = "idle-check";
+  spec.memory_limit_mb = 128;
+  spec.globals = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                     .as<kj_rs::RustCopy>();
+  auto compiled = factory_compile_lazy_worker(*test.factory, spec, 0,
+      ::rust::Slice<const uint64_t>(spec.globals.data(), spec.globals.size()))
+                      .wait(io.waitScope);
+
+  auto& impl = compiled->getImpl();
+  KJ_EXPECT(worker_is_idle(*compiled));
+
+  // Watching the memory-limit termination promise via `worker_watch_termination` must not make an
+  // otherwise idle worker appear busy.
+  KJ_EXPECT(impl.termination != kj::none);
+  worker_watch_termination(*compiled, empty_worker_handle_for_test());
+  KJ_EXPECT(impl.terminationWatcher != kj::none);
+  KJ_EXPECT(worker_is_idle(*compiled));
+
+  // Pending waitUntilTasks mark the worker busy until drained.
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  impl.waitUntilTasks.add(kj::mv(paf.promise));
+  KJ_EXPECT(!worker_is_idle(*compiled));
+  paf.fulfiller->fulfill();
+  impl.waitUntilTasks.onEmpty().wait(io.waitScope);
+  KJ_EXPECT(worker_is_idle(*compiled));
+
+  // Extra references to Impl, Worker, Script, or Isolate each mark the worker busy.
+  {
+    auto implRef = kj::addRef(impl);
+    KJ_EXPECT(!worker_is_idle(*compiled));
+  }
+  KJ_EXPECT(worker_is_idle(*compiled));
+
+  {
+    auto workerRef = kj::atomicAddRef(impl.getWorker());
+    KJ_EXPECT(!worker_is_idle(*compiled));
+  }
+  KJ_EXPECT(worker_is_idle(*compiled));
+
+  {
+    auto scriptRef = kj::atomicAddRef(impl.getWorker().getScript());
+    KJ_EXPECT(!worker_is_idle(*compiled));
+  }
+  KJ_EXPECT(worker_is_idle(*compiled));
+
+  {
+    auto isolateRef = kj::atomicAddRef(impl.getWorker().getIsolate());
+    KJ_EXPECT(!worker_is_idle(*compiled));
+  }
+  KJ_EXPECT(worker_is_idle(*compiled));
+
+  worker_unlink(*compiled);
+  KJ_EXPECT(impl.terminationWatcher == kj::none);
+}
+
+KJ_TEST("ActorHandle and addRef keep CompiledWorker::Impl alive and non-idle") {
+  auto io = kj::setupAsyncIo();
+  capnp::MallocMessageBuilder message;
+  auto root = message.initRoot<config::Config>();
+  auto service = root.initServices(1)[0];
+  service.setName("actor-idle-check");
+  auto worker = service.initWorker();
+  worker.setCompatibilityDate("2025-06-01");
+  auto module = worker.initModules(1)[0];
+  module.setName("main.js");
+  module.setEsModule("export class Counter { fetch() { return new Response('ok'); } }\n"
+                     "export default { fetch() { return new Response('ok'); } };");
+  TestFactory test(*io.provider, root.asReader());
+
+  capnp::MallocMessageBuilder globals;
+  globals.initRoot<Globals>();
+  auto words = capnp::messageToFlatArray(globals);
+  WorkerSpec spec{};
+  spec.name = "actor-idle-check";
+  spec.globals = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                     .as<kj_rs::RustCopy>();
+  auto compile = [&]() {
+    return factory_compile_lazy_worker(*test.factory, spec, 0,
+        ::rust::Slice<const uint64_t>(spec.globals.data(), spec.globals.size()))
+        .wait(io.waitScope);
+  };
+  auto storage =
+      factory_new_actor_storage(*test.factory, "", "", empty_actor_namespace_handle_for_test());
+  auto newActor = [&](const CompiledWorker& compiled) {
+    ActorStorageSpec storageSpec{
+      .durable = false,
+      .enable_sql = false,
+      .root_key = "a",
+      .facet_id = kj::none,
+      .replicated = false,
+    };
+    return worker_new_actor(compiled, "Counter", kj::none, actor_id_from_name("a"), *storage,
+        storageSpec, empty_actor_hooks_for_test(), kj::none, kj::none, kj::none);
+  };
+
+  // Both ActorHandle and ActorHandle::addRef() mark CompiledWorker::Impl shared and non-idle.
+  {
+    auto compiled = compile();
+    auto& impl = compiled->getImpl();
+    KJ_EXPECT(!impl.isShared());
+    KJ_EXPECT(worker_is_idle(*compiled));
+
+    auto actor = newActor(*compiled);
+    KJ_EXPECT(impl.isShared());
+    KJ_EXPECT(!worker_is_idle(*compiled));
+
+    auto actorRef = actor->addRef();
+    actor = nullptr;
+    KJ_EXPECT(impl.isShared());
+    KJ_EXPECT(!worker_is_idle(*compiled));
+
+    actorRef = nullptr;
+    KJ_EXPECT(!impl.isShared());
+    KJ_EXPECT(worker_is_idle(*compiled));
+  }
+
+  // Dropping CompiledWorker while ActorHandle outlives it keeps CompiledWorker::Impl alive.
+  {
+    auto compiled = compile();
+    auto actor = newActor(*compiled);
+    bool implDestroyed = false;
+    compiled->getImpl().waitUntilTasks.add(
+        kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([&]() { implDestroyed = true; })));
+    compiled = nullptr;
+    KJ_EXPECT(!implDestroyed);
+    actor = nullptr;
+    KJ_EXPECT(implDestroyed);
+  }
+
+  // Dropping CompiledWorker and ActorHandle while an addRef() reference outlives both still
+  // keeps CompiledWorker::Impl alive until the addRef() reference drops.
+  {
+    auto compiled = compile();
+    auto actor = newActor(*compiled);
+    bool implDestroyed = false;
+    compiled->getImpl().waitUntilTasks.add(
+        kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([&]() { implDestroyed = true; })));
+    auto actorRef = actor->addRef();
+    compiled = nullptr;
+    KJ_EXPECT(!implDestroyed);
+    actor = nullptr;
+    KJ_EXPECT(!implDestroyed);
+    actorRef = nullptr;
+    KJ_EXPECT(implDestroyed);
+  }
+}
+
 KJ_TEST("stopping the lazy compiler interrupts spinning startup JS without blocking") {
   auto io = kj::setupAsyncIo();
   capnp::MallocMessageBuilder message;

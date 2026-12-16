@@ -51,6 +51,7 @@ use crate::config::Server;
 use crate::config::WorkerConfigs;
 use crate::config::capnp_error;
 use crate::config::text;
+use crate::isolate_cache::IsolateLimits;
 use crate::listen;
 use crate::listen::BoundSocket;
 use crate::listen::HttpSocket;
@@ -250,7 +251,7 @@ async fn start(
     let (drain, draining) = watch::channel(false);
     let drain = Rc::new(drain);
     let (multithread_role, mut multithread_setup) =
-        prepare_multithread(&mut options, Rc::clone(&drain), pre_reload)?.unzip();
+        prepare_multithread(&factory, &mut options, Rc::clone(&drain), pre_reload)?.unzip();
     let mut control = Control(options.control.take(), options.announce.take());
     let bound = listen::bind_sockets(
         config,
@@ -486,6 +487,7 @@ struct MultithreadSetup {
     acceptor_phase: watch::Sender<AcceptorPhase>,
     draining: Rc<watch::Sender<bool>>,
     test_compiler: bool,
+    isolate_limits: IsolateLimits,
     host: MultithreadHost,
     pool: Arc<WorkerPool>,
     alarm_hub: Arc<AlarmHub>,
@@ -495,7 +497,23 @@ struct MultithreadSetup {
     pre_reload: Option<PreReload>,
 }
 
+/// Parses a positive integer test override from `name` when `--control-fd` is active.
+fn control_fd_positive_env<T>(has_control_fd: bool, name: &str) -> Option<T>
+where
+    T: std::str::FromStr + Default + PartialOrd,
+{
+    has_control_fd
+        .then(|| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<T>().ok())
+                .filter(|value| *value > T::default())
+        })
+        .flatten()
+}
+
 fn prepare_multithread(
+    factory: &Factory,
     options: &mut RunOptions,
     draining: Rc<watch::Sender<bool>>,
     pre_reload: Option<PreReload>,
@@ -516,12 +534,25 @@ fn prepare_multithread(
         pool: Arc::clone(&pool),
         sessions: Rc::clone(&coordinator_sessions),
     };
+    let has_control_fd = options.control.is_some();
+    let mut isolate_limits = IsolateLimits::for_multithread(host.worker_count);
+    if let Some(cap) = control_fd_positive_env(has_control_fd, "WORKERD_TEST_MAX_ISOLATES_PER_LOOP")
+    {
+        isolate_limits.max_isolates = Some(cap);
+    }
+    if let Some(interval_ms) =
+        control_fd_positive_env(has_control_fd, "WORKERD_TEST_SWEEP_INTERVAL_MS")
+    {
+        isolate_limits.sweep_interval = Duration::from_millis(interval_ms);
+    }
+    factory.set_isolate_limits(isolate_limits);
     let setup = MultithreadSetup {
         acceptor,
         acceptor_phase,
         draining,
-        test_compiler: options.control.is_some()
+        test_compiler: has_control_fd
             && std::env::var("WORKERD_TEST_LAZY_COMPILE").as_deref() == Ok("1"),
+        isolate_limits,
         host,
         pool,
         alarm_hub,
@@ -630,6 +661,7 @@ async fn start_socket_listeners(
     ));
     let thread_config = Arc::new(ThreadConfig {
         test_compiler: setup.test_compiler,
+        isolate_limits: setup.isolate_limits,
         host: setup.host,
         overrides: setup.overrides,
         deployments: server.report().deployments().clone(),

@@ -65,6 +65,7 @@ use crate::config::Reporter;
 use crate::config::Server;
 use crate::config::WorkerConfigs;
 use crate::config::capnp_error;
+use crate::isolate_cache::IsolateLimits;
 use crate::listen;
 use crate::listen::TcpTls;
 use crate::listen::loopback::LoopbackStream;
@@ -295,6 +296,7 @@ pub enum SocketSpec {
 /// Immutable configuration shared across all fixed worker threads.
 pub struct ThreadConfig {
     pub test_compiler: bool,
+    pub isolate_limits: IsolateLimits,
     pub host: MultithreadHost,
     pub overrides: Overrides,
     pub deployments: Deployments,
@@ -331,10 +333,12 @@ async fn build_thread_server(
         &factory_options,
     )?;
     let factory = Rc::new(Factory::new(raw_factory));
+    factory.set_isolate_limits(config.isolate_limits);
     if config.test_compiler
         && let MultithreadRole::Worker { worker_id, .. } = &role
     {
         ffi::factory_enable_compiler_test(factory.raw(), *worker_id);
+        factory.enable_eviction_test_log(*worker_id);
     }
     // The coordinator already reported all config errors and warnings; worker threads stay quiet,
     // while keeping deployment attribution so broken deployments fail with the same error surface.

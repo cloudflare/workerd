@@ -29,6 +29,8 @@ pub use crate::channels::SubrequestChannel;
 pub use crate::channels::WorkerInterfaceList;
 pub use crate::channels::WorkerStub;
 pub use crate::channels::actor_class_channel_from_cxx;
+pub use crate::channels::empty_actor_hooks_for_test;
+pub use crate::channels::empty_actor_namespace_handle_for_test;
 pub use crate::channels::subrequest_channel_from_cxx;
 pub use crate::cluster::Committer;
 pub use crate::cluster::PeerSession;
@@ -56,6 +58,7 @@ pub use crate::tasks::SpawnedTask;
 pub use crate::tasks::task_run;
 pub use crate::worker::WorkerHandle;
 pub use crate::worker::bench_clock_now;
+pub use crate::worker::empty_worker_handle_for_test;
 
 #[cxx::bridge(namespace = "workerd::server")]
 #[expect(
@@ -703,6 +706,9 @@ pub mod ffi {
         fn worker_unlink(worker: &CompiledWorker);
         /// Whether this worker's isolate has exceeded its V8 heap limit and been terminated.
         fn worker_is_condemned(worker: &CompiledWorker) -> bool;
+        /// Whether this worker has no requests, actors, waitUntil tasks, or other runtime handles
+        /// keeping its isolate alive.
+        fn worker_is_idle(worker: &CompiledWorker) -> bool;
         fn worker_watch_termination(worker: &CompiledWorker, handle: Box<WorkerHandle>);
         /// Starts a request on the worker. `channels` is the worker's I/O channel table for this
         /// request; `tails` receive the request's trace once it completes (the server passes none
@@ -1506,6 +1512,10 @@ pub mod ffi {
         /// Called once when the worker's isolate exceeds its V8 heap limit: unloads a dynamic
         /// worker or recycles a config worker's isolate.
         fn condemn_isolate(self: &WorkerHandle);
+        /// Empty handles for C++ factory unit tests.
+        fn empty_worker_handle_for_test() -> Box<WorkerHandle>;
+        fn empty_actor_namespace_handle_for_test() -> Box<ActorNamespaceHandle>;
+        fn empty_actor_hooks_for_test() -> Box<ActorHooks>;
         /// Loads a dynamic worker, reachable as the returned stub's entrypoints and classes.
         fn load_isolate(
             self: &ChannelFactory,

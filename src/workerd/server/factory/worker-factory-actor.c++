@@ -631,10 +631,12 @@ void stamp_current_actor_cause(RequestMetadata& metadata) {
   }
 }
 
-ActorHandle::ActorHandle(kj::Own<Worker::Actor::FacetManager> hooks,
+ActorHandle::ActorHandle(kj::Own<CompiledWorker::Impl> worker,
+    kj::Own<Worker::Actor::FacetManager> hooks,
     kj::Own<RequestTracker> tracker,
     kj::Own<Worker::Actor> actor)
-    : hooks(kj::mv(hooks)),
+    : worker(kj::mv(worker)),
+      hooks(kj::mv(hooks)),
       tracker(kj::mv(tracker)),
       actor(kj::mv(actor)) {}
 ActorHandle::~ActorHandle() noexcept(false) {
@@ -644,7 +646,7 @@ Worker::Actor& ActorHandle::getActor() const {
   return *actor;
 }
 kj::Own<Worker::Actor> ActorHandle::addRef() const {
-  return actor->addRef();
+  return actor->addRef().attachToThisReference(kj::addRef(*worker));
 }
 
 kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
@@ -705,7 +707,8 @@ kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
       kj::addRef(*actorHooks), impl.timerChannel, kj::refcounted<ActorObserver>(),
       kj::mv(hibernationManager), hibernationEventTypeId, kj::mv(containerCap), kj::mv(images),
       *actorHooks);
-  return kj::heap<ActorHandle>(kj::mv(actorHooks), kj::mv(requestTracker), kj::mv(actor));
+  return kj::heap<ActorHandle>(
+      kj::addRef(impl), kj::mv(actorHooks), kj::mv(requestTracker), kj::mv(actor));
 }
 
 kj::Own<ActorBroken> actor_on_broken(const ActorHandle& actor) {

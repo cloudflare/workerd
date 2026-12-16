@@ -28,6 +28,7 @@ use crate::bridge::ffi;
 use crate::channels::ActorClass;
 use crate::channels::ActorClassChannel;
 use crate::channels::Channel;
+use crate::channels::CompiledPin;
 use crate::channels::DynamicSource;
 use crate::channels::Frankenvalue;
 use crate::channels::NewActor;
@@ -355,12 +356,13 @@ impl ActorClass for DynamicActorClass {
         }
     }
 
-    fn when_ready(&self) -> LocalBoxFuture<'_, Result<()>> {
+    fn when_ready(&self) -> LocalBoxFuture<'_, Result<Option<CompiledPin>>> {
         Box::pin(async move {
             if self.stub.startup().await?.is_condemned() {
                 return Err(kj::overloaded!("Worker has exceeded memory limit."));
             }
-            self.inner().map(drop)
+            self.inner()?;
+            Ok(None)
         })
     }
 

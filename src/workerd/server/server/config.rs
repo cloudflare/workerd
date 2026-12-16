@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,6 +66,12 @@ use crate::cluster::PeerSession;
 use crate::cluster::SessionService;
 use crate::cluster::SharedClusterNode;
 use crate::container::registry::Containers;
+use crate::isolate_cache::InFlightCompileGuard;
+use crate::isolate_cache::IsolateCache;
+use crate::isolate_cache::IsolateLimits;
+use crate::isolate_cache::begin_compile;
+use crate::isolate_cache::evict_isolates;
+use crate::isolate_cache::try_begin_sweep;
 use crate::listen::loopback::Loopback;
 use crate::loader::WorkerLoaderNamespace;
 use crate::multithread::MultithreadRole;
@@ -86,6 +93,12 @@ pub struct Factory {
     containers: Containers,
     /// Dynamic workers whose stubs were dropped, to unlink (`unlink_later`).
     dropped_workers: RefCell<Vec<Rc<WorkerService>>>,
+    /// Per-loop LRU tracker for lazy-compiled config Worker isolates (uncapped in
+    /// single-threaded mode).
+    isolates: Rc<RefCell<IsolateCache<WorkerService>>>,
+    /// Worker ID for test-only eviction logging (`WORKERD_TEST_LAZY_COMPILE=1` under
+    /// `--control-fd`).
+    eviction_test_id: Cell<Option<usize>>,
 }
 
 impl Factory {
@@ -96,7 +109,84 @@ impl Factory {
             loopback: Loopback::default(),
             containers: Containers::default(),
             dropped_workers: RefCell::default(),
+            isolates: Rc::default(),
+            eviction_test_id: Cell::new(None),
         }
+    }
+
+    /// Sets the per-loop isolate eviction limits (`max_isolates = None` disables eviction).
+    pub fn set_isolate_limits(&self, limits: IsolateLimits) {
+        self.isolates.borrow_mut().set_limits(limits);
+    }
+
+    /// Enables test-only eviction logs tagged with `worker_id` (matching `lazy job` / `lazy drain`).
+    pub fn enable_eviction_test_log(&self, worker_id: usize) {
+        self.eviction_test_id.set(Some(worker_id));
+    }
+
+    pub(crate) fn log_eviction_for_test(&self, service_name: Option<&str>) {
+        if let Some(worker_id) = self.eviction_test_id.get()
+            && let Some(name) = service_name
+        {
+            tracing::warn!("lazy evict {worker_id} {name}");
+        }
+    }
+
+    /// Records a lazy-eligible compilation starting on this loop and evicts idle isolates so
+    /// `live + in_flight <= cap` when possible. Dropping the returned guard decrements `in_flight`.
+    pub(crate) fn begin_compile(self: &Rc<Self>) -> InFlightCompileGuard {
+        let (guard, over_cap) = begin_compile(&self.isolates);
+        if over_cap {
+            self.maybe_start_sweep();
+        }
+        guard
+    }
+
+    /// Registers a freshly published lazy-eligible isolate as most recently used.
+    pub(crate) fn register_isolate(&self, service: &Rc<WorkerService>) {
+        self.isolates.borrow_mut().register(service);
+    }
+
+    /// Marks an already-compiled isolate as most recently used in O(1).
+    pub(crate) fn touch_isolate(&self, service: &WorkerService) {
+        self.isolates.borrow_mut().touch(ptr::from_ref(service));
+    }
+
+    /// Removes `service` from the LRU (on unlink, condemnation, recycle, or drop).
+    pub(crate) fn remove_isolate(&self, service: &WorkerService) {
+        self.remove_isolate_ptr(ptr::from_ref(service));
+    }
+
+    pub(crate) fn remove_isolate_ptr(&self, ptr: *const WorkerService) {
+        self.isolates.borrow_mut().remove(ptr);
+    }
+
+    /// Post-publish eviction: evicts idle isolates down to `cap` and schedules a periodic deferred
+    /// sweep if busy isolates still leave the loop over cap.
+    pub(crate) fn evict_over_cap(self: &Rc<Self>) {
+        if evict_isolates(&self.isolates, false) {
+            self.maybe_start_sweep();
+        }
+    }
+
+    fn maybe_start_sweep(self: &Rc<Self>) {
+        let Some(guard) = try_begin_sweep(&self.isolates) else {
+            return;
+        };
+        let factory = Rc::downgrade(self);
+        self.spawn_detached(async move {
+            let _guard = guard;
+            loop {
+                let Some(factory) = factory.upgrade() else {
+                    return;
+                };
+                let interval = factory.isolates.borrow().sweep_interval();
+                factory.sleep(interval).await;
+                if !evict_isolates(&factory.isolates, false) {
+                    return;
+                }
+            }
+        });
     }
 
     /// Unlinks `worker` on the next turn of the event loop, or when the server goes, if that is

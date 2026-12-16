@@ -25,6 +25,7 @@ pub mod container;
 pub mod cron;
 pub mod entry;
 pub mod in_process;
+pub mod isolate_cache;
 pub mod listen;
 pub mod loader;
 pub mod log;

@@ -1965,7 +1965,9 @@ impl ActorContainer {
                 self.require_not_broken()?;
             }
             let class = self.class()?;
-            class.when_ready().await.inspect_err(|reason| {
+            // Keep the compiled isolate pinned across `aborts_finished` and `prepare_storage` so
+            // per-loop LRU eviction cannot drop it before `self.start(&class)` creates the actor.
+            let _compile_pin = class.when_ready().await.inspect_err(|reason| {
                 if !self.is_root() && self.broken_reason.borrow().is_none() {
                     self.broken(reason);
                 }
@@ -1984,6 +1986,12 @@ impl ActorContainer {
             }
             // A concurrent request may have started the actor meanwhile.
             if !self.is_running() {
+                // If the worker was condemned, recycled, and evicted during the awaits above,
+                // `_compile_pin` held only the old isolate; re-await `when_ready()` before
+                // constructing the actor.
+                if !class.is_ready() {
+                    continue;
+                }
                 self.start(&class)?;
             }
             return self

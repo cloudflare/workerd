@@ -2270,11 +2270,26 @@ bool worker_is_condemned(const CompiledWorker& worker) {
       .hasExcessivelyExceededHeapLimit();
 }
 
+bool worker_is_idle(const CompiledWorker& worker) {
+  auto& impl = worker.getImpl();
+  if (impl.isShared() || !impl.waitUntilTasks.isEmpty()) {
+    return false;
+  }
+  KJ_IF_SOME(w, impl.worker) {
+    if (w->isShared() || w->getScript().isShared() || w->getIsolate().isShared()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void worker_watch_termination(const CompiledWorker& worker, ::rust::Box<WorkerHandle> handle) {
   auto& impl = worker.getImpl();
   KJ_IF_SOME(promise, impl.termination) {
-    impl.waitUntilTasks.add(
-        promise->addBranch().then([handle = kj::mv(handle)]() { handle->condemn_isolate(); }));
+    impl.terminationWatcher =
+        promise->addBranch().then([handle = kj::mv(handle)]() {
+      handle->condemn_isolate();
+    }).eagerlyEvaluate([](kj::Exception&& e) { KJ_LOG(ERROR, e); });
   }
 }
 
@@ -2308,6 +2323,7 @@ kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& constFactory,
 
 void worker_unlink(const CompiledWorker& worker) {
   auto& impl = worker.getImpl();
+  impl.terminationWatcher = kj::none;
   impl.waitUntilTasks.clear();
   KJ_IF_SOME(dynamic, impl.dynamicSource) {
     dynamic.tails = nullptr;
