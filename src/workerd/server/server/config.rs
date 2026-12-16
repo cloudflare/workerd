@@ -25,6 +25,7 @@ use capnp::message::ReaderOptions;
 use capnp::serialize::BufferSegments;
 use futures::future::LocalBoxFuture;
 use hashlink::LinkedHashMap;
+use kj_rs::KjArc;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
 use kj_rs::KjRc;
@@ -135,7 +136,7 @@ impl Factory {
     pub fn new_hosted(
         process: &ffi::ProcessState,
         io: KjRc<ffi::LoopIo>,
-        config: Vec<u64>,
+        config: KjArc<ffi::EncodedConfig>,
         options: &ffi::FactoryOptions,
         host: Rc<Self>,
     ) -> Result<Self> {

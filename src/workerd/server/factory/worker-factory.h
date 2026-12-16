@@ -32,6 +32,7 @@
 #include <kj/async-io.h>
 #include <kj/compat/http.h>
 #include <kj/filesystem.h>
+#include <kj/refcount.h>
 
 namespace workerd::api {
 class MemoryCacheProvider;
@@ -115,8 +116,31 @@ struct UdpDatagram;
 // How the config message is read: configs can legitimately be very large and are not malicious.
 constexpr capnp::ReaderOptions CONFIG_READER_OPTIONS = {.traversalLimitInWords = kj::maxValue};
 inline kj::ArrayPtr<const capnp::word> asWords(kj::ArrayPtr<const uint64_t> words) {
+  static_assert(sizeof(capnp::word) == sizeof(uint64_t));
+  static_assert(alignof(capnp::word) == alignof(uint64_t));
   return kj::arrayPtr(reinterpret_cast<const capnp::word*>(words.begin()), words.size());
 }
+
+// An immutable, atomically reference-counted encoded `Config` message (segment table followed by
+// segments, in 8-byte words). Shared across `WorkerFactory` instances (for example, the
+// coordinator and worker threads under `--multithreaded`) so the serialized config is stored once
+// per process rather than cloned per thread.
+//
+// Each `WorkerFactory` owns its own `capnp::FlatArrayMessageReader` over `asWords()`, which is
+// safe for concurrent read-only access from multiple threads.
+class EncodedConfig final: public kj::AtomicRefcounted {
+ public:
+  explicit EncodedConfig(::rust::Vec<uint64_t> words);
+  ~EncodedConfig() noexcept;
+
+  kj::ArrayPtr<const capnp::word> asWords() const;
+  ::rust::Slice<const uint8_t> asBytes() const;
+
+ private:
+  const ::rust::Vec<uint64_t> words;
+};
+
+kj::Arc<EncodedConfig> encoded_config_new(::rust::Vec<uint64_t> config);
 
 // =======================================================================================
 
@@ -175,9 +199,9 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     kj::Maybe<api::MemoryCacheProvider&> memoryCacheProvider;
   };
 
-  // `config` is the encoded config message; the factory owns it for the run and reads it with an
-  // unlimited traversal limit, as the server does. `options` is owned rather than moved because
-  // `PythonConfig` cannot be moved.
+  // `config` is the shared encoded config message; the factory retains a reference for the run and
+  // reads it with an unlimited traversal limit, as the server does. `options` is owned rather than
+  // moved because `PythonConfig` cannot be moved.
   // `monotonicClock` must read consistently with `timer` whenever the timer is advanced.
   WorkerFactory(jsg::V8System& v8System,
       kj::Timer& timer,
@@ -186,7 +210,7 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
       kj::EntropySource& entropySource,
       kj::Filesystem& fs,
       kj::Own<Options> options,
-      ::rust::Vec<uint64_t> config);
+      kj::Arc<const EncodedConfig> config);
   ~WorkerFactory() noexcept(false);
   KJ_DISALLOW_COPY_AND_MOVE(WorkerFactory);
 

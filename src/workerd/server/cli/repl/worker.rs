@@ -102,7 +102,7 @@ impl ReplWorker {
         let factory = server_ffi::factory_new(
             &resources.process,
             resources.io.clone(),
-            config(options.compat_flags),
+            server_ffi::encoded_config_new(config(options.compat_flags)),
             &server_ffi::FactoryOptions {
                 // Compiled with FUTURE_FOR_TEST validation, which admits any valid date.
                 compat_date_override: Some(options.compat_date.to_owned()).into(),
@@ -207,7 +207,7 @@ impl ConfigFactories {
         Factory::new_hosted(
             &self.resources.process,
             self.resources.io.clone(),
-            config,
+            server_ffi::encoded_config_new(config),
             &factory_options(self.experimental),
             Rc::clone(&self.host),
         )

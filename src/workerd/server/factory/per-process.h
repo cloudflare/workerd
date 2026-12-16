@@ -13,8 +13,6 @@
 
 #include <workerd/server/factory/worker-factory.h>
 
-#include <rust/cxx.h>
-
 #include <kj/array.h>
 #include <kj/memory.h>
 #include <kj/refcount.h>
@@ -99,13 +97,13 @@ class ProcessState final: public kj::AtomicRefcounted {
   api::MemoryCacheProvider& memoryCacheProvider;
 };
 
-// A worker factory over `config`, an encoded `Config` message the factory owns for its run, on
-// `process`'s V8 and `io` (loop-io.h). The factory holds a reference to both, dropping the
-// process's before the I/O's, and its workers write to the process's async trace file, if it has
-// one.
+// A worker factory over `config`, a shared encoded `Config` message the factory retains a
+// reference to for its run, on `process`'s V8 and `io` (loop-io.h). The factory holds a reference
+// to both, dropping the process's before the I/O's, and its workers write to the process's async
+// trace file, if it has one.
 kj::Own<WorkerFactory> newWorkerFactory(const ProcessState& process,
     kj::Rc<LoopIo> io,
     kj::Own<WorkerFactory::Options> options,
-    ::rust::Vec<uint64_t> config);
+    kj::Arc<const EncodedConfig> config);
 
 }  // namespace workerd::server

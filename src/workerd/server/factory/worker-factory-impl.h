@@ -96,7 +96,7 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
       kj::EntropySource& entropySource,
       kj::Filesystem& fs,
       kj::Own<Options> options,
-      ::rust::Vec<uint64_t> config);
+      kj::Arc<const EncodedConfig> config);
 
   jsg::V8System& v8System;
   kj::Timer& timer;
@@ -107,7 +107,7 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   kj::Own<Options> options;
 
   // The reader borrows the message, so the message is declared first.
-  ::rust::Vec<uint64_t> configMessage;
+  kj::Arc<const EncodedConfig> configMessage;
   capnp::FlatArrayMessageReader configReader;
   config::Config::Reader config;
 

@@ -24,6 +24,7 @@ struct TokioAsyncIoContext;
 }  // namespace kj_rs_tokio
 
 namespace workerd::server {
+class EncodedConfig;
 class LoopIo;
 class ProcessState;
 class WorkerFactory;
@@ -50,11 +51,11 @@ kj::Arc<ProcessState> process_start(const ProcessOptions& options);
 kj::Rc<LoopIo> loop_io_new(kj_rs_tokio::TokioAsyncIoContext& loop);
 kj::Own<WorkerFactory> factory_new(const ProcessState& process,
     kj::Rc<LoopIo> io,
-    ::rust::Vec<uint64_t> config,
+    kj::Arc<EncodedConfig> config,
     const FactoryOptions& options);
 kj::Own<WorkerFactory> factory_new_hosted(const ProcessState& process,
     kj::Rc<LoopIo> io,
-    ::rust::Vec<uint64_t> config,
+    kj::Arc<EncodedConfig> config,
     const FactoryOptions& options,
     ::rust::Box<HostFactory> host);
 BuildInfo build_info();

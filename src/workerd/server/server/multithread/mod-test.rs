@@ -228,7 +228,7 @@ fn serve_loop_port_cancels_accepted_session_on_stop_serving() {
     let raw = ffi::factory_new(
         &PROCESS,
         io.clone(),
-        echo_worker_words(),
+        ffi::encoded_config_new(echo_worker_words()),
         &test_factory_options(),
     )
     .expect("factory");
@@ -326,7 +326,7 @@ fn graceful_shutdown_keeps_pump_alarms_and_loop_ports_alive_during_worker_drain(
     let raw = ffi::factory_new(
         &PROCESS,
         io.clone(),
-        echo_worker_words(),
+        ffi::encoded_config_new(echo_worker_words()),
         &test_factory_options(),
     )
     .expect("factory");
@@ -476,8 +476,8 @@ fn multithread_runtime_drop_drains_buffered_alarms() {
     drop(rx);
 }
 
-fn durable_do_config_words(storage_path: &str, unique_key: &str) -> Vec<u64> {
-    config_words(|root| {
+fn durable_do_config(storage_path: &str, unique_key: &str) -> KjArc<ffi::EncodedConfig> {
+    ffi::encoded_config_new(config_words(|root| {
         let mut services = root.init_services(2);
         {
             let mut disk = services.reborrow().get(0);
@@ -511,7 +511,7 @@ fn durable_do_config_words(storage_path: &str, unique_key: &str) -> Vec<u64> {
                 "#,
             );
         }
-    })
+    }))
 }
 
 #[test]
@@ -535,13 +535,13 @@ fn multithread_runtime_drop_persists_buffered_schedules_to_alarm_store() {
     let _ = std::fs::remove_dir_all(&storage_dir);
     std::fs::create_dir_all(&storage_dir).expect("create temp storage dir");
     let storage_path = storage_dir.to_str().expect("utf8 path").to_owned();
-    let words = durable_do_config_words(&storage_path, "drop-drain-ns");
+    let config = durable_do_config(&storage_path, "drop-drain-ns");
 
     let scheduled_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
     let io = ffi::loop_io_new(runtime.context()).expect("loop io");
     let raw =
-        ffi::factory_new(&PROCESS, io.clone(), words, &test_factory_options()).expect("factory");
+        ffi::factory_new(&PROCESS, io.clone(), config, &test_factory_options()).expect("factory");
     let factory = Rc::new(Factory::new(raw));
     let result = runtime.block_on(async move {
         let report = Reporter::new(
@@ -639,13 +639,13 @@ fn pre_reload_hook_persists_buffered_schedules_without_dropping_runtime() {
     let _ = std::fs::remove_dir_all(&storage_dir);
     std::fs::create_dir_all(&storage_dir).expect("create temp storage dir");
     let storage_path = storage_dir.to_str().expect("utf8 path").to_owned();
-    let words = durable_do_config_words(&storage_path, "reload-drain-ns");
+    let config = durable_do_config(&storage_path, "reload-drain-ns");
 
     let scheduled_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_123);
     let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
     let io = ffi::loop_io_new(runtime.context()).expect("loop io");
     let raw =
-        ffi::factory_new(&PROCESS, io.clone(), words, &test_factory_options()).expect("factory");
+        ffi::factory_new(&PROCESS, io.clone(), config, &test_factory_options()).expect("factory");
     let factory = Rc::new(Factory::new(raw));
     let result = runtime.block_on(async move {
         let report = Reporter::new(
@@ -729,4 +729,194 @@ fn pre_reload_hook_persists_buffered_schedules_without_dropping_runtime() {
         }]
     );
     let _ = std::fs::remove_dir_all(&storage_dir);
+}
+
+struct SharedConfigSync {
+    // Sent once this thread's factory and server are live.
+    notify_ready: Option<tokio::sync::oneshot::Sender<()>>,
+    // Awaited before tearing down this thread's factory, ensuring the peer's factory is already
+    // live while this one is destroyed.
+    wait_peer_ready: Option<tokio::sync::oneshot::Receiver<()>>,
+    // Awaited after this thread's factory is live, before reading the shared config again and
+    // serving requests.
+    wait_peer_dropped: Option<tokio::sync::oneshot::Receiver<()>>,
+    // Sent after this thread's factory and runtime have been completely dropped.
+    notify_dropped: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+fn run_shared_config_worker(
+    config: KjArc<ffi::EncodedConfig>,
+    sync: SharedConfigSync,
+) -> (usize, usize) {
+    let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
+    let io = ffi::loop_io_new(runtime.context()).expect("loop io");
+    let raw =
+        ffi::factory_new(&PROCESS, io.clone(), config, &test_factory_options()).expect("factory");
+    let factory = Rc::new(Factory::new(raw));
+    let slice = ffi::factory_config(factory.raw());
+    let span = (slice.as_ptr() as usize, slice.len());
+    assert!(span.1 > 0);
+
+    let SharedConfigSync {
+        notify_ready,
+        wait_peer_ready,
+        wait_peer_dropped,
+        notify_dropped,
+    } = sync;
+
+    let result = runtime.block_on(async move {
+        let message = factory.config().expect("read config");
+        let root = message.get_root::<config::Reader>().expect("config root");
+        assert_eq!(root.get_services().expect("services").len(), 1);
+
+        let report = Reporter::new(
+            Box::new(|err| panic!("config error: {err}")),
+            Box::new(drop),
+            false,
+        );
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            report,
+            HashMap::new(),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .expect("server start");
+
+        if let Some(tx) = notify_ready {
+            let _ = tx.send(());
+        }
+
+        if let Some(rx) = wait_peer_dropped {
+            // Wait until the peer thread has completely dropped its factory, then verify this
+            // factory can still read the shared config and serve requests.
+            rx.await.expect("peer should finish dropping");
+            let after = factory.config().expect("read config after peer drop");
+            let after_root = after.get_root::<config::Reader>().expect("config root");
+            assert_eq!(
+                after_root
+                    .get_services()
+                    .expect("services")
+                    .get(0)
+                    .get_name()
+                    .expect("service name")
+                    .to_str()
+                    .expect("utf8"),
+                "svc"
+            );
+        }
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (client_stream, server_stream) = LoopbackStream::pair();
+        factory.spawn_detached(serve_loop_port(
+            Rc::clone(&factory),
+            server_stream,
+            ffi::LoopOrigin::Local,
+            stop_rx,
+            "shared config test loop port failed",
+        ));
+        let client = ffi::new_rpc_client(factory.raw(), Dialed::from(client_stream).into_kj());
+        let entrypoint = ffi::rpc_client_debug_entrypoint(&client, "svc").expect("entrypoint");
+        assert_eq!(
+            loop_get_status(&factory, &entrypoint, "http://shared-config/").await,
+            200
+        );
+
+        if let Some(rx) = wait_peer_ready {
+            rx.await.expect("peer factory should become live");
+        }
+
+        let _ = stop_tx.send_replace(true);
+        drop(entrypoint);
+        drop(client);
+        factory.sleep(Duration::ZERO).await;
+        drop(server);
+        crate::entry::shutdown(factory).await.expect("shutdown");
+        drop(io);
+    });
+    drop(runtime);
+    result.expect("runtime block_on");
+    if let Some(tx) = notify_dropped {
+        let _ = tx.send(());
+    }
+    span
+}
+
+#[test]
+fn shared_encoded_config_is_zero_copy_across_threads_and_drop_orders() {
+    let words = echo_worker_words();
+    let orig_ptr = words.as_ptr() as usize;
+    let shared = ffi::encoded_config_new(words);
+    let (peer_ready_tx, peer_ready_rx) = tokio::sync::oneshot::channel();
+    let (first_dropped_tx, first_dropped_rx) = tokio::sync::oneshot::channel();
+
+    // Transfer ownership into the worker threads so the caller retains no handle; once `t0`
+    // drops its factory, `t1` is guaranteed to be the sole remaining owner.
+    let cfg0 = shared.clone();
+    let cfg1 = shared;
+    let t0 = std::thread::spawn(move || {
+        run_shared_config_worker(
+            cfg0,
+            SharedConfigSync {
+                notify_ready: None,
+                wait_peer_ready: Some(peer_ready_rx),
+                wait_peer_dropped: None,
+                notify_dropped: Some(first_dropped_tx),
+            },
+        )
+    });
+    let t1 = std::thread::spawn(move || {
+        run_shared_config_worker(
+            cfg1,
+            SharedConfigSync {
+                notify_ready: Some(peer_ready_tx),
+                wait_peer_ready: None,
+                wait_peer_dropped: Some(first_dropped_rx),
+                notify_dropped: None,
+            },
+        )
+    });
+
+    let span0 = t0.join().expect("worker 0 panicked");
+    let span1 = t1.join().expect("worker 1 panicked");
+    assert_eq!(
+        span0.0, orig_ptr,
+        "encoded_config_new must retain the original Vec buffer without copying"
+    );
+    assert_eq!(
+        span0, span1,
+        "factories built from the same EncodedConfig must share the exact same buffer"
+    );
+
+    // Also verify dropping in the reverse order (second created dropped first) keeps the first
+    // factory's view valid and zero-copy.
+    let mut runtime = kj_rs_tokio::Runtime::new().expect("runtime");
+    let io = ffi::loop_io_new(runtime.context()).expect("loop io");
+    let shared2 = ffi::encoded_config_new(echo_worker_words());
+    let first = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        shared2.clone(),
+        &test_factory_options(),
+    )
+    .expect("first factory");
+    let second = ffi::factory_new(&PROCESS, io.clone(), shared2, &test_factory_options())
+        .expect("second factory");
+    let ptr_first = ffi::factory_config(&first).as_ptr();
+    let ptr_second = ffi::factory_config(&second).as_ptr();
+    assert_eq!(ptr_first, ptr_second);
+    drop(second);
+    assert_eq!(ffi::factory_config(&first).as_ptr(), ptr_first);
+    let first = Factory::new(first);
+    let message = first
+        .config()
+        .expect("first config readable after second drop");
+    let root = message.get_root::<config::Reader>().expect("config root");
+    assert_eq!(root.get_services().expect("services").len(), 1);
+    drop(first);
+    drop(io);
+    drop(runtime);
 }

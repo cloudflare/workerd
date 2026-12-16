@@ -31,17 +31,32 @@ class NullEntropySource final: public kj::EntropySource {
   }
 };
 
+kj::Arc<EncodedConfig> makeEncodedConfig(kj::Maybe<kj::StringPtr> serviceName = kj::none) {
+  capnp::MallocMessageBuilder message;
+  auto root = message.initRoot<config::Config>();
+  KJ_IF_SOME(name, serviceName) {
+    auto services = root.initServices(1);
+    services[0].setName(name);
+  }
+  auto words = capnp::messageToFlatArray(message);
+  auto config = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                    .as<kj_rs::RustCopy>();
+  return encoded_config_new(kj::mv(config));
+}
+
 // A factory over an empty config: enough for RPC clients, which run no worker here.
 struct TestFactory {
-  explicit TestFactory(kj::AsyncIoProvider& provider) {
-    capnp::MallocMessageBuilder message;
-    message.initRoot<config::Config>();
-    auto words = capnp::messageToFlatArray(message);
-    auto config = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
-                      .as<kj_rs::RustCopy>();
+  explicit TestFactory(
+      kj::AsyncIoProvider& provider, kj::Maybe<kj::Arc<const EncodedConfig>> config = kj::none) {
+    kj::Arc<const EncodedConfig> encoded = [&]() -> kj::Arc<const EncodedConfig> {
+      KJ_IF_SOME(shared, config) {
+        return kj::mv(shared);
+      }
+      return makeEncodedConfig();
+    }();
     factory = kj::heap<WorkerFactory>(v8System, provider.getTimer(),
         kj::systemPreciseMonotonicClock(), provider.getNetwork(), entropy, *fs,
-        kj::heap<WorkerFactory::Options>(), kj::mv(config));
+        kj::heap<WorkerFactory::Options>(), kj::mv(encoded));
   }
 
   NullEntropySource entropy;
@@ -334,6 +349,46 @@ KJ_TEST("a session's span context without a trace or a span continues none") {
   KJ_ASSERT(wireHasUserSpanContext.size() == 7);
   for (size_t i = 0; i < 6; ++i) KJ_EXPECT(!wireHasUserSpanContext[i]);
   KJ_EXPECT(wireHasUserSpanContext[6]);
+}
+
+KJ_TEST("WorkerFactory instances share EncodedConfig without copying and drop in either order") {
+  auto io = kj::setupAsyncIo();
+
+  // Drop first before second.
+  {
+    auto shared = makeEncodedConfig("shared-svc"_kj);
+    auto first = kj::heap<TestFactory>(*io.provider, shared.addRef());
+    auto second = kj::heap<TestFactory>(*io.provider, kj::mv(shared));
+
+    auto firstBytes = factory_config(*first->factory);
+    auto secondBytes = factory_config(*second->factory);
+    KJ_ASSERT(firstBytes.size() > 0);
+    KJ_EXPECT(firstBytes.data() == secondBytes.data());
+    KJ_EXPECT(firstBytes.size() == secondBytes.size());
+    KJ_EXPECT(first->factory->getImpl().config.getServices()[0].getName() == "shared-svc"_kj);
+    KJ_EXPECT(second->factory->getImpl().config.getServices()[0].getName() == "shared-svc"_kj);
+
+    first = nullptr;
+    auto remainingBytes = factory_config(*second->factory);
+    KJ_EXPECT(remainingBytes.data() == secondBytes.data());
+    KJ_EXPECT(second->factory->getImpl().config.getServices()[0].getName() == "shared-svc"_kj);
+  }
+
+  // Drop second before first.
+  {
+    auto shared = makeEncodedConfig("reverse-svc"_kj);
+    auto first = kj::heap<TestFactory>(*io.provider, shared.addRef());
+    auto second = kj::heap<TestFactory>(*io.provider, kj::mv(shared));
+
+    auto firstBytes = factory_config(*first->factory);
+    auto secondBytes = factory_config(*second->factory);
+    KJ_EXPECT(firstBytes.data() == secondBytes.data());
+
+    second = nullptr;
+    auto remainingBytes = factory_config(*first->factory);
+    KJ_EXPECT(remainingBytes.data() == firstBytes.data());
+    KJ_EXPECT(first->factory->getImpl().config.getServices()[0].getName() == "reverse-svc"_kj);
+  }
 }
 
 }  // namespace

@@ -826,7 +826,7 @@ fn start_test_server(
     let raw = ffi::factory_new(
         &PROCESS,
         io.clone(),
-        words,
+        ffi::encoded_config_new(words),
         &test_factory_options(options.experimental, options.multithread.is_some()),
     )
     .unwrap();
@@ -1367,10 +1367,11 @@ fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator
 
     let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
     let io = ffi::loop_io_new(runtime.context()).unwrap();
+    let config = ffi::encoded_config_new(words);
     let coord_raw = ffi::factory_new(
         &PROCESS,
         io.clone(),
-        words.clone(),
+        config.clone(),
         &test_factory_options(true, false),
     )
     .unwrap();
@@ -1378,7 +1379,7 @@ fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator
     let worker_raw = ffi::factory_new(
         &PROCESS,
         io.clone(),
-        words,
+        config,
         &test_factory_options(true, true),
     )
     .unwrap();
@@ -1498,7 +1499,7 @@ fn cluster_duplicate_unique_key_keeps_losing_namespace_local() {
     let raw = ffi::factory_new(
         &PROCESS,
         io.clone(),
-        words,
+        ffi::encoded_config_new(words),
         &test_factory_options(true, false),
     )
     .unwrap();
@@ -1602,7 +1603,7 @@ fn cluster_link_namespaces_failure_does_not_index_unattached_namespace() {
     let raw = ffi::factory_new(
         &PROCESS,
         io.clone(),
-        words,
+        ffi::encoded_config_new(words),
         &test_factory_options(true, false),
     )
     .unwrap();

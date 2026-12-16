@@ -194,6 +194,7 @@ fn run<Fut: Future<Output = Result<()>> + 'static>(
             command_options(settings, options, test, bench)?;
         let process = ffi::process_start(&process_options)?;
         let io = ffi::loop_io_new(runtime.context())?;
+        let config = ffi::encoded_config_new(config);
         let host = multithread.map(|(serve_options, worker_count)| MultithreadHost {
             process: process.clone(),
             config: config.clone(),

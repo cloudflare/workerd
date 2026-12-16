@@ -165,7 +165,7 @@ kj::StringPtr ProcessState::getChannelTokenKey() const {
 kj::Own<WorkerFactory> newWorkerFactory(const ProcessState& process,
     kj::Rc<LoopIo> io,
     kj::Own<WorkerFactory::Options> options,
-    ::rust::Vec<uint64_t> config) {
+    kj::Arc<const EncodedConfig> config) {
   KJ_IF_SOME(writer, process.getAsyncTraceWriter()) {
     options->asyncTraceWriter = writer;
   }

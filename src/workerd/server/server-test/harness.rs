@@ -393,7 +393,7 @@ impl Server {
         let factory = server_ffi::factory_new(
             process(),
             ffi::test_io_loop_io(io),
-            config,
+            server_ffi::encoded_config_new(config),
             &server_ffi::FactoryOptions {
                 console_mode: self.console_mode,
                 async_trace_stacks: None.into(),

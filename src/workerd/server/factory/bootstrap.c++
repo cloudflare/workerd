@@ -224,7 +224,7 @@ kj::Rc<LoopIo> loop_io_new(kj_rs_tokio::TokioAsyncIoContext& loop) {
 
 kj::Own<WorkerFactory> factory_new(const ProcessState& process,
     kj::Rc<LoopIo> io,
-    ::rust::Vec<uint64_t> config,
+    kj::Arc<EncodedConfig> config,
     const FactoryOptions& factoryOptions) {
   auto options = kj::heap<WorkerFactory::Options>();
   applyFactoryOptions(*options, factoryOptions, io->get().fs);
@@ -237,7 +237,7 @@ kj::Own<WorkerFactory> factory_new(const ProcessState& process,
 
 kj::Own<WorkerFactory> factory_new_hosted(const ProcessState& process,
     kj::Rc<LoopIo> io,
-    ::rust::Vec<uint64_t> config,
+    kj::Arc<EncodedConfig> config,
     const FactoryOptions& factoryOptions,
     ::rust::Box<HostFactory> host) {
   auto options = kj::heap<WorkerFactory::Options>();

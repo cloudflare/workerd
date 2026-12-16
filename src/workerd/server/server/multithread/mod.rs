@@ -76,7 +76,7 @@ use crate::tasks::TaskHandle;
 /// Process-level inputs `entry::serve` passes to `run::run` when `--multithreaded` is enabled.
 pub struct MultithreadHost {
     pub process: KjArc<ffi::ProcessState>,
-    pub config: Vec<u64>,
+    pub config: KjArc<ffi::EncodedConfig>,
     pub serve_options: ServeOrTestOptions,
     pub worker_count: usize,
 }

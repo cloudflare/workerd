@@ -12,7 +12,7 @@
 
 #![allow(
     unsafe_code,
-    reason = "holds the cxx bridge, which expands to unsafe FFI glue, the safe wrappers over the bridge's `unsafe fn edit_headers`, `unsafe fn new_*_response` and `unsafe fn image_filter_finish` shims, `ThreadLogger`'s `Send` and `ProcessState`'s `Send` and `Sync`"
+    reason = "holds the cxx bridge, which expands to unsafe FFI glue, the safe wrappers over the bridge's `unsafe fn edit_headers`, `unsafe fn new_*_response` and `unsafe fn image_filter_finish` shims, `ThreadLogger`'s `Send`, `ProcessState`'s `Send` and `Sync`, and `EncodedConfig`'s `Send` and `Sync`"
 )]
 
 pub use assets_router::mitigations::should_block_image_response;
@@ -527,13 +527,12 @@ pub mod ffi {
         fn loop_io_new(event_loop: Pin<&mut TokioAsyncIoContext>) -> Result<KjRc<LoopIo>>;
 
         /// The worker factory over `config` on `process` and `io`, holding a reference to both,
-        /// which it drops after itself, the process's first. `config` is an encoded message
-        /// (segment table, then segments) in 8-byte words. An error means the factory could not
-        /// be built.
+        /// which it drops after itself, the process's first, and retaining a shared reference to
+        /// `config`. An error means the factory could not be built.
         fn factory_new(
             process: &ProcessState,
             io: KjRc<LoopIo>,
-            config: Vec<u64>,
+            config: KjArc<EncodedConfig>,
             options: &FactoryOptions,
         ) -> Result<KjOwn<WorkerFactory>>;
 
@@ -544,7 +543,7 @@ pub mod ffi {
         fn factory_new_hosted(
             process: &ProcessState,
             io: KjRc<LoopIo>,
-            config: Vec<u64>,
+            config: KjArc<EncodedConfig>,
             options: &FactoryOptions,
             host: Box<HostFactory>,
         ) -> Result<KjOwn<WorkerFactory>>;
@@ -589,13 +588,20 @@ pub mod ffi {
     unsafe extern "C++" {
         include!("workerd/server/factory/worker-factory.h");
 
+        /// An immutable, atomically refcounted encoded `Config` message (segment table, then
+        /// segments, in 8-byte words), shared across worker factories without copying its bytes.
+        type EncodedConfig;
+
+        /// Wraps `config` in a shared [`EncodedConfig`] without copying its backing buffer.
+        fn encoded_config_new(config: Vec<u64>) -> KjArc<EncodedConfig>;
+
         /// Everything shared by the workers of one server: the V8 system, the HTTP header
         /// table, the capnp factories, the channel token handler, the inspector. Created by the
         /// command line (`factory_new`) for the lifetime of a run.
         type WorkerFactory;
 
         /// The config, as the bytes of an encoded `Config` message the factory and the server
-        /// both read. Owned by the factory for the run; every reader into it stays valid.
+        /// both read. Retained by the factory for the run; every reader into it stays valid.
         fn factory_config<'a>(factory: &'a WorkerFactory) -> &'a [u8];
         fn factory_experimental(factory: &WorkerFactory) -> bool;
         /// Whether requests get tail workers (`WorkerFactory::Options::tailWorkers`): not under
@@ -1671,6 +1677,14 @@ unsafe impl Send for ffi::ThreadLogger {}
 unsafe impl Send for ffi::ProcessState {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for ffi::ProcessState {}
+
+// SAFETY: `EncodedConfig` is `kj::AtomicRefcounted` and holds only an immutable
+// `::rust::Vec<uint64_t>` whose buffer is freed through Rust's thread-safe global allocator when
+// the last reference drops (factory/worker-factory.h); the bridge reaches it through `const`
+// references and `KjArc` only.
+unsafe impl Send for ffi::EncodedConfig {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for ffi::EncodedConfig {}
 
 // =====================================================================================
 /// A KJ object that forwards to another, which it borrows for its life; the type carries the

@@ -559,8 +559,9 @@ class Server: public kj::PtrTarget {
     auto words = capnp::messageToFlatArray(message);
     auto factory = kj::heap<WorkerFactory>(v8System, timer, monotonicClock, network, entropySource,
         fs, kj::mv(options),
-        kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
-            .as<RustCopy>());
+        encoded_config_new(
+            kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                .as<RustCopy>()));
     auto& started = *server.emplace(new_in_process_server(kj::mv(factory)));
     started.mock_internet();
     for (auto& [deployment, service]: deploymentServices) {

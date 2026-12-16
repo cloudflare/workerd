@@ -61,6 +61,24 @@ static kj::Own<kj::HttpHeaderTable> buildHeaderTable(
 }
 
 // =======================================================================================
+// EncodedConfig
+
+EncodedConfig::EncodedConfig(::rust::Vec<uint64_t> words): words(kj::mv(words)) {}
+EncodedConfig::~EncodedConfig() noexcept = default;
+
+kj::ArrayPtr<const capnp::word> EncodedConfig::asWords() const {
+  return workerd::server::asWords(words.as<Kj>());
+}
+
+::rust::Slice<const uint8_t> EncodedConfig::asBytes() const {
+  return words.as<Kj>().asBytes().as<Rust>();
+}
+
+kj::Arc<EncodedConfig> encoded_config_new(::rust::Vec<uint64_t> config) {
+  return kj::arc<EncodedConfig>(kj::mv(config));
+}
+
+// =======================================================================================
 // WorkerFactory
 
 WorkerFactory::Impl::Impl(WorkerFactory& factory,
@@ -71,7 +89,7 @@ WorkerFactory::Impl::Impl(WorkerFactory& factory,
     kj::EntropySource& entropySource,
     kj::Filesystem& fs,
     kj::Own<Options> options,
-    ::rust::Vec<uint64_t> config)
+    kj::Arc<const EncodedConfig> config)
     : v8System(v8System),
       timer(timer),
       monotonicClock(monotonicClock),
@@ -80,7 +98,7 @@ WorkerFactory::Impl::Impl(WorkerFactory& factory,
       fs(fs),
       options(kj::mv(options)),
       configMessage(kj::mv(config)),
-      configReader(asWords(configMessage.as<Kj>()), CONFIG_READER_OPTIONS),
+      configReader(configMessage->asWords(), CONFIG_READER_OPTIONS),
       config(configReader.getRoot<config::Config>()),
       httpOverCapnpFactory(
           byteStreamFactory, headerTableBuilder, capnp::HttpOverCapnpFactory::LEVEL_2),
@@ -126,7 +144,7 @@ WorkerFactory::WorkerFactory(jsg::V8System& v8System,
     kj::EntropySource& entropySource,
     kj::Filesystem& fs,
     kj::Own<Options> options,
-    ::rust::Vec<uint64_t> config)
+    kj::Arc<const EncodedConfig> config)
     : impl(kj::heap<Impl>(*this,
           v8System,
           timer,
@@ -202,7 +220,7 @@ kj::Rc<IoChannelFactory::ActorChannel> WorkerFactory::resolveActor(kj::StringPtr
 }
 
 ::rust::Slice<const uint8_t> factory_config(const WorkerFactory& factory) {
-  return factory.getImpl().configMessage.as<Kj>().asBytes().as<Rust>();
+  return factory.getImpl().configMessage->asBytes();
 }
 const kj::HttpHeaderTable& factory_header_table(const WorkerFactory& factory) {
   return *factory.getImpl().headerTable;

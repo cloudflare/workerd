@@ -1185,8 +1185,13 @@ fn pump_alarms_stop_serving_cancels_coordinator_loop_ports_and_closes_channels()
         modules.reborrow().get(0).set_name("worker.js");
         modules.reborrow().get(0).set_es_module(ECHO_WORKER);
     });
-    let raw =
-        ffi::factory_new(&PROCESS, io.clone(), words, &test_factory_options()).expect("factory");
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        ffi::encoded_config_new(words),
+        &test_factory_options(),
+    )
+    .expect("factory");
     let factory = Rc::new(Factory::new(raw));
     let result = runtime.block_on(async move {
         let report = Reporter::new(
