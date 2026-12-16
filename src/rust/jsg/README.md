@@ -257,8 +257,8 @@ Tested by: the `global-is-not-traced` compile test, for a `Global` field in a re
 std cell, and the `resource-with-gc-references-has-no-drop`, `jsg-struct-has-no-drop` and
 `jsg-oneof-has-no-drop` compile tests, for a `Drop` impl on a type the macros generate code for.
 No test checks a hand-written `impl Traced` that shares traced state some other way or reaches it
-through another kind of cell, a std cell included, a hand-written `impl HoldsNoGcReferences` on a
-type whose `trace` visits something, or a `Drop` impl of a hand-written type that holds GC
+through another kind of cell, a std cell included, a hand-written `impl NoGcReferences` on a
+type that holds a GC reference, or a `Drop` impl of a hand-written type that holds GC
 references; reviewers check those.
 
 ### 3. Don't build on C++ JSG
@@ -598,9 +598,13 @@ impl Scheduler {
 
 `std::cell::Cell` and `std::cell::RefCell` are `Traced` only for types that hold no GC
 references, which the marker trait `jsg::HoldsNoGcReferences` marks; a `jsg::Rc` or a
-`TracedGlobal` in one is a compile error. Wrappers and collections have the marker when their
-contents do, and `#[jsg_struct]` and `#[jsg_oneof]` derive it when every field or variant has it,
-so for them it can't be claimed by hand. `Traced::holds_gc_references()` gives the same answer
+`TracedGlobal` in one is a compile error. It is exactly `Traced` + `jsg::NoGcReferences`, which
+says the same of a type GC never traces, and can't be implemented by hand. Wrappers and
+collections have `NoGcReferences` when their contents do, and `#[jsg_traced]`, `#[jsg_struct]`
+and `#[jsg_oneof]` derive it when every field or variant has it, so for them it can't be claimed
+by hand. `#[jsg_no_gc_references]` derives it for a struct or enum that is not `Traced`, such as
+the value of an `IoContext`'s `IoOwned`, which nothing traces and which may hold something GC must
+not drop, such as a `kj_rs::LoopChecked`. `Traced::holds_gc_references()` gives the same answer
 where generic code can't ask for the bound. So a `jsg::Rc` or `TracedGlobal` that leaves a traced
 field of a live resource is strong, unless a hand-written `impl Traced` reaches it through a std
 cell; see [Safety rules](#safety-rules), rule 2, for the exceptions.

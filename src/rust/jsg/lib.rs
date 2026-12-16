@@ -139,6 +139,7 @@ pub use wrappable::DropCheck;
 pub use wrappable::DropCheckFallback;
 pub use wrappable::FromJS;
 pub use wrappable::HoldsNoGcReferences;
+pub use wrappable::NoGcReferences;
 pub use wrappable::ToJS;
 pub use wrappable::Traced;
 

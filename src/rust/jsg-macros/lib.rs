@@ -20,6 +20,7 @@
 //! | `#[jsg_struct]`          | struct           | Expose a Rust struct as a plain JavaScript object              |
 //! | `#[jsg_oneof]`           | enum             | Accept one of several JavaScript types (`kj::OneOf`)           |
 //! | `#[jsg_traced]`          | struct           | Implement a no-op `Traced` for a struct of GC-free fields      |
+//! | `#[jsg_no_gc_references]`| struct, enum     | Mark a type GC-free without `Traced`, for an `IoOwned`         |
 //!
 //! See [`jsg/README.md`](../jsg/README.md) for full usage documentation.
 
@@ -299,8 +300,8 @@ fn empty_struct_body(
 }
 
 /// Generates the `Traced` impl of a `#[jsg_struct]`, which visits every field, and, unless
-/// `custom_holds_no_gc_references` leaves it to the author, its `HoldsNoGcReferences` impl, which
-/// applies when every field's type implements it.
+/// `custom_holds_no_gc_references` leaves it to the author, its `NoGcReferences` impl, which
+/// applies when every field's type implements it and makes the struct `HoldsNoGcReferences`.
 fn struct_traced_impl(
     name: &syn::Ident,
     fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
@@ -313,9 +314,9 @@ fn struct_traced_impl(
             // Higher-ranked, so that a field that holds a GC reference leaves the struct without the
             // impl instead of failing to compile as a trivially false bound.
             #[automatically_derived]
-            impl jsg::HoldsNoGcReferences for #name
+            impl jsg::NoGcReferences for #name
             where
-                #(for<'__jsgl> #field_types: jsg::HoldsNoGcReferences,)*
+                #(for<'__jsgl> #field_types: jsg::NoGcReferences,)*
             {
             }
         }
@@ -1423,8 +1424,8 @@ pub fn jsg_oneof(attr: TokenStream, item: TokenStream) -> TokenStream {
 // #[jsg_traced]
 // =============================================================================
 
-/// Implements a no-op `Traced` and `jsg::HoldsNoGcReferences` for a struct or enum of GC-free
-/// fields.
+/// Implements a no-op `Traced` and `jsg::NoGcReferences`, which make it
+/// `jsg::HoldsNoGcReferences`, for a struct or enum of GC-free fields.
 ///
 /// Each field's type, in every variant of an enum, must implement `HoldsNoGcReferences`, so a
 /// field that can hold a GC reference, such as a `jsg::Rc` or a `TracedGlobal`, fails to compile.
@@ -1441,4 +1442,30 @@ pub fn jsg_oneof(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn jsg_traced(_attr: TokenStream, item: TokenStream) -> TokenStream {
     traced::generate_traced_impl(item)
+}
+
+// =============================================================================
+// #[jsg_no_gc_references]
+// =============================================================================
+
+/// Implements `jsg::NoGcReferences`, and not `Traced`, for a struct or enum of fields that hold
+/// no GC references.
+///
+/// Each field's type, in every variant of an enum, must implement `NoGcReferences`, so a field
+/// that can hold a GC reference, such as a `jsg::Rc` or a `TracedGlobal`, fails to compile. It is
+/// for a value GC never reaches, such as one an `IoContext` owns, that holds something GC must not
+/// drop, such as a `kj_rs::LoopChecked`. Not being `Traced`, the type can go into an `IoOwned` but
+/// not directly into a resource or a reaction's data. A type that may go there uses
+/// `#[jsg_traced]`.
+///
+/// ```ignore
+/// #[jsg_no_gc_references]
+/// struct CallState {
+///     id: u64,
+///     waker: kj_rs::LoopChecked<Waker>,
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn jsg_no_gc_references(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    traced::generate_no_gc_references_impl(item)
 }

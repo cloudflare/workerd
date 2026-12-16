@@ -524,7 +524,7 @@ impl<R: Resource + Send> Traced for Weak<R> {
     }
 }
 
-impl<R: Resource + Send> crate::HoldsNoGcReferences for Weak<R> {}
+impl<R: Resource + Send> crate::NoGcReferences for Weak<R> {}
 
 /// The resource's node, as C++ reports a `jsg::Ref`; nothing for a resource of another isolate,
 /// whose wrapper the snapshot cannot read.

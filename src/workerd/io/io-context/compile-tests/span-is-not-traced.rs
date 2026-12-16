@@ -10,6 +10,7 @@ use jsg_macros::jsg_resource;
 
 #[jsg_macros::jsg_traced]
 pub struct Spanned(SpanBuilder); //~ ERROR E0277
+//~^ ERROR E0277
 
 #[jsg_resource] //~ ERROR E0277
 pub struct SpanResource {

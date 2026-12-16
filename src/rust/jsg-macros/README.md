@@ -10,7 +10,7 @@ boilerplate when implementing the JSG type system for Rust-backed JavaScript API
 | `lib.rs`      | Public macro entry points — thin dispatchers only                              |
 | `resource.rs` | Code generation for `#[jsg_resource]` on structs and impl blocks               |
 | `trace.rs`    | GC trace code generation — field classification and `trace()` body emission    |
-| `traced.rs`   | Code generation for `#[jsg_traced]`                                            |
+| `traced.rs`   | Code generation for `#[jsg_traced]` and `#[jsg_no_gc_references]`              |
 | `utils.rs`    | Shared helpers: `extract_named_fields`, `snake_to_camel`, `is_lock_ref`, etc.  |
 
 ---
@@ -62,12 +62,13 @@ conversions are still generated, so the mistake is the only error reported.
 resource struct (see `#[jsg_resource]`), and can be combined with `name`.
 RTTI describes the fields using their types' `TypeInfo` implementations.
 
-The struct implements `jsg::HoldsNoGcReferences` when every field's type does, which lets it into a
+The struct implements `jsg::NoGcReferences`, and so `jsg::HoldsNoGcReferences`, when every
+field's type does, which lets it into a
 `std::cell::Cell`, `RefCell` or `std::sync::Mutex`, and into an `Arc` if it is also `Sync`. A
 recursive struct, or two that contain each other, can't derive it, since the trait solver reports
 the cycle as an overflow, so `custom_holds_no_gc_references` on one struct in the cycle keeps the
-generated `Traced` impl and leaves the marker to its author, who implements it only if no struct in
-the cycle holds a GC reference.
+generated `Traced` impl and leaves the marker to its author, who implements `jsg::NoGcReferences`
+only if no struct in the cycle holds a GC reference.
 
 ```rust
 #[jsg_struct]
@@ -706,11 +707,18 @@ use no-op `Traced` impls (`#[jsg_traced]` or `jsg::jsg_traced_unchecked!`); cont
 recurse to inner values. `Traced::trace` has no default, so a hand-written impl must spell out
 its visits.
 
-`#[jsg_traced]` on a struct or enum implements a no-op `Traced` and `jsg::HoldsNoGcReferences`,
-bounding each field's type (in every variant, for an enum) by `HoldsNoGcReferences`, so a field
-that holds a `jsg::Rc` or a `TracedGlobal` fails to compile. `jsg::jsg_traced_unchecked!(Foo)`
-makes the same claim without checking it; it is for a type whose fields can't implement the
-marker, such as a wrapper of a type from outside JSG.
+`#[jsg_traced]` on a struct or enum implements a no-op `Traced` and `jsg::NoGcReferences`, which
+make it `jsg::HoldsNoGcReferences`, bounding each field's type (in every variant, for an enum) by
+`HoldsNoGcReferences`, so a field that holds a `jsg::Rc` or a `TracedGlobal` fails to compile.
+`jsg::jsg_traced_unchecked!(Foo)` makes the same claim without checking it; it is for a type whose
+fields can't implement the marker, such as a wrapper of a type from outside JSG.
+
+`#[jsg_no_gc_references]` implements only `jsg::NoGcReferences`, bounding each field's type by it,
+for a type GC never reaches, such as the value of an `IoContext`'s `IoOwned`. Not being `Traced`,
+such a type can't go directly into a resource or a reaction's data, so it may hold something GC
+must not drop, such as a `kj_rs::LoopChecked`, which aborts if dropped where asynchronous
+destructors are forbidden. Prefer it to `jsg_traced_unchecked!` for such a type: the fields are
+checked, and the type stays out of places GC drops.
 
 ### Supported field shapes
 

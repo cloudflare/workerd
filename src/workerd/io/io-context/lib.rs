@@ -653,11 +653,14 @@ impl<'s> IoContextRef<'s> {
     /// [`IoOwned::take`] has taken it. How the value is reached differs from C++; see
     /// [`IoOwned`].
     ///
-    /// `value` must hold no JavaScript handles ([`jsg::HoldsNoGcReferences`]): nothing traces it.
+    /// `value` must hold no JavaScript handles ([`jsg::NoGcReferences`]): nothing traces it. It
+    /// need not be `Traced`, since GC never reaches it: the `IoContext` drops it, on its own
+    /// thread. So it may be something GC must not drop, such as a [`kj_rs::LoopChecked`], while
+    /// the returned handle, which is `Traced`, sits in a resource or a reaction's data.
     ///
     /// # Errors
     /// Fails with an internal error if this `IoContext` is no longer the current one.
-    pub fn add_object<T: jsg::HoldsNoGcReferences + 'static>(
+    pub fn add_object<T: jsg::NoGcReferences + Send + 'static>(
         &self,
         value: T,
     ) -> jsg::Result<IoOwned<T>> {
@@ -1352,7 +1355,7 @@ impl<T: Send> jsg::Traced for Untraced<T> {
     }
 }
 
-impl<T: Send> jsg::HoldsNoGcReferences for Untraced<T> {}
+impl<T: Send> jsg::NoGcReferences for Untraced<T> {}
 
 /// The data of the reactions [`IoContextRef::await_js`] registers.
 struct AwaitJsReaction<T, M> {
@@ -1371,10 +1374,7 @@ impl<T: jsg::HoldsNoGcReferences, M: Copy + Send> jsg::Traced for AwaitJsReactio
     }
 }
 
-impl<T: jsg::HoldsNoGcReferences, M: Copy + Send> jsg::HoldsNoGcReferences
-    for AwaitJsReaction<T, M>
-{
-}
+impl<T: jsg::NoGcReferences, M: Copy + Send> jsg::NoGcReferences for AwaitJsReaction<T, M> {}
 
 /// The reaction to the fulfillment of the promise that [`IoContextRef::await_js`] waits for.
 fn await_js_on_fulfilled<'a, T, M>(
@@ -1508,8 +1508,22 @@ impl<T> IoOwned<T> {
     }
 }
 
-// Holds no JavaScript handles; see `IoContextRef::add_object`.
-jsg::jsg_traced_unchecked!(<T> IoOwned<T>);
+// GC never reaches the value, which the `IoContext` drops (see `IoContextRef::add_object`), so the
+// handle is `Traced`, and may sit in a resource or a reaction's data, for any value that holds no
+// GC references, `Traced` or not. This is how a value GC must not drop, such as a
+// `kj_rs::LoopChecked`, gets there.
+impl<T: jsg::NoGcReferences> jsg::Traced for IoOwned<T>
+where
+    Self: Send,
+{
+    fn trace(&self, _visitor: &mut v8::GcVisitor) {}
+
+    fn holds_gc_references() -> bool {
+        false
+    }
+}
+
+impl<T: jsg::NoGcReferences> jsg::NoGcReferences for IoOwned<T> {}
 
 /// The reference to an [`IoOwned`]'s value that its `IoContext` holds.
 struct SlotRef<T>(Arc<Mutex<Option<T>>>);
@@ -1572,8 +1586,9 @@ impl IoOwnedSpan {
 /// The span of an [`IoOwnedSpan`].
 struct OwnedSpan(SpanBuilder);
 
-// A span holds no JavaScript handles.
-jsg::jsg_traced_unchecked!(OwnedSpan);
+// A span holds no JavaScript handles. Not `Traced`: it must end on its request's event loop, so
+// only its `IoOwned` may sit where GC drops it.
+impl jsg::NoGcReferences for OwnedSpan {}
 
 impl<T> Drop for SlotRef<T> {
     fn drop(&mut self) {
