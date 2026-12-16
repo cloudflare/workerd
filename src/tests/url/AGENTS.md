@@ -30,7 +30,10 @@ non-writable.
   `construction.js`, and the URL test data `kj::Url` passes in
   `legacy-conformance.js`). Legacy constructor errors distinguish `Invalid
   base URL string.`; the standard one says `Invalid URL string.` for
-  everything.
+  everything. Under `nodejs_compat`, the standard backend's parse errors
+  (the constructor and the `href` setter) also have Node.js's `code`
+  `ERR_INVALID_URL` and `input`, plus `base` when one was given, and a
+  sequence initializer's entry that isn't a pair has `ERR_INVALID_TUPLE`.
 - **Setters:** only `href` throws (`Failed to set the 'href' property on
   'URL': ...`); the others leave the URL unchanged on a value they reject.
   The legacy `host`, `hostname` and `port` setters do not validate. A host
