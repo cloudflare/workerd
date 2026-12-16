@@ -12,6 +12,7 @@
 #include <workerd/api/memory-cache.h>
 #include <workerd/io/io-thread-context.h>
 #include <workerd/io/otlp-span-submitter.h>
+#include <workerd/server/bundled-process.h>
 #include <workerd/server/facet-tree-index.h>
 #include <workerd/server/server/bridge.rs.h>
 #include <workerd/server/workerd.capnp.h>
@@ -121,6 +122,7 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   kj::Own<kj::HttpHeaderTable> headerTable;
 
   kj::Maybe<kj::Own<api::MemoryCacheProvider>> ownedMemoryCacheProvider;
+  kj::Maybe<kj::Own<BundledProcessState>> ownedBundledProcessState;
   ChannelTokenHandler channelTokenHandler;
   kj::Maybe<::rust::Box<ServerHandle>> server;
   kj::Maybe<kj::Own<InspectorServiceIsolateRegistrar>> inspectorRegistrar;
@@ -142,6 +144,12 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
       return shared;
     }
     return *KJ_ASSERT_NONNULL(ownedMemoryCacheProvider);
+  }
+  const BundledProcessState& getBundledProcessState() const {
+    KJ_IF_SOME(shared, options->bundledProcessState) {
+      return shared;
+    }
+    return *KJ_ASSERT_NONNULL(ownedBundledProcessState);
   }
   const ServerHandle& getServer() const;
 
@@ -194,6 +202,9 @@ kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& factory,
     kj::ArrayPtr<const uint64_t> ctxExports,
     kj::Arc<StartupGuard> guard,
     kj::Own<kj::CrossThreadPromiseFulfiller<void>> terminationFulfiller);
+
+kj::Promise<kj::Own<CompiledWorker>> compileConfigWorker(
+    const WorkerFactory& factory, const WorkerSpec& spec, uint32_t configService);
 
 // Everything requests on a compiled worker share. Refcounted so that the I/O channel factory of a
 // request in flight keeps it alive after the server drops the worker.

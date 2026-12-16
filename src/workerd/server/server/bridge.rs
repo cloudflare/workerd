@@ -443,8 +443,9 @@ pub mod ffi {
         startup_snapshots: bool,
         /// Whether compiling a Python worker first loads the Pyodide bundle its flags select.
         python_preload: bool,
-        /// Whether this factory shares the process's channel token key and named
-        /// `MemoryCacheProvider` across replicated worker threads (`--multithreaded`).
+        /// Whether this factory shares process-wide state (channel token key, named
+        /// `MemoryCacheProvider`, and bundled process ID / test clock) across replicated worker
+        /// threads (`--multithreaded`).
         share_process_state: bool,
         /// Whether this factory runs under `--multithreaded`.
         multithreaded: bool,

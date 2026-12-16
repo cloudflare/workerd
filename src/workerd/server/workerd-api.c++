@@ -138,6 +138,7 @@ struct WorkerdApi::Impl final {
   JsgWorkerdIsolate jsgIsolate;
   api::MemoryCacheProvider& memoryCacheProvider;
   const PythonConfig& pythonConfig;
+  kj::Maybe<BundledProcessConfig> bundledProcess;
 
   class Configuration {
    public:
@@ -171,7 +172,8 @@ struct WorkerdApi::Impl final {
       kj::Own<JsgIsolateObserver> observerParam,
       api::MemoryCacheProvider& memoryCacheProvider,
       const PythonConfig& pythonConfig = defaultConfig,
-      kj::Maybe<jsg::SnapshotConfig> snapshotConfig = kj::none)
+      kj::Maybe<jsg::SnapshotConfig> snapshotConfig = kj::none,
+      kj::Maybe<BundledProcessConfig> bundledProcess = kj::none)
       : features(capnp::clone(featuresParam)),
         extensions(extensionsParam),
         observer(kj::atomicAddRef(*observerParam)),
@@ -184,7 +186,8 @@ struct WorkerdApi::Impl final {
             /*instantiateTypeWrapper=*/true,
             kj::mv(snapshotConfig)),
         memoryCacheProvider(memoryCacheProvider),
-        pythonConfig(pythonConfig) {
+        pythonConfig(pythonConfig),
+        bundledProcess(kj::mv(bundledProcess)) {
     jsgIsolate.runInLockScope([&](JsgWorkerdIsolate::Lock& lock) {
       if (isNewModuleRegistryEnabled(featuresParam)) {
         jsgIsolate.setUsingNewModuleRegistry();
@@ -210,7 +213,8 @@ WorkerdApi::WorkerdApi(jsg::V8System& v8System,
     const PythonConfig& pythonConfig,
     kj::Array<Worker::Api::InboundListener> inboundListeners,
     kj::Maybe<jsg::SnapshotConfig> snapshotConfig,
-    kj::Maybe<const EmbedderBootstrap&> embedderBootstrap)
+    kj::Maybe<const EmbedderBootstrap&> embedderBootstrap,
+    kj::Maybe<BundledProcessConfig> bundledProcess)
     : impl(kj::heap<Impl>(v8System,
           features,
           extensions,
@@ -219,7 +223,8 @@ WorkerdApi::WorkerdApi(jsg::V8System& v8System,
           kj::mv(observer),
           memoryCacheProvider,
           pythonConfig,
-          kj::mv(snapshotConfig))),
+          kj::mv(snapshotConfig),
+          kj::mv(bundledProcess))),
       inboundListeners(kj::mv(inboundListeners)),
       embedderBootstrap(embedderBootstrap) {}
 WorkerdApi::~WorkerdApi() noexcept(false) {}
@@ -496,6 +501,12 @@ void WorkerdApi::compileModules(jsg::Lock& lockParam,
             module.getInternal() ? jsg::ModuleRegistry::Type::INTERNAL
                                  : jsg::ModuleRegistry::Type::BUILTIN);
       }
+    }
+
+    KJ_IF_SOME(bundled, impl->bundledProcess) {
+      modules->addBuiltinModule("workerd:bundled",
+          lockParam.alloc<BundledProcess>(kj::str(bundled.processId), bundled.clockSkew.addRef()),
+          jsg::ModuleRegistry::Type::BUILTIN);
     }
   });
 }
@@ -807,7 +818,8 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
     capnp::List<config::Extension>::Reader extensions,
     kj::Maybe<kj::String> maybeFallbackService,
     kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts,
-    jsg::modules::ModuleRegistry::Builder::Options options) {
+    jsg::modules::ModuleRegistry::Builder::Options options,
+    kj::Maybe<BundledProcessConfig> bundledProcess) {
 
   return newWorkerModuleRegistry<JsgWorkerdIsolate_TypeWrapper>(maybeSource, featureFlags,
       bundleBase,
@@ -933,6 +945,20 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
 
     builder.add(publicExtensionsBuilder.finish());
     builder.add(privateExtensionsBuilder.finish());
+
+    KJ_IF_SOME(bundled, bundledProcess) {
+      jsg::modules::ModuleBundle::BuiltinBuilder bundledBuilder(
+          jsg::modules::ModuleBundle::BuiltinBuilder::Type::BUILTIN);
+      static const auto kBundledSpecifier = "workerd:bundled"_url;
+      bundledBuilder.addSynthetic(kBundledSpecifier,
+          jsg::modules::Module::newJsgObjectModuleHandler<BundledProcess,
+              JsgWorkerdIsolate_TypeWrapper>(
+              [processId = kj::str(bundled.processId), clockSkew = bundled.clockSkew.addRef()](
+                  jsg::Lock& js) mutable {
+        return js.alloc<BundledProcess>(kj::str(processId), clockSkew.addRef());
+      }));
+      builder.add(bundledBuilder.finish());
+    }
 
     // If we have a fallback service configured, add the fallback bundle.
     // The fallback bundle is used only in workerd local development mode.

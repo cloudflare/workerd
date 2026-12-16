@@ -57,6 +57,7 @@
 // NOLINTNEXTLINE(misc-include-cleaner)
 #include <workerd/jsg/setup.h>
 #include <workerd/rust/jsg-cpp/jsg-cpp.h>
+#include <workerd/server/bundled-process.h>
 #include <workerd/server/workerd-debug-port-client.h>
 
 namespace workerd::server {
@@ -119,6 +120,7 @@ namespace workerd::server {
   EW_EXPORT_LOOPBACK_ISOLATE_TYPES,                     \
   EW_PERFORMANCE_ISOLATE_TYPES,                         \
   EW_TRACING_ISOLATE_TYPES,                             \
+  EW_BUNDLED_PROCESS_ISOLATE_TYPES,                     \
   EW_WORKERD_DEBUG_PORT_CLIENT_ISOLATE_TYPES,           \
   EW_WRAPPED_BINDING_ISOLATE_TYPES,                     \
   workerd::api::EnvModule,                              \

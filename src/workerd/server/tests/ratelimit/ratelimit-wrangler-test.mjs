@@ -6,6 +6,7 @@
 // limit and then refuses, and without --experimental the server refuses to
 // start and says why.
 
+import http from 'node:http';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,12 @@ import { env } from 'node:process';
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { serve } from '../wrangler-serve.mjs';
+
+const MULTITHREADED =
+  env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
+const MULTITHREADED_ARGS = MULTITHREADED
+  ? ['--multithreaded', '--loops=3']
+  : [];
 
 const WRANGLER = {
   name: 'ratelimit',
@@ -26,30 +33,55 @@ const WRANGLER = {
 
 const WORKER = `export default {
   async fetch(request, env) {
-    const { success } = await env.LIMITER.limit({ key: 'k' });
+    const key = new URL(request.url).searchParams.get('key') ?? 'k';
+    const { success } = await env.LIMITER.limit({ key });
     return new Response(null, { status: success ? 200 : 429 });
   },
 };
 `;
+
+function requestStatus(port, path, agent) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path, agent }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+  });
+}
 
 test('ratelimits in a wrangler.jsonc', async () => {
   const dir = await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'ratelimit-'));
   await writeFile(join(dir, 'wrangler.jsonc'), JSON.stringify(WRANGLER));
   await writeFile(join(dir, 'index.js'), WORKER);
 
-  const refused = await serve(dir, []);
+  const refused = await serve(dir, [...MULTITHREADED_ARGS]);
   assert.notStrictEqual(refused.code, 0);
   assert.match(refused.stderr, /rate-limit bindings.*--experimental/s);
 
-  const server = await serve(dir, ['--experimental']);
-  // Calls straddling a minute boundary would start a new window.
-  const second = Date.now() % 60_000;
-  if (second > 55_000) await new Promise((r) => setTimeout(r, 60_000 - second));
-  const status = async () =>
-    (await fetch(`http://127.0.0.1:${server.port}/`)).status;
-  assert.deepStrictEqual(
-    [await status(), await status(), await status()],
-    [200, 200, 429]
-  );
-  await server.stop();
+  const server = await serve(dir, ['--experimental', ...MULTITHREADED_ARGS]);
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  try {
+    // Requests over one keep-alive connection hit a single worker thread and
+    // observe its exact per-thread limit. Retry with a fresh key if the 3 calls
+    // straddled a 60 s window boundary.
+    let statuses;
+    let sameWindow = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const startWindow = Math.floor(Date.now() / 60_000);
+      const status = () =>
+        requestStatus(server.port, `/?key=k${attempt}`, agent);
+      statuses = [await status(), await status(), await status()];
+      const endWindow = Math.floor(Date.now() / 60_000);
+      if (startWindow === endWindow) {
+        sameWindow = true;
+        break;
+      }
+    }
+    assert.ok(sameWindow, 'rate-limit requests kept straddling 60 s windows');
+    assert.deepStrictEqual(statuses, [200, 200, 429]);
+  } finally {
+    agent.destroy();
+    await server.stop();
+  }
 });

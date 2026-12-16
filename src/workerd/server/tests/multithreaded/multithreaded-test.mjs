@@ -1356,3 +1356,570 @@ test('workerd serve --multithreaded --loops overrides default worker thread coun
     }
   }
 });
+
+function getJsonWithAgent(port, path, agent) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path, agent }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        body += chunk;
+      });
+      res.on('end', () => {
+        if (res.statusCode !== 200) {
+          reject(new Error(`GET ${path} -> ${res.statusCode}: ${body}`));
+          return;
+        }
+        resolve(JSON.parse(body));
+      });
+    });
+    req.on('error', reject);
+  });
+}
+
+test('bundled queues, ratelimit, cron, and kv share process identity and test clock under --multithreaded', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-bundled-'));
+  const queueStore = join(dir, 'queue-store');
+  const cronStore = join(dir, 'cron-store');
+  const kvStore = join(dir, 'kv-store');
+  const appStore = join(dir, 'app-store');
+  await mkdir(queueStore);
+  await mkdir(cronStore);
+  await mkdir(kvStore);
+  await mkdir(appStore);
+
+  const BUNDLED_APP_JS = `
+import { DurableObject } from "cloudflare:workers";
+
+let isolateId = null;
+function getIsolateId() {
+  return (isolateId ??= crypto.randomUUID());
+}
+
+export class Recorder extends DurableObject {
+  #queues = [];
+  #crons = [];
+
+  recordQueue(bodies) {
+    this.#queues.push(...bodies);
+  }
+  recordCron(event) {
+    this.#crons.push(event);
+  }
+  snapshot() {
+    return { queues: [...this.#queues], crons: [...this.#crons] };
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const recorder = env.RECORDER.get(env.RECORDER.idFromName("singleton"));
+    if (url.pathname === "/no-bounce") {
+      const counts = [];
+      for (let i = 0; i < 12; i++) {
+        const q = env["Q" + i];
+        await q.send("m1");
+        await q.send("m2");
+        counts.push((await q.metrics()).backlogCount);
+      }
+      return Response.json({ isolateId: getIsolateId(), counts });
+    }
+    if (url.pathname === "/spread") {
+      const barrier = url.searchParams.get("barrier");
+      if (barrier) {
+        const res = await fetch(barrier);
+        await res.text();
+      }
+      await env.SPREAD0.send("s");
+      const c0 = (await env.SPREAD0.metrics()).backlogCount;
+      await env.SPREAD1.send("s");
+      const c1 = (await env.SPREAD1.metrics()).backlogCount;
+      return Response.json({ isolateId: getIsolateId(), counts: [c0, c1] });
+    }
+    if (url.pathname === "/queue/send-delayed") {
+      const body = url.searchParams.get("body") ?? "d";
+      const delaySeconds = Number(url.searchParams.get("delay") ?? 0);
+      await env.DELAYED.send(body, { contentType: "text", delaySeconds });
+      return Response.json({ isolateId: getIsolateId(), ok: true });
+    }
+    if (url.pathname === "/queues/clock") {
+      const res = await env.QUEUES.fetch(
+        "http://queues/clock" + url.search,
+        { method: "POST" }
+      );
+      return Response.json({ isolateId: getIsolateId(), ...(await res.json()) });
+    }
+    if (url.pathname === "/ratelimit") {
+      const key = url.searchParams.get("key") ?? "k";
+      const { success } = await env.LIMITER.limit({ key });
+      return Response.json({ isolateId: getIsolateId(), success });
+    }
+    if (url.pathname === "/ratelimit/clock") {
+      const res = await env.RATELIMIT.fetch(
+        "http://ratelimit/clock" + url.search,
+        { method: "POST" }
+      );
+      return Response.json({ isolateId: getIsolateId(), ...(await res.json()) });
+    }
+    if (url.pathname === "/cron/clock") {
+      const res = await env.CRON.fetch(
+        "http://cron/clock" + url.search,
+        { method: "POST" }
+      );
+      return Response.json({ isolateId: getIsolateId(), ...(await res.json()) });
+    }
+    if (url.pathname === "/kv/put") {
+      const key = url.searchParams.get("key") ?? "k";
+      const value = url.searchParams.get("value") ?? "v";
+      const expirationTtl = Number(url.searchParams.get("ttl") ?? 60);
+      await env.KV.put(key, value, { expirationTtl });
+      return Response.json({ isolateId: getIsolateId(), ok: true });
+    }
+    if (url.pathname === "/kv/read") {
+      const key = url.searchParams.get("key") ?? "k";
+      const value = await env.KV.get(key);
+      const listed = await env.KV.list();
+      return Response.json({
+        isolateId: getIsolateId(),
+        value,
+        keys: listed.keys.map((k) => k.name),
+      });
+    }
+    if (url.pathname === "/kv/clock") {
+      const res = await env.KV_WORKER.fetch(
+        "http://kv/clock" + url.search,
+        { method: "POST" }
+      );
+      return Response.json({ isolateId: getIsolateId(), status: res.status });
+    }
+    if (url.pathname === "/recorded") {
+      return Response.json(await recorder.snapshot());
+    }
+    return new Response("not found", { status: 404 });
+  },
+  async queue(batch, env) {
+    const recorder = env.RECORDER.get(env.RECORDER.idFromName("singleton"));
+    await recorder.recordQueue(batch.messages.map((m) => m.body));
+  },
+  async scheduled(controller, env) {
+    const recorder = env.RECORDER.get(env.RECORDER.idFromName("singleton"));
+    await recorder.recordCron({
+      cron: controller.cron,
+      scheduledTime: controller.scheduledTime,
+    });
+  },
+};
+`;
+
+  const queueBinding = (binding, name) =>
+    `( name = "${binding}", queue = ( name = "queues", props = ( json = "{\\"queue\\": \\"${name}\\"}" ) ) )`;
+
+  const qBindings = [
+    ...Array.from({ length: 12 }, (_, i) => queueBinding(`Q${i}`, `q${i}`)),
+    queueBinding('SPREAD0', 'spread0'),
+    queueBinding('SPREAD1', 'spread1'),
+    queueBinding('DELAYED', 'delayed'),
+  ].join(',\n          ');
+
+  const configPath = join(dir, 'config.capnp');
+  await writeFile(join(dir, 'app.js'), BUNDLED_APP_JS);
+  await writeFile(
+    configPath,
+    `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    ( name = "internet", network = ( allow = ["public", "private"] ) ),
+    ( name = "queue-store", disk = ( path = ${JSON.stringify(queueStore)}, writable = true ) ),
+    ( name = "cron-store", disk = ( path = ${JSON.stringify(cronStore)}, writable = true ) ),
+    ( name = "kv-store", disk = ( path = ${JSON.stringify(kvStore)}, writable = true ) ),
+    ( name = "app-store", disk = ( path = ${JSON.stringify(appStore)}, writable = true ) ),
+    ( name = "app",
+      worker = (
+        modules = [ ( name = "app.js", esModule = embed "app.js" ) ],
+        compatibilityDate = "2026-01-01",
+        globalOutbound = "internet",
+        bindings = [
+          ${qBindings},
+          ( name = "QUEUES", service = "queues" ),
+          ( name = "RATELIMIT", service = "ratelimit" ),
+          ( name = "CRON", service = "cron" ),
+          ( name = "KV", kvNamespace = ( name = "kv", props = ( json = "{\\"namespace\\": \\"mt\\"}" ) ) ),
+          ( name = "KV_WORKER", service = ( name = "kv", props = ( json = "{\\"namespace\\": \\"mt\\"}" ) ) ),
+          ( name = "LIMITER", service = (
+              name = "ratelimit",
+              entrypoint = "RateLimit",
+              props = ( json = "{\\"namespace\\": \\"mt\\", \\"limit\\": 2, \\"period\\": 60}" ) ) ),
+          ( name = "RECORDER", durableObjectNamespace = "Recorder" ),
+        ],
+        durableObjectNamespaces = [
+          ( className = "Recorder", uniqueKey = "Recorder", enableSql = true ),
+        ],
+        durableObjectStorage = ( localDisk = "app-store" ),
+      )
+    ),
+    ( name = "queues",
+      worker = (
+        modules = [ ( name = "queues.js", bundled = "/workerd/queues.js" ) ],
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = [ "service_binding_extra_handlers" ],
+        bindings = [
+          ( name = "SHARD", durableObjectNamespace = "QueueShard" ),
+          ( name = "CONSUMERS", json = "{\\"delayed\\": {\\"consumer\\": \\"app\\", \\"maxBatchTimeout\\": 0}}" ),
+          ( name = "app", service = "app" ),
+          ( name = "CLUSTERED", json = "true" ),
+          ( name = "TEST_CLOCK", json = "true" ),
+        ],
+        durableObjectNamespaces = [
+          ( className = "QueueShard", uniqueKey = "QueueShard", enableSql = true ),
+        ],
+        durableObjectStorage = ( localDisk = "queue-store" ),
+      )
+    ),
+    ( name = "ratelimit",
+      worker = (
+        modules = [ ( name = "ratelimit.js", bundled = "/workerd/ratelimit.js" ) ],
+        compatibilityDate = "2026-01-01",
+        bindings = [
+          ( name = "TEST_CLOCK", json = "true" ),
+        ],
+      )
+    ),
+    ( name = "cron",
+      worker = (
+        modules = [ ( name = "cron.js", bundled = "/workerd/cron.js" ) ],
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = [ "service_binding_extra_handlers" ],
+        bindings = [
+          ( name = "SCHEDULE", durableObjectNamespace = "Schedule" ),
+          ( name = "CRONS", json = "{\\"app\\": [\\"0 * * * *\\"]}" ),
+          ( name = "app", service = "app" ),
+          ( name = "TEST_CLOCK", json = "true" ),
+        ],
+        durableObjectNamespaces = [
+          ( className = "Schedule", uniqueKey = "Schedule", enableSql = true ),
+        ],
+        durableObjectStorage = ( localDisk = "cron-store" ),
+      )
+    ),
+    ( name = "kv",
+      worker = (
+        modules = [ ( name = "kv.js", bundled = "/workerd/kv.js" ) ],
+        compatibilityDate = "2026-01-01",
+        bindings = [
+          ( name = "SHARD", durableObjectNamespace = "KVNamespace" ),
+          ( name = "BLOBS", service = "kv-store" ),
+          ( name = "TEST_CLOCK", json = "true" ),
+        ],
+        durableObjectNamespaces = [
+          ( className = "KVNamespace", uniqueKey = "KVNamespace", enableSql = true ),
+        ],
+        durableObjectStorage = ( localDisk = "kv-store" ),
+      )
+    ),
+  ],
+  sockets = [ ( name = "http", address = "127.0.0.1:0", http = (), service = "app" ) ],
+);
+`
+  );
+
+  const helper = await startHelperServer(3);
+  const harness = new WorkerdServerHarness({
+    workerdBinary: env.WORKERD_BINARY,
+    workerdConfig: configPath,
+    listenPortNames: ['http'],
+    extraArgs: ['--multithreaded', '--loops=3', '--experimental'],
+    inspector: false,
+    captureStderr: true,
+  });
+
+  let stopped = false;
+  const agents = Array.from(
+    { length: 3 },
+    () => new http.Agent({ keepAlive: true, maxSockets: 1 })
+  );
+  try {
+    await harness.start();
+    const port = await harness.getListenPort('http');
+
+    // 1. Distinct per-thread shard seeds + pin one keep-alive agent to each of the 3 loops:
+    //    3 concurrent threads each send 1 message to SPREAD0 and SPREAD1. If all 3 shared a shard
+    //    seed, their 3 serial DO enqueues on each single shard would yield max(count) === 3 for
+    //    both queues; with independent random seeds across 1024 shards, all 3 colliding on both
+    //    queues has p < 1e-12.
+    const barrierUrl = encodeURIComponent(
+      `http://127.0.0.1:${helper.port}/barrier`
+    );
+    const spread = await Promise.all(
+      agents.map((agent) =>
+        getJsonWithAgent(port, `/spread?barrier=${barrierUrl}`, agent)
+      )
+    );
+    assert.equal(
+      new Set(spread.map((r) => r.isolateId)).size,
+      3,
+      'expected 3 distinct worker threads to participate in spread test'
+    );
+    assert.ok(
+      Math.max(...spread.map((r) => r.counts[0])) < 3 ||
+        Math.max(...spread.map((r) => r.counts[1])) < 3,
+      `expected distinct per-thread shard seeds across threads, got ${JSON.stringify(spread)}`
+    );
+    const [pinnedAgent, siblingAgent, thirdAgent] = agents;
+    thirdAgent.destroy();
+    const pinnedIsolateId = spread[0].isolateId;
+    const siblingIsolateId = spread[1].isolateId;
+    assert.notEqual(pinnedIsolateId, siblingIsolateId);
+
+    // Poll `/recorded` alternating across `pinnedAgent` and `siblingAgent` so neither keep-alive
+    // connection sits idle past hyper's 15 s header timeout while waiting.
+    const waitFor = async (pred, timeoutMs = 10_000) => {
+      const deadline = Date.now() + timeoutMs;
+      let pollIdx = 0;
+      while (Date.now() < deadline) {
+        const agent = pollIdx++ % 2 === 0 ? pinnedAgent : siblingAgent;
+        const snap = await getJsonWithAgent(port, '/recorded', agent);
+        if (pred(snap)) return snap;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const last = await getJsonWithAgent(port, '/recorded', pinnedAgent);
+      throw new Error(
+        `timed out waiting for condition; last=${JSON.stringify(last)}`
+      );
+    };
+
+    // 2. Clustered queues.js must not bounce when a shard lives on a sibling thread:
+    //    all 12 queues sent twice from one thread must each hold both messages on their first shard.
+    const noBounce = await getJsonWithAgent(port, '/no-bounce', pinnedAgent);
+    assert.equal(noBounce.isolateId, pinnedIsolateId);
+    assert.deepEqual(
+      noBounce.counts,
+      Array(12).fill(2),
+      `expected every clustered queue shard to stay pinned without bouncing, got ${JSON.stringify(noBounce.counts)}`
+    );
+
+    // 3. Shared TEST_CLOCK for queues.js across threads: both sends stay on pinnedAgent so the
+    //    second send wakes the same shard holding `later`, while the 60 s advance is split across
+    //    two confirmed-distinct threads (30 s each). Regardless of which loop hosts the shard DO,
+    //    at least 30 s of the advance runs on a sibling thread, so `later` cannot become due
+    //    within the 10 s wait unless clockSkew is shared across threads.
+    const send1 = await getJsonWithAgent(
+      port,
+      '/queue/send-delayed?body=later&delay=60',
+      pinnedAgent
+    );
+    assert.equal(send1.isolateId, pinnedIsolateId);
+    const qClock1 = await getJsonWithAgent(
+      port,
+      '/queues/clock?advance=30000',
+      pinnedAgent
+    );
+    assert.equal(qClock1.isolateId, pinnedIsolateId);
+    const qClock2 = await getJsonWithAgent(
+      port,
+      '/queues/clock?advance=30000',
+      siblingAgent
+    );
+    assert.equal(qClock2.isolateId, siblingIsolateId);
+    const send2 = await getJsonWithAgent(
+      port,
+      '/queue/send-delayed?body=now&delay=0',
+      pinnedAgent
+    );
+    assert.equal(send2.isolateId, pinnedIsolateId);
+    const afterQueue = await waitFor((s) => s.queues.length >= 2);
+    assert.deepEqual([...afterQueue.queues].sort(), ['later', 'now']);
+
+    // 4. ratelimit.js enforces per-thread limits and shares TEST_CLOCK across threads.
+    //    Ensure > 29 s remain in the current 60 s window so the first 3 calls cannot naturally
+    //    straddle a boundary and only the cross-thread advance can open the next window.
+    const rlInit = await getJsonWithAgent(
+      port,
+      '/ratelimit/clock?advance=0',
+      pinnedAgent
+    );
+    const remInWindow = 60_000 - (rlInit.now % 60_000);
+    if (remInWindow < 30_000) {
+      await getJsonWithAgent(
+        port,
+        `/ratelimit/clock?advance=${remInWindow + 1000}`,
+        pinnedAgent
+      );
+    }
+    const r1 = await getJsonWithAgent(
+      port,
+      '/ratelimit?key=shared-clk',
+      pinnedAgent
+    );
+    const r2 = await getJsonWithAgent(
+      port,
+      '/ratelimit?key=shared-clk',
+      pinnedAgent
+    );
+    const r3 = await getJsonWithAgent(
+      port,
+      '/ratelimit?key=shared-clk',
+      pinnedAgent
+    );
+    assert.equal(r1.isolateId, pinnedIsolateId);
+    assert.equal(r2.isolateId, pinnedIsolateId);
+    assert.equal(r3.isolateId, pinnedIsolateId);
+    assert.deepEqual([r1.success, r2.success, r3.success], [true, true, false]);
+    const rlClock = await getJsonWithAgent(
+      port,
+      '/ratelimit/clock?advance=60000',
+      siblingAgent
+    );
+    assert.equal(rlClock.isolateId, siblingIsolateId);
+    const r4 = await getJsonWithAgent(
+      port,
+      '/ratelimit?key=shared-clk',
+      pinnedAgent
+    );
+    assert.equal(
+      r4.isolateId,
+      pinnedIsolateId,
+      'keep-alive connection should remain on the same worker thread'
+    );
+    assert.equal(
+      r4.success,
+      true,
+      'clock advance on another thread must open a new rate-limit window on the original thread'
+    );
+
+    // 5. cron.js shares TEST_CLOCK across threads and fires its hourly scheduled handler.
+    //    If we are within 30 s of the top of the hour, let that imminent occurrence fire first so
+    //    the next armed occurrence is a full hour away (jumping past an already-armed alarm would
+    //    be kept by cron.js's `alarm + offset <= p.armAt` guard). Then split the advance across
+    //    pinnedAgent and siblingAgent so at least half (> 14 s) runs on a sibling thread of the
+    //    Schedule DO.
+    let cronState = await getJsonWithAgent(
+      port,
+      '/cron/clock?advance=0',
+      pinnedAgent
+    );
+    assert.equal(cronState.isolateId, pinnedIsolateId);
+    if (cronState.at.app - cronState.now < 30_000) {
+      const imminent = cronState.at.app;
+      const nudge = imminent - 1000 - cronState.now;
+      if (nudge > 0) {
+        await getJsonWithAgent(
+          port,
+          `/cron/clock?advance=${nudge}`,
+          pinnedAgent
+        );
+      }
+      await waitFor(
+        (s) => s.crons.some((c) => c.scheduledTime >= imminent),
+        15_000
+      );
+      cronState = await getJsonWithAgent(
+        port,
+        '/cron/clock?advance=0',
+        pinnedAgent
+      );
+      assert.equal(cronState.isolateId, pinnedIsolateId);
+    }
+    const targetOccurrence = cronState.at.app;
+    const firstHalf = Math.floor((targetOccurrence - 2000 - cronState.now) / 2);
+    assert.ok(
+      firstHalf > 10_000,
+      `expected first half > 10 s, got ${firstHalf}`
+    );
+    const cronClock1 = await getJsonWithAgent(
+      port,
+      `/cron/clock?advance=${firstHalf}`,
+      pinnedAgent
+    );
+    assert.equal(cronClock1.isolateId, pinnedIsolateId);
+    const secondHalf = targetOccurrence - 1500 - cronClock1.now;
+    assert.ok(
+      secondHalf > 10_000,
+      `expected second half > 10 s, got ${secondHalf}`
+    );
+    let cronClock2 = await getJsonWithAgent(
+      port,
+      `/cron/clock?advance=${secondHalf}`,
+      siblingAgent
+    );
+    assert.equal(cronClock2.isolateId, siblingIsolateId);
+    if (cronClock2.now >= targetOccurrence) {
+      // Dispatch took more than 1.5 s and crossed the occurrence before arm() ran; step back just
+      // before targetOccurrence so arm() re-arms it to fire in ~2.5 s.
+      cronClock2 = await getJsonWithAgent(
+        port,
+        `/cron/clock?advance=${targetOccurrence - 2500 - cronClock2.now}`,
+        siblingAgent
+      );
+      assert.equal(cronClock2.isolateId, siblingIsolateId);
+    }
+    const afterCron = await waitFor((s) =>
+      s.crons.some((c) => c.scheduledTime >= targetOccurrence)
+    );
+    assert.ok(afterCron.crons.some((c) => c.cron === '0 * * * *'));
+
+    // 6. kv.js shares TEST_CLOCK across threads: write a key with a 60 s TTL, split a 70 s
+    //    clock advance across pinnedAgent and siblingAgent (35 s each) so at least 35 s always
+    //    runs on a sibling thread of the KVNamespace DO, and verify both get() and list() observe
+    //    expiry from another thread.
+    const kvPut = await getJsonWithAgent(
+      port,
+      '/kv/put?key=ttl-key&value=val&ttl=60',
+      pinnedAgent
+    );
+    assert.equal(kvPut.isolateId, pinnedIsolateId);
+    const kvBefore = await getJsonWithAgent(
+      port,
+      '/kv/read?key=ttl-key',
+      siblingAgent
+    );
+    assert.equal(kvBefore.isolateId, siblingIsolateId);
+    assert.equal(kvBefore.value, 'val');
+    assert.deepEqual(kvBefore.keys, ['ttl-key']);
+    const kvClock1 = await getJsonWithAgent(
+      port,
+      '/kv/clock?advance=35000',
+      pinnedAgent
+    );
+    assert.equal(kvClock1.isolateId, pinnedIsolateId);
+    assert.equal(kvClock1.status, 200);
+    const kvMid = await getJsonWithAgent(
+      port,
+      '/kv/read?key=ttl-key',
+      siblingAgent
+    );
+    assert.equal(kvMid.isolateId, siblingIsolateId);
+    assert.equal(kvMid.value, 'val');
+    assert.deepEqual(kvMid.keys, ['ttl-key']);
+    const kvClock2 = await getJsonWithAgent(
+      port,
+      '/kv/clock?advance=35000',
+      siblingAgent
+    );
+    assert.equal(kvClock2.isolateId, siblingIsolateId);
+    assert.equal(kvClock2.status, 200);
+    const kvAfter = await getJsonWithAgent(
+      port,
+      '/kv/read?key=ttl-key',
+      pinnedAgent
+    );
+    assert.equal(kvAfter.isolateId, pinnedIsolateId);
+    assert.equal(kvAfter.value, null);
+    assert.deepEqual(kvAfter.keys, []);
+
+    for (const agent of agents) agent.destroy();
+    const [code, signal] = await harness.stop();
+    stopped = true;
+    if (platform !== 'win32') {
+      assert.equal(code, 0);
+      assert.equal(signal, null);
+    }
+  } finally {
+    for (const agent of agents) agent.destroy();
+    if (!stopped) {
+      await harness.stop();
+    }
+    await helper.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

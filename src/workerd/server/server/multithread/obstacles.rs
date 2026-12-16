@@ -69,20 +69,6 @@ fn obstacles(config: config::Reader<'_>) -> Result<Vec<Obstacle>> {
                  use localDisk instead.",
             ));
         }
-        if let Ok(worker::Which::Modules(modules)) = worker.which()
-            && modules.map_err(capnp_error)?.iter().any(|m| {
-                matches!(
-                    m.which(),
-                    Ok(worker::module::Which::Bundled(Ok(path))) if path == "/workerd/ratelimit.js"
-                )
-            })
-        {
-            found.push(Obstacle::own(
-                &name,
-                "--multithreaded cannot be used with the bundled ratelimit Worker \
-                 (its counters live in isolate-local memory).",
-            ));
-        }
     }
     Ok(found)
 }

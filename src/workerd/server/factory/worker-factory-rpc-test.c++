@@ -6,6 +6,7 @@
 
 #include <workerd/api/worker-rpc.h>
 #include <workerd/jsg/setup.h>
+#include <workerd/server/bundled-process.h>
 #include <workerd/server/compiled-bindings.capnp.h>
 #include <workerd/server/factory/worker-factory.h>
 #include <workerd/server/workerd.capnp.h>
@@ -20,7 +21,13 @@
 #include <kj/filesystem.h>
 #include <kj/test.h>
 
+#include <limits>
+
 namespace workerd::server {
+
+WD_STRONG_BOOL(UseNewModuleRegistry);
+WD_STRONG_BOOL(IncludeBundled);
+
 namespace {
 
 jsg::V8System v8System;
@@ -484,6 +491,225 @@ KJ_TEST("WorkerFactory instances share EncodedConfig without copying and drop in
     KJ_EXPECT(remainingBytes.data() == firstBytes.data());
     KJ_EXPECT(first->factory->getImpl().config.getServices()[0].getName() == "reverse-svc"_kj);
   }
+}
+
+// Encodes an empty `Globals` message for `WorkerSpec.globals`.
+::rust::Vec<uint64_t> emptyGlobals() {
+  capnp::MallocMessageBuilder message;
+  message.initRoot<Globals>();
+  auto words = capnp::messageToFlatArray(message);
+  return kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+      .as<kj_rs::RustCopy>();
+}
+
+// Builds a `WorkerFactory` whose config defines bundled services (`svc-a` with a nested module
+// path and `svc-b` with a flat module path) and one regular service (`plain`), each importing
+// `workerd:bundled`.
+kj::Own<WorkerFactory> makeBundledTestFactory(kj::AsyncIoProvider& provider,
+    kj::EntropySource& entropy,
+    kj::Filesystem& fs,
+    kj::Maybe<const BundledProcessState&> sharedState,
+    UseNewModuleRegistry useNewModuleRegistry) {
+  static constexpr kj::StringPtr PROBE_SCRIPT = R"(
+    import bundled from 'workerd:bundled';
+    globalThis.__bundled = bundled;
+    export default { fetch() { return new Response('ok'); } };
+  )"_kj;
+
+  capnp::MallocMessageBuilder message;
+  auto config = message.initRoot<config::Config>();
+  auto services = config.initServices(3);
+
+  auto initService = [&](uint idx, kj::StringPtr name, kj::StringPtr mainName,
+                         IncludeBundled includeBundled,
+                         kj::StringPtr bundledName = "ratelimit.js"_kj) {
+    auto svc = services[idx];
+    svc.setName(name);
+    auto worker = svc.initWorker();
+    worker.setCompatibilityDate("2026-01-01");
+    if (useNewModuleRegistry) {
+      auto flags = worker.initCompatibilityFlags(1);
+      flags.set(0, "new_module_registry");
+    }
+    auto modules = worker.initModules(includeBundled ? 2 : 1);
+    modules[0].setName(mainName);
+    modules[0].setEsModule(PROBE_SCRIPT);
+    if (includeBundled) {
+      modules[1].setName(bundledName);
+      modules[1].setBundled("/workerd/ratelimit.js");
+    }
+  };
+
+  initService(0, "svc-a", "services/main.js", IncludeBundled::YES, "services/ratelimit.js");
+  initService(1, "svc-b", "main.js", IncludeBundled::YES);
+  initService(2, "plain", "main.js", IncludeBundled::NO);
+
+  auto words = capnp::messageToFlatArray(message);
+  auto configWords = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                         .as<kj_rs::RustCopy>();
+  auto options = kj::heap<WorkerFactory::Options>();
+  options->experimental = true;
+  options->bundledProcessState = sharedState;
+  return kj::heap<WorkerFactory>(v8System, provider.getTimer(), kj::systemPreciseMonotonicClock(),
+      provider.getNetwork(), entropy, fs, kj::mv(options), encoded_config_new(kj::mv(configWords)));
+}
+
+kj::Own<CompiledWorker> compileService(
+    kj::WaitScope& waitScope, const WorkerFactory& factory, kj::StringPtr name, uint32_t index) {
+  WorkerSpec spec{
+    .name = ::rust::String(name.cStr()),
+    .inbound_listeners = {},
+    .globals = emptyGlobals(),
+    .access_blob_header = kj::none,
+    .memory_limit_mb = 0,
+  };
+  auto compiled = compileConfigWorker(factory, spec, index).wait(waitScope);
+  compiled->getImpl().getWorker().runInLockScope(Worker::Lock::TakeSynchronously(kj::none),
+      [&](Worker::Lock&) { compiled->getImpl().ctxExportsHandle = kj::none; });
+  return compiled;
+}
+
+kj::Own<CompiledWorker> compileServiceLazy(
+    kj::WaitScope& waitScope, const WorkerFactory& factory, kj::StringPtr name, uint32_t index) {
+  auto globals = emptyGlobals();
+  WorkerSpec spec{
+    .name = ::rust::String(name.cStr()),
+    .inbound_listeners = {},
+    .globals = globals,
+    .access_blob_header = kj::none,
+    .memory_limit_mb = 0,
+  };
+  return factory_compile_lazy_worker(
+      factory, spec, index, ::rust::Slice<const uint64_t>(globals.data(), globals.size()))
+      .wait(waitScope);
+}
+
+KJ_TEST("workerd:bundled shares processId and per-service clockSkew across factories") {
+  auto io = kj::setupAsyncIo();
+  NullEntropySource entropy;
+  auto fs = kj::newDiskFilesystem();
+
+  BundledProcessState shared;
+  auto factory1 =
+      makeBundledTestFactory(*io.provider, entropy, *fs, shared, UseNewModuleRegistry::NO);
+  auto factory2 =
+      makeBundledTestFactory(*io.provider, entropy, *fs, shared, UseNewModuleRegistry::NO);
+  auto isolatedFactory =
+      makeBundledTestFactory(*io.provider, entropy, *fs, kj::none, UseNewModuleRegistry::NO);
+  auto factoryNewReg =
+      makeBundledTestFactory(*io.provider, entropy, *fs, shared, UseNewModuleRegistry::YES);
+
+  auto svcA1 = compileService(io.waitScope, *factory1, "svc-a", 0);
+  auto svcA2 = compileServiceLazy(io.waitScope, *factory2, "svc-a", 0);
+  auto svcB2 = compileService(io.waitScope, *factory2, "svc-b", 1);
+  auto svcAIsolated = compileService(io.waitScope, *isolatedFactory, "svc-a", 0);
+  auto plain = compileService(io.waitScope, *factory1, "plain", 2);
+  auto svcANewReg = compileService(io.waitScope, *factoryNewReg, "svc-a", 0);
+  auto plainNewReg = compileService(io.waitScope, *factoryNewReg, "plain", 2);
+
+  KJ_EXPECT(worker_info(*svcA1).errors.empty());
+  KJ_EXPECT(worker_info(*svcA2).errors.empty());
+  KJ_EXPECT(worker_info(*svcB2).errors.empty());
+  KJ_EXPECT(worker_info(*svcAIsolated).errors.empty());
+  KJ_EXPECT(worker_info(*svcANewReg).errors.empty());
+  // Non-bundled workers must not be able to import workerd:bundled under either module registry.
+  for (const auto* rejected: {plain.get(), plainNewReg.get()}) {
+    auto plainErrors = worker_info(*rejected).errors;
+    KJ_ASSERT(!plainErrors.empty());
+    KJ_EXPECT(kj::str(plainErrors[0]).contains("workerd:bundled"_kj), plainErrors[0]);
+  }
+
+  auto readId = [](const CompiledWorker& w) -> kj::String {
+    kj::String result;
+    w.getImpl().getWorker().runInLockScope(
+        Worker::Lock::TakeSynchronously(kj::none), [&](Worker::Lock& lock) {
+      JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
+        auto bundled = js.v8Get(lock.getContext()->Global(), "__bundled").As<v8::Object>();
+        v8::String::Utf8Value utf8(js.v8Isolate, js.v8Get(bundled, "processId"));
+        result = kj::str(kj::StringPtr(*utf8, utf8.length()));
+      });
+    });
+    return result;
+  };
+
+  auto readSkew = [](const CompiledWorker& w) -> double {
+    double result = 0;
+    w.getImpl().getWorker().runInLockScope(
+        Worker::Lock::TakeSynchronously(kj::none), [&](Worker::Lock& lock) {
+      JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
+        auto bundled = js.v8Get(lock.getContext()->Global(), "__bundled").As<v8::Object>();
+        result = js.v8Get(bundled, "clockSkew").As<v8::Number>()->Value();
+      });
+    });
+    return result;
+  };
+
+  auto advance = [](const CompiledWorker& w, double deltaMs) -> kj::Maybe<kj::String> {
+    kj::Maybe<kj::String> error;
+    w.getImpl().getWorker().runInLockScope(
+        Worker::Lock::TakeSynchronously(kj::none), [&](Worker::Lock& lock) {
+      JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
+        auto bundled = js.v8Get(lock.getContext()->Global(), "__bundled").As<v8::Object>();
+        auto fn = js.v8Get(bundled, "advanceClock").As<v8::Function>();
+        v8::Local<v8::Value> arg = v8::Number::New(js.v8Isolate, deltaMs);
+        js.tryCatch([&]() { jsg::check(fn->Call(lock.getContext(), bundled, 1, &arg)); },
+            [&](jsg::Value exception) {
+          error = jsg::JsValue(exception.getHandle(js)).toString(js);
+        });
+      });
+    });
+    return error;
+  };
+
+  auto idA1 = readId(*svcA1);
+  auto idA2 = readId(*svcA2);
+  auto idB2 = readId(*svcB2);
+  auto idANewReg = readId(*svcANewReg);
+  auto idIsolated = readId(*svcAIsolated);
+  KJ_EXPECT(idA1.size() == 36);
+  KJ_EXPECT(idA1 == idA2);
+  KJ_EXPECT(idA1 == idB2);
+  KJ_EXPECT(idA1 == idANewReg);
+  KJ_EXPECT(idA1 != idIsolated);
+
+  KJ_EXPECT(readSkew(*svcA1) == 0.0);
+  KJ_EXPECT(readSkew(*svcA2) == 0.0);
+  KJ_EXPECT(readSkew(*svcB2) == 0.0);
+  KJ_EXPECT(readSkew(*svcANewReg) == 0.0);
+  KJ_EXPECT(readSkew(*svcAIsolated) == 0.0);
+
+  KJ_EXPECT(advance(*svcA1, 5000.0) == kj::none);
+  KJ_EXPECT(readSkew(*svcA1) == 5000.0);
+  KJ_EXPECT(readSkew(*svcA2) == 5000.0);
+  KJ_EXPECT(readSkew(*svcANewReg) == 5000.0);
+  KJ_EXPECT(readSkew(*svcB2) == 0.0);
+  KJ_EXPECT(readSkew(*svcAIsolated) == 0.0);
+
+  KJ_EXPECT(advance(*svcA2, -1500.0) == kj::none);
+  KJ_EXPECT(readSkew(*svcA1) == 3500.0);
+  KJ_EXPECT(readSkew(*svcA2) == 3500.0);
+  KJ_EXPECT(readSkew(*svcANewReg) == 3500.0);
+
+  // Fractional advances accumulate without truncation across both module registries.
+  KJ_EXPECT(advance(*svcA1, 0.5) == kj::none);
+  KJ_EXPECT(advance(*svcANewReg, 0.5) == kj::none);
+  KJ_EXPECT(readSkew(*svcA1) == 3501.0);
+  KJ_EXPECT(readSkew(*svcA2) == 3501.0);
+  KJ_EXPECT(readSkew(*svcANewReg) == 3501.0);
+
+  for (double bad: {std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()}) {
+    auto err = KJ_ASSERT_NONNULL(advance(*svcA1, bad));
+    KJ_EXPECT(
+        err.startsWith("RangeError: clock advance must be a finite number of milliseconds"), err);
+  }
+  KJ_EXPECT(readSkew(*svcA1) == 3501.0);
+
+  // Overflowing the accumulated double throws RangeError without mutating skew.
+  KJ_EXPECT(advance(*svcB2, std::numeric_limits<double>::max()) == kj::none);
+  auto overflowErr = KJ_ASSERT_NONNULL(advance(*svcB2, std::numeric_limits<double>::max()));
+  KJ_EXPECT(overflowErr.startsWith("RangeError: clock skew overflow"), overflowErr);
+  KJ_EXPECT(readSkew(*svcB2) == std::numeric_limits<double>::max());
 }
 
 }  // namespace

@@ -186,7 +186,8 @@ Wrangler configs:
   - secrets_store_secrets read <NAME> from the environment at startup
     (upper-cased, non-alphanumerics as _, e.g. api-key -> API_KEY) and
     never write values to disk; Workers can only call get().
-  - ratelimits count in memory per instance and reset on restart.
+  - ratelimits count in memory per instance (per worker thread under
+    --multithreaded, so limits are approximate) and reset on restart.
   - secrets_store_secrets and ratelimits use JS RPC and need
     compatibility_date >= 2024-04-03 (or the rpc flag); secrets before
     2024-03-26 also need fetcher_no_get_put_delete.

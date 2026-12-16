@@ -9,14 +9,26 @@ wd_test(
 
 # `workerd serve` of a wrangler.jsonc's ratelimits.
 # Large: it may wait up to 5 s for a minute's last seconds to pass.
-wd_js_test(
-    name = "ratelimit-wrangler-test",
+[wd_js_test(
+    name = name,
     size = "large",
     data = [
         "//src/workerd/server:workerd",
         "//src/workerd/server/tests:wrangler-serve_js_lib",
     ],
     entry_point = "ratelimit-wrangler-test.mjs",
-    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    env = env,
     tags = ["js-test"],
-)
+) for name, env in [
+    (
+        "ratelimit-wrangler-test",
+        {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    ),
+    (
+        "ratelimit-wrangler-multithreaded-test",
+        {
+            "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
+            "WORKERD_MULTITHREADED": "1",
+        },
+    ),
+]]

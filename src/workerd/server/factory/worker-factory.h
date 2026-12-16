@@ -96,6 +96,7 @@ using FacetStart = kj::Function<kj::Promise<Worker::Actor::FacetManager::StartIn
 using ActorBroken = kj::Promise<void>;
 
 class CompiledWorker;
+class BundledProcessState;
 class ActorHandle;
 class ActorStorage;
 class EgressChannel;
@@ -198,6 +199,10 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     // so named `memoryCache` bindings share entries across threads. When unset, the factory owns a
     // private provider.
     kj::Maybe<api::MemoryCacheProvider&> memoryCacheProvider;
+    // Process-wide `BundledProcessState`, shared across factories built on the same `ProcessState`
+    // so bundled server Workers share a process UUID and per-service test clock across threads.
+    // When unset, the factory owns a private state.
+    kj::Maybe<const BundledProcessState&> bundledProcessState;
   };
 
   // `config` is the shared encoded config message; the factory retains a reference for the run and

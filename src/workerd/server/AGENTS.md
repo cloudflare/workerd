@@ -39,6 +39,7 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
 | `config-compiler.h/c++`                      | Compiles a schema-file config (`capnp::SchemaParser` over `schema-file.h`) into an encoded message for `cli/lib.rs`; reports parse errors as data and registers the files it reads for `--watch`                                                             |
 | `schema-file.h/c++`                          | The `capnp::SchemaFile` implementations: config files on disk with workerd's import resolution, and the schemas built into the binary                                                                                                                        |
 | `workerd-api.h/c++`                          | `WorkerdApi`: registers all JS API types with JSG, compiles modules/globals, extracts source from config. `compileGlobals` sets the bindings of a `Globals` message (`compiled-bindings.capnp`) on `env` / `ctx.exports`, one `switch` case per binding kind |
+| `bundled-process.h/c++`                      | `BundledProcessState` (process-wide UUID and per-service atomic clock skew) and the server-only `BundledProcess` JSG object exposed as `workerd:bundled` to Workers declaring a `Worker.Module.bundled` module                                                |
 | `channel-token.h/c++`, `channel-token.capnp` | Opaque token encoding for cross-service channel references; the factory is the `ChannelTokenHandler`, the Rust `Server` its resolver                                                                                                                         |
 | `json-logger.h/c++`, `log-schema.capnp`      | Structured JSON logging for tail workers                                                                                                                                                                                                                     |
 | `v8-platform-impl.h/c++`                     | Custom `v8::Platform` bridging V8 tasks to KJ event loop                                                                                                                                                                                                     |
@@ -164,12 +165,14 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   answer.
 - `workerd serve --multithreaded` rejects `--inspector-addr`. The coordinator and every worker
   check services before building them (`server/multithread/obstacles.rs` inspects config-level
-  obstacles — Workflows, `inMemory` Durable Object storage, and the bundled `ratelimit` Worker —
+  obstacles — Workflows and `inMemory` Durable Object storage —
   while `Factory::refused_in_multithreaded` checks compiled compatibility flags for Python
-  Workers and `enable_nodejs_inspector_local_dev`). In the node's own config, any of these prevent
-  startup outside `--watch`. In cluster deployments, only the affected services and any Workflow
-  engine Workers in the same deployment are refused. They never run and answer requests with 500.
-  Other services can bind them with a warning, and calls through those bindings fail.
+  Workers and `enable_nodejs_inspector_local_dev`). The bundled `ratelimit` Worker runs under
+  `--multithreaded`, with per-worker-thread (approximate) rate-limit counts. In the node's own
+  config, any of these obstacles prevent startup outside `--watch`. In cluster deployments, only the
+  affected services and any Workflow engine Workers in the same deployment are refused. They never
+  run and answer requests with 500. Other services can bind them with a warning, and calls through
+  those bindings fail.
 - Durable and ephemeral namespaces support `preventEviction` on the worker pool. Their objects
   stay alive when idle and reject `unsafe.evict(stub)` (while bulk `evict_all_for_test` skips
   them). Cluster drain hands off durable objects regardless of that flag, and shutdown aborts all
@@ -189,8 +192,8 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   compiles an eligible Worker asynchronously on first dispatch on an on-demand compiler thread
   (`factory/lazy-compiler.c++`) that stops cleanly on drain/shutdown. Each worker thread runs its
   own `kj_rs_tokio::Runtime` and `LoopIo`
-  over the shared `ProcessState` (which supplies a process-wide channel token key and named
-  `MemoryCacheProvider`), with cross-thread DO calls and coordinator `cache` requests multiplexed
+  over the shared `ProcessState` (which supplies a process-wide channel token key, named
+  `MemoryCacheProvider`, and `BundledProcessState`), with cross-thread DO calls and coordinator `cache` requests multiplexed
   over persistent `WorkerdDebugPort` loopback sessions (`LoopPortImpl`) and alarm updates
   forwarded asynchronously through `AlarmHub`'s coalescing FIFO outbox. In cluster mode, the
   coordinator keeps the single cluster node identity, lease thread, cluster peer port, peer

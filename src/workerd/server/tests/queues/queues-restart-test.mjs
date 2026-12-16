@@ -14,6 +14,12 @@ import { env } from 'node:process';
 import { test } from 'node:test';
 import assert from 'node:assert';
 
+const MULTITHREADED =
+  env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
+const MULTITHREADED_ARGS = MULTITHREADED
+  ? ['--multithreaded', '--loops=3']
+  : [];
+
 // `/?q=<binding>&send=<n>&tag=<t>&delay=<s>` sends n messages, `<t><i>`,
 // and answers the shard's metrics; `/clock` goes to the queues Worker.
 const WORKER = `export default {
@@ -91,6 +97,7 @@ function serve(dir) {
       '--experimental',
       '--control-fd=3',
       '--socket-addr=http=127.0.0.1:0',
+      ...MULTITHREADED_ARGS,
     ],
     { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] }
   );

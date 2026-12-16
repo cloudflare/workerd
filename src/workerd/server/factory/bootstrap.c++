@@ -231,6 +231,7 @@ kj::Own<WorkerFactory> factory_new(const ProcessState& process,
   if (factoryOptions.share_process_state) {
     options->channelTokenKey = process.getChannelTokenKey();
     options->memoryCacheProvider = process.getMemoryCacheProvider();
+    options->bundledProcessState = process.getBundledProcessState();
   }
   return newWorkerFactory(process, kj::mv(io), kj::mv(options), kj::mv(config));
 }
