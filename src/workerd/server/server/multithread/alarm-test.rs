@@ -1167,6 +1167,7 @@ fn pump_alarms_stop_serving_cancels_coordinator_loop_ports_and_closes_channels()
     use crate::config::Factory;
     use crate::config::Overrides;
     use crate::config::Reporter;
+    use crate::config::WorkerConfigs;
     use crate::multithread::tests::ECHO_WORKER;
     use crate::multithread::tests::PROCESS;
     use crate::multithread::tests::config_words;
@@ -1203,7 +1204,7 @@ fn pump_alarms_stop_serving_cancels_coordinator_loop_ports_and_closes_channels()
             Rc::clone(&factory),
             &Overrides::default(),
             report,
-            HashMap::new(),
+            WorkerConfigs::Eager(HashMap::new()),
             None,
             None,
             &std::collections::HashSet::new(),

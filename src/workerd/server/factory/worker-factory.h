@@ -251,6 +251,12 @@ kj::Promise<kj::Own<CompiledWorker>> factory_new_worker(const WorkerFactory& fac
     kj::Maybe<uint32_t> configService,
     kj::Maybe<kj::Own<DynamicSource>> dynamicSource,
     ChannelTable& channels);
+kj::Promise<kj::Own<CompiledWorker>> factory_compile_lazy_worker(const WorkerFactory& factory,
+    const WorkerSpec& spec,
+    uint32_t configService,
+    ::rust::Slice<const uint64_t> ctxExports);
+void factory_stop_compiler(const WorkerFactory& factory);
+void factory_enable_compiler_test(const WorkerFactory& factory, size_t workerId);
 kj::Promise<WorkerStartupTiming> factory_start_throwaway_worker(
     const WorkerFactory& factory, const WorkerSpec& spec, uint32_t configService);
 

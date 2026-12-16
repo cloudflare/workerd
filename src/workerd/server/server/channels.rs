@@ -425,12 +425,6 @@ pub fn actor_class_channel_from_cxx(
     ))
 }
 
-/// A new, empty [`ChannelTable`], for C++ to compile a worker that nothing links.
-#[must_use]
-pub fn channel_table_new() -> Box<ChannelTable> {
-    Box::default()
-}
-
 #[expect(clippy::boxed_local, reason = "cxx passes a Rust type in a Box")]
 impl ChannelTable {
     /// Sets the channel both special channels reach, replacing any set before.

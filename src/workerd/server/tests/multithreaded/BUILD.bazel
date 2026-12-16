@@ -26,3 +26,15 @@ wd_js_test(
     env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
     tags = ["js-test"],
 )
+
+wd_js_test(
+    name = "lazy-compile-test",
+    size = "large",
+    data = [
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests/cluster:fake-s3_js_lib",
+    ],
+    entry_point = "lazy-compile-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
+)

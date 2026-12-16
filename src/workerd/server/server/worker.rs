@@ -2,11 +2,11 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! A worker service: a compiled worker, its entrypoints and actor classes, and the I/O channel
+//! A worker service: a worker, its entrypoints and actor classes, and the I/O channel
 //! table its requests see.
 //!
-//! The service is built in two steps. `WorkerService::new` compiles the worker through the
-//! factory and keeps, as a [`PendingLink`], every designator its bindings name; once every
+//! `WorkerService::new` compiles the worker or uses the coordinator's validated exports, and
+//! keeps every designator its bindings name as a [`PendingLink`]. Once every
 //! service exists the server resolves those into a [`LinkedChannels`] table and calls `link`.
 //! Until then the service starts no requests.
 
@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::ptr;
 use std::rc::Rc;
 use std::rc::Weak;
+use std::sync::Arc;
 
 use ::worker::Interface;
 use futures::FutureExt;
@@ -82,8 +83,6 @@ pub struct PendingLink {
     pub cache_api_outbound: Option<Designator>,
     pub bindings: CompiledBindings,
     pub loopback: LoopbackGlobals,
-    /// The table compiling the worker filled, which a config worker's leaves empty.
-    pub table: ChannelTable,
     pub tails: Vec<Designator>,
     pub streaming_tails: Vec<Designator>,
     /// `durableObjectStorage.localDisk`: the disk service whose directory holds the storage.
@@ -138,17 +137,16 @@ struct RecycleSpec {
     loopback_globals: Vec<u64>,
 }
 
-/// A compiled worker and what the service graph hangs off it.
-pub struct WorkerService {
-    factory: Rc<Factory>,
-    /// The service's name in the config; none for a dynamic worker, which no token can name.
-    service_name: Option<String>,
-    worker: RefCell<Option<Rc<KjOwn<ffi::CompiledWorker>>>>,
-    /// Keep a failed restart until config reload, so later requests don't retry compilation.
-    recompiling: RefCell<Option<Shared<RemoteHandle<Result<()>>>>>,
-    /// Retained for `workerd bench` and for config workers with a V8 heap limit (so a condemned
-    /// isolate can be recycled cleanly).
-    config_spec: Option<RecycleSpec>,
+/// Borrowed view of a config worker's recompilation inputs (from `config_spec` in single-threaded
+/// mode or `metadata.config` in multithreaded mode).
+struct RecompileSpec<'a> {
+    service_index: u32,
+    spec: &'a ffi::WorkerSpec,
+    loopback_globals: &'a [u64],
+}
+
+/// Validated on the coordinator. All loops number the same exports in the same order.
+pub struct WorkerMetadata {
     /// The default export's handlers, if the worker has a default export.
     default_handlers: Option<HashSet<String>>,
     /// Named exports with their handlers, in export order (loopback channels follow it).
@@ -159,12 +157,59 @@ pub struct WorkerService {
     /// Exported `WorkflowEntrypoint` classes, which `named_entrypoints` also lists (a Workflow
     /// class is a stateless entrypoint at runtime).
     workflow_classes: Vec<String>,
+    /// The `allow_irrevocable_stub_storage` flag: whether tokens to this worker may be stored.
+    persistent_self_tokens: bool,
+    /// Shared only in multithreaded mode. A single-threaded server releases these inputs
+    /// after linking, except for the spec retained by the benchmark runner or memory-limited
+    /// isolate recycling.
+    config: Option<ValidatedConfig>,
+}
+
+struct ValidatedConfig {
+    index: u32,
+    spec: ffi::WorkerSpec,
+    link: Arc<PendingLink>,
+    lazy: bool,
+}
+
+pub enum WorkerStartup {
+    Eager(Vec<ffi::InboundListener>),
+    Coordinator(Vec<ffi::InboundListener>),
+    Replica {
+        metadata: Arc<WorkerMetadata>,
+        broken: bool,
+    },
+}
+
+type Startup = Shared<LocalBoxFuture<'static, Result<()>>>;
+
+/// Lifecycle state of a worker's isolate on this loop.
+enum IsolateState {
+    /// Lazy config worker before first dispatch (or broken replica). Not condemned.
+    Uncompiled,
+    /// Live (or freshly condemned, pending recycle or unload) compiled isolate.
+    Compiled(Rc<KjOwn<ffi::CompiledWorker>>),
+    /// Condemned isolate taken out for recycling or dynamic-worker unload.
+    Condemned,
+}
+
+/// A linked service can receive calls before its isolate exists.
+pub struct WorkerService {
+    /// The service's name in the config; none for a dynamic worker, which no token can name.
+    service_name: Option<String>,
+    worker: RefCell<IsolateState>,
+    metadata: Arc<WorkerMetadata>,
+    startup: RefCell<Option<Startup>>,
+    /// Keep a failed restart until config reload, so later requests don't retry compilation.
+    recompiling: RefCell<Option<Shared<RemoteHandle<Result<()>>>>>,
+    /// Retained for `workerd bench` and for single-threaded config workers with a V8 heap limit
+    /// (so a condemned isolate can be recycled cleanly). Multithreaded workers reuse
+    /// `metadata.config`.
+    config_spec: Option<RecycleSpec>,
     /// `durableObjectStorage.localDisk`'s disk service, which a Workflow's namespace takes its
     /// storage from.
     storage: Option<String>,
-    /// The `allow_irrevocable_stub_storage` flag: whether tokens to this worker may be stored.
-    persistent_self_tokens: bool,
-    pending: RefCell<Option<PendingLink>>,
+    pending: RefCell<Option<Arc<PendingLink>>>,
     channels: RefCell<Option<Rc<LinkedChannels>>>,
     /// The namespaces of the classes the config gives storage to, by class name, in config
     /// order. Cleared by `unlink`: each namespace's class refers back to this service.
@@ -174,6 +219,9 @@ pub struct WorkerService {
     /// Whether this worker rejects every request and actor construction because of config errors
     /// attributed to its deployment.
     broken: Cell<bool>,
+    /// Declared last so `worker`, `startup`, `recompiling`, `channels`, and `namespaces` always
+    /// drop before the factory they borrow.
+    factory: Rc<Factory>,
 }
 
 impl WorkerService {
@@ -186,45 +234,27 @@ impl WorkerService {
         service_index: u32,
         conf: worker::Reader<'_>,
         actor_configs: &ActorConfigs,
-        inbound_listeners: Vec<ffi::InboundListener>,
+        startup: WorkerStartup,
         report: &Reporter,
     ) -> Result<Rc<Self>> {
-        let experimental = factory.experimental();
+        let (inbound_listeners, coordinator) = match startup {
+            WorkerStartup::Eager(inbound) => (inbound, false),
+            WorkerStartup::Coordinator(inbound) => (inbound, true),
+            WorkerStartup::Replica { metadata, broken } => {
+                return Self::replica(factory, &metadata, actor_configs, broken, report).await;
+            }
+        };
         let empty = ActorConfigMap::new();
         let local_actor_configs = actor_configs.get(name).unwrap_or(&empty);
-
-        let mut bindings =
-            compile_bindings(name, conf, actor_configs, local_actor_configs, experimental)
-                .map_err(capnp_error)?;
-        for error in std::mem::take(&mut bindings.errors) {
-            report.service_error(name, error);
-        }
-        for (target, error) in std::mem::take(&mut bindings.reference_errors) {
-            report.service_reference_error(name, &target, error);
-        }
-
-        let access_blob_header = if !conf.has_access_blob_header() {
-            None
-        } else if experimental {
-            Some(text(conf.get_access_blob_header())?)
-        } else {
-            report.service_error(
-                name,
-                format!(
-                    "Worker \"{name}\" has accessBlobHeader configured but this is an experimental \
-                     feature. You must run workerd with `--experimental` to use this feature."
-                ),
-            );
-            None
-        };
-
-        let spec = ffi::WorkerSpec {
-            name: name.to_owned(),
+        let (spec, bindings) = config_bindings(
+            name,
+            conf,
+            actor_configs,
+            local_actor_configs,
+            factory.experimental(),
             inbound_listeners,
-            globals: std::mem::take(&mut bindings.globals),
-            access_blob_header: access_blob_header.into(),
-            memory_limit_mb: worker_memory_limit_mb(name, conf, report)?,
-        };
+            report,
+        )?;
         let mut table = ChannelTable::default();
         let compiled = ffi::factory_new_worker(
             factory.raw(),
@@ -236,12 +266,7 @@ impl WorkerService {
         .await?;
 
         let info = ffi::worker_info(&compiled);
-        for error in info.errors {
-            report.service_error(name, error);
-        }
-        for warning in info.warnings {
-            report.service_warning(name, warning);
-        }
+        let had_errors = report_worker_info(name, &info, report);
 
         let (default_handlers, named_entrypoints) = split_entrypoints(info.entrypoints);
         let named_names: Vec<String> = named_entrypoints.keys().cloned().collect();
@@ -262,27 +287,121 @@ impl WorkerService {
         .map_err(capnp_error)?;
         set_exports(&compiled, &loopback.globals)?;
 
-        let keep_spec = ffi::is_bench_mode() || spec.memory_limit_mb != 0;
-        let config_spec = keep_spec.then(|| RecycleSpec {
-            service_index,
-            spec,
-            loopback_globals: loopback.globals.clone(),
-        });
-        let pending =
-            pending_link(name, conf, bindings, loopback, table, report).map_err(capnp_error)?;
-
-        let this = Rc::new(Self {
-            factory,
-            service_name: Some(name.to_owned()),
-            worker: RefCell::new(Some(Rc::new(compiled))),
-            recompiling: RefCell::new(None),
-            config_spec,
+        if (table.subrequest_len(), table.actor_class_len()) != (0, 0) {
+            return Err(kj::failed!(
+                "compiling config worker {name} added channels to its table"
+            ));
+        }
+        let link =
+            Arc::new(pending_link(name, conf, bindings, loopback, report).map_err(capnp_error)?);
+        let lazy = info.lazy_eligible && !had_errors;
+        let (worker, config, config_spec) = if coordinator {
+            // Validation includes compiling ctx.exports. The coordinator can discard the isolate
+            // and start its own on first dispatch, just like a worker thread.
+            let worker = if lazy {
+                IsolateState::Uncompiled
+            } else {
+                IsolateState::Compiled(Rc::new(compiled))
+            };
+            let config = ValidatedConfig {
+                index: service_index,
+                spec,
+                link: Arc::clone(&link),
+                lazy,
+            };
+            (worker, Some(config), None)
+        } else {
+            let keep_spec = ffi::is_bench_mode() || spec.memory_limit_mb != 0;
+            let config_spec = keep_spec.then(|| RecycleSpec {
+                service_index,
+                spec,
+                loopback_globals: link.loopback.globals.clone(),
+            });
+            (IsolateState::Compiled(Rc::new(compiled)), None, config_spec)
+        };
+        let metadata = Arc::new(WorkerMetadata {
             default_handlers,
             named_entrypoints,
             actor_classes: info.actor_classes,
             workflow_classes: info.workflow_classes,
-            storage: pending.storage.clone(),
             persistent_self_tokens: info.persistent_self_tokens,
+            config,
+        });
+        Ok(Self::from_config(
+            factory,
+            name,
+            local_actor_configs,
+            worker,
+            metadata,
+            link,
+            config_spec,
+        ))
+    }
+
+    /// Every replica starts with the coordinator's channel numbers. Workers that are not
+    /// lazy-eligible (Python, module fallback, or errored under `--watch`) compile eagerly on
+    /// this loop without failing pool startup so tolerant watch mode stays up.
+    async fn replica(
+        factory: Rc<Factory>,
+        metadata: &Arc<WorkerMetadata>,
+        actor_configs: &ActorConfigs,
+        broken: bool,
+        report: &Reporter,
+    ) -> Result<Rc<Self>> {
+        let config = metadata.config.as_ref().ok_or_else(invalid_config_error)?;
+        let name = &config.spec.name;
+        let worker = if broken || config.lazy {
+            IsolateState::Uncompiled
+        } else {
+            let mut table = ChannelTable::default();
+            let compiled = ffi::factory_new_worker(
+                factory.raw(),
+                &config.spec,
+                KjMaybe::Some(config.index),
+                KjMaybe::None,
+                &mut table,
+            )
+            .await?;
+            let info = ffi::worker_info(&compiled);
+            report_worker_info(name, &info, report);
+            set_exports(&compiled, &config.link.loopback.globals)?;
+            IsolateState::Compiled(Rc::new(compiled))
+        };
+        let empty = ActorConfigMap::new();
+        let local = actor_configs.get(name).unwrap_or(&empty);
+        Ok(Self::from_config(
+            factory,
+            name,
+            local,
+            worker,
+            Arc::clone(metadata),
+            Arc::clone(&config.link),
+            None,
+        ))
+    }
+
+    fn from_config(
+        factory: Rc<Factory>,
+        name: &str,
+        local_actor_configs: &ActorConfigMap,
+        worker: IsolateState,
+        metadata: Arc<WorkerMetadata>,
+        pending: Arc<PendingLink>,
+        config_spec: Option<RecycleSpec>,
+    ) -> Rc<Self> {
+        let compiled = match &worker {
+            IsolateState::Compiled(compiled) => Some(Rc::clone(compiled)),
+            IsolateState::Uncompiled | IsolateState::Condemned => None,
+        };
+        let this = Rc::new(Self {
+            factory,
+            service_name: Some(name.to_owned()),
+            worker: RefCell::new(worker),
+            metadata,
+            startup: RefCell::default(),
+            recompiling: RefCell::new(None),
+            config_spec,
+            storage: pending.storage.clone(),
             pending: RefCell::new(Some(pending)),
             channels: RefCell::new(None),
             namespaces: RefCell::new(LinkedHashMap::new()),
@@ -291,9 +410,21 @@ impl WorkerService {
             broken: Cell::new(false),
         });
         this.init_namespaces(local_actor_configs);
-        this.watch_termination()?;
-        Ok(this)
+        if let Some(compiled) = compiled {
+            this.watch_termination(&compiled);
+        }
+        this
     }
+}
+
+fn report_worker_info(name: &str, info: &ffi::WorkerInfo, report: &Reporter) -> bool {
+    for error in &info.errors {
+        report.service_error(name, error.clone());
+    }
+    for warning in &info.warnings {
+        report.service_warning(name, warning.clone());
+    }
+    !info.errors.is_empty()
 }
 
 fn check_startup(compiled: &ffi::CompiledWorker) -> Result<()> {
@@ -322,6 +453,51 @@ fn worker_memory_limit_mb(name: &str, conf: worker::Reader<'_>, report: &Reporte
         return Ok(0);
     }
     Ok(mb)
+}
+
+/// Interpret the config bindings once. Every replica links the same designators.
+fn config_bindings(
+    name: &str,
+    conf: worker::Reader<'_>,
+    actor_configs: &ActorConfigs,
+    local_actor_configs: &ActorConfigMap,
+    experimental: bool,
+    inbound_listeners: Vec<ffi::InboundListener>,
+    report: &Reporter,
+) -> Result<(ffi::WorkerSpec, CompiledBindings)> {
+    let mut bindings =
+        compile_bindings(name, conf, actor_configs, local_actor_configs, experimental)
+            .map_err(capnp_error)?;
+    for error in std::mem::take(&mut bindings.errors) {
+        report.service_error(name, error);
+    }
+    for (target, error) in std::mem::take(&mut bindings.reference_errors) {
+        report.service_reference_error(name, &target, error);
+    }
+
+    let access_blob_header = if !conf.has_access_blob_header() {
+        None
+    } else if experimental {
+        Some(text(conf.get_access_blob_header())?)
+    } else {
+        report.service_error(
+            name,
+            format!(
+                "Worker \"{name}\" has accessBlobHeader configured but this is an experimental \
+                     feature. You must run workerd with `--experimental` to use this feature."
+            ),
+        );
+        None
+    };
+
+    let spec = ffi::WorkerSpec {
+        name: name.to_owned(),
+        inbound_listeners,
+        globals: std::mem::take(&mut bindings.globals),
+        access_blob_header: access_blob_header.into(),
+        memory_limit_mb: worker_memory_limit_mb(name, conf, report)?,
+    };
+    Ok((spec, bindings))
 }
 
 /// The compiled worker's entrypoints, split into the default export's handlers and the named
@@ -414,18 +590,23 @@ impl WorkerService {
         .map_err(capnp_error)?;
         set_exports(&compiled, &loopback.globals).inspect_err(|_| abort_isolate())?;
 
+        let compiled = Rc::new(compiled);
         let this = Rc::new(Self {
             factory,
             service_name: None,
-            worker: RefCell::new(Some(Rc::new(compiled))),
+            worker: RefCell::new(IsolateState::Compiled(Rc::clone(&compiled))),
+            metadata: Arc::new(WorkerMetadata {
+                default_handlers,
+                named_entrypoints,
+                actor_classes: info.actor_classes,
+                workflow_classes: info.workflow_classes,
+                persistent_self_tokens: info.persistent_self_tokens,
+                config: None,
+            }),
+            startup: RefCell::default(),
             recompiling: RefCell::new(None),
             config_spec: None,
-            default_handlers,
-            named_entrypoints,
-            actor_classes: info.actor_classes,
-            workflow_classes: info.workflow_classes,
             storage: None,
-            persistent_self_tokens: info.persistent_self_tokens,
             pending: RefCell::new(None),
             channels: RefCell::new(None),
             namespaces: RefCell::new(LinkedHashMap::new()),
@@ -434,7 +615,7 @@ impl WorkerService {
             broken: Cell::new(false),
         });
 
-        this.watch_termination()?;
+        this.watch_termination(&compiled);
         this.link_dynamic(&loopback, table, first_with_props, server, abort_isolate)?;
         Ok(this)
     }
@@ -489,7 +670,6 @@ fn pending_link(
     conf: worker::Reader<'_>,
     bindings: CompiledBindings,
     loopback: LoopbackGlobals,
-    table: ChannelTable,
     report: &Reporter,
 ) -> capnp::Result<PendingLink> {
     let mut errors = Vec::new();
@@ -539,7 +719,6 @@ fn pending_link(
         cache_api_outbound,
         bindings,
         loopback,
-        table,
         tails,
         streaming_tails,
         storage,
@@ -561,7 +740,7 @@ impl WorkerService {
             {
                 continue;
             }
-            if !self.actor_classes.contains(class_name) {
+            if !self.metadata.actor_classes.contains(class_name) {
                 tracing::warn!(
                     "A DurableObjectNamespace in the config referenced the class \"{class_name}\", \
                      but no such Durable Object class is exported from the worker. Please make \
@@ -583,7 +762,7 @@ impl WorkerService {
                 class_name.clone(),
                 config.clone(),
                 actor_class,
-                self.persistent_self_tokens,
+                self.metadata.persistent_self_tokens,
             );
             self.isolate_namespaces
                 .borrow_mut()
@@ -611,7 +790,7 @@ impl WorkerService {
             key.to_owned(),
             config,
             actor_class,
-            engine.persistent_self_tokens,
+            engine.metadata.persistent_self_tokens,
         );
         if let Some(cluster) = cluster {
             namespace.set_cluster(Rc::clone(cluster));
@@ -646,13 +825,19 @@ impl WorkerService {
     /// Whether the worker exports the Durable Object class `name`.
     #[must_use]
     pub fn has_actor_class(&self, name: &str) -> bool {
-        self.actor_classes.iter().any(|class| class == name)
+        self.metadata
+            .actor_classes
+            .iter()
+            .any(|class| class == name)
     }
 
     /// Whether the worker exports the `WorkflowEntrypoint` class `name`.
     #[must_use]
     pub fn has_workflow_class(&self, name: &str) -> bool {
-        self.workflow_classes.iter().any(|class| class == name)
+        self.metadata
+            .workflow_classes
+            .iter()
+            .any(|class| class == name)
     }
 
     /// Whether the worker exports a plain stateless entrypoint: the `WorkerEntrypoint` named
@@ -662,7 +847,7 @@ impl WorkerService {
     pub fn has_stateless_entrypoint(&self, name: Option<&str>) -> bool {
         match name {
             Some(name) => {
-                self.named_entrypoints.contains_key(name) && !self.has_workflow_class(name)
+                self.metadata.named_entrypoints.contains_key(name) && !self.has_workflow_class(name)
             }
             None => self.has_default_entrypoint(),
         }
@@ -677,22 +862,22 @@ impl WorkerService {
 
     #[must_use]
     pub fn has_default_entrypoint(&self) -> bool {
-        self.default_handlers.is_some()
+        self.metadata.default_handlers.is_some()
     }
 
     /// Whether `entrypoint` (the default when `None`) exports `handler`, e.g. `fetch` or `test`.
     #[must_use]
     pub fn has_handler(&self, entrypoint: Option<&str>, handler: &str) -> bool {
         let handlers = match entrypoint {
-            Some(name) => self.named_entrypoints.get(name),
-            None => self.default_handlers.as_ref(),
+            Some(name) => self.metadata.named_entrypoints.get(name),
+            None => self.metadata.default_handlers.as_ref(),
         };
         handlers.is_some_and(|handlers| handlers.contains(handler))
     }
 
     /// The named entrypoints, in export order.
     pub fn entrypoint_names(&self) -> impl Iterator<Item = &str> {
-        self.named_entrypoints.keys().map(String::as_str)
+        self.metadata.named_entrypoints.keys().map(String::as_str)
     }
 
     /// Times starting this worker in new isolates, for `workerd bench`: starts throwaway copies
@@ -747,9 +932,7 @@ impl WorkerService {
         let entrypoint = if let Some(name) = name {
             // A Durable Object class named as an entrypoint is accepted, with no handlers:
             // calls to it fail at runtime.
-            if !self.named_entrypoints.contains_key(name)
-                && !self.actor_classes.iter().any(|class| class == name)
-            {
+            if !self.metadata.named_entrypoints.contains_key(name) && !self.has_actor_class(name) {
                 return None;
             }
             Some(name.to_owned())
@@ -780,8 +963,8 @@ impl WorkerService {
     #[must_use]
     pub fn has_loopback_entrypoint(&self, name: Option<&str>) -> bool {
         match name {
-            Some(name) => self.named_entrypoints.contains_key(name),
-            None => self.default_handlers.is_some(),
+            Some(name) => self.metadata.named_entrypoints.contains_key(name),
+            None => self.metadata.default_handlers.is_some(),
         }
     }
 
@@ -809,6 +992,7 @@ impl WorkerService {
         persistent: Persistent,
     ) -> Option<Rc<dyn ActorClass>> {
         let class_name = self
+            .metadata
             .actor_classes
             .iter()
             .find(|class| Some(class.as_str()) == name)?;
@@ -830,7 +1014,7 @@ impl WorkerService {
 
 impl WorkerService {
     /// The designators awaiting the link stage. Taken once, by the server's third pass.
-    pub fn take_pending_link(&self) -> Option<PendingLink> {
+    pub fn take_pending_link(&self) -> Option<Arc<PendingLink>> {
         self.pending.borrow_mut().take()
     }
 
@@ -840,16 +1024,12 @@ impl WorkerService {
         if self.channels.borrow().is_some() {
             return Err(kj::failed!("already called link_channels()"));
         }
-        let server = channels.server.upgrade();
-        let exporter = server
-            .as_ref()
-            .and_then(|server| server.otlp_exporter(self.service_name.as_deref()));
-        if let Some(exporter) = exporter {
-            ffi::worker_set_otlp_exporter(
-                &*self.compiled()?,
-                exporter.handle(),
-                &exporter.settings,
-            );
+        let worker = match &*self.worker.borrow() {
+            IsolateState::Compiled(worker) => Some(Rc::clone(worker)),
+            IsolateState::Uncompiled | IsolateState::Condemned => None,
+        };
+        if let Some(worker) = worker {
+            self.install_exporter(&worker, &channels);
         }
         *self.channels.borrow_mut() = Some(Rc::new(channels));
         Ok(())
@@ -867,21 +1047,81 @@ impl WorkerService {
         Ok(())
     }
 
+    fn install_exporter(&self, worker: &ffi::CompiledWorker, channels: &LinkedChannels) {
+        let server = channels.server.upgrade();
+        let exporter = server
+            .as_ref()
+            .and_then(|server| server.otlp_exporter(self.service_name.as_deref()));
+        if let Some(exporter) = exporter {
+            ffi::worker_set_otlp_exporter(worker, exporter.handle(), &exporter.settings);
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> Arc<WorkerMetadata> {
+        Arc::clone(&self.metadata)
+    }
+
+    fn recompile_spec(&self) -> Option<RecompileSpec<'_>> {
+        if let Some(spec) = &self.config_spec {
+            Some(RecompileSpec {
+                service_index: spec.service_index,
+                spec: &spec.spec,
+                loopback_globals: &spec.loopback_globals,
+            })
+        } else {
+            self.metadata.config.as_ref().map(|config| RecompileSpec {
+                service_index: config.index,
+                spec: &config.spec,
+                loopback_globals: &config.link.loopback.globals,
+            })
+        }
+    }
+
+    fn can_recycle(&self) -> bool {
+        self.recompile_spec()
+            .is_some_and(|spec| spec.spec.memory_limit_mb != 0)
+    }
+
+    fn has_compiled(&self) -> bool {
+        matches!(&*self.worker.borrow(), IsolateState::Compiled(_))
+    }
+
     fn compiled(&self) -> Result<Rc<KjOwn<ffi::CompiledWorker>>> {
-        self.worker
-            .borrow()
-            .clone()
-            .ok_or_else(|| kj::overloaded!("Worker is restarting."))
+        match &*self.worker.borrow() {
+            IsolateState::Compiled(worker) => Ok(Rc::clone(worker)),
+            IsolateState::Uncompiled => Err(kj::failed!("Worker has not started")),
+            IsolateState::Condemned => Err(kj::overloaded!("Worker is restarting.")),
+        }
+    }
+
+    /// Whether this worker's current isolate has exceeded its V8 heap limit.
+    /// An uncompiled lazy worker has no isolate yet and is not condemned.
+    #[must_use]
+    pub fn is_condemned(&self) -> bool {
+        match &*self.worker.borrow() {
+            IsolateState::Uncompiled => false,
+            IsolateState::Compiled(worker) => ffi::worker_is_condemned(worker),
+            IsolateState::Condemned => true,
+        }
+    }
+
+    pub(crate) fn abort_facets(&self) {
+        let reason = kj::overloaded!("Worker has exceeded memory limit.");
+        self.isolate_facets.abort_all(Some(&reason));
+    }
+
+    fn watch_termination(self: &Rc<Self>, compiled: &ffi::CompiledWorker) {
+        ffi::worker_watch_termination(compiled, Box::new(WorkerHandle(Rc::downgrade(self))));
     }
 
     /// Starts recycling a condemned config worker's isolate in the background, sharing one
-    /// recompile future across concurrent callers. Returns `None` for dynamic or uncapped
-    /// workers.
-    fn ensure_ready(self: &Rc<Self>) -> Option<Shared<RemoteHandle<Result<()>>>> {
+    /// recompile future across concurrent callers. Returns `None` for dynamic, uncapped, or
+    /// not-yet-compiled workers.
+    fn ensure_recycle(self: &Rc<Self>) -> Option<Shared<RemoteHandle<Result<()>>>> {
         if let Some(existing) = self.recompiling.borrow().clone() {
             return Some(existing);
         }
-        if self.config_spec.is_none()
+        if !self.can_recycle()
             || self.broken.get()
             || self.channels.borrow().is_none()
             || !self.is_condemned()
@@ -907,7 +1147,7 @@ impl WorkerService {
                 result
             })
             .shared();
-        // An abort can reenter ensure_ready(). Publish the task before detaching actors.
+        // An abort can reenter ensure_recycle(). Publish the task before detaching actors.
         *self.recompiling.borrow_mut() = Some(future.clone());
 
         let reason = kj::overloaded!("Worker has exceeded memory limit.");
@@ -923,41 +1163,19 @@ impl WorkerService {
         Some(future)
     }
 
-    /// Whether this worker's current isolate has exceeded its V8 heap limit.
-    #[must_use]
-    pub fn is_condemned(&self) -> bool {
-        self.worker
-            .borrow()
-            .as_ref()
-            .is_none_or(|worker| ffi::worker_is_condemned(worker))
-    }
-
-    pub(crate) fn abort_facets(&self) {
-        let reason = kj::overloaded!("Worker has exceeded memory limit.");
-        self.isolate_facets.abort_all(Some(&reason));
-    }
-
-    fn watch_termination(self: &Rc<Self>) -> Result<()> {
-        ffi::worker_watch_termination(
-            &*self.compiled()?,
-            Box::new(WorkerHandle(Rc::downgrade(self))),
-        );
-        Ok(())
-    }
-
     async fn recycle_inner(self: &Rc<Self>) -> Result<()> {
-        let Some(spec) = &self.config_spec else {
+        let Some(spec) = self.recompile_spec() else {
             return Ok(());
         };
-        let old = self.worker.borrow_mut().take();
-        if let Some(old) = old {
+        let old = std::mem::replace(&mut *self.worker.borrow_mut(), IsolateState::Condemned);
+        if let IsolateState::Compiled(old) = old {
             ffi::worker_unlink(&old);
         }
 
         let mut table = ChannelTable::default();
         let compiled = ffi::factory_new_worker(
             self.factory.raw(),
-            &spec.spec,
+            spec.spec,
             KjMaybe::Some(spec.service_index),
             KjMaybe::None,
             &mut table,
@@ -976,15 +1194,124 @@ impl WorkerService {
                 errors.join("\n")
             ));
         }
-        set_exports(&compiled, &spec.loopback_globals)?;
-        if let Some(channels) = self.channels.borrow().clone()
-            && let Some(server) = channels.server.upgrade()
-            && let Some(exporter) = server.otlp_exporter(self.service_name.as_deref())
-        {
-            ffi::worker_set_otlp_exporter(&compiled, exporter.handle(), &exporter.settings);
+        set_exports(&compiled, spec.loopback_globals)?;
+        if let Some(channels) = self.channels.borrow().clone() {
+            self.install_exporter(&compiled, &channels);
         }
-        *self.worker.borrow_mut() = Some(Rc::new(compiled));
-        self.watch_termination()
+        let compiled = Rc::new(compiled);
+        *self.worker.borrow_mut() = IsolateState::Compiled(Rc::clone(&compiled));
+        self.watch_termination(&compiled);
+        Ok(())
+    }
+
+    /// Waits for either lazy compilation or isolate recycling to finish before dispatch.
+    /// Keeps one compile future per loop, including its deterministic error; cancellation of a
+    /// caller leaves the next caller able to resume it.
+    async fn when_ready(self: &Rc<Self>) -> Result<()> {
+        if self.broken.get() {
+            return Err(invalid_config_error());
+        }
+        if !self.can_recycle() && self.is_condemned() {
+            return Err(kj::overloaded!("Worker has exceeded memory limit."));
+        }
+        if let Some(recycle) = self.ensure_recycle() {
+            return recycle.await;
+        }
+        if self.has_compiled() {
+            return Ok(());
+        }
+        if self.channels.borrow().is_none() {
+            return Err(kj::disconnected!("Worker unlinked"));
+        }
+        let startup = self
+            .startup
+            .borrow_mut()
+            .get_or_insert_with(|| self.compile())
+            .clone();
+        startup.await?;
+        // The isolate may have been condemned between waking up and resuming here.
+        if let Some(recycle) = self.ensure_recycle() {
+            return recycle.await;
+        }
+        Ok(())
+    }
+
+    fn compile(self: &Rc<Self>) -> Startup {
+        let service = Rc::downgrade(self);
+        let factory = Rc::clone(&self.factory);
+        let metadata = self.metadata();
+        async move {
+            let config = metadata.config.as_ref().ok_or_else(invalid_config_error)?;
+            let result = ffi::factory_compile_lazy_worker(
+                factory.raw(),
+                &config.spec,
+                config.index,
+                &config.link.loopback.globals,
+            )
+            .await;
+            // Unlink can run while the job is queued or compiling. Never reinstall the
+            // exporter or publish an isolate on a service whose links have been cleared.
+            let service = service
+                .upgrade()
+                .ok_or_else(|| kj::disconnected!("Worker unlinked"))?;
+            let channels = service
+                .channels
+                .borrow()
+                .clone()
+                .ok_or_else(|| kj::disconnected!("Worker unlinked"))?;
+            let worker = match result {
+                Ok(worker) => worker,
+                Err(error) => match error.r#type() {
+                    cxx::KjExceptionType::Disconnected => {
+                        *service.startup.borrow_mut() = None;
+                        return Err(crate::Error::from(error));
+                    }
+                    cxx::KjExceptionType::Overloaded => {
+                        *service.startup.borrow_mut() = None;
+                        let name = &config.spec.name;
+                        let server = channels.server.upgrade();
+                        let deployment = server
+                            .as_ref()
+                            .and_then(|s| s.report().deployments().services.get(name));
+                        let prefix = deployment
+                            .map_or_else(String::new, |d| format!(r#"deployment "{d}": "#));
+                        tracing::error!(
+                            "{prefix}service {name}: lazy compilation failed transiently: {error}"
+                        );
+                        return Err(kj::overloaded!("jsg.Error: Worker failed to start."));
+                    }
+                    _ => {
+                        let name = &config.spec.name;
+                        let server = channels.server.upgrade();
+                        let deployment = server
+                            .as_ref()
+                            .and_then(|s| s.report().deployments().services.get(name));
+                        let prefix = deployment
+                            .map_or_else(String::new, |d| format!(r#"deployment "{d}": "#));
+                        tracing::error!("{prefix}service {name}: lazy compilation failed: {error}");
+                        // Keep startup diagnostics in the server log. All callers get the same
+                        // error, and deterministic startup failures stay cached on this loop.
+                        return Err(kj::failed!("jsg.Error: Worker failed to start."));
+                    }
+                },
+            };
+            check_startup(&worker)?;
+            service.install_exporter(&worker, &channels);
+            let worker = Rc::new(worker);
+            {
+                let mut state = service.worker.borrow_mut();
+                if !matches!(*state, IsolateState::Uncompiled) {
+                    ffi::worker_unlink(&worker);
+                    return Err(kj::failed!("Worker already started"));
+                }
+                *state = IsolateState::Compiled(Rc::clone(&worker));
+            }
+            service.watch_termination(&worker);
+            *service.startup.borrow_mut() = None;
+            Ok(())
+        }
+        .boxed_local()
+        .shared()
     }
 
     /// Cancels the worker's background work, then drops the namespaces and the channel table, so
@@ -994,10 +1321,16 @@ impl WorkerService {
     /// finds the cell borrowed.
     pub fn unlink(&self) {
         self.isolate_facets.abort_all(None);
-        *self.recompiling.borrow_mut() = None;
-        if let Some(worker) = self.worker.borrow().clone() {
+        let startup = self.startup.borrow_mut().take();
+        let recompiling = self.recompiling.borrow_mut().take();
+        let worker = match &*self.worker.borrow() {
+            IsolateState::Compiled(worker) => Some(Rc::clone(worker)),
+            IsolateState::Uncompiled | IsolateState::Condemned => None,
+        };
+        if let Some(worker) = worker {
             ffi::worker_unlink(&worker);
         }
+        drop((startup, recompiling));
         let namespaces = std::mem::take(&mut *self.namespaces.borrow_mut());
         let channels = self.channels.borrow_mut().take();
         drop((namespaces, channels));
@@ -1032,10 +1365,10 @@ impl WorkerService {
         if self.broken.get() {
             return Err(invalid_config_error());
         }
-        if self.config_spec.is_none() && self.is_condemned() {
+        if !self.can_recycle() && self.is_condemned() {
             return Err(kj::overloaded!("Worker has exceeded memory limit."));
         }
-        if let Some(recycle) = self.ensure_ready() {
+        if let Some(recycle) = self.ensure_recycle() {
             if actor.is_some() {
                 return Err(kj::overloaded!("Worker has exceeded memory limit."));
             }
@@ -1152,13 +1485,30 @@ impl Channel for EntrypointChannel {
         &self,
         mut metadata: KjOwn<RequestMetadata>,
     ) -> Result<KjOwn<WorkerInterface>> {
+        if self.worker.broken.get() {
+            return Err(invalid_config_error());
+        }
         // A restored persistent stub tells the target so that it re-verifies that it still allows
         // persistent stubs; a bit already set by an outer hop is kept.
         ffi::request_metadata_set_from_persistent_stub(metadata.as_mut(), self.persistent);
         // A template called without props runs with empty props.
         let props = self.props.as_deref().map(ffi::frankenvalue_clone);
-        self.worker
-            .start_request(self.entrypoint.as_deref(), props, None, metadata, false)
+        if !matches!(&*self.worker.worker.borrow(), IsolateState::Uncompiled) {
+            return self.worker.start_request(
+                self.entrypoint.as_deref(),
+                props,
+                None,
+                metadata,
+                false,
+            );
+        }
+        let worker = Rc::clone(&self.worker);
+        let entrypoint = self.entrypoint.clone();
+        Ok(::worker::PromisedInterface::new(async move {
+            worker.when_ready().await?;
+            worker.start_request(entrypoint.as_deref(), props, None, metadata, false)
+        })
+        .into_kj())
     }
 
     fn require_allows_transfer(&self) -> Result<()> {
@@ -1215,15 +1565,11 @@ impl ActorClass for ActorClassImpl {
     }
 
     fn start_recycle(&self) {
-        drop(self.worker.ensure_ready());
+        drop(self.worker.ensure_recycle());
     }
 
     fn when_ready(&self) -> LocalBoxFuture<'_, Result<()>> {
-        if let Some(recycle) = self.worker.ensure_ready() {
-            Box::pin(recycle)
-        } else {
-            Box::pin(async { Ok(()) })
-        }
+        Box::pin(self.worker.when_ready())
     }
 
     fn new_actor(&self, request: NewActor<'_>) -> Result<KjOwn<ffi::ActorHandle>> {
@@ -1372,8 +1718,8 @@ impl WorkerHandle {
         let Some(worker) = self.0.upgrade() else {
             return;
         };
-        if worker.config_spec.is_some() {
-            drop(worker.ensure_ready());
+        if worker.can_recycle() {
+            drop(worker.ensure_recycle());
         } else if let Ok(channels) = worker.channels() {
             worker.abort_facets();
             if let Some(abort) = &channels.abort_isolate {
@@ -1382,7 +1728,8 @@ impl WorkerHandle {
             let factory = Rc::clone(worker.factory());
             factory.spawn_detached(async move {
                 worker.unlink();
-                let compiled = worker.worker.borrow_mut().take();
+                let compiled =
+                    std::mem::replace(&mut *worker.worker.borrow_mut(), IsolateState::Condemned);
                 drop(compiled);
             });
         }

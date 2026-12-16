@@ -24,12 +24,33 @@
 
 namespace workerd::server {
 
+// During lazy compilation another thread can interrupt startup through the limit enforcer.
+// The returned scopes unregister the isolate and clear any pending V8 termination.
+class StartupGuard: public kj::AtomicRefcounted {
+ public:
+  virtual ~StartupGuard() noexcept(false) = default;
+  virtual kj::Own<void> enter(
+      jsg::Lock& js, kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime) const = 0;
+
+  // Checked on every isolate lock, including after publication. Must never block.
+  virtual bool holds() const = 0;
+
+  // Whether shutdown has already requested that this compilation stop.
+  virtual bool isStopped() const = 0;
+
+  // A lock also covers JS outside enterStartupJs(), e.g. Proxy traps during export inspection.
+  // The observer drops the returned scope before releasing the V8 lock.
+  virtual kj::Own<void> locked(v8::Isolate* isolate) const = 0;
+};
+
 class SingleTenantIsolateLimitEnforcer final: public IsolateLimitEnforcer {
  public:
   explicit SingleTenantIsolateLimitEnforcer(kj::Maybe<size_t> heapLimit,
-      kj::Own<kj::CrossThreadPromiseFulfiller<void>> terminationFulfiller)
+      kj::Own<kj::CrossThreadPromiseFulfiller<void>> terminationFulfiller,
+      kj::Maybe<kj::Arc<StartupGuard>> guard = kj::none)
       : heapLimit(heapLimit),
-        terminationFulfiller(kj::mv(terminationFulfiller)) {}
+        terminationFulfiller(kj::mv(terminationFulfiller)),
+        guard(kj::mv(guard)) {}
 
   v8::Isolate::CreateParams getCreateParams() override {
     v8::Isolate::CreateParams params;
@@ -51,6 +72,10 @@ class SingleTenantIsolateLimitEnforcer final: public IsolateLimitEnforcer {
       isolate->AddGCEpilogueCallback(&gcEpilogue, this, v8::kGCTypeMarkSweepCompact);
     }
   }
+  // GuardedIsolateObserver needs the V8 isolate once construction completes.
+  v8::Isolate* getCustomized() const {
+    return v8Isolate;
+  }
   ActorCacheSharedLruOptions getActorCacheLruOptions() override {
     return {.softLimit = 16 * (1ull << 20),
       .hardLimit = 128 * (1ull << 20),
@@ -61,12 +86,12 @@ class SingleTenantIsolateLimitEnforcer final: public IsolateLimitEnforcer {
       .neverFlush = true};
   }
   kj::Own<void> enterStartupJs(
-      jsg::Lock&, kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime) const override {
-    return kj::heap<MemoryLimitScope>(*this, limitErrorOrTime);
+      jsg::Lock& js, kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime) const override {
+    return enterStartup(js, limitErrorOrTime);
   }
   kj::Own<void> enterStartupPython(
-      jsg::Lock&, kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime) const override {
-    return kj::heap<MemoryLimitScope>(*this, limitErrorOrTime);
+      jsg::Lock& js, kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime) const override {
+    return enterStartup(js, limitErrorOrTime);
   }
   kj::Own<void> enterDynamicImportJs(
       jsg::Lock&, kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime) const override {
@@ -133,6 +158,30 @@ class SingleTenantIsolateLimitEnforcer final: public IsolateLimitEnforcer {
     }
   };
 
+  struct StartupScope {
+    // Destroy `memoryScope` before `guardScope` so shutdown interruption takes precedence over
+    // memory-limit termination and clears any pending V8 termination cleanly.
+    kj::Own<void> guardScope;
+    MemoryLimitScope memoryScope;
+    StartupScope(kj::Own<void> guardScope,
+        const SingleTenantIsolateLimitEnforcer& enforcer,
+        kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime)
+        : guardScope(kj::mv(guardScope)),
+          memoryScope(enforcer, limitErrorOrTime) {}
+  };
+
+  kj::Own<void> enterStartup(
+      jsg::Lock& js, kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime) const {
+    kj::Own<void> guardScope;
+    KJ_IF_SOME(g, guard) {
+      guardScope = g->enter(js, limitErrorOrTime);
+    }
+    if (guardScope.get() == nullptr) {
+      return kj::heap<MemoryLimitScope>(*this, limitErrorOrTime);
+    }
+    return kj::heap<StartupScope>(kj::mv(guardScope), *this, limitErrorOrTime);
+  }
+
   size_t usedBytes() const {
     v8::HeapStatistics stats;
     v8Isolate->GetHeapStatistics(&stats);
@@ -192,6 +241,7 @@ class SingleTenantIsolateLimitEnforcer final: public IsolateLimitEnforcer {
   mutable std::atomic<bool> exceededHeapLimit{false};
   kj::Own<kj::CrossThreadPromiseFulfiller<void>> terminationFulfiller;
   TrackedWasmInstanceList trackedWasmInstances;
+  kj::Maybe<kj::Arc<StartupGuard>> guard;
 };
 
 class SingleTenantLimitEnforcer final: public LimitEnforcer {

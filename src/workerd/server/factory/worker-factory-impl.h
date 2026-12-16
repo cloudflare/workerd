@@ -86,6 +86,9 @@ uint startInspector(kj::String address,
 
 // =======================================================================================
 
+class LazyCompiler;
+KJ_DECLARE_NON_POLYMORPHIC(LazyCompiler);
+
 class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
  public:
   Impl(WorkerFactory& factory,
@@ -122,6 +125,11 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   kj::Maybe<::rust::Box<ServerHandle>> server;
   kj::Maybe<kj::Own<InspectorServiceIsolateRegistrar>> inspectorRegistrar;
 
+  // Only the factory thread touches this handle. The compiler joins before teardown.
+  kj::Own<LazyCompiler> compiler;
+  bool compilerStopped = false;
+  kj::Maybe<size_t> compilerTestId;
+
   // Background work no request owns: container cleanup, trace delivery, and the Rust server's
   // tasks (factory_spawn). Declared last, so that it is destroyed first: a task may hold anything
   // else here.
@@ -141,21 +149,15 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   void taskFailed(kj::Exception&& exception) override;
 };
 
-// Everything requests on a compiled worker share. Refcounted so that the I/O channel factory of a
-// request in flight keeps it alive after the server drops the worker.
-class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::ErrorHandler {
- public:
-  Impl(const WorkerFactory& factory, kj::String name);
-
-  const WorkerFactory& factory;
+// The result of compilation. For a lazy compile this crosses threads with no dynamic
+// source, no outstanding V8 handles outside the Worker, and no event-loop state.
+struct WorkerProgram {
   kj::String name;
-  WorkerTimerChannel timerChannel;
-  kj::Maybe<kj::Rc<OtlpSpanExporter>> otlpExporter;
-  bool otlpExportsLogs = false;
-  double otlpSampleRatio = 1;
-  kj::String otlpInstanceId;
-  kj::TaskSet waitUntilTasks;
-
+  // A compiler thread reads the immutable config bytes through its own reader. Modules
+  // and extensions can retain views into it for the lifetime of the Worker.
+  // Declared before `configReader`, which borrows its words.
+  kj::Maybe<kj::Arc<const EncodedConfig>> configMessage;
+  kj::Own<capnp::FlatArrayMessageReader> configReader;
   // The compiled compatibility flags of a config worker; a dynamic worker's live in its source.
   kj::Own<capnp::MallocMessageBuilder> flagsArena;
   // A dynamic worker's source: its `env`, its tails and the content its script points into.
@@ -177,6 +179,37 @@ class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::Er
   const Worker& getWorker() const {
     return *KJ_ASSERT_NONNULL(worker);
   }
+};
+
+kj::Exception compileStopped();
+// Stops and joins the factory's lazy compiler thread before destroying factory state.
+void joinLazyCompiler(const WorkerFactory& factory);
+// Blocks until the factory's active lazy compile enters startup JS (`afterStartup == false`)
+// or holds the isolate lock after startup JS exits (`afterStartup == true`), for unit tests.
+void waitForLazyCompilerForTest(const WorkerFactory& factory, bool afterStartup);
+
+kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& factory,
+    const WorkerSpec& spec,
+    uint32_t configService,
+    kj::ArrayPtr<const uint64_t> ctxExports,
+    kj::Arc<StartupGuard> guard,
+    kj::Own<kj::CrossThreadPromiseFulfiller<void>> terminationFulfiller);
+
+// Everything requests on a compiled worker share. Refcounted so that the I/O channel factory of a
+// request in flight keeps it alive after the server drops the worker.
+class CompiledWorker::Impl final: public kj::Refcounted,
+                                  public WorkerProgram,
+                                  private kj::TaskSet::ErrorHandler {
+ public:
+  Impl(const WorkerFactory& factory, WorkerProgram&& program);
+
+  const WorkerFactory& factory;
+  WorkerTimerChannel timerChannel;
+  kj::Maybe<kj::Rc<OtlpSpanExporter>> otlpExporter;
+  bool otlpExportsLogs = false;
+  double otlpSampleRatio = 1;
+  kj::String otlpInstanceId;
+  kj::TaskSet waitUntilTasks;
 
  private:
   void taskFailed(kj::Exception&& exception) override;

@@ -29,7 +29,6 @@ pub use crate::channels::SubrequestChannel;
 pub use crate::channels::WorkerInterfaceList;
 pub use crate::channels::WorkerStub;
 pub use crate::channels::actor_class_channel_from_cxx;
-pub use crate::channels::channel_table_new;
 pub use crate::channels::subrequest_channel_from_cxx;
 pub use crate::cluster::Committer;
 pub use crate::cluster::PeerSession;
@@ -157,6 +156,8 @@ pub mod ffi {
         /// The `allow_irrevocable_stub_storage` compatibility flag: whether channel tokens the
         /// worker hands out may outlive the process.
         persistent_self_tokens: bool,
+        /// Config workers that can start without Pyodide or a module fallback service.
+        lazy_eligible: bool,
         /// The URL of the main module, under which the bundle's modules resolve; empty for a
         /// script that is not a module.
         main_module_url: String,
@@ -641,6 +642,18 @@ pub mod ffi {
             dynamic_source: KjMaybe<KjOwn<DynamicSource>>,
             channels: &mut ChannelTable,
         ) -> Result<KjOwn<CompiledWorker>>;
+        /// Compiles a validated config worker on the factory's compiler thread.
+        async fn factory_compile_lazy_worker(
+            factory: &WorkerFactory,
+            spec: &WorkerSpec,
+            config_service: u32,
+            ctx_exports: &[u64],
+        ) -> Result<KjOwn<CompiledWorker>>;
+        /// Signals stop, rejects queued and future lazy compilations, and interrupts startup JS
+        /// without blocking the calling loop; final thread join happens in `~WorkerFactory`.
+        fn factory_stop_compiler(factory: &WorkerFactory);
+        /// Reports lazy jobs and selects the test module on worker threads.
+        fn factory_enable_compiler_test(factory: &WorkerFactory, worker_id: usize);
         /// Compiles a throwaway copy of the config's worker `services[config_service]`, which
         /// `spec` compiled, in a new isolate, destroys it, and returns how long the phases of
         /// starting it took, for `workerd bench`. The copy has no inspector. Fails if the copy
@@ -1547,7 +1560,6 @@ pub mod ffi {
         /// worker's channels from its source as it rewrites them into the `env`'s channel
         /// numbers. Each `add_*` returns the channel's number.
         type ChannelTable;
-        fn channel_table_new() -> Box<ChannelTable>;
         fn set_global_outbound(self: &mut ChannelTable, channel: Box<SubrequestChannel>);
         fn add_subrequest(self: &mut ChannelTable, channel: Box<SubrequestChannel>) -> u32;
         fn add_actor_class(self: &mut ChannelTable, channel: Box<ActorClassChannel>) -> u32;

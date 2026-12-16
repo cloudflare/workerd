@@ -63,6 +63,7 @@ use crate::config::Factory;
 use crate::config::Overrides;
 use crate::config::Reporter;
 use crate::config::Server;
+use crate::config::WorkerConfigs;
 use crate::config::capnp_error;
 use crate::listen;
 use crate::listen::TcpTls;
@@ -72,6 +73,7 @@ use crate::listen::stream::AcceptorPhase;
 use crate::process::ServeOrTestOptions;
 use crate::process::serve_factory_options;
 use crate::tasks::TaskHandle;
+use crate::worker::WorkerMetadata;
 
 /// Process-level inputs `entry::serve` passes to `run::run` when `--multithreaded` is enabled.
 pub struct MultithreadHost {
@@ -292,13 +294,15 @@ pub enum SocketSpec {
 
 /// Immutable configuration shared across all fixed worker threads.
 pub struct ThreadConfig {
+    pub test_compiler: bool,
     pub host: MultithreadHost,
     pub overrides: Overrides,
     pub deployments: Deployments,
     /// Deployment services marked broken on the coordinator (for example due to coordinator-only
     /// `metadata.sqlite` failures) so worker threads mirror the exact same broken-deployment set.
     pub broken_services: HashSet<String>,
-    pub inbound: HashMap<String, Vec<ffi::InboundListener>>,
+    /// The coordinator's exports and inputs for first use on each loop.
+    pub workers: HashMap<String, Arc<WorkerMetadata>>,
     pub sockets: Vec<SocketSpec>,
     pub draining: watch::Receiver<bool>,
     pub pool: Arc<WorkerPool>,
@@ -327,6 +331,11 @@ async fn build_thread_server(
         &factory_options,
     )?;
     let factory = Rc::new(Factory::new(raw_factory));
+    if config.test_compiler
+        && let MultithreadRole::Worker { worker_id, .. } = &role
+    {
+        ffi::factory_enable_compiler_test(factory.raw(), *worker_id);
+    }
     // The coordinator already reported all config errors and warnings; worker threads stay quiet,
     // while keeping deployment attribution so broken deployments fail with the same error surface.
     let report = Reporter::new(Box::new(|_| {}), Box::new(|_| {}), true).with_deployments(
@@ -348,7 +357,7 @@ async fn build_thread_server(
         Rc::clone(&factory),
         &config.overrides,
         report,
-        config.inbound.clone(),
+        WorkerConfigs::Replicate(config),
         cluster,
         Some(role),
         &config.broken_services,
@@ -545,6 +554,8 @@ impl MultithreadRuntime {
             tracing::warn!("acceptor thread did not stop by the shutdown deadline");
         }
         if matches!(mode, ShutdownMode::Abort) {
+            // A listener failure can bypass the coordinator's drain signal.
+            ffi::factory_stop_compiler(factory.raw());
             self.pool.abort_connections();
             self.stop_coordinator_serving(factory).await;
         } else {
@@ -570,6 +581,10 @@ impl MultithreadRuntime {
         }
         let result = self.pool.stop_async(mode, stop_deadline).await;
         if !matches!(mode, ShutdownMode::Abort) {
+            // Stop coordinator lazy compilation once worker teardown finishes so coordinator
+            // teardown cannot hang while keeping coordinator-hosted services available during
+            // graceful worker drain.
+            ffi::factory_stop_compiler(factory.raw());
             self.stop_coordinator_serving(factory).await;
         }
         self.shut_down = true;
@@ -596,10 +611,11 @@ impl Drop for MultithreadRuntime {
             let _ = self.stop_serving.send_replace(true);
             self.pump_task = None;
             self.alarm_drain.drain(&self.server);
-            if !self.pool.is_idle()
-                && let Some(factory) = self.factory.upgrade()
-            {
-                ffi::factory_clear_tasks(factory.raw());
+            if let Some(factory) = self.factory.upgrade() {
+                ffi::factory_stop_compiler(factory.raw());
+                if !self.pool.is_idle() {
+                    ffi::factory_clear_tasks(factory.raw());
+                }
             }
             self.pool.stop_sync();
         }

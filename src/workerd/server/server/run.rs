@@ -48,6 +48,7 @@ use crate::config::Factory;
 use crate::config::Overrides;
 use crate::config::Reporter;
 use crate::config::Server;
+use crate::config::WorkerConfigs;
 use crate::config::capnp_error;
 use crate::config::text;
 use crate::listen;
@@ -245,12 +246,12 @@ async fn start(
     if check_multithread(&factory, config, &options, &report)? {
         return Ok(None);
     }
-    let mut control = Control(options.control.take(), options.announce.take());
 
     let (drain, draining) = watch::channel(false);
     let drain = Rc::new(drain);
     let (multithread_role, mut multithread_setup) =
         prepare_multithread(&mut options, Rc::clone(&drain), pre_reload)?.unzip();
+    let mut control = Control(options.control.take(), options.announce.take());
     let bound = listen::bind_sockets(
         config,
         &mut options.socket_addresses,
@@ -261,9 +262,6 @@ async fn start(
     )
     .await?;
     report_unmatched_socket_overrides(&options, &report);
-    if let Some(setup) = &mut multithread_setup {
-        setup.inbound.clone_from(&bound.inbound);
-    }
 
     // The inspector starts before any isolate exists, so that every isolate registers with it.
     if let Some(address) = &options.inspector {
@@ -283,7 +281,11 @@ async fn start(
         Rc::clone(&factory),
         &options.overrides,
         report,
-        bound.inbound,
+        if multithread_role.is_some() {
+            WorkerConfigs::Coordinator(bound.inbound)
+        } else {
+            WorkerConfigs::Eager(bound.inbound)
+        },
         cluster_init,
         multithread_role,
         &HashSet::new(),
@@ -483,13 +485,13 @@ struct MultithreadSetup {
     acceptor: Acceptor,
     acceptor_phase: watch::Sender<AcceptorPhase>,
     draining: Rc<watch::Sender<bool>>,
+    test_compiler: bool,
     host: MultithreadHost,
     pool: Arc<WorkerPool>,
     alarm_hub: Arc<AlarmHub>,
     alarm_rx: AlarmReceivers,
     coordinator_sessions: Rc<LoopSessions>,
     overrides: Overrides,
-    inbound: HashMap<String, Vec<crate::bridge::ffi::InboundListener>>,
     pre_reload: Option<PreReload>,
 }
 
@@ -518,13 +520,14 @@ fn prepare_multithread(
         acceptor,
         acceptor_phase,
         draining,
+        test_compiler: options.control.is_some()
+            && std::env::var("WORKERD_TEST_LAZY_COMPILE").as_deref() == Ok("1"),
         host,
         pool,
         alarm_hub,
         alarm_rx,
         coordinator_sessions,
         overrides: options.overrides.clone(),
-        inbound: HashMap::new(),
         pre_reload,
     };
     Ok(Some((role, setup)))
@@ -626,11 +629,15 @@ async fn start_socket_listeners(
         stop_serving_rx,
     ));
     let thread_config = Arc::new(ThreadConfig {
+        test_compiler: setup.test_compiler,
         host: setup.host,
         overrides: setup.overrides,
         deployments: server.report().deployments().clone(),
         broken_services: server.report().broken_services(),
-        inbound: setup.inbound,
+        workers: server
+            .workers()
+            .map(|(name, worker)| (name.to_owned(), worker.metadata()))
+            .collect(),
         sockets: specs,
         draining: context.draining.clone(),
         pool: Arc::clone(&setup.pool),

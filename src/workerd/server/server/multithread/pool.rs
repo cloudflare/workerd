@@ -1127,6 +1127,7 @@ struct WorkerState {
     last_drain_mode: Option<ShutdownMode>,
     conn_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
     drained: DrainedGuard,
+    test_compiler_id: Option<usize>,
 }
 
 impl WorkerState {
@@ -1159,6 +1160,9 @@ impl WorkerState {
         self.last_drain_mode = Some(mode);
         if !self.conns_draining {
             self.conns_draining = true;
+            if let Some(worker_id) = self.test_compiler_id {
+                tracing::warn!("lazy drain {worker_id}");
+            }
             self.accept_futs.clear();
             if matches!(mode, ShutdownMode::Abort) {
                 for (_, share) in &self.shares {
@@ -1179,6 +1183,7 @@ impl WorkerState {
         }
         match mode {
             ShutdownMode::Abort => {
+                ffi::factory_stop_compiler(self.factory.raw());
                 self.in_flight_conns.clear();
                 self.conn_deadline = None;
                 self.drained.signal();
@@ -1197,6 +1202,20 @@ impl WorkerState {
                 }
             }
         }
+    }
+
+    fn drop_remaining_connections(&mut self) {
+        if !self.conns_draining {
+            self.conns_draining = true;
+            self.accept_futs.clear();
+            for (_, share) in &self.shares {
+                share.close();
+            }
+            self.http_shutdown.shutdown();
+        }
+        self.in_flight_conns.clear();
+        self.conn_deadline = None;
+        self.drained.signal();
     }
 
     fn spawn_loop_port(&self, origin: ffi::LoopOrigin, stream: LoopbackStream) {
@@ -1440,6 +1459,7 @@ async fn drive_worker_loop(
             WorkerEvent::Shutdown(deadline) => return deadline,
             WorkerEvent::DrainConns(mode) => state.begin_conn_drain(mode),
             WorkerEvent::ConnDeadline => {
+                ffi::factory_stop_compiler(state.factory.raw());
                 state.in_flight_conns.clear();
                 state.conn_deadline = None;
                 state.drained.signal();
@@ -1568,6 +1588,7 @@ fn run_worker_thread_inner(
                 last_drain_mode: None,
                 conn_deadline: None,
                 drained,
+                test_compiler_id: config.test_compiler.then_some(worker_id),
             };
 
             for (index, share) in shares {
@@ -1578,8 +1599,12 @@ fn run_worker_thread_inner(
             send_ready(&ready, Ok(()));
 
             let shutdown_deadline = drive_worker_loop(&mut state, &mut channels).await;
+            if matches!(*channels.drain.borrow(), Some(ShutdownMode::Abort)) {
+                // Abort can bypass the drain event because `next_worker_event` favors `shutdown`.
+                ffi::factory_stop_compiler(factory.raw());
+            }
             // Shutdown can win the race with the connection drain signal.
-            state.begin_conn_drain(ShutdownMode::Abort);
+            state.drop_remaining_connections();
             let deadline = shutdown_deadline
                 .unwrap_or_else(|| tokio::time::Instant::now() + WORKER_SHUTDOWN_GRACE);
             drain_worker_commands(
@@ -1590,6 +1615,7 @@ fn run_worker_thread_inner(
             )
             .await;
             state.stop_serving();
+            ffi::factory_stop_compiler(factory.raw());
             drop(state);
             sessions.clear();
             factory.sleep(Duration::ZERO).await;

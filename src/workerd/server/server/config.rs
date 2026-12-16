@@ -50,6 +50,7 @@ use crate::channels::ActorClass;
 use crate::channels::ActorClassChannel;
 use crate::channels::ActorIdHandle;
 use crate::channels::Channel;
+use crate::channels::ChannelTable;
 use crate::channels::Frankenvalue;
 use crate::channels::NewActor;
 use crate::channels::PendingToken;
@@ -67,6 +68,7 @@ use crate::container::registry::Containers;
 use crate::listen::loopback::Loopback;
 use crate::loader::WorkerLoaderNamespace;
 use crate::multithread::MultithreadRole;
+use crate::multithread::ThreadConfig;
 use crate::otlp_export::ExporterOptions;
 use crate::otlp_export::OtlpExporter;
 use crate::services::DiskDirectoryService;
@@ -75,6 +77,7 @@ use crate::services::bucket::Home;
 use crate::worker::FirstWithProps;
 use crate::worker::LinkedChannels;
 use crate::worker::WorkerService;
+use crate::worker::WorkerStartup;
 
 /// The C++ worker factory: everything the workers of one run share, owned for the run.
 pub struct Factory {
@@ -837,7 +840,7 @@ impl Server {
     }
 
     /// Every worker service, in config order.
-    fn workers(&self) -> impl Iterator<Item = (&str, &Rc<WorkerService>)> {
+    pub(crate) fn workers(&self) -> impl Iterator<Item = (&str, &Rc<WorkerService>)> {
         self.services
             .0
             .iter()
@@ -1681,20 +1684,44 @@ pub fn lookup_actor_class(
     }
 }
 
+/// A worker thread receives the validated services, including their inbound listeners.
+/// Other servers bind the listeners before compiling the services.
+pub enum WorkerConfigs<'a> {
+    Eager(HashMap<String, Vec<ffi::InboundListener>>),
+    Coordinator(HashMap<String, Vec<ffi::InboundListener>>),
+    Replicate(&'a ThreadConfig),
+}
+
+impl WorkerConfigs<'_> {
+    fn startup(&mut self, name: &str) -> Option<WorkerStartup> {
+        Some(match self {
+            Self::Eager(listeners) => {
+                WorkerStartup::Eager(listeners.remove(name).unwrap_or_default())
+            }
+            Self::Coordinator(listeners) => {
+                WorkerStartup::Coordinator(listeners.remove(name).unwrap_or_default())
+            }
+            Self::Replicate(config) => WorkerStartup::Replica {
+                metadata: Arc::clone(config.workers.get(name)?),
+                broken: config.broken_services.contains(name),
+            },
+        })
+    }
+}
+
 impl Server {
     /// Builds the service graph: the actor configs, then every service in config order, then
     /// the links. Config errors go to `report`; the graph exists either way, so that the CLI can
     /// report every error before it refuses to serve.
     ///
-    /// `inbound_listeners` are the sockets bound ahead of the services, by the service they
-    /// serve, for `Worker::Api::getInboundListeners()`. `broken_services` names services already
-    /// known to be broken on the coordinator (for `--multithreaded` worker threads).
+    /// `broken_services` names services already known to be broken on the coordinator (for
+    /// `--multithreaded` worker threads).
     #[expect(clippy::too_many_lines, reason = "the config's passes, in order")]
     pub async fn start(
         factory: Rc<Factory>,
         overrides: &Overrides,
         report: Reporter,
-        mut inbound_listeners: HashMap<String, Vec<ffi::InboundListener>>,
+        mut workers: WorkerConfigs<'_>,
         cluster_init: Option<ClusterInit>,
         multithread: Option<MultithreadRole>,
         broken_services: &HashSet<String>,
@@ -1723,7 +1750,7 @@ impl Server {
                 index,
                 service_conf,
                 &actor_configs,
-                inbound_listeners.remove(&name).unwrap_or_default(),
+                &mut workers,
                 overrides,
                 &report,
             )
@@ -1931,16 +1958,8 @@ impl Server {
         let lookup_class =
             |designator: &Designator| lookup_actor_class(services, report, Some(name), designator);
 
-        // Both special channels ("next" and "null") reach the global outbound; the difference is
-        // a legacy artifact. The bindings, then the loopback channels, are added in the order
-        // they were numbered with, and get those numbers only if compiling the worker added
-        // nothing to the table, as compiling a config worker never does.
-        let mut table = pending.table;
-        if (table.subrequest_len(), table.actor_class_len()) != (0, 0) {
-            return Err(kj::failed!(
-                "bug: compiling config worker \"{name}\" added channels to its table"
-            ));
-        }
+        // Every loop has its own channels, in the order the coordinator numbered them.
+        let mut table = ChannelTable::default();
         table.set_global_outbound(SubrequestChannel::new(lookup(&pending.global_outbound)));
         for designator in &pending.bindings.subrequest {
             table.add_subrequest(SubrequestChannel::new(lookup(designator)));
@@ -2176,7 +2195,7 @@ async fn make_service(
     index: u32,
     conf: service::Reader<'_>,
     actor_configs: &ActorConfigs,
-    inbound_listeners: Vec<ffi::InboundListener>,
+    workers: &mut WorkerConfigs<'_>,
     overrides: &Overrides,
     report: &Reporter,
 ) -> Result<Service> {
@@ -2213,13 +2232,17 @@ async fn make_service(
         }
         Ok(service::Which::Worker(worker)) => {
             let worker = worker.map_err(capnp_error)?;
+            // A deployment service that threw during validation has no metadata.
+            let Some(startup) = workers.startup(name) else {
+                return Ok(Service::Leaf(Rc::new(InvalidConfigChannel)));
+            };
             WorkerService::new(
                 Rc::clone(factory),
                 name,
                 index,
                 worker,
                 actor_configs,
-                inbound_listeners,
+                startup,
                 report,
             )
             .await

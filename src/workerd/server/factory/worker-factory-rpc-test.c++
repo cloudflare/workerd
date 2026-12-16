@@ -6,6 +6,7 @@
 
 #include <workerd/api/worker-rpc.h>
 #include <workerd/jsg/setup.h>
+#include <workerd/server/compiled-bindings.capnp.h>
 #include <workerd/server/factory/worker-factory.h>
 #include <workerd/server/workerd.capnp.h>
 
@@ -31,6 +32,15 @@ class NullEntropySource final: public kj::EntropySource {
   }
 };
 
+kj::Arc<EncodedConfig> makeEncodedConfig(config::Config::Reader root) {
+  capnp::MallocMessageBuilder message;
+  message.setRoot(root);
+  auto words = capnp::messageToFlatArray(message);
+  auto config = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                    .as<kj_rs::RustCopy>();
+  return encoded_config_new(kj::mv(config));
+}
+
 kj::Arc<EncodedConfig> makeEncodedConfig(kj::Maybe<kj::StringPtr> serviceName = kj::none) {
   capnp::MallocMessageBuilder message;
   auto root = message.initRoot<config::Config>();
@@ -38,13 +48,10 @@ kj::Arc<EncodedConfig> makeEncodedConfig(kj::Maybe<kj::StringPtr> serviceName = 
     auto services = root.initServices(1);
     services[0].setName(name);
   }
-  auto words = capnp::messageToFlatArray(message);
-  auto config = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
-                    .as<kj_rs::RustCopy>();
-  return encoded_config_new(kj::mv(config));
+  return makeEncodedConfig(root.asReader());
 }
 
-// A factory over an empty config: enough for RPC clients, which run no worker here.
+// A factory over an empty config by default: enough for RPC clients, which run no worker here.
 struct TestFactory {
   explicit TestFactory(
       kj::AsyncIoProvider& provider, kj::Maybe<kj::Arc<const EncodedConfig>> config = kj::none) {
@@ -59,10 +66,98 @@ struct TestFactory {
         kj::heap<WorkerFactory::Options>(), kj::mv(encoded));
   }
 
+  TestFactory(kj::AsyncIoProvider& provider, config::Config::Reader root)
+      : TestFactory(provider, kj::Maybe<kj::Arc<const EncodedConfig>>(makeEncodedConfig(root))) {}
+
   NullEntropySource entropy;
   kj::Own<kj::Filesystem> fs = kj::newDiskFilesystem();
   kj::Own<WorkerFactory> factory;
 };
+
+KJ_TEST("lazy compilation binds tasks to the requesting loop and stops before publication") {
+  auto io = kj::setupAsyncIo();
+  capnp::MallocMessageBuilder message;
+  auto root = message.initRoot<config::Config>();
+  auto service = root.initServices(1)[0];
+  service.setName("test");
+  auto worker = service.initWorker();
+  worker.setCompatibilityDate("2025-06-01");
+  auto module = worker.initModules(1)[0];
+  module.setName("main.js");
+  module.setEsModule("export default { fetch() { return new Response('ok'); } };");
+  TestFactory test(*io.provider, root.asReader());
+  capnp::MallocMessageBuilder globals;
+  globals.initRoot<Globals>();
+  auto words = capnp::messageToFlatArray(globals);
+  WorkerSpec spec{};
+  spec.name = "test";
+  spec.globals = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                     .as<kj_rs::RustCopy>();
+  auto compile = [&]() {
+    return factory_compile_lazy_worker(*test.factory, spec, 0,
+        ::rust::Slice<const uint64_t>(spec.globals.data(), spec.globals.size()));
+  };
+  auto compiled = compile().wait(io.waitScope);
+  KJ_EXPECT(worker_info(*compiled).lazy_eligible);
+  KJ_EXPECT(compiled->getImpl().ctxExportsHandle == kj::none);
+  compiled->getImpl().waitUntilTasks.add(kj::READY_NOW);
+  compiled->getImpl().waitUntilTasks.onEmpty().wait(io.waitScope);
+  worker_unlink(*compiled);
+
+  // Even if the compiler finishes first, the loop cannot publish the result after stop.
+  auto pending = compile();
+  factory_stop_compiler(*test.factory);
+  KJ_EXPECT_THROW_MESSAGE("server stopped", pending.wait(io.waitScope));
+  KJ_EXPECT_THROW_MESSAGE("server stopped", compile().wait(io.waitScope));
+}
+
+KJ_TEST("stopping the lazy compiler interrupts spinning startup JS without blocking") {
+  auto io = kj::setupAsyncIo();
+  capnp::MallocMessageBuilder message;
+  auto root = message.initRoot<config::Config>();
+  auto services = root.initServices(3);
+  for (uint i = 0; i < 3; ++i) {
+    auto worker = services[i].initWorker();
+    worker.setCompatibilityDate("2025-06-01");
+    auto module = worker.initModules(1)[0];
+    module.setName("main.js");
+    if (i == 0) {
+      services[i].setName("spin-top");
+      module.setEsModule("for (;;) {}");
+    } else if (i == 1) {
+      services[i].setName("spin-proxy");
+      module.setEsModule(
+          "export default { fetch() { return new Response('ok'); } };\n"
+          "export const Trap = new Proxy(class {}, { getPrototypeOf() { for (;;) {} } });");
+    } else {
+      services[i].setName("queued");
+      module.setEsModule("export default { fetch() { return new Response('ok'); } };");
+    }
+  }
+  capnp::MallocMessageBuilder globals;
+  globals.initRoot<Globals>();
+  auto words = capnp::messageToFlatArray(globals);
+  auto globalsRust = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                         .as<kj_rs::RustCopy>();
+
+  for (uint idx: {0u, 1u}) {
+    TestFactory test(*io.provider, root.asReader());
+    WorkerSpec spinSpec{};
+    spinSpec.name = idx == 0 ? "spin-top" : "spin-proxy";
+    spinSpec.globals = globalsRust;
+    WorkerSpec queuedSpec{};
+    queuedSpec.name = "queued";
+    queuedSpec.globals = globalsRust;
+    auto slice = ::rust::Slice<const uint64_t>(globalsRust.data(), globalsRust.size());
+    auto spinning = factory_compile_lazy_worker(*test.factory, spinSpec, idx, slice);
+    auto queued = factory_compile_lazy_worker(*test.factory, queuedSpec, 2, slice);
+    // Synchronize on actual startup JS or post-startup lock entry before requesting stop.
+    waitForLazyCompilerForTest(*test.factory, idx == 1);
+    factory_stop_compiler(*test.factory);
+    KJ_EXPECT_THROW_MESSAGE("server stopped", queued.wait(io.waitScope));
+    KJ_EXPECT_THROW_MESSAGE("server stopped", spinning.wait(io.waitScope));
+  }
+}
 
 // Bootstrapping the session again over the failed connection would throw from capnp ("expected
 // idle != this->idle") instead of failing the actor's calls as disconnected.
