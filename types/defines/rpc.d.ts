@@ -519,6 +519,40 @@ declare namespace CloudflareWorkersModule {
   export const tracing: Tracing;
 }
 
+// Named exports rather than `export =`, so that other modules can
+// `export * from 'cloudflare:workers'`. Add new namespace members here too.
 declare module 'cloudflare:workers' {
-  export = CloudflareWorkersModule;
+  export import RpcStub = CloudflareWorkersModule.RpcStub;
+  export import RpcTarget = CloudflareWorkersModule.RpcTarget;
+  export import WorkerEntrypoint = CloudflareWorkersModule.WorkerEntrypoint;
+  export import DurableObject = CloudflareWorkersModule.DurableObject;
+  export import WorkflowDurationLabel = CloudflareWorkersModule.WorkflowDurationLabel;
+  export import WorkflowSleepDuration = CloudflareWorkersModule.WorkflowSleepDuration;
+  export import WorkflowDelayDuration = CloudflareWorkersModule.WorkflowDelayDuration;
+  export import WorkflowDynamicDelayContext = CloudflareWorkersModule.WorkflowDynamicDelayContext;
+  export import WorkflowDelayFunction = CloudflareWorkersModule.WorkflowDelayFunction;
+  export import WorkflowTimeoutDuration = CloudflareWorkersModule.WorkflowTimeoutDuration;
+  export import WorkflowRetentionDuration = CloudflareWorkersModule.WorkflowRetentionDuration;
+  export import WorkflowBackoff = CloudflareWorkersModule.WorkflowBackoff;
+  export import WorkflowStepSensitivity = CloudflareWorkersModule.WorkflowStepSensitivity;
+  export import WorkflowStepConfig = CloudflareWorkersModule.WorkflowStepConfig;
+  export import WorkflowStepRollbackConfig = CloudflareWorkersModule.WorkflowStepRollbackConfig;
+  export import WorkflowCronSchedule = CloudflareWorkersModule.WorkflowCronSchedule;
+  export import WorkflowEvent = CloudflareWorkersModule.WorkflowEvent;
+  export import WorkflowStepEvent = CloudflareWorkersModule.WorkflowStepEvent;
+  export import WorkflowStepContext = CloudflareWorkersModule.WorkflowStepContext;
+  export import WorkflowRollbackContext = CloudflareWorkersModule.WorkflowRollbackContext;
+  export import WorkflowRollbackHandler = CloudflareWorkersModule.WorkflowRollbackHandler;
+  export import WorkflowStepRollbackOptions = CloudflareWorkersModule.WorkflowStepRollbackOptions;
+  export import WorkflowStep = CloudflareWorkersModule.WorkflowStep;
+  export import WorkflowInstanceStatus = CloudflareWorkersModule.WorkflowInstanceStatus;
+  export import WorkflowEntrypoint = CloudflareWorkersModule.WorkflowEntrypoint;
+  export import waitUntil = CloudflareWorkersModule.waitUntil;
+  export import withEnv = CloudflareWorkersModule.withEnv;
+  export import withExports = CloudflareWorkersModule.withExports;
+  export import withEnvAndExports = CloudflareWorkersModule.withEnvAndExports;
+  export import env = CloudflareWorkersModule.env;
+  export import exports = CloudflareWorkersModule.exports;
+  export import cache = CloudflareWorkersModule.cache;
+  export import tracing = CloudflareWorkersModule.tracing;
 }
