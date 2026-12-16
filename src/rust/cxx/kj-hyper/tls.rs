@@ -30,7 +30,7 @@ use rustls::client::danger::ServerCertVerifier;
 use rustls::client::verify_server_name;
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::WebPkiSupportedAlgorithms;
-use rustls::crypto::ring::default_provider;
+use rustls::crypto::ring;
 use rustls::crypto::verify_tls12_signature;
 use rustls::crypto::verify_tls13_signature;
 use rustls::pki_types::AlgorithmIdentifier;
@@ -196,7 +196,7 @@ type Verifiers = Vec<&'static dyn SignatureVerificationAlgorithm>;
 /// (TLS 1.2's ECDSA schemes leave the curve to the key; TLS 1.3 takes a scheme's first), and
 /// `ecdsa_secp521r1_sha512`.
 static SCHEMES: LazyLock<Vec<(SignatureScheme, Verifiers)>> = LazyLock::new(|| {
-    let mut schemes: Vec<(SignatureScheme, Verifiers)> = default_provider()
+    let mut schemes: Vec<(SignatureScheme, Verifiers)> = ring_provider()
         .signature_verification_algorithms
         .mapping
         .iter()
@@ -219,7 +219,7 @@ static SCHEMES: LazyLock<Vec<(SignatureScheme, Verifiers)>> = LazyLock::new(|| {
 
 /// ring's verifiers and `BoringSSL`'s.
 static ALL: LazyLock<Verifiers> = LazyLock::new(|| {
-    let mut all = default_provider()
+    let mut all = ring_provider()
         .signature_verification_algorithms
         .all
         .to_vec();
@@ -242,6 +242,18 @@ static MAPPING: LazyLock<Vec<(SignatureScheme, &[&dyn SignatureVerificationAlgor
             .collect()
     });
 
+/// ring's provider, which has no post-quantum key exchange.
+///
+/// TODO(soon): Offer `X25519MLKEM768` key exchange, with ML-KEM-768 from `BoringSSL` through the
+/// bridge as for ECDSA, ahead of ring's groups.
+#[expect(
+    deprecated,
+    reason = "rustls deprecated ring's provider for lacking post-quantum key exchange"
+)]
+fn ring_provider() -> CryptoProvider {
+    ring::default_provider()
+}
+
 /// ring's provider, with `BoringSSL`'s ECDSA verifiers added (module docs).
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(CryptoProvider {
@@ -249,7 +261,7 @@ fn provider() -> Arc<CryptoProvider> {
             all: &ALL,
             mapping: &MAPPING,
         },
-        ..default_provider()
+        ..ring_provider()
     })
 }
 
