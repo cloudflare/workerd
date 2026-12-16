@@ -429,9 +429,10 @@ struct ClusterConfig {
   # then stays a member, and its peers take over every object it did not hand off once its lease
   # expires, after it exited, as they do when the supervisor kills it first.
   #
-  # A `fetch()` to an object that moves is sent on transparently. A JS RPC call that a peer sent
-  # through a stub to the stopping instance may fail once, as retryable; the stub's next call finds
-  # the object. WebSockets an object here accepted close as it is handed off. An alarm that comes
+  # A `fetch()` or JS RPC call to an object that moves is sent on transparently. A JS RPC call
+  # whose arguments include a stub, a stream or another capability cannot be sent again: one that a
+  # peer sent through a stub to the stopping instance may fail once, as retryable; the stub's next
+  # call finds the object. WebSockets an object here accepted close as it is handed off. An alarm that comes
   # due on a stopping instance runs where its object goes: when a request claims the object there,
   # or else once a peer adopts the alarms of the instance that left, within five seconds of its
   # leaving, so up to one stop and five seconds late; for an instance that stays a member with

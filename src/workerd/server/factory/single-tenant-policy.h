@@ -92,6 +92,12 @@ class NullLimitEnforcer final: public LimitEnforcer, public kj::Refcounted {
   size_t getBufferingLimit() override {
     return kj::maxValue;
   }
+  // Without a budget, as for buffering: every replayable call to a Durable Object keeps what it
+  // needs to be sent again, so a JS RPC call is retried as a fetch() is.
+  kj::Maybe<kj::Own<void>> tryReserveActorCallReplayMemory(size_t bytes) override {
+    static char granted;
+    return kj::Own<void>(kj::Own<char>(&granted, kj::NullDisposer::instance));
+  }
   kj::Maybe<EventOutcome> getLimitsExceeded() override {
     return kj::none;
   }
