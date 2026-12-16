@@ -625,16 +625,20 @@ export const timeoutOptionAndCallback = {
 
 // A timeout mid-body: 'timeout' on the request and the response, then the
 // response is aborted; the request errors with the AbortError, the response
-// with ECONNRESET 'aborted', and both close.
+// with ECONNRESET 'aborted', and both close. Arm the timeout only after the
+// first chunk arrives against a response that never ends, so slow headers or
+// body delivery on a loaded runner cannot race the timer.
 export const timeoutMidBodyAbortsResponse = {
   async test(ctrl, env) {
     const log = [];
-    const req = get(env, '/slow-body?delay=300');
-    req.setTimeout(80);
+    const req = get(env, `/never-ends?id=${uniqueId('timeout-mid-body')}`);
     record(log, 'req', req, ['timeout', 'error', 'close']);
     const res = await response(req);
     record(log, 'res', res, ['timeout', 'aborted', 'error', 'end', 'close']);
-    res.on('data', (chunk) => log.push(`data:${chunk}`));
+    res.on('data', (chunk) => {
+      log.push(`data:${chunk}`);
+      req.setTimeout(80);
+    });
     await Promise.all([once(req, 'close'), once(res, 'close')]);
     deepStrictEqual(log, [
       'data:first',
