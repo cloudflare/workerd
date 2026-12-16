@@ -13,6 +13,7 @@ mod async_context;
 mod buffer;
 mod cell;
 mod dict;
+mod exception;
 mod external_memory;
 pub mod fast_api;
 pub mod feature_flags;
@@ -52,6 +53,12 @@ pub use cell::Cell;
 pub use cell::RefCell;
 pub use dict::Dict;
 pub use dict::DictKey;
+pub use exception::add_durable_object_id;
+pub use exception::add_remote_exception_prefix_if_tunneled;
+pub use exception::is_exception_from_input_gate_broken;
+pub use exception::is_tunneled_exception;
+pub use exception::maybe_add_durable_object_id;
+pub use exception::strip_remote_exception_prefix;
 pub use external_memory::ExternalMemoryAdjustment;
 pub use external_memory::ExternalMemoryTarget;
 pub use feature_flags::FeatureFlags;
@@ -607,18 +614,14 @@ impl From<cxx::KjException> for Error {
 }
 
 impl Error {
-    /// Delimiter C++ `KJ_REQUIRE`/`KJ_ASSERT` insert between a failed condition (or
-    /// `annotateBroken()` reason) and the actual message.
-    const ERROR_PREFIX_DELIM: &'static str = "; ";
-    /// Repeated when an error is tunneled over RPC (see `annotateBroken()`).
-    const ERROR_REMOTE_PREFIX: &'static str = "remote.";
     /// Marks a KJ exception that is not worth logging as an internal error (C++
     /// `jsg::isDoNotLogException()`).
     const DO_NOT_LOG_MARKER: &'static str = "worker_do_not_log";
 
     /// Parses a KJ exception description for a JSG tunneling prefix, mirroring the
     /// prefix-peeling of C++ `jsg::tunneledErrorType()`
-    /// (`src/workerd/jsg/exception.c++`). Unrecognized descriptions are treated as
+    /// (`src/workerd/jsg/exception.c++`) with the parser that [`is_tunneled_exception`] also
+    /// uses, `exception::find_tunneled_error()`. Unrecognized descriptions are treated as
     /// internal, matching C++'s `makeDefaultError()`: the returned `Error` has
     /// `is_internal` set, so `Lock::throw_exception()` redacts `message` rather than
     /// exposing it to guest JS.
@@ -637,47 +640,18 @@ impl Error {
     /// wrapped first. In particular, `JSG_REQUIRE`/`JSG_ASSERT` (the common way JSG
     /// code throws tunneled errors) go through `KJ_REQUIRE`/`KJ_ASSERT` respectively,
     /// both of which prepend `expected <cond>; ` ahead of the message. Failing to peel
-    /// that (and the other wrapper prefixes below) off first means the tunneling tag is
+    /// that (and the other wrapper prefixes) off first means the tunneling tag is
     /// never found and every such error gets rethrown as a generic, untyped error
     /// instead of its real JS error type.
     fn from_kj_description(description: &str) -> Self {
-        let mut msg = description;
-
-        // The error may have been tunneled over RPC one or more times.
-        while let Some(rest) = msg.strip_prefix("remote exception: ") {
-            msg = rest;
-        }
-        while let Some(rest) = msg.strip_prefix(Self::ERROR_REMOTE_PREFIX) {
-            msg = rest;
-        }
-
-        if msg.starts_with("expected ") {
-            // A failed KJ_REQUIRE/KJ_ASSERT condition. Peel away "<cond>; " segments
-            // (there can be more than one, e.g. from nested requires) until we find a
-            // tunneled error or run out of delimiters.
-            let mut rest = msg;
-            while let Some(idx) = rest.find(Self::ERROR_PREFIX_DELIM) {
-                rest = &rest[idx + Self::ERROR_PREFIX_DELIM.len()..];
-                if let Some(err) = Self::try_extract_tunneled(rest) {
-                    return err.do_not_log_if_marked(description);
-                }
+        match exception::find_tunneled_error(description, Self::try_extract_tunneled) {
+            Ok(err) => err.do_not_log_if_marked(description),
+            // No tunneling tag found: matches C++ `makeDefaultError()`, which marks the message
+            // `isInternal` and redacts it before it reaches guest JS, and looks for the marker
+            // only in what is left after the prefixes.
+            Err(rest) => {
+                Self::new_internal_error(description.to_owned()).do_not_log_if_marked(rest)
             }
-            // No tunneling tag found: matches C++ `makeDefaultError()`, which marks
-            // the message `isInternal` and redacts it before it reaches guest JS.
-            return Self::new_internal_error(description.to_owned()).do_not_log_if_marked(rest);
-        }
-
-        // Trim any number of "broken.<reason>; " prefixes (from `annotateBroken()`).
-        while msg.starts_with("broken.") {
-            match msg.find(Self::ERROR_PREFIX_DELIM) {
-                Some(idx) => msg = &msg[idx + Self::ERROR_PREFIX_DELIM.len()..],
-                None => break,
-            }
-        }
-
-        match Self::try_extract_tunneled(msg) {
-            Some(err) => err.do_not_log_if_marked(description),
-            None => Self::new_internal_error(description.to_owned()).do_not_log_if_marked(msg),
         }
     }
 

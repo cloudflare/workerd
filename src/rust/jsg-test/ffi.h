@@ -241,6 +241,19 @@ void run_in_async_context(Isolate* isolate,
 // Returns whether C++ jsg::AsyncContextFrame::current() finds no frame, i.e. sees the root frame.
 bool cpp_sees_root_frame(Isolate* isolate);
 
+// C++ JSG's functions for the description of a failure (jsg/exception.h and jsg/util.h), which
+// Rust JSG reimplements: jsg-test checks that both agree.
+bool cpp_is_tunneled_exception(::rust::Slice<const uint8_t> description);
+::rust::Vec<uint8_t> cpp_strip_remote_exception_prefix(::rust::Slice<const uint8_t> description);
+bool cpp_is_exception_from_input_gate_broken(::rust::Slice<const uint8_t> description);
+kj::Exception cpp_add_remote_exception_prefix_if_tunneled(kj::Exception exception);
+// jsg::maybeAddDurableObjectId() of `exception`, with `durableObjectId` if `hasId`, else none.
+kj::Exception cpp_maybe_add_durable_object_id(
+    kj::Exception exception, bool hasId, ::rust::Str durableObjectId);
+// jsg::getDurableObjectId() of `exception`, or an empty string if it has none. Throws if the id
+// isn't UTF-8.
+::rust::String cpp_durable_object_id(kj::Exception exception);
+
 // Sets `buffer`'s V8 detach key to `key`, so detaching it without a matching key fails.
 void set_array_buffer_detach_key(
     ::workerd::rust::jsg::Local buffer, ::workerd::rust::jsg::Local key);

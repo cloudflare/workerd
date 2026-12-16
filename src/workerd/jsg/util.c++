@@ -748,6 +748,13 @@ void addDurableObjectId(kj::Exception& exception, kj::StringPtr durableObjectId)
       DURABLE_OBJECT_EXCEPTION_METADATA_DETAIL_ID, kj::heapArray(durableObjectId.asBytes()));
 }
 
+void maybeAddDurableObjectId(kj::Exception& exception, kj::Maybe<kj::StringPtr> durableObjectId) {
+  if (isExceptionFromInputGateBroken(exception.getDescription())) return;
+  KJ_IF_SOME(id, durableObjectId) {
+    addDurableObjectId(exception, id);
+  }
+}
+
 kj::Maybe<kj::String> getDurableObjectId(const kj::Exception& exception) {
   KJ_IF_SOME(detail, exception.getDetail(DURABLE_OBJECT_EXCEPTION_METADATA_DETAIL_ID)) {
     return kj::str(detail.asChars());

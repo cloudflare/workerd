@@ -14,6 +14,7 @@ pub mod test_own;
 mod test_refcount;
 mod test_send_kj_future;
 mod test_weak_owner;
+mod test_yield;
 
 use kj_rs::KjOwn;
 use test_futures::clear_retained_waker;
@@ -84,6 +85,11 @@ use test_weak_owner::weak_owner_drop_seen_expired;
 use test_weak_owner::weak_owner_drops;
 use test_weak_owner::weak_owner_get;
 use test_weak_owner::weak_ref_try_get;
+use test_yield::new_kj_yield_future;
+use test_yield::new_polled_kj_yield_future;
+use test_yield::new_polled_tokio_yield_future;
+use test_yield::new_tokio_yield_future;
+use test_yield::yield_futures_resumed;
 
 type Result<T> = std::io::Result<T>;
 type Error = std::io::Error;
@@ -372,6 +378,15 @@ pub mod ffi {
         async fn new_two_step_cancellable_future() -> Result<()>;
         async fn new_select_with_cancellation() -> Result<()>;
         async fn new_drop_cancellable_promise_without_polling() -> Result<()>;
+
+        // Futures that yield once, then count themselves in `yield_futures_resumed()`, for
+        // yield-test.c++: with `kj_rs::yield_now()` or with `tokio::task::yield_now()`, and
+        // polled once before C++ awaits them, as capnp-kj polls a Rust server's call, or not.
+        async fn new_kj_yield_future() -> Result<()>;
+        async fn new_tokio_yield_future();
+        async fn new_polled_kj_yield_future() -> Result<()>;
+        async fn new_polled_tokio_yield_future();
+        fn yield_futures_resumed() -> u32;
 
         // NaughtyFuture test helpers.
         async fn poll_and_stash_promise_future() -> Result<()>;

@@ -23,6 +23,11 @@ pub use weak_owner::WeakOwner;
 pub use weak_owner::WeakRef;
 
 pub use crate::ffi::KjWaker;
+pub use crate::ffi::yield_now;
+
+// The bridge's `async fn` expands to paths through `::kj_rs`, which within this crate is the crate
+// itself.
+extern crate self as kj_rs;
 
 mod awaiter;
 mod date;
@@ -94,6 +99,26 @@ mod ffi {
         /// # Safety
         /// `node` must point to a live `OwnPromiseNode`.
         unsafe fn own_promise_node_drop_in_place(node: *mut OwnPromiseNode);
+    }
+
+    unsafe extern "C++" {
+        include!("kj-rs/yield.h");
+
+        /// Yields to the KJ event loop once, as `co_await kj::yield()` does in C++: the future
+        /// completes in a later turn, after the events already queued have run.
+        ///
+        /// Use this, not `tokio::task::yield_now()`, in a future that KJ drives. tokio's yield
+        /// wakes the future's waker and returns `Pending` once, and is ready when polled again,
+        /// so it yields only if the next poll waits for that wake. A future that kj-rs polls is
+        /// also polled when C++ first awaits its promise, woken or not, and capnp-kj polls a
+        /// server's call once with a waker that does nothing, before C++ awaits it. A Rust server
+        /// whose call starts with tokio's yield runs on in the turn that dispatched the call,
+        /// where a C++ server that starts with `co_await kj::yield()` waits for a later turn. This
+        /// future waits on a `kj::yield()` promise, which KJ queues itself, so it yields whoever
+        /// polls it and whatever waker it gets.
+        ///
+        /// `kj::yield()` never rejects, so the result is always `Ok`.
+        pub async fn yield_now();
     }
 
     unsafe extern "C++" {

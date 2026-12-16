@@ -118,10 +118,14 @@ TunneledErrorType tunneledErrorType(kj::StringPtr internalMessage) {
   }
 
   while (internalMessage.startsWith("broken.")) {
-    properties.isDurableObjectReset = true;
-
     // Trim away all broken prefixes, they are not allowed to have internal delimiters.
-    internalMessage = internalMessage.slice(findDelim(internalMessage));
+    auto idx = findDelim(internalMessage);
+    if (idx == 0) {
+      // No delimiter ends the prefix, so no error follows it.
+      break;
+    }
+    properties.isDurableObjectReset = true;
+    internalMessage = internalMessage.slice(idx);
   }
 
   // There are no prefixes left, just try to extract the error.
@@ -163,6 +167,19 @@ kj::String annotateBroken(kj::StringPtr internalMessage, kj::StringPtr brokennes
 
   return kj::str(remotePrefix, brokennessReason, ERROR_PREFIX_DELIM, prefixType, internalErrorType,
       tunneledInfo.message);
+}
+
+void addRemoteExceptionPrefix(kj::Exception& exception) {
+  auto description = stripRemoteExceptionPrefix(exception.getDescription());
+  if (!description.startsWith(ERROR_REMOTE_PREFIX)) {
+    exception.setDescription(kj::str(ERROR_REMOTE_PREFIX, description));
+  }
+}
+
+void addRemoteExceptionPrefixIfTunneled(kj::Exception& exception) {
+  if (isTunneledException(exception.getDescription())) {
+    addRemoteExceptionPrefix(exception);
+  }
 }
 
 bool isExceptionFromInputGateBroken(kj::StringPtr description) {

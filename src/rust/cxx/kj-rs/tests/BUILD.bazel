@@ -30,6 +30,7 @@ rust_library(
         # TODO(cleanup): Why isn't :cxx transitive?
         "//src/rust/cxx",
         "//src/rust/cxx/kj-rs",
+        "@crates_vendor//tokio",
     ],
 )
 
@@ -192,6 +193,16 @@ kj_test(
     deps = [
         ":bridge",
         ":event-loop-threads",
+        ":tests",
+        "@@//deps:rust_runtime",
+    ],
+)
+
+kj_test(
+    size = "small",
+    src = "yield-test.c++",
+    deps = [
+        ":bridge",
         ":tests",
         "@@//deps:rust_runtime",
     ],

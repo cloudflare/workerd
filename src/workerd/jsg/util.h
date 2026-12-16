@@ -193,6 +193,10 @@ void addJsExceptionMetadata(Lock& js, kj::Exception& exception, v8::Local<v8::Va
 // Attach the Durable Object id that produced an exception before it is propagated over RPC.
 void addDurableObjectId(kj::Exception& exception, kj::StringPtr durableObjectId);
 
+// addDurableObjectId() with `durableObjectId`, if any, unless `exception` is a failure of the
+// Durable Object's broken input gate (isExceptionFromInputGateBroken()).
+void maybeAddDurableObjectId(kj::Exception& exception, kj::Maybe<kj::StringPtr> durableObjectId);
+
 // Read Durable Object id metadata attached by addDurableObjectId(), if present.
 kj::Maybe<kj::String> getDurableObjectId(const kj::Exception& exception);
 

@@ -151,6 +151,34 @@ mod ffi {
         /// Fails with a `FAILED` KJ exception with `description`.
         pub fn fail_with_kj_exception(description: &str) -> Result<()>;
 
+        /// C++ JSG's functions for the description of a failure, which Rust JSG reimplements.
+        /// See `ffi.h`.
+        #[expect(clippy::allow_attributes)]
+        #[allow(dead_code)]
+        pub fn cpp_is_tunneled_exception(description: &[u8]) -> bool;
+        #[expect(clippy::allow_attributes)]
+        #[allow(dead_code)]
+        pub fn cpp_strip_remote_exception_prefix(description: &[u8]) -> Vec<u8>;
+        #[expect(clippy::allow_attributes)]
+        #[allow(dead_code)]
+        pub fn cpp_is_exception_from_input_gate_broken(description: &[u8]) -> bool;
+        #[expect(clippy::allow_attributes)]
+        #[allow(dead_code)]
+        pub fn cpp_add_remote_exception_prefix_if_tunneled(exception: KjException) -> KjException;
+        /// C++ `jsg::maybeAddDurableObjectId()`, with `durable_object_id` if `has_id`.
+        #[expect(clippy::allow_attributes)]
+        #[allow(dead_code)]
+        pub fn cpp_maybe_add_durable_object_id(
+            exception: KjException,
+            has_id: bool,
+            durable_object_id: &str,
+        ) -> KjException;
+        /// C++ `jsg::getDurableObjectId()` of `exception`, or an empty string for none. Fails if
+        /// the id isn't UTF-8.
+        #[expect(clippy::allow_attributes)]
+        #[allow(dead_code)]
+        pub fn cpp_durable_object_id(exception: KjException) -> Result<String>;
+
         /// `v8::HeapStatistics::used_global_handles_size()`: the bytes of the isolate's
         /// global and traced handle nodes in use.
         #[expect(clippy::allow_attributes)]

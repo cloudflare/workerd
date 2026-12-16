@@ -1400,9 +1400,9 @@ extern "C" const char *cxx_run_test() noexcept {
     }
     ASSERT(trackedDisposals == disposals + 3);
 
-    // Setting a detail in Rust, or cloning the exception there, keeps the
-    // parts a KjError has no field for: a context, a remote trace and a stack
-    // trace.
+    // Setting a detail or the description in Rust, or cloning the exception
+    // there, keeps the parts a KjError has no field for: a context, a remote
+    // trace and a stack trace.
     auto traced = []() {
       auto exception = cppException();
       exception.wrapContext("caller.cc", 8, kj::str("while calling"));
@@ -1427,6 +1427,15 @@ extern "C" const char *cxx_run_test() noexcept {
     {
       auto exception = r_set_detail_kj_exception(traced());
       ASSERT(describeException(exception) == kj::str(cppDescription, ";77=set"));
+      if (auto failure = expectTraced(exception)) {
+        return failure;
+      }
+    }
+    {
+      auto exception = r_set_description_kj_exception(traced());
+      ASSERT(describeException(exception) ==
+          "disconnected|remote.c++ exception by value|"
+          "tests/ffi/tests.cc:4321|44=fourth;55=fifth");
       if (auto failure = expectTraced(exception)) {
         return failure;
       }

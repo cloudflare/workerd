@@ -12,6 +12,7 @@
 #include <workerd/jsg/ser.h>
 #include <workerd/jsg/setup.h>
 #include <workerd/jsg/snapshot.h>
+#include <workerd/jsg/util.h>
 #include <workerd/rust/jsg-test/lib.rs.h>
 #include <workerd/rust/jsg/ffi-inl.h>
 #include <workerd/rust/jsg/ffi.h>
@@ -454,6 +455,54 @@ class LogCapture final: public kj::ExceptionCallback {
 void fail_with_kj_exception(::rust::Str description) {
   kj::throwFatalException(kj::Exception(kj::Exception::Type::FAILED, __FILE__, __LINE__,
       kj::heapString(description.data(), description.size())));
+}
+
+namespace {
+
+// `description` as a kj::String, which the jsg functions take: a kj::StringPtr needs a NUL
+// terminator.
+kj::String descriptionString(::rust::Slice<const uint8_t> description) {
+  return kj::str(kj::arrayPtr(description.data(), description.size()).asChars());
+}
+
+}  // namespace
+
+bool cpp_is_tunneled_exception(::rust::Slice<const uint8_t> description) {
+  return ::workerd::jsg::isTunneledException(descriptionString(description));
+}
+
+::rust::Vec<uint8_t> cpp_strip_remote_exception_prefix(::rust::Slice<const uint8_t> description) {
+  auto string = descriptionString(description);
+  ::rust::Vec<uint8_t> stripped;
+  for (auto byte: ::workerd::jsg::stripRemoteExceptionPrefix(string).asBytes()) {
+    stripped.push_back(byte);
+  }
+  return stripped;
+}
+
+bool cpp_is_exception_from_input_gate_broken(::rust::Slice<const uint8_t> description) {
+  return ::workerd::jsg::isExceptionFromInputGateBroken(descriptionString(description));
+}
+
+kj::Exception cpp_add_remote_exception_prefix_if_tunneled(kj::Exception exception) {
+  ::workerd::jsg::addRemoteExceptionPrefixIfTunneled(exception);
+  return exception;
+}
+
+kj::Exception cpp_maybe_add_durable_object_id(
+    kj::Exception exception, bool hasId, ::rust::Str durableObjectId) {
+  auto idString = kj::str(kj::arrayPtr(durableObjectId.data(), durableObjectId.size()));
+  kj::Maybe<kj::StringPtr> id;
+  if (hasId) id = idString.asPtr();
+  ::workerd::jsg::maybeAddDurableObjectId(exception, id);
+  return exception;
+}
+
+::rust::String cpp_durable_object_id(kj::Exception exception) {
+  KJ_IF_SOME(id, ::workerd::jsg::getDurableObjectId(exception)) {
+    return ::rust::String(id.cStr(), id.size());
+  }
+  return ::rust::String();
 }
 
 size_t used_global_handles_size(Isolate* isolate) {

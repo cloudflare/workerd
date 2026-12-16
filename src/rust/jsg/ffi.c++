@@ -2535,6 +2535,10 @@ bool starts_with_tunneled_error_type(::rust::Str description) {
       kj::arrayPtr(description.data(), description.size()));
 }
 
+uint64_t durable_object_exception_metadata_detail_id() {
+  return ::workerd::jsg::DURABLE_OBJECT_EXCEPTION_METADATA_DETAIL_ID;
+}
+
 // TryCatch
 bool catch_exception(v8::TryCatch& tryCatch, MaybeLocal& exception) {
   // The rule of jsg::Lock::tryCatch(): nothing caught means a termination, which V8 may already

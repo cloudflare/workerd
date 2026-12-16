@@ -893,12 +893,7 @@ class TailStreamTarget final: public rpc::TailStreamTarget::Server, public kj::R
       // customEvent. Instead, we propagate the exception to the doneFulfiller, where it is used to
       // set the right outcome code and re-thrown if appropriate. By rejecting the doneFulfiller, we
       // also ensure that no more tail events get delivered.
-      if (jsg::isTunneledException(e.getDescription())) {
-        auto description = jsg::stripRemoteExceptionPrefix(e.getDescription());
-        if (!description.startsWith("remote.")) {
-          e.setDescription(kj::str("remote.", description));
-        }
-      }
+      jsg::addRemoteExceptionPrefixIfTunneled(e);
       // We still fulfill this fulfiller to disarm the cancellation check below
       fulfiller->getWrapped().fulfill();
       results->setStop(true);

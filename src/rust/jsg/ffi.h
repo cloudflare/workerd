@@ -928,6 +928,8 @@ uint64_t js_exception_metadata_detail_id();
 uint32_t tunneled_exception_serialization_version();
 size_t js_exception_metadata_max_field_size();
 bool starts_with_tunneled_error_type(::rust::Str description);
+// jsg::DURABLE_OBJECT_EXCEPTION_METADATA_DETAIL_ID (util.h).
+uint64_t durable_object_exception_metadata_detail_id();
 
 // TryCatch
 // Decides what `tryCatch` caught as jsg::Lock::tryCatch() does: stores a catchable exception in

@@ -20,6 +20,7 @@ mod dict;
 mod dispose;
 mod dom_exception;
 mod eval;
+mod exception_helpers;
 mod exception_to_kj;
 mod external_memory;
 mod fast_api;

@@ -110,6 +110,16 @@ kj::StringPtr stripRemoteExceptionPrefix(kj::StringPtr internalMessage);
 // be converted back to JavaScript via exceptionToJs().
 bool isTunneledException(kj::StringPtr internalMessage);
 
+// Marks `exception` as having come from another Worker or Durable Object (see
+// TunneledErrorType::isFromRemote): strips any leading "remote exception: " prefixes from its
+// description and prefixes "remote.". A description that already has "remote." after those
+// prefixes is kept as it is, so an error passed on by several Workers is marked only once.
+void addRemoteExceptionPrefix(kj::Exception& exception);
+
+// addRemoteExceptionPrefix() if `exception` is tunneled (isTunneledException()). This is how a JS
+// RPC call and a tail event mark a failure they pass back to their caller.
+void addRemoteExceptionPrefixIfTunneled(kj::Exception& exception);
+
 // Given a KJ exception's description, returns whether it contains the magic constant that indicates
 // the exception is the script's fault and isn't worth logging.
 bool isDoNotLogException(kj::StringPtr internalMessage);
