@@ -638,6 +638,56 @@ fn streaming_utf16le_boundaries_and_fast_path_resume() {
 }
 
 #[test]
+fn streaming_utf16le_replaces_where_cpp_leaves_fast_path() {
+    // See `icu_is_surrogate_lead`: without replace_surrogates, a non-flush chunk replaces lone
+    // surrogates (or throws when fatal) if its last code unit has bit 0x400 clear.
+    const FAILED: &str = "TypeError: Failed to decode input.";
+    with_text_decoder(|lock, ctx| {
+        let utf16le = id_of(encoding_rs::UTF_16LE);
+        let legacy = 0u32;
+        let fatal = FLAG_FATAL;
+        // (flags, bytes, offset into them, flush, expected code units or error)
+        let cases: [(u32, &str, usize, bool, &str); 9] = [
+            (legacy, "0x24, 0xd8, 0xcd, 0x28", 0, false, "fffd 28cd"),
+            (legacy, "0x00, 0xdc, 0x61, 0x00", 0, false, "fffd 61"),
+            (legacy, "0x00, 0xd8, 0x61, 0x00", 0, false, "fffd 61"),
+            (fatal, "0x24, 0xd8, 0xcd, 0x28", 0, false, FAILED),
+            (fatal, "0x00, 0xdc, 0x61, 0x00", 0, false, FAILED),
+            // Odd byte offset takes the scratch-copy branch.
+            (
+                legacy,
+                "0x00, 0x24, 0xd8, 0xcd, 0x28",
+                1,
+                false,
+                "fffd 28cd",
+            ),
+            // Bit 0x400 set in the last unit, or a flush: passed through.
+            (legacy, "0x61, 0x00, 0x00, 0xdc", 0, false, "61 dc00"),
+            (fatal, "0x61, 0x00, 0x00, 0xdc", 0, false, "61 dc00"),
+            (legacy, "0x24, 0xd8, 0xcd, 0x28", 0, true, "d824 28cd"),
+        ];
+        for (flags, bytes, offset, flush, expected) in cases {
+            let script = format!(
+                "(() => {{
+                    const s = TextDecoderUtil.createState({utf16le}, {flags});
+                    try {{
+                        const out = s.decode(new Uint8Array([{bytes}]).subarray({offset}), {flush});
+                        return [...out].map((c) => c.charCodeAt(0).toString(16)).join(' ');
+                    }} catch (e) {{
+                        return e.name + ': ' + e.message;
+                    }}
+                }})()"
+            );
+            assert_eq!(
+                ctx.eval::<String>(lock, &script).unwrap(),
+                expected,
+                "flags={flags} bytes=[{bytes}] offset={offset} flush={flush}"
+            );
+        }
+    });
+}
+
+#[test]
 fn streaming_utf16_fatal_lead_surrogate_recovery() {
     with_text_decoder(|lock, ctx| {
         let flags_fatal = FLAG_FATAL | FLAG_REPLACE_SURROGATES;

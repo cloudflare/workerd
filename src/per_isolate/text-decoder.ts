@@ -37,6 +37,15 @@
 // - Decoding a stale fixed-length `SharedArrayBuffer` retained across
 //   `WebAssembly.Memory.grow()` uses the buffer's JS `byteLength` (both with
 //   and without options), rather than C++ JSG's grown backing-store length.
+//
+// C++ BEHAVIOUR COPIED ON PURPOSE
+//
+// - Without text_decoder_replace_surrogates, a streaming (non-flush) UTF-16LE
+//   chunk that takes the fast path (even length, nothing pending from an
+//   earlier chunk) replaces lone surrogates with U+FFFD, or throws when
+//   fatal, if its last code unit has bit 0x400 clear, and passes them
+//   through otherwise. A chunk that follows pending state always replaces
+//   them, as in C++. See icu_is_surrogate_lead() in text_decoder.rs.
 
 import type { RuntimeClassHelpers } from './runtime-class';
 import type { SerializationHelpers } from './serialization';
