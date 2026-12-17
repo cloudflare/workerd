@@ -1,7 +1,7 @@
 # Temporary: A/B for the fetch/api basicResponseUrlSubAny flake on the macOS release runner.
-# "fix" builds this branch, which disables the chunked-upload subtest; "control" restores main's
-# two configs first. Both give each wptserve its own loopback address (CI=true) so port collisions
-# can't cause failures. Runs only on pushes to this branch.
+# "fix" builds this branch, which stops kj-hyper from reusing a connection after a 204 or 304 that
+# frames a body; "control" restores main's client.rs first. Both give each wptserve its own loopback
+# address (CI=true) so port collisions can't cause failures. Runs only on pushes to this branch.
 name: WPT port race
 on:
   push:
@@ -21,7 +21,7 @@ jobs:
           - name: control
             prepare: >-
               git fetch -q --depth=1 origin 7eef6fae3a32acd7063619ef211bb18420e31c48 &&
-              git checkout FETCH_HEAD -- src/wpt/fetch/api-test.ts src/wpt/fetch/api-test-ts.ts &&
+              git checkout FETCH_HEAD -- src/rust/cxx/kj-hyper/client.rs &&
               git diff --stat HEAD
     name: bazel (${{ matrix.variant.name }})
     uses: './.github/workflows/_bazel.yml'
