@@ -1427,8 +1427,19 @@ kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
           }
           return kj::READY_NOW;
         };
+        // Complete the buffered write before releasing the IoContext, matching
+        // MemoryReadableStreamSource::pumpTo(). Yield once breadth-first after the write finishes
+        // so any work queued during the fetch handler (e.g. unawaited RPC calls) gets an
+        // event-loop turn to dispatch before IoContext teardown, matching pumpTo()'s trailing
+        // `co_await output->end()`. Returning newNoopDeferredProxy() after the write avoids
+        // holding the backing buffer past IoContext teardown and lets WorkerEntrypoint skip the
+        // deferred-proxy stage.
+        auto finishAndYield = [](kj::Promise<void> done) {
+          return done.then(
+              []() { return kj::yield().then([]() { return newNoopDeferredProxy(); }); });
+        };
         if (buffer->view.size() == 0) {
-          return DeferredProxy<void>{finishBodyOut(kj::mv(bodyOut))};
+          return finishAndYield(finishBodyOut(kj::mv(bodyOut)));
         }
         auto view = buffer->view;
         bool needsExplicitEnd =
@@ -1436,12 +1447,12 @@ kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
             kj::dynamicDowncastIfAvailable<kj::AsyncIoStream>(*bodyOut) != kj::none;
         auto writePromise = bodyOut->write(view);
         if (!needsExplicitEnd) {
-          return DeferredProxy<void>{writePromise.attach(kj::mv(bodyOut), kj::mv(buffer))};
+          return finishAndYield(kj::mv(writePromise)).attach(kj::mv(bodyOut), kj::mv(buffer));
         }
-        return DeferredProxy<void>{writePromise.then(
+        return finishAndYield(writePromise.then(
             [bodyOut = kj::mv(bodyOut), buffer = kj::mv(buffer), finishBodyOut]() mutable {
               return finishBodyOut(kj::mv(bodyOut));
-            })};
+            }));
       }
     }
     auto maybeLength = jsBody.tryGetLength(js, encoding);
@@ -1454,7 +1465,7 @@ kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
     return jsBody.pumpTo(js, kj::mv(stream), EndStream::YES);
   } else {
     outer.send(statusCode, getReasonPhrase(), outHeaders, static_cast<uint64_t>(0));
-    return newNoopDeferredProxy();
+    return kj::yield().then([]() { return newNoopDeferredProxy(); });
   }
 }
 

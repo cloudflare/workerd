@@ -162,6 +162,16 @@ let globalWaitUntilPromise;
 let myServiceConstructions = 0;
 
 export class MyService extends WorkerEntrypoint {
+  fireAndForget() {
+    this.ctx.waitUntil(
+      scheduler.wait(10).then(() => {
+        fireAndForgetCount++;
+      })
+    );
+  }
+  getFireAndForgetCount() {
+    return fireAndForgetCount;
+  }
   constructor(ctx, env) {
     super(ctx, env);
     ++myServiceConstructions;
@@ -686,8 +696,14 @@ export class ActorNoExtends {
   }
 }
 
+let fireAndForgetCount = 0;
+
 export default class DefaultService extends WorkerEntrypoint {
-  async fetch(req) {
+  fetch(req) {
+    if (new URL(req.url).pathname === '/fire-and-forget') {
+      this.env.MyService.fireAndForget().catch(() => {});
+      return new Response('ok');
+    }
     // Test this.env here just to prove omitting the constructor entirely works.
     return new Response('default service ' + this.env.twelve);
   }
@@ -2568,5 +2584,21 @@ export let mapVirtualHostSerialization = {
     // set up with before
     let magicHostSerial = await greeter.mapVirtualHost(greeter, 5432);
     assert.notStrictEqual(magicHost, magicHostSerial);
+  },
+};
+
+export let fireAndForgetRpcOutlivesSyncFetch = {
+  async test(controller, env, ctx) {
+    for (let i = 0; i < 3; i++) {
+      let res = await env.defaultExport.fetch('http://x/fire-and-forget');
+      assert.strictEqual(await res.text(), 'ok');
+    }
+    let postRes = await env.defaultExport.fetch('http://x/fire-and-forget', {
+      method: 'POST',
+      body: 'payload',
+    });
+    assert.strictEqual(await postRes.text(), 'ok');
+    await scheduler.wait(50);
+    assert.strictEqual(await env.MyService.getFireAndForgetCount(), 4);
   },
 };

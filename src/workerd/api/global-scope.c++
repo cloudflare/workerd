@@ -739,14 +739,10 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
       return responsePromise.then(
           [ownRequestBody = kj::mv(ownRequestBody), deferredNeuter = kj::mv(deferredNeuter)](
               DeferredProxy<void> deferredProxy) mutable {
-        if (deferredProxy.isNoop) {
-          ownRequestBody->neuter(makeNeuterException(NeuterReason::SENT_RESPONSE));
-          deferredNeuter.cancel();
-          return deferredProxy;
-        }
         // In the case of bidirectional streaming, the request body stream needs to remain valid
         // while proxying the response. So, arrange for neutering to happen only after the proxy
         // task finishes.
+        deferredProxy.isNoop = false;
         deferredProxy.proxyTask = deferredProxy.proxyTask
                                       .then([body = kj::addRef(*ownRequestBody)]() mutable {
           body->neuter(makeNeuterException(NeuterReason::SENT_RESPONSE));
