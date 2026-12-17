@@ -6,7 +6,8 @@
 //!
 //! - `registry`: the server's clients, one per container, and their cleanup.
 //! - `client`: one container's client, the methods of `rpc::Container`; `exec` and `port` are
-//!   the processes and ports it hands out, and `handle` what the C++ shim calls.
+//!   the processes and ports it hands out.
+//! - `rpc`: `rpc::Container` and the capabilities it hands out, served through capnp-kj.
 //! - `egress`: the mappings a Worker installs and the listener the egress sidecar sends the
 //!   container's connections to.
 //! - `docker`: HTTP requests to the Docker Engine API and to the egress sidecar, with hyper.
@@ -18,7 +19,7 @@ pub mod client;
 pub mod docker;
 pub mod egress;
 pub mod exec;
-pub mod handle;
 pub mod port;
 pub mod registry;
+pub mod rpc;
 pub mod tar;

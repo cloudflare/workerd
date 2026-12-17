@@ -2902,6 +2902,78 @@ const kj::StringPtr FAKE_DOCKER_CONFIG = R"CONFIG((
               `    const response = await container.getTcpPort(8080).fetch("http://container/");
               `    return response.status;
               `  }
+              `  async tunnel(container) {
+              `    container.start();
+              `    const socket = container.getTcpPort(8080).connect("container:8080");
+              `    const writer = socket.writable.getWriter();
+              `    await writer.write(new TextEncoder().encode("ping"));
+              `    await writer.close();
+              `    return new Response(socket.readable).text();
+              `  }
+              `  async tunnelWriteAfterClose(container) {
+              `    container.start();
+              `    // Half-open, so that the readable ending does not close the writable, and the writes
+              `    // below reach the connection the container closed.
+              `    const socket =
+              `        container.getTcpPort(8080).connect("container:8080", {allowHalfOpen: true});
+              `    const writer = socket.writable.getWriter();
+              `    await writer.write(new TextEncoder().encode("ping"));
+              `    const downstream = await new Response(socket.readable).text();
+              `    const writeMore = async () => {
+              `      // A closed socket takes a write or two before the kernel learns of it.
+              `      for (let i = 0; i < 100; i++) {
+              `        await writer.write(new TextEncoder().encode("more"));
+              `      }
+              `    };
+              `    return `${downstream}, then ${await settle(writeMore())}`;
+              `  }
+              `  async tunnelLarge(container) {
+              `    container.start();
+              `    const socket = container.getTcpPort(8080).connect("container:8080");
+              `    const sent = new Uint8Array(1 << 20).map((_, i) => i % 251);
+              `    const received = new Response(socket.readable).arrayBuffer();
+              `    const writer = socket.writable.getWriter();
+              `    await writer.write(sent);
+              `    await writer.close();
+              `    const echoed = new Uint8Array(await received);
+              `    const same = echoed.length === sent.length && echoed.every((b, i) => b === sent[i]);
+              `    return `${same ? "echoed" : "mismatch"} ${echoed.length}`;
+              `  }
+              `  async tunnelCanceledDownstream(container) {
+              `    container.start();
+              `    const socket =
+              `        container.getTcpPort(8080).connect("container:8080", {allowHalfOpen: true});
+              `    const reader = socket.readable.getReader();
+              `    const {value} = await reader.read();
+              `    await reader.cancel();
+              `    // Half-open, the tunnel lasts until the Worker ends its side as well.
+              `    await socket.writable.close();
+              `    return new TextDecoder().decode(value);
+              `  }
+              `  async tunnelThenAbort(container) {
+              `    container.start();
+              `    const socket = container.getTcpPort(8080).connect("container:8080");
+              `    const writer = socket.writable.getWriter();
+              `    await writer.write(new TextEncoder().encode("ping"));
+              `    this.ctx.abort(new Error("stopped"));
+              `  }
+              `  async twoTunnels(container) {
+              `    container.start();
+              `    const port = container.getTcpPort(8080);
+              `    const a = port.connect("container:8080");
+              `    const b = port.connect("container:8080");
+              `    const writeA = a.writable.getWriter();
+              `    const writeB = b.writable.getWriter();
+              `    await writeA.write(new TextEncoder().encode("a"));
+              `    await writeB.write(new TextEncoder().encode("b"));
+              `    await writeA.close();
+              `    const fromA = await new Response(a.readable).text();
+              `    // The first tunnel's end leaves the second open.
+              `    await writeB.write(new TextEncoder().encode("b"));
+              `    await writeB.close();
+              `    const fromB = await new Response(b.readable).text();
+              `    return `${fromA} ${fromB}`;
+              `  }
               `}
           )
         ],
@@ -3192,6 +3264,125 @@ KJ_TEST("Server: a port the sidecar cannot reach fails with the sidecar's answer
   t.expectResult(
       "ok Error: Connecting to container port through proxy-everything failed: [502] Bad Gateway "
       "nope");
+}
+
+KJ_TEST("Server: a port's tunnel carries each direction to its end") {
+  FakeDockerTest t("tunnel");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  auto connect = t.docker.receiveSidecar("CONNECT 127.0.0.1:8080 HTTP/1.1");
+  connect.stream.send("HTTP/1.1 200 OK\r\n\r\n");
+  auto& tunnel = connect.stream.getStream();
+  // The Worker's close() reaches the container as the upstream's end.
+  KJ_EXPECT(t.docker.within(tunnel.readAllText(), "upstream") == "ping");
+  connect.stream.send("pong");
+  tunnel.shutdownWrite();
+  t.expectResult("ok ok pong");
+}
+
+KJ_TEST("Server: a write to a port's tunnel fails once the container has closed it") {
+  FakeDockerTest t("tunnelWriteAfterClose");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  {
+    auto connect = t.docker.receiveSidecar("CONNECT 127.0.0.1:8080 HTTP/1.1");
+    connect.stream.send("HTTP/1.1 200 OK\r\n\r\n");
+    auto& tunnel = connect.stream.getStream();
+    char buffer[4]{};
+    KJ_EXPECT(t.docker.within(tunnel.tryRead(buffer, 4, 4), "upstream") == 4);
+    KJ_EXPECT(kj::str(kj::arrayPtr(buffer)) == "ping");
+    connect.stream.send("bye");
+  }
+  // The first write and the downstream arrive whole; only the writes after the close fail.
+  t.expectResult("ok ok bye, then Error (retryable): Network connection lost.");
+}
+
+// Accepts the CONNECT of a tunnel to port 8080, which the container answers.
+TestStream acceptTunnel(FakeDockerTest& t, kj::SourceLocation loc = {}) {
+  auto connect = t.docker.receiveSidecar("CONNECT 127.0.0.1:8080 HTTP/1.1", loc);
+  connect.stream.send("HTTP/1.1 200 OK\r\n\r\n");
+  return kj::mv(connect.stream);
+}
+
+// Expects the runtime to close `tunnel`: the container reads its end.
+void expectTunnelClosed(FakeDockerTest& t, TestStream& tunnel, kj::SourceLocation loc = {}) {
+  char c;
+  KJ_EXPECT_AT(
+      t.docker.within(tunnel.getStream().tryRead(&c, 1, 1), "tunnel's close", loc) == 0, loc);
+}
+
+KJ_TEST("Server: a tunnel carries a megabyte each way, intact") {
+  FakeDockerTest t("tunnelLarge");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  auto tunnel = acceptTunnel(t);
+  auto upstream = t.docker.within(tunnel.getStream().readAllBytes(), "upstream");
+  KJ_ASSERT(upstream.size() == 1 << 20, upstream.size());
+  for (auto i: kj::indices(upstream)) {
+    KJ_ASSERT(upstream[i] == i % 251, i, upstream[i]);
+  }
+  t.docker.within(tunnel.getStream().write(upstream), "downstream");
+  tunnel.getStream().shutdownWrite();
+  t.expectResult("ok ok echoed 1048576");
+}
+
+KJ_TEST("Server: a tunnel whose downstream the Worker cancels ends with no error logged") {
+  FakeDockerTest t("tunnelCanceledDownstream");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  auto tunnel = acceptTunnel(t);
+  tunnel.send("first");
+  t.expectResult("ok ok first");
+  KJ_EXPECT(t.docker.within(tunnel.getStream().readAllText(), "upstream's end") == "");
+  // What the container sends after the cancellation has nowhere to go. Once the container ends
+  // its side too, the pump closes the tunnel, and logs nothing: a Worker that stops reading is no
+  // failure of the runtime.
+  tunnel.send("more");
+  tunnel.getStream().shutdownWrite();
+  expectTunnelClosed(t, tunnel);
+}
+
+KJ_TEST("Server: an open tunnel closes when its actor is aborted") {
+  FakeDockerTest t("tunnelThenAbort");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  auto tunnel = acceptTunnel(t);
+  char buffer[4]{};
+  KJ_EXPECT(t.docker.within(tunnel.getStream().tryRead(buffer, 4, 4), "upstream") == 4);
+  t.expectResult("Error: Error: stopped");
+  t.docker.containerRemoved();
+  t.docker.receive("DELETE /containers/{name}-proxy\\?force=true HTTP/1.1")
+      .respond("404 Not Found");
+  // The actor's port goes with it, and so does the pump.
+  expectTunnelClosed(t, tunnel);
+}
+
+KJ_TEST("Server: two tunnels to one port end independently") {
+  FakeDockerTest t("twoTunnels");
+  t.docker.actorStarts();
+  t.docker.start();
+  auto monitor = t.docker.monitored();
+  auto first = acceptTunnel(t);
+  auto second = acceptTunnel(t);
+  // The CONNECTs may arrive in either order; each tunnel's first byte says which it is.
+  char c;
+  KJ_ASSERT(t.docker.within(first.getStream().tryRead(&c, 1, 1), "first tunnel") == 1);
+  TestStream* a = &first;
+  TestStream* b = &second;
+  if (c != 'a') std::swap(a, b);
+  KJ_ASSERT(t.docker.within(b->getStream().tryRead(&c, 1, 1), "second tunnel") == 1);
+  KJ_EXPECT(t.docker.within(a->getStream().readAllText(), "a's end") == "");
+  a->send("A");
+  a->getStream().shutdownWrite();
+  KJ_EXPECT(t.docker.within(b->getStream().readAllText(), "b's end") == "b");
+  b->send("B");
+  b->getStream().shutdownWrite();
+  t.expectResult("ok ok A B");
 }
 
 KJ_TEST("Server: a failed container start keeps the turn while it removes its container") {

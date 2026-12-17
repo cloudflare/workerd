@@ -1791,7 +1791,10 @@ impl ActorClass for ActorClassImpl {
             request.hooks,
             request.hibernation_manager.into(),
             request.container.into(),
-            request.container_client.into(),
+            request
+                .container_client
+                .map(capnp_kj::client_into_kj)
+                .into(),
         )
         .map_err(Into::into)
     }

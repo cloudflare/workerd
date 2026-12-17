@@ -50,7 +50,7 @@ use crate::bridge::ffi;
 use crate::config::Factory;
 
 /// A stream the process's output goes to: a Worker's `ByteStream`.
-pub type Output = KjOwn<ffi::ExecOutput>;
+pub type Output = KjOwn<ffi::ByteStreamOutput>;
 
 /// The exit code of the kill helper when the PID file is still empty. `kill` itself exits with 1
 /// or 2 when it fails.
@@ -320,14 +320,14 @@ impl ContainerClient {
 fn detach_end(factory: &Factory, output: Option<Output>) {
     if let Some(output) = output {
         factory.spawn_detached(async move {
-            let _ = ffi::exec_output_end(output).await;
+            let _ = ffi::byte_stream_output_end(output).await;
         });
     }
 }
 
 fn abort(output: Option<&mut Output>, error: &Error) {
     if let Some(output) = output {
-        ffi::exec_output_abort(output.as_mut(), cxx::KjException::from(error.clone()));
+        ffi::byte_stream_output_abort(output.as_mut(), cxx::KjException::from(error.clone()));
     }
 }
 
@@ -354,13 +354,13 @@ const FRAME_HEADER_SIZE: usize = 8;
 const DEMUX_CHUNK_SIZE: usize = 64 * 1024;
 
 /// Where the copies of a process's output write it.
-trait Sink {
+pub(super) trait Sink {
     async fn write(&mut self, data: &[u8]) -> Result<()>;
 }
 
 impl Sink for Output {
     async fn write(&mut self, data: &[u8]) -> Result<()> {
-        ffi::exec_output_write(self.as_mut(), data).await?;
+        ffi::byte_stream_output_write(self.as_mut(), data).await?;
         Ok(())
     }
 }
@@ -448,7 +448,7 @@ pub async fn copy_raw(
 }
 
 /// Copies `input` to `sink` (or drops it, without one) until it ends.
-async fn copy_bytes<S: Sink>(
+pub(super) async fn copy_bytes<S: Sink>(
     mut input: impl AsyncRead + Unpin,
     sink: &mut Option<S>,
 ) -> Result<()> {

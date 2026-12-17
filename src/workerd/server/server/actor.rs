@@ -88,7 +88,7 @@ use crate::cluster::moved;
 use crate::cluster::not_delivered;
 use crate::config::Factory;
 use crate::config::invalid_config_error;
-use crate::container::handle::ContainerHandle;
+use crate::container::rpc::ContainerServer;
 use crate::moved::MovedWatcher;
 use crate::multithread::AlarmHub;
 use crate::multithread::MultithreadRole;
@@ -2077,10 +2077,7 @@ impl ActorContainer {
                     .factory
                     .containers()
                     .client(&ns.factory, container, &actor_key)?;
-                Some(ffi::new_container_capability(
-                    ns.factory.raw(),
-                    Box::new(ContainerHandle(client)),
-                ))
+                Some(ContainerServer::new_client(client))
             }
             None => None,
         };

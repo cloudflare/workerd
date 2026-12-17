@@ -137,11 +137,13 @@ class RustServerAdapter final: public capnp::Capability::Server {
       return {kj::mv(exception), false, allowCancellation};
     }
 
+    // The params stay with the call until it completes, as a C++ server's do unless it calls
+    // releaseParams(). The Rust server drops its copy when its future completes, before the
+    // result reaches the caller, so without them a capability in the params could be released
+    // first: a caller that watches a capability it passed would see it go before the result.
     kj::Maybe<kj::Own<CxxMessage>> params;
-    KJ_IF_SOME(exception, kj::runCatchingExceptions([&]() {
-      KJ_DEFER(KJ_DTOR_CALL(hook.releaseParams()));
-      params = CxxMessage::copy(hook.getParams());
-    })) {
+    KJ_IF_SOME(exception,
+        kj::runCatchingExceptions([&]() { params = CxxMessage::copy(hook.getParams()); })) {
       // Copying params failed (e.g. traversal limit or corrupt wire pointer). Ask the generated
       // dispatch whether this method is `-> stream` so a failed stream call still breaks the
       // capability instead of letting queued calls continue.

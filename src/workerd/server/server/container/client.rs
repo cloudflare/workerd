@@ -3,8 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! The Docker client of one Durable Object's container: the methods of `rpc::Container`
-//! (io/container.capnp), which the C++ shim in `factory/worker-factory-container.c++` forwards
-//! here.
+//! (io/container.capnp), which [`super::rpc::ContainerServer`] serves.
 //!
 //! The container runs in the network namespace of a sidecar (`<name>-proxy`, the configured
 //! `containerEgressInterceptorImage`), which publishes the container's ports on the host through

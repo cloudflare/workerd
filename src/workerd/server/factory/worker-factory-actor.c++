@@ -658,7 +658,7 @@ kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
     ::rust::Box<ActorHooks> hooks,
     kj::Maybe<kj::Rc<HibernationManager>> hibernationManager,
     kj::Maybe<const ContainerRef&> container,
-    kj::Maybe<kj::Own<ContainerCapability>> containerClient) {
+    kj::Maybe<kj::Rc<capnp::ClientHook>> containerClient) {
   auto& impl = worker.getImpl();
   auto actorId = Worker::Actor::cloneId(*id);
 
@@ -694,7 +694,7 @@ kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
   }
   kj::Maybe<rpc::Container::Client> containerCap;
   KJ_IF_SOME(client, containerClient) {
-    containerCap = kj::mv(client->client);
+    containerCap = rpc::Container::Client(kj::mv(client));
   }
 
   auto actorHooks = kj::refcounted<ActorHooksImpl>(kj::mv(hooks));

@@ -2,7 +2,6 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-use crate::container::new_container_server;
 use crate::drop_kept_results;
 use crate::hang_drops;
 use crate::hang_starts;
@@ -60,8 +59,6 @@ pub mod bridge {
         fn drop_kept_results();
         /// A Rust `TestEcho` server whose `callBack()` streams to its callee; see `SelfStreamer`.
         fn new_self_streaming_server() -> KjRc<ClientHook>;
-        /// A Rust `rpc::Container` server; see container.rs.
-        fn new_container_server() -> KjRc<ClientHook>;
         /// How many Rust `hang()` calls have started.
         fn hang_starts() -> u32;
         /// How many Rust `hang()` calls have been dropped.

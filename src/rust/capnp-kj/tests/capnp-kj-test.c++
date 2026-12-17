@@ -1017,40 +1017,44 @@ KJ_TEST("params copy failure on a streaming method breaks the Rust stream capabi
   }
 }
 
-// A CallContextHook whose `releaseParams()` throws during unwind after `getParams()` throws,
-// verifying the deferred release logs rather than terminating and keeps the original error.
-class ThrowingReleaseParamsContext final: public capnp::CallContextHook {
+// A TestEcho whose `fail()` fails and which fulfills `dropped` when it is destroyed.
+class DropSignalingEcho final: public TestEcho::Server {
  public:
-  capnp::AnyPointer::Reader getParams() override {
-    KJ_FAIL_REQUIRE("getParams failed");
+  explicit DropSignalingEcho(kj::Own<kj::PromiseFulfiller<void>> dropped)
+      : dropped(kj::mv(dropped)) {}
+  ~DropSignalingEcho() noexcept(false) {
+    dropped->fulfill();
   }
-  void releaseParams() override {
-    KJ_FAIL_REQUIRE("releaseParams failed");
+
+  kj::Promise<void> fail(FailContext context) override {
+    return KJ_EXCEPTION(FAILED, context.getParams().getDescription());
   }
-  capnp::AnyPointer::Builder getResults(kj::Maybe<capnp::MessageSize> sizeHint) override {
-    KJ_UNIMPLEMENTED("not used");
-  }
-  kj::Promise<void> tailCall(kj::Own<capnp::RequestHook>&& request) override {
-    KJ_UNIMPLEMENTED("not used");
-  }
-  void setPipeline(kj::Rc<capnp::PipelineHook> pipeline) override {}
-  kj::Promise<capnp::AnyPointer::Pipeline> onTailCall() override {
-    return kj::NEVER_DONE;
-  }
-  capnp::ClientHook::VoidPromiseAndPipeline directTailCall(
-      kj::Own<capnp::RequestHook>&& request) override {
-    KJ_UNIMPLEMENTED("not used");
-  }
+
+ private:
+  kj::Own<kj::PromiseFulfiller<void>> dropped;
 };
 
-KJ_TEST("releaseParams throwing during a params copy failure keeps the copy failure") {
+// A caller that watches a capability it passed sees the call's result before the capability
+// goes, as with a C++ server: the params hold it until the call completes.
+KJ_TEST("a capability in a Rust server's params outlives the call's result") {
   Fixture f;
-  auto echo = f.rustEcho("rust:");
-  auto hook = capnp::ClientHook::from(echo);
-  KJ_EXPECT_LOG(ERROR, "releaseParams failed");
-  auto call = hook->call(capnp::typeId<TestEcho>(), 0 /* echo */,
-      kj::rc<ThrowingReleaseParamsContext>(), {.noPromisePipelining = true});
-  KJ_EXPECT_THROW_MESSAGE("getParams failed", call.promise.wait(f.waitScope));
+  kj::Vector<kj::StringPtr> events;
+  auto paf = kj::newPromiseAndFulfiller<void>();
+  auto dropped = paf.promise.then([&]() { events.add("dropped"); }).eagerlyEvaluate(nullptr);
+  {
+    auto request = f.rustEcho("rust:").forwardFailRequest();
+    request.setCallee(kj::heap<DropSignalingEcho>(kj::mv(paf.fulfiller)));
+    request.setDescription("boom");
+    request.send()
+        .then([](auto&&) { KJ_FAIL_EXPECT("forwardFail() succeeded"); }, [&](kj::Exception&& e) {
+      // The callee's own failure, not a dispatch failure before it ran.
+      KJ_EXPECT(e.getDescription().contains("boom"), e.getDescription());
+      events.add("rejected");
+    }).wait(f.waitScope);
+  }
+  dropped.wait(f.waitScope);
+  KJ_ASSERT(events.size() == 2);
+  KJ_EXPECT(events[0] == "rejected"_kj, events[0]);
 }
 
 // A CallContextHook whose `getResults()` throws a kj::Exception with an embedded NUL byte and a
