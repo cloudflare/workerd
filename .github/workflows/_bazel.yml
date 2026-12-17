@@ -110,6 +110,11 @@ on:
         type: number
         required: false
         default: 120
+      # Temporary (ry/wpt-port-race): a shell command run after checkout.
+      prepare:
+        type: string
+        required: false
+        default: ''
     secrets:
       BAZEL_CACHE_KEY:
         required: true
@@ -135,6 +140,9 @@ jobs:
         with:
           show-progress: false
           fetch-depth: ${{ inputs.fetch_depth }}
+      - name: Prepare
+        if: inputs.prepare != ''
+        run: ${{ inputs.prepare }}
       - name: Choose Bazel flags
         shell: bash
         env:
