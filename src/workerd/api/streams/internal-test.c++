@@ -295,6 +295,7 @@ class FooStream: public ReadableStreamSource {
   }
   kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
     maxMaxBytesSeen_ = kj::max(maxMaxBytesSeen_, maxBytes);
+    lastMaxBytesSeen_ = maxBytes;
     numreads_++;
     if (remaining_ == 0) return static_cast<size_t>(0);
     KJ_ASSERT(minBytes == maxBytes);
@@ -321,12 +322,17 @@ class FooStream: public ReadableStreamSource {
     return maxMaxBytesSeen_;
   }
 
+  size_t lastMaxBytesSeen() {
+    return lastMaxBytesSeen_;
+  }
+
  private:
   uint8_t data[size];
   uint8_t* ptr;
   size_t remaining_;
   size_t numreads_ = 0;
   size_t maxMaxBytesSeen_ = 0;
+  size_t lastMaxBytesSeen_ = 0;
 };
 
 template <int size>
@@ -391,6 +397,7 @@ KJ_TEST("test2") {
 
   KJ_ASSERT(stream.numreads() == 2);
   KJ_ASSERT(stream.maxMaxBytesSeen() == 10000);
+  KJ_ASSERT(stream.lastMaxBytesSeen() == 1);
 }
 
 KJ_TEST("test2 (text)") {
@@ -398,7 +405,7 @@ KJ_TEST("test2 (text)") {
   kj::WaitScope waitScope(loop);
 
   // In this second case, the stream does report a size, so we should see
-  // only one read.
+  // only one read followed by a 1-byte EOF probe.
   BarStream<10000> stream;
 
   stream.readAllText(10001)
@@ -409,6 +416,7 @@ KJ_TEST("test2 (text)") {
 
   KJ_ASSERT(stream.numreads() == 2);
   KJ_ASSERT(stream.maxMaxBytesSeen() == 10000);
+  KJ_ASSERT(stream.lastMaxBytesSeen() == 1);
 }
 
 KJ_TEST("zero-length stream") {
@@ -448,10 +456,27 @@ KJ_TEST("lying stream") {
     // The stream lies! it says there are only 10 bytes but there are more.
     // oh well, we at least make sure we get the right result.
     KJ_ASSERT(bytes.size() == 10000);
+    KJ_ASSERT(bytes == stream.buf().first(10000));
   }).wait(waitScope);
 
   KJ_ASSERT(stream.numreads() == 1001);
   KJ_ASSERT(stream.maxMaxBytesSeen() == 10);
+}
+
+KJ_TEST("lying stream exceeding limit on EOF probe") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  class DishonestOneExtra: public FooStream<101> {
+   public:
+    kj::Maybe<uint64_t> tryGetLength(StreamEncoding encoding) override {
+      return static_cast<size_t>(100);
+    }
+  };
+
+  DishonestOneExtra stream;
+  KJ_EXPECT_THROW_MESSAGE(
+      "Memory limit exceeded before EOF.", stream.readAllBytes(101).wait(waitScope));
 }
 
 KJ_TEST("honest small stream") {
@@ -466,12 +491,15 @@ KJ_TEST("honest small stream") {
   };
 
   HonestSmall stream;
-  stream.readAllBytes(1001).then([&](kj::Array<kj::byte> bytes) {
+  stream.readAllBytes(1001)
+      .then([&](kj::Array<kj::byte> bytes) {
     KJ_ASSERT(bytes.size() == 100);
+    KJ_ASSERT(bytes == stream.buf().first(100));
   }).wait(waitScope);
 
   KJ_ASSERT(stream.numreads() == 2);
-  KJ_ASSERT(stream.maxMaxBytesSeen(), 100);
+  KJ_ASSERT(stream.maxMaxBytesSeen() == 100);
+  KJ_ASSERT(stream.lastMaxBytesSeen() == 1);
 }
 
 KJ_TEST("WritableStreamInternalController queue size assertion") {

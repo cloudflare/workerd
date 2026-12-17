@@ -872,6 +872,9 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   jsg::PromiseForResult<Func, T, true> awaitIoWithoutPendingEvent(
       jsg::Lock& js, kj::Promise<T> promise, Func&& func);
 
+  template <typename T>
+  jsg::Promise<T> awaitIoWithoutPendingEvent(jsg::Lock& js, kj::Promise<T> promise);
+
   // DEPRECATED: Like awaitIo() but:
   // - Does not have a continuation function, so suffers from the problems described in
   //   `awaitIo()`'s doc comment.
@@ -1881,6 +1884,11 @@ template <typename T, typename Func>
 jsg::PromiseForResult<Func, T, true> IoContext::awaitIoWithoutPendingEvent(
     jsg::Lock& js, kj::Promise<T> promise, Func&& func) {
   return awaitIoImpl(js, kj::mv(promise), getCriticalSection(), kj::fwd<Func>(func));
+}
+
+template <typename T>
+jsg::Promise<T> IoContext::awaitIoWithoutPendingEvent(jsg::Lock& js, kj::Promise<T> promise) {
+  return awaitIoImpl(js, kj::mv(promise), getCriticalSection(), IdentityFunc<T>());
 }
 
 template <typename T>

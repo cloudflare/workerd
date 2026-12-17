@@ -109,6 +109,7 @@ class AllReader final {
 
   template <typename T>
   kj::Promise<kj::Array<T>> read(ReadAllTextOption option = ReadAllTextOption::NONE) {
+    static_assert(sizeof(T) == 1);
     // There are a few complexities in this operation that make it difficult to completely
     // optimize. The most important is that even if a stream reports an expected length
     // using tryGetLength, we really don't know how much data the stream will produce until
@@ -132,22 +133,15 @@ class AllReader final {
     // So this implementation does things a bit differently.
     // First, we check to see if the stream can give an estimate on how much data it
     // expects to produce. If that length is within a given threshold, then best case
-    // is we can perform the entire read with at most two allocations and two calls to
-    // tryRead. The first allocation will be for the entire expected size of the stream,
-    // which the first tryRead will attempt to fulfill completely. In the best case the
-    // stream provides all of the data. The next allocation would be smaller and would
-    // end up resulting in a zero-length read signaling that we are done. Hooray!
+    // is we can perform the entire read with a single heap allocation and two calls to
+    // tryRead. The heap allocation is sized to the expected length of the stream,
+    // which the first tryRead attempts to fulfill completely. Once we have read the
+    // advertised length, we probe for EOF with a 1-element coroutine-frame buffer; in
+    // the normal case that returns 0 bytes and we finish with no second heap allocation.
     //
-    // Not everything can be best case scenario tho, unfortunately. If our first tryRead
-    // does not fully consume the stream or fully fill the destination buffer, we're
-    // going to need to try again. It is possible that the new allocation in the next
-    // iteration will be wasted if the stream doesn't have any more data so it's important
-    // for us to try to be conservative with the allocation. If the running total of data
-    // we've seen so far is equal to or greater than the expected total length of the stream,
-    // then the most likely case is that the next read will be zero-length -- but unfortunately
-    // we can't know for sure! So for this we will fall back to a more conservative allocation
-    // which is either MIN_BUFFER_CHUNK or the calculated amountToRead, whichever is the lower
-    // number.
+    // If a stream produces more bytes than advertised, the 1-element probe returns 1,
+    // we retain that element, and we fall back to conservative heap allocations capped at
+    // MIN_BUFFER_CHUNK until we observe EOF.
     //
     // The chunk sizes here are intentionally large to avoid pathological allocation patterns
     // when reading from tee'd streams. The KJ tee buffers data in 16KB chunks; if we read
@@ -233,17 +227,40 @@ class AllReader final {
         KJ_DASSERT(amount == bytes.size());
         parts.add(kj::mv(bytes));
 
-        // If the stream provided an expected length and our running total is equal to
-        // or greater than that length then we assume we're done.
+        // If the stream provided an expected length and our running total has reached it,
+        // probe for EOF with a 1-element coroutine-frame buffer rather than allocating a
+        // full heap chunk just to observe the zero-length EOF read.
         KJ_IF_SOME(length, maybeLength) {
-          if (runningTotal >= length) {
-            // We've read everything we expect to read but some streams need to be read
-            // completely in order to properly finish and other streams might lie (although
-            // they shouldn't). Sigh. So we're going to make the next allocation potentially
-            // smaller and keep reading until we get a zero length. In the best case, the next
-            // read is going to be zero length but we have to try which will require at least
-            // one additional (potentially wasted) allocation. (If we don't there are multiple
-            // test failures).
+          if (runningTotal == length) {
+            // Some streams need to be read completely (to a zero-length read) in order to
+            // properly finish, and other streams might lie about their length.
+            T eofProbe{};
+            uint64_t eofAmount = 0;
+            kj::Maybe<size_t> maybeSyncEof;
+            if (syncBytes < kMaxSyncBytes) {
+              maybeSyncEof = input->tryReadSync(kj::arrayPtr(&eofProbe, 1).asBytes(), 1);
+            }
+            KJ_IF_SOME(syncEof, maybeSyncEof) {
+              eofAmount = syncEof;
+              syncBytes += syncEof;
+            } else {
+              eofAmount = co_await input->tryRead(&eofProbe, 1, 1);
+              syncBytes = 0;
+            }
+            KJ_DASSERT(eofAmount <= 1);
+            if (eofAmount == 0) {
+              break;
+            }
+            // The stream produced more data than advertised. Retain this element and fall
+            // back to reading conservatively until EOF.
+            runningTotal += eofAmount;
+            JSG_REQUIRE(runningTotal < limit, TypeError, "Memory limit exceeded before EOF.");
+            auto extra = kj::heapArray<T>(1);
+            extra[0] = eofProbe;
+            parts.add(kj::mv(extra));
+            amountToRead = kj::min(MIN_BUFFER_CHUNK, amountToRead);
+            continue;
+          } else if (runningTotal > length) {
             amountToRead = kj::min(MIN_BUFFER_CHUNK, amountToRead);
             continue;
           }
@@ -3005,10 +3022,12 @@ jsg::Promise<jsg::JsRef<jsg::JsArrayBuffer>> ReadableStreamInternalController::r
           return js.resolvedPromise(jsg::JsArrayBuffer::create(js, bytes).addRef(js));
         }
       }
-      return context.awaitIoLegacy(js, source->readAllBytes(limit).attach(kj::mv(source)))
-          .then(js, [](jsg::Lock& js, kj::Array<kj::byte> bytes) -> jsg::JsRef<jsg::JsArrayBuffer> {
-        auto ab = jsg::JsArrayBuffer::create(js, bytes);
-        return ab.addRef(js);
+      // The source may be fed by JavaScript in this isolate, so collecting it holds no pending
+      // event; see awaitIoWithoutPendingEvent().
+      return context.awaitIoWithoutPendingEvent(js,
+          source->readAllBytes(limit).attach(kj::mv(source)),
+          [](jsg::Lock& js, kj::Array<kj::byte> bytes) -> jsg::JsRef<jsg::JsArrayBuffer> {
+        return jsg::JsArrayBuffer::create(js, bytes).addRef(js);
       });
     }
   }
@@ -3050,7 +3069,10 @@ jsg::Promise<kj::String> ReadableStreamInternalController::readAllText(
           return js.resolvedPromise(kj::heapString(bytes.asChars()));
         }
       }
-      return context.awaitIoLegacy(js, source->readAllText(limit, option).attach(kj::mv(source)));
+      // The source may be fed by JavaScript in this isolate, so collecting it holds no pending
+      // event; see awaitIoWithoutPendingEvent().
+      return context.awaitIoWithoutPendingEvent(
+          js, source->readAllText(limit, option).attach(kj::mv(source)));
     }
   }
   KJ_UNREACHABLE;

@@ -324,5 +324,28 @@ KJ_TEST("copyToExternalString copies into the isolate's allocator and frees with
   KJ_EXPECT(freed[0] != freed[1]);
 }
 
+KJ_TEST("JsArrayBuffer::create copies data and zero-initializes length-only buffers") {
+  JsValueIsolate isolate(v8System, newIsolateGroup(), nullptr, kj::heap<IsolateObserver>());
+  isolate.runInLockScope([&](JsValueIsolate::Lock& js) {
+    auto ctx = js.newContext<JsValueContext>();
+    v8::Context::Scope contextScope(ctx.getHandle(js));
+
+    auto empty = JsArrayBuffer::create(js, kj::ArrayPtr<const kj::byte>(nullptr));
+    KJ_EXPECT(empty.size() == 0);
+    KJ_EXPECT(empty.asArrayPtr().size() == 0);
+
+    const kj::byte payload[] = {0xde, 0xad, 0xbe, 0xef, 0x01, 0x23};
+    auto copied = JsArrayBuffer::create(js, kj::arrayPtr(payload));
+    KJ_EXPECT(copied.size() == sizeof(payload));
+    KJ_EXPECT(copied.asArrayPtr() == kj::arrayPtr(payload));
+
+    auto zeroed = JsArrayBuffer::create(js, 64);
+    KJ_EXPECT(zeroed.size() == 64);
+    for (auto b: zeroed.asArrayPtr()) {
+      KJ_EXPECT(b == 0);
+    }
+  });
+}
+
 }  // namespace
 }  // namespace workerd::jsg::test
