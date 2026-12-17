@@ -478,7 +478,8 @@ KJ_TEST("logUncaughtExceptionToConsole() logs an exception as it was described")
     jsg::markTransient(exception);
     jsg::addDurableObjectId(exception, "some-durable-object");
     auto error = [&]() {
-      KJ_EXPECT_LOG(ERROR, "storage failed; sentryErrorContext = jsgInternalError; wdErrId = ");
+      auto expected = kj::str(exception, "; sentryErrorContext = jsgInternalError; wdErrId = ");
+      KJ_EXPECT_LOG(ERROR, expected);
       return jsg::describeAsJsError(exception, kj::none);
     }();
     auto id = kj::str(KJ_ASSERT_NONNULL(error.internalErrorId));
