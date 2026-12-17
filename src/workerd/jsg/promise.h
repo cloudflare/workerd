@@ -327,29 +327,6 @@ class Promise {
     });
   }
 
-  // If the promise is already fulfilled, consume it and invoke `callback` synchronously with the
-  // resolved value (or no arguments if `T` is `void`), returning true. Otherwise returns false
-  // without consuming the promise.
-  template <typename Func>
-  bool tryConsumeFulfilled(Lock& js, Func&& callback) {
-    return js.withinHandleScope([&]() -> bool {
-      auto handle =
-          KJ_REQUIRE_NONNULL(v8Promise, "jsg::Promise can only be used once").getHandle(js);
-      if (handle->State() != v8::Promise::kFulfilled) {
-        return false;
-      }
-      v8Promise = kj::none;
-      if constexpr (isVoid<T>()) {
-        callback();
-      } else if constexpr (isV8Ref<T>()) {
-        callback(T(js.v8Isolate, handle->Result()));
-      } else {
-        callback(unwrapOpaque<T>(js.v8Isolate, handle->Result()));
-      }
-      return true;
-    });
-  }
-
   class Resolver {
    public:
     Resolver(v8::Isolate* isolate, v8::Local<v8::Promise::Resolver> v8Resolver)
@@ -376,21 +353,8 @@ class Promise {
     }
 
     void resolve(Lock& js, Promise&& promise) {
-      // Resolve to another Promise. If the inner promise is already settled, resolve/reject
-      // directly to avoid scheduling an extra PromiseResolveThenableJob microtask.
-      js.withinHandleScope([&] {
-        auto context = js.v8Context();
-        auto handle = promise.consumeHandle(js);
-        auto state = handle->State();
-        if (state == v8::Promise::kFulfilled) {
-          check(v8Resolver.getHandle(js)->Resolve(context, handle->Result()));
-        } else if (state == v8::Promise::kRejected) {
-          handle->MarkAsHandled();
-          check(v8Resolver.getHandle(js)->Reject(context, handle->Result()));
-        } else {
-          check(v8Resolver.getHandle(js)->Resolve(context, handle));
-        }
-      });
+      // Resolve to another Promise.
+      check(v8Resolver.getHandle(js)->Resolve(js.v8Context(), promise.consumeHandle(js)));
     }
 
     void reject(Lock& js, v8::Local<v8::Value> exception) {

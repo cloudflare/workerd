@@ -2217,37 +2217,6 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
 template <typename Result, typename T, typename Func>
 kj::_::ReducePromises<Result> IoContext::awaitJsImpl(
     jsg::Lock& js, jsg::Promise<T> jsPromise, Func&& func) {
-  if (abortException == kj::none) {
-    kj::Maybe<kj::_::ReducePromises<Result>> immediateResult;
-    if (jsPromise.tryConsumeFulfilled(js, [&](auto&&... val) {
-      auto asyncTraceResource = makeAwaitJsResource();
-      js.tryCatch([&]() {
-        if constexpr (jsg::isVoid<Result>()) {
-          func(js, kj::fwd<decltype(val)>(val)...);
-          asyncTraceResource.settle(AsyncOutcome::OK);
-          immediateResult.emplace(kj::READY_NOW);
-        } else {
-          auto res = func(js, kj::fwd<decltype(val)>(val)...);
-          asyncTraceResource.settle(AsyncOutcome::OK);
-          if constexpr (kj::isSameType<Result, kj::_::ReducePromises<Result>>()) {
-            immediateResult.emplace(
-                kj::mv(res).exclusiveJoin(onAbort().then([]() -> Result { KJ_UNREACHABLE; })));
-          } else {
-            immediateResult.emplace(kj::_::ReducePromises<Result>(kj::mv(res)));
-          }
-        }
-      }, [&](jsg::Value jsException) {
-        auto exceptionHandle = jsException.getHandle(js);
-        logUncaughtException(
-            UncaughtExceptionSource::INTERNAL_ASYNC, jsg::JsValue(exceptionHandle));
-        asyncTraceResource.settle(AsyncOutcome::ERROR);
-        immediateResult.emplace(jsg::createTunneledException(js.v8Isolate, exceptionHandle));
-      });
-    })) {
-      return kj::mv(KJ_ASSERT_NONNULL(immediateResult));
-    }
-  }
-
   auto paf = kj::newPromiseAndFulfiller<Result>();
   auto& isolate = Worker::Isolate::from(js);
   auto fulfiller = kj::rc<AwaitJsFulfiller<Result, kj::Decay<Func>>>(
