@@ -5,7 +5,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import assert from 'node:assert';
 
-const LIMIT = 32768;
+// The test lowers the limit from 32768 so it needn't open all 32768 WebSockets.
+const LIMIT = 16;
 const LIMIT_MESSAGE = `only ${LIMIT} non-hibernatable websockets can be open on a single Durable Object instance`;
 
 export class WebSocketLimitObject extends DurableObject {
@@ -43,6 +44,8 @@ export class WebSocketLimitObject extends DurableObject {
   }
 
   async run() {
+    this.ctx.setMaxNonHibernatableWebSocketsForTest(LIMIT);
+
     // Fill the limit with two WebSockets opened with `new WebSocket(url)` and LIMIT / 2 - 1
     // accepted pairs.
     const firstOutgoingWebSocket = await this.#connect();
@@ -106,7 +109,7 @@ export class WebSocketLimitObject extends DurableObject {
 
 // The remote end of every `new WebSocket(url)` connection the test opens, which echoes back each
 // message it receives. It is a separate Durable Object, so its WebSockets count toward its own
-// limit, not the one under test.
+// limit, which stays at the default.
 export class WebSocketServerObject extends DurableObject {
   // The server ends, held so that none is garbage-collected, which would disconnect its client.
   #open = [];

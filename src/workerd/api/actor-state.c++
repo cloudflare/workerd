@@ -1417,6 +1417,11 @@ kj::Maybe<uint32_t> DurableObjectState::getHibernatableWebSocketEventTimeout() {
   return kj::none;
 }
 
+void DurableObjectState::setMaxNonHibernatableWebSocketsForTest(uint32_t limit) {
+  auto& a = KJ_REQUIRE_NONNULL(IoContext::current().getActor());
+  a.getNonHibernatableWebSocketCount()->limitForTest = limit;
+}
+
 kj::Array<kj::StringPtr> DurableObjectState::getTags(jsg::Lock& js, jsg::Ref<api::WebSocket> ws) {
   return ws->getHibernatableTags();
 }

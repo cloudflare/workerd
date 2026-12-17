@@ -7,7 +7,8 @@ const unitTests :Workerd.Config = (
 );
 
 const testWorker :Workerd.Worker = (
-  compatibilityFlags = ["nodejs_compat", "rpc"],
+  # "experimental" exposes ctx.setMaxNonHibernatableWebSocketsForTest().
+  compatibilityFlags = ["experimental", "nodejs_compat", "rpc"],
 
   modules = [
     (name = "worker", esModule = embed "websocket-accept-limit-test.js"),

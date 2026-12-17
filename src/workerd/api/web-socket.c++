@@ -318,8 +318,10 @@ kj::Maybe<kj::Rc<NonHibernatableWebSocketCount>> checkNonHibernatableWebSocketLi
   }
   KJ_IF_SOME(actor, context.getActor()) {
     auto count = actor.getNonHibernatableWebSocketCount();
-    JSG_REQUIRE(count->count < MAX_NON_HIBERNATABLE_WEBSOCKETS_PER_ACTOR, Error, "only ",
-        MAX_NON_HIBERNATABLE_WEBSOCKETS_PER_ACTOR,
+    // A test may only lower the limit, never raise it.
+    auto limit = kj::min(count->limitForTest.orDefault(MAX_NON_HIBERNATABLE_WEBSOCKETS_PER_ACTOR),
+        MAX_NON_HIBERNATABLE_WEBSOCKETS_PER_ACTOR);
+    JSG_REQUIRE(count->count < limit, Error, "only ", limit,
         " non-hibernatable websockets can be open on a single Durable Object instance");
     return kj::mv(count);
   }

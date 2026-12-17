@@ -743,6 +743,10 @@ class DurableObjectState: public jsg::Object {
   // Get the currently set hibernatable websocket event timeout if set, or kj::none if not.
   kj::Maybe<uint32_t> getHibernatableWebSocketEventTimeout();
 
+  // Lowers this Durable Object instance's limit on open non-hibernatable WebSockets, so that tests
+  // can reach it quickly. Values above the default have no effect. Experimental only.
+  void setMaxNonHibernatableWebSocketsForTest(uint32_t limit);
+
   // Gets an array of tags that this websocket was accepted with. If the given websocket is not
   // hibernatable, we'll throw an error because regular websockets do not have tags.
   kj::Array<kj::StringPtr> getTags(jsg::Lock& js, jsg::Ref<api::WebSocket> ws);
@@ -782,6 +786,7 @@ class DurableObjectState: public jsg::Object {
 
     if (flags.getWorkerdExperimental()) {
       JSG_LAZY_READONLY_INSTANCE_PROPERTY(primaryStub, getPrimaryStub);
+      JSG_METHOD(setMaxNonHibernatableWebSocketsForTest);
     }
 
     JSG_METHOD(blockConcurrencyWhile);
@@ -807,6 +812,8 @@ class DurableObjectState: public jsg::Object {
     // * Make `storage` non-optional
     // * Make `id` strictly `DurableObjectId` (it's only a string for colo-local actors which are
     //   not available publicly).
+    // * Hide `setMaxNonHibernatableWebSocketsForTest`, which is only for tests. It's here because
+    //   only the last override applies.
     if (flags.getEnableCtxExports()) {
       JSG_TS_OVERRIDE(<Props = unknown> {
         readonly props: Props;
@@ -814,6 +821,7 @@ class DurableObjectState: public jsg::Object {
         readonly id: DurableObjectId;
         readonly storage: DurableObjectStorage;
         blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
+        setMaxNonHibernatableWebSocketsForTest: never;
       });
     } else {
       // No ctx.exports yet.
@@ -822,6 +830,7 @@ class DurableObjectState: public jsg::Object {
         readonly id: DurableObjectId;
         readonly storage: DurableObjectStorage;
         blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
+        setMaxNonHibernatableWebSocketsForTest: never;
       });
     }
   }

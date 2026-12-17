@@ -4,7 +4,8 @@
 
 import { DurableObject } from 'cloudflare:workers';
 
-const LIMIT = 32768;
+// The test lowers the limit from 32768 to this, so it needn't open 32768 WebSockets.
+const LIMIT = 16;
 
 export class WebSocketLimitObject extends DurableObject {
   // Every pair the test creates, held so that none is garbage-collected.
@@ -12,6 +13,7 @@ export class WebSocketLimitObject extends DurableObject {
 
   // With the limit's kill switch on, this actor can accept more WebSockets than the limit.
   run() {
+    this.ctx.setMaxNonHibernatableWebSocketsForTest(LIMIT);
     for (let i = 0; i < LIMIT / 2 + 1; i++) {
       const [client, server] = Object.values(new WebSocketPair());
       client.accept();

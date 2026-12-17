@@ -87,6 +87,9 @@ class StoredExternalHandler;
 // can run after the actor is destroyed.
 struct NonHibernatableWebSocketCount: public kj::Refcounted {
   uint32_t count = 0;
+  // Replaces the limit in tests (see DurableObjectState::setMaxNonHibernatableWebSocketsForTest()),
+  // so they don't have to open tens of thousands of WebSockets to reach it.
+  kj::Maybe<uint32_t> limitForTest;
 };
 
 // Type signature of an entrypoint implementation class (Durable Object or stateless service).
