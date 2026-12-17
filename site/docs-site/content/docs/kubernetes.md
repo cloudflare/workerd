@@ -490,8 +490,10 @@ To deploy the pods, do the following:
                  drop: [ALL]
              resources:
                requests:
-                 cpu: 100m
-                 memory: 128Mi
+                 cpu: 250m
+                 memory: 256Mi
+               limits:
+                 memory: 512Mi
              env:
                - name: POD_IP
                  valueFrom:
@@ -576,17 +578,61 @@ To deploy the pods, do the following:
    kubectl rollout status deployment/workerd
    ```
 
-The manifest requests `128Mi` of memory. This is a scheduling request,
-not a container limit. If you set `resources.limits.memory`, leave room
-for all the [Worker isolates](services/workers.md#memory-limits) in the
-container and for workerd itself.
+The manifest requests `250m` of CPU and `256Mi` of memory with a `512Mi`
+memory limit so three pods fit on a small cluster. Always set
+`resources.limits.memory` (at least `256Mi`; `512Mi` or higher for
+production headroom) and leave room for all the
+[Worker isolates](services/workers.md#memory-limits) in the container and
+for workerd itself.
 
-On Linux, workerd checks the container and each visible parent cgroup
-with a finite memory limit at startup. Once a second, it checks whether
-any group's working set (memory usage minus inactive file pages) has
-reached 90% of that group's limit. It logs a warning at most once a minute.
-It does not lower isolate limits or evict Workers. A sudden increase in
-memory use can cause Linux to kill the process before workerd warns.
+On Linux, workerd reads the container and each visible parent cgroup with
+a finite memory limit at startup:
+
+- **Cgroup-aware sizing.** In all modes, workerd derives effective
+  parallelism from `min(cgroup CPU limit, cgroup memory limit / 256 MiB)`
+  (clamped to `1..=64`) and sets V8's background thread pool to
+  `(effective - 1).clamp(1, 16)` rather than sizing from host CPUs. With
+  `--multithreaded`, workerd uses that same effective count for its worker
+  thread pool and scales its per-loop isolate cache to the cgroup memory
+  limit (up to 1,024 isolates per process). On pods with fewer than 2 CPUs
+  or a memory limit below `512Mi`, `--multithreaded` runs single-threaded
+  so small pods do not thrash CFS quotas or exhaust memory. Because
+  container CPU parallelism floors fractional limits (`1500m` resolves to
+  1, `2500m` to 2), use whole CPU counts (`2`, `4`, `7`, ...) when setting
+  `resources.limits.cpu`.
+- **Memory pressure warnings.** Once a second, workerd checks whether any
+  group's working set (memory usage minus inactive file pages) has reached
+  90% of that group's limit and logs a warning at most once a minute. The
+  watcher itself does not lower per-isolate memory limits or reactively
+  evict active Workers; a sudden allocation spike can still cause Linux to
+  kill the process before workerd warns.
+
+For production workloads, size pods to your traffic and node shape:
+
+- **Small pods** (`<= 1` CPU, `256Mi`–`512Mi` memory): run single-threaded;
+  good for low-traffic workloads or fine-grained isolation.
+- **Medium pods** (`2`–`4` CPUs, `1Gi`–`4Gi` memory, `requests == limits`
+  for Guaranteed QoS): balanced default for dense bin-packing and low tail
+  latency.
+- **Large pods (~45% or ~90% of a node):** Two pods per node at ~45% of
+  node allocatable resources (for example, `7` CPUs and `26Gi` on a
+  16-core / 64 GiB node) keep blast radius to half a node and give two
+  independent V8 4 GiB shared pointer-compression cages per node; rolling
+  updates with `maxSurge: 1` still need unallocated capacity for one full
+  replacement pod somewhere in the cluster (or `maxUnavailable: 1` where
+  acceptable). One pod per node at ~90% (for example, `14` CPUs and `52Gi`)
+  maximizes single-pod capacity while leaving ~10% for node daemons, and
+  likewise requires spare node capacity (or `maxUnavailable: 1`) during
+  rollouts.
+  Because V8 caps JavaScript heap at 4 GiB per process, memory above a few
+  gigabytes serves native buffers, SQLite caches, and connections; run
+  multiple pods per node if you need more total JS heap.
+- **Horizontal Pod Autoscaler (HPA):** Keep `requests.cpu` aligned with
+  steady-state CPU capacity so CPU utilization targets (such as 60–70%)
+  trigger scale-out. A single-threaded pod can use at most ~1 core even if
+  `requests.cpu` is higher; with `--multithreaded` and at least 2 CPUs and
+  `512Mi` of memory limit, pods saturate their requested cores and hand off
+  Durable Objects during scale-down.
 
 After SIGTERM, a pod keeps serving for `WORKERD_SHUTDOWN_DELAY_MS` while
 the load balancer stops sending it requests, and then hands its Durable

@@ -408,6 +408,8 @@ pub mod ffi {
         gc_stress: bool,
         /// Bench mode, on before any worker compiles.
         bench_mode: bool,
+        /// V8 background platform thread count (`0` lets V8 choose from host online CPUs).
+        v8_background_threads: u32,
     }
 
     /// Where workers' `console` output goes (`Worker::ConsoleMode`): to an attached inspector

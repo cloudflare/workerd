@@ -665,11 +665,16 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
   await writeFile(configPath, makeConfig(storageDir));
 
   const helper = await startHelperServer();
+  const minLoops = Math.min(64, Math.max(2, availableParallelism()));
   const harness = new WorkerdServerHarness({
     workerdBinary: env.WORKERD_BINARY,
     workerdConfig: configPath,
     listenPortNames: ['http'],
-    extraArgs: ['--multithreaded', '--experimental'],
+    extraArgs: [
+      '--multithreaded',
+      ...(availableParallelism() < 2 ? ['--loops=2'] : []),
+      '--experimental',
+    ],
     inspector: false,
     captureStderr: true,
   });
@@ -726,11 +731,8 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
     );
 
     // 3. Durable Objects in a namespace scale across multiple shard isolates while keeping the
-    //    number of isolates per DO namespace bounded to `availableParallelism().clamp(2, 64)`.
-    const maxExpectedIsolates = Math.min(
-      64,
-      Math.max(2, availableParallelism())
-    );
+    //    number of isolates per DO namespace bounded to `minLoops` (at least 2 on 1-CPU runners).
+    const maxExpectedIsolates = minLoops;
     const probeCount = maxExpectedIsolates + 8;
     const probeResults = await Promise.all(
       Array.from({ length: probeCount }, (_, i) =>
@@ -1083,6 +1085,7 @@ test('workerd serve --multithreaded rejects --inspector-addr', async () => {
       execFileAsync(env.WORKERD_BINARY, [
         'serve',
         '--multithreaded',
+        '--loops=2',
         '--inspector-addr=127.0.0.1:0',
         configPath,
       ]),
@@ -1142,6 +1145,7 @@ for (const [feature, settings, reason] of [
         'serve',
         '--experimental',
         '--multithreaded',
+        '--loops=2',
         configPath,
       ]),
       (err) => {

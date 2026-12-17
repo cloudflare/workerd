@@ -25,6 +25,12 @@ struct Budget {
     source: BudgetSource,
 }
 
+/// Tightest finite cgroup memory limit visible to this process, in bytes.
+#[must_use]
+pub fn limit_bytes() -> Option<u64> {
+    cgroup_budgets()?.iter().map(|budget| budget.bytes).min()
+}
+
 pub async fn watch() {
     let Some(budgets) = cgroup_budgets() else {
         return;

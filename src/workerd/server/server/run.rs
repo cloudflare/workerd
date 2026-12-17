@@ -137,6 +137,12 @@ pub struct RunOptions {
     /// threads with replicated Workers and hash-shard each Durable Object namespace across bounded
     /// shard threads. Populated by `entry::serve`.
     pub multithread_host: Option<MultithreadHost>,
+    /// When `true` and `multithread_host` is `None` (because `--multithreaded` auto-sized to 1
+    /// loop on a small container), still enforce `--multithreaded` startup and runtime
+    /// restrictions so scaling a container up cannot break a previously working `--multithreaded`
+    /// deployment, and retain lazy isolate compilation and memory-scaled LRU eviction on the
+    /// single serving loop.
+    pub lazy_single_thread: bool,
 }
 
 /// The control channel (`--control-fd`), written line by line; a failed write is logged. The
@@ -221,7 +227,7 @@ fn check_multithread(
     options: &RunOptions,
     report: &Reporter,
 ) -> Result<bool> {
-    if options.multithread_host.is_none() {
+    if options.multithread_host.is_none() && !options.lazy_single_thread {
         return Ok(false);
     }
     if options.inspector.is_some() {
@@ -250,6 +256,7 @@ async fn start(
 
     let (drain, draining) = watch::channel(false);
     let drain = Rc::new(drain);
+    let has_control_fd = options.control.is_some();
     let (multithread_role, mut multithread_setup) =
         prepare_multithread(&factory, &mut options, Rc::clone(&drain), pre_reload)?.unzip();
     let mut control = Control(options.control.take(), options.announce.take());
@@ -278,15 +285,16 @@ async fn start(
         .map(|(_, address)| ClusterInit::Coordinator {
             address: address.clone(),
         });
+    let worker_configs = if multithread_role.is_some() {
+        WorkerConfigs::Coordinator(bound.inbound)
+    } else {
+        single_thread_worker_configs(&factory, &options, has_control_fd, bound.inbound)
+    };
     let server = Box::pin(Server::start(
         Rc::clone(&factory),
         &options.overrides,
         report,
-        if multithread_role.is_some() {
-            WorkerConfigs::Coordinator(bound.inbound)
-        } else {
-            WorkerConfigs::Eager(bound.inbound)
-        },
+        worker_configs,
         cluster_init,
         multithread_role,
         &HashSet::new(),
@@ -512,6 +520,43 @@ where
         .flatten()
 }
 
+fn single_thread_worker_configs(
+    factory: &Factory,
+    options: &RunOptions,
+    has_control_fd: bool,
+    inbound: HashMap<String, Vec<ffi::InboundListener>>,
+) -> WorkerConfigs<'static> {
+    if options.lazy_single_thread {
+        debug_assert!(
+            options.inspector.is_none(),
+            "check_multithread rejects --inspector-addr when lazy_single_thread is set"
+        );
+        factory.set_isolate_limits(isolate_limits_with_test_overrides(
+            has_control_fd,
+            IsolateLimits::for_single_thread(),
+        ));
+        WorkerConfigs::Coordinator(inbound)
+    } else {
+        WorkerConfigs::Eager(inbound)
+    }
+}
+
+fn isolate_limits_with_test_overrides(
+    has_control_fd: bool,
+    mut limits: IsolateLimits,
+) -> IsolateLimits {
+    if let Some(cap) = control_fd_positive_env(has_control_fd, "WORKERD_TEST_MAX_ISOLATES_PER_LOOP")
+    {
+        limits.max_isolates = Some(cap);
+    }
+    if let Some(interval_ms) =
+        control_fd_positive_env(has_control_fd, "WORKERD_TEST_SWEEP_INTERVAL_MS")
+    {
+        limits.sweep_interval = Duration::from_millis(interval_ms);
+    }
+    limits
+}
+
 fn prepare_multithread(
     factory: &Factory,
     options: &mut RunOptions,
@@ -535,16 +580,10 @@ fn prepare_multithread(
         sessions: Rc::clone(&coordinator_sessions),
     };
     let has_control_fd = options.control.is_some();
-    let mut isolate_limits = IsolateLimits::for_multithread(host.worker_count);
-    if let Some(cap) = control_fd_positive_env(has_control_fd, "WORKERD_TEST_MAX_ISOLATES_PER_LOOP")
-    {
-        isolate_limits.max_isolates = Some(cap);
-    }
-    if let Some(interval_ms) =
-        control_fd_positive_env(has_control_fd, "WORKERD_TEST_SWEEP_INTERVAL_MS")
-    {
-        isolate_limits.sweep_interval = Duration::from_millis(interval_ms);
-    }
+    let isolate_limits = isolate_limits_with_test_overrides(
+        has_control_fd,
+        IsolateLimits::for_multithread(host.worker_count),
+    );
     factory.set_isolate_limits(isolate_limits);
     let setup = MultithreadSetup {
         acceptor,
@@ -990,6 +1029,7 @@ pub(crate) async fn run_with_pre_reload(
             .shutdown(server.factory(), mode, stop_deadline)
             .await
     } else {
+        ffi::factory_stop_compiler(server.factory().raw());
         Ok(())
     };
     serve_result.and(stopped)?;

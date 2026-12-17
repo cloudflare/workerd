@@ -48,13 +48,81 @@ fn cache_with_cap(cap: usize) -> Rc<RefCell<IsolateCache<MockIsolate>>> {
 
 #[test]
 fn isolates_per_loop_scales_with_worker_count_and_enforces_floor() {
-    assert_eq!(isolates_per_loop(2), PROCESS_ISOLATE_BUDGET / 2);
-    assert_eq!(isolates_per_loop(4), PROCESS_ISOLATE_BUDGET / 4);
-    assert_eq!(isolates_per_loop(16), PROCESS_ISOLATE_BUDGET / 16);
-    assert_eq!(isolates_per_loop(64), PROCESS_ISOLATE_BUDGET / 64);
-    assert_eq!(isolates_per_loop(128), MIN_ISOLATES_PER_LOOP);
-    assert_eq!(isolates_per_loop(256), MIN_ISOLATES_PER_LOOP);
-    assert_eq!(isolates_per_loop(0), PROCESS_ISOLATE_BUDGET);
+    assert_eq!(
+        isolates_per_loop_for_memory(2, None),
+        PROCESS_ISOLATE_BUDGET / 2
+    );
+    assert_eq!(
+        isolates_per_loop_for_memory(4, None),
+        PROCESS_ISOLATE_BUDGET / 4
+    );
+    assert_eq!(
+        isolates_per_loop_for_memory(16, None),
+        PROCESS_ISOLATE_BUDGET / 16
+    );
+    assert_eq!(
+        isolates_per_loop_for_memory(64, None),
+        PROCESS_ISOLATE_BUDGET / 64
+    );
+    assert_eq!(
+        isolates_per_loop_for_memory(128, None),
+        MIN_ISOLATES_PER_LOOP
+    );
+    assert_eq!(
+        isolates_per_loop_for_memory(256, None),
+        MIN_ISOLATES_PER_LOOP
+    );
+    assert_eq!(
+        isolates_per_loop_for_memory(0, None),
+        PROCESS_ISOLATE_BUDGET
+    );
+}
+
+#[test]
+fn isolate_budget_scales_with_cgroup_memory_limit() {
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+
+    assert_eq!(process_isolate_budget(None), PROCESS_ISOLATE_BUDGET);
+    assert_eq!(process_isolate_budget(Some(0)), 1);
+    assert_eq!(process_isolate_budget(Some(128 * MIB)), 10);
+    assert_eq!(process_isolate_budget(Some(256 * MIB)), 21);
+    assert_eq!(process_isolate_budget(Some(512 * MIB)), 42);
+    assert_eq!(process_isolate_budget(Some(GIB)), 85);
+    assert_eq!(process_isolate_budget(Some(2 * GIB)), 170);
+    assert_eq!(
+        process_isolate_budget(Some(16 * GIB)),
+        PROCESS_ISOLATE_BUDGET
+    );
+    assert_eq!(
+        process_isolate_budget(Some(52 * GIB)),
+        PROCESS_ISOLATE_BUDGET
+    );
+    assert_eq!(
+        process_isolate_budget(Some(u64::MAX)),
+        PROCESS_ISOLATE_BUDGET
+    );
+
+    // Single-loop fallback gets the full scaled process budget (only 1 loop in the process).
+    assert_eq!(isolates_per_loop_for_memory(1, Some(128 * MIB)), 10);
+    assert_eq!(isolates_per_loop_for_memory(1, Some(256 * MIB)), 21);
+    assert_eq!(isolates_per_loop_for_memory(1, Some(512 * MIB)), 42);
+    // Multithreaded memory-limited containers divide the scaled budget across all `workers + 1`
+    // loops (worker threads plus the coordinator loop) without the unlimited MIN_ISOLATES_PER_LOOP
+    // floor, so multi-worker containers stay within memory limits.
+    assert_eq!(isolates_per_loop_for_memory(2, Some(512 * MIB)), 42 / 3);
+    assert_eq!(isolates_per_loop_for_memory(4, Some(GIB)), 85 / 5);
+    assert_eq!(isolates_per_loop_for_memory(8, Some(2 * GIB)), 170 / 9);
+    assert_eq!(isolates_per_loop_for_memory(16, Some(128 * MIB)), 1);
+    // Large pods (>= 12 GiB) saturate at PROCESS_ISOLATE_BUDGET and stay well inside V8's 4 GiB cage.
+    assert_eq!(
+        isolates_per_loop_for_memory(7, Some(26 * GIB)),
+        PROCESS_ISOLATE_BUDGET / 8
+    );
+    assert_eq!(
+        isolates_per_loop_for_memory(14, Some(52 * GIB)),
+        PROCESS_ISOLATE_BUDGET / 15
+    );
 }
 
 #[test]

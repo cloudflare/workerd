@@ -72,7 +72,7 @@ async function start(
       '--experimental',
       '--verbose',
       '--control-fd=3',
-      ...(multithreaded ? ['--multithreaded'] : []),
+      ...(multithreaded ? ['--multithreaded', '--loops=2'] : []),
       ...extraArgs,
     ],
     {

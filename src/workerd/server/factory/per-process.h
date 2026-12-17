@@ -60,6 +60,8 @@ class ProcessState final: public kj::AtomicRefcounted {
     bool predictable = false;
     bool gcStress = false;
     bool benchMode = false;
+    // Background worker thread count for V8's default platform (0 = V8 default from host CPUs).
+    uint v8BackgroundThreads = 0;
   };
 
   // Sets up the process as `options` say, in this order: the perfetto session, the async trace

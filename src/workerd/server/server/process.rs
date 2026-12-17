@@ -139,6 +139,7 @@ pub fn command_options(
         predictable: false,
         gc_stress: false,
         bench_mode: false,
+        v8_background_threads: crate::multithread::default_v8_background_threads(),
     };
     if let Some(test) = test {
         // Info logging so that uncaught exceptions are displayed.

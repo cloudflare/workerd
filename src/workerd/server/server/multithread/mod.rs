@@ -84,21 +84,58 @@ pub struct MultithreadHost {
     pub worker_count: usize,
 }
 
-/// Lower bound on the fixed worker thread count so concurrent requests replicate across distinct
-/// isolates even on single-core environments.
-pub(crate) const MIN_THREAD_CAP: usize = 2;
-
 /// Upper bound on the default fixed worker thread count so per-thread event loops and V8 isolates
 /// stay bounded on very high core counts (the hidden `--loops` flag may override up to 256 for
 /// testing and benchmarking).
 pub(crate) const MAX_THREAD_CAP: usize = 64;
 
-/// Default fixed worker thread count, sized to host CPU parallelism within
-/// `[MIN_THREAD_CAP, MAX_THREAD_CAP]`.
+/// Cgroup memory budget allocated per default worker thread (256 MiB).
+///
+/// Sizing worker threads against both CPU quota and cgroup memory limit prevents containers with
+/// tight `limits.memory` and no `limits.cpu` from spawning host-core-count V8 worker loops and
+/// OOM-killing on first traffic, while leaving large pods (>= 16 GiB) governed solely by CPU quota.
+pub(crate) const MEMORY_PER_WORKER_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Upper bound on V8's default background platform thread pool (`NewDefaultPlatform`).
+pub(crate) const MAX_V8_BACKGROUND_THREADS: u32 = 16;
+
+/// Resolves the default worker thread count from detected CPU parallelism and an optional Linux
+/// cgroup memory limit, bounded to `1..=MAX_THREAD_CAP`.
+///
+/// Returns `1` on single-CPU quotas or tight memory limits (< 512 MiB) so small containers run
+/// single-threaded instead of thrashing CFS quotas or exhausting memory.
+#[must_use]
+pub(crate) fn thread_cap_for(cpus: usize, memory_limit_bytes: Option<u64>) -> usize {
+    let cpu_cap = cpus.clamp(1, MAX_THREAD_CAP);
+    let mem_cap = memory_limit_bytes.map_or(MAX_THREAD_CAP, |bytes| {
+        usize::try_from(bytes / MEMORY_PER_WORKER_BYTES)
+            .unwrap_or(MAX_THREAD_CAP)
+            .clamp(1, MAX_THREAD_CAP)
+    });
+    cpu_cap.min(mem_cap)
+}
+
+/// Default fixed worker thread count, sized to cgroup CPU quota and memory limit within
+/// `1..=MAX_THREAD_CAP`.
 #[must_use]
 pub fn default_thread_cap() -> usize {
     let parallelism = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
-    parallelism.clamp(MIN_THREAD_CAP, MAX_THREAD_CAP)
+    thread_cap_for(parallelism, crate::cgroup_memory_limit_bytes())
+}
+
+/// Resolves V8's background thread pool size (`defaultPlatform`) from effective parallelism,
+/// matching V8's `(cpus - 1).clamp(1, 16)` heuristic against cgroup limits rather than host CPUs.
+#[must_use]
+pub fn v8_background_threads_for(effective_cpus: usize) -> u32 {
+    u32::try_from(effective_cpus.saturating_sub(1))
+        .unwrap_or(MAX_V8_BACKGROUND_THREADS)
+        .clamp(1, MAX_V8_BACKGROUND_THREADS)
+}
+
+/// Default V8 background thread pool size for this process, sized to cgroup CPU and memory limits.
+#[must_use]
+pub fn default_v8_background_threads() -> u32 {
+    v8_background_threads_for(default_thread_cap())
 }
 
 /// Identifies one Durable Object instance across threads.

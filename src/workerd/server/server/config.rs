@@ -1884,8 +1884,10 @@ impl Server {
             _ => None,
         };
 
+        let multithreaded = multithread.is_some() || !matches!(workers, WorkerConfigs::Eager(_));
+
         // Every service exists: wire each worker's Workflows to the engine that runs them.
-        if multithread.is_none() {
+        if !multithreaded {
             init_workflows(
                 config,
                 &services.0,
@@ -1921,7 +1923,7 @@ impl Server {
             namespaces_by_unique_key: OnceCell::new(),
             worker_loaders: RefCell::new(WorkerLoaders::default()),
             cluster,
-            multithreaded: multithread.is_some(),
+            multithreaded,
             factory,
         });
         let handle = Box::new(ServerHandle(Rc::downgrade(&server)));

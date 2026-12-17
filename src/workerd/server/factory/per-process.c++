@@ -106,7 +106,7 @@ class ProcessState::Impl {
       util::Autogate::initAllAutogates();
     }
 
-    platform = jsg::defaultPlatform(0);
+    platform = jsg::defaultPlatform(options.v8BackgroundThreads);
     v8Platform = kj::heap<WorkerdPlatform>(*platform);
     v8System = kj::heap<jsg::V8System>(
         *v8Platform,

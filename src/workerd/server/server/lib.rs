@@ -44,5 +44,19 @@ pub mod worker;
 
 pub use bindings::MAX_ISOLATE_MEMORY_MB;
 
+/// Tightest finite Linux cgroup memory limit governing this process, in bytes (`None` outside
+/// Linux or when no finite cgroup limit is configured).
+#[must_use]
+pub(crate) fn cgroup_memory_limit_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        memory::limit_bytes()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 pub type Error = cxx::KjError;
 pub type Result<T> = std::result::Result<T, Error>;

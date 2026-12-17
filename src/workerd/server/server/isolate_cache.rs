@@ -18,21 +18,53 @@ use hashlink::LinkedHashMap;
 
 use crate::worker::WorkerService;
 
-/// Target soft budget of lazy-compiled Worker isolates divided across worker threads in a
-/// `--multithreaded` process, keeping typical usage well below V8's 4 GiB shared
-/// pointer-compression cage (~2,000 isolates) and physical RSS / `vm.max_map_count` limits.
-/// Actual live isolates can exceed this number because each loop enforces a floor of
-/// [`MIN_ISOLATES_PER_LOOP`] (8), the coordinator loop has its own cap, non-lazy Workers stay
-/// eager, and busy isolates are never force-evicted (temporary overshoot is reclaimed lazily).
+/// Target soft budget of lazy-compiled Worker isolates across all event loops in a process
+/// (the worker threads plus the coordinator loop in `--multithreaded` mode, or the single loop on
+/// a 1-loop fallback), keeping typical usage well below V8's 4 GiB shared pointer-compression cage
+/// (~2,000 isolates) and physical RSS / `vm.max_map_count` limits. The cap is soft: busy isolates
+/// are never force-evicted, so concurrent bursts can temporarily exceed this budget. When a finite
+/// Linux cgroup memory limit is present, the budget scales down proportionally so small
+/// multi-worker containers evict idle isolates instead of OOM-killing.
 pub(crate) const PROCESS_ISOLATE_BUDGET: usize = 1024;
-/// Minimum per-loop isolate cap so high-core-count machines still retain a small working set.
+/// Minimum per-loop isolate cap when no finite cgroup memory limit is configured, so
+/// high-core-count machines still retain a small working set.
 pub(crate) const MIN_ISOLATES_PER_LOOP: usize = 8;
+/// Estimated RSS cost per cached Worker isolate when scaling the isolate budget to a finite cgroup
+/// memory limit (using half the cgroup limit for cached isolates, reserving the rest for runtime
+/// state, active request heaps, and Durable Objects).
+pub(crate) const ISOLATE_MEMORY_ESTIMATE_BYTES: u64 = 6 * 1024 * 1024;
 /// Default interval between deferred sweeps when all tracked isolates were busy at eviction time.
 pub(crate) const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
 #[must_use]
-pub(crate) fn isolates_per_loop(worker_count: usize) -> usize {
-    (PROCESS_ISOLATE_BUDGET / worker_count.max(1)).max(MIN_ISOLATES_PER_LOOP)
+pub(crate) fn process_isolate_budget(memory_limit_bytes: Option<u64>) -> usize {
+    let Some(bytes) = memory_limit_bytes else {
+        return PROCESS_ISOLATE_BUDGET;
+    };
+    let from_memory = usize::try_from((bytes / 2) / ISOLATE_MEMORY_ESTIMATE_BYTES)
+        .unwrap_or(PROCESS_ISOLATE_BUDGET);
+    from_memory.clamp(1, PROCESS_ISOLATE_BUDGET)
+}
+
+#[must_use]
+pub(crate) fn isolates_per_loop_for_memory(
+    worker_count: usize,
+    memory_limit_bytes: Option<u64>,
+) -> usize {
+    let workers = worker_count.max(1);
+    if memory_limit_bytes.is_some() {
+        // When multithreaded (`workers >= 2`), the coordinator loop also compiles lazy isolates on
+        // its own cache alongside the worker loops, so divide the process budget across all
+        // `workers + 1` loops.
+        let total_loops = if workers > 1 {
+            workers.saturating_add(1)
+        } else {
+            1
+        };
+        (process_isolate_budget(memory_limit_bytes) / total_loops).max(1)
+    } else {
+        (PROCESS_ISOLATE_BUDGET / workers).max(MIN_ISOLATES_PER_LOOP)
+    }
 }
 
 /// Per-loop isolate eviction limits.
@@ -56,11 +88,28 @@ impl Default for IsolateLimits {
 }
 
 impl IsolateLimits {
-    /// Default limits for a `--multithreaded` loop in a pool of `worker_count` threads.
+    /// Default limits for a `--multithreaded` loop in a pool of `worker_count` threads, scaled to
+    /// any finite Linux cgroup memory limit.
     #[must_use]
     pub fn for_multithread(worker_count: usize) -> Self {
         Self {
-            max_isolates: Some(isolates_per_loop(worker_count)),
+            max_isolates: Some(isolates_per_loop_for_memory(
+                worker_count,
+                crate::cgroup_memory_limit_bytes(),
+            )),
+            sweep_interval: DEFAULT_SWEEP_INTERVAL,
+        }
+    }
+
+    /// Limits for single-threaded lazy eviction when `--multithreaded` automatically resolves to
+    /// one loop on a small container.
+    #[must_use]
+    pub fn for_single_thread() -> Self {
+        Self {
+            max_isolates: Some(isolates_per_loop_for_memory(
+                1,
+                crate::cgroup_memory_limit_bytes(),
+            )),
             sweep_interval: DEFAULT_SWEEP_INTERVAL,
         }
     }

@@ -176,6 +176,7 @@ fn process_options(autogates: Vec<String>, v8_flags: Vec<String>) -> server_ffi:
         predictable: false,
         gc_stress: false,
         bench_mode: false,
+        v8_background_threads: workerd_server::multithread::default_v8_background_threads(),
     }
 }
 

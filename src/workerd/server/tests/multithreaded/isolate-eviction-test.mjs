@@ -56,6 +56,7 @@ async function start(t, contents, extraEnv = {}, extraArgs = []) {
   const path = join(dir, 'config.capnp');
   await writeFile(path, contents.replaceAll('$DIR', dir.replaceAll('\\', '/')));
 
+  const hasLoops = extraArgs.some((arg) => arg.startsWith('--loops'));
   const child = spawn(
     binary,
     [
@@ -65,6 +66,7 @@ async function start(t, contents, extraEnv = {}, extraArgs = []) {
       '--verbose',
       '--control-fd=3',
       '--multithreaded',
+      ...(hasLoops ? [] : ['--loops=2']),
       ...extraArgs,
     ],
     {

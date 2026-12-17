@@ -215,6 +215,7 @@ kj::Arc<ProcessState> process_start(const ProcessOptions& options) {
     .predictable = options.predictable,
     .gcStress = options.gc_stress,
     .benchMode = options.bench_mode,
+    .v8BackgroundThreads = options.v8_background_threads,
   });
 }
 
