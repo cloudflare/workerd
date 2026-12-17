@@ -247,13 +247,12 @@ IoContext::IoContext(ThreadContext& thread,
       asyncTracker(makeAsyncTracker(*worker, actor)),
       id(nextId()),
       threadId(getThreadId()),
-      deleteQueue(kj::arc<DeleteQueue>()),
+      deleteQueue(kj::arc<DeleteQueue>(thread.getCrossThreadWakeup(), this)),
       ownedObjects(deleteQueue.queue->reverseIoOwnValidity.addRef()),
-      timeoutManager(kj::heap<TimeoutManagerImpl>()),
       waitUntilTasks(*this),
       tasks(*this),
       webSocketPumpTasks(*this),
-      deleteQueueSignalTask(startDeleteQueueSignalTask(this)) {
+      deleteQueueActionGuard{*deleteQueue.queue} {
   // Arrange to complain if execution resource limits (CPU/memory) are exceeded.
   auto makeLimitsPromise = [this]() {
     auto promise = limitEnforcer->onLimitsExceeded();
@@ -519,7 +518,11 @@ kj::Maybe<kj::Exception> IoContext::cancelPendingWork(
   while (!canceler.isEmpty()) {
     runStep([&]() { canceler.cancel(makeReason()); });
   }
-  runStep([&]() { timeoutManager->cancelAll(); });
+  runStep([&]() {
+    KJ_IF_SOME(tm, timeoutManager) {
+      tm->cancelAll();
+    }
+  });
   if (clearTasks) {
     runStep([&]() { tasks.clear(); });
     runStep([&]() { webSocketPumpTasks.clear(); });
@@ -535,7 +538,8 @@ void IoContext::IncomingRequest::cancelPendingWorkForHibernation() {
   // Cross-context promise reactions queued for this context would run on its next turn. The
   // context is about to be destroyed, which drops them anyway; drop them now. The task only runs
   // on its own event-loop turns, never within this call, so it is safe to destroy here.
-  context->deleteQueueSignalTask = nullptr;
+  context->deleteQueue.queue->clearOwnerContext();
+  context->deleteQueueActionTask = kj::none;
   KJ_IF_SOME(exception, context->cancelPendingWork([]() {
     return JSG_KJ_EXCEPTION(FAILED, Error, "The Durable Object is hibernating.");
   }, ClearTasks::NO)) {
@@ -923,6 +927,21 @@ void IoContext::IncomingRequest::drain(
 
   if (&context->incomingRequests.front() != this) {
     // A newer request was received, so draining isn't our job.
+    return;
+  }
+
+  if (context->waitUntilTasks.isEmpty()) {
+    // Nothing to wait for: skip allocating drain timeout / exclusiveJoin / TaskSet promises.
+#ifdef KJ_DEBUG
+    if (isPredictableModeForTest()) {
+      auto worker = kj::atomicAddRef(context->getWorker());
+      ownedSelf = nullptr;
+      waitUntilTasks.add([worker = kj::mv(worker)]() -> kj::Promise<void> {
+        requestGc(*worker);
+        co_return;
+      }());
+    }
+#endif
     return;
   }
 
@@ -1328,7 +1347,9 @@ void IoContext::TimeoutManagerImpl::removeTimeout(
 
 InputGate::Lock IoContext::finishCriticalSection(InputGate::CriticalSection& section) {
   auto inputLock = section.succeeded();
-  timeoutManager->adoptTimersFromCompletedSection(*this, section);
+  KJ_IF_SOME(tm, timeoutManager) {
+    tm->adoptTimersFromCompletedSection(*this, section);
+  }
   return inputLock;
 }
 
@@ -1362,19 +1383,30 @@ TimeoutId IoContext::setTimeoutImpl(TimeoutId::Generator& generator,
                                                       : static_cast<int64_t>(msDelay);
   auto params = TimeoutManager::TimeoutParameters(repeat, delay, kj::mv(function));
   params.asyncTraceName = asyncTraceName.orDefault(repeat ? "setInterval"_kj : "setTimeout"_kj);
-  return timeoutManager->setTimeout(*this, generator, kj::mv(params));
+  if (timeoutManager == kj::none) {
+    timeoutManager = kj::heap<TimeoutManagerImpl>();
+  }
+  return KJ_ASSERT_NONNULL(timeoutManager)->setTimeout(*this, generator, kj::mv(params));
 }
 
 void IoContext::clearTimeoutImpl(TimeoutId id) {
-  timeoutManager->clearTimeout(*this, id);
+  KJ_IF_SOME(tm, timeoutManager) {
+    tm->clearTimeout(*this, id);
+  }
 }
 
 size_t IoContext::getTimeoutCount() {
-  return timeoutManager->getTimeoutCount();
+  KJ_IF_SOME(tm, timeoutManager) {
+    return tm->getTimeoutCount();
+  }
+  return 0;
 }
 
 size_t IoContext::getTimeoutEntryCountForTest() {
-  return timeoutManager->getTimeoutEntryCount();
+  KJ_IF_SOME(tm, timeoutManager) {
+    return tm->getTimeoutEntryCount();
+  }
+  return 0;
 }
 
 kj::Date IoContext::now(IncomingRequest& incomingRequest) {
@@ -1388,7 +1420,11 @@ kj::Date IoContext::now(IncomingRequest& incomingRequest) {
 
   // Only timers on the active input-gate scope clamp observable time. Returning to a parent
   // scope must not rewind a clock that advanced inside a critical section.
-  return observeTime(incomingRequest.now(timeoutManager->getClockClamp(*this)));
+  kj::Maybe<kj::Date> clamp;
+  KJ_IF_SOME(tm, timeoutManager) {
+    clamp = tm->getClockClamp(*this);
+  }
+  return observeTime(incomingRequest.now(clamp));
 }
 
 kj::Date IoContext::observeTime(kj::Date time) {
@@ -2173,27 +2209,23 @@ jsg::JsObject IoContext::getPromiseContextTag(jsg::Lock& js) {
   return KJ_REQUIRE_NONNULL(promiseContextTag).getHandle(js);
 }
 
-kj::Promise<void> IoContext::startDeleteQueueSignalTask(IoContext* context) {
-  // The promise that is returned is held by the IoContext itself, so when the
-  // IoContext is destroyed, the promise will be canceled and the loop will
-  // end. On each iteration of the loop we wait for the delete queue's cross
-  // thread signal, then run the queued actions.
+void IoContext::onCrossThreadActionQueued() {
+  if (deleteQueueActionLoopActive || incomingRequests.empty() ||
+      !deleteQueue.queue->hasQueuedActions() || abortException != kj::none) {
+    return;
+  }
+  deleteQueueActionTask = runQueuedActionsLoop(this);
+}
+
+kj::Promise<void> IoContext::runQueuedActionsLoop(IoContext* context) {
+  // Runs queued cross-context actions lazily only when one is actually scheduled. Held by
+  // `deleteQueueActionTask`, so destroying the IoContext cancels any in-flight run.
   try {
     auto& queue = *context->deleteQueue.queue;
-    auto signal = queue.resetCrossThreadSignal();
-    for (;;) {
-      co_await signal;
-
-      // Re-arm first, so that an action scheduled during the run wakes us again.
-      signal = queue.resetCrossThreadSignal();
-
-      // Without a request, the actions wait for an actor's next one, whose delivered() runs them.
-      // A stateless context gets no other request, so they wait until it is destroyed. An earlier
-      // run may also have taken them already.
-      if (context->incomingRequests.empty() || !queue.hasQueuedActions()) {
-        continue;
-      }
-
+    context->deleteQueueActionLoopActive = true;
+    KJ_DEFER(context->deleteQueueActionLoopActive = false);
+    while (!context->incomingRequests.empty() && queue.hasQueuedActions() &&
+           context->abortException == kj::none) {
       kj::Promise<void> actionsRun = context->runQueuedActions();
       if (context->actor != kj::none) {
         // As in delivered(), keep the request draining until the run is done, so the actions
@@ -2203,9 +2235,6 @@ kj::Promise<void> IoContext::startDeleteQueueSignalTask(IoContext* context) {
         actionsRun = forked.addBranch();
       }
       co_await actionsRun;
-      if (context->abortException != kj::none) {
-        co_return;
-      }
     }
   } catch (...) {
     context->abort(kj::getCaughtExceptionAsKj());

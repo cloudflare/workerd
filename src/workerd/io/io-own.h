@@ -1,5 +1,7 @@
 #pragma once
 
+#include "io-thread-context.h"
+
 #include <kj/async.h>
 #include <kj/common.h>
 #include <kj/function.h>
@@ -8,6 +10,7 @@
 #include <kj/refcount.h>
 #include <kj/vector.h>
 
+#include <atomic>
 #include <typeinfo>
 
 namespace workerd {
@@ -132,10 +135,12 @@ class OwnedObjectList {
 class DeleteQueue: public kj::AtomicRefcounted {
  public:
   // Must be constructed on the thread of the IoContext that owns it.
-  DeleteQueue()
+  DeleteQueue(kj::Arc<ThreadContext::CrossThreadWakeup> threadWakeup, IoContext* ownerContext)
       : crossThreadDeleteQueue(State{kj::Vector<OwnedObject*>()}),
         reverseIoOwnValidity(kj::arc<ReverseIoOwnValidity>()),
-        ownerExecutor(kj::getCurrentThreadExecutor().addRef()) {}
+        ownerExecutor(kj::getCurrentThreadExecutor().addRef()),
+        threadWakeup(kj::mv(threadWakeup)),
+        ownerContext(ownerContext) {}
 
   void scheduleDeletion(OwnedObject* object) const;
 
@@ -183,12 +188,12 @@ class DeleteQueue: public kj::AtomicRefcounted {
   struct State {
     kj::Vector<OwnedObject*> queue;
     // Actions that some other IoContext has requested be executed in this IoContext. When
-    // adding an action to this list, crossThreadFulfiller should be fulfilled, signaling the
-    // target IoContext to wake up and run actions. See scheduleAction() for when they run.
+    // adding an action to this list while `wakePending` is false, we notify the owning thread's
+    // shared CrossThreadWakeup to wake up and run actions. See scheduleAction() for when they run.
     //
     // In particular, these actions are used to implement cross-context promise resolution.
     kj::Vector<kj::Function<void(jsg::Lock&)>> actions;
-    kj::Maybe<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> crossThreadFulfiller;
+    bool wakePending = false;
     // Fulfilled when the owning IoContext is destroyed. See whenDefunct().
     kj::Vector<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> defunctFulfillers;
     static constexpr size_t MIN_PRUNE_DEFUNCT_FULFILLERS_AT = 16;
@@ -218,10 +223,14 @@ class DeleteQueue: public kj::AtomicRefcounted {
   static OwnedObjectList& checkFarGet(const DeleteQueue& deleteQueue, const std::type_info& type);
 
  private:
-  // Installs a fresh cross-thread signal and returns a promise that resolves once an action is
-  // scheduled, or never once the queue is defunct. Scheduling requires an installed signal, so the
-  // owner arms one up front and re-arms after each wake; the previous one must have fired.
-  kj::Promise<void> resetCrossThreadSignal() const;
+  // Called on the owning thread by ThreadContext's shared CrossThreadWakeup dispatcher when one or
+  // more cross-context actions have been queued for this IoContext.
+  void dispatchCrossThreadActions() const;
+
+  // Detaches `ownerContext` on the owning thread when the IoContext begins teardown or hibernation.
+  void clearOwnerContext() const {
+    ownerContext = nullptr;
+  }
 
   // Called on context entry. Finish the batch outside the queue mutex before propagating a
   // destructor failure; destructors may enqueue more work.
@@ -236,7 +245,19 @@ class DeleteQueue: public kj::AtomicRefcounted {
   // Identifies the owning IoContext's thread.
   kj::Own<const kj::Executor> ownerExecutor;
 
+  // Shared per-thread wakeup channel used only when cross-context actions are actually scheduled.
+  kj::Arc<ThreadContext::CrossThreadWakeup> threadWakeup;
+
+  // Raw pointer to the owning IoContext; read and written only on the owning thread.
+  mutable IoContext* ownerContext;
+
+  // Fast-path flags avoiding mutex acquisition on every context entry when queues are empty.
+  mutable std::atomic<bool> hasPendingDeletions{false};
+  mutable std::atomic<bool> hasPendingActions{false};
+
   friend class IoContext;
+  friend class IoContext_IncomingRequest;
+  friend class DeleteQueuePtr;
 };
 
 // Object which can push actions into a specific DeleteQueue then signal its

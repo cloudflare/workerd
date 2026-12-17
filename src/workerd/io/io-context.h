@@ -1534,7 +1534,7 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // that clears the timer slot via clearTimeoutImpl) still need a live timeoutManager. C++ destroys
   // members in reverse declaration order, so declaring timeoutManager first ensures it is destroyed
   // last among these three.
-  kj::Own<TimeoutManagerImpl> timeoutManager;
+  kj::Maybe<kj::Own<TimeoutManagerImpl>> timeoutManager;
   // Clock reads and timer delivery advance this floor using the TimerChannel's clock policy.
   // It persists through microtasks and scope changes that expose older pending deadlines.
   kj::Maybe<kj::Date> lastObservedTime;
@@ -1720,8 +1720,16 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
       kj::Maybe<InputGate::Lock> inputLock,
       kj::Function<void(Worker::Lock&)> func);
 
-  kj::Promise<void> deleteQueueSignalTask;
-  static kj::Promise<void> startDeleteQueueSignalTask(IoContext* context);
+  bool deleteQueueActionLoopActive = false;
+  kj::Maybe<kj::Promise<void>> deleteQueueActionTask;
+  struct DeleteQueueActionGuard {
+    const DeleteQueue& queue;
+    ~DeleteQueueActionGuard() {
+      queue.clearOwnerContext();
+    }
+  } deleteQueueActionGuard;
+  void onCrossThreadActionQueued();
+  static kj::Promise<void> runQueuedActionsLoop(IoContext* context);
 
   // Runs the actions queued on deleteQueue under the input lock and current IncomingRequest. If
   // the run loses its request while waiting for a lock, they stay queued; other failures abort.

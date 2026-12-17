@@ -3460,6 +3460,21 @@ kj::Promise<Worker::AsyncLock> Worker::Isolate::takeAsyncLock(RequestObserver& r
 
 kj::Promise<Worker::AsyncLock> Worker::Isolate::takeAsyncLockImpl(
     kj::Maybe<kj::Own<IsolateObserver::LockTiming>> lockTiming) const {
+  kj::Maybe<AsyncLockHooks> hooks;
+  kj::Maybe<AsyncLockQueue<Isolate>::Hooks&> hooksRef;
+  KJ_IF_SOME(lt, lockTiming) {
+    hooksRef = hooks.emplace(*lt);
+  }
+
+  auto self = kj::atomicAddRef(*this);
+  KJ_IF_SOME(lock, asyncLockQueue.tryLockImmediate(self, hooksRef)) {
+    return AsyncLock(kj::mv(lock), kj::mv(lockTiming));
+  }
+  return takeAsyncLockSlow(kj::mv(self), kj::mv(lockTiming));
+}
+
+kj::Promise<Worker::AsyncLock> Worker::Isolate::takeAsyncLockSlow(
+    kj::Own<const Isolate> self, kj::Maybe<kj::Own<IsolateObserver::LockTiming>> lockTiming) const {
   // Held on the coroutine frame so it outlives the wait below.
   kj::Maybe<AsyncLockHooks> hooks;
   kj::Maybe<AsyncLockQueue<Isolate>::Hooks&> hooksRef;
@@ -3467,7 +3482,7 @@ kj::Promise<Worker::AsyncLock> Worker::Isolate::takeAsyncLockImpl(
     hooksRef = hooks.emplace(*lt);
   }
 
-  auto lock = co_await asyncLockQueue.lock(kj::atomicAddRef(*this), hooksRef);
+  auto lock = co_await asyncLockQueue.lock(kj::mv(self), hooksRef);
   co_return AsyncLock(kj::mv(lock), kj::mv(lockTiming));
 }
 

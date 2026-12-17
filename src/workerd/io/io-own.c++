@@ -37,14 +37,19 @@ void DeleteQueue::scheduleDeletion(OwnedObject* object) const {
   auto lock = crossThreadDeleteQueue.lockExclusive();
   KJ_IF_SOME(state, *lock) {
     state.queue.add(object);
+    hasPendingDeletions.store(true, std::memory_order_release);
   }
 }
 
 void DeleteQueue::drainDeletions(OwnedObjectList& ownedObjects) const {
+  if (!hasPendingDeletions.load(std::memory_order_acquire)) {
+    return;
+  }
   kj::Vector<OwnedObject*> pending;
   {
     auto lock = crossThreadDeleteQueue.lockExclusive();
     auto& queue = KJ_ASSERT_NONNULL(*lock).queue;
+    hasPendingDeletions.store(false, std::memory_order_relaxed);
     if (queue.empty()) return;
     pending = kj::mv(queue);
   }
@@ -83,15 +88,40 @@ void DeleteQueue::scheduleAction(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&&
 }
 
 bool DeleteQueue::tryScheduleAction(kj::Function<void(jsg::Lock&)>&& action) const {
-  auto lock = crossThreadDeleteQueue.lockExclusive();
-  KJ_IF_SOME(state, *lock) {
-    state.actions.add(kj::mv(action));
-    KJ_REQUIRE_NONNULL(state.crossThreadFulfiller)->fulfill();
-    return true;
+  bool needNotify = false;
+  {
+    auto lock = crossThreadDeleteQueue.lockExclusive();
+    KJ_IF_SOME(state, *lock) {
+      state.actions.add(kj::mv(action));
+      hasPendingActions.store(true, std::memory_order_release);
+      if (!state.wakePending) {
+        state.wakePending = true;
+        needNotify = true;
+      }
+    } else {
+      // The queue was deleted, likely because the IoContext was destroyed and the DeleteQueuePtr
+      // was invalidated. The action is dropped on the floor.
+      return false;
+    }
   }
-  // The queue was deleted, likely because the IoContext was destroyed and the DeleteQueuePtr
-  // was invalidated. The action is dropped on the floor.
-  return false;
+  if (needNotify) {
+    threadWakeup->schedule([queue = addRefToThis()]() { queue->dispatchCrossThreadActions(); });
+  }
+  return true;
+}
+
+void DeleteQueue::dispatchCrossThreadActions() const {
+  {
+    auto lock = crossThreadDeleteQueue.lockExclusive();
+    KJ_IF_SOME(state, *lock) {
+      state.wakePending = false;
+    } else {
+      return;
+    }
+  }
+  if (ownerContext != nullptr) {
+    ownerContext->onCrossThreadActionQueued();
+  }
 }
 
 bool DeleteQueue::isCurrentIoContext() const {
@@ -128,19 +158,19 @@ kj::Promise<void> DeleteQueue::whenDefunct() const {
 }
 
 kj::Array<kj::Function<void(jsg::Lock&)>> DeleteQueue::takeActions() const {
+  if (!hasPendingActions.load(std::memory_order_acquire)) {
+    return nullptr;
+  }
   auto lock = crossThreadDeleteQueue.lockExclusive();
   KJ_IF_SOME(state, *lock) {
+    hasPendingActions.store(false, std::memory_order_relaxed);
     return state.actions.releaseAsArray();
   }
   return nullptr;
 }
 
 bool DeleteQueue::hasQueuedActions() const {
-  auto lock = crossThreadDeleteQueue.lockShared();
-  KJ_IF_SOME(state, *lock) {
-    return !state.actions.empty();
-  }
-  return false;
+  return hasPendingActions.load(std::memory_order_acquire);
 }
 
 size_t DeleteQueue::getQueuedActionCountForTest() const {
@@ -177,24 +207,10 @@ void ReverseIoOwnValidity::unlinkIfValid(OwnedObject* object) const {
   }
 }
 
-kj::Promise<void> DeleteQueue::resetCrossThreadSignal() const {
-  auto lock = crossThreadDeleteQueue.lockExclusive();
-  KJ_IF_SOME(state, *lock) {
-    KJ_IF_SOME(fulfiller, state.crossThreadFulfiller) {
-      // We should only reset the signal if it has been fulfilled.
-      KJ_ASSERT(!fulfiller->isWaiting());
-    }
-    auto paf = kj::newPromiseAndCrossThreadFulfiller<void>();
-    state.crossThreadFulfiller = kj::mv(paf.fulfiller);
-    return kj::mv(paf.promise);
-  } else {
-    return kj::NEVER_DONE;
-  }
-}
-
 DeleteQueuePtr::~DeleteQueuePtr() noexcept(false) {
   auto ptr = queue.get();
   if (ptr != nullptr) {
+    ptr->ownerContext = nullptr;
     size_t droppedActions = 0;
     kj::Vector<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> defunctFulfillers;
     {
@@ -202,17 +218,13 @@ DeleteQueuePtr::~DeleteQueuePtr() noexcept(false) {
       KJ_IF_SOME(state, *lock) {
         droppedActions = state.actions.size();
         defunctFulfillers = kj::mv(state.defunctFulfillers);
-        // The delete queue state may include a kj::CrossThreadPromiseFulfiller that
-        // needs to be destroyed. To do so, we need to allow async destructors here.
-        // We only want to destroy the crossThreadFulfiller in this scope tho, not
-        // everything that may be in the queue.
-        kj::AllowAsyncDestructorsScope scope;
-        state.crossThreadFulfiller = kj::none;
       }
+      ptr->hasPendingDeletions.store(false, std::memory_order_relaxed);
+      ptr->hasPendingActions.store(false, std::memory_order_relaxed);
       *lock = kj::none;
     }
     {
-      // As above, destroying a fulfiller may destroy its canceled promise's node.
+      // Destroying a fulfiller may destroy its canceled promise's node.
       kj::AllowAsyncDestructorsScope scope;
       for (auto& fulfiller: defunctFulfillers) {
         fulfiller->fulfill();

@@ -3,6 +3,10 @@
 #include <capnp/compat/http-over-capnp.h>
 #include <kj/async.h>
 #include <kj/compat/http.h>
+#include <kj/function.h>
+#include <kj/mutex.h>
+#include <kj/refcount.h>
+#include <kj/vector.h>
 
 namespace workerd {
 
@@ -72,13 +76,49 @@ class ThreadContext final: private kj::TaskSet::ErrorHandler {
     tasks.add(kj::mv(task));
   }
 
+  // Thread-shared cross-thread wakeup channel used by IoContext / DeleteQueue so each IoContext
+  // does not allocate its own cross-thread fulfiller and signal coroutine on startup.
+  class CrossThreadWakeup final: public kj::AtomicRefcounted {
+   public:
+    CrossThreadWakeup() = default;
+
+    // Schedules `callback` to run on the ThreadContext's event loop thread and wakes it.
+    // Thread-safe; silently drops `callback` if the ThreadContext has already been destroyed.
+    void schedule(kj::Function<void()>&& callback) const;
+
+   private:
+    friend class ThreadContext;
+    struct State {
+      kj::Vector<kj::Function<void()>> callbacks;
+      kj::Maybe<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> fulfiller;
+    };
+    kj::MutexGuarded<kj::Maybe<State>> state{State{}};
+
+    kj::Promise<void> resetSignal() const;
+    kj::Array<kj::Function<void()>> takeCallbacks() const;
+    void shutdown() const;
+  };
+
+  // Returns this thread's shared CrossThreadWakeup, starting its dispatcher task on first use.
+  // Must be called on this ThreadContext's event loop thread.
+  kj::Arc<CrossThreadWakeup> getCrossThreadWakeup();
+
  private:
+  struct CrossThreadWakeupHandle {
+    kj::Maybe<kj::Arc<CrossThreadWakeup>> wakeup;
+    CrossThreadWakeupHandle() = default;
+    KJ_DISALLOW_COPY_AND_MOVE(CrossThreadWakeupHandle);
+    ~CrossThreadWakeupHandle() noexcept(false);
+  };
+
   // NOTE: This timer only updates when entering the event loop!
   kj::Timer& timer;
   kj::EntropySource& entropySource;
   HeaderIdBundle headerIds;
   capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
   capnp::ByteStreamFactory& byteStreamFactory;
+  // Declared before `tasks` so `tasks` cancels the dispatcher coroutine before `shutdown()` runs.
+  CrossThreadWakeupHandle crossThreadWakeup;
   kj::TaskSet tasks;
 
   void taskFailed(kj::Exception&& exception) override;

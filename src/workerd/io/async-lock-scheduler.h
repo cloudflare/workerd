@@ -40,12 +40,6 @@ class AsyncLockWaiter: public kj::Refcounted {
   ~AsyncLockWaiter() noexcept;
   KJ_DISALLOW_COPY_AND_MOVE(AsyncLockWaiter);
 
-  // Executor for this waiter's thread. Never read, but constructing it forces the thread's
-  // executor to exist, which `newPromiseAndCrossThreadFulfiller()` would otherwise only do on the
-  // contended path.
-  // TODO(cleanup): Nothing depends on this; dropping it would save an allocation per event loop.
-  const kj::Executor& executor;
-
   const AsyncLockQueue<Resource>& queue;
 
   // Keeps the resource -- and therefore `queue`, which the resource owns -- alive for as long as
@@ -53,8 +47,9 @@ class AsyncLockWaiter: public kj::Refcounted {
   kj::Own<const Resource> resource;
 
   // Fires when this waiter reaches the front of the queue. Fulfilled by the departing front
-  // waiter, which may be on another thread.
-  kj::ForkedPromise<void> readyPromise = nullptr;
+  // waiter, which may be on another thread. Left kj::none when the queue was empty on arrival
+  // (lock granted immediately), avoiding a ForkedPromise allocation on the uncontended fast path.
+  kj::Maybe<kj::ForkedPromise<void>> readyPromise;
   kj::Own<kj::CrossThreadPromiseFulfiller<void>> readyFulfiller;
 
   // Fires when this waiter is destroyed, i.e. the lock is released. Used to serialize one thread's
@@ -123,6 +118,12 @@ class AsyncLockQueue {
   // keeps alive. `hooks`, if provided, must outlive the returned promise.
   kj::Promise<Lock> lock(kj::Own<const Resource> resource, kj::Maybe<Hooks&> hooks) const;
 
+  // Fast path of lock(): acquires the lock immediately without allocating a coroutine or
+  // ForkedPromise when uncontended or coalescing onto an already-ready waiter for this resource.
+  // On failure, leaves `resource` intact and does not invoke `hooks`.
+  kj::Maybe<Lock> tryLockImmediate(
+      kj::Own<const Resource>& resource, kj::Maybe<Hooks&> hooks) const;
+
   // Takes the lock if that needs no waiting: no thread holds or awaits this resource, and this
   // thread holds or awaits no other. Otherwise returns kj::none without joining the queue. For
   // work that is only worth doing while the resource is idle, and that must not keep this thread
@@ -161,6 +162,8 @@ class AsyncLockQueue {
   // taking the mutex.
   mutable uint loadGauge = 0;
 
+  kj::Promise<Lock> lockSlow(kj::Own<const Resource> resource, kj::Maybe<Hooks&> hooks) const;
+
   // A thread only ever has one outstanding waiter, across all resources of this type.
   inline static const kj::EventLoopLocal<Waiter*> threadCurrentWaiter;
 
@@ -175,15 +178,10 @@ namespace _ {  // private
 template <typename Resource>
 AsyncLockWaiter<Resource>::AsyncLockWaiter(
     const AsyncLockQueue<Resource>& queue, kj::Own<const Resource> resourceParam)
-    : executor(kj::getCurrentThreadExecutor()),
-      queue(queue),
+    : queue(queue),
       resource(kj::mv(resourceParam)) {
   auto lock = queue.waiters.lockExclusive();
-  if (lock->tail == &lock->head) {
-    // Queue is empty, so it's immediately our turn.
-    readyPromise = kj::Promise<void>(kj::READY_NOW).fork();
-    // `readyFulfiller` can stay null; nobody will ever invoke it.
-  } else {
+  if (lock->tail != &lock->head) {
     auto paf = kj::newPromiseAndCrossThreadFulfiller<void>();
     readyPromise = paf.promise.fork();
     readyFulfiller = kj::mv(paf.fulfiller);
@@ -232,7 +230,44 @@ AsyncLockWaiter<Resource>::~AsyncLockWaiter() noexcept {
 }  // namespace _
 
 template <typename Resource>
+kj::Maybe<typename AsyncLockQueue<Resource>::Lock> AsyncLockQueue<Resource>::tryLockImmediate(
+    kj::Own<const Resource>& resource, kj::Maybe<Hooks&> hooks) const {
+  Waiter* waiter = *threadCurrentWaiter;
+  if (waiter == nullptr) {
+    uint currentLoad = getCurrentLoad();
+    if (currentLoad != 0) {
+      return kj::none;
+    }
+    auto newWaiter = kj::refcounted<Waiter>(*this, kj::mv(resource));
+    if (newWaiter->readyPromise != kj::none) {
+      // Lost race with another thread joining the queue; restore caller's reference and drop.
+      resource = kj::atomicAddRef(*newWaiter->resource);
+      return kj::none;
+    }
+    KJ_IF_SOME(h, hooks) {
+      h.reportAsyncInfo(currentLoad, false /* coalesced */, 0);
+    }
+    return Lock(kj::mv(newWaiter));
+  } else if (&waiter->queue == this && waiter->readyPromise == kj::none) {
+    KJ_IF_SOME(h, hooks) {
+      h.reportAsyncInfo(getCurrentLoad(), true /* coalesced */, 0);
+    }
+    return Lock(kj::addRef(*waiter));
+  }
+  return kj::none;
+}
+
+template <typename Resource>
 kj::Promise<typename AsyncLockQueue<Resource>::Lock> AsyncLockQueue<Resource>::lock(
+    kj::Own<const Resource> resource, kj::Maybe<Hooks&> hooks) const {
+  KJ_IF_SOME(immediate, tryLockImmediate(resource, hooks)) {
+    return kj::mv(immediate);
+  }
+  return lockSlow(kj::mv(resource), hooks);
+}
+
+template <typename Resource>
+kj::Promise<typename AsyncLockQueue<Resource>::Lock> AsyncLockQueue<Resource>::lockSlow(
     kj::Own<const Resource> resource, kj::Maybe<Hooks&> hooks) const {
   kj::Maybe<uint> currentLoad;
   if (hooks != kj::none) {
@@ -249,7 +284,9 @@ kj::Promise<typename AsyncLockQueue<Resource>::Lock> AsyncLockQueue<Resource>::l
             KJ_ASSERT_NONNULL(currentLoad), false /* coalesced */, blockedByOtherResourceCount);
       }
       auto newWaiter = kj::refcounted<Waiter>(*this, kj::mv(resource));
-      co_await newWaiter->readyPromise;
+      KJ_IF_SOME(rp, newWaiter->readyPromise) {
+        co_await rp;
+      }
       co_return Lock(kj::mv(newWaiter));
     } else if (&waiter->queue == this) {
       // Thread is already queued for this same resource, so share its turn.
@@ -258,7 +295,9 @@ kj::Promise<typename AsyncLockQueue<Resource>::Lock> AsyncLockQueue<Resource>::l
             KJ_ASSERT_NONNULL(currentLoad), true /* coalesced */, blockedByOtherResourceCount);
       }
       auto newWaiterRef = kj::addRef(*waiter);
-      co_await newWaiterRef->readyPromise;
+      KJ_IF_SOME(rp, newWaiterRef->readyPromise) {
+        co_await rp;
+      }
       co_return Lock(kj::mv(newWaiterRef));
     } else {
       // Thread holds, or is waiting for, a lock on a different resource. Wait for that to be
