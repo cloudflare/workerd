@@ -1181,6 +1181,17 @@ wd_test(
 )
 
 wd_test(
+    size = "large",
+    src = "htmlrewriter-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["htmlrewriter-test.js"],
+    # htmlrewriter-test already lints htmlrewriter-test.js.
+    lint = False,
+    # TODO(soon): Test is excessively flaky under ASan, re-enable once fixed
+    tags = ["no-asan"],
+)
+
+wd_test(
     src = "htmlrewriter-stale-token-test.wd-test",
     args = ["--experimental"],
     data = ["htmlrewriter-stale-token-test.js"],
