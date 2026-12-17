@@ -40,8 +40,18 @@ impl Runtime {
     ///
     /// This thread already has a `TokioEventPort` (another `Runtime`) or a current KJ event loop.
     pub fn new() -> Result<Self, KjError> {
+        Self::with_max_blocking_threads(crate::DEFAULT_MAX_BLOCKING_THREADS)
+    }
+
+    /// Like [`Runtime::new`], with an explicit cap on the runtime's tokio blocking thread pool
+    /// (`0` selects [`DEFAULT_MAX_BLOCKING_THREADS`](crate::DEFAULT_MAX_BLOCKING_THREADS)).
+    ///
+    /// # Errors
+    ///
+    /// This thread already has a `TokioEventPort` (another `Runtime`) or a current KJ event loop.
+    pub fn with_max_blocking_threads(max_blocking_threads: usize) -> Result<Self, KjError> {
         Ok(Self {
-            context: crate::ffi::new_tokio_async_io_context()?,
+            context: crate::ffi::new_tokio_async_io_context(max_blocking_threads)?,
         })
     }
 

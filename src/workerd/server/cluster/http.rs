@@ -252,6 +252,16 @@ fn head_of(status: u16, headers: http::HeaderMap) -> HttpResponse {
     }
 }
 
+/// Runs a short blocking filesystem call on Tokio's blocking pool, mapping join and I/O errors.
+async fn blocking_io<T: Send + 'static>(
+    f: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Result<T, HttpError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string().into())
+}
+
 /// `response` with its body read, to the file `to` if 2xx and given.
 async fn collect(
     response: http::Response<Incoming>,
@@ -263,16 +273,16 @@ async fn collect(
     let to = to
         .filter(|_| (200..300).contains(&response.status))
         .map(Path::to_owned);
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(4);
-    let writer = to.map(|path| {
-        tokio::task::spawn_blocking(move || -> io::Result<()> {
-            let mut file = io::BufWriter::new(std::fs::File::create(path)?);
-            while let Some(chunk) = rx.blocking_recv() {
-                file.write_all(&chunk)?;
-            }
-            file.flush()
-        })
-    });
+    // Avoid pinning a blocking thread across network reads: create the file upfront and flush
+    // buffered chunks on short blocking calls so downloads cannot starve or deadlock a small
+    // blocking pool (e.g. against concurrent DNS lookups).
+    let mut writer = match to {
+        Some(path) => Some((
+            blocking_io(move || std::fs::File::create(path)).await?,
+            Vec::with_capacity(CHUNK),
+        )),
+        None => None,
+    };
     let body = &mut response.body;
     loop {
         let frame = poll_fn(|cx| Pin::new(&mut incoming).poll_frame(cx));
@@ -284,22 +294,32 @@ async fn collect(
             .map_err(|e| e.to_string())?
             .into_data()
             .unwrap_or_default();
-        if writer.is_none() {
+        if let Some((mut file, mut buf)) = writer.take() {
+            buf.extend_from_slice(&chunk);
+            if buf.len() >= CHUNK {
+                writer = Some(
+                    blocking_io(move || {
+                        file.write_all(&buf)?;
+                        buf.clear();
+                        Ok((file, buf))
+                    })
+                    .await?,
+                );
+            } else {
+                writer = Some((file, buf));
+            }
+        } else {
             // Records, listings, deployments and errors: an endpoint sending more is broken.
             if body.len() + chunk.len() > MAX_BODY {
                 return Err(TOO_LARGE.to_owned().into());
             }
             body.extend(chunk);
-        } else if tx.send(chunk).await.is_err() {
-            break;
         }
     }
-    drop(tx);
-    if let Some(writer) = writer {
-        writer
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+    if let Some((mut file, buf)) = writer
+        && !buf.is_empty()
+    {
+        blocking_io(move || file.write_all(&buf)).await?;
     }
     Ok(response)
 }
@@ -474,35 +494,28 @@ pub async fn attempt<T, E, F: Future<Output = Result<T, E>>>(
     })
 }
 
-/// A request body: bytes in one piece, or a file's chunks as a blocking
-/// task reads them. Either way its exact size is known, which S3 needs.
+/// A request body: bytes in one piece, or a file read on demand in chunks via
+/// short blocking calls (never holding a blocking thread across DNS, connect,
+/// or socket backpressure). Either way its exact size is known, which S3 needs.
 enum Body {
     Bytes(Option<bytes::Bytes>),
-    File {
-        chunks: tokio::sync::mpsc::Receiver<io::Result<bytes::Bytes>>,
-        size: u64,
-    },
+    File { state: FileBodyState, size: u64 },
+}
+
+enum FileBodyState {
+    Idle(std::fs::File),
+    Reading(tokio::task::JoinHandle<(std::fs::File, io::Result<bytes::Bytes>)>),
+    Done,
 }
 
 impl Body {
     fn file(path: &Path) -> io::Result<Self> {
-        let mut file = std::fs::File::open(path)?;
+        let file = std::fs::File::open(path)?;
         let size = file.metadata()?.len();
-        let (tx, chunks) = tokio::sync::mpsc::channel(4);
-        tokio::task::spawn_blocking(move || {
-            loop {
-                let mut chunk = vec![0; CHUNK];
-                match file.read(&mut chunk) {
-                    Ok(0) => return,
-                    Ok(n) => chunk.truncate(n),
-                    Err(e) => return drop(tx.blocking_send(Err(e))),
-                }
-                if tx.blocking_send(Ok(chunk.into())).is_err() {
-                    return;
-                }
-            }
-        });
-        Ok(Self::File { chunks, size })
+        Ok(Self::File {
+            state: FileBodyState::Idle(file),
+            size,
+        })
     }
 }
 
@@ -516,9 +529,40 @@ impl http_body::Body for Body {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         match self.get_mut() {
             Self::Bytes(bytes) => Poll::Ready(bytes.take().map(|data| Ok(Frame::data(data)))),
-            Self::File { chunks, .. } => {
-                chunks.poll_recv(cx).map(|c| c.map(|c| c.map(Frame::data)))
-            }
+            Self::File { state, .. } => loop {
+                match std::mem::replace(state, FileBodyState::Done) {
+                    FileBodyState::Idle(mut file) => {
+                        let handle = tokio::task::spawn_blocking(move || {
+                            let mut chunk = vec![0; CHUNK];
+                            let result = match file.read(&mut chunk) {
+                                Ok(n) => {
+                                    chunk.truncate(n);
+                                    Ok(chunk.into())
+                                }
+                                Err(e) => Err(e),
+                            };
+                            (file, result)
+                        });
+                        *state = FileBodyState::Reading(handle);
+                    }
+                    FileBodyState::Reading(mut handle) => match Pin::new(&mut handle).poll(cx) {
+                        Poll::Pending => {
+                            *state = FileBodyState::Reading(handle);
+                            return Poll::Pending;
+                        }
+                        Poll::Ready(Ok((file, Ok(chunk)))) => {
+                            if chunk.is_empty() {
+                                return Poll::Ready(None);
+                            }
+                            *state = FileBodyState::Idle(file);
+                            return Poll::Ready(Some(Ok(Frame::data(chunk))));
+                        }
+                        Poll::Ready(Ok((_, Err(e)))) => return Poll::Ready(Some(Err(e))),
+                        Poll::Ready(Err(e)) => return Poll::Ready(Some(Err(io::Error::other(e)))),
+                    },
+                    FileBodyState::Done => return Poll::Ready(None),
+                }
+            },
         }
     }
 

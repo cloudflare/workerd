@@ -56,12 +56,12 @@ class TokioEventPort::ProgressProbe final: public kj::_::Event {
   const TokioPort& rustPort;
 };
 
-TokioEventPort::TokioEventPort()
+TokioEventPort::TokioEventPort(size_t maxBlockingThreads)
     : ownerThread(kj::ThreadId::current()),
       clock(requireNoActivePort()),
       coarseClock(kj::systemCoarseMonotonicClock()),
       timerImpl(clock.now()),
-      rustPort(new_tokio_port()),
+      rustPort(new_tokio_port(maxBlockingThreads)),
       loop(kj::heap<kj::EventLoop>(*this)),
       lastTokioTurn(coarseClock.now()) {
   activePort = this;
@@ -250,12 +250,12 @@ void TokioAsyncIoContext::poll() {
   waitScope->poll();
 }
 
-TokioAsyncIoContext setupTokioAsyncIo() {
-  return TokioAsyncIoContext();
+TokioAsyncIoContext setupTokioAsyncIo(size_t maxBlockingThreads) {
+  return TokioAsyncIoContext(maxBlockingThreads);
 }
 
-kj::Own<TokioAsyncIoContext> newTokioAsyncIoContext() {
-  return kj::heap<TokioAsyncIoContext>();
+kj::Own<TokioAsyncIoContext> newTokioAsyncIoContext(size_t maxBlockingThreads) {
+  return kj::heap<TokioAsyncIoContext>(maxBlockingThreads);
 }
 
 void startProgressProbe() {

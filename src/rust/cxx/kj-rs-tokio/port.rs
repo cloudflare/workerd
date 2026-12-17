@@ -149,6 +149,13 @@ const _: () = {
     assert_sync::<TokioPort>();
 };
 
+/// Default upper bound on each per-thread tokio runtime's blocking thread pool.
+///
+/// Tokio defaults to 512 blocking threads per runtime; in a multithreaded server with one runtime
+/// per worker thread, leaving that uncapped lets bursts of short `spawn_blocking` calls create
+/// thousands of OS threads (hundreds of MiB of RSS and `pids.max` exhaustion).
+pub const DEFAULT_MAX_BLOCKING_THREADS: usize = 32;
+
 // Opaque cxx types must cross the bridge boxed. The lint's firing is platform-dependent (it has
 // a size threshold and `TokioPort`'s size differs by target), so `#[expect]` would be unfulfilled
 // on some targets.
@@ -160,8 +167,8 @@ const _: () = {
     clippy::unnecessary_box_returns,
     reason = "cxx takes the opaque `TokioPort` boxed"
 )]
-pub fn new_tokio_port() -> Box<TokioPort> {
-    Box::new(TokioPort::new())
+pub fn new_tokio_port(max_blocking_threads: usize) -> Box<TokioPort> {
+    Box::new(TokioPort::with_max_blocking_threads(max_blocking_threads))
 }
 
 impl TokioPort {
@@ -170,6 +177,22 @@ impl TokioPort {
     /// Panics if the tokio runtime cannot be built.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_max_blocking_threads(DEFAULT_MAX_BLOCKING_THREADS)
+    }
+
+    /// Builds a port whose tokio blocking pool is capped at `max_blocking_threads` threads
+    /// (`0` selects [`DEFAULT_MAX_BLOCKING_THREADS`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the tokio runtime cannot be built.
+    #[must_use]
+    pub fn with_max_blocking_threads(max_blocking_threads: usize) -> Self {
+        let max_blocking_threads = if max_blocking_threads == 0 {
+            DEFAULT_MAX_BLOCKING_THREADS
+        } else {
+            max_blocking_threads
+        };
         let state = Arc::new(SharedState {
             notify: Notify::new(),
             woken: AtomicBool::new(false),
@@ -186,6 +209,7 @@ impl TokioPort {
             // `block_on` (i.e. in `wait_*`/`poll`): when the KJ loop sleeps, and at its busy
             // polls.
             .enable_io()
+            .max_blocking_threads(max_blocking_threads)
             .build()
             .expect("failed to build current_thread tokio runtime");
         // Enter the runtime context for the life of the port (see EnteredRuntime): from here on,

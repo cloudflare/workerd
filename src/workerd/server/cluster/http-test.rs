@@ -485,3 +485,213 @@ fn a_storage_endpoint_holds_no_query_and_is_not_repeated_with_one() {
         Err("\"ftp://a.example/\" is not an http or https URL".to_owned())
     );
 }
+
+/// Test HTTP server handling PUT uploads, GET downloads, and a stalled GET `/stalled` that pauses
+/// mid-body until a fresh `/ping` request arrives.
+fn spawn_blob_server(
+    listener: TcpListener,
+    server_bytes: Arc<Vec<u8>>,
+    count: usize,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::watch::Receiver<bool>,
+) {
+    let expected_len = server_bytes.len();
+    let (stalled_tx, stalled_rx) = tokio::sync::watch::channel(false);
+    let (ping_tx, ping_rx) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(async move {
+        for _ in 0..count {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let server_bytes = Arc::clone(&server_bytes);
+            let stalled_tx = stalled_tx.clone();
+            let ping_tx = ping_tx.clone();
+            let mut ping_rx = ping_rx.clone();
+            tokio::spawn(async move {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 8192];
+                let header_end = loop {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                if req[..header_end].starts_with(b"PUT ") {
+                    let mut received = req.len() - header_end;
+                    while received < expected_len {
+                        let n = stream.read(&mut buf).await.unwrap();
+                        assert!(n > 0);
+                        received += n;
+                    }
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                        .await
+                        .unwrap();
+                } else if req[..header_end].starts_with(b"GET /ping ") {
+                    let _ = ping_tx.send(true);
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\npong")
+                        .await
+                        .unwrap();
+                } else {
+                    let stalled = req[..header_end].starts_with(b"GET /stalled ");
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+                        server_bytes.len()
+                    );
+                    stream.write_all(resp.as_bytes()).await.unwrap();
+                    if stalled {
+                        let mid = server_bytes.len() / 2;
+                        stream.write_all(&server_bytes[..mid]).await.unwrap();
+                        let _ = stalled_tx.send(true);
+                        let _ = ping_rx.wait_for(|&seen| seen).await;
+                        stream.write_all(&server_bytes[mid..]).await.unwrap();
+                    } else {
+                        stream.write_all(&server_bytes).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    (handle, stalled_rx)
+}
+
+async fn assert_stalled_download_allows_dns(
+    http: &Arc<Http>,
+    port: u16,
+    dst: &std::path::Path,
+    expected: &[u8],
+    mut stalled_rx: tokio::sync::watch::Receiver<bool>,
+    wait: Duration,
+) {
+    let stalled_http = Arc::clone(http);
+    let stalled_path = dst.to_owned();
+    let stalled_url = format!("http://localhost:{port}/stalled");
+    let stalled = tokio::spawn(async move {
+        let r = stalled_http
+            .send(
+                "GET".into(),
+                stalled_url,
+                vec![],
+                Payload::Bytes(bytes::Bytes::new()),
+                Some(stalled_path.as_path()),
+                (wait, wait),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status, 200);
+    });
+    stalled_rx.wait_for(|&paused| paused).await.unwrap();
+    let ping = Http::new()
+        .unwrap()
+        .send(
+            "GET".into(),
+            format!("http://localhost:{port}/ping"),
+            vec![],
+            Payload::Bytes(bytes::Bytes::new()),
+            None,
+            (wait, wait),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (ping.status, ping.body.as_slice()),
+        (200, b"pong".as_slice())
+    );
+    stalled.await.unwrap();
+    assert_eq!(std::fs::read(dst).unwrap(), expected);
+}
+
+#[test]
+fn concurrent_large_file_uploads_and_downloads_do_not_deadlock_one_blocking_thread() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = std::env::temp_dir().join(format!(
+            "workerd-cluster-http-blocking-cap-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("upload.bin");
+        // > 4 * CHUNK (1 MiB) so a naive channel-backed blocking reader would block before DNS.
+        let payload_bytes: Vec<u8> = (0..(CHUNK * 6 + 123)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &payload_bytes).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (server, stalled_rx) = spawn_blob_server(listener, Arc::new(payload_bytes.clone()), 10);
+
+        let http = Arc::new(Http::new().unwrap());
+        let wait = Duration::from_secs(10);
+        // Use hostname `localhost` so TCP connect exercises DNS resolution on the single-thread
+        // blocking pool concurrently with file uploads and downloads.
+        let url = format!("http://localhost:{port}/blob");
+
+        let uploads: Vec<_> = (0..4)
+            .map(|_| {
+                let (http, url, src) = (Arc::clone(&http), url.clone(), src.clone());
+                tokio::spawn(async move {
+                    let r = http
+                        .send(
+                            "PUT".into(),
+                            url,
+                            vec![],
+                            Payload::File(src),
+                            None,
+                            (wait, wait),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(r.status, 200);
+                })
+            })
+            .collect();
+        for h in uploads {
+            h.await.unwrap();
+        }
+
+        // Stall a download mid-stream, then resolve `localhost` on a fresh client to unblock it,
+        // proving a stalled download never pins the sole blocking thread.
+        assert_stalled_download_allows_dns(
+            &http,
+            port,
+            &dir.join("download-stalled.bin"),
+            &payload_bytes,
+            stalled_rx,
+            wait,
+        )
+        .await;
+
+        let downloads: Vec<_> = (0..4)
+            .map(|i| {
+                let (http, url) = (Arc::clone(&http), url.clone());
+                let dst = dir.join(format!("download-{i}.bin"));
+                tokio::spawn(async move {
+                    let r = http
+                        .send(
+                            "GET".into(),
+                            url,
+                            vec![],
+                            Payload::Bytes(bytes::Bytes::new()),
+                            Some(dst.as_path()),
+                            (wait, wait),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(r.status, 200);
+                    dst
+                })
+            })
+            .collect();
+        for h in downloads {
+            assert_eq!(std::fs::read(h.await.unwrap()).unwrap(), payload_bytes);
+        }
+
+        server.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}

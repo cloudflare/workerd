@@ -19,6 +19,7 @@
 // hand-written unsafe.
 
 pub use ffi::TokioAsyncIoContext;
+pub use port::DEFAULT_MAX_BLOCKING_THREADS;
 pub use port::TokioPort;
 pub use port::current_handle;
 pub use port::spawn;

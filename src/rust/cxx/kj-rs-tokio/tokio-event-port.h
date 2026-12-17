@@ -85,6 +85,8 @@
 #include <kj/time.h>
 #include <kj/timer.h>
 
+#include <cstddef>
+
 namespace kj_rs_tokio {
 
 // Rust types (port.rs, runtime.rs), defined by the generated bridge header. That header includes
@@ -94,7 +96,7 @@ struct BlockOnTask;
 
 class TokioEventPort final: public kj::EventPort, private kj::TimerImpl::SleepHooks {
  public:
-  TokioEventPort();
+  explicit TokioEventPort(size_t maxBlockingThreads = 0);
   ~TokioEventPort() noexcept(false);
   KJ_DISALLOW_COPY_AND_MOVE(TokioEventPort);
 
@@ -201,8 +203,8 @@ class TokioEventPort final: public kj::EventPort, private kj::TimerImpl::SleepHo
 // the port (loop, runtime, timer -- see TokioEventPort). Bridged Rust futures that C++ co_awaits
 // are separate: they are cancelled through KJ promise destruction and never outlive the loop.
 struct TokioAsyncIoContext {
-  TokioAsyncIoContext()
-      : port(kj::heap<TokioEventPort>()),
+  explicit TokioAsyncIoContext(size_t maxBlockingThreads = 0)
+      : port(kj::heap<TokioEventPort>(maxBlockingThreads)),
         waitScope(kj::heap<kj::WaitScope>(port->getLoop())) {
     // Inside promise.wait(), KJ polls the port after every turn, and the port decides how often
     // that runs tokio. A poll every n turns would let tokio wait n turns, and turns can be long:
@@ -239,10 +241,11 @@ struct TokioAsyncIoContext {
   void poll();
 };
 
-TokioAsyncIoContext setupTokioAsyncIo();
+TokioAsyncIoContext setupTokioAsyncIo(size_t maxBlockingThreads = 0);
 
-// The same on the heap, for the Rust `kj_rs_tokio::Runtime` to own.
-kj::Own<TokioAsyncIoContext> newTokioAsyncIoContext();
+// The same on the heap, for the Rust `kj_rs_tokio::Runtime` to own. `maxBlockingThreads == 0`
+// selects the default cap (`DEFAULT_MAX_BLOCKING_THREADS` in port.rs).
+kj::Own<TokioAsyncIoContext> newTokioAsyncIoContext(size_t maxBlockingThreads = 0);
 
 // `TokioEventPort::startProgressProbe()` on the port that drives this thread, for Rust
 // (`kj_rs_tokio::watch_progress`). Fails if there is none.

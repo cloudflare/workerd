@@ -129,7 +129,7 @@ mod bridge {
     extern "Rust" {
         type TokioPort;
 
-        fn new_tokio_port() -> Box<TokioPort>;
+        fn new_tokio_port(max_blocking_threads: usize) -> Box<TokioPort>;
 
         /// Cancel every task spawned onto this thread's `LocalSet` (dropping their state now, on
         /// this thread). `TokioEventPort`'s destructor calls this before destroying the KJ event
@@ -186,7 +186,9 @@ mod bridge {
         type TokioAsyncIoContext;
 
         #[cxx_name = "newTokioAsyncIoContext"]
-        fn new_tokio_async_io_context() -> Result<KjOwn<TokioAsyncIoContext>>;
+        fn new_tokio_async_io_context(
+            max_blocking_threads: usize,
+        ) -> Result<KjOwn<TokioAsyncIoContext>>;
 
         /// `Result`: the wait runs KJ events, and a `kj::Exception` thrown by one that nothing
         /// caught comes out of it.

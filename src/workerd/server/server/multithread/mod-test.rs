@@ -134,6 +134,18 @@ fn v8_background_threads_matches_cgroup_parallelism() {
 }
 
 #[test]
+fn worker_max_blocking_threads_scales_and_clamps() {
+    assert_eq!(worker_max_blocking_threads(0), 32);
+    assert_eq!(worker_max_blocking_threads(1), 32);
+    assert_eq!(worker_max_blocking_threads(2), 32);
+    assert_eq!(worker_max_blocking_threads(4), 32);
+    assert_eq!(worker_max_blocking_threads(7), 18);
+    assert_eq!(worker_max_blocking_threads(14), 9);
+    assert_eq!(worker_max_blocking_threads(16), 8);
+    assert_eq!(worker_max_blocking_threads(64), 8);
+}
+
+#[test]
 fn worker_for_actor_is_deterministic_and_bounded() {
     let cap = default_thread_cap();
     assert!((1..=MAX_THREAD_CAP).contains(&cap));

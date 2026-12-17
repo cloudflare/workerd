@@ -407,6 +407,24 @@ async fn build_thread_server(
     Ok((factory, server))
 }
 
+/// Target process-wide tokio blocking-thread budget distributed across worker threads.
+///
+/// Each worker thread runs its own `kj_rs_tokio::Runtime`; dividing this budget across workers
+/// keeps total blocking threads bounded on typical containers while giving every loop enough
+/// concurrency for cluster WAL/file I/O and DNS lookups. Above 16 workers the per-worker floor
+/// ([`MIN_WORKER_BLOCKING_THREADS`]) governs, so worst-case worker blocking threads scale as
+/// `worker_count * MIN_WORKER_BLOCKING_THREADS`.
+const WORKER_BLOCKING_THREADS_BUDGET: usize = 128;
+const MIN_WORKER_BLOCKING_THREADS: usize = 8;
+
+#[must_use]
+pub(crate) fn worker_max_blocking_threads(worker_count: usize) -> usize {
+    (WORKER_BLOCKING_THREADS_BUDGET / worker_count.max(1)).clamp(
+        MIN_WORKER_BLOCKING_THREADS,
+        kj_rs_tokio::DEFAULT_MAX_BLOCKING_THREADS,
+    )
+}
+
 /// Boots a worker thread's `kj_rs_tokio::Runtime`, `LoopIo`, `WorkerFactory`, `Server`, and
 /// per-thread [`LoopSessions`], runs `body`, and tears them down in the required order
 /// (`sessions.clear()` -> `drop(server)` -> `entry::shutdown(factory)` -> `drop(io)` ->
@@ -420,7 +438,8 @@ where
     F: FnOnce(Rc<Factory>, Rc<Server>, Rc<LoopSessions>, Arc<ThreadConfig>) -> Fut + 'static,
     Fut: std::future::Future<Output = Result<()>> + 'static,
 {
-    let mut runtime = kj_rs_tokio::Runtime::new()?;
+    let max_blocking = worker_max_blocking_threads(config.host.worker_count);
+    let mut runtime = kj_rs_tokio::Runtime::with_max_blocking_threads(max_blocking)?;
     let io = ffi::loop_io_new(runtime.context())?;
     let result = runtime.block_on(async move {
         let sessions = Rc::new(LoopSessions::new());

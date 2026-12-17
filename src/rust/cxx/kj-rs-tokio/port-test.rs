@@ -334,3 +334,113 @@ fn timeouts_are_accurate_to_the_wheel() {
         "woke far too late: {elapsed:?}"
     );
 }
+
+fn assert_blocking_pool_cap(port: &TokioPort, cap: usize) {
+    use std::sync::Condvar;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    let gate = Arc::new((Mutex::new((0usize, false, false)), Condvar::new()));
+    let first_exiting = Arc::new(AtomicBool::new(false));
+    let extra_saw_after_release = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+
+    let mut handles = Vec::new();
+    for i in 0..cap {
+        let gate = Arc::clone(&gate);
+        let first_exiting = Arc::clone(&first_exiting);
+        let active = Arc::clone(&active);
+        let peak = Arc::clone(&peak);
+        handles.push(tokio::task::spawn_blocking(move || {
+            let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(cur, Ordering::SeqCst);
+            let (lock, cvar) = &*gate;
+            lock.lock().unwrap().0 += 1;
+            cvar.notify_all();
+            drop(
+                cvar.wait_while(lock.lock().unwrap(), |s| if i == 0 { !s.1 } else { !s.2 })
+                    .unwrap(),
+            );
+            active.fetch_sub(1, Ordering::SeqCst);
+            if i == 0 {
+                first_exiting.store(true, Ordering::SeqCst);
+            }
+        }));
+    }
+
+    // Bound the startup wait so a cap lower than `cap` fails instead of hanging.
+    let startup_timed_out = {
+        let (lock, cvar) = &*gate;
+        cvar.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |s| s.0 < cap)
+            .unwrap()
+            .1
+            .timed_out()
+    };
+    if startup_timed_out {
+        let (lock, cvar) = &*gate;
+        let mut s = lock.lock().unwrap();
+        s.1 = true;
+        s.2 = true;
+        cvar.notify_all();
+        drop(s);
+        for h in handles {
+            port.runtime.block_on(h).unwrap();
+        }
+        panic!(
+            "only {} of {cap} blocking tasks started within 5s",
+            active.load(Ordering::SeqCst)
+        );
+    }
+
+    let extra_first_exiting = Arc::clone(&first_exiting);
+    let extra_saw = Arc::clone(&extra_saw_after_release);
+    let extra_active = Arc::clone(&active);
+    let extra_peak = Arc::clone(&peak);
+    let extra = tokio::task::spawn_blocking(move || {
+        extra_saw.store(extra_first_exiting.load(Ordering::SeqCst), Ordering::SeqCst);
+        let cur = extra_active.fetch_add(1, Ordering::SeqCst) + 1;
+        extra_peak.fetch_max(cur, Ordering::SeqCst);
+        extra_active.fetch_sub(1, Ordering::SeqCst);
+    });
+
+    // Release one holder so the extra task can claim its slot, then release the rest once `extra`
+    // completes. Always release all holders before asserting so a failure never leaks threads.
+    {
+        let (lock, cvar) = &*gate;
+        lock.lock().unwrap().1 = true;
+        cvar.notify_all();
+    }
+    let extra_result = port
+        .runtime
+        .block_on(async move { tokio::time::timeout(Duration::from_secs(5), extra).await });
+    {
+        let (lock, cvar) = &*gate;
+        lock.lock().unwrap().2 = true;
+        cvar.notify_all();
+    }
+
+    for h in handles {
+        port.runtime.block_on(h).unwrap();
+    }
+    extra_result
+        .expect("extra blocking task did not run after releasing a slot")
+        .unwrap();
+    assert!(
+        extra_saw_after_release.load(Ordering::SeqCst),
+        "extra blocking task ran before any holder exited the {cap}-thread blocking pool"
+    );
+    assert_eq!(peak.load(Ordering::SeqCst), cap);
+}
+
+#[test]
+fn with_max_blocking_threads_caps_concurrent_blocking_tasks() {
+    let port = TokioPort::with_max_blocking_threads(2);
+    assert_blocking_pool_cap(&port, 2);
+}
+
+#[test]
+fn with_max_blocking_threads_zero_uses_default_cap() {
+    let port = TokioPort::with_max_blocking_threads(0);
+    assert_blocking_pool_cap(&port, DEFAULT_MAX_BLOCKING_THREADS);
+}
