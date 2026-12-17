@@ -1708,3 +1708,415 @@ fn refused_node_services_are_never_built_even_with_a_tolerant_reporter() {
         ]
     );
 }
+
+fn init_kv_worker(
+    mut service: service::Builder<'_>,
+    name: &str,
+    unique_key: &str,
+    blobs_disk: &str,
+    cache_disk: &str,
+    wrapper: bool,
+) {
+    service.set_name(name);
+    let mut w = service.init_worker();
+    w.set_compatibility_date("2026-01-01");
+    if wrapper {
+        let mut modules = w.reborrow().init_modules(2);
+        let mut m0 = modules.reborrow().get(0);
+        m0.set_name("wrapper.js");
+        m0.set_es_module("export { default, KVNamespace } from './kv.js';");
+        let mut m1 = modules.get(1);
+        m1.set_name("kv.js");
+        m1.set_bundled("/workerd/kv.js");
+    } else {
+        let mut m = w.reborrow().init_modules(1).get(0);
+        m.set_name("kv.js");
+        m.set_bundled("/workerd/kv.js");
+    }
+    let mut bindings = w.reborrow().init_bindings(3);
+    let mut shard = bindings.reborrow().get(0);
+    shard.set_name("SHARD");
+    shard
+        .init_durable_object_namespace()
+        .set_class_name("KVNamespace");
+    let mut blobs = bindings.reborrow().get(1);
+    blobs.set_name("BLOBS");
+    blobs.init_service().set_name(blobs_disk);
+    let mut cache = bindings.get(2);
+    cache.set_name("BLOB_CACHE");
+    cache.init_service().set_name(cache_disk);
+    let mut ns = w.reborrow().init_durable_object_namespaces(1).get(0);
+    ns.set_class_name("KVNamespace");
+    ns.set_unique_key(unique_key);
+    ns.set_enable_sql(true);
+    w.get_durable_object_storage().set_local_disk(blobs_disk);
+}
+
+#[test]
+fn kv_blob_cache_dirs_finds_direct_and_wrapped_kv_workers_and_deduplicates() {
+    let base = TempDir::new("kv-blob-cache-dirs");
+    let cache_a = base.0.join("cache-a");
+    let cache_b = base.0.join("cache-b");
+    let readonly = base.0.join("readonly");
+    let non_kv = base.0.join("non-kv");
+    for dir in [&cache_a, &cache_b, &readonly, &non_kv] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let words = {
+        let mut message = capnp::message::Builder::new_default();
+        let config = message.init_root::<config::Builder>();
+        let mut services = config.init_services(9);
+
+        let set_disk = |mut s: service::Builder<'_>, name: &str, path: &PathBuf, writable: bool| {
+            s.set_name(name);
+            let mut d = s.init_disk();
+            d.set_path(path.to_str().unwrap());
+            d.set_writable(writable);
+        };
+        set_disk(services.reborrow().get(0), "disk-a", &cache_a, true);
+        set_disk(services.reborrow().get(1), "disk-b", &cache_b, true);
+        set_disk(services.reborrow().get(2), "disk-ro", &readonly, false);
+        set_disk(services.reborrow().get(3), "disk-non-kv", &non_kv, true);
+
+        init_kv_worker(
+            services.reborrow().get(4),
+            "kv-direct",
+            "kv-direct-ns",
+            "disk-a",
+            "disk-a",
+            false,
+        );
+        init_kv_worker(
+            services.reborrow().get(5),
+            "kv-dup",
+            "kv-dup-ns",
+            "disk-a",
+            "disk-a",
+            false,
+        );
+        init_kv_worker(
+            services.reborrow().get(6),
+            "kv-wrapped",
+            "kv-wrapped-ns",
+            "disk-b",
+            "disk-b",
+            true,
+        );
+        init_kv_worker(
+            services.reborrow().get(7),
+            "kv-ro",
+            "kv-ro-ns",
+            "disk-a",
+            "disk-ro",
+            false,
+        );
+
+        let mut plain = services.get(8);
+        plain.set_name("plain");
+        let mut w = plain.init_worker();
+        w.set_compatibility_date("2026-01-01");
+        let mut m = w.reborrow().init_modules(1).get(0);
+        m.set_name("index.js");
+        m.set_es_module("export default { fetch() { return new Response('ok'); } };");
+        let mut cache = w.init_bindings(1).get(0);
+        cache.set_name("BLOB_CACHE");
+        cache.init_service().set_name("disk-non-kv");
+
+        to_words(&message)
+    };
+
+    let (report, errors) = collecting_reporter();
+    let mut expected = vec![
+        std::fs::canonicalize(&cache_a).unwrap().join("c"),
+        std::fs::canonicalize(&cache_b).unwrap().join("c"),
+    ];
+    expected.sort();
+    start_test_server(
+        words,
+        report,
+        StartOptions {
+            experimental: true,
+            ..StartOptions::default()
+        },
+        move |server| {
+            let message = server.factory().config().unwrap();
+            let config = message.get_root::<config::Reader>().unwrap();
+            let dirs = kv_blob_cache_dirs(config, &server.services, server.report()).unwrap();
+            assert_eq!(dirs, expected);
+            assert!(server.blob_cache_sweeper.get().is_some());
+        },
+    );
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+}
+
+#[test]
+fn kv_blob_cache_dirs_uses_winning_duplicate_service() {
+    let base = TempDir::new("kv-blob-cache-dup");
+    let shadowed_dir = base.0.join("shadowed");
+    let winning_dir = base.0.join("winning");
+    std::fs::create_dir_all(&shadowed_dir).unwrap();
+    std::fs::create_dir_all(&winning_dir).unwrap();
+
+    let words = config_words(|root| {
+        let mut services = root.init_services(4);
+        init_disk_service(
+            services.reborrow().get(0),
+            "disk-shadowed",
+            shadowed_dir.to_str().unwrap(),
+        );
+        init_disk_service(
+            services.reborrow().get(1),
+            "disk-winning",
+            winning_dir.to_str().unwrap(),
+        );
+        init_kv_worker(
+            services.reborrow().get(2),
+            "kv",
+            "kv-dup-ns",
+            "disk-shadowed",
+            "disk-shadowed",
+            false,
+        );
+        init_kv_worker(
+            services.reborrow().get(3),
+            "kv",
+            "kv-dup-ns",
+            "disk-winning",
+            "disk-winning",
+            false,
+        );
+    });
+
+    let (report, _) = collecting_reporter();
+    let expected = vec![std::fs::canonicalize(&winning_dir).unwrap().join("c")];
+    start_test_server(
+        words,
+        report,
+        StartOptions {
+            experimental: true,
+            ..StartOptions::default()
+        },
+        move |server| {
+            let message = server.factory().config().unwrap();
+            let config = message.get_root::<config::Reader>().unwrap();
+            let dirs = kv_blob_cache_dirs(config, &server.services, server.report()).unwrap();
+            assert_eq!(dirs, expected);
+        },
+    );
+}
+
+#[test]
+fn factory_bundled_process_id_shares_only_when_requested() {
+    let words = config_words(|_| {});
+    let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(runtime.context()).unwrap();
+    let encoded = ffi::encoded_config_new(words);
+
+    let shared_opts = test_factory_options(false, false);
+    let mut private_opts = test_factory_options(false, false);
+    private_opts.share_process_state = false;
+
+    let f_shared_a = Factory::new(
+        ffi::factory_new(&PROCESS, io.clone(), encoded.clone(), &shared_opts).unwrap(),
+    );
+    let f_shared_b = Factory::new(
+        ffi::factory_new(&PROCESS, io.clone(), encoded.clone(), &shared_opts).unwrap(),
+    );
+    let f_private_a = Factory::new(
+        ffi::factory_new(&PROCESS, io.clone(), encoded.clone(), &private_opts).unwrap(),
+    );
+    let f_private_b =
+        Factory::new(ffi::factory_new(&PROCESS, io.clone(), encoded, &private_opts).unwrap());
+
+    let shared_a = f_shared_a.bundled_process_id();
+    let shared_b = f_shared_b.bundled_process_id();
+    let private_a = f_private_a.bundled_process_id();
+    let private_b = f_private_b.bundled_process_id();
+
+    assert_eq!(shared_a.len(), 36);
+    assert_eq!(shared_a, shared_b);
+    assert_eq!(private_a.len(), 36);
+    assert_eq!(private_b.len(), 36);
+    assert_ne!(private_a, shared_a);
+    assert_ne!(private_b, shared_a);
+    assert_ne!(private_a, private_b);
+
+    drop((f_shared_a, f_shared_b, f_private_a, f_private_b));
+    drop(io);
+    drop(runtime);
+}
+
+#[test]
+fn server_start_cleans_stale_kv_blob_cache_generations_in_background() {
+    let base = TempDir::new("kv-blob-cache-clean");
+    let root = base.0.join("cache");
+    let cache = root.join("c");
+    let old_gen = cache.join("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    let stale_flat = cache.join(format!("{}-b-{}", "a".repeat(64), "b".repeat(64)));
+    std::fs::create_dir_all(&old_gen).unwrap();
+    std::fs::write(old_gen.join("old-blob"), b"prior-gen-blob").unwrap();
+    std::fs::write(&stale_flat, b"prior-flat-blob").unwrap();
+
+    let words = config_words(|cfg| {
+        let mut services = cfg.init_services(2);
+        init_disk_service(services.reborrow().get(0), "disk", root.to_str().unwrap());
+        init_kv_worker(
+            services.reborrow().get(1),
+            "kv",
+            "kv-clean-ns",
+            "disk",
+            "disk",
+            false,
+        );
+    });
+
+    let (report, errors) = collecting_reporter();
+    let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(runtime.context()).unwrap();
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        ffi::encoded_config_new(words),
+        &test_factory_options(true, false),
+    )
+    .unwrap();
+    let factory = Rc::new(Factory::new(raw));
+    let current_gen_dir = cache.join(factory.bundled_process_id());
+    std::fs::create_dir_all(&current_gen_dir).unwrap();
+    let active_blob = current_gen_dir.join(format!("{}-b-{}", "c".repeat(64), "d".repeat(64)));
+    std::fs::write(&active_blob, b"current-gen-blob").unwrap();
+
+    let result = runtime.block_on(async move {
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            report,
+            WorkerConfigs::Eager(HashMap::new()),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert!(server.blob_cache_sweeper.get().is_some());
+
+        for _ in 0..200 {
+            if !old_gen.exists() && !stale_flat.exists() {
+                break;
+            }
+            factory.sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!old_gen.exists(), "stale generation should be cleaned");
+        assert!(!stale_flat.exists(), "stale flat blob should be cleaned");
+        assert!(active_blob.exists(), "active generation must be preserved");
+
+        drop(server);
+        crate::entry::shutdown(factory).await.unwrap();
+        drop(io);
+    });
+    drop(runtime);
+    result.unwrap();
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+}
+
+#[cfg(unix)]
+#[test]
+fn server_start_tolerates_symlinked_kv_blob_cache_without_touching_target() {
+    let base = TempDir::new("kv-blob-cache-symlink");
+    // Name the symlinked root before the real root so `kv_blob_cache_dirs` (sorted `BTreeSet`)
+    // visits `a-symlink-cache/c` before `z-real-cache/c`: waiting for `z-real-cache`'s stale
+    // generation to be cleaned deterministically proves the startup pass ran past the symlink.
+    let symlink_root = base.0.join("a-symlink-cache");
+    let real_root = base.0.join("z-real-cache");
+    let ext = base.0.join("external");
+    std::fs::create_dir_all(&symlink_root).unwrap();
+    std::fs::create_dir_all(&ext).unwrap();
+    let ext_file = ext.join("keep.txt");
+    std::fs::write(&ext_file, b"keep").unwrap();
+    let cache_link = symlink_root.join("c");
+    std::os::unix::fs::symlink(&ext, &cache_link).unwrap();
+
+    let real_old_gen = real_root
+        .join("c")
+        .join("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    std::fs::create_dir_all(&real_old_gen).unwrap();
+    std::fs::write(real_old_gen.join("old-blob"), b"stale").unwrap();
+    assert!(
+        std::fs::canonicalize(&symlink_root).unwrap() < std::fs::canonicalize(&real_root).unwrap()
+    );
+
+    let words = config_words(|cfg| {
+        let mut services = cfg.init_services(4);
+        init_disk_service(
+            services.reborrow().get(0),
+            "disk-symlink",
+            symlink_root.to_str().unwrap(),
+        );
+        init_disk_service(
+            services.reborrow().get(1),
+            "disk-real",
+            real_root.to_str().unwrap(),
+        );
+        init_kv_worker(
+            services.reborrow().get(2),
+            "kv-symlink",
+            "kv-symlink-ns",
+            "disk-symlink",
+            "disk-symlink",
+            false,
+        );
+        init_kv_worker(
+            services.reborrow().get(3),
+            "kv-real",
+            "kv-real-ns",
+            "disk-real",
+            "disk-real",
+            false,
+        );
+    });
+
+    let (report, errors) = collecting_reporter();
+    let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(runtime.context()).unwrap();
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        ffi::encoded_config_new(words),
+        &test_factory_options(true, false),
+    )
+    .unwrap();
+    let factory = Rc::new(Factory::new(raw));
+    let result = runtime.block_on(async move {
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            report,
+            WorkerConfigs::Eager(HashMap::new()),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert!(server.blob_cache_sweeper.get().is_some());
+        for _ in 0..200 {
+            if !real_old_gen.exists() {
+                break;
+            }
+            factory.sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !real_old_gen.exists(),
+            "stale generation in second root should be cleaned"
+        );
+        assert!(cache_link.symlink_metadata().is_ok());
+        assert_eq!(std::fs::read(&ext_file).unwrap(), b"keep");
+        drop(server);
+        crate::entry::shutdown(factory).await.unwrap();
+        drop(io);
+    });
+    drop(runtime);
+    result.unwrap();
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+}

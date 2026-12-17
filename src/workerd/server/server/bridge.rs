@@ -540,6 +540,18 @@ pub mod ffi {
         /// Whether requests get tail workers (`WorkerFactory::Options::tailWorkers`): not under
         /// `workerd bench`, unless given `--trace`.
         fn factory_tail_workers(factory: &WorkerFactory) -> bool;
+        /// The process UUID shared by bundled server Workers via `workerd:bundled`.
+        fn factory_bundled_process_id(factory: &WorkerFactory) -> String;
+        /// Committed on-disk byte count tracked for KV `BLOB_CACHE` admission before a sweep scan.
+        fn factory_committed_blob_cache_bytes(factory: &WorkerFactory) -> u64;
+        /// Reconciles the committed KV `BLOB_CACHE` byte count to `disk_bytes` while preserving
+        /// commits that completed after `committed_before_scan` and leaving in-flight PUT
+        /// reservations untouched.
+        fn factory_reconcile_blob_cache_bytes(
+            factory: &WorkerFactory,
+            committed_before_scan: u64,
+            disk_bytes: u64,
+        );
         /// Registers the server as the resolver of channel tokens and debug-port requests.
         /// Tokens cannot be decoded before this.
         fn factory_set_server(factory: &WorkerFactory, server: Box<ServerHandle>);

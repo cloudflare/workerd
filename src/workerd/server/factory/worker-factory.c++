@@ -291,6 +291,20 @@ bool factory_tail_workers(const WorkerFactory& factory) {
   return factory.getImpl().options->tailWorkers;
 }
 
+::rust::String factory_bundled_process_id(const WorkerFactory& factory) {
+  return toRustString(factory.getImpl().getBundledProcessState().getProcessId());
+}
+
+uint64_t factory_committed_blob_cache_bytes(const WorkerFactory& factory) {
+  return factory.getImpl().getBundledProcessState().getCommittedBlobCacheBytes();
+}
+
+void factory_reconcile_blob_cache_bytes(
+    const WorkerFactory& factory, uint64_t committedBeforeScan, uint64_t diskBytes) {
+  factory.getImpl().getBundledProcessState().reconcileBlobCacheBytes(
+      committedBeforeScan, diskBytes);
+}
+
 Worker::Actor::Id normalizeActorId(Worker::Actor::Id id) {
   KJ_IF_SOME(doId, id.tryGet<kj::Own<ActorIdFactory::ActorId>>()) {
     KJ_IF_SOME(name, doId->getName()) {
@@ -1802,6 +1816,7 @@ PreparedWorker prepareConfigWorker(
     prepared.bundledProcess = BundledProcessConfig{
       .processId = kj::str(state.getProcessId()),
       .clockSkew = state.getClockSkew(impl.name),
+      .blobCacheBytes = state.getBlobCacheBytesHandle(),
     };
   }
   prepared.source = WorkerdApi::extractSource(impl.name, conf, prepared.errorReporter);

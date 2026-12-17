@@ -242,6 +242,10 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
 const kj::HttpHeaderTable& factory_header_table(const WorkerFactory& factory);
 bool factory_experimental(const WorkerFactory& factory);
 bool factory_tail_workers(const WorkerFactory& factory);
+::rust::String factory_bundled_process_id(const WorkerFactory& factory);
+uint64_t factory_committed_blob_cache_bytes(const WorkerFactory& factory);
+void factory_reconcile_blob_cache_bytes(
+    const WorkerFactory& factory, uint64_t committedBeforeScan, uint64_t diskBytes);
 void factory_set_server(const WorkerFactory& factory, ::rust::Box<ServerHandle> server);
 void factory_spawn(const WorkerFactory& factory, ::rust::Box<SpawnedTask> task);
 void factory_clear_tasks(const WorkerFactory& factory);

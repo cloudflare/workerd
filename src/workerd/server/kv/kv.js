@@ -25,7 +25,14 @@
 //   BLOBS       values over `INLINE` bytes: a writable `disk`, or in a
 //               cluster a `bucket` service
 //   BLOB_CACHE  in a cluster, a writable `disk` on the node that caches
-//               blobs (optional)
+//               blobs under `c/<processId>/<dir>-b-<hex>`, shared across
+//               `--multithreaded` worker threads via `bundled.processId`;
+//               fills are admission-capped across threads via
+//               `bundled.tryReserveBlobCache` and reconciled every 30 s
+//               while stale generations are cleaned and the active
+//               generation is evicted to budget by the server's background
+//               sweeper (optional; see `server/config.rs` and
+//               `server/services/kv_blob_cache.rs`)
 //   CLUSTERED   JSON `true` in a cluster (optional)
 //   TEST_CLOCK  JSON `true` for tests (optional)
 //
@@ -66,6 +73,11 @@ const MIN_EXPIRATION_TTL = 60;
 const MIN_CACHE_TTL = 30;
 const CACHE_TTL = 60;
 const CACHE_BYTES = 64 * 1024 * 1024;
+// Process-wide hard admission cap across all `BLOB_CACHE` directories. Must
+// match `KV_BLOB_CACHE_MAX_BYTES` in `server/services/kv_blob_cache.rs`; the
+// background sweeper evicts down to `KV_BLOB_CACHE_SWEEP_TARGET_BYTES`
+// (768 MiB) so each sweep restores 256 MiB of admission headroom.
+const BLOB_CACHE_BYTES = 1024 * 1024 * 1024;
 // A reserved blob unclaimed this long is deleted.
 const RESERVE_MS = 600_000;
 // A blob no row names is deleted this much later, which spares readers
@@ -74,7 +86,6 @@ const RESERVE_MS = 600_000;
 const GRACE_MS = 2_000;
 const TEST_GRACE_MS = 600_000;
 const READS = 3;
-const BLOB_CACHE_BYTES = 1024 * 1024 * 1024;
 
 class Fail extends Error {
   constructor(status, text) {
@@ -484,44 +495,48 @@ async function load(env, space, key, row, ttl) {
 // =======================================================================
 // Blobs, and their cache on a cluster node's disk
 
-// The blobs in `BLOB_CACHE` by path, least recently used first, with
-// their sizes. The Worker and its objects share the process's isolate, so
-// this is the node's one index. It is in memory, so each process caches in
-// a directory of its own, `c/<generation>/`, and deletes the others'.
-const cachedBlobs = new Map();
-let cachedBytes = 0;
-let generation = null;
+// Cached blobs live under `c/<processId>/<dir>-b-<hex>` so sibling Durable
+// Object storage directories are untouched when `BLOB_CACHE` shares a disk
+// service, worker threads in the same process share one cache via
+// `bundled.processId`, and a restarted process starts in a fresh generation.
+// Fills reserve against a process-wide atomic byte cap (`BLOB_CACHE_BYTES`)
+// that the coordinator's 30 s sweeper reconciles after combined FIFO-by-mtime
+// eviction down to `KV_BLOB_CACHE_SWEEP_TARGET_BYTES` (768 MiB).
+const cacheUrl = (path) =>
+  `http://cache/c/${bundled.processId}/${path.replaceAll('/', '-')}`;
 
-function cacheUrl(path) {
-  return `http://cache/c/${generation}/${path}`;
-}
+const BLOB_CACHE_WARN_INTERVAL_MS = 60_000;
+let lastBlobCacheWarn = -Infinity;
 
-// The cache, null if there is none. The first call deletes the other
-// generations.
-async function blobCache(env) {
-  const cache = env.BLOB_CACHE;
-  if (cache === undefined || generation !== null) return cache ?? null;
-  generation = hex(crypto.getRandomValues(new Uint8Array(8)));
-  const r = await cache.fetch('http://cache/c');
-  for (const { name } of r.ok ? await r.json() : []) {
-    if (name === generation) continue;
-    await cache.fetch(`http://cache/c/${name}`, { method: 'DELETE' });
-  }
-  return cache;
+// Logs unexpected `BLOB_CACHE` errors at most once per minute so a full,
+// read-only, or misconfigured cache disk is observable without flooding logs.
+function warnBlobCache(op, detail) {
+  const now = Date.now();
+  if (now - lastBlobCacheWarn < BLOB_CACHE_WARN_INTERVAL_MS) return;
+  lastBlobCacheWarn = now;
+  console.warn(`KV BLOB_CACHE ${op} failed: ${detail}`);
 }
 
 // A blob's bytes, or null if it is not in `BLOBS`.
 async function readBlob(env, path) {
-  const cache = await blobCache(env);
-  if (cache !== null && cachedBlobs.has(path)) {
-    const r = await cache.fetch(cacheUrl(path));
-    if (r.ok) {
-      const size = cachedBlobs.get(path);
-      cachedBlobs.delete(path);
-      cachedBlobs.set(path, size);
-      return new Uint8Array(await r.arrayBuffer());
+  if (env.BLOB_CACHE !== undefined) {
+    try {
+      const r = await env.BLOB_CACHE.fetch(cacheUrl(path));
+      if (r.ok) {
+        const buf = new Uint8Array(await r.arrayBuffer());
+        // Blobs are only created for values strictly larger than `INLINE`, so a
+        // shorter file on disk (such as a zero-length or truncated cache file)
+        // is treated as a miss and refetched from `BLOBS`.
+        if (buf.byteLength > INLINE) return buf;
+      } else {
+        if (r.status !== 404) {
+          warnBlobCache('GET', `HTTP ${r.status}`);
+        }
+        await r.body?.cancel();
+      }
+    } catch (e) {
+      warnBlobCache('GET', e?.message ?? String(e));
     }
-    await uncacheBlob(cache, path);
   }
   const r = await env.BLOBS.fetch(`http://blobs/${path}`);
   if (r.status === 404) return null;
@@ -531,30 +546,35 @@ async function readBlob(env, path) {
   return value;
 }
 
-// Writes a blob to the cache, evicting the least recently used past
-// `BLOB_CACHE_BYTES`.
+// Best-effort write of an immutable blob into `BLOB_CACHE`, subject to the
+// process-wide admission cap reconciled by the coordinator's 30 s sweeper.
 async function cacheBlob(env, path, value) {
-  const cache = await blobCache(env);
-  const size = value.byteLength;
-  if (cache === null || size > BLOB_CACHE_BYTES) return;
-  const r = await cache.fetch(cacheUrl(path), { method: 'PUT', body: value });
-  if (!r.ok || cachedBlobs.has(path)) return;
-  cachedBlobs.set(path, size);
-  cachedBytes += size;
-  const evicted = [];
-  for (const old of cachedBlobs.keys()) {
-    if (cachedBytes <= BLOB_CACHE_BYTES) break;
-    evicted.push(uncacheBlob(cache, old));
+  if (env.BLOB_CACHE === undefined) return;
+  const reservation = bundled.tryReserveBlobCache(
+    value.byteLength,
+    BLOB_CACHE_BYTES
+  );
+  if (reservation === null) return;
+  let ok = false;
+  try {
+    const r = await env.BLOB_CACHE.fetch(cacheUrl(path), {
+      method: 'PUT',
+      body: value,
+    });
+    ok = r.ok;
+    if (!ok) {
+      warnBlobCache('PUT', `HTTP ${r.status}`);
+    }
+    await r.body?.cancel();
+  } catch (e) {
+    warnBlobCache('PUT', e?.message ?? String(e));
+  } finally {
+    if (ok) {
+      reservation.commit();
+    } else {
+      reservation.release();
+    }
   }
-  await Promise.all(evicted);
-}
-
-async function uncacheBlob(cache, path) {
-  const size = cachedBlobs.get(path);
-  if (size === undefined) return;
-  cachedBlobs.delete(path);
-  cachedBytes -= size;
-  await cache.fetch(cacheUrl(path), { method: 'DELETE' });
 }
 
 const hex = (bytes) =>
@@ -753,9 +773,18 @@ export class KVNamespace extends DurableObject {
         const r = await this.env.BLOBS.fetch(`http://blobs/${blob}`, {
           method: 'DELETE',
         });
-        const cache = this.env.BLOB_CACHE;
-        if (cache !== undefined && generation !== null) {
-          await uncacheBlob(cache, blob);
+        if (this.env.BLOB_CACHE !== undefined) {
+          try {
+            const cr = await this.env.BLOB_CACHE.fetch(cacheUrl(blob), {
+              method: 'DELETE',
+            });
+            if (!cr.ok && cr.status !== 404) {
+              warnBlobCache('DELETE', `HTTP ${cr.status}`);
+            }
+            await cr.body?.cancel();
+          } catch (e) {
+            warnBlobCache('DELETE', e?.message ?? String(e));
+          }
         }
         if (r.ok || r.status === 404) {
           this.sql.exec(

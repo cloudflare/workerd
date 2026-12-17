@@ -263,12 +263,18 @@ impl MultithreadRole {
         )
     }
 
+    /// Whether this server is the coordinator thread.
+    #[must_use]
+    pub(crate) fn is_coordinator(&self) -> bool {
+        matches!(self, Self::Coordinator { .. })
+    }
+
     /// Whether `ActorNamespace::link` should open `metadata.sqlite` and run `AlarmScheduler`.
     /// Only the coordinator does so, avoiding concurrent `metadata.sqlite` access and duplicate
     /// alarm firing.
     #[must_use]
     pub fn owns_alarm_store(&self) -> bool {
-        matches!(self, Self::Coordinator { .. })
+        self.is_coordinator()
     }
 
     /// Where an actor's SQLite alarm hooks send `setAlarm()` / `deleteAlarm()` and cluster alarm

@@ -877,5 +877,137 @@ KJ_TEST("workerd:bundled shares processId and per-service clockSkew across facto
   KJ_EXPECT(readSkew(*svcB2) == std::numeric_limits<double>::max());
 }
 
+KJ_TEST("workerd:bundled shares blob cache byte admission across factories") {
+  auto io = kj::setupAsyncIo();
+  NullEntropySource entropy;
+  auto fs = kj::newDiskFilesystem();
+
+  BundledProcessState shared;
+  auto factory1 =
+      makeBundledTestFactory(*io.provider, entropy, *fs, shared, UseNewModuleRegistry::NO);
+  auto factory2 =
+      makeBundledTestFactory(*io.provider, entropy, *fs, shared, UseNewModuleRegistry::NO);
+
+  auto svcA1 = compileService(io.waitScope, *factory1, "svc-a", 0);
+  auto svcA2 = compileServiceLazy(io.waitScope, *factory2, "svc-a", 0);
+
+  auto tryReserve = [](const CompiledWorker& w, double bytes, double maxBytes,
+                        kj::StringPtr slot) -> bool {
+    bool result = false;
+    w.getImpl().getWorker().runInLockScope(
+        Worker::Lock::TakeSynchronously(kj::none), [&](Worker::Lock& lock) {
+      JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
+        auto bundled = js.v8Get(lock.getContext()->Global(), "__bundled").As<v8::Object>();
+        auto fn = js.v8Get(bundled, "tryReserveBlobCache").As<v8::Function>();
+        v8::Local<v8::Value> args[2];
+        args[0] = v8::Number::New(js.v8Isolate, bytes);
+        args[1] = v8::Number::New(js.v8Isolate, maxBytes);
+        auto ret = jsg::check(fn->Call(lock.getContext(), bundled, 2, args));
+        result = !ret->IsNullOrUndefined();
+        if (result) {
+          js.v8Set(lock.getContext()->Global(), slot, ret);
+        }
+      });
+    });
+    return result;
+  };
+
+  auto finish = [](const CompiledWorker& w, kj::StringPtr slot, kj::StringPtr method) {
+    w.getImpl().getWorker().runInLockScope(
+        Worker::Lock::TakeSynchronously(kj::none), [&](Worker::Lock& lock) {
+      JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
+        auto res = js.v8Get(lock.getContext()->Global(), slot).As<v8::Object>();
+        auto fn = js.v8Get(res, method).As<v8::Function>();
+        jsg::check(fn->Call(lock.getContext(), res, 0, nullptr));
+      });
+    });
+  };
+
+  KJ_EXPECT(shared.getBlobCacheBytes() == 0);
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == 0);
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 0);
+
+  // Shared budget across two factories up to the exact boundary, then over-budget rejection.
+  KJ_EXPECT(tryReserve(*svcA1, 600.0, 1000.0, "r1"));
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 600);
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == 0);
+  KJ_EXPECT(shared.getBlobCacheBytes() == 600);
+  KJ_EXPECT(tryReserve(*svcA2, 400.0, 1000.0, "r2"));
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 1000);
+  KJ_EXPECT(shared.getBlobCacheBytes() == 1000);
+  KJ_EXPECT(!tryReserve(*svcA1, 1.0, 1000.0, "rBad"));
+  KJ_EXPECT(shared.getBlobCacheBytes() == 1000);
+  KJ_EXPECT(tryReserve(*svcA1, 0.0, 1000.0, "rZero"));
+  finish(*svcA1, "rZero", "commit");
+  KJ_EXPECT(!tryReserve(*svcA2, 1001.0, 1000.0, "rBad"));
+  KJ_EXPECT(shared.getBlobCacheBytes() == 1000);
+
+  // Invalid / non-finite / negative / above-MAX_SAFE_INTEGER inputs are rejected without mutation.
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  const double tooLarge = 9007199254740992.0;  // 2^53 (MAX_SAFE_INTEGER + 1)
+  for (double bad: {nan, inf, -inf, -1.0, tooLarge}) {
+    KJ_EXPECT(!tryReserve(*svcA1, bad, 1000.0, "rBad"));
+    KJ_EXPECT(!tryReserve(*svcA1, 1.0, bad, "rBad"));
+  }
+  KJ_EXPECT(shared.getBlobCacheBytes() == 1000);
+
+  // Commit moves bytes from inFlight to committed; release drops inFlight; both are idempotent.
+  finish(*svcA1, "r1", "commit");
+  finish(*svcA1, "r1", "commit");
+  finish(*svcA1, "r1", "release");
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == 600);
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 400);
+  KJ_EXPECT(shared.getBlobCacheBytes() == 1000);
+
+  finish(*svcA2, "r2", "release");
+  finish(*svcA2, "r2", "release");
+  finish(*svcA2, "r2", "commit");
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == 600);
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 0);
+  KJ_EXPECT(shared.getBlobCacheBytes() == 600);
+
+  // Reconcile preserves both in-flight PUT reservations (started before or during scan) and
+  // concurrent commits, and a post-sweep PUT failure only releases its own in-flight bytes.
+  KJ_EXPECT(tryReserve(*svcA2, 300.0, 1000.0, "rInFlight"));
+  KJ_EXPECT(tryReserve(*svcA1, 100.0, 1000.0, "rMidScanCommit"));
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == 600);
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 400);
+
+  uint64_t committedBefore = factory_committed_blob_cache_bytes(*factory1);
+  KJ_EXPECT(committedBefore == 600);
+  // Simulate `rMidScanCommit` committing while the disk sweep runs and evicts older blobs to 200.
+  finish(*svcA1, "rMidScanCommit", "commit");
+  factory_reconcile_blob_cache_bytes(*factory1, committedBefore, 200);
+  // Committed is 200 (disk) + 100 (mid-scan commit) = 300; inFlight still holds 300.
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == 300);
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 300);
+  KJ_EXPECT(shared.getBlobCacheBytes() == 600);
+  KJ_EXPECT(!tryReserve(*svcA2, 401.0, 1000.0, "rBad"));
+  // A post-sweep failure of `rInFlight` subtracts only from inFlight, never from committed.
+  finish(*svcA2, "rInFlight", "release");
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == 300);
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 0);
+  KJ_EXPECT(shared.getBlobCacheBytes() == 300);
+
+  // Quiet sweep reconciles committed back to exact disk total.
+  uint64_t committedBefore2 = factory_committed_blob_cache_bytes(*factory2);
+  factory_reconcile_blob_cache_bytes(*factory2, committedBefore2, 0);
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == 0);
+  KJ_EXPECT(shared.getBlobCacheBytes() == 0);
+
+  // Direct uint64_t overflow safety at UINT64_MAX.
+  constexpr uint64_t maxU64 = std::numeric_limits<uint64_t>::max();
+  KJ_EXPECT(shared.tryReserveBlobCache(maxU64, maxU64));
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == maxU64);
+  KJ_EXPECT(!shared.tryReserveBlobCache(1, maxU64));
+  shared.commitBlobCache(maxU64);
+  KJ_EXPECT(shared.getCommittedBlobCacheBytes() == maxU64);
+  KJ_EXPECT(shared.getInFlightBlobCacheBytes() == 0);
+  KJ_EXPECT(!shared.tryReserveBlobCache(1, maxU64));
+  shared.reconcileBlobCacheBytes(maxU64, 0);
+  KJ_EXPECT(shared.getBlobCacheBytes() == 0);
+}
+
 }  // namespace
 }  // namespace workerd::server

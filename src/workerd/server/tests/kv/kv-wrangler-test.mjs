@@ -45,6 +45,9 @@ const WORKER = `export default {
 `;
 
 const CONTROL_FD = 3;
+const MULTITHREADED =
+  env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
+const MULTITHREADED_ARGS = MULTITHREADED ? ['--multithreaded'] : [];
 
 // Runs workerd on `dir`'s wrangler.jsonc until it listens, or until it
 // exits. Answers {port, stop} or {code, stderr}.
@@ -56,6 +59,7 @@ function serve(dir, args) {
       join(dir, 'wrangler.jsonc'),
       `--control-fd=${CONTROL_FD}`,
       '--socket-addr=http=127.0.0.1:0',
+      ...MULTITHREADED_ARGS,
       ...args,
     ],
     { stdio: ['ignore', 'inherit', 'pipe', 'pipe'] }

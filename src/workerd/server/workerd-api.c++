@@ -505,7 +505,8 @@ void WorkerdApi::compileModules(jsg::Lock& lockParam,
 
     KJ_IF_SOME(bundled, impl->bundledProcess) {
       modules->addBuiltinModule("workerd:bundled",
-          lockParam.alloc<BundledProcess>(kj::str(bundled.processId), bundled.clockSkew.addRef()),
+          lockParam.alloc<BundledProcess>(kj::str(bundled.processId), bundled.clockSkew.addRef(),
+              bundled.blobCacheBytes.addRef()),
           jsg::ModuleRegistry::Type::BUILTIN);
     }
   });
@@ -952,9 +953,10 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
       bundledBuilder.addSynthetic(kBundledSpecifier,
           jsg::modules::Module::newJsgObjectModuleHandler<BundledProcess,
               JsgWorkerdIsolate_TypeWrapper>(
-              [processId = kj::str(bundled.processId), clockSkew = bundled.clockSkew.addRef()](
-                  jsg::Lock& js) mutable {
-        return js.alloc<BundledProcess>(kj::str(processId), clockSkew.addRef());
+              [processId = kj::str(bundled.processId), clockSkew = bundled.clockSkew.addRef(),
+                  blobCacheBytes = bundled.blobCacheBytes.addRef()](jsg::Lock& js) mutable {
+        return js.alloc<BundledProcess>(
+            kj::str(processId), clockSkew.addRef(), blobCacheBytes.addRef());
       }));
       builder.add(bundledBuilder.finish());
     }
