@@ -16,6 +16,7 @@ const unitTests :Workerd.Config = (
           "fetch_iterable_type_support_override_adjustment",
           "streams_enable_constructors",
         ],
+        globalOutbound = "fetch-test",
       )
     ),
   ],

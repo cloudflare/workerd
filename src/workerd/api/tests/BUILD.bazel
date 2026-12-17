@@ -2081,6 +2081,12 @@ wd_test(
 )
 
 wd_test(
+    src = "request-method-test.wd-test",
+    args = ["--experimental"],
+    data = ["request-method-test.js"],
+)
+
+wd_test(
     src = "fetch-test.wd-test",
     args = ["--experimental"],
     data = ["fetch-test.js"],

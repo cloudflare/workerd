@@ -1,36 +1,35 @@
 // Copyright (c) 2024 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
-import { strictEqual, throws } from 'assert';
+import { rejects, strictEqual } from 'assert';
 
-// Test depends on the setting of the upper_case_all_http_methods compatibility flag.
-strictEqual(
-  globalThis.Cloudflare.compatibilityFlags['upper_case_all_http_methods'],
-  true
-);
+export default {
+  // Answers with the method it received. The config sends this Worker's fetch() calls here.
+  fetch(request) {
+    return new Response(request.method);
+  },
+};
 
-export const test = {
-  test() {
-    // Verify that lower-cased method names are converted to upper-case.
-    // even though the Fetch API doesn't do this in general for all methods.
-    // Note that the upper_case_all_http_methods compat flag is intentionally
-    // diverging from the Fetch API here.
-    const req = new Request('https://example.com', { method: 'patch' });
-    strictEqual(req.method, 'PATCH');
+// fetch() builds its Request with new Request(), whose rules for a method name
+// request-method-test covers. This checks that fetch() then sends the method: the Worker that
+// receives the request sees it.
+export const sendsMethod = {
+  async test() {
+    const received = async (method) =>
+      (await fetch('http://example.org', { method })).text();
+    const rejected = (method) =>
+      rejects(async () => fetch('http://example.org', { method }), {
+        name: 'TypeError',
+        message: `Invalid HTTP method string: ${method}`,
+      });
 
-    // Unrecognized methods error as expected, with the error message
-    // showing the original-cased method name.
-    throws(() => new Request('http://example.org', { method: 'patchy' }), {
-      message: /^Invalid HTTP method string: patchy$/,
-    });
+    // One of the six methods the Fetch spec uppercases, and another method kj lists.
+    strictEqual(await received('post'), 'POST');
+    strictEqual(await received('PATCH'), 'PATCH');
 
-    // CONNECT is refused in any case.
-    throws(() => new Request('http://example.org', { method: 'CONNECT' }), {
-      message: /^Invalid HTTP method string: CONNECT$/,
-    });
-    throws(() => new Request('http://example.org', { method: 'connect' }), {
-      message: /^Invalid HTTP method string: connect$/,
-    });
+    // A method new Request() rejects is never sent.
+    await rejected('CONNECT');
+    await rejected('BLOCK');
   },
 };
 

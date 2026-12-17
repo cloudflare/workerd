@@ -334,6 +334,25 @@ Request::CacheMode Request::getCacheMode() {
   return cacheMode;
 }
 
+namespace {
+
+// The six methods the Fetch spec normalizes to uppercase: https://fetch.spec.whatwg.org/#methods
+bool isFetchNormalizedMethod(kj::HttpMethod method) {
+  switch (method.known()) {
+    case kj::HttpMethod::Known::GET:
+    case kj::HttpMethod::Known::POST:
+    case kj::HttpMethod::Known::PUT:
+    case kj::HttpMethod::Known::DELETE:
+    case kj::HttpMethod::Known::HEAD:
+    case kj::HttpMethod::Known::OPTIONS:
+      return true;
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
 jsg::Ref<Request> Request::constructor(
     jsg::Lock& js, Request::Info input, jsg::Optional<Request::Initializer> init) {
   kj::String url;
@@ -422,34 +441,29 @@ jsg::Ref<Request> Request::constructor(
         }
 
         KJ_IF_SOME(m, initDict.method) {
-          // The Fetch spec forbids CONNECT, in any case.
-          JSG_REQUIRE(
-              toUpper(m) != "CONNECT", TypeError, kj::str("Invalid HTTP method string: ", m));
-          KJ_IF_SOME(code, tryParseHttpMethod(m)) {
-            method = code;
-          } else KJ_IF_SOME(code, kj::tryParseHttpMethod(toUpper(m))) {
-            method = code;
-            if (!FeatureFlags::get(js).getUpperCaseAllHttpMethods()) {
-              // This is actually the spec defined behavior. We're expected to only
-              // upper case get, post, put, delete, head, and options per the spec.
-              // Other methods, even if they would be recognized if they were uppercased,
-              // are supposed to be rejected.
-              // Refs: https://fetch.spec.whatwg.org/#methods
-              switch (method.known()) {
-                case kj::HttpMethod::Known::GET:
-                case kj::HttpMethod::Known::POST:
-                case kj::HttpMethod::Known::PUT:
-                case kj::HttpMethod::Known::DELETE:
-                case kj::HttpMethod::Known::HEAD:
-                case kj::HttpMethod::Known::OPTIONS:
-                  break;
-                default:
-                  JSG_FAIL_REQUIRE(TypeError, kj::str("Invalid HTTP method string: ", m));
-              }
+          auto fromUpper = kj::tryParseHttpMethod(toUpper(m));
+
+          kj::Maybe<kj::HttpMethod> parsed;
+          KJ_IF_SOME(upper, fromUpper) {
+            // The Fetch spec forbids CONNECT, in any letter case.
+            JSG_REQUIRE(upper != kj::HttpMethod::CONNECT, TypeError,
+                kj::str("Invalid HTTP method string: ", m));
+            // It uppercases these six, whatever the Worker's flags.
+            if (isFetchNormalizedMethod(upper)) {
+              parsed = upper;
             }
-          } else {
-            JSG_FAIL_REQUIRE(TypeError, kj::str("Invalid HTTP method string: ", m));
           }
+          if (parsed == kj::none) {
+            if (FeatureFlags::get(js).getUpperCaseAllHttpMethods()) {
+              // The Worker uppercases every name.
+              parsed = fromUpper;
+            } else {
+              // Any other name counts as written.
+              parsed = kj::tryParseHttpMethod(m);
+            }
+          }
+          method =
+              JSG_REQUIRE_NONNULL(parsed, TypeError, kj::str("Invalid HTTP method string: ", m));
         }
 
         KJ_IF_SOME(h, initDict.headers) {

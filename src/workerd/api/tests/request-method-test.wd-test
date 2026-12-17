@@ -1,0 +1,22 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "request-method-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "request-method-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "no_upper_case_all_http_methods"],
+      )
+    ),
+    ( name = "request-method-upper-case-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "request-method-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "upper_case_all_http_methods"],
+      )
+    ),
+  ],
+);
