@@ -8,6 +8,7 @@
 #include <workerd/io/io-context.h>
 #include <workerd/io/on-hibernate-event.h>
 #include <workerd/io/trace-stream.h>
+#include <workerd/io/tracer-test-util.h>
 #include <workerd/io/tracer.h>
 #include <workerd/io/worker.h>
 #include <workerd/tests/test-fixture.h>
@@ -97,12 +98,12 @@ KJ_TEST("request trace scopes capture both roots and restore enclosing tracing a
           kj::Array<kj::String>(), kj::none, ExecutionModel::STATELESS);
       auto workerTracer =
           kj::rc<WorkerTracer>(kj::none, kj::mv(trace), PipelineLogLevel::NONE, kj::none, kj::none);
-      workerTracer->setMakeUserRequestSpanFunc(
-          [](tracing::TraceId, kj::Maybe<tracing::TraceFlags>) { return traceScopeParent(22); });
+      workerTracer->setUserSpanSubmitter(kj::refcounted<NullSpanSubmitter>(tracing::SpanId(0x77)));
       tracer = kj::Rc<BaseTracer>(kj::mv(workerTracer));
     }
     auto request = fixture.newUndeliveredIncomingRequest(*context, kj::mv(tracer));
     request->delivered();
+    auto expectedUserSpanId = request->getInvocationSpanContext().getSpanId().getId();
     fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
       auto key = kj::arc<jsg::AsyncContextFrame::StorageKey>();
       jsg::AsyncContextFrame::StorageScope storageScope(
@@ -116,7 +117,7 @@ KJ_TEST("request trace scopes capture both roots and restore enclosing tracing a
         auto userParent = context->getCurrentUserTraceSpan();
         KJ_EXPECT(userParent.isObserved() == observeUser);
         if (observeUser) {
-          KJ_EXPECT(traceScopeSpanId(kj::mv(userParent)) == 22);
+          KJ_EXPECT(traceScopeSpanId(kj::mv(userParent)) == expectedUserSpanId);
         }
         auto& current = KJ_ASSERT_NONNULL(jsg::AsyncContextFrame::current(env.js));
         auto value = KJ_ASSERT_NONNULL(current.get(*key)).getHandle(env.js);

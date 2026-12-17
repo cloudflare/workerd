@@ -5,6 +5,7 @@
 #include <workerd/api/tracing.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/trace-stream.h>
+#include <workerd/io/tracer-test-util.h>
 #include <workerd/tests/test-fixture.h>
 
 namespace workerd {
@@ -23,8 +24,7 @@ kj::Rc<WorkerTracer> makeTracer() {
 
 kj::Rc<BaseTracer> makeObservedTracer() {
   auto tracer = makeTracer();
-  tracer->setMakeUserRequestSpanFunc(
-      [](tracing::TraceId, kj::Maybe<tracing::TraceFlags>) { return observedParent(2); });
+  tracer->setUserSpanSubmitter(kj::refcounted<NullSpanSubmitter>());
   return kj::mv(tracer);
 }
 
@@ -116,10 +116,11 @@ KJ_TEST("a frame made in an unobserved request resolves to the spans of the requ
   auto targetContext = fixture.newIoContext();
   auto target = fixture.newUndeliveredIncomingRequest(*targetContext, makeObservedTracer());
   target->delivered();
+  auto targetUserSpanId = target->getInvocationSpanContext().getSpanId().getId();
   fixture.enterContext(*target, [&](const TestFixture::Environment& env) {
     jsg::AsyncContextFrame::Scope scope(env.js, captured);
     KJ_EXPECT(spanId(targetContext->getCurrentTraceSpan()) == 1);
-    KJ_EXPECT(spanId(targetContext->getCurrentUserTraceSpan()) == 2);
+    KJ_EXPECT(spanId(targetContext->getCurrentUserTraceSpan()) == targetUserSpanId);
     auto span = activeSpan(env);
     KJ_EXPECT(span->getIsTraced());
     KJ_EXPECT(activeSpan(env).get() == span.get());
@@ -229,10 +230,11 @@ KJ_TEST(
       auto targetContext = fixture.newIoContext();
       auto target = fixture.newUndeliveredIncomingRequest(*targetContext, makeObservedTracer());
       target->delivered();
+      auto targetUserSpanId = target->getInvocationSpanContext().getSpanId().getId();
       fixture.enterContext(*target, [&](const TestFixture::Environment& env) {
         jsg::AsyncContextFrame::Scope scope(env.js, captured);
         KJ_EXPECT(spanId(targetContext->getCurrentTraceSpan()) == 1);
-        KJ_EXPECT(spanId(targetContext->getCurrentUserTraceSpan()) == 2);
+        KJ_EXPECT(spanId(targetContext->getCurrentUserTraceSpan()) == targetUserSpanId);
         if (cacheSpan) {
           auto span = activeSpan(env);
           KJ_EXPECT(span.get() == KJ_ASSERT_NONNULL(cached).get());
@@ -269,10 +271,11 @@ KJ_TEST("an unobserved actor continuation masks a newer request's observed spans
   });
   auto second = fixture.newUndeliveredIncomingRequest(*context, makeObservedTracer());
   second->delivered();
+  auto secondUserSpanId = second->getInvocationSpanContext().getSpanId().getId();
   fixture.drainAndDestroy(kj::mv(first));
   fixture.enterContext(*second, [&](const TestFixture::Environment& env) {
     KJ_EXPECT(spanId(context->getCurrentTraceSpan()) == 1);
-    KJ_EXPECT(spanId(context->getCurrentUserTraceSpan()) == 2);
+    KJ_EXPECT(spanId(context->getCurrentUserTraceSpan()) == secondUserSpanId);
     jsg::AsyncContextFrame::Scope scope(env.js, captured);
     KJ_EXPECT(!context->getCurrentTraceSpan().isObserved());
     KJ_EXPECT(!context->getCurrentUserTraceSpan().isObserved());

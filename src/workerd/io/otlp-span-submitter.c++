@@ -253,8 +253,8 @@ SpanBuilder startSpan(kj::Own<OtlpSpanSubmitter> submitter,
   // The submitter records this span itself, so its observer carries its span id and its parent's.
   auto rootSpanId = submitter->getRootSpanId();
   return SpanBuilder(
-      kj::rc<UserSpanObserver>(kj::mv(submitter), context.getTraceId(), context.getTraceFlags(),
-          rootSpanId, context.getSpanId().orDefault(tracing::SpanId::nullId)),
+      kj::rc<UserSpanObserver>(kj::mv(submitter), context.getTraceId(), rootSpanId,
+          context.getTraceFlags(), context.getSpanId().orDefault(tracing::SpanId::nullId)),
       kj::mv(operationName));
 }
 

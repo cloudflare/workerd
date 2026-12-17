@@ -20,6 +20,8 @@ namespace {
 class RecordingSpanSubmitter final: public SpanSubmitter {
  public:
   kj::Vector<kj::Date> starts;
+  kj::Vector<tracing::SpanId> spanIds;
+  kj::Vector<tracing::SpanId> parentSpanIds;
   kj::Vector<kj::Date> exceptions;
 
   bool submitSpanOpen(tracing::SpanId spanId,
@@ -27,6 +29,8 @@ class RecordingSpanSubmitter final: public SpanSubmitter {
       kj::ConstString operationName,
       kj::Date startTime) override {
     starts.add(startTime);
+    spanIds.add(spanId);
+    parentSpanIds.add(parentSpanId);
     return true;
   }
 
@@ -133,7 +137,8 @@ KJ_TEST("streaming spans use I/O time while native spans use precise time") {
     auto time = kj::UNIX_EPOCH + 123 * kj::MILLISECONDS;
     KJ_ASSERT(env.context.now() == time);
     auto submitter = kj::refcounted<RecordingSpanSubmitter>();
-    auto observer = kj::rc<UserSpanObserver>(kj::addRef(*submitter));
+    auto observer = kj::rc<UserSpanObserver>(
+        kj::addRef(*submitter), tracing::TraceId(nullptr), tracing::SpanId(1));
     KJ_EXPECT(observer->getTime() == time);
     auto runtime = SpanBuilder(observer->newChild(), "runtime"_kjc);
     auto user =
@@ -250,7 +255,8 @@ kj::Rc<RecordingExporter> exportInvocation(ExportLogs exportLogs,
   tracer->setEventInfo(*request, tracing::CustomEventInfo());
   request->delivered();
   // Other spans go under the invocation's only when its spans are exported.
-  KJ_EXPECT(tracer->makeUserRequestSpan(tracing::TraceId(nullptr), kj::none).isObserved() ==
+  KJ_EXPECT(tracer->recordsUserSpans() == bool(exportSpans));
+  KJ_EXPECT(tracer->makeUserRequestSpan(request->getInvocationSpanContext()).isObserved() ==
       bool(exportSpans));
   kj::Maybe<tracing::InvocationSpanContext> spanContext;
   fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
@@ -389,6 +395,48 @@ KJ_TEST("links the worker reports for the invocation's span reach its exported s
   KJ_ASSERT(spans.size() == 1);
   KJ_ASSERT(spans[0].links_size() == 1);
   KJ_EXPECT(spans[0].links(0).span_id() == std::string("\0\0\0\0\0\0\0\x07", 8));
+}
+
+KJ_TEST("delivered() gives the root user span the invocation's span context") {
+  TestFixture fixture;
+  auto submitter = kj::refcounted<RecordingSpanSubmitter>();
+  auto trace = kj::refcounted<Trace>(kj::none, kj::none, kj::none, kj::none, kj::none,
+      kj::Array<kj::String>(), kj::none, ExecutionModel::STATELESS);
+  auto tracer =
+      kj::rc<WorkerTracer>(kj::none, kj::mv(trace), PipelineLogLevel::FULL, kj::none, kj::none);
+  KJ_EXPECT(!tracer->recordsUserSpans());
+  tracer->setUserSpanSubmitter(kj::addRef(*submitter));
+  KJ_EXPECT(tracer->recordsUserSpans());
+
+  auto context = fixture.newIoContext();
+  auto request = fixture.newUndeliveredIncomingRequest(*context, tracer.addRef());
+  request->getInvocationSpanContext().setDefaultTraceFlags(tracing::TraceFlags(0x01));
+  request->delivered();
+
+  auto& invocation = request->getInvocationSpanContext();
+  auto root = request->getRootUserTraceSpan();
+  auto rootContext = KJ_ASSERT_NONNULL(root.toSpanContext());
+  KJ_EXPECT(rootContext.getTraceId() == invocation.getTraceId());
+  KJ_EXPECT(KJ_ASSERT_NONNULL(rootContext.getSpanId()) == invocation.getSpanId());
+  KJ_EXPECT(KJ_ASSERT_NONNULL(rootContext.getTraceFlags()) == tracing::TraceFlags(0x01));
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment&) {
+    auto child = root.newChild("child"_kjc);
+    auto grandchild = child.newChild("grandchild"_kjc);
+  });
+  KJ_ASSERT(submitter->parentSpanIds.size() == 2);
+  KJ_EXPECT(submitter->parentSpanIds[0] == invocation.getSpanId());
+  KJ_EXPECT(submitter->parentSpanIds[1] == submitter->spanIds[0]);
+
+  // Without a span ID on the invocation context, user tracing is left off for that root.
+  {
+    KJ_EXPECT_LOG(ERROR, "makeUserRequestSpan called without a span id");
+    auto withoutSpanId = tracer->makeUserRequestSpan(tracing::InvocationSpanContext(
+        tracing::TraceId(1, 2), tracing::TraceId::nullId, tracing::SpanId::nullId, kj::none));
+    KJ_EXPECT(!withoutSpanId.isObserved());
+  }
+
+  fixture.drainAndDestroy(kj::mv(request));
 }
 
 }  // namespace

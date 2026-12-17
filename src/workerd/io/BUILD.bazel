@@ -852,6 +852,13 @@ wd_cc_library(
     deps = [":trace"],
 )
 
+wd_cc_library(
+    name = "tracer-test-util",
+    testonly = True,
+    hdrs = ["tracer-test-util.h"],
+    deps = [":io"],
+)
+
 kj_test(
     src = "otlp-span-submitter-test.c++",
     deps = [
@@ -1033,6 +1040,7 @@ kj_test(
     deps = [
         ":io",
         ":on-hibernate-event",
+        ":tracer-test-util",
         "//src/workerd/tests:test-fixture",
         "@capnp-cpp//src/kj:kj-async-core",
         "@capnp-cpp//src/kj:kj-async-io",
@@ -1043,6 +1051,7 @@ kj_test(
     src = "trace-scope-test.c++",
     deps = [
         ":io",
+        ":tracer-test-util",
         "//src/workerd/tests:test-fixture",
     ],
 )
