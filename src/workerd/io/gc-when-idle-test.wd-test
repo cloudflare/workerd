@@ -38,5 +38,9 @@ const unitTests :Workerd.Config = (
     "--max-semi-space-size=1",
     # The old generation's allocation limit before the first full GC, in megabytes.
     "--initial-old-space-size=16",
+    # No compiler threads. One that takes a new page for its code checks the old generation's
+    # allocation limit, as any allocation but the scavenger's does, and past the limit V8 runs a
+    # full GC whether or not the isolate is idle.
+    "--single-threaded",
   ],
 );
