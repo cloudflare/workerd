@@ -1660,6 +1660,10 @@ wd_test(
 # Capability bindings captured at module scope and used at request time, and the kinds that keep
 # a Worker out of the pipeline. Only the @all-autogates variant runs the pipeline.
 wd_test(
+    # 18 worker services initialize eagerly before runner's test() runs, compiling the
+    # per-isolate bootstrap from source under --predictable; in arm64 debug builds with
+    # @all-autogates that can exceed the 15s medium timeout.
+    size = "large",
     src = "startup-snapshot-bindings-test.wd-test",
     args = ["--experimental"],
     data = [
