@@ -48,7 +48,8 @@ void ArcWakerPromiseNode::tracePromise(kj::_::TraceBuilder& builder, bool stopAt
 // =======================================================================================
 // ArcWaker
 
-PromiseArcWakerPair ArcWaker::create(const kj::Executor& executor, kj::Maybe<kj::_::Event&> event) {
+PromiseArcWakerPair ArcWaker::create(
+    const kj::Executor& executor, kj::Maybe<FuturePollEvent&> event) {
   // TODO(perf): newPromiseAndCrossThreadFulfiller() makes two heap allocations, but it is probably
   //   optimizable to one.
   // TODO(perf): This heap allocation could also probably be collapsed into the fulfiller's.
@@ -70,7 +71,7 @@ kj::Promise<void> ArcWaker::getPromise() {
 ArcWaker::ArcWaker(kj::Badge<ArcWaker>,
     const kj::Executor& executor,
     kj::PromiseCrossThreadFulfillerPair<void> paf,
-    kj::Maybe<kj::_::Event&> event)
+    kj::Maybe<FuturePollEvent&> event)
     : node(kj::mv(paf.promise)),
       executor(executor.addRef()),
       fulfiller(kj::mv(paf.fulfiller)),
@@ -91,14 +92,21 @@ void ArcWaker::wake_by_ref() const {
   // returns without polling once the future is done.
   if (executor->isCurrent()) {
     KJ_IF_SOME(e, event) {
-      e.armDepthFirst();
+      static_cast<kj::_::Event&>(e).armDepthFirst();
       return;
     }
   }
+  crossThreadWoken.store(true, std::memory_order_release);
   fulfiller->fulfill();
 }
 void ArcWaker::drop() const {
   auto drop = kj::Arc<const ArcWaker>::reown(this);
+}
+kj::Maybe<FuturePollEvent&> ArcWaker::tryGetFuturePollEvent() const {
+  if (executor->isCurrent()) {
+    return event;
+  }
+  return kj::none;
 }
 
 // =======================================================================================
@@ -121,11 +129,9 @@ const KjWaker* LazyArcWaker::clone() const {
     // poll belongs to (a PollScope knows it; a bare LazyArcWaker does not), for same-thread wakes.
     // The lookup itself needs the owning loop on this thread, so a clone made from another thread
     // (allowed: Rust may clone a waker anywhere) gets no event and wakes through the fulfiller.
-    kj::Maybe<kj::_::Event&> event;
+    kj::Maybe<FuturePollEvent&> event;
     if (executor.isCurrent()) {
-      KJ_IF_SOME(futurePollEvent, tryGetFuturePollEvent()) {
-        event = static_cast<kj::_::Event&>(futurePollEvent);
-      }
+      event = tryGetFuturePollEvent();
     }
     *lock = ArcWaker::create(executor, event);
   }
@@ -150,6 +156,10 @@ void LazyArcWaker::drop() const {
 }
 
 kj::Maybe<kj::Promise<void>> LazyArcWaker::reset() {
+  return resetWithWaker().promise;
+}
+
+LazyArcWaker::ResetWithWakerResult LazyArcWaker::resetWithWaker() {
   // This function is only called after `future.poll(awaitWaker)` has returned, meaning Rust has
   // dropped its reference. Thus, we don't need to worry about thread-safety here, and can call
   // `cloned.getWithoutLock()`, for example.
@@ -157,28 +167,25 @@ kj::Maybe<kj::Promise<void>> LazyArcWaker::reset() {
   KJ_ASSERT(dropCount == 1);
   KJ_DEFER(dropCount = 0);
   KJ_DEFER(wakeCount.store(0, std::memory_order_relaxed));
-
-  // Reset the ArcWaker on our way out. Since we only return the ArcWaker's promise to our caller,
-  // we ensure that Rust owns the only remaining ArcWaker clones, if any.
-  //
-  // TODO(perf): If ArcWakers were resettable, we could instead return the ArcWaker for our caller
-  //   to cache for later use.
   KJ_DEFER(cloned.getWithoutLock() = kj::none);
 
   if (wakeCount.load(std::memory_order_relaxed) > 0) {
     // The future returned Pending, but synchronously called `wake_by_ref()` on the LazyArcWaker,
     // indicating it wants to immediately be polled again. We should arm our event right now,
     // which will call `await_ready()` again on the event loop.
-    return kj::Promise<void>(kj::READY_NOW);
+    return {.promise = kj::Promise<void>(kj::READY_NOW), .waker = kj::none};
   } else KJ_IF_SOME(arcWakerPair, cloned.getWithoutLock()) {
-    // The future returned Pending and cloned an ArcWaker to notify us later. We'll arrange for
-    // the ArcWaker's promise to arm our event once it's fulfilled.
-    return kj::mv(arcWakerPair.promise);
+    // The future returned Pending and cloned an ArcWaker to notify us later. Return both the
+    // promise and the ArcWaker so FuturePollEvent can cache and reuse it across same-thread polls.
+    return {
+      .promise = kj::mv(arcWakerPair.promise),
+      .waker = kj::mv(arcWakerPair.waker),
+    };
   } else {
     // The future returned Pending, did not call `wake_by_ref()` on the LazyArcWaker, and did not
     // clone an ArcWaker. Rust is either awaiting a KJ promise, or the Rust equivalent of
     // kj::NEVER_DONE.
-    return kj::none;
+    return {.promise = kj::none, .waker = kj::none};
   }
 }
 

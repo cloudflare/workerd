@@ -152,16 +152,37 @@ void guarded_rust_promise_awaiter_drop_in_place(GuardedRustPromiseAwaiter* ptr) 
 // FuturePollEvent
 
 void FuturePollEvent::exitPollScope(kj::Maybe<kj::Promise<void>> maybePromise) {
+  exitPollScope(LazyArcWaker::ResetWithWakerResult{
+    .promise = kj::mv(maybePromise),
+    .waker = kj::none,
+  });
+}
+
+void FuturePollEvent::exitPollScope(LazyArcWaker::ResetWithWakerResult result) {
   // Await any LazyArcWaker promise that got created during the call to `poll()`. Note that if a
   // Future returns Ready _and_ synchronously wakes its Waker, the work done to await the
   // LazyArcWaker promise is wasted, since we will immediately tear the entire BoxFutureAwaiter<T>
   // down. However, that's an unlikely case, and this work here isn't likely to be a significant
   // source of overhead.
-  KJ_IF_SOME(promise, maybePromise) {
+  cachedWaker = kj::mv(result.waker);
+  KJ_IF_SOME(promise, result.promise) {
     auto& node = arcWakerPromise.emplace(kj::_::PromiseNode::from(kj::mv(promise)));
     node->setSelfPointer(&node);
     node->onReady(this);
   }
+}
+
+const ArcWaker* FuturePollEvent::tryPrepareCachedWaker() noexcept {
+  KJ_IF_SOME(waker, cachedWaker) {
+    if (!waker->wasCrossThreadWoken()) {
+      return waker.get();
+    }
+    // Cross-thread wake consumed the one-shot fulfiller; drop it and fall back to a fresh
+    // PollScope.
+    arcWakerPromise = kj::none;
+    cachedWaker = kj::none;
+  }
+  return nullptr;
 }
 
 void FuturePollEvent::enterPollScope() noexcept {
@@ -170,6 +191,7 @@ void FuturePollEvent::enterPollScope() noexcept {
   // with any in-flight fulfiller without reading the result. Do this before polling so the
   // future can observe that wake's readiness and register its replacement waker.
   arcWakerPromise = kj::none;
+  cachedWaker = kj::none;
 }
 
 void FuturePollEvent::tracePromise(kj::_::TraceBuilder& builder, bool stopAtNextEvent) {
@@ -199,7 +221,7 @@ FuturePollEvent::PollScope::PollScope(FuturePollEvent& futurePollEvent): holder(
 }
 
 FuturePollEvent::PollScope::~PollScope() noexcept(false) {
-  holder.get().futurePollEvent.exitPollScope(reset());
+  holder.get().futurePollEvent.exitPollScope(resetWithWaker());
 }
 
 kj::Maybe<FuturePollEvent&> FuturePollEvent::PollScope::tryGetFuturePollEvent() const {

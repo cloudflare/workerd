@@ -170,11 +170,21 @@ class FuturePollEvent: public kj::_::PromiseNode,
   // Protected so test fixtures can inject a notification promise. They enter polling through
   // PollScope, so enterPollScope() does not need the same access.
   void exitPollScope(kj::Maybe<kj::Promise<void>> maybeLazyArcWakerPromise);
+  void exitPollScope(LazyArcWaker::ResetWithWakerResult result);
+
+  // If a reusable ArcWaker is cached and its cross-thread fulfiller has not been consumed,
+  // returns it so the caller can poll directly with it (zero allocations, zero locks, stable
+  // Waker::will_wake() identity). Otherwise drops any consumed waker and returns nullptr.
+  const ArcWaker* tryPrepareCachedWaker() noexcept;
 
  private:
   // Private API for PollScope.
   void enterPollScope() noexcept;
 
+  // Declaration order matters: `arcWakerPromise` must be destroyed BEFORE `cachedWaker` so
+  // ArcWakerPromiseNode::destroy() revokes `event` before the FuturePollEvent finishes tearing
+  // down.
+  kj::Maybe<kj::Arc<const ArcWaker>> cachedWaker;
   kj::Maybe<OwnPromiseNode> arcWakerPromise;
 };
 
@@ -259,10 +269,17 @@ class FutureAwaiter final: public FuturePollEvent {
   void poll() {
     if (isDone()) return;
 
-    // TODO(perf): Check if we already have an ArcWaker from a previous suspension and give it to
-    //   LazyArcWaker for cloning if we have the last reference to it at this point. This could save
-    //   memory allocations, but would depend on making XThreadFulfiller and XThreadPaf resettable
-    //   to really benefit.
+    if (const auto* waker = tryPrepareCachedWaker()) {
+      // Reuse the cached ArcWaker from an earlier suspension: zero heap allocations, zero mutex
+      // locks, and identical Waker identity so Rust's Waker::will_wake() succeeds without cloning.
+      // Rust's Waker::from() adopts one refcount and releases it via drop() before poll() returns.
+      waker->clone();
+      future.poll(*waker, result);
+      if (isDone()) {
+        onReadyEvent.arm();
+      }
+      return;
+    }
 
     {
       PollScope pollScope(*this);

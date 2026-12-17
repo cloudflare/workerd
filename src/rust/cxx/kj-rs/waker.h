@@ -106,18 +106,26 @@ class ArcWaker: public kj::AtomicRefcounted, public KjWaker {
   // event loop associated with `executor`. `event`, if given, is the FuturePollEvent a same-thread
   // wake arms directly (see above).
   static PromiseArcWakerPair create(
-      const kj::Executor& executor, kj::Maybe<kj::_::Event&> event = kj::none);
+      const kj::Executor& executor, kj::Maybe<FuturePollEvent&> event = kj::none);
 
   ArcWaker(kj::Badge<ArcWaker>,
       const kj::Executor& executor,
       kj::PromiseCrossThreadFulfillerPair<void> paf,
-      kj::Maybe<kj::_::Event&> event);
+      kj::Maybe<FuturePollEvent&> event);
   KJ_DISALLOW_COPY_AND_MOVE(ArcWaker);
 
   const KjWaker* clone() const override;
   void wake() const override;
   void wake_by_ref() const override;
   void drop() const override;
+  kj::Maybe<FuturePollEvent&> tryGetFuturePollEvent() const override;
+
+  // True once a cross-thread wake (or a wake after event revocation) has consumed the one-shot
+  // cross-thread fulfiller. While false, the same-thread fast path leaves the fulfiller unused, so
+  // FuturePollEvent can keep reusing this ArcWaker across polls without reallocating.
+  bool wasCrossThreadWoken() const noexcept {
+    return crossThreadWoken.load(std::memory_order_acquire);
+  }
 
  private:
   kj::Promise<void> getPromise();
@@ -129,9 +137,10 @@ class ArcWaker: public kj::AtomicRefcounted, public KjWaker {
   kj::Own<const kj::Executor> executor;
   kj::Own<const kj::CrossThreadPromiseFulfiller<void>> fulfiller;
   // Touched only on the owning thread: set at construction, cleared by
-  // ArcWakerPromiseNode::destroy(), read by wake_by_ref() behind `executor->isCurrent()`. A wake
-  // from any other thread never looks at it.
-  mutable kj::Maybe<kj::_::Event&> event;
+  // ArcWakerPromiseNode::destroy(), read by wake_by_ref() / tryGetFuturePollEvent() behind
+  // `executor->isCurrent()`. A wake from any other thread never looks at it.
+  mutable kj::Maybe<FuturePollEvent&> event;
+  mutable std::atomic<bool> crossThreadWoken{false};
 
   friend class ArcWakerPromiseNode;
 };
@@ -173,6 +182,12 @@ class LazyArcWaker: public KjWaker {
   // `kj::READY_NOW` if the LazyArcWaker was synchronously woken. Otherwise, if `clone()` was
   // called, return the promise associated with the cloned ArcWaker.
   kj::Maybe<kj::Promise<void>> reset();
+
+  struct ResetWithWakerResult {
+    kj::Maybe<kj::Promise<void>> promise;
+    kj::Maybe<kj::Arc<const ArcWaker>> waker;
+  };
+  ResetWithWakerResult resetWithWaker();
 
  private:
   // We store the kj::Executor for the constructing thread so that we can lazily instantiate a
