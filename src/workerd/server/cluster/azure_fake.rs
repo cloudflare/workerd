@@ -567,7 +567,7 @@ pub fn signed_as_received(request: &Request) -> bool {
     let key = STANDARD.decode(KEY).unwrap();
     let expected = format!(
         "SharedKey {ACCOUNT}:{}",
-        signature(&received, ACCOUNT, &key)
+        signature(&received, ACCOUNT, &key).unwrap()
     );
     header("authorization") == expected
 }

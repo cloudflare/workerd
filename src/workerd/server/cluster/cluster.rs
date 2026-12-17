@@ -551,7 +551,10 @@ impl Cluster {
     /// The MAC a peer call carries. The cluster key is used only through
     /// labelled derivations, so no two uses share a key: this, with each
     /// message labelled, and the channel token key.
-    pub fn mac(&self, data: &[u8]) -> Vec<u8> {
+    ///
+    /// # Errors
+    /// Returns an error if `BoringSSL` cannot compute the MAC.
+    pub fn mac(&self, data: &[u8]) -> std::io::Result<Vec<u8>> {
         hmac_sha256(&self.key, data)
     }
 }

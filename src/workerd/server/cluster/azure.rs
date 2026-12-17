@@ -297,7 +297,7 @@ impl Dialect for Azure {
         match &self.auth {
             Auth::SharedKey { account, key } => {
                 stamp(request);
-                sign(request, account, key);
+                sign(request, account, key)?;
                 Ok(None)
             }
             Auth::Token(credentials) => {
@@ -484,16 +484,17 @@ fn stamp(request: &mut Request<'_>) {
 /// Signs `request` with the key of `account` (Shared Key): adds its
 /// `authorization` header. Its `x-ms-*` headers are all signed, and so are
 /// the standard headers Shared Key names, as the request carries them.
-fn sign(request: &mut Request<'_>, account: &str, key: &[u8]) {
-    let signature = signature(request, account, key);
+fn sign(request: &mut Request<'_>, account: &str, key: &[u8]) -> Result<()> {
+    let signature = signature(request, account, key)?;
     request.headers.push((
         "authorization".into(),
         format!("SharedKey {account}:{signature}"),
     ));
+    Ok(())
 }
 
 /// The Shared Key signature of `request` with the key of `account`.
-pub(crate) fn signature(request: &Request<'_>, account: &str, key: &[u8]) -> String {
+pub(crate) fn signature(request: &Request<'_>, account: &str, key: &[u8]) -> Result<String> {
     let header = |name: &str| {
         let found = request
             .headers
@@ -549,7 +550,7 @@ pub(crate) fn signature(request: &Request<'_>, account: &str, key: &[u8]) -> Str
     for (name, value) in query {
         to_sign = to_sign + "\n" + &name + ":" + &value;
     }
-    STANDARD.encode(hmac_sha256(key, to_sign.as_bytes()))
+    Ok(STANDARD.encode(hmac_sha256(key, to_sign.as_bytes())?))
 }
 
 /// The key Azure orders the canonical headers of Shared Key by, as its

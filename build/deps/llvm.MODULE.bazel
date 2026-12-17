@@ -89,9 +89,9 @@ llvm.sysroot(
     targets = ["linux-aarch64"],
 )
 
-# llvm_linux_x86_64_llvm is the x64 distribution itself, whose llvm-profdata merges PGO training
-# profiles (build/pgo).
-use_repo(llvm, "llvm_linux_aarch64", "llvm_linux_x86_64", "llvm_linux_x86_64_llvm")
+# boring-sys needs libclang from each distribution. The x64 distribution also supplies
+# llvm-profdata for PGO training (build/pgo).
+use_repo(llvm, "llvm_linux_aarch64", "llvm_linux_aarch64_llvm", "llvm_linux_x86_64", "llvm_linux_x86_64_llvm")
 
 # The PGO profile that the Linux release builds are optimized with (build/pgo/README.md).
 pgo_profile = use_extension("//build/pgo:profile.bzl", "pgo_profile")

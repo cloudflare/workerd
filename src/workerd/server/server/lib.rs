@@ -60,3 +60,10 @@ pub(crate) fn cgroup_memory_limit_bytes() -> Option<u64> {
 
 pub type Error = cxx::KjError;
 pub type Result<T> = std::result::Result<T, Error>;
+
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    boring::rand::rand_bytes(&mut bytes)
+        .unwrap_or_else(|_| unreachable!("BoringSSL RAND_bytes always returns 1"));
+    bytes
+}

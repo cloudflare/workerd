@@ -89,10 +89,7 @@ impl Multipart<Azure> for Uploads {
         headers: &Headers,
         metadata: &[(String, String)],
     ) -> Result<String> {
-        let mut id = [0; 16];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut id)
-            .map_err(|_| Error::Http(format!("BEGIN {key}: no random upload ID")))?;
-        let upload = crate::hex(&id);
+        let upload = crate::random_id();
         let mut sent = described::<Azure>("BEGIN", key, headers, metadata)?;
         sent.push((etag_header(), PLACEHOLDER.to_owned()));
         sent.extend(writing::<Azure>());

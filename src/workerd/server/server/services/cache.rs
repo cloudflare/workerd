@@ -55,8 +55,6 @@ use kj::io::AsyncOutputStream;
 use kj_hyper::io_kj_error;
 use kj_rs::KjOwn;
 use percent_encoding::percent_decode;
-use ring::digest::SHA256;
-use ring::digest::digest;
 use worker::AlarmResult;
 use worker::Interface;
 use worker::ScheduledResult;
@@ -109,7 +107,7 @@ const DAY_MS: u64 = 24 * 3600 * 1000;
 /// the name URI-encoded, empty for `caches.default`): `<cache>/<key>`, each the SHA-256 in
 /// lowercase hex, but `default` for the default cache.
 fn entry_name(namespace: &[u8], key: &[u8]) -> String {
-    let hex = |b: &[u8]| HEXLOWER.encode(digest(&SHA256, b).as_ref());
+    let hex = |b: &[u8]| HEXLOWER.encode(&boring::sha::sha256(b));
     let cache = match namespace {
         b"" => "default".to_owned(),
         name => hex(&percent_decode(name).collect::<Vec<_>>()),
@@ -689,7 +687,10 @@ impl CacheRequest {
         mut entry: Entry,
         ranges: &[(u64, u64)],
     ) -> Result<()> {
-        let boundary = format!("workerd-boundary-{:032x}", rand::random::<u128>());
+        let boundary = format!(
+            "workerd-boundary-{:032x}",
+            u128::from_ne_bytes(crate::random_bytes())
+        );
         let size = entry.size;
         let content_type = entry
             .headers

@@ -16,6 +16,7 @@ rust_library(
     link_deps = [
         ":bridge",
         ":cc",
+        "@ssl",
     ],
     lint_config = "//build/rust:lints",
     proc_macro_deps = [
@@ -28,17 +29,16 @@ rust_library(
         "//src/rust/cxx/kj-rs-io",
         "//src/rust/kj",
         "@crates_vendor//base64",
+        "@crates_vendor//boring",
         "@crates_vendor//bytes",
         "@crates_vendor//futures",
         "@crates_vendor//http",
         "@crates_vendor//http-body",
         "@crates_vendor//hyper",
         "@crates_vendor//hyper-util",
-        "@crates_vendor//rand",
         "@crates_vendor//rustls",
         "@crates_vendor//rustls-platform-verifier",
         "@crates_vendor//rustls-webpki",
-        "@crates_vendor//sha1",
         "@crates_vendor//tokio",
         "@crates_vendor//tokio-rustls",
         "@crates_vendor//tower-service",
@@ -85,6 +85,5 @@ wd_cc_library(
         "//src/workerd/util",
         "@capnp-cpp//src/kj",
         "@capnp-cpp//src/kj/compat:kj-http",
-        "@ssl",
     ],
 )

@@ -17,6 +17,15 @@ use std::slice;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
+use boring::bn::BigNumContext;
+use boring::ec::EcGroup;
+use boring::ec::EcKey;
+use boring::ec::EcPoint;
+use boring::error::ErrorStack;
+use boring::hash::MessageDigest;
+use boring::nid::Nid;
+use boring::pkey::PKey;
+use boring::sign::Verifier;
 use cxx::KjError;
 use cxx::KjExceptionType;
 use rustls::CertificateError;
@@ -50,8 +59,6 @@ use tokio_rustls::client;
 use tokio_rustls::server;
 
 use crate::Result;
-use crate::ffi::Ecdsa;
-use crate::ffi::ecdsa_verify;
 use crate::io::io_kj_error;
 
 /// A certificate chain and its private key, both PEM.
@@ -136,9 +143,25 @@ fn versions(options: &TlsOptions) -> &'static [&'static rustls::SupportedProtoco
 /// An ECDSA signature algorithm ring cannot verify, verified by `BoringSSL`.
 #[derive(Debug)]
 struct BoringEcdsa {
-    algorithm: Ecdsa,
+    curve: Nid,
+    digest: fn() -> MessageDigest,
     public_key: AlgorithmIdentifier,
     signature: AlgorithmIdentifier,
+}
+
+impl BoringEcdsa {
+    fn verify(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, ErrorStack> {
+        let group = EcGroup::from_curve_name(self.curve)?;
+        let mut ctx = BigNumContext::new()?;
+        let point = EcPoint::from_bytes(&group, public_key, &mut ctx)?;
+        let key = PKey::from_ec_key(EcKey::from_public_key(&group, &point)?)?;
+        Verifier::new((self.digest)(), &key)?.verify_oneshot(signature, message)
+    }
 }
 
 impl SignatureVerificationAlgorithm for BoringEcdsa {
@@ -148,7 +171,7 @@ impl SignatureVerificationAlgorithm for BoringEcdsa {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
-        if ecdsa_verify(self.algorithm, public_key, message, signature) {
+        if matches!(self.verify(public_key, message, signature), Ok(true)) {
             Ok(())
         } else {
             Err(InvalidSignature)
@@ -165,27 +188,32 @@ impl SignatureVerificationAlgorithm for BoringEcdsa {
 }
 
 static P256_SHA512: BoringEcdsa = BoringEcdsa {
-    algorithm: Ecdsa::P256_SHA512,
+    curve: Nid::X9_62_PRIME256V1,
+    digest: MessageDigest::sha512,
     public_key: alg_id::ECDSA_P256,
     signature: alg_id::ECDSA_SHA512,
 };
 static P384_SHA512: BoringEcdsa = BoringEcdsa {
-    algorithm: Ecdsa::P384_SHA512,
+    curve: Nid::SECP384R1,
+    digest: MessageDigest::sha512,
     public_key: alg_id::ECDSA_P384,
     signature: alg_id::ECDSA_SHA512,
 };
 static P521_SHA256: BoringEcdsa = BoringEcdsa {
-    algorithm: Ecdsa::P521_SHA256,
+    curve: Nid::SECP521R1,
+    digest: MessageDigest::sha256,
     public_key: alg_id::ECDSA_P521,
     signature: alg_id::ECDSA_SHA256,
 };
 static P521_SHA384: BoringEcdsa = BoringEcdsa {
-    algorithm: Ecdsa::P521_SHA384,
+    curve: Nid::SECP521R1,
+    digest: MessageDigest::sha384,
     public_key: alg_id::ECDSA_P521,
     signature: alg_id::ECDSA_SHA384,
 };
 static P521_SHA512: BoringEcdsa = BoringEcdsa {
-    algorithm: Ecdsa::P521_SHA512,
+    curve: Nid::SECP521R1,
+    digest: MessageDigest::sha512,
     public_key: alg_id::ECDSA_P521,
     signature: alg_id::ECDSA_SHA512,
 };
@@ -244,8 +272,8 @@ static MAPPING: LazyLock<Vec<(SignatureScheme, &[&dyn SignatureVerificationAlgor
 
 /// ring's provider, which has no post-quantum key exchange.
 ///
-/// TODO(soon): Offer `X25519MLKEM768` key exchange, with ML-KEM-768 from `BoringSSL` through the
-/// bridge as for ECDSA, ahead of ring's groups.
+/// TODO(soon): Offer `X25519MLKEM768` key exchange, with ML-KEM-768 from `boring`,
+/// ahead of ring's groups.
 #[expect(
     deprecated,
     reason = "rustls deprecated ring's provider for lacking post-quantum key exchange"

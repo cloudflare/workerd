@@ -175,6 +175,61 @@ crate.annotation(
     crate = "temporal_capi",
     extra_aliased_targets = {"temporal_capi_cpp_bindings": "cpp_bindings"},
 )
+
+# Bind against the headers of the same @ssl that workerd links.
+crate.annotation(
+    build_script_data = ["@ssl//:include"],
+    build_script_env = {
+        "BORING_BSSL_INCLUDE_PATH": "$(execpath @ssl//:include)",
+        "BORING_BSSL_NO_LINK": "1",
+    },
+    build_script_rundir = ".",
+    crate = "boring-sys",
+    # Bindgen leaves a space before the colon in ERR_LIB_SSL when rustfmt is absent.
+    # Drop this patch when boring-sys includes https://github.com/cloudflare/boring/pull/643
+    patch_args = ["-p1"],
+    patches = ["//:patches/rust/crates/boring-sys/err-lib.patch"],
+)
+
+# Give libclang its built-in headers explicitly so bindgen can run without the clang binary.
+# Keep the include paths in sync with the LLVM version in llvm.MODULE.bazel.
+inject_repo(
+    crate,
+    "llvm_linux_aarch64_llvm",
+    "llvm_linux_x86_64_llvm",
+    "ssl",
+    "sysroot_linux_aarch64",
+    "sysroot_linux_x86_64",
+)
+
+crate.annotation_select(
+    build_script_data = [
+        "@llvm_linux_aarch64_llvm//:lib/clang/23/include",
+        "@llvm_linux_aarch64_llvm//:libclang",
+        "@sysroot_linux_aarch64//sysroot",
+    ],
+    build_script_env = {
+        "BINDGEN_EXTRA_CLANG_ARGS": "-isystem $(execpath @llvm_linux_aarch64_llvm//:lib/clang/23/include)",
+        "BORING_BSSL_SYSROOT": "$(execpath @sysroot_linux_aarch64//sysroot)",
+        "LIBCLANG_PATH": "$(execpath @llvm_linux_aarch64_llvm//:libclang)",
+    },
+    crate = "boring-sys",
+    triples = ["aarch64-unknown-linux-gnu"],
+)
+crate.annotation_select(
+    build_script_data = [
+        "@llvm_linux_x86_64_llvm//:lib/clang/23/include",
+        "@llvm_linux_x86_64_llvm//:libclang",
+        "@sysroot_linux_x86_64//sysroot",
+    ],
+    build_script_env = {
+        "BINDGEN_EXTRA_CLANG_ARGS": "-isystem $(execpath @llvm_linux_x86_64_llvm//:lib/clang/23/include)",
+        "BORING_BSSL_SYSROOT": "$(execpath @sysroot_linux_x86_64//sysroot)",
+        "LIBCLANG_PATH": "$(execpath @llvm_linux_x86_64_llvm//:libclang)",
+    },
+    crate = "boring-sys",
+    triples = ["x86_64-unknown-linux-gnu"],
+)
 crate.from_cargo(
     # TODO(cleanup): This name is a bit misleading now that we don't vendor. We can clean it up as a
     # followup.

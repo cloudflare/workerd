@@ -2,8 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-use ring::signature::RSA_PKCS1_2048_8192_SHA256;
-use ring::signature::UnparsedPublicKey;
+use boring::pkey::Id;
+use boring::rsa::Rsa;
 
 use super::*;
 use crate::fake_http::Answer;
@@ -30,9 +30,9 @@ fn service_account(fields: &str) -> String {
     )
 }
 
-fn test_key() -> RsaKeyPair {
+fn test_key() -> PKey<Private> {
     let der = PrivatePkcs8KeyDer::from_pem_slice(TEST_KEY.as_bytes()).unwrap();
-    RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).unwrap()
+    service_account_key(der.secret_pkcs8_der()).unwrap()
 }
 
 fn parse(text: &str) -> std::result::Result<Source, String> {
@@ -130,6 +130,31 @@ fn credentials_files() {
 }
 
 #[test]
+fn service_account_key_requires_rsa_of_at_least_2048_bits() {
+    let rsa = |bits| {
+        PKey::from_rsa(Rsa::generate(bits).unwrap())
+            .unwrap()
+            .private_key_to_der_pkcs8()
+            .unwrap()
+    };
+    assert!(service_account_key(&rsa(1024)).is_err());
+    assert!(service_account_key(&rsa(2560)).is_ok());
+    let other = PKey::generate(Id::ED25519)
+        .unwrap()
+        .private_key_to_der_pkcs8()
+        .unwrap();
+    assert!(service_account_key(&other).is_err());
+}
+
+#[test]
+fn service_account_key_rejects_trailing_bytes() {
+    let der = PrivatePkcs8KeyDer::from_pem_slice(TEST_KEY.as_bytes()).unwrap();
+    let mut bytes = der.secret_pkcs8_der().to_vec();
+    bytes.push(0);
+    assert!(service_account_key(&bytes).is_err());
+}
+
+#[test]
 fn a_service_account_signs_its_assertion() {
     let key = test_key();
     let audience = "https://oauth2.googleapis.com/token";
@@ -153,10 +178,18 @@ fn a_service_account_signs_its_assertion() {
             "exp": 1_700_003_600,
         })
     );
-    let signature = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
-    let public = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key.public().as_ref());
-    let signed = format!("{}.{}", parts[0], parts[1]);
-    public.verify(signed.as_bytes(), &signature).unwrap();
+    // RS256 is deterministic. Sign the header and claims independently with
+    // openssl dgst -sha256 -sign google_auth-test.pem.
+    assert_eq!(
+        parts[2],
+        concat!(
+            "Ecgjudqa9sd9Evu06LP4pxrT4PytfOwI11_BojwnDhMMX0gme3RddgK15r4Sb6geg6tZeYiwoUXE",
+            "hJ8BrmN9aYFAHE6xYNYRQMeEMUY_KFDxblerFLBO2Bm4Vo1u0ft_Xc5LQJgqCGNEXF_DqHpuQsEh",
+            "uib9WheBHRL__iX-gajlKcUxlIXwBH5ilmnVww2HMxh68sUvsqWJRRPqwSPjmdSuhwW7QEEdO7Y1",
+            "VwVC0gkSd8caviQJ2DuyfdGlU1sa__ckCX24TYAy6I3rvCgQISRiMWzumk2k32j45hiiDlyVjSdu",
+            "2WI4Zk4jrk9quX8ZaCL_NzE6VumF-AZU8M0tCA",
+        )
+    );
 
     let jwt = assertion(&key, "sa@p", None, audience, 1_700_000_000).unwrap();
     let header = jwt.split('.').next().unwrap();

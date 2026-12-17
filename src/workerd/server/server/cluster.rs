@@ -470,18 +470,13 @@ fn is_public(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// A new instance's id (`NodeRecord::node`): 16 random bytes in lowercase hex.
-fn new_node_id() -> String {
-    cluster::hex(&rand::random::<[u8; 16]>())
-}
-
-/// Whether `node` has the form of an instance's id (`new_node_id`).
+/// Whether `node` has the form of an instance's id (`cluster::random_id`).
 fn is_node_id(node: &str) -> bool {
     node.len() == 32 && node.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The cluster key's MAC of some bytes (`Cluster::mac`).
-type Mac<'a> = dyn Fn(&[u8]) -> Vec<u8> + 'a;
+type Mac<'a> = dyn Fn(&[u8]) -> std::io::Result<Vec<u8>> + 'a;
 
 /// The MAC a CONNECT to instance `node` at `target` carries, at `ms` with `nonce`: a header seen
 /// on the wire is refused by any other instance, at any other target, once used, or once stale.
@@ -489,7 +484,13 @@ type Mac<'a> = dyn Fn(&[u8]) -> Vec<u8> + 'a;
 /// An address outlives its instance. A peer that dials a dead leader's address reaches whatever
 /// took the port since: another instance of the cluster, or of another cluster with the same key
 /// and a bucket of its own, which would serve the object from that bucket's state.
-fn connect_mac(mac: &Mac<'_>, node: &str, target: &str, ms: u64, nonce: &str) -> Vec<u8> {
+fn connect_mac(
+    mac: &Mac<'_>,
+    node: &str,
+    target: &str,
+    ms: u64,
+    nonce: &str,
+) -> std::io::Result<Vec<u8>> {
     mac(format!("workerd cluster connect v2\n{node}\n{target}\n{ms}\n{nonce}").as_bytes())
 }
 
@@ -507,7 +508,7 @@ fn connect_auth(
             "a peer's record in the bucket names {node:?}, which is not an instance id"
         )));
     }
-    let tag = cluster::hex(&connect_mac(mac, node, target, ms, nonce));
+    let tag = cluster::hex(&connect_mac(mac, node, target, ms, nonce)?);
     Ok(format!("{node}.{ms}.{nonce}.{tag}"))
 }
 
@@ -534,7 +535,8 @@ fn check_connect_auth(
     }
     let ms: u64 = ms.parse().map_err(|_| bad())?;
     let tag = cluster::unhex(tag).ok_or_else(bad)?;
-    if !constant_time_eq(&connect_mac(mac, node, advertise, ms, nonce), &tag) {
+    let expected = connect_mac(mac, node, advertise, ms, nonce).map_err(|e| kj::failed!("{e}"))?;
+    if !constant_time_eq(&expected, &tag) {
         return Err(bad());
     }
     if node != me {
@@ -587,7 +589,7 @@ impl ClusterNode {
         let setup = cluster::Setup {
             url: text(conf.get_bucket())?,
             options: options.iter().map(text).collect::<Result<_>>()?,
-            node: new_node_id(),
+            node: cluster::random_id(),
             address: address.clone(),
             timing,
             key: text(conf.get_key())?.into_bytes(),
@@ -1033,7 +1035,7 @@ async fn tunnel(cluster: &Cluster, node: &str, address: &str) -> std::io::Result
     let mut stream = TcpStream::connect(address).await?;
     stream.set_nodelay(true)?;
     let ms = cluster::now_ms();
-    let nonce = cluster::hex(&rand::random::<[u8; 16]>());
+    let nonce = cluster::random_id();
     let auth = connect_auth(&|data| cluster.mac(data), node, address, ms, &nonce)?;
     let auth = format!("{AUTH_HEADER}: {auth}");
     let request = format!("CONNECT cluster:1 HTTP/1.1\r\nhost: cluster:1\r\n{auth}\r\n\r\n");

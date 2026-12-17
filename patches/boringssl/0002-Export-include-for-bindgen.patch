@@ -1,0 +1,6 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -68,1 +68,1 @@
+-exports_files(["LICENSE"])
++exports_files(["LICENSE", "include"])

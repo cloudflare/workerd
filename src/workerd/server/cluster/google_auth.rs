@@ -37,9 +37,12 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::rand::SystemRandom;
-use ring::signature::RSA_PKCS1_SHA256;
-use ring::signature::RsaKeyPair;
+use boring::hash::MessageDigest;
+use boring::pkey::PKey;
+use boring::pkey::Private;
+use boring::rsa::Padding;
+use boring::sign::Signer;
+use der::Decode;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::pki_types::pem::PemObject;
 use serde::Deserialize;
@@ -76,7 +79,7 @@ pub enum Source {
     ServiceAccount {
         email: String,
         key_id: Option<String>,
-        key: Box<RsaKeyPair>,
+        key: PKey<Private>,
         token_uri: String,
     },
     /// The metadata server's token endpoint; with `probe`, its `host:port`,
@@ -224,11 +227,11 @@ fn parse_file(text: &str) -> std::result::Result<Source, String> {
     let der = PrivatePkcs8KeyDer::from_pem_slice(pem.as_bytes())
         .map_err(|e| format!("private_key: {e}"))?;
     let key =
-        RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).map_err(|e| format!("private_key: {e}"))?;
+        service_account_key(der.secret_pkcs8_der()).map_err(|e| format!("private_key: {e}"))?;
     Ok(Source::ServiceAccount {
         email: required(file.client_email.clone(), "client_email")?,
         key_id: file.private_key_id.clone(),
-        key: Box::new(key),
+        key,
         token_uri,
     })
 }
@@ -312,10 +315,25 @@ pub fn dmi_product() -> Option<String> {
     std::fs::read_to_string("/sys/class/dmi/id/product_name").ok()
 }
 
+fn service_account_key(der: &[u8]) -> std::result::Result<PKey<Private>, &'static str> {
+    const INVALID: &str = "invalid or unsupported PKCS#8 RSA private key";
+    // d2i accepts trailing bytes. Require exactly one DER object.
+    // TODO(cleanup): Once we pick up https://github.com/cloudflare/boring/pull/648,
+    // use private_key_from_pkcs8_exact and drop the direct der dependency.
+    der::AnyRef::from_der(der).map_err(|_| INVALID)?;
+    let key = PKey::private_key_from_pkcs8(der).map_err(|_| INVALID)?;
+    let rsa = key.rsa().map_err(|_| INVALID)?;
+    // Accept valid RSA keys of at least 2048 bits, including sizes ring did not support.
+    if key.bits() < 2048 || !rsa.check_key().map_err(|_| INVALID)? {
+        return Err(INVALID);
+    }
+    Ok(key)
+}
+
 /// The JWT a service account signs to ask `audience` for a token at
 /// `now_s`, in seconds since the epoch.
 pub fn assertion(
-    key: &RsaKeyPair,
+    key: &PKey<Private>,
     email: &str,
     key_id: Option<&str>,
     audience: &str,
@@ -337,14 +355,12 @@ pub fn assertion(
         URL_SAFE_NO_PAD.encode(header.to_string()),
         URL_SAFE_NO_PAD.encode(claims.to_string())
     );
-    let mut signature = vec![0; key.public().modulus_len()];
-    key.sign(
-        &RSA_PKCS1_SHA256,
-        &SystemRandom::new(),
-        signed.as_bytes(),
-        &mut signature,
-    )
-    .map_err(|_| "could not sign the JWT".to_owned())?;
+    let signature = Signer::new(MessageDigest::sha256(), key)
+        .and_then(|mut signer| {
+            signer.set_rsa_padding(Padding::PKCS1)?;
+            signer.sign_oneshot_to_vec(signed.as_bytes())
+        })
+        .map_err(|_| "could not sign the JWT".to_owned())?;
     Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
 }
 

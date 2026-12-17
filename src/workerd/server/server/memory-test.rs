@@ -95,7 +95,7 @@ fn test_dir() -> PathBuf {
     std::env::temp_dir().join(format!(
         "workerd-mem-test-{}-{}",
         std::process::id(),
-        rand::random::<u64>()
+        u64::from_ne_bytes(crate::random_bytes())
     ))
 }
 

@@ -24,6 +24,7 @@ archive_override(
     patch_strip = 1,
     patches = [
         "//:patches/boringssl/0001-Expose-libdecrepit-so-NodeJS-can-use-it-for-ncrypto.patch",
+        "//:patches/boringssl/0002-Export-include-for-bindgen.patch",
     ],
     sha256 = "b301de6e58c730c36cf64781306c1b576be49f8b2197cb533279667e021e2598",
     strip_prefix = "google-boringssl-5e7f779",

@@ -51,8 +51,8 @@ fn bundle_file_name(version: &str) -> String {
 
 /// The subresource-integrity-style checksum (`sha256-<base64>`) of `bytes`.
 fn bundle_integrity(bytes: &[u8]) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
-    format!("sha256-{}", STANDARD.encode(digest.as_ref()))
+    let digest = boring::sha::sha256(bytes);
+    format!("sha256-{}", STANDARD.encode(digest))
 }
 
 /// Checks bundle `version`'s bytes against `expected`, the release's checksum. Every bundle but
@@ -145,7 +145,10 @@ fn read_cached(path: &Path) -> Result<Option<Vec<u8>>> {
 /// or the whole new one.
 fn write_cached(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let path = dir.join(name);
-    let temp = dir.join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
+    let temp = dir.join(format!(
+        ".{name}.{:016x}.tmp",
+        u64::from_ne_bytes(crate::random_bytes())
+    ));
     let written = OpenOptions::new()
         .write(true)
         .create_new(true)

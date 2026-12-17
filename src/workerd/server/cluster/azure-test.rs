@@ -234,7 +234,7 @@ fn shared_key_signatures_are_the_sdks() {
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect(),
         };
-        sign(&mut request, ACCOUNT, &STANDARD.decode(KEY).unwrap());
+        sign(&mut request, ACCOUNT, &STANDARD.decode(KEY).unwrap()).unwrap();
         let (_, authorization) = request.headers.last().unwrap();
         assert_eq!(
             *authorization,

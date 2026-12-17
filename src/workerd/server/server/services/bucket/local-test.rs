@@ -14,7 +14,7 @@ const MIN_PART: u64 = 5 << 20;
 
 fn dir() -> PathBuf {
     let base = std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join(format!("bucket-{}", random()))
+    base.join(format!("bucket-{}", cluster::random_id()))
 }
 
 fn local(dir: &Path, min_part: u64) -> Bucket {

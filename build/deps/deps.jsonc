@@ -20,7 +20,8 @@
       "repo": "boringssl",
       "repo_name": "ssl",
       "patches": [
-        "//:patches/boringssl/0001-Expose-libdecrepit-so-NodeJS-can-use-it-for-ncrypto.patch"
+        "//:patches/boringssl/0001-Expose-libdecrepit-so-NodeJS-can-use-it-for-ncrypto.patch",
+        "//:patches/boringssl/0002-Export-include-for-bindgen.patch"
       ]
     },
     {

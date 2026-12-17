@@ -28,7 +28,6 @@ struct TlsStarter;
 struct WsCompression;
 struct WsOffer;
 enum class WebSocketCompression : uint8_t;
-enum class Ecdsa : uint8_t;
 
 // --- Headers and methods.
 
@@ -36,11 +35,6 @@ void for_each_header(const kj::HttpHeaders& headers, Head& head);
 kj::Own<kj::HttpHeaders> headers_from_block(const kj::HttpHeaderTable& table,
     ::rust::Slice<const uint8_t> arena,
     ::rust::Slice<const uint32_t> lens);
-
-bool ecdsa_verify(Ecdsa algorithm,
-    ::rust::Slice<const uint8_t> publicKey,
-    ::rust::Slice<const uint8_t> message,
-    ::rust::Slice<const uint8_t> signature);
 
 inline bool parse_method(::rust::Slice<const uint8_t> name, kj::HttpMethod::Known& method) {
   auto text = kj::str(kj::arrayPtr(name.data(), name.size()).asChars());

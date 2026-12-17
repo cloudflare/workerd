@@ -9,6 +9,9 @@ publish = false
 path = "fake.rs"
 
 [dependencies]
+# Use the same BoringSSL as workerd's C++ code.
+boring = "5.7.2"
+der = { version = "0.8", default-features = false }
 # dependencies from src/rust/cxx
 cc = "1"
 # clap also includes features needed by workerd
@@ -33,7 +36,6 @@ anyhow = "1"
 async-trait = { version = "0", default-features = false }
 # kj-hyper's WebSocket handshake: Sec-WebSocket-Key / -Accept (RFC 6455 section 4).
 base64 = { version = "0", default-features = false, features = ["std"] }
-sha1 = { version = "0", default-features = false }
 bytes = { version = "1", default-features = false }
 capnp = "0.28"
 capnpc = "0.28"
@@ -77,12 +79,6 @@ pico-args = "0"
 # The OTLP span exporter (src/rust/otlp) encodes its requests with prost. Its messages are written
 # out as structs, so neither prost-build nor protoc is involved.
 prost = "0.14"
-# kj-hyper: WebSocket keys and frame masks. Every Cargo.toml merged into the crate_universe
-# workspace (downstream repos include this one alongside their own) must request the same
-# major version, or crate_universe stops emitting the bare `rand` alias.
-rand = { version = "0.10", default-features = false, features = ["sys_rng", "thread_rng"] }
-# cluster: SigV4's SHA-256 and HMAC, and its peer MACs.
-ring = { version = "0.17", default-features = false }
 # Use rust_icu's checked-in bindings for the Chromium ICU version linked by workerd. ICU itself is
 # supplied by Bazel, so bindgen, icu-config, and rust_icu's library-linking features stay disabled.
 rust_icu_sys = { version = "5.8", default-features = false, features = ["renaming", "icu_version_in_env"] }

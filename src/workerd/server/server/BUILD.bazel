@@ -29,6 +29,7 @@ wd_rust_crate(
         # The command line's bootstrap, called from entry.rs.
         "//src/workerd/server/factory:bootstrap",
         "//src/workerd/server/factory:worker-factory",
+        "@ssl",
     ],
     proc_macro_deps = [
         "@crates_vendor//async-trait",
@@ -66,6 +67,7 @@ wd_rust_crate(
         "//src/workerd/util/perfetto",
         "@capnp-cpp//src/capnp/compat:byte-stream_capnp_rust",
         "@crates_vendor//base64",
+        "@crates_vendor//boring",
         "@crates_vendor//bytes",
         "@crates_vendor//capnp",
         "@crates_vendor//data-encoding",
@@ -78,8 +80,6 @@ wd_rust_crate(
         "@crates_vendor//hyper-util",
         "@crates_vendor//ipnet",
         "@crates_vendor//percent-encoding",
-        "@crates_vendor//rand",
-        "@crates_vendor//ring",
         "@crates_vendor//rustls",
         "@crates_vendor//serde",
         "@crates_vendor//serde_json",

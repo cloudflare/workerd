@@ -126,7 +126,11 @@ impl WorkerLoaderNamespace {
             None => WorkerStub::new(
                 Rc::clone(factory),
                 Weak::clone(&self.server),
-                format!("{}:dynamic:{:032x}", self.name, rand::random::<u128>()),
+                format!(
+                    "{}:dynamic:{:032x}",
+                    self.name,
+                    u128::from_ne_bytes(crate::random_bytes())
+                ),
                 source,
                 self.memory_limit_mb,
                 None,

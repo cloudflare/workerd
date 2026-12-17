@@ -206,15 +206,23 @@ pub fn namespace_hash(ns: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&sha256(&data)[..16])
 }
 
-pub(crate) fn sha256(data: &[u8]) -> Vec<u8> {
-    ring::digest::digest(&ring::digest::SHA256, data)
-        .as_ref()
-        .to_vec()
+/// A random 16-byte ID in lowercase hex.
+#[expect(clippy::unreachable, reason = "BoringSSL aborts on entropy failure")]
+pub fn random_id() -> String {
+    let mut bytes = [0; 16];
+    boring::rand::rand_bytes(&mut bytes)
+        .unwrap_or_else(|_| unreachable!("BoringSSL RAND_bytes always returns 1"));
+    hex(&bytes)
 }
 
-pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
-    ring::hmac::sign(&key, data).as_ref().to_vec()
+pub(crate) fn sha256(data: &[u8]) -> Vec<u8> {
+    boring::sha::sha256(data).to_vec()
+}
+
+pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> std::io::Result<Vec<u8>> {
+    boring::hash::hmac_sha256(key, data)
+        .map(Vec::from)
+        .map_err(|_| std::io::Error::other("HMAC-SHA256 failed"))
 }
 
 pub fn hex(bytes: &[u8]) -> String {

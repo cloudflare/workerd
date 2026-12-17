@@ -1,0 +1,39 @@
+diff --git a/build/main.rs b/build/main.rs
+index c6e1f163..857f1b83 100644
+--- a/build/main.rs
++++ b/build/main.rs
+@@ -847,7 +847,7 @@ fn generate_bindings(config: &Config) -> Result<PathBuf, Box<dyn std::error::Err
+     bindings
+         .write(Box::new(&mut source_code))
+         .map_err(|e| format!("Couldn't serialize bindings: {e}"))?;
+-    ensure_err_lib_enum_is_named(&mut source_code);
++    ensure_err_lib_enum_is_named(&mut source_code)?;
+     let bindings_path = config.out_dir.join("bindings.rs");
+     fs::write(&bindings_path, source_code).map_err(|e| {
+         format!(
+@@ -858,16 +858,20 @@ fn generate_bindings(config: &Config) -> Result<PathBuf, Box<dyn std::error::Err
+     Ok(bindings_path)
+ }
+
+-/// err.h has anonymous `enum { ERR_LIB_NONE = 1 }`, which makes a dodgy `_bindgen_ty_1` name
+-fn ensure_err_lib_enum_is_named(source_code: &mut Vec<u8>) {
++/// Bindgen numbers the anonymous enum in err.h differently across platforms.
++fn ensure_err_lib_enum_is_named(source_code: &mut Vec<u8>) -> Result<(), &'static str> {
+     let src = String::from_utf8_lossy(source_code);
++    // Without rustfmt, bindgen emits a space before the colon.
+     let enum_type = src
+-        .split_once("ERR_LIB_SSL:")
+-        .and_then(|(_, def)| Some(def.split_once('=')?.0))
+-        .unwrap_or("_bindgen_ty_1");
++        .split_once("pub const ERR_LIB_SSL")
++        .and_then(|(_, decl)| decl.trim_start().strip_prefix(':'))
++        .and_then(|decl| decl.split_once('='))
++        .map(|(ty, _)| ty.trim())
++        .ok_or("could not find the type of ERR_LIB_SSL in the generated bindings")?;
+
+     source_code.extend_from_slice(
+         format!("\n/// Newtype for [`ERR_LIB_SSL`] constants\npub use {enum_type} as ErrLib;\n")
+             .as_bytes(),
+     );
++    Ok(())
+ }

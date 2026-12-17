@@ -306,14 +306,14 @@ impl Dialect for SigV4 {
             KeySource::Fixed { credentials, file } => {
                 refresh(credentials, file.as_deref());
                 let keys = credentials.borrow().keys.clone();
-                sign(request, &keys, &self.region, SystemTime::now());
+                sign(request, &keys, &self.region, SystemTime::now())?;
                 Ok(None)
             }
             KeySource::Container(container) => {
                 // The first keys may take seconds: the signature's time is
                 // when they are had.
                 let keys = container.token().await?;
-                sign(request, &keys, &self.region, SystemTime::now());
+                sign(request, &keys, &self.region, SystemTime::now())?;
                 Ok(Some(keys.key_id))
             }
         }
@@ -338,7 +338,7 @@ impl Dialect for SigV4 {
 /// Signs `request` at `now`: adds its `host`, `x-amz-*` and `authorization`
 /// headers. Every `x-amz-*` header is signed, as `SigV4` requires, the
 /// metadata ones included.
-fn sign(request: &mut Request<'_>, keys: &Keys, region: &str, now: SystemTime) {
+fn sign(request: &mut Request<'_>, keys: &Keys, region: &str, now: SystemTime) -> Result<()> {
     let Request {
         method,
         host,
@@ -389,9 +389,9 @@ fn sign(request: &mut Request<'_>, keys: &Keys, region: &str, now: SystemTime) {
     );
     let mut signing = format!("AWS4{}", keys.secret).into_bytes();
     for part in [date.as_str(), region, "s3", "aws4_request"] {
-        signing = hmac_sha256(&signing, part.as_bytes());
+        signing = hmac_sha256(&signing, part.as_bytes())?;
     }
-    let signature = hex(&hmac_sha256(&signing, to_sign.as_bytes()));
+    let signature = hex(&hmac_sha256(&signing, to_sign.as_bytes())?);
     request.headers.extend(added);
     request.headers.push((
         "authorization".into(),
@@ -400,6 +400,7 @@ fn sign(request: &mut Request<'_>, keys: &Keys, region: &str, now: SystemTime) {
             keys.key_id
         ),
     ));
+    Ok(())
 }
 
 /// Rereads the credentials file `file`, if any, if it changed. A file caught

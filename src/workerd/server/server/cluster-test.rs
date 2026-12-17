@@ -120,8 +120,8 @@ fn an_advertised_port_of_zero_is_the_bound_port() {
 }
 
 /// A keyed MAC for tests: the key, then the bytes.
-fn keyed(key: &'static [u8]) -> impl Fn(&[u8]) -> Vec<u8> {
-    move |data| [key, data].concat()
+fn keyed(key: &'static [u8]) -> impl Fn(&[u8]) -> std::io::Result<Vec<u8>> {
+    move |data| Ok([key, data].concat())
 }
 
 /// Whether instance `me`, dialed at `advertise` with the key `b"key"`, accepts `auth` at `now`.
@@ -135,6 +135,18 @@ fn accepts(
     let header = auth.map(str::as_bytes);
     check_connect_auth(&keyed(b"key"), me, advertise, header, now, nonces)
         .map_err(|e| e.description().to_owned())
+}
+
+#[test]
+fn connect_propagates_mac_errors() {
+    let fail = |_: &[u8]| Err(std::io::Error::other("MAC failed"));
+    assert!(connect_auth(&fail, A, AT, 1, "n1").is_err());
+    let header = connect_auth(&keyed(b"key"), A, AT, 1, "n1").unwrap();
+    let mut nonces = HashMap::new();
+    let err =
+        check_connect_auth(&fail, A, AT, Some(header.as_bytes()), 1, &mut nonces).unwrap_err();
+    assert!(err.description().contains("MAC failed"));
+    assert!(nonces.is_empty());
 }
 
 #[test]
@@ -176,7 +188,7 @@ fn a_connect_renamed_for_another_instance_is_unsigned() {
 fn a_connect_names_an_instance_id() {
     let now = 1_000_000;
     let mac = keyed(b"key");
-    assert!(is_node_id(&new_node_id()));
+    assert!(is_node_id(&cluster::random_id()));
     for node in [
         "a1",
         &A.to_uppercase(),
@@ -188,7 +200,7 @@ fn a_connect_names_an_instance_id() {
             .unwrap_err()
             .to_string();
         assert!(made.contains("not an instance id"), "{made}");
-        let tag = cluster::hex(&connect_mac(&mac, node, AT, now, "n1"));
+        let tag = cluster::hex(&connect_mac(&mac, node, AT, now, "n1").unwrap());
         let auth = format!("{node}.{now}.n1.{tag}");
         let refused = accepts(node, AT, Some(&auth), now, &mut HashMap::new()).unwrap_err();
         assert!(refused.contains("without a valid"), "{refused}");

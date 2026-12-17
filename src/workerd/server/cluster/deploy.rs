@@ -43,8 +43,6 @@ use std::collections::hash_map::Entry;
 
 use cluster_logic::lease::Timing;
 use futures::StreamExt;
-use ring::rand::SecureRandom;
-use ring::rand::SystemRandom;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -426,10 +424,7 @@ async fn check_against(
 /// Refuses a bucket that ignores conditional writes, on an object no other deploy writes: a `.`
 /// is in no deployment's name.
 async fn check_conditional_writes(bucket: &Bucket) -> Result<()> {
-    let mut nonce = [0; 16];
-    SecureRandom::fill(&SystemRandom::new(), &mut nonce)
-        .map_err(|_| Error::Deploy("could not generate random numbers".into()))?;
-    let probe = format!("deploy/{}.probe", hex(&nonce));
+    let probe = format!("deploy/{}.probe", crate::random_id());
     let pause = std::time::Duration::from_millis(Timing::DEFAULT.contended_pause_ms);
     crate::cluster::check_conditional_writes(bucket, &probe, pause).await
 }

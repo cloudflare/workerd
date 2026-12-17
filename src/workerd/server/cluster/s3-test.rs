@@ -277,7 +277,7 @@ fn every_amz_header_is_signed() {
         token: None,
     };
     let now = UNIX_EPOCH + Duration::from_secs(1_794_832_496);
-    sign(&mut request, &keys, "us-east-1", now);
+    sign(&mut request, &keys, "us-east-1", now).unwrap();
     let authorization = request.headers.iter().find(|(n, _)| n == "authorization");
     assert_eq!(
         authorization.unwrap().1,
@@ -326,7 +326,8 @@ fn signed_as_received(request: &crate::fake_http::Request, keys: &Keys) -> bool 
         keys,
         "auto",
         UNIX_EPOCH + Duration::from_millis(ms),
-    );
+    )
+    .unwrap();
     let signed = received
         .headers
         .iter()

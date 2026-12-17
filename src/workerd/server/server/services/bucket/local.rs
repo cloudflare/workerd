@@ -91,10 +91,6 @@ pub struct Local {
     lock: std::fs::File,
 }
 
-fn random() -> String {
-    hex(&rand::random::<[u8; 16]>())
-}
-
 fn headers_json(headers: &Headers) -> Json {
     let set = headers.named().into_iter();
     Json::Object(
@@ -257,7 +253,7 @@ impl Local {
 
     /// Writes `body` to `dir/name`, by way of `tmp/`.
     fn save(&self, dir: &str, name: &str, body: &[u8]) -> Result<()> {
-        let temp = self.path("tmp", &random());
+        let temp = self.path("tmp", &cluster::random_id());
         std::fs::write(&temp, body)?;
         std::fs::rename(&temp, self.path(dir, name))?;
         Ok(())
@@ -265,7 +261,7 @@ impl Local {
 
     /// Writes `body` to a new blob, answering its ID.
     fn put_blob(&self, body: &[u8]) -> Result<String> {
-        let id = random();
+        let id = cluster::random_id();
         self.save("blobs", &id, body)?;
         Ok(id)
     }
@@ -303,7 +299,7 @@ impl Local {
             self.drop_blobs(&blobs);
             return Ok(None);
         }
-        object.version = Version::new(random());
+        object.version = Version::new(cluster::random_id());
         object.modified_ms = cluster::now_ms();
         let meta = Meta {
             key: key.to_owned(),
@@ -550,7 +546,7 @@ impl Store for Local {
         headers: &Headers,
         metadata: &[(String, String)],
     ) -> Result<String> {
-        let id = random();
+        let id = cluster::random_id();
         let upload = Upload {
             key: key.to_owned(),
             headers: headers.clone(),

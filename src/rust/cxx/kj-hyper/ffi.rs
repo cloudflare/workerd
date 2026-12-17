@@ -17,7 +17,6 @@ use std::slice;
 pub use bridge::AsyncInputStream;
 pub use bridge::AsyncIoStream;
 pub use bridge::ConnectResponse;
-pub use bridge::Ecdsa;
 pub use bridge::HttpHeaderTable;
 pub use bridge::HttpHeaders;
 pub use bridge::HttpMethodId;
@@ -28,7 +27,6 @@ pub use bridge::WebSocketCompression;
 pub use bridge::WebSocketErrorHandler;
 pub use bridge::WsCompression;
 pub use bridge::WsOffer;
-pub use bridge::ecdsa_verify;
 pub use bridge::for_each_header;
 pub use bridge::new_body_stream;
 pub use bridge::new_connect_response;
@@ -91,18 +89,6 @@ mod bridge {
         AUTOMATIC,
     }
 
-    /// An ECDSA signature algorithm ring has no verifier for: the key's curve and the hash
-    /// signed.
-    #[derive(Debug, PartialEq, Eq, Copy, Clone)]
-    #[repr(u8)]
-    enum Ecdsa {
-        P256_SHA512,
-        P384_SHA512,
-        P521_SHA256,
-        P521_SHA384,
-        P521_SHA512,
-    }
-
     // kj's types, as the `kj` crate's bridges declare them.
     #[namespace = "kj::rust"]
     unsafe extern "C++" {
@@ -144,14 +130,6 @@ mod bridge {
         ) -> Result<KjOwn<HttpHeaders>>;
         /// kj's parse of a request method; false for one kj has no name for.
         fn parse_method(name: &[u8], method: &mut HttpMethodId) -> bool;
-        /// `BoringSSL`'s check of a DER `signature` over `message` by `public_key`, an encoded
-        /// point on the algorithm's curve (a `subjectPublicKey`'s contents).
-        fn ecdsa_verify(
-            algorithm: Ecdsa,
-            public_key: &[u8],
-            message: &[u8],
-            signature: &[u8],
-        ) -> bool;
 
         // --- Rust objects behind kj interfaces.
 

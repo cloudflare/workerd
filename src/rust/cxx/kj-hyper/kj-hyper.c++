@@ -5,12 +5,6 @@
 #include "kj-hyper.h"
 
 #include <kj-hyper/ffi.rs.h>
-#include <openssl/digest.h>
-#include <openssl/ec.h>
-#include <openssl/ec_key.h>
-#include <openssl/ecdsa.h>
-#include <openssl/err.h>
-#include <openssl/nid.h>
 
 #include <kj/debug.h>
 
@@ -433,52 +427,6 @@ WsCompression websocket_agreement(
     KJ_UNREACHABLE;
   }
   return toRust(kj::none);
-}
-
-bool ecdsa_verify(Ecdsa algorithm,
-    ::rust::Slice<const uint8_t> publicKey,
-    ::rust::Slice<const uint8_t> message,
-    ::rust::Slice<const uint8_t> signature) {
-  int curve = NID_undef;
-  const EVP_MD* digest = nullptr;
-  switch (algorithm) {
-    case Ecdsa::P256_SHA512:
-      curve = NID_X9_62_prime256v1;
-      digest = EVP_sha512();
-      break;
-    case Ecdsa::P384_SHA512:
-      curve = NID_secp384r1;
-      digest = EVP_sha512();
-      break;
-    case Ecdsa::P521_SHA256:
-      curve = NID_secp521r1;
-      digest = EVP_sha256();
-      break;
-    case Ecdsa::P521_SHA384:
-      curve = NID_secp521r1;
-      digest = EVP_sha384();
-      break;
-    case Ecdsa::P521_SHA512:
-      curve = NID_secp521r1;
-      digest = EVP_sha512();
-      break;
-  }
-  KJ_DEFER(ERR_clear_error());
-  bssl::UniquePtr<EC_KEY> key(EC_KEY_new_by_curve_name(curve));
-  if (key == nullptr) return false;
-  const EC_GROUP* group = EC_KEY_get0_group(key.get());
-  bssl::UniquePtr<EC_POINT> point(EC_POINT_new(group));
-  if (point == nullptr ||
-      !EC_POINT_oct2point(group, point.get(), publicKey.data(), publicKey.size(), nullptr) ||
-      !EC_KEY_set_public_key(key.get(), point.get())) {
-    return false;
-  }
-  uint8_t hash[EVP_MAX_MD_SIZE]{};
-  unsigned int hashSize = 0;
-  if (!EVP_Digest(message.data(), message.size(), hash, &hashSize, digest, nullptr)) {
-    return false;
-  }
-  return ECDSA_verify(0, hash, hashSize, signature.data(), signature.size(), key.get()) == 1;
 }
 
 }  // namespace workerd::rust::kj_hyper

@@ -27,7 +27,6 @@ use std::time::SystemTime;
 
 use futures::future::LocalBoxFuture;
 use outcome_capnp::EventOutcome;
-use rand::RngExt;
 
 use crate::Result;
 
@@ -433,7 +432,7 @@ impl Inner {
 
                 alarm.backoff = alarm.backoff.min(RETRY_BACKOFF_MAX);
                 let delay = Duration::from_secs(RETRY_START_SECONDS << alarm.backoff);
-                let jitter = rand::rng().random_range(0..=max_jitter_ms(delay));
+                let jitter = u64::from_ne_bytes(crate::random_bytes()) % (max_jitter_ms(delay) + 1);
                 let delay = delay + Duration::from_millis(jitter);
                 alarm.backoff += 1;
 
