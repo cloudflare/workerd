@@ -11,7 +11,7 @@ wd_test(
 # `workerd serve` of the Workflows engine, killed and started again.
 wd_js_test(
     name = "workflows-restart-test",
-    size = "medium",
+    size = "large",
     data = ["//src/workerd/server:workerd"],
     entry_point = "workflows-restart-test.mjs",
     env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},

@@ -181,36 +181,19 @@ function serve(dir) {
   return { ran, get, stop };
 }
 
-test('a restart goes on from a sleep, done steps not run again', async () => {
+test('rollback, retries, pause and sleep survive a restart', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'workerd-workflows-'));
   await mkdir(join(dir, 'store'));
   await writeFile(join(dir, 'app.js'), WORKER);
   await writeFile(join(dir, 'config.capnp'), config(dir));
   let server = serve(dir);
   try {
-    await server.get('/create?id=nap');
-    await server.get('/until?id=nap&type=sleep_started');
-    assert.deepEqual(await server.ran(1), ['one']);
-    await server.stop('SIGKILL');
+    // Pause before the crash so only terminate() replays the workflow
+    // to find its rollback handlers.
+    await server.get('/create?id=undo');
+    await server.get('/until?id=undo&type=sleep_started');
+    await server.get('/pause?id=undo');
 
-    server = serve(dir);
-    await server.get('/clock?advance=60000', 'POST');
-    const done = await server.get('/until?id=nap&type=workflow_completed');
-    assert.strictEqual(done.output, 'done');
-    assert.deepEqual(await server.ran(1), ['two']);
-  } finally {
-    await server.stop();
-    await rm(dir, { recursive: true });
-  }
-});
-
-test('a crash fails a step at its limit and settles a pause', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'workerd-workflows-'));
-  await mkdir(join(dir, 'store'));
-  await writeFile(join(dir, 'app.js'), WORKER);
-  await writeFile(join(dir, 'config.capnp'), config(dir));
-  let server = serve(dir);
-  try {
     await server.get('/create?id=crash&kind=crash');
     await server.get('/create?id=hang&kind=hang');
     await server.get('/until?id=crash&type=attempt_started');
@@ -220,8 +203,16 @@ test('a crash fails a step at its limit and settles a pause', async () => {
     assert.strictEqual(status, 'waitingForPause');
     await server.stop('SIGKILL');
 
-    // The second and last attempt.
     server = serve(dir);
+    await server.get('/terminate?id=undo');
+    await server.get('/until?id=undo&type=rollback_completed');
+    assert.deepEqual(await server.ran(1), ['undo']);
+    assert.strictEqual(
+      (await server.get('/status?id=undo')).status,
+      'terminated'
+    );
+
+    // The crash used up the first attempt.
     const { error: crashed } = await server.get(
       '/until?id=crash&type=attempt_errored'
     );
@@ -231,39 +222,23 @@ test('a crash fails a step at its limit and settles a pause', async () => {
     });
     await server.get('/until?id=crash&type=attempt_started&n=2');
     assert.strictEqual((await server.get('/status?id=hang')).status, 'paused');
+
+    // Start the sleep before the second crash. Advance the shared clock
+    // only after checking the retry limit on the next start.
+    await server.get('/create?id=nap');
+    await server.get('/until?id=nap&type=sleep_started');
+    assert.deepEqual(await server.ran(2), ['undo', 'one']);
     await server.stop('SIGKILL');
 
     server = serve(dir);
     await server.get('/until?id=crash&type=attempt_errored&n=2');
     const { error } = await server.get('/until?id=crash&type=workflow_errored');
     assert.match(error.message, /Attempt 2 of step "crash" did not finish/);
-  } finally {
-    await server.stop();
-    await rm(dir, { recursive: true });
-  }
-});
 
-test('terminate after a restart rolls back the steps done before', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'workerd-workflows-'));
-  await mkdir(join(dir, 'store'));
-  await writeFile(join(dir, 'app.js'), WORKER);
-  await writeFile(join(dir, 'config.capnp'), config(dir));
-  let server = serve(dir);
-  try {
-    await server.get('/create?id=undo');
-    await server.get('/until?id=undo&type=sleep_started');
-    await server.get('/pause?id=undo');
-    await server.stop('SIGKILL');
-
-    // Paused, so no \`run()\` replays the steps on its own.
-    server = serve(dir);
-    await server.get('/terminate?id=undo');
-    await server.get('/until?id=undo&type=rollback_completed');
-    assert.deepEqual(await server.ran(1), ['undo']);
-    assert.strictEqual(
-      (await server.get('/status?id=undo')).status,
-      'terminated'
-    );
+    await server.get('/clock?advance=60000', 'POST');
+    const done = await server.get('/until?id=nap&type=workflow_completed');
+    assert.strictEqual(done.output, 'done');
+    assert.deepEqual(await server.ran(1), ['two']);
   } finally {
     await server.stop();
     await rm(dir, { recursive: true });
