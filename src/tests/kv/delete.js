@@ -9,7 +9,7 @@
 // and returns that call's result, which is not a Promise.
 
 import { strictEqual } from 'node:assert';
-import { KV, rejected, resolved, runVectors } from 'harness';
+import { KV, MOCK, rejected, resolved, runVectors } from 'harness';
 import { legacyFlags } from 'which-impl';
 
 export const deleteBasics = {
@@ -72,6 +72,10 @@ export const deleteBulk = {
         run: () => KV.deleteBulk('a', 'b'),
       },
       {
+        name: 'deleteBulk trailing undefined',
+        run: () => KV.deleteBulk('a', undefined),
+      },
+      {
         name: 'deleteBulk uncloneable argument',
         run: () => KV.deleteBulk(Symbol('s')),
       },
@@ -89,6 +93,28 @@ export const deleteBulkResultShape = {
       legacyFlags ? '[object Object]' : '[object JsRpcPromise]'
     );
     strictEqual(await result, undefined);
+  },
+};
+
+// deleteBulk() calls the RPC method without a JavaScript lookup, so a
+// `delete` that user code sets on Fetcher.prototype is not what it calls.
+export const deleteBulkIgnoresFetcherPrototype = {
+  async test() {
+    const proto = Object.getPrototypeOf(MOCK);
+    proto.delete = () => {
+      throw new Error('Fetcher.prototype.delete was called');
+    };
+    try {
+      // A JavaScript lookup on a Fetcher finds it.
+      strictEqual(MOCK.delete, proto.delete);
+      await MOCK.reset([]);
+      strictEqual(await KV.deleteBulk('success'), undefined);
+      const { requests } = await MOCK.takeLog();
+      strictEqual(requests.length, 1);
+      strictEqual(requests[0].rpc, 'delete');
+    } finally {
+      delete proto.delete;
+    }
   },
 };
 
@@ -151,6 +177,11 @@ const EXPECTED = {
       notAPromise: true,
       resolved: '<undefined>',
       requests: ['rpc delete("a","b")'],
+    },
+    'deleteBulk trailing undefined': {
+      notAPromise: true,
+      resolved: '<undefined>',
+      requests: ['rpc delete("a",null)'],
     },
     'deleteBulk uncloneable argument': {
       notAPromise: true,

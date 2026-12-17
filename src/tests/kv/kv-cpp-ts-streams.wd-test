@@ -24,6 +24,7 @@ const unitTests :Workerd.Config = (
     ),
     (name = "kv-mock", worker = Kv.mockWorker),
     (name = "kv-no-experimental", worker = Kv.noExperimentalWorker),
+    (name = "kv-spec-attributes", worker = Kv.specAttributesWorker),
     (name = "kv-spans", worker = Kv.spansWorker),
     (name = "kv-spans-tail", worker = Kv.spansTailWorker),
   ],

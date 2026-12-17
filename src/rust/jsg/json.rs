@@ -24,6 +24,21 @@ use crate::v8;
 /// [`v8::String::MAX_LENGTH`] bytes, the error is [`Error::invalid_string_length`].
 pub fn parse<'s>(lock: &mut Lock<'s>, text: &str) -> Result<v8::Local<'s, v8::Value>, Error> {
     let text = v8::String::new_from_str(lock, text).ok_or_else(Error::invalid_string_length)?;
+    parse_string(lock, text)
+}
+
+/// Parses the JavaScript string `text` as JSON, as `JSON.parse(text)` does. Runs no JavaScript.
+///
+/// It reads the code units as they are, so that a lone surrogate in a string literal stays one, as
+/// C++ `jsg::JsValue::fromJson()` of a `jsg::JsString` keeps it.
+///
+/// # Errors
+///
+/// If `text` is not valid JSON, the `SyntaxError` stays pending, as for [`parse`].
+pub fn parse_string<'s>(
+    lock: &mut Lock<'s>,
+    text: v8::Local<'s, v8::String>,
+) -> Result<v8::Local<'s, v8::Value>, Error> {
     v8::call_into_js(lock, |lock| {
         // SAFETY: the lock guarantees the isolate is locked, a context is entered and a
         // HandleScope is active, and `text` belongs to its scope. The result belongs to the

@@ -141,11 +141,13 @@ struct MockLimitEnforcer final: public LimitEnforcer {
   MockLimitEnforcer(kj::Maybe<uint&> checkedSubrequestCount,
       kj::Maybe<uint&> topUpCount,
       kj::Maybe<TestFixture::ActorCallReplayMemoryReserver>& actorCallReplayMemoryReserver,
+      kj::Maybe<TestFixture::KvRequestCheck>& kvRequestCheck,
       kj::Maybe<EventOutcome>& limitsExceeded,
       kj::Maybe<EventOutcome>& limitsExceededOnLeavingJs)
       : checkedSubrequestCount(checkedSubrequestCount),
         topUpCount(topUpCount),
         actorCallReplayMemoryReserver(actorCallReplayMemoryReserver),
+        kvRequestCheck(kvRequestCheck),
         limitsExceeded(limitsExceeded),
         limitsExceededOnLeavingJs(limitsExceededOnLeavingJs) {}
 
@@ -167,7 +169,11 @@ struct MockLimitEnforcer final: public LimitEnforcer {
       ++count;
     }
   }
-  void newKvRequest(KvOpType op) override {}
+  void newKvRequest(KvOpType op) override {
+    KJ_IF_SOME(check, kvRequestCheck) {
+      check(op);
+    }
+  }
   void newAnalyticsEngineRequest() override {}
   kj::Promise<void> limitDrain() override {
     return kj::NEVER_DONE;
@@ -208,6 +214,7 @@ struct MockLimitEnforcer final: public LimitEnforcer {
   kj::Maybe<uint&> checkedSubrequestCount;
   kj::Maybe<uint&> topUpCount;
   kj::Maybe<TestFixture::ActorCallReplayMemoryReserver>& actorCallReplayMemoryReserver;
+  kj::Maybe<TestFixture::KvRequestCheck>& kvRequestCheck;
   kj::Maybe<EventOutcome>& limitsExceeded;
   kj::Maybe<EventOutcome>& limitsExceededOnLeavingJs;
 };
@@ -449,7 +456,8 @@ TestFixture::TestFixture(SetupParams&& params)
       waitUntilTaskTrackerFactory(kj::mv(params.waitUntilTaskTrackerFactory)),
       checkedSubrequestCount(params.checkedSubrequestCount),
       topUpCount(params.topUpCount),
-      actorCallReplayMemoryReserver(kj::mv(params.actorCallReplayMemoryReserver)) {
+      actorCallReplayMemoryReserver(kj::mv(params.actorCallReplayMemoryReserver)),
+      kvRequestCheck(kj::mv(params.kvRequestCheck)) {
   KJ_IF_SOME(id, params.actorId) {
     KJ_IF_SOME(provided, params.actorLoopback) {
       savedActorLoopback = kj::mv(provided);
@@ -561,7 +569,7 @@ kj::Own<IoContext> TestFixture::newStatelessIoContext() {
 kj::Own<IoContext> TestFixture::newIoContextFor(kj::Maybe<Worker::Actor&> maybeActor) {
   return kj::refcounted<IoContext>(threadContext, kj::atomicAddRef(*worker), maybeActor,
       kj::heap<MockLimitEnforcer>(checkedSubrequestCount, topUpCount, actorCallReplayMemoryReserver,
-          limitsExceeded, limitsExceededOnLeavingJs));
+          kvRequestCheck, limitsExceeded, limitsExceededOnLeavingJs));
 }
 
 kj::Own<IoContext::IncomingRequest> TestFixture::newIncomingRequest() {
@@ -636,7 +644,7 @@ kj::Own<WorkerInterface> TestFixture::makeWorkerEntrypoint() {
   return newWorkerEntrypoint(threadContext, kj::atomicAddRef(*worker), kj::none, Frankenvalue(),
       kj::mv(actorRef),
       kj::heap<MockLimitEnforcer>(kj::none, topUpCount, actorCallReplayMemoryReserver,
-          limitsExceeded, limitsExceededOnLeavingJs),
+          kvRequestCheck, limitsExceeded, limitsExceededOnLeavingJs),
       kj::Own<void>(), kj::mv(channelFactory), kj::mv(observer), waitUntilTasks, false, kj::none,
       kj::none, kj::none);
 }
@@ -700,6 +708,7 @@ class SpanRecorder final: public SpanObserver {
     std::sort(entries.begin(), entries.end());
     records->spans[index].tags = kj::strArray(entries, " ");
     records->spans[index].ended = true;
+    records->endOrder.add(index);
   }
 
  private:

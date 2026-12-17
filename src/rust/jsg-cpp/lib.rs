@@ -24,3 +24,16 @@ pub use ffi::Ref;
 pub use ffi::call_cpp;
 pub use ffi::call_cpp_for_ref;
 pub use ffi::resolve_internal_module;
+
+/// The result a shim that completed set, or an internal error if it left it unset, which only a
+/// bug in the shim causes: for the slot a shim run by [`call_cpp`] fills, or what
+/// [`call_cpp_for_ref`] returns.
+///
+/// # Errors
+///
+/// An internal error if `result` is `None`.
+pub fn set_by_shim<T>(result: Option<T>) -> jsg::Result<T> {
+    result.ok_or_else(|| {
+        jsg::Error::new_internal_error("a shim that completed did not set its result")
+    })
+}

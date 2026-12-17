@@ -6,6 +6,7 @@
 
 #include "r2-rpc.h"
 
+#include <workerd/api/binding-channel.h>
 #include <workerd/api/streams/readable.h>
 #include <workerd/api/worker-rpc.h>
 #include <workerd/jsg/jsg.h>
@@ -80,12 +81,10 @@ class R2Bucket: public jsg::Object {
         adminBucket(kj::mv(bucket)),
         jwt(kj::mv(jwt)) {}
 
-  // Construct an R2Bucket backed by a live subrequest channel rather than a channel number, used
-  // when the binding is carried as a capability (e.g. via `ctx.props`).
-  explicit R2Bucket(
-      FeatureFlags featureFlags, IoOwn<IoChannelFactory::SubrequestChannel> subrequestChannel)
+  // A bucket as decoded from a capability (e.g. in `ctx.props`).
+  explicit R2Bucket(FeatureFlags featureFlags, BindingChannel channel)
       : featureFlags(featureFlags),
-        clientChannel(kj::mv(subrequestChannel)) {}
+        clientChannel(kj::mv(channel)) {}
 
   // The copy snapshotClone() makes of a bucket bound to channel number `clientIndex`.
   R2Bucket(snapshot_clone_tag_t, const R2Bucket& original, uint clientIndex)
@@ -778,8 +777,7 @@ class R2Bucket: public jsg::Object {
  private:
   FeatureFlags featureFlags;
 
-  // A channel number, or a live channel when the binding is carried as a capability (e.g. props).
-  kj::OneOf<uint, IoOwn<IoChannelFactory::SubrequestChannel>> clientChannel;
+  BindingChannel clientChannel;
 
   kj::Maybe<kj::String> adminBucket;
   kj::Maybe<kj::String> bucket;

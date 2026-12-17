@@ -150,8 +150,9 @@ struct Loopback {
 // The service stubs that C++ creates are made here, so that the class each kind is implemented by
 // is chosen in one place. The exceptions:
 // - Deserialization and snapshotClone() make the copy through the class of the stub being copied.
-// - The Rust channel-interop FFI (channel-interop/ffi.c++) makes plain stubs as the C++ Fetcher,
-//   which is the type Rust holds them as.
+// - The Rust channel-interop FFI (channel-interop/ffi.c++) and the FFI of bindings implemented in
+//   Rust (BindingChannel::newFetcher()) make plain stubs as the C++ Fetcher, which is the type Rust
+//   holds them as.
 // - Embedders make stubs of kinds of their own (subclasses of the C++ Fetcher) themselves.
 ServiceStub newServiceStub(jsg::Lock& js, ServiceTarget target);
 ServiceStub newServiceStub(jsg::Lock& js, ServiceTarget target, stubkind::Extended kind);

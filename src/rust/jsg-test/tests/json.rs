@@ -98,6 +98,34 @@ fn parse_gives_what_json_parse_gives() {
 }
 
 #[test]
+fn parse_string_keeps_a_lone_surrogate_of_its_text() {
+    Harness::new().run_in_context(|lock, ctx| {
+        // `"<U+D800>"`: a string literal holding a lone surrogate itself, not an escape of one,
+        // which a `&str` can't hold.
+        let units = [u16::from(b'"'), 0xd800, u16::from(b'"')];
+        let text = v8::String::new_from_two_byte(lock, &units).unwrap();
+        let value = jsg::json::parse_string(lock, text).unwrap();
+        ctx.set_global(lock, "v", value);
+        assert!(
+            ctx.eval::<bool>(lock, "v.length === 1 && v.charCodeAt(0) === 0xd800")
+                .unwrap()
+        );
+
+        let text = v8::String::new_from_str(lock, "{").unwrap();
+        let caught = lock
+            .try_catch(|lock| {
+                let result = jsg::json::parse_string(lock, text);
+                assert!(result.as_ref().is_err_and(jsg::Error::is_pending));
+                result
+            })
+            .unwrap();
+        ctx.set_global(lock, "e", caught.expect_err("`{` is not JSON"));
+        assert!(ctx.eval::<bool>(lock, "e instanceof SyntaxError").unwrap());
+        Ok(())
+    });
+}
+
+#[test]
 fn invalid_json_leaves_a_syntax_error_pending() {
     Harness::new().run_in_context(|lock, ctx| {
         for text in ["", "{", "{'a': 1}", "[1,]", "undefined", "1 2"] {

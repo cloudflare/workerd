@@ -10,6 +10,7 @@ import { strictEqual } from 'node:assert';
 import { inspect } from 'node:util';
 import { env } from 'cloudflare:workers';
 import { KV, matching, pinner } from 'harness';
+import { usingTsImpl } from 'which-impl';
 
 function describeProperty(object, key) {
   const d = Object.getOwnPropertyDescriptor(object, key);
@@ -37,6 +38,29 @@ const METHODS = [
   'delete',
   'deleteBulk',
 ];
+
+// Every function on the binding's prototype, the constructor included, comes
+// from the cell's implementation: only the C++ class's are native code. The
+// other tables here hold for both, so this is what shows that the cell runs
+// the implementation it says, whatever functions the prototype gains.
+export const implementation = {
+  test() {
+    const proto = Object.getPrototypeOf(env.KV);
+    const functions = Reflect.ownKeys(proto).filter(
+      (key) =>
+        typeof Object.getOwnPropertyDescriptor(proto, key).value === 'function'
+    );
+    strictEqual(functions.includes('get'), true);
+    strictEqual(functions.includes('constructor'), true);
+    for (const key of functions) {
+      strictEqual(
+        Function.prototype.toString.call(proto[key]).includes('[native code]'),
+        !usingTsImpl,
+        String(key)
+      );
+    }
+  },
+};
 
 export const bindingIdentity = {
   test(ctrl, handlerEnv) {

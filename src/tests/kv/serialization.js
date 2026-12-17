@@ -5,9 +5,9 @@
 // A KV binding cannot be serialized, neither by structuredClone() nor as an
 // RPC argument or return value.
 //
-// The binding's own message is the same in every cell; a TypeScript class
-// gets it through markUncloneable(). Cloning the prototype fails on its first
-// method, whose source text the message embeds.
+// Both implementations throw the same message: the TypeScript binding is
+// marked uncloneable with the C++ class's. Cloning the prototype fails on its
+// first method, whose source text the message embeds.
 
 import { KV, MOCK, matching, pinner, settle } from 'harness';
 
@@ -57,8 +57,8 @@ const EXPECTED = {
       resolved: '{}',
     },
   },
-  // The message embeds the method's source text, which is not pinned for
-  // TypeScript.
+  // The prototype's message embeds the method's source text, which is not
+  // pinned for TypeScript.
   'serialization:ts': {
     'structuredClone prototype': {
       threw: matching(

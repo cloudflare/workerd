@@ -11,6 +11,7 @@ export { outsideRequest } from 'global-scope';
 export { wireFormat } from 'wire';
 
 export {
+  implementation,
   bindingIdentity,
   ownProperties,
   prototypeChain,
@@ -35,6 +36,7 @@ export {
   putKeyConversion,
   deleteKeyConversion,
   getOptionsConversion,
+  getWithMetadataOptionsConversion,
   bulkGetOptionsConversion,
   putValueConversion,
   putOptionsConversion,
@@ -71,4 +73,9 @@ export {
   putErrorResponseBody,
 } from 'put';
 
-export { deleteBasics, deleteBulk, deleteBulkResultShape } from 'delete';
+export {
+  deleteBasics,
+  deleteBulk,
+  deleteBulkResultShape,
+  deleteBulkIgnoresFetcherPrototype,
+} from 'delete';

@@ -46,6 +46,7 @@ const unitTests :Workerd.Config = (
           (name = "crypto-key", service = "crypto-key"),
           (name = "analytics-engine", service = "analytics-engine"),
           (name = "queue", service = "queue"),
+          (name = "kv", service = "kv"),
         ],
       )
     ),
@@ -289,6 +290,17 @@ const unitTests :Workerd.Config = (
           (name = "MODE", json = "\"queue\""),
           # The binding sends its requests to this Worker's own fetch handler.
           (name = "QUEUE", queue = "queue"),
+        ],
+      )
+    ),
+    ( name = "kv",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"kv\""),
+          # The binding sends its requests to this Worker's own fetch handler.
+          (name = "KV", kvNamespace = "kv"),
         ],
       )
     ),

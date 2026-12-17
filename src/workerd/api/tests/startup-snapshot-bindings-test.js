@@ -84,6 +84,11 @@ switch (MODE) {
   case 'queue':
     captured = env.QUEUE;
     break;
+  case 'kv':
+    // The TypeScript binding over a Rust KvHandle wherever the startup-snapshot autogate is on,
+    // since TS_KV_NAMESPACE is on with it, and the C++ one elsewhere.
+    captured = env.KV;
+    break;
   default:
     throw new Error(`unknown MODE ${MODE}`);
 }
@@ -237,6 +242,12 @@ async function checks() {
         works: (await arrived) === 'm',
       };
     }
+    case 'kv':
+      // The binding reads the key from this Worker's fetch handler.
+      return {
+        sameBinding: captured === env.KV,
+        works: (await captured.get('k')) === 'v',
+      };
   }
 }
 
@@ -275,6 +286,9 @@ async function fetch(request) {
       },
     });
   }
+  if (MODE === 'kv' && new URL(request.url).pathname === '/k') {
+    return new Response('v');
+  }
   return Response.json({
     mode: MODE,
     snapshotUsed: unsafe.startedFromStartupSnapshot(),
@@ -299,6 +313,7 @@ async function test(ctrl, env) {
     'wrapped-no-rpc-flag',
     'wrapped-plain',
     'queue',
+    'kv',
   ];
   // Cases that fail the zygote, or whose bindings keep them out of the pipeline: always plain
   // Workers.

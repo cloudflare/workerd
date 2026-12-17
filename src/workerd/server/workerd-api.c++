@@ -609,9 +609,8 @@ static v8::Local<v8::Value> createBindingValue(JsgWorkerdIsolate::Lock& lock,
           api::newServiceStub(lock, api::stubkind::Loopback{global.getLoopbackServiceStub()}));
 
     case Global::KV_NAMESPACE:
-      return lock.wrap(context,
-          lock.alloc<api::KvNamespace>(kj::str(global.getName()),
-              kj::Array<api::KvNamespace::AdditionalHeader>{}, global.getKvNamespace()));
+      return api::newKvNamespaceBinding(lock, kj::str(global.getName()),
+          kj::Array<api::KvNamespace::AdditionalHeader>{}, global.getKvNamespace());
 
     case Global::R2_BUCKET: {
       auto r2 = global.getR2Bucket();

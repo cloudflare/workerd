@@ -297,6 +297,7 @@ const FinalizationRegistryPrototypeUnregister = uncurryThis(
 );
 
 // Reflect
+const ReflectApply = Reflect.apply;
 const ReflectConstruct = Reflect.construct;
 const ReflectDeleteProperty = Reflect.deleteProperty;
 const ReflectOwnKeys = Reflect.ownKeys;
@@ -858,6 +859,7 @@ module.exports = ObjectFreeze({
   WeakSetPrototypeDelete,
 
   // Reflect
+  ReflectApply,
   ReflectConstruct,
   ReflectDeleteProperty,
   ReflectOwnKeys,

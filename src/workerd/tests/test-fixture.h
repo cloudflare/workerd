@@ -31,6 +31,7 @@ struct HeapLimitFlag: public kj::AtomicRefcounted {
 // All the infrastructure is started in the constructor. It is accessed through run() method.
 struct TestFixture {
   using ActorCallReplayMemoryReserver = kj::Function<kj::Maybe<kj::Own<void>>(size_t bytes)>;
+  using KvRequestCheck = kj::Function<void(LimitEnforcer::KvOpType op)>;
 
   struct SetupParams {
     // waitScope of outer IO loop. New IO will be set up if missing.
@@ -91,6 +92,9 @@ struct TestFixture {
     // If set, the fixture's limit enforcer delegates tryReserveActorCallReplayMemory() to this.
     // Otherwise it refuses every reservation.
     kj::Maybe<ActorCallReplayMemoryReserver> actorCallReplayMemoryReserver;
+    // If set, called whenever the fixture's limit enforcer checks a new KV operation, which it
+    // fails by throwing.
+    kj::Maybe<KvRequestCheck> kvRequestCheck;
     // If set, used as the jsg::IsolateObserver for the worker's isolate instead of a no-op one.
     // Lets tests observe compilation hooks (e.g. onCompileCacheFound / onCompileCacheRejected).
     kj::Maybe<kj::Own<JsgIsolateObserver>> jsgIsolateObserver;
@@ -366,6 +370,7 @@ struct TestFixture {
   kj::Maybe<uint&> checkedSubrequestCount;
   kj::Maybe<uint&> topUpCount;
   kj::Maybe<ActorCallReplayMemoryReserver> actorCallReplayMemoryReserver;
+  kj::Maybe<KvRequestCheck> kvRequestCheck;
   kj::Maybe<EventOutcome> limitsExceeded;
   kj::Maybe<EventOutcome> limitsExceededOnLeavingJs;
 
@@ -447,6 +452,9 @@ class RecordedSpans final: public kj::Refcounted {
  public:
   // In the order they opened.
   kj::Vector<RecordedSpan> spans;
+
+  // The indices in `spans` of those that ended, in the order they ended.
+  kj::Vector<size_t> endOrder;
 
   // The first span named `name`.
   kj::Maybe<RecordedSpan&> find(kj::StringPtr name);

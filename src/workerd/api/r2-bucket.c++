@@ -14,7 +14,6 @@
 #include <workerd/api/streams/identity-transform-stream.h>
 #include <workerd/api/streams/readable.h>
 #include <workerd/io/features.h>
-#include <workerd/io/io-channels.h>
 
 #include <capnp/compat/json.h>
 #include <capnp/message.h>
@@ -46,28 +45,7 @@ kj::Own<kj::HttpClient> r2GetClient(
 }
 
 kj::Own<kj::HttpClient> R2Bucket::getHttpClient(IoContext& context, TraceContext& traceContext) {
-  KJ_SWITCH_ONEOF(clientChannel) {
-    KJ_CASE_ONEOF(channel, uint) {
-      return context.getHttpClient(channel, true, kj::none, traceContext);
-    }
-    KJ_CASE_ONEOF(channel, IoOwn<IoChannelFactory::SubrequestChannel>) {
-      auto worker = context.getSubrequest(
-          [&](TraceContext& tracing, IoChannelFactory&) {
-        return channel->startRequest({
-          .cfBlobJson = kj::none,
-          .parentSpan = tracing.getInternalSpanParent(),
-          .userSpanParent = tracing.getUserSpanParent(),
-        });
-      },
-          {
-            .inHouse = true,
-            .wrapMetrics = false,
-            .existingTraceContext = traceContext,
-          });
-      return asHttpClient(kj::mv(worker));
-    }
-  }
-  KJ_UNREACHABLE;
+  return clientChannel.getHttpClient(context, traceContext);
 }
 
 TraceContext R2Bucket::makeR2TraceContext(kj::LiteralStringConst spanName,
@@ -584,20 +562,7 @@ jsg::Promise<kj::Maybe<jsg::Ref<R2Bucket::HeadResult>>> R2Bucket::head(jsg::Lock
 
 // Retrieves the RPC method with name methodName.
 jsg::Ref<JsRpcProperty> R2Bucket::getRpcMethod(jsg::Lock& js, kj::StringPtr methodName) {
-  auto fetcher = [&]() -> ServiceStub {
-    KJ_SWITCH_ONEOF(clientChannel) {
-      KJ_CASE_ONEOF(channel, uint) {
-        return newServiceStub(
-            js, ServiceTarget(channel, ServiceTarget::RequiresHostAndProtocol::NO, InHouse::YES));
-      }
-      KJ_CASE_ONEOF(channel, IoOwn<IoChannelFactory::SubrequestChannel>) {
-        return newServiceStub(js,
-            ServiceTarget(IoContext::current().addObject(kj::addRef(*channel)),
-                ServiceTarget::RequiresHostAndProtocol::NO, InHouse::YES));
-      }
-    }
-    KJ_UNREACHABLE;
-  }();
+  auto fetcher = clientChannel.newServiceStub(js);
 
   // getRpcMethodInternal skips the `rpc` compatibility gate, which matters because R2 bindings must
   // keep working on compat dates older than that flag. The lookup is lazy and never fails for a
@@ -814,14 +779,8 @@ jsg::Ref<R2Bucket> R2Bucket::deserialize(
   auto& cap = KJ_REQUIRE_NONNULL(frankenvalueHandler.get(deserializer.readRawUint32()),
       "serialized R2Bucket had invalid cap table index");
 
-  KJ_IF_SOME(channel, kj::tryDowncast<IoChannelFactory::SubrequestChannel>(cap)) {
-    // Decoding dynamic ctx.props: the cap is a live subrequest channel.
-    return js.alloc<R2Bucket>(FeatureFlags(workerd::FeatureFlags::get(js)),
-        IoContext::current().addObject(channel.addRef()));
-  } else KJ_IF_SOME(channel, kj::tryDowncast<IoChannelCapTableEntry>(cap)) {
-    // Decoding dynamic isolate env: the cap is a numbered I/O channel.
-    return js.alloc<R2Bucket>(workerd::FeatureFlags::get(js),
-        channel.getChannelNumber(IoChannelCapTableEntry::Type::SUBREQUEST));
+  KJ_IF_SOME(channel, BindingChannel::tryFromCap(cap)) {
+    return js.alloc<R2Bucket>(FeatureFlags(workerd::FeatureFlags::get(js)), kj::mv(channel));
   } else {
     KJ_FAIL_REQUIRE("R2Bucket capability in Frankenvalue is not a SubrequestChannel?");
   }
@@ -1937,8 +1896,8 @@ kj::ArrayPtr<kj::StringPtr> fillR2Path(
 }
 
 kj::Maybe<kj::Own<jsg::Wrappable>> R2Bucket::snapshotClone() const {
-  KJ_IF_SOME(channel, clientChannel.tryGet<uint>()) {
-    return ownAsWrappable(kj::refcounted<R2Bucket>(snapshot_clone_tag_t{}, *this, channel));
+  KJ_IF_SOME(number, clientChannel.tryGetNumber()) {
+    return ownAsWrappable(kj::refcounted<R2Bucket>(snapshot_clone_tag_t{}, *this, number));
   }
   return kj::none;
 }

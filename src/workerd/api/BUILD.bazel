@@ -293,6 +293,31 @@ wd_cc_library(
 )
 
 wd_cc_library(
+    name = "binding-channel",
+    srcs = ["binding-channel.c++"],
+    hdrs = ["binding-channel.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/workerd/io",
+    ],
+)
+
+wd_cc_library(
+    name = "kv-io",
+    srcs = ["kv-io.c++"],
+    hdrs = ["kv-io.h"],
+    implementation_deps = [
+        "//src/workerd/util:http-util",
+        "//src/workerd/util:mimetype",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":binding-channel",
+        "//src/workerd/io",
+    ],
+)
+
+wd_cc_library(
     name = "kv",
     srcs = [
         "kv.c++",
@@ -301,11 +326,13 @@ wd_cc_library(
         "kv.h",
     ],
     implementation_deps = [
-        "//src/workerd/util:http-util",
-        "//src/workerd/util:mimetype",
+        "//src/workerd/api/kv-handle",
+        "//src/workerd/api/kv-handle:ffi",
+        "//src/workerd/util:autogate",
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":kv-io",
         "//src/workerd/io",
     ],
 )
@@ -423,6 +450,7 @@ wd_cc_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":binding-channel",
         "//src/workerd/io",
     ],
 )

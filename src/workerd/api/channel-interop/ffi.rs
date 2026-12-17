@@ -376,8 +376,7 @@ impl Fetcher {
         jsg_cpp::call_cpp(lock, |isolate| unsafe {
             bridge::fetcher_subrequest_channel(isolate, self, io_context.as_ffi(), &mut slot)
         })?;
-        let channel = Option::from(slot)
-            .unwrap_or_else(|| unreachable!("a shim that completed sets its result"));
+        let channel = jsg_cpp::set_by_shim(Option::from(slot))?;
         Ok(ScopedChannel::new(
             io_context,
             SubrequestChannel::from_kj(channel),
@@ -404,7 +403,7 @@ impl Fetcher {
                 bridge::fetcher_new(isolate, id, channel, result)
             })
         }?;
-        Ok(fetcher.unwrap_or_else(|| unreachable!("a shim that completed sets its result")))
+        jsg_cpp::set_by_shim(fetcher)
     }
 
     /// A new `Fetcher` on the numbered channel `channel` of the Worker's `IoChannelFactory`, as
@@ -433,7 +432,7 @@ impl Fetcher {
                 )
             })
         }?;
-        Ok(fetcher.unwrap_or_else(|| unreachable!("a shim that completed sets its result")))
+        jsg_cpp::set_by_shim(fetcher)
     }
 
     /// C++ `callRpcMethodInternal(js, name, args)`: calls the RPC method `name` of the service
@@ -459,9 +458,8 @@ impl Fetcher {
         jsg_cpp::call_cpp(lock, |isolate| unsafe {
             bridge::fetcher_call_rpc_method(isolate, self, name, &args, &mut slot)
         })?;
-        // SAFETY: the shim set `slot` to a handle in the lock's scope `'s`.
-        Ok(unsafe { v8::Local::from_ffi_maybe(slot) }
-            .unwrap_or_else(|| unreachable!("a shim that completed sets its result")))
+        // SAFETY: `slot` is empty or a handle the shim set in the lock's scope `'s`.
+        jsg_cpp::set_by_shim(unsafe { v8::Local::from_ffi_maybe(slot) })
     }
 
     /// C++ `mapVirtualHost(js, port)`, as `ctx.mapVirtualHost(fetcher, port)` and the
@@ -499,8 +497,7 @@ impl DurableObjectClass {
         jsg_cpp::call_cpp(lock, |isolate| unsafe {
             bridge::durable_object_class_channel(isolate, self, io_context.as_ffi(), &mut slot)
         })?;
-        let channel = Option::from(slot)
-            .unwrap_or_else(|| unreachable!("a shim that completed sets its result"));
+        let channel = jsg_cpp::set_by_shim(Option::from(slot))?;
         Ok(ScopedChannel::new(
             io_context,
             ActorClassChannel::from_kj(channel),
@@ -528,6 +525,6 @@ impl DurableObjectClass {
                 bridge::durable_object_class_new(isolate, id, channel, result)
             })
         }?;
-        Ok(class.unwrap_or_else(|| unreachable!("a shim that completed sets its result")))
+        jsg_cpp::set_by_shim(class)
     }
 }

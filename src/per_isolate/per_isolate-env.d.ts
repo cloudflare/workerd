@@ -424,6 +424,9 @@ interface NativeOpsByName {
     // name (jsg::JsObject::getPrivate() and setPrivate()). V8-private
     // properties are neither reflected by JavaScript nor inherited.
     getPrivateSymbol(name: string): symbol;
+    // The key of a new V8-private property with no name, which no other code
+    // can reach: only code given the key reads or writes it.
+    newPrivateSymbol(): symbol;
     // Calls fn as a reaction to an already-resolved promise, through V8's
     // Promise::Then(), so scheduling runs no user code (no species lookup). A
     // throw rejects the reaction's promise, reported as unhandled.

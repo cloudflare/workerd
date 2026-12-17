@@ -194,7 +194,11 @@ namespace workerd::util {
   /* WorkerEntrypoint, DurableObject and WorkflowEntrypoint, the base classes that                 \
      cloudflare:workers exports, are the TypeScript classes from the per-isolate bootstrap         \
      (src/per_isolate/entrypoints.ts) rather than the C++ classes in api/workers-module.h. */       \
-  V(TS_RPC_ENTRYPOINTS)
+  V(TS_RPC_ENTRYPOINTS)                                                                            \
+  /* KV namespace bindings are the TypeScript KvNamespace (src/per_isolate/kv/) over the Rust      \
+     KvHandle (src/workerd/api/kv-handle/) rather than the C++ class in api/kv.h. The gate is read \
+     when a binding is made. */                                                                    \
+  V(TS_KV_NAMESPACE)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

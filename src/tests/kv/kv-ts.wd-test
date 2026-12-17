@@ -1,0 +1,33 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Kv = import "kv-modules.capnp";
+
+# Runs the KV suite against the TypeScript KvNamespace
+# (src/per_isolate/kv/kv-namespace.ts) over the Rust KvHandle (the
+# TS_KV_NAMESPACE autogate), on the C++ streams implementation, with
+# byte-for-byte the same modules and services as kv-cpp.wd-test.
+#
+# kv-spans-tail comes last, so that its test starts after every kv-spans
+# test has run; it then waits for their tail events.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "kv-ts",
+      worker = (
+        modules = Kv.modules,
+        compatibilityFlags = Kv.flags,
+        bindings = [
+          (name = "KV", kvNamespace = "kv-mock"),
+          (name = "MOCK", service = "kv-mock"),
+          (name = "USING_TS_IMPL", json = "true"),
+          (name = "USING_TS_STREAMS", json = "false"),
+        ],
+      )
+    ),
+    (name = "kv-mock", worker = Kv.mockWorker),
+    (name = "kv-no-experimental", worker = Kv.noExperimentalWorker),
+    (name = "kv-spec-attributes", worker = Kv.specAttributesWorker),
+    (name = "kv-spans", worker = Kv.spansWorker),
+    (name = "kv-spans-tail", worker = Kv.spansTailWorker),
+  ],
+  autogates = ["workerd-autogate-ts-kv-namespace"],
+);

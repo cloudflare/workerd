@@ -5,14 +5,11 @@
 #pragma once
 
 #include <workerd/api/js-readable-stream.h>
+#include <workerd/api/kv-io.h>
 #include <workerd/api/worker-rpc.h>
 #include <workerd/io/limit-enforcer.h>
 #include <workerd/jsg/jsg.h>
 
-namespace kj {
-class HttpClient;
-class HttpHeaders;
-}  // namespace kj
 namespace workerd {
 class IoContext;
 }
@@ -21,31 +18,22 @@ namespace workerd::api {
 // A capability to a KV namespace.
 class KvNamespace: public jsg::Object {
  public:
-  struct AdditionalHeader {
-    kj::String name;
-    kj::String value;
+  using AdditionalHeader = KvAdditionalHeader;
 
-    JSG_MEMORY_INFO(AdditionalHeader) {
-      tracker.trackField("name", name);
-      tracker.trackField("value", value);
-    }
-  };
-
-  // `subrequestChannel` is what to pass to IoContext::getHttpClient() to get an HttpClient
-  // representing this namespace. It is also used to construct fetcher for JSRPC methods.
+  // `subrequestChannel` is the numbered channel the namespace's requests go to.
   // `additionalHeaders` is what gets appended to every outbound request.
   explicit KvNamespace(
       kj::String bindingName, kj::Array<AdditionalHeader> additionalHeaders, uint subrequestChannel)
-      : additionalHeaders(kj::mv(additionalHeaders)),
-        subrequestChannel(subrequestChannel),
+      : io(BindingChannel(subrequestChannel), kj::mv(additionalHeaders)),
         bindingName(kj::mv(bindingName)) {}
 
-  // Construct a KvNamespace backed by a live subrequest channel rather than a channel number, used
-  // when the binding is carried as a capability (e.g. via `ctx.props`).
-  explicit KvNamespace(IoOwn<IoChannelFactory::SubrequestChannel> subrequestChannel)
-      : additionalHeaders(nullptr),
-        subrequestChannel(kj::mv(subrequestChannel)),
+  // A namespace without a binding name or additional headers, as decoded from a capability (e.g.
+  // in `ctx.props`).
+  explicit KvNamespace(BindingChannel channel)
+      : io(kj::mv(channel), kj::Array<AdditionalHeader>()),
         bindingName(nullptr) {}
+
+  KvNamespace(kj::String bindingName, KvIo io): io(kj::mv(io)), bindingName(kj::mv(bindingName)) {}
 
   struct GetOptions {
     jsg::Optional<kj::String> type;
@@ -265,37 +253,32 @@ class KvNamespace: public jsg::Object {
   }
 
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
-    tracker.trackField("additionalHeaders", additionalHeaders.asPtr());
+    io.visitForMemoryInfo(tracker);
   }
 
   // serialize() always throws; only deserialize() (from a Frankenvalue capability, e.g. ctx.props)
-  // is supported.
+  // is supported. Under the TS_KV_NAMESPACE autogate, deserialize() makes a binding of the
+  // TypeScript KvNamespace, as newKvNamespaceBinding() does.
   void serialize(jsg::Lock& js, jsg::Serializer& serializer);
-  static jsg::Ref<KvNamespace> deserialize(
+  static kj::OneOf<jsg::Ref<KvNamespace>, jsg::JsObject> deserialize(
       jsg::Lock& js, rpc::SerializationTag tag, jsg::Deserializer& deserializer);
 
   JSG_SERIALIZABLE(rpc::SerializationTag::KV_NAMESPACE);
 
- protected:
-  // Do the boilerplate work of constructing an HTTP client to KV. Setting a KvOptType causes
-  // the limiter for that op type to be checked. If a string is used, there isn't any limiter
-  // enforcement.
-  // NOTE: The urlStr is added to the headers as a non-owning reference and thus must outlive
-  // the usage of the headers.
-  kj::Own<kj::HttpClient> getHttpClient(IoContext& context,
-      kj::HttpHeaders& headers,
-      kj::OneOf<LimitEnforcer::KvOpType, kj::LiteralStringConst> opTypeOrName,
-      kj::StringPtr urlStr,
-      TraceContext& traceContext);
-
  private:
-  kj::Array<AdditionalHeader> additionalHeaders;
-
-  // A channel number, or a live channel when the binding is carried as a capability (e.g. props).
-  kj::OneOf<uint, IoOwn<IoChannelFactory::SubrequestChannel>> subrequestChannel;
+  KvIo io;
 
   kj::String bindingName;
 };
+
+// Builds the JavaScript value of a KV namespace binding: the value an embedder puts in `env`
+// for a binding configured with a numbered subrequest channel. `additionalHeaders` is appended,
+// in order, to every outbound request. Embedders call this rather than allocating a KvNamespace
+// themselves, so the binding's JavaScript type is decided in one place.
+v8::Local<v8::Value> newKvNamespaceBinding(jsg::Lock& js,
+    kj::String bindingName,
+    kj::Array<KvNamespace::AdditionalHeader> additionalHeaders,
+    uint subrequestChannel);
 
 #define EW_KV_ISOLATE_TYPES                                                                        \
   api::KvNamespace, api::KvNamespace::ListOptions, api::KvNamespace::GetOptions,                   \

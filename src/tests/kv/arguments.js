@@ -180,6 +180,34 @@ export const getOptionsConversion = {
   },
 };
 
+// getWithMetadata() of one key converts the same options as get(), and
+// throws where get() does.
+export const getWithMetadataOptionsConversion = {
+  async test() {
+    const options = {
+      'type banana': 'banana',
+      'cacheTtl 60': { cacheTtl: 60 },
+      'cacheTtl 2**31': { cacheTtl: 2 ** 31 },
+      'cacheTtl bigint': { cacheTtl: 5n },
+      'symbol options': Symbol('o'),
+      'getter throws': {
+        get type() {
+          throw new RangeError('getter threw');
+        },
+      },
+    };
+    await runVectors(
+      EXPECTED,
+      'getWithMetadataOptionsConversion',
+      Object.entries(options).map(([label, value]) => ({
+        name: `getWithMetadata options ${label}`,
+        run: () => KV.getWithMetadata('k', value),
+        responses: JSON_BODY,
+      }))
+    );
+  },
+};
+
 // Bulk get converts the same options, then puts them in the request body.
 export const bulkGetOptionsConversion = {
   async test() {
@@ -779,6 +807,32 @@ const EXPECTED = {
       'GET https://fake-host/[object%20Object]?urlencoded=true body=""'
     ),
     'getWithMetadata no arguments': threw(GET_WITH_METADATA_KEY_NOT_OF_TYPE),
+  },
+  getWithMetadataOptionsConversion: {
+    'getWithMetadata options type banana': rejected(
+      UNKNOWN_TYPE,
+      'GET https://fake-host/k?urlencoded=true body=""'
+    ),
+    'getWithMetadata options cacheTtl 60': resolved(
+      { value: '{"v":1}', metadata: null, cacheStatus: null },
+      'GET https://fake-host/k?urlencoded=true&cache_ttl=60 body=""'
+    ),
+    'getWithMetadata options cacheTtl 2**31': {
+      ...threw(OUT_OF_RANGE),
+      unusedResponses: 1,
+    },
+    'getWithMetadata options cacheTtl bigint': {
+      ...threw('TypeError: Cannot convert a BigInt value to a number'),
+      unusedResponses: 1,
+    },
+    'getWithMetadata options symbol options': {
+      ...threw(SYMBOL_TO_STRING),
+      unusedResponses: 1,
+    },
+    'getWithMetadata options getter throws': {
+      ...threw('RangeError: getter threw'),
+      unusedResponses: 1,
+    },
   },
   listOptionsConversion: {
     'list options no argument': resolved(

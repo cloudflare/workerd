@@ -1,0 +1,64 @@
+load("//:build/kj_test.bzl", "kj_test")
+load("//:build/wd_cc_library.bzl", "wd_cc_library")
+load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
+
+# KvHandle, a KV namespace binding implemented in Rust: it checks arguments, tags the span with
+# the request and shapes each result, as kv.c++ does, and sends its requests through C++ KvIo,
+# through the shims in ffi.h. C++ creates it with api::newKvHandle() (kv-handle.h).
+wd_rust_crate(
+    name = "kv-handle",
+    srcs = [
+        "ffi.rs",
+        "lib.rs",
+        "options.rs",
+    ],
+    cxx_bridge_deps = [
+        "//src/rust/jsg",
+        "//src/rust/jsg-cpp:ffi",
+        "//src/workerd/api:kv-io",
+    ],
+    cxx_bridge_hdrs = ["ffi.h"],
+    cxx_bridge_src = "ffi.rs",
+    link_deps = [":ffi"],
+    proc_macro_deps = ["//src/rust/jsg-macros"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/rust/jsg",
+        "//src/rust/jsg-cpp",
+        "//src/workerd/api/channel-interop",
+        "//src/workerd/io/io-context",
+    ],
+)
+
+# The C++ shims that `ffi.rs` calls, and the definition of `api::newKvHandle()` (`kv-handle.h`).
+wd_cc_library(
+    name = "ffi",
+    srcs = ["ffi.c++"],
+    hdrs = [
+        "ffi.h",
+        "kv-handle.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":ffi.rs@cxx",
+        "//src/rust/jsg:ffi",
+        "//src/rust/jsg-cpp:ffi",
+        "//src/workerd/api:kv-io",
+        "//src/workerd/io",
+        "//src/workerd/io/io-context:current-with-id",
+    ],
+)
+
+# KvHandle in requests of a real worker, operation by operation against the C++ KV binding: the
+# same scripts, the same bytes on the wire, results, errors, limits, output locks and spans.
+kj_test(
+    src = "kv-parity-test.c++",
+    deps = [
+        ":ffi",
+        ":kv-handle",
+        "//src/workerd/api:kv",
+        "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+        "//src/workerd/util:strong-bool",
+    ],
+)

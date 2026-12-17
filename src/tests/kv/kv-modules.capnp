@@ -82,6 +82,14 @@ const noExperimentalLegacyWorker :Workerd.Worker = (
   ],
 );
 
+# The binding under spec_compliant_property_attributes, which changes method
+# lengths. The flag is experimental.
+const specAttributesWorker :Workerd.Worker = (
+  modules = [(name = "spec-attributes", esModule = embed "spec-attributes.js")],
+  compatibilityFlags = ["nodejs_compat", "experimental", "spec_compliant_property_attributes"],
+  bindings = [(name = "KV", kvNamespace = "kv-mock")],
+);
+
 # Makes the KV calls whose spans spansTailWorker checks.
 const spansWorker :Workerd.Worker = (
   modules = [

@@ -276,7 +276,10 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   and read and written as `object[key]`; C++ reaches them by the same name.
   The properties are neither reflected nor inherited, and the keys must stay
   in module scope. Ordinary symbols, including `getApiSymbol` results, are
-  reflection-visible and are not secrets.
+  reflection-visible and are not secrets. A key that only one module may
+  use is `nativeOps('util').newPrivateSymbol()` (`v8::Private::New`): it
+  has no name, so C++ gives that module's objects their value through a
+  function the module exports (kv/kv-namespace.ts's attachHandle()).
 - **Structured serialization** (`structuredClone()`, `postMessage()`, RPC,
   Durable Object storage) goes through `serialization.ts`, a leaf module
   modelled on Node.js's js_transferable, which `main.ts` loads whatever the

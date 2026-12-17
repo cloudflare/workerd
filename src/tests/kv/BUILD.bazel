@@ -5,18 +5,26 @@ load("//:build/wd_test.bzl", "wd_test")
 #   kv-cpp-ts-streams: the C++ KvNamespace on TypeScript streams (the
 #     TS_WEB_STREAMS autogate);
 #   kv-cpp-legacy: the C++ KvNamespace on C++ streams, with the date-gated
-#     flags KV depends on turned off.
+#     flags KV depends on turned off;
+#   kv-ts: the TypeScript KvNamespace over the Rust KvHandle (the
+#     TS_KV_NAMESPACE autogate) on C++ streams;
+#   kv-ts-ts-streams: the TypeScript KvNamespace on TypeScript streams;
+#   kv-ts-legacy: the TypeScript KvNamespace on C++ streams, with the flags
+#     of kv-cpp-legacy.
 #
 # The C++-streams cells' @all-autogates variants leave out the ts-web-streams
 # autogate, which would swap in TypeScript streams under a cell whose
-# USING_TS_STREAMS binding says C++.
+# USING_TS_STREAMS binding says C++, and the C++ KvNamespace cells' leave out
+# the ts-kv-namespace autogate, which would swap in the TypeScript KvNamespace
+# under a cell whose USING_TS_IMPL binding says C++.
 #
 # The cells are "large": a run takes 3 to 6 s on an idle bazelflare executor
 # in a debug build, but loaded executors took up to 13.7 s (kv-cpp-ts-streams),
 # 9.7 s (kv-cpp-legacy) and 7.7 s (kv-cpp) of the 15 s "medium" timeout.
 #
-# kv-cpp-legacy has no @all-autogates variant: its point is the flags, which
-# kv-cpp's @all-autogates variant already crosses with the autogates.
+# The legacy cells have no @all-autogates variant: their point is the flags,
+# which the other cells' @all-autogates variants already cross with the
+# autogates.
 
 kv_suite_srcs = glob(["*.js"]) + [
     "kv-modules.capnp",
@@ -26,7 +34,10 @@ kv_suite_srcs = glob(["*.js"]) + [
 wd_test(
     size = "large",
     src = "kv-cpp.wd-test",
-    all_autogates_variant_excludes = ["ts-web-streams"],
+    all_autogates_variant_excludes = [
+        "ts-kv-namespace",
+        "ts-web-streams",
+    ],
     args = ["--experimental"],
     data = kv_suite_srcs,
 )
@@ -34,6 +45,7 @@ wd_test(
 wd_test(
     size = "large",
     src = "kv-cpp-ts-streams.wd-test",
+    all_autogates_variant_excludes = ["ts-kv-namespace"],
     args = ["--experimental"],
     data = kv_suite_srcs,
 )
@@ -41,6 +53,29 @@ wd_test(
 wd_test(
     size = "large",
     src = "kv-cpp-legacy.wd-test",
+    args = ["--experimental"],
+    data = kv_suite_srcs,
+    generate_all_autogates_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "kv-ts.wd-test",
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    args = ["--experimental"],
+    data = kv_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "kv-ts-ts-streams.wd-test",
+    args = ["--experimental"],
+    data = kv_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "kv-ts-legacy.wd-test",
     args = ["--experimental"],
     data = kv_suite_srcs,
     generate_all_autogates_variant = False,

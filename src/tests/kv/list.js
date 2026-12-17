@@ -176,23 +176,11 @@ const INTERNAL_ERROR = {
   ),
 };
 
-// The C++ class fails a KJ_ASSERT, which a TypeScript class cannot
-// reasonably reproduce: there, any Error rejection is accepted.
-const ANY_ERROR = {
-  constructorIsError: true,
-  message: matching('a string', (m) => typeof m === 'string'),
-};
-
 const EXPECTED = {
   listNonObjectAnswer: {
     'list answering null': INTERNAL_ERROR,
     'list answering "str"': INTERNAL_ERROR,
     'list answering 5': INTERNAL_ERROR,
-  },
-  'listNonObjectAnswer:ts': {
-    'list answering null': ANY_ERROR,
-    'list answering "str"': ANY_ERROR,
-    'list answering 5': ANY_ERROR,
   },
   listResponses: {
     'list response string metadata parsed': resolved(
