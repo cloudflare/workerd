@@ -403,7 +403,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "fNAuGx/h5Z35DSaPhzemZUmVy776HDpO2ebX+MyTjLo=",
+        "usagesDigest": "e4dJty+OC95eCXYlIOaq1iZRGajmyUdUjULYyzrBzv4=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -919,7 +919,9 @@
               "patch_strip": 1,
               "patch_tool": "",
               "patches": [
-                "@@//:patches/wpt/0001-disable-virtualenv-for-serve-command.patch"
+                "@@//:patches/wpt/0001-disable-virtualenv-for-serve-command.patch",
+                "@@//:patches/wpt/0002-make-stash-take-atomic.patch",
+                "@@//:patches/wpt/0003-close-connections-wptserve-cannot-frame.patch"
               ],
               "remote_file_integrity": {},
               "remote_file_urls": {},

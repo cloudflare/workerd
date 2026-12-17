@@ -1,0 +1,33 @@
+diff --git a/tools/wptserve/wptserve/response.py b/tools/wptserve/wptserve/response.py
+index 5662cea..949fa91 100644
+--- a/tools/wptserve/wptserve/response.py
++++ b/tools/wptserve/wptserve/response.py
+@@ -229,6 +229,10 @@ class Response:
+ 
+     def write_content(self):
+         """Write out the response content"""
++        # A 204 or 304 response ends at its headers, so content written after them would be read
++        # as the start of the next response on the connection.
++        if self.status[0] in (204, 304):
++            return
+         if self.request.method != "HEAD" or self.send_body_for_head_request:
+             for item in self.iter_content():
+                 self.writer.write_content(item)
+diff --git a/tools/wptserve/wptserve/server.py b/tools/wptserve/wptserve/server.py
+index d97de75..64ad8c2 100644
+--- a/tools/wptserve/wptserve/server.py
++++ b/tools/wptserve/wptserve/server.py
+@@ -339,6 +339,13 @@ class BaseWebTestRequestHandler(http.server.BaseHTTPRequestHandler):
+         with Request(self) as request:
+             response = Response(self, request)
+ 
++            # The request body is only read up to its Content-Length, so the rest of a body sent
++            # with a Transfer-Encoding would be parsed as the next request. Close the connection
++            # instead, and tell the client so that it doesn't reuse it.
++            if request.headers.get("Transfer-Encoding") is not None:
++                response.headers.set("Connection", "close")
++                response.close_connection = True
++
+             if request.method == "CONNECT":
+                 self.handle_connect(response)
+                 return

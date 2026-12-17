@@ -1,0 +1,23 @@
+diff --git a/tools/wptserve/wptserve/stash.py b/tools/wptserve/wptserve/stash.py
+index ed185c1..ea27d8c 100644
+--- a/tools/wptserve/wptserve/stash.py
++++ b/tools/wptserve/wptserve/stash.py
+@@ -224,15 +224,9 @@ class Stash:
+         :param path: The path that has access to read the data (by default
+                      the current request path)"""
+         internal_key = self._wrap_key(key, path)
+-        value = self.data.get(internal_key, None)
+-        if value is not None:
+-            try:
+-                self.data.pop(internal_key)
+-            except KeyError:
+-                # Silently continue when pop error occurs.
+-                pass
+-
+-        return value
++        # A single pop() so that a value put between a separate get() and pop() can't be
++        # removed without being returned.
++        return self.data.pop(internal_key, None)
+ 
+ 
+ class StashError(Exception):
