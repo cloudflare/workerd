@@ -316,4 +316,13 @@ kj::String uriEncodeControlChars(kj::ArrayPtr<const byte> bytes) {
   return kj::String(result.releaseAsArray());
 }
 
+kj::String uriEncodeControlChars(kj::String&& str) {
+  for (byte b: str.asBytes()) {
+    if (b <= 0x20) {
+      return uriEncodeControlChars(str.asBytes());
+    }
+  }
+  return kj::mv(str);
+}
+
 }  // namespace workerd::api

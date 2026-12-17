@@ -161,6 +161,11 @@ class JsReadableStream final {
   // Inspects only C++-side state; a jsg::Lock& is not required.
   bool isBufferBacked() const;
 
+  // If this stream is backed by an unlocked, undisturbed in-memory buffer, consumes the stream
+  // (leaving it locked and disturbed, matching pumpTo()) and returns a shared reference to the
+  // backing kj-heap Buffer. Returns kj::none otherwise.
+  kj::Maybe<kj::Arc<Buffer>> tryConsumeBuffer(jsg::Lock& js);
+
   // True if the stream has been read from / consumed at all. Not const: for the C++ backend this
   // dispatches to ReadableStream::isDisturbed(), which is non-const.
   bool isDisturbed(jsg::Lock& js);

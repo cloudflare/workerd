@@ -337,6 +337,12 @@ class ReadableStreamSource: public kj::PtrTarget {
     return kj::none;
   }
 
+  // True if this source is an unconsumed in-memory view matching `expectedView` exactly (with no
+  // size cap, since callers hand off the backing buffer without copying under the isolate lock).
+  virtual bool matchesUnconsumedBuffer(kj::ArrayPtr<const kj::byte> expectedView) const {
+    return false;
+  }
+
   // The ReadableStreamSource version of pumpTo() has no `amount` parameter, since the Streams spec
   // only defines pumping everything.
   //
@@ -726,6 +732,14 @@ class ReadableStreamController {
 
   virtual kj::Promise<DeferredProxy<void>> pumpTo(
       jsg::Lock& js, kj::Own<WritableStreamSink> sink, bool end) = 0;
+
+  // If this controller is unlocked, undisturbed, and its readable source's buffered bytes match
+  // `expectedView`, consumes the stream (same state transition as pumpTo()) and returns true.
+  // Never mutates the stream when returning false.
+  virtual bool tryConsumeExpectedBufferedSource(
+      jsg::Lock& js, kj::ArrayPtr<const kj::byte> expectedView) {
+    return false;
+  }
 
   // If pumpTo() pumps to a system stream, what is the best encoding for that system stream to
   // use? This is just a hint.

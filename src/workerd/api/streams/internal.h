@@ -134,6 +134,9 @@ class ReadableStreamInternalController: public ReadableStreamController, public 
   kj::Promise<DeferredProxy<void>> pumpTo(
       jsg::Lock& js, kj::Own<WritableStreamSink> sink, bool end) override;
 
+  bool tryConsumeExpectedBufferedSource(
+      jsg::Lock& js, kj::ArrayPtr<const kj::byte> expectedView) override;
+
   StreamEncoding getPreferredEncoding() override;
 
   kj::Own<ReadableStreamController> detach(jsg::Lock& js, bool ignoreDisturbed) override;

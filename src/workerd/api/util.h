@@ -91,6 +91,7 @@ kj::String fastEncodeBase64Url(kj::ArrayPtr<const byte> bytes);
 kj::Array<char16_t> fastEncodeUtf16(kj::ArrayPtr<const char> bytes);
 
 kj::String uriEncodeControlChars(kj::ArrayPtr<const byte> bytes);
+kj::String uriEncodeControlChars(kj::String&& str);
 
 // Hands `promise` off to a holder that outlives the caller, reporting its outcome
 // through `fulfiller`. Fulfilling or rejecting a fulfiller whose promise is already

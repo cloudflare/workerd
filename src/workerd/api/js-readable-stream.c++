@@ -1074,6 +1074,56 @@ bool JsReadableStream::isBufferBacked() const {
   return false;
 }
 
+kj::Maybe<kj::Arc<JsReadableStream::Buffer>> JsReadableStream::tryConsumeBuffer(jsg::Lock& js) {
+  KJ_IF_SOME(i, impl) {
+    KJ_IF_SOME(buffer, i.maybeOwnedBuffer) {
+      if (!IoContext::hasCurrent()) {
+        return kj::none;
+      }
+      KJ_SWITCH_ONEOF(i.stream) {
+        KJ_CASE_ONEOF(stream, jsg::Ref<ReadableStream>) {
+          if (stream->getController().tryConsumeExpectedBufferedSource(js, buffer->view)) {
+            cachedIsDisturbed = true;
+            return buffer.addRef();
+          }
+          return kj::none;
+        }
+        KJ_CASE_ONEOF(obj, jsg::JsRef<jsg::JsObject>) {
+          auto handle = obj.getHandle(js);
+          if (!handle.hasPrivate(js, "kExtractNativeSource"_kj) ||
+              getReadableStreamIsLocked(js, handle) || getReadableStreamIsDisturbed(js, handle)) {
+            return kj::none;
+          }
+          // Check that the underlying source is still at the exact start of `buffer->view`
+          // BEFORE extracting/mutating the stream.
+          auto sourceValue = webstreams::dispatchCall(js, "getReadableStreamNativeSource", handle);
+          if (sourceValue.isUndefined()) {
+            return kj::none;
+          }
+          auto& handler =
+              KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<ReadableStreamNativeSource>>());
+          auto nativeSource = KJ_ASSERT_NONNULL(handler.tryUnwrap(js, sourceValue),
+              "getReadableStreamNativeSource did not return a ReadableStreamNativeSource");
+          if (nativeSource->tryGetLength(StreamEncoding::IDENTITY) != buffer->view.size()) {
+            return kj::none;
+          }
+          auto extractor = JSG_TRY_CAST_FUNCTION(handle.getPrivate(js, "kExtractNativeSource"_kj));
+          KJ_IF_SOME(fn, extractor) {
+            auto sourceObj = fn.call(js, handle);
+            auto extracted = KJ_ASSERT_NONNULL(handler.tryUnwrap(js, sourceObj),
+                "The kExtractNativeSource extractor did not return a ReadableStreamNativeSource");
+            (void)extracted->releaseForPump(js);
+            cachedIsDisturbed = true;
+            return buffer.addRef();
+          }
+          return kj::none;
+        }
+      }
+    }
+  }
+  return kj::none;
+}
+
 bool JsReadableStream::isDisturbed(jsg::Lock& js) {
   // Disturbed is a one-way switch
   if (cachedIsDisturbed) return true;

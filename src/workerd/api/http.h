@@ -26,6 +26,10 @@
 
 #include <kj/compat/http.h>
 #include <kj/compat/url.h>
+#include <kj/mutex.h>
+#include <kj/refcount.h>
+
+#include <atomic>
 
 namespace workerd::api {
 
@@ -705,6 +709,18 @@ class Request final: public Body {
     RELOAD,
   };
 
+  // Shared between WorkerEntrypoint::requestImpl and Request so incoming HTTP requests do not
+  // eagerly allocate an AbortController + AbortSignal unless request.signal (or getSignal())
+  // is actually accessed.
+  struct LazyIncomingSignal final: public kj::AtomicRefcounted {
+    enum class State : uint8_t { ACTIVE = 0, COMPLETED = 1, DISCONNECTED = 2 };
+    explicit LazyIncomingSignal(AbortSignal::Flag flag): flag(flag) {}
+    const AbortSignal::Flag flag;
+    mutable std::atomic<State> state{State::ACTIVE};
+    mutable std::atomic<bool> hasSignal{false};
+    kj::MutexGuarded<kj::Maybe<jsg::Ref<AbortSignal>>> signal;
+  };
+
   Request(jsg::Lock& js,
       kj::HttpMethod method,
       kj::StringPtr url,
@@ -716,13 +732,15 @@ class Request final: public Body {
       kj::Maybe<Body::ExtractedBody> body,
       kj::Maybe<jsg::Ref<AbortSignal>> thisSignal,
       CacheMode cacheMode = CacheMode::NONE,
-      Response_BodyEncoding responseBodyEncoding = Response_BodyEncoding::AUTO)
+      Response_BodyEncoding responseBodyEncoding = Response_BodyEncoding::AUTO,
+      kj::Maybe<kj::Arc<LazyIncomingSignal>> lazySignal = kj::none)
       : Body(js, kj::mv(body), *headers),
         method(method),
         url(kj::str(url)),
         redirect(redirect),
         headers(kj::mv(headers)),
         fetcher(kj::mv(fetcher)),
+        lazySignal(kj::mv(lazySignal)),
         cacheMode(cacheMode),
         cf(kj::mv(cf)),
         responseBodyEncoding(responseBodyEncoding) {
@@ -788,7 +806,7 @@ class Request final: public Body {
   // used only on the JavaScript side to conform to the spec, which requires
   // request.signal to always return an AbortSignal even if one is not actively
   // used on this request.
-  kj::Maybe<jsg::Ref<AbortSignal>> getSignal();
+  kj::Maybe<jsg::Ref<AbortSignal>> getSignal(jsg::Lock& js);
   jsg::Ref<AbortSignal> getThisSignal(jsg::Lock& js);
 
   // Clear the request's signal if the 'ignoreForSubrequests' flag is set. This happens when
@@ -953,6 +971,9 @@ class Request final: public Body {
   jsg::Ref<Headers> headers;
   kj::Maybe<ServiceStub> fetcher;
   kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<kj::Arc<LazyIncomingSignal>> lazySignal;
+
+  kj::Maybe<jsg::Ref<AbortSignal>> materializeLazySignal(jsg::Lock& js);
 
   CacheMode cacheMode = CacheMode::NONE;
 

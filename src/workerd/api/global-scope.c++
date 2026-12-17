@@ -531,23 +531,31 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
     kj::Maybe<kj::StringPtr> cfBlobJson,
     Worker::Lock& lock,
     kj::Maybe<ExportedHandler&> exportedHandler,
-    kj::Maybe<jsg::Ref<AbortSignal>> abortSignal) {
+    kj::Maybe<kj::Arc<Request::LazyIncomingSignal>> lazyAbortSignal) {
   TRACE_EVENT("workerd", "ServiceWorkerGlobalScope::request()");
-  // To construct a ReadableStream object, we're supposed to pass in an Own<AsyncInputStream>, so
-  // that it can drop the reference whenever it gets GC'ed. But in this case the stream's lifetime
-  // is not under our control -- it's attached to the request. So, we wrap it in a
-  // NeuterableInputStream which allows us to disconnect the stream before it becomes invalid.
-  auto ownRequestBody = newNeuterableInputStream(requestBody);
-  auto deferredNeuter = kj::defer([ownRequestBody = kj::addRef(*ownRequestBody)]() mutable {
-    // Make sure to cancel the request body stream since the native stream is no longer valid once
-    // the returned promise completes. Note that the KJ HTTP library deals with the fact that we
-    // haven't consumed the entire request body. After a normal response the stream is already
-    // neutered, so skip building an exception that would be discarded.
-    if (!ownRequestBody->isNeutered()) {
-      ownRequestBody->neuter(makeNeuterException(NeuterReason::CLIENT_DISCONNECTED));
+  // Only wrap `requestBody` in a NeuterableInputStream when the incoming request actually has a
+  // body. For body-less requests (e.g. GET/HEAD), JavaScript never receives a reference to
+  // `requestBody`, so we skip allocating a NeuterableInputStream and constructing neuter
+  // exceptions on every completed request.
+  const bool hasRequestBody = headers.get(kj::HttpHeaderId::CONTENT_LENGTH) != kj::none ||
+      headers.get(kj::HttpHeaderId::TRANSFER_ENCODING) != kj::none ||
+      requestBody.tryGetLength().orDefault(1) > 0;
+
+  struct RequestBodyNeuterGuard {
+    kj::Maybe<kj::Own<NeuterableInputStream>> stream;
+    void neuter(NeuterReason reason) {
+      KJ_IF_SOME(s, stream) {
+        if (!s->isNeutered()) {
+          s->neuter(makeNeuterException(reason));
+        }
+      }
     }
-  });
-  KJ_ON_SCOPE_FAILURE(ownRequestBody->neuter(makeNeuterException(NeuterReason::THREW_EXCEPTION)));
+    ~RequestBodyNeuterGuard() noexcept(false) {
+      neuter(NeuterReason::CLIENT_DISCONNECTED);
+    }
+  };
+  RequestBodyNeuterGuard neuterGuard;
+  KJ_ON_SCOPE_FAILURE(neuterGuard.neuter(NeuterReason::THREW_EXCEPTION));
 
   auto& ioContext = IoContext::current();
   jsg::Lock& js = lock;
@@ -578,9 +586,8 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
   // TODO(cleanup): Should KJ HTTP interfaces explicitly communicate the difference between a
   //   missing body and an empty one?
   kj::Maybe<Body::ExtractedBody> body;
-  if (headers.get(kj::HttpHeaderId::CONTENT_LENGTH) != kj::none ||
-      headers.get(kj::HttpHeaderId::TRANSFER_ENCODING) != kj::none ||
-      requestBody.tryGetLength().orDefault(1) > 0) {
+  if (hasRequestBody) {
+    auto& ownRequestBody = neuterGuard.stream.emplace(newNeuterableInputStream(requestBody));
     // We do not automatically decode gzipped request bodies because the fetch() standard doesn't
     // specify any automatic encoding of requests. https://github.com/whatwg/fetch/issues/589
     auto b = newSystemStream(kj::addRef(*ownRequestBody), StreamEncoding::IDENTITY);
@@ -615,8 +622,9 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
 
   auto jsRequest = js.alloc<Request>(js, method, url, Request::Redirect::MANUAL, kj::mv(jsHeaders),
       KJ_ASSERT_NONNULL(defaultFetcher).addRef(),
-      /* signal */ kj::mv(abortSignal), kj::mv(cf), kj::mv(body),
-      /* thisSignal */ kj::none, Request::CacheMode::NONE);
+      /* signal */ kj::none, kj::mv(cf), kj::mv(body),
+      /* thisSignal */ kj::none, Request::CacheMode::NONE, Response_BodyEncoding::AUTO,
+      kj::mv(lazyAbortSignal));
 
   // signal vs thisSignal
   // --------------------
@@ -630,17 +638,24 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
   // through to a fetch() call will behave the same as scripts which don't call .respondWith(): if
   // the request results in a redirect, the visitor will see that redirect.
 
-  auto event = js.alloc<FetchEvent>(kj::mv(jsRequest));
-
   uint tasksBefore = ioContext.taskCount();
 
   // We'll drop our span once the promise (fetch handler result) resolves.
   kj::Maybe<SpanBuilder> span = ioContext.makeTraceSpan("fetch_handler"_kjc);
   bool useDefaultHandling;
+  kj::Maybe<jsg::Promise<jsg::Ref<Response>>> maybeResponsePromise;
   KJ_IF_SOME(h, exportedHandler) {
     KJ_IF_SOME(f, h.fetch) {
-      auto promise = f(lock, event->getRequest(), h.env.addRef(js), h.getCtx(js));
-      event->respondWith(lock, kj::mv(promise));
+      auto promise = f(lock, kj::mv(jsRequest), h.env.addRef(js), h.getCtx(js));
+      if (ioContext.hasOutputGate()) {
+        // Once a Response is returned, we need to apply the output lock.
+        promise = promise.then(lock, [](jsg::Lock& js, jsg::Ref<Response>&& response) {
+          auto& context = IoContext::current();
+          return context.awaitIo(js, context.waitForOutputLocks(),
+              [response = kj::mv(response)](jsg::Lock&) mutable { return kj::mv(response); });
+        });
+      }
+      maybeResponsePromise = kj::mv(promise);
       useDefaultHandling = false;
     } else {
       // In modules mode we don't have a concept of "default handling".
@@ -649,8 +664,12 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
       JSG_FAIL_REQUIRE(Error, "Handler does not export a fetch() function.");
     }
   } else {
-    // Fire off the handlers.
+    // Legacy Service Worker syntax: allocate FetchEvent and dispatch to listeners.
+    auto event = js.alloc<FetchEvent>(kj::mv(jsRequest));
     useDefaultHandling = dispatchEventImpl(lock, event.addRef()).result;
+    if (!useDefaultHandling) {
+      maybeResponsePromise = event->getResponsePromise(lock);
+    }
   }
 
   if (useDefaultHandling) {
@@ -684,49 +703,69 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
     // Default handling doesn't rely on the IoContext at all so we can return it as a
     // deferred proxy task.
     return DeferredProxy<void>{promise.attach(kj::mv(adapter), kj::mv(client))};
-  } else KJ_IF_SOME(promise, event->getResponsePromise(lock)) {
+  } else KJ_IF_SOME(promise, maybeResponsePromise) {
     maybeJsStream = kj::none;  // Release reference to request body stream. We don't need it.
-    auto body2 = kj::addRef(*ownRequestBody);
 
     // The response is sent from within awaitJs()'s own continuation so that the promise returned
     // by send(), which owns the response body stream or the accepted WebSocket, is handed to the
     // KJ promise chain in the same microtask that created it. See awaitJs() for why. awaitJs()
     // also skips the continuation if this request was canceled, such as when the client
     // disconnected, in which case `response` would be a dangling reference.
-    return ioContext
-        .awaitJs(lock, kj::mv(promise),
-            [&response, allowWebSocket = headers.isWebSocket(), &headers, span = kj::mv(span)](
-                jsg::Lock& js,
-                jsg::Ref<Response> innerResponse) mutable -> kj::Promise<DeferredProxy<void>> {
+    auto responsePromise = ioContext.awaitJs(lock, kj::mv(promise),
+        [&response, allowWebSocket = headers.isWebSocket(), &headers, span = kj::mv(span)](
+            jsg::Lock& js,
+            jsg::Ref<Response> innerResponse) mutable -> kj::Promise<DeferredProxy<void>> {
       JSG_REQUIRE(innerResponse->getType() != "error"_kj, TypeError,
           "Return value from serve handler must not be an error response (like Response.error())");
 
       // Drop our fetch_handler span now that the promise has resolved.
       span = kj::none;
       return innerResponse->send(js, response, {.allowWebSocket = allowWebSocket}, headers);
-    })
-        .then(
-            [ownRequestBody = kj::mv(ownRequestBody), deferredNeuter = kj::mv(deferredNeuter)](
-                DeferredProxy<void> deferredProxy) mutable {
-      // In the case of bidirectional streaming, the request body stream needs to remain valid
-      // while proxying the response. So, arrange for neutering to happen only after the proxy
-      // task finishes.
-      deferredProxy.proxyTask = deferredProxy.proxyTask
-                                    .then([body = kj::addRef(*ownRequestBody)]() mutable {
-        body->neuter(makeNeuterException(NeuterReason::SENT_RESPONSE));
-      }, [body = kj::addRef(*ownRequestBody)](kj::Exception&& e) mutable {
+    });
+
+    KJ_IF_SOME(ownBody, neuterGuard.stream) {
+      auto ownRequestBody = kj::mv(ownBody);
+      neuterGuard.stream = kj::none;
+      auto body2 = kj::addRef(*ownRequestBody);
+      auto deferredNeuter = kj::defer([ownRequestBody = kj::addRef(*ownRequestBody)]() mutable {
+        // Make sure to cancel the request body stream since the native stream is no longer valid
+        // once the returned promise completes. After a normal response the stream is already
+        // neutered, so skip building an exception that would be discarded.
+        if (!ownRequestBody->isNeutered()) {
+          ownRequestBody->neuter(makeNeuterException(NeuterReason::CLIENT_DISCONNECTED));
+        }
+      });
+
+      return responsePromise.then(
+          [ownRequestBody = kj::mv(ownRequestBody), deferredNeuter = kj::mv(deferredNeuter)](
+              DeferredProxy<void> deferredProxy) mutable {
+        if (deferredProxy.isNoop) {
+          ownRequestBody->neuter(makeNeuterException(NeuterReason::SENT_RESPONSE));
+          deferredNeuter.cancel();
+          return deferredProxy;
+        }
+        // In the case of bidirectional streaming, the request body stream needs to remain valid
+        // while proxying the response. So, arrange for neutering to happen only after the proxy
+        // task finishes.
+        deferredProxy.proxyTask = deferredProxy.proxyTask
+                                      .then([body = kj::addRef(*ownRequestBody)]() mutable {
+          body->neuter(makeNeuterException(NeuterReason::SENT_RESPONSE));
+        }, [body = kj::addRef(*ownRequestBody)](kj::Exception&& e) mutable {
+          body->neuter(makeNeuterException(NeuterReason::THREW_EXCEPTION));
+          kj::throwException(kj::mv(e));
+        }).attach(kj::mv(deferredNeuter));
+
+        return deferredProxy;
+      },
+          [body = kj::mv(body2)](kj::Exception&& e) mutable -> DeferredProxy<void> {
+        // HACK: We depend on the fact that the success-case lambda above hasn't been destroyed yet
+        //   so `deferredNeuter` hasn't been destroyed yet.
         body->neuter(makeNeuterException(NeuterReason::THREW_EXCEPTION));
         kj::throwException(kj::mv(e));
-      }).attach(kj::mv(deferredNeuter));
-
-      return deferredProxy;
-    },
-            [body = kj::mv(body2)](kj::Exception&& e) mutable -> DeferredProxy<void> {
-      // HACK: We depend on the fact that the success-case lambda above hasn't been destroyed yet
-      //   so `deferredNeuter` hasn't been destroyed yet.
-      body->neuter(makeNeuterException(NeuterReason::THREW_EXCEPTION));
-      kj::throwException(kj::mv(e));
-    });
+      });
+    } else {
+      return responsePromise;
+    }
   } else {
     // The service worker API says that if default handling is prevented and respondWith() wasn't
     // called, the request should result in "a network error".

@@ -89,6 +89,11 @@ class MemoryInputStream final: public ReadableStreamSource {
     return unread;
   }
 
+  bool matchesUnconsumedBuffer(kj::ArrayPtr<const kj::byte> expectedView) const override {
+    return !pumpStarted && unread.begin() == expectedView.begin() &&
+        unread.size() == expectedView.size();
+  }
+
   kj::Maybe<Tee> tryTee(uint64_t) override {
     if (pumpStarted) return kj::none;
 

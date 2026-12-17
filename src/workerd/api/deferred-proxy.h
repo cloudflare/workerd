@@ -36,15 +36,19 @@ struct DeferredProxy {
   //    pure I/O. This will require some refactoring, though.
 
   kj::Promise<T> proxyTask;
+  // True when `proxyTask` is already complete with no deferred I/O or WebSocket ownership to
+  // unwind (e.g. a synchronous empty or inline-buffered HTTP response). Callers can skip awaiting
+  // `proxyTask` and the trailing event-loop yield.
+  bool isNoop = false;
 };
 
 inline DeferredProxy<void> newNoopDeferredProxy() {
-  return DeferredProxy<void>{kj::READY_NOW};
+  return DeferredProxy<void>{kj::READY_NOW, /* isNoop */ true};
 }
 
 template <typename T>
 inline DeferredProxy<T> newNoopDeferredProxy(T&& value) {
-  return DeferredProxy<T>{kj::mv(value)};
+  return DeferredProxy<T>{kj::mv(value), /* isNoop */ true};
 }
 
 // Helper method to use when you need to return `Promise<DeferredProxy<T>>` but no part of the

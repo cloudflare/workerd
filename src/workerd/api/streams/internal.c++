@@ -176,8 +176,15 @@ class AllReader final {
     // is well behaved.
     // If the stream does report a length, once we've read that number of bytes, we'll
     // fallback to the conservativeAllocation.
-    uint64_t amountToRead =
-        kj::min(limit, kj::min(MAX_BUFFER_CHUNK, maybeLength.orDefault(DEFAULT_BUFFER_CHUNK)));
+    // When the stream advertises a known non-zero length that fits below MAX_BUFFER_CHUNK and
+    // `limit`, ask for `length + 1` bytes so a well-behaved stream delivers all `length` bytes and
+    // observes EOF in a single tryRead(), avoiding a second allocation and read just to see 0.
+    uint64_t initialChunk = DEFAULT_BUFFER_CHUNK;
+    KJ_IF_SOME(length, maybeLength) {
+      initialChunk =
+          (length > 0 && length < MAX_BUFFER_CHUNK && length < limit) ? length + 1 : length;
+    }
+    uint64_t amountToRead = kj::min(limit, kj::min(MAX_BUFFER_CHUNK, initialChunk));
     // amountToRead can be zero if the stream reported a zero-length. While the stream could
     // be lying about its length, let's skip reading anything in this case.
     // Maximum number of bytes served by the synchronous read fast path before we skip it once
@@ -3005,10 +3012,10 @@ jsg::Promise<jsg::JsRef<jsg::JsArrayBuffer>> ReadableStreamInternalController::r
           return js.resolvedPromise(jsg::JsArrayBuffer::create(js, bytes).addRef(js));
         }
       }
-      return context.awaitIoLegacy(js, source->readAllBytes(limit).attach(kj::mv(source)))
-          .then(js, [](jsg::Lock& js, kj::Array<kj::byte> bytes) -> jsg::JsRef<jsg::JsArrayBuffer> {
-        auto ab = jsg::JsArrayBuffer::create(js, bytes);
-        return ab.addRef(js);
+      return context.awaitIoWithoutPendingEvent(js,
+          source->readAllBytes(limit).attach(kj::mv(source)),
+          [](jsg::Lock& js, kj::Array<kj::byte> bytes) -> jsg::JsRef<jsg::JsArrayBuffer> {
+        return jsg::JsArrayBuffer::create(js, bytes).addRef(js);
       });
     }
   }
@@ -3088,6 +3095,20 @@ kj::Promise<DeferredProxy<void>> ReadableStreamInternalController::pumpTo(
     jsg::Lock& js, kj::Own<WritableStreamSink> sink, bool end) {
   auto source = KJ_ASSERT_NONNULL(removeSource(js));
   return pumpOwnedSourceToSink(source.toOwn(), kj::mv(sink), end);
+}
+
+bool ReadableStreamInternalController::tryConsumeExpectedBufferedSource(
+    jsg::Lock& js, kj::ArrayPtr<const kj::byte> expectedView) {
+  if (isLockedToReader() || disturbed || isPendingClosure) {
+    return false;
+  }
+  KJ_IF_SOME(readable, state.tryGetUnsafe<Readable>()) {
+    if (readable->matchesUnconsumedBuffer(expectedView)) {
+      (void)removeSource(js);
+      return true;
+    }
+  }
+  return false;
 }
 
 StreamEncoding ReadableStreamInternalController::getPreferredEncoding() {

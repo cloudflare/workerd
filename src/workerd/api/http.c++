@@ -26,6 +26,7 @@
 #include <workerd/util/strings.h>
 #include <workerd/util/thread-scopes.h>
 
+#include <capnp/compat/byte-stream.h>
 #include <capnp/compat/http-over-capnp.capnp.h>
 #include <kj/compat/url.h>
 #include <kj/encoding.h>
@@ -408,7 +409,7 @@ jsg::Ref<Request> Request::constructor(
       cacheMode = oldRequest->getCacheMode();
       redirect = oldRequest->getRedirectEnum();
       fetcher = oldRequest->getFetcher();
-      signal = oldRequest->getSignal();
+      signal = oldRequest->getSignal(js);
     }
   }
 
@@ -518,7 +519,7 @@ jsg::Ref<Request> Request::constructor(
         cacheMode = otherRequest->cacheMode;
         responseBodyEncoding = otherRequest->responseBodyEncoding;
         fetcher = otherRequest->getFetcher();
-        signal = otherRequest->getSignal();
+        signal = otherRequest->getSignal(js);
         headers = js.alloc<Headers>(js, *otherRequest->headers);
         cf = otherRequest->cf.deepClone(js);
         KJ_IF_SOME(b, otherRequest->getBody(js)) {
@@ -562,7 +563,7 @@ jsg::Ref<Request> Request::clone(jsg::Lock& js) {
   auto bodyClone = Body::clone(js);
 
   return js.alloc<Request>(js, method, url, redirect, kj::mv(headersClone), getFetcher(),
-      /* signal */ getSignal(), kj::mv(cfClone), kj::mv(bodyClone), /* thisSignal */ kj::none,
+      /* signal */ getSignal(js), kj::mv(cfClone), kj::mv(bodyClone), /* thisSignal */ kj::none,
       cacheMode, responseBodyEncoding);
 }
 
@@ -593,8 +594,54 @@ kj::StringPtr Request::getRedirect() {
 kj::Maybe<ServiceStub> Request::getFetcher() {
   return fetcher.map([](ServiceStub& f) { return f.addRef(); });
 }
-kj::Maybe<jsg::Ref<AbortSignal>> Request::getSignal() {
-  return signal.map([](jsg::Ref<AbortSignal>& s) { return s.addRef(); });
+kj::Maybe<jsg::Ref<AbortSignal>> Request::materializeLazySignal(jsg::Lock& js) {
+  KJ_IF_SOME(lazy, lazySignal) {
+    auto state = lazy->state.load(std::memory_order_acquire);
+    if (state == LazyIncomingSignal::State::COMPLETED) {
+      lazySignal = kj::none;
+      return kj::none;
+    }
+    if (state == LazyIncomingSignal::State::DISCONNECTED) {
+      auto s = js.alloc<AbortSignal>(kj::none, kj::none, lazy->flag);
+      s->triggerAbort(
+          js, JSG_KJ_EXCEPTION(DISCONNECTED, DOMAbortError, "The client has disconnected"));
+      this->signal = s.addRef();
+      lazySignal = kj::none;
+      return kj::mv(s);
+    }
+    // Synchronize with WorkerEntrypoint's disconnect handler via seq_cst store(hasSignal) /
+    // load(state) while holding lazy->signal lock so we can never miss a concurrent disconnect.
+    auto lock = lazy->signal.lockExclusive();
+    KJ_IF_SOME(existing, *lock) {
+      this->signal = existing.addRef();
+      lazySignal = kj::none;
+      return existing.addRef();
+    }
+    lazy->hasSignal.store(true, std::memory_order_seq_cst);
+    state = lazy->state.load(std::memory_order_seq_cst);
+    if (state == LazyIncomingSignal::State::COMPLETED) {
+      lazySignal = kj::none;
+      return kj::none;
+    }
+    auto s = js.alloc<AbortSignal>(kj::none, kj::none, lazy->flag);
+    if (state == LazyIncomingSignal::State::DISCONNECTED) {
+      s->triggerAbort(
+          js, JSG_KJ_EXCEPTION(DISCONNECTED, DOMAbortError, "The client has disconnected"));
+    } else {
+      *lock = s.addRef();
+    }
+    this->signal = s.addRef();
+    lazySignal = kj::none;
+    return kj::mv(s);
+  }
+  return kj::none;
+}
+
+kj::Maybe<jsg::Ref<AbortSignal>> Request::getSignal(jsg::Lock& js) {
+  KJ_IF_SOME(s, signal) {
+    return s.addRef();
+  }
+  return materializeLazySignal(js);
 }
 
 jsg::Optional<jsg::JsObject> Request::getCf(jsg::Lock& js) {
@@ -610,8 +657,8 @@ jsg::Optional<jsg::JsObject> Request::getCf(jsg::Lock& js) {
 // The name "thisSignal" is derived from the fetch spec, which draws a
 // distinction between the "signal" and "this' signal".
 jsg::Ref<AbortSignal> Request::getThisSignal(jsg::Lock& js) {
-  KJ_IF_SOME(s, signal) {
-    return s.addRef();
+  KJ_IF_SOME(s, getSignal(js)) {
+    return kj::mv(s);
   }
   KJ_IF_SOME(s, thisSignal) {
     return s.addRef();
@@ -625,6 +672,11 @@ void Request::clearSignalIfIgnoredForSubrequest(jsg::Lock& js) {
   KJ_IF_SOME(s, signal) {
     if (s->isIgnoredForSubrequests(js)) {
       signal = kj::none;
+    }
+  }
+  KJ_IF_SOME(lazy, lazySignal) {
+    if (lazy->flag == AbortSignal::Flag::IGNORE_FOR_SUBREQUESTS) {
+      lazySignal = kj::none;
     }
   }
 }
@@ -1281,6 +1333,18 @@ jsg::Ref<Response> Response::clone(jsg::Lock& js) {
       kj::mv(headersClone), kj::mv(cfClone), kj::mv(bodyClone), kj::mv(urlListClone));
 }
 
+namespace {
+
+// Optional fast-path output stream interface implemented by in-memory response pipes so
+// Response::send() can deliver a buffered identity body synchronously without creating a
+// WritableStreamSink, pumpTo coroutine, or DeferredProxy promise chain.
+class DirectBufferedResponseOutputStream: public kj::AsyncOutputStream {
+ public:
+  virtual bool tryWriteComplete(kj::ArrayPtr<const kj::byte> data) = 0;
+};
+
+}  // namespace
+
 kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
     kj::HttpService::Response& outer,
     SendOptions options,
@@ -1363,6 +1427,41 @@ kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
         }
       }
     }
+    if (encoding == StreamEncoding::IDENTITY) {
+      KJ_IF_SOME(buffer, jsBody.tryConsumeBuffer(js)) {
+        auto bodyOut = outer.send(
+            statusCode, getReasonPhrase(), outHeaders, static_cast<uint64_t>(buffer->view.size()));
+        KJ_IF_SOME(directOut,
+            kj::dynamicDowncastIfAvailable<DirectBufferedResponseOutputStream>(*bodyOut)) {
+          if (directOut.tryWriteComplete(buffer->view)) {
+            return newNoopDeferredProxy();
+          }
+        }
+        auto finishBodyOut = [](kj::Own<kj::AsyncOutputStream> bodyOut) -> kj::Promise<void> {
+          KJ_IF_SOME(ee, kj::dynamicDowncastIfAvailable<capnp::ExplicitEndOutputStream>(*bodyOut)) {
+            return ee.end().attach(kj::mv(bodyOut));
+          } else KJ_IF_SOME(aio, kj::dynamicDowncastIfAvailable<kj::AsyncIoStream>(*bodyOut)) {
+            aio.shutdownWrite();
+          }
+          return kj::READY_NOW;
+        };
+        if (buffer->view.size() == 0) {
+          return DeferredProxy<void>{finishBodyOut(kj::mv(bodyOut))};
+        }
+        auto view = buffer->view;
+        bool needsExplicitEnd =
+            kj::dynamicDowncastIfAvailable<capnp::ExplicitEndOutputStream>(*bodyOut) != kj::none ||
+            kj::dynamicDowncastIfAvailable<kj::AsyncIoStream>(*bodyOut) != kj::none;
+        auto writePromise = bodyOut->write(view);
+        if (!needsExplicitEnd) {
+          return DeferredProxy<void>{writePromise.attach(kj::mv(bodyOut), kj::mv(buffer))};
+        }
+        return DeferredProxy<void>{writePromise.then(
+            [bodyOut = kj::mv(bodyOut), buffer = kj::mv(buffer), finishBodyOut]() mutable {
+              return finishBodyOut(kj::mv(bodyOut));
+            })};
+      }
+    }
     auto maybeLength = jsBody.tryGetLength(js, encoding);
     auto stream = newSystemStream(
         outer.send(statusCode, getReasonPhrase(), outHeaders, maybeLength), encoding, context,
@@ -1373,7 +1472,7 @@ kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
     return jsBody.pumpTo(js, kj::mv(stream), EndStream::YES);
   } else {
     outer.send(statusCode, getReasonPhrase(), outHeaders, static_cast<uint64_t>(0));
-    return addNoopDeferredProxy(kj::READY_NOW);
+    return newNoopDeferredProxy();
   }
 }
 
@@ -1641,7 +1740,7 @@ PreparedFetchRequest prepareFetchRequest(Request& request,
       KJ_UNREACHABLE;
   }
 
-  auto url = uriEncodeControlChars(urlList.back().toString(kj::Url::HTTP_PROXY_REQUEST).asBytes());
+  auto url = uriEncodeControlChars(urlList.back().toString(kj::Url::HTTP_PROXY_REQUEST));
 
   KJ_IF_SOME(ctx, traceContext) {
     ctx.setTag("network.protocol.name"_kjc, "http"_kjc);
@@ -1813,15 +1912,512 @@ jsg::Promise<jsg::Ref<Response>> handleWebSocketFetchResponse(jsg::Lock& js,
   KJ_UNREACHABLE;
 }
 
+class DirectBufferedResponseStream: public kj::AsyncInputStream {
+ public:
+  // If the entire response body has already been received and the underlying HTTP service task
+  // has completed without error, transfers ownership of the complete body bytes so the caller can
+  // back the ReadableStream with a MemorySource (enabling synchronous tryGetBufferedBody() reads).
+  virtual kj::Maybe<kj::Array<kj::byte>> tryTakeCompleteBuffer() = 0;
+};
+
+class EmptyAsyncInputStream final: public kj::AsyncInputStream {
+ public:
+  kj::Promise<size_t> tryRead(void*, size_t, size_t) override {
+    return size_t(0);
+  }
+  kj::Maybe<uint64_t> tryGetLength() override {
+    return uint64_t(0);
+  }
+};
+
+class DiscardingAsyncOutputStream final: public kj::AsyncOutputStream {
+ public:
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte>) override {
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>>) override {
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> whenWriteDisconnected() override {
+    return kj::NEVER_DONE;
+  }
+};
+
+class EmptyResponseInputStream final: public DirectBufferedResponseStream {
+ public:
+  explicit EmptyResponseInputStream(kj::Maybe<uint64_t> expectedSize): expectedSize(expectedSize) {}
+
+  kj::Promise<size_t> tryRead(void*, size_t, size_t) override {
+    return size_t(0);
+  }
+  kj::Maybe<uint64_t> tryGetLength() override {
+    return expectedSize;
+  }
+  kj::Maybe<kj::Array<kj::byte>> tryTakeCompleteBuffer() override {
+    // Only expose as a complete empty memory buffer when the stream is genuinely empty (not a HEAD
+    // response carrying a non-zero Content-Length hint).
+    if (expectedSize.orDefault(0) == 0) {
+      return kj::Array<kj::byte>(nullptr);
+    }
+    return kj::none;
+  }
+
+ private:
+  kj::Maybe<uint64_t> expectedSize;
+};
+
+// In-memory buffered one-way response pipe with a 64 KiB inline buffer. Small/fast responses
+// complete synchronously into the buffer before the fetch() continuation wakes V8, letting
+// makeHttpResponse() hand the bytes directly to newMemorySource() (zero extra event-loop
+// round-trips or isolate re-locks for arrayBuffer()/text()/json()). Larger or slow/streaming
+// responses seamlessly fall back to streaming with 64 KiB backpressure.
+struct BufferedResponsePipe {
+  static constexpr size_t kBufferCap = 65536;
+
+  struct State final: public kj::Refcounted {
+    kj::Vector<kj::byte> buf;
+    size_t readPos = 0;
+    kj::Maybe<uint64_t> expectedSize;
+    bool writerEof = false;
+    bool readerGone = false;
+    bool taskDone = false;
+    kj::Maybe<kj::Exception> taskError;
+    kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> waitingReader;
+    kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> waitingWriter;
+    kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> disconnectFulfiller;
+
+    explicit State(kj::Maybe<uint64_t> expectedSize): expectedSize(expectedSize) {
+      KJ_IF_SOME(sz, expectedSize) {
+        if (sz > 0 && sz <= kBufferCap) {
+          buf.reserve(static_cast<size_t>(sz));
+        }
+      }
+    }
+
+    size_t unread() const {
+      return buf.size() - readPos;
+    }
+
+    void compactIfEmpty() {
+      if (readPos == buf.size() && readPos > 0) {
+        buf.clear();
+        readPos = 0;
+      }
+    }
+
+    void wakeReader() {
+      KJ_IF_SOME(f, waitingReader) {
+        auto fulfiller = kj::mv(f);
+        waitingReader = kj::none;
+        fulfiller->fulfill();
+      }
+    }
+
+    void wakeWriter() {
+      KJ_IF_SOME(f, waitingWriter) {
+        auto fulfiller = kj::mv(f);
+        waitingWriter = kj::none;
+        fulfiller->fulfill();
+      }
+    }
+
+    void wakeDisconnect() {
+      KJ_IF_SOME(f, disconnectFulfiller) {
+        auto fulfiller = kj::mv(f);
+        disconnectFulfiller = kj::none;
+        fulfiller->fulfill();
+      }
+    }
+  };
+
+  class OutputEnd final: public DirectBufferedResponseOutputStream {
+   public:
+    explicit OutputEnd(kj::Own<State> state): state(kj::mv(state)) {}
+    ~OutputEnd() noexcept(false) {
+      state->writerEof = true;
+      state->wakeReader();
+    }
+
+    bool tryWriteComplete(kj::ArrayPtr<const kj::byte> data) override {
+      if (state->readerGone || state->unread() + data.size() > kBufferCap) {
+        return false;
+      }
+      if (data.size() > 0) {
+        state->compactIfEmpty();
+        state->buf.addAll(data);
+      }
+      state->writerEof = true;
+      state->wakeReader();
+      return true;
+    }
+
+    kj::Promise<void> write(kj::ArrayPtr<const kj::byte> data) override {
+      if (state->readerGone) {
+        return KJ_EXCEPTION(DISCONNECTED, "HTTP response stream canceled by reader");
+      }
+      if (data.size() == 0) {
+        return kj::READY_NOW;
+      }
+      if (state->unread() + data.size() <= kBufferCap) {
+        state->compactIfEmpty();
+        state->buf.addAll(data);
+        state->wakeReader();
+        return kj::READY_NOW;
+      }
+      return writeSlow(data);
+    }
+
+    kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override {
+      if (state->readerGone) {
+        return KJ_EXCEPTION(DISCONNECTED, "HTTP response stream canceled by reader");
+      }
+      size_t total = 0;
+      for (auto piece: pieces) {
+        total += piece.size();
+      }
+      if (total == 0) {
+        return kj::READY_NOW;
+      }
+      if (state->unread() + total <= kBufferCap) {
+        state->compactIfEmpty();
+        for (auto piece: pieces) {
+          state->buf.addAll(piece);
+        }
+        state->wakeReader();
+        return kj::READY_NOW;
+      }
+      return writePiecesSlow(pieces);
+    }
+
+    kj::Promise<void> whenWriteDisconnected() override {
+      if (state->readerGone) {
+        return kj::READY_NOW;
+      }
+      auto paf = kj::newPromiseAndFulfiller<void>();
+      state->disconnectFulfiller = kj::mv(paf.fulfiller);
+      return kj::mv(paf.promise);
+    }
+
+   private:
+    kj::Promise<void> writeSlow(kj::ArrayPtr<const kj::byte> data) {
+      while (data.size() > 0) {
+        if (state->readerGone) {
+          kj::throwException(KJ_EXCEPTION(DISCONNECTED, "HTTP response stream canceled by reader"));
+        }
+        state->compactIfEmpty();
+        size_t avail = kBufferCap > state->unread() ? kBufferCap - state->unread() : 0;
+        if (avail == 0) {
+          auto paf = kj::newPromiseAndFulfiller<void>();
+          state->waitingWriter = kj::mv(paf.fulfiller);
+          co_await paf.promise;
+          continue;
+        }
+        size_t n = kj::min(data.size(), avail);
+        state->buf.addAll(data.first(n));
+        data = data.slice(n);
+        state->wakeReader();
+      }
+    }
+
+    kj::Promise<void> writePiecesSlow(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) {
+      for (auto piece: pieces) {
+        if (piece.size() > 0) {
+          co_await writeSlow(piece);
+        }
+      }
+    }
+
+    kj::Own<State> state;
+  };
+
+  class InputEnd final: public DirectBufferedResponseStream {
+   public:
+    explicit InputEnd(kj::Own<State> state): state(kj::mv(state)) {}
+    ~InputEnd() noexcept(false) {
+      state->readerGone = true;
+      state->wakeWriter();
+      state->wakeDisconnect();
+      // Destroy completionTask before `state` so the service task is canceled cleanly.
+      completionTask = nullptr;
+    }
+
+    void setCompletionTask(kj::Promise<void> task) {
+      completionTask = task.then(
+                               [s = state.get()]() {
+                                 s->taskDone = true;
+                                 s->wakeReader();
+                               },
+                               [s = state.get()](kj::Exception&& e) {
+                                 s->taskError = kj::mv(e);
+                                 s->taskDone = true;
+                                 s->wakeReader();
+                               })
+                           .eagerlyEvaluate(nullptr);
+    }
+
+    kj::Maybe<uint64_t> tryGetLength() override {
+      return state->expectedSize;
+    }
+
+    kj::Maybe<kj::Array<kj::byte>> tryTakeCompleteBuffer() override {
+      if (state->writerEof && state->taskDone && state->taskError == kj::none &&
+          state->readPos == 0) {
+        if (state->expectedSize.orDefault(state->buf.size()) == state->buf.size()) {
+          return state->buf.releaseAsArray();
+        }
+      }
+      return kj::none;
+    }
+
+    kj::Promise<size_t> tryRead(void* dst, size_t minBytes, size_t maxBytes) override {
+      if (maxBytes == 0) {
+        return size_t(0);
+      }
+      if (state->unread() >= minBytes) {
+        size_t n = kj::min(state->unread(), maxBytes);
+        memcpy(dst, state->buf.begin() + state->readPos, n);
+        state->readPos += n;
+        state->compactIfEmpty();
+        state->wakeWriter();
+        return n;
+      }
+      if (state->writerEof && state->taskDone) {
+        KJ_IF_SOME(e, state->taskError) {
+          return e.clone();
+        }
+        if (state->unread() > 0) {
+          size_t n = kj::min(state->unread(), maxBytes);
+          memcpy(dst, state->buf.begin() + state->readPos, n);
+          state->readPos += n;
+          state->compactIfEmpty();
+          return n;
+        }
+        return size_t(0);
+      }
+      return tryReadSlow(static_cast<kj::byte*>(dst), minBytes, maxBytes);
+    }
+
+   private:
+    kj::Promise<size_t> tryReadSlow(kj::byte* dst, size_t minBytes, size_t maxBytes) {
+      size_t total = 0;
+      while (total < minBytes) {
+        if (state->unread() > 0) {
+          size_t n = kj::min(state->unread(), maxBytes - total);
+          memcpy(dst + total, state->buf.begin() + state->readPos, n);
+          state->readPos += n;
+          total += n;
+          state->compactIfEmpty();
+          state->wakeWriter();
+          if (total >= minBytes) {
+            break;
+          }
+        }
+        if (state->writerEof && state->taskDone) {
+          KJ_IF_SOME(e, state->taskError) {
+            kj::throwException(e.clone());
+          }
+          break;
+        }
+        auto paf = kj::newPromiseAndFulfiller<void>();
+        state->waitingReader = kj::mv(paf.fulfiller);
+        co_await paf.promise;
+      }
+      co_return total;
+    }
+
+    // Declaration order matters: `completionTask` must be destroyed BEFORE `state`.
+    kj::Own<State> state;
+    kj::Promise<void> completionTask = nullptr;
+  };
+};
+
+// Zero-copy AsyncInputStream backed directly by a buffer-backed JsReadableStream::Buffer.
+// Avoids allocating a OneWayPipe, WritableStreamSink, pumpTo task, and waitUntil task for
+// in-memory POST/PUT request bodies (strings, ArrayBuffers, TypedArrays, Blobs, etc.).
+class BufferedRequestAsyncInputStream final: public kj::AsyncInputStream {
+ public:
+  explicit BufferedRequestAsyncInputStream(kj::Arc<JsReadableStream::Buffer> buffer)
+      : buffer(kj::mv(buffer)) {}
+
+  kj::Maybe<uint64_t> tryGetLength() override {
+    return buffer->view.size();
+  }
+
+  kj::Promise<size_t> tryRead(void* dst, size_t minBytes, size_t maxBytes) override {
+    size_t avail = buffer->view.size() - pos;
+    size_t n = kj::min(avail, maxBytes);
+    if (n > 0) {
+      memcpy(dst, buffer->view.begin() + pos, n);
+      pos += n;
+    }
+    return n;
+  }
+
+ private:
+  kj::Arc<JsReadableStream::Buffer> buffer;
+  size_t pos = 0;
+};
+
+// Direct HttpService::Response driver for HTTP fetch() calls, avoiding kj::HttpClientAdapter's
+// redundant URL/header clones, request pipe allocation for empty bodies, and extra promise/adapter
+// wrappers.
+class DirectHttpFetchOperation final: public kj::HttpService::Response, public kj::Refcounted {
+ public:
+  DirectHttpFetchOperation(kj::Own<WorkerInterface> service,
+      kj::HttpMethod method,
+      kj::String url,
+      kj::HttpHeaders headers,
+      kj::Maybe<kj::Own<kj::AsyncInputStream>> requestBodyIn,
+      kj::Own<kj::PromiseFulfiller<kj::HttpClient::Response>> fulfiller)
+      : service(kj::mv(service)),
+        url(kj::mv(url)),
+        headers(kj::mv(headers)),
+        requestBodyIn(kj::mv(requestBodyIn)),
+        method(method),
+        fulfiller(kj::mv(fulfiller)) {}
+
+  static kj::AsyncInputStream& emptyInputStream() {
+    static EmptyAsyncInputStream instance;
+    return instance;
+  }
+
+  static kj::Own<kj::AsyncOutputStream> nullOutputStream() {
+    static DiscardingAsyncOutputStream instance;
+    return kj::Own<kj::AsyncOutputStream>(&instance, kj::NullDisposer::instance);
+  }
+
+  void start() {
+    auto& bodyRef = requestBodyIn.map([](kj::Own<kj::AsyncInputStream>& s) -> kj::AsyncInputStream& {
+      return *s;
+    }).orDefault(emptyInputStream());
+    auto p = service->request(method, url, headers, bodyRef, *this);
+    taskCreated = true;
+
+    auto wrapped = kj::mv(p).then([this]() {
+      if (!sendCalled && fulfiller->isWaiting()) {
+        fulfiller->reject(
+            KJ_EXCEPTION(DISCONNECTED, "HTTP service returned without sending a response"));
+      }
+    });
+
+    if (pendingInput != nullptr) {
+      auto* input = pendingInput;
+      pendingInput = nullptr;
+      input->setCompletionTask(kj::mv(wrapped).attach(kj::addRef(*this)));
+    } else KJ_IF_SOME(empty, pendingEmpty) {
+      auto emptyResp = kj::mv(empty);
+      pendingEmpty = kj::none;
+      task = kj::mv(wrapped)
+                 .then(
+                     [this, emptyResp = kj::mv(emptyResp)]() mutable {
+                       fulfiller->fulfill({
+                         emptyResp.statusCode,
+                         kj::mv(emptyResp.statusText),
+                         kj::mv(emptyResp.headers),
+                         kj::heap<EmptyResponseInputStream>(emptyResp.expectedBodySize),
+                       });
+                     },
+                     [this](kj::Exception&& exception) {
+                       if (fulfiller->isWaiting()) {
+                         fulfiller->reject(kj::mv(exception));
+                       }
+                     })
+                 .eagerlyEvaluate(nullptr);
+    } else {
+      task = kj::mv(wrapped).eagerlyEvaluate([this](kj::Exception&& exception) {
+        if (fulfiller->isWaiting()) {
+          fulfiller->reject(kj::mv(exception));
+        } else {
+          kj::throwRecoverableException(kj::mv(exception));
+        }
+      });
+    }
+  }
+
+  kj::Own<kj::AsyncOutputStream> send(uint statusCode,
+      kj::StringPtr statusText,
+      const kj::HttpHeaders& responseHeaders,
+      kj::Maybe<uint64_t> expectedBodySize = kj::none) override {
+    sendCalled = true;
+    auto statusTextCopy = kj::str(statusText);
+    auto headersCopy = kj::heap(responseHeaders.clone());
+
+    if (method == kj::HttpMethod::HEAD || expectedBodySize.orDefault(1) == 0) {
+      if (!taskCreated) {
+        pendingEmpty.emplace(PendingEmpty{
+          statusCode, kj::mv(statusTextCopy), kj::mv(headersCopy), expectedBodySize});
+      } else {
+        task = kj::mv(task)
+                   .then(
+                       [this, statusCode, statusTextCopy = kj::mv(statusTextCopy),
+                           headersCopy = kj::mv(headersCopy), expectedBodySize]() mutable {
+                         fulfiller->fulfill({
+                           statusCode,
+                           kj::mv(statusTextCopy),
+                           kj::mv(headersCopy),
+                           kj::heap<EmptyResponseInputStream>(expectedBodySize),
+                         });
+                       },
+                       [this](kj::Exception&& exception) {
+                         if (fulfiller->isWaiting()) {
+                           fulfiller->reject(kj::mv(exception));
+                         }
+                       })
+                   .eagerlyEvaluate(nullptr);
+      }
+      return nullOutputStream();
+    }
+
+    auto state = kj::refcounted<BufferedResponsePipe::State>(expectedBodySize);
+    auto input = kj::heap<BufferedResponsePipe::InputEnd>(kj::addRef(*state));
+    if (!taskCreated) {
+      pendingInput = input.get();
+    } else {
+      input->setCompletionTask(kj::mv(task).attach(kj::addRef(*this)));
+    }
+    fulfiller->fulfill({
+      statusCode,
+      kj::mv(statusTextCopy),
+      kj::mv(headersCopy),
+      kj::mv(input),
+    });
+    return kj::heap<BufferedResponsePipe::OutputEnd>(kj::mv(state));
+  }
+
+  kj::Own<kj::WebSocket> acceptWebSocket(const kj::HttpHeaders&) override {
+    KJ_FAIL_REQUIRE("a WebSocket was not requested");
+  }
+
+ private:
+  struct PendingEmpty {
+    uint statusCode;
+    kj::String statusText;
+    kj::Own<kj::HttpHeaders> headers;
+    kj::Maybe<uint64_t> expectedBodySize;
+  };
+
+  // Declaration order matters: `task` must be destroyed BEFORE `service`, `url`, `headers`,
+  // and `requestBodyIn` because `service->request()` borrows them.
+  kj::Own<WorkerInterface> service;
+  kj::String url;
+  kj::HttpHeaders headers;
+  kj::Maybe<kj::Own<kj::AsyncInputStream>> requestBodyIn;
+  kj::HttpMethod method;
+  kj::Own<kj::PromiseFulfiller<kj::HttpClient::Response>> fulfiller;
+  BufferedResponsePipe::InputEnd* pendingInput = nullptr;
+  kj::Maybe<PendingEmpty> pendingEmpty;
+  bool sendCalled = false;
+  bool taskCreated = false;
+  kj::Promise<void> task = nullptr;
+};
+
 jsg::Promise<jsg::Ref<Response>> handleHttpFetchResponse(jsg::Lock& js,
     ServiceStub fetcher,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
-    kj::Own<kj::HttpClient> client,
     kj::Maybe<TraceContext>& traceContext,
     kj::HttpClient::Response response,
     kj::Maybe<kj::TimePoint> callStart) {
-  response.body = response.body.attach(kj::mv(client));
   KJ_IF_SOME(ctx, traceContext) {
     ctx.setTag("http.response.status_code"_kjc, static_cast<int64_t>(response.statusCode));
     KJ_IF_SOME(length, response.body->tryGetLength()) {
@@ -1837,7 +2433,7 @@ jsg::Promise<jsg::Ref<Response>> handleHttpFetchResponse(jsg::Lock& js,
 }
 
 kj::Maybe<jsg::JsValue> getAbortReason(jsg::Lock& js, Request& request) {
-  KJ_IF_SOME(signal, request.getSignal()) {
+  KJ_IF_SOME(signal, request.getSignal(js)) {
     if (signal->getAborted(js)) {
       return signal->getReason(js);
     }
@@ -1866,7 +2462,7 @@ jsg::Promise<jsg::Ref<Response>> retryActorFetch(jsg::Lock& js,
   auto& ioContext = IoContext::current();
   jsRequest->rewindBody(js);
 
-  auto signal = jsRequest->getSignal();
+  auto signal = jsRequest->getSignal(js);
   auto delayPromise = AbortSignal::maybeCancelWrap(js, signal, ioContext.afterLimitTimeout(delay))
                           .catch_([retryState = retryState.addRef()](
                                       kj::Exception&& exception) mutable -> kj::Promise<void> {
@@ -1952,7 +2548,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
 
   auto& ioContext = IoContext::current();
 
-  auto signal = jsRequest->getSignal();
+  auto signal = jsRequest->getSignal(js);
   KJ_IF_SOME(reason, getAbortReason(js, *jsRequest)) {
     KJ_IF_SOME(state, retryState) {
       state->recordCanceled();
@@ -2003,13 +2599,10 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
   KJ_DEFER(setupTrace.end());
   setupTrace.startPhase("fetch_prepare_request"_kjc);
 
-  // TODO(cleanup): Don't convert to HttpClient. Use the HttpService interface instead. This
-  //   requires a significant rewrite of the code below. It'll probably get simpler, though?
-  kj::Own<kj::HttpClient> client = asHttpClient(kj::mv(clientWithTracing.client));
-
   auto [headers, url] = prepareFetchRequest(*jsRequest, urlList.asPtr(), traceContext);
 
   if (headers.isWebSocket()) {
+    kj::Own<kj::HttpClient> client = asHttpClient(kj::mv(clientWithTracing.client));
     if (!FeatureFlags::get(js).getWebSocketCompression()) {
       // If we haven't enabled the websocket compression compatibility flag, strip the header from the
       // subrequest.
@@ -2025,7 +2618,11 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
           .callStart = callStart},
         kj::mv(webSocketResponse));
   } else {
-    kj::Maybe<kj::HttpClient::Request> nativeRequest;
+    auto paf = kj::newPromiseAndFulfiller<kj::HttpClient::Response>();
+    kj::Maybe<kj::Own<kj::AsyncOutputStream>> requestBodyOut;
+    kj::Maybe<kj::Own<kj::AsyncInputStream>> requestBodyIn;
+    kj::Maybe<JsReadableStream> pendingJsBody;
+
     KJ_IF_SOME(jsBody, jsRequest->getBody(js)) {
       // Note that for requests, we do not automatically handle Content-Encoding, because the fetch()
       // standard does not say that we should. Hence, we always use StreamEncoding::IDENTITY.
@@ -2049,11 +2646,26 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
         headers.setPtr(kj::HttpHeaderId::CONTENT_LENGTH, "0"_kj);
       }
 
-      setupTrace.startPhase("fetch_dispatch"_kjc);
-      nativeRequest = client->request(jsRequest->getMethodEnum(), url, headers, maybeLength);
-      setupTrace.startPhase("fetch_promise_setup"_kjc);
-      auto& nr = KJ_ASSERT_NONNULL(nativeRequest);
-      auto stream = newSystemStream(kj::mv(nr.body), StreamEncoding::IDENTITY);
+      KJ_IF_SOME(buffer, jsBody.tryConsumeBuffer(js)) {
+        requestBodyIn = kj::heap<BufferedRequestAsyncInputStream>(kj::mv(buffer));
+      } else {
+        auto pipe = kj::newOneWayPipe(maybeLength);
+        requestBodyIn = kj::mv(pipe.in);
+        requestBodyOut = kj::mv(pipe.out);
+        pendingJsBody = kj::mv(jsBody);
+      }
+    }
+
+    setupTrace.startPhase("fetch_dispatch"_kjc);
+    auto op = kj::refcounted<DirectHttpFetchOperation>(kj::mv(clientWithTracing.client),
+        jsRequest->getMethodEnum(), kj::mv(url), kj::mv(headers), kj::mv(requestBodyIn),
+        kj::mv(paf.fulfiller));
+    op->start();
+    setupTrace.startPhase("fetch_promise_setup"_kjc);
+
+    KJ_IF_SOME(bodyOut, requestBodyOut) {
+      auto& jsBody = KJ_ASSERT_NONNULL(pendingJsBody);
+      auto stream = newSystemStream(kj::mv(bodyOut), StreamEncoding::IDENTITY);
 
       // We want to support bidirectional streaming, so we actually don't want to wait for the
       // request to finish before we deliver the response to the app.
@@ -2080,13 +2692,10 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
           AbortSignal::maybeCancelWrap(js, signal,
               ioContext.waitForDeferredProxy(jsBody.pumpTo(js, kj::mv(stream), EndStream::YES))),
           jsBody.addRef(js)));
-    } else {
-      setupTrace.startPhase("fetch_dispatch"_kjc);
-      nativeRequest = client->request(jsRequest->getMethodEnum(), url, headers, static_cast<uint64_t>(0));
-      setupTrace.startPhase("fetch_promise_setup"_kjc);
     }
     auto responsePromise =
-        kj::mv(KJ_ASSERT_NONNULL(nativeRequest).response)
+        kj::mv(paf.promise)
+            .attach(kj::mv(op))
             .catch_([typeError = FeatureFlags::get(js).getFetchInvalidResponseTypeError()](
                         kj::Exception&& exception) -> kj::Promise<kj::HttpClient::Response> {
       if (exception.getDescription().startsWith("invalid Content-Length header value")) {
@@ -2116,7 +2725,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
             js, signal, state->enforceRetryTimeout(kj::mv(responsePromise)), state.addRef());
         return ioContext.awaitIo(js, kj::mv(resultPromise),
               [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest),
-                  urlList = kj::mv(urlList), client = kj::mv(client),
+                  urlList = kj::mv(urlList),
                   traceContext = kj::mv(traceContext), retryState = kj::mv(retryState), callStart](
                   jsg::Lock& js, ActorFetchAttemptResult<kj::HttpClient::Response>&& result) mutable
               -> jsg::Promise<jsg::Ref<Response>> {
@@ -2124,7 +2733,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
               KJ_CASE_ONEOF(response, kj::HttpClient::Response) {
               KJ_ASSERT_NONNULL(retryState)->recordRecovered();
               return handleHttpFetchResponse(js, kj::mv(fetcher), kj::mv(jsRequest),
-                  kj::mv(urlList), kj::mv(client), traceContext, kj::mv(response), callStart);
+                  kj::mv(urlList), traceContext, kj::mv(response), callStart);
             }
             KJ_CASE_ONEOF(failure, ActorFetchFailure) {
               return retryActorFetch(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
@@ -2138,10 +2747,10 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
     responsePromise = AbortSignal::maybeCancelWrap(js, signal, kj::mv(responsePromise));
     return ioContext.awaitIo(js, kj::mv(responsePromise),
         [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest), urlList = kj::mv(urlList),
-            client = kj::mv(client), traceContext = kj::mv(traceContext), callStart](
+            traceContext = kj::mv(traceContext), callStart](
             jsg::Lock& js, kj::HttpClient::Response&& response) mutable {
       return handleHttpFetchResponse(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
-          kj::mv(client), traceContext, kj::mv(response), callStart);
+          traceContext, kj::mv(response), callStart);
     });
   }
 }
@@ -2170,7 +2779,7 @@ jsg::Promise<jsg::Ref<Response>> handleHttpResponse(jsg::Lock& js,
     kj::Vector<kj::Url> urlList,
     kj::HttpClient::Response&& response,
     kj::Maybe<kj::TimePoint> callStart) {
-  auto signal = jsRequest->getSignal();
+  auto signal = jsRequest->getSignal(js);
 
   KJ_IF_SOME(s, signal) {
     // If the AbortSignal has already been triggered, then we need to stop here.
@@ -2369,10 +2978,21 @@ jsg::Ref<Response> makeHttpResponse(jsg::Lock& js,
   // and the Fetch spec doesn't allow users to create Requests with CONNECT methods.
   kj::Maybe<Body::ExtractedBody> responseBody = kj::none;
   if (method != kj::HttpMethod::HEAD && !isNullBodyStatusCode(statusCode)) {
-    responseBody = Body::ExtractedBody(js,
-        JsReadableStream::create(js, context,
-            newSystemStream(kj::mv(body),
-                getContentEncoding(context, headers, bodyEncoding, FeatureFlags::get(js)))));
+    auto encoding = getContentEncoding(context, headers, bodyEncoding, FeatureFlags::get(js));
+    kj::Maybe<kj::Own<ReadableStreamSource>> source;
+    if (encoding == StreamEncoding::IDENTITY) {
+      if (auto* direct = dynamic_cast<DirectBufferedResponseStream*>(body.get())) {
+        KJ_IF_SOME(buffered, direct->tryTakeCompleteBuffer()) {
+          auto view = buffered.asPtr();
+          source = newMemorySource(view, kj::heap(kj::mv(buffered)));
+        }
+      }
+    }
+    if (source == kj::none) {
+      source = newSystemStream(kj::mv(body), encoding);
+    }
+    responseBody = Body::ExtractedBody(
+        js, JsReadableStream::create(js, context, kj::mv(KJ_ASSERT_NONNULL(source))));
   }
 
   // The Fetch spec defines "response URLs" as having no fragments. Since the last URL in the list

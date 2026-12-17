@@ -49,8 +49,19 @@ kj::Array<kj::byte> decodeDataUrlBase64(kj::ArrayPtr<const kj::byte> input) {
 }  // namespace
 
 kj::Maybe<DataUrl> DataUrl::tryParse(kj::StringPtr url) {
-  KJ_IF_SOME(url, jsg::Url::tryParse(url)) {
-    return from(url);
+  // Fast reject: per the WHATWG URL Standard, leading ASCII C0 controls and spaces are trimmed
+  // and ASCII tabs/newlines are removed before scheme parsing, so any valid "data:" URL must have
+  // 'd' or 'D' as its first character above 0x20. This avoids invoking the full URL parser on
+  // every http/https fetch().
+  auto trimmed = url;
+  while (trimmed.size() > 0 && static_cast<unsigned char>(trimmed[0]) <= 0x20) {
+    trimmed = trimmed.slice(1);
+  }
+  if (trimmed.size() < 5 || (trimmed[0] | 0x20) != 'd') {
+    return kj::none;
+  }
+  KJ_IF_SOME(parsed, jsg::Url::tryParse(url)) {
+    return from(parsed);
   }
   return kj::none;
 }

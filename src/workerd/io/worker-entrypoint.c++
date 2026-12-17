@@ -112,9 +112,10 @@ class WorkerEntrypoint final: public WorkerInterface, public kj::PtrTarget {
   // See gory details in WorkerEntrypoint::request().
 
   kj::Maybe<kj::Promise<void>> proxyTask;
+  bool requestSucceeded = false;
   kj::Maybe<kj::Own<WorkerInterface>> failOpenService;
   bool loggedExceptionEarlier = false;
-  kj::Maybe<jsg::Ref<api::AbortController>> abortController;
+  kj::Maybe<kj::Arc<api::Request::LazyIncomingSignal>> lazyAbortSignal;
 
   void init(kj::Own<const Worker> worker,
       kj::Maybe<kj::Own<Worker::Actor>> actor,
@@ -492,19 +493,29 @@ kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
 
         // When the client disconnects, trigger an abort on request.signal, unless the request has
         // already completed normally, or failed with an exception.
-        // TODO(perf): Don't add a task to trigger the abort unless we know it has at least one
-        // listener.
-        if (proxyTask == kj::none && !loggedExceptionEarlier && abortController != kj::none) {
-          auto ctrl = KJ_ASSERT_NONNULL(abortController).addRef();
-          context.addWaitUntil(context.run([ctrl = kj::mv(ctrl)](Worker::Lock& lock) mutable {
-            ctrl->getSignal()->triggerAbort(
-                lock, JSG_KJ_EXCEPTION(DISCONNECTED, DOMAbortError, "The client has disconnected"));
-          }));
+        if (lazyAbortSignal != kj::none) {
+          auto lazy = kj::mv(KJ_ASSERT_NONNULL(lazyAbortSignal));
+          lazyAbortSignal = kj::none;
+          const bool shouldDisconnect = !requestSucceeded && !loggedExceptionEarlier;
+          lazy->state.store(shouldDisconnect ? api::Request::LazyIncomingSignal::State::DISCONNECTED
+                                             : api::Request::LazyIncomingSignal::State::COMPLETED,
+              std::memory_order_seq_cst);
+          if (lazy->hasSignal.load(std::memory_order_seq_cst)) {
+            kj::Maybe<jsg::Ref<api::AbortSignal>> materialized;
+            {
+              auto lock = lazy->signal.lockExclusive();
+              materialized = kj::mv(*lock);
+              *lock = kj::none;
+            }
+            if (shouldDisconnect && materialized != kj::none) {
+              auto sig = kj::mv(KJ_ASSERT_NONNULL(materialized));
+              context.addWaitUntil(context.run([sig = kj::mv(sig)](Worker::Lock& lock) mutable {
+                sig->triggerAbort(lock,
+                    JSG_KJ_EXCEPTION(DISCONNECTED, DOMAbortError, "The client has disconnected"));
+              }));
+            }
+          }
         }
-
-        // Release reference to the AbortController.
-        // Either the waitUntilTask holds a reference to it, or it will never be triggered at all.
-        abortController = kj::none;
 
         incomingRequest->drain(waitUntilTasks, kj::mv(incomingRequest));
       });
@@ -520,16 +531,15 @@ kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
               "workerd", "WorkerEntrypoint::request() run", PERFETTO_FLOW_FROM_POINTER(this));
           auto traceScope = context.makeRequestTraceScope(lock);
 
-          kj::Maybe<jsg::Ref<api::AbortSignal>> signal;
+          kj::Maybe<kj::Arc<api::Request::LazyIncomingSignal>> signal;
           auto featureFlags = FeatureFlags::get(lock);
           if (featureFlags.getEnableRequestSignal()) {
             auto abortSignalFlag = featureFlags.getRequestSignalPassthrough()
                 ? api::AbortSignal::Flag::NONE
                 : api::AbortSignal::Flag::IGNORE_FOR_SUBREQUESTS;
-            jsg::Lock& js = lock;
             signal.emplace(
-                abortController.emplace(js.alloc<api::AbortController>(js, abortSignalFlag))
-                    ->getSignal());
+                lazyAbortSignal.emplace(kj::arc<api::Request::LazyIncomingSignal>(abortSignalFlag))
+                    .addRef());
           }
 
           // Getting the handler finishes actor construction, so the claim sees a constructed actor
@@ -548,7 +558,10 @@ kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
         // Record the proxy task and the tracer return time on the success path.
         TRACE_EVENT("workerd", "WorkerEntrypoint::request() deferred proxy step",
             PERFETTO_FLOW_FROM_POINTER(this));
-        proxyTask = kj::mv(deferredProxy.proxyTask);
+        requestSucceeded = true;
+        if (!deferredProxy.isNoop) {
+          proxyTask = kj::mv(deferredProxy.proxyTask);
+        }
         KJ_IF_SOME(t, workerTracer) {
           auto httpResponseStatus = wrappedResponse->getHttpResponseStatus();
           if (httpResponseStatus != 0) {
