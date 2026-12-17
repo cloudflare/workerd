@@ -12,10 +12,10 @@ and its cluster address from the command line:
 ```sh
 export WORKERD_CLUSTER_BUCKET=s3://BUCKET/PREFIX
 export WORKERD_CLUSTER_KEY=...
-npx workerd serve --experimental . --cluster-addr 10.0.0.1:7000
+workerd serve --experimental --cluster-addr 10.0.0.1:7000
 ```
 
-To see every variable and flag, run `npx workerd serve -h`. The help does
+To see every variable and flag, run `workerd serve -h`. The help does
 not give these details:
 
 - The prefix in `s3://BUCKET/PREFIX`, `gs://BUCKET/PREFIX`, or
@@ -89,7 +89,7 @@ in front, listen on the private address and terminate TLS at the load
 balancer:
 
 ```sh
-npx workerd serve --experimental . --cluster-addr 10.0.0.1:7000 \
+workerd serve --experimental --cluster-addr 10.0.0.1:7000 \
   -s http=10.0.0.1:8787
 ```
 
@@ -177,7 +177,7 @@ Wants=network-online.target
 [Service]
 WorkingDirectory=/srv/counter
 EnvironmentFile=/etc/workerd/cluster.env
-ExecStart=/srv/counter/node_modules/.bin/workerd serve --experimental . \
+ExecStart=/usr/local/bin/workerd serve --experimental \
   --cluster-addr 10.0.0.1:7000 -s http=10.0.0.1:8787
 Restart=always
 RestartSec=5
@@ -189,20 +189,20 @@ WantedBy=multi-user.target
 
 `/etc/workerd/cluster.env` holds the variables as `NAME=value` lines,
 without `export`. Make it readable only by root.
-`node_modules/.bin/workerd` is the workerd binary, so SIGTERM goes directly
-to workerd.
+Use the path from `command -v workerd` in `ExecStart`. For a source
+config, make esbuild available to the service with `WORKERD_ESBUILD`.
 
 ## Run in Docker
 
 The image `cloudflare/workerd` runs `workerd serve /app` with the HTTP
-listener on port 8787. It has no esbuild, so set `"no_bundle": true` and
-make `main` an ES module that is already bundled. Keep the state in a
-volume at `/data`:
+listener on port 8787. The image doesn't include esbuild.
+[Build the counter](configuration.md#typescript) first and mount the
+output read-only. Keep the state in a volume at `/data`.
 
 ```sh
 docker run -d --name workerd --restart unless-stopped \
   --env-file /etc/workerd/cluster.env \
-  -v workerd-data:/data -v /srv/counter:/app:ro \
+  -v workerd-data:/data -v /srv/counter/.cloudflare/output:/app/.cloudflare/output:ro \
   -p 10.0.0.1:8787:8787 -p 10.0.0.1:7000:7000 \
   cloudflare/workerd --experimental --data-dir=/data \
   --cluster-addr 0.0.0.0:7000 --cluster-advertise 10.0.0.1:7000
@@ -221,15 +221,12 @@ container.
 
 ## Services in a cluster
 
-The Durable Objects of a Wrangler configuration join the cluster. D1, R2,
-and Workflows keep their data in the bucket. KV and Queues do not work in
-a cluster yet: if the configuration has `kv_namespaces` or `queues`,
-workerd does not start with `--cluster-addr`. See each
-[service page](README.md#services).
+Durable Objects, D1, KV, Queues, R2, and Workflows keep their data in
+the cluster bucket. See each [service page](README.md#services).
 
 The objects of an earlier run without `--cluster-addr` stay on local disk,
 and the cluster does not use them. A cluster keeps its objects under `do/`,
 in the state directory and in the bucket.
 
 `workerd deploy` publishes more Workers to the bucket, and every instance
-serves them from its next start. See `npx workerd deploy -h`.
+serves them from its next start. See `workerd deploy -h`.

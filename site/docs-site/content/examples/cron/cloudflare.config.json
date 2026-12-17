@@ -1,0 +1,10 @@
+{
+  "worker": {
+    "name": "cron",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "triggers": [
+      { "type": "scheduled", "schedule": "* * * * *" }
+    ]
+  }
+}

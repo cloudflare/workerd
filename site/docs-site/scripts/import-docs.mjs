@@ -20,7 +20,7 @@ const LANG = {
   rs: "rust", html: "html", toml: "toml", sql: "sql",
 };
 // The sidebar order of the general pages; the Services group follows them.
-const ORDER = ["cluster", "kubernetes", "telemetry", "guarantees", "cloudflare-compat",
+const ORDER = ["configuration", "cluster", "kubernetes", "telemetry", "guarantees", "cloudflare-compat",
   "limitations", "security", "wasm", "agent-setup"];
 const root = fileURLToPath(new URL("..", import.meta.url));
 const repo = join(root, "content");

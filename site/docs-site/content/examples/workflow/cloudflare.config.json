@@ -1,0 +1,18 @@
+{
+  "worker": {
+    "name": "workflow",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "env": {
+      "REPORTS": {
+        "type": "workflow",
+        "name": "report-builder",
+        "worker": "workflow",
+        "exportName": "ReportBuilder"
+      }
+    },
+    "exports": {
+      "ReportBuilder": { "type": "workflow", "name": "report-builder" }
+    }
+  }
+}

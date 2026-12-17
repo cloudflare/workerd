@@ -1,9 +1,10 @@
 load("//:build/wd_js_test.bzl", "wd_js_test")
 
-# `workerd serve` of a project's .cloudflare/output.
+# Serve a project from source or .cloudflare/output.
 wd_js_test(
     name = "build-output-test",
     data = [
+        "//:node_modules/esbuild",
         "//src/workerd/server:workerd",
         "//src/workerd/server/tests:wrangler-serve_js_lib",
     ] + glob(["fixtures/**"]),

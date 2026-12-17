@@ -1,18 +1,18 @@
-export class Counter {
-  constructor(state, env) {
-    this.state = state;
-  }
-  async fetch(request) {
-    let n = (await this.state.storage.get("n")) ?? 0;
-    n++;
-    await this.state.storage.put("n", n);
-    return Response.json({ n, url: request.url });
+import { DurableObject } from "cloudflare:workers";
+
+export class Counter extends DurableObject {
+  increment() {
+    const { kv } = this.ctx.storage;
+    const count = (kv.get("count") ?? 0) + 1;
+    kv.put("count", count);
+    return count;
   }
 }
+
 export default {
   async fetch(request, env, ctx) {
-    const name = new URL(request.url).searchParams.get("name") ?? "default";
-    const id = ctx.exports.Counter.idFromName(name);
-    return ctx.exports.Counter.get(id).fetch(request);
+    const path = new URL(request.url).pathname;
+    const counter = ctx.exports.Counter.getByName(path);
+    return Response.json({ path, count: await counter.increment() });
   },
 };

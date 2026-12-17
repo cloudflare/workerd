@@ -1,0 +1,10 @@
+{
+  "worker": {
+    "name": "d1",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "env": {
+      "DB": { "type": "d1", "id": "guestbook" }
+    }
+  }
+}

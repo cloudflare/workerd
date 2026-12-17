@@ -212,12 +212,22 @@ fn bench_invocation() {
 }
 
 #[test]
+fn serve_defaults_to_the_current_directory() {
+    let Command::Serve { config, .. } = parse(&["serve", "--watch"]).command else {
+        unreachable!()
+    };
+    assert_eq!(config.config_file, ".");
+}
+
+#[test]
 fn bad_values_are_usage_errors() {
     for args in [
         &["serve", "c.capnp", "--socket-addr=noequals"][..],
         &["serve", "c.capnp", "--socket-fd=http=abc"],
         &["serve", "c.capnp", "--control-fd=-1"],
-        &["serve"],
+        &["test"],
+        &["bench"],
+        &["compile"],
         &["test", "c.capnp", "a", "b"],
         &["unknown"],
         // A deploy needs the cluster's bucket, as s3://<bucket>[/<prefix>],

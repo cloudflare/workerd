@@ -1,23 +1,13 @@
 # Limitations
 
-This page gives the changes that come soon and the limits of the current
-release. For the supported services, APIs, and Wrangler configuration, see
-[Cloudflare compatibility](cloudflare-compat.md).
-
-## Upcoming changes
-
-workerd is experimental. It will soon change in these ways:
-
-- **KV and Queues in a cluster.** A configuration with `kv_namespaces` or
-  `queues` will join a cluster. In a cluster, a KV read can be stale for
-  up to its `cacheTtl`, 60 seconds by default.
-- **Fields for a deploy to Cloudflare.** workerd will ignore `routes`,
-  `observability`, `account_id`, `workers_dev`, and the other fields that
-  apply only to a deploy to Cloudflare, and log a warning. Now these
-  fields stop startup.
+See [Configuration](configuration.md) for project formats and
+[Cloudflare compatibility](cloudflare-compat.md) for services and APIs.
 
 ## General
 
+- workerd reads [JSON](configuration.md#json) directly. For
+  `cloudflare.config.ts`, [build the Worker](configuration.md#typescript)
+  first. workerd serves only the default Worker from the build.
 - workerd is not a hardened sandbox. See [security](security.md).
 - An instance runs JavaScript on one thread, so its Workers use one CPU
   core. Run more instances to use more cores.
@@ -33,9 +23,8 @@ workerd is experimental. It will soon change in these ways:
 - Each write waits for an upload to the bucket, so write latency is at least
   the bucket's latency. Instances do not copy writes to each other. See
   [The acknowledgement rule](guarantees.md#the-acknowledgement-rule).
-- KV and Queues do not work in a cluster yet. A configuration with
-  `kv_namespaces` or `queues` does not start with `--cluster-addr`. See
-  [KV](services/kv.md#differences-from-cloudflare).
+- A [KV](services/kv.md#differences-from-cloudflare) read can be stale for
+  up to its `cacheTtl`, 60 seconds by default.
 - The bucket must be an `s3://` store with conditional writes, such as
   Cloudflare R2 or Amazon S3, a `gs://` Google Cloud Storage bucket, or an
   `az://` Azure Blob Storage container. See
@@ -61,7 +50,7 @@ workerd is experimental. It will soon change in these ways:
 
 ## Network and security
 
-- With a Wrangler configuration, the HTTP listener serves plain HTTP. See
+- By default, the HTTP listener serves plain HTTP. See
   [Separate the listeners](security.md#separate-the-listeners).
 - Cluster traffic is not encrypted, so the network must keep it
   confidential. See

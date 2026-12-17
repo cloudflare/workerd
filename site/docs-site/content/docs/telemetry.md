@@ -23,13 +23,13 @@ in a new version.
 2. Start workerd with `WORKERD_OTEL=1`:
 
    ```sh
-   WORKERD_OTEL=1 npx workerd serve --experimental .
+   WORKERD_OTEL=1 workerd serve --experimental
    ```
 
 3. In another terminal, send a request:
 
    ```sh
-   curl 'http://localhost:8787/?name=alice'
+   curl localhost:8787/alice
    ```
 
 About one second after the request, workerd writes a file of traces. It
@@ -106,7 +106,7 @@ Set the URL of the collector and start workerd. This output does not need
 
 ```sh
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-npx workerd serve .
+workerd serve
 ```
 
 workerd adds `/v1/traces` and `/v1/logs` to the path of the URL. For
@@ -127,7 +127,7 @@ chooses by trace ID, so it exports a trace whole or not at all. An
 invocation that workerd does not trace still exports its logs.
 
 ```sh
-WORKERD_OTEL=1 OTEL_TRACES_SAMPLER_ARG=0.01 npx workerd serve --experimental .
+WORKERD_OTEL=1 OTEL_TRACES_SAMPLER_ARG=0.01 workerd serve --experimental
 ```
 
 ## Limits

@@ -7,11 +7,12 @@
 
 import { spawn } from 'node:child_process';
 import { on } from 'node:events';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { env } from 'node:process';
 
 const CONTROL_FD = 3;
 
+// Pass null for `config` to run `workerd serve` from `dir` without a path.
 // Runs workerd on `config` in `dir`, with `vars` added to its environment,
 // until it listens or until it exits. Answers {port, stop, stderr, relisten, waitForStderr},
 // whose stderr() is complete once stop() resolves and whose relisten()
@@ -22,15 +23,19 @@ export function serve(dir, args, vars = {}, config = 'wrangler.jsonc') {
     Object.entries({ ...env, ...vars }).filter(([, v]) => v !== undefined)
   );
   const child = spawn(
-    env.WORKERD_BINARY,
+    resolve(env.WORKERD_BINARY),
     [
       'serve',
-      join(dir, config),
+      ...(config === null ? [] : [join(dir, config)]),
       `--control-fd=${CONTROL_FD}`,
       '--socket-addr=http=127.0.0.1:0',
       ...args,
     ],
-    { stdio: ['ignore', 'inherit', 'pipe', 'pipe'], env: childEnv }
+    {
+      cwd: config === null ? dir : undefined,
+      stdio: ['ignore', 'inherit', 'pipe', 'pipe'],
+      env: childEnv,
+    }
   );
   let stderr = '';
   child.stderr.on('data', (d) => {

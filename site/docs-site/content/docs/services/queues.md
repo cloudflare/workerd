@@ -18,7 +18,7 @@ retries twice, and then the example reads it from a dead-letter queue.
 Queues is experimental, so it needs `--experimental`:
 
 ```sh
-npx workerd serve --experimental ./queues/wrangler.jsonc
+workerd serve --experimental ./queues
 curl http://localhost:8787/hello
 curl http://localhost:8787/job/fail
 ```
@@ -28,17 +28,14 @@ workerd logs `processing job` for `/hello`. For `/job/fail`, it logs
 
 ## Differences from Cloudflare
 
-- The consumer of a queue is the Worker of the same `wrangler.jsonc` as the
-  producer. A Worker in another configuration cannot reach the queue.
-- A producer entry takes `binding`, `queue`, and `remote`. workerd ignores
-  `remote` and refuses `delivery_delay`.
-- workerd clamps a consumer setting that is out of range, and does not
-  refuse it: `max_batch_size` to 1 through 100, `max_batch_timeout` to 60
-  seconds, and `max_concurrency` to 1024.
+- The same Worker produces and consumes messages. A Worker in another
+  configuration cannot reach the queue.
+- Declare the producer in `worker.env` and consumers in `worker.triggers`.
+  workerd refuses `deliveryDelay` on a producer.
+- workerd clamps `maxBatchSize` to 1 through 100, `maxBatchTimeout` to 60
+  seconds, and `maxConcurrency` to 1024.
 - workerd keeps a message for four days, and the period is fixed.
 - workerd has no pull consumers, no Queues HTTP API, and no event
   notifications or subscriptions.
-- Queues does not work in a cluster yet. If a configuration with `queues`
-  joins a cluster with `--cluster-addr`, workerd does not start.
 
 See also [Cloudflare compatibility](../cloudflare-compat.md#services).

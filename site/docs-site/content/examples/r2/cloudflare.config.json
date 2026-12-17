@@ -1,0 +1,10 @@
+{
+  "worker": {
+    "name": "r2",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "env": {
+      "FILES": { "type": "r2", "name": "example-files" }
+    }
+  }
+}

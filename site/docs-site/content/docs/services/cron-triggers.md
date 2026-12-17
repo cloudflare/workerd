@@ -16,7 +16,7 @@ a minute.
 Cron Triggers are experimental, so they need `--experimental`:
 
 ```sh
-npx workerd serve --experimental ./cron/wrangler.jsonc
+workerd serve --experimental ./cron
 ```
 
 At the start of each minute, workerd prints a line such as
@@ -24,7 +24,7 @@ At the start of each minute, workerd prints a line such as
 
 ## Schedules
 
-A project declares its schedules in a `triggers.crons` array. workerd reads
+Declare schedules in the `worker.triggers` array. workerd reads
 the Cloudflare cron dialect, in UTC:
 
 - five fields

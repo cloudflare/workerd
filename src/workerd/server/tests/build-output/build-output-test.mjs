@@ -14,9 +14,10 @@
 
 import { execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { env } from 'node:process';
+import { arch, env, platform } from 'node:process';
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { serve } from '../wrangler-serve.mjs';
@@ -65,6 +66,92 @@ async function write(dir, files) {
     await writeFile(join(dir, path), text);
   }
 }
+
+const require = createRequire(import.meta.resolve('esbuild'));
+const bin = platform === 'win32' ? 'esbuild.exe' : 'bin/esbuild';
+const esbuild = require.resolve(`@esbuild/${platform}-${arch}/${bin}`);
+
+test('serve without a path bundles the current project', async () => {
+  const dir = await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'source-'));
+  await write(dir, {
+    'cloudflare.config.json': JSON.stringify({
+      $schema: './schema.json',
+      accountId: 'a',
+      containers: [],
+      future: {},
+      worker: {
+        name: 'app',
+        compatibilityDate: '2026-01-01',
+        entrypoint: 'src/app.ts',
+        compatibility_flags: [],
+        env: { TOKEN: { type: 'secret' } },
+      },
+    }),
+    'src/app.ts': `import { greeting } from './message';
+      export default { fetch: (_, env) => Response.json({ greeting, env }) };`,
+    'src/message.ts': 'export const greeting: string = "hello";',
+    'assets/index.html': 'not a build output',
+    '.env': 'TOKEN=test\nEXTRA=unused\n',
+  });
+  const vars = { WORKERD_ESBUILD: esbuild, TOKEN: undefined };
+  if (platform === 'win32') {
+    // Mirror npm install -g esbuild, with the npm prefix on PATH.
+    const prefix = join(dir, 'npm');
+    const exe = join(
+      prefix,
+      'node_modules/esbuild/node_modules/@esbuild/win32-x64/esbuild.exe'
+    );
+    await cp(esbuild, exe, { dereference: true });
+    vars.PATH = prefix;
+    vars.WORKERD_ESBUILD = undefined;
+  }
+  const server = await serve(dir, ['--env-file=.env'], vars, null);
+  assert.ok(server.stop, server.stderr);
+  const body = await get(server).finally(server.stop);
+  assert.match(server.stderr(), /ignoring "future"/);
+  assert.match(server.stderr(), /ignoring "worker\.compatibility_flags"/);
+  assert.deepStrictEqual(JSON.parse(body), {
+    greeting: 'hello',
+    env: { TOKEN: 'test' },
+  });
+});
+
+test('a missing entrypoint never resolves to an npm package', async (t) => {
+  const dir = await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'source-'));
+  await write(dir, {
+    'cloudflare.config.json': JSON.stringify({
+      worker: {
+        name: 'app',
+        compatibilityDate: '2026-01-01',
+        entrypoint: 'sample-pkg',
+      },
+    }),
+    'node_modules/sample-pkg/index.js': 'export default { fetch() {} };',
+  });
+  const server = await serve(dir, [], { WORKERD_ESBUILD: esbuild }, null);
+  if (server.stop) t.after(server.stop);
+  assert.strictEqual(server.stop, undefined);
+  assert.match(server.stderr, /Could not resolve .*sample-pkg/);
+});
+
+test('serve reports when cloudflare.config.json overrides Wrangler', async () => {
+  const dir = await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'source-'));
+  await write(dir, {
+    'cloudflare.config.json': JSON.stringify({
+      worker: {
+        name: 'app',
+        compatibilityDate: '2026-01-01',
+        entrypoint: 'app.ts',
+      },
+      containers: [{}],
+    }),
+    'wrangler.jsonc': '{}',
+  });
+  const { code, stderr } = await serve(dir, [], {}, '');
+  assert.notStrictEqual(code, 0);
+  assert.match(stderr, /using cloudflare\.config\.json, not .*wrangler\.jsonc/);
+  assert.match(stderr, /containers are not supported yet/);
+});
 
 test('a project with a build output', async (t) => {
   const dir = await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'build-output-'));

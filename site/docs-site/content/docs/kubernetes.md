@@ -19,8 +19,9 @@ which runs an in-cluster stand-in for the bucket.
 To follow this guide, you need the following:
 
 - A Kubernetes cluster that `kubectl` uses.
-- A Wrangler project that meets the
-  [image's requirements](https://github.com/cloudflare/workerd/tree/main/samples/kubernetes#build-an-image-for-your-own-project).
+- A [built Worker](configuration.md#cloudflare-build-output), such as the
+  [counter built with the Cloudflare CLI](configuration.md#typescript).
+  The image doesn't include esbuild.
 - Docker with BuildKit, `kubectl`, OpenSSL, and curl.
 - On GKE, the Google Cloud CLI (`gcloud`) and a Google Cloud project.
 - On EKS, the AWS CLI version 2 and an AWS account.
@@ -140,7 +141,7 @@ Build an image that contains your project:
 
    ```dockerfile
    FROM docker.io/cloudflare/workerd:latest
-   COPY . /app/
+   COPY .cloudflare/output/ /app/.cloudflare/output/
    ```
 
    To keep every pod on the same workerd version, use a release tag in

@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! A Worker of a build output, as `cf build` and the Cloudflare Vite plugin write it: its
+//! Reads a Worker from `cloudflare.config.json` or a build output. A build output provides its
 //! `worker.config.json`, the modules in `bundle/` that its `manifest` lists or a scan finds, and
 //! the files in `assets/`, read into a [`Worker`]. Other top-level fields, such as `observability`
 //! and `domains`, which apply only to deploys to Cloudflare, are ignored with a warning, as is an
@@ -41,6 +41,28 @@ use super::Watch;
 use super::Worker;
 use super::Workflow;
 use super::exported_classes;
+
+#[derive(Deserialize)]
+struct ProjectConfig {
+    #[serde(rename = "$schema")]
+    _schema: Option<String>,
+    #[serde(rename = "accountId")]
+    _account_id: Option<String>,
+    #[serde(rename = "complianceRegion")]
+    _compliance_region: Option<String>,
+    #[serde(default)]
+    containers: Vec<IgnoredAny>,
+    worker: SourceWorker,
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize)]
+struct SourceWorker {
+    entrypoint: String,
+    #[serde(flatten)]
+    config: WorkerConfig,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,16 +219,53 @@ struct Module {
     r#type: String,
 }
 
-/// The Worker whose `worker.config.json` is `file`, its modules, the main module first, read once
-/// `check` accepts the rest.
-pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, String> {
+/// Read `cloudflare.config.json` and bundle its entrypoint after `check` accepts the Worker.
+pub(super) fn read_source(file: &Path, watch: Watch, check: Check) -> Result<Worker, String> {
     let source = fs::read_to_string(file).map_err(|e| e.to_string())?;
-    let c: WorkerConfig = serde_json::from_str(&source).map_err(|e| e.to_string())?;
+    let ProjectConfig {
+        worker,
+        containers,
+        other,
+        ..
+    } = serde_json::from_str(source.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    for field in other.keys() {
+        eprintln!("{}: ignoring \"{field}\"", file.display());
+    }
+    if !containers.is_empty() {
+        return Err("containers are not supported yet".to_owned());
+    }
+    if worker.entrypoint.is_empty() || worker.entrypoint.starts_with('-') {
+        return Err("worker.entrypoint must be a file path".to_owned());
+    }
+    if worker.config.manifest.is_some() || worker.config.assets.is_some() {
+        return Err("manifest and assets require a build output".to_owned());
+    }
+    // esbuild treats "out=in" as an output name and a different input file.
+    if worker.entrypoint.contains('=') {
+        return Err("worker.entrypoint cannot contain '='".to_owned());
+    }
+    let mut w = make_worker(file, worker.config, "worker.")?;
+    if let Some((name, _)) = w.env.iter().find(|(_, b)| matches!(b, Binding::Assets)) {
+        return Err(format!("env.{name}: assets require a build output"));
+    }
+    check(&mut w)?;
+    let root = file.parent().unwrap_or(file);
+    // esbuild needs a literal "./" even on Windows to prevent package lookup.
+    let mut entry = worker.entrypoint;
+    if !Path::new(&entry).has_root() {
+        entry.insert_str(0, "./");
+    }
+    w.modules = super::esbuild::bundle_main(root, &entry, ".cloudflare/tmp", watch)?;
+    Ok(w)
+}
+
+/// The fields shared by a source config and a build output.
+fn make_worker(file: &Path, c: WorkerConfig, prefix: &str) -> Result<Worker, String> {
     for field in c.other.keys() {
         if field == "unsafe" {
             return Err("unsafe is not supported".to_owned());
         }
-        eprintln!("{}: ignoring \"{field}\"", file.display());
+        eprintln!("{}: ignoring \"{prefix}{field}\"", file.display());
     }
     let (durable_objects, exported) = exports(file, c.exports)?;
     let classes = exported_classes(&durable_objects)?;
@@ -221,20 +280,45 @@ pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, St
             file.display()
         );
     }
+    Ok(Worker {
+        name: Some(c.name),
+        compatibility_date: c.compatibility_date,
+        compatibility_flags: c.compatibility_flags,
+        env,
+        env_files: EnvFiles::None,
+        classes,
+        workflows,
+        crons,
+        consumers,
+        assets: None,
+        modules: vec![],
+    })
+}
 
+/// The Worker in a build output, with its modules read after `check` accepts the rest.
+pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, String> {
+    let source = fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let mut c: WorkerConfig = serde_json::from_str(&source).map_err(|e| e.to_string())?;
+    let manifest = c.manifest.take();
+    let assets = c.assets.take();
+    let mut worker = make_worker(file, c, "")?;
     let dir = file.parent().unwrap_or(file);
     let (bundle, files_dir) = (dir.join("bundle"), dir.join("assets"));
-    if !bundle.is_dir() && !files_dir.is_dir() {
+    let has_assets = files_dir.is_dir();
+    if !bundle.is_dir() && !has_assets {
         return Err(format!(
             "{}: There is neither a bundle/ nor an assets/ directory.",
             dir.display()
         ));
     }
-    let assets_binding = env.iter().find(|(_, b)| matches!(b, Binding::Assets));
-    if let (Some((name, _)), false) = (assets_binding, files_dir.is_dir()) {
+    let assets_binding = worker
+        .env
+        .iter()
+        .find(|(_, b)| matches!(b, Binding::Assets));
+    if let (Some((name, _)), false) = (assets_binding, has_assets) {
         return Err(format!("env.{name}: There is no assets/ directory."));
     }
-    let assets = match (c.assets, files_dir.is_dir()) {
+    worker.assets = match (assets, has_assets) {
         (Some(_), false) => {
             eprintln!(
                 "{}: ignoring \"assets\": there is no assets/",
@@ -248,22 +332,9 @@ pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, St
             ..settings.map_or_else(|| Ok(Assets::default()), |a| parse(file, a, "assets"))?
         }),
     };
-    let mut worker = Worker {
-        name: Some(c.name),
-        compatibility_date: c.compatibility_date,
-        compatibility_flags: c.compatibility_flags,
-        env,
-        env_files: EnvFiles::None,
-        classes,
-        workflows,
-        crons,
-        consumers,
-        assets,
-        modules: vec![],
-    };
     check(&mut worker)?;
     // As the reference reader does, a Worker without both is served as assets only.
-    worker.modules = match (c.manifest, bundle.is_dir()) {
+    worker.modules = match (manifest, bundle.is_dir()) {
         (Some(m), true) => modules(file, &bundle, parse(file, m, "manifest")?, watch)?,
         (Some(_), false) => {
             eprintln!(

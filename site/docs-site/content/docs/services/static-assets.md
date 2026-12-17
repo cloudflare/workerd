@@ -9,16 +9,19 @@ for the routing rules and the configuration.
 
 ## Example
 
-The [Static assets example](../../examples/static-assets) serves an HTML
-file from the `public` directory without a Worker. A `_headers` file adds a
-response header. A `_redirects` file redirects `/home` to `/`.
+The [Static assets example](../../examples/static-assets) uses Wrangler
+to serve `public/` without a Worker. A `_headers` file adds a response
+header. A `_redirects` file redirects `/home` to `/`.
+
+To serve assets with a Cloudflare config, use
+[build output](../configuration.md#cloudflare-build-output).
 
 <!-- workerd-example: static-assets -->
 
 Static assets are experimental, so they need `--experimental`:
 
 ```sh
-npx workerd serve --experimental ./static-assets/wrangler.jsonc
+workerd serve --experimental ./static-assets
 curl -i http://localhost:8787/
 curl -i http://localhost:8787/home
 ```

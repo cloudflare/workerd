@@ -1,6 +1,5 @@
 import './landing.css';
 import { githubIcon, navLink } from './site-nav.js';
-import { WRANGLER_JSON, INDEX_JS } from './code-samples.js';
 import highlighted from 'virtual:highlighted-code';
 import { heroCluster, scaleCluster } from './cluster-art.js';
 import agents from './use-cases/durable-agents.svg?raw';
@@ -68,9 +67,9 @@ const SERVICES = [
 
 // Highlighted runs (vite-plugin-highlight.js) as spans; landing.css colours the tok-* kinds it cares about.
 const highlightedHtml = lines => lines.map(line => line.map(([text, kind]) => (kind ? `<span class="tok-${kind}">${escapeHtml(text)}</span>` : escapeHtml(text))).join('')).join('\n');
-const codeFile = (id, name, code, lang) => `<figure class="code-file">
+const codeFile = ({ name, lang, lines }) => `<figure class="code-file">
   <figcaption class="code-tab" data-grid="cells">${name}</figcaption>
-  <div class="code-body"><pre id="${id}" tabindex="0" aria-label="${name}" style="--lines:${code.split('\n').length}"><code class="lang-${lang}">${highlightedHtml(highlighted[id === 'index-js' ? 'INDEX_JS' : 'WRANGLER_JSON'])}</code></pre><button class="code-copy" type="button" data-copy-target="${id}" aria-label="Copy ${name}">${icon('copy',14,14)}<span class="copy-tip" role="status"></span></button></div>
+  <div class="code-body"><pre id="${name}" tabindex="0" aria-label="${name}" style="--lines:${lines.length}"><code class="lang-${lang}">${highlightedHtml(lines)}</code></pre><button class="code-copy" type="button" data-copy-target="${name}" aria-label="Copy ${name}">${icon('copy',14,14)}<span class="copy-tip" role="status"></span></button></div>
 </figure>`;
 
 document.querySelector('#app').innerHTML = `
@@ -88,10 +87,11 @@ document.querySelector('#app').innerHTML = `
         <section class="hero" data-grid="box" aria-labelledby="hero-title">
           <div class="hero-copy" data-grid="box">
             <h1 id="hero-title" data-grid="text" data-node-id="2276:15492">Self-hosted<br> Distributed<br> Durable Objects</h1>
-            <p class="hero-intro" data-grid="text" data-node-id="2276:16005"><strong>workerd</strong> is the open source JavaScript runtime behind Cloudflare Workers. Run Workers and Durable Objects on your own machines, and point several at one object store bucket to form a cluster.</p>
+            <p class="hero-intro" data-grid="text" data-node-id="2276:16005"><strong>workerd</strong> is the open source JavaScript runtime behind Cloudflare Workers. Run Durable Objects on your laptop or on a cluster that shares one object store bucket.</p>
             <div class="install" data-grid="box" data-node-id="2276:15672">
-              ${command('npx workerd serve ./app/wrangler.json')}
-              ${command('docker run -p 8787:8787 -v ./app:/app cloudflare/workerd --data-dir=/data')}
+              ${command('npm install -g workerd esbuild')}
+              ${command('workerd serve')}
+              <p data-grid="text">Check for <code>cloudflare.config.json</code> in <code>workerd serve -h</code>.<br><a href="${doc('configuration#wrangler')}">Older releases</a></p>
             </div>
           </div>
           <div class="hero-art dot-grid" data-grid="box">
@@ -100,16 +100,15 @@ document.querySelector('#app').innerHTML = `
         </section>
         <section class="durable-object" data-grid="box" aria-labelledby="do-title" data-node-id="2276:15647">
           <div class="do-code" data-grid="cells">
-            ${codeFile('wrangler-json', 'app/wrangler.json', WRANGLER_JSON, 'json')}
-            ${codeFile('index-js', 'app/index.js', INDEX_JS, 'js')}
+            ${highlighted.map(codeFile).join('')}
             <ol class="do-steps" data-grid="cells">
-              <li>Run a command above, then <code>curl localhost:8787/alice</code>.</li>
-              <li>To serve the output of <code>cf build</code>, run <code>npx workerd serve .</code> in the project directory.</li>
+              <li>Save both files in one directory. Run <code>workerd serve</code> there.</li>
+              <li>Run <code>curl localhost:8787/alice</code> twice. Try <code>/bob</code> for a new counter.</li>
             </ol>
           </div>
           <div class="do-copy" data-grid="box">
             <h2 class="do-heading" id="do-title" data-grid="text" data-node-id="2276:15861">What is a Durable Object?</h2>
-            <p class="do-sense" data-grid="text">A small named server that owns one piece of state: a user, a document or a chat room.</p>
+            <p class="do-sense" data-grid="text">A small server with a name and its own database. Here, each URL path names a different counter.</p>
             <ul class="do-props" data-grid="text" data-node-id="2276:15860">
               ${DO_PROPERTIES.map(([name, text]) => `<li><strong>${name}</strong> ${text}</li>`).join('')}
             </ul>

@@ -1,0 +1,10 @@
+{
+  "worker": {
+    "name": "counter",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "exports": {
+      "Counter": { "type": "durable-object", "storage": "sqlite" }
+    }
+  }
+}

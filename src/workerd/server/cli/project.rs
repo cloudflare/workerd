@@ -2,9 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! A project's Worker translated into a workerd `Config`. The Worker is read from the project's
-//! build output ([`build_output`]), whose `worker.config.json` the [`Worker`] follows, or from its
-//! wrangler config ([`wrangler`]), an add-on that converts into the same [`Worker`].
+//! A project's [`Worker`] translated into a workerd `Config`. [`build_output`] reads the build
+//! output or `cloudflare.config.json`. [`wrangler`] converts Wrangler configs to the same model.
 //!
 //! Durable Objects are stored on disk in the state directory, `.cloudflare/state/workerd/v1/` in
 //! the project unless `--data-dir` names another, one directory per class, named `<name>-<key>` by
@@ -80,9 +79,12 @@ use crate::wasm;
 
 #[path = "build_output.rs"]
 mod build_output;
+#[path = "esbuild.rs"]
+mod esbuild;
 #[path = "wrangler.rs"]
 mod wrangler;
 
+const SOURCE_CONFIG: &str = "cloudflare.config.json";
 const DEFAULT_ADDRESS: &str = "localhost:8787";
 
 /// The disk service that holds Durable Objects in a cluster. A deployment's are stored on the
@@ -97,8 +99,7 @@ pub const CLUSTER_STORAGE: &str = "do-storage";
 /// otherwise name.
 const CLUSTER_STORAGE_DIR: &str = "do";
 
-/// A Worker as workerd runs it, read from a build output's `worker.config.json`, whose fields
-/// it follows, or from a wrangler config.
+/// A Worker from a project config or build output, modeled on `worker.config.json`.
 struct Worker {
     /// Required by a build output; a wrangler config's Worker is `main` if served.
     name: Option<String>,
@@ -126,9 +127,8 @@ impl Worker {
     }
 }
 
-/// How `--env-file` variables apply to a Worker's bindings: build outputs ignore them, wrangler
-/// configs with `secrets` override existing `vars`, and wrangler configs without `secrets` bind
-/// every non-`WORKERD_*` key over `vars`.
+/// Only Wrangler configs bind `--env-file` entries as variables. With `secrets`, they override
+/// existing `vars`. Without it, they also bind new keys outside `WORKERD_*`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EnvFiles {
     None,
@@ -304,30 +304,46 @@ enum Kind {
 }
 
 /// The config of the project in `dir`: its build output's entry Worker ([`output_config`]), else
-/// its wrangler config ([`wrangler::find`]). A `cloudflare.config.ts` is read only once `cf build`
-/// writes the build output.
+/// `cloudflare.config.json`, else its wrangler config. Run `cf build` for `cloudflare.config.ts`.
 pub fn project_config(dir: &Path) -> Result<PathBuf, String> {
-    match (output_config(dir), wrangler::find(dir)) {
-        (Some(Ok(output)), Some(Ok(wrangler))) => {
-            let (dir, wrangler) = (dir.display(), wrangler.display());
-            note(&format!("{dir}: using the build output, not {wrangler}"));
+    let json = dir.join(SOURCE_CONFIG);
+    let has_json = json.is_file();
+    let source = has_json.then_some(Ok(json)).or_else(|| wrangler::find(dir));
+    let ts = dir.join("cloudflare.config.ts");
+    let path = dir.display();
+    match (output_config(dir), source) {
+        (Some(Ok(output)), Some(Ok(source))) => {
+            let source = source.display();
+            note(&format!("{path}: using the build output, not {source}"));
             Ok(output)
         }
-        (Some(Ok(output)), _) => Ok(output),
-        // A build output that workerd cannot read gives way to the wrangler config.
+        (Some(Err(error)), Some(Ok(source))) if has_json => Err(format!(
+            "{error} Pass {} explicitly to use the source.",
+            source.display()
+        )),
         (Some(Err(error)), Some(Ok(wrangler))) => {
             note(&format!("{error} Using {}.", wrangler.display()));
             Ok(wrangler)
         }
-        (Some(Err(error)), _) => Err(error),
-        (None, Some(wrangler)) => wrangler,
-        (None, None) if dir.join("cloudflare.config.ts").exists() => Err(format!(
-            "{}: There is no build output. Run `cf build` to write it from cloudflare.config.ts.",
-            dir.display()
+        (Some(output), _) => output,
+        (None, Some(Ok(json))) if has_json => {
+            if ts.is_file() {
+                return Err(format!(
+                    "{path}: Found both cloudflare.config.ts and {SOURCE_CONFIG}."
+                ));
+            }
+            if let Some(Ok(wrangler)) = wrangler::find(dir) {
+                let wrangler = wrangler.display();
+                note(&format!("{path}: using {SOURCE_CONFIG}, not {wrangler}"));
+            }
+            Ok(json)
+        }
+        (None, Some(config)) => config,
+        (None, None) if ts.is_file() => Err(format!(
+            "{path}: There is no build output. Run `cf build` to write it from cloudflare.config.ts."
         )),
         (None, None) => Err(format!(
-            "{} does not contain .cloudflare/output, wrangler.json or wrangler.jsonc.",
-            dir.display()
+            "{path} does not contain .cloudflare/output, {SOURCE_CONFIG}, wrangler.json or wrangler.jsonc."
         )),
     }
 }
@@ -376,19 +392,22 @@ fn output_config(dir: &Path) -> Option<Result<PathBuf, String>> {
     Some(Err(format!("{}: {error}", output.display())))
 }
 
-/// Whether `<config-file>` names a project rather than a Cap'n Proto config: a directory, or a
-/// wrangler config.
+/// Project directories and JSON configs can use `--data-dir`.
 pub fn is_project_config(path: &str) -> bool {
     Path::new(path).is_dir() || wrangler::is_config(path)
 }
 
 /// The config that `<config-file>` names for `serve`, `test`, `bench`, `compile` and `fuzzilli`:
-/// a directory's [`project_config`], or a wrangler config ([`wrangler::named_config`]); `None` for
-/// any other path, which is a Cap'n Proto config.
+/// a directory's [`project_config`] or an explicit JSON config. Other paths name Cap'n Proto configs.
 pub fn named_config(path: &str) -> Result<Option<PathBuf>, String> {
     let given = Path::new(path);
     if given.is_dir() {
         return project_config(given).map(Some);
+    }
+    if given.ends_with("cloudflare.config.ts") {
+        return Err(format!(
+            "{path}: Run `cf build` and pass the project directory."
+        ));
     }
     if given.ends_with("worker.config.json") {
         return Err(format!(
@@ -569,7 +588,9 @@ fn translate(path: &str, process: &Process, target: &Target) -> Result<(String, 
         check_experimental(w, target)?;
         check_bindings(w, target)
     };
-    let mut w = if file.ends_with("worker.config.json") {
+    let mut w = if file.ends_with(SOURCE_CONFIG) {
+        build_output::read_source(&file, &watch, &check)?
+    } else if file.ends_with("worker.config.json") {
         build_output::read(&file, &watch, &check)?
     } else {
         wrangler::read(&file, &watch, &check)?

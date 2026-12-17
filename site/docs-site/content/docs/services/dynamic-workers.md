@@ -11,9 +11,8 @@ documentation](https://developers.cloudflare.com/dynamic-workers/) and the
 reference](https://developers.cloudflare.com/dynamic-workers/api-reference/)
 for the API.
 
-workerd refuses `worker_loaders` in a `wrangler.json`, so the example uses
-a `config.capnp`, the native workerd configuration format. The Worker
-Loader binding is experimental and needs `--experimental`.
+Use `config.capnp`, the native workerd configuration format, to configure
+a Worker Loader. The binding needs `--experimental`.
 
 ## Example
 
@@ -23,7 +22,7 @@ Worker from a string and sends its console logs to a Tail Worker.
 <!-- workerd-example: dynamic-worker-tails -->
 
 ```sh
-npx workerd serve --experimental ./dynamic-worker-tails/config.capnp
+workerd serve --experimental ./dynamic-worker-tails/config.capnp
 curl http://localhost:8787/
 ```
 

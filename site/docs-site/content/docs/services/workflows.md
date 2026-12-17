@@ -18,7 +18,7 @@ stores the result of a durable step.
 Workflows are experimental, so they need `--experimental`:
 
 ```sh
-npx workerd serve --experimental ./workflow/wrangler.jsonc
+workerd serve --experimental ./workflow
 ID=$(curl -s http://localhost:8787/create)
 curl "http://localhost:8787/status?id=$ID"
 ```
@@ -38,12 +38,11 @@ require.
 
 ## Differences from Cloudflare
 
-- A `workflows` entry takes `binding`, `name`, `class_name`,
-  `limits.steps`, and `default_retention`. workerd ignores `concurrency`
-  and `jurisdiction`. It refuses `schedules`, and a `script_name` that
-  names another Worker.
+- The binding in `worker.env` must name a class in the same Worker. Set
+  `limits.steps` and `defaultRetention` on its entry in `worker.exports`.
+  workerd ignores `concurrency` and `jurisdiction` and refuses `schedules`.
 - workerd keeps a finished Workflow instance for 30 days. `retention` or
-  `default_retention` can set another period. `createBatch()` with an
+  `defaultRetention` can set another period. `createBatch()` with an
   array ignores `retention`.
 - workerd ignores `locationHint`. Only `createBatch()` with `instances`
   checks its value.

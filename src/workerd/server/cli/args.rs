@@ -50,6 +50,8 @@ pub struct GlobalArgs {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     #[command(override_help = help::SERVE)]
+    #[command(mut_arg("config_file", |arg| arg.index(1).required(false).default_value(".")))]
+    #[command(mut_arg("const_name", |arg| arg.index(2)))]
     Serve {
         #[command(flatten)]
         config: ConfigFileArgs,

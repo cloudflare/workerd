@@ -1,9 +1,0 @@
-{
-  "name": "facets",
-  "main": "index.js",
-  "compatibility_date": "2026-01-01",
-  "no_bundle": true,
-  "exports": {
-    "Supervisor": { "type": "durable-object", "storage": "sqlite" }
-  }
-}

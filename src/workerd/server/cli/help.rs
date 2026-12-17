@@ -13,8 +13,8 @@
 
 macro_rules! config_arg {
     () => {
-        "<config> is a wrangler.json or wrangler.jsonc, or a directory with\n\
-         one; see workerd -h.\n"
+        "A config is a project directory, cloudflare.config.json, wrangler.json,\n\
+         wrangler.jsonc or a .capnp file. See workerd -h.\n"
     };
 }
 
@@ -103,13 +103,13 @@ macro_rules! cluster_setup {
     () => {
         "\
 Cluster setup:
-  Start each instance with the same key and bucket. A wrangler.json
-  joins with --cluster-addr. --data-dir holds its Durable Objects and
-  those of the bucket's deployments.
+  Start each instance with the same key and bucket. Join a project to
+  the cluster with --cluster-addr. --data-dir holds its Durable Objects
+  and those of the bucket's deployments.
 
     $ export WORKERD_CLUSTER_KEY=<secret>      # openssl rand -hex 32
     $ export WORKERD_CLUSTER_BUCKET=s3://bucket/prefix
-    $ workerd serve --experimental wrangler.json \\
+    $ workerd serve --experimental \\
         --cluster-addr 10.0.0.1:7000 --data-dir /var/lib/workerd
 
   key is at least 32 bytes, the same everywhere. --cluster-addr is where
@@ -159,23 +159,24 @@ Python:
     };
 }
 
-macro_rules! wrangler_options {
+macro_rules! project_options {
     () => {
         "\
-Wrangler configs:
-  <config> may be a wrangler.json, a wrangler.jsonc, or a project
-  directory, whose build output (.cloudflare/output, from cf build or
-  vite build) comes before its wrangler.json. Restart workerd after cf
-  build; --watch does not follow a rebuild yet. main is bundled with
-  esbuild (WORKERD_ESBUILD, node_modules or PATH) unless no_bundle is
-  set; with assets, main may be omitted to serve files only. State lives
-  in .cloudflare/state/workerd/v1/ or --data-dir. Declared secrets
-  (env.<name>: { type: \"secret\" } in a build output, secrets.required
-  in wrangler.json) read the matching environment variable at startup
-  and error on serve if unset (warn in test, bench and repl; skipped in
-  compile). --env-file adds variables to workerd's environment (nonempty
-  variables win); for wrangler.json without secrets, non-WORKERD_* keys
-  also bind over vars (with secrets, only over existing vars).
+Projects:
+  In order: .cloudflare/output, cloudflare.config.json, wrangler.json,
+  wrangler.jsonc. Name a file to override discovery. For cloudflare.config.ts,
+  run cf build first. Restart after a build; --watch doesn't follow it.
+  esbuild bundles worker.entrypoint or Wrangler's main unless Wrangler's
+  no_bundle is set. With assets, main may be omitted to serve files only.
+  Only bundle trusted projects. workerd can run the project's own esbuild.
+  State: .cloudflare/state/workerd/v1/ or --data-dir.
+  Declare secrets with { type: \"secret\" } in worker.env (cloudflare.config.json)
+  or env (build output), or with secrets.required (Wrangler). Each reads
+  the matching environment variable. Missing secrets stop serve, warn in
+  test, bench and repl, and are skipped in compile. --env-file adds variables to
+  workerd's environment (nonempty variables win); for wrangler.json without
+  secrets, non-WORKERD_* keys also bind over vars (with secrets, only over
+  existing vars).
   With --experimental:
   - kv_namespaces and d1_databases each run in one Durable Object. In a
     cluster, a KV read can be up to its cacheTtl (60 s) stale.
@@ -221,12 +222,12 @@ pub const SHARED_NOTE: &str = shared_note!();
 
 pub const MAIN: &str = "\
 workerd runs Cloudflare Workers on your own machines: JavaScript,
-TypeScript, Wasm and Python, from a wrangler.json, on one machine or many.
+TypeScript, Wasm and Python, on one machine or many.
 Durable Objects, KV, Queues, D1, R2, Workflows, Cron Triggers, static
 assets, Cache API, Secrets Store and rate limits are built in.
 
 Usage:
-  workerd serve <config>             Serve the Worker
+  workerd serve [config]             Serve the Worker (default: .)
   workerd test <config> [filter]     Run its test handlers
   workerd bench <config> [filter]    Run its bench handlers
   workerd compile <config> > app     Build a self-contained binary
@@ -235,9 +236,11 @@ Usage:
 
 Quick start:
   index.js       export default { fetch: () => new Response(\"hello\") };
-  wrangler.json  { \"main\": \"index.js\", \"compatibility_date\": \"2026-11-01\" }
+  cloudflare.config.json
+    { \"worker\": { \"name\": \"hello\", \"entrypoint\": \"index.js\",
+                  \"compatibilityDate\": \"2026-11-01\" } }
 
-  $ workerd serve wrangler.json --watch        # http://localhost:8787
+  $ workerd serve --watch            # http://localhost:8787
 
 Cluster (experimental):
   Machines that share an object store bucket serve as one: each Durable
@@ -246,17 +249,20 @@ Cluster (experimental):
   so keep peers on a private network. Setup: workerd serve --help.
 
 Config:
-  A wrangler.json or wrangler.jsonc, as for wrangler dev, or a project
-  directory, which uses its .cloudflare/output/v1/workers/default, else
-  wrangler.json, else wrangler.jsonc. Fields:
+  A project directory uses .cloudflare/output/v1/workers/default, then
+  cloudflare.config.json, wrangler.json or wrangler.jsonc, in that order.
+  Name a file to override discovery. Wrangler fields:
     $schema, name, main, compatibility_date, compatibility_flags, vars,
     secrets, durable_objects, exports, migrations, no_bundle
     with --experimental: kv_namespaces, r2_buckets, triggers, queues,
     workflows, d1_databases, secrets_store_secrets, ratelimits, assets
-  Other fields are errors. Under --experimental, caches also work on
-  disk. esbuild (WORKERD_ESBUILD, node_modules or PATH) bundles main
-  unless no_bundle is set. State: .cloudflare/state/workerd/v1/, or
-  --data-dir. A .capnp config also works. Details: workerd serve -h.
+  Deploy-only fields are ignored with a warning. Other unknown fields
+  are errors. Caches work on disk with --experimental.
+  esbuild (WORKERD_ESBUILD, node_modules or PATH) bundles
+  worker.entrypoint or Wrangler's main unless Wrangler sets no_bundle.
+  Only bundle trusted projects. workerd can run the project's own esbuild.
+  State: .cloudflare/state/workerd/v1/ or --data-dir. A .capnp config
+  also works. Details: workerd serve -h.
 
 Options:
   -s, --socket-addr <name>=<addr>    Serve on addr, as in -s http=*:8080
@@ -277,10 +283,10 @@ Docs:
 
 pub const SERVE: &str = concat!(
     "\
-workerd serve: serve the Workers in <config>.
+workerd serve: serve the Workers in [config] (default: current directory).
 
 Usage:
-  workerd serve [options] <config> [const]
+  workerd serve [options] [config] [const]
 
 ",
     config_arg!(),
@@ -296,7 +302,7 @@ Usage:
     "\n",
     python_options!(),
     "\n",
-    wrangler_options!(),
+    project_options!(),
     "\n",
     capnp_options!(),
     "\n",
@@ -395,11 +401,11 @@ Usage:
 Writes to stdout a copy of this workerd with <config> and all its code
 and data inside. The binary needs no other files:
 
-  $ workerd compile wrangler.json > app && chmod +x app && ./app --experimental
+  $ workerd compile . > app && chmod +x app && ./app --experimental
 
-It takes serve's options (./app --help). A compiled Wrangler project
-or build output uses --experimental for its cache service. The binary
-reads declared secrets at startup and binds null for missing values.
+It takes serve's options (./app --help). Use --experimental for a compiled
+project's cache service. The binary reads declared secrets at startup and
+binds null for missing values.
 
 ",
     config_arg!(),
@@ -425,8 +431,8 @@ cluster serves it beside its own config from its next start, so
 restart the instances. Publishing an earlier version rolls back. Prints
 the deployment version and catalog revision.
 
-[project], . by default, is a wrangler project directory or its
-wrangler.json or wrangler.jsonc, bundled as for serve. Its Worker becomes
+[project], . by default, is a project directory or its JSON config,
+bundled as for serve. Its Worker becomes
 a service named after the deployment. Its Durable Objects are stored in
 each instance's disk service `do-storage`, keyed by deployment name and
 class, so deploying under another name starts with empty objects.
@@ -460,7 +466,7 @@ result. Otherwise stdin is one script, run once stdin ends. Its result
 isn't printed, and a timer it doesn't await may never fire.
 The workerd global loads configs, as serve does, and calls their
 services and sockets; type .help in the REPL for more. [config], a
-wrangler.json, wrangler.jsonc or .capnp config as for serve, is loaded
+project or config file as for serve, is loaded
 into the global s first; the script doesn't run if it fails to load.
 [const] names the constant of a .capnp config.
 

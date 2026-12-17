@@ -39,23 +39,24 @@ cosign verify docker.io/cloudflare/workerd:VERSION \
 
 Replace <code><var>VERSION</var></code> with the image's version tag.
 
-## Serve a Wrangler project
+## Serve a project
 
-By default, the image runs the following command, which serves the Wrangler
+By default, the image runs the following command, which serves the
 project in `/app` on port 8787:
 
 ```sh
 workerd serve /app --socket-addr=http=*:8787
 ```
 
-The command reads the project's `wrangler.json` file, or its `wrangler.jsonc`
-file if the project has no `wrangler.json` file.
+The command checks `.cloudflare/output/`, `cloudflare.config.json`,
+`wrangler.json`, and `wrangler.jsonc` in that order.
 
-If the project has a build output in `.cloudflare/output/v1/`, which `cf build`
-and the Cloudflare Vite plugin write, the command serves its `workers/default/`
-Worker instead. A build output is already bundled, so it doesn't need esbuild or
-the `no_bundle` setting. Run `cf build` before you build the image, and copy
-`.cloudflare/output/` with the project.
+The image doesn't include esbuild, which `cloudflare.config.json` requires.
+If your project uses `cf build` or `vite build`, copy its `.cloudflare/output/`
+to `/app/.cloudflare/output/`. The command serves the bundled Worker in
+`v1/workers/default/`.
+To use a Wrangler config instead, leave both `.cloudflare/output/` and
+`cloudflare.config.json` out of `/app`.
 
 To build an image for an app, copy the project to `/app` in a Dockerfile:
 
@@ -66,9 +67,7 @@ COPY . /app/
 
 Replace <code><var>VERSION</var></code> with a version tag of the image.
 
-A Wrangler project must set `"no_bundle": true`, because the image doesn't
-include esbuild. Without that setting, workerd runs esbuild for every project, even a
-project whose `main` module is already bundled. Build `main` beforehand as a
+In a Wrangler config, set `"no_bundle": true` and build `main` beforehand as a
 `.js` or `.mjs` ES module. The `serve` command adds the modules in the directory
 of `main` and its subdirectories to the project, so `main` can import them.
 

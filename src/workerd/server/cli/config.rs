@@ -131,7 +131,7 @@ impl Config {
                         "--cluster-addr: the config has no writable disk service named \
                          `{CLUSTER_STORAGE}`, which holds the Durable Objects of the cluster's \
                          deployments on each instance, so it cannot join a cluster. Add one, or \
-                         serve a build output or wrangler config, which defines it when joined."
+                         serve a project, which defines it when joined."
                     )));
                 }
                 (Some(address), _) => Some(address),
@@ -347,7 +347,7 @@ impl Config {
             (true, None) => {
                 return Err(format!(
                     "{otel}=1 without a cluster keeps telemetry in a project's state directory. \
-                     Use a build output or wrangler config, or a cluster."
+                     Serve a project or join a cluster."
                 ));
             }
             (true, Some(state)) => Some(state.join("telemetry")),

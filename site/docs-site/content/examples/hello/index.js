@@ -1,7 +1,5 @@
 export default {
-  async fetch(request, env) {
-    return new Response("Hello from workerd! url=" + request.url, {
-      status: 200,
-    });
+  fetch() {
+    return new Response("Hello from workerd!\n");
   },
 };

@@ -1,9 +1,0 @@
-{
-  "name": "r2",
-  "main": "index.js",
-  "compatibility_date": "2026-01-01",
-  "no_bundle": true,
-  "r2_buckets": [
-    { "binding": "FILES", "bucket_name": "example-files" }
-  ]
-}

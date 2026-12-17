@@ -16,21 +16,16 @@ The [hello example](../../examples/hello) returns a text response from a
 <!-- workerd-example: hello -->
 
 ```sh
-npx workerd serve ./hello/wrangler.json
+workerd serve ./hello
 curl http://localhost:8787/
 ```
 
 workerd listens on `localhost:8787`, as `wrangler dev` does. To listen on
 another address, pass `-s http=ADDRESS`, for example `-s http=*:8080`.
 
-The examples set `"no_bundle": true`, so they do not need esbuild. Without
-it, workerd bundles `main` with esbuild, as Wrangler does. The `workerd`
-npm package does not include esbuild. Install it with
-`npm install -D esbuild`.
-
-If you built your Worker with `cf build`, run `npx workerd serve .` in
-the project directory. workerd reads `worker.config.json` from the build
-output.
+Install [workerd and esbuild](../README.md#run-one-instance) to run
+the JavaScript examples. See [Configuration](../configuration.md) to
+serve a Cloudflare build or run `hello` with `config.capnp`.
 
 ## Memory limits
 
@@ -40,7 +35,7 @@ the entire process can stop. To limit individual isolates instead, set
 128 MiB per isolate:
 
 ```sh
-WORKERD_ISOLATE_MEMORY_MB=128 npx workerd serve ./hello/wrangler.json
+WORKERD_ISOLATE_MEMORY_MB=128 workerd serve ./hello
 ```
 
 All requests running in an isolate share its limit. If GC cannot free enough
@@ -64,13 +59,11 @@ V8 to retry can still stop the process.
 
 ## Differences from Cloudflare
 
-- A `wrangler.json` project serves plain HTTP. To serve HTTPS, put a
+- By default, workerd serves plain HTTP. To serve HTTPS, put a
   proxy in front of workerd, or use an `https` socket in a `config.capnp`.
   workerd does not manage a custom domain.
-- workerd refuses a Wrangler field that it does not support, such as `ai`
-  for Workers AI. It also refuses fields that apply only to a deploy to
-  Cloudflare, such as `observability`, `routes`, `account_id`, and
-  `workers_dev`. Remove these fields before you serve the project.
+- workerd warns and ignores settings that apply only on Cloudflare,
+  such as `routes`. Unsupported bindings stop startup.
 
 See also [Cloudflare compatibility](../cloudflare-compat.md#services).
 
@@ -78,15 +71,14 @@ See also [Cloudflare compatibility](../cloudflare-compat.md#services).
 
 workerd runs
 [Python Workers](https://developers.cloudflare.com/workers/languages/python/)
-on Pyodide, as Cloudflare does. A `wrangler.json` cannot name a `.py` file
-as `main`, so the [Python example](../../examples/python) uses a
-`config.capnp`, the native workerd configuration format. The Worker returns
+on Pyodide, as Cloudflare does. The [Python example](../../examples/python)
+loads Python modules with `config.capnp`. The Worker returns
 the SHA-256 and the word count of the request body.
 
 <!-- workerd-example: python -->
 
 ```sh
-npx workerd serve ./python/config.capnp
+workerd serve ./python/config.capnp
 curl --data 'hello from python' http://localhost:8787/
 ```
 

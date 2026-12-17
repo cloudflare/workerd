@@ -9,22 +9,25 @@ for the API.
 
 ## Example
 
-The [counter example](../../examples/counter) keeps a counter in the
-key-value storage of a Durable Object, and `idFromName()` gives each name
-its own counter. The Worker reaches the class through `ctx.exports.Counter`,
-so it needs no binding.
+The [counter example](../../examples/counter) uses `getByName()` to give
+each path its own counter. `ctx.exports.Counter` gives the Worker access
+to the class without a separate binding.
 
 <!-- workerd-example: counter -->
 
 ```sh
-npx workerd serve ./counter/wrangler.jsonc
-curl 'http://localhost:8787/?name=alice'
+workerd serve ./counter
+curl localhost:8787/alice
 ```
 
 ## Class declarations
 
-The `exports` map in `wrangler.jsonc` declares each Durable Object class.
-The map gives the current state, with no tags and no history.
+In `cloudflare.config.json`, `worker.exports` declares each Durable Object
+class. See [TypeScript](../configuration.md#typescript) for the same
+declaration in `cloudflare.config.ts`.
+
+The `exports` map describes the current state of each class. For example,
+these entries delete `Old` and rename `Room` to `Chat`.
 
 ```jsonc
 "exports": {
@@ -34,7 +37,7 @@ The map gives the current state, with no tags and no history.
   "Room": {
     "type": "durable-object",
     "state": "renamed",
-    "renamed_to": "Chat"
+    "renamedTo": "Chat"
   },
   "Chat": { "type": "durable-object", "storage": "sqlite" }
 }
@@ -43,15 +46,18 @@ The map gives the current state, with no tags and no history.
 - A new entry creates the class. It must set `storage` to `sqlite` or
   `legacy-kv`.
 - `"state": "deleted"` removes the class. Its objects stay on disk.
-- `"state": "renamed"` with `renamed_to` moves the objects to the new
+- `"state": "renamed"` with `renamedTo` moves the objects to the new
   class. The new class needs its own entry.
 
-The `migrations` array also works. One configuration cannot declare Durable
-Objects in both `exports` and `migrations`.
+`ctx.exports.Counter` is available from compatibility date `2025-11-17`.
+To expose the class as `env.COUNTER`, add this entry to `worker.env`.
 
-`ctx.exports.Counter` is the namespace of a declared class. It is available
-from compatibility date `2025-11-17`. A `durable_objects.bindings` entry,
-with `name` and `class_name`, puts a namespace in `env` instead.
+```jsonc
+"COUNTER": { "type": "durable-object", "worker": "counter", "exportName": "Counter" }
+```
+
+In Wrangler, `exports` goes at the top level and uses `renamed_to`. The
+`migrations` array also works. Choose one way to declare the classes.
 
 ## In a cluster
 
@@ -67,7 +73,6 @@ instance restores the object from the bucket. See
   `newUniqueId({ jurisdiction })` and `namespace.jurisdiction()` throw.
 - The key of each namespace contains the Worker `name`, so a Worker with a
   new name reaches new, empty objects. The old objects stay on disk.
-- `durable_objects.bindings` cannot name a class of another Worker. workerd
-  refuses `script_name`.
+- A Durable Object binding must name a class in the same Worker.
 
 See also [Cloudflare compatibility](../cloudflare-compat.md#services).

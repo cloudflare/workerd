@@ -36,7 +36,7 @@ below that it stacks. Open `/?grid` to see the column grid and the
 baseline, and run `npm run check:grid` before committing layout work.
 
 - The hero and Scalable drawings are generated in `src/cluster-art.js`.
-- The two code samples (`src/code-samples.js`) are highlighted at build time
+- The counter files (`docs-site/content/examples/counter/`) are highlighted at build time
   with [@pierre/highlights](https://diffs.com/highlights)
   (`src/vite-plugin-highlight.js`), so no highlighter ships. Syntax colors are
   the code text shades in `src/tokens.css`; the docs use the same mapping

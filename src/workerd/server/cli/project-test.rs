@@ -115,6 +115,99 @@ pub(super) fn load_worker(dir: &Path, experimental: bool) -> Result<Config, Stri
 }
 
 #[test]
+fn cloudflare_json_precedes_wrangler_unless_named_explicitly() {
+    let dir = project(&[
+        (
+            "cloudflare.config.json",
+            r#"{"worker":{"name":"app","compatibilityDate":"2026-01-01"}}"#,
+        ),
+        (
+            "wrangler.json",
+            r#"{"main":"index.js","compatibility_date":"2026-01-01","no_bundle":true}"#,
+        ),
+        ("index.js", MAIN),
+    ]);
+    for path in [&dir, &dir.join("cloudflare.config.json")] {
+        let error = load_worker(path, false).err().unwrap();
+        assert!(error.contains("entrypoint"), "{error}");
+    }
+    load_worker(&dir.join("wrangler.json"), false).unwrap();
+}
+
+#[test]
+fn source_config_checks_fields_before_bundling() {
+    for (field, value, expected) in [
+        (
+            "entrypoint",
+            json!(""),
+            "worker.entrypoint must be a file path",
+        ),
+        (
+            "entrypoint",
+            json!("--help"),
+            "worker.entrypoint must be a file path",
+        ),
+        (
+            "entrypoint",
+            json!("app=v2.ts"),
+            "worker.entrypoint cannot contain '='",
+        ),
+        (
+            "manifest",
+            json!({}),
+            "manifest and assets require a build output",
+        ),
+        (
+            "assets",
+            json!({}),
+            "manifest and assets require a build output",
+        ),
+        (
+            "env",
+            json!({"FILES": {"type": "assets"}}),
+            "env.FILES: assets require a build output",
+        ),
+    ] {
+        let mut config = json!({"worker": {
+            "name": "app", "compatibilityDate": "2026-01-01", "entrypoint": "index.js"
+        }});
+        config["worker"][field] = value;
+        let dir = project(&[(SOURCE_CONFIG, &config.to_string())]);
+        assert_eq!(load_worker(&dir, false).err().unwrap(), expected);
+    }
+}
+
+#[test]
+fn source_config_accepts_a_bom_and_unknown_fields() {
+    let config = json!({"future": {}, "worker": {
+        "name": "app", "compatibilityDate": "2026-01-01", "entrypoint": "index.js", "future": true
+    }});
+    let dir = project(&[(SOURCE_CONFIG, &format!("\u{feff}{config}"))]);
+    let result = build_output::read_source(&dir.join(SOURCE_CONFIG), &|_| unreachable!(), &|w| {
+        assert_eq!(w.name.as_deref(), Some("app"));
+        Err("checked".to_owned())
+    });
+    assert_eq!(result.err().unwrap(), "checked");
+}
+
+#[test]
+fn explicit_project_config_errors_suggest_the_next_step() {
+    let dir = project(&[(SOURCE_CONFIG, "{}"), ("cloudflare.config.ts", "")]);
+    let ts = dir.join("cloudflare.config.ts");
+    assert!(
+        named_config(ts.to_str().unwrap())
+            .unwrap_err()
+            .contains("cf build")
+    );
+    let missing = dir.join("wrangler.json");
+    let error = named_config(missing.to_str().unwrap()).unwrap_err();
+    assert!(error.ends_with(&format!(
+        "Did you mean {}?",
+        dir.join(SOURCE_CONFIG).display()
+    )));
+}
+
+#[test]
 fn a_project_with_a_build_output_serves_its_entry_worker() {
     const CONFIG: &str = r#"{ "name": "app", "compatibilityDate": "2026-01-01",
         "exports": { "Counter": { "type": "durable-object", "storage": "sqlite" } },
@@ -125,6 +218,7 @@ fn a_project_with_a_build_output_serves_its_entry_worker() {
         (&format!("{WORKER}/worker.config.json"), CONFIG),
         (&format!("{WORKER}/bundle/index.js"), MAIN),
         (&format!("{WORKER}/bundle/data.json"), "{}"),
+        ("cloudflare.config.json", "{}"),
         ("wrangler.json", "{}"),
     ]);
     let file = dir.join(WORKER).join("worker.config.json");
@@ -435,6 +529,16 @@ fn a_project_whose_build_output_workerd_cannot_read_is_an_error() {
             "This build output uses format v2, but workerd reads v1. Upgrade workerd.",
         ),
         (
+            &[
+                (
+                    ".cloudflare/output/v2/workers/default/worker.config.json",
+                    config,
+                ),
+                ("cloudflare.config.json", "{}"),
+            ],
+            "cloudflare.config.json explicitly to use the source.",
+        ),
+        (
             &[(
                 ".cloudflare/output/v0/workers/default/worker.config.json",
                 config,
@@ -447,6 +551,13 @@ fn a_project_whose_build_output_workerd_cannot_read_is_an_error() {
                 config,
             )],
             "There is no v1/workers/default/worker.config.json.",
+        ),
+        (
+            &[
+                ("cloudflare.config.ts", ""),
+                ("cloudflare.config.json", "{}"),
+            ],
+            "Found both cloudflare.config.ts and cloudflare.config.json.",
         ),
         (
             &[("cloudflare.config.ts", "")],

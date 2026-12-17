@@ -17,7 +17,7 @@ startup properties.
 <!-- workerd-example: facets -->
 
 ```sh
-npx workerd serve ./facets/wrangler.jsonc
+workerd serve ./facets
 curl http://localhost:8787/a
 curl http://localhost:8787/b
 ```
@@ -27,7 +27,7 @@ curl http://localhost:8787/b
 The `class` that the `ctx.facets.get()` callback returns can come from
 `ctx.exports` or from a Worker Loader stub's `getDurableObjectClass()`.
 `ctx.exports` supplies a class whether or not `exports` declares it. A
-`durable_objects.bindings` namespace in `env` cannot supply one.
+Durable Object namespace in `env` cannot supply one.
 
 A facet runs on the leader of its root object. In a cluster, the
 facet's database is part of the root object's log in the bucket, so it moves

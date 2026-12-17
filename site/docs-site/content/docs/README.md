@@ -1,8 +1,7 @@
 # workerd
 
 workerd is the open source JavaScript runtime of Cloudflare Workers. It
-runs Workers and Durable Objects on your own machines, from the Wrangler
-configuration of a Workers project.
+runs Workers and Durable Objects on your own machines.
 
 One workerd instance keeps its Durable Objects on local disk. Several
 instances that share an object store bucket form a cluster. Clusters are
@@ -18,39 +17,56 @@ in a virtual machine. See [security](security.md).
 
 ## Run one instance
 
-workerd bundles the Worker with esbuild, as Wrangler does. Make a project
-with workerd and esbuild:
+Install workerd and esbuild, then create an empty directory.
 
 ```sh
+npm install -g workerd esbuild
 mkdir counter && cd counter
-npm init -y
-npm install -D workerd esbuild
 ```
 
-Add these two files. The Worker gives each `name` its own Durable Object,
-which counts its requests in SQLite.
+If `workerd serve -h` doesn't list `cloudflare.config.json`, follow the
+[older CLI instructions](configuration.md#wrangler).
+
+Save the [counter example](../examples/counter) in `counter/`. Each URL path
+gets its own Durable Object, which counts requests in SQLite.
 
 <!-- workerd-example: counter -->
 
-Start workerd. It reads the `wrangler.jsonc` in the directory:
+Start workerd from `counter/`.
 
 ```sh
-npx workerd serve .
+workerd serve
 ```
 
-In another terminal, call the object twice:
+In another terminal, call one object twice and another once.
 
 ```sh
-curl 'http://localhost:8787/?name=alice'
-curl 'http://localhost:8787/?name=alice'
+curl localhost:8787/alice  # {"path":"/alice","count":1}
+curl localhost:8787/alice  # {"path":"/alice","count":2}
+curl localhost:8787/bob    # {"path":"/bob","count":1}
 ```
 
-The responses have `"n":1` and `"n":2`. Stop workerd with Ctrl-C, then
-start it again. The count continues, because workerd keeps each object's
-database in `.cloudflare/state/workerd/v1`.
+Stop workerd with Ctrl-C and start it again. The next request to `/alice`
+returns `"count":3`. workerd keeps each object's database on disk.
 
-`--watch` restarts workerd when a file changes. workerd refuses a Wrangler
-key that it does not support. `npx workerd -h` lists the keys it accepts.
+See [Configuration](configuration.md) to build the same counter with
+`cloudflare.config.ts`, run an existing Wrangler project, or use
+`config.capnp`.
+
+### Run in Docker
+
+The image doesn't include esbuild. [Build the counter](configuration.md#typescript)
+first, then run this command from the project directory.
+
+```sh
+docker run --rm -p 8787:8787 \
+  -v ./.cloudflare/output:/app/.cloudflare/output:ro \
+  -v counter-data:/data cloudflare/workerd --data-dir=/data
+```
+
+The container reads the bundled Worker from `/app/.cloudflare/output/`.
+The `counter-data` volume keeps counts across restarts, separate from the
+state on your host.
 
 ## Run a cluster
 
@@ -104,7 +120,7 @@ sudo ufw allow from 10.0.0.0/24 to any port 7000 proto tcp
 On each machine, start workerd with that machine's private address:
 
 ```sh
-npx workerd serve --experimental . --cluster-addr 10.0.0.1:7000
+workerd serve --experimental --cluster-addr 10.0.0.1:7000
 ```
 
 Use `10.0.0.2:7000` and `10.0.0.3:7000` on the other two machines. Each
@@ -122,11 +138,11 @@ curl http://10.0.0.1:7000/ready
 Run this command on each machine in turn:
 
 ```sh
-curl 'http://localhost:8787/?name=alice'
+curl localhost:8787/alice
 ```
 
 The count continues from machine to machine. The first instance that gets a
-request for `alice` becomes its leader, and the others forward its requests
+request for `/alice` becomes its leader, and the others forward its requests
 there. Each write waits for an upload to R2. In one test from virtual
 machines in Los Angeles, a write took about half a second.
 
@@ -136,14 +152,14 @@ Use SIGTERM, not Ctrl-C, for this step. Ctrl-C stops workerd at once, as a
 crash does, and its objects are unavailable until its lease expires, about
 20 seconds later.
 
-Stop the leader of `alice`, the first instance that you called:
+Stop the leader of `/alice`, the first instance that you called:
 
 ```sh
 pkill -x workerd
 ```
 
 The instance gives its objects to the others and exits within 8 seconds.
-Call `alice` on another machine. The count continues there.
+Call `/alice` on another machine. The count continues there.
 
 ## Durable Objects and instances
 
@@ -189,6 +205,7 @@ alarms. See [What workerd guarantees](guarantees.md).
 
 ## Pages
 
+- [Configuration](configuration.md)
 - [Run a cluster](cluster.md)
 - [Kubernetes](kubernetes.md)
 - [Telemetry](telemetry.md)

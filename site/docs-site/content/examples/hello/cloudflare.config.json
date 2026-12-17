@@ -1,0 +1,7 @@
+{
+  "worker": {
+    "name": "hello",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01"
+  }
+}

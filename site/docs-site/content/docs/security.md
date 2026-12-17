@@ -34,7 +34,7 @@ A cluster instance opens two listeners.
 | HTTP (default `localhost:8787`) | The Worker | Terminate TLS and authenticate users in a proxy or the application. |
 | Cluster (`--cluster-addr`) | Traffic between instances | Allow access only from cluster instances. Never expose it to the public internet. |
 
-With a Wrangler configuration, the HTTP listener serves plain HTTP. A
+By default, the HTTP listener serves plain HTTP. A
 `config.capnp` can configure TLS on a socket.
 
 The HTTP listener reserves no path, so the Worker gets every path. The
@@ -59,7 +59,7 @@ authenticate the messages in it, so use a
 
 workerd refuses a public IP address as the cluster address or the
 advertised address. Only `unsafePublicAddress` in the `cluster` block of a
-`config.capnp` allows one, and a Wrangler configuration cannot set it.
+`config.capnp` allows one, and a project configuration cannot set it.
 workerd accepts these addresses:
 
 - Private, loopback, and link-local addresses.

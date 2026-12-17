@@ -44,7 +44,7 @@ fn a_directory_holds_a_wrangler_config() {
     let dir = project_dir(&[]);
     let error = project(path(&dir), false).unwrap_err();
     assert!(
-        error.contains("does not contain .cloudflare/output, wrangler.json"),
+        error.contains("does not contain .cloudflare/output, cloudflare.config.json"),
         "{error}"
     );
 }

@@ -52,10 +52,8 @@ Store secret comes from an upper-cased environment variable at startup
 (for example `api-key` reads `API_KEY`), and `WORKERD_*` variable names
 are reserved.
 
-In a cluster, D1, R2, and Workflows keep their data in the bucket. KV and
-Queues do not work in a cluster yet: if the configuration has
-`kv_namespaces` or `queues`, workerd does not start with `--cluster-addr`.
-`workerd deploy` takes only Workers, Durable Objects, and Facets.
+In a cluster, D1, KV, Queues, R2, and Workflows keep their data in the
+bucket. `workerd deploy` takes only Workers, Durable Objects, and Facets.
 
 ## Runtime APIs
 
@@ -87,14 +85,14 @@ Queues do not work in a cluster yet: if the configuration has
   workerd cannot know the geolocation, colo, or TLS metadata of a client.
 - workerd retries a Durable Object call to another instance only when it
   can send the request body again, so it never retries a streamed body.
-- With a Wrangler configuration, `fetch()` reaches only public addresses.
+- With a project configuration, `fetch()` reaches only public addresses.
   See [TCP sockets](#tcp-sockets).
 
 ### [Bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/)
 
-A Wrangler configuration gives `vars`, `secrets` (`secrets.required`), and
-the bindings of the services in the [services table](#services). A build
-output (`worker.config.json`) declares secrets as `{ "type": "secret" }`.
+In `cloudflare.config.json`, declare bindings in `worker.env`. For example,
+`"TOKEN": { "type": "secret" }` declares a secret named `TOKEN`. Build
+output uses `env` in `worker.config.json`. Wrangler uses `secrets.required`.
 Declared secrets read the matching process environment variable at startup.
 You can also supply values with `--env-file`. Nonempty environment variables
 take precedence. If a secret is missing, `serve` exits or, with `--watch`,
@@ -131,7 +129,7 @@ The `email` handler is not available.
 
 ### [Cache](https://developers.cloudflare.com/workers/runtime-apis/cache/)
 
-workerd has no edge cache. With a Wrangler configuration and
+workerd has no edge cache. With a project configuration and
 `--experimental`, the Cache API keeps entries on disk, in
 `.cloudflare/state/workerd/v1/cache/`. The instances of a cluster share one
 cache. Each key has one home instance, chosen by rendezvous hashing, which
@@ -145,7 +143,7 @@ Without `--experimental`, every Cache API call throws
 
 - A Durable Object can keep a socket open across events while the object
   stays in memory.
-- With a Wrangler configuration, workerd connects only to public
+- With a project configuration, workerd connects only to public
   addresses. A `fetch()` or `connect()` to a loopback or private address,
   such as `127.0.0.1` or `10.0.0.5`, fails. To reach a private address,
   use a `config.capnp`, and set the `internet` service to
@@ -161,19 +159,10 @@ or after the newest date that the binary supports, stops startup.
 
 ## Wrangler configuration
 
-workerd reads a `wrangler.jsonc` or `wrangler.json`. It does not read
-`wrangler.toml`. To serve the build output from `cf build`, run
-`npx workerd serve .` in the project directory. To use the Wrangler
-configuration directly, pass its path.
-
-```sh
-npx workerd serve ./app/wrangler.jsonc
-```
-
-Run `npx workerd -h` to see the top-level keys that your version accepts,
-and the keys that need `--experimental`. Any other top-level key stops
-startup, for example `routes`, `services`, `containers`, `worker_loaders`,
-`define`, `rules`, or `env`. `compatibility_date` is required.
+For `wrangler.json` and `wrangler.jsonc`, run `workerd -h` to see the
+supported keys and which ones need `--experimental`. Set `compatibility_date`.
+workerd warns about deploy settings such as `routes` and refuses unsupported
+bindings such as `worker_loaders`.
 
 workerd bundles `main` with esbuild, as Wrangler does. `no_bundle` skips
 esbuild, and workerd loads `main` and the modules beside it as they are.
@@ -181,8 +170,5 @@ For the file types that it loads, see
 [Prebuilt Workers](wasm.md#prebuilt-workers). A project with only static
 assets can omit `main`.
 
-workerd reads one Worker from a Wrangler configuration. Several Workers
-that call each other through service bindings need a `config.capnp`.
-
-A `config.capnp` is the full configuration format. It can configure every
-workerd feature, including those without a Wrangler key.
+For `cloudflare.config.json`, build output, and `config.capnp`, see
+[Configuration](configuration.md).

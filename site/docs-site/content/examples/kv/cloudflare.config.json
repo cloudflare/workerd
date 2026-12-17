@@ -1,0 +1,10 @@
+{
+  "worker": {
+    "name": "kv",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "env": {
+      "VALUES": { "type": "kv", "id": "example-values" }
+    }
+  }
+}

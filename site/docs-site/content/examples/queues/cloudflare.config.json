@@ -1,0 +1,21 @@
+{
+  "worker": {
+    "name": "queues",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "env": {
+      "JOBS": { "type": "queue", "name": "example-jobs" }
+    },
+    "triggers": [
+      {
+        "type": "queue",
+        "name": "example-jobs",
+        "maxBatchSize": 10,
+        "maxBatchTimeout": 5,
+        "maxRetries": 2,
+        "deadLetterQueue": "example-jobs-dead-letter"
+      },
+      { "type": "queue", "name": "example-jobs-dead-letter" }
+    ]
+  }
+}

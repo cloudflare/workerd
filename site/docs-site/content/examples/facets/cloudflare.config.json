@@ -1,0 +1,10 @@
+{
+  "worker": {
+    "name": "facets",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "exports": {
+      "Supervisor": { "type": "durable-object", "storage": "sqlite" }
+    }
+  }
+}

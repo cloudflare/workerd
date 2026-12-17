@@ -206,9 +206,7 @@ fn load_config(
     let process = Process::new(None, watcher, Vec::new());
     if let Some(file) = project::named_config(path)? {
         if const_name.is_some() {
-            return Err(format!(
-                "{path}: A build output or wrangler config has no named constants."
-            ));
+            return Err(format!("{path}: A project config has no named constants."));
         }
         let experimental = features == Features::Experimental;
         let file = file.to_string_lossy();

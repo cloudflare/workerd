@@ -249,15 +249,12 @@ fn run_deploy(
         Ok(deploy::Project::Worker(path)) => {
             if let Some(name) = const_name {
                 usage_error::<T>(format!(
-                    "A build output or wrangler config has no named constants. Remove the \
+                    "A project config has no named constants. Remove the \
                      <const-name> argument \"{name}\"."
                 ));
             }
             if !args.import_paths.is_empty() {
-                usage_error::<T>(
-                    "--import-path applies to Cap'n Proto configs, not to build outputs or \
-                     wrangler configs.",
-                );
+                usage_error::<T>("--import-path only applies to Cap'n Proto configs.");
             }
             let path = path.to_string_lossy();
             match project::load_deployment(&path, args.name.as_deref(), &process) {
@@ -486,7 +483,7 @@ enum LoadTarget<'a> {
 }
 
 /// The config to run: a schema file compiled now (the compiler registers every file it reads with
-/// the process's watcher before reading it), a build output or wrangler config translated now for
+/// the process's watcher before reading it), a project translated now for
 /// `target`, or an encoded message read from a file or stdin. Exits with a usage error on a
 /// problem with the file itself. Parse errors in a schema file are printed; without `--watch` they
 /// end the process, with it the process waits for the files to change and reloads.
@@ -507,9 +504,8 @@ fn load_config<T: CommandFactory>(
     };
     if data_dir.is_some() && (binary || !project::is_project_config(&config_file)) {
         usage_error::<T>(
-            "--data-dir: only a build output or wrangler config keeps its state there. A Cap'n \
-             Proto config names its disk services' directories, or takes them from \
-             --directory-path.",
+            "--data-dir requires a project. A Cap'n Proto config names its disk services' \
+             directories or takes them from --directory-path.",
         );
     }
     for dir in &import_paths {
@@ -538,9 +534,7 @@ fn load_config<T: CommandFactory>(
         project::named_config(&config_file).unwrap_or_else(|error| usage_error::<T>(error))
     {
         if let Some(name) = const_name {
-            usage_error::<T>(format!(
-                "{name}: A build output or wrangler config has no named constants."
-            ));
+            usage_error::<T>(format!("{name}: A project config has no named constants."));
         }
         let path = path.to_string_lossy();
         let loaded = match target {
@@ -594,8 +588,7 @@ fn with_environment(config: Config) -> Config {
         })
 }
 
-/// The state directory of `config` if it names a build output or wrangler config; errors are left
-/// to [`load_config`].
+/// A project's state directory. [`load_config`] reports any errors.
 fn state_dir(config: &args::ConfigFileArgs, data_dir: Option<&str>) -> Option<PathBuf> {
     let path = project::named_config(&config.config_file).ok().flatten()?;
     let file = std::path::absolute(path).ok()?;

@@ -15,10 +15,10 @@ export default {
 };
 ```
 
-workerd bundles `main` with esbuild. It keeps each imported `.wasm` file as
-a separate module beside the bundle. A file that is not valid WebAssembly
-stops workerd at startup with a `CompileError`. WebAssembly works in a
-cluster like any other module.
+workerd uses esbuild to bundle `worker.entrypoint` or Wrangler's `main`.
+Each imported `.wasm` file stays separate from the bundle. Invalid
+WebAssembly stops workerd at startup with a `CompileError`. WebAssembly
+works in a cluster like any other module.
 
 ## Example
 
@@ -33,15 +33,15 @@ Build and run it:
 rustup target add wasm32-unknown-unknown
 cargo install worker-build@0.9.0
 (cd wasm && worker-build --release)
-npx workerd serve ./wasm/wrangler.jsonc
+workerd serve ./wasm
 curl http://localhost:8787/c/hello
 ```
 
 `worker-build` writes `build/index.js` and `build/index_bg.wasm`. The
 JavaScript imports the wasm file with a source phase import
-(`import source`). esbuild cannot bundle it, so the configuration sets
-`no_bundle: true`. A `worker-build` release refuses a `worker` crate of an
-older minor version, so keep the two on the same minor version.
+(`import source`). This example uses Wrangler's `no_bundle` to load the
+prebuilt files directly. Bundling `import source` requires esbuild 0.25 or
+later. Keep `worker-build` and the `worker` crate on the same minor version.
 
 ## Prebuilt Workers
 
