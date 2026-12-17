@@ -238,7 +238,7 @@ class AllReader final {
             uint64_t eofAmount = 0;
             kj::Maybe<size_t> maybeSyncEof;
             if (syncBytes < kMaxSyncBytes) {
-              maybeSyncEof = input->tryReadSync(kj::arrayPtr(&eofProbe, 1).asBytes(), 1);
+              maybeSyncEof = input->tryReadSync(kj::asBytes(eofProbe), 1);
             }
             KJ_IF_SOME(syncEof, maybeSyncEof) {
               eofAmount = syncEof;
