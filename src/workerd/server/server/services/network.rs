@@ -70,7 +70,7 @@ fn cidrs(patterns: &[&str]) -> Result<Vec<IpNet>> {
 
 /// Whether `range` covers `address`. An IPv4 range also covers the IPv4-mapped IPv6 addresses
 /// of its members, as `kj::CidrRange` does.
-fn covers(range: &IpNet, address: IpAddr) -> bool {
+pub(super) fn covers(range: &IpNet, address: IpAddr) -> bool {
     range.contains(&address) || range.contains(&address.to_canonical())
 }
 

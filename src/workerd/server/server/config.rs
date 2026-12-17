@@ -1885,10 +1885,15 @@ impl Server {
         }
 
         if !services.0.contains_key("internet") {
-            let internet = crate::services::make_default_network_service(&factory)?;
-            services
-                .0
-                .insert("internet".to_owned(), Service::Leaf(internet));
+            let internet = crate::services::make_default_network_service(
+                &factory,
+                config.get_internet_proxy().map_err(capnp_error)?,
+                &report,
+            );
+            services.0.insert(
+                "internet".to_owned(),
+                invalid_on_error("internet", &report, internet.map(Service::Leaf)),
+            );
         }
 
         let cluster = match cluster_init {

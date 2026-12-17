@@ -42,6 +42,18 @@ macro_rules! socket_options {
     };
 }
 
+macro_rules! proxy_options {
+    () => {
+        "Outbound fetch():
+  HTTP_PROXY and HTTPS_PROXY take http://host[:port] without credentials.
+  HTTPS uses CONNECT. The proxy resolves names and must block non-public IPs.
+  NO_PROXY lists domains or IPs with optional ports, CIDR ranges, or *.
+  Use *.example.com for subdomains only. Separate entries with commas.
+  These apply only to the default internet service.
+"
+    };
+}
+
 macro_rules! cluster_options {
     () => {
         "\
@@ -294,6 +306,8 @@ Usage:
     socket_options!(),
     run_options!(),
     "\n",
+    proxy_options!(),
+    "\n",
     cluster_options!(),
     "\n",
     tool_options!(),
@@ -515,6 +529,8 @@ Options:
     socket_options!(),
     run_options!(),
     "  -V, --version                      Print the compat date and V8 version\n\n",
+    proxy_options!(),
+    "\n",
     cluster_options!(),
     "\n",
     tool_options!(),

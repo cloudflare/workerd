@@ -1,4 +1,5 @@
 use std::future::pending;
+use std::future::ready;
 use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
@@ -365,7 +366,8 @@ fn a_request_that_fails_on_a_new_connection_is_not_sent_again() {
 fn an_internet_client_sets_the_host_from_the_url() {
     let table = HeaderTable::builtin();
     let connect = |host: String, port| async move { connect_allowed(&host, port, |_| true).await };
-    let client = ClientPool::internet(ClientSettings::default(), None, connect).client(&table);
+    let client =
+        ClientPool::internet(ClientSettings::default(), None, None, connect).client(&table);
     let (uri, host) = client.target(b"https://example.com:8443/p").unwrap();
     assert_eq!(uri.scheme_str(), Some("https"));
     assert_eq!(host.unwrap(), "example.com:8443");
@@ -386,7 +388,8 @@ fn an_internet_client_connects_to_the_urls_host_through_its_connect() {
                 TcpStream::connect(address)
             }
         };
-        let client = ClientPool::internet(ClientSettings::default(), None, connect).client(&table);
+        let client =
+            ClientPool::internet(ClientSettings::default(), None, None, connect).client(&table);
         let (uri, _) = client.target(b"http://example.com:8080/p").unwrap();
         let request =
             Client::request_of(http::Method::GET, uri, Head::empty(), ChannelBody::empty());
@@ -500,4 +503,115 @@ fn an_attempt_keeps_running_after_the_next_starts() {
             0
         );
     });
+}
+
+fn proxy_pool(
+    listener: &TcpListener,
+    tls: Arc<rustls::ClientConfig>,
+) -> (ClientPool, Arc<AtomicUsize>) {
+    let proxy: http::Uri = format!("http://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let select: Proxy = Box::new(move |_| Ok(Some(proxy.clone())));
+    let dials = Arc::new(AtomicUsize::new(0));
+    let dials_ = Arc::clone(&dials);
+    let pool = ClientPool::internet(
+        ClientSettings::default(),
+        Some(tls),
+        Some(select),
+        move |_, _| {
+            dials_.fetch_add(1, Ordering::Relaxed);
+            async { Err::<TcpStream, _>(io::Error::other("unexpected direct connection")) }
+        },
+    );
+    (pool, dials)
+}
+
+#[test]
+fn refused_connect_does_not_retry_directly() {
+    let table = HeaderTable::builtin();
+    runtime().block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (pool, dials) = proxy_pool(&listener, tls::tests::example_configs().0);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            peer(socket, "HTTP/1.1 403 Forbidden\r\n\r\n").await
+        });
+        let client = pool.client(&table);
+        let (uri, _) = client.target(b"https://example.com/").unwrap();
+        let request =
+            Client::request_of(http::Method::GET, uri, Head::empty(), ChannelBody::empty());
+        assert!(client.send(request).await.is_err());
+        assert_eq!(dials.load(Ordering::Relaxed), 0);
+        assert!(
+            server
+                .await
+                .unwrap()
+                .starts_with("CONNECT example.com:443 HTTP/1.1\r\n")
+        );
+    });
+}
+
+#[test]
+fn https_through_a_proxy_negotiates_tls_with_the_origin() {
+    let table = HeaderTable::builtin();
+    runtime().block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tls, origin) = tls::tests::example_configs();
+        let (pool, dials) = proxy_pool(&listener, tls);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let connect = peer(&mut socket, "HTTP/1.1 200 OK\r\n\r\n").await;
+            assert!(connect.starts_with("CONNECT example.com:8443 HTTP/1.1\r\n"));
+            let stream = tls::accept(socket, origin).await.unwrap();
+            peer(stream, "HTTP/1.1 204 No Content\r\n\r\n").await
+        });
+        let client = pool.client(&table);
+        let (uri, _) = client.target(b"https://example.com:8443/path?q=1").unwrap();
+        let request =
+            Client::request_of(http::Method::GET, uri, Head::empty(), ChannelBody::empty());
+        let response = client.send(request).await.unwrap();
+        assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+        assert_eq!(dials.load(Ordering::Relaxed), 0);
+        assert!(
+            server
+                .await
+                .unwrap()
+                .starts_with("GET /path?q=1 HTTP/1.1\r\n")
+        );
+    });
+}
+
+#[test]
+fn proxy_connect_has_a_deadline() {
+    let error = runtime()
+        .block_on(await_tunnel(pending::<io::Result<()>>(), Duration::ZERO))
+        .unwrap_err();
+    assert_eq!(
+        io_kj_error(&error).exception_type(),
+        KjExceptionType::Overloaded
+    );
+    assert!(error.to_string().contains("CONNECT timed out"));
+}
+
+#[test]
+fn proxy_connect_preserves_transport_errors() {
+    use tower_service::Service;
+    let dial = || -> DialFuture {
+        let error = io::Error::new(io::ErrorKind::ConnectionRefused, "proxy refused");
+        ready(Err(error)).boxed()
+    };
+    let proxy = "http://proxy.example/".parse().unwrap();
+    let target = "https://example.com/".parse().unwrap();
+    let connector = Connector::Fixed(Arc::new(dial), Peer::Origin);
+    let connecting = Tunnel::new(proxy, connector).call(target);
+    let error = runtime()
+        .block_on(await_tunnel(connecting, PROXY_CONNECT_TIMEOUT))
+        .err()
+        .unwrap();
+    assert_eq!(
+        io_kj_error(&error).exception_type(),
+        KjExceptionType::Disconnected
+    );
+    assert!(error.to_string().contains("proxy refused"));
 }

@@ -580,8 +580,7 @@ fn load_config<T: CommandFactory>(
 /// outside the config files.
 fn with_environment(config: Config) -> Config {
     config
-        .with_shutdown_delay_environment(|name: &str| std::env::var_os(name))
-        .and_then(|config| config.with_isolate_memory_environment(&cluster_var))
+        .with_environment(|name| std::env::var_os(name))
         .unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(1);

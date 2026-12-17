@@ -18,6 +18,7 @@ use workerd_capnp::service;
 use workerd_capnp::tracing_options;
 use workerd_capnp::worker::binding;
 use workerd_server::MAX_ISOLATE_MEMORY_MB;
+use workerd_server::services::proxy_endpoint;
 use workerd_server::telemetry;
 
 use crate::bridge::ffi;
@@ -198,53 +199,8 @@ impl Config {
         )))
     }
 
-    pub fn with_isolate_memory_environment(self, var: Env<'_>) -> Result<Self, String> {
-        let name = "WORKERD_ISOLATE_MEMORY_MB";
-        let Some(value) = var(name) else {
-            return Ok(self);
-        };
-        let mb = value
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| format!("{name}: expected a nonnegative integer"))?;
-        if mb > MAX_ISOLATE_MEMORY_MB {
-            return Err(format!(
-                "{name}={mb}: cannot exceed {MAX_ISOLATE_MEMORY_MB} MiB."
-            ));
-        }
-        self.with_isolate_memory(mb)
-            .map_err(|error| error.to_string())
-    }
-
-    fn with_isolate_memory(self, mb: u32) -> capnp::Result<Self> {
-        let bytes = self.to_bytes();
-        let source = capnp::serialize::read_message(bytes.as_slice(), reader_options())?;
-        let mut message = capnp::message::Builder::new_default();
-        message.set_root(source.get_root::<config::Reader>()?)?;
-        let mut services = message.get_root::<config::Builder>()?.get_services()?;
-        for index in 0..services.len() {
-            if let service::Which::Worker(worker) = services.reborrow().get(index).which()? {
-                let mut worker = worker?;
-                set_loader_defaults(worker.reborrow().get_bindings()?, mb)?;
-                if !worker.has_limits() {
-                    worker.init_limits().set_memory_mb(mb);
-                }
-            }
-        }
-        Ok(Self(words_from_bytes(
-            &capnp::serialize::write_message_to_words(&message),
-        )))
-    }
-
-    /// Takes `shutdownDelayMs` from `SHUTDOWN_DELAY_MS` where that is set, over the config's, then
-    /// checks it. See `Config` in workerd.capnp. `var` reads an environment variable. A variable
-    /// that is unset, or empty once trailing whitespace is trimmed, leaves the config's delay. One
-    /// that is not UTF-8 or not a whole number of milliseconds, and a delay above
-    /// `MAX_SHUTDOWN_DELAY_MS` from either source, is an error.
-    pub fn with_shutdown_delay_environment(
-        self,
-        var: impl Fn(&str) -> Option<OsString>,
-    ) -> Result<Self, String> {
+    /// Apply serve-time defaults in one copy of the config, which can include large bundles.
+    pub fn with_environment(self, var: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let bytes = self.to_bytes();
         let message = capnp::serialize::read_message(bytes.as_slice(), reader_options())
             .map_err(|error| error.to_string())?;
@@ -252,29 +208,37 @@ impl Config {
             .get_root::<config::Reader>()
             .map_err(|error| error.to_string())?;
         let configured = root.get_shutdown_delay_ms();
-        let Some(delay) = milliseconds(
+        let delay = milliseconds(
             SHUTDOWN_DELAY_MS,
             var(SHUTDOWN_DELAY_MS),
             MAX_SHUTDOWN_DELAY_MS,
         )?
-        else {
-            if configured > MAX_SHUTDOWN_DELAY_MS {
-                return Err(format!(
-                    "Config.shutdownDelayMs = {configured}: more than {MAX_SHUTDOWN_DELAY_MS} \
-                     (an hour)."
-                ));
-            }
-            return Ok(self);
-        };
-        if delay == configured {
+        .unwrap_or(configured);
+        if delay > MAX_SHUTDOWN_DELAY_MS {
+            return Err(format!(
+                "Config.shutdownDelayMs = {delay}: more than {MAX_SHUTDOWN_DELAY_MS} (an hour)."
+            ));
+        }
+        let mb = isolate_memory(&var)?;
+        let proxy = proxy_environment(root, &var)?;
+        if delay == configured && mb.is_none() && proxy.is_none() {
             return Ok(self);
         }
         let mut message = capnp::message::Builder::new_default();
         message.set_root(root).map_err(|error| error.to_string())?;
-        message
+        let mut root = message
             .get_root::<config::Builder>()
-            .map_err(|error| error.to_string())?
-            .set_shutdown_delay_ms(delay);
+            .map_err(|error| error.to_string())?;
+        root.set_shutdown_delay_ms(delay);
+        if let Some(mb) = mb {
+            set_isolate_memory(root.reborrow(), mb).map_err(|error| error.to_string())?;
+        }
+        if let Some([http, https, no_proxy]) = proxy {
+            let mut proxy = root.init_internet_proxy();
+            proxy.set_http(http.as_str());
+            proxy.set_https(https.as_str());
+            proxy.set_no_proxy(no_proxy.as_str());
+        }
         Ok(Self(words_from_bytes(
             &capnp::serialize::write_message_to_words(&message),
         )))
@@ -398,6 +362,86 @@ impl Config {
         }
         out.flush()
     }
+}
+
+fn isolate_memory(var: impl Fn(&str) -> Option<OsString>) -> Result<Option<u32>, String> {
+    let name = "WORKERD_ISOLATE_MEMORY_MB";
+    let Some(value) = var(name).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mb = value
+        .to_str()
+        .ok_or_else(|| format!("{name}: not UTF-8 text."))?
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("{name}: expected a nonnegative integer"))?;
+    if mb > MAX_ISOLATE_MEMORY_MB {
+        return Err(format!(
+            "{name}={mb}: cannot exceed {MAX_ISOLATE_MEMORY_MB} MiB."
+        ));
+    }
+    Ok(Some(mb))
+}
+
+fn set_isolate_memory(root: config::Builder<'_>, mb: u32) -> capnp::Result<()> {
+    let mut services = root.get_services()?;
+    for index in 0..services.len() {
+        if let service::Which::Worker(worker) = services.reborrow().get(index).which()? {
+            let mut worker = worker?;
+            set_loader_defaults(worker.reborrow().get_bindings()?, mb)?;
+            if !worker.has_limits() {
+                worker.init_limits().set_memory_mb(mb);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn proxy_environment(
+    root: config::Reader<'_>,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<[String; 3]>, String> {
+    if root.has_internet_proxy() {
+        return Ok(None);
+    }
+    let read = |name: &str| {
+        let get = |key: &str| {
+            var(key)
+                .filter(|s| !s.is_empty())
+                .map(|s| (key.to_owned(), s))
+        };
+        get(name).or_else(|| get(&name.to_ascii_lowercase()))
+    };
+    let http = read("HTTP_PROXY");
+    let https = read("HTTPS_PROXY");
+    if http.is_none() && https.is_none() {
+        return Ok(None);
+    }
+    for service in root.get_services().map_err(|error| error.to_string())? {
+        if service.get_name().is_ok_and(|name| name == "internet") {
+            return Ok(None);
+        }
+    }
+    // Validate while we still know which variable supplied each endpoint. Never echo its value.
+    let value = |var: Option<(String, OsString)>| -> Result<String, String> {
+        let Some((name, raw)) = var else {
+            return Ok(String::new());
+        };
+        let hint = || format!("Unset {name} or set internetProxy = () to ignore proxy variables.");
+        let value = raw
+            .into_string()
+            .map_err(|_| format!("{name}: not UTF-8 text. {}", hint()))?;
+        if !name.eq_ignore_ascii_case("NO_PROXY") {
+            proxy_endpoint(&name, &value)
+                .map_err(|error| format!("{}. {}", error.description(), hint()))?;
+        }
+        Ok(value)
+    };
+    Ok(Some([
+        value(http)?,
+        value(https)?,
+        value(read("NO_PROXY"))?,
+    ]))
 }
 
 fn set_loader_defaults(

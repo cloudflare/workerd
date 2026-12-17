@@ -351,6 +351,7 @@ fn check_deployment(
         ("logging", config.has_logging()),
         ("cluster", config.has_cluster()),
         ("shutdownDelayMs", config.get_shutdown_delay_ms() != 0),
+        ("internetProxy", config.has_internet_proxy()),
     ];
     let set: Vec<_> = node_fields
         .iter()

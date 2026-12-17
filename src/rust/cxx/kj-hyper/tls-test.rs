@@ -680,3 +680,10 @@ fn a_p521_server_keys_handshake_signatures_are_verified() {
         P521_SHA512_SIGNATURE
     ));
 }
+
+pub fn example_configs() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
+    (
+        client_config(&trusting(CA_CERT)).unwrap(),
+        server_config(&serving(HOST_CERT)).unwrap(),
+    )
+}

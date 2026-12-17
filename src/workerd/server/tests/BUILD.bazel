@@ -20,3 +20,14 @@ wd_js_test(
     entry_point = "server-harness-test.mjs",
     tags = ["js-test"],
 )
+
+wd_js_test(
+    name = "proxy-test",
+    data = [
+        ":wrangler-serve_js_lib",
+        "//src/workerd/server:workerd",
+    ],
+    entry_point = "proxy-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
+)

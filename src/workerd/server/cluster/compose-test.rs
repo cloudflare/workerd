@@ -139,6 +139,9 @@ fn node() -> Vec<u8> {
         socket.set_address("*:8080");
         socket.init_service().set_name("app");
         root.set_structured_logging(true);
+        root.reborrow()
+            .init_internet_proxy()
+            .set_https("http://proxy");
         root.init_cluster().set_bucket("s3://bucket/prefix");
     })
 }
@@ -189,6 +192,10 @@ fn merging_appends_the_deployments_services_and_keeps_the_nodes_config() {
         "app"
     );
     assert!(root.get_structured_logging());
+    assert_eq!(
+        root.get_internet_proxy().unwrap().get_https().unwrap(),
+        "http://proxy"
+    );
     let cluster = root.get_cluster().unwrap();
     assert_eq!(cluster.get_bucket().unwrap(), "s3://bucket/prefix");
 }
@@ -223,6 +230,10 @@ fn a_deployment_may_contain_only_services() {
         root.set_shutdown_delay_ms(20_000);
     });
     assert!(refusal(deployment_config("app", &config)).contains("sets `shutdownDelayMs`"));
+    let config = build(&[("app", WORKER)], |root| {
+        root.init_internet_proxy();
+    });
+    assert!(refusal(deployment_config("app", &config)).contains("sets `internetProxy`"));
     let config = build(&[("app", WORKER)], |root| {
         root.init_extensions(0);
     });

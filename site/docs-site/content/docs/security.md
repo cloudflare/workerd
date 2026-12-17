@@ -119,3 +119,39 @@ front that replaces the header.
 By default, workerd ignores `X-Forwarded-Proto`. In a `config.capnp`, set
 `forwardedProtoHeader` in a socket's `http` options only when a trusted
 proxy replaces that header.
+
+## Send outbound requests through a proxy
+
+If your network requires a forward proxy, set the proxy variables before
+starting workerd. Worker code can keep using `fetch()`.
+
+```sh
+HTTP_PROXY=http://proxy.example.com:8080 \
+HTTPS_PROXY=http://proxy.example.com:8080 \
+NO_PROXY=example.org,api.example.net:443 \
+workerd serve wrangler.jsonc
+```
+
+`HTTP_PROXY` and `HTTPS_PROXY` accept HTTP proxy URLs without credentials.
+For HTTP, workerd sends the full URL to the proxy and strips any
+`Proxy-Authorization` and `Proxy-Connection` headers set by the Worker.
+For HTTPS and WebSockets, workerd opens a CONNECT tunnel, then negotiates
+TLS with the destination for HTTPS and secure WebSockets. The proxy has
+30 seconds to accept the connection and respond to CONNECT. If the proxy
+is unreachable or refuses CONNECT, `fetch()` fails. workerd never retries
+directly.
+
+**Use a trusted proxy that restricts destination addresses.** The proxy
+resolves hostnames, so workerd cannot check the addresses it resolves.
+workerd still checks literal IP addresses and direct connections against
+the default public address filter.
+
+`NO_PROXY` lists domains, IP addresses and CIDR ranges separated by commas.
+A domain includes its subdomains. Use `*.example.com` for subdomains only.
+Add a port to a domain or IP address to match only that port. CIDR ranges
+match literal IP addresses. Use `*` to go direct for all destinations.
+Lowercase variables also work. Nonempty uppercase values take precedence.
+
+These settings apply to the default `internet` service. They leave explicit
+services, raw TCP sockets and cluster traffic alone. In a Cap’n Proto
+config, set `internetProxy = ()` to ignore the environment.

@@ -41,6 +41,7 @@ use futures::future::Either;
 use futures::future::Shared;
 use futures::future::select;
 use futures::stream::FuturesUnordered;
+use http::header::PROXY_AUTHORIZATION;
 use http::header::SEC_WEBSOCKET_ACCEPT;
 use http::header::UPGRADE;
 use http::request::Parts as RequestParts;
@@ -54,6 +55,7 @@ use hyper::upgrade::OnUpgrade;
 use hyper_util::client::legacy;
 use hyper_util::client::legacy::connect::Connected;
 use hyper_util::client::legacy::connect::Connection;
+use hyper_util::client::legacy::connect::proxy::Tunnel;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use hyper_util::rt::TokioTimer;
@@ -184,6 +186,9 @@ fn causes(error: &(dyn Error + 'static)) -> String {
     }
     message
 }
+
+/// Select an HTTP forward proxy for a request URI, or return None to dial directly.
+pub type Proxy = Box<dyn Fn(&http::Uri) -> io::Result<Option<http::Uri>> + Send + Sync>;
 
 /// What every request is made with.
 pub struct ClientSettings {
@@ -360,18 +365,102 @@ enum Connector {
 }
 
 struct Internet {
+    proxy: Option<Proxy>,
     tls: Option<Arc<rustls::ClientConfig>>,
     /// A connection to a host and port.
     connect: Box<Connect>,
 }
 
+/// The operator's proxy may be on a private network. Use the usual TCP dialer,
+/// applying the destination filter to the request, not to the proxy itself.
+struct ProxyConnector;
+
+impl tower_service::Service<http::Uri> for ProxyConnector {
+    type Response = TokioIo<TcpStream>;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = io::Result<Self::Response>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, proxy: http::Uri) -> Self::Future {
+        Box::pin(async move {
+            let host = proxy
+                .host()
+                .ok_or_else(|| io::Error::other("proxy URL has no host"))?;
+            connect_allowed(
+                host.trim_matches(['[', ']']),
+                proxy.port_u16().unwrap_or(80),
+                |_| true,
+            )
+            .await
+            .map(TokioIo::new)
+        })
+    }
+}
+
+/// Bound both dialing the proxy and waiting for its CONNECT response.
+const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn await_tunnel<T, E: Error + 'static>(
+    connecting: impl Future<Output = Result<T, E>>,
+    limit: Duration,
+) -> io::Result<T> {
+    timeout(limit, connecting)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "proxy CONNECT timed out"))?
+        .map_err(|error| {
+            // hyper-util's tunnel error omits the transport error from its display string.
+            let kind = error
+                .source()
+                .and_then(|e| e.downcast_ref::<io::Error>())
+                .map_or(io::ErrorKind::Other, io::Error::kind);
+            io::Error::new(kind, causes(&error))
+        })
+}
+
 impl Internet {
+    async fn request_stream(&self, uri: &http::Uri) -> io::Result<Dialed> {
+        use tower_service::Service;
+        let tls = uri.scheme() == Some(&Scheme::HTTPS);
+        let host = uri
+            .host()
+            .ok_or_else(|| io::Error::other("the request URL names no host"))?
+            .trim_matches(['[', ']']);
+        if let Some(select) = &self.proxy
+            && let Some(proxy) = select(uri)?
+        {
+            if tls || uri.scheme_str() == Some("ws") {
+                let connecting = Tunnel::new(proxy, ProxyConnector).call(uri.clone());
+                let tunnel = await_tunnel(connecting, PROXY_CONNECT_TIMEOUT).await?;
+                let stream = tunnel.into_inner().into();
+                return if tls {
+                    self.secure(stream, host).await
+                } else {
+                    Ok(stream)
+                };
+            }
+            let stream = ProxyConnector.call(proxy).await?;
+            return Ok(Dialed {
+                peer: Peer::Proxy,
+                ..stream.into_inner().into()
+            });
+        }
+        let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+        self.dial(host, port, tls).await
+    }
+
     /// A connection to `host`, with a TLS handshake when `tls`.
     async fn dial(&self, host: &str, port: u16, tls: bool) -> io::Result<Dialed> {
         let stream = (self.connect)(host.to_owned(), port).await?;
         if !tls {
             return Ok(stream);
         }
+        self.secure(stream, host).await
+    }
+
+    async fn secure(&self, stream: Dialed, host: &str) -> io::Result<Dialed> {
         let config = self
             .tls
             .clone()
@@ -473,17 +562,7 @@ impl tower_service::Service<http::Uri> for Connector {
             }
             Self::Internet(internet) => {
                 let internet = Arc::clone(internet);
-                Box::pin(async move {
-                    let tls = uri.scheme() == Some(&Scheme::HTTPS);
-                    let host = uri
-                        .host()
-                        .ok_or_else(|| io::Error::other("the request URL names no host"))?;
-                    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
-                    internet
-                        .dial(host.trim_matches(['[', ']']), port, tls)
-                        .await
-                        .map(TokioIo::new)
-                })
+                Box::pin(async move { internet.request_stream(&uri).await.map(TokioIo::new) })
             }
         }
     }
@@ -544,10 +623,11 @@ impl ClientPool {
 
     /// A pool of whatever authority a request's (absolute) URL names, over the connection
     /// `connect` makes to its host and port (TCP through [`connect_allowed`], usually), with
-    /// `tls` for `https` URLs.
+    /// `tls` for `https` URLs. Only HTTP requests use `proxy`. Raw sockets always use `connect`.
     pub fn internet<F, Fut, IO>(
         settings: ClientSettings,
         tls: Option<Arc<rustls::ClientConfig>>,
+        proxy: Option<Proxy>,
         connect: F,
     ) -> Self
     where
@@ -559,7 +639,11 @@ impl ClientPool {
             let connecting = connect(host, port);
             Box::pin(async move { connecting.await.map(Into::into) })
         });
-        let internet = Arc::new(Internet { tls, connect });
+        let internet = Arc::new(Internet {
+            proxy,
+            tls,
+            connect,
+        });
         Self::build(settings, Connector::Internet(internet))
     }
 
@@ -603,7 +687,13 @@ impl Client<'_> {
                 Ok((uri, None))
             }
             Connector::Internet(_) => {
-                let uri: http::Uri = url.parse().map_err(failed)?;
+                let mut uri: http::Uri = url.parse().map_err(failed)?;
+                // Legacy fetch() treats other schemes as HTTP. A proxy sees the full URL.
+                if uri.scheme().is_some_and(|s| s != "http" && s != "https") {
+                    let mut parts = uri.into_parts();
+                    parts.scheme = Some(Scheme::HTTP);
+                    uri = http::Uri::from_parts(parts).map_err(failed)?;
+                }
                 let host = uri
                     .authority()
                     .ok_or_else(|| failed("the request URL names no host"))?
@@ -627,10 +717,47 @@ impl Client<'_> {
         http::Request::from_parts(parts, body)
     }
 
+    fn prepare_proxy_request(&self, parts: &mut RequestParts) -> Result<()> {
+        let Connector::Internet(internet) = &self.pool.connector else {
+            return Ok(());
+        };
+        let Some(select) = &internet.proxy else {
+            return Ok(());
+        };
+        if parts.uri.scheme() != Some(&Scheme::HTTP) {
+            return Ok(());
+        }
+        // Only the operator controls the forward proxy. Leave direct requests alone.
+        let headers = &mut parts.headers;
+        if (headers.contains_key(PROXY_AUTHORIZATION) || headers.contains_key("proxy-connection"))
+            && select(&parts.uri).map_err(|e| io_kj_error(&e))?.is_some()
+        {
+            headers.remove(PROXY_AUTHORIZATION);
+            headers.remove("proxy-connection");
+        }
+        if headers.contains_key(UPGRADE) {
+            // Hyper pools by scheme and authority. A plain WebSocket needs its own CONNECT
+            // tunnel even if an HTTP connection to the same authority is idle. Tunnel defaults
+            // to 443, so supply port 80 explicitly.
+            let mut uri = parts.uri.clone().into_parts();
+            uri.scheme = Some("ws".parse().map_err(failed)?);
+            if parts.uri.port().is_none() {
+                let host = parts
+                    .uri
+                    .host()
+                    .ok_or_else(|| failed("the request URL names no host"))?;
+                uri.authority = Some(format!("{host}:80").parse().map_err(failed)?);
+            }
+            parts.uri = http::Uri::from_parts(uri).map_err(failed)?;
+        }
+        Ok(())
+    }
+
     /// Sends `request` and waits for the response head. While a [`replayable`] request fails on
     /// a pooled connection that its peer had closed, it is sent again.
     async fn send(&self, request: http::Request<ChannelBody>) -> Result<http::Response<Incoming>> {
-        let (parts, body) = request.into_parts();
+        let (mut parts, body) = request.into_parts();
+        self.prepare_proxy_request(&mut parts)?;
         let replay = replayable(&parts, &body).then(|| (parts.clone(), body.ended()));
         let mut sent = self
             .pool

@@ -129,6 +129,22 @@ struct Config {
   # while `GET /ready` on its cluster port answers 503. `ClusterConfig.stopTimeoutMs` runs from the
   # end of the delay, so the supervisor's grace period (Kubernetes' `terminationGracePeriodSeconds`)
   # must cover the delay plus the stop timeout.
+
+  internetProxy @10 :InternetProxy;
+  # Forward proxy for fetch() on the implicit "internet" service. If omitted, serve and
+  # compiled binaries read HTTP_PROXY, HTTPS_PROXY and NO_PROXY. Set to () to ignore them.
+  # An explicit "internet" service always takes precedence. Raw sockets are unaffected.
+}
+
+struct InternetProxy {
+  # Both proxies take an http://host[:port] URL without credentials. The proxy resolves
+  # destination names and must enforce the destination IP policy for those names.
+  http @0 :Text;   # HTTP_PROXY. Send the full HTTP URL.
+  https @1 :Text;  # HTTPS_PROXY. Use CONNECT and negotiate TLS with the origin.
+  noProxy @2 :Text;
+  # NO_PROXY. Comma-separated domains or IP addresses with optional ports, CIDR ranges
+  # or * for all. A domain includes subdomains. Use *.example.com for subdomains only.
+  # Direct connections keep the public address filter.
 }
 
 struct ClusterConfig {

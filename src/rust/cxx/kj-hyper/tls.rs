@@ -562,4 +562,4 @@ pub fn has_client_certificate<IO>(stream: &server::TlsStream<IO>) -> bool {
 
 #[cfg(test)]
 #[path = "tls-test.rs"]
-mod tests;
+pub(crate) mod tests;
