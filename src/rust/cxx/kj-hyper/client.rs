@@ -912,12 +912,16 @@ impl Client<'_> {
             return self.websocket(uri, head, headers, response).await;
         }
         head.claim(Protocol::Message);
-        // A variant is named as its method is on the wire.
-        let name = match method {
-            Method::Other(name) => name,
-            listed => format!("{listed:?}"),
+        let method = match method {
+            Method::GET => http::Method::GET,
+            Method::HEAD => http::Method::HEAD,
+            Method::POST => http::Method::POST,
+            Method::PUT => http::Method::PUT,
+            Method::DELETE => http::Method::DELETE,
+            Method::PURGE => http::Method::from_bytes(b"PURGE").map_err(failed)?,
+            Method::CONNECT => http::Method::CONNECT,
+            Method::Other(name) => http::Method::from_bytes(name.as_bytes()).map_err(failed)?,
         };
-        let method = http::Method::from_bytes(name.as_bytes()).map_err(failed)?;
         let length = request_body.as_mut().try_get_length();
         // As kj: an empty GET or HEAD carries no Content-Length. One of unknown length is not
         // framed either: hyper sends it without a body.
@@ -926,7 +930,20 @@ impl Client<'_> {
         if framed {
             head.frame(length);
         }
-        let (sink, abort, body) = channel(length.filter(|_| framed));
+        // Fast path: when there is no body to send (unframed GET/HEAD or explicit zero-length
+        // request body), skip allocating the mpsc/oneshot channels, the 8 KiB pump buffer, and
+        // the select() race with pump_body().
+        if !framed || length == Some(0) {
+            let body = if !framed {
+                ChannelBody::empty()
+            } else {
+                ChannelBody::empty_framed(length)
+            };
+            let request = Self::request_of(method, uri, head, body);
+            let received = self.send(request).await?;
+            return self.relay(received, response).await;
+        }
+        let (sink, abort, body) = channel(length);
         let request = Self::request_of(method, uri, head, body);
         // The body is pumped for as long as the exchange lasts: a server that answers before
         // reading all of it ends the pump with the exchange, as kj's client adapter does.

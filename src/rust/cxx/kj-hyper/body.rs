@@ -214,6 +214,7 @@ pub struct ChannelBody {
     rx: Option<mpsc::Receiver<Bytes>>,
     abort: Option<oneshot::Receiver<()>>,
     length: Option<u64>,
+    is_empty: bool,
 }
 
 impl ChannelBody {
@@ -223,6 +224,20 @@ impl ChannelBody {
             rx: None,
             abort: None,
             length: Some(0),
+            is_empty: true,
+        }
+    }
+
+    /// An empty body whose `is_end_stream()` reports `false`, so hyper preserves an explicit
+    /// `Content-Length: 0` header (e.g. for framed empty POST requests) without allocating a
+    /// channel.
+    #[must_use]
+    pub fn empty_framed(length: Option<u64>) -> Self {
+        Self {
+            rx: None,
+            abort: None,
+            length,
+            is_empty: false,
         }
     }
 
@@ -237,6 +252,7 @@ impl ChannelBody {
             rx: Some(rx),
             abort: None,
             length,
+            is_empty: false,
         }
     }
 
@@ -245,10 +261,10 @@ impl ChannelBody {
     #[must_use]
     pub fn ended(&self) -> Self {
         Self {
-            // A channel whose sender is already gone: the body ends on its first poll.
-            rx: self.rx.as_ref().map(|_| mpsc::channel(1).1),
+            rx: None,
             abort: None,
             length: self.length,
+            is_empty: self.is_empty,
         }
     }
 }
@@ -271,6 +287,7 @@ pub fn channel(length: Option<u64>) -> (BodySink, BodyAbort, ChannelBody) {
             rx: Some(rx),
             abort: Some(abort_rx),
             length,
+            is_empty: false,
         },
     )
 }
@@ -314,7 +331,7 @@ impl Body for ChannelBody {
     // Only a body that was built empty: hyper drops the `Content-Length: 0` of a message whose
     // body says it has ended and, for a response, writes its own after the other headers.
     fn is_end_stream(&self) -> bool {
-        self.rx.is_none()
+        self.is_empty
     }
 
     fn size_hint(&self) -> SizeHint {
