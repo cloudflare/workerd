@@ -52,3 +52,71 @@ fn a_sink_aborted_before_its_drop_fails_the_body() {
         assert!(matches!(frame, Some(Err(Aborted))));
     });
 }
+
+#[test]
+fn full_body_yields_one_frame_then_ends() {
+    block_on(async {
+        let mut body = ChannelBody::full(Bytes::from_static(b"hello"));
+        assert!(!body.is_end_stream());
+        assert_eq!(body.size_hint().exact(), Some(5));
+
+        let mut ended = body.ended();
+        assert!(!ended.is_end_stream());
+        assert_eq!(ended.size_hint().exact(), Some(5));
+        assert!(
+            poll_fn(|cx| Pin::new(&mut ended).poll_frame(cx))
+                .await
+                .is_none()
+        );
+
+        let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.into_data().unwrap(), &b"hello"[..]);
+        assert!(
+            poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+                .await
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn empty_full_body_preserves_framing_while_empty_body_ends_stream() {
+    block_on(async {
+        let mut zero = ChannelBody::full(Bytes::new());
+        assert!(!zero.is_end_stream());
+        assert_eq!(zero.size_hint().exact(), Some(0));
+        let mut zero_ended = zero.ended();
+        assert!(!zero_ended.is_end_stream());
+        assert_eq!(zero_ended.size_hint().exact(), Some(0));
+        assert!(
+            poll_fn(|cx| Pin::new(&mut zero_ended).poll_frame(cx))
+                .await
+                .is_none()
+        );
+        assert!(
+            poll_fn(|cx| Pin::new(&mut zero).poll_frame(cx))
+                .await
+                .is_none()
+        );
+
+        let mut empty = ChannelBody::empty();
+        assert!(empty.is_end_stream());
+        assert_eq!(empty.size_hint().exact(), Some(0));
+        let mut empty_ended = empty.ended();
+        assert!(empty_ended.is_end_stream());
+        assert_eq!(empty_ended.size_hint().exact(), Some(0));
+        assert!(
+            poll_fn(|cx| Pin::new(&mut empty_ended).poll_frame(cx))
+                .await
+                .is_none()
+        );
+        assert!(
+            poll_fn(|cx| Pin::new(&mut empty).poll_frame(cx))
+                .await
+                .is_none()
+        );
+    });
+}

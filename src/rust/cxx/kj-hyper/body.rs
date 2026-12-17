@@ -209,10 +209,24 @@ impl BodyAbort {
     }
 }
 
+enum BodyKind {
+    /// Built empty (`is_end_stream()` is `true`): hyper omits framing headers.
+    Empty,
+    /// Already ended (`is_end_stream()` is `false`): yields `None` on first poll, preserving
+    /// framing headers (such as `Content-Length: 0`) at kj's position.
+    Ended,
+    /// A single in-memory chunk (`is_end_stream()` is `false`).
+    Full(Option<Bytes>),
+    /// Streamed from a [`BodySink`], optionally abortable via [`BodyAbort`].
+    Stream {
+        rx: mpsc::Receiver<Bytes>,
+        abort: Option<oneshot::Receiver<()>>,
+    },
+}
+
 /// The outgoing body a [`BodySink`] feeds.
 pub struct ChannelBody {
-    rx: Option<mpsc::Receiver<Bytes>>,
-    abort: Option<oneshot::Receiver<()>>,
+    kind: BodyKind,
     length: Option<u64>,
 }
 
@@ -220,8 +234,7 @@ impl ChannelBody {
     #[must_use]
     pub fn empty() -> Self {
         Self {
-            rx: None,
-            abort: None,
+            kind: BodyKind::Empty,
             length: Some(0),
         }
     }
@@ -230,12 +243,12 @@ impl ChannelBody {
     #[must_use]
     pub fn full(data: Bytes) -> Self {
         let length = Some(data.len() as u64);
-        let (tx, rx) = mpsc::channel(1);
-        // A fresh channel has room for the one chunk.
-        let _ = tx.try_send(data);
         Self {
-            rx: Some(rx),
-            abort: None,
+            kind: if data.is_empty() {
+                BodyKind::Ended
+            } else {
+                BodyKind::Full(Some(data))
+            },
             length,
         }
     }
@@ -245,9 +258,10 @@ impl ChannelBody {
     #[must_use]
     pub fn ended(&self) -> Self {
         Self {
-            // A channel whose sender is already gone: the body ends on its first poll.
-            rx: self.rx.as_ref().map(|_| mpsc::channel(1).1),
-            abort: None,
+            kind: match self.kind {
+                BodyKind::Empty => BodyKind::Empty,
+                BodyKind::Ended | BodyKind::Full(_) | BodyKind::Stream { .. } => BodyKind::Ended,
+            },
             length: self.length,
         }
     }
@@ -268,8 +282,10 @@ pub fn channel(length: Option<u64>) -> (BodySink, BodyAbort, ChannelBody) {
         },
         abort,
         ChannelBody {
-            rx: Some(rx),
-            abort: Some(abort_rx),
+            kind: BodyKind::Stream {
+                rx,
+                abort: Some(abort_rx),
+            },
             length,
         },
     )
@@ -295,26 +311,28 @@ impl Body for ChannelBody {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Aborted>>> {
-        let this = self.get_mut();
-        if let Some(abort) = this.abort.as_mut() {
-            match abort.poll_unpin(cx) {
-                Poll::Ready(Ok(())) => return Poll::Ready(Some(Err(Aborted))),
-                // The abort handle was dropped unused: nothing more to watch.
-                Poll::Ready(Err(_)) => this.abort = None,
-                Poll::Pending => {}
+        match &mut self.get_mut().kind {
+            BodyKind::Empty | BodyKind::Ended => Poll::Ready(None),
+            BodyKind::Full(data) => Poll::Ready(data.take().map(|d| Ok(Frame::data(d)))),
+            BodyKind::Stream { rx, abort } => {
+                if let Some(abort_rx) = abort.as_mut() {
+                    match abort_rx.poll_unpin(cx) {
+                        Poll::Ready(Ok(())) => return Poll::Ready(Some(Err(Aborted))),
+                        // The abort handle was dropped unused: nothing more to watch.
+                        Poll::Ready(Err(_)) => *abort = None,
+                        Poll::Pending => {}
+                    }
+                }
+                rx.poll_recv(cx)
+                    .map(|chunk| chunk.map(|data| Ok(Frame::data(data))))
             }
         }
-        let Some(rx) = &mut this.rx else {
-            return Poll::Ready(None);
-        };
-        rx.poll_recv(cx)
-            .map(|chunk| chunk.map(|data| Ok(Frame::data(data))))
     }
 
     // Only a body that was built empty: hyper drops the `Content-Length: 0` of a message whose
     // body says it has ended and, for a response, writes its own after the other headers.
     fn is_end_stream(&self) -> bool {
-        self.rx.is_none()
+        matches!(self.kind, BodyKind::Empty)
     }
 
     fn size_hint(&self) -> SizeHint {

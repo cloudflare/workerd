@@ -1117,8 +1117,12 @@ KJ_TEST("client: request framing follows the declared body size") {
   };
   KJ_EXPECT(send(kj::HttpMethod::POST, static_cast<uint64_t>(5), "hello") ==
       "content-length=5 transfer-encoding=none size=5");
+  KJ_EXPECT(send(kj::HttpMethod::POST, static_cast<uint64_t>(0), "") ==
+      "content-length=0 transfer-encoding=none size=0");
   KJ_EXPECT(send(kj::HttpMethod::POST, kj::none, "hello") ==
       "content-length=none transfer-encoding=chunked size=5");
+  KJ_EXPECT(send(kj::HttpMethod::GET, static_cast<uint64_t>(0), "") ==
+      "content-length=none transfer-encoding=none size=0");
   // A GET of unknown length is sent with no body framing at all.
   KJ_EXPECT(send(kj::HttpMethod::GET, kj::none, "") ==
       "content-length=none transfer-encoding=none size=0");
@@ -1138,6 +1142,12 @@ KJ_TEST("client: headers are written in kj's order and spelling, the framing fir
     auto request = client->request(kj::HttpMethod::POST, "/p", headers, static_cast<uint64_t>(5));
     KJ_EXPECT(
         readHead(*peer).wait(f.ws) == kj::str("POST /p HTTP/1.1\r\nContent-Length: 5\r\n", rest));
+  }
+  {
+    auto [client, peer] = f.pipeClient();
+    auto request = client->request(kj::HttpMethod::POST, "/p", headers, static_cast<uint64_t>(0));
+    KJ_EXPECT(
+        readHead(*peer).wait(f.ws) == kj::str("POST /p HTTP/1.1\r\nContent-Length: 0\r\n", rest));
   }
   {
     auto [client, peer] = f.pipeClient();

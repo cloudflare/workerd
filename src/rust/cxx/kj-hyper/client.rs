@@ -32,6 +32,7 @@ use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
 
+use bytes::Bytes;
 use cxx::KjError;
 use cxx::KjExceptionType;
 use futures::FutureExt;
@@ -762,9 +763,7 @@ impl Client<'_> {
     }
 }
 
-async fn next_frame(
-    body: &mut Incoming,
-) -> Option<Result<http_body::Frame<bytes::Bytes>, hyper::Error>> {
+async fn next_frame(body: &mut Incoming) -> Option<Result<http_body::Frame<Bytes>, hyper::Error>> {
     poll_fn(|cx| http_body::Body::poll_frame(Pin::new(&mut *body), cx)).await
 }
 
@@ -868,9 +867,36 @@ fn closed_while_idle(error: &legacy::Error) -> bool {
     false
 }
 
+/// Converts a `kj::http::Method` to an `http::Method` without formatting known variants.
+fn kj_method_to_http(method: Method) -> Result<http::Method> {
+    Ok(match method {
+        Method::GET => http::Method::GET,
+        Method::HEAD => http::Method::HEAD,
+        Method::POST => http::Method::POST,
+        Method::PUT => http::Method::PUT,
+        Method::DELETE => http::Method::DELETE,
+        Method::CONNECT => http::Method::CONNECT,
+        Method::PURGE => http::Method::from_bytes(b"PURGE").map_err(failed)?,
+        Method::Other(name) => http::Method::from_bytes(name.as_bytes()).map_err(failed)?,
+    })
+}
+
+/// Upper bound on the read buffer [`pump_body`] allocates for a request body.
+const MAX_PUMP_BUFFER: usize = 8192;
+
 /// Pumps a kj request body into a hyper body until it ends; a failed read fails the request.
-async fn pump_body(mut body: Pin<&mut AsyncInputStream>, sink: BodySink, abort: BodyAbort) {
-    let mut buf = vec![0; 8192];
+async fn pump_body(
+    mut body: Pin<&mut AsyncInputStream>,
+    sink: BodySink,
+    abort: BodyAbort,
+    length: Option<u64>,
+) {
+    // When the length is known, size the buffer to fit the declared body plus one extra byte so an
+    // oversized write is caught before anything is queued to hyper, capped at `MAX_PUMP_BUFFER`.
+    let buf_len = length.map_or(MAX_PUMP_BUFFER, |n| {
+        n.saturating_add(1).min(MAX_PUMP_BUFFER as u64) as usize
+    });
+    let mut buf = vec![0; buf_len];
     loop {
         match body.as_mut().try_read(&mut buf, 1).await {
             Ok(0) => return,
@@ -912,12 +938,7 @@ impl Client<'_> {
             return self.websocket(uri, head, headers, response).await;
         }
         head.claim(Protocol::Message);
-        // A variant is named as its method is on the wire.
-        let name = match method {
-            Method::Other(name) => name,
-            listed => format!("{listed:?}"),
-        };
-        let method = http::Method::from_bytes(name.as_bytes()).map_err(failed)?;
+        let method = kj_method_to_http(method)?;
         let length = request_body.as_mut().try_get_length();
         // As kj: an empty GET or HEAD carries no Content-Length. One of unknown length is not
         // framed either: hyper sends it without a body.
@@ -925,6 +946,20 @@ impl Client<'_> {
             && matches!(length, None | Some(0)));
         if framed {
             head.frame(length);
+        }
+        if length == Some(0) {
+            // A framed empty body (such as POST/PUT/DELETE with Content-Length: 0) uses
+            // `ChannelBody::full(Bytes::new())` so `is_end_stream()` stays false and hyper
+            // preserves `Content-Length: 0` at kj's position; an unframed GET/HEAD uses
+            // `ChannelBody::empty()`. Neither allocates a channel or runs `pump_body`.
+            let body = if framed {
+                ChannelBody::full(Bytes::new())
+            } else {
+                ChannelBody::empty()
+            };
+            let request = Self::request_of(method, uri, head, body);
+            let received = self.send(request).await?;
+            return self.relay(received, response).await;
         }
         let (sink, abort, body) = channel(length.filter(|_| framed));
         let request = Self::request_of(method, uri, head, body);
@@ -934,7 +969,7 @@ impl Client<'_> {
             let received = self.send(request).await?;
             self.relay(received, response).await
         });
-        let pump = std::pin::pin!(pump_body(request_body, sink, abort));
+        let pump = std::pin::pin!(pump_body(request_body, sink, abort, length));
         match select(exchange, pump).await {
             Either::Left((result, _)) => result,
             Either::Right(((), exchange)) => exchange.await,

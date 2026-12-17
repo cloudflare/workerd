@@ -501,3 +501,93 @@ fn an_attempt_keeps_running_after_the_next_starts() {
         );
     });
 }
+
+#[test]
+fn kj_methods_convert_to_http_methods() {
+    assert_eq!(kj_method_to_http(Method::GET).unwrap(), http::Method::GET);
+    assert_eq!(kj_method_to_http(Method::HEAD).unwrap(), http::Method::HEAD);
+    assert_eq!(kj_method_to_http(Method::POST).unwrap(), http::Method::POST);
+    assert_eq!(kj_method_to_http(Method::PUT).unwrap(), http::Method::PUT);
+    assert_eq!(
+        kj_method_to_http(Method::DELETE).unwrap(),
+        http::Method::DELETE
+    );
+    assert_eq!(
+        kj_method_to_http(Method::CONNECT).unwrap(),
+        http::Method::CONNECT
+    );
+    assert_eq!(kj_method_to_http(Method::PURGE).unwrap().as_str(), "PURGE");
+    assert_eq!(
+        kj_method_to_http(Method::Other("OPTIONS".to_owned())).unwrap(),
+        http::Method::OPTIONS
+    );
+    assert_eq!(
+        kj_method_to_http(Method::Other("PATCH".to_owned())).unwrap(),
+        http::Method::PATCH
+    );
+    assert_eq!(
+        kj_method_to_http(Method::Other("BLOCK".to_owned()))
+            .unwrap()
+            .as_str(),
+        "BLOCK"
+    );
+    assert!(kj_method_to_http(Method::Other(String::new())).is_err());
+    assert!(kj_method_to_http(Method::Other("BAD METHOD".to_owned())).is_err());
+}
+
+#[test]
+fn an_empty_framed_post_keeps_content_length_zero_in_order() {
+    let table = HeaderTable::builtin();
+    runtime().block_on(async {
+        let (ours, theirs) = duplex(1 << 16);
+        let pool = dial_once(ClientSettings::default(), ours);
+        let client = pool.client(&table);
+        let mut head = Head::empty();
+        head.set(Builtin::Host, http::HeaderValue::from_static("example.com"));
+        head.frame(Some(0));
+        let (uri, _) = client.target(b"/empty").unwrap();
+        let request = Client::request_of(
+            http::Method::POST,
+            uri,
+            head,
+            ChannelBody::full(Bytes::new()),
+        );
+        let server = tokio::spawn(peer(theirs, "HTTP/1.1 204 No Content\r\n\r\n"));
+        let response = client.send(request).await.unwrap();
+        assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+        assert_eq!(
+            server.await.unwrap(),
+            "POST /empty HTTP/1.1\r\nContent-Length: 0\r\nHost: example.com\r\n\r\n"
+        );
+    });
+}
+
+#[test]
+fn an_empty_framed_delete_is_retried_on_a_stale_connection_with_content_length_zero() {
+    let table = HeaderTable::builtin();
+    runtime().block_on(async {
+        let (pool, received) = closing_origin(1, 1);
+        let client = pool.client(&table);
+        drop(send(&client, http::Method::GET).await.unwrap());
+        let mut head = Head::empty();
+        head.set(Builtin::Host, http::HeaderValue::from_static("example.com"));
+        head.frame(Some(0));
+        let (uri, _) = client.target(b"/item").unwrap();
+        let request = Client::request_of(
+            http::Method::DELETE,
+            uri,
+            head,
+            ChannelBody::full(Bytes::new()),
+        );
+        let response = client.send(request).await.unwrap();
+        assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+        let received = received.lock().unwrap().clone();
+        assert_eq!(received.len(), 3, "{received:?}");
+        let (index, wire) = &received[2];
+        assert!(*index > 0, "{received:?}");
+        assert_eq!(
+            wire,
+            "DELETE /item HTTP/1.1\r\nContent-Length: 0\r\nHost: example.com\r\n\r\n"
+        );
+    });
+}
