@@ -261,7 +261,9 @@ template <typename Resource>
 kj::Promise<typename AsyncLockQueue<Resource>::Lock> AsyncLockQueue<Resource>::lock(
     kj::Own<const Resource> resource, kj::Maybe<Hooks&> hooks) const {
   KJ_IF_SOME(immediate, tryLockImmediate(resource, hooks)) {
-    return kj::mv(immediate);
+    // Yield breadth-first so the lock grant runs behind already-queued event-loop work rather than
+    // jumping ahead depth-first (matching the uncontended ForkedPromise<void> path).
+    return kj::yield().then([lock = kj::mv(immediate)]() mutable { return kj::mv(lock); });
   }
   return lockSlow(kj::mv(resource), hooks);
 }
@@ -286,6 +288,8 @@ kj::Promise<typename AsyncLockQueue<Resource>::Lock> AsyncLockQueue<Resource>::l
       auto newWaiter = kj::refcounted<Waiter>(*this, kj::mv(resource));
       KJ_IF_SOME(rp, newWaiter->readyPromise) {
         co_await rp;
+      } else {
+        co_await kj::yield();
       }
       co_return Lock(kj::mv(newWaiter));
     } else if (&waiter->queue == this) {
@@ -297,6 +301,8 @@ kj::Promise<typename AsyncLockQueue<Resource>::Lock> AsyncLockQueue<Resource>::l
       auto newWaiterRef = kj::addRef(*waiter);
       KJ_IF_SOME(rp, newWaiterRef->readyPromise) {
         co_await rp;
+      } else {
+        co_await kj::yield();
       }
       co_return Lock(kj::mv(newWaiterRef));
     } else {

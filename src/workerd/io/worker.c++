@@ -3468,7 +3468,10 @@ kj::Promise<Worker::AsyncLock> Worker::Isolate::takeAsyncLockImpl(
 
   auto self = kj::atomicAddRef(*this);
   KJ_IF_SOME(lock, asyncLockQueue.tryLockImmediate(self, hooksRef)) {
-    return AsyncLock(kj::mv(lock), kj::mv(lockTiming));
+    // Yield breadth-first so the lock grant runs behind already-queued event-loop work.
+    return kj::yield().then([lock = kj::mv(lock), lockTiming = kj::mv(lockTiming)]() mutable {
+      return AsyncLock(kj::mv(lock), kj::mv(lockTiming));
+    });
   }
   return takeAsyncLockSlow(kj::mv(self), kj::mv(lockTiming));
 }
