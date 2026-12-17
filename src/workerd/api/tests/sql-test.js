@@ -772,6 +772,23 @@ async function test(state) {
   });
   assert.equal(await storage.get('txnTest'), 3);
 
+  // A queued transaction must see the preceding commit, even when neither
+  // callback needs to await I/O. Preserve the identity of the callback result.
+  const marker = {};
+  const first = storage.transaction(async () => {
+    storage.kv.put('txnTest', 8);
+    return marker;
+  });
+  const second = storage.transaction(async (txn) => {
+    const value = storage.kv.get('txnTest');
+    storage.kv.put('txnTest', 9);
+    txn.rollback();
+    return value;
+  });
+  assert.strictEqual(await first, marker);
+  assert.equal(await second, 8);
+  assert.equal(await storage.get('txnTest'), 8);
+
   // Test transactionSync, success
   {
     await scheduler.wait(1);

@@ -417,7 +417,7 @@ class DurableObjectTransaction final: public jsg::Object, public DurableObjectSt
 
   // Called from C++, not JS, after the transaction callback has completed (successfully or not).
   // These methods do nothing if the transaction is already committed / rolled back.
-  kj::Promise<void> maybeCommit();
+  kj::Maybe<kj::Promise<void>> maybeCommit();
 
   // Called from C++, not JS, after the transaction callback has completed (successfully or not).
   // These methods do nothing if the transaction is already committed / rolled back.

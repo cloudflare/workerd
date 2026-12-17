@@ -23,8 +23,8 @@ export const test = {
     }, {});
     assert.deepStrictEqual(reduced, {
       durable_object_storage_put: 18,
-      durable_object_storage_get: 18,
-      durable_object_storage_transaction: 8,
+      durable_object_storage_get: 19,
+      durable_object_storage_transaction: 10,
       durable_object_subrequest: 52,
       // Inner spans nested under durable_object_subrequest: jsRpcSession for RPC
       // dispatches (one per call, client-side only -- the server's jsrpc-typed

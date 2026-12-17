@@ -723,10 +723,14 @@ jsg::Promise<DurableObjectStorage::AsyncTxnResult> DurableObjectStorage::asyncTr
     // custom Promise and then resolved in from some other context). So let's be safe and grab
     // IoContext::current() again here, rather than capture it in the lambda.
     auto& context = IoContext::current();
-    return context.awaitIoWithInputLock(
-        js, txn->maybeCommit(), [value = kj::mv(value)](jsg::Lock&) mutable {
-      return AsyncTxnResult{kj::mv(value), false};
-    });
+    KJ_IF_SOME(pending, txn->maybeCommit()) {
+      return context.awaitIoWithInputLock(
+          js, kj::mv(pending), [value = kj::mv(value)](jsg::Lock&) mutable {
+        return AsyncTxnResult{kj::mv(value), false};
+      });
+    }
+    // The critical section still owns the input lock. Only a pending commit needs an I/O turn.
+    return js.resolvedPromise(AsyncTxnResult{kj::mv(value), false});
   }, [txn = txn.addRef()](jsg::Lock& js, jsg::Value exception) mutable {
     // The transaction callback threw an exception. We don't actually want to reset the object,
     // we only want to roll back the transaction and propagate the exception. So, we carefully
@@ -1011,16 +1015,14 @@ void DurableObjectTransaction::rollback() {
   rolledBack = true;
 }
 
-kj::Promise<void> DurableObjectTransaction::maybeCommit() {
+kj::Maybe<kj::Promise<void>> DurableObjectTransaction::maybeCommit() {
   // cacheTxn is null if rollback() was called, in which case we don't want to commit anything.
   KJ_IF_SOME(t, cacheTxn) {
     auto maybePromise = t->commit();
     cacheTxn = kj::none;
-    KJ_IF_SOME(promise, maybePromise) {
-      return kj::mv(promise);
-    }
+    return maybePromise;
   }
-  return kj::READY_NOW;
+  return kj::none;
 }
 
 void DurableObjectTransaction::maybeRollback() {
