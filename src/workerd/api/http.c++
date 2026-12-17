@@ -1428,15 +1428,17 @@ kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
           return kj::READY_NOW;
         };
         // Complete the buffered write before releasing the IoContext, matching
-        // MemoryReadableStreamSource::pumpTo(). Yield once breadth-first after the write finishes
-        // so any work queued during the fetch handler (e.g. unawaited RPC calls) gets an
-        // event-loop turn to dispatch before IoContext teardown, matching pumpTo()'s trailing
-        // `co_await output->end()`. Returning newNoopDeferredProxy() after the write avoids
-        // holding the backing buffer past IoContext teardown and lets WorkerEntrypoint skip the
-        // deferred-proxy stage.
-        auto finishAndYield = [](kj::Promise<void> done) {
+        // MemoryReadableStreamSource::pumpTo(), while holding a pending event so the hang
+        // detector does not cancel the request while waiting for the reader to consume the body.
+        // Yield once breadth-first after the write finishes so any work queued during the fetch
+        // handler (e.g. unawaited RPC calls) gets an event-loop turn to dispatch before IoContext
+        // teardown, matching pumpTo()'s trailing `co_await output->end()`. Returning
+        // newNoopDeferredProxy() after the write avoids holding the backing buffer past IoContext
+        // teardown and lets WorkerEntrypoint skip the deferred-proxy stage.
+        auto finishAndYield = [&context](kj::Promise<void> done) {
           return done.then(
-              []() { return kj::yield().then([]() { return newNoopDeferredProxy(); }); });
+                         []() { return kj::yield().then([]() { return newNoopDeferredProxy(); }); })
+              .attach(context.registerPendingEvent());
         };
         if (buffer->view.size() == 0) {
           return finishAndYield(finishBodyOut(kj::mv(bodyOut)));
@@ -1445,7 +1447,8 @@ kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
         bool needsExplicitEnd =
             kj::dynamicDowncastIfAvailable<capnp::ExplicitEndOutputStream>(*bodyOut) != kj::none ||
             kj::dynamicDowncastIfAvailable<kj::AsyncIoStream>(*bodyOut) != kj::none;
-        auto writePromise = bodyOut->write(view);
+        kj::Promise<void> writePromise =
+            bodyOut->tryWriteSync(view) ? kj::Promise<void>(kj::READY_NOW) : bodyOut->write(view);
         if (!needsExplicitEnd) {
           return finishAndYield(kj::mv(writePromise)).attach(kj::mv(bodyOut), kj::mv(buffer));
         }
@@ -1465,7 +1468,9 @@ kj::Promise<DeferredProxy<void>> Response::send(jsg::Lock& js,
     return jsBody.pumpTo(js, kj::mv(stream), EndStream::YES);
   } else {
     outer.send(statusCode, getReasonPhrase(), outHeaders, static_cast<uint64_t>(0));
-    return kj::yield().then([]() { return newNoopDeferredProxy(); });
+    return kj::yield()
+        .then([]() { return newNoopDeferredProxy(); })
+        .attach(context.registerPendingEvent());
   }
 }
 
