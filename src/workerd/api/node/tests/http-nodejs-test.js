@@ -433,21 +433,30 @@ export const testHttpSetTimeout = {
 };
 
 export const httpRedirectsAreNotFollowed = {
-  async test() {
-    const { promise, resolve } = Promise.withResolvers();
+  async test(_ctrl, env) {
+    const { promise, resolve, reject } = Promise.withResolvers();
     const req = http.request(
       {
-        port: 80,
+        hostname: env.SIDECAR_HOSTNAME,
+        port: env.HELLO_WORLD_SERVER_PORT,
         method: 'GET',
         protocol: 'http:',
-        hostname: 'cloudflare.com',
-        path: '/',
+        path: '/redirect',
       },
       (res) => {
-        strictEqual(res.statusCode, 301);
-        resolve();
+        try {
+          strictEqual(res.statusCode, 301);
+          strictEqual(res.headers.location, '/end-with-data');
+        } catch (err) {
+          reject(err);
+          return;
+        }
+        res.on('error', reject);
+        res.resume();
+        res.on('end', resolve);
       }
     );
+    req.on('error', reject);
     req.end();
     await promise;
   },

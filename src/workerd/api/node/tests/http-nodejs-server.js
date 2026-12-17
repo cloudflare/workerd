@@ -50,6 +50,13 @@ const helloWorldServer = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Length': '0' });
       res.end();
       break;
+    case 'redirect':
+      res.writeHead(301, {
+        'Content-Length': '0',
+        Location: '/end-with-data',
+      });
+      res.end();
+      break;
     default:
       res.end();
   }

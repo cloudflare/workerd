@@ -662,8 +662,6 @@ wd_test(
         "HELLO_WORLD_SERVER_PORT",
         "HEADER_VALIDATION_SERVER_PORT",
     ],
-    # Looks up names on the internet.
-    tags = ["requires-network"],
 )
 
 js_binary(
