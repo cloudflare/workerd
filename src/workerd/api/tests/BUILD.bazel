@@ -156,11 +156,7 @@ wd_test(
 
 wd_test(
     src = "do-on-hibernate-symbol-test.wd-test",
-    args = ["--experimental"],
-    data = [
-        "do-on-hibernate-symbol-test.js",
-        "do-on-hibernate-symbol-unflagged-test.js",
-    ],
+    data = ["do-on-hibernate-symbol-test.js"],
 )
 
 wd_test(

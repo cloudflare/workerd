@@ -1171,9 +1171,9 @@ class Worker::Actor final: public kj::Refcounted {
   // support publicly).
   void ensureConstructed(IoContext&);
 
-  // Whether the actor's class instance has an onHibernate handler that can still run. Always false
-  // without the experimental compatibility flag, and once the actor has lost its IoContext, e.g. to
-  // an abort. Reads state that requests modify, so only call it while the actor is idle.
+  // Whether the actor's class instance has an onHibernate handler that can still run. False when
+  // the instance defines no handler, or once the actor has lost its IoContext, e.g. to an abort.
+  // Reads state that requests modify, so only call it while the actor is idle.
   bool hasOnHibernateHandler();
 
   // Runs the actor's onHibernate handler in `incomingRequest`, and returns its outcome.

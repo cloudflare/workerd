@@ -173,7 +173,7 @@ const services :List(Workerd.Service) = [
           esModule = embed "cluster-on-hibernate-worker.js" ),
       ],
       compatibilityDate = "2026-01-01",
-      compatibilityFlags = ["experimental", "unsafe_module"],
+      compatibilityFlags = ["unsafe_module"],
       bindings = [
         ( name = "SLEEPER", durableObjectNamespace = "Sleeper" ),
       ],

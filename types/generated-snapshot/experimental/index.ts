@@ -592,9 +592,6 @@ export interface DurableObjectRetryOptions {
   maxRetries?: number;
   timeoutMs?: number;
 }
-export interface DurableObjectHibernationInfo {
-  readonly reason: "inactive" | "codeUpdated" | "system" | (string & {});
-}
 export interface DurableObjectState<Props = unknown> {
   waitUntil(promise: Promise<any>): void;
   readonly exports: Cloudflare.Exports;
@@ -15773,6 +15770,11 @@ export declare abstract class D1PreparedStatement {
 // TypeScript's interface merging will ensure our empty interface is effectively
 // ignored when `Disposable` is included in the standard lib.
 export interface Disposable {}
+/** Passed to a Durable Object's `[onHibernate]` handler. */
+export interface DurableObjectHibernationInfo {
+  /** Why the object is hibernating. More reasons may be added later. */
+  readonly reason: "inactive" | "codeUpdated" | "system" | (string & {});
+}
 /**
  * The returned data after sending an email
  */

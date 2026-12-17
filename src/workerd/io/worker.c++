@@ -4627,15 +4627,9 @@ namespace {
 // Reads the onHibernate handler from an actor's class instance. If the read throws, e.g. from a
 // Proxy trap, the error is reported to the user and the instance is treated as having no handler,
 // so that construction still succeeds.
-//
-// Workers without the experimental flag can't import the symbol, so they can't define a handler.
-// Skipping the read keeps it from running their Proxy traps.
 kj::Maybe<jsg::JsRef<jsg::JsFunction>> readOnHibernateHandler(
     Worker::Lock& lock, jsg::JsObject instance) {
   jsg::Lock& js = lock;
-  if (!FeatureFlags::get(js).getWorkerdExperimental()) {
-    return kj::none;
-  }
   return js.tryCatch([&]() -> kj::Maybe<jsg::JsRef<jsg::JsFunction>> {
     auto value = instance.get(js, js.symbolInternal(api::ON_HIBERNATE_SYMBOL_KEY));
     return value.tryCast<jsg::JsFunction>().map(

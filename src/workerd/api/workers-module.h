@@ -119,7 +119,7 @@ class EntrypointsModule final: public jsg::Object {
   jsg::JsValue getWorkflowEntrypoint(jsg::Lock& js);
   jsg::JsValue getDurableObject(jsg::Lock& js);
 
-  JSG_RESOURCE_TYPE(EntrypointsModule, CompatibilityFlags::Reader flags) {
+  JSG_RESOURCE_TYPE(EntrypointsModule) {
     if (util::Autogate::isEnabled(util::AutogateKey::TS_RPC_ENTRYPOINTS)) {
       JSG_LAZY_READONLY_INSTANCE_PROPERTY(WorkerEntrypoint, getWorkerEntrypoint);
       JSG_LAZY_READONLY_INSTANCE_PROPERTY(WorkflowEntrypoint, getWorkflowEntrypoint);
@@ -141,11 +141,7 @@ class EntrypointsModule final: public jsg::Object {
     JSG_LAZY_INSTANCE_PROPERTY(restore, getRestoreSymbol);
     JSG_METHOD(abortIsolate);
     JSG_METHOD(retryable);
-    // Experimental until the runtime delivers the hook, so that no one can define a handler that
-    // never runs.
-    if (flags.getWorkerdExperimental()) {
-      JSG_LAZY_INSTANCE_PROPERTY(onHibernate, getOnHibernateSymbol);
-    }
+    JSG_LAZY_INSTANCE_PROPERTY(onHibernate, getOnHibernateSymbol);
   }
 };
 

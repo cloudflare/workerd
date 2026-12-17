@@ -15,7 +15,6 @@
 
 #include <capnp/compat/byte-stream.h>
 #include <capnp/compat/http-over-capnp.h>
-#include <capnp/message.h>
 #include <kj/async.h>
 #include <kj/test.h>
 
@@ -633,15 +632,11 @@ KJ_TEST("cancelPendingWorkForHibernation() logs a throwing destructor and keeps 
 
 // Constructs the fixture's actor from `source`, a Durable Object class with an onHibernate
 // handler that appends to `globalThis.events`, then calls `body`. The fixture is set up with
-// `params`, apart from its feature flags, module and actor, which this sets.
+// `params`, apart from its module and actor, which this sets.
 void withOnHibernateActor(kj::StringPtr source,
     kj::StringPtr actorId,
     kj::FunctionParam<void(TestFixture&, IoContext&, Worker::Actor&)> body,
     TestFixture::SetupParams params = {}) {
-  capnp::MallocMessageBuilder flagsMessage;
-  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
-  flags.setWorkerdExperimental(true);
-  params.featureFlags = flags.asReader();
   params.mainModuleSource = source;
   params.actorId = Worker::Actor::Id(kj::str(actorId));
   params.actorClassName = "default"_kj;

@@ -4175,7 +4175,7 @@ constexpr kj::StringPtr ON_HIBERNATE_CONFIG = R"((
   services = [
     (name = "main", worker = (
       compatibilityDate = "2026-01-01",
-      compatibilityFlags = ["experimental", "unsafe_module"],
+      compatibilityFlags = ["unsafe_module"],
       modules = [(name = "main.js", esModule =
         `import { DurableObject } from "cloudflare:workers";
         `import { onHibernate } from "cloudflare:durable-objects";
@@ -4297,7 +4297,6 @@ KJ_TEST("Server: a tail worker gets the outcome of an onHibernate handler that r
     services = [
       (name = "main", worker = (
         compatibilityDate = "2026-01-01",
-        compatibilityFlags = ["experimental"],
         modules = [(name = "main.js", esModule =
           `import { DurableObject } from "cloudflare:workers";
           `import { onHibernate } from "cloudflare:durable-objects";
@@ -4341,7 +4340,6 @@ KJ_TEST("Server: a tail worker gets the outcome of an onHibernate handler that r
     ],
     sockets = [(name = "http", address = "test-addr", service = "main")],
   ))"_kj);
-  test.server.allowExperimental();
   test.start();
   test.connect("test-addr").httpGet200("/", "OK");
 
@@ -4360,7 +4358,7 @@ KJ_TEST("Server: a tail worker gets canceled when an onHibernate handler is abor
     services = [
       (name = "main", worker = (
         compatibilityDate = "2026-01-01",
-        compatibilityFlags = ["experimental", "unsafe_module"],
+        compatibilityFlags = ["unsafe_module"],
         modules = [(name = "main.js", esModule =
           `import { DurableObject } from "cloudflare:workers";
           `import { onHibernate } from "cloudflare:durable-objects";
@@ -4427,7 +4425,7 @@ KJ_TEST("Server: a stub that onHibernate restores reaches the actor's next insta
     services = [
       (name = "main", worker = (
         compatibilityDate = "2026-01-01",
-        compatibilityFlags = ["experimental", "allow_irrevocable_stub_storage"],
+        compatibilityFlags = ["allow_irrevocable_stub_storage"],
         modules = [(name = "main.js", esModule =
           `import { DurableObject, RpcTarget, restore } from "cloudflare:workers";
           `import { onHibernate } from "cloudflare:durable-objects";
@@ -4476,7 +4474,6 @@ KJ_TEST("Server: a stub that onHibernate restores reaches the actor's next insta
     sockets = [(name = "http", address = "test-addr", service = "main")],
   ))"_kj);
   test.root->openSubdir(kj::Path({"do-storage"_kj}), kj::WriteMode::CREATE);
-  test.server.allowExperimental();
   test.start();
   test.connect("test-addr").httpGet200("/", "OK");
 
@@ -4491,7 +4488,6 @@ KJ_TEST("Server: onHibernate flushes ws.send() and ws.close() after storage writ
     services = [
       (name = "main", worker = (
         compatibilityDate = "2026-01-01",
-        compatibilityFlags = ["experimental"],
         modules = [(name = "main.js", esModule =
           `import { DurableObject } from "cloudflare:workers";
           `import { onHibernate } from "cloudflare:durable-objects";
@@ -4537,7 +4533,6 @@ KJ_TEST("Server: onHibernate flushes ws.send() and ws.close() after storage writ
     sockets = [(name = "http", address = "test-addr", service = "main")],
   ))"_kj);
   test.root->openSubdir(kj::Path({"do-storage"_kj}), kj::WriteMode::CREATE);
-  test.server.allowExperimental();
   test.start();
 
   auto sendWs = test.connect("test-addr");
@@ -4565,7 +4560,6 @@ KJ_TEST("Server: onHibernate gives up on a stalled WebSocket drain after its tim
     services = [
       (name = "main", worker = (
         compatibilityDate = "2026-01-01",
-        compatibilityFlags = ["experimental"],
         modules = [(name = "main.js", esModule =
           `import { DurableObject } from "cloudflare:workers";
           `import { onHibernate } from "cloudflare:durable-objects";
@@ -4596,7 +4590,6 @@ KJ_TEST("Server: onHibernate gives up on a stalled WebSocket drain after its tim
     sockets = [(name = "http", address = "test-addr", service = "main")],
   ))"_kj);
   test.root->openSubdir(kj::Path({"do-storage"_kj}), kj::WriteMode::CREATE);
-  test.server.allowExperimental();
   test.start();
 
   test.connect("test-addr").httpGet200("/", "1");
@@ -4615,7 +4608,7 @@ KJ_TEST("Server: aborted onHibernate drops queued ws.send()") {
     services = [
       (name = "main", worker = (
         compatibilityDate = "2026-01-01",
-        compatibilityFlags = ["experimental", "unsafe_module"],
+        compatibilityFlags = ["unsafe_module"],
         modules = [(name = "main.js", esModule =
           `import { DurableObject } from "cloudflare:workers";
           `import { onHibernate } from "cloudflare:durable-objects";

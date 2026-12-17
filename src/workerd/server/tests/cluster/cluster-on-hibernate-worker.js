@@ -3,8 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // A Durable Object whose onHibernate handler outlasts its budget, in a worker
-// of its own because the handler needs the experimental compatibility flag,
-// and workerd:unsafe with it.
+// of its own because it uses workerd:unsafe.
 //   /on-hibernate/start    Starts the object.
 //   /on-hibernate/evict    Evicts the object, which runs its handler.
 //   /on-hibernate/increment?name=N

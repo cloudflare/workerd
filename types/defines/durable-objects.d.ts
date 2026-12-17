@@ -1,4 +1,22 @@
+/** Passed to a Durable Object's `[onHibernate]` handler. */
+interface DurableObjectHibernationInfo {
+  /** Why the object is hibernating. More reasons may be added later. */
+  readonly reason: 'inactive' | 'codeUpdated' | 'system' | (string & {});
+}
+
 declare module 'cloudflare:durable-objects' {
+  /**
+   * Key of a Durable Object's hibernation handler, a best-effort hook that runs before
+   * the object hibernates:
+   *
+   * ```ts
+   * class MyObject extends DurableObject {
+   *   async [onHibernate](info: DurableObjectHibernationInfo) {}
+   * }
+   * ```
+   */
+  export const onHibernate: unique symbol;
+
   /**
    * Marks Durable Object methods as safe to run more than once. The runtime may then retry calls
    * to them after a disconnect that might have happened after the method started. It does not

@@ -200,7 +200,7 @@ const onHibernateWorker :Workerd.Worker = (
   modules = [
     (name = "worker", esModule = embed "tail-worker-test-on-hibernate.js")
   ],
-  compatibilityFlags = ["experimental", "nodejs_compat", "unsafe_module"],
+  compatibilityFlags = ["nodejs_compat", "unsafe_module"],
 
   bindings = [
     (name = "ns", durableObjectNamespace = "OnHibernateObject"),
