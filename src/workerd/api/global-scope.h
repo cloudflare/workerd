@@ -744,7 +744,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       kj::Maybe<kj::StringPtr> cfBlobJson,
       Worker::Lock& lock,
       kj::Maybe<ExportedHandler&> exportedHandler,
-      kj::Maybe<kj::Arc<Request::LazyIncomingSignal>> lazyAbortSignal);
+      kj::Maybe<kj::Arc<Request::LazyIncomingSignal>> abortSignal);
   // TODO(cleanup): Factor out the shared code used between old-style event listeners vs. module
   //   exports and move that code somewhere more appropriate.
 

@@ -531,7 +531,7 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
     kj::Maybe<kj::StringPtr> cfBlobJson,
     Worker::Lock& lock,
     kj::Maybe<ExportedHandler&> exportedHandler,
-    kj::Maybe<kj::Arc<Request::LazyIncomingSignal>> lazyAbortSignal) {
+    kj::Maybe<kj::Arc<Request::LazyIncomingSignal>> abortSignal) {
   TRACE_EVENT("workerd", "ServiceWorkerGlobalScope::request()");
   // Only wrap `requestBody` in a NeuterableInputStream when the incoming request actually has a
   // body. For body-less requests (e.g. GET/HEAD), JavaScript never receives a reference to
@@ -624,7 +624,7 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
       KJ_ASSERT_NONNULL(defaultFetcher).addRef(),
       /* signal */ kj::none, kj::mv(cf), kj::mv(body),
       /* thisSignal */ kj::none, Request::CacheMode::NONE, Response_BodyEncoding::AUTO,
-      kj::mv(lazyAbortSignal));
+      kj::mv(abortSignal));
 
   // signal vs thisSignal
   // --------------------

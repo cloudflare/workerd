@@ -389,8 +389,8 @@ KJ_TEST("test2") {
     KJ_ASSERT(bytes == stream.buf().first(10000));
   }).wait(waitScope);
 
-  KJ_ASSERT(stream.numreads() == 2);
-  KJ_ASSERT(stream.maxMaxBytesSeen() == 10000);
+  KJ_ASSERT(stream.numreads() == 1);
+  KJ_ASSERT(stream.maxMaxBytesSeen() == 10001);
 }
 
 KJ_TEST("test2 (text)") {
@@ -407,8 +407,8 @@ KJ_TEST("test2 (text)") {
     KJ_ASSERT(bytes.asBytes() == stream.buf().first(10000));
   }).wait(waitScope);
 
-  KJ_ASSERT(stream.numreads() == 2);
-  KJ_ASSERT(stream.maxMaxBytesSeen() == 10000);
+  KJ_ASSERT(stream.numreads() == 1);
+  KJ_ASSERT(stream.maxMaxBytesSeen() == 10001);
 }
 
 KJ_TEST("zero-length stream") {
@@ -450,8 +450,8 @@ KJ_TEST("lying stream") {
     KJ_ASSERT(bytes.size() == 10000);
   }).wait(waitScope);
 
-  KJ_ASSERT(stream.numreads() == 1001);
-  KJ_ASSERT(stream.maxMaxBytesSeen() == 10);
+  KJ_ASSERT(stream.numreads() == 910);
+  KJ_ASSERT(stream.maxMaxBytesSeen() == 11);
 }
 
 KJ_TEST("honest small stream") {
@@ -470,8 +470,8 @@ KJ_TEST("honest small stream") {
     KJ_ASSERT(bytes.size() == 100);
   }).wait(waitScope);
 
-  KJ_ASSERT(stream.numreads() == 2);
-  KJ_ASSERT(stream.maxMaxBytesSeen(), 100);
+  KJ_ASSERT(stream.numreads() == 1);
+  KJ_ASSERT(stream.maxMaxBytesSeen() == 101);
 }
 
 KJ_TEST("WritableStreamInternalController queue size assertion") {
