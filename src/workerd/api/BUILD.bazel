@@ -1195,9 +1195,10 @@ kj_test(
 
 kj_test(
     src = "actor-fetch-retry-test.c++",
-    # Most cases start an isolate, which takes up to a second on a loaded ARM64 machine with all
-    # autogates on, so even half of them can exceed 15s.
-    shard_count = 4,
+    # The 40 cases start 46 isolates total; compiling the per-isolate bootstrap from source on a
+    # loaded ARM64 debug executor with all autogates on can exceed the 15s medium timeout with
+    # fewer shards.
+    shard_count = 10,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
