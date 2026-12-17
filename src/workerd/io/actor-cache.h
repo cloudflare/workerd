@@ -290,10 +290,11 @@ class ActorCacheInterface: public ActorCacheOps, public kj::PtrTarget {
   // Called by AlarmManager when it has given up retrying an alarm after too many counted failures.
   // Implementations wait for pending flushes before inspecting local alarm state. If the stored
   // alarm matches `scheduledTime`, implementations clear it (and, for locally persisted alarms,
-  // wait for that clear to commit) and return kj::none. If a different alarm is stored,
-  // implementations push that alarm to the scheduler before returning its time so the scheduler
-  // does not stay stuck at `scheduledTime`. If no alarm is stored, implementations return kj::none
-  // (for locally persisted alarms, after deleting the scheduler's alarm).
+  // wait for that clear to commit, then delete the scheduler's alarm) and return kj::none. If a
+  // different alarm is stored, implementations push that alarm to the scheduler before returning
+  // its time so the scheduler does not stay stuck at `scheduledTime`. If no alarm is stored,
+  // implementations return kj::none (for locally persisted alarms, after deleting the scheduler's
+  // alarm).
   virtual kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) {
     return kj::Maybe<kj::Date>(kj::none);
   }

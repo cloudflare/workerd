@@ -1232,15 +1232,7 @@ kj::Promise<kj::Maybe<kj::Date>> ActorSqlite::abandonAlarm(kj::Date scheduledTim
   }
 
   KJ_IF_SOME(storedTime, metadata.getAlarm()) {
-    if (storedTime == scheduledTime) {
-      setAlarm(kj::none, {}, nullptr);
-      // Wait until clearing the alarm from SQLite has durably committed before reporting that the
-      // alarm is clear. That also initiates scheduleLaterAlarm(kj::none) to delete the scheduler's
-      // alarm row; if the commit fails, the error propagates so AlarmManager retries rather than
-      // treating the alarm as cleared.
-      co_await KJ_ASSERT_NONNULL(onNoPendingFlush(nullptr));
-      co_return kj::none;
-    } else {
+    if (storedTime != scheduledTime) {
       // The actor holds a different committed alarm. Push it to the alarm scheduler before
       // replying so the scheduler's stored row cannot stay stuck at `scheduledTime` (for instance
       // if an earlier move-later sync failed or an overdue alarm bypassed sync in
@@ -1248,11 +1240,17 @@ kj::Promise<kj::Maybe<kj::Date>> ActorSqlite::abandonAlarm(kj::Date scheduledTim
       co_await rescheduleTrackedAlarm(storedTime);
       co_return storedTime;
     }
+    setAlarm(kj::none, {}, nullptr);
+    // Wait until clearing the alarm from SQLite has durably committed. If the commit fails, the
+    // error propagates so AlarmManager retries rather than treating the alarm as cleared.
+    co_await KJ_ASSERT_NONNULL(onNoPendingFlush(nullptr));
   }
 
-  // The actor has no alarm, so the scheduler ran this one from an entry that outlived it, e.g.
-  // because the actor was aborted after committing the alarm's deletion and before telling the
-  // scheduler. Delete the entry before replying, or the scheduler runs the alarm from it again.
+  // The actor has no alarm: it cleared it above, or the scheduler ran this one from an entry that
+  // outlived it, e.g. because the actor was aborted after committing the alarm's deletion and
+  // before telling the scheduler. Delete the entry before replying, or the scheduler runs the alarm
+  // from it again. The commit above requests the deletion too, but doesn't wait for it and drops
+  // its failure.
   co_await rescheduleTrackedAlarm(kj::none);
   co_return kj::none;
 }
