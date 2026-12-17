@@ -1,6 +1,6 @@
 #pragma once
 
-#include "io-thread-context.h"
+#include <workerd/io/io-thread-context.h>
 
 #include <kj/async.h>
 #include <kj/common.h>

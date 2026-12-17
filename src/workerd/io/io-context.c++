@@ -931,17 +931,14 @@ void IoContext::IncomingRequest::drain(
   }
 
   if (context->waitUntilTasks.isEmpty()) {
-    // Nothing to wait for: skip allocating drain timeout / exclusiveJoin / TaskSet promises.
-#ifdef KJ_DEBUG
-    if (isPredictableModeForTest()) {
-      auto worker = kj::atomicAddRef(context->getWorker());
-      ownedSelf = nullptr;
-      waitUntilTasks.add([worker = kj::mv(worker)]() -> kj::Promise<void> {
-        requestGc(*worker);
-        co_return;
-      }());
+    // Nothing to wait for: skip allocating drain timeout / onEmpty / exclusiveJoin promises,
+    // while still deferring `ownedSelf` teardown to the next event-loop turn via `waitUntilTasks`.
+    kj::Promise<void> done = kj::READY_NOW;
+    done = done.attach(kj::mv(ownedSelf));
+    KJ_IF_SOME(a, context->actor) {
+      done = a.getAbortCanceler().wrap(kj::mv(done)).catch_([](kj::Exception&&) {});
     }
-#endif
+    waitUntilTasks.add(maybeAddGcPassForTest(kj::mv(done)));
     return;
   }
 
@@ -2225,7 +2222,7 @@ kj::Promise<void> IoContext::runQueuedActionsLoop(IoContext* context) {
     context->deleteQueueActionLoopActive = true;
     KJ_DEFER(context->deleteQueueActionLoopActive = false);
     while (!context->incomingRequests.empty() && queue.hasQueuedActions() &&
-           context->abortException == kj::none) {
+        context->abortException == kj::none) {
       kj::Promise<void> actionsRun = context->runQueuedActions();
       if (context->actor != kj::none) {
         // As in delivered(), keep the request draining until the run is done, so the actions
