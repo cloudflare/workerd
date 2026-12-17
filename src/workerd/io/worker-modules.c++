@@ -115,7 +115,7 @@ kj::Maybe<kj::Array<kj::byte>> tryGetMetadataSnapshot(
 
 jsg::Bundle::Reader retrievePyodideBundle(
     const api::pyodide::PythonConfig& pyConfig, kj::StringPtr version) {
-  auto result = pyConfig.pyodideBundleManager.getPyodideBundle(version);
+  auto result = pyConfig.bundleManager().getPyodideBundle(version);
   return KJ_ASSERT_NONNULL(result, "Failed to get Pyodide bundle", version);
 }
 }  // namespace workerd::modules::python

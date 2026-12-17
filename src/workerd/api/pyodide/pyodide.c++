@@ -36,8 +36,8 @@ kj::Maybe<const jsg::CompiledWasmModuleHolder&> PyodideBundleManager::getPyodide
   });
 }
 
-void PyodideBundleManager::setPyodideBundleData(
-    kj::String version, kj::Array<const kj::byte> data) const {
+PyodideBundleManager::MessageBundlePair PyodideBundleManager::makeBundlePair(
+    kj::Array<const kj::byte> data) {
   auto wordArray = kj::arrayPtr(
       reinterpret_cast<const capnp::word*>(data.begin()), data.size() / sizeof(capnp::word));
   // We're going to reuse this in the ModuleRegistry for every Python isolate, so set the traversal
@@ -46,10 +46,27 @@ void PyodideBundleManager::setPyodideBundleData(
       wordArray, capnp::ReaderOptions{.traversalLimitInWords = kj::maxValue})
                            .attach(kj::mv(data));
   auto bundle = messageReader->getRoot<jsg::Bundle>();
-  bundles.lockExclusive()->insert(kj::mv(version),
-      {.messageReader = kj::mv(messageReader),
-        .bundle = bundle,
-        .wasmModuleHolder = kj::heap<jsg::CompiledWasmModuleHolder>()});
+  return {
+    .messageReader = kj::mv(messageReader),
+    .bundle = bundle,
+    .wasmModuleHolder = kj::heap<jsg::CompiledWasmModuleHolder>(),
+  };
+}
+
+void PyodideBundleManager::setPyodideBundleData(
+    kj::String version, kj::Array<const kj::byte> data) const {
+  auto pair = makeBundlePair(kj::mv(data));
+  bundles.lockExclusive()->insert(kj::mv(version), kj::mv(pair));
+}
+
+bool PyodideBundleManager::setPyodideBundleDataIfAbsent(
+    kj::String version, kj::Array<const kj::byte> data) const {
+  auto lock = bundles.lockExclusive();
+  if (lock->find(version) != kj::none) {
+    return false;
+  }
+  lock->insert(kj::mv(version), makeBundlePair(kj::mv(data)));
+  return true;
 }
 
 static uint32_t readToTarget(

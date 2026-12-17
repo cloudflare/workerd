@@ -604,7 +604,7 @@ void registerPythonWorkerdModules(jsg::Lock& lockParam,
   auto version = getPythonBundleName(pythonRelease);
   auto bundle = retrievePyodideBundle(pythonConfig, version);
   auto& wasmModuleHolder =
-      KJ_ASSERT_NONNULL(pythonConfig.pyodideBundleManager.getPyodideWasmModuleHolder(version));
+      KJ_ASSERT_NONNULL(pythonConfig.bundleManager().getPyodideWasmModuleHolder(version));
 
   // Inject pyodide bootstrap module (TODO: load this from the capnproto bundle?)
   {

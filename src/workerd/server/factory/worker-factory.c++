@@ -1669,7 +1669,7 @@ kj::Promise<void> preloadPython(WorkerFactory::Impl& factory, CompatibilityFlags
   auto& options = *factory.options;
   if (!options.pythonPreload || !flags.getPythonWorkers()) co_return;
   KJ_IF_SOME(release, getPythonSnapshotRelease(flags)) {
-    auto& manager = options.pythonConfig.pyodideBundleManager;
+    const auto& manager = options.pythonConfig.bundleManager();
     auto version = getPythonBundleName(release);
     if (manager.getPyodideBundle(version) != kj::none) co_return;
     auto bytes = co_await pyodide_bundle_fetch(
@@ -1677,8 +1677,8 @@ kj::Promise<void> preloadPython(WorkerFactory::Impl& factory, CompatibilityFlags
         toRust(release.getIntegrity()));
     // Empty when there is no bundle to be had. Another worker may have loaded the bundle while
     // this one waited.
-    if (bytes.empty() || manager.getPyodideBundle(version) != kj::none) co_return;
-    manager.setPyodideBundleData(kj::mv(version), bytes.as<KjCopy>());
+    if (bytes.empty()) co_return;
+    manager.setPyodideBundleDataIfAbsent(kj::mv(version), bytes.as<KjCopy>());
   }
 }
 

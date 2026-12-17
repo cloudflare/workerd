@@ -33,6 +33,11 @@ class PyodideBundleManager {
   // `data` is read in place for the manager's lifetime, including by V8, through external strings
   // over the bundle's module sources.
   void setPyodideBundleData(kj::String version, kj::Array<const kj::byte> data) const;
+
+  // Like `setPyodideBundleData()`, but returns false without modifying the manager if `version` is
+  // already loaded. Safe to call concurrently from multiple threads racing to load the same bundle.
+  bool setPyodideBundleDataIfAbsent(kj::String version, kj::Array<const kj::byte> data) const;
+
   const kj::Maybe<jsg::Bundle::Reader> getPyodideBundle(kj::StringPtr version) const;
 
   // Returns the holder for the compiled pyodide.asm.wasm of bundle `version`, or kj::none if that
@@ -53,6 +58,7 @@ class PyodideBundleManager {
     // because registries refer to the holder while the map may relocate its entries.
     kj::Own<jsg::CompiledWasmModuleHolder> wasmModuleHolder;
   };
+  static MessageBundlePair makeBundlePair(kj::Array<const kj::byte> data);
   const kj::MutexGuarded<kj::HashMap<kj::String, MessageBundlePair>> bundles;
 };
 
@@ -62,6 +68,16 @@ struct PythonConfig {
   bool createSnapshot;
   bool createBaselineSnapshot;
   kj::Maybe<kj::String> loadSnapshotFromDisk;
+  // When set, overrides `pyodideBundleManager` so multiple factories share one bundle store and
+  // compiled Wasm cache across threads. Must outlive the config and every isolate built from it.
+  kj::Maybe<const PyodideBundleManager&> sharedPyodideBundleManager;
+
+  const PyodideBundleManager& bundleManager() const KJ_LIFETIMEBOUND {
+    KJ_IF_SOME(shared, sharedPyodideBundleManager) {
+      return shared;
+    }
+    return pyodideBundleManager;
+  }
 };
 
 // A function to read a segment of a buffer (e.g. an embedded package file) into a target buffer.
