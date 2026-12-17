@@ -934,10 +934,10 @@ impl Client<'_> {
         // request body), skip allocating the mpsc/oneshot channels, the 8 KiB pump buffer, and
         // the select() race with pump_body().
         if !framed || length == Some(0) {
-            let body = if !framed {
-                ChannelBody::empty()
-            } else {
+            let body = if framed {
                 ChannelBody::empty_framed(length)
+            } else {
+                ChannelBody::empty()
             };
             let request = Self::request_of(method, uri, head, body);
             let received = self.send(request).await?;
