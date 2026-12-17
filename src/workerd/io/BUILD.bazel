@@ -1118,6 +1118,9 @@ kj_test(
 
 kj_test(
     src = "io-context-timer-test.c++",
+    # Each case creates a fresh TestFixture isolate; running them all in one process can exceed
+    # the 15s medium-test timeout in debug builds with all autogates enabled.
+    shard_count = 8,
     deps = [":timer-test-fixture"],
 )
 
