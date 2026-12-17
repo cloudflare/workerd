@@ -362,6 +362,39 @@ fn a_request_that_fails_on_a_new_connection_is_not_sent_again() {
 }
 
 #[test]
+fn a_connection_whose_204_frames_a_body_is_not_reused() {
+    let table = HeaderTable::builtin();
+    runtime().block_on(async {
+        // As wptserve answers `status.py?code=204&content=...`: the body follows the head late
+        // enough that the client has sent its next request.
+        let received = Received::default();
+        let log = Arc::clone(&received);
+        let dials = AtomicUsize::new(0);
+        let pool = ClientPool::new(ClientSettings::default(), Peer::Origin, move || {
+            let index = dials.fetch_add(1, Ordering::Relaxed);
+            let (ours, mut theirs) = duplex(1 << 16);
+            let log = Arc::clone(&log);
+            tokio::spawn(async move {
+                while let Some(head) = read_head(&mut theirs).await {
+                    log.lock().unwrap().push((index, head));
+                    let head = b"HTTP/1.1 204 No Content\r\nContent-Length: 11\r\n\r\n";
+                    theirs.write_all(head).await.unwrap();
+                    sleep(Duration::from_millis(20)).await;
+                    theirs.write_all(b"hello-world").await.ok();
+                }
+            });
+            async move { Ok(Dialed::with_hangup(ours, Box::pin(pending()))) }
+        });
+        let client = pool.client(&table);
+        for _ in 0..2 {
+            let response = send(&client, http::Method::GET).await.unwrap();
+            assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+        }
+        assert_eq!(lines(&received), [(0, GET.to_owned()), (1, GET.to_owned())]);
+    });
+}
+
+#[test]
 fn an_internet_client_sets_the_host_from_the_url() {
     let table = HeaderTable::builtin();
     let connect = |host: String, port| async move { connect_allowed(&host, port, |_| true).await };

@@ -54,6 +54,7 @@ use hyper::upgrade::OnUpgrade;
 use hyper_util::client::legacy;
 use hyper_util::client::legacy::connect::Connected;
 use hyper_util::client::legacy::connect::Connection;
+use hyper_util::client::legacy::connect::capture_connection;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use hyper_util::rt::TokioTimer;
@@ -629,7 +630,12 @@ impl Client<'_> {
 
     /// Sends `request` and waits for the response head. While a [`replayable`] request fails on
     /// a pooled connection that its peer had closed, it is sent again.
-    async fn send(&self, request: http::Request<ChannelBody>) -> Result<http::Response<Incoming>> {
+    async fn send(
+        &self,
+        mut request: http::Request<ChannelBody>,
+    ) -> Result<http::Response<Incoming>> {
+        // Resends clone the parts, so every attempt reports its connection here.
+        let connection = capture_connection(&mut request);
         let (parts, body) = request.into_parts();
         let replay = replayable(&parts, &body).then(|| (parts.clone(), body.ended()));
         let mut sent = self
@@ -647,6 +653,11 @@ impl Client<'_> {
             }
         }
         let response = sent.map_err(|e| client_error(&e))?;
+        if let Some(connected) = &*connection.connection_metadata()
+            && stray_body(&response)
+        {
+            connected.poison();
+        }
         if let Some(served) = response.extensions().get::<Served>() {
             served.mark();
         }
@@ -833,6 +844,19 @@ fn replayable(parts: &RequestParts, body: &ChannelBody) -> bool {
         }
     };
     idempotent && unsent
+}
+
+/// Whether the peer may write bytes after `response`'s head that hyper will not read. A 204 or
+/// 304 has no content (RFC 9110 §6.4.1), so hyper takes the next byte as the start of the next
+/// response, but a head that frames a body anyway hints that the peer will send one, perhaps
+/// after the connection has gone back to the pool and taken another request.
+fn stray_body(response: &http::Response<Incoming>) -> bool {
+    use http::header::CONTENT_LENGTH;
+    use http::header::TRANSFER_ENCODING;
+    let headers = response.headers();
+    let framed = headers.contains_key(TRANSFER_ENCODING)
+        || headers.get(CONTENT_LENGTH).is_some_and(|l| l != "0");
+    matches!(response.status().as_u16(), 204 | 304) && framed
 }
 
 /// Whether `error` means the request went out on a connection the peer had already closed.
