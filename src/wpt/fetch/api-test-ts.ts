@@ -190,18 +190,15 @@ export default {
       'fetch() resolves with the response even when the request body stream errors, and the ' +
       "body's TypeError escapes as an uncaught waitUntil() error that fails the whole test " +
       'event (https://github.com/cloudflare/workerd/issues/7983). workerd allows streaming ' +
-      'uploads over HTTP/1.1 with chunked encoding, so the last test would fail; it is ' +
-      'disabled because wptserve reads only Content-Length bodies, leaves the chunked ' +
-      'terminator on the connection and answers it with an unsolicited 400, which a later ' +
-      'fetch on the reused connection receives as its own response.',
+      'uploads over HTTP/1.1 with chunked encoding.',
     disabledTests: [
       'Fetch with POST with ReadableStream containing String',
       'Fetch with POST with ReadableStream containing null',
       'Fetch with POST with ReadableStream containing number',
       'Fetch with POST with ReadableStream containing ArrayBuffer',
       'Fetch with POST with ReadableStream containing Blob',
-      "Streaming upload shouldn't work on Http/1.1.",
     ],
+    expectedFailures: ["Streaming upload shouldn't work on Http/1.1."],
   },
   'basic/request-upload.h2.any.js': {
     comment: 'Enable if HTTP/2 is implemented',
