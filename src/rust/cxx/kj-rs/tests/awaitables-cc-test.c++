@@ -8,6 +8,9 @@
 
 #include <kj/test.h>
 
+#include <atomic>
+#include <thread>
+
 namespace kj_rs_demo {
 namespace {
 
@@ -496,6 +499,315 @@ KJ_TEST("a fulfilled retained waker survives destruction of its executor") {
   }
 
   waker->wake_by_ref();
+}
+
+// =======================================================================================
+// Reusable ArcWaker tests
+
+struct ClonedWaker {
+  const kj_rs::KjWaker* ptr = nullptr;
+
+  ClonedWaker() = default;
+  explicit ClonedWaker(const kj_rs::KjWaker* ptr): ptr(ptr) {}
+  ClonedWaker(ClonedWaker&& other) noexcept: ptr(other.ptr) {
+    other.ptr = nullptr;
+  }
+  ClonedWaker& operator=(ClonedWaker&& other) noexcept {
+    if (this != &other) {
+      reset();
+      ptr = other.ptr;
+      other.ptr = nullptr;
+    }
+    return *this;
+  }
+  KJ_DISALLOW_COPY(ClonedWaker);
+
+  ~ClonedWaker() {
+    reset();
+  }
+
+  void reset() {
+    if (ptr != nullptr) {
+      ptr->drop();
+      ptr = nullptr;
+    }
+  }
+
+  void wake() {
+    KJ_ASSERT(ptr != nullptr);
+    auto* p = ptr;
+    ptr = nullptr;
+    p->wake();
+  }
+
+  void wakeByRef() const {
+    KJ_ASSERT(ptr != nullptr);
+    ptr->wake_by_ref();
+  }
+};
+
+template <typename PollFn>
+struct CallbackFuture {
+  using Output = kj::_::Void;
+  using ExceptionOrValue = kj::_::ExceptionOr<kj::_::Void>;
+
+  PollFn pollFn;
+
+  void poll(const kj_rs::KjWaker& waker, ExceptionOrValue& output) {
+    KJ_DEFER(waker.drop());
+    if (pollFn(waker)) {
+      output.value = kj::_::Void{};
+    }
+  }
+};
+
+template <typename PollFn>
+kj::Promise<void> makeTestFuturePromise(PollFn&& pollFn) {
+  using F = CallbackFuture<kj::Decay<PollFn>>;
+  return kj::_::PromiseNode::to<kj::Promise<void>>(
+      kj::_::allocPromise<kj_rs::FutureAwaiter<F>>(F{kj::fwd<PollFn>(pollFn)}))
+      .eagerlyEvaluate(nullptr);
+}
+
+KJ_TEST("FuturePollEvent reuses cached ArcWaker across same-thread polls") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  kj::Vector<ClonedWaker> wakers;
+  kj::uint pollCount = 0;
+
+  auto promise = makeTestFuturePromise([&](const kj_rs::KjWaker& waker) -> bool {
+    ++pollCount;
+    if (pollCount <= 4) {
+      if (pollCount == 3) {
+        // Cloning from a background thread while cached must also reuse the same ArcWaker.
+        const kj_rs::KjWaker* bgClone = nullptr;
+        std::thread([&]() { bgClone = waker.clone(); }).join();
+        wakers.add(ClonedWaker(bgClone));
+      } else {
+        wakers.add(ClonedWaker(waker.clone()));
+      }
+      return false;
+    }
+    return true;
+  });
+
+  // Poll 1: creates and caches the initial ArcWaker.
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_ASSERT(pollCount == 1);
+  KJ_ASSERT(wakers.size() == 1);
+  KJ_ASSERT(wakers[0].ptr != nullptr);
+
+  // Polls 2..4: same-thread wakes reuse the exact same ArcWaker instance.
+  wakers[0].wakeByRef();
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_ASSERT(pollCount == 2);
+  KJ_EXPECT(wakers[1].ptr == wakers[0].ptr);
+
+  // Wake via another KJ event on the loop thread.
+  kj::evalLater([&]() { wakers[1].wakeByRef(); }).wait(waitScope);
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_ASSERT(pollCount == 3);
+  KJ_EXPECT(wakers[2].ptr == wakers[0].ptr);
+
+  // Consume one clone with wake() on the same thread.
+  const auto* savedPtr = wakers[0].ptr;
+  wakers[2].wake();
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_ASSERT(pollCount == 4);
+  KJ_EXPECT(wakers[3].ptr == savedPtr);
+
+  // Final same-thread wake completes the future.
+  wakers[3].wake();
+  KJ_EXPECT(promise.poll(waitScope));
+  promise.wait(waitScope);
+  KJ_EXPECT(pollCount == 5);
+}
+
+KJ_TEST("FuturePollEvent replaces cached ArcWaker after cross-thread wake") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  ClonedWaker waker1;
+  ClonedWaker waker2;
+  ClonedWaker waker3;
+  kj::uint pollCount = 0;
+
+  auto promise = makeTestFuturePromise([&](const kj_rs::KjWaker& waker) -> bool {
+    ++pollCount;
+    if (pollCount == 1) {
+      waker1 = ClonedWaker(waker.clone());
+      return false;
+    } else if (pollCount == 2) {
+      waker2 = ClonedWaker(waker.clone());
+      return false;
+    } else if (pollCount == 3) {
+      waker3 = ClonedWaker(waker.clone());
+      return false;
+    }
+    return true;
+  });
+
+  // Poll 1: creates and caches waker1.
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_ASSERT(pollCount == 1);
+  KJ_ASSERT(waker1.ptr != nullptr);
+
+  // Cross-thread wake consumes waker1's fulfiller. Keep waker1 alive so its address cannot be
+  // recycled by the allocator when poll 2 creates a replacement.
+  std::thread([&]() { waker1.wakeByRef(); }).join();
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_ASSERT(pollCount == 2);
+  KJ_ASSERT(waker2.ptr != nullptr);
+  KJ_EXPECT(waker2.ptr != waker1.ptr);
+
+  // Same-thread wake on waker2 must reuse waker2 on poll 3.
+  waker2.wakeByRef();
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_ASSERT(pollCount == 3);
+  KJ_EXPECT(waker3.ptr == waker2.ptr);
+
+  // A second cross-thread wake on the reused waker must still complete the future.
+  std::thread t([w = kj::mv(waker3)]() mutable { w.wake(); });
+  promise.wait(waitScope);
+  t.join();
+  KJ_EXPECT(pollCount == 4);
+}
+
+KJ_TEST("FuturePollEvent synchronous wake preserves cached ArcWaker for cross-thread wakes") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  ClonedWaker waker1;
+  ClonedWaker waker3;
+  kj::uint pollCount = 0;
+  bool cloneAfterSyncWakeWasNull = false;
+
+  auto promise = makeTestFuturePromise([&](const kj_rs::KjWaker& waker) -> bool {
+    ++pollCount;
+    if (pollCount == 1) {
+      waker1 = ClonedWaker(waker.clone());
+      return false;
+    } else if (pollCount == 2) {
+      // Synchronously wake PollScope while waker1 is already cached.
+      waker.wake_by_ref();
+      // Synchronous wake short-circuit must still return nullptr on subsequent clone().
+      cloneAfterSyncWakeWasNull = (waker.clone() == nullptr);
+      return false;
+    } else if (pollCount == 3) {
+      // Poll 3 ran immediately from the synchronous wake; waker1 must still be cached.
+      waker3 = ClonedWaker(waker.clone());
+      return false;
+    }
+    return true;
+  });
+
+  // Poll 1: creates and caches waker1.
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_ASSERT(pollCount == 1);
+  KJ_ASSERT(waker1.ptr != nullptr);
+
+  // Same-thread wake triggers poll 2, which synchronously wakes PollScope and triggers poll 3
+  // within the same poll(waitScope) turn.
+  waker1.wakeByRef();
+  KJ_EXPECT(!promise.poll(waitScope));
+  KJ_EXPECT(cloneAfterSyncWakeWasNull);
+  KJ_ASSERT(pollCount == 3);
+  KJ_EXPECT(waker3.ptr == waker1.ptr);
+
+  // The cached ArcWaker's cross-thread fulfiller must still be intact and able to wake poll 4.
+  std::thread t([w = kj::mv(waker3)]() mutable { w.wake(); });
+  promise.wait(waitScope);
+  t.join();
+  KJ_EXPECT(pollCount == 4);
+}
+
+KJ_TEST("dropping FutureAwaiter with retained cached waker is safe for same-thread and "
+        "cross-thread wakes") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  ClonedWaker waker1;
+  ClonedWaker waker2;
+  kj::uint pollCount = 0;
+
+  {
+    auto promise = makeTestFuturePromise([&](const kj_rs::KjWaker& waker) -> bool {
+      ++pollCount;
+      if (pollCount == 1) {
+        waker1 = ClonedWaker(waker.clone());
+      } else {
+        waker2 = ClonedWaker(waker.clone());
+      }
+      return false;
+    });
+
+    KJ_EXPECT(!promise.poll(waitScope));
+    KJ_ASSERT(pollCount == 1);
+
+    // Re-poll once via same-thread wake so the waker is actively being reused.
+    waker1.wakeByRef();
+    KJ_EXPECT(!promise.poll(waitScope));
+    KJ_ASSERT(pollCount == 2);
+    KJ_EXPECT(waker2.ptr == waker1.ptr);
+
+    // Drop `promise` (destroying FutureAwaiter / FuturePollEvent) while both clones are retained.
+  }
+
+  // Waking the retained clones after FutureAwaiter destruction must not UAF on either thread.
+  waker1.wakeByRef();
+  waker1.wake();
+  std::thread([w = kj::mv(waker2)]() mutable { w.wake(); }).join();
+  waitScope.poll();
+}
+
+KJ_TEST("concurrent cross-thread wake during poll with cached ArcWaker does not lose wakes") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  for (int i = 0; i < 50; ++i) {
+    ClonedWaker cachedClone;
+    std::atomic<bool> ready{false};
+    std::atomic<bool> allowBgWake{false};
+    kj::uint pollCount = 0;
+
+    auto promise = makeTestFuturePromise([&](const kj_rs::KjWaker& waker) -> bool {
+      ++pollCount;
+      if (pollCount == 1) {
+        cachedClone = ClonedWaker(waker.clone());
+        return false;
+      }
+      if (ready.load(std::memory_order_acquire)) {
+        return true;
+      }
+      if (pollCount == 2) {
+        // Trigger a concurrent cross-thread wake on the cached ArcWaker while PollScope::clone()
+        // runs on the owning thread.
+        allowBgWake.store(true, std::memory_order_release);
+        ClonedWaker temp(waker.clone());
+        KJ_EXPECT(temp.ptr == cachedClone.ptr);
+      }
+      return false;
+    });
+
+    KJ_EXPECT(!promise.poll(waitScope));
+    KJ_ASSERT(pollCount == 1);
+
+    ClonedWaker bgWaker(cachedClone.ptr->clone());
+    std::thread bgThread([&, w = kj::mv(bgWaker)]() mutable {
+      while (!allowBgWake.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      ready.store(true, std::memory_order_release);
+      w.wake();
+    });
+
+    // Trigger poll 2 on the same thread; bgThread wakes the cached ArcWaker concurrently.
+    cachedClone.wakeByRef();
+    promise.wait(waitScope);
+    bgThread.join();
+    KJ_EXPECT(pollCount >= 2);
+  }
 }
 
 }  // namespace

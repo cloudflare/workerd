@@ -94,10 +94,13 @@ struct PromiseArcWakerPair {
 // after every already-runnable event has run. A stored waker (what a channel or oneshot holds)
 // woken from another KJ event would therefore resume its future one loop-idle later than a
 // kj::PromiseFulfiller resumes a waiting coroutine. Instead, a same-thread wake arms the
-// FuturePollEvent directly (Event::armDepthFirst()), in KJ event order. The event reference is
-// revoked -- and wakes fall back to the fulfiller -- at the same point the ArcWaker promise is
-// abandoned (ArcWakerPromiseNode::destroy(): the next poll, or the FuturePollEvent's destruction),
-// so a waker Rust retains past that point can never arm a freed event.
+// FuturePollEvent directly (Event::armDepthFirst()), in KJ event order, without touching the
+// fulfiller. Because the fulfiller stays unfulfilled across same-thread wakes, FuturePollEvent can
+// cache and reuse the same ArcWaker across polls until a cross-thread wake consumes the fulfiller.
+// The event reference is revoked -- and wakes fall back to the fulfiller -- at the same point the
+// ArcWaker promise is abandoned (ArcWakerPromiseNode::destroy(): on the next poll after a
+// cross-thread wake, or the FuturePollEvent's destruction), so a waker Rust retains past that point
+// can never arm a freed event.
 //
 // This class is mostly an implementation detail of LazyArcWaker.
 class ArcWaker: public kj::AtomicRefcounted, public KjWaker {
@@ -119,6 +122,19 @@ class ArcWaker: public kj::AtomicRefcounted, public KjWaker {
   void wake_by_ref() const override;
   void drop() const override;
 
+  // True once wake_by_ref() has fallen back to the one-shot CrossThreadPromiseFulfiller, so this
+  // ArcWaker can no longer be reused for future cross-thread wakes. Acquire-ordered with the
+  // release store in wake_by_ref().
+  bool wasCrossThreadWoken() const {
+    return crossThreadWoken.load(std::memory_order_acquire);
+  }
+
+  // True if this waker has a direct-arm event target (created on the owning thread and not yet
+  // revoked). Must only be called on the owning thread.
+  bool hasEvent() const {
+    return event != kj::none;
+  }
+
  private:
   kj::Promise<void> getPromise();
 
@@ -132,6 +148,11 @@ class ArcWaker: public kj::AtomicRefcounted, public KjWaker {
   // ArcWakerPromiseNode::destroy(), read by wake_by_ref() behind `executor->isCurrent()`. A wake
   // from any other thread never looks at it.
   mutable kj::Maybe<kj::_::Event&> event;
+  // Set before fulfilling `fulfiller` whenever wake_by_ref() does not take the same-thread fast
+  // path. Release/acquire ordering ensures any state published by the waking thread before calling
+  // wake_by_ref() happens-before FuturePollEvent::enterPollScope() observes `true` and tears down
+  // the consumed fulfiller.
+  mutable std::atomic<bool> crossThreadWoken{false};
 
   friend class ArcWakerPromiseNode;
 };
@@ -169,10 +190,23 @@ class LazyArcWaker: public KjWaker {
   // This function will assert if `drop()` has not been called since LazyArcWaker was constructed,
   // or since the last call to `reset()`.
   //
-  // Returns `kj::none` the LazyArcWaker was neither woken nor cloned before being dropped. Returns
-  // `kj::READY_NOW` if the LazyArcWaker was synchronously woken. Otherwise, if `clone()` was
-  // called, return the promise associated with the cloned ArcWaker.
+  // Returns `kj::none` if the LazyArcWaker was neither woken nor cloned before being dropped.
+  // Returns `kj::READY_NOW` if the LazyArcWaker was synchronously woken. Otherwise, if `clone()`
+  // was called, return the promise associated with the cloned ArcWaker.
   kj::Maybe<kj::Promise<void>> reset();
+
+  struct ResetResult {
+    bool wokenSynchronously = false;
+    kj::Maybe<PromiseArcWakerPair> clonedPair;
+  };
+
+ protected:
+  bool wasWokenSynchronously() const {
+    return wakeCount.load(std::memory_order_relaxed) > 0;
+  }
+
+  // Retrieve and reset the LazyArcWaker's state after `future.poll()` has returned.
+  ResetResult takeState();
 
  private:
   // We store the kj::Executor for the constructing thread so that we can lazily instantiate a

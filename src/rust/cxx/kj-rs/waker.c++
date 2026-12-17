@@ -95,6 +95,7 @@ void ArcWaker::wake_by_ref() const {
       return;
     }
   }
+  crossThreadWoken.store(true, std::memory_order_release);
   fulfiller->fulfill();
 }
 void ArcWaker::drop() const {
@@ -149,7 +150,7 @@ void LazyArcWaker::drop() const {
   ++dropCount;
 }
 
-kj::Maybe<kj::Promise<void>> LazyArcWaker::reset() {
+LazyArcWaker::ResetResult LazyArcWaker::takeState() {
   // This function is only called after `future.poll(awaitWaker)` has returned, meaning Rust has
   // dropped its reference. Thus, we don't need to worry about thread-safety here, and can call
   // `cloned.getWithoutLock()`, for example.
@@ -158,19 +159,24 @@ kj::Maybe<kj::Promise<void>> LazyArcWaker::reset() {
   KJ_DEFER(dropCount = 0);
   KJ_DEFER(wakeCount.store(0, std::memory_order_relaxed));
 
-  // Reset the ArcWaker on our way out. Since we only return the ArcWaker's promise to our caller,
-  // we ensure that Rust owns the only remaining ArcWaker clones, if any.
-  //
-  // TODO(perf): If ArcWakers were resettable, we could instead return the ArcWaker for our caller
-  //   to cache for later use.
-  KJ_DEFER(cloned.getWithoutLock() = kj::none);
+  ResetResult result;
+  result.wokenSynchronously = wakeCount.load(std::memory_order_relaxed) > 0;
+  KJ_IF_SOME(pair, cloned.getWithoutLock()) {
+    result.clonedPair = kj::mv(pair);
+    cloned.getWithoutLock() = kj::none;
+  }
+  return result;
+}
 
-  if (wakeCount.load(std::memory_order_relaxed) > 0) {
+kj::Maybe<kj::Promise<void>> LazyArcWaker::reset() {
+  auto state = takeState();
+
+  if (state.wokenSynchronously) {
     // The future returned Pending, but synchronously called `wake_by_ref()` on the LazyArcWaker,
     // indicating it wants to immediately be polled again. We should arm our event right now,
     // which will call `await_ready()` again on the event loop.
     return kj::Promise<void>(kj::READY_NOW);
-  } else KJ_IF_SOME(arcWakerPair, cloned.getWithoutLock()) {
+  } else KJ_IF_SOME(arcWakerPair, state.clonedPair) {
     // The future returned Pending and cloned an ArcWaker to notify us later. We'll arrange for
     // the ArcWaker's promise to arm our event once it's fulfilled.
     return kj::mv(arcWakerPair.promise);

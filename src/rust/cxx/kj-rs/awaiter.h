@@ -174,7 +174,15 @@ class FuturePollEvent: public kj::_::PromiseNode,
  private:
   // Private API for PollScope.
   void enterPollScope() noexcept;
+  void finishPollScope(LazyArcWaker::ResetResult result);
 
+  // Cached reusable ArcWaker from a previous Pending poll. Kept alive alongside `arcWakerPromise`
+  // as long as no cross-thread wake has consumed its one-shot fulfiller.
+  //
+  // Declared BEFORE `arcWakerPromise` so `arcWakerPromise` destructs first in ~FuturePollEvent(),
+  // running ArcWakerPromiseNode::destroy() (which revokes `event` and cancels the cross-thread
+  // promise) while `this` (the Event base class) and `cachedWaker` are still alive.
+  kj::Maybe<kj::Arc<const ArcWaker>> cachedWaker;
   kj::Maybe<OwnPromiseNode> arcWakerPromise;
 };
 
@@ -185,6 +193,8 @@ class FuturePollEvent::PollScope: public LazyArcWaker {
   PollScope(FuturePollEvent& futurePollEvent);
   ~PollScope() noexcept(false);
   KJ_DISALLOW_COPY_AND_MOVE(PollScope);
+
+  const KjWaker* clone() const override;
 
   // The Event which is using this PollScope to poll() a Future. Waking this FuturePollEvent's
   // PollScope arms this Event (possibly via a cross-thread promise fulfiller). We also arm the
@@ -198,6 +208,10 @@ class FuturePollEvent::PollScope: public LazyArcWaker {
     FuturePollEvent& futurePollEvent;
   };
   ExecutorGuarded<FuturePollEventHolder> holder;
+  // Snapshot of `futurePollEvent.cachedWaker` taken after `enterPollScope()`. Immutable for the
+  // lifetime of this PollScope and kept alive by `futurePollEvent.cachedWaker`, so `clone()` can
+  // return refcounted clones without locking or allocating from any thread.
+  kj::Maybe<const ArcWaker&> cachedWaker;
 };
 
 // =======================================================================================
@@ -258,11 +272,6 @@ class FutureAwaiter final: public FuturePollEvent {
   // Poll the wrapped Future and arm the event if future is ready.
   void poll() {
     if (isDone()) return;
-
-    // TODO(perf): Check if we already have an ArcWaker from a previous suspension and give it to
-    //   LazyArcWaker for cloning if we have the last reference to it at this point. This could save
-    //   memory allocations, but would depend on making XThreadFulfiller and XThreadPaf resettable
-    //   to really benefit.
 
     {
       PollScope pollScope(*this);

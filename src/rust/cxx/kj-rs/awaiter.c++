@@ -152,24 +152,55 @@ void guarded_rust_promise_awaiter_drop_in_place(GuardedRustPromiseAwaiter* ptr) 
 // FuturePollEvent
 
 void FuturePollEvent::exitPollScope(kj::Maybe<kj::Promise<void>> maybePromise) {
-  // Await any LazyArcWaker promise that got created during the call to `poll()`. Note that if a
-  // Future returns Ready _and_ synchronously wakes its Waker, the work done to await the
-  // LazyArcWaker promise is wasted, since we will immediately tear the entire BoxFutureAwaiter<T>
-  // down. However, that's an unlikely case, and this work here isn't likely to be a significant
-  // source of overhead.
+  // Used by test fixtures to inject a notification promise directly.
   KJ_IF_SOME(promise, maybePromise) {
+    arcWakerPromise = kj::none;
+    cachedWaker = kj::none;
     auto& node = arcWakerPromise.emplace(kj::_::PromiseNode::from(kj::mv(promise)));
     node->setSelfPointer(&node);
     node->onReady(this);
   }
 }
 
+void FuturePollEvent::finishPollScope(LazyArcWaker::ResetResult result) {
+  // Await any new ArcWaker promise that got created during the call to `poll()`. Note that if a
+  // Future returns Ready _and_ clones/wakes its Waker, the work done here is wasted since we will
+  // immediately tear the entire FutureAwaiter down; that's an unlikely case.
+  KJ_IF_SOME(pair, result.clonedPair) {
+    // PollScope::clone() reuses `cachedWaker` whenever one is present, so a brand-new pair is
+    // only created when `arcWakerPromise` was cleared in enterPollScope().
+    KJ_ASSERT(arcWakerPromise == kj::none);
+    auto& node = arcWakerPromise.emplace(kj::_::PromiseNode::from(kj::mv(pair.promise)));
+    node->setSelfPointer(&node);
+    node->onReady(this);
+    if (pair.waker->hasEvent()) {
+      cachedWaker = kj::mv(pair.waker);
+    }
+  }
+  if (result.wokenSynchronously) {
+    // Arm this event directly rather than overwriting `arcWakerPromise` with kj::READY_NOW, so
+    // any live cached ArcWaker and its cross-thread fulfiller remain intact.
+    armDepthFirst();
+  }
+}
+
 void FuturePollEvent::enterPollScope() noexcept {
-  // Another awaited KJ promise may have armed this event before the cross-thread waker promise
-  // was dispatched, so its result is not necessarily safe to get(). Cancellation synchronizes
-  // with any in-flight fulfiller without reading the result. Do this before polling so the
+  // Reuse the cached ArcWaker and its promise across polls as long as no cross-thread wake has
+  // consumed its one-shot CrossThreadPromiseFulfiller. Same-thread wakes arm this event directly
+  // via Event::armDepthFirst() without touching the fulfiller.
+  KJ_IF_SOME(waker, cachedWaker) {
+    if (!waker->wasCrossThreadWoken() && arcWakerPromise != kj::none) {
+      return;
+    }
+  }
+
+  // Either we have no cached waker (e.g. first poll, background-thread clone, or a test-injected
+  // promise), or a cross-thread wake consumed the fulfiller. Cancel `arcWakerPromise` before
+  // dropping `cachedWaker` so ArcWakerPromiseNode::destroy() revokes `event` and synchronizes with
+  // any in-flight fulfiller without reading the promise result. Do this before polling so the
   // future can observe that wake's readiness and register its replacement waker.
   arcWakerPromise = kj::none;
+  cachedWaker = kj::none;
 }
 
 void FuturePollEvent::tracePromise(kj::_::TraceBuilder& builder, bool stopAtNextEvent) {
@@ -196,10 +227,23 @@ void FuturePollEvent::tracePromise(kj::_::TraceBuilder& builder, bool stopAtNext
 
 FuturePollEvent::PollScope::PollScope(FuturePollEvent& futurePollEvent): holder(futurePollEvent) {
   futurePollEvent.enterPollScope();
+  KJ_IF_SOME(waker, futurePollEvent.cachedWaker) {
+    cachedWaker = *waker;
+  }
 }
 
 FuturePollEvent::PollScope::~PollScope() noexcept(false) {
-  holder.get().futurePollEvent.exitPollScope(reset());
+  holder.get().futurePollEvent.finishPollScope(takeState());
+}
+
+const KjWaker* FuturePollEvent::PollScope::clone() const {
+  if (wasWokenSynchronously()) {
+    return nullptr;
+  }
+  KJ_IF_SOME(waker, cachedWaker) {
+    return waker.clone();
+  }
+  return LazyArcWaker::clone();
 }
 
 kj::Maybe<FuturePollEvent&> FuturePollEvent::PollScope::tryGetFuturePollEvent() const {
