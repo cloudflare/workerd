@@ -1,0 +1,82 @@
+# Temporary: measures how often concurrent wptserve sidecars collide on a port on the macOS release
+# runner, with every sidecar on 127.0.0.1 (as release.yml runs today) versus a random loopback
+# address per sidecar (CI=true, as test.yml runs). Runs only on pushes to this branch.
+name: WPT port race
+on:
+  push:
+    branches:
+      - ry/wpt-port-race
+permissions:
+  id-token: write
+  contents: read
+  actions: write
+jobs:
+  # The supervisor and wptserve with `sleep` as the test; no workerd build.
+  race:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - { name: shared-127, randomize_ip: 'false', ci: 'false' }
+          - { name: random-ip, randomize_ip: 'true', ci: 'true' }
+    name: race (${{ matrix.variant.name }})
+    runs-on: xcode-27-xlarge
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Fetch WPT
+        run: |
+          command -v rg || HOMEBREW_NO_AUTO_UPDATE=1 brew install ripgrep
+          mkdir -p /tmp/wpt-race/src && cd /tmp/wpt-race/src
+          curl -sSL -o wpt.tgz https://github.com/cloudflare/workerd-tools/releases/download/wpt-8ae17e423/wpt-8ae17e423.tar.gz
+          echo "6357537fa2c19a3c00b9504810d0b466e991ae4a6b8523e14fae6365fef18fa6  wpt.tgz" | shasum -a 256 -c
+          tar xzf wpt.tgz
+          cd wpt-8ae17e423 && patch -s -p1 < $GITHUB_WORKSPACE/patches/wpt/0001-disable-virtualenv-for-serve-command.patch
+      - name: Race
+        env:
+          PYTHON: python3
+          RANDOMIZE_IP: ${{ matrix.variant.randomize_ip }}
+          RACE_CI: ${{ matrix.variant.ci }}
+        run: |
+          node --version; sysctl -n hw.ncpu
+          tools/wpt-port-race/race.sh $(sysctl -n hw.ncpu) 300 5 ${{ matrix.variant.name }} | tee -a $GITHUB_STEP_SUMMARY
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: race-logs-${{ matrix.variant.name }}
+          path: tools/wpt-port-race/logs
+
+  # release.yml's macOS-arm64 build, with each wptserve-backed WPT target run 20 times.
+  bazel:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - { name: shared-127, flags: '' }
+          - { name: random-ip, flags: '--strategy=TestRunner=local --test_env=CI=true' }
+    name: bazel (${{ matrix.variant.name }})
+    uses: './.github/workflows/_bazel.yml'
+    with:
+      image: xcode-27-xlarge
+      os_name: macOS
+      phase: '-release'
+      suffix: -${{ matrix.variant.name }}
+      extra_bazel_args: >-
+        --strip=always --config=release_macos_arm64 --config=ci-release --config=wpt-report
+        --nocache_test_results
+        --runs_per_test=//src/wpt:fetch/api,//src/wpt:fetch/misc,//src/wpt:compression,//src/wpt:websockets,//src/wpt:eventsource@20
+        ${{ matrix.variant.flags }}
+      arch_name: ARM64
+      macos_use_lld: true
+      # The remote cache covers the build; a per-variant disk cache would add GBs of Actions cache.
+      use_disk_cache: false
+      run_tests: true
+      upload_test_logs: true
+      build_target: //src/workerd/server:workerd //src/wpt/...
+      test_target: //src/workerd/server:workerd //src/wpt/...
+    secrets:
+      BAZEL_CACHE_KEY: ${{ secrets.BAZEL_CACHE_KEY }}
+      WORKERS_MIRROR_URL: ${{ secrets.WORKERS_MIRROR_URL }}
+      GOOGLESOURCE_COOKIE: ${{ secrets.GOOGLESOURCE_COOKIE }}
