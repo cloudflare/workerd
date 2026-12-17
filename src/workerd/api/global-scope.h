@@ -760,6 +760,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   // Received TCP/socket ingress (called from C++, not JS).
   kj::Promise<void> connect(kj::String host,
       kj::Maybe<kj::String> clientAddress,
+      kj::Maybe<SocketTlsInfo> clientTls,
       const kj::HttpHeaders& headers,
       kj::AsyncIoStream& connection,
       kj::HttpService::ConnectResponse& response,

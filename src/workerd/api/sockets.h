@@ -76,7 +76,15 @@ struct SocketInfo {
   // authority (the "host:port" string the caller passed to `fetcher.connect(...)`), since from the
   // handler's perspective that is the address the peer asked to connect to on this end.
   jsg::Optional<kj::String> localAddress;
-  JSG_STRUCT(remoteAddress, localAddress);
+
+  // TLS metadata associated with this logical socket. Absent (`undefined`) on plaintext inbound
+  // sockets and on outbound sockets created via `connect()` (including `secureTransport: "on"`
+  // and `startTls()`, which do not currently surface negotiated TLS metadata). On inbound sockets
+  // delivered to a worker's `connect(socket)` handler, present when the transport reported TLS;
+  // an empty object means TLS was reported without any modeled metadata, such as a ClientHello
+  // without SNI.
+  jsg::Optional<SocketTlsInfo> tls;
+  JSG_STRUCT(remoteAddress, localAddress, tls);
 };
 
 using AnySocketAddress = kj::OneOf<SocketAddress, kj::String>;
@@ -218,6 +226,7 @@ class Socket: public jsg::Object {
       kj::OneOf<kj::Rc<kj::AsyncIoStream>, kj::Rc<DatagramChannel>> connectionStream,
       kj::Maybe<kj::String> remoteAddress,
       kj::Maybe<kj::String> localAddress,
+      kj::Maybe<SocketTlsInfo> tls,
       JsReadableStream readableParam,
       JsWritableStream writable,
       jsg::PromiseResolverPair<void> closedPrPair,
@@ -239,6 +248,7 @@ class Socket: public jsg::Object {
         options(kj::mv(options)),
         remoteAddress(kj::mv(remoteAddress)),
         localAddress(kj::mv(localAddress)),
+        tls(kj::mv(tls)),
         secureTransport(secureTransport),
         protocol(protocol),
         domain(kj::mv(domain)),
@@ -467,6 +477,7 @@ class Socket: public jsg::Object {
   jsg::Optional<SocketOptions> options;
   kj::Maybe<kj::String> remoteAddress;
   kj::Maybe<kj::String> localAddress;
+  kj::Maybe<SocketTlsInfo> tls;
   // Set to true when the socket is upgraded to a secure one.
   bool upgraded = false;
   SecureTransportKind secureTransport;
@@ -554,6 +565,7 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
     kj::Own<kj::AsyncIoStream> connection,
     kj::Maybe<kj::String> remoteAddress,
     kj::Maybe<kj::String> localAddress,
+    kj::Maybe<SocketTlsInfo> tls,
     jsg::Optional<SocketOptions> options,
     kj::Own<kj::TlsStarterCallback> tlsStarter,
     SecureTransportKind secureTransport,
@@ -565,6 +577,7 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
     kj::Own<kj::AsyncIoStream> connection,
     kj::Maybe<kj::String> remoteAddress,
     kj::Maybe<kj::String> localAddress,
+    kj::Maybe<SocketTlsInfo> tls,
     jsg::Optional<SocketOptions> options,
     kj::Own<kj::TlsStarterCallback> tlsStarter,
     SecureTransportKind secureTransport,
@@ -793,7 +806,8 @@ kj::Own<jsg::modules::ModuleBundle> getInternalSocketModuleBundle(auto featureFl
 
 #define EW_SOCKETS_ISOLATE_TYPES                                                                   \
   api::Socket, api::SocketOptions, api::SocketAddress, api::TlsOptions, api::SocketsModule,        \
-      api::SocketInfo, api::SocketsModule::InboundListener, api::ProxyToOptions
+      api::SocketInfo, workerd::SocketTlsInfo, api::SocketsModule::InboundListener,                \
+      api::ProxyToOptions
 
 // The list of sockets.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 }  // namespace workerd::api

@@ -144,7 +144,8 @@ class IoContext_IncomingRequest final: public kj::PtrTarget {
       kj::Maybe<tracing::InvocationSpanContext> maybeTriggerInvocationSpan,
       kj::Maybe<kj::Own<AccessInfo>> accessInfo = kj::none,
       kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory = kj::none,
-      kj::Maybe<kj::String> clientAddress = kj::none);
+      kj::Maybe<kj::String> clientAddress = kj::none,
+      kj::Maybe<SocketTlsInfo> clientTls = kj::none);
   KJ_DISALLOW_COPY_AND_MOVE(IoContext_IncomingRequest);
 
   kj::Weak<IoContext_IncomingRequest> addWeak() {
@@ -158,6 +159,8 @@ class IoContext_IncomingRequest final: public kj::PtrTarget {
 
   // Dispatching a TCP or UDP connect event consumes this address.
   kj::Maybe<kj::String> clientAddress;
+  // Dispatching a TCP connect event consumes this metadata. UDP never supplies it.
+  kj::Maybe<SocketTlsInfo> clientTls;
 
   // Invoked when the request is actually delivered.
   //

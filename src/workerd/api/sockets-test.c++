@@ -1198,8 +1198,8 @@ StreamErrnos errnosAfterFailedWrite(kj::StringPtr description) {
   fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
       [&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto socket = setupSocket(env.js, kj::heap<FailingWriteStream>(description), kj::none, kj::none,
-        kj::none, kj::heap<kj::TlsStarterCallback>(), SecureTransportKind::OFF, kj::none,
-        false /* isDefaultFetchPort */, kj::none);
+        kj::none /* tls */, kj::none, kj::heap<kj::TlsStarterCallback>(), SecureTransportKind::OFF,
+        kj::none, false /* isDefaultFetchPort */, kj::none);
     // The connection is already open, as for an inbound socket, so writes go out at once.
     socket->handleProxyStatus(env.js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
     socket->trackOpenedState(env.js);

@@ -15,3 +15,12 @@ connect('metrics.example.com:8125', { protocol: 'tcp' });
 
 // @ts-expect-error Socket protocols are limited to TCP and UDP.
 connect('metrics.example.com:8125', { protocol: 'quic' });
+
+function expectType<T>(_value: T) {}
+
+declare const info: SocketInfo;
+
+expectType<string | undefined>(info.remoteAddress);
+expectType<string | undefined>(info.localAddress);
+expectType<SocketTlsInfo | undefined>(info.tls);
+expectType<string | undefined>(info.tls?.sni);

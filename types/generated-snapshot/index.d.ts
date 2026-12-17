@@ -3403,6 +3403,10 @@ interface TlsOptions {
 interface SocketInfo {
   remoteAddress?: string;
   localAddress?: string;
+  tls?: SocketTlsInfo;
+}
+interface SocketTlsInfo {
+  sni?: string;
 }
 interface ExecOutput {
   readonly stdout: ArrayBuffer;

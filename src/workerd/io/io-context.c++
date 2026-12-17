@@ -310,8 +310,10 @@ IoContext::IncomingRequest::IoContext_IncomingRequest(kj::Own<IoContext> context
     kj::Maybe<tracing::InvocationSpanContext> maybeTriggerInvocationSpan,
     kj::Maybe<kj::Own<AccessInfo>> accessInfo,
     kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
-    kj::Maybe<kj::String> clientAddress)
+    kj::Maybe<kj::String> clientAddress,
+    kj::Maybe<SocketTlsInfo> clientTls)
     : clientAddress(kj::mv(clientAddress)),
+      clientTls(kj::mv(clientTls)),
       context(kj::mv(contextParam)),
       metrics(kj::mv(metricsParam)),
       workerTracer(kj::mv(workerTracer)),

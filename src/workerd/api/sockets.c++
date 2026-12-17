@@ -882,6 +882,7 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
     kj::Own<kj::AsyncIoStream> connection,
     kj::Maybe<kj::String> remoteAddress,
     kj::Maybe<kj::String> localAddress,
+    kj::Maybe<SocketTlsInfo> tls,
     jsg::Optional<SocketOptions> options,
     kj::Own<kj::TlsStarterCallback> tlsStarter,
     SecureTransportKind secureTransport,
@@ -920,7 +921,7 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
       getWritableHighWaterMark(options), openedPrPair.promise.whenResolved(js));
 
   auto result = js.alloc<Socket>(js, ioContext, kj::mv(refcountedConnection), kj::mv(remoteAddress),
-      kj::mv(localAddress), kj::mv(readable), kj::mv(writable), kj::mv(closedPrPair),
+      kj::mv(localAddress), kj::mv(tls), kj::mv(readable), kj::mv(writable), kj::mv(closedPrPair),
       kj::mv(watchForDisconnectTask), kj::mv(options), kj::mv(tlsStarter), secureTransport,
       protocol, kj::mv(domain), isDefaultFetchPort, kj::mv(openedPrPair));
 
@@ -937,6 +938,7 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
     kj::Own<kj::AsyncIoStream> connection,
     kj::Maybe<kj::String> remoteAddress,
     kj::Maybe<kj::String> localAddress,
+    kj::Maybe<SocketTlsInfo> tls,
     jsg::Optional<SocketOptions> options,
     kj::Own<kj::TlsStarterCallback> tlsStarter,
     SecureTransportKind secureTransport,
@@ -944,8 +946,8 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
     bool isDefaultFetchPort,
     kj::Maybe<jsg::PromiseResolverPair<SocketInfo>> maybeOpenedPrPair) {
   return setupSocket(js, kj::mv(connection), kj::mv(remoteAddress), kj::mv(localAddress),
-      kj::mv(options), kj::mv(tlsStarter), secureTransport, SocketProtocol::TCP, kj::mv(domain),
-      isDefaultFetchPort, kj::mv(maybeOpenedPrPair));
+      kj::mv(tls), kj::mv(options), kj::mv(tlsStarter), secureTransport, SocketProtocol::TCP,
+      kj::mv(domain), isDefaultFetchPort, kj::mv(maybeOpenedPrPair));
 }
 
 jsg::Ref<Socket> setupDatagramSocket(jsg::Lock& js,
@@ -968,7 +970,7 @@ jsg::Ref<Socket> setupDatagramSocket(jsg::Lock& js,
   auto readable = newDatagramReadableStream(js, channel.addRef(), closedPrPair.resolver.addRef(js));
 
   auto result = js.alloc<Socket>(js, ioContext, kj::mv(channel), kj::mv(remoteAddress),
-      kj::mv(localAddress), kj::mv(readable), kj::mv(writable), kj::mv(closedPrPair),
+      kj::mv(localAddress), kj::none, kj::mv(readable), kj::mv(writable), kj::mv(closedPrPair),
       kj::NEVER_DONE /* watchForDisconnectTask: UDP has no peer-close notification. */
       ,
       kj::none /* options */, kj::heap<kj::TlsStarterCallback>() /* no TLS for UDP */,
@@ -1357,8 +1359,9 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
   auto request = httpClient->connect(addressStr, *headers, httpConnectSettings);
   request.connection = request.connection.attach(kj::mv(httpClient), tlsStarter.addRef());
   auto result = setupSocket(js, kj::mv(request.connection), kj::mv(addressStr),
-      kj::none /* localAddress */, kj::mv(options), tlsStarter.toOwn(), secureTransport,
-      SocketProtocol::TCP, kj::mv(domain), isDefaultFetchPort, kj::none /* maybeOpenedPrPair */);
+      kj::none /* localAddress */, kj::none /* tls */, kj::mv(options), tlsStarter.toOwn(),
+      secureTransport, SocketProtocol::TCP, kj::mv(domain), isDefaultFetchPort,
+      kj::none /* maybeOpenedPrPair */);
   // `handleProxyStatus` needs an initialized refcount to use `JSG_THIS`, hence it cannot be
   // called in Socket's constructor. Also it's only necessary when creating a Socket as a result of
   // a `connect`.
@@ -1677,11 +1680,16 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
           // flush to complete. While it is unlikely to be GC'd while we are waiting because
           // the user code *likely* is holding a active reference to it at this point, we
           // don't want to take any chances. This prevents a possible UAF.
-          JSG_VISITABLE_LAMBDA(
-              (self = JSG_THIS, domain = kj::heapString(KJ_ASSERT_NONNULL(domain)),
-                  tlsOptions = kj::mv(tlsOptions),
-                  openedResolver = openedPrPair.resolver.addRef(js),
-                  remoteAddress = remoteAddress.clone(), localAddress = localAddress.clone()),
+          // `kj::TlsStarterCallback` currently reports only handshake completion and not
+          // negotiated TLS metadata (e.g. SNI/ALPN), so we clone any pre-upgrade `tls` metadata
+          // here and forward it into `openedResolver` (for a plaintext-to-TLS upgrade this is
+          // `kj::none`). Once the starter returns handshake metadata, populate `SocketInfo.tls`
+          // from that result instead.
+          JSG_VISITABLE_LAMBDA((self = JSG_THIS, domain = kj::heapString(KJ_ASSERT_NONNULL(domain)),
+                                   tlsOptions = kj::mv(tlsOptions),
+                                   openedResolver = openedPrPair.resolver.addRef(js),
+                                   remoteAddress = remoteAddress.clone(),
+                                   localAddress = localAddress.clone(), tls = tls.clone()),
               (self, openedResolver), (jsg::Lock & js) mutable {
                 auto& context = IoContext::current();
 
@@ -1732,12 +1740,12 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
 
                 openedResolver.resolve(js,
                     context.awaitIo(js, forkedPromise.addBranch(),
-                        [remoteAddress = kj::mv(remoteAddress),
-                            localAddress = kj::mv(localAddress)](
-                            jsg::Lock& js) mutable -> SocketInfo {
+                        [remoteAddress = kj::mv(remoteAddress), localAddress = kj::mv(localAddress),
+                            tls = kj::mv(tls)](jsg::Lock& js) mutable -> SocketInfo {
                   return SocketInfo{
                     .remoteAddress = kj::mv(remoteAddress),
                     .localAddress = kj::mv(localAddress),
+                    .tls = kj::mv(tls),
                   };
                 }));
 
@@ -1758,11 +1766,13 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
               })));
 
   // The existing tlsStarter gets consumed and we won't need it again. Pass in an empty tlsStarter
-  // to `setupSocket`.
+  // to `setupSocket`. The starter currently reports completion but no negotiated metadata, so the
+  // returned socket preserves metadata supplied by the original transport. A future starter that
+  // reports handshake metadata should replace this value instead.
   auto newTlsStarter = kj::heap<kj::TlsStarterCallback>();
   return setupSocket(js, kj::newPromisedStream(kj::mv(secureStreamPromise)), remoteAddress.clone(),
-      localAddress.clone(), kj::mv(options), kj::mv(newTlsStarter), SecureTransportKind::ON,
-      protocol, kj::mv(domain), isDefaultFetchPort, kj::mv(openedPrPair));
+      localAddress.clone(), tls.clone(), kj::mv(options), kj::mv(newTlsStarter),
+      SecureTransportKind::ON, protocol, kj::mv(domain), isDefaultFetchPort, kj::mv(openedPrPair));
 }
 
 namespace {
@@ -1977,6 +1987,7 @@ void Socket::handleProxyStatus(
           SocketInfo{
             .remoteAddress = self->remoteAddress.clone(),
             .localAddress = self->localAddress.clone(),
+            .tls = self->tls.clone(),
           });
     }
   };
@@ -2014,6 +2025,7 @@ void Socket::handleProxyStatus(jsg::Lock& js, kj::Promise<kj::Maybe<kj::Exceptio
           SocketInfo{
             .remoteAddress = self->remoteAddress.clone(),
             .localAddress = self->localAddress.clone(),
+            .tls = self->tls.clone(),
           });
     }
   };
@@ -2215,7 +2227,7 @@ void Socket::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
   // The call to write is synchronous, so capturing this is safe.
   externalHandler->write(
       [this, remoteAddr = kj::str(remoteAddress), localAddr = localAddress.clone(),
-          transport = toRpcSecureTransport(secureTransport),
+          tls = tls.clone(), transport = toRpcSecureTransport(secureTransport),
           allowHalfOpen = getAllowHalfOpen(options)](
           rpc::JsValue::External::Builder builder) mutable {
     auto socket = builder.initSocket();
@@ -2225,6 +2237,9 @@ void Socket::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
     socket.setAllowHalfOpen(allowHalfOpen);
     KJ_IF_SOME(local, localAddr) {
       socket.setLocalAddress(local);
+    }
+    KJ_IF_SOME(info, tls) {
+      info.toCapnp(socket.initTls());
     }
   });
 
@@ -2275,6 +2290,10 @@ jsg::Ref<Socket> hydrateRpcSocket(jsg::Lock& js,
     if (localText.size() > 0) {
       localAddr = kj::str(localText);
     }
+  }
+  kj::Maybe<SocketTlsInfo> tls;
+  if (socketData.hasTls()) {
+    tls = SocketTlsInfo::fromCapnp(socketData.getTls());
   }
 
   // (2) Readable side: recover the raw input stream from the pushed ByteStream (mirrors
@@ -2336,6 +2355,7 @@ jsg::Ref<Socket> hydrateRpcSocket(jsg::Lock& js,
       SocketInfo{
         .remoteAddress = kj::str(remoteAddr),
         .localAddress = localAddr.clone(),
+        .tls = tls.clone(),
       });
 
   // Set up disconnection detection now. This part is pure kj and safe under the deserialize scope;
@@ -2357,7 +2377,7 @@ jsg::Ref<Socket> hydrateRpcSocket(jsg::Lock& js,
   // Socket::serialize() rejects UDP sockets, so only TCP sockets ever reach here. The protocol is
   // hardcoded rather than carried across the wire, since the RPC schema has no field for it.
   auto socket = js.alloc<Socket>(js, ioContext, kj::mv(refcountedConnection), kj::str(remoteAddr),
-      kj::mv(localAddr), kj::mv(readable), kj::mv(writable), kj::mv(closedPrPair),
+      kj::mv(localAddr), kj::mv(tls), kj::mv(readable), kj::mv(writable), kj::mv(closedPrPair),
       kj::mv(watchForDisconnectTask), kj::mv(options), kj::mv(tlsStarter), secureTransport,
       SocketProtocol::TCP, kj::none /* domain */, isDefaultFetchPort, kj::mv(openedPrPair));
 

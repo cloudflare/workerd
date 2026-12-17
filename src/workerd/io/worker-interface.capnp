@@ -25,6 +25,14 @@ struct TraceId {
   low @1 :UInt64;
 }
 
+# TLS metadata associated with a logical socket. Presence of this struct indicates that the
+# transport reported TLS, even when none of its optional fields are set (e.g. a ClientHello
+# without SNI).
+struct SocketTlsInfo {
+  sni @0 :Text;
+  # Unverified server name offered in the client's TLS ClientHello.
+}
+
 # W3C trace flags from an upstream traceparent.
 # Bit 0 = sampled. Only meaningful when set to a value.
 # When the field is missing or the union is unset, no upstream sampling decision
@@ -748,6 +756,9 @@ struct JsValue {
         # Whether the socket allows the read and write sides to close independently. When false, the
         # runtime auto-closes the write side once the read side reaches EOF, so this must be carried
         # across transfer to preserve the origin socket's half-open semantics.
+
+        tls @26 :SocketTlsInfo;
+        # TLS metadata associated with the logical socket. Presence is independent of SNI.
       }
 
       durableObjectSnapshot @22 :DurableObjectSnapshot;

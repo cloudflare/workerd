@@ -70,7 +70,8 @@ class WorkerEntrypoint final: public WorkerInterface, public kj::PtrTarget {
       kj::Maybe<kj::Own<AccessInfo>> accessInfo,
       kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
       Persistent fromPersistentStub,
-      kj::Maybe<kj::String> clientAddress);
+      kj::Maybe<kj::String> clientAddress,
+      kj::Maybe<SocketTlsInfo> clientTls);
 
   kj::Promise<void> request(kj::HttpMethod method,
       kj::StringPtr url,
@@ -126,7 +127,8 @@ class WorkerEntrypoint final: public WorkerInterface, public kj::PtrTarget {
       kj::Maybe<tracing::InvocationSpanContext> maybeTriggerInvocationSpan,
       kj::Maybe<kj::Own<AccessInfo>> accessInfo,
       kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
-      kj::Maybe<kj::String> clientAddress);
+      kj::Maybe<kj::String> clientAddress,
+      kj::Maybe<SocketTlsInfo> clientTls);
 
   kj::Promise<void> requestImpl(kj::HttpMethod method,
       kj::StringPtr url,
@@ -250,7 +252,8 @@ kj::Own<WorkerInterface> WorkerEntrypoint::construct(ThreadContext& threadContex
     kj::Maybe<kj::Own<AccessInfo>> accessInfo,
     kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
     Persistent fromPersistentStub,
-    kj::Maybe<kj::String> clientAddress) {
+    kj::Maybe<kj::String> clientAddress,
+    kj::Maybe<SocketTlsInfo> clientTls) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::construct()");
 
   // If this request came from a stored ("persistent") stub, re-verify that the target worker still
@@ -277,7 +280,7 @@ kj::Own<WorkerInterface> WorkerEntrypoint::construct(ThreadContext& threadContex
   obj->init(kj::mv(worker), kj::mv(actor), kj::mv(limitEnforcer), kj::mv(ioContextDependency),
       kj::mv(ioChannelFactory), kj::addRef(*metrics), kj::mv(workerTracer),
       kj::mv(maybeTriggerInvocationSpan), kj::mv(accessInfo), kj::mv(selfTokenFactory),
-      kj::mv(clientAddress));
+      kj::mv(clientAddress), kj::mv(clientTls));
   auto& wrapper = metrics->wrapWorkerInterface(*obj);
   return kj::attachRef(wrapper, kj::mv(obj), kj::mv(metrics));
 }
@@ -312,7 +315,8 @@ void WorkerEntrypoint::init(kj::Own<const Worker> worker,
     kj::Maybe<tracing::InvocationSpanContext> maybeTriggerInvocationSpan,
     kj::Maybe<kj::Own<AccessInfo>> accessInfo,
     kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
-    kj::Maybe<kj::String> clientAddress) {
+    kj::Maybe<kj::String> clientAddress,
+    kj::Maybe<SocketTlsInfo> clientTls) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::init()");
   // We need to construct the IoContext -- unless this is an actor and it already has a
   // IoContext, in which case we reuse it.
@@ -346,7 +350,7 @@ void WorkerEntrypoint::init(kj::Own<const Worker> worker,
 
   incomingRequest = kj::heap<IoContext::IncomingRequest>(kj::mv(context), kj::mv(ioChannelFactory),
       kj::mv(metrics), kj::mv(workerTracer), kj::mv(maybeTriggerInvocationSpan), kj::mv(accessInfo),
-      kj::mv(selfTokenFactory), kj::mv(clientAddress))
+      kj::mv(selfTokenFactory), kj::mv(clientAddress), kj::mv(clientTls))
                         .attach(kj::mv(actor));
 }
 
@@ -796,14 +800,15 @@ kj::Promise<void> WorkerEntrypoint::connect(kj::StringPtr host,
                    weakResponse = wrappedResponse->addWeak(),
                    entrypointName = entrypointName.clone(), versionInfo = kj::mv(versionInfo),
                    host = kj::str(host), clientAddress = kj::mv(incomingRequestRef.clientAddress),
+                   clientTls = kj::mv(incomingRequestRef.clientTls),
                    access = incomingRequestRef.getAccess(),
                    settings = kj::mv(settings)](Worker::Lock& lock, IoContext& context) mutable {
     auto traceScope = context.makeRequestTraceScope(lock);
 
     auto& self = KJ_REQUIRE_NONNULL(weakThis.tryGet(), "WorkerEntrypoint destroyed before connect");
     auto& response = KJ_REQUIRE_NONNULL(weakResponse.tryGet(), "response destroyed before connect");
-    return lock.getGlobalScope().connect(kj::mv(host), kj::mv(clientAddress), headers, connection,
-        response, kj::mv(settings), lock,
+    return lock.getGlobalScope().connect(kj::mv(host), kj::mv(clientAddress), kj::mv(clientTls),
+        headers, connection, response, kj::mv(settings), lock,
         lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(self.props),
             context.getActor(), kj::mv(access), self.isDynamicDispatch));
   })
@@ -1225,13 +1230,14 @@ kj::Own<WorkerInterface> newWorkerEntrypoint(ThreadContext& threadContext,
     kj::Maybe<kj::Own<AccessInfo>> accessInfo,
     kj::Maybe<kj::Rc<IoChannelFactory::SelfTokenFactory>> selfTokenFactory,
     Persistent fromPersistentStub,
-    kj::Maybe<kj::String> clientAddress) {
+    kj::Maybe<kj::String> clientAddress,
+    kj::Maybe<SocketTlsInfo> clientTls) {
   return WorkerEntrypoint::construct(threadContext, kj::mv(worker), kj::mv(entrypointName),
       kj::mv(props), kj::mv(actor), kj::mv(limitEnforcer), kj::mv(ioContextDependency),
       kj::mv(ioChannelFactory), kj::mv(metrics), waitUntilTasks, tunnelExceptions,
       kj::mv(workerTracer), kj::mv(cfBlobJson), kj::mv(versionInfo),
       kj::mv(maybeTriggerInvocationSpan), isDynamicDispatch, kj::mv(accessInfo),
-      kj::mv(selfTokenFactory), fromPersistentStub, kj::mv(clientAddress));
+      kj::mv(selfTokenFactory), fromPersistentStub, kj::mv(clientAddress), kj::mv(clientTls));
 }
 
 }  // namespace workerd

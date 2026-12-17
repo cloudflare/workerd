@@ -3412,6 +3412,10 @@ export interface TlsOptions {
 export interface SocketInfo {
   remoteAddress?: string;
   localAddress?: string;
+  tls?: SocketTlsInfo;
+}
+export interface SocketTlsInfo {
+  sni?: string;
 }
 export interface ExecOutput {
   readonly stdout: ArrayBuffer;

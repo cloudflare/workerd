@@ -110,6 +110,37 @@ class TimerChannel {
 class WorkerStubChannel;
 struct DynamicWorkerSource;
 
+// TLS metadata associated with a logical socket. Presence of this object means the transport
+// reported TLS, even when none of the optional properties are present.
+struct SocketTlsInfo {
+  // Unverified server name offered in the client's TLS ClientHello. Absent when the ClientHello
+  // did not carry SNI.
+  jsg::Optional<kj::String> sni;
+
+  JSG_STRUCT(sni);
+  JSG_STRUCT_TS_OVERRIDE(SocketTlsInfo);
+
+  SocketTlsInfo clone() const {
+    return SocketTlsInfo{
+      .sni = sni.clone(),
+    };
+  }
+
+  static SocketTlsInfo fromCapnp(rpc::SocketTlsInfo::Reader reader) {
+    SocketTlsInfo info;
+    if (reader.hasSni()) {
+      info.sni = kj::str(reader.getSni());
+    }
+    return info;
+  }
+
+  void toCapnp(rpc::SocketTlsInfo::Builder builder) const {
+    KJ_IF_SOME(value, sni) {
+      builder.setSni(value);
+    }
+  }
+};
+
 // Each IoContext has a set of "channels" on which outgoing I/O can be initiated. All outgoing
 // I/O occurs through these channels. Think of these kind of like file descriptors. They are
 // often associated with bindings.

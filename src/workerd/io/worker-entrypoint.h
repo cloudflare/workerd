@@ -62,6 +62,8 @@ kj::Own<WorkerInterface> newWorkerEntrypoint(ThreadContext& threadContext,
     // `allow_irrevocable_stub_storage` compat flag enabled and rejects the request otherwise.
     Persistent fromPersistentStub = Persistent::NO,
     // Address of the client as IP:port on whose behalf this event is being delivered.
-    kj::Maybe<kj::String> clientAddress = kj::none);
+    kj::Maybe<kj::String> clientAddress = kj::none,
+    // TLS metadata associated with the incoming socket, if the transport reported TLS.
+    kj::Maybe<SocketTlsInfo> clientTls = kj::none);
 
 }  // namespace workerd
