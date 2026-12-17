@@ -526,5 +526,37 @@ KJ_TEST("Large Data URL") {
   KJ_ASSERT(parsed.getData().asChars() == str);
 }
 
+KJ_TEST("DataUrl Scheme Prefix Filtering") {
+  kj::StringPtr nonDataUrls[] = {
+    "http://example.com"_kj,
+    "https://example.com/data:foo"_kj,
+    ""_kj,
+    "   \t\r\n\x01  "_kj,
+    "dat:text/plain,hi"_kj,
+    "data"_kj,
+    "datax:text/plain,hi"_kj,
+    "d ata:text/plain,hi"_kj,
+    "d\x01"
+    "ata:text/plain,hi"_kj,
+  };
+  for (auto input: nonDataUrls) {
+    KJ_ASSERT(DataUrl::tryParse(input) == kj::none, input);
+  }
+
+  kj::StringPtr validSchemeVariants[] = {
+    "\x01 \t data:text/plain,hi"_kj,
+    "\u0000\x1f data:text/plain,hi"_kj,
+    "DATA:text/plain,hi"_kj,
+    "DaTa:text/plain,hi"_kj,
+    "d\ta\nt\ra:text/plain,hi"_kj,
+    "data\t\n\r:text/plain,hi"_kj,
+  };
+  for (auto input: validSchemeVariants) {
+    auto parsed = KJ_ASSERT_NONNULL(DataUrl::tryParse(input));
+    KJ_ASSERT(parsed.getMimeType() == MimeType::PLAINTEXT, input);
+    KJ_ASSERT(parsed.getData().asChars() == "hi"_kj, input);
+  }
+}
+
 }  // namespace
 }  // namespace workerd::api

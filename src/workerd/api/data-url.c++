@@ -46,11 +46,45 @@ kj::Array<kj::byte> decodeDataUrlBase64(kj::ArrayPtr<const kj::byte> input) {
   return decoded.first(result.count).attach(kj::mv(decoded));
 }
 
+// Fast pre-check matching the WHATWG URL spec's leading C0/space trim and ASCII tab/LF/CR
+// stripping before scheme parsing, so non-"data:" URLs avoid calling jsg::Url::tryParse().
+bool hasDataSchemePrefix(kj::StringPtr url) {
+  const char* p = url.begin();
+  const char* end = url.end();
+
+  // Per WHATWG URL spec, strip leading C0 control or space (U+0000..U+0020).
+  while (p < end && static_cast<unsigned char>(*p) <= 0x20) {
+    ++p;
+  }
+
+  // Match "data:" case-insensitively, skipping ASCII tab/LF/CR stripped anywhere before parsing.
+  static constexpr unsigned char kDataScheme[] = {'d', 'a', 't', 'a', ':'};
+  size_t matched = 0;
+  while (p < end && matched < sizeof(kDataScheme)) {
+    unsigned char c = static_cast<unsigned char>(*p++);
+    if (c == '\t' || c == '\n' || c == '\r') {
+      continue;
+    }
+    unsigned char expected = kDataScheme[matched];
+    if (expected == ':') {
+      if (c != ':') return false;
+    } else if ((c | 0x20) != expected) {
+      return false;
+    }
+    ++matched;
+  }
+
+  return matched == sizeof(kDataScheme);
+}
+
 }  // namespace
 
 kj::Maybe<DataUrl> DataUrl::tryParse(kj::StringPtr url) {
-  KJ_IF_SOME(url, jsg::Url::tryParse(url)) {
-    return from(url);
+  if (!hasDataSchemePrefix(url)) {
+    return kj::none;
+  }
+  KJ_IF_SOME(parsed, jsg::Url::tryParse(url)) {
+    return from(parsed);
   }
   return kj::none;
 }
