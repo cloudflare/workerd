@@ -713,9 +713,15 @@ JsArrayBuffer JsArrayBuffer::create(Lock& js, size_t length) {
 }
 
 JsArrayBuffer JsArrayBuffer::create(Lock& js, kj::ArrayPtr<const kj::byte> data) {
-  auto buf = create(js, data.size());
-  buf.asArrayPtr().copyFrom(data);
-  return buf;
+  JSG_REQUIRE(data.size() < v8::ArrayBuffer::kMaxByteLength, RangeError, "The length is too large");
+  auto backing = v8::ArrayBuffer::NewBackingStore(js.v8Isolate, data.size(),
+      v8::BackingStoreInitializationMode::kUninitialized,
+      v8::BackingStoreOnFailureMode::kReturnNull);
+  JSG_REQUIRE(backing != nullptr, RangeError, "Failed to allocate memory for ArrayBuffer");
+  if (data.size() > 0) {
+    memcpy(backing->Data(), data.begin(), data.size());
+  }
+  return create(js, kj::mv(backing));
 }
 
 JsArrayBuffer JsArrayBuffer::create(Lock& js, std::unique_ptr<v8::BackingStore> backingStore) {
@@ -749,9 +755,7 @@ kj::ArrayPtr<const kj::byte> JsArrayBuffer::asArrayPtr() const {
 
 JsArrayBuffer JsArrayBuffer::slice(Lock& js, size_t newLength) const {
   JSG_REQUIRE(newLength <= size(), RangeError, "New length exceeds buffer length");
-  auto dest = create(js, newLength);
-  dest.asArrayPtr().copyFrom(asArrayPtr().first(newLength));
-  return dest;
+  return create(js, asArrayPtr().first(newLength));
 }
 
 size_t JsArrayBuffer::size() const {

@@ -1735,9 +1735,6 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   friend class DeleteQueue;
   template <typename T>
   friend kj::Promise<ExceptionOr<T>> promiseForExceptionOrT(kj::Promise<T> promise);
-  template <typename Result>
-  friend Result throwOrReturnResult(
-      jsg::Lock& js, IoContext::ExceptionOr<Result>&& exceptionOrResult);
   template <typename T>
   friend AsyncOutcome asyncOutcomeOf(const IoContext::ExceptionOr<T>& exceptionOrT);
 
@@ -1911,28 +1908,22 @@ AsyncOutcome asyncOutcomeOf(const IoContext::ExceptionOr<T>& exceptionOrT) {
   }
 }
 
-template <typename Result>
-Result throwOrReturnResult(jsg::Lock& js, IoContext::ExceptionOr<Result>&& exceptionOrResult) {
-  if constexpr (jsg::isVoid<Result>()) {
-    KJ_IF_SOME(e, exceptionOrResult) {
-      // Now that we're in a promise continuation, we can convert the error and get a good stack
-      // trace.
-      js.throwException(kj::mv(e));
-    }
-  } else {
-    KJ_SWITCH_ONEOF(exceptionOrResult) {
-      KJ_CASE_ONEOF(e, kj::Exception) {
-        // Now that we're in a promise continuation, we can convert the error and get a good stack
-        // trace.
-        js.throwException(kj::mv(e));
-      }
-      KJ_CASE_ONEOF(result, Result) {
-        return kj::mv(result);
-      }
-    }
-    KJ_UNREACHABLE;
-  }
-};
+template <typename UnwrappedResult>
+void rejectWithKjExceptionInContinuation(
+    jsg::Lock& js, typename jsg::Promise<UnwrappedResult>::Resolver& resolver, kj::Exception&& e) {
+  // We don't use `resolver.reject()` directly because converting a kj::Exception into a JS Error
+  // outside a promise continuation won't produce a useful V8 async stack trace. Resolving `resolver`
+  // with a still-pending `.then()` promise FIRST queues the PromiseResolveThenableJob that links
+  // the throw-promise to `resolver`'s promise BEFORE resolving `errResolver` queues the throw
+  // continuation, so when the Error is constructed V8 can walk the reaction chain to the caller's
+  // `await` — while keeping the happy path free of any extra promise, v8::Function::New, opaque
+  // wrapper, or microtask hop.
+  auto [errPromise, errResolver] = js.newPromiseAndResolver<kj::Exception>();
+  resolver.resolve(js, errPromise.then(js, [](jsg::Lock& js, kj::Exception&& e) -> UnwrappedResult {
+    js.throwException(kj::mv(e));
+  }));
+  errResolver.resolve(js, kj::mv(e));
+}
 
 template <typename T, typename InputLockOrMaybeCriticalSection, typename Func>
 void IoContext::resumeAfterIo(
@@ -1992,10 +1983,11 @@ jsg::PromiseForResult<Func, T, true> IoContext::awaitIoImpl(
   // `T` is the type produced by the input promise. `Result` is the type of the final output
   // promise. `Func` transforms from `T` to `Result`.
   using Result = jsg::ReturnType<Func, T, true>;
+  using UnwrappedResult = jsg::RemovePromise<Result>;
 
   // Reminder: This can throw JsExceptionThrown if the execution context has been terminated.
   // it's important in that case that `ownedPromise` will be destroyed before `func`.
-  auto [jsPromise, resolver] = js.newPromiseAndResolver<ExceptionOr<Result>>();
+  auto [jsPromise, resolver] = js.newPromiseAndResolver<UnwrappedResult>();
 
   // resumeAfterIo() passes `func` what the KJ promise failed with, so that it can propagate to
   // JavaScript. It runs `func` in the async context frame that is current now: if the promise is
@@ -2009,18 +2001,13 @@ jsg::PromiseForResult<Func, T, true> IoContext::awaitIoImpl(
 
     if constexpr (jsg::isVoid<T>()) {
       KJ_IF_SOME(e, exceptionOrT) {
-        // We don't use `resolver.reject()` here because if we convert the kj::Exception into
-        // a JS Error here, it won't have a useful stack trace. V8 can generate a good stack
-        // trace as long as we construct the Error inside of a promise continuation, so we use
-        // a `.then()` below that actually extracts the kj::Exception and turn it into a JS
-        // Error.
-        resolver.resolve(js, kj::mv(e));
+        rejectWithKjExceptionInContinuation<UnwrappedResult>(js, resolver, kj::mv(e));
       } else {
         try {
           js.tryCatch([&]() {
             if constexpr (jsg::isVoid<Result>()) {
               func(js);
-              resolver.resolve(js, kj::none);
+              resolver.resolve(js);
             } else {
               resolver.resolve(js, func(js));
             }
@@ -2033,23 +2020,22 @@ jsg::PromiseForResult<Func, T, true> IoContext::awaitIoImpl(
           // can't convert this into a promise rejection, we need to just propagate it up.
           throw;
         } catch (...) {
-          // Again, pass along the KJ exception so we can convert it later in the right context.
-          resolver.resolve(js, kj::getCaughtExceptionAsKj());
+          rejectWithKjExceptionInContinuation<UnwrappedResult>(
+              js, resolver, kj::getCaughtExceptionAsKj());
         }
       }
     } else {
       // T is not void.
       KJ_SWITCH_ONEOF(exceptionOrT) {
         KJ_CASE_ONEOF(exception, kj::Exception) {
-          // Again, pass along the KJ exception so we can convert it later in the right context.
-          resolver.resolve(js, kj::mv(exception));
+          rejectWithKjExceptionInContinuation<UnwrappedResult>(js, resolver, kj::mv(exception));
         }
         KJ_CASE_ONEOF(result, T) {
           try {
             js.tryCatch([&]() {
               if constexpr (jsg::isVoid<Result>()) {
                 func(js, kj::mv(result));
-                resolver.resolve(js, kj::none);
+                resolver.resolve(js);
               } else {
                 resolver.resolve(js, func(js, kj::mv(result)));
               }
@@ -2062,18 +2048,15 @@ jsg::PromiseForResult<Func, T, true> IoContext::awaitIoImpl(
             // can't convert this into a promise rejection, we need to just propagate it up.
             throw;
           } catch (...) {
-            // Again, pass along the KJ exception so we can convert it later in the right context.
-            resolver.resolve(js, kj::getCaughtExceptionAsKj());
+            rejectWithKjExceptionInContinuation<UnwrappedResult>(
+                js, resolver, kj::getCaughtExceptionAsKj());
           }
         }
       }
     }
   });
 
-  // Reminder: This can throw JsExceptionThrown if the execution context has been terminated. We
-  // have already disowned `promise` and `func` by this point, though, so teardown order is no
-  // longer our concern.
-  return jsPromise.then(js, throwOrReturnResult<Result>);
+  return kj::mv(jsPromise);
 }
 
 template <typename T, typename Func>
@@ -2234,6 +2217,37 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
 template <typename Result, typename T, typename Func>
 kj::_::ReducePromises<Result> IoContext::awaitJsImpl(
     jsg::Lock& js, jsg::Promise<T> jsPromise, Func&& func) {
+  if (abortException == kj::none) {
+    kj::Maybe<kj::_::ReducePromises<Result>> immediateResult;
+    if (jsPromise.tryConsumeFulfilled(js, [&](auto&&... val) {
+      auto asyncTraceResource = makeAwaitJsResource();
+      js.tryCatch([&]() {
+        if constexpr (jsg::isVoid<Result>()) {
+          func(js, kj::fwd<decltype(val)>(val)...);
+          asyncTraceResource.settle(AsyncOutcome::OK);
+          immediateResult.emplace(kj::READY_NOW);
+        } else {
+          auto res = func(js, kj::fwd<decltype(val)>(val)...);
+          asyncTraceResource.settle(AsyncOutcome::OK);
+          if constexpr (kj::isSameType<Result, kj::_::ReducePromises<Result>>()) {
+            immediateResult.emplace(
+                kj::mv(res).exclusiveJoin(onAbort().then([]() -> Result { KJ_UNREACHABLE; })));
+          } else {
+            immediateResult.emplace(kj::_::ReducePromises<Result>(kj::mv(res)));
+          }
+        }
+      }, [&](jsg::Value jsException) {
+        auto exceptionHandle = jsException.getHandle(js);
+        logUncaughtException(
+            UncaughtExceptionSource::INTERNAL_ASYNC, jsg::JsValue(exceptionHandle));
+        asyncTraceResource.settle(AsyncOutcome::ERROR);
+        immediateResult.emplace(jsg::createTunneledException(js.v8Isolate, exceptionHandle));
+      });
+    })) {
+      return kj::mv(KJ_ASSERT_NONNULL(immediateResult));
+    }
+  }
+
   auto paf = kj::newPromiseAndFulfiller<Result>();
   auto& isolate = Worker::Isolate::from(js);
   auto fulfiller = kj::rc<AwaitJsFulfiller<Result, kj::Decay<Func>>>(

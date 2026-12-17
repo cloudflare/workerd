@@ -327,6 +327,29 @@ class Promise {
     });
   }
 
+  // If the promise is already fulfilled, consume it and invoke `callback` synchronously with the
+  // resolved value (or no arguments if `T` is `void`), returning true. Otherwise returns false
+  // without consuming the promise.
+  template <typename Func>
+  bool tryConsumeFulfilled(Lock& js, Func&& callback) {
+    return js.withinHandleScope([&]() -> bool {
+      auto handle =
+          KJ_REQUIRE_NONNULL(v8Promise, "jsg::Promise can only be used once").getHandle(js);
+      if (handle->State() != v8::Promise::kFulfilled) {
+        return false;
+      }
+      v8Promise = kj::none;
+      if constexpr (isVoid<T>()) {
+        callback();
+      } else if constexpr (isV8Ref<T>()) {
+        callback(T(js.v8Isolate, handle->Result()));
+      } else {
+        callback(unwrapOpaque<T>(js.v8Isolate, handle->Result()));
+      }
+      return true;
+    });
+  }
+
   class Resolver {
    public:
     Resolver(v8::Isolate* isolate, v8::Local<v8::Promise::Resolver> v8Resolver)
@@ -353,8 +376,21 @@ class Promise {
     }
 
     void resolve(Lock& js, Promise&& promise) {
-      // Resolve to another Promise.
-      check(v8Resolver.getHandle(js)->Resolve(js.v8Context(), promise.consumeHandle(js)));
+      // Resolve to another Promise. If the inner promise is already settled, resolve/reject
+      // directly to avoid scheduling an extra PromiseResolveThenableJob microtask.
+      js.withinHandleScope([&] {
+        auto context = js.v8Context();
+        auto handle = promise.consumeHandle(js);
+        auto state = handle->State();
+        if (state == v8::Promise::kFulfilled) {
+          check(v8Resolver.getHandle(js)->Resolve(context, handle->Result()));
+        } else if (state == v8::Promise::kRejected) {
+          handle->MarkAsHandled();
+          check(v8Resolver.getHandle(js)->Reject(context, handle->Result()));
+        } else {
+          check(v8Resolver.getHandle(js)->Resolve(context, handle));
+        }
+      });
     }
 
     void reject(Lock& js, v8::Local<v8::Value> exception) {
@@ -636,16 +672,37 @@ class PromiseWrapper {
     // the object whose method returned the promise will not be destroyed while the promise is
     // still executing.
     auto markedAsHandled = promise.markedAsHandled;
-    if (js.isPreparingSnapshot()) {
-      // A template instantiation per T, which the zygote's external reference table cannot list
-      // up front; see Promise::thenImpl(). The function stays reachable while `promise` is
-      // pending, and `creator` is an ordinary object the serializer transfers or reports.
-      isolateRegisterExternalReference(
-          js.v8Isolate, reinterpret_cast<intptr_t>(&thenWrap<TypeWrapper, T>));
+    auto handle = promise.consumeHandle(js);
+    v8::Local<v8::Promise> ret;
+    if constexpr (isV8Ref<T>()) {
+      // For V8Ref<T> promises, the inner promise already resolves to a raw JS value (no opaque
+      // wrapping). We only need thenWrap to keep `creator` alive while the promise is still
+      // pending. When `creator` is absent or the promise is already settled, return it directly
+      // (avoiding a v8::Function::New, a second v8::Promise, and an extra microtask hop).
+      if (promise.dispose == kj::none &&
+          (creator == kj::none || handle->State() != v8::Promise::kPending)) {
+        ret = handle;
+      } else {
+        if (js.isPreparingSnapshot()) {
+          isolateRegisterExternalReference(
+              js.v8Isolate, reinterpret_cast<intptr_t>(&thenWrap<TypeWrapper, T>));
+        }
+        auto then = check(v8::Function::New(context, &thenWrap<TypeWrapper, T>,
+            creator.orDefault({}), 1, v8::ConstructorBehavior::kThrow));
+        ret = check(handle->Then(context, then));
+      }
+    } else {
+      if (js.isPreparingSnapshot()) {
+        // A template instantiation per T, which the zygote's external reference table cannot list
+        // up front; see Promise::thenImpl(). The function stays reachable while `promise` is
+        // pending, and `creator` is an ordinary object the serializer transfers or reports.
+        isolateRegisterExternalReference(
+            js.v8Isolate, reinterpret_cast<intptr_t>(&thenWrap<TypeWrapper, T>));
+      }
+      auto then = check(v8::Function::New(context, &thenWrap<TypeWrapper, T>, creator.orDefault({}),
+          1, v8::ConstructorBehavior::kThrow));
+      ret = check(handle->Then(context, then));
     }
-    auto then = check(v8::Function::New(context, &thenWrap<TypeWrapper, T>, creator.orDefault({}),
-        1, v8::ConstructorBehavior::kThrow));
-    auto ret = check(promise.consumeHandle(js)->Then(context, then));
     // Although we added a .then() to the promise to translate the value to JavaScript, we would
     // like things to behave as if the C++ code returned this Promise directly to JavaScript. In
     // particular, if the C++ code marked the Promise handled, then the derived JavaScript promise
