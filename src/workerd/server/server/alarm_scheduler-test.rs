@@ -545,6 +545,28 @@ fn keeps_an_alarm_queued_while_abandonment_is_pending() {
     assert_eq!(f.open().get_alarm("actor"), Some(replacement));
 }
 
+/// An actor that has no alarm deletes the scheduler's from inside the abandonment that the
+/// alarm's task awaits. Dropping the task at once would cancel that call on the stack.
+#[test]
+fn drops_an_alarm_deleted_while_its_abandonment_is_pending_on_a_later_turn() {
+    let mut f = Fixture::new();
+    f.actors().then(not_retried(EventOutcome::Aborted));
+    let (abandoned, receiver) = oneshot::channel();
+    *f.actors().hang_abandon.borrow_mut() = Some(receiver);
+    let t0 = f.t0;
+    f.set_alarm(t0);
+    f.advance_to(t0);
+    assert_eq!(f.actors().abandons(), 1);
+
+    assert!(f.delete_alarm());
+    assert_eq!(f.get_alarm(), None);
+    assert!(!abandoned.is_canceled());
+
+    assert_eq!(f.live_tasks(), 0);
+    assert!(abandoned.is_canceled());
+    assert_eq!(f.open().get_alarm("actor"), None);
+}
+
 #[test]
 fn reports_whether_set_and_delete_changed_storage() {
     let f = Fixture::new();

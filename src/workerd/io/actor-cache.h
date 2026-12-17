@@ -292,7 +292,8 @@ class ActorCacheInterface: public ActorCacheOps, public kj::PtrTarget {
   // alarm matches `scheduledTime`, implementations clear it (and, for locally persisted alarms,
   // wait for that clear to commit) and return kj::none. If a different alarm is stored,
   // implementations push that alarm to the scheduler before returning its time so the scheduler
-  // does not stay stuck at `scheduledTime`. Returns kj::none if no alarm is stored.
+  // does not stay stuck at `scheduledTime`. If no alarm is stored, implementations return kj::none
+  // (for locally persisted alarms, after deleting the scheduler's alarm).
   virtual kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) {
     return kj::Maybe<kj::Date>(kj::none);
   }

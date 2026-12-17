@@ -220,9 +220,20 @@ impl AlarmScheduler {
     /// Deletes the actor's alarm. A running alarm stays, and only an alarm queued behind it is
     /// dropped; a finished one is replaced by an alarm queued behind it, if any. Returns whether
     /// the storage had an alarm.
+    ///
+    /// A finished alarm is dropped on a later turn: the actor may delete its alarm from inside
+    /// the abandonment that the alarm's task awaits, where dropping the task at once would cancel
+    /// the call currently on the stack.
     pub fn delete_alarm(&self, id: &str) -> Result<bool> {
         let mut garbage = Garbage::default();
-        self.0.delete_alarm(id, &mut garbage)
+        let removed = self.0.delete_alarm(id, &mut garbage);
+        let (finished, waiting): (Vec<_>, Vec<_>) = garbage
+            .alarms
+            .drain(..)
+            .partition(|alarm| alarm.status == Status::Finished);
+        drop(waiting);
+        self.0.drop_later(finished);
+        removed
     }
 
     /// Cancels every alarm and removes them from the storage.
@@ -233,18 +244,11 @@ impl AlarmScheduler {
     /// synchronously would cancel the request currently on the stack.
     pub fn delete_all(&self) -> Result<()> {
         let alarms = std::mem::take(&mut *self.0.alarms.borrow_mut());
-        let mut started = Vec::new();
-        for alarm in alarms.into_values() {
-            if alarm.status == Status::Started {
-                alarm.task.0.cancelled.set(true);
-                started.push(alarm);
-            }
-        }
-        if !started.is_empty() {
-            self.0.env.spawn(Box::pin(async move {
-                drop(started);
-            }));
-        }
+        let started = alarms
+            .into_values()
+            .filter(|alarm| alarm.status == Status::Started)
+            .collect();
+        self.0.drop_later(started);
         self.0.storage.clear()
     }
 }
@@ -338,6 +342,21 @@ impl Inner {
             scheduled_time,
         );
         Task::spawn(&*self.env, future)
+    }
+
+    /// Drops `alarms` on a later turn, and until then has a task that is woken drop its future
+    /// instead of polling it. For a caller that one of the tasks may be awaiting: dropping the
+    /// task at once would cancel the call currently on the stack.
+    fn drop_later(&self, alarms: Vec<ScheduledAlarm>) {
+        if alarms.is_empty() {
+            return;
+        }
+        for alarm in &alarms {
+            alarm.task.0.cancelled.set(true);
+        }
+        self.env.spawn(Box::pin(async move {
+            drop(alarms);
+        }));
     }
 
     fn abandon_task(&self, actor: ActorKey, scheduled_time: SystemTime) -> Task {
@@ -586,15 +605,16 @@ async fn abandon_alarm(
 /// poll: dropping a scheduler or replacing a waiting/finished alarm cancels its future in the
 /// same call, as destroying the C++ scheduler's promise did. `delete_all` defers dropping
 /// `Status::Started` alarms to a later turn so a handler that calls `deleteAllDurableObjects()`
-/// does not destroy its own request on the stack.
+/// does not destroy its own request on the stack, and `delete_alarm` defers dropping
+/// `Status::Finished` ones for an actor that deletes its alarm as it is told of its abandonment.
 struct Task(Rc<TaskCell>);
 
 struct TaskCell {
     future: RefCell<Option<LocalBoxFuture<'static, ()>>>,
     /// The waker of the spawned task's last poll, so that a cancelled task ends.
     waker: RefCell<Option<Waker>>,
-    /// Set by `AlarmScheduler::delete_all` for a started alarm so its future is dropped instead
-    /// of polled again if woken before the deferred drop runs.
+    /// Set for an alarm whose drop is deferred (see `Inner::drop_later`), so its future is dropped
+    /// instead of polled again if woken before the deferred drop runs.
     cancelled: Cell<bool>,
 }
 

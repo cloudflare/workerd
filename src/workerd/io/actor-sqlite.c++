@@ -1249,6 +1249,11 @@ kj::Promise<kj::Maybe<kj::Date>> ActorSqlite::abandonAlarm(kj::Date scheduledTim
       co_return storedTime;
     }
   }
+
+  // The actor has no alarm, so the scheduler ran this one from an entry that outlived it, e.g.
+  // because the actor was aborted after committing the alarm's deletion and before telling the
+  // scheduler. Delete the entry before replying, or the scheduler runs the alarm from it again.
+  co_await rescheduleTrackedAlarm(kj::none);
   co_return kj::none;
 }
 

@@ -4128,14 +4128,28 @@ KJ_TEST("ActorSqlite abandonAlarm throws when actor is broken") {
   test.pollAndExpectCalls({});
 }
 
-KJ_TEST("ActorSqlite abandonAlarm returns kj::none when no alarm is stored") {
+KJ_TEST("ActorSqlite abandonAlarm deletes the scheduled alarm when no alarm is stored") {
+  // The scheduler can still have an alarm that the actor has deleted, e.g. if the actor was
+  // aborted after committing the deletion and before telling the scheduler.
   ActorSqliteTest test;
 
-  // No alarm ever set. abandonAlarm should be a pure no-op, returning kj::none.
-  auto result = test.actor.abandonAlarm(oneMs).wait(test.ws);
-  test.pollAndExpectCalls({});
+  // A failed delete propagates, so that AlarmManager retries instead of assuming the scheduler has
+  // no alarm.
+  {
+    auto promise = test.actor.abandonAlarm(oneMs);
+    KJ_ASSERT(!promise.poll(test.ws));
+    test.pollAndExpectCalls({"scheduleRun(none)"})[0]->reject(
+        KJ_EXCEPTION(DISCONNECTED, "scheduler unreachable"));
+    KJ_EXPECT_THROW_MESSAGE("scheduler unreachable", promise.wait(test.ws));
+  }
 
-  KJ_ASSERT(result == kj::none);
+  {
+    auto promise = test.actor.abandonAlarm(oneMs);
+    KJ_ASSERT(!promise.poll(test.ws));
+    test.pollAndExpectCalls({"scheduleRun(none)"})[0]->fulfill();
+    KJ_ASSERT(promise.wait(test.ws) == kj::none);
+  }
+  test.pollAndExpectCalls({});
 }
 
 KJ_TEST("ActorSqlite abandonAlarm returns kj::none when inAlarmHandler") {
