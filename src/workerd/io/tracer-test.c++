@@ -91,12 +91,24 @@ const google::protobuf::RepeatedPtrField<otlp::logs::v1::LogRecord>& records(
 }
 
 const otlp::common::v1::AnyValue& attribute(
-    const otlp::logs::v1::LogRecord& record, kj::StringPtr key) {
-  for (auto& kv: record.attributes()) {
+    const google::protobuf::RepeatedPtrField<otlp::common::v1::KeyValue>& attributes,
+    kj::StringPtr key) {
+  for (auto& kv: attributes) {
     if (kv.key() == key.cStr()) return kv.value();
   }
   KJ_FAIL_ASSERT("missing attribute", key);
 }
+
+const otlp::common::v1::AnyValue& attribute(
+    const otlp::logs::v1::LogRecord& record, kj::StringPtr key) {
+  return attribute(record.attributes(), key);
+}
+
+struct TaskErrors final: public kj::TaskSet::ErrorHandler {
+  void taskFailed(kj::Exception&& exception) override {
+    KJ_FAIL_ASSERT(exception);
+  }
+};
 
 void expectPreciseTime(SpanObserver& observer) {
   auto before = kj::systemPreciseCalendarClock().now();
@@ -179,11 +191,7 @@ KJ_TEST("native invocation exceptions reach streaming tails with I/O timestamps"
       };
     )JS"_kj,
   });
-  struct TaskErrors final: public kj::TaskSet::ErrorHandler {
-    void taskFailed(kj::Exception&& exception) override {
-      KJ_FAIL_ASSERT(exception);
-    }
-  } errors;
+  TaskErrors errors;
   kj::TaskSet tasks(errors);
   TestEntropySource entropy;
   auto exporter = kj::rc<RecordingExporter>();
@@ -437,6 +445,99 @@ KJ_TEST("delivered() gives the root user span the invocation's span context") {
   }
 
   fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("what the worker reports for another span stays off the invocation's exported span") {
+  TestFixture fixture;
+  // Collects the span that each update, attribute and exception was reported for.
+  TestFixture tail({
+    .waitScope = fixture.getWaitScope(),
+    .mainModuleSource = R"JS(
+      const reports = [];
+      export default {
+        tailStream() {
+          return ({ spanContext: { spanId }, event }) => {
+            if (event.type === 'spanUpdate') {
+              reports.push([spanId, event.info.name ?? event.info.status.code]);
+            } else if (event.type === 'attributes') {
+              reports.push([spanId, event.info[0].value]);
+            } else if (event.type === 'exception') {
+              reports.push([spanId, event.message]);
+            }
+          };
+        },
+        fetch() { return Response.json(reports); }
+      };
+    )JS"_kj,
+  });
+  TaskErrors errors;
+  kj::TaskSet tasks(errors);
+  TestEntropySource entropy;
+  auto exporter = kj::rc<RecordingExporter>();
+  auto trace = kj::refcounted<Trace>(kj::none, kj::none, kj::none, kj::none, kj::none,
+      kj::Array<kj::String>(), kj::none, ExecutionModel::STATELESS);
+  auto tracer = kj::rc<WorkerTracer>(kj::none, kj::mv(trace), PipelineLogLevel::FULL, kj::none,
+      kj::heap<tracing::TailStreamWriter>(kj::arr(tail.makeWorkerEntrypoint()), tasks));
+  tracer->setStartInvocationSpanFunc(
+      [&](tracing::InvocationSpanContext& context, const tracing::EventInfo&) {
+    return startExportedInvocationSpan(entropy, exporter.addRef(),
+        tracing::SpanContext(context.getTraceId(), kj::none, context.getTraceFlags()),
+        {.serviceName = "span-test"}, context.getSpanId());
+  });
+  auto context = fixture.newIoContext();
+  auto request = fixture.newUndeliveredIncomingRequest(*context, tracer.addRef());
+  tracer->setEventInfo(*request, tracing::CustomEventInfo());
+  request->delivered();
+  auto& invocation = request->getInvocationSpanContext();
+  auto invocationSpanId = invocation.getSpanId();
+  auto child = tracing::InvocationSpanContext(invocation.getTraceId(), invocation.getInvocationId(),
+      tracing::SpanId(invocationSpanId.getId() + 1), invocation.getTraceFlags());
+  auto childSpanId = child.getSpanId();
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto now = env.context.now();
+    tracer->addSpanUpdate(invocationSpanId, tracing::SpanUpdate(kj::ConstString("renamed"_kjc)));
+    tracer->addSpanAttribute(invocation, "owner"_kjc, kj::ConstString("invocation"_kjc));
+    tracer->addSpanException(
+        invocationSpanId, now, kj::none, kj::str("Error"), kj::str("invocation threw"), kj::none);
+    // A failure the worker caught in another span, reported after the invocation's own so that
+    // any of it that reached the invocation's span would replace what that span has.
+    tracer->addSpanUpdate(childSpanId, tracing::SpanUpdate(kj::ConstString("child-renamed"_kjc)));
+    tracer->addSpanUpdate(childSpanId,
+        tracing::SpanUpdate(
+            tracing::SpanStatus(tracing::SpanStatusCode::ERROR, kj::ConstString("caught"_kjc))));
+    tracer->addSpanAttribute(child, "owner"_kjc, kj::ConstString("child"_kjc));
+    tracer->addSpanException(
+        childSpanId, now, kj::none, kj::str("Error"), kj::str("child threw"), kj::none);
+  });
+  tracer->setOutcome(EventOutcome::OK, 0 * kj::MILLISECONDS, 0 * kj::MILLISECONDS);
+  tracer->recordTimestamp(kj::UNIX_EPOCH);
+  fixture.drainAndDestroy(kj::mv(request));
+  tracer = nullptr;
+  tasks.onEmpty().wait(fixture.getWaitScope());
+
+  // The streaming tail gets each report under the span it was made for.
+  auto response = tail.runRequest(kj::HttpMethod::GET, "https://tail/", "");
+  KJ_EXPECT(response.statusCode == 200);
+  auto invocationHex = invocationSpanId.toGoString();
+  auto childHex = childSpanId.toGoString();
+  KJ_EXPECT(response.body ==
+          kj::str("[[\"", invocationHex, "\",\"renamed\"],[\"", invocationHex,
+              "\",\"invocation\"],[\"", invocationHex, "\",\"invocation threw\"],[\"", childHex,
+              "\",\"child-renamed\"],[\"", childHex, "\",\"error\"],[\"", childHex,
+              "\",\"child\"],[\"", childHex, "\",\"child threw\"]]"),
+      response.body);
+
+  // The invocation's span has only what was reported for it, and the caught failure did not make
+  // it an error.
+  KJ_ASSERT(exporter->spanRequests.size() == 1);
+  auto& spans = exporter->spanRequests[0].resource_spans(0).scope_spans(0).spans();
+  KJ_ASSERT(spans.size() == 1);
+  KJ_EXPECT(spans[0].name() == "renamed");
+  KJ_EXPECT(spans[0].status().code() == otlp::trace::v1::Status::STATUS_CODE_UNSET);
+  KJ_EXPECT(attribute(spans[0].attributes(), "owner").string_value() == "invocation");
+  KJ_ASSERT(spans[0].events_size() == 1);
+  KJ_EXPECT(attribute(spans[0].events(0).attributes(), "exception.message").string_value() ==
+      "invocation threw");
 }
 
 }  // namespace

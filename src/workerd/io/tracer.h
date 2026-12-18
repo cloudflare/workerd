@@ -166,11 +166,11 @@ class BaseTracer: public kj::Refcounted {
   // makes it the root that makeUserRequestSpan() returns. `func` is given the invocation's span
   // context, whose ids the span takes, and the event's info, from which the hook may add tags of
   // its own. The tracer names and tags the span from the invocation's events (see
-  // invocation-span.h), including those the worker reports for its active span, and ends it with
-  // the outcome. The hook can supply a default sampling decision on the context before user spans
-  // and subrequests inherit it. When it also returns a log submitter, the tracer gives it the
-  // invocation's logs and exceptions until the tracer is destroyed, as the streaming tail gets
-  // them.
+  // invocation-span.h), including those the worker reports for the invocation's span, and ends it
+  // with the outcome. The hook can supply a default sampling decision on the context before user
+  // spans and subrequests inherit it. When it also returns a log submitter, the tracer gives it
+  // the invocation's logs and exceptions until the tracer is destroyed, as the streaming tail
+  // gets them.
   using StartInvocationSpanFunc = kj::Function<StartedInvocationSpan(
       tracing::InvocationSpanContext&, const tracing::EventInfo&)>;
   void setStartInvocationSpanFunc(StartInvocationSpanFunc func);
@@ -196,14 +196,16 @@ class BaseTracer: public kj::Refcounted {
 
   // For implementations: record on invocationSpan, when the tracer records it, what the invocation
   // reports about itself. startInvocationSpan() opens it from setEventInfo() and names it after
-  // `info`; the update, attribute and exception are those the worker reports for its active span,
-  // which at the top level is the invocation's.
+  // `info`. The update, attribute and exception are those the worker reports for `spanId`, and are
+  // recorded only when that is the invocation's span: the worker reports every span's update,
+  // attribute and exception to the tracer, and another span's belong to that span alone.
   void startInvocationSpan(
       IoContext::IncomingRequest& incomingRequest, const tracing::EventInfo& info);
-  void updateInvocationSpan(const tracing::SpanUpdate& update);
+  void updateInvocationSpan(tracing::SpanId spanId, const tracing::SpanUpdate& update);
   void setInvocationSpanAttribute(
-      const kj::ConstString& key, const tracing::Attribute::Value& value);
-  void recordInvocationSpanException(const kj::Maybe<tracing::Exception::Code>& code,
+      tracing::SpanId spanId, const kj::ConstString& key, const tracing::Attribute::Value& value);
+  void recordInvocationSpanException(tracing::SpanId spanId,
+      const kj::Maybe<tracing::Exception::Code>& code,
       kj::StringPtr name,
       kj::StringPtr message,
       kj::Maybe<kj::StringPtr> stack);
