@@ -245,7 +245,7 @@ class WebSocket: public EventTarget {
   // so that the websocket can start processing messages once the connection has been established.
   void internalAccept(jsg::Lock& js, kj::Maybe<kj::Rc<InputGate::CriticalSection>> cs);
 
-  void send(jsg::Lock& js, kj::OneOf<kj::Array<byte>, jsg::Ref<Blob>, kj::String> message);
+  void send(jsg::Lock& js, kj::OneOf<kj::Array<byte>, jsg::Ref<Blob>, jsg::JsString> message);
 
   void close(jsg::Lock& js, jsg::Optional<int> code, jsg::Optional<jsg::USVString> reason);
 

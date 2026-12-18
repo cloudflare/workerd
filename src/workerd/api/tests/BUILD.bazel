@@ -1824,6 +1824,11 @@ wd_test(
 )
 
 wd_test(
+    src = "websocket-send-usv-string-test.wd-test",
+    data = ["websocket-send-usv-string-test.js"],
+)
+
+wd_test(
     src = "websocket-constructor-test.wd-test",
     args = ["--experimental"],
     data = ["websocket-constructor-test.js"],

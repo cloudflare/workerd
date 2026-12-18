@@ -2012,4 +2012,13 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # Calls to the methods of a WorkerEntrypoint or Durable Object are unchanged. So is the
   # `Symbol.dispose` method of a stub's target, which runs in the context the stub was made in
   # with or without the flag.
+
+  websocketSendUsvString @221 :Bool
+      $compatEnableFlag("websocket_send_usv_string")
+      $compatDisableFlag("websocket_send_legacy_string")
+      $compatEnableDate("2027-01-26")
+      $impliedByAfterDate(name = "pedanticWpt", date = "2027-01-26");
+  # Makes `WebSocket.send()` convert a string message to a USVString, as the WHATWG WebSockets spec
+  # requires, so each unpaired surrogate is sent as U+FFFD. Without the flag an unpaired surrogate
+  # is sent as its WTF-8 bytes, which makes the text frame invalid UTF-8.
 }

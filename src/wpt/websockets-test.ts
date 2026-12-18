@@ -125,13 +125,7 @@ export default {
   'Send-null.any.js': {},
   'Send-paired-surrogates.any.js': {},
   'Send-unicode-data.any.js': {},
-  'Send-unpaired-surrogates.any.js': {
-    comment:
-      'send() does not replace an unpaired surrogate with U+FFFD as the standard requires, so the echo server never sends the message back',
-    expectedFailures: [
-      'Send unpaired surrogates on a WebSocket - Connection should be closed',
-    ],
-  },
+  'Send-unpaired-surrogates.any.js': {},
   'back-forward-cache-with-closed-websocket-connection.window.js': {
     comment: 'Back/forward cache tests are browser-specific',
     omittedTests: true,

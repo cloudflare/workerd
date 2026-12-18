@@ -130,7 +130,7 @@ void WebSocket::accept(jsg::Lock& js, jsg::Optional<WebSocket::AcceptOptions> op
 }
 
 void WebSocket::send(
-    jsg::Lock& js, kj::OneOf<kj::Array<byte>, jsg::Ref<Blob>, kj::String> message) {
+    jsg::Lock& js, kj::OneOf<kj::Array<byte>, jsg::Ref<Blob>, jsg::JsString> message) {
   // Mark the send here, at the in-scope JS call, rather than in the async output pump where the
   // observer's sentMessage() fires -- the pump runs outside a perf-counter monitor scope, so a
   // mark there would be dropped. "now" at the send() call is the send-initiation time.
@@ -145,8 +145,12 @@ void WebSocket::send(
       // binary message keeps that order.
       impl->send(js, kj::heapArray(blob->getData(js)));
     }
-    KJ_CASE_ONEOF(text, kj::String) {
-      impl->send(js, kj::mv(text));
+    KJ_CASE_ONEOF(text, jsg::JsString) {
+      if (FeatureFlags::get(js).getWebsocketSendUsvString()) {
+        impl->send(js, kj::String(text.toUSVString(js)));
+      } else {
+        impl->send(js, text.toString(js));
+      }
     }
   }
 }

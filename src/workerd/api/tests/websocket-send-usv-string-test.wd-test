@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "websocket-send-usv-string-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "websocket-send-usv-string-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "websocket_send_usv_string"],
+        bindings = [(name = "expectUsvString", json = "true")]
+      )
+    ),
+    ( name = "websocket-send-legacy-string-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "websocket-send-usv-string-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "websocket_send_legacy_string"],
+        bindings = [(name = "expectUsvString", json = "false")]
+      )
+    ),
+  ],
+);
