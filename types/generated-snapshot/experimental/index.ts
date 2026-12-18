@@ -16445,6 +16445,8 @@ export type ImageOutputOptions = {
   quality?: number;
   background?: string;
   anim?: boolean;
+  /** Which EXIF metadata to preserve. Defaults to "copyright". */
+  metadata?: "keep" | "copyright" | "none";
 };
 export interface ImageMetadata {
   id: string;

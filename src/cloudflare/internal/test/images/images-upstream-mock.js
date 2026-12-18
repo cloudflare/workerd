@@ -276,6 +276,7 @@ export class ServiceEntrypoint extends WorkerEntrypoint {
           'output_quality',
           'background',
           'anim',
+          'metadata',
         ]) {
           if (form.get(x)) {
             obj[x] = form.get(x);
