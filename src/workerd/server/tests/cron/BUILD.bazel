@@ -8,13 +8,15 @@ wd_test(
     data = ["cron-units-test.js"],
 )
 
-# `workerd serve` of the cron module; waits for real minutes to pass.
+# `workerd serve` of the cron module; waits for real alarm and retry timers.
+# Sharded so each shard runs at most one scheduling test under TSan's 60 s cap.
 [wd_js_test(
     name = name,
     size = "large",
     data = ["//src/workerd/server:workerd"],
     entry_point = "cron-test.mjs",
     env = env,
+    shard_count = 3,
     tags = ["js-test"],
 ) for name, env in [
     (

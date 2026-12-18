@@ -14,8 +14,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert';
+
+// Each case starts one or two `workerd serve` processes and waits out real
+// alarm and retry timers, so Bazel runs the cases in shards (`shard_count`):
+// a shard runs every SHARDS-th case declared, starting at its SHARD-th.
+const SHARDS = Number(env.TEST_TOTAL_SHARDS ?? 1);
+const SHARD = Number(env.TEST_SHARD_INDEX ?? 0);
+if (env.TEST_SHARD_STATUS_FILE !== undefined) {
+  await writeFile(env.TEST_SHARD_STATUS_FILE, '');
+}
+let declared = 0;
+function test(...args) {
+  if (declared++ % SHARDS === SHARD) {
+    nodeTest(...args);
+  }
+}
 
 const MULTITHREADED =
   env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
