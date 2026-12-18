@@ -222,6 +222,23 @@ KJ_TEST("JsFunction::length() clamps a redefined length to a size_t") {
   expect("1e300", "18446744073709551615");
 }
 
+KJ_TEST("JsUint8Array::slice checks the source view bounds") {
+  Evaluator<JsValueContext, JsValueIsolate> e(v8System);
+  e.run([](Lock& js) {
+    auto buffer = JsArrayBuffer::create(js, 16);
+    auto view = buffer.newUint8View(4, 6);
+
+    v8::Local<v8::Uint8Array> sliced = view.slice(js, 2, 4);
+    KJ_EXPECT(sliced->ByteOffset() == 6);
+    KJ_EXPECT(sliced->ByteLength() == 4);
+    KJ_EXPECT(view.slice(js, 6, 0).size() == 0);
+    KJ_EXPECT_THROW_MESSAGE(
+        "jsg.RangeError: Slice extends beyond the Uint8Array bounds", view.slice(js, 2, 5));
+    KJ_EXPECT_THROW_MESSAGE(
+        "jsg.RangeError: Slice extends beyond the Uint8Array bounds", view.slice(js, 7, 0));
+  });
+}
+
 KJ_TEST("kj::str() describes a DOMException by the name and message it was created with") {
   Evaluator<JsValueContext, JsValueIsolate> e(v8System);
   e.expectEval("describe(newDomException('boom', 'AbortError'))", "string", "AbortError: boom");
