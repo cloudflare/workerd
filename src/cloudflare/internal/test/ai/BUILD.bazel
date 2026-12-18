@@ -15,7 +15,7 @@ py_wd_test(
         "*.js",
         "*.py",
     ]),
-    # Works but times out frequently
+    # Load the prebuilt baseline snapshot without creating a dedicated one.
     make_snapshot = False,
-    use_snapshot = None,
+    use_snapshot = "baseline",
 )

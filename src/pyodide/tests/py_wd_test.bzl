@@ -94,8 +94,8 @@ def _py_wd_test_helper(
         version_info = BUNDLE_VERSION_INFO[python_flag]
 
         snapshot = version_info[use_snapshot + "_snapshot"]
-        snapshot_data = [":python_snapshots"]
-        load_snapshot = snapshot or None
+        snapshot_data = ["//src/pyodide/tests:python_snapshots"]
+        load_snapshot = "//src/pyodide/tests:" + snapshot if snapshot else None
     if make_snapshot and pyodide_version != "0.26.0a2" and not create_baseline_snapshot:
         snapshot_feature_flags.append("python_dedicated_snapshot")
 
