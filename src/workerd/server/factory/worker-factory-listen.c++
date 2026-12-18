@@ -12,6 +12,7 @@
 #include <workerd/api/sockets.h>
 #include <workerd/rust/worker/bridge.h>
 #include <workerd/util/stream-utils.h>
+#include <workerd/util/strings.h>
 #include <workerd/util/websocket-error-handler.h>
 
 #include <kj/compat/http.h>
@@ -22,18 +23,47 @@ namespace workerd::server {
 
 namespace {
 
-// A `HeaderEdit` with its header looked up in the table.
+// Only traceparent can be unindexed (see buildHeaderTable()).
 struct Edit {
-  kj::HttpHeaderId id;
+  kj::Maybe<kj::HttpHeaderId> id;
+  kj::String name;
   kj::Maybe<kj::String> value;
+
+  // The result borrows the edit's strings.
+  void apply(kj::HttpHeaders& headers) const {
+    KJ_IF_SOME(header, id) {
+      KJ_IF_SOME(v, value) {
+        headers.setPtr(header, v);
+      } else {
+        headers.unset(header);
+      }
+      return;
+    }
+
+    // kj can't unset by name. Copy everything except the values this edit replaces.
+    auto filtered = headers.cloneShallow();
+    filtered.clear();
+    headers.forEach([&](kj::StringPtr key, kj::StringPtr v) {
+      if (!strcaseeq(key, name)) filtered.addPtrPtr(key, v);
+    });
+    filtered.takeOwnership(kj::mv(headers));
+    KJ_IF_SOME(v, value) {
+      filtered.addPtrPtr(name, v);
+    }
+    headers = kj::mv(filtered);
+  }
 };
 
 kj::Array<Edit> resolveEdits(
     const kj::HttpHeaderTable& table, ::rust::Slice<const HeaderEdit> edits) {
   return KJ_MAP(edit, edits) -> Edit {
     auto name = kj::str(edit.name);
+    auto id = table.stringToId(name);
+    KJ_REQUIRE(id != kj::none || strcaseeq(name, "traceparent"_kj),
+        "header is not in the header table", name);
     return Edit{
-      .id = KJ_REQUIRE_NONNULL(table.stringToId(name), "header is not in the header table", name),
+      .id = id,
+      .name = kj::mv(name),
       .value = edit.value.map([](const ::rust::String& value) { return kj::str(value); }),
     };
   };
@@ -65,11 +95,7 @@ class RewritingResponse final: public kj::HttpService::Response {
   kj::HttpHeaders rewrite(const kj::HttpHeaders& headers) {
     auto rewritten = headers.cloneShallow();
     for (auto& edit: edits) {
-      KJ_IF_SOME(value, edit.value) {
-        rewritten.setPtr(edit.id, value);
-      } else {
-        rewritten.unset(edit.id);
-      }
+      edit.apply(rewritten);
     }
     return rewritten;
   }
@@ -225,15 +251,23 @@ class UdpEgressChannel final: public DatagramChannel {
 
 kj::Own<kj::HttpHeaders> edit_headers(const kj::HttpHeaderTable& table,
     const kj::HttpHeaders& headers,
+    kj::Maybe<RequestMetadata&> traceSource,
     ::rust::Slice<const HeaderEdit> edits,
     ::rust::Slice<const HeaderEdit> injected) {
   auto edited = kj::heap(headers.clone());
+  KJ_IF_SOME(metadata, traceSource) {
+    KJ_IF_SOME(context, metadata.userSpanParent.toSpanContext()) {
+      KJ_IF_SOME(value, context.toTraceparent()) {
+        edited->addPtr("traceparent"_kj, kj::mv(value));
+      }
+    }
+  }
   for (auto slice: {edits, injected}) {
     for (auto& edit: resolveEdits(table, slice)) {
+      edit.apply(*edited);
+      if (edit.id == kj::none) edited->takeOwnership(kj::mv(edit.name));
       KJ_IF_SOME(value, edit.value) {
-        edited->set(edit.id, kj::mv(value));
-      } else {
-        edited->unset(edit.id);
+        edited->takeOwnership(kj::mv(value));
       }
     }
   }

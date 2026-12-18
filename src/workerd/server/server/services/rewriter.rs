@@ -5,13 +5,14 @@
 //! The `HttpOptions` of a socket or an external server applied to the traffic through it.
 //!
 //! The options are the URL style (proxy-form URLs with the host inside, or origin-form URLs with
-//! a `Host` header), the cf blob header, injected headers, and the host that carries capnp RPC
-//! over HTTP CONNECT.
+//! a `Host` header), the cf blob header, trace propagation, injected headers, and the host that
+//! carries capnp RPC over HTTP CONNECT.
 //!
-//! Headers stay `kj::HttpHeaders` throughout. Every header the options name is in the factory's
-//! header table, so the rewriter says what to set or remove by name (`HeaderEdit`) and the
-//! factory applies it by table id to a copy; kj then writes those headers where it writes the
-//! table's, spelled as the config spells them.
+//! Headers stay `kj::HttpHeaders` throughout. The rewriter names the edits (`HeaderEdit`) and
+//! the factory applies them by table id to a copy. When propagation is enabled, `traceparent`
+//! stays unindexed so the factory can distinguish empty and duplicate values.
+
+use std::pin::Pin;
 
 use http::Uri;
 use kj::http::HeaderId;
@@ -23,6 +24,7 @@ use crate::Result;
 use crate::bridge;
 use crate::bridge::EditedHeaders;
 use crate::bridge::ffi;
+use crate::channels::RequestMetadata;
 use crate::config::capnp_error;
 use crate::config::optional_text;
 use crate::config::text;
@@ -40,6 +42,7 @@ pub struct HttpRewriter {
     forwarded_proto_header: Option<String>,
     cf_blob_header: Option<String>,
     capnp_connect_host: Option<String>,
+    traceparent: bool,
     request_headers: Vec<ffi::HeaderEdit>,
     response_headers: Vec<ffi::HeaderEdit>,
 }
@@ -97,6 +100,7 @@ impl HttpRewriter {
                 options.has_capnp_connect_host(),
                 options.get_capnp_connect_host(),
             )?,
+            traceparent: options.get_traceparent(),
             request_headers: injected(options.get_inject_request_headers().map_err(capnp_error)?)?,
             response_headers: injected(
                 options.get_inject_response_headers().map_err(capnp_error)?,
@@ -119,25 +123,31 @@ impl HttpRewriter {
         self.capnp_connect_host.as_deref()
     }
 
+    /// Only sockets that trust the sender take a parent from the request.
+    #[must_use]
+    pub const fn traceparent(&self) -> bool {
+        self.traceparent
+    }
+
     /// The edits `injectResponseHeaders` makes to a response's headers.
     #[must_use]
     pub fn response_edits(&self) -> &[ffi::HeaderEdit] {
         &self.response_headers
     }
 
-    /// `headers` with `edits` and then the injected request headers applied; none when that
-    /// changes nothing.
+    /// Apply the trace parent and other edits before the injected request headers.
     fn edited<'a>(
         &self,
         table: &HeaderTable,
         headers: HeadersRef<'a>,
+        trace_source: Option<Pin<&mut RequestMetadata>>,
         edits: &[ffi::HeaderEdit],
     ) -> Result<Option<EditedHeaders<'a>>> {
         let injected = &self.request_headers;
-        if edits.is_empty() && injected.is_empty() {
+        if trace_source.is_none() && edits.is_empty() && injected.is_empty() {
             return Ok(None);
         }
-        let edited = bridge::edit_headers(table, headers.as_ffi(), edits, injected)?;
+        let edited = bridge::edit_headers(table, headers.as_ffi(), trace_source, edits, injected)?;
         Ok(Some(edited))
     }
 
@@ -148,7 +158,7 @@ impl HttpRewriter {
         table: &HeaderTable,
         url: &str,
         headers: HeadersRef<'a>,
-        cf_blob_json: Option<&str>,
+        metadata: Pin<&mut RequestMetadata>,
     ) -> Result<Rewritten<'a>> {
         let mut url = url.to_owned();
         let mut edits = Vec::new();
@@ -175,9 +185,11 @@ impl HttpRewriter {
                 .clone_into(&mut url);
         }
         if let Some(cf_blob) = &self.cf_blob_header {
-            edits.push(edit(cf_blob, cf_blob_json));
+            edits.push(edit(cf_blob, super::cf_blob_json(&metadata).as_deref()));
         }
-        let headers = self.edited(table, headers, &edits)?;
+        let trace_source =
+            (self.traceparent && headers.get_by_name("traceparent").is_none()).then_some(metadata);
+        let headers = self.edited(table, headers, trace_source, &edits)?;
         Ok(Rewritten { url, headers })
     }
 
@@ -231,7 +243,7 @@ impl HttpRewriter {
             edits.push(edit(header, None));
         }
 
-        let headers = self.edited(table, headers, &edits)?;
+        let headers = self.edited(table, headers, None, &edits)?;
         Ok(Some((Rewritten { url, headers }, cf_blob_json)))
     }
 }

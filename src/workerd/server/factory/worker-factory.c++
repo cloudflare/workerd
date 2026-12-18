@@ -35,17 +35,18 @@ using namespace kj_rs;
 
 namespace workerd::server {
 
-// Builds the header table once the headers the config's HttpOptions name (injected,
-// forwarded-proto and cf blob headers: external servers' first, then sockets') are in it. kj
-// writes a table's headers ahead of the others, in the table's order and spelling, so these reach
-// the wire as the config spells them. The names point into the config message.
+// kj writes indexed headers in the table's order and spelling: external servers first, then
+// sockets. The names point into the config message.
 static kj::Own<kj::HttpHeaderTable> buildHeaderTable(
     kj::HttpHeaderTable::Builder& builder, config::Config::Reader config) {
+  kj::Vector<kj::StringPtr> names;
+  bool propagateTraceparent = false;
   auto add = [&](config::HttpOptions::Reader options) {
-    for (auto header: options.getInjectRequestHeaders()) builder.add(header.getName());
-    for (auto header: options.getInjectResponseHeaders()) builder.add(header.getName());
-    if (options.hasForwardedProtoHeader()) builder.add(options.getForwardedProtoHeader());
-    if (options.hasCfBlobHeader()) builder.add(options.getCfBlobHeader());
+    propagateTraceparent |= options.getTraceparent();
+    for (auto header: options.getInjectRequestHeaders()) names.add(header.getName());
+    for (auto header: options.getInjectResponseHeaders()) names.add(header.getName());
+    if (options.hasForwardedProtoHeader()) names.add(options.getForwardedProtoHeader());
+    if (options.hasCfBlobHeader()) names.add(options.getCfBlobHeader());
   };
   for (auto service: config.getServices()) {
     if (!service.isExternal()) continue;
@@ -56,6 +57,12 @@ static kj::Own<kj::HttpHeaderTable> buildHeaderTable(
   for (auto socket: config.getSockets()) {
     if (socket.isHttp()) add(socket.getHttp());
     if (socket.isHttps()) add(socket.getHttps().getOptions());
+  }
+  // kj treats an empty indexed value as absent and combines duplicates. Propagation needs to
+  // distinguish both cases, even when another service edits traceparent in this shared table.
+  for (auto name: names) {
+    if (propagateTraceparent && strcaseeq(name, "traceparent"_kj)) continue;
+    builder.add(name);
   }
   return builder.build();
 }
@@ -1341,6 +1348,22 @@ kj::Own<RequestMetadata> new_request_metadata(
 }
 kj::Maybe<::rust::String> request_metadata_cf_blob_json(const RequestMetadata& metadata) {
   return metadata.cfBlobJson.map([](const kj::String& s) { return toRustString(s); });
+}
+
+void request_metadata_set_traceparent(RequestMetadata& metadata, const kj::HttpHeaders& headers) {
+  // A traceparent must be a single value, even when sent as separate header lines.
+  kj::StringPtr traceparent;
+  size_t count = 0;
+  headers.forEach([&](kj::StringPtr name, kj::StringPtr value) {
+    if (strcaseeq(name, "traceparent"_kj)) {
+      traceparent = value;
+      ++count;
+    }
+  });
+  if (count != 1) return;
+  KJ_IF_SOME(parent, tracing::SpanContext::tryFromTraceparent(traceparent)) {
+    metadata.userSpanParent = SpanParent::fromSpanContext(kj::mv(parent));
+  }
 }
 
 void request_metadata_set_from_persistent_stub(RequestMetadata& metadata, bool persistent) {

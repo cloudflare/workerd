@@ -5986,6 +5986,89 @@ KJ_TEST("Server: OTLP shutdown cancels active and queued collector requests") {
 // =======================================================================================
 // Test HttpOptions on receive
 
+KJ_TEST("Server: propagate traceparent only on opted-in HTTP connections") {
+  TestServer test(R"((
+    services = [
+      (name = "gateway", worker = (
+        compatibilityDate = "2025-01-01",
+        modules = [(name = "main.js", esModule =
+          `export default {
+          `  fetch(req, env) {
+          `    const path = new URL(req.url).pathname;
+          `    if (path === "/plain") return env.PLAIN.fetch("http://peer/echo");
+          `    if (path === "/empty") return fetch("http://peer/echo", {headers: {traceparent: ""}});
+          `    const headers = path === "/explicit" ? req.headers : undefined;
+          `    return fetch("http://peer/echo", {headers});
+          `  }
+          `}
+        )],
+        globalOutbound = "traced",
+        bindings = [(name = "PLAIN", service = "plain")],
+      )),
+      (name = "traced", external = (address = "peer", http = (traceparent = true))),
+      (name = "plain", external = (address = "peer", http = (
+        injectResponseHeaders = [(name = "Traceparent")],
+      ))),
+      (name = "collector", worker = (
+        compatibilityDate = "2025-01-01",
+        modules = [(name = "main.js", esModule =
+          `let received, expected;
+          `export default {
+          `  async fetch(req) {
+          `    if (req.method === "POST") {
+          `      const {resourceSpans} = await req.json();
+          `      const spans = resourceSpans.flatMap(r => r.scopeSpans.flatMap(s => s.spans));
+          `      const call = spans.find(s => s.name === "fetch");
+          `      if (call) expected = "00-" + call.traceId + "-" + call.spanId + "-01";
+          `      return new Response(null, {status: 204});
+          `    }
+          `    if (new URL(req.url).pathname === "/check") return new Response(String(received === expected));
+          `    received = req.headers.get("traceparent");
+          `    return new Response(received ?? "none");
+          `  }
+          `}
+        )],
+      )),
+    ],
+    tracing = (otlp = "collector", protocol = httpJson, sampleRatio = 0),
+    sockets = [
+      (name = "main", address = "test-addr", service = "gateway", http = (traceparent = true)),
+      (name = "public", address = "public", service = "gateway"),
+      (name = "peer", address = "peer", service = "collector"),
+    ],
+  ))"_kj);
+  test.useUniqueEntropy();
+  test.start();
+  auto conn = test.connect("test-addr");
+  constexpr auto parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"_kj;
+  auto send = [&](TestStream& client, kj::StringPtr path) {
+    client.send(kj::str("GET ", path, " HTTP/1.1\nHost: foo\ntraceparent: ", parent, "\n\n"));
+  };
+  // The fetch keeps the incoming trace ID and sampling decision but supplies its own span ID.
+  send(conn, "/traced");
+  conn.recvRegex("HTTP/1.1 200 OK\n[\\s\\S]*\n\n"
+                 "00-4bf92f3577b34da6a3ce929d0e0e4736-[0-9a-f]{16}-01");
+  test.wait(1);
+  test.connect("peer").httpGet200("/check", "true");
+  send(conn, "/explicit");
+  conn.recvHttp200(parent);
+  send(conn, "/empty");
+  conn.recvHttp200("");
+  send(conn, "/plain");
+  conn.recvHttp200("none");
+
+  // Neither duplicate parents nor a parent on the public socket overrides sampleRatio = 0.
+  constexpr auto freshTrace =
+      "HTTP/1.1 200 OK\n[\\s\\S]*\n\n"
+      "00-(?!4bf92f3577b34da6a3ce929d0e0e4736)[0-9a-f]{32}-[0-9a-f]{16}-00"_kj;
+  conn.send(
+      kj::str("GET /traced HTTP/1.1\nHost: foo\ntraceparent:\nTraceparent: ", parent, "\n\n"));
+  conn.recvRegex(freshTrace);
+  auto other = test.connect("public");
+  send(other, "/traced");
+  other.recvRegex(freshTrace);
+}
+
 KJ_TEST("Server: serve proxy requests") {
   TestServer test(R"((
     services = [

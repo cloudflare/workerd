@@ -4,15 +4,18 @@
 
 // The headers a rewriter returns share the header table of the request's headers, so they cannot
 // outlive them.
+use std::pin::Pin;
+
 use kj::http::HeaderTable;
 use kj::http::Headers;
+use workerd_server::channels::RequestMetadata;
 use workerd_server::services::rewriter::HttpRewriter;
 
-pub fn t(rewriter: &HttpRewriter) {
+pub fn t(rewriter: &HttpRewriter, metadata: Pin<&mut RequestMetadata>) {
     let rewritten = {
         let table = HeaderTable::builtin();
         let headers = Headers::new(&table); //~ ERROR E0597
-        rewriter.rewrite_outgoing_request(&table, "http://h/", headers.as_ref(), None) //~ ERROR E0597
+        rewriter.rewrite_outgoing_request(&table, "http://h/", headers.as_ref(), metadata) //~ ERROR E0597
     };
     drop(rewritten);
 }

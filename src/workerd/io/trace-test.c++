@@ -1072,6 +1072,9 @@ KJ_TEST("SpanContext::tryFromTraceparent rejects invalid inputs") {
                 "00-x1223344556677889900aabbccddeeff-a1b2c3d4e5f60718-01"_kj) == kj::none);
   KJ_EXPECT(SpanContext::tryFromTraceparent(
                 "00-11223344556677889900aabbccddeeff-a1b2c3d4e5f6071x-01"_kj) == kj::none);
+  // W3C traceparent allows only lowercase hex.
+  KJ_EXPECT(SpanContext::tryFromTraceparent(
+                "00-11223344556677889900Aabbccddeeff-a1b2c3d4e5f60718-01"_kj) == kj::none);
 
   // Unsupported version
   KJ_EXPECT(SpanContext::tryFromTraceparent(
