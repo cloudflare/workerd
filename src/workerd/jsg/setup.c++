@@ -408,11 +408,14 @@ namespace {
 // `.begin()` pointer handed to V8 stays stable as references are appended (no reallocation).
 constexpr size_t kExternalReferencesCapacity = 16384;
 
-std::unique_ptr<v8::CppHeap> newCppHeap(V8PlatformWrapper* system) {
+std::unique_ptr<v8::CppHeap> newCppHeap(V8PlatformWrapper* system, const v8::IsolateGroup& group) {
   return jsg::runInV8Stack([&](jsg::V8StackScope& stackScope) {
     v8::CppHeapCreateParams heapParams{{}};
     heapParams.marking_support = cppgc::Heap::MarkingType::kAtomic;
     heapParams.sweeping_support = cppgc::Heap::SweepingType::kAtomic;
+    // The heap lives in the cppgc cage of the group and can only be attached to an isolate of
+    // that group.
+    heapParams.isolate_group = &group;
     return v8::CppHeap::Create(system, heapParams);
   });
 }
@@ -513,7 +516,7 @@ IsolateBase::IsolateBase(V8System& system,
     v8::IsolateGroup group,
     kj::Maybe<SnapshotConfig> snapshotConf)
     : v8System(system),
-      cppHeap(newCppHeap(const_cast<V8PlatformWrapper*>(system.platformWrapper.get()))),
+      cppHeap(newCppHeap(const_cast<V8PlatformWrapper*>(system.platformWrapper.get()), group)),
       snapshotCreator(kj::none),
       ptr([&]() {
         auto [isolate, maybeCreator] = newIsolateWithSnapshotCreator(
@@ -535,7 +538,6 @@ IsolateBase::IsolateBase(V8System& system,
     ptr->SetFatalErrorHandler(&fatalError);
     ptr->SetOOMErrorHandler(&oomError);
 
-    ptr->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
     ptr->SetData(SET_DATA_ISOLATE_BASE, this);
 
     ptr->SetModifyCodeGenerationFromStringsCallback(&modifyCodeGenCallback);
@@ -576,6 +578,10 @@ IsolateBase::IsolateBase(V8System& system,
       // isolate yet, but we do need v8::Isolate::Scope.
       v8::Isolate::Scope isolateScope(ptr);
       v8::HandleScope scope(ptr);
+
+      // The microtask queue lives in the isolate's cppgc heap, which only threads that have
+      // entered the isolate can access.
+      ptr->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
 
       // Create opaqueTemplate
       auto opaqueTemplate = v8::FunctionTemplate::New(ptr, &throwIllegalConstructor);

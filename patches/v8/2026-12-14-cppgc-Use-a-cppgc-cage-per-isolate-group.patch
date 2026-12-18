@@ -1,0 +1,859 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Erik Corry <erikcorry@chromium.org>
+Date: Mon, 14 Dec 2026 18:25:30 +0100
+Subject: [cppgc] Use a cppgc cage per isolate group
+
+For builds that cannot create isolate groups at runtime, like
+Chromium, there is no functional change and the cppgc cage
+base is still a static without needing a thread-local lookup.
+
+Previously, with multiple pointer compression cages, all
+CppHeaps in the process still shared a single cppgc cage,
+which limited their combined size.
+
+This change gives each isolate group its own cage. The cage base
+becomes thread-local and is switched when a thread enters an
+isolate or accesses one with PtrComprCageAccessScope. It is not
+switched in IsolateGroup::set_current(), which Wasm compile jobs
+call with a group that may no longer exist. cppgc's background
+jobs enter the cage of their heap. The default group keeps using
+the process-wide cage.
+
+Embedders that create the CppHeap themselves pass the group
+in CppHeapCreateParams::isolate_group. Attaching a heap to an
+isolate of another group is a CHECK failure.
+
+diff --git a/include/cppgc/internal/caged-heap.h b/include/cppgc/internal/caged-heap.h
+index 46fb529f633928e48ed21cad97a3cacda4b96885..0b2aca5bc6b426d024972139c6d2012327afbdcb 100644
+--- a/include/cppgc/internal/caged-heap.h
++++ b/include/cppgc/internal/caged-heap.h
+@@ -52,7 +52,14 @@ class V8_EXPORT CagedHeapBase {
+  private:
+   friend class CagedHeap;
+ 
++#if defined(V8_COMPRESS_POINTERS) && \
++    !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
++  // There is a cage per isolate group. This is the base of the cage that the
++  // current thread works on.
++  static thread_local uintptr_t g_heap_base_ V8_CONSTINIT;
++#else
+   static uintptr_t g_heap_base_;
++#endif
+   static size_t g_age_table_size_;
+ };
+ 
+diff --git a/include/cppgc/internal/member-storage.h b/include/cppgc/internal/member-storage.h
+index f862740db65c654f0b220815670fc699d93a9404..bda1ade037e41f2b956993f59ff20d7d27579bb0 100644
+--- a/include/cppgc/internal/member-storage.h
++++ b/include/cppgc/internal/member-storage.h
+@@ -36,6 +36,17 @@ enum class WriteBarrierSlotType {
+ #define CPPGC_REQUIRE_CONSTANT_INIT
+ #endif  // defined(__clang__)
+ 
++#if defined(V8_COMPRESS_POINTERS) && \
++    !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
++// There is a cage per isolate group, so the base is thread-local and changes
++// when the thread switches to another cage.
++#undef CPPGC_CONST
++#define CPPGC_CONST
++#define CPPGC_THREAD_LOCAL_IF_MULTICAGE thread_local
++#else
++#define CPPGC_THREAD_LOCAL_IF_MULTICAGE
++#endif
++
+ class V8_EXPORT CageBaseGlobal final {
+  public:
+   V8_INLINE CPPGC_CONST static uintptr_t Get() {
+@@ -53,7 +64,8 @@ class V8_EXPORT CageBaseGlobal final {
+   static constexpr uintptr_t kLowerHalfWordMask =
+       (api_constants::kCagedHeapReservationAlignment - 1);
+ 
+-  static union alignas(api_constants::kCachelineSize) Base {
++  static CPPGC_THREAD_LOCAL_IF_MULTICAGE union alignas(
++      api_constants::kCachelineSize) Base {
+     uintptr_t base;
+     char cache_line[api_constants::kCachelineSize];
+   } g_base_ CPPGC_REQUIRE_CONSTANT_INIT;
+@@ -67,6 +79,7 @@ class V8_EXPORT CageBaseGlobal final {
+   friend class CageBaseGlobalUpdater;
+ };
+ 
++#undef CPPGC_THREAD_LOCAL_IF_MULTICAGE
+ #undef CPPGC_REQUIRE_CONSTANT_INIT
+ #undef CPPGC_CONST
+ 
+diff --git a/include/v8-cppgc.h b/include/v8-cppgc.h
+index 16d4ce5a8769be024f367ae6b52ac22c411be20f..67f6ad279a34caa2be3f3d35d63cfd461f78b528 100644
+--- a/include/v8-cppgc.h
++++ b/include/v8-cppgc.h
+@@ -25,6 +25,7 @@ class HeapHandle;
+ 
+ namespace v8 {
+ 
++class IsolateGroup;
+ class Object;
+ 
+ namespace internal {
+@@ -65,6 +66,14 @@ struct V8_EXPORT CppHeapCreateParams {
+    * Optional allocation sampler.
+    */
+   cppgc::AllocationSampler* allocation_sampler = nullptr;
++  /**
++   * The group of the Isolate that the heap is going to be attached to, or
++   * nullptr for the default group. If new isolate groups can be created, each
++   * group has its own cage for managed C++ objects, and a heap can only be
++   * attached to an Isolate of the group that it was created for. Only needs to
++   * be valid during `CppHeap::Create()`.
++   */
++  const IsolateGroup* isolate_group = nullptr;
+ };
+ 
+ /**
+diff --git a/include/v8-isolate.h b/include/v8-isolate.h
+index e57d48ca1e035288ba9d9925a3df6e5aad8af085..35048f9d85ec40068bbc5d01f1276a3708e57f84 100644
+--- a/include/v8-isolate.h
++++ b/include/v8-isolate.h
+@@ -287,6 +287,7 @@ class V8_EXPORT IsolateGroup {
+  private:
+   friend class Isolate;
+   friend class ArrayBuffer::Allocator;
++  friend class CppHeap;
+ 
+   // The isolate_group pointer should be already acquired.
+   explicit IsolateGroup(internal::IsolateGroup*&& isolate_group);
+diff --git a/src/api/api.cc b/src/api/api.cc
+index 749344ceb0c7defad5bf47eb144bd69fae50dec4..8e0f4f9d4b1fe1ff429c2fc0b5ef4f91f8b4bbde 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -10406,9 +10406,11 @@ void Isolate::Initialize(Isolate* v8_isolate,
+ 
+   CppHeap* cpp_heap = params.cpp_heap;
+   if (!cpp_heap) {
++    CppHeapCreateParams cpp_heap_params{{}};
++    const IsolateGroup group = v8_isolate->GetGroup();
++    cpp_heap_params.isolate_group = &group;
+     cpp_heap =
+-        CppHeap::Create(i::V8::GetCurrentPlatform(), CppHeapCreateParams{{}})
+-            .release();
++        CppHeap::Create(i::V8::GetCurrentPlatform(), cpp_heap_params).release();
+   }
+ 
+   i_isolate->heap()->ConfigureHeap(params.constraints, *cpp_heap);
+diff --git a/src/common/ptr-compr-inl.h b/src/common/ptr-compr-inl.h
+index 05e9f8299008738a695eaba4c667e94e9e4cf4c6..3c3ed6f43d00d483b1b36c62e83463bdec9a06ea 100644
+--- a/src/common/ptr-compr-inl.h
++++ b/src/common/ptr-compr-inl.h
+@@ -356,6 +356,10 @@ PtrComprCageAccessScope::PtrComprCageAccessScope(Isolate* isolate)
+   ExternalCodeCompressionScheme::InitBase(isolate->code_cage_base());
+ #endif  // V8_EXTERNAL_CODE_SPACE
+   IsolateGroup::set_current(isolate->isolate_group());
++#ifdef CPPGC_CAGED_HEAP
++  saved_cpp_heap_cage_ =
++      IsolateGroup::SetCurrentCppHeapCage(isolate->isolate_group());
++#endif  // CPPGC_CAGED_HEAP
+ #ifdef V8_ENABLE_SANDBOX
+   TrustedSpaceCompressionScheme::InitBase(
+       isolate->isolate_group()->GetTrustedPtrComprCageBase());
+@@ -369,6 +373,9 @@ PtrComprCageAccessScope::~PtrComprCageAccessScope() {
+   ExternalCodeCompressionScheme::InitBase(code_cage_base_);
+ #endif  // V8_EXTERNAL_CODE_SPACE
+   IsolateGroup::set_current(saved_current_isolate_group_);
++#ifdef CPPGC_CAGED_HEAP
++  IsolateGroup::RestoreCurrentCppHeapCage(saved_cpp_heap_cage_);
++#endif  // CPPGC_CAGED_HEAP
+ #ifdef V8_ENABLE_SANDBOX
+   TrustedSpaceCompressionScheme::InitBase(saved_trusted_cage_base_);
+   Sandbox::set_current(saved_current_sandbox_);
+diff --git a/src/common/ptr-compr.h b/src/common/ptr-compr.h
+index 0f744732931228f370d774906b3fae891f46feb4..18af6744ed708ddfe1b1be880aa0cef6768de9bb 100644
+--- a/src/common/ptr-compr.h
++++ b/src/common/ptr-compr.h
+@@ -8,6 +8,12 @@
+ #include "src/base/memory.h"
+ #include "src/common/globals.h"
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES) && defined(CPPGC_CAGED_HEAP)
++namespace cppgc::internal {
++class CagedHeap;
++}  // namespace cppgc::internal
++#endif
++
+ namespace v8::internal {
+ 
+ class IsolateGroup;
+@@ -254,6 +260,9 @@ class V8_NODISCARD PtrComprCageAccessScope final {
+   const Address code_cage_base_;
+ #endif  // V8_EXTERNAL_CODE_SPACE
+   IsolateGroup* saved_current_isolate_group_;
++#ifdef CPPGC_CAGED_HEAP
++  cppgc::internal::CagedHeap* saved_cpp_heap_cage_;
++#endif  // CPPGC_CAGED_HEAP
+ #ifdef V8_ENABLE_SANDBOX
+   const Address saved_trusted_cage_base_;
+   Sandbox* saved_current_sandbox_;
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 9eabcb2c21ae6f06432b238fc7bc7fe1d70237b3..55998b7584bd9d7084fd248d9f3191b27d6ff7ae 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -5438,6 +5438,10 @@ void Isolate::SetIsolateThreadLocals(Isolate* isolate,
+       isolate ? isolate->isolate_group()->GetTrustedPtrComprCageBase()
+               : kNullAddress);
+   IsolateGroup::set_current(isolate ? isolate->isolate_group() : nullptr);
++#ifdef CPPGC_CAGED_HEAP
++  IsolateGroup::SetCurrentCppHeapCage(isolate ? isolate->isolate_group()
++                                              : nullptr);
++#endif  // CPPGC_CAGED_HEAP
+ #ifdef V8_EXTERNAL_CODE_SPACE
+   ExternalCodeCompressionScheme::InitBase(isolate ? isolate->code_cage_base()
+                                                   : kNullAddress);
+diff --git a/src/heap/cppgc-internal/caged-heap.cc b/src/heap/cppgc-internal/caged-heap.cc
+index 2899c76cb5e0671c73f2b1e0016ea760d23b6418..7ccf9a848953e0b828dd7032cedd5b686d0abb15 100644
+--- a/src/heap/cppgc-internal/caged-heap.cc
++++ b/src/heap/cppgc-internal/caged-heap.cc
+@@ -31,10 +31,15 @@
+ namespace cppgc {
+ namespace internal {
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++thread_local uintptr_t CagedHeapBase::g_heap_base_ = 0u;
++thread_local CagedHeap* CagedHeap::instance_ = nullptr;
++CagedHeap* CagedHeap::default_instance_ = nullptr;
++#else   // !defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
+ uintptr_t CagedHeapBase::g_heap_base_ = 0u;
+-size_t CagedHeapBase::g_age_table_size_ = 0u;
+-
+ CagedHeap* CagedHeap::instance_ = nullptr;
++#endif  // !defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++size_t CagedHeapBase::g_age_table_size_ = 0u;
+ 
+ // We cannot unmap subregions on Windows and neither can we with
+ // LsanPageAllocator.
+@@ -155,14 +160,45 @@ void CagedHeap::InitializeIfNeeded(PageAllocator& platform_allocator,
+                                    size_t desired_heap_size) {
+   static v8::base::LeakyObject<CagedHeap> caged_heap(platform_allocator,
+                                                      desired_heap_size);
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++  default_instance_ = caged_heap.get();
++#endif  // defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
+ }
+ 
+ // static
+ CagedHeap& CagedHeap::Instance() {
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++  if (!instance_) SetCurrent(default_instance_);
++#endif  // defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
+   DCHECK_NOT_NULL(instance_);
+   return *instance_;
+ }
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++// static
++std::unique_ptr<CagedHeap> CagedHeap::Create() {
++  const AllocatorType& allocator = default_instance_->page_allocator();
++  const size_t heap_size =
++      allocator.begin() + allocator.size() - default_instance_->cage_base();
++  // The constructor makes the new cage the current one.
++  CagedHeap* const previous = instance_;
++  SetCurrent(nullptr);
++  std::unique_ptr<CagedHeap> caged_heap(
++      new CagedHeap(GetGlobalPageAllocator(), heap_size));
++  SetCurrent(previous);
++  return caged_heap;
++}
++
++// static
++void CagedHeap::SetCurrent(CagedHeap* caged_heap) {
++  instance_ = caged_heap;
++  CagedHeapBase::g_heap_base_ = caged_heap ? caged_heap->cage_base() : 0u;
++#if defined(CPPGC_POINTER_COMPRESSION)
++  CageBaseGlobalUpdater::UpdateCageBase(CagedHeapBase::g_heap_base_);
++#endif  // defined(CPPGC_POINTER_COMPRESSION)
++}
++#endif  // defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++
+ CagedHeap::CagedHeap(PageAllocator& platform_allocator,
+                      size_t desired_heap_size)
+     : reservation_(ReserveCagedHeap(platform_allocator)) {
+@@ -213,6 +249,11 @@ CagedHeap::CagedHeap(PageAllocator& platform_allocator,
+       v8::base::PageFreeingMode::kMakeInaccessible);
+ 
+   instance_ = this;
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++  // The size is the same for all cages. Only write it once so that creating a
++  // cage does not race with the users of other cages.
++  if (CagedHeapBase::g_age_table_size_) return;
++#endif  // defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
+   CagedHeapBase::g_age_table_size_ = AgeTable::CalculateAgeTableSizeForHeapSize(
+       api_constants::kCagedHeapDefaultReservationSize);
+ }
+diff --git a/src/heap/cppgc-internal/caged-heap.h b/src/heap/cppgc-internal/caged-heap.h
+index 2d6d15d2811edd7a9f92c7fa3443aa1281f10161..72eb8f9486cdbc564255d1b5cd763e400e416109 100644
+--- a/src/heap/cppgc-internal/caged-heap.h
++++ b/src/heap/cppgc-internal/caged-heap.h
+@@ -47,6 +47,27 @@ class V8_EXPORT_PRIVATE CagedHeap final {
+ 
+   static CagedHeap& Instance();
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++  // There is a cage per isolate group. `Instance()` is the cage that the
++  // current thread works on, which is the process-wide cage created by
++  // `InitializeIfNeeded()` unless another one was set.
++
++  // Creates an additional cage that is configured like the process-wide one.
++  static std::unique_ptr<CagedHeap> Create();
++
++  // The process-wide cage or nullptr if it was not created yet.
++  static CagedHeap* Default() { return default_instance_; }
++
++  static CagedHeap* Current() { return instance_; }
++  // Passing nullptr leaves the current thread without a cage.
++  static void SetCurrent(CagedHeap* caged_heap);
++
++  uintptr_t cage_base() const {
++    return reinterpret_cast<uintptr_t>(reservation_.memory.address()) +
++           reservation_.offset_into_cage_start;
++  }
++#endif  // defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++
+   CagedHeap(const CagedHeap&) = delete;
+   CagedHeap& operator=(const CagedHeap&) = delete;
+ 
+@@ -78,7 +99,12 @@ class V8_EXPORT_PRIVATE CagedHeap final {
+   explicit CagedHeap(PageAllocator& platform_allocator,
+                      size_t desired_heap_size);
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++  static thread_local CagedHeap* instance_ V8_CONSTINIT;
++  static CagedHeap* default_instance_;
++#else   // !defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
+   static CagedHeap* instance_;
++#endif  // !defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
+ 
+   const Reservation reservation_;
+   // BoundedPageAllocator is thread-safe, no need to use external
+@@ -86,6 +112,21 @@ class V8_EXPORT_PRIVATE CagedHeap final {
+   std::unique_ptr<AllocatorType> page_bounded_allocator_;
+ };
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++// Makes `caged_heap` the cage of the current thread while in scope.
++class V8_NODISCARD CagedHeapAccessScope final {
++ public:
++  explicit CagedHeapAccessScope(CagedHeap& caged_heap)
++      : previous_(CagedHeap::Current()) {
++    CagedHeap::SetCurrent(&caged_heap);
++  }
++  ~CagedHeapAccessScope() { CagedHeap::SetCurrent(previous_); }
++
++ private:
++  CagedHeap* const previous_;
++};
++#endif  // defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++
+ }  // namespace internal
+ }  // namespace cppgc
+ 
+diff --git a/src/heap/cppgc-internal/concurrent-marker.cc b/src/heap/cppgc-internal/concurrent-marker.cc
+index 4106b619835696349fe7825bba51bc83d10fa786..faaaf1331b311a41d546b4f3bde7a2a3cec375dd 100644
+--- a/src/heap/cppgc-internal/concurrent-marker.cc
++++ b/src/heap/cppgc-internal/concurrent-marker.cc
+@@ -78,6 +78,7 @@ ConcurrentMarkingTask::ConcurrentMarkingTask(
+     : concurrent_marker_(concurrent_marker) {}
+ 
+ void ConcurrentMarkingTask::Run(JobDelegate* job_delegate) {
++  HeapCageAccessScope cage_access_scope(concurrent_marker_.heap());
+   StatsCollector::EnabledConcurrentScope stats_scope(
+       concurrent_marker_.heap().stats_collector(),
+       StatsCollector::kConcurrentMark);
+diff --git a/src/heap/cppgc-internal/heap-base.h b/src/heap/cppgc-internal/heap-base.h
+index 5780e82908c0d5f8442c604802cc6627fb8f85ac..b6de598f5b27402b40dd555c5c18f51dc3b1e7ac 100644
+--- a/src/heap/cppgc-internal/heap-base.h
++++ b/src/heap/cppgc-internal/heap-base.h
+@@ -33,6 +33,10 @@
+ #include "src/heap/cppgc-internal/remembered-set.h"
+ #endif
+ 
++#if defined(CPPGC_CAGED_HEAP) && defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++#include "src/heap/cppgc-internal/caged-heap.h"
++#endif
++
+ namespace v8 {
+ namespace base {
+ class LsanPageAllocator;
+@@ -147,6 +151,12 @@ class V8_EXPORT_PRIVATE HeapBase : public cppgc::HeapHandle,
+   PageBackend* page_backend() { return page_backend_.get(); }
+   const PageBackend* page_backend() const { return page_backend_.get(); }
+ 
++#if defined(CPPGC_CAGED_HEAP) && defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++  // The cage that the heap lives in, which is the one that was current when
++  // the heap was created.
++  CagedHeap& caged_heap() const { return caged_heap_; }
++#endif
++
+   StatsCollector* stats_collector() { return stats_collector_.get(); }
+   const StatsCollector* stats_collector() const {
+     return stats_collector_.get();
+@@ -345,6 +355,10 @@ class V8_EXPORT_PRIVATE HeapBase : public cppgc::HeapHandle,
+   std::unique_ptr<v8::base::LsanPageAllocator> lsan_page_allocator_;
+ #endif  // LEAK_SANITIZER
+ 
++#if defined(CPPGC_CAGED_HEAP) && defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++  CagedHeap& caged_heap_ = CagedHeap::Instance();
++#endif
++
+   std::unique_ptr<PageBackend> page_backend_;
+ 
+   // HeapRegistry requires access to page_backend_.
+@@ -416,6 +430,22 @@ class V8_NODISCARD V8_EXPORT_PRIVATE ClassNameAsHeapObjectNameScope final {
+   const HeapObjectNameForUnnamedObject saved_heap_object_name_value_;
+ };
+ 
++// Gives the current thread access to the cage that `heap` lives in. Threads
++// other than the heap's thread need this when there is a cage per isolate
++// group. Has no effect otherwise.
++class V8_NODISCARD HeapCageAccessScope final {
++ public:
++#if defined(CPPGC_CAGED_HEAP) && defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++  explicit HeapCageAccessScope(const HeapBase& heap)
++      : scope_(heap.caged_heap()) {}
++
++ private:
++  CagedHeapAccessScope scope_;
++#else
++  explicit HeapCageAccessScope(const HeapBase&) {}
++#endif
++};
++
+ }  // namespace internal
+ }  // namespace cppgc
+ 
+diff --git a/src/heap/cppgc-internal/marker.cc b/src/heap/cppgc-internal/marker.cc
+index 2ee79d0b3351dd77fb38e1bbcb4f2bb3b6eccb83..21eeef76a5a66b7735d042aa7f9557e062d71dd4 100644
+--- a/src/heap/cppgc-internal/marker.cc
++++ b/src/heap/cppgc-internal/marker.cc
+@@ -348,6 +348,7 @@ class WeakCallbackJobTask final : public cppgc::JobTask {
+         broker_(broker) {}
+ 
+   void Run(JobDelegate* delegate) override {
++    HeapCageAccessScope cage_access_scope(marker_->heap());
+     StatsCollector::EnabledConcurrentScope stats_scope(
+         marker_->heap().stats_collector(),
+         StatsCollector::kConcurrentWeakCallback);
+diff --git a/src/heap/cppgc-internal/member-storage.cc b/src/heap/cppgc-internal/member-storage.cc
+index 34b66d38970d250493b8287f3e661325261d2175..f8dc6251dd505fe4e5c35b7de727b13b89453fbd 100644
+--- a/src/heap/cppgc-internal/member-storage.cc
++++ b/src/heap/cppgc-internal/member-storage.cc
+@@ -13,8 +13,15 @@ namespace cppgc {
+ namespace internal {
+ 
+ #if defined(CPPGC_POINTER_COMPRESSION)
+-alignas(api_constants::kCachelineSize) CageBaseGlobal::Base
+-    CageBaseGlobal::g_base_ = {CageBaseGlobal::kLowerHalfWordMask};
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++#define THREAD_LOCAL_IF_MULTICAGE thread_local
++#else  // !defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++#define THREAD_LOCAL_IF_MULTICAGE
++#endif  // !defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES)
++alignas(api_constants::kCachelineSize)
++    THREAD_LOCAL_IF_MULTICAGE CageBaseGlobal::Base CageBaseGlobal::g_base_ = {
++        CageBaseGlobal::kLowerHalfWordMask};
++#undef THREAD_LOCAL_IF_MULTICAGE
+ #endif  // defined(CPPGC_POINTER_COMPRESSION)
+ 
+ // Debugging helpers.
+diff --git a/src/heap/cppgc-internal/sweeper.cc b/src/heap/cppgc-internal/sweeper.cc
+index de735a97ed25bc8be36d446abc7c95d8a75a8747..d698c72741d2310951be0f5fa044f9d560fd5ad2 100644
+--- a/src/heap/cppgc-internal/sweeper.cc
++++ b/src/heap/cppgc-internal/sweeper.cc
+@@ -769,6 +769,7 @@ class ConcurrentSweepTask final : public cppgc::JobTask,
+         sticky_bits_(heap.sticky_bits()) {}
+ 
+   void Run(cppgc::JobDelegate* delegate) final {
++    HeapCageAccessScope cage_access_scope(heap_);
+     StatsCollector::EnabledConcurrentScope stats_scope(
+         heap_.stats_collector(), StatsCollector::kConcurrentSweep);
+ 
+diff --git a/src/heap/cppgc-js/cpp-heap.cc b/src/heap/cppgc-js/cpp-heap.cc
+index 5509839bd99f00ca2f5550e1ccb1b7dd0d0782d7..268102a5ff8a13065c513eb3605b55dd0da046d7 100644
+--- a/src/heap/cppgc-js/cpp-heap.cc
++++ b/src/heap/cppgc-js/cpp-heap.cc
+@@ -104,6 +104,14 @@ class MinorGCHeapGrowing
+ // static
+ std::unique_ptr<CppHeap> CppHeap::Create(v8::Platform* platform,
+                                          const CppHeapCreateParams& params) {
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES) && defined(CPPGC_CAGED_HEAP)
++  // The heap lives in the cage that is current when it is created.
++  internal::IsolateGroup* group = params.isolate_group
++                                      ? params.isolate_group->isolate_group_
++                                      : internal::IsolateGroup::GetDefault();
++  cppgc::internal::CagedHeapAccessScope cage_access_scope(
++      *group->cpp_heap_cage());
++#endif
+   START_ALLOW_USE_DEPRECATED()
+   return std::make_unique<internal::CppHeap>(
+       platform, params.custom_spaces, params.marking_support,
+@@ -554,6 +562,7 @@ CppHeap::~CppHeap() {
+   // Must not be attached to a heap when invoking termination GCs.
+   CHECK(!isolate_);
+   // Gracefully terminate the C++ heap invoking destructors.
++  cppgc::internal::HeapCageAccessScope cage_access_scope(*this);
+   HeapBase::Terminate();
+ }
+ 
+@@ -656,6 +665,10 @@ void CppHeap::AttachIsolate(Isolate* isolate) {
+   is_detached_ = false;
+   CHECK(!in_detached_testing_mode_);
+   CHECK_NULL(isolate_);
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES) && defined(CPPGC_CAGED_HEAP)
++  // See `CppHeapCreateParams::isolate_group`.
++  CHECK_EQ(&caged_heap(), isolate->isolate_group()->cpp_heap_cage());
++#endif
+   isolate_ = isolate;
+   heap_ = isolate->heap();
+   isolate_alive_token_ = std::make_shared<bool>(true);
+diff --git a/src/heap/heap.cc b/src/heap/heap.cc
+index d8212c3aabcce35f989e9ccb5926e04c12dd0a02..0a0d95959c77976a00f37b40ae58cc8ad642f724 100644
+--- a/src/heap/heap.cc
++++ b/src/heap/heap.cc
+@@ -5075,9 +5075,12 @@ void Heap::GetFromRingBuffer(char* buffer) {
+ 
+ void Heap::ConfigureHeapDefault() {
+   v8::ResourceConstraints constraints;
++  CppHeapCreateParams params{{}};
++  const v8::IsolateGroup group =
++      reinterpret_cast<v8::Isolate*>(isolate())->GetGroup();
++  params.isolate_group = &group;
+   v8::CppHeap* cpp_heap =
+-      v8::CppHeap::Create(i::V8::GetCurrentPlatform(), CppHeapCreateParams{{}})
+-          .release();
++      v8::CppHeap::Create(i::V8::GetCurrentPlatform(), params).release();
+ 
+   ConfigureHeap(constraints, *cpp_heap);
+ }
+diff --git a/src/init/isolate-group.cc b/src/init/isolate-group.cc
+index ac5ada72cf33f371c3b9bf3a981b1d23a2c5387f..6e746aa7cc8580557b2ae59ce25b599c7306957b 100644
+--- a/src/init/isolate-group.cc
++++ b/src/init/isolate-group.cc
+@@ -23,6 +23,10 @@
+ #include "src/utils/memcopy.h"
+ #include "src/utils/utils.h"
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES) && defined(CPPGC_CAGED_HEAP)
++#include "src/heap/cppgc-internal/caged-heap.h"
++#endif
++
+ namespace v8 {
+ namespace internal {
+ 
+@@ -36,6 +40,32 @@ void IsolateGroup::set_current_non_inlined(IsolateGroup* group) {
+   current_ = group;
+ }
+ 
++#ifdef CPPGC_CAGED_HEAP
++cppgc::internal::CagedHeap* IsolateGroup::cpp_heap_cage() {
++  using cppgc::internal::CagedHeap;
++  // The process-wide group uses the process-wide cage.
++  if (process_wide_ || !CagedHeap::Default()) return CagedHeap::Default();
++  base::CallOnce(&init_cpp_heap_cage_,
++                 [this]() { cpp_heap_cage_ = CagedHeap::Create(); });
++  return cpp_heap_cage_.get();
++}
++
++// static
++cppgc::internal::CagedHeap* IsolateGroup::SetCurrentCppHeapCage(
++    IsolateGroup* group) {
++  using cppgc::internal::CagedHeap;
++  CagedHeap* const previous = CagedHeap::Current();
++  CagedHeap::SetCurrent(group ? group->cpp_heap_cage() : CagedHeap::Default());
++  return previous;
++}
++
++// static
++void IsolateGroup::RestoreCurrentCppHeapCage(
++    cppgc::internal::CagedHeap* previous) {
++  cppgc::internal::CagedHeap::SetCurrent(previous);
++}
++#endif  // CPPGC_CAGED_HEAP
++
+ class IsolateGroupAccessScope final {
+  public:
+   explicit IsolateGroupAccessScope(IsolateGroup* group)
+diff --git a/src/init/isolate-group.h b/src/init/isolate-group.h
+index 4e975800fdf9fc2dd07b4b1b14ac4287f21ef007..e670bd87a86105fb2bbe1a3021e3ecbdbcafaed6 100644
+--- a/src/init/isolate-group.h
++++ b/src/init/isolate-group.h
+@@ -28,6 +28,12 @@
+ #include "src/heap/trusted-range.h"
+ #endif  // V8_ENABLE_SANDBOX
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES) && defined(CPPGC_CAGED_HEAP)
++namespace cppgc::internal {
++class CagedHeap;
++}  // namespace cppgc::internal
++#endif
++
+ namespace v8 {
+ 
+ namespace base {
+@@ -172,6 +178,20 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
+   static IsolateGroup* current() { return current_; }
+   static void set_current(IsolateGroup* group) { current_ = group; }
+ #endif  // USING_V8_SHARED_PRIVATE
++
++#ifdef CPPGC_CAGED_HEAP
++  // The cage that the CppHeaps of the isolates in this group live in. Returns
++  // nullptr if cppgc is not initialized.
++  cppgc::internal::CagedHeap* cpp_heap_cage();
++
++  // Makes the cage of `group`, or the process-wide cage if `group` is
++  // nullptr, the cppgc cage of the current thread and returns the previous
++  // one. This is not part of set_current(), which is also called with groups
++  // that no longer exist.
++  static cppgc::internal::CagedHeap* SetCurrentCppHeapCage(IsolateGroup* group);
++  // Makes a cage that SetCurrentCppHeapCage() returned the current one again.
++  static void RestoreCurrentCppHeapCage(cppgc::internal::CagedHeap* previous);
++#endif  // CPPGC_CAGED_HEAP
+ #else   // !V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
+   static IsolateGroup* current() { return GetDefault(); }
+ #endif  // V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
+@@ -313,6 +333,10 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
+ 
+ #ifdef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
+   thread_local static IsolateGroup* current_;
++#ifdef CPPGC_CAGED_HEAP
++  base::OnceType init_cpp_heap_cage_ = V8_ONCE_INIT;
++  std::unique_ptr<cppgc::internal::CagedHeap> cpp_heap_cage_;
++#endif  // CPPGC_CAGED_HEAP
+ #endif  // V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
+ 
+   std::unique_ptr<MemoryPool> memory_pool_;
+diff --git a/src/snapshot/snapshot.cc b/src/snapshot/snapshot.cc
+index 1840c845ca7478be7d316dba05f5e86f6f9393fa..874d21bc3f73f7f4bfe9b9545a6ac8006370ec1e 100644
+--- a/src/snapshot/snapshot.cc
++++ b/src/snapshot/snapshot.cc
+@@ -951,8 +951,11 @@ SnapshotCreatorImpl::SnapshotCreatorImpl(
+   isolate_->set_api_external_references(params.external_references);
+   v8::CppHeap* cpp_heap = params.cpp_heap;
+   if (!cpp_heap) {
+-    cpp_heap = v8::CppHeap::Create(i::V8::GetCurrentPlatform(),
+-                                   CppHeapCreateParams{{}})
++    CppHeapCreateParams cpp_heap_params{{}};
++    const v8::IsolateGroup group =
++        reinterpret_cast<v8::Isolate*>(isolate_)->GetGroup();
++    cpp_heap_params.isolate_group = &group;
++    cpp_heap = v8::CppHeap::Create(i::V8::GetCurrentPlatform(), cpp_heap_params)
+                    .release();
+   }
+   isolate_->heap()->ConfigureHeap(params.constraints, *cpp_heap);
+diff --git a/test/unittests/heap/cppgc-js/unified-heap-unittest.cc b/test/unittests/heap/cppgc-js/unified-heap-unittest.cc
+index 70c22934b6045df2cdedb7ab3fbdd002d58a9cab..49ff8ff30128720aed636d8e00d98b3cca278513 100644
+--- a/test/unittests/heap/cppgc-js/unified-heap-unittest.cc
++++ b/test/unittests/heap/cppgc-js/unified-heap-unittest.cc
+@@ -2,7 +2,9 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <atomic>
+ #include <memory>
++#include <thread>  // NOLINT(build/c++11)
+ 
+ #include "include/cppgc/allocation.h"
+ #include "include/cppgc/explicit-management.h"
+@@ -30,6 +32,10 @@
+ #include "test/unittests/heap/cppgc-js/unified-heap-utils.h"
+ #include "test/unittests/heap/heap-utils.h"
+ 
++#if defined(CPPGC_CAGED_HEAP)
++#include "src/heap/cppgc-internal/caged-heap.h"
++#endif  // defined(CPPGC_CAGED_HEAP)
++
+ namespace v8::internal {
+ 
+ namespace {
+@@ -994,4 +1000,186 @@ TEST_F(UnifiedHeapTest, TriggerGCWithNoIncrementalMarking) {
+          "even without incremental marking";
+ }
+ 
++#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES) && defined(CPPGC_CAGED_HEAP)
++
++namespace {
++
++class ListNode final : public cppgc::GarbageCollected<ListNode> {
++ public:
++  static std::atomic<size_t> destructor_callcount;
++
++  ~ListNode() { destructor_callcount++; }
++
++  void Trace(cppgc::Visitor* visitor) const { visitor->Trace(next_); }
++
++  void set_next(ListNode* next) { next_ = next; }
++  ListNode* next() const { return next_; }
++
++ private:
++  cppgc::Member<ListNode> next_;
++};
++
++std::atomic<size_t> ListNode::destructor_callcount{0};
++
++// Creates an isolate in a new group and uses its CppHeap, which is created by
++// the embedder or by V8. Returns the base of the cage that the heap lives in.
++uintptr_t UseCppHeapInNewIsolateGroup(v8::Platform* platform,
++                                      bool embedder_creates_cpp_heap) {
++  using cppgc::internal::CagedHeap;
++  using cppgc::internal::CagedHeapBase;
++  constexpr size_t kListLength = 1000;
++
++  v8::IsolateGroup group = v8::IsolateGroup::Create();
++  std::unique_ptr<v8::ArrayBuffer::Allocator> array_buffer_allocator(
++      v8::ArrayBuffer::Allocator::NewDefaultAllocator(group));
++  v8::Isolate::CreateParams create_params;
++  create_params.array_buffer_allocator = array_buffer_allocator.get();
++  if (embedder_creates_cpp_heap) {
++    CppHeapCreateParams cpp_heap_params{{}};
++    cpp_heap_params.isolate_group = &group;
++    create_params.cpp_heap =
++        v8::CppHeap::Create(platform, cpp_heap_params).release();
++  }
++  v8::Isolate* isolate = v8::Isolate::New(group, create_params);
++  uintptr_t cage_base;
++  {
++    v8::Isolate::Scope isolate_scope(isolate);
++    v8::CppHeap* cpp_heap = isolate->GetCppHeap();
++    cppgc::Persistent<ListNode> head =
++        cppgc::MakeGarbageCollected<ListNode>(cpp_heap->GetAllocationHandle());
++    cage_base = CagedHeap::BaseFromAddress(head.Get());
++    EXPECT_EQ(cage_base, CagedHeapBase::GetBase());
++    for (int round = 0; round < 3; ++round) {
++      // Garbage from the previous round.
++      head->set_next(nullptr);
++      ListNode* tail = head.Get();
++      for (size_t i = 0; i < kListLength; ++i) {
++        ListNode* node = cppgc::MakeGarbageCollected<ListNode>(
++            cpp_heap->GetAllocationHandle());
++        EXPECT_EQ(cage_base, CagedHeap::BaseFromAddress(node));
++        tail->set_next(node);
++        tail = node;
++      }
++      {
++        Isolate* i_isolate = reinterpret_cast<Isolate*>(isolate);
++        EmbedderStackStateScope stack_scope(
++            i_isolate->heap(), EmbedderStackStateOrigin::kExplicitInvocation,
++            StackState::kNoHeapPointers);
++        InvokeMajorGC(i_isolate);
++      }
++      size_t length = 0;
++      for (ListNode* node = head->next(); node; node = node->next()) {
++        EXPECT_EQ(cage_base, CagedHeap::BaseFromAddress(node));
++        ++length;
++      }
++      EXPECT_EQ(kListLength, length);
++    }
++  }
++  isolate->Dispose();
++  return cage_base;
++}
++
++using UnifiedHeapIsolateGroupTest = TestWithPlatform;
++using UnifiedHeapIsolateGroupDeathTest = TestWithPlatform;
++
++}  // namespace
++
++TEST_F(UnifiedHeapIsolateGroupTest, CagePerIsolateGroup) {
++  using cppgc::internal::CagedHeap;
++  constexpr size_t kNodesPerIsolate = 1 + 3 * 1000;
++  ListNode::destructor_callcount = 0;
++  CagedHeap* const cage = CagedHeap::Current();
++
++  uintptr_t cage_base_on_thread = 0;
++  std::thread thread([this, &cage_base_on_thread] {
++    v8::StackStartScope stack_start_scope;
++    cage_base_on_thread = UseCppHeapInNewIsolateGroup(platform(), false);
++  });
++  const uintptr_t cage_base = UseCppHeapInNewIsolateGroup(platform(), true);
++  thread.join();
++
++  EXPECT_NE(cage_base, cage_base_on_thread);
++  EXPECT_NE(cage_base, CagedHeap::Default()->cage_base());
++  EXPECT_NE(cage_base_on_thread, CagedHeap::Default()->cage_base());
++  EXPECT_EQ(2 * kNodesPerIsolate, ListNode::destructor_callcount);
++  // Leaving the isolate restored the cage of the thread.
++  EXPECT_EQ(cage, CagedHeap::Current());
++}
++
++TEST_F(UnifiedHeapIsolateGroupTest, CurrentGroupThatNoLongerExists) {
++  using cppgc::internal::CagedHeap;
++  CagedHeap* const cage = CagedHeap::Current();
++  IsolateGroup* const previous = IsolateGroup::current();
++  IsolateGroup* released;
++  {
++    v8::IsolateGroup group = v8::IsolateGroup::Create();
++    std::unique_ptr<v8::ArrayBuffer::Allocator> array_buffer_allocator(
++        v8::ArrayBuffer::Allocator::NewDefaultAllocator(group));
++    v8::Isolate::CreateParams create_params;
++    create_params.array_buffer_allocator = array_buffer_allocator.get();
++    v8::Isolate* isolate = v8::Isolate::New(group, create_params);
++    released = reinterpret_cast<Isolate*>(isolate)->isolate_group();
++    isolate->Dispose();
++  }
++  // Wasm compile jobs do this with the group of their module.
++  IsolateGroup::set_current(released);
++  EXPECT_EQ(cage, CagedHeap::Current());
++  IsolateGroup::set_current(previous);
++}
++
++TEST_F(UnifiedHeapIsolateGroupTest, NestedIsolatesOfDifferentGroups) {
++  using cppgc::internal::CagedHeapBase;
++  v8::IsolateGroup group = v8::IsolateGroup::Create();
++  std::unique_ptr<v8::ArrayBuffer::Allocator> array_buffer_allocator(
++      v8::ArrayBuffer::Allocator::NewDefaultAllocator());
++  std::unique_ptr<v8::ArrayBuffer::Allocator> group_array_buffer_allocator(
++      v8::ArrayBuffer::Allocator::NewDefaultAllocator(group));
++  v8::Isolate::CreateParams create_params;
++  create_params.array_buffer_allocator = array_buffer_allocator.get();
++  v8::Isolate* outer = v8::Isolate::New(create_params);
++  create_params.array_buffer_allocator = group_array_buffer_allocator.get();
++  v8::Isolate* inner = v8::Isolate::New(group, create_params);
++  {
++    v8::Isolate::Scope outer_scope(outer);
++    cppgc::Persistent<ListNode> outer_node =
++        cppgc::MakeGarbageCollected<ListNode>(
++            outer->GetCppHeap()->GetAllocationHandle());
++    outer_node->set_next(outer_node.Get());
++    EXPECT_TRUE(CagedHeapBase::IsWithinCage(outer_node.Get()));
++    {
++      v8::Isolate::Scope inner_scope(inner);
++      cppgc::Persistent<ListNode> inner_node =
++          cppgc::MakeGarbageCollected<ListNode>(
++              inner->GetCppHeap()->GetAllocationHandle());
++      inner_node->set_next(inner_node.Get());
++      EXPECT_TRUE(CagedHeapBase::IsWithinCage(inner_node.Get()));
++      EXPECT_FALSE(CagedHeapBase::IsWithinCage(outer_node.Get()));
++      EXPECT_EQ(inner_node.Get(), inner_node->next());
++    }
++    EXPECT_TRUE(CagedHeapBase::IsWithinCage(outer_node.Get()));
++    EXPECT_EQ(outer_node.Get(), outer_node->next());
++  }
++  inner->Dispose();
++  outer->Dispose();
++}
++
++TEST_F(UnifiedHeapIsolateGroupDeathTest, CppHeapOfOtherIsolateGroup) {
++  v8::IsolateGroup group = v8::IsolateGroup::Create();
++  std::unique_ptr<v8::ArrayBuffer::Allocator> array_buffer_allocator(
++      v8::ArrayBuffer::Allocator::NewDefaultAllocator(group));
++  v8::Isolate::CreateParams create_params;
++  create_params.array_buffer_allocator = array_buffer_allocator.get();
++  EXPECT_DEATH_IF_SUPPORTED(
++      {
++        // The heap is created for the default group.
++        create_params.cpp_heap =
++            v8::CppHeap::Create(platform(), CppHeapCreateParams{{}}).release();
++        v8::Isolate::New(group, create_params);
++      },
++      "cpp_heap_cage");
++}
++
++#endif  // defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES) &&
++        // defined(CPPGC_CAGED_HEAP)
++
+ }  // namespace v8::internal
