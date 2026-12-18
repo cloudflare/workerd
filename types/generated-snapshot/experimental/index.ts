@@ -373,10 +373,13 @@ export declare const navigator: Navigator;
 export declare const origin: string;
 export declare const self: ServiceWorkerGlobalScope;
 export interface TestController {}
-export interface ExecutionContext<Props = unknown> {
+export interface ExecutionContext<
+  Props = unknown,
+  Exports = never,
+> {
   waitUntil(promise: Promise<any>): void;
   passThroughOnException(): void;
-  readonly exports: Cloudflare.Exports;
+  readonly exports: [Exports] extends [never] ? Cloudflare.Exports : Exports;
   readonly props: Props;
   restore(params: any): Promise<any>;
   cache?: CacheContext;
@@ -397,68 +400,95 @@ export type ExportedHandlerFetchHandler<
   Env = unknown,
   CfHostMetadata = unknown,
   Props = unknown,
+  Exports = never,
 > = (
   request: Request<CfHostMetadata, IncomingRequestCfProperties<CfHostMetadata>>,
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) => Response | Promise<Response>;
-export type ExportedHandlerConnectHandler<Env = unknown, Props = unknown> = (
+export type ExportedHandlerConnectHandler<
+  Env = unknown,
+  Props = unknown,
+  Exports = never,
+> = (
   socket: Socket,
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) => void | Promise<void>;
-export type ExportedHandlerTailHandler<Env = unknown, Props = unknown> = (
+export type ExportedHandlerTailHandler<
+  Env = unknown,
+  Props = unknown,
+  Exports = never,
+> = (
   events: TraceItem[],
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) => void | Promise<void>;
-export type ExportedHandlerTraceHandler<Env = unknown, Props = unknown> = (
+export type ExportedHandlerTraceHandler<
+  Env = unknown,
+  Props = unknown,
+  Exports = never,
+> = (
   traces: TraceItem[],
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) => void | Promise<void>;
-export type ExportedHandlerTailStreamHandler<Env = unknown, Props = unknown> = (
+export type ExportedHandlerTailStreamHandler<
+  Env = unknown,
+  Props = unknown,
+  Exports = never,
+> = (
   event: TailStream.TailEvent<TailStream.Onset>,
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) =>
   | TailStream.TailEventHandlerType
   | undefined
   | Promise<TailStream.TailEventHandlerType | undefined>;
-export type ExportedHandlerScheduledHandler<Env = unknown, Props = unknown> = (
+export type ExportedHandlerScheduledHandler<
+  Env = unknown,
+  Props = unknown,
+  Exports = never,
+> = (
   controller: ScheduledController,
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) => void | Promise<void>;
 export type ExportedHandlerQueueHandler<
   Env = unknown,
   Message = unknown,
   Props = unknown,
+  Exports = never,
 > = (
   batch: MessageBatch<Message>,
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) => void | Promise<void>;
-export type ExportedHandlerTestHandler<Env = unknown, Props = unknown> = (
+export type ExportedHandlerTestHandler<
+  Env = unknown,
+  Props = unknown,
+  Exports = never,
+> = (
   controller: TestController,
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) => void | Promise<void>;
 export interface ExportedHandler<
   Env = unknown,
   QueueHandlerMessage = unknown,
   CfHostMetadata = unknown,
   Props = unknown,
+  Exports = never,
 > {
-  fetch?: ExportedHandlerFetchHandler<Env, CfHostMetadata, Props>;
-  connect?: ExportedHandlerConnectHandler<Env, Props>;
-  tail?: ExportedHandlerTailHandler<Env, Props>;
-  trace?: ExportedHandlerTraceHandler<Env, Props>;
-  tailStream?: ExportedHandlerTailStreamHandler<Env, Props>;
-  scheduled?: ExportedHandlerScheduledHandler<Env, Props>;
-  test?: ExportedHandlerTestHandler<Env, Props>;
-  email?: EmailExportedHandler<Env, Props>;
-  queue?: ExportedHandlerQueueHandler<Env, QueueHandlerMessage, Props>;
+  fetch?: ExportedHandlerFetchHandler<Env, CfHostMetadata, Props, Exports>;
+  connect?: ExportedHandlerConnectHandler<Env, Props, Exports>;
+  tail?: ExportedHandlerTailHandler<Env, Props, Exports>;
+  trace?: ExportedHandlerTraceHandler<Env, Props, Exports>;
+  tailStream?: ExportedHandlerTailStreamHandler<Env, Props, Exports>;
+  scheduled?: ExportedHandlerScheduledHandler<Env, Props, Exports>;
+  test?: ExportedHandlerTestHandler<Env, Props, Exports>;
+  email?: EmailExportedHandler<Env, Props, Exports>;
+  queue?: ExportedHandlerQueueHandler<Env, QueueHandlerMessage, Props, Exports>;
 }
 export declare abstract class Navigator {
   sendBeacon(url: string, body?: BodyInit): boolean;
@@ -595,9 +625,12 @@ export interface DurableObjectRetryOptions {
 export interface DurableObjectHibernationInfo {
   readonly reason: "inactive" | "codeUpdated" | "system" | (string & {});
 }
-export interface DurableObjectState<Props = unknown> {
+export interface DurableObjectState<
+  Props = unknown,
+  Exports = never,
+> {
   waitUntil(promise: Promise<any>): void;
-  readonly exports: Cloudflare.Exports;
+  readonly exports: [Exports] extends [never] ? Cloudflare.Exports : Exports;
   readonly props: Props;
   restore(params: any): Promise<any>;
   readonly id: DurableObjectId;
@@ -2236,7 +2269,7 @@ export type Service<
   T extends
     | (new (...args: any[]) => Rpc.WorkerEntrypointBranded)
     | Rpc.WorkerEntrypointBranded
-    | ExportedHandler<any, any, any>
+    | ExportedHandler<any, any, any, unknown, any>
     | undefined = undefined,
 > = T extends new (...args: any[]) => Rpc.WorkerEntrypointBranded
   ? Fetcher<InstanceType<T>>
@@ -3895,7 +3928,7 @@ export interface FileSystemHandleRemoveOptions {
 export type LoopbackForExport<
   T extends
     | (new (...args: any[]) => Rpc.EntrypointBranded)
-    | ExportedHandler<any, any, any>
+    | ExportedHandler<any, any, any, unknown, any>
     | undefined = undefined,
 > = T extends new (...args: any[]) => Rpc.WorkerEntrypointBranded
   ? LoopbackServiceStub<InstanceType<T>>
@@ -3903,15 +3936,15 @@ export type LoopbackForExport<
     ? LoopbackDurableObjectClass<InstanceType<T>>
     : T extends new (
           ...args: any[]
-        ) => CloudflareWorkersModule.WorkflowEntrypoint<any, infer Params>
+        ) => CloudflareWorkersModule.WorkflowEntrypoint<any, infer Params, any>
       ? Workflow<Params>
-      : T extends ExportedHandler<any, any, any>
+      : T extends ExportedHandler<any, any, any, unknown, any>
         ? LoopbackServiceStub<undefined>
         : undefined;
 export type LoopbackServiceStub<
   T extends Rpc.WorkerEntrypointBranded | undefined = undefined,
 > = Fetcher<T> &
-  (T extends CloudflareWorkersModule.WorkerEntrypoint<any, infer Props>
+  (T extends CloudflareWorkersModule.WorkerEntrypoint<any, infer Props, any>
     ? (opts: {
         props?: Props;
         version?: {
@@ -3927,7 +3960,7 @@ export type LoopbackServiceStub<
 export type LoopbackDurableObjectClass<
   T extends Rpc.DurableObjectBranded | undefined = undefined,
 > = DurableObjectClass<T> &
-  (T extends CloudflareWorkersModule.DurableObject<any, infer Props>
+  (T extends CloudflareWorkersModule.DurableObject<any, infer Props, any>
     ? (opts: { props?: Props }) => DurableObjectClass<T>
     : (opts: { props?: any }) => DurableObjectClass<T>);
 export interface LoopbackDurableObjectNamespace extends DurableObjectNamespace {}
@@ -15911,10 +15944,14 @@ export interface SendEmail {
 export declare abstract class EmailEvent extends ExtendableEvent {
   readonly message: ForwardableEmailMessage;
 }
-export declare type EmailExportedHandler<Env = unknown, Props = unknown> = (
+export declare type EmailExportedHandler<
+  Env = unknown,
+  Props = unknown,
+  Exports = never,
+> = (
   message: ForwardableEmailMessage,
   env: Env,
-  ctx: ExecutionContext<Props>,
+  ctx: ExecutionContext<Props, Exports>,
 ) => void | Promise<void>;
 /**
  * The `fetch()` that every `federated_credentials` binding offers. The Worker
@@ -17446,11 +17483,23 @@ export declare namespace Cloudflare {
   // `mainModule` property.
   type MainModule = GlobalProp<"mainModule", {}>;
   // The type of ctx.exports, which contains loopback bindings for all top-level exports.
-  type Exports = {
-    [K in keyof MainModule]: LoopbackForExport<MainModule[K]> &
-      // If the export is listed in `durableNamespaces`, then it is also a
+  type Exports = ExportsOf<MainModule, GlobalProp<"durableNamespaces", never>>;
+  // The type of ctx.exports for the given main module and names of its Durable Object namespaces.
+  // A project that type-checks several Workers together can pass each Worker's own, since
+  // `GlobalProps` can only describe one Worker.
+  type ExportsOf<MainModule, DurableNamespaces = never> = {
+    [
+      K in keyof MainModule
+    ]: // LoopbackForExport's constraint can't be checked against a generic module up front.
+    (MainModule[K] extends infer Export extends
+      | (new (...args: any[]) => Rpc.EntrypointBranded)
+      | ExportedHandler<any, any, any, unknown, any>
+      | undefined
+      ? LoopbackForExport<Export>
+      : undefined) &
+      // If the export is listed in `DurableNamespaces`, then it is also a
       // DurableObjectNamespace.
-      (K extends GlobalProp<"durableNamespaces", never>
+      (K extends DurableNamespaces
         ? MainModule[K] extends new (...args: any[]) => infer DoInstance
           ? DoInstance extends Rpc.DurableObjectBranded
             ? DurableObjectNamespace<DoInstance>
@@ -17468,11 +17517,15 @@ export declare namespace CloudflareWorkersModule {
     [Rpc.__RPC_TARGET_BRAND]: never;
   }
   // `protected` fields don't appear in `keyof`s, so can't be accessed over RPC
-  export abstract class WorkerEntrypoint<Env = Cloudflare.Env, Props = {}>
+  export abstract class WorkerEntrypoint<
+    Env = Cloudflare.Env,
+    Props = {},
+    Exports = never,
+  >
     implements Rpc.WorkerEntrypointBranded
   {
     [Rpc.__WORKER_ENTRYPOINT_BRAND]: never;
-    protected ctx: ExecutionContext<Props>;
+    protected ctx: ExecutionContext<Props, Exports>;
     protected env: Env;
     constructor(ctx: ExecutionContext, env: Env);
     email?(message: ForwardableEmailMessage): void | Promise<void>;
@@ -17490,11 +17543,15 @@ export declare namespace CloudflareWorkersModule {
     test?(controller: TestController): void | Promise<void>;
     trace?(traces: TraceItem[]): void | Promise<void>;
   }
-  export abstract class DurableObject<Env = Cloudflare.Env, Props = {}>
+  export abstract class DurableObject<
+    Env = Cloudflare.Env,
+    Props = {},
+    Exports = never,
+  >
     implements Rpc.DurableObjectBranded
   {
     [Rpc.__DURABLE_OBJECT_BRAND]: never;
-    protected ctx: DurableObjectState<Props>;
+    protected ctx: DurableObjectState<Props, Exports>;
     protected env: Env;
     constructor(ctx: DurableObjectState, env: Env);
     alarm?(alarmInfo?: AlarmInvocationInfo): void | Promise<void>;
@@ -17690,11 +17747,12 @@ export declare namespace CloudflareWorkersModule {
   export abstract class WorkflowEntrypoint<
     Env = unknown,
     T extends Rpc.Serializable<T> | unknown = unknown,
+    Exports = never,
   >
     implements Rpc.WorkflowEntrypointBranded
   {
     [Rpc.__WORKFLOW_ENTRYPOINT_BRAND]: never;
-    protected ctx: ExecutionContext;
+    protected ctx: ExecutionContext<unknown, Exports>;
     protected env: Env;
     constructor(ctx: ExecutionContext, env: Env);
     run(

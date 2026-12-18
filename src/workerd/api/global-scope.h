@@ -447,11 +447,15 @@ class ExecutionContext: public jsg::Object {
     JSG_TS_DEFINE(interface TestController {});
 
     // TODO(soon): This is getting unwieldy.
+    // Every branch declares `Exports`, even without `exports`, because the handler types pass it
+    // at every compatibility date. `Exports` defaults to `never`, which stands for
+    // `Cloudflare.Exports`: resolving that up front makes types circular when tooling infers
+    // `GlobalProps` from the Worker's own module.
     if (flags.getEnableCtxExports()) {
       if (flags.getEnableVersionApi()) {
-        JSG_TS_OVERRIDE(<Props = unknown> {
+        JSG_TS_OVERRIDE(<Props = unknown, Exports = never> {
           readonly props: Props;
-          readonly exports: Cloudflare.Exports;
+          readonly exports: [Exports] extends [never] ? Cloudflare.Exports : Exports;
           readonly version?: {
             readonly metadata?: { readonly id: string; };
             readonly cohort?: string;
@@ -461,15 +465,15 @@ class ExecutionContext: public jsg::Object {
           readonly access?: CloudflareAccessContext;
         });
       } else {
-        JSG_TS_OVERRIDE(<Props = unknown> {
+        JSG_TS_OVERRIDE(<Props = unknown, Exports = never> {
           readonly props: Props;
-          readonly exports: Cloudflare.Exports;
+          readonly exports: [Exports] extends [never] ? Cloudflare.Exports : Exports;
           readonly access?: CloudflareAccessContext;
         });
       }
     } else {
       if (flags.getEnableVersionApi()) {
-        JSG_TS_OVERRIDE(<Props = unknown> {
+        JSG_TS_OVERRIDE(<Props = unknown, Exports = never> {
           readonly props: Props;
           readonly version?: {
             readonly metadata?: { readonly id: string; };
@@ -480,7 +484,7 @@ class ExecutionContext: public jsg::Object {
           readonly access?: CloudflareAccessContext;
         });
       } else {
-        JSG_TS_OVERRIDE(<Props = unknown> {
+        JSG_TS_OVERRIDE(<Props = unknown, Exports = never> {
           readonly props: Props;
           readonly access?: CloudflareAccessContext;
         });
@@ -609,29 +613,29 @@ struct ExportedHandler {
   // include it in type definitions.
 
   JSG_STRUCT_TS_DEFINE(
-    type ExportedHandlerFetchHandler<Env = unknown, CfHostMetadata = unknown, Props = unknown> = (request: Request<CfHostMetadata, IncomingRequestCfProperties<CfHostMetadata>>, env: Env, ctx: ExecutionContext<Props>) => Response | Promise<Response>;
-    type ExportedHandlerConnectHandler<Env = unknown, Props = unknown> = (socket: Socket, env: Env, ctx: ExecutionContext<Props>) => void | Promise<void>;
-    type ExportedHandlerTailHandler<Env = unknown, Props = unknown> = (events: TraceItem[], env: Env, ctx: ExecutionContext<Props>) => void | Promise<void>;
-    type ExportedHandlerTraceHandler<Env = unknown, Props = unknown> = (traces: TraceItem[], env: Env, ctx: ExecutionContext<Props>) => void | Promise<void>;
-    type ExportedHandlerTailStreamHandler<Env = unknown, Props = unknown> = (event : TailStream.TailEvent<TailStream.Onset>, env: Env, ctx: ExecutionContext<Props>) => TailStream.TailEventHandlerType | undefined | Promise<TailStream.TailEventHandlerType | undefined>;
-    type ExportedHandlerScheduledHandler<Env = unknown, Props = unknown> = (controller: ScheduledController, env: Env, ctx: ExecutionContext<Props>) => void | Promise<void>;
-    type ExportedHandlerQueueHandler<Env = unknown, Message = unknown, Props = unknown> = (batch: MessageBatch<Message>, env: Env, ctx: ExecutionContext<Props>) => void | Promise<void>;
-    type ExportedHandlerTestHandler<Env = unknown, Props = unknown> = (controller: TestController, env: Env, ctx: ExecutionContext<Props>) => void | Promise<void>;
+    type ExportedHandlerFetchHandler<Env = unknown, CfHostMetadata = unknown, Props = unknown, Exports = never> = (request: Request<CfHostMetadata, IncomingRequestCfProperties<CfHostMetadata>>, env: Env, ctx: ExecutionContext<Props, Exports>) => Response | Promise<Response>;
+    type ExportedHandlerConnectHandler<Env = unknown, Props = unknown, Exports = never> = (socket: Socket, env: Env, ctx: ExecutionContext<Props, Exports>) => void | Promise<void>;
+    type ExportedHandlerTailHandler<Env = unknown, Props = unknown, Exports = never> = (events: TraceItem[], env: Env, ctx: ExecutionContext<Props, Exports>) => void | Promise<void>;
+    type ExportedHandlerTraceHandler<Env = unknown, Props = unknown, Exports = never> = (traces: TraceItem[], env: Env, ctx: ExecutionContext<Props, Exports>) => void | Promise<void>;
+    type ExportedHandlerTailStreamHandler<Env = unknown, Props = unknown, Exports = never> = (event : TailStream.TailEvent<TailStream.Onset>, env: Env, ctx: ExecutionContext<Props, Exports>) => TailStream.TailEventHandlerType | undefined | Promise<TailStream.TailEventHandlerType | undefined>;
+    type ExportedHandlerScheduledHandler<Env = unknown, Props = unknown, Exports = never> = (controller: ScheduledController, env: Env, ctx: ExecutionContext<Props, Exports>) => void | Promise<void>;
+    type ExportedHandlerQueueHandler<Env = unknown, Message = unknown, Props = unknown, Exports = never> = (batch: MessageBatch<Message>, env: Env, ctx: ExecutionContext<Props, Exports>) => void | Promise<void>;
+    type ExportedHandlerTestHandler<Env = unknown, Props = unknown, Exports = never> = (controller: TestController, env: Env, ctx: ExecutionContext<Props, Exports>) => void | Promise<void>;
   );
-  JSG_STRUCT_TS_OVERRIDE(<Env = unknown, QueueHandlerMessage = unknown, CfHostMetadata = unknown, Props = unknown> {
-    email?: EmailExportedHandler<Env, Props>;
-    fetch?: ExportedHandlerFetchHandler<Env, CfHostMetadata, Props>;
-    connect?: ExportedHandlerConnectHandler<Env, Props>;
-    tail?: ExportedHandlerTailHandler<Env, Props>;
-    trace?: ExportedHandlerTraceHandler<Env, Props>;
-    tailStream?: ExportedHandlerTailStreamHandler<Env, Props>;
-    scheduled?: ExportedHandlerScheduledHandler<Env, Props>;
+  JSG_STRUCT_TS_OVERRIDE(<Env = unknown, QueueHandlerMessage = unknown, CfHostMetadata = unknown, Props = unknown, Exports = never> {
+    email?: EmailExportedHandler<Env, Props, Exports>;
+    fetch?: ExportedHandlerFetchHandler<Env, CfHostMetadata, Props, Exports>;
+    connect?: ExportedHandlerConnectHandler<Env, Props, Exports>;
+    tail?: ExportedHandlerTailHandler<Env, Props, Exports>;
+    trace?: ExportedHandlerTraceHandler<Env, Props, Exports>;
+    tailStream?: ExportedHandlerTailStreamHandler<Env, Props, Exports>;
+    scheduled?: ExportedHandlerScheduledHandler<Env, Props, Exports>;
     alarm: never;
     webSocketMessage: never;
     webSocketClose: never;
     webSocketError: never;
-    queue?: ExportedHandlerQueueHandler<Env, QueueHandlerMessage, Props>;
-    test?: ExportedHandlerTestHandler<Env, Props>;
+    queue?: ExportedHandlerQueueHandler<Env, QueueHandlerMessage, Props, Exports>;
+    test?: ExportedHandlerTestHandler<Env, Props, Exports>;
   });
   // Make `env` parameter generic
 

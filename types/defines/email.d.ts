@@ -128,10 +128,14 @@ declare abstract class EmailEvent extends ExtendableEvent {
   readonly message: ForwardableEmailMessage;
 }
 
-declare type EmailExportedHandler<Env = unknown, Props = unknown> = (
+declare type EmailExportedHandler<
+  Env = unknown,
+  Props = unknown,
+  Exports = never,
+> = (
   message: ForwardableEmailMessage,
   env: Env,
-  ctx: ExecutionContext<Props>
+  ctx: ExecutionContext<Props, Exports>
 ) => void | Promise<void>;
 
 declare module "cloudflare:email" {

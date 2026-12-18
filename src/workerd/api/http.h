@@ -438,7 +438,7 @@ class Fetcher: public jsg::Object, public ServiceTargetHolder {
         T extends
           | (new (...args: any[]) => Rpc.WorkerEntrypointBranded)
           | Rpc.WorkerEntrypointBranded
-          | ExportedHandler<any, any, any>
+          | ExportedHandler<any, any, any, unknown, any>
           | undefined = undefined,
       > = T extends new (...args: any[]) => Rpc.WorkerEntrypointBranded ? Fetcher<InstanceType<T>>
         : T extends Rpc.WorkerEntrypointBranded ? Fetcher<T>
