@@ -109,7 +109,7 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
 | `tasks.rs`             | `Factory::spawn` / `spawn_detached` / `settle_tasks`, `TaskHandle` (drop cancels at the next poll), `SpawnedTask` (the future the C++ task set polls)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `in_process.rs`        | `InProcessServer`: the server run inside another program's event loop on a factory that program built: `server-test.c++` (see TEST INFRASTRUCTURE), and each config `workerd repl` loads (`cli/repl/server.rs`), which `start()` runs as a task of the loop's `LocalSet` until `close_in_process_server` drains it, at once rather than after `shutdownDelayMs`, its stream sockets on `loopback:` names; `service()`, `socket()` and `actor()` hand the host channels (`in_process/host.rs`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `in_process/host.rs`   | The channels an `InProcessServer` hands its host: headers cross between the host's `kj::HttpHeaderTable` (`WorkerFactory::Options::hostHeaderTable`) and the factory's by name (the factory's `host_*` shims), and a `Revoker` revokes every channel and request at once, so that what the host still holds (an unread response body, an RPC stub) does not keep a closed server's factory alive                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `pyodide.rs`           | The Pyodide bundle a Python worker needs, fetched before it compiles (`preloadPython` awaits `pyodide_bundle_fetch` and stores the bytes in its `PyodideBundleManager`): from `--pyodide-bundle-disk-cache-dir`, else downloaded (hyper, kj-hyper's TLS over the platform's trust store) and cached; verified against the release's checksum                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `pyodide.rs`           | The Pyodide bundle a Python worker needs, loaded and registered before it compiles (`preloadPython` awaits `pyodide_bundle_load`, which registers the bytes directly into the factory's or `ProcessState`'s shared `PyodideBundleManager`): from `--pyodide-bundle-disk-cache-dir`, else downloaded (hyper, kj-hyper's TLS over the platform's trust store) and cached; verified against the release's checksum, with per-manager cross-thread single-flight deduplication (`SingleFlight`) |
 | `log.rs`               | `install()`: the `tracing` subscriber that renders events the way `KJ_LOG` does and forwards them to `kj_log`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `multithread/`         | Opt-in `--multithreaded` mode for `workerd serve`: `pool.rs` (`WorkerPool`, fixed pool sized by `default_thread_cap()` to `min(available_parallelism(), memory_limit / 256 MiB)` clamped to `1..=64`—falling back to single-threaded when `1`—with memory-scaled `IsolateCache` budgets and cgroup-sized V8 background threads; each worker thread serves HTTP(S)/TCP connections handed off from `listen/stream.rs` via `StreamShare` and the Durable Objects hashed to its index, reusing one persistent `WorkerdDebugPort` loopback session per peer thread), and `alarm.rs` (`AlarmHub`, forwarding DO alarm updates to the coordinator's `AlarmScheduler` / `metadata.sqlite`, dispatching fired alarms back to the owning worker thread, and opening loopback sessions to coordinator-hosted services such as `cache` and local-disk `bucket`) |
 | `otlp_export.rs`       | `tracing.otlp`: the server's OTLP exporter, one bounded `Queue` per signal (batching by concatenation, 16 POSTs in flight, a 10 s timeout, an optional linger) on the factory's timer and task set, POSTing through the collector's channel (`http_call`), OTLP/JSON from `src/rust/otlp`; workers reach it through `worker_set_otlp_exporter`'s handle, which C++ wraps as the `OtlpSpanExporter` (`factory/worker-factory-otlp.c++`) |
@@ -166,16 +166,20 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   (`fallback-client/client.rs`) on a `kj_rs_tokio::Runtime` of its own. Module resolution is
   synchronous and runs on the loop thread, which blocks until that thread has the service's
   answer.
-- `workerd serve --multithreaded` rejects `--inspector-addr`. The coordinator and every worker
-  check services before building them (`server/multithread/obstacles.rs` inspects config-level
-  obstacles — Workflows and `inMemory` Durable Object storage —
-  while `Factory::refused_in_multithreaded` checks compiled compatibility flags for Python
-  Workers and `enable_nodejs_inspector_local_dev`). The bundled `ratelimit` Worker runs under
-  `--multithreaded`, with per-worker-thread (approximate) rate-limit counts. In the node's own
-  config, any of these obstacles prevent startup outside `--watch`. In cluster deployments, only the
-  affected services and any Workflow engine Workers in the same deployment are refused. They never
-  run and answer requests with 500. Other services can bind them with a warning, and calls through
-  those bindings fail.
+- `workerd serve --multithreaded` rejects `--inspector-addr`, `--python-save-snapshot`, and
+  `--python-save-baseline-snapshot` (unless `--loops=1`, matching `--inspector-addr`; read-only
+  `--python-load-snapshot` and `--python-snapshot-dir` are supported). The coordinator and every
+  worker check services before building them (`server/multithread/obstacles.rs` inspects
+  config-level obstacles — Workflows and `inMemory` Durable Object storage — while
+  `Factory::refused_in_multithreaded` checks compiled compatibility flags for
+  `enable_nodejs_inspector_local_dev`). Python Workers (static, cluster, and dynamic via
+  `workerLoader`) run under `--multithreaded`, sharing one process-wide `PyodideBundleManager` on
+  `ProcessState` so bundles and compiled Wasm modules load once per process. The bundled
+  `ratelimit` Worker runs under `--multithreaded`, with per-worker-thread (approximate) rate-limit
+  counts. In the node's own config, any of these obstacles prevent startup outside `--watch`. In
+  cluster deployments, only the affected services and any Workflow engine Workers in the same
+  deployment are refused. They never run and answer requests with 500. Other services can bind them
+  with a warning, and calls through those bindings fail.
 - Durable and ephemeral namespaces support `preventEviction` on the worker pool. Their objects
   stay alive when idle and reject `unsafe.evict(stub)` (while bulk `evict_all_for_test` skips
   them). Cluster drain hands off durable objects regardless of that flag, and shutdown aborts all
@@ -190,25 +194,28 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   by `default_thread_cap()` to `min(available_parallelism(), memory_limit / 256 MiB)` clamped to
   `1..=64` (falling back to single-threaded when `1`) with replicated `WorkerFactory`/`Server`
   instances that serve both HTTP(S)/TCP connections and the Durable Objects deterministically
-  hashed to each worker index. The coordinator validates every Worker once at startup, shares
-  the validated export/binding metadata with worker threads, and releases validation isolates
-  for lazy-eligible Workers (all non-Python, non-`moduleFallback` config Workers); each loop
-  compiles an eligible Worker asynchronously on first dispatch on an on-demand compiler thread
-  (`factory/lazy-compiler.c++`) that stops cleanly on drain/shutdown, and each loop's `Factory`
-  bounds live lazy-compiled isolates with a soft per-loop LRU cache (process budget `1024`, scaled
-  down to `(memory_limit / 2) / 6 MiB` when a finite Linux cgroup memory limit is set, divided
-  across all loops—workers plus coordinator—with floor `1` when memory-limited or `8` otherwise)
-  that evicts idle isolates and sweeps periodically when busy isolates temporarily push a loop over
-  cap. Each worker thread runs its own `kj_rs_tokio::Runtime` and `LoopIo` over the shared
-  `ProcessState` (which sizes V8's default background platform thread pool to
-  `(default_thread_cap() - 1).clamp(1, 16)` and supplies a process-wide channel token key, named
-  `MemoryCacheProvider`, and `BundledProcessState`), with cross-thread DO calls and coordinator `cache` requests multiplexed
+  hashed to each worker index. The coordinator validates every Worker once at startup (preloading
+  any static Python Worker's Pyodide bundle into `ProcessState`'s shared `PyodideBundleManager`),
+  shares the validated export/binding metadata with worker threads, and releases validation isolates
+  for lazy-eligible Workers (all non-`moduleFallback` config Workers, including Python Workers);
+  each loop compiles an eligible Worker asynchronously on first dispatch on the loop's on-demand
+  compiler thread (`factory/lazy-compiler.c++`, shared by JS and Python Workers) that stops
+  cleanly on drain/shutdown, and each loop's `Factory` bounds live lazy-compiled isolates with a
+  soft per-loop LRU cache (counting JS and Python isolates uniformly as 1 slot each; process
+  budget `1024`, scaled down to `(memory_limit / 2) / 6 MiB` when a finite Linux cgroup memory
+  limit is set, divided across all loops—workers plus coordinator—with floor `1` when
+  memory-limited or `8` otherwise) that evicts idle isolates and sweeps periodically when busy
+  isolates temporarily push a loop over cap. Each worker thread runs its own
+  `kj_rs_tokio::Runtime` and `LoopIo` over the shared `ProcessState` (which sizes V8's default
+  background platform thread pool to `(default_thread_cap() - 1).clamp(1, 16)` and supplies a
+  process-wide channel token key, named `MemoryCacheProvider`, `BundledProcessState`, and
+  `PyodideBundleManager`), with cross-thread DO calls and coordinator `cache` requests multiplexed
   over persistent `WorkerdDebugPort` loopback sessions (`LoopPortImpl`) and alarm updates
   forwarded asynchronously through `AlarmHub`'s coalescing FIFO outbox. In cluster mode, the
-  coordinator keeps the single cluster node identity, lease thread, cluster peer port, peer
-  listing loop, alarm index, and clustered `cache` services, while each worker thread opens a
-  worker-local `ClusterNode` sharing that peer registry and lease (registering its event loop with
-  the lease thread's watchdog) and manages leadership, WAL capture, and handoff locally.
+  coordinator keeps the single cluster node identity, lease thread, cluster peer port, peer listing
+  loop, alarm index, and clustered `cache` services, while each worker thread opens a worker-local
+  `ClusterNode` sharing that peer registry and lease (registering its event loop with the lease
+  thread's watchdog) and manages leadership, WAL capture, and handoff locally.
 - `kj::setupAsyncIo()` (which `//src/workerd/util:setup-async-io` supplies over kj-rs-tokio and
   kj-rs-io) is the same loop for the threads that block on a `kj::WaitScope` from C++: the
   inspector thread, and every `kj_test` binary.

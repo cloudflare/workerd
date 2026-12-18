@@ -8,6 +8,11 @@ use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
 
 use hyper::service::service_fn;
 use kj_hyper::tls::Keypair;
@@ -365,34 +370,61 @@ fn bundles_are_downloaded_from_the_release_host() {
 }
 
 #[test]
-fn the_bridge_returns_a_cached_bundle() {
+fn the_bridge_registers_a_cached_bundle() {
     let dir = temp_dir("bridge-cached");
     fs::write(dir.join(bundle_file_name(VERSION)), BUNDLE).unwrap();
     let integrity = bundle_integrity(BUNDLE.as_bytes());
-    let bytes = run(pyodide_bundle_fetch(
-        KjMaybe::Some(dir.to_str().unwrap()),
-        VERSION,
-        &integrity,
+    let tls = no_tls();
+    let source = BundleSource {
+        cache_dir: Some(&*dir),
+        url_prefix: BUNDLE_URL_PREFIX,
+        tls: &tls,
+        version: VERSION,
+        integrity: &integrity,
+    };
+    let flights = SingleFlight::default();
+    let mut registered = None;
+    run(load_bundle_into(
+        &flights,
+        1,
+        &source,
+        || false,
+        |bytes| {
+            registered = Some(bytes.to_vec());
+            Ok(())
+        },
     ))
     .unwrap();
-    assert_eq!(bytes, BUNDLE.as_bytes());
+    assert_eq!(registered.as_deref(), Some(BUNDLE.as_bytes()));
 }
 
 #[test]
-fn the_bridge_returns_no_bytes_for_an_uncached_dev_bundle() {
+fn the_bridge_skips_registration_for_an_uncached_dev_bundle() {
     let dir = temp_dir("bridge-dev");
-    let bytes = run(pyodide_bundle_fetch(
-        KjMaybe::Some(dir.to_str().unwrap()),
-        DEV,
-        "",
-    ))
-    .unwrap();
-    assert!(bytes.is_empty());
-    assert!(
-        run(pyodide_bundle_fetch(KjMaybe::None, DEV, ""))
-            .unwrap()
-            .is_empty()
-    );
+    let tls = no_tls();
+    let flights = SingleFlight::default();
+    let mut registered = false;
+    for cache_dir in [Some(&*dir), None] {
+        let source = BundleSource {
+            cache_dir,
+            url_prefix: BUNDLE_URL_PREFIX,
+            tls: &tls,
+            version: DEV,
+            integrity: "",
+        };
+        run(load_bundle_into(
+            &flights,
+            1,
+            &source,
+            || false,
+            |_| {
+                registered = true;
+                Ok(())
+            },
+        ))
+        .unwrap();
+        assert!(!registered);
+    }
 }
 
 #[test]
@@ -400,12 +432,28 @@ fn the_bridge_refuses_an_empty_bundle() {
     // An empty `dev` file passes the (skipped) check, but empty bytes mean no bundle.
     let dir = temp_dir("bridge-empty");
     fs::write(dir.join(bundle_file_name(DEV)), "").unwrap();
-    let error = run(pyodide_bundle_fetch(
-        KjMaybe::Some(dir.to_str().unwrap()),
-        DEV,
-        "",
+    let tls = no_tls();
+    let source = BundleSource {
+        cache_dir: Some(&*dir),
+        url_prefix: BUNDLE_URL_PREFIX,
+        tls: &tls,
+        version: DEV,
+        integrity: "",
+    };
+    let flights = SingleFlight::default();
+    let mut registered = false;
+    let error = run(load_bundle_into(
+        &flights,
+        1,
+        &source,
+        || false,
+        |_| {
+            registered = true;
+            Ok(())
+        },
     ))
     .unwrap_err();
+    assert!(!registered);
     assert!(
         error.description().contains("Pyodide bundle is empty"),
         "{error:?}"
@@ -540,4 +588,485 @@ fn a_failed_rename_names_the_cache_file() {
         "{error:?}"
     );
     assert_eq!(files(&dir), std::slice::from_ref(&name));
+}
+
+fn wait_for_followers_blocking(
+    flights: &SingleFlight,
+    key: &FetchKey,
+    count: usize,
+    timeout: Duration,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if flights
+            .in_flight
+            .lock()
+            .unwrap()
+            .get(key)
+            .is_some_and(|tx| tx.receiver_count() >= count)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {count} follower(s) to subscribe to {key:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+async fn wait_for_followers_async(
+    flights: &SingleFlight,
+    key: &FetchKey,
+    count: usize,
+    timeout: Duration,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if flights
+            .in_flight
+            .lock()
+            .unwrap()
+            .get(key)
+            .is_some_and(|tx| tx.receiver_count() >= count)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {count} follower(s) to subscribe to {key:?}"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+fn start_gated_server(
+    requests: Arc<AtomicUsize>,
+    started_tx: std::sync::mpsc::Sender<()>,
+    release_rx: tokio::sync::watch::Receiver<bool>,
+) -> (String, std::thread::JoinHandle<()>) {
+    let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        run(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let service = service_fn(move |_req: http::Request<hyper::body::Incoming>| {
+                if requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _ = started_tx.send(());
+                }
+                let mut rx = release_rx.clone();
+                async move {
+                    let _ = rx.wait_for(|ready| *ready).await;
+                    Ok::<_, Infallible>(
+                        http::Response::builder()
+                            .status(200)
+                            .body(BUNDLE.to_owned())
+                            .unwrap(),
+                    )
+                }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    });
+    let url = format!("http://{}/", addr_rx.recv().unwrap());
+    (url, handle)
+}
+
+#[test]
+fn concurrent_downloads_across_threads_share_one_flight() {
+    let dir = temp_dir("singleflight-threads");
+    let integrity = bundle_integrity(BUNDLE.as_bytes());
+    let flights = Arc::new(SingleFlight::default());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let registered = Arc::new(AtomicBool::new(false));
+    let register_calls = Arc::new(AtomicUsize::new(0));
+    let stored = Arc::new(Mutex::new(None::<Vec<u8>>));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+    let (url, server_thread) = start_gated_server(Arc::clone(&requests), started_tx, release_rx);
+    let dir_path = dir.to_path_buf();
+    let manager_id = 42;
+
+    let spawn_loader = || {
+        let flights = Arc::clone(&flights);
+        let dir_path = dir_path.clone();
+        let url = url.clone();
+        let integrity = integrity.clone();
+        let registered = Arc::clone(&registered);
+        let register_calls = Arc::clone(&register_calls);
+        let stored = Arc::clone(&stored);
+        std::thread::spawn(move || {
+            let tls = no_tls();
+            let source = BundleSource {
+                cache_dir: Some(&dir_path),
+                url_prefix: &url,
+                tls: &tls,
+                version: VERSION,
+                integrity: &integrity,
+            };
+            let res = run(load_bundle_into(
+                &flights,
+                manager_id,
+                &source,
+                || registered.load(Ordering::Acquire),
+                |bytes| {
+                    register_calls.fetch_add(1, Ordering::SeqCst);
+                    *stored.lock().unwrap() = Some(bytes.to_vec());
+                    registered.store(true, Ordering::Release);
+                    Ok(())
+                },
+            ));
+            // Both leader and follower must observe the bundle already registered upon return.
+            assert!(registered.load(Ordering::Acquire));
+            res
+        })
+    };
+
+    let t1 = spawn_loader();
+    // Wait until the first thread's HTTP request reaches the server so the second thread is
+    // guaranteed to join the in-flight entry from a separate OS thread and tokio runtime.
+    started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    let t2 = spawn_loader();
+
+    let key = FetchKey {
+        manager_id,
+        cache_dir: Some(dir_path.clone()),
+        url_prefix: url.clone(),
+        version: VERSION.to_owned(),
+        integrity: integrity.clone(),
+    };
+    wait_for_followers_blocking(&flights, &key, 1, Duration::from_secs(30));
+    let _ = release_tx.send(true);
+
+    t1.join().unwrap().unwrap();
+    t2.join().unwrap().unwrap();
+    server_thread.join().unwrap();
+
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(register_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(stored.lock().unwrap().as_deref(), Some(BUNDLE.as_bytes()));
+    assert_eq!(files(&dir), [bundle_file_name(VERSION)]);
+
+    // A subsequent call targeting the same manager observes `has_bundle() == true` and does not
+    // re-fetch or re-register; an independent manager_id still registers from the disk cache.
+    let tls = no_tls();
+    let source = BundleSource {
+        cache_dir: Some(&dir_path),
+        url_prefix: &url,
+        tls: &tls,
+        version: VERSION,
+        integrity: &integrity,
+    };
+    run(load_bundle_into(
+        &flights,
+        manager_id,
+        &source,
+        || registered.load(Ordering::Acquire),
+        |_| {
+            register_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    ))
+    .unwrap();
+    assert_eq!(register_calls.load(Ordering::SeqCst), 1);
+
+    let mut other_registered = None;
+    run(load_bundle_into(
+        &flights,
+        manager_id + 1,
+        &source,
+        || false,
+        |bytes| {
+            other_registered = Some(bytes.to_vec());
+            Ok(())
+        },
+    ))
+    .unwrap();
+    assert_eq!(other_registered.as_deref(), Some(BUNDLE.as_bytes()));
+}
+
+#[test]
+fn follower_waits_for_leader_registration_without_copying() {
+    let flights = Arc::new(SingleFlight::default());
+    let fetch_calls = Arc::new(AtomicUsize::new(0));
+    let register_calls = Arc::new(AtomicUsize::new(0));
+    let registered = Arc::new(AtomicBool::new(false));
+    let key = FetchKey {
+        manager_id: 7,
+        cache_dir: None,
+        url_prefix: "http://example/".to_owned(),
+        version: VERSION.to_owned(),
+        integrity: String::new(),
+    };
+
+    let (in_register_tx, in_register_rx) = std::sync::mpsc::channel();
+    let (finish_register_tx, finish_register_rx) = std::sync::mpsc::channel();
+    let (follower_done_tx, follower_done_rx) = std::sync::mpsc::channel();
+
+    // Leader fetches and then blocks inside `register` so we can prove followers do not wake
+    // until registration completes.
+    let leader = {
+        let flights = Arc::clone(&flights);
+        let key = key.clone();
+        let fetch_calls = Arc::clone(&fetch_calls);
+        let register_calls = Arc::clone(&register_calls);
+        let registered = Arc::clone(&registered);
+        std::thread::spawn(move || {
+            run(flights.run(
+                key,
+                || registered.load(Ordering::Acquire),
+                || {
+                    fetch_calls.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(Some(BUNDLE.as_bytes().to_vec())) }
+                },
+                |bytes| {
+                    assert_eq!(bytes, BUNDLE.as_bytes());
+                    in_register_tx.send(()).unwrap();
+                    finish_register_rx
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap();
+                    register_calls.fetch_add(1, Ordering::SeqCst);
+                    registered.store(true, Ordering::Release);
+                    Ok(())
+                },
+            ))
+        })
+    };
+
+    in_register_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+
+    let follower = {
+        let flights = Arc::clone(&flights);
+        let key = key.clone();
+        let fetch_calls = Arc::clone(&fetch_calls);
+        let register_calls = Arc::clone(&register_calls);
+        let registered = Arc::clone(&registered);
+        std::thread::spawn(move || {
+            let res = run(flights.run(
+                key,
+                || registered.load(Ordering::Acquire),
+                || {
+                    fetch_calls.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(Some(b"unexpected-follower-fetch".to_vec())) }
+                },
+                |_| {
+                    register_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            ));
+            let saw_registered = registered.load(Ordering::Acquire);
+            let _ = follower_done_tx.send(saw_registered);
+            assert!(
+                saw_registered,
+                "follower returned before leader completed registration"
+            );
+            res
+        })
+    };
+
+    wait_for_followers_blocking(&flights, &key, 1, Duration::from_secs(10));
+    // While the leader is blocked inside `register()`, registration has not completed and the
+    // follower must not have resolved.
+    assert!(!registered.load(Ordering::Acquire));
+    assert!(
+        follower_done_rx.try_recv().is_err(),
+        "follower resolved before leader finished registration"
+    );
+
+    finish_register_tx.send(()).unwrap();
+    leader.join().unwrap().unwrap();
+    follower.join().unwrap().unwrap();
+
+    assert!(
+        follower_done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+    );
+    assert_eq!(fetch_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(register_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn canceled_leader_hands_off_to_waiting_follower() {
+    local(async {
+        let flights = Rc::new(SingleFlight::default());
+        let calls = Rc::new(AtomicUsize::new(0));
+        let registered = Rc::new(RefCell::new(None::<Vec<u8>>));
+        let key = FetchKey {
+            manager_id: 9,
+            cache_dir: None,
+            url_prefix: "http://example/".to_owned(),
+            version: VERSION.to_owned(),
+            integrity: String::new(),
+        };
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let leader = {
+            let flights = Rc::clone(&flights);
+            let calls = Rc::clone(&calls);
+            let key = key.clone();
+            let mut entered_tx = Some(entered_tx);
+            tokio::task::spawn_local(async move {
+                flights
+                    .run(
+                        key,
+                        || false,
+                        move || {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            if let Some(tx) = entered_tx.take() {
+                                let _ = tx.send(());
+                            }
+                            std::future::pending()
+                        },
+                        |_| Ok(()),
+                    )
+                    .await
+            })
+        };
+        entered_rx.await.unwrap();
+
+        let follower = {
+            let flights = Rc::clone(&flights);
+            let calls = Rc::clone(&calls);
+            let registered = Rc::clone(&registered);
+            let key = key.clone();
+            tokio::task::spawn_local(async move {
+                flights
+                    .run(
+                        key,
+                        || false,
+                        move || {
+                            let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                            async move { Ok(Some(format!("attempt-{attempt}").into_bytes())) }
+                        },
+                        move |bytes| {
+                            *registered.borrow_mut() = Some(bytes.to_vec());
+                            Ok(())
+                        },
+                    )
+                    .await
+            })
+        };
+
+        wait_for_followers_async(&flights, &key, 1, Duration::from_secs(10)).await;
+        leader.abort();
+        let _ = leader.await;
+
+        follower.await.unwrap().unwrap();
+        assert_eq!(
+            registered.borrow().as_deref(),
+            Some(b"attempt-1".as_slice())
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    });
+}
+
+#[test]
+fn failed_flight_propagates_error_and_allows_retry() {
+    local(async {
+        let flights = Rc::new(SingleFlight::default());
+        let calls = Rc::new(AtomicUsize::new(0));
+        let register_calls = Rc::new(AtomicUsize::new(0));
+        let key = FetchKey {
+            manager_id: 11,
+            cache_dir: None,
+            url_prefix: "http://example/".to_owned(),
+            version: VERSION.to_owned(),
+            integrity: String::new(),
+        };
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let leader = {
+            let flights = Rc::clone(&flights);
+            let calls = Rc::clone(&calls);
+            let register_calls = Rc::clone(&register_calls);
+            let key = key.clone();
+            let mut entered_tx = Some(entered_tx);
+            let mut release_rx = Some(release_rx);
+            tokio::task::spawn_local(async move {
+                flights
+                    .run(
+                        key,
+                        || false,
+                        move || {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            if let Some(tx) = entered_tx.take() {
+                                let _ = tx.send(());
+                            }
+                            let rx = release_rx.take().unwrap();
+                            async move {
+                                rx.await.unwrap();
+                                Err(kj::failed!("transient download error"))
+                            }
+                        },
+                        move |_| {
+                            register_calls.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                    )
+                    .await
+            })
+        };
+        entered_rx.await.unwrap();
+
+        let follower = {
+            let flights = Rc::clone(&flights);
+            let calls = Rc::clone(&calls);
+            let register_calls = Rc::clone(&register_calls);
+            let key = key.clone();
+            tokio::task::spawn_local(async move {
+                flights
+                    .run(
+                        key,
+                        || false,
+                        move || {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            async { Ok(Some(b"unexpected".to_vec())) }
+                        },
+                        move |_| {
+                            register_calls.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                    )
+                    .await
+            })
+        };
+
+        wait_for_followers_async(&flights, &key, 1, Duration::from_secs(10)).await;
+        release_tx.send(()).unwrap();
+
+        let err1 = leader.await.unwrap().unwrap_err();
+        let err2 = follower.await.unwrap().unwrap_err();
+        assert!(err1.description().contains("transient download error"));
+        assert!(err2.description().contains("transient download error"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(register_calls.load(Ordering::SeqCst), 0);
+
+        // Once the failed flight finishes, a new caller retries cleanly.
+        let mut retried = None;
+        flights
+            .run(
+                key,
+                || false,
+                || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(Some(BUNDLE.as_bytes().to_vec())) }
+                },
+                |bytes| {
+                    retried = Some(bytes.to_vec());
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried.as_deref(), Some(BUNDLE.as_bytes()));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    });
 }

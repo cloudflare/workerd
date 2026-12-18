@@ -185,14 +185,12 @@ export default {
     }
 
     if (url.pathname === "/dynamic") {
-      const python = url.searchParams.has("python");
-      const worker = env.LOADER.get(python ? "python" : "inspector", () => ({
+      const worker = env.LOADER.get("inspector", () => ({
         compatibilityDate: "2026-01-01",
         allowExperimental: true,
-        compatibilityFlags: python ? ["python_workers"] :
-            ["nodejs_compat", "enable_nodejs_inspector_local_dev"],
-        mainModule: python ? "main.py" : "main.js",
-        modules: python ? { "main.py": "pass" } : { "main.js": "export default {}" },
+        compatibilityFlags: ["nodejs_compat", "enable_nodejs_inspector_local_dev"],
+        mainModule: "main.js",
+        modules: { "main.js": "export default {}" },
       }));
       try {
         return await worker.getEntrypoint().fetch(request);
@@ -1031,16 +1029,11 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
       assert.equal((await freshGetJson(port, `/resident?${kind}`)).count, 3);
     }
 
-    for (const [kind, reason] of [
-      ['python', /Python Workers are not supported with --multithreaded/],
-      [
-        'inspector',
-        /enable_nodejs_inspector_local_dev is not supported with --multithreaded/,
-      ],
-    ]) {
-      const result = await freshGetJson(port, `/dynamic?${kind}`);
-      assert.match(result.error, reason);
-    }
+    const result = await freshGetJson(port, '/dynamic');
+    assert.match(
+      result.error,
+      /enable_nodejs_inspector_local_dev is not supported with --multithreaded/
+    );
 
     // 12. Clean SIGTERM shutdown (code 0, not SIGKILL) with no leaked services. On Windows,
     //     Node's child.kill('SIGTERM') terminates the process via TerminateProcess so exit code is
@@ -1072,34 +1065,43 @@ test('workerd serve --multithreaded replicates Workers and shards DOs across bou
   }
 });
 
-test('workerd serve --multithreaded rejects --inspector-addr', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-insp-'));
-  const storageDir = join(dir, 'storage');
-  await mkdir(storageDir);
-  await writeFile(join(dir, 'worker.js'), WORKER_JS);
-  const configPath = join(dir, 'config.capnp');
-  await writeFile(configPath, makeConfig(storageDir));
+for (const [flag, pattern] of [
+  ['--inspector-addr=127.0.0.1:0', /--multithreaded.*--inspector-addr/i],
+  ['--python-save-snapshot', /--multithreaded.*--python-save-snapshot/i],
+  [
+    '--python-save-baseline-snapshot',
+    /--multithreaded.*--python-save-baseline-snapshot/i,
+  ],
+]) {
+  test(`workerd serve --multithreaded rejects ${flag}`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-flag-'));
+    const storageDir = join(dir, 'storage');
+    await mkdir(storageDir);
+    await writeFile(join(dir, 'worker.js'), WORKER_JS);
+    const configPath = join(dir, 'config.capnp');
+    await writeFile(configPath, makeConfig(storageDir));
 
-  try {
-    await assert.rejects(
-      execFileAsync(env.WORKERD_BINARY, [
-        'serve',
-        '--multithreaded',
-        '--loops=2',
-        '--inspector-addr=127.0.0.1:0',
-        configPath,
-      ]),
-      (err) => {
-        assert.notEqual(err.code, 0);
-        const output = `${err.stdout ?? ''}\n${err.stderr ?? ''}`;
-        assert.match(output, /--multithreaded.*--inspector-addr/i);
-        return true;
-      }
-    );
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+    try {
+      await assert.rejects(
+        execFileAsync(env.WORKERD_BINARY, [
+          'serve',
+          '--multithreaded',
+          '--loops=2',
+          flag,
+          configPath,
+        ]),
+        (err) => {
+          assert.notEqual(err.code, 0);
+          const output = `${err.stdout ?? ''}\n${err.stderr ?? ''}`;
+          assert.match(output, pattern);
+          return true;
+        }
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 for (const [feature, settings, reason] of [
   [
@@ -1111,11 +1113,6 @@ for (const [feature, settings, reason] of [
     'Workflows',
     'workflowsEngine = (workflows = [(className = "Flow", name = "flow")])',
     'Workflows are not supported with --multithreaded.',
-  ],
-  [
-    'Python Workers',
-    'compatibilityFlags = ["python_workers"]',
-    'Python Workers are not supported with --multithreaded.',
   ],
   [
     'enable_nodejs_inspector_local_dev',

@@ -7,6 +7,7 @@
 #include "loop-io.h"
 
 #include <workerd/api/memory-cache.h>
+#include <workerd/api/pyodide/pyodide.h>
 #include <workerd/io/async-trace.h>
 #include <workerd/io/release-version.embed.h>
 #include <workerd/jsg/setup.h>
@@ -117,6 +118,7 @@ class ProcessState::Impl {
     channelTokenKey = kj::encodeHex(keyBytes);
     memoryCacheProvider = kj::heap<api::MemoryCacheProvider>();
     bundledProcessState = kj::heap<BundledProcessState>();
+    pyodideBundleManager = kj::heap<api::pyodide::PyodideBundleManager>();
   }
 
   // Ends the --async-trace file. Every factory is gone, ending every context, so the exit line
@@ -139,6 +141,9 @@ class ProcessState::Impl {
   kj::String channelTokenKey;
   kj::Own<api::MemoryCacheProvider> memoryCacheProvider;
   kj::Own<BundledProcessState> bundledProcessState;
+  // Declared after `v8System` so cached `v8::CompiledWasmModule`s are destroyed before V8 tears
+  // down.
+  kj::Own<api::pyodide::PyodideBundleManager> pyodideBundleManager;
 };
 
 kj::Arc<ProcessState> ProcessState::start(const Options& options) {
@@ -153,7 +158,8 @@ ProcessState::ProcessState(kj::Own<Impl> implParam)
     : impl(kj::mv(implParam)),
       v8System(*impl->v8System),
       memoryCacheProvider(*impl->memoryCacheProvider),
-      bundledProcessState(*impl->bundledProcessState) {}
+      bundledProcessState(*impl->bundledProcessState),
+      pyodideBundleManager(*impl->pyodideBundleManager) {}
 
 ProcessState::~ProcessState() noexcept(false) {}
 

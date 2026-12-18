@@ -24,6 +24,9 @@ class AsyncTraceWriter;
 
 namespace workerd::api {
 class MemoryCacheProvider;
+namespace pyodide {
+class PyodideBundleManager;
+}  // namespace pyodide
 }  // namespace workerd::api
 
 namespace workerd::jsg {
@@ -94,6 +97,12 @@ class ProcessState final: public kj::AtomicRefcounted {
   const BundledProcessState& getBundledProcessState() const {
     return bundledProcessState;
   }
+  // Process-wide `PyodideBundleManager` for factories that opt into sharing state across threads
+  // of one serving config, so Pyodide bundles and their compiled Wasm modules are loaded once per
+  // process instead of once per worker loop.
+  const api::pyodide::PyodideBundleManager& getPyodideBundleManager() const KJ_LIFETIMEBOUND {
+    return pyodideBundleManager;
+  }
 
   kj::Arc<ProcessState> addRef() const {
     return addRefToThis();
@@ -104,6 +113,7 @@ class ProcessState final: public kj::AtomicRefcounted {
   jsg::V8System& v8System;
   api::MemoryCacheProvider& memoryCacheProvider;
   const BundledProcessState& bundledProcessState;
+  const api::pyodide::PyodideBundleManager& pyodideBundleManager;
 };
 
 // A worker factory over `config`, a shared encoded `Config` message the factory retains a

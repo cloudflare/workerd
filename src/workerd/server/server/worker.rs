@@ -364,8 +364,8 @@ impl WorkerService {
     }
 
     /// Every replica starts with the coordinator's channel numbers. Workers that are not
-    /// lazy-eligible (Python, module fallback, or errored under `--watch`) compile eagerly on
-    /// this loop without failing pool startup so tolerant watch mode stays up.
+    /// lazy-eligible (module fallback, snapshot creation, or errored under `--watch`) compile
+    /// eagerly on this loop without failing pool startup so tolerant watch mode stays up.
     async fn replica(
         factory: Rc<Factory>,
         metadata: &Arc<WorkerMetadata>,

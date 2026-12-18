@@ -92,6 +92,13 @@ pub fn serve(
     watch: Option<Watch>,
 ) -> Result<i32> {
     let lazy_single_thread = matches!(mode, ServeMode::SingleThreadedAuto);
+    run_options.python_save_snapshot_flag = if options.python_save_snapshot {
+        Some("--python-save-snapshot")
+    } else if options.python_save_baseline_snapshot {
+        Some("--python-save-baseline-snapshot")
+    } else {
+        None
+    };
     let command = move |factory, structured, host| {
         run_options.multithread_host = host;
         run_options.lazy_single_thread = lazy_single_thread;

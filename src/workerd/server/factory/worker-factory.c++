@@ -1664,21 +1664,20 @@ void indexDynamicChannels(DynamicWorkerSource& source, ChannelTable& channels) {
   });
 }
 
-// Loads the Pyodide bundle a Python worker's flags select (server/pyodide.rs).
-kj::Promise<void> preloadPython(WorkerFactory::Impl& factory, CompatibilityFlags::Reader flags) {
-  auto& options = *factory.options;
+// Loads the Pyodide bundle a Python worker's flags select (server/pyodide.rs) and registers it in
+// the factory's effective `PyodideBundleManager` (shared across threads when `share_process_state`
+// is set).
+kj::Promise<void> preloadPython(
+    const WorkerFactory& constFactory, CompatibilityFlags::Reader flags) {
+  auto& options = *constFactory.getImpl().options;
   if (!options.pythonPreload || !flags.getPythonWorkers()) co_return;
   KJ_IF_SOME(release, getPythonSnapshotRelease(flags)) {
     const auto& manager = options.pythonConfig.bundleManager();
     auto version = getPythonBundleName(release);
     if (manager.getPyodideBundle(version) != kj::none) co_return;
-    auto bytes = co_await pyodide_bundle_fetch(
+    co_await pyodide_bundle_load(constFactory,
         toRust(kj::Maybe<kj::StringPtr>(options.pyodideBundleDiskCacheDir)), toRust(version),
         toRust(release.getIntegrity()));
-    // Empty when there is no bundle to be had. Another worker may have loaded the bundle while
-    // this one waited.
-    if (bytes.empty()) co_return;
-    manager.setPyodideBundleDataIfAbsent(kj::mv(version), bytes.as<KjCopy>());
   }
 }
 
@@ -1725,11 +1724,8 @@ bool supportsStartupSnapshot(kj::StringPtr name,
   return false;
 }
 
-// Pyodide cannot run across the worker pool. An in-process inspector can pause a worker thread.
+// An in-process inspector can pause a worker thread.
 kj::Maybe<kj::StringPtr> refusedInMultithreaded(CompatibilityFlags::Reader flags) {
-  if (flags.getPythonWorkers()) {
-    return "Python Workers are not supported with --multithreaded."_kj;
-  }
   if (flags.getEnableNodeJsInspectorLocalDev()) {
     return "enable_nodejs_inspector_local_dev is not supported with --multithreaded."_kj;
   }
@@ -1758,17 +1754,16 @@ struct PreparedWorker {
 
 enum class CompileMode { EAGER, LAZY };
 
-bool isLazyEligible(const WorkerProgram& program,
-    CompatibilityFlags::Reader featureFlags,
-    kj::Maybe<kj::StringPtr> moduleFallback,
-    const WorkerSource& workerSource) {
-  // A module fallback can block on a network service, and preloading Python mutates
-  // the factory's bundle manager. Neither belongs on a stoppable compiler thread.
-  if (program.isDynamic || featureFlags.getPythonWorkers() || moduleFallback != kj::none) {
+bool isLazyEligible(const WorkerFactory::Options& options,
+    const WorkerProgram& program,
+    kj::Maybe<kj::StringPtr> moduleFallback) {
+  // A module fallback can block on a network service, and snapshot creation writes to disk on
+  // startup. Neither belongs on a stoppable compiler thread. The snapshot creation check is
+  // defense-in-depth alongside `check_multithread()`, which refuses those flags under
+  // `--multithreaded`.
+  if (program.isDynamic || moduleFallback != kj::none || options.pythonConfig.createSnapshot ||
+      options.pythonConfig.createBaselineSnapshot) {
     return false;
-  }
-  KJ_IF_SOME(modules, workerSource.variant.tryGet<WorkerSource::ModulesSource>()) {
-    if (modules.isPython) return false;
   }
   return true;
 }
@@ -1825,7 +1820,9 @@ PreparedWorker prepareConfigWorker(
     KJ_IF_SOME(modules,
         KJ_ASSERT_NONNULL(prepared.source).variant.tryGet<WorkerSource::ModulesSource>()) {
       for (auto& module: modules.modules) {
-        if (module.name == "lazy-test.js"_kj) modules.mainModule = module.name;
+        if (module.name == "lazy-test.js"_kj || module.name == "lazy-test.py"_kj) {
+          modules.mainModule = module.name;
+        }
       }
     }
   }
@@ -1836,8 +1833,7 @@ PreparedWorker prepareConfigWorker(
   };
   // The server passes the header only under `--experimental`.
   KJ_IF_SOME(header, spec.access_blob_header) impl.accessBlobHeader = kj::str(header);
-  prepared.lazyEligible = isLazyEligible(
-      impl, prepared.featureFlags, prepared.moduleFallback, KJ_ASSERT_NONNULL(prepared.source));
+  prepared.lazyEligible = isLazyEligible(options, impl, prepared.moduleFallback);
   return prepared;
 }
 
@@ -1867,9 +1863,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
     heapLimit = static_cast<size_t>(spec.memory_limit_mb) << 20;
   }
 
-  static const api::pyodide::PythonConfig noPython{
-    .createSnapshot = false, .createBaselineSnapshot = false};
-  const auto& pythonConfig = lazy == kj::none ? options.pythonConfig : noPython;
+  const auto& pythonConfig = options.pythonConfig;
   auto& timing = impl->startupTiming;
   auto startTime = bench_clock_now();
   // How long it has been since `start`.
@@ -2171,7 +2165,7 @@ kj::Promise<kj::Own<WorkerProgram>> compileWorker(const WorkerFactory& constFact
     // The server passes the header only under `--experimental`.
     KJ_IF_SOME(header, spec.access_blob_header) impl.accessBlobHeader = kj::str(header);
   }
-  co_await preloadPython(factory, prepared.featureFlags);
+  co_await preloadPython(constFactory, prepared.featureFlags);
   co_return compileWorkerSync(factory, spec, kj::mv(prepared), registrar);
 }
 
@@ -2253,6 +2247,23 @@ bool factory_assets_navigation_prefers_asset_serving(
     return ::rust::String(refused.cStr());
   }
   return {};
+}
+
+size_t factory_pyodide_bundle_manager_id(const WorkerFactory& factory) {
+  const auto& manager = factory.getImpl().options->pythonConfig.bundleManager();
+  return reinterpret_cast<uintptr_t>(&manager);
+}
+
+bool factory_has_pyodide_bundle(const WorkerFactory& factory, ::rust::Str version) {
+  const auto& manager = factory.getImpl().options->pythonConfig.bundleManager();
+  return manager.getPyodideBundle(kj::StringPtr(version.data(), version.size())) != kj::none;
+}
+
+void factory_register_pyodide_bundle(
+    const WorkerFactory& factory, ::rust::Str version, ::rust::Slice<const uint8_t> bytes) {
+  const auto& manager = factory.getImpl().options->pythonConfig.bundleManager();
+  manager.setPyodideBundleDataIfAbsent(
+      kj::str(kj::StringPtr(version.data(), version.size())), bytes.as<KjCopy>());
 }
 
 WorkerInfo worker_info(const CompiledWorker& worker) {

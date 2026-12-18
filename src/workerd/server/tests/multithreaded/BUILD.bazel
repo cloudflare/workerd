@@ -1,4 +1,11 @@
+load("//:build/python_metadata.bzl", "BUNDLE_VERSION_INFO")
 load("//:build/wd_js_test.bzl", "wd_js_test")
+
+_PYODIDE = BUNDLE_VERSION_INFO["314.0.6"]
+
+_PYODIDE_BUNDLE = "//src/pyodide/tests:pyodide_%s.capnp.bin@rule" % _PYODIDE["id"]
+
+_PYODIDE_SNAPSHOT = "//src/pyodide/tests:%s" % _PYODIDE["baseline_snapshot"]
 
 wd_js_test(
     name = "multithreaded-test",
@@ -51,4 +58,29 @@ wd_js_test(
         "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
     },
     tags = ["js-test"],
+)
+
+wd_js_test(
+    name = "python-multithreaded-test",
+    size = "large",
+    data = [
+        _PYODIDE_BUNDLE,
+        _PYODIDE_SNAPSHOT,
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests/cluster:fake-s3_js_lib",
+    ],
+    entry_point = "python-multithreaded-test.mjs",
+    env = {
+        "KJ_CLEAN_SHUTDOWN": "1",
+        "PYODIDE_BUNDLE_FILE": "$(rootpath %s)" % _PYODIDE_BUNDLE,
+        "PYODIDE_COMPAT_FLAG": _PYODIDE["enable_flag_name"],
+        "PYODIDE_SNAPSHOT_FILE": "$(rootpath %s)" % _PYODIDE_SNAPSHOT,
+        "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
+    },
+    shard_count = 7,
+    tags = [
+        "js-test",
+        "no-coverage",
+        "python",
+    ],
 )

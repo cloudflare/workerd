@@ -157,112 +157,139 @@ fn pre_reload_runs_registered_hook_once() {
     assert_eq!(count.get(), 1);
 }
 
-#[test]
-fn check_multithread_enforces_obstacles_on_lazy_single_thread() {
+fn run_multithread_check(
+    in_memory: bool,
+    lazy_single_thread: bool,
+    inspector: Option<&str>,
+    python_save_snapshot_flag: Option<&'static str>,
+) -> (bool, Vec<String>) {
     use std::cell::RefCell;
 
     use kj_rs::KjMaybe;
 
-    let run_check = |in_memory: bool, lazy_single_thread: bool, inspector: Option<&str>| {
-        let mut msg = capnp::message::Builder::new_default();
-        {
-            let mut services = msg.init_root::<config::Builder>().init_services(1);
-            let mut svc = services.reborrow().get(0);
-            svc.set_name("app");
-            let mut worker = svc.init_worker();
-            worker.set_compatibility_date("2025-01-01");
-            if in_memory {
-                worker
-                    .reborrow()
-                    .init_durable_object_storage()
-                    .set_in_memory(());
-            }
-            let mut mods = worker.init_modules(1);
-            let mut m = mods.reborrow().get(0);
-            m.set_name("index.js");
-            m.set_es_module("export default { fetch() { return new Response('ok'); } };");
+    let mut msg = capnp::message::Builder::new_default();
+    {
+        let mut services = msg.init_root::<config::Builder>().init_services(1);
+        let mut svc = services.reborrow().get(0);
+        svc.set_name("app");
+        let mut worker = svc.init_worker();
+        worker.set_compatibility_date("2025-01-01");
+        if in_memory {
+            worker
+                .reborrow()
+                .init_durable_object_storage()
+                .set_in_memory(());
         }
-        let words: Vec<u64> = capnp::serialize::write_message_to_words(&msg)
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .copied()
-            .map(u64::from_ne_bytes)
-            .collect();
+        let mut mods = worker.init_modules(1);
+        let mut m = mods.reborrow().get(0);
+        m.set_name("index.js");
+        m.set_es_module("export default { fetch() { return new Response('ok'); } };");
+    }
+    let words: Vec<u64> = capnp::serialize::write_message_to_words(&msg)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .copied()
+        .map(u64::from_ne_bytes)
+        .collect();
 
-        let mut rt = kj_rs_tokio::Runtime::new().unwrap();
-        let io = ffi::loop_io_new(rt.context()).unwrap();
-        let raw = ffi::factory_new(
-            &crate::config::tests::PROCESS,
-            io.clone(),
-            ffi::encoded_config_new(words),
-            &ffi::FactoryOptions {
-                console_mode: ffi::ConsoleMode::STDOUT,
-                async_trace_stacks: KjMaybe::None,
-                async_trace_promises: false,
-                experimental: false,
-                pyodide_bundle_disk_cache_dir: KjMaybe::None,
-                python_save_snapshot: false,
-                python_save_baseline_snapshot: false,
-                python_load_snapshot: KjMaybe::None,
-                python_snapshot_dir: KjMaybe::None,
-                compat_date_override: KjMaybe::None,
-                default_compat_date: KjMaybe::None,
-                sync_storage: false,
-                tail_workers: false,
-                force_new_module_registry: false,
-                startup_snapshots: false,
-                python_preload: false,
-                share_process_state: false,
-                multithreaded: false,
-            },
-        )
-        .unwrap();
-        let factory = Rc::new(Factory::new(raw));
-        let errors = Rc::new(RefCell::new(Vec::<String>::new()));
-        let sink = Rc::clone(&errors);
-        let report = Reporter::new(
-            Box::new(move |e| sink.borrow_mut().push(e)),
-            Box::new(|_| {}),
-            false,
-        );
-        let options = RunOptions {
-            lazy_single_thread,
-            inspector: inspector.map(str::to_owned),
-            ..RunOptions::default()
-        };
-        let refused = rt
-            .block_on(async move {
-                let message = factory.config().unwrap();
-                let config = message.get_root::<config::Reader>().unwrap();
-                let refused = check_multithread(&factory, config, &options, &report).unwrap();
-                crate::entry::shutdown(factory).await.unwrap();
-                drop(io);
-                refused
-            })
-            .unwrap();
-        let collected = errors.borrow().clone();
-        (refused, collected)
+    let mut rt = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(rt.context()).unwrap();
+    let raw = ffi::factory_new(
+        &crate::config::tests::PROCESS,
+        io.clone(),
+        ffi::encoded_config_new(words),
+        &ffi::FactoryOptions {
+            console_mode: ffi::ConsoleMode::STDOUT,
+            async_trace_stacks: KjMaybe::None,
+            async_trace_promises: false,
+            experimental: false,
+            pyodide_bundle_disk_cache_dir: KjMaybe::None,
+            python_save_snapshot: false,
+            python_save_baseline_snapshot: false,
+            python_load_snapshot: KjMaybe::None,
+            python_snapshot_dir: KjMaybe::None,
+            compat_date_override: KjMaybe::None,
+            default_compat_date: KjMaybe::None,
+            sync_storage: false,
+            tail_workers: false,
+            force_new_module_registry: false,
+            startup_snapshots: false,
+            python_preload: false,
+            share_process_state: false,
+            multithreaded: false,
+        },
+    )
+    .unwrap();
+    let factory = Rc::new(Factory::new(raw));
+    let errors = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = Rc::clone(&errors);
+    let report = Reporter::new(
+        Box::new(move |e| sink.borrow_mut().push(e)),
+        Box::new(|_| {}),
+        false,
+    );
+    let options = RunOptions {
+        lazy_single_thread,
+        inspector: inspector.map(str::to_owned),
+        python_save_snapshot_flag,
+        ..RunOptions::default()
     };
+    let refused = rt
+        .block_on(async move {
+            let message = factory.config().unwrap();
+            let config = message.get_root::<config::Reader>().unwrap();
+            let refused = check_multithread(&factory, config, &options, &report).unwrap();
+            crate::entry::shutdown(factory).await.unwrap();
+            drop(io);
+            refused
+        })
+        .unwrap();
+    let collected = errors.borrow().clone();
+    (refused, collected)
+}
 
+#[test]
+fn check_multithread_enforces_obstacles_on_lazy_single_thread() {
     // Plain single-threaded skips multithreading compatibility checks.
-    let (refused, errs) = run_check(true, false, Some("127.0.0.1:0"));
+    let (refused, errs) = run_multithread_check(
+        true,
+        false,
+        Some("127.0.0.1:0"),
+        Some("--python-save-snapshot"),
+    );
     assert!(!refused, "unexpected errors: {errs:?}");
 
     // Auto single-threaded fallback (`--multithreaded` on a small container) still enforces them.
-    let (refused, errs) = run_check(false, true, Some("127.0.0.1:0"));
+    let (refused, errs) = run_multithread_check(false, true, Some("127.0.0.1:0"), None);
     assert!(refused);
     assert!(
         errs.iter().any(|e| e.contains("--inspector-addr")),
         "{errs:?}"
     );
 
-    let (refused, errs) = run_check(true, true, None);
+    let (refused, errs) = run_multithread_check(false, true, None, Some("--python-save-snapshot"));
+    assert!(refused);
+    assert!(
+        errs.iter().any(|e| e.contains("--python-save-snapshot")),
+        "{errs:?}"
+    );
+
+    let (refused, errs) =
+        run_multithread_check(false, true, None, Some("--python-save-baseline-snapshot"));
+    assert!(refused);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("--python-save-baseline-snapshot")),
+        "{errs:?}"
+    );
+
+    let (refused, errs) = run_multithread_check(true, true, None, None);
     assert!(refused);
     assert!(errs.iter().any(|e| e.contains("inMemory")), "{errs:?}");
 
     // Compatible configs still pass under auto single-threaded fallback.
-    let (refused, errs) = run_check(false, true, None);
+    let (refused, errs) = run_multithread_check(false, true, None, None);
     assert!(!refused, "unexpected errors: {errs:?}");
 }
 

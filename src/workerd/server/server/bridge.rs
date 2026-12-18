@@ -49,7 +49,7 @@ pub use crate::log::ThreadBody;
 pub use crate::log::thread_body_run;
 pub use crate::otlp_export::OtlpExportHandle;
 pub use crate::otlp_export::otlp_export;
-pub use crate::pyodide::pyodide_bundle_fetch;
+pub use crate::pyodide::pyodide_bundle_load;
 pub use crate::services::udp::UdpEgress;
 pub use crate::tasks::SpawnedTask;
 pub use crate::tasks::task_run;
@@ -163,7 +163,8 @@ pub mod ffi {
         /// The `allow_irrevocable_stub_storage` compatibility flag: whether channel tokens the
         /// worker hands out may outlive the process.
         persistent_self_tokens: bool,
-        /// Config workers that can start without Pyodide or a module fallback service.
+        /// Config workers that can compile lazily on demand (including Python workers, unless
+        /// creating snapshots or using a module fallback service).
         lazy_eligible: bool,
         /// The URL of the main module, under which the bundle's modules resolve; empty for a
         /// script that is not a module.
@@ -620,6 +621,16 @@ pub mod ffi {
             factory: &WorkerFactory,
             config_service: u32,
         ) -> Result<String>;
+        /// Identity key for this factory's effective `PyodideBundleManager`.
+        fn factory_pyodide_bundle_manager_id(factory: &WorkerFactory) -> usize;
+        /// Whether `version` is already registered in this factory's `PyodideBundleManager`.
+        fn factory_has_pyodide_bundle(factory: &WorkerFactory, version: &str) -> bool;
+        /// Registers `bytes` under `version` in this factory's `PyodideBundleManager` if absent.
+        fn factory_register_pyodide_bundle(
+            factory: &WorkerFactory,
+            version: &str,
+            bytes: &[u8],
+        ) -> Result<()>;
 
         /// A compiled worker: the isolate, script and `Worker` plus what was learned compiling
         /// them.
@@ -1272,17 +1283,16 @@ pub mod ffi {
         type SpawnedTask;
         async fn task_run(task: Box<SpawnedTask>) -> Result<()>;
 
-        /// The bytes of Pyodide bundle `version` (pyodide.rs): read from the disk cache in
-        /// `cache_dir`, else downloaded and written to the cache. Empty when there is no bundle
-        /// to be had; a bundle is never empty.
-        // TODO(cleanup): Return `KjMaybe<Vec<u8>>` rather than an empty `Vec` for no bundle, once
-        // the cxx fork's `KjMaybe` supports `Vec` (`check_type_kj_maybe` in
-        // src/rust/cxx/syntax/check.rs).
-        async unsafe fn pyodide_bundle_fetch<'a>(
+        /// Loads Pyodide bundle `version` (pyodide.rs) from the disk cache in `cache_dir` (or
+        /// downloads and caches it) and registers it into `factory`'s effective
+        /// `PyodideBundleManager`. Concurrent calls targeting the same bundle manager coalesce
+        /// both the download and registration so followers wait without copying bundle bytes.
+        async unsafe fn pyodide_bundle_load<'a>(
+            factory: &'a WorkerFactory,
             cache_dir: KjMaybe<&'a str>,
             version: &'a str,
             integrity: &'a str,
-        ) -> Result<Vec<u8>>;
+        ) -> Result<()>;
 
         /// The server, for the factory's callbacks: resolving channel tokens and debug-port
         /// requests to channels. A weak handle: the server owns the factory, and every call

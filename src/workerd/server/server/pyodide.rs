@@ -13,16 +13,24 @@
 //!
 //! The download is one HTTP/1.1 GET on the calling thread's tokio runtime, over TLS verified by
 //! the platform's trust store (kj-hyper's `trust_browser_cas`). The cache is read and written on
-//! tokio's blocking pool, as a bundle is tens of MB.
+//! tokio's blocking pool, as a bundle is tens of MB. Concurrent loads for the same bundle across
+//! worker threads are coalesced in-process by [`SingleFlight`] so each bundle is downloaded and
+//! written to the disk cache once.
 
+use std::collections::HashMap;
 use std::fs;
 use std::fs::OpenOptions;
+use std::future::Future;
 use std::future::poll_fn;
 use std::io;
 use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::pin::pin;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::PoisonError;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -35,8 +43,10 @@ use kj_hyper::tls::TlsOptions;
 use kj_rs::KjMaybe;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
+use tokio::sync::watch;
 
 use crate::Result;
+use crate::bridge::ffi;
 
 /// Where released bundles are downloaded from: the bundle's file name is appended.
 const BUNDLE_URL_PREFIX: &str = "https://pyodide-capnp-bin.edgeworker.net/";
@@ -257,36 +267,229 @@ where
     }
 }
 
-/// See the bridge's declaration: [`load_bundle`] from [`BUNDLE_URL_PREFIX`], empty for no
-/// bundle.
+/// Key identifying an in-flight bundle load in [`SingleFlight`].
+///
+/// Scoped by `manager_id` (the target `PyodideBundleManager`'s address) so factories sharing
+/// `ProcessState::pyodideBundleManager` coalesce both download and registration, while independent
+/// non-shared factories still register into their own managers. TLS options are uniform per
+/// process (`trust_browser_cas: true` outside tests).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FetchKey {
+    manager_id: usize,
+    cache_dir: Option<PathBuf>,
+    url_prefix: String,
+    version: String,
+    integrity: String,
+}
+
+#[derive(Clone)]
+enum FlightState {
+    Running,
+    Done(Result<()>),
+}
+
+/// Coalesces concurrent bundle loads and manager registrations for the same [`FetchKey`] across
+/// threads and tokio runtimes.
+///
+/// The first caller checks whether the bundle is already registered, loads it if needed, registers
+/// the bytes in the target `PyodideBundleManager`, and only then broadcasts `Result<()>` to
+/// waiting followers (avoiding both a post-download registration gap and N-way copies of the
+/// bundle bytes). If the leader future is dropped before finishing, its drop guard removes the
+/// entry and drops the sender, closing the watch channel so waiting followers wake and take over.
+#[derive(Default)]
+struct SingleFlight {
+    in_flight: Mutex<HashMap<FetchKey, watch::Sender<FlightState>>>,
+}
+
+/// Removes an unfinished flight and closes the watch channel if the leader is dropped or panics.
+struct FlightGuard<'a> {
+    flights: &'a SingleFlight,
+    key: Option<FetchKey>,
+    tx: Option<watch::Sender<FlightState>>,
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        if let (Some(key), Some(tx)) = (self.key.take(), self.tx.take()) {
+            self.flights.remove(&key, &tx);
+        }
+    }
+}
+
+impl SingleFlight {
+    fn remove(&self, key: &FetchKey, tx: &watch::Sender<FlightState>) {
+        let mut map = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.get(key).is_some_and(|cur| cur.same_channel(tx)) {
+            map.remove(key);
+        }
+    }
+
+    async fn run<H, F, Fut, R>(
+        &self,
+        key: FetchKey,
+        mut has_bundle: H,
+        mut fetch: F,
+        mut register: R,
+    ) -> Result<()>
+    where
+        H: FnMut() -> bool,
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<Option<Vec<u8>>>>,
+        R: FnMut(&[u8]) -> Result<()>,
+    {
+        loop {
+            let role = {
+                let mut map = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(tx) = map.get(&key) {
+                    let rx = tx.subscribe();
+                    drop(map);
+                    Either::Right(rx)
+                } else {
+                    let (tx, _rx) = watch::channel(FlightState::Running);
+                    map.insert(key.clone(), tx.clone());
+                    drop(map);
+                    Either::Left(tx)
+                }
+            };
+            match role {
+                Either::Left(tx) => {
+                    let mut guard = FlightGuard {
+                        flights: self,
+                        key: Some(key),
+                        tx: Some(tx),
+                    };
+                    // Recheck after claiming leadership in case a previous leader finished
+                    // registering right before we entered `in_flight`.
+                    let result = if has_bundle() {
+                        Ok(())
+                    } else {
+                        match fetch().await {
+                            Ok(Some(bytes)) if bytes.is_empty() => Err(kj::failed!(
+                                "Pyodide bundle is empty; version = {}",
+                                guard.key.as_ref().map_or("", |k| k.version.as_str())
+                            )),
+                            Ok(Some(bytes)) => register(&bytes),
+                            Ok(None) => Ok(()),
+                            Err(e) => Err(e),
+                        }
+                    };
+                    if let (Some(key), Some(tx)) = (guard.key.take(), guard.tx.take()) {
+                        self.remove(&key, &tx);
+                        if tx.receiver_count() > 0 {
+                            let _ = tx.send(FlightState::Done(result.clone()));
+                        }
+                    }
+                    return result;
+                }
+                Either::Right(mut rx) => loop {
+                    let state = rx.borrow_and_update().clone();
+                    match state {
+                        FlightState::Running => {
+                            // `Err` means the leader dropped its `tx` without finishing; retry to
+                            // claim leadership or join the next leader.
+                            if rx.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                        FlightState::Done(result) => return result,
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// Process-wide single-flight table shared by all worker threads calling [`pyodide_bundle_load`].
+fn shared_flights() -> &'static SingleFlight {
+    static IN_FLIGHT: OnceLock<SingleFlight> = OnceLock::new();
+    IN_FLIGHT.get_or_init(SingleFlight::default)
+}
+
+/// Where to locate and verify a Pyodide bundle.
+struct BundleSource<'a> {
+    cache_dir: Option<&'a Path>,
+    url_prefix: &'a str,
+    tls: &'a TlsOptions,
+    version: &'a str,
+    integrity: &'a str,
+}
+
+async fn load_bundle_into(
+    flights: &SingleFlight,
+    manager_id: usize,
+    source: &BundleSource<'_>,
+    has_bundle: impl FnMut() -> bool,
+    register: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    let key = FetchKey {
+        manager_id,
+        cache_dir: source
+            .cache_dir
+            .filter(|dir| dir.is_dir())
+            .map(Path::to_owned),
+        url_prefix: source.url_prefix.to_owned(),
+        version: source.version.to_owned(),
+        integrity: source.integrity.to_owned(),
+    };
+    flights
+        .run(
+            key,
+            has_bundle,
+            || {
+                load_bundle(
+                    source.cache_dir,
+                    source.url_prefix,
+                    source.tls,
+                    source.version,
+                    source.integrity,
+                )
+            },
+            register,
+        )
+        .await
+}
+
+/// Loads a Pyodide bundle and registers it in `factory`'s `PyodideBundleManager`.
+///
+/// See the bridge's declaration: reads from `cache_dir` or downloads from [`BUNDLE_URL_PREFIX`],
+/// coalescing concurrent calls targeting the same bundle manager across threads.
 ///
 /// # Errors
 ///
-/// As for [`load_bundle`], or an empty bundle, which would read as no bundle.
-pub async fn pyodide_bundle_fetch<'a>(
+/// As for [`load_bundle`], an empty bundle, or a manager registration failure.
+pub async fn pyodide_bundle_load<'a>(
+    factory: &'a ffi::WorkerFactory,
     cache_dir: KjMaybe<&'a str>,
     version: &'a str,
     integrity: &'a str,
-) -> Result<Vec<u8>> {
+) -> Result<()> {
     let cache_dir: Option<&str> = cache_dir.into();
     let tls = TlsOptions {
         trust_browser_cas: true,
         ..TlsOptions::default()
     };
-    let bundle = load_bundle(
-        cache_dir.map(Path::new),
-        BUNDLE_URL_PREFIX,
-        &tls,
+    let source = BundleSource {
+        cache_dir: cache_dir.map(Path::new),
+        url_prefix: BUNDLE_URL_PREFIX,
+        tls: &tls,
         version,
         integrity,
+    };
+    let manager_id = ffi::factory_pyodide_bundle_manager_id(factory);
+    load_bundle_into(
+        shared_flights(),
+        manager_id,
+        &source,
+        || ffi::factory_has_pyodide_bundle(factory, version),
+        |bytes| ffi::factory_register_pyodide_bundle(factory, version, bytes).map_err(Into::into),
     )
-    .await?;
-    match bundle {
-        Some(bytes) if bytes.is_empty() => {
-            Err(kj::failed!("Pyodide bundle is empty; version = {version}"))
-        }
-        bundle => Ok(bundle.unwrap_or_default()),
-    }
+    .await
 }
 
 #[cfg(test)]

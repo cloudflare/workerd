@@ -166,7 +166,8 @@ Python:
   --pyodide-bundle-disk-cache-dir <dir> caches downloads;
   --python-snapshot-dir <dir>, --python-save-snapshot,
   --python-save-baseline-snapshot and --python-load-snapshot <path>
-  manage snapshots.
+  manage snapshots. Saving snapshots cannot be used with --multithreaded
+  unless --loops=1.
 "
     };
 }

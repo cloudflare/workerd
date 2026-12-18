@@ -233,6 +233,7 @@ kj::Own<WorkerFactory> factory_new(const ProcessState& process,
     options->channelTokenKey = process.getChannelTokenKey();
     options->memoryCacheProvider = process.getMemoryCacheProvider();
     options->bundledProcessState = process.getBundledProcessState();
+    options->pythonConfig.sharedPyodideBundleManager = process.getPyodideBundleManager();
   }
   return newWorkerFactory(process, kj::mv(io), kj::mv(options), kj::mv(config));
 }

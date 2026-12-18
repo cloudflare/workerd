@@ -288,6 +288,14 @@ bool factory_assets_navigation_prefers_asset_serving(
 // Returns the compatibility flag refusal for services[configService], or an empty string.
 ::rust::String factory_refused_in_multithreaded(
     const WorkerFactory& factory, uint32_t configService);
+// Identity key for this factory's effective `PyodideBundleManager` (shared across threads when
+// `share_process_state` is set, distinct per factory otherwise).
+size_t factory_pyodide_bundle_manager_id(const WorkerFactory& factory);
+// Whether `version` is already registered in this factory's effective `PyodideBundleManager`.
+bool factory_has_pyodide_bundle(const WorkerFactory& factory, ::rust::Str version);
+// Registers `bytes` under `version` in this factory's effective `PyodideBundleManager` if absent.
+void factory_register_pyodide_bundle(
+    const WorkerFactory& factory, ::rust::Str version, ::rust::Slice<const uint8_t> bytes);
 WorkerInfo worker_info(const CompiledWorker& worker);
 void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const uint64_t> globals);
 void worker_set_otlp_exporter(const CompiledWorker& worker,

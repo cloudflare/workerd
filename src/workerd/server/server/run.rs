@@ -143,6 +143,9 @@ pub struct RunOptions {
     /// deployment, and retain lazy isolate compilation and memory-scaled LRU eviction on the
     /// single serving loop.
     pub lazy_single_thread: bool,
+    /// `--python-save-snapshot` or `--python-save-baseline-snapshot`, when set (refused under
+    /// `--multithreaded`).
+    pub python_save_snapshot_flag: Option<&'static str>,
 }
 
 /// The control channel (`--control-fd`), written line by line; a failed write is logged. The
@@ -232,6 +235,10 @@ fn check_multithread(
     }
     if options.inspector.is_some() {
         report.error("--multithreaded cannot be used with --inspector-addr.");
+        return Ok(true);
+    }
+    if let Some(flag) = options.python_save_snapshot_flag {
+        report.error(format!("--multithreaded cannot be used with {flag}."));
         return Ok(true);
     }
     refuse_obstacles(factory, config, report)?;

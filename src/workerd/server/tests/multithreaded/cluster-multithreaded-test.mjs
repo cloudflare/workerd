@@ -1286,21 +1286,9 @@ const DEPLOYMENTS = {
     durableObjectStorage = (localDisk = "local"),
     bindings = [(name = "PROBE", wrapped = (moduleName = "probe:binding"))]`
   ),
-  python: `(name = "python", worker = (
-    modules = [(name = "main.py", pythonModule = "raise Exception('refused Python ran')")],
-    compatibilityDate = "2026-01-01",
-    compatibilityFlags = ["python_workers"],
-  ))`,
 };
 
-const REFUSED = [
-  'flow',
-  'missing',
-  'app',
-  'app-workflows',
-  'inspected',
-  'python',
-];
+const REFUSED = ['flow', 'missing', 'app', 'app-workflows', 'inspected'];
 
 function deploymentNode() {
   const bindings = [...REFUSED, 'binder', 'healthy'].map(
@@ -1464,7 +1452,7 @@ test('multithreaded cluster workers isolate refused deployment services', async 
   assert.doesNotMatch(log, /a service leaked/);
   assert.doesNotMatch(
     log,
-    /refused Workflow ran|refused Python ran|extension binding factory ran/
+    /refused Workflow ran|extension binding factory ran/
   );
   assert.match(
     log,
@@ -1488,9 +1476,5 @@ test('multithreaded cluster workers isolate refused deployment services', async 
   assert.match(
     log,
     /deployment "inspected": service inspected: enable_nodejs_inspector_local_dev is not supported with --multithreaded\./
-  );
-  assert.match(
-    log,
-    /deployment "python": service python: Python Workers are not supported with --multithreaded\./
   );
 });
