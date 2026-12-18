@@ -40,9 +40,11 @@ namespace workerd {
 // No accessor is called, and a property changed and then restored is not found.
 //
 // The bootstrap records the context before its first script runs, and checks it once, when the
-// post-snapshot phase ends: recording and comparing the built-ins each take a few milliseconds
-// in a debug build. It checks the globals before the embedder's scripts run. A context restored
-// from a zygote's snapshot runs no script, so it is not checked: the zygote's own context was.
+// post-snapshot phase ends. It checks the globals before the embedder's scripts run. A context
+// restored from a zygote's snapshot runs no script, so it is not checked: the zygote's own context
+// was. Recording, checking and collecting the record take about 80 ms in a debug build, so a
+// process audits each configuration only until one context passes: see runPerIsolateBootstrap()
+// in per-isolate-bootstrap.h.
 //
 // Holds a strong handle: destroy it under the isolate lock.
 class PerIsolateBootstrapAudit final {

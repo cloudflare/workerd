@@ -8,6 +8,7 @@
 #include <workerd/io/worker.h>
 #include <workerd/tests/test-fixture.h>
 
+#include <capnp/message.h>
 #include <kj/test.h>
 
 namespace workerd {
@@ -19,19 +20,41 @@ void runScript(jsg::Lock& js, kj::StringPtr code) {
   jsg::check(script->Run(context));
 }
 
+// Runs `func` in a new context, which no bootstrap script has run in.
+void inNewContext(jsg::Lock& js, const Worker::Api& api, kj::FunctionParam<void(jsg::Lock&)> func) {
+  js.withinHandleScope([&] {
+    auto context = api.newContext(js);
+    auto v8Context = context.getHandle(js);
+    KJ_DEFER(cleanupPerIsolateBootstrap(js, v8Context));
+    JSG_WITHIN_CONTEXT_SCOPE(js, v8Context, [&](jsg::Lock& js) { func(js); });
+  });
+}
+
 // Runs `func` in a context of the test's own, which no bootstrap script has run in.
 void withFreshContext(kj::Function<void(jsg::Lock&, const Worker::Api&)> func) {
   TestFixture fixture;
   fixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
     auto& js = jsg::Lock::from(lock.getIsolate());
     auto& api = lock.getWorker().getIsolate().getApi();
-    js.withinHandleScope([&] {
-      auto context = api.newContext(js);
-      auto v8Context = context.getHandle(js);
-      KJ_DEFER(cleanupPerIsolateBootstrap(js, v8Context));
-      JSG_WITHIN_CONTEXT_SCOPE(js, v8Context, [&](jsg::Lock& js) { func(js, api); });
-    });
+    inNewContext(js, api, [&](jsg::Lock& js) { func(js, api); });
   });
+}
+
+// Bootstraps a new context with `flags`, passing `auditFlags` to runPerIsolateBootstrap() as
+// Worker passes its flags, and adds a property to Array.prototype between the two phases. Returns
+// whether the post-snapshot phase failed the audit for it. JSG reports the audit's failure as an
+// internal error and logs the audit's message, so a caller that expects a failure expects that log.
+bool auditFindsBrokenBuiltin(jsg::Lock& js,
+    const Worker::Api& api,
+    CompatibilityFlags::Reader flags,
+    kj::Maybe<CompatibilityFlags::Reader> auditFlags) {
+  bool found = false;
+  inNewContext(js, api, [&](jsg::Lock& js) {
+    runPerIsolateBootstrap(js, kj::none, nullptr, auditFlags);
+    runScript(js, "Array.prototype.auditTest = 1;");
+    found = kj::runCatchingExceptions([&] { runPostSnapshotBootstrap(js, flags); }) != kj::none;
+  });
+  return found;
 }
 
 KJ_TEST("the per-isolate bootstrap leaves the built-ins and the undeclared globals alone") {
@@ -138,6 +161,49 @@ KJ_TEST("PerIsolateBootstrapAudit does not read a property V8 instantiates on fi
     runScript(js, "delete Date.prototype.toTemporalInstant;"_kj);
     KJ_EXPECT(KJ_ASSERT_NONNULL(audit.findBuiltinChanges(js)) ==
         "Date.prototype.toTemporalInstant: removed");
+  });
+}
+
+KJ_TEST("a process audits each bootstrap configuration until one context passes") {
+  if (!PerIsolateBootstrapAudit::ENABLED) return;
+
+  TestFixture fixture;
+  fixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
+    auto& js = jsg::Lock::from(lock.getIsolate());
+    auto& api = lock.getWorker().getIsolate().getApi();
+
+    // Two configurations no other context in this process has: the fixture's flags with flags the
+    // bootstrap scripts don't read changed.
+    capnp::MallocMessageBuilder firstMessage;
+    firstMessage.setRoot(api.getFeatureFlags());
+    auto first = firstMessage.getRoot<CompatibilityFlags>();
+    first.setFormDataParserSupportsFiles(!first.getFormDataParserSupportsFiles());
+    capnp::MallocMessageBuilder secondMessage;
+    secondMessage.setRoot(first.asReader());
+    auto second = secondMessage.getRoot<CompatibilityFlags>();
+    second.setEsiIncludeIsVoidTag(!second.getEsiIncludeIsVoidTag());
+
+    auto expectAudited = [&](CompatibilityFlags::Reader flags) {
+      KJ_EXPECT_LOG(ERROR, "changed JavaScript built-ins");
+      KJ_EXPECT(auditFindsBrokenBuiltin(js, api, flags, flags));
+    };
+
+    // A failed audit doesn't count: the next context is audited too.
+    expectAudited(first);
+    expectAudited(first);
+
+    // Once a context has passed, the configuration isn't audited again.
+    inNewContext(js, api, [&](jsg::Lock& js) {
+      runPerIsolateBootstrap(js, kj::none, nullptr, first.asReader());
+      runPostSnapshotBootstrap(js, first);
+    });
+    KJ_EXPECT(!auditFindsBrokenBuiltin(js, api, first, first.asReader()));
+
+    // Other flags are another configuration.
+    expectAudited(second);
+
+    // Without audit flags, nothing is audited.
+    KJ_EXPECT(!auditFindsBrokenBuiltin(js, api, second, kj::none));
   });
 }
 

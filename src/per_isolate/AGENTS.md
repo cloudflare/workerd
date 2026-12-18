@@ -224,8 +224,10 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   methods/getters at module scope via `uncurryThis`. See the
   **PRIMORDIALS USAGE** section below for the full guide.
 - **Built-ins and globals audit**: in debug builds the bootstrap runs under a
-  `PerIsolateBootstrapAudit` (`src/workerd/api/per-isolate-bootstrap-audit.h`),
-  which fails a Worker's startup if a script broke one of these rules:
+  `PerIsolateBootstrapAudit` (`src/workerd/api/per-isolate-bootstrap-audit.h`)
+  until one context of its configuration (compatibility flags, embedder and
+  autogates) has passed in the process. It fails the Worker's startup if a
+  script broke one of these rules:
   1. A script does not change a JavaScript built-in: for every object
      reachable from the ECMAScript globals (`Array`, `Promise`, `Math`, ...)
      through property values, accessor functions and prototypes, it does not
