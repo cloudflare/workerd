@@ -9,11 +9,13 @@ js_library(
 
 # One suite, split by test name: cluster-test, and cluster-cron-test, whose
 # config runs a cron trigger. Each runs in shards, each of which should take
-# well under 20 s: each test starts a cluster of its own, which takes a
-# second under TSan, the takeovers wait out a dead leader's lease, a quarter
-# of the default in cluster-test.wd-test, and the drain tests wait out stop
-# deadlines. `COSTS` in cluster-test.mjs spreads those evenly across the
-# shards. Add takeovers to the simulations instead.
+# well under 20 s: each test starts a cluster of its own (up to three workerd
+# processes plus Node.js and FakeS3Thread), the takeovers wait out a dead
+# leader's lease, a quarter of the default in cluster-test.wd-test, and the
+# drain tests wait out stop deadlines. `COSTS` in cluster-test.mjs spreads
+# those evenly across the shards. Add takeovers to the simulations instead.
+# `cpu:4` gives each shard a dedicated executor so debug/sanitizer builds are
+# not CPU-starved into watchdog fences or timeouts.
 [wd_js_test(
     name = name,
     size = "large",
@@ -28,7 +30,7 @@ js_library(
         ":cluster-router.js",
         ":cluster-test.wd-test",
         ":cluster-worker.js",
-        ":fake-s3.mjs",
+        ":fake-s3_js_lib",
         "//src/workerd/server:workerd",
     ],
     entry_point = "cluster-test.mjs",
@@ -42,7 +44,10 @@ js_library(
         "BROKEN_DEPLOYMENTS_CONFIG": "$(rootpath :cluster-broken-deployments.wd-test)",
     },
     shard_count = shards,
-    tags = ["js-test"],
+    tags = [
+        "cpu:4",
+        "js-test",
+    ],
 ) for name, tests, config, shards in [
     ("cluster-test", "^(?!cluster: a cron)", "cluster-test.wd-test", 16),
     ("cluster-cron-test", "^cluster: a cron", "cluster-cron.wd-test", 2),
