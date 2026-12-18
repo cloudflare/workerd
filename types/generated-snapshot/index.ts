@@ -13577,8 +13577,12 @@ export type BrowserRunJsonErrorResponse = BrowserRunErrorResponse & {
 export type BrowserRunAcquireGuardrails = {
   /** Domains that the browser may access. An empty list denies all domains. */
   allowedDomains?: string[];
-  /** Named domain sets that the browser may access. */
+  /** Named domain sets or HTTPS URLs of domains that the browser may access. */
   allowedDomainSets?: string[];
+  /** Domains that the browser may not access. Takes precedence over allowlists; does not block WebRTC UDP on its own. */
+  deniedDomains?: string[];
+  /** Named domain sets or HTTPS URLs of domains that the browser may not access. */
+  deniedDomainSets?: string[];
 };
 /** Options for acquiring a new browser session. */
 export type BrowserRunAcquireOptions = {
