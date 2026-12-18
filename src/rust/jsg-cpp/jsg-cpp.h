@@ -21,8 +21,7 @@
 //
 // This file and ffi.c++ are the only Rust JSG shims allowed to use C++ JSG, and only the
 // constructs in INTEROP_CONSTRUCTS of src/rust/jsg/cpp-jsg-allowlist-test.py, plus the one
-// `jsg::JsObject` in ffi.c++ that cpp-jsg-allowlist.txt counts. See src/rust/jsg/README.md,
-// "Safety rules", rule 3.
+// `jsg::JsObject` in ffi.c++ that cpp-jsg-allowlist.txt counts. See src/rust/jsg/safety.md, rule 3.
 
 #include <workerd/jsg/jsg.h>
 #include <workerd/rust/jsg/ffi-inl.h>

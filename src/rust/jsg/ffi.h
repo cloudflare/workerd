@@ -237,7 +237,7 @@ void memory_tracker_push_container(
 void memory_tracker_pop_node(MemoryTracker& tracker);
 size_t memory_tracker_depth(const MemoryTracker& tracker);
 
-// Rules for the shims below (details in src/rust/jsg/README.md, "Safety rules"):
+// Rules for the shims below (details in src/rust/jsg/safety.md):
 // - Call V8 directly, not C++ JSG (`jsg::Lock`, `JSG_TRY`, `jsg::check`,
 //   `createTunneledException`, `makeInternalError`, `jsg::Data`, ...). cpp-jsg-allowlist-test
 //   fails on a new use. To report a JavaScript exception, leave it pending and return an empty

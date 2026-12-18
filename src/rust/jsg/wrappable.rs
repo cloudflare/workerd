@@ -33,7 +33,7 @@
 //! | `Result<T, E>` | `T` or throws |
 //! | `NonCoercible<T>` | `T` (strict type checking) |
 //! | `T: Struct` | `object` |
-//! | `#[jsg_oneof]` enum | any of its variants' types (see `src/rust/jsg/README.md`) |
+//! | `#[jsg_oneof]` enum | any of its variants' types (see `src/rust/jsg/conversions.md`) |
 //! | `jsg::Rc<R>` | the resource's JavaScript object |
 //! | `Vec<T>` | `Array<T>` |
 //! | `&[T]` | `Array<T>` (parameter only) |
@@ -115,7 +115,7 @@ use crate::v8;
 /// So they must be `Send`, for the reason `Mutex<T>: Sync` needs `T: Send`, but need not be
 /// `Sync`. [`jsg::Rc`](crate::Rc) and [`jsg::Weak`](crate::Weak) are `Send` because they touch
 /// their counts and their resource only under the lock of its isolate. `std::rc::Rc` is not
-/// `Send`, so it has no `Traced` impl. See `src/rust/jsg/README.md`, safety rule 5.
+/// `Send`, so it has no `Traced` impl. See `src/rust/jsg/safety.md`, rule 5.
 ///
 /// A hand-written impl must also visit every GC reference the value holds, keep traced state with
 /// its one GC owner, hold no [`v8::Global`] (safety rule 2), and change nothing but through the
@@ -528,8 +528,8 @@ impl<T: ?Sized + NoGcReferences> NoGcReferences for &'static T {}
 
 /// Trait for converting Rust values to JavaScript.
 ///
-/// As C++ JSG's `wrap()` can throw, a conversion can fail. Pass its error on with `?`; see the
-/// README's safety rules.
+/// As C++ JSG's `wrap()` can throw, a conversion can fail. Pass its error on with `?`; see
+/// `safety.md`, rule 1.
 ///
 /// # Errors
 ///

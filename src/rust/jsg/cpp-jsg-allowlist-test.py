@@ -4,10 +4,10 @@
 
 """Checks that Rust JSG's C++ shims don't add new uses of C++ JSG.
 
-C++ JSG will be removed, so Rust JSG must not depend on it (src/rust/jsg/README.md, "Safety
-rules", rule 3). This test counts the C++ JSG names below in each shim file, ignoring comments,
-and compares the counts with the allowlist of existing uses. A count above the allowlist fails.
-A count below it also fails, so that the allowlist is lowered when a use is removed.
+C++ JSG will be removed, so Rust JSG must not depend on it (src/rust/jsg/safety.md, rule 3). This
+test counts the C++ JSG names below in each shim file, ignoring comments, and compares the counts
+with the allowlist of existing uses. A count above the allowlist fails. A count below it also fails,
+so that the allowlist is lowered when a use is removed.
 
 Usage: cpp-jsg-allowlist-test.py ALLOWLIST FILE...
 
@@ -171,8 +171,7 @@ def main(argv):
             if actual > expected:
                 problems.append(
                     f"{file}: {actual} use(s) of {construct}, {expected} allowed. Don't add new"
-                    " uses of C++ JSG to Rust JSG; see src/rust/jsg/README.md,"
-                    " Safety rules, rule 3."
+                    " uses of C++ JSG to Rust JSG; see src/rust/jsg/safety.md, rule 3."
                 )
             elif actual < expected:
                 problems.append(

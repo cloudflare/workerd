@@ -636,7 +636,7 @@ fn generate_drop_check(
     let field_types = fields.iter().map(|field| &field.ty);
     let message = format!(
         "`{name}` may hold GC references (a field's type isn't `jsg::HoldsNoGcReferences`), \
-         so it must not implement `Drop`; see src/rust/jsg/README.md, \"Safety rules\""
+         so it must not implement `Drop`; see src/rust/jsg/safety.md"
     );
     // An associated const, so that a field's type may name `Self`, which the `const _` item
     // evaluates.

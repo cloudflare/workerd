@@ -1,6 +1,6 @@
 This document provides a checklist for reviewing Rust code in the workerd project. It covers style guidelines, common pitfalls, and critical patterns to watch for when ensuring code quality.
 
-See `../../src/rust/jsg/README.md` for additional context.
+See `../../src/rust/jsg/README.md` and the topic files beside it for additional context.
 
 ### CXX Bridge Safety
 
@@ -30,7 +30,7 @@ Unsafe code is concentrated at FFI boundaries. Review every `unsafe` block and `
   explaining why the type is safe to share across threads. For an object that resource state
   holds, check that nothing in it belongs to a thread or a KJ event loop, and that it is used and
   destroyed only under the isolate lock, or else safely without it: a resource whose `jsg::Rc`
-  outlives its isolate is dropped after `Dispose`, with no lock (`src/rust/jsg/README.md`
+  outlives its isolate is dropped after `Dispose`, with no lock (`src/rust/jsg/resources.md`
   §Dropping references). Elsewhere, a value that belongs to a KJ event loop rather than to its
   OS thread may be `Send` inside a `kj_rs::LoopChecked`, which checks the loop on every use; one
   tied to its OS thread, such as a `MutexGuard`, may not, since an embedder may run an event loop
@@ -88,7 +88,7 @@ Rust types exposed to JavaScript via the JSG bindings follow these patterns:
   without a receiver are registered as static methods on the constructor. Any other receiver is a
   compile error, since JavaScript can call back into the resource while a method runs; state that
   methods change belongs in `Cell` or `RefCell` fields or, when it holds a `jsg::Rc` or a
-  `TracedGlobal`, in `jsg::Cell` or `jsg::RefCell` fields (`src/rust/jsg/README.md` §Cells). A
+  `TracedGlobal`, in `jsg::Cell` or `jsg::RefCell` fields (`src/rust/jsg/resources.md` §Cells). A
   method or accessor can take `this: jsg::Rc<Self>` instead of `&self` to get a `jsg::Rc` of its
   resource, for example to hand to a callback. Flag state that a method shares with a callback through an `std::rc::Rc`;
   the callback should hold `this` (or `this.downgrade(lock)`) instead. Flag a
@@ -140,8 +140,8 @@ Rust types exposed to JavaScript via the JSG bindings follow these patterns:
 
 ### Rust JSG Safety Rules
 
-The rules, with reasons and examples, are in `src/rust/jsg/README.md` §Safety rules. Tests catch
-some violations, and the README says which. Reviewers flag these:
+The rules, with reasons and examples, are in `src/rust/jsg/safety.md`. Tests catch some
+violations, and that file says which. Reviewers flag these:
 
 - A C++ shim that passes a context to V8 without first checking
   `if (exceptionPending(isolate)) return ...;`, and without a comment saying why it needn't.

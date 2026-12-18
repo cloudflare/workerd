@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! Tests for resources that C++ creates and holds, as `src/rust/jsg/README.md` §Creating
+//! Tests for resources that C++ creates and holds, as `src/rust/jsg/resources.md` §Creating
 //! resources from C++ describes: C++ calls an `extern "Rust"` constructor, keeps the wrapper in a
 //! `v8::Global`, and checks its type with `jsg::resource::ffi_is`.
 

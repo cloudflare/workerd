@@ -6533,7 +6533,7 @@ impl GcVisitor {
     /// The visit makes the handle strong if the parent has strong Rust references, and weak if
     /// only the parent's wrapper keeps it alive. If two owners visit the same `TracedGlobal`, the
     /// last visit wins, and the value can be collected while the other owner still uses it. So
-    /// a `TracedGlobal` must have exactly one GC owner; see `README.md` §Safety rules, rule 2.
+    /// a `TracedGlobal` must have exactly one GC owner; see `safety.md`, rule 2.
     ///
     /// # Panics
     /// Panics in a detaching visit (see [`GcVisitor::is_detaching`]) if `global` belongs to an

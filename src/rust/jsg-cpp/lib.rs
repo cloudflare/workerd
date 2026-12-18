@@ -14,7 +14,7 @@
 //!   `jsg::Lock::resolveInternalModule()` does, under either module registry.
 //!
 //! The C++ side, `jsg-cpp.h` and `ffi.c++`, is the one part of Rust JSG that may use C++ JSG;
-//! see `src/rust/jsg/README.md` §Safety rules, rule 3.
+//! see `src/rust/jsg/safety.md`, rule 3.
 
 mod ffi;
 

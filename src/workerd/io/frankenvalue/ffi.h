@@ -5,8 +5,7 @@
 #pragma once
 
 // The shims through which Rust builds, inspects and hands back a `Frankenvalue` (ffi.rs). They are
-// C++ API code, which uses C++ JSG as `Frankenvalue` does; see src/rust/jsg/README.md, "Safety
-// rules", rule 3.
+// C++ API code, which uses C++ JSG as `Frankenvalue` does; see src/rust/jsg/safety.md, rule 3.
 //
 // Rust holds a `Frankenvalue` as a `kj::Own<Frankenvalue>`. A shim that takes an isolate takes the
 // isolate of the caller's lock, locked by this thread with a context entered and a HandleScope

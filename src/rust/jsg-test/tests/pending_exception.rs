@@ -4,7 +4,7 @@
 
 //! While an ordinary exception is pending, an operation that would call a V8 API that takes a
 //! context fails with a pending error and runs no JavaScript, and the exception reaches
-//! JavaScript unchanged. See `src/rust/jsg/README.md` §Safety rules, rule 1.
+//! JavaScript unchanged. See `src/rust/jsg/safety.md`, rule 1.
 //!
 //! Each method first calls `first`, which throws, and then runs its operation. The conversions
 //! and property access are tested in `coercion_safety.rs`, a call in `resource_callback.rs`, and

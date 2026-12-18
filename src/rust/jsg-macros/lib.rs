@@ -1000,7 +1000,7 @@ fn reject(
 /// expose other resource types' constructors on the prototype, like C++ JSG's
 /// `JSG_NESTED_TYPE(Foo)` and `JSG_NESTED_TYPE_NAMED(Bar, Name)`. A nested type
 /// without a name is named after its JavaScript class name. See
-/// `src/rust/jsg/README.md` for how nested types behave.
+/// `src/rust/jsg/resources.md` for how nested types behave.
 ///
 /// Use `#[jsg_resource(inherit_intrinsic = IteratorPrototype)]` on the impl block to make an
 /// intrinsic (a `jsg::Intrinsic` variant) the [[Prototype]] of the type's prototype, like C++
@@ -1112,8 +1112,8 @@ pub fn jsg_property(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// The method takes `&self`, or `this: jsg::Rc<Self>` as its first parameter in place of it,
 /// and is called like a `#[jsg_method]`. Combined with `#[jsg_method]` on the same function, it
 /// is also exposed under its own name, like `JSG_METHOD(close); JSG_DISPOSE(close);`. A type has
-/// at most one, and may also have a `#[jsg_async_dispose]`. See `src/rust/jsg/README.md` for
-/// how to write one.
+/// at most one, and may also have a `#[jsg_async_dispose]`. See `src/rust/jsg/resources.md`
+/// for how to write one.
 #[proc_macro_attribute]
 pub fn jsg_dispose(attr: TokenStream, item: TokenStream) -> TokenStream {
     disposer("jsg_dispose", attr, item)
@@ -1198,7 +1198,7 @@ pub fn jsg_inspect_property(_attr: TokenStream, item: TokenStream) -> TokenStrea
 /// `&str`, and returns `Option<T>` or `Result<Option<T>, E>` with `T: ToJS`. `None` means there
 /// is no such property, so the read gives `undefined`. The method also answers `name in obj`
 /// and assignment, so it must not have side effects. A type has at most one wildcard property.
-/// See `src/rust/jsg/README.md` for how wildcard properties behave.
+/// See `src/rust/jsg/resources.md` for how wildcard properties behave.
 #[proc_macro_attribute]
 pub fn jsg_wildcard_property(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Registration as Member::WildcardProperty is handled by #[jsg_resource] on the enclosing
@@ -1222,7 +1222,7 @@ const CALLED_AS_FUNCTION: &str = "(called as function)";
 /// called with or without `new`, and always with the instance as `this`, so a callable taken off
 /// the object it was read from still calls the instance. A type is callable at most one way.
 /// The method may also be a `#[jsg_method]`, to be callable both ways.
-/// See `src/rust/jsg/README.md` for how callable resources behave.
+/// See `src/rust/jsg/resources.md` for how callable resources behave.
 #[proc_macro_attribute]
 pub fn jsg_callable(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Registration as Member::Callable is handled by #[jsg_resource] on the enclosing impl block.
@@ -1309,7 +1309,7 @@ fn callable_callback_name(fn_name: &syn::Ident) -> syn::Ident {
 /// from `Iterator.prototype` with `#[jsg_resource(inherit_intrinsic = IteratorPrototype)]` on
 /// the impl block, which provides one. A type has at most one `#[jsg_iterable]`. The method may
 /// also be a `#[jsg_method]`, as `entries()` often is.
-/// See `src/rust/jsg/README.md` for how iterable resources behave.
+/// See `src/rust/jsg/resources.md` for how iterable resources behave.
 #[proc_macro_attribute]
 pub fn jsg_iterable(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Registration as Member::Iterable is handled by #[jsg_resource] on the enclosing impl
@@ -1340,7 +1340,7 @@ fn iterable_callback_name(fn_name: &syn::Ident) -> syn::Ident {
 /// Each variant must be a single-field tuple variant whose inner type converts
 /// from JavaScript and is `jsg::Type`. A value converts as it
 /// would to the equivalent `kj::OneOf`: the variants are tried in passes that
-/// keep coercion for last (see "Union Types" in `src/rust/jsg/README.md`), and
+/// keep coercion for last (see "Union Types" in `src/rust/jsg/conversions.md`), and
 /// in declaration order within a pass. A variant that is itself a union takes
 /// part in each pass with its own variants. The union traces the variant it
 /// holds, so it can be a resource field, unless it holds handles: such a union

@@ -42,7 +42,7 @@ holds GC references, and a resource that keeps it traces the value. Once GC has 
 the handle is weak and relies on that trace, so a resource that sets or takes the struct after
 construction keeps it in a `jsg::Cell` or `jsg::RefCell`, which make the handle strong again
 before the struct can leave; a `std::cell::Cell` or `RefCell` of it doesn't compile. See "Cells"
-in `src/rust/jsg/README.md`.
+in `src/rust/jsg/resources.md`.
 
 A field's property is named after the field, without the `r#` of a raw identifier (`r#type` is
 `type`), as C++ `JSG_STRUCT` names it. `rename_all = "camelCase"` names each property in
@@ -108,7 +108,7 @@ Generates a V8 `FunctionCallback` for a method on a `#[jsg_resource]` type.
   a resource while one of its methods runs, so methods never get `&mut self`; keep state
   they change in `Cell` or `RefCell` fields; state that holds a `jsg::Rc` or a `TracedGlobal`
   goes in a `jsg::Cell` or `jsg::RefCell`, whose `take`, `replace` and `borrow_mut` take the lock
-  and make the contents strong (see "Cells" in `src/rust/jsg/README.md`). Prefer `Cell`: a
+  and make the contents strong (see "Cells" in `src/rust/jsg/resources.md`). Prefer `Cell`: a
   `RefCell` borrow held across a call that can run JavaScript makes a re-entrant call panic.
 - **Static methods** (no receiver) are placed on the constructor. See "Static member names"
   below for the names they cannot take.
@@ -116,7 +116,7 @@ Generates a V8 `FunctionCallback` for a method on a `#[jsg_resource]` type.
   method. `this` is a `jsg::Rc` of the resource the method was called on, like `JSG_THIS` in
   C++ JSG. Use it when the method gives the resource to something that runs after the call,
   such as a callback or a promise continuation. See "Reaching the resource from a callback" in
-  `src/rust/jsg/README.md`. A method that takes `this` has no Fast API callback.
+  `src/rust/jsg/resources.md`. A method that takes `this` has no Fast API callback.
   The macro matches both the name `this` and the type, so a JavaScript argument of type
   `jsg::Rc<Self>` with another name is still an ordinary argument. A `this` parameter that
   isn't first, or has another type, is a compile error.
@@ -149,7 +149,7 @@ Generates a V8 `FunctionCallback` for a method on a `#[jsg_resource]` type.
 - A last parameter of type `jsg::Arguments<T>` takes the remaining arguments, each converted
   to `T`, like C++ JSG's `jsg::Arguments<T>`; it is empty when there are none. It must be the
   last parameter, of a method or a `#[jsg_constructor]`, and TypeScript declares it as
-  `...name: any[]`. See [Rest parameters](../jsg/README.md#rest-parameters).
+  `...name: any[]`. See [Rest parameters](../jsg/conversions.md#rest-parameters).
 - When `spec_compliant_property_attributes` is enabled, the function's `.length` is the
   Web IDL count of leading required arguments: `this`, the lock and a `jsg::Arguments` are not
   counted, and counting stops at the first type whose `FromJS::is_optional()` returns true (such
@@ -517,7 +517,7 @@ The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `
 either. The attribute takes no arguments. A type has at most one; with automatic registration a
 second is a compile error, and a custom `members` list that includes two fails at runtime.
 `name in obj` and assignment call the method as well, so it must not have side effects. See
-[Wildcard properties](../jsg/README.md#wildcard-properties) for how they behave.
+[Wildcard properties](../jsg/resources.md#wildcard-properties) for how they behave.
 
 ```rust
 use jsg_macros::{jsg_resource, jsg_wildcard_property};
@@ -551,7 +551,7 @@ is created.
 A disposer must be idempotent and safe to re-enter. JavaScript can call it directly any number of
 times, and from inside itself when it runs JavaScript: mark the resource disposed before calling
 out, and hold no `RefCell` borrow across the call. See
-[Explicit resource management](../jsg/README.md#explicit-resource-management) for how to write one.
+[Explicit resource management](../jsg/resources.md#explicit-resource-management) for how to write one.
 
 ```rust
 use jsg_macros::{jsg_dispose, jsg_method, jsg_resource};
@@ -578,7 +578,7 @@ a `#[jsg_method]`. The attribute takes no arguments. A type is callable at most 
 automatic registration a second `#[jsg_callable]` is a compile error, and a custom `members` list
 that includes two fails at runtime. The macro generates `<name>_callable_callback()` and, through
 `#[jsg_resource]`, the factory `<name>_callable_member()`, which differ from a `#[jsg_method]`'s,
-so a method may also be a `#[jsg_method]`. See [Callable resources](../jsg/README.md#callable-resources)
+so a method may also be a `#[jsg_method]`. See [Callable resources](../jsg/resources.md#callable-resources)
 for how they behave.
 
 ```rust
@@ -607,7 +607,7 @@ one `#[jsg_iterable]`; with automatic registration a second is a compile error, 
 `members` that registers two panics when the template is created. The macro generates
 `<name>_iterable_callback()` and, through `#[jsg_resource]`, the factory
 `<name>_iterable_member()`, which differ from a `#[jsg_method]`'s, so a method such as `entries`
-may also be a `#[jsg_method]`. See [Iterable resources](../jsg/README.md#iterable-resources) for
+may also be a `#[jsg_method]`. See [Iterable resources](../jsg/resources.md#iterable-resources) for
 how they behave.
 
 An iterator is usually a resource of its own. Its `next()` is a `#[jsg_method]` that returns a
@@ -659,7 +659,7 @@ tried in passes that leave coercion for last, in declaration order within a pass
 variant converts the value, a `TypeError` is thrown naming the expected types, such as
 `Expected string or number but got symbol`. Like `kj::OneOf`, a union that breaks Web
 IDL's rules for unions, such as one with two string types, doesn't compile. See
-[Union Types](../jsg/README.md#union-types).
+[Union Types](../jsg/conversions.md#union-types).
 
 ```rust
 #[jsg_oneof]
@@ -732,7 +732,7 @@ checked, and the type stays out of places GC drops.
 | `Vec<T>`, `jsg::Dict<V>`, `HashMap<K,V>`, `BTreeMap<K,V>`, `HashSet<T>`, `BTreeSet<T>` | Delegates recursively to contained values; map keys are not visited, so they must be `jsg::HoldsNoGcReferences`, which the bounds require |
 | `std::rc::Rc<T>` | **Not allowed** — no `Traced` impl, since a clone could reach the resource's state without the isolate lock; share a resource through `jsg::Rc` or `jsg::Weak`, and plain data with a future through `Arc<T: Send + Sync>` |
 | `std::cell::Cell<T>` / `std::cell::RefCell<T>` | Only for `T: jsg::HoldsNoGcReferences`: a `jsg::Rc` or a `TracedGlobal` inside is a compile error |
-| `jsg::Cell<T>` / `jsg::RefCell<T>` | Delegates to `T`, for any `T: Traced` (a `Cell` through an `as_ptr()` read, safe because visits change nothing other than through the visitor and `replace` moves the value out before detaching it; a `RefCell` through `try_borrow()`, skipping a mutably borrowed cell, whose contents are strong); `take`, `replace` and `borrow_mut` make strong what leaves the cell (see "Cells" in `src/rust/jsg/README.md`) |
+| `jsg::Cell<T>` / `jsg::RefCell<T>` | Delegates to `T`, for any `T: Traced` (a `Cell` through an `as_ptr()` read, safe because visits change nothing other than through the visitor and `replace` moves the value out before detaching it; a `RefCell` through `try_borrow()`, skipping a mutably borrowed cell, whose contents are strong); `take`, `replace` and `borrow_mut` make strong what leaves the cell (see "Cells" in `src/rust/jsg/resources.md`) |
 | Plain data / primitives | No-op `Traced` |
 | `#[jsg_struct]` types | Delegates to each field, like a resource; implements `jsg::HoldsNoGcReferences` when every field does |
 | Any other `T: Traced` | Uses `T`'s implementation |
@@ -747,14 +747,14 @@ because `Traced::trace` receives `&self`. A field that holds a `jsg::Rc` or a
 interchangeable with any other, so a live instance can transfer through a V8 startup snapshot:
 the macro implements `jsg::SnapshotTransfer` with an empty snapshot, restoring every instance
 as the type's `Default`. The type must implement `Default`. See
-`jsg/README.md` §Startup snapshots.
+`jsg/resources.md` §Startup snapshots.
 
 ### Manual tracing with `custom_trace`
 
 For cases where default field-by-field `Traced` behavior is not enough, use
 `#[jsg_resource(custom_trace)]` to suppress the generated `Traced` impl and
 write your own. The impl must visit every GC reference, and the type must be `Send`, which
-`Traced` requires (see `jsg/README.md` §Safety rules, rules 2 and 5).
+`Traced` requires (see `jsg/safety.md`, rules 2 and 5).
 
 The macro still generates:
 

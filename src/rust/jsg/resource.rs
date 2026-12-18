@@ -81,8 +81,8 @@ use crate::v8::ffi::Wrappable;
 /// out of is a [`crate::Cell`] or [`crate::RefCell`], which make it strong before it leaves
 /// the cell, as [`v8::GcVisitor::is_detaching`] describes; `std::cell::Cell` and
 /// `std::cell::RefCell` are not `Traced` for types that hold an `Rc`. A resource that holds an
-/// `Rc` can't implement `Drop`, which could move it out of a plain field. See `README.md`
-/// §Safety rules, rule 2, and <https://github.com/cloudflare/workerd/issues/7976>.
+/// `Rc` can't implement `Drop`, which could move it out of a plain field. See `safety.md`, rule 2,
+/// and <https://github.com/cloudflare/workerd/issues/7976>.
 pub struct Rc<R: Resource> {
     /// Owned, reference-counted handle to the C++ Wrappable. Taken by `Drop`.
     wrappable: ManuallyDrop<v8::WrappableRc>,
@@ -639,9 +639,9 @@ pub fn function_template_of<'s, R: Resource + 'static>(
 ///
 /// Unlike converting `value` with [`FromJS`], this creates no [`Rc<R>`](Rc), so it is the check
 /// to use when only the type matters: for example, in a function that C++ calls to check a value
-/// it holds (`README.md` §Creating resources from C++). Also unlike [`FromJS`], it is false for an
-/// object that inherits from a wrapper; C++ that accepts one looks in the prototype chain itself,
-/// with `jsg_cpp::findRustInstance()` (`jsg-cpp.h`).
+/// it holds (`resources.md` §Creating resources from C++). Also unlike [`FromJS`], it is false for
+/// an object that inherits from a wrapper; C++ that accepts one looks in the prototype chain
+/// itself, with `jsg_cpp::findRustInstance()` (`jsg-cpp.h`).
 pub fn is<R: Resource + 'static>(lock: &mut Lock<'_>, value: v8::Local<'_, v8::Value>) -> bool {
     v8::WrappableRc::from_js(lock, value)
         .is_some_and(|wrappable| wrappable.resolve_resource::<R>().is_some())

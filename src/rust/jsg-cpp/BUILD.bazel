@@ -6,7 +6,7 @@ load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
 # built-in modules through C++ JSG (`jsg_cpp::resolve_internal_module`). This is the one place
 # where Rust JSG's C++ shims may use C++ JSG. INTEROP_SHIMS are in the allowlist's interop tier,
 # which //src/rust/jsg:cpp-jsg-allowlist-test checks for the constructs it permits (see
-# src/rust/jsg/README.md, "Safety rules", rule 3).
+# src/rust/jsg/safety.md, rule 3).
 INTEROP_SHIMS = [
     "jsg-cpp.h",
     "ffi.c++",

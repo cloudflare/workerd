@@ -226,7 +226,7 @@ pub fn resolve_internal_module<'s>(
 /// - To JavaScript, it is the object's existing wrapper, or a new one for its dynamic type.
 /// - A resource field holding one is traced like a C++ `jsg::Ref` field. As for a `jsg::Rc`, a
 ///   `Ref` moved out of a field lives in a `jsg::Cell` or `jsg::RefCell`, which make it strong
-///   on the way out; see `src/rust/jsg/README.md` §Safety rules, rule 2.
+///   on the way out; see `src/rust/jsg/safety.md`, rule 2.
 ///
 /// Only the lock of the object's isolate guards its reference count and the object, so the
 /// reference is a [`jsg::LockGuarded`]: everything but dropping takes a `Lock` of that isolate and

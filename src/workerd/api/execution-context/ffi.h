@@ -11,8 +11,8 @@
 //
 // These are C++ API code, like the classes they bind, not shims of Rust JSG: they live beside
 // the API that uses them, in src/workerd/api, and use C++ JSG as those classes do, so the C++
-// JSG allowlist of src/rust/jsg does not check them (src/rust/jsg/README.md, "Safety rules",
-// rule 3). They go away with the C++ classes.
+// JSG allowlist of src/rust/jsg does not check them (src/rust/jsg/safety.md, rule 3).
+// They go away with the C++ classes.
 
 #include <workerd/rust/jsg-cpp/jsg-cpp.h>
 

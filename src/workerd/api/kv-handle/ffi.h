@@ -17,8 +17,7 @@
 // unless that IoContext is the current one.
 //
 // These are C++ API code, like KvIo, not shims of Rust JSG: they use C++ JSG as KvNamespace does,
-// so the C++ JSG allowlist of src/rust/jsg does not check them (src/rust/jsg/README.md, "Safety
-// rules", rule 3).
+// so the C++ JSG allowlist of src/rust/jsg does not check them (src/rust/jsg/safety.md, rule 3).
 
 #include <workerd/api/kv-io.h>
 #include <workerd/rust/jsg-cpp/jsg-cpp.h>

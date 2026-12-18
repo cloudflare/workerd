@@ -23,8 +23,7 @@ use crate::v8::GcVisitor;
 /// reference count.
 ///
 /// It is `Send` though the value isn't, as a [`jsg::Rc`](crate::Rc) is, since it lends the value
-/// only under that lock and drops it as a `jsg::Rc` drops its parts (see `README.md` §Safety
-/// rules, rule 5):
+/// only under that lock and drops it as a `jsg::Rc` drops its parts (see `safety.md`, rule 5):
 ///
 /// - [`get`](Self::get) lends the value under a lock of its isolate, for no longer than the lock's
 ///   scope.

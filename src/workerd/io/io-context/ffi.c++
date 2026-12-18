@@ -320,7 +320,7 @@ void io_context_add_wait_until(uint64_t id, ::rust::Box<WaitUntilFuture> future)
 
 namespace {
 
-// Rust JSG's shims don't use C++ JSG (src/rust/jsg/README.md, "Safety rules", rule 3). This
+// Rust JSG's shims don't use C++ JSG (src/rust/jsg/safety.md, rule 3). This
 // function is the reviewed exception: it throws JsExceptionThrown, which is how IoContext::run()
 // learns of an exception, or a termination, that Rust left pending in V8, as for C++ code it runs.
 // That use is counted in src/rust/jsg/cpp-jsg-allowlist.txt, so it stays within this function.

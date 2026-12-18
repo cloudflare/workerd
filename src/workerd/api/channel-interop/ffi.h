@@ -6,7 +6,7 @@
 
 // The per-type and per-method shims through which Rust takes, returns and uses `Fetcher` and
 // `DurableObjectClass` (ffi.rs), and the channels behind them. They are C++ API code, which uses
-// C++ JSG as the classes do; see src/rust/jsg/README.md, "Safety rules", rule 3.
+// C++ JSG as the classes do; see src/rust/jsg/safety.md, rule 3.
 //
 // Every function that takes an isolate takes the isolate of the caller's lock, locked by this
 // thread with a context entered and a HandleScope open, and handles in that scope. Each per-method

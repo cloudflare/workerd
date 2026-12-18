@@ -3,8 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! A pending termination reaches the caller that started the JavaScript: nothing Rust throws
-//! after it replaces it, and JavaScript cannot catch it. See `src/rust/jsg/README.md` §Safety
-//! rules, rule 1.
+//! after it replaces it, and JavaScript cannot catch it. See `src/rust/jsg/safety.md`, rule 1.
 //!
 //! Most methods first have the harness deliver a termination, as a call into JavaScript that ran
 //! out of CPU time would, so that the termination exception is pending when the method goes on.
