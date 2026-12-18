@@ -41,6 +41,11 @@ wd_rust_crate(
     test_deps = [
         "//src/workerd/util:setup-async-io",
     ],
+    # Over 400 unit tests run serially (RUST_TEST_THREADS=1), including dozens that start V8
+    # isolates via WorkerFactory; in debug builds the unsharded suite exceeds the 15 s "medium"
+    # timeout.
+    test_shard_count = 4,
+    test_size = "large",
     visibility = ["//visibility:public"],
     deps = [
         "//src/rust/assets-router",

@@ -16,15 +16,42 @@ def split_rust_test_srcs(srcs):
 def _sharded_rust_test_impl(ctx):
     test = ctx.attr.test
     sharder = ctx.executable._sharder
+    is_windows = ctx.target_platform_has_constraint(
+        ctx.attr._platforms_os_windows[platform_common.ConstraintValueInfo],
+    )
 
     # A test's executable must be its own output.
     name = ctx.label.name
-    if sharder.extension:
-        name += "." + sharder.extension
-    executable = ctx.actions.declare_file(name)
-    ctx.actions.symlink(output = executable, target_file = sharder, is_executable = True)
+    runfiles_files = [ctx.executable.test]
+    if is_windows:
+        if sharder.extension:
+            name += "." + sharder.extension
+        executable = ctx.actions.declare_file(name)
+        ctx.actions.symlink(output = executable, target_file = sharder, is_executable = True)
+    else:
+        # Run the sharder from its own runfiles path rather than symlinking it into this package:
+        # its relative $ORIGIN / @loader_path rpaths are computed for build/rust/test_sharder, so
+        # staging the binary at a different package depth breaks loading shared libraries (such as
+        # libc++.so or libunwind.so.1).
+        sharder_rlocation = ctx.expand_location(
+            "$(rlocationpath {})".format(ctx.attr._sharder.label),
+            [ctx.attr._sharder],
+        )
+        executable = ctx.actions.declare_file(name)
+        ctx.actions.write(
+            output = executable,
+            content = "\n".join([
+                "#!/bin/sh",
+                'runfiles="${RUNFILES_DIR:-${TEST_SRCDIR:-$0.runfiles}}"',
+                'export RUNFILES_DIR="$runfiles"',
+                'exec "$runfiles/' + sharder_rlocation + '" "$@"',
+                "",
+            ]),
+            is_executable = True,
+        )
+        runfiles_files.append(sharder)
 
-    runfiles = ctx.runfiles(files = [ctx.executable.test])
+    runfiles = ctx.runfiles(files = runfiles_files)
     runfiles = runfiles.merge_all([
         test[DefaultInfo].default_runfiles,
         ctx.attr._sharder[DefaultInfo].default_runfiles,
@@ -58,6 +85,7 @@ _sharded_rust_test = rule(
             aspects = [rust_clippy_aspect, rustfmt_aspect],
         ),
         "env": attr.string_dict(),
+        "_platforms_os_windows": attr.label(default = "@platforms//os:windows"),
         "_sharder": attr.label(
             default = "//build/rust/test_sharder:sharder",
             executable = True,
