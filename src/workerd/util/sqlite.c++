@@ -548,6 +548,9 @@ static constexpr kj::StringPtr ALLOWED_SQLITE_FUNCTIONS[] = {
   "sqlite_rename_test"_kj,
   "sqlite_drop_column"_kj,
   "sqlite_rename_quotefix"_kj,
+  // ADD COLUMN uses these to validate existing rows against the new column's constraints.
+  "sqlite_check_type"_kj,
+  "sqlite_fail"_kj,
 };
 
 enum class PragmaSignature {
@@ -2871,6 +2874,8 @@ class SqliteDatabase::Vfs::DefaultLockManager final: public SqliteDatabase::Lock
     Level currentLevel = UNLOCKED;
   };
 };
+
+const int SqliteDatabase::VfsOptions::WAL_HEADER_FIRST = SQLITE_IOCAP_WAL_HEADER_FIRST;
 
 SqliteDatabase::Vfs::Vfs(const kj::Directory& directory, Options options)
     : directory(directory),

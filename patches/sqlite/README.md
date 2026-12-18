@@ -19,9 +19,9 @@ Example, downloading the new SQLite from its GitHub mirror into the
 current directory:
 
 ```bash
-export VERSION=3.55.0
-curl -L -o sqlite-$VERSION.tar.gz \
-    https://github.com/sqlite/sqlite/tarball/refs/tags/version-$VERSION
+VERSION=$(git ls-remote https://github.com/sqlite/sqlite.git refs/heads/master | cut -f1)
+curl -fL -o sqlite-$VERSION.tar.gz \
+    https://github.com/sqlite/sqlite/tarball/$VERSION
 mkdir sqlite-src-pristine sqlite-src-modified
 tar xzf sqlite-$VERSION.tar.gz --strip-components=1 -C sqlite-src-pristine
 tar xzf sqlite-$VERSION.tar.gz --strip-components=1 -C sqlite-src-modified
@@ -49,8 +49,8 @@ before each file, so always generate patches this way.
 Repeat for each patch.
 
 Finally, switch the build to the new version. In
-`build/deps/shared_deps.jsonc`, set the `freeze_version` of `sqlite3`
-to the new release's tag, such as `version-3.55.0`, and update its
+`build/deps/shared_deps.jsonc`, set the `freeze_commit` of `sqlite3`
+to the full commit hash in `$VERSION`, and update its
 `patches` if any were added or removed. Then regenerate the Bazel
 definition:
 

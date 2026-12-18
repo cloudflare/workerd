@@ -910,6 +910,8 @@ class SqliteDatabase::Query final: private ResetListener {
 
 // Options affecting SqliteDatabase::Vfs onstructor.
 struct SqliteDatabase::VfsOptions {
+  // Add this flag to deviceCharacteristics when capturing WAL commits from sequential writes.
+  static const int WAL_HEADER_FIRST;
 
   // Value that should be returned by the SQLite VFS's xDeviceCharacteristics method. This is
   // a combination of SQLITE_IOCAP_* flags which can improve performance if the device is known

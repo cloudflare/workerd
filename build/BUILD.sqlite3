@@ -24,12 +24,16 @@ SQLITE_DEFINES = [
 
 SQLITE_DEFINES_FOR_LEMON = " ".join(["-D" + x for x in SQLITE_DEFINES])
 
-GIVEN_SOURCES = glob([
-    "src/**/*.h",
-    "src/**/*.c",
-    "ext/**/*.h",
-    "ext/**/*.c",
-])
+GIVEN_SOURCES = glob(
+    [
+        "src/**/*.h",
+        "src/**/*.c",
+        "ext/**/*.h",
+        "ext/**/*.c",
+    ],
+    # The amalgamation flattens paths, so the Wasm libc headers would collide with other inputs.
+    exclude = ["ext/wasm/**"],
+)
 
 GENERATED_SOURCES = []
 

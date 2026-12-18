@@ -154,7 +154,15 @@ ActorStorage::Impl::Impl(const WorkerFactory& factory,
                        })),
       sqliteDirectory(actors->replicated() ? newClusterDirectory(vfsDirectory->clone(), *actors)
                                            : vfsDirectory->clone()),
-      vfs(*sqliteDirectory, {.sync = factory.getImpl().options->syncStorage}),
+      vfs(*sqliteDirectory,
+          [&]() {
+            SqliteDatabase::VfsOptions options{.sync = factory.getImpl().options->syncStorage};
+            if (actors->replicated()) {
+              // Cluster capture checks the frame header for a commit when the page arrives.
+              options.deviceCharacteristics |= SqliteDatabase::VfsOptions::WAL_HEADER_FIRST;
+            }
+            return options;
+          }()),
       uniqueKey(kj::mv(uniqueKey)) {}
 
 kj::Maybe<kj::Own<FacetTreeIndex>> ActorStorage::Impl::getFacetTreeIndexIfNotEmpty(

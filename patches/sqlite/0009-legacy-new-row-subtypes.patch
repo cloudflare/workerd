@@ -1,0 +1,28 @@
+diff -u5 -r sqlite-src-pristine/src/expr.c sqlite-src-modified/src/expr.c
+--- sqlite-src-pristine/src/expr.c
++++ sqlite-src-modified/src/expr.c
+@@ -5545,21 +5545,16 @@
+             pCol->colFlags |= COLFLAG_BUSY;
+             if( pCol->colFlags & COLFLAG_NOTAVAIL ){
+               sqlite3ExprCodeGeneratedColumn(pParse, pTab, pCol, iSrc);
+             }
+             pCol->colFlags &= ~(COLFLAG_BUSY|COLFLAG_NOTAVAIL);
+-            if( pParse->bClrSubtype && (pCol->colFlags & COLFLAG_STORED)!=0 ){
+-              sqlite3VdbeAddOp1(v, OP_ClrSubtype, iSrc);
+-            }
+-            /* The subtype of a VIRTUAL column is not cleared, as the same
+-            ** subtype is generated when the column is read back. */
+             return iSrc;
+           }
+ #endif /* SQLITE_OMIT_GENERATED_COLUMNS */
+-          if( pParse->bClrSubtype ){
+-            sqlite3VdbeAddOp1(v, OP_ClrSubtype, iSrc);
+-          }
++          /* Do not clear the subtypes of new row values. SQLite 3.54 let
++          ** generated columns, CHECK constraints and expression indexes see
++          ** them, and existing rows and index keys were computed that way. */
+           if( pCol->affinity==SQLITE_AFF_REAL ){
+             sqlite3VdbeAddOp2(v, OP_SCopy, iSrc, target);
+             sqlite3VdbeAddOp1(v, OP_RealAffinity, target);
+             return target;
+           }else{

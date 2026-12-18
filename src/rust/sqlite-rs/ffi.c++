@@ -152,6 +152,8 @@ kj::Own<SqliteVfs> vfs_new_on_disk(::rust::Str path, VfsSettings settings) {
 
 kj::Own<SqliteVfs> vfs_new_on_disk_observed(
     ::rust::Str path, VfsSettings settings, ::rust::Box<WalObserverBox> observer) {
+  // Match the clustered actor VFS: the observer sees the commit marker before the page.
+  settings.device_characteristics |= SqliteVfs::Options::WAL_HEADER_FIRST;
   return newVfs(
       newWalReportingDirectory(openDiskDirectory(path), kj::arc<RustWalObserver>(kj::mv(observer))),
       settings);

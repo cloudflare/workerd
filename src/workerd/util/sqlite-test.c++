@@ -2204,6 +2204,92 @@ KJ_TEST("SQLite authorizer matches default function names case-insensitively") {
   KJ_EXPECT(query.getText(0).size() > 0);
 }
 
+KJ_TEST("SQLite printf and format preserve zero-padded expression index keys") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  // SQLite 3.54 stores the prefix in addition to the requested number of digits.
+  db.run("CREATE TABLE items(id INTEGER)");
+  db.run("CREATE INDEX items_hex ON items(printf('%#08x', id))");
+  db.run("INSERT INTO items VALUES (42)");
+  auto query = db.run("SELECT format('%#08X', id), printf('%#04o', id) FROM items "
+                      "INDEXED BY items_hex WHERE printf('%#08x', id) = '0x0000002a'");
+  KJ_ASSERT(!query.isDone());
+  KJ_EXPECT(query.getText(0) == "0X0000002A");
+  KJ_EXPECT(query.getText(1) == "00052");
+}
+
+KJ_TEST("SQLite JSON subtypes of new row values reach generated columns, CHECKs and indexes") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  // While a row is being written, a value that a JSON function produced still carries its JSON
+  // subtype, so a JSON function applied to the column nests the value rather than quoting it as
+  // a string. SQLite 3.54 computed stored columns and index keys this way.
+  db.run("CREATE TABLE docs(id INTEGER PRIMARY KEY, a, "
+         "wrapped AS (json_object('v', a)) STORED)");
+  db.run("CREATE INDEX docs_list ON docs(json_array(a))");
+  db.run("INSERT INTO docs(id, a) VALUES (1, json_object('x', 1))");
+  // A value inserted as plain text has no subtype, so the same functions quote it.
+  db.run("INSERT INTO docs(id, a) VALUES (2, '{\"x\":1}')");
+
+  db.run("CREATE TABLE objects(a, CHECK(json_type(json_array(a), '$[0]') = 'object'))");
+  db.run("INSERT INTO objects VALUES (json_object('x', 1))");
+  KJ_EXPECT_THROW_MESSAGE(
+      "CHECK constraint failed", db.run("INSERT INTO objects VALUES ('{\"x\":1}')"));
+
+  {
+    auto query = db.run("SELECT wrapped FROM docs ORDER BY id");
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == R"({"v":{"x":1}})");
+    query.nextRow();
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == R"({"v":"{\"x\":1}"})");
+  }
+
+  {
+    auto query = db.run(
+        "SELECT id FROM docs INDEXED BY docs_list WHERE json_array(a) = ?", R"([{"x":1}])"_kj);
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getInt(0) == 1);
+    query.nextRow();
+    KJ_EXPECT(query.isDone());
+  }
+}
+
+KJ_TEST("SQLite JSON subtype of a VIRTUAL generated column") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE docs(id INTEGER PRIMARY KEY, a, list AS (json_array(a)) VIRTUAL)");
+  db.run("INSERT INTO docs(id, a) VALUES (1, 'x')");
+
+  // A VIRTUAL column is computed when it is read, so its value carries the JSON subtype, and an
+  // outer JSON function nests it. That holds through a subquery.
+  {
+    auto query = db.run("SELECT json_array(list) FROM docs");
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == R"([["x"]])");
+  }
+  {
+    auto query = db.run("SELECT json_array(list) FROM (SELECT list FROM docs)");
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == R"([["x"]])");
+  }
+
+  // A value read from an index on the column is stored text, which has no subtype, so the outer
+  // function quotes it.
+  db.run("CREATE INDEX docs_list ON docs(list)");
+  {
+    auto query = db.run("SELECT json_array(list) FROM docs INDEXED BY docs_list WHERE list >= ''");
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == R"(["[\"x\"]"])");
+  }
+}
+
 KJ_TEST("SQLite R*Tree extension is enabled") {
   // Regression test to ensure that the SQLite R*Tree extension is enabled and usable.
   auto dir = kj::newInMemoryDirectory(kj::nullClock());

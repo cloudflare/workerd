@@ -1,19 +1,27 @@
 --- sqlite-src-pristine/src/expr.c
 +++ sqlite-src-modified/src/expr.c
-@@ -4038,12 +4038,6 @@
+@@ -4324,20 +4324,6 @@
    }
    sqlite3VdbeScanStatusRange(v, addrExplain, addrExplain, -1);
  
--  if( dest.eDest==SRT_Mem 
--   && sqlite3ExprCanReturnSubtype(pParse, pSel->pEList->a[0].pExpr) 
--  ){
--    sqlite3VdbeAddOp1(v, OP_ClrSubtype, rReg);
+-  if( dest.eDest==SRT_Mem ){
+-    if( pSel->pPrior!=0 /* <-- see note 1      see note 2 --v          */
+-     || sqlite3ExprCanReturnSubtype(pParse, pSel->pEList->a[0].pExpr)
+-    ){
+-      /*  1.  Always run OP_ClrSubtype on a compound.  The cost is minimal,
+-      **      it doesn't happen that often, and it is easier than checking
+-      **      sqlite3ExprCanReturnSubtype() for every arm of the compound.
+-      **  2.  We only check the first column, because functions cannot take
+-      **      row-values as an argument and hence other subtypes don't matter
+-      */
+-      sqlite3VdbeAddOp1(v, OP_ClrSubtype, rReg);
+-    }
 -  }
 -
    /* Subroutine return */
    assert( ExprUseYSub(pExpr) );
    assert( sqlite3VdbeGetOp(v,pExpr->y.sub.iAddr-1)->opcode==OP_BeginSubrtn
-@@ -4798,7 +4792,7 @@
+@@ -5114,7 +5100,7 @@
  **
  ** The only expressions that can return a subtype are:
  **
@@ -22,9 +30,9 @@
  **    2.  The no-op "+" operator
  **    3.  A CASE...END expression
  **    4.  A CAST() expression
-@@ -4823,7 +4817,7 @@
-   ){
-     return WRC_Continue;
+@@ -5172,7 +5158,7 @@
+       return WRC_Prune;
+     }
    }
 -  if( pExpr->op!=TK_FUNCTION && pExpr->op!=TK_AGG_FUNCTION ){
 +  if( pExpr->op!=TK_FUNCTION ){

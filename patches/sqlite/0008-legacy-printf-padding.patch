@@ -1,0 +1,12 @@
+diff -U2 -r sqlite-src-pristine/src/printf.c sqlite-src-modified/src/printf.c
+--- sqlite-src-pristine/src/printf.c
++++ sqlite-src-modified/src/printf.c
+@@ -491,5 +491,7 @@
+         if( longvalue==0 ) flag_alternateform = 0;
+         if( flag_zeropad ){
+-          if( flag_alternateform ){
++          /* SQL printf() and format() must reproduce expression index keys
++          ** written by SQLite 3.54, which padded digits before adding the prefix. */
++          if( flag_alternateform && !bArgList ){
+             int szPrefix = (infop->flags>>PREFIXOFST)&3;
+             assert( szPrefix>=0 && szPrefix<=2 );

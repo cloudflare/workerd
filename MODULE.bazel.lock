@@ -403,7 +403,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "CiLF9ErpNy5XiXh8SKS5riMHfFg+8WRhiEIMrPnYT4c=",
+        "usagesDigest": "3ucDwpjJpO7XFtu30c7TNXDZqCm+Ydp8TtUWhl6yupE=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -886,7 +886,10 @@
                 "@@//:patches/sqlite/0003-sqlite-complete-early-exit.patch",
                 "@@//:patches/sqlite/0004-authorizer-rename-to-destination-name.patch",
                 "@@//:patches/sqlite/0005-legacy-subquery-subtypes.patch",
-                "@@//:patches/sqlite/0006-cte-nesting-depth.patch"
+                "@@//:patches/sqlite/0007-wal-header-first.patch",
+                "@@//:patches/sqlite/0008-legacy-printf-padding.patch",
+                "@@//:patches/sqlite/0009-legacy-new-row-subtypes.patch",
+                "@@//:patches/sqlite/0010-legacy-virtual-column-subtypes.patch"
               ],
               "remote_file_integrity": {},
               "remote_file_urls": {},
@@ -894,10 +897,10 @@
               "remote_module_file_urls": [],
               "remote_patch_strip": 0,
               "remote_patches": {},
-              "sha256": "e5e6d096b07b0b7316b10d847afdd5b248b1c78724a4e21ac6c0f768d7619326",
-              "strip_prefix": "sqlite-sqlite-5752022",
+              "sha256": "5cdff58db1e24f4e2842dbba2ddfaa6d73389ee41efb57ffa48c7a4aca8ea597",
+              "strip_prefix": "sqlite-sqlite-d829805",
               "type": "tgz",
-              "url": "https://github.com/sqlite/sqlite/tarball/refs/tags/version-3.54.1",
+              "url": "https://github.com/sqlite/sqlite/tarball/d829805113f6ce458ec8fe77b8e8cda2e17d0875",
               "urls": [],
               "workspace_file_content": ""
             }

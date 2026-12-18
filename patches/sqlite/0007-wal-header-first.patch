@@ -1,0 +1,32 @@
+diff -U1 -r sqlite-src-pristine/src/sqlite.h.in sqlite-src-modified/src/sqlite.h.in
+--- sqlite-src-pristine/src/sqlite.h.in
++++ sqlite-src-modified/src/sqlite.h.in
+@@ -686,2 +686,4 @@
+ #define SQLITE_IOCAP_BATCH_ATOMIC           0x00004000
++/* For VFS implementations that parse WAL frames as a sequential stream. */
++#define SQLITE_IOCAP_WAL_HEADER_FIRST       0x40000000
+ #define SQLITE_IOCAP_SUBPAGE_READ           0x00008000
+diff -U1 -r sqlite-src-pristine/src/wal.c sqlite-src-modified/src/wal.c
+--- sqlite-src-pristine/src/wal.c
++++ sqlite-src-modified/src/wal.c
+@@ -529,2 +529,3 @@
+   u8 padToSectorBoundary;    /* Pad transactions out to the next sector */
++  u8 headerFirst;            /* VFS requires each frame header before its page */
+   u8 bShmUnreliable;         /* SHM content is read-only and unreliable */
+@@ -1774,2 +1775,3 @@
+     int iDC = sqlite3OsDeviceCharacteristics(pDbFd);
++    pRet->headerFirst = (iDC & SQLITE_IOCAP_WAL_HEADER_FIRST)!=0;
+     if( iDC & SQLITE_IOCAP_SEQUENTIAL ){ pRet->syncHeader = 0; }
+@@ -4079,7 +4081,8 @@
+   walEncodeFrame(p->pWal, pPage->pgno, nTruncate, pData, aFrame);
+-  if( iOffset<p->iSyncPoint
+-   && iOffset+WAL_FRAME_HDRSIZE+p->szPage>=p->iSyncPoint
++  if( p->pWal->headerFirst
++   || (iOffset<p->iSyncPoint
++    && iOffset+WAL_FRAME_HDRSIZE+p->szPage>=p->iSyncPoint)
+   ){
+-    /* This padding frame reaches the sync point.  Write it in order, so
+-    ** that nothing ahead of the sync point is written after the sync. */
++    /* Write in order if the VFS requires it or a padding frame reaches
++    ** the sync point. Nothing before that point may be written after sync. */
+     rc = walWriteToLog(p, aFrame, sizeof(aFrame), iOffset);
