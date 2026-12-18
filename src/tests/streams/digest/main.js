@@ -40,6 +40,7 @@ export {
   toWellFormedIsCoerced,
   toWellFormedJoinsSurrogatePairsAcrossChunks,
   toWellFormedFlushesDanglingLeadSurrogate,
+  toWellFormedFlushesLeadSurrogateBeforeByteChunk,
   defaultEncodingIsPerChunk,
 } from 'string-encoding';
 
