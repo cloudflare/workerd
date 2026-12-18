@@ -41,11 +41,26 @@ export function pkgAndSubpathForCurrentPlatform(): {
   return { pkg, subpath };
 }
 
+// The "lib" folder of the workerd package. This file is bundled into
+// install.js (the package root), bin/workerd and lib/main.js, so walk up from
+// the bundle to the package root. require.resolve("workerd") can't be used:
+// it fails when the package folder isn't node_modules/workerd, e.g. while
+// pnpm builds the package in node_modules/.pnpm-<hash>.
+export function workerdLibDir(): string {
+  for (let dir = __dirname; ; dir = path.dirname(dir)) {
+    try {
+      const packageJson = JSON.parse(
+        fs.readFileSync(path.join(dir, "package.json"), "utf8")
+      );
+      if (packageJson.name === "workerd") return path.join(dir, "lib");
+    } catch {}
+    if (path.dirname(dir) === dir) break;
+  }
+  return path.dirname(require.resolve("workerd"));
+}
+
 function pkgForSomeOtherPlatform(): string | null {
-  const libMain = require.resolve("workerd");
-  const nodeModulesDirectory = path.dirname(
-    path.dirname(path.dirname(libMain))
-  );
+  const nodeModulesDirectory = path.dirname(path.dirname(workerdLibDir()));
 
   if (path.basename(nodeModulesDirectory) === "node_modules") {
     for (const unixKey in knownPackages) {
@@ -60,7 +75,7 @@ function pkgForSomeOtherPlatform(): string | null {
 }
 
 export function downloadedBinPath(pkg: string, subpath: string): string {
-  const libDir = path.dirname(require.resolve("workerd"));
+  const libDir = workerdLibDir();
   return path.join(libDir, `downloaded-${pkg.replace("/", "-")}-${path.basename(subpath)}${maybeExeExtension}`);
 }
 
