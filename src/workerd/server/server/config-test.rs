@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::convert::Infallible;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::LazyLock;
 use std::sync::Mutex;
@@ -758,7 +759,12 @@ fn init_workflow_binding(mut svc: service::Builder<'_>, name: &str, disk: &str) 
         .set_es_module(MINIMAL_WORKFLOW_BINDING);
 }
 
-fn init_workflow_app(mut svc: service::Builder<'_>, name: &str, spec: &WorkflowAppSpec<'_>) {
+fn init_workflow_app_with_binding(
+    mut svc: service::Builder<'_>,
+    name: &str,
+    spec: &WorkflowAppSpec<'_>,
+    binding_service: &str,
+) {
     svc.set_name(name);
     let mut worker = svc.init_worker();
     worker.set_compatibility_date("2025-02-23");
@@ -775,7 +781,7 @@ fn init_workflow_app(mut svc: service::Builder<'_>, name: &str, spec: &WorkflowA
         let mut wf = workflows.reborrow().get(0);
         wf.set_class_name("Flow");
         wf.set_name(spec.workflow_name);
-        wf.init_binding_service().set_name("wf-binding");
+        wf.init_binding_service().set_name(binding_service);
     }
     if spec.missing_binding {
         let mut bindings = worker.reborrow().init_bindings(1);
@@ -789,6 +795,10 @@ fn init_workflow_app(mut svc: service::Builder<'_>, name: &str, spec: &WorkflowA
         .reborrow()
         .get(0)
         .set_es_module(MINIMAL_WORKFLOW_APP);
+}
+
+fn init_workflow_app(svc: service::Builder<'_>, name: &str, spec: &WorkflowAppSpec<'_>) {
+    init_workflow_app_with_binding(svc, name, spec, "wf-binding");
 }
 
 fn quiet_reporter(deployments: &[(&str, &str)]) -> Reporter {
@@ -1676,6 +1686,439 @@ fn refused_targets_fail_calls_and_warn_each_referrer_once() {
             "warning: deployment \"client\": service binder: binds refused service net",
         ]
     );
+}
+
+fn cluster_workflows_config(s3_endpoint: &str, storage_dir: &str) -> Vec<u64> {
+    config_words(|mut root| {
+        init_cluster_config(root.reborrow(), s3_endpoint);
+        let mut services = root.init_services(5);
+        init_disk_service(services.reborrow().get(0), "storage", storage_dir);
+        init_do_worker(
+            services.reborrow().get(1),
+            "wf-engine",
+            &DoWorkerSpec {
+                local_disk: Some("storage"),
+                ..DoWorkerSpec::default()
+            },
+        );
+        init_workflow_binding(services.reborrow().get(2), "wf-binding", "storage");
+        init_workflow_app(
+            services.reborrow().get(3),
+            "wf-good",
+            &WorkflowAppSpec {
+                engine_service: "wf-engine",
+                workflow_name: "good-wf",
+                missing_binding: false,
+            },
+        );
+        init_workflow_app(
+            services.reborrow().get(4),
+            "wf-broken",
+            &WorkflowAppSpec {
+                engine_service: "wf-engine",
+                workflow_name: "broken-wf",
+                missing_binding: true,
+            },
+        );
+    })
+}
+
+fn assert_cluster_workflow_wiring(
+    coord: &Server,
+    worker_server: &Server,
+    good_key: &str,
+    broken_key: &str,
+    good_marker: &Path,
+    broken_ns_dir: &Path,
+) {
+    let coord_cluster = coord.cluster().expect("coordinator should join cluster");
+    let good_ns = coord
+        .worker("wf-good")
+        .unwrap()
+        .namespace(good_key)
+        .unwrap();
+    assert!(good_ns.is_linked());
+    assert!(good_ns.cluster().is_some());
+    assert!(good_marker.exists());
+    assert!(!broken_ns_dir.join(".cluster").exists());
+    assert!(!broken_ns_dir.join("metadata.sqlite").exists());
+    assert!(
+        good_ns
+            .apply_forwarded_alarm("deadbeef", None, None)
+            .is_ok(),
+        "coordinator must own metadata.sqlite for workflow namespace"
+    );
+    let registered = coord_cluster
+        .namespace(good_key)
+        .expect("healthy workflow namespace should register for cluster alarms");
+    assert!(Rc::ptr_eq(&registered, &good_ns));
+    assert!(coord.namespace_by_unique_key(good_key).is_some());
+    assert!(coord.namespace_by_unique_key(broken_key).is_none());
+    assert!(coord_cluster.namespace(broken_key).is_none());
+
+    let worker_ns = worker_server
+        .worker("wf-good")
+        .unwrap()
+        .namespace(good_key)
+        .unwrap();
+    assert!(worker_ns.is_linked());
+    assert!(worker_ns.cluster().is_some());
+    assert!(
+        worker_ns
+            .apply_forwarded_alarm("deadbeef", None, None)
+            .is_err(),
+        "worker thread must not open metadata.sqlite for workflow namespace"
+    );
+    assert!(worker_server.namespace_by_unique_key(good_key).is_some());
+    assert!(
+        worker_server
+            .cluster()
+            .unwrap()
+            .namespace(good_key)
+            .is_none()
+    );
+
+    let expected = invalid_config_error();
+    let expected_err = expected.description();
+    for server in [coord, worker_server] {
+        let broken_ns = server
+            .worker("wf-broken")
+            .unwrap()
+            .namespace(broken_key)
+            .unwrap();
+        assert!(broken_ns.is_broken());
+        assert!(!broken_ns.is_linked());
+        let Err(err) = broken_ns
+            .channel(ffi::actor_id_from_name("broken-id"), false)
+            .start_request(dummy_metadata())
+        else {
+            panic!("broken workflow namespace must reject channel requests");
+        };
+        assert_eq!(err.description(), expected_err);
+        let Err(alarm_err) = broken_ns.actor_for_alarm_local(ffi::actor_id_from_name("broken-id"))
+        else {
+            panic!("broken workflow namespace must reject alarms");
+        };
+        assert_eq!(alarm_err.description(), expected_err);
+    }
+}
+
+#[test]
+fn multithreaded_cluster_workflows_wire_coordinator_and_worker_roles() {
+    let s3 = FakeS3::start();
+    let dir = TempDir::new("mt-cluster-wf");
+    let good_key = workflow_namespace_key("good-wf");
+    let broken_key = workflow_namespace_key("broken-wf");
+    // Pre-cluster SQLite database in the broken deployment's workflow directory: if `set_cluster`
+    // ran before `mark_broken_workers` / `attach_cluster_namespaces`, `claim_directory` would fail
+    // or write a `.cluster` marker for the broken workflow.
+    let broken_ns_dir = dir.0.join(&broken_key);
+    std::fs::create_dir_all(&broken_ns_dir).unwrap();
+    std::fs::write(broken_ns_dir.join("preexisting.sqlite"), b"").unwrap();
+
+    let words = cluster_workflows_config(&s3.endpoint, dir.path_str());
+    let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(runtime.context()).unwrap();
+    let config = ffi::encoded_config_new(words);
+    let coord_factory = Rc::new(Factory::new(
+        ffi::factory_new(
+            &PROCESS,
+            io.clone(),
+            config.clone(),
+            &test_factory_options(true, true),
+        )
+        .unwrap(),
+    ));
+    let worker_factory = Rc::new(Factory::new(
+        ffi::factory_new(
+            &PROCESS,
+            io.clone(),
+            config,
+            &test_factory_options(true, true),
+        )
+        .unwrap(),
+    ));
+
+    let deps = [("wf-broken", "broken-wf-dep")];
+    let good_marker = dir.0.join(&good_key).join(".cluster");
+    let result = runtime.block_on(async move {
+        let pool = WorkerPool::new(2);
+        let coord_role = MultithreadRole::Coordinator {
+            pool: Arc::clone(&pool),
+            sessions: Rc::new(LoopSessions::new()),
+        };
+        let coord = Server::start(
+            Rc::clone(&coord_factory),
+            &Overrides::default(),
+            quiet_reporter(&deps),
+            WorkerConfigs::Coordinator(HashMap::new()),
+            Some(ClusterInit::Coordinator {
+                address: "127.0.0.1:0".to_owned(),
+            }),
+            Some(coord_role),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        let coord_cluster = coord.cluster().expect("coordinator should join cluster");
+        let (alarm_hub, _rx) = AlarmHub::new();
+        let worker_role = MultithreadRole::Worker {
+            worker_id: 0,
+            worker_count: 2,
+            pool,
+            alarm_hub,
+            sessions: Rc::new(LoopSessions::new()),
+        };
+        let worker_server = Server::start(
+            Rc::clone(&worker_factory),
+            &Overrides::default(),
+            quiet_reporter(&deps),
+            WorkerConfigs::Eager(HashMap::new()),
+            Some(ClusterInit::Worker(coord_cluster.shared())),
+            Some(worker_role),
+            &coord.report().broken_services(),
+        )
+        .await
+        .unwrap();
+
+        assert_cluster_workflow_wiring(
+            &coord,
+            &worker_server,
+            &good_key,
+            &broken_key,
+            &good_marker,
+            &broken_ns_dir,
+        );
+
+        let _ = coord_cluster.cluster.deregister().await;
+        drop(worker_server);
+        drop(coord);
+        crate::entry::shutdown(worker_factory).await.unwrap();
+        crate::entry::shutdown(coord_factory).await.unwrap();
+        drop(io);
+    });
+    drop(runtime);
+    result.unwrap();
+}
+
+fn refused_workflows_config(storage_dir: &str) -> Vec<u64> {
+    config_words(|root| {
+        let mut services = root.init_services(8);
+        init_disk_service(services.reborrow().get(0), "storage", storage_dir);
+        // Refused engine: uses inMemory Durable Object storage.
+        init_do_worker(
+            services.reborrow().get(1),
+            "refused-engine",
+            &DoWorkerSpec::default(),
+        );
+        init_workflow_binding(services.reborrow().get(2), "wf-binding", "storage");
+        // Healthy app referencing the refused engine.
+        init_workflow_app(
+            services.reborrow().get(3),
+            "app-with-refused-engine",
+            &WorkflowAppSpec {
+                engine_service: "refused-engine",
+                workflow_name: "refused-engine-wf",
+                missing_binding: false,
+            },
+        );
+        // Refused app (also has inMemory DO storage + workflowsEngine).
+        let mut refused_app = services.reborrow().get(4);
+        init_workflow_app(
+            refused_app.reborrow(),
+            "refused-app",
+            &WorkflowAppSpec {
+                engine_service: "refused-engine",
+                workflow_name: "refused-app-wf",
+                missing_binding: false,
+            },
+        );
+        if let Ok(service::Which::Worker(Ok(worker))) = refused_app.which() {
+            worker.init_durable_object_storage().set_in_memory(());
+        }
+        // Healthy engine paired with a refused bindingService.
+        init_do_worker(
+            services.reborrow().get(5),
+            "healthy-engine",
+            &DoWorkerSpec {
+                local_disk: Some("storage"),
+                ..DoWorkerSpec::default()
+            },
+        );
+        init_do_worker(
+            services.reborrow().get(6),
+            "refused-binding",
+            &DoWorkerSpec::default(),
+        );
+        init_workflow_app_with_binding(
+            services.reborrow().get(7),
+            "app-with-refused-binding",
+            &WorkflowAppSpec {
+                engine_service: "healthy-engine",
+                workflow_name: "refused-binding-wf",
+                missing_binding: false,
+            },
+            "refused-binding",
+        );
+    })
+}
+
+#[test]
+fn multithreaded_workflows_handle_refused_app_and_engine() {
+    let dir = TempDir::new("mt-refused-wf");
+    let words = refused_workflows_config(dir.path_str());
+
+    let deployments = Deployments {
+        services: HashMap::from([
+            ("refused-engine".to_owned(), "dep-engine".to_owned()),
+            ("refused-app".to_owned(), "dep-app".to_owned()),
+            ("app-with-refused-engine".to_owned(), "dep-good".to_owned()),
+            ("refused-binding".to_owned(), "dep-binding".to_owned()),
+            (
+                "app-with-refused-binding".to_owned(),
+                "dep-good-binding".to_owned(),
+            ),
+        ]),
+        ..Deployments::default()
+    };
+    let (report, errors, logged) = cluster_reporter(deployments);
+
+    let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(runtime.context()).unwrap();
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        ffi::encoded_config_new(words),
+        &test_factory_options(false, true),
+    )
+    .unwrap();
+    let factory = Rc::new(Factory::new(raw));
+    let result = runtime.block_on(async move {
+        let message = factory.config().unwrap();
+        let config = message.get_root::<config::Reader>().unwrap();
+        crate::multithread::refuse_obstacles(&factory, config, &report).unwrap();
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            report,
+            WorkerConfigs::Coordinator(HashMap::new()),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!server.report().refuses());
+        assert!(!server.report().is_broken("app-with-refused-engine"));
+        assert!(
+            server
+                .worker("app-with-refused-engine")
+                .unwrap()
+                .namespace(&workflow_namespace_key("refused-engine-wf"))
+                .is_none()
+        );
+        assert!(!server.report().is_broken("app-with-refused-binding"));
+        assert!(
+            server
+                .worker("app-with-refused-binding")
+                .unwrap()
+                .namespace(&workflow_namespace_key("refused-binding-wf"))
+                .is_none()
+        );
+        drop(server);
+        crate::entry::shutdown(factory).await.unwrap();
+        drop(io);
+    });
+    drop(runtime);
+    result.unwrap();
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+    let logged = logged.borrow();
+    assert!(
+        logged.iter().any(|l| {
+            l.contains("service app-with-refused-engine: binds refused service refused-engine")
+        }),
+        "{logged:?}"
+    );
+    assert!(
+        logged.iter().any(|l| {
+            l.contains("service app-with-refused-binding: binds refused service refused-binding")
+        }),
+        "{logged:?}"
+    );
+    assert!(
+        !logged
+            .iter()
+            .any(|l| l.contains("is not a Worker") || l.contains("could not initialize")),
+        "{logged:?}"
+    );
+}
+
+#[test]
+fn single_threaded_auto_wires_workflow_namespace() {
+    let dir = TempDir::new("single-thread-auto-wf");
+    let good_key = workflow_namespace_key("auto-wf");
+    let words = config_words(|root| {
+        let mut services = root.init_services(4);
+        init_disk_service(services.reborrow().get(0), "storage", dir.path_str());
+        init_do_worker(
+            services.reborrow().get(1),
+            "wf-engine",
+            &DoWorkerSpec {
+                local_disk: Some("storage"),
+                ..DoWorkerSpec::default()
+            },
+        );
+        init_workflow_binding(services.reborrow().get(2), "wf-binding", "storage");
+        init_workflow_app(
+            services.reborrow().get(3),
+            "wf-good",
+            &WorkflowAppSpec {
+                engine_service: "wf-engine",
+                workflow_name: "auto-wf",
+                missing_binding: false,
+            },
+        );
+    });
+
+    let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(runtime.context()).unwrap();
+    let factory = Rc::new(Factory::new(
+        ffi::factory_new(
+            &PROCESS,
+            io.clone(),
+            ffi::encoded_config_new(words),
+            &test_factory_options(false, true),
+        )
+        .unwrap(),
+    ));
+    let result = runtime.block_on(async move {
+        let server = Server::start(
+            Rc::clone(&factory),
+            &Overrides::default(),
+            quiet_reporter(&[]),
+            WorkerConfigs::Coordinator(HashMap::new()),
+            None,
+            None,
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        let ns = server
+            .worker("wf-good")
+            .unwrap()
+            .namespace(&good_key)
+            .expect("SingleThreadedAuto must initialize workflow namespace");
+        assert!(ns.is_linked());
+        assert!(
+            ns.apply_forwarded_alarm("deadbeef", None, None).is_ok(),
+            "SingleThreadedAuto must own metadata.sqlite for workflow namespace"
+        );
+        drop(server);
+        crate::entry::shutdown(factory).await.unwrap();
+        drop(io);
+    });
+    drop(runtime);
+    result.unwrap();
 }
 
 #[test]

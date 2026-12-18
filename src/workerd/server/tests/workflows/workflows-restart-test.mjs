@@ -13,6 +13,10 @@ import { env } from 'node:process';
 import { test } from 'node:test';
 import assert from 'node:assert';
 
+const MULTITHREADED_ARGS = env.WORKERD_MULTITHREADED
+  ? ['--multithreaded', '--loops=3']
+  : [];
+
 // `/create?id=&kind=`, `/until?id=&type=&n=` (once the instance's history
 // has n events of \`type\`), `/pause?id=`, `/terminate?id=` (with its
 // rollbacks), `/status?id=` and `/clock?advance=<ms>`. A \`hang\` step never
@@ -122,6 +126,7 @@ function serve(dir) {
       '--experimental',
       '--control-fd=3',
       '--socket-addr=http=127.0.0.1:0',
+      ...MULTITHREADED_ARGS,
     ],
     { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] }
   );

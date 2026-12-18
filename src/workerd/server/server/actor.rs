@@ -87,6 +87,7 @@ use crate::cluster::is_moved;
 use crate::cluster::moved;
 use crate::cluster::not_delivered;
 use crate::config::Factory;
+use crate::config::InvalidConfigChannel;
 use crate::config::invalid_config_error;
 use crate::container::rpc::ContainerServer;
 use crate::moved::MovedWatcher;
@@ -697,6 +698,9 @@ impl ActorNamespace {
         origin: ffi::LoopOrigin,
         session: Option<Rc<Count>>,
     ) -> Rc<dyn Channel> {
+        if self.is_broken() {
+            return Rc::new(InvalidConfigChannel);
+        }
         if let Some(role) = self.multithread() {
             let key = ffi::actor_id_key(&id);
             if !role.is_local_actor(&self.service, &self.class_name, &key) {
@@ -1141,6 +1145,9 @@ impl ActorNamespaceHandle {
             .0
             .upgrade()
             .ok_or_else(|| kj::disconnected!("the Durable Object namespace is gone"))?;
+        if namespace.is_broken() {
+            return Err(invalid_config_error());
+        }
         let metadata = ffi::new_request_metadata(KjMaybe::None, KjMaybe::None);
         let Some(node) = namespace.cluster().map(Rc::clone) else {
             return namespace.container_for(id).start_request(metadata);
@@ -2107,6 +2114,9 @@ impl ActorContainer {
     ) -> Result<KjOwn<WorkerInterface>> {
         self.require_not_broken()?;
         if let Some(ns) = self.namespace.upgrade() {
+            if ns.is_broken() {
+                return Err(invalid_config_error());
+            }
             ns.ensure_cleanup_loop();
         }
         let client = Client(Rc::clone(self));

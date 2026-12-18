@@ -50,6 +50,7 @@ import {
   WorkerEntrypoint,
   env,
 } from 'cloudflare:workers';
+import bundled from 'workerd:bundled';
 
 const REST_MS = 60 * 1000;
 const WATCH_MS = 10 * 60 * 1000;
@@ -129,8 +130,7 @@ const BACKOFF = new Set(['constant', 'linear', 'exponential']);
 const TIMEOUT = Symbol('timeout');
 const DELETED = 'The Workflow instance was deleted';
 
-let skew = 0;
-const clock = () => Date.now() + skew;
+const clock = () => Date.now() + bundled.clockSkew;
 const pad = (n) => String(n).padStart(12, '0');
 // What the logs show of a stored stream, from its first chunk.
 function preview(head, bytes) {
@@ -537,7 +537,7 @@ export class Engine extends DurableObject {
     }
     // A stale alarm costs one wake. One already set no later stays: setting a
     // due alarm again defers it.
-    const at = next - skew;
+    const at = next - bundled.clockSkew;
     if (next === Infinity || (this.#alarm !== null && this.#alarm <= at))
       return;
     this.ctx.storage.setAlarm(at);
@@ -1966,7 +1966,7 @@ export default {
     if (env.TEST_CLOCK && url.pathname === '/clock') {
       const advance = Number(url.searchParams.get('advance'));
       if (!Number.isFinite(advance)) return new Response(null, { status: 400 });
-      skew += advance;
+      bundled.advanceClock(advance);
       return Response.json({ now: clock() });
     }
     return new Response('Not Found', { status: 404 });

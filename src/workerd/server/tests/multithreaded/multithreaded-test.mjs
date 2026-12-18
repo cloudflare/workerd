@@ -1110,11 +1110,6 @@ for (const [feature, settings, reason] of [
     '--multithreaded cannot be used with inMemory Durable Object storage; use localDisk instead.',
   ],
   [
-    'Workflows',
-    'workflowsEngine = (workflows = [(className = "Flow", name = "flow")])',
-    'Workflows are not supported with --multithreaded.',
-  ],
-  [
     'enable_nodejs_inspector_local_dev',
     'compatibilityFlags = ["nodejs_compat", "enable_nodejs_inspector_local_dev"]',
     'enable_nodejs_inspector_local_dev is not supported with --multithreaded.',
@@ -1921,6 +1916,389 @@ const config :Workerd.Config = (
       await harness.stop();
     }
     await helper.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('workerd serve --multithreaded runs Workflows across worker threads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-workflows-'));
+  const storeDir = join(dir, 'store');
+  await mkdir(storeDir);
+
+  const workerCode = `
+import { WorkflowEntrypoint } from 'cloudflare:workers';
+
+let isolateId = null;
+function getIsolateId() {
+  return (isolateId ??= crypto.randomUUID());
+}
+
+export class Flow extends WorkflowEntrypoint {
+  async run(event, step) {
+    const mode = event.payload?.mode ?? 'simple';
+    if (mode === 'simple') {
+      const ranOn = await step.do('work', async () => getIsolateId());
+      return { id: event.instanceId, ranOn };
+    }
+    if (mode === 'full') {
+      const stream = await step.do('stream', async () => {
+        return new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('hello '));
+            c.enqueue(new TextEncoder().encode('stream'));
+            c.close();
+          },
+        });
+      });
+      const text = await new Response(stream).text();
+      await step.sleep('nap', '1 minute');
+      const ev = await step.waitForEvent('signal', { type: 'go', timeout: '5 minutes' });
+      const done = await step.do('finish', async () => ({
+        text,
+        payload: ev.payload,
+        ranOn: getIsolateId(),
+      }));
+      return done;
+    }
+    if (mode === 'rollback') {
+      await step.do(
+        'first',
+        async () => 'v1',
+        { rollback: async () => {} }
+      );
+      await step.waitForEvent('hold', { type: 'never', timeout: '5 minutes' });
+      return 'unreachable';
+    }
+    if (mode === 'hang') {
+      await step.do('hang', () => new Promise(() => {}));
+      return 'never';
+    }
+    return mode;
+  }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const id = url.searchParams.get('id');
+    const binding = url.searchParams.get('via') === 'exports' ? ctx.exports.Flow : env.FLOW;
+    if (url.pathname === '/whoami') {
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    if (url.pathname === '/clock') {
+      const res = await env.WORKFLOWS.fetch(request);
+      const body = await res.json();
+      return Response.json({ isolateId: getIsolateId(), status: res.status, ...body });
+    }
+    if (url.pathname === '/create') {
+      const mode = url.searchParams.get('mode') ?? 'simple';
+      const inst = await binding.create({ id, params: { mode } });
+      return Response.json({ isolateId: getIsolateId(), id: inst.id });
+    }
+    if (url.pathname === '/create-batch') {
+      const ids = url.searchParams.get('ids').split(',');
+      const created = await binding.createBatch(ids.map((i) => ({ id: i, params: { mode: 'simple' } })));
+      return Response.json({ isolateId: getIsolateId(), ids: created.map((x) => x.id) });
+    }
+    if (url.pathname === '/delete-batch') {
+      const ids = url.searchParams.get('ids').split(',');
+      const result = await binding.deleteBatch(ids);
+      return Response.json({ isolateId: getIsolateId(), ...result });
+    }
+    if (url.pathname === '/status') {
+      try {
+        const inst = await binding.get(id);
+        return Response.json({ isolateId: getIsolateId(), ...(await inst.status()) });
+      } catch (err) {
+        return new Response(err.message, { status: 404 });
+      }
+    }
+    const inst = await binding.get(id);
+    if (url.pathname === '/pause') {
+      await inst.pause();
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    if (url.pathname === '/resume') {
+      await inst.resume();
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    if (url.pathname === '/restart') {
+      await inst.restart();
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    if (url.pathname === '/terminate') {
+      const rollback = url.searchParams.get('rollback') === '1';
+      await inst.terminate({ rollback });
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    if (url.pathname === '/delete') {
+      await inst.delete();
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    if (url.pathname === '/event') {
+      await inst.sendEvent({
+        type: url.searchParams.get('type'),
+        payload: url.searchParams.get('payload'),
+      });
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    if (url.pathname === '/until') {
+      const type = url.searchParams.get('type');
+      const sub = await inst.subscribe();
+      let streamOutput = null;
+      for (;;) {
+        const { done, value } = await sub.next();
+        if (done) return new Response('ended', { status: 500 });
+        if (value.output instanceof ReadableStream) {
+          streamOutput = await new Response(value.output).text();
+          value.output = streamOutput;
+        }
+        if (value.type === type) {
+          return Response.json({ isolateId: getIsolateId(), event: value, streamOutput });
+        }
+      }
+    }
+    return new Response('not found', { status: 404 });
+  },
+};
+`;
+
+  const flow = `( name = "workflows", entrypoint = "WorkflowBinding",
+    props = ( json = "{\\"workflow\\": \\"flow\\"}" ) )`;
+
+  const configPath = join(dir, 'config.capnp');
+  await writeFile(join(dir, 'app.js'), workerCode);
+  await writeFile(
+    configPath,
+    `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    ( name = "store",
+      disk = ( path = ${JSON.stringify(storeDir)}, writable = true ) ),
+    ( name = "app",
+      worker = (
+        modules = [ ( name = "app.js", esModule = embed "app.js" ) ],
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = [ "enable_ctx_exports" ],
+        bindings = [
+          ( name = "FLOW", wrapped = (
+              moduleName = "cloudflare-internal:workflows-api",
+              innerBindings = [ ( name = "fetcher", service = ${flow} ) ] ) ),
+          ( name = "WORKFLOWS", service = "workflows" ),
+        ],
+        workflowsEngine = (
+          actorClass = ( name = "workflows", entrypoint = "Engine" ),
+          workflows = [
+            ( className = "Flow", name = "flow", bindingService = ${flow} ) ],
+        ),
+      )
+    ),
+    ( name = "workflows",
+      worker = (
+        modules = [
+          ( name = "workflows.js", bundled = "/workerd/workflows.js" ) ],
+        compatibilityDate = "2026-01-01",
+        bindings = [
+          ( name = "workflow:flow", durableObjectNamespace = (
+              className = "miniflare-workflows-flow", serviceName = "app" ) ),
+          ( name = "TEST_CLOCK", json = "true" ),
+        ],
+        durableObjectStorage = ( localDisk = "store" ),
+      )
+    ),
+  ],
+  sockets = [
+    ( name = "http", address = "127.0.0.1:0", http = (), service = "app" ),
+  ],
+);`
+  );
+
+  const harness = new WorkerdServerHarness({
+    workerdBinary: env.WORKERD_BINARY,
+    workerdConfig: configPath,
+    listenPortNames: ['http'],
+    extraArgs: ['--experimental', '--multithreaded', '--loops=3'],
+    inspector: false,
+    captureStderr: true,
+  });
+  await harness.start();
+  let stopped = false;
+  const agents = Array.from(
+    { length: 6 },
+    () => new http.Agent({ keepAlive: true, maxSockets: 1 })
+  );
+  try {
+    const port = await harness.getListenPort('http');
+    // Pin distinct worker threads across keep-alive agents.
+    const byIsolate = new Map();
+    for (const agent of agents) {
+      const who = await getJsonWithAgent(port, '/whoami', agent);
+      if (!byIsolate.has(who.isolateId)) {
+        byIsolate.set(who.isolateId, agent);
+      }
+    }
+    assert.ok(
+      byIsolate.size >= 2,
+      `expected at least 2 distinct worker isolates, got ${byIsolate.size}`
+    );
+    const [agentA, agentB] = [...byIsolate.values()];
+    const [isolateA, isolateB] = [...byIsolate.keys()];
+
+    // 1. Shard multiple instances across worker threads (including via ctx.exports.Flow).
+    const ranIsolates = new Set();
+    for (let i = 0; i < 12; i++) {
+      const id = `shard-${i}`;
+      const via = i % 2 === 0 ? 'env' : 'exports';
+      await getJsonWithAgent(
+        port,
+        `/create?id=${id}&mode=simple&via=${via}`,
+        agentA
+      );
+      const done = await getJsonWithAgent(
+        port,
+        `/until?id=${id}&type=workflow_completed&via=${via}`,
+        agentB
+      );
+      assert.equal(done.event.output.id, id);
+      ranIsolates.add(done.event.output.ranOn);
+    }
+    assert.ok(
+      ranIsolates.size >= 2,
+      `expected Workflow instances to shard across >=2 worker isolates, got ${ranIsolates.size}`
+    );
+
+    // 2. Full lifecycle across threads: ReadableStream step output via subscribe(), sleep with
+    //    shared TEST_CLOCK advanced on both sibling threads, pause/resume, and waitForEvent.
+    await getJsonWithAgent(port, '/create?id=full-1&mode=full', agentA);
+    const slept = await getJsonWithAgent(
+      port,
+      '/until?id=full-1&type=sleep_started',
+      agentB
+    );
+    assert.equal(slept.streamOutput, 'hello stream');
+
+    // Pause and resume while sleeping across threads.
+    await getJsonWithAgent(port, '/pause?id=full-1', agentA);
+    assert.equal(
+      (await getJsonWithAgent(port, '/status?id=full-1', agentB)).status,
+      'paused'
+    );
+    await getJsonWithAgent(port, '/resume?id=full-1', agentB);
+
+    // Split a 65s TEST_CLOCK advance across both sibling threads so at least one advance runs on
+    // a thread other than the owning Engine DO thread.
+    const clk1 = await getJsonWithAgent(port, '/clock?advance=35000', agentA);
+    assert.equal(clk1.isolateId, isolateA);
+    const clk2 = await getJsonWithAgent(port, '/clock?advance=30000', agentB);
+    assert.equal(clk2.isolateId, isolateB);
+    assert.ok(
+      clk2.now - Date.now() >= 64_000,
+      `expected shared TEST_CLOCK skew >= 64s on sibling isolate, got clk2.now=${clk2.now}`
+    );
+    assert.ok(
+      clk2.now - clk1.now >= 29_000,
+      `expected clk2.now (${clk2.now}) to advance past clk1.now (${clk1.now}) by >= 29s`
+    );
+
+    let waitTimer;
+    try {
+      await Promise.race([
+        getJsonWithAgent(port, '/until?id=full-1&type=wait_started', agentA),
+        new Promise((_, reject) => {
+          waitTimer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  'timed out waiting for wait_started after TEST_CLOCK advance'
+                )
+              ),
+            10_000
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(waitTimer);
+    }
+    await getJsonWithAgent(
+      port,
+      '/event?id=full-1&type=go&payload=cross-thread',
+      agentB
+    );
+    const fullDone = await getJsonWithAgent(
+      port,
+      '/until?id=full-1&type=workflow_completed',
+      agentA
+    );
+    assert.equal(fullDone.event.output.text, 'hello stream');
+    assert.equal(fullDone.event.output.payload, 'cross-thread');
+
+    // 3. Terminate with rollback across threads, then restart and verify it resumes waiting.
+    await getJsonWithAgent(port, '/create?id=undo-1&mode=rollback', agentA);
+    await getJsonWithAgent(port, '/until?id=undo-1&type=wait_started', agentB);
+    await getJsonWithAgent(port, '/terminate?id=undo-1&rollback=1', agentB);
+    await getJsonWithAgent(
+      port,
+      '/until?id=undo-1&type=rollback_completed',
+      agentA
+    );
+    assert.equal(
+      (await getJsonWithAgent(port, '/status?id=undo-1', agentB)).status,
+      'terminated'
+    );
+    await getJsonWithAgent(port, '/restart?id=undo-1', agentA);
+    await getJsonWithAgent(port, '/until?id=undo-1&type=wait_started', agentB);
+
+    // 4. Delete a live (hanging) instance across threads (exercises ctx.abort(DELETED) over RPC).
+    await getJsonWithAgent(port, '/create?id=hang-1&mode=hang', agentA);
+    await getJsonWithAgent(
+      port,
+      '/until?id=hang-1&type=attempt_started',
+      agentB
+    );
+    await getJsonWithAgent(port, '/delete?id=hang-1', agentB);
+    await assert.rejects(
+      getJsonWithAgent(port, '/status?id=hang-1', agentA),
+      /404:.*instance\.not_found/
+    );
+
+    // 5. createBatch + deleteBatch across threads.
+    const batch = await getJsonWithAgent(
+      port,
+      '/create-batch?ids=batch-1,batch-2,batch-3',
+      agentA
+    );
+    assert.deepEqual(batch.ids, ['batch-1', 'batch-2', 'batch-3']);
+    for (const id of batch.ids) {
+      await getJsonWithAgent(
+        port,
+        `/until?id=${id}&type=workflow_completed`,
+        agentB
+      );
+    }
+    const deleted = await getJsonWithAgent(
+      port,
+      '/delete-batch?ids=batch-1,batch-2,batch-3',
+      agentB
+    );
+    assert.deepEqual(
+      deleted.deleted.map((d) => d.id),
+      ['batch-1', 'batch-2', 'batch-3']
+    );
+    assert.deepEqual(deleted.errors, []);
+
+    for (const agent of agents) agent.destroy();
+    const [code, signal] = await harness.stop();
+    stopped = true;
+    if (platform !== 'win32') {
+      assert.equal(code, 0);
+      assert.equal(signal, null);
+    }
+    assert.doesNotMatch(harness.stderr, /a service leaked/);
+  } finally {
+    for (const agent of agents) agent.destroy();
+    if (!stopped) {
+      await harness.stop();
+    }
     await rm(dir, { recursive: true, force: true });
   }
 });

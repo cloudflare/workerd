@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ptr;
 use std::rc::Rc;
@@ -68,7 +69,6 @@ use crate::channels::WorkerEntrypoint;
 use crate::channels::WorkerInterface;
 use crate::channels::WorkerInterfaceList;
 use crate::channels::WorkerStub;
-use crate::cluster::ClusterNode;
 use crate::config::Factory;
 use crate::config::Reporter;
 use crate::config::Server;
@@ -239,6 +239,12 @@ pub struct WorkerService {
     /// The namespaces of the classes the config gives storage to, by class name, in config
     /// order. Cleared by `unlink`: each namespace's class refers back to this service.
     namespaces: RefCell<LinkedHashMap<String, Rc<ActorNamespace>>>,
+    /// Per-Workflow storage directories (from each Workflow's `bindingService` worker), keyed by
+    /// Workflow namespace key, applied when [`Self::link_namespaces`] links every namespace.
+    /// An absent key means a regular Durable Object namespace (which uses the worker's own
+    /// `storage_path`); `Some(None)` records a Workflow whose `bindingService` storage could not
+    /// be resolved so [`Self::link_namespaces`] does not fall back to the app worker's disk.
+    workflow_storage: RefCell<HashMap<String, Option<String>>>,
     isolate_namespaces: RefCell<Vec<Weak<ActorNamespace>>>,
     isolate_facets: IsolateFacets,
     /// Whether this worker rejects every request and actor construction because of config errors
@@ -430,6 +436,7 @@ impl WorkerService {
             pending: RefCell::new(Some(pending)),
             channels: RefCell::new(None),
             namespaces: RefCell::new(LinkedHashMap::new()),
+            workflow_storage: RefCell::default(),
             isolate_namespaces: RefCell::default(),
             isolate_facets: IsolateFacets::default(),
             broken: Cell::new(false),
@@ -635,6 +642,7 @@ impl WorkerService {
             pending: RefCell::new(None),
             channels: RefCell::new(None),
             namespaces: RefCell::new(LinkedHashMap::new()),
+            workflow_storage: RefCell::default(),
             isolate_namespaces: RefCell::default(),
             isolate_facets: IsolateFacets::default(),
             broken: Cell::new(false),
@@ -798,8 +806,9 @@ impl WorkerService {
 
     /// Creates the namespace backing one configured Workflow, keyed by `key`, its unique key.
     /// Its actors are `actor_class`, the engine's class with the Workflow's props bound, and its
-    /// storage is in `storage_path`, the directory of the Workflow's `bindingService` worker.
-    /// In cluster mode the namespace joins `cluster` before its storage opens.
+    /// storage is opened in `storage_path`, the directory of the Workflow's `bindingService`
+    /// worker, when [`Self::link_namespaces`] runs (after multithreaded roles and cluster
+    /// attachment are configured).
     pub fn init_workflow_namespace(
         &self,
         key: &str,
@@ -807,8 +816,7 @@ impl WorkerService {
         actor_class: Rc<dyn ActorClass>,
         storage_path: Option<&str>,
         engine: &Self,
-        cluster: Option<&Rc<ClusterNode>>,
-    ) -> Result<()> {
+    ) {
         let namespace = ActorNamespace::new(
             Rc::clone(&self.factory),
             self.service_name.clone().unwrap_or_default(),
@@ -817,18 +825,16 @@ impl WorkerService {
             actor_class,
             engine.metadata.persistent_self_tokens,
         );
-        if let Some(cluster) = cluster {
-            namespace.set_cluster(Rc::clone(cluster));
-        }
-        namespace.link(storage_path)?;
         engine
             .isolate_namespaces
             .borrow_mut()
             .push(Rc::downgrade(&namespace));
+        self.workflow_storage
+            .borrow_mut()
+            .insert(key.to_owned(), storage_path.map(str::to_owned));
         self.namespaces
             .borrow_mut()
             .insert(key.to_owned(), namespace);
-        Ok(())
     }
 
     /// The factory the worker was compiled by, for its namespaces' storage, containers and
@@ -1057,13 +1063,19 @@ impl WorkerService {
     }
 
     /// Opens the namespaces' storage. `storage_path` is the directory of the worker's `localDisk`
-    /// storage service, if any. A Workflow's namespace opened its own when it was created
-    /// (`init_workflow_namespace`).
+    /// storage service, if any; a Workflow's namespace opens its `bindingService` worker's
+    /// directory recorded by [`Self::init_workflow_namespace`].
     pub fn link_namespaces(&self, storage_path: Option<&str>) -> Result<()> {
-        for namespace in self.namespaces.borrow().values() {
-            if !namespace.is_linked() {
-                namespace.link(storage_path)?;
+        let workflow_storage = self.workflow_storage.borrow();
+        for (class_name, namespace) in self.namespaces.borrow().iter() {
+            if namespace.is_broken() || namespace.is_linked() {
+                continue;
             }
+            let path = match workflow_storage.get(class_name) {
+                Some(path) => path.as_deref(),
+                None => storage_path,
+            };
+            namespace.link(path)?;
         }
         Ok(())
     }

@@ -17,7 +17,7 @@ This package keeps the config schema (`workerd.capnp`, `compiled-bindings.capnp`
 Crossing the boundary:
 
 - **Bindings cross as one message** (`server/bindings.rs`, `server/channels.rs`; their module docs have the detail). `compile_bindings` interprets `Worker.bindings` into `Globals` (`compiled-bindings.capnp`), every capability a channel number, and `loopback_globals` does the same for `ctx.exports`; the factory compiles the message into `env` and `ctx.exports` under the isolate lock, and at request time the runtime asks the worker's `ChannelFactory` (Rust) for the channel behind a number. A dynamic worker's `env` arrives as KJ capabilities already: as the factory rewrites them into channel numbers, it adds them and the source's global outbound to the server's table for the worker (`ChannelTable`), which stores a C++ channel as it is and hands the same object back. The server numbers the worker's `ctx.exports` after them. The factory keeps the source's tails.
-- **Workflows are wired after every service exists.** `workflowsEngine` gets two passes in `server/config.rs`: `collect_workflow_configs` (with the actor configs) checks it and synthesizes the `Durable` config of each valid Workflow's namespace, keyed `miniflare-workflows-<name>` and carrying the `Workflow` (name, class, `bindingService`) the later pass reads; `init_workflows` (after the services) resolves the engine's class and the `bindingService`, builds the actor props (`workflowClass` stub, `workflowClassName`, `workflowName`) with the `frankenvalue_*` shims and creates the namespace on the app worker (`WorkerService::init_workflow_namespace`), its storage in the bindingService worker's directory. The bindings compiler gives each configured Workflow a subrequest channel to its bindingService (`workflow_binding_channels`), the inner fetcher of the Workflow's wrapped `ctx.exports` binding; a Workflow class takes no loopback channel.
+- **Workflows are wired after every service exists.** `workflowsEngine` gets two passes in `server/config.rs`: `collect_workflow_configs` (with the actor configs) checks it and synthesizes the `Durable` config of each valid Workflow's namespace, keyed `miniflare-workflows-<name>` and carrying the `Workflow` (name, class, `bindingService`) the later pass reads; `init_workflows` (after the services) resolves the engine's class and the `bindingService`, builds the actor props (`workflowClass` stub, `workflowClassName`, `workflowName`) with the `frankenvalue_*` shims and creates the namespace on the app worker (`WorkerService::init_workflow_namespace`), recording the `bindingService` worker's directory so Pass 3 opens its storage in `WorkerService::link_namespaces` after multithreaded roles and cluster attachment are configured. The bindings compiler gives each configured Workflow a subrequest channel to its bindingService (`workflow_binding_channels`), the inner fetcher of the Workflow's wrapped `ctx.exports` binding; a Workflow class takes no loopback channel.
 - **Isolate memory limits** are opt-in. `Worker.limits.memoryMb` and `workerLoader.limits.memoryMb` default to 0, which leaves V8 in control. Running out of memory can then terminate the entire process. For `serve` and compiled binaries, `cli/config.rs` checks `WORKERD_ISOLATE_MEMORY_MB` against `workerd_server::MAX_ISOLATE_MEMORY_MB` (3584 MiB) even under `--watch` and even if every limit is explicit. It fills only missing `limits` blocks, including on wrapped loaders. Loaders take their own limit independently of the host Worker. Bindings sharing a loader ID must have the same effective limit.
 - **Background tasks run on the KJ loop** (`server/tasks.rs`, whose module doc says why): spawn with `Factory::spawn` / `spawn_detached`, which put the future in the factory's `kj::TaskSet`; never with `kj_rs_tokio::spawn`.
 - **`loopback:<name>` addresses** (`server/listen/loopback.rs`) are in-process connections, refused unless the registry is enabled, which only `workerd test`, `workerd bench` and the in-process server (`server/in_process.rs`) do. An HTTP or TCP listener serves a connection with its hang-up signal (`listen/mod.rs`, `hangup`) and a dialer hands one to kj-hyper's client: `LoopbackStream::hangup`, or a socket's `kj_rs_io::when_write_disconnected`.
@@ -170,16 +170,16 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   `--python-save-baseline-snapshot` (unless `--loops=1`, matching `--inspector-addr`; read-only
   `--python-load-snapshot` and `--python-snapshot-dir` are supported). The coordinator and every
   worker check services before building them (`server/multithread/obstacles.rs` inspects
-  config-level obstacles — Workflows and `inMemory` Durable Object storage — while
+  config-level obstacles — `inMemory` Durable Object storage — while
   `Factory::refused_in_multithreaded` checks compiled compatibility flags for
   `enable_nodejs_inspector_local_dev`). Python Workers (static, cluster, and dynamic via
   `workerLoader`) run under `--multithreaded`, sharing one process-wide `PyodideBundleManager` on
-  `ProcessState` so bundles and compiled Wasm modules load once per process. The bundled
-  `ratelimit` Worker runs under `--multithreaded`, with per-worker-thread (approximate) rate-limit
-  counts. In the node's own config, any of these obstacles prevent startup outside `--watch`. In
-  cluster deployments, only the affected services and any Workflow engine Workers in the same
-  deployment are refused. They never run and answer requests with 500. Other services can bind them
-  with a warning, and calls through those bindings fail.
+  `ProcessState` so bundles and compiled Wasm modules load once per process. Workflows
+  (`workflowsEngine`) and the bundled `ratelimit` Worker (with per-worker-thread approximate counts)
+  run under `--multithreaded`. In the node's own config, any of these obstacles prevent startup
+  outside `--watch`. In cluster deployments, only the affected services are refused. They never run
+  and answer requests with 500. Other services can bind them with a warning, and calls through those
+  bindings fail.
 - Durable and ephemeral namespaces support `preventEviction` on the worker pool. Their objects
   stay alive when idle and reject `unsafe.evict(stub)` (while bulk `evict_all_for_test` skips
   them). Cluster drain hands off durable objects regardless of that flag, and shutdown aborts all

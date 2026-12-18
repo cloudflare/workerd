@@ -1355,10 +1355,12 @@ fn init_workflows(
     services: &LinkedHashMap<String, Service>,
     actor_configs: &ActorConfigs,
     report: &Reporter,
-    cluster: Option<&Rc<ClusterNode>>,
 ) -> Result<()> {
     for service_conf in config.get_services().map_err(capnp_error)? {
         let name = text(service_conf.get_name())?;
+        if report.is_refused(&name) {
+            continue;
+        }
         let Ok(service::Which::Worker(worker_conf)) = service_conf.which() else {
             continue;
         };
@@ -1367,7 +1369,7 @@ fn init_workflows(
                 return Ok(());
             }
             let conf = worker_conf.get_workflows_engine().map_err(capnp_error)?;
-            init_service_workflows(&name, conf, services, actor_configs, report, cluster)
+            init_service_workflows(&name, conf, services, actor_configs, report)
         });
         tolerate_deployment(report, &name, result)?;
     }
@@ -1381,7 +1383,6 @@ fn init_service_workflows(
     services: &LinkedHashMap<String, Service>,
     actor_configs: &ActorConfigs,
     report: &Reporter,
-    cluster: Option<&Rc<ClusterNode>>,
 ) -> Result<()> {
     let Some(Service::Worker(app)) = services.get(name) else {
         report.service_error(
@@ -1401,7 +1402,7 @@ fn init_service_workflows(
         else {
             continue;
         };
-        engine.init_workflow(workflow, key, config, cluster)?;
+        engine.init_workflow(workflow, key, config)?;
     }
     Ok(())
 }
@@ -1472,6 +1473,10 @@ impl<'a> WorkflowEngine<'a> {
             );
             return Ok(None);
         };
+        if report.is_refused(&engine_name) {
+            report.warn_binds_refused(Some(name), &engine_name);
+            return Ok(None);
+        }
         let Service::Worker(engine) = engine_service else {
             report.service_reference_error(
                 name,
@@ -1497,13 +1502,7 @@ impl<'a> WorkflowEngine<'a> {
 
     /// Creates the namespace backing `workflow`, keyed `key`, on the app worker; or reports why it
     /// cannot.
-    fn init_workflow(
-        &self,
-        workflow: &Workflow,
-        key: &str,
-        config: &ActorConfig,
-        cluster: Option<&Rc<ClusterNode>>,
-    ) -> Result<()> {
+    fn init_workflow(&self, workflow: &Workflow, key: &str, config: &ActorConfig) -> Result<()> {
         let (workflow_name, class_name) = (workflow.name.as_str(), workflow.class_name.as_str());
         if self.app.has_actor_class(key) {
             self.report.service_error(
@@ -1579,8 +1578,8 @@ impl<'a> WorkflowEngine<'a> {
             actor_class,
             storage_path,
             self.engine,
-            cluster,
-        )
+        );
+        Ok(())
     }
 
     /// The `localDisk` storage service of the worker a Workflow's `bindingService` names (which
@@ -1599,6 +1598,11 @@ impl<'a> WorkflowEngine<'a> {
             );
             return None;
         };
+        if self.report.is_refused(binding_name) {
+            self.report
+                .warn_binds_refused(Some(self.name), binding_name);
+            return None;
+        }
         let Service::Worker(binding) = binding_service else {
             self.report.service_reference_error(
                 self.name,
@@ -1918,16 +1922,9 @@ impl Server {
 
         let multithreaded = multithread.is_some() || !matches!(workers, WorkerConfigs::Eager(_));
 
-        // Every service exists: wire each worker's Workflows to the engine that runs them.
-        if !multithreaded {
-            init_workflows(
-                config,
-                &services.0,
-                &actor_configs,
-                &report,
-                cluster.as_ref(),
-            )?;
-        }
+        // Every service exists: wire each worker's Workflows to the engine that runs them before
+        // attaching multithreaded roles and linking namespaces in Pass 3.
+        init_workflows(config, &services.0, &actor_configs, &report)?;
         if let Some(role) = &multithread {
             for worker in services.0.values().filter_map(Service::as_worker) {
                 for (_, namespace) in worker.namespaces() {

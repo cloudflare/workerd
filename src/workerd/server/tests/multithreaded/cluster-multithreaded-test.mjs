@@ -1196,22 +1196,51 @@ function worker(name, source, settings = '') {
   ))`;
 }
 
-function workflow(name, engine = name, className = 'Flow') {
-  return worker(
+function deployedWorkflow(name, { className = 'Flow' } = {}) {
+  const binding = `(name = "${name}-workflows", entrypoint = "WorkflowBinding",
+    props = (json = ${JSON.stringify(JSON.stringify({ workflow: name }))}))`;
+  return `${worker(
     name,
     `
     import { WorkflowEntrypoint } from 'cloudflare:workers';
-    export class Flow extends WorkflowEntrypoint { async run() {} }
-    ${engine === name ? '' : "throw new Error('refused Workflow ran');"}
-    export default { fetch() { return new Response("flow"); } }
+    export class Flow extends WorkflowEntrypoint {
+      async run(event, step) {
+        const value = await step.do('echo', async () => 'ok:' + event.payload);
+        return value;
+      }
+    }
+    export default {
+      async fetch(request, env) {
+        const id = new URL(request.url).searchParams.get('id') ?? crypto.randomUUID();
+        const inst = await env.FLOW.create({ id, params: id });
+        const sub = await inst.subscribe();
+        for (;;) {
+          const { done, value } = await sub.next();
+          if (done) return new Response('ended', { status: 500 });
+          if (value.type === 'workflow_completed') return new Response(String(value.output));
+        }
+      }
+    }
   `,
-    `workflowsEngine = (
-    actorClass = (name = "${engine}", entrypoint = "Engine"),
-    workflows = [(className = "${className}", name = "${name}",
-      bindingService = (name = "${engine}", entrypoint = "WorkflowBinding",
-        props = (json = ${JSON.stringify(JSON.stringify({ workflow: name }))})))],
-  )`
-  );
+    `bindings = [
+      (name = "FLOW", wrapped = (
+        moduleName = "cloudflare-internal:workflows-api",
+        innerBindings = [(name = "fetcher", service = ${binding})])),
+    ],
+    workflowsEngine = (
+      actorClass = (name = "${name}-workflows", entrypoint = "Engine"),
+      workflows = [(className = "${className}", name = "${name}", bindingService = ${binding})],
+    )`
+  )},
+    (name = "${name}-workflows", worker = (
+      modules = [(name = "workflows.js", bundled = "/workerd/workflows.js")],
+      compatibilityDate = "2026-01-01",
+      bindings = [
+        (name = "workflow:${name}", durableObjectNamespace = (className = "miniflare-workflows-${name}", serviceName = "${name}")),
+        (name = "WORKFLOWS", json = "{}"),
+      ],
+      durableObjectStorage = (localDisk = "local"),
+    ))`;
 }
 
 const BINDER = worker(
@@ -1265,18 +1294,14 @@ const DEPLOYMENTS = {
     'export default { fetch() { return new Response("healthy") } }'
   ),
   binder: BINDER,
-  flow: workflow('flow'),
-  missing: workflow('missing', 'missing', 'NoSuchClass'),
-  app: `${workflow('app', 'app-workflows')},
-    (name = "app-workflows", worker = (
-      modules = [(name = "workflows.js", bundled = "/workerd/workflows.js")],
-      compatibilityDate = "2026-01-01",
-      bindings = [
-        (name = "workflow:app", durableObjectNamespace = (className = "miniflare-workflows-app", serviceName = "app")),
-        (name = "WORKFLOWS", json = "{}"),
-      ],
-      durableObjectStorage = (localDisk = "local"),
-    ))`,
+  app: deployedWorkflow('app'),
+  brokenwf: deployedWorkflow('brokenwf', { className: 'NoSuchClass' }),
+  memory: worker(
+    'memory',
+    "throw new Error('refused inMemory ran');",
+    `durableObjectNamespaces = [(className = "Mem", uniqueKey = "mem")],
+    durableObjectStorage = (inMemory = void)`
+  ),
   inspected: worker(
     'inspected',
     'export class Obj {}',
@@ -1288,10 +1313,10 @@ const DEPLOYMENTS = {
   ),
 };
 
-const REFUSED = ['flow', 'missing', 'app', 'app-workflows', 'inspected'];
+const REFUSED = ['memory', 'inspected'];
 
 function deploymentNode() {
-  const bindings = [...REFUSED, 'binder', 'healthy'].map(
+  const bindings = [...REFUSED, 'binder', 'healthy', 'app', 'brokenwf'].map(
     (name) => `(name = "${name}", service = "${name}")`
   );
   const router = worker(
@@ -1417,6 +1442,17 @@ test('multithreaded cluster workers isolate refused deployment services', async 
         for (const name of ['healthy', 'binder']) {
           assert.deepEqual(await get('/' + name), { status: 200, body: name });
         }
+        const wfId = `dep-${own.body.slice(0, 8)}`;
+        assert.deepEqual(await get(`/app?id=${wfId}`), {
+          status: 200,
+          body: `ok:${wfId}`,
+        });
+        const brokenWf = await get('/brokenwf');
+        assert.equal(brokenWf.status, 500, brokenWf.body);
+        assert.match(
+          brokenWf.body,
+          /Service cannot handle requests because its config is invalid/
+        );
         for (const [binding, reason] of [
           [
             'ENTRYPOINT',
@@ -1452,29 +1488,248 @@ test('multithreaded cluster workers isolate refused deployment services', async 
   assert.doesNotMatch(log, /a service leaked/);
   assert.doesNotMatch(
     log,
-    /refused Workflow ran|extension binding factory ran/
-  );
-  assert.match(
-    log,
-    /deployment "app": services "app", "app-workflows" cannot handle requests/
+    /refused inMemory ran|extension binding factory ran/
   );
   assert.deepEqual(log.match(/deployment "binder":.*/g), [
     'deployment "binder": service binder: binds refused service inspected',
   ]);
-  for (const name of ['flow', 'missing', 'app']) {
-    assert.ok(
-      log.includes(
-        `deployment "${name}": service ${name}: Workflows are not supported with --multithreaded.`
-      ),
-      log
-    );
-  }
   assert.match(
     log,
-    /deployment "app": service app-workflows: Workflows are not supported with --multithreaded, and this Worker runs those of service app\./
+    /deployment "memory": service memory: --multithreaded cannot be used with inMemory Durable Object storage; use localDisk instead\./
   );
   assert.match(
     log,
     /deployment "inspected": service inspected: enable_nodejs_inspector_local_dev is not supported with --multithreaded\./
   );
+  assert.match(
+    log,
+    /deployment "brokenwf": service brokenwf: Workflow "brokenwf" refers to class "NoSuchClass"/
+  );
+});
+
+test('multithreaded cluster Workflows route across peers and survive drain and crash failover', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-cluster-wf-'));
+  const s3 = new FakeS3Server();
+  const helper = await startHelperServer();
+  let node0;
+  let node1;
+  try {
+    await s3.listen();
+    const binding = `(name = "workflows", entrypoint = "WorkflowBinding",
+      props = (json = "{\\"workflow\\": \\"flow\\"}"))`;
+    const mainWorker = worker(
+      'main',
+      `
+      import { WorkflowEntrypoint } from 'cloudflare:workers';
+      export class Flow extends WorkflowEntrypoint {
+        async run(event, step) {
+          const mode = event.payload?.mode ?? 'drain';
+          const first = await step.do('one', async () => this.env.NODE_ID);
+          if (mode === 'drain') {
+            const ev = await step.waitForEvent('signal', { type: 'go', timeout: '5 minutes' });
+            await step.sleep('nap', '1 minute');
+            const second = await step.do('two', async () => this.env.NODE_ID);
+            return { first, payload: ev.payload, second };
+          }
+          await step.sleep('short-nap', '8 seconds');
+          const second = await step.do('two', async () => {
+            const out = { first, second: this.env.NODE_ID };
+            await fetch(this.env.HELPER_URL + '/alarm', {
+              method: 'POST',
+              body: JSON.stringify(out),
+            });
+            return this.env.NODE_ID;
+          });
+          return { first, second };
+        }
+      }
+      export default {
+        async fetch(request, env) {
+          try {
+            const url = new URL(request.url);
+            const id = url.searchParams.get('id');
+            if (url.pathname === '/clock') return env.WORKFLOWS.fetch(request);
+            if (url.pathname === '/create') {
+              const mode = url.searchParams.get('mode') ?? 'drain';
+              const inst = await env.FLOW.create({ id, params: { mode } });
+              return Response.json({ id: inst.id, node: env.NODE_ID });
+            }
+            const inst = await env.FLOW.get(id);
+            if (url.pathname === '/status') {
+              return Response.json(await inst.status());
+            }
+            if (url.pathname === '/event') {
+              await inst.sendEvent({
+                type: url.searchParams.get('type'),
+                payload: url.searchParams.get('payload'),
+              });
+              return Response.json({ ok: true });
+            }
+            if (url.pathname === '/until') {
+              const type = url.searchParams.get('type');
+              const sub = await inst.subscribe();
+              for (;;) {
+                const { done, value } = await sub.next();
+                if (done) return new Response('ended', { status: 500 });
+                if (value.type === type) return Response.json(value);
+              }
+            }
+            return new Response('not found', { status: 404 });
+          } catch (err) {
+            return Response.json(
+              { error: err.message, retryable: Boolean(err.retryable) },
+              { status: 500 }
+            );
+          }
+        }
+      };
+      `,
+      `bindings = [
+        (name = "NODE_ID", fromEnvironment = "NODE_ID"),
+        (name = "HELPER_URL", text = ${JSON.stringify(helper.baseUrl)}),
+        (name = "WORKFLOWS", service = "workflows"),
+        (name = "FLOW", wrapped = (
+          moduleName = "cloudflare-internal:workflows-api",
+          innerBindings = [(name = "fetcher", service = ${binding})])),
+      ],
+      workflowsEngine = (
+        actorClass = (name = "workflows", entrypoint = "Engine"),
+        workflows = [(className = "Flow", name = "flow", bindingService = ${binding})],
+      )`
+    );
+    const engineWorker = `(name = "workflows", worker = (
+      modules = [(name = "workflows.js", bundled = "/workerd/workflows.js")],
+      compatibilityDate = "2026-01-01",
+      bindings = [
+        (name = "workflow:flow", durableObjectNamespace = (className = "miniflare-workflows-flow", serviceName = "main")),
+        (name = "WORKFLOWS", json = "{}"),
+        (name = "TEST_CLOCK", json = "true"),
+      ],
+      durableObjectStorage = (localDisk = "local"),
+    ))`;
+    const configPath = join(dir, 'node.capnp');
+    await writeFile(configPath, nodeConfig(`${mainWorker}, ${engineWorker}`));
+
+    const start = async (id) => {
+      const localPath = join(dir, `${id}-local`);
+      const cachePath = join(dir, `${id}-cache`);
+      await mkdir(localPath, { recursive: true });
+      await mkdir(cachePath, { recursive: true });
+      return startClusterNode({
+        configPath,
+        localPath,
+        cachePath,
+        s3Port: s3.port,
+        nodeId: id,
+      });
+    };
+
+    node0 = await start('node0');
+    node1 = await start('node1');
+
+    // 1. Create on node0, interact via peer RPC from node1, then drain node0 and finish on node1.
+    const created = await fetchJson(
+      node0.httpPort,
+      '/create?id=drain-wf&mode=drain'
+    );
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const waitStarted = await fetchJson(
+      node1.httpPort,
+      '/until?id=drain-wf&type=wait_started'
+    );
+    assert.equal(waitStarted.status, 200, JSON.stringify(waitStarted.body));
+
+    const sent = await fetchJson(
+      node1.httpPort,
+      '/event?id=drain-wf&type=go&payload=from-peer'
+    );
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const sleepStarted = await fetchJson(
+      node1.httpPort,
+      '/until?id=drain-wf&type=sleep_started'
+    );
+    assert.equal(sleepStarted.status, 200, JSON.stringify(sleepStarted.body));
+
+    // Graceful drain of node0 hands off the preventEviction Workflow DO to the bucket.
+    // On Windows SIGTERM terminates rather than draining, so skip the graceful-drain assertions
+    // there while keeping peer RPC routing above and SIGKILL alarm adoption below.
+    if (platform !== 'win32') {
+      const drainExit = await node0.stop('SIGTERM');
+      assert.deepEqual(drainExit, { code: 0, signal: null });
+      assert.doesNotMatch(node0.stderr, /a service leaked/);
+
+      // Advance TEST_CLOCK on node1 and wait for completion: step 'one' stayed from node0, step 'two' runs on node1.
+      // As with regular DO JS RPC after a peer drains, if node1's cached route to node0 has not
+      // expired yet, the first RPC call forgets the stale route and fails as retryable; the retry
+      // claims the Workflow DO on node1.
+      const advanced = await fetchJson(node1.httpPort, '/clock?advance=65000');
+      assert.equal(advanced.status, 200, JSON.stringify(advanced.body));
+      let drainDone = await fetchJson(
+        node1.httpPort,
+        '/until?id=drain-wf&type=workflow_completed'
+      );
+      if (drainDone.status === 500) {
+        assert.equal(
+          drainDone.body.retryable,
+          true,
+          JSON.stringify(drainDone.body)
+        );
+        drainDone = await fetchJson(
+          node1.httpPort,
+          '/until?id=drain-wf&type=workflow_completed'
+        );
+      }
+      assert.equal(drainDone.status, 200, JSON.stringify(drainDone.body));
+      assert.deepEqual(drainDone.body.output, {
+        first: 'node0',
+        payload: 'from-peer',
+        second: 'node1',
+      });
+
+      node0 = await start('node0');
+    }
+
+    // 2. Create a sleeping Workflow on node0, SIGKILL node0 well before the 8s sleep elapses,
+    //    and verify node1 adopts its alarm from the cluster alarm index without any HTTP request
+    //    touching node1.
+    const crashCreated = await fetchJson(
+      node0.httpPort,
+      '/create?id=crash-wf&mode=crash'
+    );
+    assert.equal(crashCreated.status, 200, JSON.stringify(crashCreated.body));
+    const crashSleep = await fetchJson(
+      node0.httpPort,
+      '/until?id=crash-wf&type=sleep_started'
+    );
+    assert.equal(crashSleep.status, 200, JSON.stringify(crashSleep.body));
+
+    await node0.stop('SIGKILL');
+    node0 = null;
+
+    // Wait for node1 to adopt the dead peer's alarm and run step 'two' autonomously.
+    const adopted = await helper.waitForAlarm(30_000);
+    assert.deepEqual(adopted, { first: 'node0', second: 'node1' });
+    assert.equal(helper.alarmCount(), 1);
+    const crashDone = await fetchJson(
+      node1.httpPort,
+      '/until?id=crash-wf&type=workflow_completed'
+    );
+    assert.equal(crashDone.status, 200, JSON.stringify(crashDone.body));
+    assert.deepEqual(crashDone.body.output, {
+      first: 'node0',
+      second: 'node1',
+    });
+
+    const exit1 = await node1.stop('SIGTERM');
+    if (platform !== 'win32') {
+      assert.deepEqual(exit1, { code: 0, signal: null });
+    }
+    assert.doesNotMatch(node1.stderr, /a service leaked/);
+  } finally {
+    await node0?.stop('SIGKILL');
+    await node1?.stop('SIGKILL');
+    await helper.close();
+    s3.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
