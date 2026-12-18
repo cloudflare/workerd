@@ -561,8 +561,9 @@ pub trait Service {
         settings: ConnectSettings<'a>,
     ) -> ServiceResult;
 
-    /// Convert `self` into the structure suitable for passing to C++ through FFI layer
-    /// To obtain `kj::HttpService` on C++ side finish wrapping with `fromRust()`
+    /// Boxes `self` for C++, which receives it as a `rust::Box<DynHttpService>` and calls its
+    /// `request` and `connect` directly, as `kj/tests/ffi-test.c++` does. The box is not a
+    /// `kj::HttpService`, and nothing adapts it into one.
     fn into_ffi(self) -> Box<DynHttpService>
     where
         Self: Sized + 'static,

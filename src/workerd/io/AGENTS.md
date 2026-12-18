@@ -67,6 +67,7 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 
 **Keep the shape, write Rust.** A port moves a component to Rust without redesigning the architecture around it in the same step: neither a line-by-line translation nor a rewrite.
 
+- Before adding a crate, read CRATE PLACEMENT in `src/rust/AGENTS.md`: a crate for one subsystem lives beside its C++, in `src/workerd/io/<crate>/`.
 - Keep the C++ boundaries: which component owns which state, which types cross between components, and where each C++ type is bound. A C++ type gets one Rust binding, in the crate matching its header (`io/io-context.h` → `io-context/`, KJ types → `src/rust/kj`), and other crates reuse it through a cxx type alias rather than shimming its methods again. `IoContext::IncomingRequest` is bound in `io-context/`, and `entrypoint/` calls those bindings. `Worker::Actor`, whose header is to be `worker-actor.h` once it moves out of `worker.h`, is bound in `worker-actor/`, and so is `IoContext::getActor()`, which returns one: it is an extension trait there, since io-context would otherwise have to bind the actor.
 - Inside those boundaries, write idiomatic Rust: ownership and typestates instead of "can only be called once" runtime checks, enums for state, `Result` for failure.
 - Don't build for callers that don't exist yet. Add holder types, traits or generic layers when a second user needs them.

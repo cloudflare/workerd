@@ -127,9 +127,8 @@ pub trait Interface: kj::http::Service {
         not_supported(event).await
     }
 
-    /// Convert `self` into the structure suitable for passing to C++ through FFI layer
-    /// To obtain `workerd::WorkerInterface` on C++ side finish wrapping with `fromRust()`
-    /// call defined in `bridge.h`.
+    /// Convert `self` into the structure suitable for passing to C++ through the FFI layer. To get
+    /// a C++ `workerd::WorkerInterface` instead, call [`Interface::into_kj`].
     fn into_ffi(self) -> Box<ffi::Wrapper>
     where
         Self: Sized + 'static,
