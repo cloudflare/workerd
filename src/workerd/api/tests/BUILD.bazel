@@ -80,6 +80,16 @@ wd_test(
 )
 
 wd_test(
+    src = "streams-internal-writable-reentry-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    data = [
+        "streams-internal-writable-reentry-test.js",
+        "streams-internal-writable-reentry-worker.js",
+    ],
+)
+
+wd_test(
     src = "streams-native-read-ownership-test.wd-test",
     args = ["--experimental"],
     data = ["streams-native-read-ownership-test.js"],

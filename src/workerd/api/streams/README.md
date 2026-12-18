@@ -439,14 +439,16 @@ auto onSuccess = [this, ref = addRef(), ...](...) mutable {
   promise may stay pending after that, waiting on the cancel's promise. ONLY the
   destination's pipe machinery may release the lock, and only via
   `ReadableStreamController::releasePipeLock()` _after_ dropping every
-  `kj::Ptr<PipeController>` it holds (`Pipe::releaseSource()` /
-  `WritableLockImpl::PipeLocked::releaseSource()` encapsulate this ordering). No
-  `PipeController` operation releases the lock, and the _source's_ `doClose`/`doError`/
-  `onClose`/`onError` MUST NOT unlock it — they signal the loop, which then releases
-  the lock itself. On the destination, every teardown path that destroys the
-  write-side pipe lock state (the loop's terminal branches, `drain()`, and the
-  controllers' `doClose`/`doError` when they fire mid-pipe) calls `releaseSource()`
-  first.
+  `kj::Ptr<PipeController>` it holds. No `PipeController` operation releases the lock.
+  The source's `doClose`, `doError`, `onClose`, and `onError` signal the loop, which
+  releases the lock itself.
+- **Teardown**: `Pipe::releaseSource()` and `WritableLockImpl::PipeLocked::releaseSource()`
+  drop the pointer before releasing the lock. In the internal write loop's asynchronous
+  completion handlers and in `drain()`, `Pipe::takeSource()` moves the pointer and a
+  reference to the readable into a local so the loop can pop the pipe before releasing
+  the lock or settling the promise. `Pipe::checkSignal()` can cancel the source while
+  the pipe is still queued. It checks a weak reference after cancellation because the
+  cancel callback can re-enter the destination and drain the queue.
 - **Keep-alive**: The holder of the `kj::Ptr` also holds a GC-visited
   `jsg::Ref<ReadableStream>` to the source (declared _before_ the `kj::Ptr` so the Ptr
   is destroyed first), guaranteeing the `PipeController` outlives the pointer even if
@@ -493,10 +495,20 @@ void onConsumerClose(jsg::Lock& js) override {
 ```cpp
 while (!queue.empty()) {
   auto promise = kj::mv(queue.front().promise);  // The move makes the handle strong.
+  queue.pop_front();  // Pop before settling: settlement can re-enter JS and drain or grow `queue`.
   maybeRejectPromise<void>(js, promise, reason);
-  queue.pop_front();
 }
 ```
+
+Because `WritableStreamInternalController` pops the front event before settling its promise or
+adjusting backpressure, `queue.empty()` can become true while the write loop is still running.
+`writeLoopRunning` tracks loop ownership independently of `queue.empty()` so `ensureWriting()`
+and the synchronous `write()` fast path do not start a concurrent write loop during re-entry.
+
+On close success or failure, transition the stream and writer lock to their final states
+before settling any promise. Settle the close request first, then any pending abort, then
+the writer's `closed` and `ready` promises. JavaScript can observe this order through
+promise reactions.
 
 ### Pattern: Generation Counter
 

@@ -264,7 +264,7 @@ class RingBuffer final {
   }
 
   void pop_front() {
-    KJ_DREQUIRE(count > 0);
+    KJ_REQUIRE(count > 0);
     slot(head).~T();
     head = (head + 1) % capacity();
     count--;
@@ -280,12 +280,12 @@ class RingBuffer final {
   }
 
   T& front() {
-    KJ_DREQUIRE(count > 0);
+    KJ_REQUIRE(count > 0);
     return slot(head);
   }
 
   T& back() {
-    KJ_DREQUIRE(count > 0);
+    KJ_REQUIRE(count > 0);
     size_t backIdx = (tail == 0) ? capacity() - 1 : tail - 1;
     KJ_REQUIRE(backIdx < capacity());
     return slot(backIdx);
@@ -306,7 +306,7 @@ class RingBuffer final {
   // allocation if the buffer has grown past that, and does nothing otherwise. Precondition:
   // empty().
   void shrinkToInitial() {
-    KJ_DREQUIRE(count == 0);
+    KJ_REQUIRE(count == 0);
     if (capacity() > InitialCapacity) {
       storage = kj::heapArray<kj::byte>(sizeof(T) * InitialCapacity);
       head = 0;

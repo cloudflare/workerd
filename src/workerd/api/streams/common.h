@@ -1070,21 +1070,20 @@ void maybeResolvePromise(
   // resolver and move it into a local. Here and in the other maybeResolvePromise()
   // overload below and the maybeRejectPromise()
   auto theResolver = kj::mv(maybeResolver);
+  // Check before resolving: resolving may re-enter JS and destroy the owner of maybeResolver.
+  KJ_DASSERT(maybeResolver == kj::none);
   KJ_IF_SOME(resolver, theResolver) {
     resolver.resolve(js, kj::fwd<T>(t));
   }
-  // Moving the resolver out should have cleared the maybeResolver
-  KJ_DASSERT(maybeResolver == kj::none);
 }
 
 inline void maybeResolvePromise(
     jsg::Lock& js, kj::Maybe<jsg::Promise<void>::Resolver>& maybeResolver) {
   auto theResolver = kj::mv(maybeResolver);
+  KJ_DASSERT(maybeResolver == kj::none);
   KJ_IF_SOME(resolver, theResolver) {
     resolver.resolve(js);
   }
-  // Moving the resolver out should have cleared the maybeResolver
-  KJ_DASSERT(maybeResolver == kj::none);
 }
 
 template <typename T>
@@ -1092,11 +1091,10 @@ void maybeRejectPromise(jsg::Lock& js,
     kj::Maybe<typename jsg::Promise<T>::Resolver>& maybeResolver,
     jsg::JsValue reason) {
   auto theResolver = kj::mv(maybeResolver);
+  KJ_DASSERT(maybeResolver == kj::none);
   KJ_IF_SOME(resolver, theResolver) {
     resolver.reject(js, reason);
   }
-  // Moving the resolver out should have cleared the maybeResolver
-  KJ_DASSERT(maybeResolver == kj::none);
 }
 
 template <typename T>

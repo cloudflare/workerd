@@ -1,0 +1,27 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [(
+    name = "main",
+    worker = (
+      modules = [(name = "worker", esModule = embed "streams-internal-writable-reentry-test.js")],
+      compatibilityFlags = [
+        "nodejs_compat_v2",
+        # The close-order tests need abort() to wait for an in-flight close.
+        "internal_writable_stream_abort_does_not_clear_queue",
+      ],
+      bindings = [(name = "REENTRY", service = "reentry")],
+    ),
+  ), (
+    name = "reentry",
+    worker = (
+      modules = [(name = "worker", esModule = embed "streams-internal-writable-reentry-worker.js")],
+      compatibilityFlags = [
+        "nodejs_compat_v2",
+        "streams_enable_constructors",
+        "handle_cross_request_promise_resolution",
+        "internal_writable_stream_abort_clears_queue",
+      ],
+    ),
+  )],
+);

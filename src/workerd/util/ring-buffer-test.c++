@@ -446,6 +446,20 @@ KJ_TEST("RingBuffer empty buffer iterators") {
   }
 }
 
+KJ_TEST("RingBuffer enforces preconditions in all builds") {
+  RingBuffer<int, 4> buffer;
+  KJ_EXPECT_THROW(FAILED, buffer.pop_front());
+  KJ_EXPECT_THROW(FAILED, buffer.front());
+  KJ_EXPECT_THROW(FAILED, buffer.back());
+  KJ_EXPECT(buffer.empty());
+  KJ_EXPECT(buffer.size() == 0);
+
+  buffer.push_back(1);
+  KJ_EXPECT_THROW(FAILED, buffer.shrinkToInitial());
+  KJ_EXPECT(buffer.size() == 1);
+  KJ_EXPECT(buffer.front() == 1);
+}
+
 KJ_TEST("RingBuffer single element") {
   RingBuffer<int> buffer;
   buffer.push_back(42);

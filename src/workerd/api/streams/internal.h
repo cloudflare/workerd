@@ -315,20 +315,29 @@ class WritableStreamInternalController: public WritableStreamController {
   jsg::Promise<void> doAbort(jsg::Lock& js,
       jsg::JsValue reason,
       AbortOptions options = {.reject = false, .handled = false});
-  void doClose(jsg::Lock& js);
+
+  struct WriterPromises {
+    kj::Maybe<jsg::Promise<void>::Resolver> closed;
+    kj::Maybe<jsg::Promise<void>::Resolver> ready;
+
+    void settle(jsg::Lock& js, kj::Maybe<jsg::JsValue> error);
+  };
+
+  WriterPromises transitionToTerminal(jsg::Lock& js, kj::Maybe<jsg::JsValue> error);
   void doError(jsg::Lock& js, jsg::JsValue reason);
   void ensureWriting(jsg::Lock& js);
 
   // `syncDepth` counts consecutive synchronous loop continuations (writes completed via
-  // tryWriteSync() and zero-length writes), bounding the recursion through
+  // tryWriteSync(), zero-length writes, and flushes), bounding the recursion through
   // writeLoop() -> writeLoopAfterFrontOutputLock(). When the budget is exhausted, the next
-  // write takes the asynchronous path, which resets the depth.
+  // continuation runs asynchronously and resets the depth.
   jsg::Promise<void> writeLoop(jsg::Lock& js, IoContext& ioContext, size_t syncDepth = 0);
   jsg::Promise<void> writeLoopAfterFrontOutputLock(jsg::Lock& js, size_t syncDepth = 0);
 
   void drain(jsg::Lock& js, jsg::JsValue reason);
-  void finishClose(jsg::Lock& js);
-  void finishError(jsg::Lock& js, jsg::JsValue reason);
+  void finishTransition(jsg::Lock& js,
+      kj::Maybe<jsg::JsValue> error,
+      kj::Maybe<jsg::Promise<void>::Resolver> close = kj::none);
   jsg::Promise<void> closeImpl(jsg::Lock& js, bool markAsHandled);
 
   struct PipeLocked {
@@ -359,8 +368,8 @@ class WritableStreamInternalController: public WritableStreamController {
   //   Unlocked -> WriterLocked (lockWriter() called)
   //   Unlocked -> PipeLocked (tryPipeFrom() called)
   //   WriterLocked -> Unlocked (releaseWriter() called)
-  //   WriterLocked -> Locked (doClose/doError called - stream closed but writer still attached)
-  //   PipeLocked -> Unlocked (pipe completes, or doClose/doError/drain during an
+  //   WriterLocked -> Locked (stream terminal but writer still attached)
+  //   PipeLocked -> Unlocked (pipe completes, or stream terminates during an
   //     active pipe; the source's pipe lock is released separately, by the pipe
   //     machinery's queue-teardown paths via Pipe::releaseSource())
   using WriteLockState = StateMachine<Unlocked, Locked, PipeLocked, WriterLocked>;
@@ -386,6 +395,11 @@ class WritableStreamInternalController: public WritableStreamController {
   // Used by Sockets code to signal to the WritableStream that it should error when written to
   // because the socket is currently being closed.
   bool isPendingClosure = false;
+
+  // True while a writeLoop() task owns draining `queue`. Kept independent of `queue.empty()` so
+  // popping the front event before settling its promise cannot let reentrant JS start a second
+  // concurrent writeLoop().
+  bool writeLoopRunning = false;
 
   void adjustWriteBufferSize(jsg::Lock& js, int64_t amount);
   void updateBackpressure(jsg::Lock& js, bool backpressure);
@@ -501,6 +515,19 @@ class WritableStreamInternalController: public WritableStreamController {
       visitor.visit(readable, promise, maybeSignal, capturedSourceError);
     }
 
+    // Ownership handle returned by takeSource() so callers can pop and destroy the Pipe before
+    // closing, erroring, or releasing the source's pipe lock.
+    struct DetachedSource {
+      // Declared before `source` so the kj::Ptr is destroyed before `readable`.
+      jsg::Ref<ReadableStream> readable;
+      kj::Maybe<kj::Ptr<ReadableStreamController::PipeController>> source;
+
+      void release(jsg::Lock& js, kj::Maybe<jsg::JsValue> maybeError = kj::none);
+      void closeAndRelease(jsg::Lock& js);
+      void errorAndRelease(jsg::Lock& js, jsg::JsValue reason);
+    };
+
+    kj::Maybe<DetachedSource> takeSource();
     void releaseSource(jsg::Lock& js, kj::Maybe<jsg::JsValue> maybeError = kj::none);
     bool checkSignal(jsg::Lock& js);
     jsg::Promise<void> pipeLoop(jsg::Lock& js);
