@@ -343,7 +343,7 @@ class Default(WorkerEntrypoint):
   });
 
   test('lazy Python Workers participate in IsolateCache LRU eviction and transparently recompile', async (t) => {
-    const names = ['py0', 'py1', 'py2', 'py3'];
+    const names = ['py0', 'py1', 'py2'];
     const bindings = names
       .map((n) => `(name = "${n}", service = "${n}")`)
       .join(',');
@@ -362,7 +362,9 @@ class Default(WorkerEntrypoint):
         if ISOLATE_ID is None:
             ISOLATE_ID = str(uuid.uuid4())
         return Response(ISOLATE_ID)
-`
+`,
+        '',
+        { extraFlags: ['disable_python_dedicated_snapshot'] }
       );
 
     const server = await startServer(
@@ -377,8 +379,8 @@ class Default(WorkerEntrypoint):
               first[name] = await (await env[name].fetch(req.url)).text();
             }
             const py0Again = await (await env.py0.fetch(req.url)).text();
-            const py3Again = await (await env.py3.fetch(req.url)).text();
-            return Response.json({ first, py0Again, py3Again });
+            const py2Again = await (await env.py2.fetch(req.url)).text();
+            return Response.json({ first, py0Again, py2Again });
           }
         };`,
           `bindings = [${bindings}],`
@@ -386,7 +388,14 @@ class Default(WorkerEntrypoint):
         ...names.map(pyIdWorker),
       ]),
       // Cap of 3 per loop: main + 2 most recently used Python isolates.
-      { extraEnv: { WORKERD_TEST_MAX_ISOLATES_PER_LOOP: '3' } }
+      // Load the prebuilt baseline snapshot to keep Python isolate boots fast.
+      {
+        extraArgs: [
+          `--python-snapshot-dir=${snapshotDir}`,
+          `--python-load-snapshot=${snapshotName}`,
+        ],
+        extraEnv: { WORKERD_TEST_MAX_ISOLATES_PER_LOOP: '3' },
+      }
     );
 
     const res = await httpGet(`${server.url}/`);
@@ -400,14 +409,14 @@ class Default(WorkerEntrypoint):
       'oldest idle Python isolate py0 should be evicted and recompiled'
     );
     assert.equal(
-      data.py3Again,
-      data.first.py3,
-      'most recently used Python isolate py3 should stay resident'
+      data.py2Again,
+      data.first.py2,
+      'most recently used Python isolate py2 should stay resident'
     );
     const py0Jobs = jobs(output, 'py0');
     assert.equal(py0Jobs.length, 2, output);
     assert.equal(py0Jobs[0], py0Jobs[1], output);
-    assert.equal(jobs(output, 'py3').length, 1, output);
+    assert.equal(jobs(output, 'py2').length, 1, output);
   });
 
   test('Python Durable Objects persist state across concurrent requests from multiple loops', async (t) => {
