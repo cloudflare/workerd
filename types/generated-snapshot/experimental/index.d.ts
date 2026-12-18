@@ -762,8 +762,8 @@ interface DurableObjectFacets {
 interface FacetStartupOptions<
   T extends Rpc.DurableObjectBranded | undefined = undefined,
 > {
-  id?: DurableObjectId | string;
   class: DurableObjectClass<T>;
+  id?: DurableObjectId | string;
 }
 interface DurableObjectStateVersion {
   cohort?: string;
@@ -1486,7 +1486,7 @@ interface SubtleCryptoDeriveKeyAlgorithm {
   salt?: ArrayBuffer | ArrayBufferView;
   iterations?: number;
   hash?: string | SubtleCryptoHashAlgorithm;
-  $public?: CryptoKey;
+  public?: CryptoKey;
   info?: ArrayBuffer | ArrayBufferView;
 }
 interface SubtleCryptoEncryptAlgorithm {
@@ -3605,14 +3605,14 @@ interface ExecOutput {
   readonly exitCode: number;
 }
 interface ContainerExecOptions {
+  stdin?: ReadableStream | "pipe";
+  stdout?: "pipe" | "ignore";
+  stderr?: "pipe" | "ignore" | "combined";
   cwd?: string;
   env?: Record<string, string>;
   user?: string;
   signal?: AbortSignal;
   pty?: boolean | ContainerExecPtyOptions;
-  stdin?: ReadableStream | "pipe";
-  stdout?: "pipe" | "ignore";
-  stderr?: "pipe" | "ignore" | "combined";
 }
 interface ContainerExecPtyOptions {
   cols?: number;
