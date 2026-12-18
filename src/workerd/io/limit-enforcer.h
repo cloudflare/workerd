@@ -116,6 +116,13 @@ class IsolateLimitEnforcer: public kj::Refcounted {
     return 30 * kj::SECONDS;
   }
 
+  // How long a Durable Object's `blockConcurrencyWhile()` callback may run before the input gate
+  // breaks and the object is reset. Matches `getOutputGateTimeout()`'s default of 30s; tests lower
+  // it to exercise the timeout quickly.
+  virtual kj::Duration getInputGateTimeout() const {
+    return 30 * kj::SECONDS;
+  }
+
   // IoContext::awaitJs() calls this when the promise it waits for is never settled, which can be
   // in a GC finalizer or without the isolate lock, so it must neither enter V8 nor need the lock.
   virtual bool hasExcessivelyExceededHeapLimit() const = 0;

@@ -2446,9 +2446,12 @@ jsg::PromiseForResult<Func, void, true> IoContext::blockConcurrencyWhileImpl(
       auto promise = cb(lock);
       auto& context = self.assertLive();
 
-      // Arrange to time out if the critical section runs more than 30 seconds, so that objects
-      // won't be hung forever if they have a critical section that deadlocks.
-      auto timeout = context.afterLimitTimeout(30 * kj::SECONDS).then([]() -> T {
+      // Arrange to time out if the critical section runs too long (default 30s, see
+      // IsolateLimitEnforcer::getInputGateTimeout()), so that objects won't be hung forever if they
+      // have a critical section that deadlocks.
+      auto inputGateTimeout =
+          lock.getWorker().getIsolate().getLimitEnforcer().getInputGateTimeout();
+      auto timeout = context.afterLimitTimeout(inputGateTimeout).then([]() -> T {
         auto e = JSG_KJ_EXCEPTION(OVERLOADED, Error,
             "A call to blockConcurrencyWhile() in a Durable Object waited for "
             "too long. The call was canceled and the Durable Object was reset.");
