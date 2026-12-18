@@ -142,6 +142,7 @@ const COSTS = new Map([
     8,
   ],
   ["cluster: a killed leader's alarm runs once on a survivor", 7],
+  ['cluster: a node without a namespace does not adopt its alarms', 6],
   ['cluster: a node stopping under load hands its DOs to its peers', 7],
   ['cluster: a draining node serves the requests sent to it for its DOs', 7],
   ['cluster: a node whose event loop makes no progress fences', 7],
@@ -764,9 +765,9 @@ class FakeS3 {
     return (await res.json()).map((f) => f.delayed);
   }
 
-  // How many GET, PUT and DELETE requests the bucket served for `key`, a key
-  // in the cluster's layout. The fake counts a key without its first
-  // segment, the bucket's `cluster/`.
+  // How many GET, PUT, DELETE, and LIST (by prefix) requests the bucket served
+  // for `key`, a key or prefix in the cluster's layout. The fake counts a key
+  // without its first segment, the bucket's `cluster/`.
   async requests(key) {
     const query = new URLSearchParams({ key: `v1/${key}` });
     return (
@@ -1646,16 +1647,21 @@ test('cluster: a KV namespace survives its leader', async () => {
   });
 });
 
-// Where a Durable Object's records are in the bucket: a hash of its
-// namespace's uniqueKey, then its ID.
-function objectPrefix(id, uniqueKey = 'counter-test-namespace') {
+// A namespace's hash in bucket keys and node records (`cluster::namespace_hash`).
+function namespaceHash(uniqueKey = 'counter-test-namespace') {
   const hash = createHash('sha256');
   for (const part of ['workerd cluster namespace v1', '', uniqueKey]) {
     const length = Buffer.alloc(8);
     length.writeBigUInt64BE(BigInt(Buffer.byteLength(part)));
     hash.update(length).update(part);
   }
-  return `do/${hash.digest().subarray(0, 16).toString('base64url')}/${id}`;
+  return hash.digest().subarray(0, 16).toString('base64url');
+}
+
+// Where a Durable Object's records are in the bucket: a hash of its
+// namespace's uniqueKey, then its ID.
+function objectPrefix(id, uniqueKey = 'counter-test-namespace') {
+  return `do/${namespaceHash(uniqueKey)}/${id}`;
 }
 
 test('cluster: an instance bound to a wildcard advertises --cluster-advertise', async () => {
@@ -2458,6 +2464,198 @@ test("cluster: a killed leader's alarm runs once on a survivor", async () => {
     );
     assert.strictEqual(identity.body.name, named.body.name);
   });
+});
+
+test('cluster: a node without a namespace does not adopt its alarms', async () => {
+  const dirs = await mkdtemp(join(tmpdir(), 'workerd-alarm-ns-'));
+  try {
+    await withCluster(0, async ({ nodes, bucket }) => {
+      const counterHash = namespaceHash('counter-test-namespace');
+      const seenKeys = new Set();
+      const startNode = async (
+        nodeId,
+        configName,
+        disk,
+        expectedNamespaces
+      ) => {
+        const localPath = join(dirs, nodeId);
+        await mkdir(localPath);
+        const node = new ClusterNode({
+          binary: env.WORKERD_BINARY,
+          config: env.WD_TEST_CONFIG,
+          configName,
+          localPath,
+          disk,
+          s3Port: bucket.port,
+          nodeId,
+        });
+        nodes.push(node);
+        await node.start();
+        let key;
+        await until(
+          async () => {
+            for (const candidate of await bucket.nodes()) {
+              if (seenKeys.has(candidate)) continue;
+              const raw = await bucket.get(`nodes/${candidate}.json`);
+              if (raw === null) continue;
+              const record = JSON.parse(raw);
+              if (!record.address.endsWith(`:${node.clusterPort}`)) continue;
+              if (
+                expectedNamespaces !== undefined &&
+                !(
+                  Array.isArray(record.namespaces) &&
+                  expectedNamespaces.every((ns) =>
+                    record.namespaces.includes(ns)
+                  )
+                )
+              ) {
+                continue;
+              }
+              key = candidate;
+              return true;
+            }
+            return false;
+          },
+          10_000,
+          `${nodeId} never published its node record`
+        );
+        seenKeys.add(key);
+        return { node, key };
+      };
+
+      // nodeA runs a config with no Durable Object namespaces (`cache`);
+      // nodeB runs `config`, which serves `counter-test-namespace`.
+      const [{ node: nodeA, key: keyA }, { node: nodeB, key: keyB }] =
+        await Promise.all([
+          startNode('nodeA', 'cache', 'cache', []),
+          startNode('nodeB', 'config', 'local', [counterHash]),
+        ]);
+
+      const recA = JSON.parse(await bucket.get(`nodes/${keyA}.json`));
+      const recB = JSON.parse(await bucket.get(`nodes/${keyB}.json`));
+      assert.deepStrictEqual(recA.namespaces, []);
+      assert(
+        Array.isArray(recB.namespaces) && recB.namespaces.includes(counterHash),
+        `nodeB record missing counter namespace: ${JSON.stringify(recB)}`
+      );
+
+      // Arm alarms on several objects on nodeB (far enough out that nodeB
+      // finishes stopping before they come due, and due by the time nodeC
+      // adopts them) so that under global rendezvous hashing some would hash
+      // to nodeA over nodeC.
+      const count = 6;
+      const armed = await Promise.all(
+        Array.from({ length: count }, (_, i) =>
+          fetchJson(nodeB.httpPort, `/set-alarm?name=rolling-${i}&ms=10000`)
+        )
+      );
+      for (const res of armed) {
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.body.nodeId, 'nodeB');
+      }
+      assert.strictEqual((await bucket.list(`alarms/${keyB}/`)).length, count);
+
+      // Stop nodeB while only nodeA (which has no Counter namespace) is live.
+      const stopSignal = process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM';
+      await nodeB.stop({ signal: stopSignal, timeoutMs: 10_000 });
+
+      // Wait until nodeA has observed nodeB dead and listed nodeB's alarms in
+      // at least three alarm rounds (so two full rounds have completed before
+      // checking stderr warning deduplication). When nodeB deregistered cleanly
+      // (`expires_ms === 0`), each `list_loop` tick's `GET nodes/<keyB>.json`
+      // also lists `alarms/<keyB>/` to check whether the dead record can be
+      // swept, so subtract those GETs (plus 1 for any in-flight `read_node`).
+      const expiredRecord =
+        JSON.parse(await bucket.get(`nodes/${keyB}.json`)).expires_ms === 0;
+      const listsBefore = await bucket.requests(`alarms/${keyB}/`);
+      const getsBefore = await bucket.requests(`nodes/${keyB}.json`);
+      await until(
+        async () => {
+          const lists =
+            (await bucket.requests(`alarms/${keyB}/`)) - listsBefore;
+          if (!expiredRecord) return lists >= 3;
+          const gets =
+            (await bucket.requests(`nodes/${keyB}.json`)) - getsBefore;
+          return lists - gets >= 4;
+        },
+        15_000,
+        'nodeA never ran alarm adoption rounds after nodeB stopped'
+      );
+
+      const unservedWarning = `leaving ${keyB}'s alarms for namespace ${counterHash} unadopted`;
+      await nodeA.waitForStderr(
+        (stderr) => stderr.includes(unservedWarning),
+        5_000
+      );
+      assert.strictEqual(
+        nodeA.stderr.split(unservedWarning).length - 1,
+        1,
+        `expected exactly one unserved-alarm warning on nodeA:\n${nodeA.stderr}`
+      );
+
+      // nodeA must leave nodeB's alarms untouched and stay healthy.
+      assert.deepStrictEqual(await bucket.list(`alarms/${keyA}/`), []);
+      assert.strictEqual((await bucket.list(`alarms/${keyB}/`)).length, count);
+      assert.strictEqual(await readiness(nodeA.clusterPort), 200);
+      assert(
+        !nodeA.stderr.includes(
+          "an adopted alarm's namespace is not configured here"
+        ),
+        `unexpected warning on nodeA:\n${nodeA.stderr}`
+      );
+
+      // Now bring up nodeC (which serves Counter) while nodeA stays alive.
+      // nodeC must exclude nodeA and adopt and fire every one of nodeB's alarms.
+      const { node: nodeC, key: keyC } = await startNode(
+        'nodeC',
+        'config',
+        'local',
+        [counterHash]
+      );
+      const recC = JSON.parse(await bucket.get(`nodes/${keyC}.json`));
+      assert(
+        Array.isArray(recC.namespaces) && recC.namespaces.includes(counterHash),
+        `nodeC record missing counter namespace: ${JSON.stringify(recC)}`
+      );
+
+      await until(
+        async () => (await bucket.list(`alarms/${keyB}/`)).length === 0,
+        20_000,
+        'nodeC never adopted all of nodeB alarms'
+      );
+      for (let i = 0; i < count; i++) {
+        await until(
+          async () => {
+            if ((await bucket.leader(armed[i].body.id)) !== keyC) return false;
+            const res = await fetchJson(
+              nodeC.httpPort,
+              `/alarms?name=rolling-${i}`,
+              { timeoutMs: 10_000 }
+            );
+            return (
+              res.status === 200 &&
+              res.body.fired.length === 1 &&
+              res.body.fired[0] === 'nodeC'
+            );
+          },
+          20_000,
+          `nodeC never fired adopted alarm for rolling-${i}`
+        );
+      }
+
+      // nodeA stayed alive throughout and never adopted Counter's alarms.
+      assert.deepStrictEqual(await bucket.list(`alarms/${keyA}/`), []);
+      assert.strictEqual(await readiness(nodeA.clusterPort), 200);
+      assert(
+        !nodeA.stderr.includes(
+          "an adopted alarm's namespace is not configured here"
+        ),
+        `unexpected warning on nodeA:\n${nodeA.stderr}`
+      );
+    });
+  } finally {
+    await rm(dirs, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 async function facetAdd(port, name, path) {

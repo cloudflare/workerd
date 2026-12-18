@@ -200,8 +200,10 @@ fn survivors_split_a_dead_nodes_alarms() {
             .unwrap();
         let dead_nodes = ["d".to_owned()];
         let (mut by_a, mut by_b) = (Vec::new(), Vec::new());
-        a.adopt(&live, &dead_nodes, |x| by_a.push(x)).await;
-        b.adopt(&live, &dead_nodes, |x| by_b.push(x)).await;
+        a.adopt_for(|_| live.clone(), &dead_nodes, |x| by_a.push(x))
+            .await;
+        b.adopt_for(|_| live.clone(), &dead_nodes, |x| by_b.push(x))
+            .await;
         assert!(alarms.list("d").await.unwrap().is_empty());
         let (in_a, in_b) = (
             alarms.list("a").await.unwrap(),
@@ -259,7 +261,7 @@ impl crate::Store for Flaky {
 
 async fn adopt(index: &Index, live: &[String], dead: &[String]) -> usize {
     let mut n = 0;
-    index.adopt(live, dead, |_| n += 1).await;
+    index.adopt_for(|_| live.to_vec(), dead, |_| n += 1).await;
     n
 }
 
@@ -309,6 +311,244 @@ fn adopting_an_earlier_alarm_of_a_known_object_keeps_it_earlier() {
         adopt(&a, &live, &["c".to_owned()]).await;
         a.tidy().await;
         assert_eq!(listed(&alarms, "a").await, [at(50, "x")]);
+    });
+}
+
+#[test]
+fn adopt_skips_nodes_without_namespace_even_when_global_hash_picks_them() {
+    block_on(async {
+        let bucket = Bucket::memory("");
+        let alarms = Alarms::new(bucket.clone());
+
+        // Pick an actor in namespace "w" where global rendezvous hashing over
+        // ["a", "c"] would assign it to "a" (which does not configure "w").
+        let all_live = ["a".to_owned(), "c".to_owned()];
+        let actor = (0u64..1000)
+            .map(|i| format!("actor-{i}"))
+            .find(|actor| {
+                let probe = Entry {
+                    at_ms: 100,
+                    namespace: "w".into(),
+                    actor: actor.clone(),
+                    seq: 1,
+                };
+                assignee(&all_live, &probe) == Some("a")
+            })
+            .unwrap();
+
+        let reg_a = Registry::new(bucket.clone(), "a", "a:1", 10_000);
+        let reg_b =
+            Registry::new(bucket.clone(), "b", "b:1", 10_000).with_namespaces(vec!["w".into()]);
+        let reg_c =
+            Registry::new(bucket.clone(), "c", "c:1", 10_000).with_namespaces(vec!["w".into()]);
+        reg_a.renew(1_000).await.unwrap();
+        reg_b.renew(1_000).await.unwrap();
+        reg_c.renew(1_000).await.unwrap();
+
+        let idx_a = Index::new(bucket.clone(), "a", 0, 100_000);
+        let idx_b = Index::new(bucket.clone(), "b", 0, 100_000);
+        let idx_c = Index::new(bucket, "c", 0, 100_000);
+        idx_b.arm("w", &actor, None, Some(2_000)).await.unwrap();
+
+        // b leaves cleanly; a and c list peers and run an alarms round.
+        reg_b.deregister().await.unwrap();
+        reg_a.peers(2_000).await.unwrap();
+        reg_c.peers(2_000).await.unwrap();
+
+        let mut adopted_a = Vec::new();
+        idx_a.round(&reg_a, 2_000, |x| adopted_a.push(x)).await;
+        assert!(adopted_a.is_empty());
+        assert!(alarms.list("a").await.unwrap().is_empty());
+        assert_eq!(listed(&alarms, "b").await, [at(2_000, &actor)]);
+
+        let mut adopted_c = Vec::new();
+        idx_c.round(&reg_c, 2_000, |x| adopted_c.push(x)).await;
+        assert_eq!(adopted_c.len(), 1);
+        assert_eq!(adopted_c[0].namespace, "w");
+        assert_eq!(adopted_c[0].actor, actor);
+        assert!(alarms.list("b").await.unwrap().is_empty());
+        assert_eq!(listed(&alarms, "c").await, [at(2_000, &actor)]);
+    });
+}
+
+#[test]
+fn alarm_waits_for_a_node_with_its_namespace_and_keeps_dead_record() {
+    block_on(async {
+        let bucket = Bucket::memory("");
+        let alarms = Alarms::new(bucket.clone());
+
+        let reg_a = Registry::new(bucket.clone(), "a", "a:1", 10_000);
+        let reg_b =
+            Registry::new(bucket.clone(), "b", "b:1", 10_000).with_namespaces(vec!["w".into()]);
+        reg_a.renew(0).await.unwrap();
+        reg_b.renew(0).await.unwrap();
+
+        let idx_a = Index::new(bucket.clone(), "a", 0, 1_000_000);
+        let idx_b = Index::new(bucket.clone(), "b", 0, 1_000_000);
+        idx_b.arm("w", "wf1", None, Some(5_000)).await.unwrap();
+
+        // b dies while only a (without "w") is live, even past DEAD_RECORD_TTLS.
+        reg_b.deregister().await.unwrap();
+        reg_a.renew(200_000).await.unwrap();
+        reg_a.peers(200_000).await.unwrap();
+
+        let mut adopted_a = Vec::new();
+        idx_a.round(&reg_a, 200_000, |x| adopted_a.push(x)).await;
+        assert!(adopted_a.is_empty());
+        assert!(alarms.list("a").await.unwrap().is_empty());
+        assert_eq!(listed(&alarms, "b").await, [at(5_000, "wf1")]);
+        // nodes/b.json stays alive because alarms/b/ is non-empty.
+        assert!(reg_a.recorded("b").await.unwrap());
+        assert!(
+            idx_a
+                .unserved_warned
+                .borrow()
+                .contains(&("b".to_owned(), "w".to_owned()))
+        );
+
+        // Later, c joins with namespace "w" and adopts the overdue alarm.
+        let reg_c =
+            Registry::new(bucket.clone(), "c", "c:1", 10_000).with_namespaces(vec!["w".into()]);
+        let idx_c = Index::new(bucket, "c", 0, 1_000_000);
+        reg_c.renew(201_000).await.unwrap();
+        reg_c.peers(201_000).await.unwrap();
+
+        let mut adopted_c = Vec::new();
+        idx_c.round(&reg_c, 201_000, |x| adopted_c.push(x)).await;
+        assert_eq!(adopted_c.len(), 1);
+        assert_eq!(adopted_c[0].namespace, "w");
+        assert_eq!(adopted_c[0].actor, "wf1");
+        assert_eq!(adopted_c[0].at_ms, 5_000);
+        assert!(alarms.list("b").await.unwrap().is_empty());
+        assert_eq!(listed(&alarms, "c").await, [at(5_000, "wf1")]);
+
+        // Once alarms/b/ is empty, the long-dead record can be swept and a's
+        // unserved-warning tracker clears.
+        reg_c.peers(202_000).await.unwrap();
+        assert!(!reg_c.recorded("b").await.unwrap());
+        reg_a.peers(202_000).await.unwrap();
+        idx_a.round(&reg_a, 202_000, |_| {}).await;
+        assert!(idx_a.unserved_warned.borrow().is_empty());
+    });
+}
+
+#[test]
+fn legacy_node_without_namespaces_field_remains_eligible_for_adoption() {
+    block_on(async {
+        let bucket = Bucket::memory("");
+        let alarms = Alarms::new(bucket.clone());
+
+        let reg_a = Registry::new(bucket.clone(), "a", "a:1", 10_000);
+        let reg_b =
+            Registry::new(bucket.clone(), "b", "b:1", 10_000).with_namespaces(vec!["w".into()]);
+        // Legacy node omits `namespaces` (`None`).
+        let reg_l = Registry::new(bucket.clone(), "l", "l:1", 10_000).without_namespaces();
+        reg_a.renew(1_000).await.unwrap();
+        reg_b.renew(1_000).await.unwrap();
+        reg_l.renew(1_000).await.unwrap();
+
+        let idx_a = Index::new(bucket.clone(), "a", 0, 100_000);
+        let idx_b = Index::new(bucket.clone(), "b", 0, 100_000);
+        let idx_l = Index::new(bucket, "l", 0, 100_000);
+        idx_b
+            .arm("w", "wf-legacy", None, Some(2_000))
+            .await
+            .unwrap();
+
+        reg_b.deregister().await.unwrap();
+        reg_a.peers(2_000).await.unwrap();
+        reg_l.peers(2_000).await.unwrap();
+
+        let mut adopted_a = Vec::new();
+        idx_a.round(&reg_a, 2_000, |x| adopted_a.push(x)).await;
+        assert!(adopted_a.is_empty());
+        assert_eq!(listed(&alarms, "b").await, [at(2_000, "wf-legacy")]);
+
+        let mut adopted_l = Vec::new();
+        idx_l.round(&reg_l, 2_000, |x| adopted_l.push(x)).await;
+        assert_eq!(adopted_l.len(), 1);
+        assert_eq!(adopted_l[0].actor, "wf-legacy");
+        assert!(alarms.list("b").await.unwrap().is_empty());
+        assert_eq!(listed(&alarms, "l").await, [at(2_000, "wf-legacy")]);
+    });
+}
+
+#[test]
+fn mixed_version_nodes_leave_alarm_unadopted_until_old_node_upgrades() {
+    block_on(async {
+        let bucket = Bucket::memory("");
+        let alarms = Alarms::new(bucket.clone());
+
+        // `a` runs the new binary without namespace "w"; `l` runs the pre-change
+        // binary that omits `namespaces` and hashes over all serving nodes.
+        let reg_a = Registry::new(bucket.clone(), "a", "a:1", 10_000);
+        let reg_b =
+            Registry::new(bucket.clone(), "b", "b:1", 10_000).with_namespaces(vec!["w".into()]);
+        let reg_l = Registry::new(bucket.clone(), "l", "l:1", 10_000).without_namespaces();
+        reg_a.renew(1_000).await.unwrap();
+        reg_b.renew(1_000).await.unwrap();
+        reg_l.renew(1_000).await.unwrap();
+
+        let idx_a = Index::new(bucket.clone(), "a", 0, 100_000);
+        let idx_b = Index::new(bucket.clone(), "b", 0, 100_000);
+        let idx_l = Index::new(bucket, "l", 0, 100_000);
+        idx_b
+            .arm("w", "wf-legacy", None, Some(2_000))
+            .await
+            .unwrap();
+
+        reg_b.deregister().await.unwrap();
+        reg_a.peers(2_000).await.unwrap();
+        reg_l.peers(2_000).await.unwrap();
+
+        // Confirm the mixed-version disagreement directly: unfiltered hashing
+        // picks `a`, while namespace-filtered hashing for "w" picks `l`.
+        let probe = Entry {
+            at_ms: 2_000,
+            namespace: "w".into(),
+            actor: "wf-legacy".into(),
+            seq: 1,
+        };
+        assert_eq!(assignee(&reg_l.serving_nodes(2_000), &probe), Some("a"));
+        assert_eq!(
+            assignee(&reg_a.serving_nodes_for("w", 2_000), &probe),
+            Some("l")
+        );
+
+        // New `a` skips the alarm because `serving_nodes_for("w")` assigns `l`.
+        let mut adopted_a = Vec::new();
+        idx_a.round(&reg_a, 2_000, |x| adopted_a.push(x)).await;
+        assert!(adopted_a.is_empty());
+        assert!(alarms.list("a").await.unwrap().is_empty());
+        assert_eq!(listed(&alarms, "b").await, [at(2_000, "wf-legacy")]);
+
+        // Old `l` (simulated via unfiltered `serving_nodes`) also skips it
+        // because global hashing assigns `a`, leaving the alarm unadopted.
+        let dead_l = reg_l.dead();
+        let mut adopted_l_old = Vec::new();
+        idx_l
+            .adopt_for(
+                |_| reg_l.serving_nodes(2_000),
+                &dead_l,
+                |x| {
+                    adopted_l_old.push(x);
+                },
+            )
+            .await;
+        idx_l.tidy().await;
+        assert!(adopted_l_old.is_empty());
+        assert!(alarms.list("l").await.unwrap().is_empty());
+        assert_eq!(listed(&alarms, "b").await, [at(2_000, "wf-legacy")]);
+
+        // Once `l` upgrades to the new binary (`round` using `serving_nodes_for`),
+        // it immediately adopts the alarm.
+        let mut adopted_l_new = Vec::new();
+        idx_l.round(&reg_l, 2_000, |x| adopted_l_new.push(x)).await;
+        assert_eq!(adopted_l_new.len(), 1);
+        assert_eq!(adopted_l_new[0].namespace, "w");
+        assert_eq!(adopted_l_new[0].actor, "wf-legacy");
+        assert!(alarms.list("b").await.unwrap().is_empty());
+        assert_eq!(listed(&alarms, "l").await, [at(2_000, "wf-legacy")]);
     });
 }
 
@@ -428,7 +668,7 @@ mod dst {
             let bucket = self.dst.bucket.clone();
             let index = Index::new(bucket.clone(), &id, GRACE, ORPHANS_EVERY);
             self.indexes.push(Some(Rc::new(index)));
-            let registry = Registry::new(bucket, &id, "", LEASE);
+            let registry = Registry::new(bucket, &id, "", LEASE).with_namespaces(vec![NS.into()]);
             self.registries.push(Some(Rc::new(registry)));
             self.world.borrow_mut().nodes.push(Node {
                 id,

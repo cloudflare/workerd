@@ -162,6 +162,10 @@ other, so the two versions must accept each other's calls.
 
 Each object runs the new version from its next activation.
 
+When upgrading workerd itself, upgrade every instance before adding or
+removing Durable Object or Workflow namespaces, so instances agree on
+which node adopts a stopped instance's alarms.
+
 workerd keeps the record of each object's leader in `leader.json`. It does
 not read the `own.json` records of earlier versions. If the bucket has
 `own.json` records, start the cluster on a new prefix.

@@ -1370,6 +1370,15 @@ fn cluster_test_words(endpoint: &str, disk_path: &str) -> Vec<u64> {
     })
 }
 
+async fn own_record_namespaces(node: &ClusterNode) -> Option<Vec<String>> {
+    let peers = node.cluster.peers(::cluster::now_ms()).await.unwrap();
+    peers
+        .into_iter()
+        .find(|p| p.node == node.cluster.node())
+        .expect("node record should exist")
+        .namespaces
+}
+
 #[test]
 fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator() {
     let s3 = FakeS3::start();
@@ -1421,6 +1430,25 @@ fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator
         assert!(coord.worker("bad-disk").unwrap().namespace("Box").is_some());
         assert!(coord_cluster.namespace("broken-disk-key").is_none());
 
+        // `join()` publishes an explicit empty list (never omitted/`None`) so peers never treat a
+        // starting node as legacy before `publish_namespaces` runs.
+        let disk_hash = ::cluster::namespace_hash("disk-key");
+        assert_eq!(own_record_namespaces(coord_cluster).await, Some(Vec::new()));
+        assert_eq!(
+            coord_cluster.configured_namespaces(),
+            vec![disk_hash.clone()]
+        );
+
+        coord_cluster.publish_namespaces();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while own_record_namespaces(coord_cluster).await != Some(vec![disk_hash.clone()]) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "coordinator record never published configured namespaces"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
         // A worker thread sharing the cluster never registers namespaces with `ClusterNode`.
         let (alarm_hub, _rx) = AlarmHub::new();
         let worker_role = MultithreadRole::Worker {
@@ -1442,13 +1470,9 @@ fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator
         .await
         .unwrap();
         assert!(worker_server.namespace_by_unique_key("disk-key").is_some());
-        assert!(
-            worker_server
-                .cluster()
-                .unwrap()
-                .namespace("disk-key")
-                .is_none()
-        );
+        let worker_cluster = worker_server.cluster().unwrap();
+        assert!(worker_cluster.namespace("disk-key").is_none());
+        assert!(worker_cluster.configured_namespaces().is_empty());
 
         let _ = coord_cluster.cluster.deregister().await;
         drop(worker_server);

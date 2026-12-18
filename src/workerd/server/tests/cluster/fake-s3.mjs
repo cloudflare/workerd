@@ -278,6 +278,11 @@ export class FakeS3Server {
       reply(200, body, { 'content-type': 'application/xml', ...extra });
 
     if (req.method === 'GET' && key === '') {
+      const prefix = url.searchParams.get('prefix') ?? '';
+      if (prefix !== '') {
+        const counted = prefix.slice(prefix.indexOf('/') + 1);
+        this.#requests.set(counted, (this.#requests.get(counted) ?? 0) + 1);
+      }
       return xml(this.#list(url.searchParams));
     }
 

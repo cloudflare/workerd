@@ -43,6 +43,7 @@ use cluster_logic::lease::Lease;
 use cluster_logic::lease::Step;
 use cluster_logic::lease::Timing;
 use cluster_logic::watchdog::Watchdog;
+use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -108,6 +109,9 @@ pub struct Keeper {
     held: Held,
     /// The loops the rounds watch, each with its own watchdog, keyed by watch id.
     watched: RefCell<HashMap<u64, (Progress, Watchdog)>>,
+    /// Wakes `maintain`'s between-round sleep when the advertised namespace set
+    /// changes.
+    wake: Notify,
 }
 
 impl Keeper {
@@ -118,6 +122,7 @@ impl Keeper {
             lease: RefCell::new(Lease::new(timing)),
             held: Held::new(timing),
             watched: RefCell::new(HashMap::new()),
+            wake: Notify::new(),
         }
     }
 
@@ -195,13 +200,13 @@ impl Keeper {
                 };
                 step = self.renewed(result);
             }
-            let delay = match step {
+            let (delay, may_wake) = match step {
                 Step::Fence(reason) => return lease_lost(reason),
                 Step::Retry(reason) => {
                     tracing::warn!("renewing the cluster lease failed; retrying: {reason}");
-                    timing.retry_ms
+                    (timing.retry_ms, false)
                 }
-                Step::Renew => timing.interval_ms,
+                Step::Renew => (timing.interval_ms, true),
             };
             // After the lease: a round that a stop of the whole process
             // delayed finds the lease lapsed, and says so.
@@ -214,7 +219,13 @@ impl Keeper {
             if let Some(reason) = stalled {
                 return reason;
             }
-            tokio::time::sleep(ms(delay)).await;
+            if may_wake {
+                let sleep = std::pin::pin!(tokio::time::sleep(ms(delay)));
+                let wake = std::pin::pin!(self.wake.notified());
+                let _ = futures::future::select(sleep, wake).await;
+            } else {
+                tokio::time::sleep(ms(delay)).await;
+            }
         }
     }
 
@@ -235,6 +246,16 @@ impl Keeper {
         let until = self.registry.renew(now_ms()).await?;
         self.renewed(Ok(until));
         Ok(())
+    }
+
+    /// Sets the `namespace_hash` values this instance's record advertises from
+    /// its next renewal and wakes `maintain` when the advertised set changes.
+    pub fn set_namespaces(&self, namespaces: Vec<String>) -> bool {
+        let changed = self.registry.set_namespaces(namespaces);
+        if changed {
+            self.wake.notify_one();
+        }
+        changed
     }
 
     /// The record says that this instance drains from its next renewal.
@@ -278,6 +299,8 @@ enum Command {
     RemoveWatch(u64),
     /// Fence immediately because a watched worker loop exited unexpectedly.
     Fence(String),
+    /// `Keeper::set_namespaces` (wakes `maintain` when the set changes).
+    SetNamespaces(Vec<String>),
     /// `Keeper::start_draining`.
     Drain,
     /// `Keeper::announce_draining`.
@@ -480,6 +503,10 @@ impl Thread {
         self.send(Command::AddWatch(id, progress));
     }
 
+    pub fn publish_namespaces(&self, namespaces: Vec<String>) {
+        self.send(Command::SetNamespaces(namespaces));
+    }
+
     pub fn start_draining(&self) {
         self.send(Command::Drain);
     }
@@ -614,6 +641,9 @@ async fn serve(
                     armed.fence(reason, &keeper.held);
                 }
             }
+            Command::SetNamespaces(namespaces) => {
+                keeper.set_namespaces(namespaces);
+            }
             Command::Drain => keeper.start_draining(),
             Command::Announce(reply) => {
                 tokio::task::spawn_local(async move {
@@ -645,7 +675,7 @@ pub enum Lessee {
     /// a test's, which decides the time of each renewal itself and has no
     /// rounds.
     #[cfg(test)]
-    Here(Keeper),
+    Here(Box<Keeper>),
 }
 
 impl Lessee {
@@ -682,6 +712,17 @@ impl Lessee {
             Self::Shared(_) => {}
             #[cfg(test)]
             Self::Here(keeper) => keeper.add_watch(0, progress),
+        }
+    }
+
+    pub fn publish_namespaces(&self, namespaces: Vec<String>) {
+        match self {
+            Self::Thread(thread) => thread.publish_namespaces(namespaces),
+            Self::Shared(_) => {}
+            #[cfg(test)]
+            Self::Here(keeper) => {
+                keeper.set_namespaces(namespaces);
+            }
         }
     }
 

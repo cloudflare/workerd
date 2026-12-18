@@ -807,6 +807,27 @@ impl ClusterNode {
         self.namespaces.borrow_mut().insert(hash, namespace);
     }
 
+    /// Sorted, deduplicated `namespace_hash` values of the clustered Durable Object and Workflow
+    /// namespaces registered on this node.
+    pub fn configured_namespaces(&self) -> Vec<String> {
+        let mut namespaces: Vec<String> = self
+            .namespaces
+            .borrow()
+            .iter()
+            .filter(|(_, ns)| ns.upgrade().is_some())
+            .map(|(hash, _)| hash.clone())
+            .collect();
+        namespaces.sort();
+        namespaces
+    }
+
+    /// Updates this instance's configured namespaces and wakes the lease loop to publish them so
+    /// peers only assign it dead-node alarms for namespaces it serves.
+    pub fn publish_namespaces(&self) {
+        let namespaces = self.configured_namespaces();
+        self.cluster.publish_namespaces(namespaces);
+    }
+
     #[cfg(test)]
     pub(crate) fn namespace(&self, unique_key: &str) -> Option<Rc<ActorNamespace>> {
         let hash = cluster::namespace_hash(unique_key);
@@ -850,7 +871,8 @@ impl ClusterNode {
             let schedule = |alarm: cluster::Adopted| {
                 let namespace = self.namespaces.borrow().get(&alarm.namespace).cloned();
                 let Some(namespace) = namespace.and_then(|ns| ns.upgrade()) else {
-                    // Not configured here: a peer that has it adopts it once this one dies.
+                    // Defensive fallback (for example a namespace torn down during shutdown): a
+                    // peer that has it adopts it once this node leaves.
                     tracing::warn!("an adopted alarm's namespace is not configured here");
                     return;
                 };

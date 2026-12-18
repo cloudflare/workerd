@@ -620,3 +620,154 @@ fn dropping_an_armed_loop_watch_fences_the_node() {
 const fn slack(timing: &Timing) -> u64 {
     timing.stall_ms / 4
 }
+
+async fn stored_namespaces(bucket: &Bucket) -> Option<Vec<String>> {
+    let (body, _) = bucket.get("nodes/a.json").await.unwrap().unwrap();
+    let record: crate::NodeRecord = serde_json::from_slice(&body).unwrap();
+    record.namespaces
+}
+
+/// Updating namespaces wakes `maintain` out of its between-round sleep and
+/// publishes through the normal guarded renewal path (updating `Held` too).
+#[test]
+fn set_namespaces_wakes_maintain_and_updates_record_and_held() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let bucket = Bucket::memory("");
+        let timing = Timing {
+            interval_ms: 60_000,
+            ..timing(120_000)
+        };
+        let registry = Rc::new(Registry::new(bucket.clone(), "a", "a:1", timing.lease_ms));
+        let keeper = Keeper::new(bucket.clone(), registry, timing);
+        keeper.take_lease().await.unwrap();
+
+        let maintain = keeper.maintain();
+        futures::pin_mut!(maintain);
+        // First round runs immediately and parks in its between-round sleep.
+        assert!(futures::poll!(&mut maintain).is_pending());
+        assert_eq!(stored_namespaces(&bucket).await, Some(Vec::new()));
+        // Clear `Held` to verify the woken guarded renewal updates it too.
+        keeper.held().until_ms.store(0, Ordering::Release);
+
+        assert!(keeper.set_namespaces(vec!["ns1".into()]));
+        assert!(futures::poll!(&mut maintain).is_pending());
+        assert_eq!(stored_namespaces(&bucket).await, Some(vec!["ns1".into()]));
+        assert!(keeper.held().until_ms.load(Ordering::Acquire) > 0);
+    });
+}
+
+/// A `set_namespaces` that arrives while `renew_round` is already in flight
+/// with the previous body (and succeeds with it) still triggers an immediate
+/// follow-up renewal rather than waiting out `interval_ms`.
+#[test]
+fn set_namespaces_during_in_flight_renewal_triggers_immediate_followup() {
+    struct PausePut {
+        store: Memory,
+        pause_next: Rc<Cell<bool>>,
+        paused: Rc<Cell<bool>>,
+        release: Rc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl Store for PausePut {
+        async fn get(&self, key: &str, to: Option<&Path>) -> Result<Option<(Vec<u8>, Version)>> {
+            self.store.get(key, to).await
+        }
+        async fn put(
+            &self,
+            key: &str,
+            body: Payload,
+            guard: Option<Guard>,
+            metadata: &[(&str, String)],
+        ) -> Result<Option<Version>> {
+            if self.pause_next.replace(false) {
+                self.paused.set(true);
+                self.release.notified().await;
+            }
+            self.store.put(key, body, guard, metadata).await
+        }
+        async fn list(&self, prefix: &str) -> Result<Vec<Entry>> {
+            self.store.list(prefix).await
+        }
+        async fn delete(&self, key: &str) -> Result<()> {
+            self.store.delete(key).await
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let pause_next = Rc::new(Cell::new(false));
+        let paused = Rc::new(Cell::new(false));
+        let release = Rc::new(tokio::sync::Notify::new());
+        let store = PausePut {
+            store: Memory::default(),
+            pause_next: Rc::clone(&pause_next),
+            paused: Rc::clone(&paused),
+            release: Rc::clone(&release),
+        };
+        let bucket = Bucket::new(store, "");
+        let timing = Timing {
+            interval_ms: 60_000,
+            ..timing(120_000)
+        };
+        let registry = Rc::new(Registry::new(bucket.clone(), "a", "a:1", timing.lease_ms));
+        let keeper = Keeper::new(bucket.clone(), registry, timing);
+        keeper.take_lease().await.unwrap();
+
+        pause_next.set(true);
+        let maintain = keeper.maintain();
+        futures::pin_mut!(maintain);
+        assert!(futures::poll!(&mut maintain).is_pending());
+        assert!(paused.get(), "renewal did not reach put");
+
+        // Update namespaces after round 1 already serialized `[]`, then let
+        // round 1 succeed with `[]`.
+        assert!(keeper.set_namespaces(vec!["ns2".into()]));
+        release.notify_one();
+        // Round 1 finishes with `[]`, consumes the stored wake permit, skips
+        // the 60 s sleep, and immediately runs round 2 writing `["ns2"]`.
+        assert!(futures::poll!(&mut maintain).is_pending());
+        assert_eq!(stored_namespaces(&bucket).await, Some(vec!["ns2".into()]));
+    });
+}
+
+/// Waking `maintain` for a namespace update on a lapsed lease must still fence
+/// in `before_renew` rather than reviving the lapsed lease.
+#[test]
+fn set_namespaces_does_not_revive_a_lapsed_lease() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let bucket = Bucket::memory("");
+        let timing = Timing {
+            interval_ms: 60_000,
+            ..timing(120_000)
+        };
+        let registry = Rc::new(Registry::new(bucket.clone(), "a", "a:1", timing.lease_ms));
+        let keeper = Keeper::new(bucket.clone(), registry, timing);
+        keeper.take_lease().await.unwrap();
+
+        let maintain = keeper.maintain();
+        futures::pin_mut!(maintain);
+        assert!(futures::poll!(&mut maintain).is_pending());
+
+        // Expire the lease while `maintain` sleeps, then wake it via `set_namespaces`.
+        keeper.renewed_at(now_ms(), Ok(1));
+        assert!(keeper.set_namespaces(vec!["ns1".into()]));
+        let reason = match futures::poll!(&mut maintain) {
+            std::task::Poll::Ready(reason) => reason,
+            std::task::Poll::Pending => panic!("set_namespaces did not wake maintain"),
+        };
+        assert!(reason.starts_with("its lease cannot be kept: "), "{reason}");
+        assert_eq!(stored_namespaces(&bucket).await, Some(Vec::new()));
+    });
+}

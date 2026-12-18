@@ -42,6 +42,13 @@ pub struct NodeRecord {
     /// replace a record it was not sent for. Older processes write none.
     #[serde(default)]
     pub write: u64,
+    /// Sorted, deduplicated `namespace_hash` values of the clustered Durable
+    /// Object and Workflow namespaces configured on this instance. Absent
+    /// (`None`) on older processes that do not advertise namespaces; `Some([])`
+    /// means no clustered namespaces are configured (or namespaces have not yet
+    /// been published during startup).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespaces: Option<Vec<String>>,
 }
 
 /// Peer listing and cluster membership state shared between the coordinator thread and worker
@@ -69,6 +76,9 @@ struct PeerTable {
     left: bool,
     /// This instance drains, which its record says from its next renewal.
     draining: bool,
+    /// Sorted, deduplicated `namespace_hash` values this instance advertises
+    /// in its own record, or `None` when namespaces are not advertised.
+    namespaces: Option<Vec<String>>,
 }
 
 /// Shareable handle to a [`Registry`]'s peer table so multiple threads in one process share the
@@ -131,7 +141,9 @@ fn supersedes(candidate: &NodeRecord, existing: &NodeRecord) -> bool {
 
 impl Registry {
     pub fn new(bucket: Bucket, node: &str, address: &str, ttl_ms: u64) -> Self {
-        Self::from_shared(bucket, node, address, ttl_ms, SharedPeers::default())
+        let shared = SharedPeers::default();
+        shared.lock().namespaces = Some(Vec::new());
+        Self::from_shared(bucket, node, address, ttl_ms, shared)
     }
 
     pub(crate) fn from_shared(
@@ -167,6 +179,44 @@ impl Registry {
     pub const fn contended_pause(mut self, pause: Duration) -> Self {
         self.contended_pause = pause;
         self
+    }
+
+    /// With the `namespace_hash` values this instance advertises in its own
+    /// record (`set_namespaces`).
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_namespaces(self, namespaces: Vec<String>) -> Self {
+        self.set_namespaces(namespaces);
+        self
+    }
+
+    /// Omits `namespaces` (`None`) in this instance's record to simulate a
+    /// legacy node in tests.
+    #[cfg(test)]
+    #[must_use]
+    pub fn without_namespaces(self) -> Self {
+        self.shared.lock().namespaces = None;
+        self
+    }
+
+    /// Sets the `namespace_hash` values this instance advertises in its record
+    /// from its next renewal, sorted and deduplicated. Returns whether the
+    /// advertised set changed.
+    pub fn set_namespaces(&self, mut namespaces: Vec<String>) -> bool {
+        namespaces.sort();
+        namespaces.dedup();
+        let next = Some(namespaces);
+        let mut table = self.shared.lock();
+        if table.namespaces == next {
+            return false;
+        }
+        table.namespaces = next;
+        true
+    }
+
+    /// The `namespace_hash` values this instance advertises in its own record.
+    pub fn namespaces(&self) -> Option<Vec<String>> {
+        self.shared.lock().namespaces.clone()
     }
 
     /// How long a write waits to go again when its guard failed on a
@@ -218,7 +268,7 @@ impl Registry {
                 return Err(Error::NotHere(format!("{} left the cluster", self.node)));
             }
             // Built for each attempt, so that a renewal that races
-            // `start_draining` retries with the flag set.
+            // `start_draining` or `set_namespaces` retries with the latest state.
             let body = serde_json::to_vec(&NodeRecord {
                 node: self.node.clone(),
                 address: self.address.clone(),
@@ -226,6 +276,7 @@ impl Registry {
                 instance: self.instance,
                 draining: self.is_draining(),
                 write: self.next_write(),
+                namespaces: self.namespaces(),
             })?;
             let sent = match &guard {
                 Guard::Match(version) => Some(version.clone()),
@@ -288,6 +339,7 @@ impl Registry {
                 instance: self.instance,
                 draining: true,
                 write: self.next_write(),
+                namespaces: self.namespaces(),
             };
             let body = serde_json::to_vec(&record)?;
             let guard = Guard::Match(version);
@@ -538,13 +590,28 @@ impl Registry {
     }
 
     /// The live nodes that are not draining, as of the last listing: those
-    /// that may take objects and alarms on.
+    /// that may take objects on.
     pub fn serving_nodes(&self, now_ms: u64) -> Vec<String> {
+        self.serving_where(now_ms, |_| true)
+    }
+
+    /// The live, non-draining nodes as of the last listing that may adopt
+    /// alarms for `namespace`: those advertising `namespace`, plus legacy
+    /// nodes whose record omits `namespaces` (`None`).
+    pub fn serving_nodes_for(&self, namespace: &str, now_ms: u64) -> Vec<String> {
+        self.serving_where(now_ms, |r| {
+            r.namespaces
+                .as_ref()
+                .is_none_or(|ns| ns.iter().any(|n| n == namespace))
+        })
+    }
+
+    fn serving_where(&self, now_ms: u64, mut keep: impl FnMut(&NodeRecord) -> bool) -> Vec<String> {
         let table = self.shared.lock();
         table
             .listed
             .values()
-            .filter(|r| r.expires_ms > now_ms && !r.draining)
+            .filter(|r| r.expires_ms > now_ms && !r.draining && keep(r))
             .map(|r| r.node.clone())
             .collect()
     }

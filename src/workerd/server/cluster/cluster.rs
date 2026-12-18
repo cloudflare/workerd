@@ -227,7 +227,7 @@ impl Cluster {
     pub(crate) fn over(bucket: Bucket, setup: Setup) -> Rc<Self> {
         let timing = setup.timing;
         Self::with(bucket.clone(), setup, |registry| {
-            Lessee::Here(Keeper::new(bucket, Rc::clone(registry), timing))
+            Lessee::Here(Box::new(Keeper::new(bucket, Rc::clone(registry), timing)))
         })
     }
 
@@ -598,6 +598,13 @@ impl Cluster {
             tokio::time::sleep(TIER_INTERVAL).await;
             self.tier().await;
         }
+    }
+
+    /// Updates the `namespace_hash` values configured on this instance and
+    /// wakes the lease loop to publish them so peers only assign it dead-node
+    /// alarms for namespaces it serves.
+    pub fn publish_namespaces(&self, namespaces: Vec<String>) {
+        self.lessee.publish_namespaces(namespaces);
     }
 
     /// Stops claiming before the claim reaches the bucket. The lease is

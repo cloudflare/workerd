@@ -28,6 +28,7 @@ fn a_renewal_whose_answer_was_lost_is_not_a_fence() {
             instance: a.instance,
             draining: false,
             write: 0,
+            namespaces: None,
         };
         let body = serde_json::to_vec(&landed).unwrap();
         bucket.put(&node_key("a"), body, &[]).await.unwrap();
@@ -148,6 +149,7 @@ fn two_late_renewals_of_ours_are_not_a_fence() {
                 instance: a.instance,
                 draining: false,
                 write: 0,
+                namespaces: None,
             };
             serde_json::to_vec(&record).unwrap()
         };
@@ -193,6 +195,7 @@ fn a_deregistration_outlasts_a_renewal_of_ours_that_landed_first() {
             instance: a.instance,
             draining: false,
             write: 0,
+            namespaces: None,
         };
         let body = serde_json::to_vec(&landed).unwrap();
         bucket.put(&node_key("a"), body, &[]).await.unwrap();
@@ -275,6 +278,7 @@ fn a_stale_listing_or_fetch_does_not_overwrite_newer_peer_state() {
             instance: 0,
             draining: false,
             write: 0,
+            namespaces: None,
         };
         bucket
             .put(
@@ -770,5 +774,86 @@ fn a_write_whose_copy_is_refused_waits_for_its_own_answer() {
         assert_eq!(record.expires_ms, 11_000);
         assert_eq!(renew_round(&a, 2_000, ROUND).await, Some(12_000));
         assert_eq!(fake.log(), [PUT]);
+    });
+}
+
+#[test]
+fn node_record_namespaces_serde_distinguishes_absent_empty_and_populated() {
+    let base = NodeRecord {
+        node: "a".into(),
+        address: "a:1".into(),
+        expires_ms: 10_000,
+        instance: 1,
+        draining: false,
+        write: 1,
+        namespaces: None,
+    };
+
+    let absent_json = serde_json::to_string(&base).unwrap();
+    assert!(!absent_json.contains("namespaces"), "{absent_json}");
+    let decoded_absent: NodeRecord = serde_json::from_str(&absent_json).unwrap();
+    assert_eq!(decoded_absent.namespaces, None);
+
+    let empty = NodeRecord {
+        namespaces: Some(Vec::new()),
+        ..base.clone()
+    };
+    let empty_json = serde_json::to_string(&empty).unwrap();
+    assert!(empty_json.contains(r#""namespaces":[]"#), "{empty_json}");
+    let decoded_empty: NodeRecord = serde_json::from_str(&empty_json).unwrap();
+    assert_eq!(decoded_empty.namespaces, Some(Vec::new()));
+
+    let populated = NodeRecord {
+        namespaces: Some(vec!["ns1".into(), "ns2".into()]),
+        ..base
+    };
+    let populated_json = serde_json::to_string(&populated).unwrap();
+    let decoded_populated: NodeRecord = serde_json::from_str(&populated_json).unwrap();
+    assert_eq!(
+        decoded_populated.namespaces,
+        Some(vec!["ns1".to_owned(), "ns2".to_owned()])
+    );
+}
+
+#[test]
+fn serving_nodes_for_filters_by_configured_namespaces_and_keeps_legacy() {
+    block_on(async {
+        let bucket = Bucket::memory("");
+        let observer = Registry::new(bucket.clone(), "observer", "o:1", 10_000);
+        let empty = Registry::new(bucket.clone(), "empty", "e:1", 10_000);
+        let has_w =
+            Registry::new(bucket.clone(), "has-w", "w:1", 10_000).with_namespaces(vec!["w".into()]);
+        let has_both = Registry::new(bucket.clone(), "has-both", "b:1", 10_000);
+        assert!(has_both.set_namespaces(vec!["x".into(), "w".into(), "w".into()]));
+        assert!(!has_both.set_namespaces(vec!["w".into(), "x".into()]));
+        assert_eq!(
+            has_both.namespaces(),
+            Some(vec!["w".to_owned(), "x".to_owned()])
+        );
+        let legacy = Registry::new(bucket.clone(), "legacy", "l:1", 10_000).without_namespaces();
+        let draining = Registry::new(bucket.clone(), "draining", "d:1", 10_000)
+            .with_namespaces(vec!["w".into()]);
+        draining.start_draining();
+        let expired = Registry::new(bucket.clone(), "expired", "x:1", 10_000)
+            .with_namespaces(vec!["w".into()]);
+
+        expired.renew(0).await.unwrap();
+        observer.renew(10_000).await.unwrap();
+        empty.renew(10_000).await.unwrap();
+        has_w.renew(10_000).await.unwrap();
+        has_both.renew(10_000).await.unwrap();
+        legacy.renew(10_000).await.unwrap();
+        draining.renew(10_000).await.unwrap();
+
+        observer.peers(15_000).await.unwrap();
+        assert_eq!(
+            observer.serving_nodes_for("w", 15_000),
+            ["has-both", "has-w", "legacy"]
+        );
+        assert_eq!(
+            observer.serving_nodes_for("x", 15_000),
+            ["has-both", "legacy"]
+        );
+        assert_eq!(observer.serving_nodes_for("z", 15_000), ["legacy"]);
     });
 }

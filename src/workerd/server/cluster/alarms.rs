@@ -17,6 +17,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use futures::StreamExt;
 use futures::stream;
@@ -147,6 +148,9 @@ pub struct Index {
     /// What the last look found, adopted from as dead nodes are until the
     /// next: the live node a share is assigned to may be about to lapse.
     orphans: RefCell<Vec<String>>,
+    /// `(dead_node, namespace)` pairs already logged as having no eligible
+    /// serving node, so each stranded pair warns once until resolved or gone.
+    unserved_warned: RefCell<BTreeSet<(String, String)>>,
 }
 
 impl Index {
@@ -162,6 +166,7 @@ impl Index {
             orphans_every_ms,
             orphans_at: Cell::new(0),
             orphans: RefCell::default(),
+            unserved_warned: RefCell::default(),
         }
     }
 
@@ -184,9 +189,14 @@ impl Index {
             }
         }
         dead.extend(self.orphans.borrow().iter().cloned());
-        // A draining node, though live, takes on no alarms.
-        self.adopt(&registry.serving_nodes(now_ms), &dead, adopted)
-            .await;
+        // A draining node, though live, takes on no alarms, and a node that
+        // advertises its configured namespaces takes on only those.
+        self.adopt_for(
+            |namespace| registry.serving_nodes_for(namespace, now_ms),
+            &dead,
+            adopted,
+        )
+        .await;
         self.tidy().await;
     }
 
@@ -387,25 +397,54 @@ impl Index {
         Ok(nodes)
     }
 
-    /// Take over this node's share of `dead` nodes' alarms among the `live`
-    /// ones: each is indexed here before it goes there, so it is never in
-    /// neither. Hands `adopted` every one to schedule here as it goes,
-    /// whatever this node knows of the object: its index says what it
-    /// wakes, not that its scheduler still holds it, since a wake that
-    /// finds no alarm consumes the one but not the other. An entry that
-    /// fails stays where it is, for the next round.
-    pub async fn adopt(&self, live: &[String], dead: &[String], mut adopted: impl FnMut(Adopted)) {
+    /// Take over this node's share of `dead` nodes' alarms, selecting the
+    /// eligible serving nodes per entry's namespace (`eligible(&entry.namespace)`):
+    /// each is indexed here before it goes there, so it is never in neither.
+    /// Hands `adopted` every one to schedule here as it goes, whatever this
+    /// node knows of the object: its index says what it wakes, not that its
+    /// scheduler still holds it, since a wake that finds no alarm consumes the
+    /// one but not the other. An entry that fails stays where it is, for the
+    /// next round.
+    ///
+    /// Alarms whose namespace has no eligible serving node remain under the
+    /// dead node's prefix until a node serving that namespace appears (so
+    /// alarms for a permanently removed namespace remain in the bucket).
+    ///
+    /// During a mixed-version rollout, older nodes hashing over all serving
+    /// nodes and newer nodes filtering via `serving_nodes_for` can disagree on
+    /// the assignee (leaving an alarm unadopted until the rollout completes,
+    /// rather than misrouted to a node without its namespace). Operators should
+    /// upgrade all cluster nodes before adding or removing namespaces so every
+    /// node applies the same adoption rules.
+    pub async fn adopt_for(
+        &self,
+        mut eligible: impl FnMut(&str) -> Vec<String>,
+        dead: &[String],
+        mut adopted: impl FnMut(Adopted),
+    ) {
+        let mut by_namespace: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut still_unserved: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut list_failed: BTreeSet<&str> = BTreeSet::new();
         for node in dead {
             let entries = match self.alarms.list(node).await {
                 Ok(entries) => entries,
                 Err(e) => {
                     tracing::warn!("listing {node}'s alarms: {e}");
+                    list_failed.insert(node.as_str());
                     continue;
                 }
             };
-            let mine = entries
-                .into_iter()
-                .filter(|e| assignee(live, e) == Some(self.node.as_str()));
+            let mut mine = Vec::new();
+            for e in entries {
+                let live = by_namespace
+                    .entry(e.namespace.clone())
+                    .or_insert_with(|| eligible(&e.namespace));
+                if live.is_empty() {
+                    still_unserved.insert((node.clone(), e.namespace));
+                } else if assignee(live, &e) == Some(self.node.as_str()) {
+                    mine.push(e);
+                }
+            }
             let mut results = stream::iter(mine)
                 .map(|e| self.adopt_one(node, e))
                 .buffer_unordered(CONCURRENCY);
@@ -414,6 +453,17 @@ impl Index {
                     Ok(a) => adopted(a),
                     Err(e) => tracing::warn!("adopting {node}'s alarm: {e}"),
                 }
+            }
+        }
+        let mut warned = self.unserved_warned.borrow_mut();
+        warned
+            .retain(|pair| still_unserved.contains(pair) || list_failed.contains(pair.0.as_str()));
+        for (node, namespace) in still_unserved {
+            if warned.insert((node.clone(), namespace.clone())) {
+                tracing::warn!(
+                    "leaving {node}'s alarms for namespace {namespace} unadopted: \
+                     no live non-draining node serves that namespace"
+                );
             }
         }
     }

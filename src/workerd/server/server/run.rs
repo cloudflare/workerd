@@ -384,15 +384,17 @@ async fn bind_cluster(
     cluster::bind(conf, address, advertise).await.map(Some)
 }
 
-/// Runs this instance's part in the cluster: the peer port, the peer listing, and compaction. They
-/// run for the life of the process, as does the lease, which the lease thread keeps from `join` on;
-/// a lease the instance cannot keep ends it (`ClusterNode::new`).
+/// Runs this instance's part in the cluster: schedules publication of its configured namespaces
+/// on the lease thread, then starts the peer port, peer listing, compaction, and alarm adoption.
+/// They run for the life of the process, as does the lease, which the lease thread keeps from
+/// `join` on; a lease the instance cannot keep ends it (`ClusterNode::new`).
 fn start_cluster(
     factory: &Rc<Factory>,
     node: &Rc<ClusterNode>,
     listener: tokio::net::TcpListener,
     control: &mut Control,
 ) -> Result<()> {
+    node.publish_namespaces();
     control.listen_cluster(&listener)?;
     factory.spawn_detached(cluster::serve(listener, Rc::clone(node)));
     let cluster = Rc::clone(&node.cluster);
