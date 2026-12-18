@@ -33,6 +33,7 @@ wd_js_test(
 # Shared per-process `BLOB_CACHE` and coordinator sweeper under `--multithreaded`.
 wd_js_test(
     name = "kv-blob-cache-multithreaded-test",
+    size = "large",
     data = [
         "//src/workerd/server:workerd",
         "//src/workerd/server/tests:server-harness_js_lib",
