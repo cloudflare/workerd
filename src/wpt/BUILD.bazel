@@ -160,6 +160,10 @@ wpt_test(
         "orb",
     ],
     include_tentative = True,
+    # Unsharded, the suite takes ~24 s under TSan and can exceed the 60 s timeout on a slow
+    # executor. Three shards put big-br-body (index 5) and big-gzip-body (index 9) on separate
+    # shards (2 or 4 shards would place both on the same shard).
+    shard_count = 3,
     start_server = True,
     target_compatible_with = select({
         # TODO(later): Provide a Windows version of the sidecar script we wrote to invoke wptserve.
