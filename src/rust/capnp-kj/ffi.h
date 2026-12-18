@@ -6,8 +6,9 @@
 
 // The C++ half of the capnp-kj bridge: KJ's RPC system as capnp-rust's capability hooks see it.
 // See ffi.rs. This header declares what cxx's bridge needs, the opaque types and the functions
-// Rust calls, and what C++ code that hands capabilities to Rust uses, clientToRust() and
-// clientFromRust(); the bridge's implementation is in ffi.c++.
+// Rust calls, what C++ code that hands capabilities to Rust uses, clientToRust() and
+// clientFromRust(), and what it serves a Rust server with, RevocableRustServer; the bridge's
+// implementation is in ffi.c++.
 
 #include <rust/cxx.h>
 
@@ -15,6 +16,7 @@
 #include <capnp/capability.h>
 #include <capnp/message.h>
 #include <kj/async.h>
+#include <kj/debug.h>
 #include <kj/memory.h>
 #include <kj/refcount.h>
 
@@ -93,7 +95,24 @@ kj::Rc<capnp::ClientHook> pipeline_get_cap(
 size_t message_cap_count(const CxxMessage& message);
 kj::Maybe<kj::Rc<capnp::ClientHook>> message_get_cap(CxxMessage& message, size_t index);
 
-kj::Rc<capnp::ClientHook> new_rust_server_client(::rust::Box<RustServer> server);
+// A Rust server as a capnp server, which capnp_kj::new_server() hands to C++. To serve it under
+// revocation, use RevocableRustServer below.
+class CapabilityServer: public capnp::Capability::Server {
+ public:
+  // The id of the interface the Rust server serves: `C` of capnp_kj::new_server().
+  uint64_t getInterfaceId() const {
+    return interfaceId;
+  }
+
+ protected:
+  explicit CapabilityServer(uint64_t interfaceId): interfaceId(interfaceId) {}
+
+ private:
+  uint64_t interfaceId;
+};
+
+kj::Own<CapabilityServer> new_rust_server(::rust::Box<RustServer> server, uint64_t interfaceId);
+kj::Rc<capnp::ClientHook> server_into_client(kj::Own<CapabilityServer> server);
 void context_set_results(const capnp::CallContextHook& context, const RustMessage& results);
 
 // Typed conveniences for C++ code that hands capabilities to Rust or takes them back.
@@ -107,5 +126,73 @@ template <typename Interface>
 Interface::Client clientFromRust(kj::Rc<capnp::ClientHook> hook) {
   return typename Interface::Client(kj::mv(hook));
 }
+
+// An interface whose servers RevocableRustServer can check: one that is not generic, nor nested in a
+// generic type. A Rust server records only its interface's id, which every brand of a generic
+// interface shares, so RevocableRustServer<Foo<B>> would accept a server made for Foo<A>.
+// capnpc-c++ declares `specificBrand` in the `_capnpPrivate` of generic types only.
+template <typename T>
+concept NonGenericInterface = requires { typename T::_capnpPrivate::IsInterface; } &&
+    !requires { T::_capnpPrivate::specificBrand; };
+
+// Serves a Rust server of interface `T` through a `capnp::RevocableServer`, as C++ serves its own
+// servers when their clients may outlive them: revoking it, or destroying it, fails the server's
+// new and in-flight calls at once, dropping the server's futures, with RevocableServer's FAILED
+// exception or the one passed to revoke().
+//
+// It takes care of what serving a Rust server through a RevocableServer by hand gets wrong:
+// - `capnp::RevocableServer<T>` takes a `T::Server`, which a Rust server is not, so it has to be a
+//   `capnp::RevocableServer<capnp::Capability>`, whose untyped client is cast to `T`. A cast to an
+//   interface the server doesn't serve compiles, and fails only at the first call: the dispatch
+//   capnpc-rust generates serves the server's own interface and its superclasses, and answers any
+//   other with UNIMPLEMENTED. The constructor checks the interface instead, so a mismatch throws
+//   when the server is handed over. The check requires `T` to be exactly the interface the Rust
+//   server was made for, so it refuses one of that interface's superclasses, which the server
+//   would serve; take a `RevocableRustServer` of the exact interface, and cast its typed client to
+//   the superclass. `T` can't be generic (see NonGenericInterface), since the check can't tell
+//   one brand from another.
+// - The RevocableServer only borrows the server, so it has to be destroyed first; destroying the
+//   server first would leave clients calling a destroyed server.
+//
+// It can be neither copied nor moved: a move would replace or free the server while the
+// RevocableServer still points at it. Hold it where it is constructed, or behind `kj::heap()` or
+// `kj::Maybe::emplace()`.
+template <NonGenericInterface T>
+class RevocableRustServer {
+ public:
+  // `server` must not be null.
+  explicit RevocableRustServer(kj::Own<CapabilityServer> serverParam)
+      : server(checked(kj::mv(serverParam))),
+        revocable(*server) {}
+  KJ_DISALLOW_COPY_AND_MOVE(RevocableRustServer);
+
+  T::Client getClient() {
+    return revocable.getClient().template castAs<T>();
+  }
+
+  void revoke() {
+    revocable.revoke();
+  }
+  void revoke(kj::Exception&& reason) {
+    revocable.revoke(kj::mv(reason));
+  }
+
+ private:
+  // Declared before `revocable`, so that it is destroyed after it: ~RevocableServer() revokes the
+  // clients that remain, after which no call can reach the server.
+  kj::Own<CapabilityServer> server;
+  capnp::RevocableServer<capnp::Capability> revocable;
+
+  static kj::Own<CapabilityServer> checked(kj::Own<CapabilityServer> server) {
+    KJ_REQUIRE(server.get() != nullptr, "capnp-kj: RevocableRustServer needs a server");
+    // What `capnp::typeId<T>()` returns, without including capnp/generated-header-support.h in
+    // every file that includes this one.
+    constexpr uint64_t interfaceId = T::_capnpPrivate::typeId;
+    KJ_REQUIRE(server->getInterfaceId() == interfaceId,
+        "capnp-kj: the Rust server serves another interface", server->getInterfaceId(),
+        interfaceId);
+    return server;
+  }
+};
 
 }  // namespace workerd::rust::capnp_kj

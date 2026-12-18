@@ -119,9 +119,11 @@ capnp::ClientHook& mut(const capnp::ClientHook& hook) {
 }
 
 // A capnp server whose calls a Rust server handles.
-class RustServerAdapter final: public capnp::Capability::Server {
+class RustServerAdapter final: public CapabilityServer {
  public:
-  explicit RustServerAdapter(::rust::Box<RustServer> server): server(kj::mv(server)) {}
+  RustServerAdapter(::rust::Box<RustServer> server, uint64_t interfaceId)
+      : CapabilityServer(interfaceId),
+        server(kj::mv(server)) {}
 
   DispatchCallResult dispatchCall(uint64_t interfaceId,
       uint16_t methodId,
@@ -344,9 +346,12 @@ kj::Maybe<kj::Rc<capnp::ClientHook>> message_get_cap(CxxMessage& message, size_t
   return message.getCap(index);
 }
 
-kj::Rc<capnp::ClientHook> new_rust_server_client(::rust::Box<RustServer> server) {
-  return capnp::ClientHook::from(
-      capnp::Capability::Client(kj::heap<RustServerAdapter>(kj::mv(server))));
+kj::Own<CapabilityServer> new_rust_server(::rust::Box<RustServer> server, uint64_t interfaceId) {
+  return kj::heap<RustServerAdapter>(kj::mv(server), interfaceId);
+}
+
+kj::Rc<capnp::ClientHook> server_into_client(kj::Own<CapabilityServer> server) {
+  return capnp::ClientHook::from(capnp::Capability::Client(kj::mv(server)));
 }
 
 void context_set_results(const capnp::CallContextHook& context, const RustMessage& results) {

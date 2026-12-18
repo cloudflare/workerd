@@ -26,7 +26,8 @@ interface TestEcho {
   # Returns `callee.echo(text)`. For capabilities in params.
 
   write @4 (data :Data) -> stream;
-  # Appends `data` to what `written()` returns.
+  # Appends `data` to what `written()` returns. Writing "hang" never completes, like `hang()`, so
+  # that calls queue behind it.
 
   written @5 () -> (data :Data);
   # Returns everything written so far.
@@ -50,4 +51,20 @@ interface TestEcho {
 
   bounce @11 (data :Data) -> (data :Data);
   # Returns `data`. For benchmarks: no work besides moving the bytes each way.
+}
+
+interface TestOther {}
+# An interface no test server serves, for checks that refuse a server of the wrong interface.
+
+interface TestGeneric(T) {
+  get @0 () -> (value :T);
+}
+# A generic interface, which RevocableRustServer refuses at compile time: every brand of it has
+# the same id.
+
+struct TestGenericScope(T) {
+  value @0 :T;
+
+  interface Nested {}
+  # Generic as well, since it is nested in a generic struct.
 }

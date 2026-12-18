@@ -6,6 +6,7 @@
 
 #include <workerd/rust/capnp-kj/ffi.h>
 #include <workerd/rust/capnp-kj/tests/ffi.rs.h>
+#include <workerd/util/strong-bool.h>
 
 #include <kj-rs/kj-rs.h>
 #include <rust/capnp-kj/tests/test.capnp.h>
@@ -19,6 +20,11 @@
 #include <kj/test.h>
 
 namespace workerd::rust::capnp_kj::test {
+
+// Whether a test server's calls may be canceled. Outside the anonymous namespace, where the
+// macro's unused stringifier would fail -Wunused-function.
+WD_STRONG_BOOL(Cancelable);
+
 namespace {
 
 using capnp_kj::clientFromRust;
@@ -59,7 +65,11 @@ class CxxEcho final: public TestEcho::Server {
   }
 
   kj::Promise<void> write(WriteContext context) override {
-    writtenData.addAll(context.getParams().getData());
+    auto data = context.getParams().getData();
+    if (data == "hang"_kj.asBytes()) {
+      return hangForever();
+    }
+    writtenData.addAll(data);
     return kj::READY_NOW;
   }
 
@@ -734,6 +744,308 @@ KJ_TEST("a Rust server can run some of its methods to completion") {
   Fixture f;
   auto echo = clientFromRust<TestEcho>(new_per_method_echo_server("rust:", false));
   KJ_EXPECT(!cancelingHangDropsIt(echo, f.waitScope));
+}
+
+// A Rust server served through a RevocableServer, as the JS RPC session serves its top-level
+// target.
+using RevocableEcho = RevocableRustServer<TestEcho>;
+
+kj::Own<CapabilityServer> rustEchoServer(
+    kj::StringPtr prefix, Cancelable cancelable = Cancelable::NO) {
+  return new_echo_capability_server(
+      ::rust::Str(prefix.begin(), prefix.size()), cancelable.toBool());
+}
+
+constexpr kj::StringPtr REVOKED = "capability was revoked (RevocableServer was destroyed)"_kj;
+
+KJ_TEST("C++ calls a Rust server through a RevocableServer") {
+  Fixture f;
+  RevocableEcho echo(rustEchoServer("rust:"));
+  auto client = echo.getClient();
+  KJ_EXPECT(echoText(client, "hello", f.waitScope) == "rust:hello");
+  auto request = client.childRequest();
+  request.setPrefix("child:");
+  auto child = request.send().getChild();
+  KJ_EXPECT(echoText(child, "hello", f.waitScope) == "rust:child:hello");
+  auto result = rust_echo(clientToRust(client), rs("hello")).wait(f.waitScope);
+  KJ_EXPECT(toString(kj::mv(result)) == "rust:hello");
+}
+
+// How a test revokes a RevocableEcho or a `capnp::RevocableServer<TestEcho>`.
+enum class Revocation {
+  // revoke(), which fails calls with RevocableServer's FAILED exception.
+  DEFAULT,
+  // revoke() with DISCONNECTED "the session ended".
+  WITH_REASON,
+  // Destroying it, which revokes it as revoke() does.
+  DESTRUCTION,
+};
+
+constexpr Revocation REVOCATIONS[] = {
+  Revocation::DEFAULT, Revocation::WITH_REASON, Revocation::DESTRUCTION};
+
+template <typename Revocable>
+void revoke(kj::Maybe<Revocable>& echo, Revocation revocation) {
+  switch (revocation) {
+    case Revocation::DEFAULT:
+      KJ_ASSERT_NONNULL(echo).revoke();
+      return;
+    case Revocation::WITH_REASON:
+      KJ_ASSERT_NONNULL(echo).revoke(KJ_EXCEPTION(DISCONNECTED, "the session ended"));
+      return;
+    case Revocation::DESTRUCTION:
+      echo = kj::none;
+      return;
+  }
+  KJ_UNREACHABLE;
+}
+
+// Checks that `exception` is the one calls fail with once their server is revoked by
+// `revocation`.
+void expectRevoked(const kj::Exception& exception, Revocation revocation) {
+  if (revocation == Revocation::WITH_REASON) {
+    KJ_EXPECT(exception.getType() == kj::Exception::Type::DISCONNECTED, exception);
+    KJ_EXPECT(exception.getDescription() == "the session ended", exception);
+  } else {
+    KJ_EXPECT(exception.getType() == kj::Exception::Type::FAILED, exception);
+    KJ_EXPECT(exception.getDescription() == REVOKED, exception);
+  }
+}
+
+// How a call that was in flight when its server was revoked failed, and how a call made after.
+struct Revoked {
+  kj::Exception inFlight;
+  kj::Exception later;
+  // Whether revoking dropped the in-flight call's server at once, before the event loop ran again.
+  bool droppedAtOnce;
+};
+
+// Starts a `hang()` call to `echo`, which runs to completion when canceled, revokes `echo` by
+// `revocation`, then, unless that destroyed it, revokes it again with another exception, and
+// returns how calls failed. `hangDrops` counts the dropped `hang()` calls of `echo`'s server.
+// `echo` is a RevocableEcho or a `capnp::RevocableServer<TestEcho>`.
+template <typename Revocable, typename HangDrops>
+Revoked revokeWhileHanging(kj::Maybe<Revocable>& echo,
+    Revocation revocation,
+    HangDrops hangDrops,
+    kj::WaitScope& waitScope) {
+  auto client = KJ_ASSERT_NONNULL(echo).getClient();
+  auto inFlight = client.hangRequest().send();
+  waitScope.poll();
+  auto dropsBefore = hangDrops();
+  revoke(echo, revocation);
+  bool droppedAtOnce = hangDrops() == dropsBefore + 1;
+  KJ_IF_SOME(revocable, echo) {
+    // Revoking it again changes nothing: calls still fail with the first revocation's exception.
+    revocable.revoke(KJ_EXCEPTION(FAILED, "revoked again"));
+  }
+  return {
+    .inFlight = failure(kj::mv(inFlight), waitScope),
+    .later = KJ_ASSERT_NONNULL(
+        kj::runCatchingExceptions([&]() { echoText(client, "hello", waitScope); })),
+    .droppedAtOnce = droppedAtOnce,
+  };
+}
+
+// Revoking or destroying a Rust server's RevocableServer fails its calls exactly as for a C++
+// server: synchronously, dropping the in-flight call, with RevocableServer's FAILED exception or
+// the one passed to the first revoke().
+KJ_TEST("revoking a Rust server fails its in-flight and later calls as for a C++ server") {
+  for (auto revocation: REVOCATIONS) {
+    Fixture f;
+    CxxEcho cxxServer(kj::str("cxx:"), f.cxxHangStarts, f.cxxHangDrops);
+    kj::Maybe<capnp::RevocableServer<TestEcho>> cxx;
+    cxx.emplace(cxxServer);
+    auto cxxRevoked =
+        revokeWhileHanging(cxx, revocation, [&]() { return f.cxxHangDrops; }, f.waitScope);
+    kj::Maybe<RevocableEcho> rust;
+    rust.emplace(rustEchoServer("rust:"));
+    auto rustRevoked = revokeWhileHanging(rust, revocation, hang_drops, f.waitScope);
+
+    KJ_EXPECT(cxxRevoked.droppedAtOnce);
+    KJ_EXPECT(rustRevoked.droppedAtOnce);
+    for (auto* revoked: {&cxxRevoked, &rustRevoked}) {
+      expectRevoked(revoked->inFlight, revocation);
+      expectRevoked(revoked->later, revocation);
+    }
+  }
+}
+
+KJ_TEST("Rust's calls to a revoked Rust server fail with the revocation") {
+  Fixture f;
+  RevocableEcho echo(rustEchoServer("rust:"));
+  auto client = echo.getClient();
+  echo.revoke();
+  auto exception = KJ_ASSERT_NONNULL(kj::runCatchingExceptions(
+      [&]() { rust_echo(clientToRust(client), rs("hello")).wait(f.waitScope); }));
+  KJ_EXPECT(exception.getType() == kj::Exception::Type::FAILED, exception);
+  KJ_EXPECT(exception.getDescription() == REVOKED, exception);
+}
+
+// A caller canceling its call drops the server's future only if the server allows cancellation,
+// as without a RevocableServer; revoking drops the future either way.
+KJ_TEST("canceling a call to a revocable Rust server follows its Cancellation") {
+  Fixture f;
+  RevocableEcho runsToCompletion(rustEchoServer("rust:"));
+  auto client = runsToCompletion.getClient();
+  KJ_EXPECT(!cancelingHangDropsIt(client, f.waitScope));
+  auto dropsBefore = hang_drops();
+  runsToCompletion.revoke();
+  KJ_EXPECT(hang_drops() == dropsBefore + 1);
+
+  RevocableEcho cancelable(rustEchoServer("rust:", Cancelable::YES));
+  auto cancelableClient = cancelable.getClient();
+  KJ_EXPECT(cancelingHangDropsIt(cancelableClient, f.waitScope));
+}
+
+KJ_TEST("C++ streams to a revocable Rust server until it is revoked") {
+  Fixture f;
+  RevocableEcho echo(rustEchoServer("rust:"));
+  auto client = echo.getClient();
+  for (const auto& chunk: {"one,"_kj, "two"_kj}) {
+    auto request = client.writeRequest();
+    request.setData(chunk.asBytes());
+    request.send().wait(f.waitScope);
+  }
+  auto response = client.writtenRequest().send().wait(f.waitScope);
+  KJ_EXPECT(kj::str(response.getData().asChars()) == "one,two");
+  echo.revoke();
+  auto request = client.writeRequest();
+  request.setData("three"_kj.asBytes());
+  KJ_EXPECT_THROW_MESSAGE(REVOKED, request.send().wait(f.waitScope));
+}
+
+// How the calls to a server that was revoked during a `-> stream` call failed: the stream call,
+// a call queued behind it, and a call made after.
+struct RevokedStream {
+  kj::Exception inFlight;
+  kj::Exception queued;
+  kj::Exception later;
+  // Whether revoking dropped the stream call's server at once, before the event loop ran again.
+  bool droppedAtOnce;
+};
+
+// Writes "hang" to `echo`, which never completes, queues a second write behind it, revokes `echo`
+// by `revocation` before the first write completes, and returns how the calls failed.
+// `hangStarts` and `hangDrops` count the started and dropped hanging calls of `echo`'s server.
+template <typename Revocable, typename HangStarts, typename HangDrops>
+RevokedStream revokeWhileStreaming(kj::Maybe<Revocable>& echo,
+    Revocation revocation,
+    HangStarts hangStarts,
+    HangDrops hangDrops,
+    kj::WaitScope& waitScope) {
+  auto client = KJ_ASSERT_NONNULL(echo).getClient();
+  auto write = [&](kj::StringPtr data) {
+    auto request = client.writeRequest();
+    request.setData(data.asBytes());
+    return request.send();
+  };
+  auto startsBefore = hangStarts();
+  auto inFlight = write("hang");
+  waitScope.poll();
+  KJ_ASSERT(hangStarts() == startsBefore + 1);
+  // Dispatched in a turn of the event loop, the second write finds the first in flight and waits
+  // for it to complete.
+  auto queued = write("two");
+  waitScope.poll();
+  auto dropsBefore = hangDrops();
+  revoke(echo, revocation);
+  bool droppedAtOnce = hangDrops() == dropsBefore + 1;
+  return {
+    .inFlight = failure(kj::mv(inFlight), waitScope),
+    .queued = failure(kj::mv(queued), waitScope),
+    .later = failure(write("three"), waitScope),
+    .droppedAtOnce = droppedAtOnce,
+  };
+}
+
+// Revoking a server during a `-> stream` call fails the call at once, and the calls queued behind
+// it with the same exception, without passing them to the server, for a Rust server as for a C++
+// one.
+KJ_TEST("revoking a Rust server during a stream call fails the calls queued behind it") {
+  for (auto revocation: REVOCATIONS) {
+    Fixture f;
+    CxxEcho cxxServer(kj::str("cxx:"), f.cxxHangStarts, f.cxxHangDrops);
+    kj::Maybe<capnp::RevocableServer<TestEcho>> cxx;
+    cxx.emplace(cxxServer);
+    auto cxxRevoked = revokeWhileStreaming(cxx, revocation, [&]() { return f.cxxHangStarts; },
+        [&]() { return f.cxxHangDrops; }, f.waitScope);
+    kj::Maybe<RevocableEcho> rust;
+    rust.emplace(rustEchoServer("rust:"));
+    auto rustRevoked = revokeWhileStreaming(rust, revocation, hang_starts, hang_drops, f.waitScope);
+
+    KJ_EXPECT(cxxRevoked.droppedAtOnce);
+    KJ_EXPECT(rustRevoked.droppedAtOnce);
+    for (auto* revoked: {&cxxRevoked, &rustRevoked}) {
+      expectRevoked(revoked->inFlight, revocation);
+      expectRevoked(revoked->queued, revocation);
+      expectRevoked(revoked->later, revocation);
+    }
+  }
+}
+
+// Revoking a server doesn't revoke the capabilities it returned, while a call pipelined on a call
+// that hadn't reached the server fails with the revocation, for a Rust server as for a C++ one.
+KJ_TEST("revoking a Rust server fails pipelined calls but leaves what it returned") {
+  Fixture f;
+  auto check = [&](auto& echo, kj::StringPtr prefix) {
+    auto client = echo.getClient();
+    auto returnedRequest = client.childRequest();
+    returnedRequest.setPrefix("child:");
+    auto returned = returnedRequest.send().wait(f.waitScope).getChild();
+    auto pipelinedRequest = client.childRequest();
+    pipelinedRequest.setPrefix("pipelined:");
+    auto pipelined = pipelinedRequest.send().getChild();
+    echo.revoke();
+    KJ_EXPECT(echoText(returned, "hello", f.waitScope) == kj::str(prefix, "child:hello"));
+    KJ_EXPECT_THROW_MESSAGE(REVOKED, echoText(pipelined, "hello", f.waitScope));
+  };
+  CxxEcho cxxServer(kj::str("cxx:"), f.cxxHangStarts, f.cxxHangDrops);
+  capnp::RevocableServer<TestEcho> cxx(cxxServer);
+  check(cxx, "cxx:");
+  RevocableEcho rust(rustEchoServer("rust:"));
+  check(rust, "rust:");
+}
+
+// Cast to an interface the Rust server doesn't serve, the client's calls would fail with
+// UNIMPLEMENTED; the server is refused when it is handed over instead.
+KJ_TEST("a RevocableRustServer refuses a Rust server of another interface, or none") {
+  Fixture f;
+  KJ_EXPECT_THROW_MESSAGE("capnp-kj: the Rust server serves another interface",
+      RevocableRustServer<TestOther>(rustEchoServer("rust:")));
+  kj::Own<CapabilityServer> noServer;
+  KJ_EXPECT_THROW_MESSAGE(
+      "capnp-kj: RevocableRustServer needs a server", RevocableEcho(kj::mv(noServer)));
+}
+
+// A RevocableRustServer can't check a server's brand, so it refuses generic interfaces when it is
+// compiled, as a constraint, which a requires-expression can test without failing the build.
+template <typename T>
+concept Servable = requires { typename RevocableRustServer<T>; };
+static_assert(Servable<TestEcho>);
+static_assert(!Servable<TestGeneric<TestEcho>>);
+static_assert(!Servable<TestGeneric<>>);
+static_assert(!Servable<TestGenericScope<TestEcho>::Nested>);
+
+// Destroying a RevocableRustServer revokes the clients that remain before it destroys the Rust
+// server; with no clients left, it needs no revoking.
+KJ_TEST("a RevocableRustServer can be destroyed with or without clients") {
+  Fixture f;
+  {
+    RevocableEcho echo(rustEchoServer("rust:"));
+    auto client = echo.getClient();
+    KJ_EXPECT(echoText(client, "hello", f.waitScope) == "rust:hello");
+  }
+
+  kj::Maybe<RevocableEcho> echo;
+  auto client = echo.emplace(rustEchoServer("rust:")).getClient();
+  auto inFlight = client.hangRequest().send();
+  f.waitScope.poll();
+  auto dropsBefore = hang_drops();
+  echo = kj::none;
+  KJ_EXPECT(hang_drops() == dropsBefore + 1);
+  KJ_EXPECT_THROW_MESSAGE(REVOKED, inFlight.wait(f.waitScope));
+  KJ_EXPECT_THROW_MESSAGE(REVOKED, echoText(client, "hello", f.waitScope));
 }
 
 KJ_TEST("canceling a Rust call to a C++ server leaves the server running") {

@@ -6,6 +6,7 @@ use crate::drop_kept_results;
 use crate::hang_drops;
 use crate::hang_starts;
 use crate::new_cancelable_echo_server;
+use crate::new_echo_capability_server;
 use crate::new_echo_server;
 use crate::new_panicking_cancellation_echo_server;
 use crate::new_partial_results_server;
@@ -38,11 +39,17 @@ pub mod bridge {
 
         #[namespace = "capnp"]
         type ClientHook = capnp_kj::ClientHook;
+
+        #[namespace = "workerd::rust::capnp_kj"]
+        type CapabilityServer = capnp_kj::CapabilityServer;
     }
 
     extern "Rust" {
         /// A Rust `TestEcho` server that prefixes what it echoes with `prefix`.
         fn new_echo_server(prefix: &str) -> KjRc<ClientHook>;
+        /// An `EchoServer` as a C++ `capnp::Capability::Server`, for C++ to own; canceling a
+        /// call drops the server's future if `cancelable`.
+        fn new_echo_capability_server(prefix: &str, cancelable: bool) -> KjOwn<CapabilityServer>;
         /// Like `new_echo_server`, but canceling a call drops the server's future.
         fn new_cancelable_echo_server(prefix: &str) -> KjRc<ClientHook>;
         /// Like `new_echo_server`, but only `hang()` may be canceled, and only if `cancel_hang`.

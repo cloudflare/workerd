@@ -27,6 +27,7 @@ kj_test(
         ":capnp-kj-test-rust",
         ":test_capnp",
         "//src/rust/capnp-kj:ffi",
+        "//src/workerd/util:strong-bool",
         "@capnp-cpp//src/capnp:capnp-rpc",
     ],
 )

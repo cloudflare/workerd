@@ -7,13 +7,16 @@
 //! The code capnpc-rust generates (`Client` types and `Server` traits) runs unchanged: this
 //! crate implements capnp-rust's capability hooks over C++ `capnp::ClientHook`s. There is one
 //! RPC system in the process, KJ's. A Rust server is wrapped in a C++ `capnp::Capability::Server`
-//! as soon as it becomes a client, so every capability Rust holds is a KJ capability, and KJ
-//! does promise resolution, embargoes, pipelining and local calls.
+//! as soon as it becomes a client, or is handed to C++, so every capability Rust holds is a KJ
+//! capability, and KJ does promise resolution, embargoes, pipelining and local calls.
 //!
 //! The API:
 //!
 //! - [`new_client`] turns a Rust server into a client, as `capnp_rpc::new_client` does, with the
 //!   server's [`Cancellation`] stated.
+//! - [`new_server`] hands a Rust server to C++ as a `capnp::Capability::Server`
+//!   ([`CapabilityServer`]), which C++ serves as it does its own: for instance, through
+//!   `RevocableRustServer` in `ffi.h`, which fails the server's calls once C++ revokes it.
 //! - [`client_from_kj`] and [`client_into_kj`] move a capability between a C++
 //!   `kj::Rc<capnp::ClientHook>` ([`ClientHook`]) and a typed Rust client.
 //! - [`from_kj`] and [`to_kj`] convert between a KJ exception and a `capnp::Error`, for Rust code
@@ -43,10 +46,13 @@ use std::rc::Rc;
 pub use capnp;
 use capnp::capability::FromClientHook;
 use capnp::capability::FromServer;
+use capnp::traits::HasTypeId;
+use kj_rs::KjOwn;
 use kj_rs::KjRc;
 
 pub use crate::error::from_kj;
 pub use crate::error::to_kj;
+pub use crate::ffi::bridge::CapabilityServer;
 pub use crate::ffi::bridge::ClientHook;
 pub use crate::server::Cancellation;
 
@@ -62,14 +68,33 @@ pub use crate::server::Cancellation;
 /// before the future is returned has no side effects and does not panic.
 pub fn new_client<C, S>(server: S, cancellation: Cancellation) -> C
 where
-    C: FromServer<S>,
+    C: FromServer<S> + HasTypeId,
+{
+    client_from_kj(ffi::bridge::server_into_client(new_server::<C, S>(
+        server,
+        cancellation,
+    )))
+}
+
+/// Returns `server` as a C++ `capnp::Capability::Server` of interface `C`, for C++ to own and
+/// serve, as [`new_client`] does but with no client yet.
+///
+/// To serve it under revocation, C++ hands it to `RevocableRustServer<C>` (`ffi.h`), which fails
+/// new and in-flight calls once revoked or destroyed, dropping the futures of in-flight calls
+/// whatever `cancellation` says. `ffi.h` explains what a `capnp::RevocableServer` built by hand
+/// gets wrong. `RevocableRustServer<C>` takes the server only for exactly `C`, not for one of its
+/// superclasses, and refuses to compile for a generic `C`: the server records only `C::TYPE_ID`,
+/// which every brand of a generic interface shares. `cancellation` and the caveats are those of
+/// [`new_client`].
+pub fn new_server<C, S>(server: S, cancellation: Cancellation) -> KjOwn<CapabilityServer>
+where
+    C: FromServer<S> + HasTypeId,
 {
     let dispatch = C::from_server(Rc::new(server));
-    let hook = ffi::bridge::new_rust_server_client(Box::new(server::RustServer::new(
-        dispatch,
-        cancellation,
-    )));
-    client_from_kj(hook)
+    ffi::bridge::new_rust_server(
+        Box::new(server::RustServer::new(dispatch, cancellation)),
+        C::TYPE_ID,
+    )
 }
 
 /// Wraps a C++ capability as a typed Rust client.

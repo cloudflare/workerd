@@ -21,6 +21,7 @@ use capnp::private::capability::PipelineHook;
 use capnp::private::capability::RequestHook;
 use capnp::private::capability::ResultsHook;
 use cxx::KjError;
+use kj_rs::KjOwn;
 use kj_rs::KjRc;
 use test_capnp::TEST_DETAIL_ID;
 use test_capnp::test_echo;
@@ -147,6 +148,13 @@ impl test_echo::Server for EchoServer {
                 yield_once().await;
                 panic!("write panicked later");
             }
+            b"hang" => {
+                // Counted as a `hang()` call, so that a test can stream calls behind one that
+                // never completes.
+                HANG_STARTS.with(|starts| starts.set(starts.get() + 1));
+                let _guard = HangGuard;
+                futures::future::pending::<()>().await;
+            }
             _ => {}
         }
         self.written.borrow_mut().extend_from_slice(data);
@@ -223,6 +231,16 @@ fn new_cancelable_echo_server(prefix: &str) -> KjRc<capnp_kj::ClientHook> {
         EchoServer::new(prefix.to_owned()),
         capnp_kj::Cancellation::Allow,
     )
+}
+
+/// An `EchoServer` for C++ to own and serve, whose calls may be canceled if `cancelable`.
+fn new_echo_capability_server(prefix: &str, cancelable: bool) -> KjOwn<capnp_kj::CapabilityServer> {
+    let cancellation = if cancelable {
+        capnp_kj::Cancellation::Allow
+    } else {
+        capnp_kj::Cancellation::RunToCompletion
+    };
+    capnp_kj::new_server::<test_echo::Client, _>(EchoServer::new(prefix.to_owned()), cancellation)
 }
 
 const ECHO_METHOD_ID: u16 = 0;

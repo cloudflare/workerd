@@ -98,8 +98,14 @@ pub mod bridge {
             index: usize,
         ) -> KjMaybe<KjRc<ClientHook>>;
 
-        /// Wraps a Rust server in a C++ `capnp::Capability::Server`.
-        fn new_rust_server_client(server: Box<RustServer>) -> KjRc<ClientHook>;
+        /// A Rust server as a C++ `capnp::Capability::Server`, which KJ delivers calls to.
+        type CapabilityServer;
+
+        /// Wraps a Rust server of the interface with id `interface_id` in a C++
+        /// `capnp::Capability::Server`.
+        fn new_rust_server(server: Box<RustServer>, interface_id: u64) -> KjOwn<CapabilityServer>;
+        /// Returns a client for `server`, which it owns.
+        fn server_into_client(server: KjOwn<CapabilityServer>) -> KjRc<ClientHook>;
 
         /// A C++ `capnp::CallContextHook`: a call that C++ made to a Rust server.
         #[namespace = "capnp"]
@@ -164,6 +170,7 @@ pub mod bridge {
         async fn take_pending_call(server: &RustServer) -> Result<()>;
     }
 
+    impl KjOwn<CapabilityServer> {}
     impl KjOwn<CxxMessage> {}
     impl KjOwn<CxxCall> {}
     impl KjOwn<CxxResolve> {}

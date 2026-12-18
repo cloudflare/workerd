@@ -39,7 +39,7 @@ use crate::config::Factory;
 /// too.
 fn new_client<C, S>(server: S) -> C
 where
-    C: capnp::capability::FromServer<S>,
+    C: capnp::capability::FromServer<S> + capnp::traits::HasTypeId,
 {
     capnp_kj::new_client(server, capnp_kj::Cancellation::Allow)
 }
