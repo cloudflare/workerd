@@ -108,6 +108,9 @@ WorkerFactory::Impl::Impl(WorkerFactory& factory,
       ownedMemoryCacheProvider(this->options->memoryCacheProvider == kj::none
               ? kj::Maybe(kj::heap<api::MemoryCacheProvider>())
               : kj::none),
+      ownedBundledProcessState(this->options->bundledProcessState == kj::none
+              ? kj::Maybe(kj::heap<BundledProcessState>())
+              : kj::none),
       channelTokenHandler(factory,
           this->config.hasCluster() ? kj::Maybe<kj::StringPtr>(this->config.getCluster().getKey())
                                     : this->options->channelTokenKey),
@@ -1740,6 +1743,7 @@ struct PreparedWorker {
   kj::Maybe<kj::StringPtr> moduleFallback;
   capnp::List<config::Extension>::Reader extensions;
   kj::Function<void(jsg::Lock&, const Worker::Api&, v8::Local<v8::Object>)> compileBindings;
+  kj::Maybe<BundledProcessConfig> bundledProcess;
   bool lazyEligible = false;
 };
 
@@ -1788,6 +1792,23 @@ PreparedWorker prepareConfigWorker(
       KJ_FAIL_REQUIRE(refused);
     }
   }
+  // Expose `workerd:bundled` only to Workers that declare a bundled module.
+  bool needsBundledProcess = false;
+  if (conf.isModules()) {
+    for (auto module: conf.getModules()) {
+      if (module.isBundled()) {
+        needsBundledProcess = true;
+        break;
+      }
+    }
+  }
+  if (needsBundledProcess) {
+    auto& state = factory.getBundledProcessState();
+    prepared.bundledProcess = BundledProcessConfig{
+      .processId = kj::str(state.getProcessId()),
+      .clockSkew = state.getClockSkew(impl.name),
+    };
+  }
   prepared.source = WorkerdApi::extractSource(impl.name, conf, prepared.errorReporter);
   // Tests can exercise nondeterministic startup without spinning during validation.
   if (mode == CompileMode::LAZY && factory.compilerTestId != kj::none) {
@@ -1828,6 +1849,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
   auto moduleFallback = prepared.moduleFallback;
   auto extensions = prepared.extensions;
   auto& compileBindings = prepared.compileBindings;
+  auto& bundledProcess = prepared.bundledProcess;
   bool lazyEligible = prepared.lazyEligible;
 
   kj::Maybe<size_t> heapLimit;
@@ -1871,7 +1893,9 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
     KJ_IF_SOME(exception, kj::runCatchingExceptions([&]() {
       newModuleRegistry = WorkerdApi::newWorkerdModuleRegistry(
           workerSource.variant.tryGet<Worker::Script::ModulesSource>(), featureFlags, pythonConfig,
-          bundleBase, extensions, moduleFallback.clone(), ArtifactBundler::makeDisabledBundler());
+          bundleBase, extensions, moduleFallback.clone(), ArtifactBundler::makeDisabledBundler(),
+          jsg::modules::ModuleRegistry::Builder::Options::NONE,
+          bundledProcess.map([](const BundledProcessConfig& config) { return config.clone(); }));
     })) {
       // A registry that cannot be built from the source is a config error (duplicate module
       // names, Python modules without the flag). Report it and substitute an inert script and a
@@ -1913,7 +1937,8 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
     auto api = kj::heap<WorkerdApi>(factory.v8System, featureFlags, extensions,
         limitEnforcer->getCreateParams(), jsg::newIsolateGroup(),
         kj::atomicRefcounted<JsgIsolateObserver>(), factory.getMemoryCacheProvider(), pythonConfig,
-        kj::mv(listeners), kj::mv(snapshotConfig));
+        kj::mv(listeners), kj::mv(snapshotConfig), kj::none,
+        bundledProcess.map([](const BundledProcessConfig& config) { return config.clone(); }));
     Worker::LoggingOptions isolateLoggingOptions = options.loggingOptions;
     isolateLoggingOptions.consoleMode =
         workerSource.variant.is<WorkerSource::ScriptSource>() && !usingNewModuleRegistry
@@ -2142,6 +2167,13 @@ kj::Promise<kj::Own<WorkerProgram>> compileWorker(const WorkerFactory& constFact
 
 }  // namespace
 
+kj::Promise<kj::Own<CompiledWorker>> compileConfigWorker(
+    const WorkerFactory& factory, const WorkerSpec& spec, uint32_t configService) {
+  auto program = co_await compileWorker(factory, spec, configService, kj::none, kj::none, kj::none);
+  co_return kj::heap<CompiledWorker>(
+      kj::refcounted<CompiledWorker::Impl>(factory, kj::mv(*program)));
+}
+
 kj::Promise<kj::Own<CompiledWorker>> factory_new_worker(const WorkerFactory& factory,
     const WorkerSpec& spec,
     kj::Maybe<uint32_t> configService,
@@ -2238,11 +2270,26 @@ bool worker_is_condemned(const CompiledWorker& worker) {
       .hasExcessivelyExceededHeapLimit();
 }
 
+bool worker_is_idle(const CompiledWorker& worker) {
+  auto& impl = worker.getImpl();
+  if (impl.isShared() || !impl.waitUntilTasks.isEmpty()) {
+    return false;
+  }
+  KJ_IF_SOME(w, impl.worker) {
+    if (w->isShared() || w->getScript().isShared() || w->getIsolate().isShared()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void worker_watch_termination(const CompiledWorker& worker, ::rust::Box<WorkerHandle> handle) {
   auto& impl = worker.getImpl();
   KJ_IF_SOME(promise, impl.termination) {
-    impl.waitUntilTasks.add(
-        promise->addBranch().then([handle = kj::mv(handle)]() { handle->condemn_isolate(); }));
+    impl.terminationWatcher =
+        promise->addBranch().then([handle = kj::mv(handle)]() {
+      handle->condemn_isolate();
+    }).eagerlyEvaluate([](kj::Exception&& e) { KJ_LOG(ERROR, e); });
   }
 }
 
@@ -2276,6 +2323,7 @@ kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& constFactory,
 
 void worker_unlink(const CompiledWorker& worker) {
   auto& impl = worker.getImpl();
+  impl.terminationWatcher = kj::none;
   impl.waitUntilTasks.clear();
   KJ_IF_SOME(dynamic, impl.dynamicSource) {
     dynamic.tails = nullptr;

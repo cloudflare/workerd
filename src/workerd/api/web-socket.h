@@ -406,10 +406,8 @@ class WebSocket: public EventTarget {
   // in each `WebSocket` constructor below); a follow-up commit introduces a
   // `HibernatableWebSocketAdapter` swapped in at `acceptAsHibernatable()` and on revival.
   //
-  // With the gc-complete-tracing autogate enabled, the adapter's handles become strong when it is
-  // moved out or released, so swapping it is safe after a trace; see `jsg::TracedOwn`. With the
-  // gate disabled, swapping it after a trace leaves the old adapter's handles traced with nothing
-  // visiting them, so don't swap it until the gate is removed.
+  // The adapter's handles become strong when it is moved out or released, so swapping it is safe
+  // after a trace; see `jsg::TracedOwn`.
   jsg::TracedOwn<WebSocketAdapter> impl;
 };
 
@@ -750,48 +748,86 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
 
   // Tracks the local Close frame queued by close() or by an automatic reply to the peer.
   // Once it is queued, send() rejects new messages and neither path can queue another Close.
-  class OutgoingClose {
+  class OutgoingSide {
    public:
-    OutgoingClose() = default;
-    KJ_DISALLOW_COPY_AND_MOVE(OutgoingClose);
+    OutgoingSide() = default;
+    KJ_DISALLOW_COPY_AND_MOVE(OutgoingSide);
 
-    bool hasStarted() const {
-      return state != State::NONE;
+    bool hasQueuedClose() const {
+      return closeState != CloseState::NONE;
     }
-    bool wasSent() const {
-      return state == State::SENT;
+    bool hasSentClose() const {
+      return closeState == CloseState::SENT;
     }
-    void markQueued() {
-      KJ_ASSERT(state == State::NONE);
-      state = State::QUEUED;
+    void markCloseQueued() {
+      KJ_ASSERT(closeState == CloseState::NONE);
+      closeState = CloseState::QUEUED;
     }
-    void markSent() {
-      KJ_ASSERT(state == State::QUEUED);
-      state = State::SENT;
+    void markCloseSent() {
+      KJ_ASSERT(closeState == CloseState::QUEUED);
+      closeState = CloseState::SENT;
     }
 
    private:
-    enum class State : uint8_t { NONE, QUEUED, SENT };
-    State state = State::NONE;
+    enum class CloseState : uint8_t { NONE, QUEUED, SENT };
+    CloseState closeState = CloseState::NONE;
+  };
+
+  // In half-open mode, receiving a peer Close ends reads while the Worker can still send.
+  class IncomingSide {
+   public:
+    IncomingSide() = default;
+    KJ_DISALLOW_COPY_AND_MOVE(IncomingSide);
+
+    bool isClosed() const {
+      return state != State::OPEN;
+    }
+    bool receivedCloseInHalfOpenMode() const {
+      return state == State::RECEIVED_CLOSE_IN_HALF_OPEN_MODE;
+    }
+    void markCloseReceived(AllowHalfOpen allowHalfOpen) {
+      KJ_ASSERT(!isClosed());
+      state = allowHalfOpen ? State::RECEIVED_CLOSE_IN_HALF_OPEN_MODE : State::CLOSED;
+    }
+    void markClosed() {
+      state = State::CLOSED;
+    }
+
+   private:
+    enum class State : uint8_t { OPEN, RECEIVED_CLOSE_IN_HALF_OPEN_MODE, CLOSED };
+    State state = State::OPEN;
   };
 
   struct Native {
-    // Is there currently a task running to pump outgoing messages?
+    // A delayed success callback compares its generation with this one to detect a newer pump,
+    // even if that pump has already finished. ensurePumping() assigns the generation before
+    // calling pump() so capturing it doesn't depend on the coroutine starting synchronously.
+    uint64_t pumpGeneration = 0;
+
+    // True while pump() is running. The coroutine sets this flag on entry and clears it with
+    // KJ_DEFER on completion, failure, or cancellation. Setting it earlier in ensurePumping()
+    // could leave it stuck true if wrapIo() throws before the coroutine starts.
     bool isPumping = false;
 
-    OutgoingClose outgoingClose;
+    IncomingSide incoming;
+    OutgoingSide outgoing;
 
     // Both close() and an automatic reply are no-ops if a Close is already queued or the
     // transport can no longer send one.
     bool shouldIgnoreClose() const {
-      return outgoingClose.hasStarted() || outgoingAborted || state.is<Released>();
+      return outgoing.hasQueuedClose() || outgoingAborted || state.is<Released>();
     }
-
-    // Has a Close message been received, or has a premature disconnection occurred?
-    bool closedIncoming = false;
 
     // Have we detected that the peer has stopped accepting messages?
     bool outgoingAborted = false;
+
+    // Only the latest pump's success callback gets here, so any queued Close has been sent.
+    // Report an abort only if the Worker could still write. In half-open mode, receiving
+    // the peer's Close ends reads but leaves writes open until the Worker replies.
+    bool shouldReportWriteAbort() const {
+      if (!outgoingAborted || outgoing.hasSentClose()) return false;
+      return !incoming.isClosed() || incoming.receivedCloseInHalfOpenMode();
+    }
 
     // Payload bytes passed to send() and not yet written. See WebSocket::getBufferedAmount(). As
     // the standard requires, this never goes down for messages that are dropped rather than

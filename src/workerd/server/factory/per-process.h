@@ -32,6 +32,7 @@ class V8System;
 
 namespace workerd::server {
 
+class BundledProcessState;
 class LoopIo;
 
 // The process's tracing, allocator, autogates, test and bench modes, and V8: everything that
@@ -59,6 +60,8 @@ class ProcessState final: public kj::AtomicRefcounted {
     bool predictable = false;
     bool gcStress = false;
     bool benchMode = false;
+    // Background worker thread count for V8's default platform (0 = V8 default from host CPUs).
+    uint v8BackgroundThreads = 0;
   };
 
   // Sets up the process as `options` say, in this order: the perfetto session, the async trace
@@ -86,6 +89,11 @@ class ProcessState final: public kj::AtomicRefcounted {
   api::MemoryCacheProvider& getMemoryCacheProvider() const {
     return memoryCacheProvider;
   }
+  // Process-wide `BundledProcessState` for factories that opt into sharing state across threads of
+  // one serving config, so bundled server Workers share a process UUID and per-service test clock.
+  const BundledProcessState& getBundledProcessState() const {
+    return bundledProcessState;
+  }
 
   kj::Arc<ProcessState> addRef() const {
     return addRefToThis();
@@ -95,6 +103,7 @@ class ProcessState final: public kj::AtomicRefcounted {
   kj::Own<Impl> impl;
   jsg::V8System& v8System;
   api::MemoryCacheProvider& memoryCacheProvider;
+  const BundledProcessState& bundledProcessState;
 };
 
 // A worker factory over `config`, a shared encoded `Config` message the factory retains a

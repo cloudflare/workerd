@@ -186,6 +186,8 @@ export const testHttpServerDefaultStatusMessage = {
       strictEqual(res.statusMessage, undefined);
       if (req.url === '/custom') {
         res.statusMessage = 'Custom';
+      } else if (req.url === '/tab') {
+        res.statusMessage = 'a\tb';
       } else if (req.url === '/missing') {
         res.statusCode = 404;
       }
@@ -208,6 +210,12 @@ export const testHttpServerDefaultStatusMessage = {
     const custom = await env.SERVICE.fetch('https://cloudflare.com/custom');
     strictEqual(custom.status, 200);
     strictEqual(custom.statusText, 'Custom');
+
+    // _checkInvalidHeaderChar() allows a tab, and so does the Response the
+    // message is passed to.
+    const tab = await env.SERVICE.fetch('https://cloudflare.com/tab');
+    strictEqual(tab.status, 200);
+    strictEqual(tab.statusText, 'a\tb');
   },
 };
 

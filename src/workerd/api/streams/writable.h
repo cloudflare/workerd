@@ -217,6 +217,12 @@ class WritableStream: public jsg::Object, public kj::PtrTarget {
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const;
 
  private:
+  friend class JsWritableStream;
+  // Shared setup for the public constructor and the abstraction's internal value streams.
+  static jsg::Ref<WritableStream> createJsBacked(jsg::Lock& js,
+      jsg::Optional<UnderlyingSink> underlyingSink,
+      jsg::Optional<StreamQueuingStrategy> queuingStrategy);
+
   kj::Own<WritableStreamController> controller;
 
   void visitForGc(jsg::GcVisitor& visitor);

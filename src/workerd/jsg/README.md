@@ -258,8 +258,6 @@ Hold a heap object whose handles you visit in a `jsg::TracedOwn<T>`, not a `kj::
 Moving a `kj::Own<T>` moves only the pointer, so an object moved out of the owner that
 visited it keeps traced handles that nothing visits, and the GC can free their targets
 while the object still uses them. A `TracedOwn<T>` makes them strong again when it moves.
-This is behind the `gc-complete-tracing` autogate; with it disabled, a `TracedOwn<T>` behaves
-like a `kj::Own<T>`.
 The `jsg-traced-own` clang-tidy check flags a `visitForGc()`, or a helper handed the
 visitor, that visits through a `kj::Own`, and moving or swapping a container whose
 elements hold a `TracedOwn`, or a struct that holds such a container. Moving a
@@ -633,7 +631,8 @@ constructor and initializes it once the whole value has been read, with JavaScri
    detachWrapper(); JS wrapper = empty shell
 ```
 
-Internal fields: one, never written; the `Wrappable` is reached through the tagged CppHeap pointer.
+The `Wrappable` is reached through the wrapper's CppHeap pointer, whose tag says what it wraps
+(`wrappable-tag.h`). A wrapper has no internal fields.
 Check: `jsg::Wrappable::tryUnwrapWorkerdApiObject(isolate, object)`.
 
 ## Members of Resource Types

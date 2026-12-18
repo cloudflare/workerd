@@ -450,13 +450,28 @@ export const cacheMode = {
 };
 
 // Without pedantic_wpt, statusText rejects only control characters, which could otherwise inject
-// headers into the status line. WPT covers the stricter validation under pedantic_wpt.
+// headers into the status line. A tab is allowed. WPT covers the stricter validation under
+// pedantic_wpt.
 export const statusTextValidationWithoutPedanticWpt = {
   test() {
-    assert.throws(
-      () => new Response(null, { statusText: 'a\r\nX-Injected: 1' }),
-      { name: 'TypeError', message: 'Invalid statusText' }
-    );
+    for (const statusText of [
+      'a\r\nX-Injected: 1',
+      'a\rb',
+      'a\nb',
+      'a\0b',
+      'a\x1fb',
+    ]) {
+      assert.throws(() => new Response(null, { statusText }), {
+        name: 'TypeError',
+        message: 'Invalid statusText',
+      });
+    }
     assert.strictEqual(new Response(null, { statusText: 'Ā' }).statusText, 'Ā');
+    for (const statusText of ['a\tb', '\t', 'a\t']) {
+      assert.strictEqual(
+        new Response(null, { statusText }).statusText,
+        statusText
+      );
+    }
   },
 };

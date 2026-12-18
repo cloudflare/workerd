@@ -353,6 +353,32 @@ KJ_TEST("runTunnelingExceptions") {
   e.expectEval("throwHugeExternalString()", "throws", "Error: String allocation failed");
 }
 
+KJ_TEST("Cap'n Proto RPC wraps only non-JSG failures and preserves retry information") {
+  auto failure = KJ_EXCEPTION(DISCONNECTED, "remote exception: unavailable");
+  wrapCapnpRpcException(failure);
+  KJ_EXPECT(failure.getDescription() == "remote.jsg.Error: capnp RPC exception: unavailable");
+  KJ_EXPECT(isRetryable(failure));
+  unwrapJsgException(failure);
+  KJ_EXPECT(failure.getDescription() == "Error: capnp RPC exception: unavailable");
+
+  auto internal = KJ_EXCEPTION(FAILED, "remote exception: jsg-internal.Error: private");
+  wrapCapnpRpcException(internal);
+  KJ_EXPECT(internal.getDescription() == "remote exception: jsg-internal.Error: private");
+}
+
+KJ_TEST("output gate failures preserve operation-specific prefixes") {
+  auto original = KJ_EXCEPTION(FAILED, "remote exception: broken.limit; jsg.Error: full");
+  auto flush = original.clone();
+  annotateOutputGateBroken(flush, OutputGateFailure::CACHE_FLUSH);
+  KJ_EXPECT(flush.getDescription() == original.getDescription());
+  auto deletion = original.clone();
+  annotateOutputGateBroken(deletion, OutputGateFailure::CACHE_DELETE_ALL);
+  KJ_EXPECT(deletion.getDescription() == "broken.outputGateBroken; broken.limit; jsg.Error: full");
+  annotateOutputGateBroken(original, OutputGateFailure::SQLITE);
+  KJ_EXPECT(original.getDescription() ==
+      "broken.outputGateBroken; remote exception: broken.limit; jsg.Error: full");
+}
+
 KJ_TEST("isTunneledException") {
   auto context = kj::rc<TunneledContext>();
   try {
@@ -523,6 +549,76 @@ KJ_TEST("describeAsJsError: errors tunneled by description") {
       describeAsJsError(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: tunneled disconnect"), kj::none);
   expectDescription(result, "Error", "tunneled disconnect");
   KJ_EXPECT(result.internalException == kj::none);
+}
+
+KJ_TEST("tunneledErrorType: a brokenness that no delimiter ends") {
+  // Nothing follows the prefix, so the description is that of an internal error.
+  KJ_EXPECT(!isTunneledException("broken.inputGateBroken"_kj));
+  KJ_EXPECT(!isTunneledException("remote.broken.outputGateBroken"_kj));
+  KJ_EXPECT(!isTunneledException("broken.inputGateBroken; broken.outputGateBroken"_kj));
+  KJ_EXPECT(
+      isTunneledException("broken.inputGateBroken; broken.outputGateBroken; jsg.Error: m"_kj));
+
+  // Nor is it a Durable Object reset, unless a prefix that a delimiter ends comes first.
+  KJ_EXPECT(!tunneledErrorType("broken.foo"_kj).isDurableObjectReset);
+  KJ_EXPECT(!tunneledErrorType("remote.broken.foo"_kj).isDurableObjectReset);
+  KJ_EXPECT(tunneledErrorType("broken.x; "_kj).isDurableObjectReset);
+  KJ_EXPECT(tunneledErrorType("broken.x; broken.foo"_kj).isDurableObjectReset);
+}
+
+KJ_TEST("addRemoteExceptionPrefix") {
+  auto marked = [](kj::StringPtr description) {
+    auto exception =
+        kj::Exception(kj::Exception::Type::OVERLOADED, __FILE__, __LINE__, kj::str(description));
+    markTransient(exception);
+    addRemoteExceptionPrefix(exception);
+    // The type and details are kept.
+    KJ_EXPECT(exception.getType() == kj::Exception::Type::OVERLOADED);
+    KJ_EXPECT(isRetryable(exception));
+    return kj::str(exception.getDescription());
+  };
+  KJ_EXPECT(marked("jsg.TypeError: m"_kj) == "remote.jsg.TypeError: m");
+  KJ_EXPECT(marked("remote exception: remote exception: jsg.Error: m"_kj) == "remote.jsg.Error: m");
+  KJ_EXPECT(marked("worker_do_not_log; m"_kj) == "remote.worker_do_not_log; m");
+  KJ_EXPECT(marked(""_kj) == "remote.");
+  // Already marked: kept as it is, with its RPC prefix.
+  KJ_EXPECT(marked("remote.jsg.Error: m"_kj) == "remote.jsg.Error: m");
+  KJ_EXPECT(marked("remote exception: remote.jsg.Error: m"_kj) ==
+      "remote exception: remote.jsg.Error: m");
+}
+
+KJ_TEST("addRemoteExceptionPrefixIfTunneled") {
+  auto marked = [](kj::StringPtr description) {
+    auto exception =
+        kj::Exception(kj::Exception::Type::FAILED, __FILE__, __LINE__, kj::str(description));
+    addRemoteExceptionPrefixIfTunneled(exception);
+    return kj::str(exception.getDescription());
+  };
+  KJ_EXPECT(marked("remote exception: jsg.Error: m"_kj) == "remote.jsg.Error: m");
+  KJ_EXPECT(marked("broken.inputGateBroken; jsg.Error: m"_kj) ==
+      "remote.broken.inputGateBroken; jsg.Error: m");
+  // Not tunneled: kept as it is.
+  KJ_EXPECT(marked("internal"_kj) == "internal");
+  KJ_EXPECT(marked("worker_do_not_log; m"_kj) == "worker_do_not_log; m");
+  KJ_EXPECT(marked("remote exception: jsg-internal.Error: m"_kj) ==
+      "remote exception: jsg-internal.Error: m");
+}
+
+KJ_TEST("maybeAddDurableObjectId") {
+  auto exception = KJ_EXCEPTION(FAILED, "jsg.Error: m");
+  maybeAddDurableObjectId(exception, kj::none);
+  KJ_EXPECT(getDurableObjectId(exception) == kj::none);
+  maybeAddDurableObjectId(exception, "abc123"_kj);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(getDurableObjectId(exception)) == "abc123");
+
+  // A broken input gate's failure gets no id, unless it came through JS RPC, which marks it as
+  // remote first.
+  auto broken = KJ_EXCEPTION(FAILED, "remote exception: broken.inputGateBroken; jsg.Error: m");
+  maybeAddDurableObjectId(broken, "abc123"_kj);
+  KJ_EXPECT(getDurableObjectId(broken) == kj::none);
+  auto remote = KJ_EXCEPTION(FAILED, "remote.broken.inputGateBroken; jsg.Error: m");
+  maybeAddDurableObjectId(remote, "abc123"_kj);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(getDurableObjectId(remote)) == "abc123");
 }
 
 KJ_TEST("describeAsJsError: internal exceptions") {

@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok } from 'node:assert';
 import { DurableObject } from 'cloudflare:workers';
 
 const QUERY = 'SELECT 1 AS x UNION ALL SELECT 2';
@@ -42,12 +42,12 @@ export class DurableObjectExample extends DurableObject {
   }
 }
 
-// The cycle is collected only with the gc-complete-tracing autogate, which
-// sql-cursor-gc-gate-off-test disables.
+// A cursor is collected with or without a cycle through its iterator, and an iterator alone keeps
+// its cursor alive.
 async function check(env, kind, rows) {
   const s = env.ns.get(env.ns.idFromName(kind));
-  strictEqual(await s.collected(kind, false), true);
-  strictEqual(await s.collected(kind, true), env.gcCompleteTracing);
+  ok(await s.collected(kind, false));
+  ok(await s.collected(kind, true));
   deepStrictEqual(await s.iterateAfterGc(kind), rows);
 }
 

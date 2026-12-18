@@ -243,20 +243,26 @@ pub const MAX_LOOPS: u32 = 256;
 
 impl ServeArgs {
     /// Resolves `--multithreaded` and `--loops` into the server's threading mode.
-    /// `--loops 1` runs single-threaded, skipping multithreaded obstacle checks and worker pool
-    /// startup.
+    /// When `--loops 1` is given, runs plain single-threaded mode. When `--multithreaded` is given
+    /// without `--loops` and `default_thread_cap()` scales down to `1` on a single-CPU or
+    /// `< 512 MiB` container, returns `ServeMode::SingleThreadedAuto` so the server runs on one
+    /// event loop while keeping lazy isolate eviction enabled.
     #[must_use]
     pub fn serve_mode(&self) -> entry::ServeMode {
+        self.serve_mode_for(multithread::default_thread_cap())
+    }
+
+    pub(crate) fn serve_mode_for(&self, default_cap: usize) -> entry::ServeMode {
         if !self.multithreaded {
             return entry::ServeMode::SingleThreaded;
         }
-        let loops = self
-            .loops
-            .map_or_else(multithread::default_thread_cap, |count| count as usize);
-        if loops <= 1 {
-            entry::ServeMode::SingleThreaded
-        } else {
-            entry::ServeMode::Multithreaded { loops }
+        match self.loops {
+            Some(1) => entry::ServeMode::SingleThreaded,
+            Some(count) => entry::ServeMode::Multithreaded {
+                loops: count as usize,
+            },
+            None if default_cap <= 1 => entry::ServeMode::SingleThreadedAuto,
+            None => entry::ServeMode::Multithreaded { loops: default_cap },
         }
     }
 }

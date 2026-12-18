@@ -288,9 +288,6 @@ class GrowableBuffer final {
   size_t size() const {
     return builder.size();
   }
-  bool empty() const {
-    return size() == 0;
-  }
   size_t capacity() const {
     return builder.capacity();
   }
@@ -298,9 +295,6 @@ class GrowableBuffer final {
     return capacity() - size();
   }
 
-  kj::byte* begin() KJ_LIFETIMEBOUND {
-    return builder.begin();
-  }
   kj::byte* end() KJ_LIFETIMEBOUND {
     return builder.end();
   }

@@ -205,6 +205,22 @@ wd_cc_library(
 )
 
 wd_cc_library(
+    name = "bundled-process",
+    srcs = [
+        "bundled-process.c++",
+    ],
+    hdrs = [
+        "bundled-process.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/workerd/jsg",
+        "//src/workerd/util:uuid",
+        "@capnp-cpp//src/kj",
+    ],
+)
+
+wd_cc_library(
     name = "workerd-debug-port-client",
     srcs = [
         "workerd-debug-port-client.c++",
@@ -267,6 +283,7 @@ wd_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":actor-id-impl",
+        ":bundled-process",
         ":compiled-bindings_capnp",
         ":workerd-debug-port-client",
         ":workerd_capnp",

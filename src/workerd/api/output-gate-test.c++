@@ -8,24 +8,13 @@
 #include <workerd/io/io-context.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/io/worker.h>
+#include <workerd/jsg/script.h>
 #include <workerd/tests/test-fixture.h>
 
 #include <kj/test.h>
 
 namespace workerd::api {
 namespace {
-
-template <typename T>
-class DefaultTypeHandler final: public jsg::TypeHandler<T> {
- public:
-  v8::Local<v8::Value> wrap(jsg::Lock& js, T value) const override {
-    KJ_UNIMPLEMENTED("not used in this test");
-  }
-
-  kj::Maybe<T> tryUnwrap(jsg::Lock& js, v8::Local<v8::Value> handle) const override {
-    return T{};
-  }
-};
 
 class MockHttpWorkerInterface final: public WorkerInterface {
  public:
@@ -106,6 +95,13 @@ TestFixture makeFixture(uint& requestCount) {
   });
 }
 
+// A new Queue binding on subrequest channel 0, as user code receives one.
+jsg::JsObject newQueue(jsg::Lock& js) {
+  auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<WorkerQueue>>());
+  auto queue = handler.wrap(js, js.alloc<WorkerQueue>(0));
+  return KJ_ASSERT_NONNULL(jsg::JsValue(queue).tryCast<jsg::JsObject>());
+}
+
 KJ_TEST("queue sends wait for output gate") {
   uint requestCount = 0;
   auto fixture = makeFixture(requestCount);
@@ -115,18 +111,21 @@ KJ_TEST("queue sends wait for output gate") {
     auto blocker =
         env.context.getActorOrThrow().getOutputGate().lockWhile(kj::mv(paf.promise), nullptr);
 
-    auto queue = env.js.alloc<WorkerQueue>(0);
-    static const DefaultTypeHandler<WorkerQueue::SendResponse> sendResponseHandler;
-    queue->send(env.js, jsg::JsValue(env.js.str("message"_kj)), kj::none, sendResponseHandler)
-        .markAsHandled(env.js);
-
-    auto messages = kj::heapArray<WorkerQueue::MessageSendRequest>(1);
-    messages[0].body = jsg::JsValue(env.js.str("batch message"_kj)).addRef(env.js);
-    static const DefaultTypeHandler<WorkerQueue::SendBatchResponse> sendBatchResponseHandler;
-    queue
-        ->sendBatch(env.js, jsg::Sequence<WorkerQueue::MessageSendRequest>(kj::mv(messages)),
-            kj::none, sendBatchResponseHandler)
-        .markAsHandled(env.js);
+    // The binding is made by newQueue() and called only through JavaScript, so that another
+    // implementation of the binding can run the same test.
+    auto& js = env.js;
+    auto queue = newQueue(js);
+    // The C++ class's methods are native.
+    auto send = queue.get(js, "send"_kj).toString(js);
+    KJ_EXPECT(send.contains("[native code]"_kj), send);
+    auto call = [&](kj::StringPtr method, kj::StringPtr argument) {
+      auto function = KJ_ASSERT_NONNULL(queue.get(js, method).tryCast<jsg::JsFunction>());
+      auto value = jsg::NonModuleScript::compile(js, argument).runAndReturn(js);
+      auto promise = KJ_ASSERT_NONNULL(function.call(js, queue, value).tryCast<jsg::JsPromise>());
+      promise.markAsHandled(js);
+    };
+    call("send"_kj, R"js("message")js"_kj);
+    call("sendBatch"_kj, R"js([{ body: "batch message" }])js"_kj);
 
     co_await kj::evalLater([]() {});
     KJ_EXPECT(requestCount == 0);

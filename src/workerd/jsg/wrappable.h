@@ -204,34 +204,28 @@ class Wrappable: public kj::Refcounted {
     }
   }
 
-  // Number of internal fields in a wrapper object. The one field is never written, so it holds
-  // undefined. It is there because V8's ValueSerializer hands objects with internal fields to the
-  // serializer delegate, and the C++ and Rust serializers tell API objects from plain ones by
-  // InternalFieldCount().
-  //
-  // Nothing is stored in an internal field. The pointer back to the C++ Wrappable lives only in
-  // V8's CppHeap pointer table, reached via the CppgcShim (see attachWrapper / unwrapFromShim), so
-  // dispatch and GC lifetime are tied to the same pointer. A wrapper is recognized by that
-  // pointer's tag (see tryUnwrapWorkerdApiObject()). An aligned pointer in an internal field would
-  // also cost a CppHeap allocation and a CppHeap pointer table entry per wrapper.
-  static constexpr int INTERNAL_FIELD_COUNT = 1;
-
   // kFirstObjectWrappableTag is the first embedder-assignable wrappable tag. It is valid in both
   // sandbox configurations (workerd uses a single tag consistently for all of its objects).
   static constexpr v8::CppHeapPointerTag WRAPPABLE_TAG =
       v8::CppHeapPointerTag::kFirstObjectWrappableTag;
 
-  // The C++ JSG Wrappable that `object` wraps, or nullptr if `object` is not a JSG-shaped API
-  // wrapper or wraps a Rust resource. For call sites that don't know the object's type; see
-  // unwrapFromShim() for the ones that do. Aborts if `object` is an API wrapper with
-  // INTERNAL_FIELD_COUNT internal fields but no CppHeap handle (in-sandbox corruption or a JSG
-  // bug; every production path that builds such a wrapper attaches it before JS can reach it).
+  // The C++ JSG Wrappable that `object` wraps, or nullptr if `object` is not the wrapper of a C++
+  // Wrappable (a resource, an opaque wrapper or a context global): any other object, including a
+  // Rust resource's wrapper and an API wrapper with no CppHeap handle. For call sites that don't
+  // know the object's type; see unwrapFromShim() for the ones that do.
   static Wrappable* tryUnwrapWorkerdApiObject(v8::Isolate* isolate, v8::Local<v8::Object> object);
 
-  // The Wrappable of the Rust JSG resource that `object` wraps, or nullptr if `object` is not a
-  // JSG-shaped API wrapper or wraps a C++ JSG object. Like tryUnwrapWorkerdApiObject(), for call
-  // sites that don't know the object's type.
+  // The Wrappable of the Rust JSG resource that `object` wraps, or nullptr if `object` is any
+  // other object, including the wrapper of a C++ JSG object. Like tryUnwrapWorkerdApiObject(), for
+  // call sites that don't know the object's type.
   static Wrappable* tryUnwrapRustApiObject(v8::Isolate* isolate, v8::Local<v8::Object> object);
+
+  // The CppHeap pointer tag attachWrapper() gave `object`, or kj::none if `object` is not the
+  // wrapper of a Wrappable, C++ or Rust. Accepts any object and runs no JavaScript: it reads the
+  // tag of the object's CppgcShim, which outlives detachWrapper(), so a wrapper whose Wrappable is
+  // gone still has its tag.
+  static kj::Maybe<v8::CppHeapPointerTag> tryGetWrapperTag(
+      v8::Isolate* isolate, v8::Local<v8::Object> object);
 
   // Does a live JS wrapper currently exist for this Wrappable?
   //
@@ -314,8 +308,9 @@ class Wrappable: public kj::Refcounted {
   // Attach to a JavaScript object. This increments the Wrappable's refcount until `object`
   // is garbage-collected (or unlink() is called).
   //
-  // The object MUST have exactly INTERNAL_FIELD_COUNT internal field slots, which stay empty; the
-  // C++ object pointer is stored in V8's CppHeap pointer table rather than an internal field.
+  // The object MUST be an API wrapper object (v8::Object::IsApiWrapper()), such as an instance of
+  // a FunctionTemplate's InstanceTemplate(): the C++ object pointer is stored in V8's CppHeap
+  // pointer table, through the slot that only such an object has. It needs no internal fields.
   //
   // If `needsGcTracing` is true, then the virtual method jsgVisitForGc() will be called to
   // perform GC tracing. If false, the method is never called (may be more efficient, if the
@@ -324,7 +319,8 @@ class Wrappable: public kj::Refcounted {
   // `tag` is the per-type CppHeapPointerTag identifying the wrapped object's type. It is stored
   // in V8's CppHeap pointer table (via Object::Wrap) and range-checked at unwrap time to reject
   // type-confused handles. Resource types pass their own tag (TypeWrapper::wrappableTag<T>());
-  // non-resource wrappables (functions, opaque wrappers) pass kNonResourceWrappableTag.
+  // non-resource wrappables (functions, opaque wrappers) pass kNonResourceWrappableTag, and Rust
+  // JSG resources kRustResourceWrappableTag. See tryGetWrapperTag() for reading it back.
   //
   // If `isContextGlobal` is IsContextGlobal::YES, `object` must be a context's JSGlobalProxy
   // (context->Global()) and `tag` must be kContextGlobalWrappableTag; the cppgc wrappable is then

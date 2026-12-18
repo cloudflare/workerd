@@ -460,6 +460,10 @@ MaybeLocal object_new_with_data_properties(Isolate* isolate,
 // Sets `key` to `value` and returns true, or returns false if a setter or Proxy trap threw,
 // leaving the exception pending.
 bool local_object_set_property(Isolate* isolate, Local& object, ::rust::Str key, Local value);
+// Defines `key` as a read-only, non-deletable data property with `value`, as C++
+// `JsObject::setReadOnly()` does, and returns true, or false if an exception is pending.
+bool local_object_set_read_only_property(
+    Isolate* isolate, Local& object, ::rust::Str key, Local value);
 // The same for a key held in a `v8::Global<v8::Name>`, such as a cached struct field name.
 bool local_object_set_property_by_global_name(
     Isolate* isolate, const Local& object, const Global& name, Local value);
@@ -696,8 +700,19 @@ bool unwrap_string_wtf8(
 bool unwrap_boolean(Isolate* isolate, Local value);
 bool unwrap_number(Isolate* isolate, Local value, double& result);
 kj::Maybe<kj::Rc<Wrappable>> unwrap_resource(Isolate* isolate, Local value);
+// The object to look at after `value` when looking for a resource's wrapper in `value`'s prototype
+// chain, as C++ JSG's unwrapping does with FindInstanceInPrototypeChain(): `value`'s prototype,
+// or empty where that search stops, if either `value` or its prototype is not an object or is a
+// Proxy. Reads [[Prototype]] directly, so it runs no `getPrototypeOf` trap.
+v8::MaybeLocal<v8::Object> prototypeForInstanceSearch(v8::Local<v8::Value> value);
+// Like unwrap_resource(), but for the first object in `value`'s prototype chain, starting at
+// `value` itself, that is the wrapper of a Rust resource whose type is the `TypeId` that
+// `type_id_lo` and `type_id_hi` split, as C++ JSG finds a C++ resource's wrapper with
+// FindInstanceInPrototypeChain(). The search stops where prototypeForInstanceSearch() does. The
+// prototypes' handles live in a HandleScope of its own, so the caller's scope gains none.
+kj::Maybe<kj::Rc<Wrappable>> unwrap_resource_in_prototype_chain(
+    Isolate* isolate, Local value, size_t type_id_lo, size_t type_id_hi);
 const TraitObjectPtr* unwrap_resource_trait_object(Isolate* isolate, Local value);
-const TraitObjectPtr* unwrap_method_receiver(Isolate* isolate, Local value);
 
 // ArrayBuffer detach/detachable/was-detached
 // Returns false, and detaches nothing, if an exception or a termination is pending, or with an
@@ -913,6 +928,8 @@ uint64_t js_exception_metadata_detail_id();
 uint32_t tunneled_exception_serialization_version();
 size_t js_exception_metadata_max_field_size();
 bool starts_with_tunneled_error_type(::rust::Str description);
+// jsg::DURABLE_OBJECT_EXCEPTION_METADATA_DETAIL_ID (util.h).
+uint64_t durable_object_exception_metadata_detail_id();
 
 // TryCatch
 // Decides what `tryCatch` caught as jsg::Lock::tryCatch() does: stores a catchable exception in

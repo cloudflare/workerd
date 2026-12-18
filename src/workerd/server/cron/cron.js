@@ -43,6 +43,7 @@
 // `*` inside a list. An expression that never matches is refused too.
 
 import { DurableObject, env } from 'cloudflare:workers';
+import bundled from 'workerd:bundled';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -285,8 +286,7 @@ const schedules = Object.fromEntries(
 );
 const crons = (name) => schedules[name] ?? [];
 
-let skew = 0;
-const clock = () => Date.now() + skew;
+const clock = () => Date.now() + bundled.clockSkew;
 
 // Each schedule arms on its own: one failing never cancels another. Resolves
 // to the time each one's alarm is planned for, by name.
@@ -311,7 +311,9 @@ export default {
     if (!env.TEST_CLOCK || url.pathname !== '/clock') {
       return new Response(null, { status: 404 });
     }
-    skew += Number(url.searchParams.get('advance'));
+    const advance = Number(url.searchParams.get('advance'));
+    if (!Number.isFinite(advance)) return new Response(null, { status: 400 });
+    bundled.advanceClock(advance);
     const at = await armAll();
     return Response.json({ now: clock(), at });
   },
@@ -334,7 +336,7 @@ export class Schedule extends DurableObject {
 
   // Arms the plan's deadline, or retires the object when nothing matches.
   // `fired` is the occurrence that just ran, if any.
-  async #arm(name, p, owed = null, fired) {
+  async #arm(name, p, owed = null, fired, offset = bundled.clockSkew) {
     const storage = this.ctx.storage;
     if (p.armAt === null) {
       await storage.deleteAlarm();
@@ -345,7 +347,7 @@ export class Schedule extends DurableObject {
     const entries = { name, at: p.armAt, owed: p.armIsRetry ? owed : null };
     if (fired !== undefined) entries.fired = fired;
     await storage.put(entries);
-    await storage.setAlarm(p.armAt - skew);
+    await storage.setAlarm(p.armAt - offset);
   }
 
   // Resolves to the time the alarm is planned for, `at`, or null once the
@@ -358,12 +360,13 @@ export class Schedule extends DurableObject {
       const stored = await this.ctx.storage.get(['fired', 'owed', 'at']);
       const fired =
         stored.get('fired') ?? stored.get('owed')?.occurrence ?? -Infinity;
-      const now = Math.max(clock(), fired);
+      const offset = bundled.clockSkew;
+      const now = Math.max(Date.now() + offset, fired);
       const p = plan(crons(name), undefined, now, 0, false);
       // An alarm no later than the plan's, a retry or a missed occurrence, is
       // kept.
       const alarm = await this.ctx.storage.getAlarm();
-      if (alarm !== null && p.armAt !== null && alarm + skew <= p.armAt) {
+      if (alarm !== null && p.armAt !== null && alarm + offset <= p.armAt) {
         return stored.get('at');
       }
       // No alarm, but a stored one no later than the plan: either its run
@@ -383,7 +386,13 @@ export class Schedule extends DurableObject {
         return storedAt;
       }
       // Written back, so the occurrence a cleared retry owed stays recorded.
-      await this.#arm(name, p, null, fired === -Infinity ? undefined : fired);
+      await this.#arm(
+        name,
+        p,
+        null,
+        fired === -Infinity ? undefined : fired,
+        offset
+      );
       return p.armAt;
     });
   }

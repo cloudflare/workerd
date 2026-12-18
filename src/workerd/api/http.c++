@@ -1009,11 +1009,12 @@ void validateStatusText(jsg::Lock& js, kj::StringPtr statusText) {
   }
 
   // Disallow control characters (especially \r and \n) in statusText since it could allow
-  // header injection.
+  // header injection. A tab can't end the status line, and the reason-phrase production allows
+  // it, so it's accepted.
   //
   // TODO(cleanup): Once this is deployed, update open-source KJ HTTP to do this automatically.
   for (char c: statusText) {
-    if (static_cast<byte>(c) < 0x20u) {
+    if (static_cast<byte>(c) < 0x20u && c != '\t') {
       JSG_FAIL_REQUIRE(TypeError, "Invalid statusText");
     }
   }

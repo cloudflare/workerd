@@ -106,9 +106,29 @@ namespace workerd::jsg {
 // Given a KJ exception's description, strips any leading "remote exception: " prefixes.
 kj::StringPtr stripRemoteExceptionPrefix(kj::StringPtr internalMessage);
 
+// Expose non-JSG Cap'n Proto RPC failures as remote JS Errors. Preserve existing JSG errors,
+// including internal errors whose messages must stay hidden.
+void wrapCapnpRpcException(kj::Exception& exception);
+
+// Hide an already logged failure from the caller without losing its exception type or details.
+void redactInternalRequestError(kj::Exception& exception);
+
+// Diagnostic context must not become part of a message shown to JavaScript.
+void appendInternalErrorContext(kj::Exception& exception, kj::Maybe<kj::StringPtr> context);
+
 // Given a KJ exception's description, returns whether it contains a tunneled exception that could
 // be converted back to JavaScript via exceptionToJs().
 bool isTunneledException(kj::StringPtr internalMessage);
+
+// Marks `exception` as having come from another Worker or Durable Object (see
+// TunneledErrorType::isFromRemote): strips any leading "remote exception: " prefixes from its
+// description and prefixes "remote.". A description that already has "remote." after those
+// prefixes is kept as it is, so an error passed on by several Workers is marked only once.
+void addRemoteExceptionPrefix(kj::Exception& exception);
+
+// addRemoteExceptionPrefix() if `exception` is tunneled (isTunneledException()). This is how a JS
+// RPC call and a tail event mark a failure they pass back to their caller.
+void addRemoteExceptionPrefixIfTunneled(kj::Exception& exception);
 
 // Given a KJ exception's description, returns whether it contains the magic constant that indicates
 // the exception is the script's fault and isn't worth logging.
@@ -144,8 +164,18 @@ struct TunneledErrorType {
 
 TunneledErrorType tunneledErrorType(kj::StringPtr internalMessage);
 
-// Annotate an internal message with the corresponding brokenness reason.
-kj::String annotateBroken(kj::StringPtr internalMessage, kj::StringPtr brokennessReason);
+// Annotate `exception`'s description with `brokennessReason` unless it already carries a
+// "broken." or "remote.broken." prefix.
+void annotateBroken(kj::Exception& exception, kj::StringPtr brokennessReason);
+
+// Cache operations strip RPC transport prefixes. Only a regular flush preserves an existing
+// brokenness reason. SQLite failures keep the original description, including any prefixes.
+enum class OutputGateFailure { CACHE_FLUSH, CACHE_DELETE_ALL, SQLITE };
+void annotateOutputGateBroken(kj::Exception& exception, OutputGateFailure failure);
+
+// If `exception`'s description carries a JSG error prefix, replace it with the stripped inner
+// message from `tunneledErrorType()`.
+void unwrapJsgException(kj::Exception& exception);
 
 // Returns true if the exception description originated from user code throwing inside
 // blockConcurrencyWhile. Handles any leading "remote." prefixes transparently.

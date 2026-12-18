@@ -524,6 +524,9 @@ wd_test(
 )
 
 wd_test(
+    # Runs ~25 sequential live DNS-over-HTTPS queries against cloudflare-dns.com; combined with
+    # arm64 debug @all-autogates startup overhead this can exceed the 15s medium timeout.
+    size = "large",
     src = "dns-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["dns-nodejs-test.js"],
@@ -828,6 +831,12 @@ wd_test(
     src = "fs-link-test.wd-test",
     args = ["--experimental"],
     data = ["fs-link-test.js"],
+)
+
+wd_test(
+    src = "fs-symlink-paths-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-symlink-paths-test.js"],
 )
 
 wd_test(

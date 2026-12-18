@@ -6,7 +6,14 @@ import assert from 'node:assert';
 
 let reqSignalReason = null;
 let rpcSignalReason = null;
+let rpcHandlerReady = false;
 let rpcSignalSaved = false;
+
+async function waitFor(predicate) {
+  while (!predicate()) {
+    await scheduler.wait(0);
+  }
+}
 
 export class OtherServer extends WorkerEntrypoint {
   async echo(val) {
@@ -35,6 +42,7 @@ export class Server extends WorkerEntrypoint {
       // the reason.
       this.ctx.waitUntil(this.env.OtherServer.saveReqReason(newReq));
     };
+    rpcHandlerReady = true;
 
     // Just hang and wait for the client to give up
     await scheduler.wait(86400);
@@ -43,20 +51,25 @@ export class Server extends WorkerEntrypoint {
 
 export const requestPassedOverRpcIncludesSignal = {
   async test(ctrl, env, ctx) {
-    await assert.rejects(
-      () =>
-        env.Server.fetch('http://example.com', {
-          signal: AbortSignal.timeout(100),
-        }),
-      { message: 'The operation was aborted due to timeout' }
-    );
+    rpcHandlerReady = false;
+    rpcSignalSaved = false;
+    const ac = new AbortController();
+    const req = env.Server.fetch('http://example.com', { signal: ac.signal });
+    const rejection = assert.rejects(() => req, {
+      name: 'AbortError',
+      message: 'The operation was aborted',
+    });
+
+    // Wait until Server has installed req.signal.onabort before aborting, so
+    // slow sanitizer runs cannot disconnect before the listener exists.
+    await waitFor(() => rpcHandlerReady);
+    ac.abort();
+    await rejection;
 
     // Wait for OtherServer.saveReqReason() (launched from Server's waitUntil()
     // on disconnect) to run; a single scheduler.wait(0) can resolve before the
     // RPC completes if a busy poll advances timers mid-burst.
-    while (!rpcSignalSaved) {
-      await scheduler.wait(0);
-    }
+    await waitFor(() => rpcSignalSaved);
 
     assert.strictEqual(reqSignalReason, 'The client has disconnected');
     assert.strictEqual(rpcSignalReason, 'The client has disconnected');

@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // `#[jsg_struct]` derives `HoldsNoGcReferences` from its fields, so a struct that holds a GC
-// reference can't be given the marker by hand to get it into a std cell.
+// reference can't be given the marker (`NoGcReferences`) by hand to get it into a std cell.
 use jsg_macros::jsg_resource;
 use jsg_macros::jsg_struct;
 
@@ -18,4 +18,4 @@ pub struct Linked {
     pub leaf: jsg::Rc<Leaf>,
 }
 
-impl jsg::HoldsNoGcReferences for Linked {}
+impl jsg::NoGcReferences for Linked {}

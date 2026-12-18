@@ -353,6 +353,11 @@ kj::Maybe<jsg::JsString> IcuDecoder::decode(
       // is true the converter state will be cleared, and if the last code
       // unit is not a lead surrogate, we won't have to worry about possibly
       // splitting a valid surrogate pair.
+      //
+      // U_IS_SURROGATE_LEAD() only tests bit 0x400, so a non-flush chunk
+      // ending in any unit with that bit clear (all of ASCII, for example)
+      // also skips this path, and ICU replaces its lone surrogates. The Rust
+      // TextDecoder matches this (icu_is_surrogate_lead() in text_decoder.rs).
 
       // The input buffer may be at an odd byte offset (e.g. a Uint8Array view
       // at offset 3 into an ArrayBuffer), which makes reinterpret_cast to

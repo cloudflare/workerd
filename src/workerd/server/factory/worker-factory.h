@@ -68,6 +68,7 @@ struct WorkerStub;
 struct OtlpExportHandle;
 struct UdpFlow;
 struct ContainerHandle;
+struct UdpEgress;
 enum class LoopOrigin : uint8_t;
 
 // The hibernation manager of an evicted actor, handed to its replacement.
@@ -95,6 +96,7 @@ using FacetStart = kj::Function<kj::Promise<Worker::Actor::FacetManager::StartIn
 using ActorBroken = kj::Promise<void>;
 
 class CompiledWorker;
+class BundledProcessState;
 class ActorHandle;
 class ActorStorage;
 class EgressChannel;
@@ -197,6 +199,10 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     // so named `memoryCache` bindings share entries across threads. When unset, the factory owns a
     // private provider.
     kj::Maybe<api::MemoryCacheProvider&> memoryCacheProvider;
+    // Process-wide `BundledProcessState`, shared across factories built on the same `ProcessState`
+    // so bundled server Workers share a process UUID and per-service test clock across threads.
+    // When unset, the factory owns a private state.
+    kj::Maybe<const BundledProcessState&> bundledProcessState;
   };
 
   // `config` is the shared encoded config message; the factory retains a reference for the run and
@@ -287,6 +293,7 @@ void worker_set_otlp_exporter(const CompiledWorker& worker,
     ::rust::Box<OtlpExportHandle> exporter,
     const OtlpExportSettings& settings);
 bool worker_is_condemned(const CompiledWorker& worker);
+bool worker_is_idle(const CompiledWorker& worker);
 void worker_watch_termination(const CompiledWorker& worker, ::rust::Box<WorkerHandle> handle);
 void worker_unlink(const CompiledWorker& worker);
 kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
@@ -329,7 +336,8 @@ kj::Own<ActorHandle> worker_new_actor(const CompiledWorker& worker,
 // `Worker::Actor::isShared()` is "a request holds the actor".
 class ActorHandle final {
  public:
-  ActorHandle(kj::Own<Worker::Actor::FacetManager> hooks,
+  ActorHandle(kj::Own<CompiledWorker::Impl> worker,
+      kj::Own<Worker::Actor::FacetManager> hooks,
       kj::Own<RequestTracker> tracker,
       kj::Own<Worker::Actor> actor);
   // Silences the tracker's hooks: references handed out earlier may outlive the handle.
@@ -339,6 +347,10 @@ class ActorHandle final {
   kj::Own<Worker::Actor> addRef() const;
 
  private:
+  // Keeps `CompiledWorker::Impl` (and its `timerChannel`) alive for the actor and ensures
+  // `worker_is_idle()` sees live actors via `impl.isShared()`. Declared before `actor` so it
+  // outlives the actor.
+  mutable kj::Own<CompiledWorker::Impl> worker;
   kj::Own<Worker::Actor::FacetManager> hooks;
   kj::Own<RequestTracker> tracker;
   mutable kj::Own<Worker::Actor> actor;
@@ -620,6 +632,10 @@ kj::Own<kj::HttpService::ConnectResponse> new_host_connect_response(
 kj::Own<kj::WebSocketErrorHandler> new_jsgify_websocket_errors();
 kj::Own<WorkerInterface::CustomEvent> new_udp_connect_event(
     ::rust::Str address, ::rust::Box<UdpFlow> flow);
+bool is_udp_egress(WorkerInterface::CustomEvent& event);
+::rust::String udp_egress_host(WorkerInterface::CustomEvent& event);
+kj::Promise<rust::worker::CustomEventResult> complete_udp_egress(
+    kj::Own<WorkerInterface::CustomEvent> event, ::rust::Box<UdpEgress> socket);
 
 // Channel tokens, through the factory's ChannelTokenHandler.
 kj::Own<PendingToken> factory_encode_subrequest_token(const WorkerFactory& factory,

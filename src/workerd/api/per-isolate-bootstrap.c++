@@ -405,7 +405,7 @@ void requireImpl(const v8::FunctionCallbackInfo<v8::Value>& info, RequireScope s
         sourceStr = js.strExtern(source.asChars());
 #endif
       }
-      auto originName = kj::str("workerd:per-isolate/", normalized);
+      auto originName = kj::str(PER_ISOLATE_SCRIPT_ORIGIN_PREFIX, normalized);
       v8::ScriptOrigin origin(js.strIntern(originName));
 
       // Use the compile cache from the bundle if available and compatible.

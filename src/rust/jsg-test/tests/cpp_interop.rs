@@ -186,12 +186,50 @@ fn cpp_method_returns_the_rust_resource_it_was_given() {
     assert!(eval::<bool>("holder.hold(h); holder.getHeld() === h"));
 }
 
+/// As C++ JSG does for a C++ resource, a C++ method takes an object inheriting from the Rust
+/// resource's wrapper as the resource, and holds the wrapper itself.
+#[test]
+fn cpp_method_takes_an_object_inheriting_from_the_rust_resource() {
+    for argument in [
+        "Object.create(h)",
+        "Object.create(Object.create(h))",
+        // The search passes the wrapper of a C++ resource.
+        "Object.setPrototypeOf(greeter, h)",
+    ] {
+        assert!(
+            eval::<bool>(&format!("holder.hold({argument}); holder.getHeld() === h")),
+            "{argument}"
+        );
+    }
+    assert_eq!(
+        eval::<String>(
+            "[holder.which(Object.create(h)), holder.which(Object.create(greeter))].join()"
+        ),
+        "Host,TestCppGreeter"
+    );
+}
+
 #[test]
 fn cpp_method_rejects_another_type_for_the_rust_resource() {
-    for argument in ["greeter", "({})", "1"] {
+    for argument in [
+        "greeter",
+        "({})",
+        "1",
+        "Object.create(null)",
+        "new Proxy(h, {})",
+        "Object.create(greeter)",
+    ] {
         let (name, message) = eval_error(&format!("holder.hold({argument})"));
         assert_eq!(name, "TypeError", "{argument}: {message}");
     }
+}
+
+/// As for a Rust argument (`resource_prototype_chain.rs`), C++'s search for the Rust resource
+/// runs no `getPrototypeOf` trap.
+#[test]
+fn cpp_method_search_runs_no_get_prototype_of_trap() {
+    let code = super::resource_prototype_chain::proxy_trap_probe("holder.hold", "h");
+    assert_eq!(eval::<String>(&code), "TypeError,TypeError,0");
 }
 
 #[test]

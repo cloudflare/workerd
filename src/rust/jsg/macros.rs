@@ -8,10 +8,12 @@
 /// Types that contain only plain data (no `jsg::Rc`, `jsg::v8::TracedGlobal`, etc.) do not
 /// need to participate in GC tracing. This macro produces a `Traced` impl whose
 /// `trace` method is a no-op, and a
-/// [`HoldsNoGcReferences`](crate::HoldsNoGcReferences) implementation. A generic type takes a
-/// call of its own, with its parameters first, each with at most one bound of its own. Every
+/// [`NoGcReferences`](crate::NoGcReferences) implementation, which together make it
+/// [`HoldsNoGcReferences`](crate::HoldsNoGcReferences). A generic type takes a call of its own,
+/// with its parameters first, each with at most one bound of its own. For `Traced`, every
 /// parameter is also bound by `HoldsNoGcReferences`, so that `X<T>` claims no GC references only
-/// where its `T` holds none.
+/// where its `T` holds none, and is not `Traced` for a `T` that isn't. (`X<T>` is
+/// `NoGcReferences` wherever `T` is.)
 ///
 /// `Traced` requires `Send`, so a generic type implements it only where it is `Send`.
 ///
@@ -42,11 +44,7 @@ macro_rules! jsg_traced_unchecked {
             fn holds_gc_references() -> bool { false }
         }
 
-        impl<$($g: $crate::HoldsNoGcReferences $(+ $b)?),+> $crate::HoldsNoGcReferences for $t
-        where
-            $t: Send,
-        {
-        }
+        impl<$($g: $crate::NoGcReferences $(+ $b)?),+> $crate::NoGcReferences for $t {}
     };
     ($($t:ty),* $(,)?) => {
         $(impl $crate::Traced for $t {
@@ -55,7 +53,7 @@ macro_rules! jsg_traced_unchecked {
             fn holds_gc_references() -> bool { false }
         }
 
-        impl $crate::HoldsNoGcReferences for $t {})*
+        impl $crate::NoGcReferences for $t {})*
     };
 }
 

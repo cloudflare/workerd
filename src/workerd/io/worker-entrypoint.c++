@@ -379,11 +379,7 @@ tracing::FetchEventInfo buildFetchEventInfo(kj::HttpMethod method,
 
 kj::Exception exceptionToPropagate(bool isInternalException, kj::Exception&& exception) {
   if (isInternalException) {
-    // We've already logged it here, the only thing that matters to the client is that we failed
-    // due to an internal error. Note that this does not need to be labeled "remote." since jsg
-    // will sanitize it as an internal error. Note that we use `setDescription()` to preserve
-    // the exception type for `jsg::exceptionToJs(...)` downstream.
-    exception.setDescription(kj::str("worker_do_not_log; Request failed due to internal error"));
+    jsg::redactInternalRequestError(exception);
     return kj::mv(exception);
   } else {
     // We do not care how many remote capnp servers this went through since we are returning
@@ -391,18 +387,10 @@ kj::Exception exceptionToPropagate(bool isInternalException, kj::Exception&& exc
     // TODO(someday) We also do this stripping when making the tunneled exception for
     // `jsg::isTunneledException(...)`. It would be lovely if we could simply store some type
     // instead of `loggedExceptionEarlier`. It would save use some work.
-    kj::Maybe<kj::String> newDescription;
-    {
-      auto description = jsg::stripRemoteExceptionPrefix(exception.getDescription());
-      if (!description.startsWith("remote.")) {
-        // If we already were annotated as remote from some other worker entrypoint, no point
-        // adding an additional prefix.
-        newDescription = kj::str("remote.", description);
-      }
-    }
-    KJ_IF_SOME(description, newDescription) {
-      exception.setDescription(kj::mv(description));
-    }
+    //
+    // Not addRemoteExceptionPrefixIfTunneled(): an exception that isn't internal but isn't
+    // tunneled either, being marked as not worth logging, is marked as remote too.
+    jsg::addRemoteExceptionPrefix(exception);
     return kj::mv(exception);
   }
 }

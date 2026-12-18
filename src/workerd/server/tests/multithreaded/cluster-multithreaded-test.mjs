@@ -505,6 +505,7 @@ async function startClusterNode({
     'serve',
     configPath,
     '--multithreaded',
+    '--loops=2',
     '--experimental',
     '--verbose',
     `--control-fd=${CONTROL_FD}`,

@@ -233,16 +233,10 @@ declare namespace WebAssembly {
  */
 interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   WorkerGlobalScope: typeof WorkerGlobalScope;
-  reportError(error: any): void;
   fetch(
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
-  crypto: Crypto;
-  caches: CacheStorage;
-  scheduler: Scheduler;
-  performance: Performance;
-  Cloudflare: Cloudflare;
   Event: typeof Event;
   ExtendableEvent: typeof ExtendableEvent;
   CustomEvent: typeof CustomEvent;
@@ -286,7 +280,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   AbortController: typeof AbortController;
   AbortSignal: typeof AbortSignal;
   TextDecoder: typeof TextDecoder;
-  navigator: Navigator;
   Navigator: typeof Navigator;
   Blob: typeof Blob;
   File: typeof File;
@@ -306,6 +299,12 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   PerformanceResourceTiming: typeof PerformanceResourceTiming;
   PerformanceObserver: typeof PerformanceObserver;
   PerformanceObserverEntryList: typeof PerformanceObserverEntryList;
+  crypto: Crypto;
+  caches: CacheStorage;
+  scheduler: Scheduler;
+  performance: Performance;
+  Cloudflare: Cloudflare;
+  navigator: Navigator;
   DOMException: typeof DOMException;
   QuotaExceededError: typeof QuotaExceededError;
   TextEncoder: typeof TextEncoder;
@@ -338,8 +337,6 @@ declare function removeEventListener<
 declare function dispatchEvent(
   event: WorkerGlobalScopeEventMap[keyof WorkerGlobalScopeEventMap],
 ): boolean;
-/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/reportError) */
-declare function reportError(error: any): void;
 /* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/fetch) */
 declare function fetch(
   input: RequestInfo | URL,
@@ -3584,8 +3581,9 @@ interface Socket {
 }
 interface SocketOptions {
   secureTransport?: string;
-  allowHalfOpen: boolean;
+  allowHalfOpen?: boolean;
   highWaterMark?: number | bigint;
+  protocol?: "tcp" | "udp";
 }
 interface SocketAddress {
   hostname: string;
@@ -12936,6 +12934,95 @@ interface ArtifactsTreeEntry {
   hash: string;
   /** Classification derived from `mode`. */
   type: ArtifactsTreeEntryType;
+  /** Uncompressed blob byte size when available (omitted for trees and gitlinks). */
+  size?: number;
+}
+/** A decoded Git tree entry with its path relative to the requested tree root. */
+interface ArtifactsTreePathEntry extends ArtifactsTreeEntry {
+  /** Path relative to the resolved directory (equals `name` at the top level). */
+  path: string;
+}
+/** Options for path-resolved, recursive, and cursor-paginated tree listing. */
+interface ArtifactsTreeLookup {
+  /** Branch, tag, commit hash, or omitted for `HEAD`. */
+  ref?: string;
+  /** Optional directory path relative to the repository root (omitted or empty for root). */
+  path?: string;
+  /** When `true`, expand subtrees recursively up to `maxDepth`. */
+  recursive?: boolean;
+  /** Maximum entries returned in this page (1–1000, default 1000). */
+  limit?: number;
+  /** Optional depth cap for recursive traversal (1–64, default 64). */
+  maxDepth?: number;
+  /**
+   * Opaque pagination cursor returned in the previous page's `cursor`.
+   * Repeat the original `ref`, `path`, `recursive`, and `maxDepth` when resuming;
+   * the tree stays pinned to the original snapshot even if the ref moves.
+   */
+  cursor?: string;
+}
+/** Result of a path-resolved tree listing returned by {@link ArtifactsRepo.readTree}. */
+interface ArtifactsTreeListing {
+  /** Lowercase, 40-character SHA-1 hash of the resolved tree object. */
+  treeHash: string;
+  /** Normalized directory path relative to the repository root (empty string for root). */
+  path: string;
+  /** True when more entries remain (see `cursor`) or traversal stopped at `maxDepth`. */
+  truncated: boolean;
+  /** Entries under the resolved tree for this page. */
+  entries: ArtifactsTreePathEntry[];
+  /** Opaque pagination cursor when additional entries follow this page. */
+  cursor?: string;
+  /**
+   * True when this page stopped early on backfill budgets, skipped a missing
+   * subtree, or omitted blob sizes. Callers should not emit strong ETags or
+   * long-lived immutable cache headers for incomplete listings.
+   */
+  incomplete?: boolean;
+}
+/** Coarse Git ref classification derived from the full ref namespace. */
+type ArtifactsGitRefKind = "branch" | "tag" | "other";
+/** One ref returned by {@link ArtifactsRepo.listRefs}. */
+interface ArtifactsGitRefEntry {
+  /** Full Git ref name, e.g. `refs/heads/main` or `refs/tags/v1.0.0`. */
+  name: string;
+  /** Short display name with `refs/heads/` or `refs/tags/` stripped; equals `name` for other refs. */
+  shortName: string;
+  /** Coarse classification derived from `name`. */
+  kind: ArtifactsGitRefKind;
+  /** Lowercase, 40-character SHA-1 object hash stored by the ref (commit or tag object). */
+  hash: string;
+  /**
+   * Lowercase, 40-character SHA-1 of the target commit when an annotated tag peels
+   * to a commit within peel limits; omitted for lightweight tags, non-commit tag
+   * targets (trees/blobs), or unpeelable tags.
+   */
+  peeledHash?: string;
+}
+/** Symbolic `HEAD` target and its stored object hash. */
+interface ArtifactsGitHeadRef {
+  /** Full symbolic target ref name, e.g. `refs/heads/main`. */
+  target: string;
+  /** Stored SHA-1 without tag peeling, or `null` when the target ref does not exist. */
+  hash: string | null;
+}
+/** Options for paginated repository ref listing. */
+interface ArtifactsListRefsOptions {
+  /** Optional ref prefix filter starting with `refs/`, e.g. `refs/heads/` or `refs/tags/`. */
+  prefix?: string;
+  /** Maximum number of refs to return (1–100, default 100). */
+  limit?: number;
+  /** Opaque cursor returned by a previous {@link ArtifactsRepo.listRefs} call. */
+  cursor?: string;
+}
+/** One page of repository refs alongside the repository `HEAD` target. */
+interface ArtifactsListRefsResult {
+  /** Symbolic `HEAD` target and stored object hash. */
+  head: ArtifactsGitHeadRef;
+  /** Matching ref entries in ascending UTF-8 code-point order. */
+  refs: ArtifactsGitRefEntry[];
+  /** Opaque cursor for the next page; omitted when no more refs remain. */
+  cursor?: string;
 }
 /** Decoded metadata returned by {@link ArtifactsRepo.readCommit} and {@link ArtifactsRepo.log}. */
 interface ArtifactsCommitMetadata {
@@ -13012,20 +13099,33 @@ interface ArtifactsRepo extends Disposable {
    */
   readBlob(hash: string): Promise<Blob | null>;
   /**
-   * Read the immediate children of a Git tree by object ID.
-   * @param hash Lowercase, 40-character SHA-1 tree ID.
+   * Read a tree resolved by optional ref, directory path, recursion flag, and cursor pagination.
+   * Passing no argument or `undefined` lists the `HEAD` root tree.
+   * @param opts Optional ref (defaults to `HEAD`), path, recursive flag, limit (1–1000),
+   * maxDepth (1–64), and opaque cursor from a previous page.
+   * @returns Tree listing with entries and optional next cursor, or `null` if absent.
+   * @throws {ArtifactsError} `INVALID_INPUT` for invalid options, `OPS_LIMIT_EXCEEDED` when
+   * free-tier limits are reached, `UPSTREAM_UNAVAILABLE` during mixed-version rolling deployments,
+   * or `INTERNAL_ERROR` on an unexpected read failure.
+   * @see {@link ArtifactsTreeListing}
+   */
+  readTree(opts?: ArtifactsTreeLookup): Promise<ArtifactsTreeListing | null>;
+  /**
+   * Read the immediate children of a Git tree by object ID. A commit hash reads that commit's
+   * root tree.
+   * @param hash Lowercase, 40-character SHA-1 tree or commit ID.
    * @returns Tree entries, or `null` if the object is missing.
-   * @throws {ArtifactsError} `INVALID_INPUT` for a malformed hash, or `INTERNAL_ERROR` if the
-   * object is not a valid tree or the read fails unexpectedly.
+   * @throws {ArtifactsError} `INVALID_INPUT` for a malformed hash or if the object is a blob or
+   * tag, or `INTERNAL_ERROR` if the read fails unexpectedly.
    * @see {@link ArtifactsTreeEntry}
    */
   readTree(hash: string): Promise<ArtifactsTreeEntry[] | null>;
   /**
    * Decode a Git commit by object ID.
    * @param hash Lowercase, 40-character SHA-1 commit ID.
-   * @returns Commit metadata, or `null` if the object is missing.
+   * @returns Commit metadata, or `null` if the object is missing or is not a Git commit.
    * @throws {ArtifactsError} `INVALID_INPUT` for a malformed hash, or `INTERNAL_ERROR` if the
-   * object is not a valid commit or the read fails unexpectedly.
+   * read fails unexpectedly.
    * @see {@link ArtifactsCommitMetadata}
    */
   readCommit(hash: string): Promise<ArtifactsCommitMetadata | null>;
@@ -13055,6 +13155,21 @@ interface ArtifactsRepo extends Disposable {
     limit?: number;
     offset?: number;
   }): Promise<ArtifactsCommitMetadata[]>;
+  /**
+   * List repository refs (branches, tags, and `HEAD` target) with optional prefix filtering
+   * and cursor pagination.
+   *
+   * `peeledHash` is populated only when an annotated tag peels to a commit within peel limits
+   * (omitted for lightweight tags, tags targeting trees/blobs, or tags that cannot be peeled).
+   * @param opts Optional ref prefix filter (starting with `refs/`), page limit (1–100, default 100),
+   * and opaque pagination cursor.
+   * @returns `HEAD` target, matching ref entries, and an optional cursor for the next page.
+   * @throws {ArtifactsError} `INVALID_INPUT` for invalid options, `OPS_LIMIT_EXCEEDED` when
+   * free-tier limits are reached, `UPSTREAM_UNAVAILABLE` during mixed-version rolling deployments,
+   * or `INTERNAL_ERROR` when listing fails unexpectedly.
+   * @see {@link ArtifactsListRefsResult}
+   */
+  listRefs(opts?: ArtifactsListRefsOptions): Promise<ArtifactsListRefsResult>;
   // ── Fork ──
   /**
    * Fork this repo to a new repo.
@@ -13085,6 +13200,9 @@ type ArtifactsErrorCode =
   | "CREATE_IN_PROGRESS"
   | "IMPORT_IN_PROGRESS"
   | "FORK_IN_PROGRESS"
+  | "OPS_LIMIT_EXCEEDED"
+  | "STORAGE_LIMIT_EXCEEDED"
+  | "REPO_COUNT_LIMIT_EXCEEDED"
   | "INVALID_INPUT"
   | "INVALID_REPO_NAME"
   | "INVALID_TTL"
@@ -13092,7 +13210,8 @@ type ArtifactsErrorCode =
   | "REMOTE_AUTH_REQUIRED"
   | "UPSTREAM_UNAVAILABLE"
   | "MEMORY_LIMIT"
-  | "INTERNAL_ERROR";
+  | "INTERNAL_ERROR"
+  | "RATE_LIMITED";
 /**
  * Error thrown by Artifacts binding operations.
  *
@@ -15816,19 +15935,26 @@ declare module "cloudflare:email" {
   export { _EmailMessage as EmailMessage };
 }
 /**
- * A `federated_credentials` binding with `provider: "aws"`. It assumes the IAM
- * role set in its config and signs requests to AWS with the role's session.
- * The Worker never holds the session or the OIDC token it was exchanged for.
+ * The `fetch()` that every `federated_credentials` binding offers. The Worker
+ * never holds the binding's credential or the OIDC token it was exchanged for.
  *
- * A binding error, such as `aws_host_not_allowed`, is thrown as an `Error`
- * whose message starts with the code.
+ * A binding error is thrown as an `Error` whose message starts with the code,
+ * which starts with the provider, such as `aws_host_not_allowed`.
  */
-interface AwsCredentialBinding {
+interface FederatedCredentialBinding {
   /**
-   * Signs the request with SigV4, sends it to AWS, and returns AWS's
-   * response. Only HTTPS requests to AWS hosts are signed, and never to STS.
+   * Sends the request with the binding's credential and returns the response.
+   * Only HTTPS requests to the hosts the binding allows are sent.
    */
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+/**
+ * A `federated_credentials` binding with `provider: "aws"`. It assumes the IAM
+ * role set in its config: `fetch()` signs requests to AWS hosts with the
+ * role's session (SigV4), never requests to STS, and `handle()` does the same
+ * for the AWS SDK v3.
+ */
+interface AwsCredentialBinding extends FederatedCredentialBinding {
   /**
    * An AWS SDK v3 request handler. Pass the SDK's request as a plain object:
    * `handle({ ...request })`.
@@ -15855,58 +15981,36 @@ interface AwsCredentialBindingResponse {
   body: ReadableStream | null;
 }
 /**
- * A `federated_credentials` binding with `provider: "gcp"`. It sends requests
- * to Google APIs with a Google access token: the federated token, a service
- * account's, or a Workspace user's through domain-wide delegation. With
- * `target_url`, it instead sends requests to that private Cloud Run service
- * with the service account's ID token for it. The Worker never holds the
- * token or the OIDC token it was exchanged for.
- *
- * A binding error, such as `gcp_host_not_allowed`, is thrown as an `Error`
- * whose message starts with the code.
+ * A `federated_credentials` binding with `provider: "gcp"`. Its `fetch()`
+ * sends requests to `*.googleapis.com` with a Google access token: the
+ * federated token, a service account's, or a Workspace user's through
+ * domain-wide delegation. With `target_url`, it instead sends requests only to
+ * that private Cloud Run service, with the service account's ID token for it.
  */
-interface GcpCredentialBinding {
-  /**
-   * Sends the request with the binding's token and returns the response
-   * unchanged. Only HTTPS requests to `*.googleapis.com` are sent, or, with
-   * `target_url`, only requests to that Cloud Run service URL.
-   */
-  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-}
+interface GcpCredentialBinding extends FederatedCredentialBinding {}
 /**
- * A `federated_credentials` binding with `provider: "anthropic"`. It sends
- * requests to the Claude API with an access token from the federation rule set
- * in its config. The Worker never holds the token or the OIDC token it was
- * exchanged for.
- *
- * A binding error, such as `anthropic_host_not_allowed`, is thrown as an
- * `Error` whose message starts with the code.
+ * A `federated_credentials` binding with `provider: "anthropic"`. Its
+ * `fetch()` sends requests to `api.anthropic.com` with an access token from
+ * the federation rule set in its config. Pass it as the SDK's `fetch`:
+ * `fetch: (input, init) => env.CLAUDE.fetch(input, init)`.
  */
-interface AnthropicCredentialBinding {
-  /**
-   * Sends the request to `api.anthropic.com` with the binding's access token,
-   * and returns the response. Pass it as the SDK's `fetch`:
-   * `fetch: (input, init) => env.CLAUDE.fetch(input, init)`.
-   */
-  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-}
+interface AnthropicCredentialBinding extends FederatedCredentialBinding {}
 /**
- * A `federated_credentials` binding with `provider: "openai"`. It sends
- * requests to the OpenAI API with an access token for the service account set
- * in its config. The Worker never holds the token or the OIDC token it was
- * exchanged for.
- *
- * A binding error, such as `openai_host_not_allowed`, is thrown as an `Error`
- * whose message starts with the code.
+ * A `federated_credentials` binding with `provider: "openai"`. Its `fetch()`
+ * sends requests to `api.openai.com` with an access token for the service
+ * account set in its config. Pass it as the SDK's `fetch`:
+ * `fetch: (input, init) => env.OPENAI.fetch(input, init)`.
  */
-interface OpenAiCredentialBinding {
-  /**
-   * Sends the request to `api.openai.com` with the binding's access token, and
-   * returns the response. Pass it as the SDK's `fetch`:
-   * `fetch: (input, init) => env.OPENAI.fetch(input, init)`.
-   */
-  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-}
+interface OpenAiCredentialBinding extends FederatedCredentialBinding {}
+/**
+ * A `federated_credentials` binding with `provider: "azure"`. Its `fetch()`
+ * sends requests to Azure APIs, such as Microsoft Graph, Azure Resource
+ * Manager and Key Vault, with a Microsoft Entra access token for the app
+ * registration set in its config, one token per resource. Graph requests that
+ * would add credentials to an app are refused. For an Azure SDK, send the
+ * SDK's requests through it from a custom `httpClient`.
+ */
+interface AzureCredentialBinding extends FederatedCredentialBinding {}
 /**
  * Evaluation context for targeting rules.
  * Keys are attribute names (e.g. "userId", "country"), values are the attribute values.
@@ -17216,6 +17320,11 @@ interface RealtimeKitSummarizationConfig {
     | "lecture"
     | "code_review";
 }
+interface ServiceWorkerGlobalScope {
+  reportError(error: any): void;
+}
+/* [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/reportError) */
+declare function reportError(error: any): void;
 // Namespace for RPC utility types. Unfortunately, we can't use a `module` here as these types need
 // to referenced by `Fetcher`. This is included in the "importable" version of the types which
 // strips all `module` blocks.
@@ -17722,22 +17831,26 @@ declare module "cloudflare:sockets" {
  *
  * Usage:
  * - Binding-level operations:
- *   `await env.STREAM.videos.upload`
- *   `await env.STREAM.videos.createDirectUpload`
+ *   `await env.STREAM.upload`
+ *   `await env.STREAM.createDirectUpload`
  *   `await env.STREAM.clip`
  *   `await env.STREAM.videos.*`
  *   `await env.STREAM.watermarks.*`
+ *   `await env.STREAM.liveInputs.*`
  * - Per-video operations:
  *   `await env.STREAM.video(id).downloads.*`
  *   `await env.STREAM.video(id).captions.*`
+ * - Per-live-input operations:
+ *   `await env.STREAM.liveInput(id).outputs.*`
+ *   `await env.STREAM.liveInput(id).videos.*`
  *
  * Example usage:
  * ```ts
  * await env.STREAM.video(id).downloads.generate();
  *
- * const video = env.STREAM.video(id)
- * const captions = video.captions.list();
- * const videoDetails = video.details()
+ * const video = env.STREAM.video(id);
+ * const captions = await video.captions.list();
+ * const videoDetails = await video.details();
  * ```
  */
 interface StreamBinding {
@@ -17784,8 +17897,15 @@ interface StreamBinding {
    * @throws {InternalError} if an unexpected error occurs
    */
   clip(videoId: string, params: StreamClipParams): Promise<StreamVideo>;
+  /**
+   * Returns a handle scoped to a single live input for per-input operations.
+   * @param id The unique identifier for the live input.
+   * @returns A handle for per-input operations.
+   */
+  liveInput(id: string): StreamLiveInputHandle;
   videos: StreamVideos;
   watermarks: StreamWatermarks;
+  liveInputs: StreamLiveInputs;
 }
 /**
  * Handle for operations scoped to a single Stream video.
@@ -18546,6 +18666,545 @@ type StreamVideosListParams = {
   afterComp?: StreamPaginationComparison;
 };
 type StreamPaginationComparison = "eq" | "gt" | "gte" | "lt" | "lte";
+interface StreamLiveInputs {
+  /**
+   * Creates a live input.
+   * @param params Optional settings for the live input.
+   * @returns The created live input, including its ingest credentials.
+   * @throws {BadRequestError} if the parameters are invalid
+   * @throws {TooManyLiveInputsError} if the account's live input limit is reached
+   * @throws {StreamError} if reusing a non-expired `idempotencyKey` whose live input was deleted (HTTP 409, code `10077`)
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  create(params?: StreamLiveInputCreateParams): Promise<StreamLiveInput>;
+  /**
+   * Lists the live inputs in the account, newest first by default.
+   * @param params Pagination parameters with `includeCounts: true`.
+   * @returns The page of live input summaries along with `range` and `total` counts.
+   * @throws {BadRequestError} if the parameters are invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  list(
+    params: StreamLiveInputsListParams & {
+      includeCounts: true;
+    },
+  ): Promise<StreamLiveInputsListWithCountsResponse>;
+  /**
+   * Lists the live inputs in the account, newest first by default.
+   * @param params Optional pagination parameters.
+   * @returns The list of live input summaries.
+   * @throws {BadRequestError} if the parameters are invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  list(
+    params?: StreamLiveInputsListParams & {
+      includeCounts?: false;
+    },
+  ): Promise<StreamLiveInputSummary[]>;
+  /**
+   * Lists the live inputs in the account, newest first by default.
+   * @param params Optional pagination parameters.
+   * @returns The list of live input summaries, or an object with `liveInputs`, `range`, and `total` when `includeCounts` is `true`.
+   * @throws {BadRequestError} if the parameters are invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  list(
+    params?: StreamLiveInputsListParams,
+  ): Promise<StreamLiveInputSummary[] | StreamLiveInputsListWithCountsResponse>;
+}
+/**
+ * Handle for operations scoped to a single Stream live input.
+ */
+interface StreamLiveInputHandle {
+  /**
+   * The unique identifier for the live input.
+   */
+  id: string;
+  /**
+   * Gets a live input's full details, including ingest credentials and
+   * connection status.
+   * @returns The live input details.
+   * @throws {NotFoundError} if the live input is not found
+   * @throws {BadRequestError} if the live input ID is invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  details(): Promise<StreamLiveInput>;
+  /**
+   * Updates a live input.
+   * @param params The fields to update.
+   * @returns The updated live input details.
+   * @throws {NotFoundError} if the live input is not found
+   * @throws {BadRequestError} if the parameters are invalid
+   * @throws {ForbiddenError} if enabling a live input that Cloudflare disabled
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  update(params: StreamLiveInputUpdateParams): Promise<StreamLiveInput>;
+  /**
+   * Deletes a live input. Videos recorded from it are not deleted.
+   * @returns A promise that resolves when deletion completes.
+   * @throws {NotFoundError} if the live input is not found
+   * @throws {BadRequestError} if the live input ID is invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  delete(): Promise<void>;
+  /**
+   * Replaces the live input's RTMPS stream keys, SRT passphrases and WebRTC
+   * publish URL. New connections with old credentials fail immediately, and
+   * active broadcasts using stale credentials are disconnected shortly after
+   * rotation.
+   * @returns The live input details with the new credentials.
+   * @throws {NotFoundError} if the live input is not found
+   * @throws {BadRequestError} if the live input ID is invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  rotateKeys(): Promise<StreamLiveInput>;
+  outputs: StreamLiveInputOutputs;
+  videos: StreamLiveInputVideos;
+}
+interface StreamLiveInput {
+  /**
+   * The unique identifier for the live input.
+   */
+  id: string;
+  /**
+   * The date and time the live input was created.
+   */
+  created: string;
+  /**
+   * The date and time the live input was last modified.
+   */
+  modified: string;
+  /**
+   * Indicates whether the live input accepts connections. Disabling a live
+   * input rejects new broadcasts and terminates active broadcasts.
+   */
+  enabled: boolean;
+  /**
+   * The date and time the ingest credentials were last rotated, or `null` if
+   * they have never been rotated.
+   */
+  keysRotatedAt: string | null;
+  /**
+   * A user modifiable key-value store used to reference other systems of
+   * record for managing live inputs.
+   */
+  meta: Record<string, string>;
+  /**
+   * The creator assigned to videos recorded from this live input.
+   */
+  defaultCreator: string | null;
+  /**
+   * The number of days after which recordings are deleted, calculated from
+   * when a recording finishes, or `null` if they are kept indefinitely.
+   */
+  deleteRecordingAfterDays: number | null;
+  /**
+   * Indicates whether playback prefers low-latency HLS when the broadcast
+   * supports it.
+   */
+  preferLowLatency: boolean;
+  /**
+   * Settings for recording broadcasts to this live input.
+   */
+  recording: StreamLiveInputRecordingSettings;
+  /**
+   * Details for broadcasting to this live input over RTMPS.
+   */
+  rtmps: StreamLiveInputRtmpEndpoint;
+  /**
+   * Details for playing back the broadcast over RTMPS, if enabled.
+   */
+  rtmpsPlayback: StreamLiveInputRtmpEndpoint | null;
+  /**
+   * Details for broadcasting to this live input over SRT, if enabled.
+   */
+  srt: StreamLiveInputSrtEndpoint | null;
+  /**
+   * Details for playing back the broadcast over SRT, if enabled.
+   */
+  srtPlayback: StreamLiveInputSrtEndpoint | null;
+  /**
+   * The URL for broadcasting to this live input over WebRTC (WHIP), if enabled.
+   */
+  webRTCPublishUrl: string | null;
+  /**
+   * The URL for playing back the broadcast over WebRTC (WHEP), if enabled.
+   */
+  webRTCPlaybackUrl: string | null;
+  /**
+   * The HLS manifest URL for playing back the live input.
+   */
+  hlsPlaybackUrl: string;
+  /**
+   * The DASH manifest URL for playing back the live input.
+   */
+  dashPlaybackUrl: string;
+  /**
+   * The connection status of the live input, or `null` if it has never
+   * connected.
+   */
+  status: StreamLiveInputStatus | null;
+}
+/**
+ * The summary of a live input returned when listing live inputs.
+ */
+type StreamLiveInputSummary = Pick<
+  StreamLiveInput,
+  | "id"
+  | "created"
+  | "modified"
+  | "enabled"
+  | "meta"
+  | "deleteRecordingAfterDays"
+>;
+type StreamLiveInputRtmpEndpoint = {
+  /**
+   * The RTMPS URL to connect to.
+   */
+  url: string;
+  /**
+   * The stream key to use with the URL.
+   */
+  streamKey: string;
+};
+type StreamLiveInputSrtEndpoint = {
+  /**
+   * The SRT URL to connect to.
+   */
+  url: string;
+  /**
+   * The SRT stream ID to use with the URL.
+   */
+  streamId: string;
+  /**
+   * The SRT passphrase to use with the URL.
+   */
+  passphrase: string;
+};
+type StreamLiveInputRecordingMode = "automatic" | "off";
+type StreamLiveInputRecordingSettings = {
+  /**
+   * Whether broadcasts are recorded. With `automatic`, each broadcast is
+   * recorded as a video once it starts.
+   */
+  mode: StreamLiveInputRecordingMode;
+  /**
+   * The number of seconds to wait for a broadcast to reconnect before the
+   * recording ends. Must be an integer between `0` and `86400` (24 hours),
+   * where `0` uses the default. Forced to `0` when `preferLowLatency` is
+   * `true`.
+   */
+  timeoutSeconds: number;
+  /**
+   * Indicates whether recordings, and the live broadcast when played back by
+   * live input ID, require signed URLs.
+   */
+  requireSignedURLs: boolean;
+  /**
+   * The origins allowed to display recordings and the live broadcast. Empty
+   * arrays allow any origin.
+   */
+  allowedOrigins: string[];
+  /**
+   * Indicates whether the live viewer count is hidden.
+   */
+  hideLiveViewerCount: boolean;
+};
+/**
+ * Recording settings to apply to a live input. These replace the existing
+ * recording settings: omitted fields are reset to their defaults.
+ */
+type StreamLiveInputRecordingParams = {
+  /**
+   * Whether broadcasts are recorded.
+   */
+  mode: StreamLiveInputRecordingMode;
+  /**
+   * The number of seconds to wait for a broadcast to reconnect before the
+   * recording ends. Must be an integer between `0` and `86400` (24 hours),
+   * where `0` uses the default. Forced to `0` when `preferLowLatency` is
+   * `true`.
+   * @default 0
+   */
+  timeoutSeconds?: number;
+  /**
+   * Indicates whether recordings, and the live broadcast when played back by
+   * live input ID, require signed URLs.
+   * @default false
+   */
+  requireSignedURLs?: boolean;
+  /**
+   * The origins allowed to display recordings and the live broadcast. At most
+   * 50 origins, each at most 128 characters, with no protocol, path, or query
+   * string and at most one `*` wildcard per origin. Empty arrays allow any
+   * origin.
+   * @default []
+   */
+  allowedOrigins?: string[];
+  /**
+   * Indicates whether the live viewer count is hidden.
+   * @default false
+   */
+  hideLiveViewerCount?: boolean;
+};
+type StreamLiveInputCreateParams = {
+  /**
+   * Optional metadata for a live input.
+   */
+  meta?: Record<string, string>;
+  /**
+   * The creator assigned to videos recorded from this live input.
+   */
+  defaultCreator?: string;
+  /**
+   * Settings for recording broadcasts to this live input.
+   */
+  recording?: StreamLiveInputRecordingParams;
+  /**
+   * The number of days after which recordings are deleted, calculated from
+   * when a recording finishes. Must be an integer between `30` and `1096`.
+   */
+  deleteRecordingAfterDays?: number;
+  /**
+   * Indicates whether playback prefers low-latency HLS when the broadcast
+   * supports it.
+   * @default false
+   */
+  preferLowLatency?: boolean;
+  /**
+   * Indicates whether the live input accepts connections.
+   * @default true
+   */
+  enabled?: boolean;
+  /**
+   * An account-scoped unique key that makes creation idempotent. Retrying a
+   * create with the same key returns the live input the first request created.
+   * Must be Latin-1 without control characters and at most 255 bytes; an empty
+   * string is ignored. Keys expire after 6 hours. Reusing a non-expired key
+   * whose live input was deleted fails with HTTP 409 (`code: 10077`).
+   */
+  idempotencyKey?: string;
+};
+type StreamLiveInputUpdateParams = {
+  /**
+   * Optional metadata for a live input.
+   */
+  meta?: Record<string, string>;
+  /**
+   * The creator assigned to videos recorded from this live input.
+   */
+  defaultCreator?: string | null;
+  /**
+   * Settings for recording broadcasts to this live input.
+   */
+  recording?: StreamLiveInputRecordingParams;
+  /**
+   * The number of days after which recordings are deleted, calculated from
+   * when a recording finishes. Must be an integer between `30` and `1096`.
+   * Changes only affect future recordings. Include `null` to keep recordings
+   * indefinitely.
+   */
+  deleteRecordingAfterDays?: number | null;
+  /**
+   * Indicates whether playback prefers low-latency HLS when the broadcast
+   * supports it.
+   */
+  preferLowLatency?: boolean;
+  /**
+   * Indicates whether the live input accepts connections. Setting this to
+   * `false` rejects new broadcasts and terminates active broadcasts.
+   */
+  enabled?: boolean;
+};
+type StreamLiveInputsListParams = {
+  /**
+   * The maximum number of live inputs to return, up to `1000` (values above
+   * `1000` are clamped to `1000`). Defaults to `1000` when any pagination
+   * parameter (`asc`, `before`, `after`) is provided, or no limit otherwise.
+   */
+  limit?: number;
+  /**
+   * Lists live inputs in ascending order of creation when `true`.
+   * @default false
+   */
+  asc?: boolean;
+  /**
+   * Return live inputs created before this timestamp.
+   * (RFC3339/RFC3339Nano)
+   */
+  before?: string;
+  /**
+   * Return live inputs created after this timestamp.
+   * (RFC3339/RFC3339Nano)
+   */
+  after?: string;
+  /**
+   * Include the `range` and `total` live input counts in the response.
+   * @default false
+   */
+  includeCounts?: boolean;
+};
+type StreamLiveInputsListWithCountsResponse = {
+  /**
+   * The list of live input summaries for the requested page.
+   */
+  liveInputs: StreamLiveInputSummary[];
+  /**
+   * The total number of live inputs matching the requested time range,
+   * before `limit` is applied.
+   */
+  range: number;
+  /**
+   * The total number of live inputs in the account.
+   */
+  total: number;
+};
+type StreamLiveInputState = "connected" | "connecting" | "disconnected";
+type StreamLiveInputStateReason =
+  | "connected"
+  | "reconnected"
+  | "failed_to_connect"
+  | "failed_to_reconnect"
+  | "client_disconnect"
+  | "ttl_exceeded"
+  | "reconnecting"
+  | "new_configuration_accepted";
+type StreamLiveInputIngestProtocol = "rtmp" | "srt" | "webrtc" | "rtp" | "";
+type StreamLiveInputStatusEntry = {
+  /**
+   * The connection state.
+   */
+  state: StreamLiveInputState;
+  /**
+   * Why the state was entered, if known.
+   */
+  reason?: StreamLiveInputStateReason;
+  /**
+   * The date and time the state was entered.
+   */
+  statusEnteredAt: string;
+  /**
+   * The protocol of the connection, or an empty string if unknown.
+   */
+  ingestProtocol: StreamLiveInputIngestProtocol;
+};
+type StreamLiveInputStatus = {
+  /**
+   * The current connection state.
+   */
+  current: StreamLiveInputStatusEntry & {
+    /**
+     * The date and time the current state was last confirmed.
+     */
+    statusLastSeen: string;
+  };
+  /**
+   * Previous connection states, oldest first.
+   */
+  history: StreamLiveInputStatusEntry[];
+};
+interface StreamLiveInputOutputs {
+  /**
+   * Lists the outputs the live input forwards broadcasts to.
+   * @returns The list of outputs.
+   * @throws {NotFoundError} if the live input is not found
+   * @throws {BadRequestError} if the live input ID is invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  list(): Promise<StreamLiveInputOutput[]>;
+  /**
+   * Creates an output that forwards broadcasts to another RTMP(S) or SRT
+   * destination.
+   * @param params The output to create.
+   * @returns The created output.
+   * @throws {NotFoundError} if the live input is not found
+   * @throws {BadRequestError} if the parameters are invalid
+   * @throws {InvalidURLError} if the URL is invalid or not allowed
+   * @throws {TooManyLiveOutputsError} if the live input's output limit is reached
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  create(
+    params: StreamLiveInputOutputCreateParams,
+  ): Promise<StreamLiveInputOutput>;
+  /**
+   * Updates an output.
+   * @param outputId The unique identifier of the output.
+   * @param params The fields to update.
+   * @returns The updated output.
+   * @throws {NotFoundError} if the live input or output is not found
+   * @throws {BadRequestError} if the parameters are invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  update(
+    outputId: string,
+    params: StreamLiveInputOutputUpdateParams,
+  ): Promise<StreamLiveInputOutput>;
+  /**
+   * Deletes an output.
+   * @param outputId The unique identifier of the output.
+   * @returns A promise that resolves when deletion completes.
+   * @throws {NotFoundError} if the live input or output is not found
+   * @throws {BadRequestError} if the live input ID or output ID is invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  delete(outputId: string): Promise<void>;
+}
+type StreamLiveInputOutput = {
+  /**
+   * The unique identifier for the output.
+   */
+  id: string;
+  /**
+   * The RTMP(S) or SRT URL broadcasts are forwarded to.
+   */
+  url: string;
+  /**
+   * The stream key used with the URL, if any.
+   */
+  streamKey: string | null;
+  /**
+   * Indicates whether broadcasts are forwarded to the output.
+   */
+  enabled: boolean;
+  /**
+   * The connection status of the output, or `null` if it has never
+   * connected.
+   */
+  status: StreamLiveInputStatus | null;
+};
+type StreamLiveInputOutputCreateParams = {
+  /**
+   * The RTMP(S) or SRT URL to forward broadcasts to.
+   */
+  url: string;
+  /**
+   * The stream key to use with RTMP(S) outputs. For SRT outputs, omit
+   * `streamKey` and pass `streamid` and `passphrase` as query parameters in
+   * `url`.
+   */
+  streamKey?: string;
+  /**
+   * Indicates whether broadcasts are forwarded to the output.
+   * @default true
+   */
+  enabled?: boolean;
+};
+type StreamLiveInputOutputUpdateParams = {
+  /**
+   * Indicates whether broadcasts are forwarded to the output.
+   */
+  enabled: boolean;
+};
+interface StreamLiveInputVideos {
+  /**
+   * Lists the videos recorded from the live input.
+   * @param params Optional pagination parameters.
+   * @returns The list of videos.
+   * @throws {BadRequestError} if the parameters are invalid
+   * @throws {InternalError} if an unexpected error occurs
+   */
+  list(params?: StreamVideosListParams): Promise<StreamVideo[]>;
+}
 /**
  * Error object for Stream binding operations.
  */
@@ -18584,6 +19243,12 @@ interface AlreadyUploadedError extends StreamError {
 }
 interface TooManyWatermarksError extends StreamError {
   name: "TooManyWatermarksError";
+}
+interface TooManyLiveInputsError extends StreamError {
+  name: "TooManyLiveInputsError";
+}
+interface TooManyLiveOutputsError extends StreamError {
+  name: "TooManyLiveOutputsError";
 }
 interface StructuredSerializeOptions {
   transfer?: any[];

@@ -78,6 +78,8 @@ class Navigator final: public jsg::Object {
   // Stateless object, safe to recreate for a worker started from a snapshot.
   static constexpr bool jsgSnapshotStateless = true;
 
+  Navigator(jsg::Lock&) {}
+
   kj::StringPtr getUserAgent() {
     return "Cloudflare-Workers"_kj;
   }
@@ -155,6 +157,8 @@ class NavigatorNative final: public jsg::Object {
 // be taken when deciding to expose new properties or methods here.
 class Cloudflare final: public jsg::Object {
  public:
+  Cloudflare(jsg::Lock&) {}
+
   // Return an object containing the state of all compatibility flags known to the runtime.
   jsg::JsObject getCompatibilityFlags(jsg::Lock& js);
 
@@ -167,6 +171,11 @@ class Cloudflare final: public jsg::Object {
 
     JSG_TS_OVERRIDE({ readonly compatibilityFlags: Record<string, boolean>;
     });
+
+    // The per-isolate bootstrap installs the `Cloudflare` global (src/per_isolate/main.ts),
+    // which the global scope's TypeScript override declares. Nothing in RTTI refers to Cloudflare,
+    // so this keeps its declaration in the generated types.
+    JSG_TS_ROOT();
   }
 };
 
@@ -841,6 +850,12 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   void setDnsOverride(kj::String hostname, kj::String ip);
   kj::Maybe<kj::StringPtr> getDnsOverride(kj::StringPtr hostname);
 
+  // Whether a connect or DNS override is registered. The overrides live in this object, which a
+  // Worker started from a startup snapshot does not get: its global scope is a fresh one.
+  bool hasConnectOrDnsOverrides() const {
+    return connectOverrides.size() > 0 || dnsOverrides.size() > 0;
+  }
+
   // ---------------------------------------------------------------------------
   // JS API
 
@@ -870,45 +885,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       kj::OneOf<jsg::Ref<Request>, kj::String> request,
       jsg::Optional<Request::Initializer> requestInitr);
 
-  // Implemented in global-scope.c++ to avoid including crypto.h
-  jsg::Ref<Crypto> getCrypto(jsg::Lock& js);
-
-  jsg::Ref<Scheduler> getScheduler(jsg::Lock& js) {
-    return js.alloc<Scheduler>();
-  }
-
-  jsg::Ref<Navigator> getNavigator(jsg::Lock& js) {
-    return js.alloc<Navigator>();
-  }
-
-  jsg::Ref<Performance> getPerformance(jsg::Lock& js) {
-    return js.alloc<Performance>(Worker::Isolate::from(js).getLimitEnforcer());
-  }
-
-  jsg::Ref<Cloudflare> getCloudflare(jsg::Lock& js) {
-    return js.alloc<Cloudflare>();
-  }
-
-  jsg::Ref<CacheStorage> getCaches(jsg::Lock& js);
-
   void reportError(jsg::Lock& js, jsg::JsValue error);
 
-  // When the nodejs_compat_v2 compatibility flag is enabled, we expose the Node.js
-  // compat Buffer and process at the global scope in all modules as lazy instance
-  // properties.
-  jsg::JsValue getBuffer(jsg::Lock& js);
-  void setBuffer(jsg::Lock& js, jsg::JsValue newBuffer);
-  jsg::JsValue getProcess(jsg::Lock& js);
-  void setProcess(jsg::Lock& js, jsg::JsValue newProcess);
-
-  // The state of this global scope's own that a Worker started from a startup snapshot must see:
-  // the `process` and `Buffer` values the top level resolved or assigned, which live here rather
-  // than on the global object. A null-prototype object, or none when the top level touched
-  // neither. The caller has the context entered.
-  kj::Maybe<jsg::JsObject> getSnapshotState(jsg::Lock& js);
-  // Takes over the state getSnapshotState() returned in the zygote, on the fresh global scope of a
-  // Worker started from the snapshot.
-  void restoreSnapshotState(jsg::Lock& js, jsg::JsObject state);
   jsg::Ref<Immediate> setImmediate(jsg::Lock& js,
       jsg::Function<void(jsg::Arguments<jsg::Value>)> function,
       jsg::Arguments<jsg::Value> args);
@@ -948,40 +926,10 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     }
     // structuredClone() is the per-isolate bootstrap's (src/per_isolate/structured-clone.ts),
     // which main.ts installs here, on the prototype. types/defines/structured-clone.d.ts declares
-    // it.
-    JSG_METHOD(reportError);
+    // it. So is reportError(), which main.ts installs here too, and which calls the reportError()
+    // below through nativeOps('util'). types/defines/report-error.d.ts declares it.
 
     JSG_METHOD(fetch);
-
-    // Unlike regular interface attributes, which Web IDL requires us to
-    // implement as prototype properties, the global scope is special --
-    // interface attributes defined on the global scope must be implemented as
-    // instance properties. As an additional wrinkle, many of these properties
-    // are supposed to be readonly, but in practice most browsers do not fully
-    // honor that part of the spec, and allow user scripts to override many of
-    // the properties.
-    //
-    // Using JSG_LAZY_INSTANCE_PROPERTY here to expose new global properties
-    // ensures that any new global property we expose can be monkeypatched by
-    // user code without us having to handle any of the storage. The
-    // first time the properties are accessed, the getter will be invoked
-    // if the user has not already set the value for the property themselves.
-    // This should be the default choice for all new global properties that
-    // are not methods or nested types.
-
-    JSG_LAZY_INSTANCE_PROPERTY(crypto, getCrypto);
-    JSG_LAZY_INSTANCE_PROPERTY(caches, getCaches);
-    // Under the TS_SCHEDULER autogate, the per-isolate bootstrap installs the TypeScript
-    // scheduler instead (src/per_isolate/scheduler.ts).
-    if (!util::Autogate::isEnabled(util::AutogateKey::TS_SCHEDULER)) {
-      JSG_LAZY_INSTANCE_PROPERTY(scheduler, getScheduler);
-    }
-    JSG_LAZY_INSTANCE_PROPERTY(performance, getPerformance);
-    // Under the TS_CLOUDFLARE_GLOBAL autogate, the per-isolate bootstrap (src/per_isolate/main.ts)
-    // installs the `Cloudflare` global instead.
-    if (!util::Autogate::isEnabled(util::AutogateKey::TS_CLOUDFLARE_GLOBAL)) {
-      JSG_LAZY_INSTANCE_PROPERTY(Cloudflare, getCloudflare);
-    }
 
 #ifdef WORKERD_FUZZILLI
     if (flags.getWorkerdExperimental()) {
@@ -1043,8 +991,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     }
 
     if (flags.getNodeJsCompatV2()) {
-      JSG_INSTANCE_PROPERTY(Buffer, getBuffer, setBuffer);
-      JSG_INSTANCE_PROPERTY(process, getProcess, setProcess);
       // Under the TS_TIMERS autogate, src/per_isolate/main-post.ts installs the TypeScript ones.
       if (!util::Autogate::isEnabled(util::AutogateKey::TS_TIMERS)) {
         JSG_METHOD(setImmediate);
@@ -1074,10 +1020,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // The per-isolate bootstrap (src/per_isolate/main-post.ts) defines TextEncoder; the
     // TypeScript override below declares it.
 
-    // Under the TS_NAVIGATOR autogate, the per-isolate bootstrap (src/per_isolate/main-post.ts)
-    // installs the `navigator` global and the TypeScript Navigator instead.
+    // The per-isolate bootstrap (src/per_isolate/main-post.ts) installs the `navigator` global,
+    // and under the TS_NAVIGATOR autogate also the TypeScript Navigator instead of this class.
     if (flags.getGlobalNavigator() && !util::Autogate::isEnabled(util::AutogateKey::TS_NAVIGATOR)) {
-      JSG_LAZY_INSTANCE_PROPERTY(navigator, getNavigator);
       JSG_NESTED_TYPE(Navigator);
     }
 
@@ -1243,59 +1188,77 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // override declares them.
     //
     // The per-isolate bootstrap installs `self` and `origin` (src/per_isolate/main.ts) and, under
-    // nodejs_compat_v2, `global` (src/per_isolate/main-post.ts), so the override declares them.
-    // The two overrides differ only in `global`.
+    // nodejs_compat_v2, `global`, `Buffer` and `process` (src/per_isolate/main-post.ts), so the
+    // override declares them.
+    // It also installs `crypto`, `caches`, `scheduler`, `performance` and `Cloudflare`
+    // (src/per_isolate/main.ts) and `navigator` (src/per_isolate/main-post.ts), which the override
+    // declares too. RTTI does not follow the override's references, so their classes are emitted
+    // as nested types above (`Crypto`, `CacheStorage`, `Navigator`) or as TypeScript roots
+    // (`Scheduler`, `Performance`, `Cloudflare`).
+    //
+    // The override's members that depend on flags are the macro's parameters: `navigator`, which
+    // main-post.ts installs under global_navigator, and setImmediate(), clearImmediate(), `global`,
+    // `Buffer` and `process`, which only nodejs_compat_v2 installs. Each call makes a separate
+    // override string.
+#define WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(NAVIGATOR, NODEJS_COMPAT_V2)                              \
+  JSG_TS_OVERRIDE({                                                                                \
+    setTimeout: never;                                                                             \
+    clearTimeout: never;                                                                           \
+    setInterval: never;                                                                            \
+    clearInterval: never;                                                                          \
+    queueMicrotask: never;                                                                         \
+                                                                                                   \
+    fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>; \
+                                                                                                   \
+    crypto: Crypto;                                                                                \
+    caches: CacheStorage;                                                                          \
+    scheduler: Scheduler;                                                                          \
+    performance: Performance;                                                                      \
+    Cloudflare: Cloudflare;                                                                        \
+    NAVIGATOR                                                                                      \
+                                                                                                   \
+    DOMException: typeof DOMException;                                                             \
+    QuotaExceededError: typeof QuotaExceededError;                                                 \
+    TextEncoder: typeof TextEncoder;                                                               \
+    URL: typeof URL;                                                                               \
+    URLSearchParams: typeof URLSearchParams;                                                       \
+    URLPattern: typeof URLPattern;                                                                 \
+    MessageChannel: typeof MessageChannel;                                                         \
+    MessagePort: typeof MessagePort;                                                               \
+    EventSource: typeof EventSource;                                                               \
+                                                                                                   \
+    readonly origin: string;                                                                       \
+    self: ServiceWorkerGlobalScope;                                                                \
+    NODEJS_COMPAT_V2                                                                               \
+  })
+    bool hasNavigator = flags.getGlobalNavigator();
+    // clang-format would split the arguments' TypeScript, such as `=>`, as it does C++.
+    // clang-format off
     if (flags.getNodeJsCompatV2()) {
-      JSG_TS_OVERRIDE({
-        setTimeout: never;
-        clearTimeout: never;
-        setInterval: never;
-        clearInterval: never;
-        queueMicrotask: never;
-
-        setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
-        clearImmediate(immediate: Immediate | null): void;
-
-        fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
-
-        DOMException: typeof DOMException;
-        QuotaExceededError: typeof QuotaExceededError;
-        TextEncoder: typeof TextEncoder;
-        URL: typeof URL;
-        URLSearchParams: typeof URLSearchParams;
-        URLPattern: typeof URLPattern;
-        MessageChannel: typeof MessageChannel;
-        MessagePort: typeof MessagePort;
-        EventSource: typeof EventSource;
-
-        readonly origin: string;
-        self: ServiceWorkerGlobalScope;
-        global: ServiceWorkerGlobalScope;
-      });
+      if (hasNavigator) {
+        WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(navigator: Navigator;,
+            setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
+            clearImmediate(immediate: Immediate | null): void;
+            global: ServiceWorkerGlobalScope;
+            Buffer: any;
+            process: any;);
+      } else {
+        WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(,
+            setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
+            clearImmediate(immediate: Immediate | null): void;
+            global: ServiceWorkerGlobalScope;
+            Buffer: any;
+            process: any;);
+      }
     } else {
-      JSG_TS_OVERRIDE({
-        setTimeout: never;
-        clearTimeout: never;
-        setInterval: never;
-        clearInterval: never;
-        queueMicrotask: never;
-
-        fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>;
-
-        DOMException: typeof DOMException;
-        QuotaExceededError: typeof QuotaExceededError;
-        TextEncoder: typeof TextEncoder;
-        URL: typeof URL;
-        URLSearchParams: typeof URLSearchParams;
-        URLPattern: typeof URLPattern;
-        MessageChannel: typeof MessageChannel;
-        MessagePort: typeof MessagePort;
-        EventSource: typeof EventSource;
-
-        readonly origin: string;
-        self: ServiceWorkerGlobalScope;
-      });
+      if (hasNavigator) {
+        WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(navigator: Navigator;, );
+      } else {
+        WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(, );
+      }
     }
+    // clang-format on
+#undef WORKERD_GLOBAL_SCOPE_TS_OVERRIDE
   }
 
   TimeoutId::Generator timeoutIdGenerator;
@@ -1307,8 +1270,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
  private:
   jsg::UnhandledRejectionHandler unhandledRejections;
-  kj::Maybe<jsg::JsRef<jsg::JsValue>> processValue;
-  kj::Maybe<jsg::JsRef<jsg::JsValue>> bufferValue;
 
   // HTML's "in error reporting mode" flag: set while reportError() is dispatching the
   // 'error' event, so that a nested report (e.g. from a throwing 'error' listener) logs
@@ -1319,7 +1280,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   kj::HashMap<kj::String, kj::String> dnsOverrides;
 
   void visitForGc(jsg::GcVisitor& visitor) {
-    visitor.visit(processValue, bufferValue, defaultFetcher);
+    visitor.visit(defaultFetcher);
   }
 
   // Global properties such as scheduler, crypto, caches, self, and origin should

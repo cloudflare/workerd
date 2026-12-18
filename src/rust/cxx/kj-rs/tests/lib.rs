@@ -13,6 +13,8 @@ mod test_maybe;
 pub mod test_own;
 mod test_refcount;
 mod test_send_kj_future;
+mod test_weak_owner;
+mod test_yield;
 
 use kj_rs::KjOwn;
 use test_futures::clear_retained_waker;
@@ -74,6 +76,20 @@ use test_send_kj_future::new_fulfillable_send_kj_future;
 use test_send_kj_future::new_pending_send_kj_future;
 use test_send_kj_future::new_ready_send_kj_future;
 use test_send_kj_future::poll_send_kj_future;
+use test_weak_owner::WeakOwnerSlot;
+use test_weak_owner::WeakRefSlot;
+use test_weak_owner::new_weak_owner;
+use test_weak_owner::weak_owner_add_weak;
+use test_weak_owner::weak_owner_drop_inside_try_get;
+use test_weak_owner::weak_owner_drop_seen_expired;
+use test_weak_owner::weak_owner_drops;
+use test_weak_owner::weak_owner_get;
+use test_weak_owner::weak_ref_try_get;
+use test_yield::new_kj_yield_future;
+use test_yield::new_polled_kj_yield_future;
+use test_yield::new_polled_tokio_yield_future;
+use test_yield::new_tokio_yield_future;
+use test_yield::yield_futures_resumed;
 
 type Result<T> = std::io::Result<T>;
 type Error = std::io::Error;
@@ -363,6 +379,15 @@ pub mod ffi {
         async fn new_select_with_cancellation() -> Result<()>;
         async fn new_drop_cancellable_promise_without_polling() -> Result<()>;
 
+        // Futures that yield once, then count themselves in `yield_futures_resumed()`, for
+        // yield-test.c++: with `kj_rs::yield_now()` or with `tokio::task::yield_now()`, and
+        // polled once before C++ awaits them, as capnp-kj polls a Rust server's call, or not.
+        async fn new_kj_yield_future() -> Result<()>;
+        async fn new_tokio_yield_future();
+        async fn new_polled_kj_yield_future() -> Result<()>;
+        async fn new_polled_tokio_yield_future();
+        fn yield_futures_resumed() -> u32;
+
         // NaughtyFuture test helpers.
         async fn poll_and_stash_promise_future() -> Result<()>;
         async fn unstash_and_await_promise_future() -> Result<()>;
@@ -397,6 +422,29 @@ pub mod ffi {
         fn new_loop_checked_future(value: i32) -> Box<LoopCheckedFuture>;
         /// Polls `future` once, returning its value, or -1 if it is pending.
         fn poll_loop_checked_future(future: &mut LoopCheckedFuture) -> Result<i32>;
+    }
+
+    extern "Rust" {
+        type WeakOwnerSlot;
+        type WeakRefSlot;
+        /// A `WeakOwner` of a value that counts its drops, and on its drop records whether a
+        /// `WeakRef` to it has expired.
+        #[expect(clippy::unnecessary_box_returns)]
+        fn new_weak_owner(value: u32) -> Box<WeakOwnerSlot>;
+        fn weak_owner_get(owner: &WeakOwnerSlot) -> Result<u32>;
+        fn weak_owner_add_weak(owner: &WeakOwnerSlot) -> Result<Box<WeakRefSlot>>;
+        /// The value, or -1 if its owner is gone.
+        fn weak_ref_try_get(weak: &WeakRefSlot) -> Result<i64>;
+        /// Drops `owner` from inside a `try_get()` on `weak`, and returns what a second
+        /// `try_get()` there finds, or -1 if nothing.
+        fn weak_owner_drop_inside_try_get(
+            owner: Box<WeakOwnerSlot>,
+            weak: &WeakRefSlot,
+        ) -> Result<i64>;
+        /// How many values of `new_weak_owner()` have been dropped.
+        fn weak_owner_drops() -> usize;
+        /// Whether the last value dropped saw its own `WeakRef` expired, from its destructor.
+        fn weak_owner_drop_seen_expired() -> bool;
     }
 
     extern "Rust" {

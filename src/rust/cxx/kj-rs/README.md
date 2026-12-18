@@ -36,6 +36,16 @@ Tests live in [`tests/`](tests/) and run as part of:
 bazel test //src/rust/cxx/...
 ```
 
+## Yielding to the event loop
+
+`kj_rs::yield_now().await` is `co_await kj::yield()`: the future resumes in a later turn, after
+the events already queued. Don't use `tokio::task::yield_now()` in a future that KJ drives. With
+no tokio runtime entered it wakes the waker and returns `Pending` once, which yields only if the
+next poll waits for that wake, and kj-rs also polls a future when C++ first awaits it, woken or
+not. capnp-kj polls a server's call once before C++ awaits it, so a Rust server whose call starts
+with tokio's yield runs on in the turn that dispatched the call. `tests/yield-test.c++` shows
+both.
+
 ## Event-loop-bound values in `Send` futures
 
 An embedder may run a KJ event loop, with its tasks, on different OS threads between turns, so

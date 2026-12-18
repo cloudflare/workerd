@@ -352,7 +352,12 @@ export const symlinkAndUnlinkAsyncCallbackTest = {
             ok(dstStat.isSymbolicLink());
           }
           strictEqual(readlinkSync(dst), src);
-          strictEqual(realpathSync(dst), src);
+          if (srcStat != null) {
+            strictEqual(realpathSync(dst), src);
+          } else {
+            // Like Node.js, a dangling link has no real path.
+            throws(() => realpathSync(dst), kENoentError);
+          }
         } catch (err) {
           reject(err);
         }

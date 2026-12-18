@@ -76,6 +76,7 @@ pub fn start_process() {
             predictable: false,
             gc_stress: false,
             bench_mode: false,
+            v8_background_threads: 0,
         })
         .expect("starting the process")
     });

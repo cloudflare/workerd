@@ -75,8 +75,10 @@ spec:
               drop: [ALL]
           resources:
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
           env:
             - name: POD_IP
               valueFrom:

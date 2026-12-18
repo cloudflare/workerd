@@ -110,7 +110,6 @@ struct ConstructorCallback<TypeWrapper, T, Ref<T>(Args...), kj::_::Indexes<index
       auto context = isolate->GetCurrentContext();
       auto& js = Lock::from(isolate);
       auto obj = args.This();
-      KJ_ASSERT(obj->InternalFieldCount() == Wrappable::INTERNAL_FIELD_COUNT);
 
       auto& wrapper = TypeWrapper::from(isolate);
 
@@ -139,7 +138,6 @@ struct ConstructorCallback<TypeWrapper, T, Ref<T>(Lock&, Args...), kj::_::Indexe
       auto context = isolate->GetCurrentContext();
       auto& js = Lock::from(isolate);
       auto obj = args.This();
-      KJ_ASSERT(obj->InternalFieldCount() == Wrappable::INTERNAL_FIELD_COUNT);
 
       auto& wrapper = TypeWrapper::from(isolate);
 
@@ -173,7 +171,6 @@ struct ConstructorCallback<TypeWrapper,
       auto context = isolate->GetCurrentContext();
       auto& js = Lock::from(isolate);
       auto obj = args.This();
-      KJ_ASSERT(obj->InternalFieldCount() == Wrappable::INTERNAL_FIELD_COUNT);
 
       auto& wrapper = TypeWrapper::from(isolate);
 
@@ -2066,8 +2063,6 @@ class ResourceWrapper {
     auto signature = v8::Signature::New(isolate, constructor);
 
     auto instance = constructor->InstanceTemplate();
-
-    instance->SetInternalFieldCount(Wrappable::INTERNAL_FIELD_COUNT);
 
     auto classname = v8StrIntern(isolate, typeName(typeid(T)));
 

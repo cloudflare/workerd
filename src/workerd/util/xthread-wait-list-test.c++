@@ -12,13 +12,11 @@ namespace {
 
 class NonCopyable {
  public:
-  NonCopyable() = default;
   KJ_DISALLOW_COPY_AND_MOVE(NonCopyable);
 };
 
 class MutableCopyOnly {
  public:
-  MutableCopyOnly() = default;
   MutableCopyOnly(MutableCopyOnly&) {}
 };
 

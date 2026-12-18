@@ -1,0 +1,36 @@
+using Workerd = import "/workerd/workerd.capnp";
+using EntrypointsModules = import "entrypoints-modules.capnp";
+
+# Runs the entrypoints suite against the C++ implementation
+# (api/workers-module.h), with
+# the flags the wd_test variants' dates give.
+#
+# No compatibilityDate: the wd_test variants supply the date axis and the
+# tests must hold at both extremes. nodejs_compat is for node:assert and
+# node:util, rpc for the dispatch checks under old dates.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "entrypoints-cpp",
+      worker = (
+        modules = EntrypointsModules.modules,
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+        durableObjectNamespaces = [
+          (className = "Checks", uniqueKey = "entrypoints-cpp-checks"),
+          (className = "Legacy", uniqueKey = "entrypoints-cpp-legacy"),
+        ],
+        durableObjectStorage = (inMemory = void),
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "SERVICE_NAME", text = "entrypoints-cpp"),
+          (name = "GREETER", service = (name = "entrypoints-cpp", entrypoint = "Greeter")),
+          (name = "INDIRECT_GREETER",
+           service = (name = "entrypoints-cpp", entrypoint = "IndirectGreeter")),
+          (name = "FLOW", service = (name = "entrypoints-cpp", entrypoint = "Flow")),
+          (name = "CHECKS", durableObjectNamespace = "Checks"),
+          (name = "LEGACY", durableObjectNamespace = "Legacy"),
+        ],
+      )
+    ),
+  ],
+);

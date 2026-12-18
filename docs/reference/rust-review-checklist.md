@@ -132,9 +132,11 @@ Rust types exposed to JavaScript via the JSG bindings follow these patterns:
   cause use-after-free when the child is collected prematurely. `Traced::trace` has no
   default; a struct with nothing to trace uses `#[jsg_traced]`, which checks that each field
   holds no GC references, rather than an empty `trace` next to a hand-written
-  `HoldsNoGcReferences`. `jsg::jsg_traced_unchecked!` makes the same claim without checking it;
+  `NoGcReferences` (`HoldsNoGcReferences` can't be implemented by hand: it is exactly `Traced` +
+  `NoGcReferences`). `jsg::jsg_traced_unchecked!` makes the same claim without checking it;
   accept it only for a type whose fields can't implement the marker, such as a wrapper of a type
-  from outside JSG.
+  from outside JSG. A type that GC must not drop, such as one holding a `kj_rs::LoopChecked`, and
+  that only an `IoOwned` holds, uses `#[jsg_no_gc_references]` and is not `Traced` at all.
 
 ### Rust JSG Safety Rules
 
@@ -165,7 +167,10 @@ some violations, and the README says which. Reviewers flag these:
   that a hand-written `impl Traced` visits through `borrow()`. A `jsg::Rc` or `TracedGlobal` in
   a std cell field of a `#[jsg_resource]` or `#[jsg_struct]` does not compile; these are the
   paths the compiler cannot see ([#7976](https://github.com/cloudflare/workerd/issues/7976)).
-- A hand-written `impl HoldsNoGcReferences` on a type whose `trace` visits something.
+- A hand-written `impl NoGcReferences` on a type that holds a GC reference, `Traced` or not.
+  The compiler doesn't check these impls, so check each new one. io-context's `Untraced<T>` and
+  the REPL's `Checked<T>` claim it deliberately for every `T`; io-context's `SpanBuilder`, which
+  holds only a C++ object, is the sound pattern.
 - A `jsg::v8::Global` inside a type with a hand-written `impl Traced`.
 - New C++ JSG (`jsg::Lock`, `JSG_TRY`/`JSG_CATCH`, `jsg::check`, `JsExceptionThrown`,
   `createTunneledException`, `makeInternalError`, `jsg::Data`/`jsg::Value`) in a `.c++` or `.h`

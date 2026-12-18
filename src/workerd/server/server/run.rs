@@ -51,6 +51,7 @@ use crate::config::Server;
 use crate::config::WorkerConfigs;
 use crate::config::capnp_error;
 use crate::config::text;
+use crate::isolate_cache::IsolateLimits;
 use crate::listen;
 use crate::listen::BoundSocket;
 use crate::listen::HttpSocket;
@@ -136,6 +137,12 @@ pub struct RunOptions {
     /// threads with replicated Workers and hash-shard each Durable Object namespace across bounded
     /// shard threads. Populated by `entry::serve`.
     pub multithread_host: Option<MultithreadHost>,
+    /// When `true` and `multithread_host` is `None` (because `--multithreaded` auto-sized to 1
+    /// loop on a small container), still enforce `--multithreaded` startup and runtime
+    /// restrictions so scaling a container up cannot break a previously working `--multithreaded`
+    /// deployment, and retain lazy isolate compilation and memory-scaled LRU eviction on the
+    /// single serving loop.
+    pub lazy_single_thread: bool,
 }
 
 /// The control channel (`--control-fd`), written line by line; a failed write is logged. The
@@ -220,7 +227,7 @@ fn check_multithread(
     options: &RunOptions,
     report: &Reporter,
 ) -> Result<bool> {
-    if options.multithread_host.is_none() {
+    if options.multithread_host.is_none() && !options.lazy_single_thread {
         return Ok(false);
     }
     if options.inspector.is_some() {
@@ -249,8 +256,9 @@ async fn start(
 
     let (drain, draining) = watch::channel(false);
     let drain = Rc::new(drain);
+    let has_control_fd = options.control.is_some();
     let (multithread_role, mut multithread_setup) =
-        prepare_multithread(&mut options, Rc::clone(&drain), pre_reload)?.unzip();
+        prepare_multithread(&factory, &mut options, Rc::clone(&drain), pre_reload)?.unzip();
     let mut control = Control(options.control.take(), options.announce.take());
     let bound = listen::bind_sockets(
         config,
@@ -277,15 +285,16 @@ async fn start(
         .map(|(_, address)| ClusterInit::Coordinator {
             address: address.clone(),
         });
+    let worker_configs = if multithread_role.is_some() {
+        WorkerConfigs::Coordinator(bound.inbound)
+    } else {
+        single_thread_worker_configs(&factory, &options, has_control_fd, bound.inbound)
+    };
     let server = Box::pin(Server::start(
         Rc::clone(&factory),
         &options.overrides,
         report,
-        if multithread_role.is_some() {
-            WorkerConfigs::Coordinator(bound.inbound)
-        } else {
-            WorkerConfigs::Eager(bound.inbound)
-        },
+        worker_configs,
         cluster_init,
         multithread_role,
         &HashSet::new(),
@@ -486,6 +495,7 @@ struct MultithreadSetup {
     acceptor_phase: watch::Sender<AcceptorPhase>,
     draining: Rc<watch::Sender<bool>>,
     test_compiler: bool,
+    isolate_limits: IsolateLimits,
     host: MultithreadHost,
     pool: Arc<WorkerPool>,
     alarm_hub: Arc<AlarmHub>,
@@ -495,7 +505,60 @@ struct MultithreadSetup {
     pre_reload: Option<PreReload>,
 }
 
+/// Parses a positive integer test override from `name` when `--control-fd` is active.
+fn control_fd_positive_env<T>(has_control_fd: bool, name: &str) -> Option<T>
+where
+    T: std::str::FromStr + Default + PartialOrd,
+{
+    has_control_fd
+        .then(|| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<T>().ok())
+                .filter(|value| *value > T::default())
+        })
+        .flatten()
+}
+
+fn single_thread_worker_configs(
+    factory: &Factory,
+    options: &RunOptions,
+    has_control_fd: bool,
+    inbound: HashMap<String, Vec<ffi::InboundListener>>,
+) -> WorkerConfigs<'static> {
+    if options.lazy_single_thread {
+        debug_assert!(
+            options.inspector.is_none(),
+            "check_multithread rejects --inspector-addr when lazy_single_thread is set"
+        );
+        factory.set_isolate_limits(isolate_limits_with_test_overrides(
+            has_control_fd,
+            IsolateLimits::for_single_thread(),
+        ));
+        WorkerConfigs::Coordinator(inbound)
+    } else {
+        WorkerConfigs::Eager(inbound)
+    }
+}
+
+fn isolate_limits_with_test_overrides(
+    has_control_fd: bool,
+    mut limits: IsolateLimits,
+) -> IsolateLimits {
+    if let Some(cap) = control_fd_positive_env(has_control_fd, "WORKERD_TEST_MAX_ISOLATES_PER_LOOP")
+    {
+        limits.max_isolates = Some(cap);
+    }
+    if let Some(interval_ms) =
+        control_fd_positive_env(has_control_fd, "WORKERD_TEST_SWEEP_INTERVAL_MS")
+    {
+        limits.sweep_interval = Duration::from_millis(interval_ms);
+    }
+    limits
+}
+
 fn prepare_multithread(
+    factory: &Factory,
     options: &mut RunOptions,
     draining: Rc<watch::Sender<bool>>,
     pre_reload: Option<PreReload>,
@@ -516,12 +579,19 @@ fn prepare_multithread(
         pool: Arc::clone(&pool),
         sessions: Rc::clone(&coordinator_sessions),
     };
+    let has_control_fd = options.control.is_some();
+    let isolate_limits = isolate_limits_with_test_overrides(
+        has_control_fd,
+        IsolateLimits::for_multithread(host.worker_count),
+    );
+    factory.set_isolate_limits(isolate_limits);
     let setup = MultithreadSetup {
         acceptor,
         acceptor_phase,
         draining,
-        test_compiler: options.control.is_some()
+        test_compiler: has_control_fd
             && std::env::var("WORKERD_TEST_LAZY_COMPILE").as_deref() == Ok("1"),
+        isolate_limits,
         host,
         pool,
         alarm_hub,
@@ -630,6 +700,7 @@ async fn start_socket_listeners(
     ));
     let thread_config = Arc::new(ThreadConfig {
         test_compiler: setup.test_compiler,
+        isolate_limits: setup.isolate_limits,
         host: setup.host,
         overrides: setup.overrides,
         deployments: server.report().deployments().clone(),
@@ -847,7 +918,8 @@ async fn serve_listeners(listeners: &mut Listeners) -> Result<()> {
 ///
 /// In a cluster, the instance first hands its Durable Objects off while it keeps serving, then
 /// leaves the cluster, and accepts requests for a grace period at least; the cluster's
-/// `stopTimeoutMs` bounds all of it, from the end of the shutdown delay.
+/// `stopTimeoutMs` bounds this from the end of the shutdown delay, apart from brief bounded
+/// deregister and peer-session flush windows that may extend past it on a late drain.
 pub async fn run(
     factory: Rc<Factory>,
     options: RunOptions,
@@ -957,6 +1029,7 @@ pub(crate) async fn run_with_pre_reload(
             .shutdown(server.factory(), mode, stop_deadline)
             .await
     } else {
+        ffi::factory_stop_compiler(server.factory().raw());
         Ok(())
     };
     serve_result.and(stopped)?;
@@ -964,42 +1037,27 @@ pub(crate) async fn run_with_pre_reload(
     Ok(())
 }
 
-/// Best-effort target window for `deregister` once all Durable Objects are stopped and
-/// `deadlines.leave` has passed, even if stopping them ran up to `deadlines.connections`. Capped
-/// at `deadlines.stop - PEER_SESSION_FLUSH` (without shortening `deadlines.connections`), so on a
-/// short or very late drain `deregister` may get less than this.
+/// Best-effort minimum window for `deregister` once all Durable Objects are stopped and
+/// `deadlines.leave` has passed. Granted from `now` even if stopping ran past `deadlines.stop`,
+/// so deregistration never times out immediately with zero time to expire the node's record.
 const DEREGISTER_MIN_WAIT: Duration = Duration::from_millis(500);
 
 /// Best-effort flush window for `ClusterNode::stop_peer_sessions` after `deadlines.connections`
-/// expires, capped at `deadlines.stop`, so peer requests woken as handoffs ended get a turn to
-/// answer `moved` and close their sessions cleanly instead of failing as `Peer disconnected.`.
-const PEER_SESSION_FLUSH: Duration = Duration::from_millis(250);
+/// expires. Granted from `now` even if a late drain already overran `deadlines.stop`, so peer
+/// requests woken as handoffs ended get a turn to answer `moved` and close their sessions cleanly
+/// instead of failing as `Peer disconnected.`. Matches `PEER_CLOSE_TIMEOUT` (1 s) in
+/// `factory/worker-factory-rpc.c++`, which bounds how long a closing peer session waits for the
+/// peer to read `Abort` and close its side.
+const PEER_SESSION_FLUSH: Duration = Duration::from_secs(1);
 
 /// Best-effort deadline for `Cluster::deregister` once all Durable Objects are stopped and
-/// `deadlines.leave` has passed: up to `DEREGISTER_MIN_WAIT` from `now`, capped at
-/// `deadlines.stop - PEER_SESSION_FLUSH` (never shortening `deadlines.connections`) so a slow
-/// deregistration cannot starve `stop_peer_sessions()` or overrun `deadlines.stop`.
+/// `deadlines.leave` has passed: `deadlines.connections`, or `DEREGISTER_MIN_WAIT` from `now` if
+/// later, so a late drain past `deadlines.stop` still gets a bounded window to deregister.
 fn deregister_deadline(
     now: tokio::time::Instant,
     deadlines: cluster::Deadlines,
 ) -> tokio::time::Instant {
-    let reserve = deadlines
-        .stop
-        .checked_sub(PEER_SESSION_FLUSH)
-        .unwrap_or(deadlines.connections);
-    let cap = reserve.max(deadlines.connections).min(deadlines.stop);
-    let min_leave = now + DEREGISTER_MIN_WAIT;
-    deadlines.connections.max(min_leave).min(cap)
-}
-
-/// Best-effort deadline for flushing `ClusterNode::stop_peer_sessions` after
-/// `deadlines.connections` expires: up to `PEER_SESSION_FLUSH` from `now`, capped at
-/// `deadlines.stop`.
-fn peer_session_flush_deadline(
-    now: tokio::time::Instant,
-    deadlines: cluster::Deadlines,
-) -> tokio::time::Instant {
-    (now + PEER_SESSION_FLUSH).min(deadlines.stop)
+    deadlines.connections.max(now + DEREGISTER_MIN_WAIT)
 }
 
 /// Waits until `deadlines.leave` has passed, returning `false` if `deadlines.leave` is after
@@ -1068,10 +1126,10 @@ where
     // expires, after this process exited.
     if stopped {
         if wait_until_leave_due(deadlines).await {
-            // All Durable Objects are already stopped: even if stopping them ran up to
-            // `connections`, give deregistration a best-effort window (capped before `stop` to
-            // preserve peer-session flushing) to expire the node's record so peers take over its
-            // unreleased objects at once rather than waiting out the lease.
+            // All Durable Objects are already stopped: even if stopping them ran past
+            // `connections` or `stop`, give deregistration a bounded best-effort window to expire
+            // the node's record so peers take over its unreleased objects at once rather than
+            // waiting out the lease.
             let leave_by = deregister_deadline(tokio::time::Instant::now(), deadlines);
             match tokio::time::timeout_at(leave_by, node.cluster.deregister()).await {
                 Ok(Ok(())) => {}
@@ -1107,7 +1165,7 @@ async fn finish_cluster_connections<F>(
 where
     F: std::future::Future<Output = Result<()>> + futures::future::FusedFuture,
 {
-    let finished = async {
+    let wait_connections = async {
         if !serving.is_terminated() {
             serving.as_mut().await?;
         }
@@ -1121,7 +1179,20 @@ where
         }
         Ok::<_, crate::Error>(())
     };
-    let finished = tokio::time::timeout_at(deadlines.connections, finished);
+    finish_cluster_connections_with(deadlines, wait_connections, || node.stop_peer_sessions()).await
+}
+
+async fn finish_cluster_connections_with<C, F, Fut>(
+    deadlines: cluster::Deadlines,
+    wait_connections: C,
+    flush_peer_sessions: F,
+) -> Result<()>
+where
+    C: std::future::Future<Output = Result<()>>,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let finished = tokio::time::timeout_at(deadlines.connections, wait_connections);
     if let Ok(result) = finished.await {
         result?;
     } else {
@@ -1132,8 +1203,7 @@ where
         // Peer requests woken as handoffs ended have not run on their objects and only need a
         // turn to answer `moved` and close their sessions cleanly; otherwise exiting drops the
         // peer sockets and peers treat the disconnect as after delivery.
-        let flush_by = peer_session_flush_deadline(tokio::time::Instant::now(), deadlines);
-        let flush = tokio::time::timeout_at(flush_by, node.stop_peer_sessions());
+        let flush = tokio::time::timeout(PEER_SESSION_FLUSH, flush_peer_sessions());
         if flush.await.is_err() {
             tracing::warn!(
                 "stopping with peer sessions still open after the flush deadline: they end \

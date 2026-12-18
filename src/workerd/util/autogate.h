@@ -97,13 +97,6 @@ namespace workerd::util {
   V(STARTUP_SNAPSHOT)                                                                              \
   /* Enables the TypeScript web streams implementation */                                          \
   V(TS_WEB_STREAMS)                                                                                \
-  /* Visits handles that would otherwise stay unvisited strong roots, so cycles through them can   \
-     be collected; jsg::TracedOwn makes these visits safe when their owner moves. Today this       \
-     covers the resolvers of a stream's pending reads, so a ReadableStream whose read never        \
-     settles can be collected, and the Cursor held by a SQL cursor's iterators. When disabled,     \
-     they stay strong roots and keep such a stream or cursor alive until its isolate is torn       \
-     down, and jsg::TracedOwn behaves like kj::Own. */                                             \
-  V(GC_COMPLETE_TRACING)                                                                           \
   /* The `navigator` global and its Navigator class are the TypeScript implementation from the     \
      per-isolate bootstrap (src/per_isolate/navigator.ts) rather than the C++ class in             \
      api/global-scope.h. */                                                                        \
@@ -186,7 +179,22 @@ namespace workerd::util {
      Socket whose request ended before `opened` settled can be collected. When disabled, they      \
      hold it strongly and keep it, with its streams, alive until its isolate is torn down. See     \
      Socket::trackOpenedState(). */                                                                \
-  V(SOCKET_OPENED_STATE_WEAK)
+  V(SOCKET_OPENED_STATE_WEAK)                                                                      \
+  /* node-internal:zlib, the native half of node:zlib, is the Rust module (src/rust/api/zlib.rs    \
+     and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). The Rust module      \
+     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when an        \
+     isolate's modules are registered, so a toggle applies to isolates created after it. */        \
+  V(NODE_ZLIB_RUST)                                                                                \
+  /* The codec behind the TypeScript CompressionStream and DecompressionStream, which              \
+     nativeOps('compression').newCompressionCodec() returns, is the Rust CompressionCodec          \
+     (src/rust/compression-codec) rather than the C++ one (api/compression.h). The Rust codec      \
+     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when a         \
+     codec is created. The legacy C++ CompressionStream keeps the C++ codec. */                    \
+  V(COMPRESSION_CODEC_RUST)                                                                        \
+  /* WorkerEntrypoint, DurableObject and WorkflowEntrypoint, the base classes that                 \
+     cloudflare:workers exports, are the TypeScript classes from the per-isolate bootstrap         \
+     (src/per_isolate/entrypoints.ts) rather than the C++ classes in api/workers-module.h. */       \
+  V(TS_RPC_ENTRYPOINTS)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

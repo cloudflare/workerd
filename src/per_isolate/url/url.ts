@@ -71,6 +71,13 @@ const backend = require(
   compatFlags['url_standard'] === true ? 'url/ada-backend' : 'url/kj-backend'
 ) as UrlBackend<unknown>;
 
+// Under nodejs_compat, the standard URL's parse errors carry the code Node.js
+// gives them.
+const kNodeErrorCodes =
+  compatFlags['url_standard'] === true &&
+  (compatFlags['nodejs_compat'] === true ||
+    compatFlags['nodejs_compat_v2'] === true);
+
 const kDeleteHasValueArg =
   compatFlags['urlsearchparams_delete_has_value_arg'] === true;
 // The legacy backend's URL attributes are own properties of each instance
@@ -88,9 +95,42 @@ const { getPrivateSymbol } = nativeOps('util');
 const kUrlBrand = getPrivateSymbol('workerd:URL');
 const kSearchParamsBrand = getPrivateSymbol('workerd:URLSearchParams');
 
+const kInvalidUrl = 'Invalid URL string.';
+
 const kInvalidHref =
   "Failed to set the 'href' property on 'URL': the provided value is not " +
   "of type 'valid URL string'.";
+
+// The descriptor Node.js's error properties have: an own enumerable data
+// property, defined without running a setter user code put on a prototype.
+// Reused, its value set just before each use.
+const kErrorProperty = {
+  __proto__: null,
+  value: undefined,
+  writable: true,
+  enumerable: true,
+  configurable: true,
+} as PropertyDescriptor;
+
+function defineErrorProperty(error: Error, key: string, value: string): void {
+  kErrorProperty.value = value;
+  ObjectDefineProperty(error, key, kErrorProperty);
+  kErrorProperty.value = undefined;
+}
+
+// What Node.js throws for an input that doesn't parse: code ERR_INVALID_URL,
+// and which input (and base) failed.
+function nodeInvalidUrlError(
+  message: string,
+  input: string,
+  base: string | undefined
+): TypeError {
+  const error = new TypeError(message);
+  defineErrorProperty(error, 'code', 'ERR_INVALID_URL');
+  defineErrorProperty(error, 'input', input);
+  if (base !== undefined) defineErrorProperty(error, 'base', base);
+  return error;
+}
 
 // ---------------------------------------------------------------------------
 // WebIDL conversions
@@ -154,9 +194,13 @@ function sequenceInit(
   for (let i = 0; i < sequences.length; i++) {
     const pair = sequences[i] as string[];
     if (pair.length !== 2) {
-      throw new TypeError(
+      const error = new TypeError(
         `${kConstructSearchParams}: each sequence must be a name-value pair.`
       );
+      if (kNodeErrorCodes) {
+        defineErrorProperty(error, 'code', 'ERR_INVALID_TUPLE');
+      }
+      throw error;
     }
     entries[entries.length] = [pair[0] as string, pair[1] as string];
   }
@@ -228,7 +272,15 @@ class URL {
     } else {
       requireArguments(arguments.length, 1, "Failed to construct 'URL'");
       const urlString = toUSVString(url);
-      state = backend.parse(urlString, toOptionalUSVString(base));
+      const baseString = toOptionalUSVString(base);
+      if (kNodeErrorCodes) {
+        state = backend.tryParse(urlString, baseString);
+        if (state === undefined) {
+          throw nodeInvalidUrlError(kInvalidUrl, urlString, baseString);
+        }
+      } else {
+        state = backend.parse(urlString, baseString);
+      }
     }
     this.#state = state;
     this.#searchParams = undefined;
@@ -253,8 +305,11 @@ class URL {
   }
   set href(value: string) {
     const state = urlState(this);
-    if (!backend.set(state, HREF, toUSVString(value))) {
-      throw new TypeError(kInvalidHref);
+    const href = toUSVString(value);
+    if (!backend.set(state, HREF, href)) {
+      throw kNodeErrorCodes
+        ? nodeInvalidUrlError(kInvalidHref, href, undefined)
+        : new TypeError(kInvalidHref);
     }
   }
 

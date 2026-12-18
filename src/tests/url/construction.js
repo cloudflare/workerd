@@ -26,6 +26,25 @@ export const parseFailures = {
         () => new URL('http://[', 'http://a/'),
         invalid('Invalid URL string.')
       );
+      // With nodejs_compat, as every cell has, the standard backend's errors
+      // also carry what Node.js puts on them.
+      throws(() => new URL('nope'), {
+        code: 'ERR_INVALID_URL',
+        input: 'nope',
+      });
+      throws(() => new URL('/x', 'nope'), {
+        code: 'ERR_INVALID_URL',
+        input: '/x',
+        base: 'nope',
+      });
+      // Own enumerable data properties, as on Node.js's errors.
+      throws(
+        () => new URL('nope'),
+        (err) => {
+          deepStrictEqual(Object.keys(err), ['code', 'input']);
+          return true;
+        }
+      );
     } else {
       // kj::Url resolves it as a relative reference.
       strictEqual(new URL('http://[', 'http://a/').href, 'http://[');

@@ -675,3 +675,48 @@ export const testUrlPattern = {
     });
   },
 };
+
+// Under nodejs_compat, URL's parse errors carry the code Node.js gives them.
+export const testUrlErrorCodes = {
+  test() {
+    throws(
+      () => new URL('bad'),
+      (err) =>
+        err instanceof TypeError &&
+        err.code === 'ERR_INVALID_URL' &&
+        err.input === 'bad' &&
+        !('base' in err)
+    );
+    throws(() => new URL('a', 'bad'), {
+      name: 'TypeError',
+      code: 'ERR_INVALID_URL',
+      input: 'a',
+      base: 'bad',
+    });
+
+    const parsed = new URL('http://a/');
+    throws(
+      () => {
+        parsed.href = 'bad';
+      },
+      { name: 'TypeError', code: 'ERR_INVALID_URL', input: 'bad' }
+    );
+
+    // Both go through the URL constructor.
+    throws(() => fileURLToPath('bad'), {
+      code: 'ERR_INVALID_URL',
+      input: 'bad',
+    });
+    throws(() => url.urlToHttpOptions(new URL('')), {
+      code: 'ERR_INVALID_URL',
+      input: '',
+    });
+
+    for (const init of [[['a']], [['a', 'b', 'c']], [['a', 'b'], []]]) {
+      throws(() => new URLSearchParams(init), {
+        name: 'TypeError',
+        code: 'ERR_INVALID_TUPLE',
+      });
+    }
+  },
+};

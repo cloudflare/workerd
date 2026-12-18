@@ -34,7 +34,7 @@ fn protected_namespaces_and_empty_workflows_are_supported() {
 }
 
 #[test]
-fn isolate_local_storage_and_counters_are_obstacles() {
+fn in_memory_storage_is_an_obstacle_while_bundled_ratelimit_is_allowed() {
     let found = collect(|config| {
         let mut services = config.init_services(2);
         let mut memory = services.reborrow().get(0);
@@ -49,14 +49,10 @@ fn isolate_local_storage_and_counters_are_obstacles() {
         modules.reborrow().get(0).set_bundled("/workerd/r2.js");
         modules.get(1).set_bundled("/workerd/ratelimit.js");
     });
-    assert_eq!(found.len(), 2);
+    assert_eq!(found.len(), 1);
     assert_eq!(
         found[0].message,
         "service memory: --multithreaded cannot be used with inMemory Durable Object storage; use localDisk instead."
-    );
-    assert_eq!(
-        found[1].message,
-        "service limits: --multithreaded cannot be used with the bundled ratelimit Worker (its counters live in isolate-local memory)."
     );
 }
 

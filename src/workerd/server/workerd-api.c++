@@ -10,6 +10,7 @@
 #include <workerd/api/bench-api/ffi.rs.h>
 #include <workerd/api/crypto/impl.h>
 #include <workerd/api/execution-context/execution-context.h>
+#include <workerd/api/hyperdrive.h>
 #include <workerd/api/memory-cache-api/ffi.rs.h>
 #include <workerd/api/streams/standard.h>
 #include <workerd/io/features.h>
@@ -137,6 +138,7 @@ struct WorkerdApi::Impl final {
   JsgWorkerdIsolate jsgIsolate;
   api::MemoryCacheProvider& memoryCacheProvider;
   const PythonConfig& pythonConfig;
+  kj::Maybe<BundledProcessConfig> bundledProcess;
 
   class Configuration {
    public:
@@ -170,7 +172,8 @@ struct WorkerdApi::Impl final {
       kj::Own<JsgIsolateObserver> observerParam,
       api::MemoryCacheProvider& memoryCacheProvider,
       const PythonConfig& pythonConfig = defaultConfig,
-      kj::Maybe<jsg::SnapshotConfig> snapshotConfig = kj::none)
+      kj::Maybe<jsg::SnapshotConfig> snapshotConfig = kj::none,
+      kj::Maybe<BundledProcessConfig> bundledProcess = kj::none)
       : features(capnp::clone(featuresParam)),
         extensions(extensionsParam),
         observer(kj::atomicAddRef(*observerParam)),
@@ -183,7 +186,8 @@ struct WorkerdApi::Impl final {
             /*instantiateTypeWrapper=*/true,
             kj::mv(snapshotConfig)),
         memoryCacheProvider(memoryCacheProvider),
-        pythonConfig(pythonConfig) {
+        pythonConfig(pythonConfig),
+        bundledProcess(kj::mv(bundledProcess)) {
     jsgIsolate.runInLockScope([&](JsgWorkerdIsolate::Lock& lock) {
       if (isNewModuleRegistryEnabled(featuresParam)) {
         jsgIsolate.setUsingNewModuleRegistry();
@@ -209,7 +213,8 @@ WorkerdApi::WorkerdApi(jsg::V8System& v8System,
     const PythonConfig& pythonConfig,
     kj::Array<Worker::Api::InboundListener> inboundListeners,
     kj::Maybe<jsg::SnapshotConfig> snapshotConfig,
-    kj::Maybe<const EmbedderBootstrap&> embedderBootstrap)
+    kj::Maybe<const EmbedderBootstrap&> embedderBootstrap,
+    kj::Maybe<BundledProcessConfig> bundledProcess)
     : impl(kj::heap<Impl>(v8System,
           features,
           extensions,
@@ -218,7 +223,8 @@ WorkerdApi::WorkerdApi(jsg::V8System& v8System,
           kj::mv(observer),
           memoryCacheProvider,
           pythonConfig,
-          kj::mv(snapshotConfig))),
+          kj::mv(snapshotConfig),
+          kj::mv(bundledProcess))),
       inboundListeners(kj::mv(inboundListeners)),
       embedderBootstrap(embedderBootstrap) {}
 WorkerdApi::~WorkerdApi() noexcept(false) {}
@@ -257,13 +263,7 @@ NamedExport WorkerdApi::unwrapExport(jsg::Lock& lock, v8::Local<v8::Value> expor
       lock.v8Context(), exportVal);
 }
 EntrypointClasses WorkerdApi::getEntrypointClasses(jsg::Lock& lock) const {
-  auto& typedLock = kj::downcast<JsgWorkerdIsolate::Lock>(lock);
-
-  return {
-    .workerEntrypoint = typedLock.getConstructor<api::WorkerEntrypoint>(lock.v8Context()),
-    .durableObject = typedLock.getConstructor<api::DurableObjectBase>(lock.v8Context()),
-    .workflowEntrypoint = typedLock.getConstructor<api::WorkflowEntrypoint>(lock.v8Context()),
-  };
+  return api::getEntrypointClasses(kj::downcast<JsgWorkerdIsolate::Lock>(lock));
 }
 const jsg::TypeHandler<Worker::Api::ErrorInterface>& WorkerdApi::getErrorInterfaceTypeHandler(
     jsg::Lock& lock) const {
@@ -502,6 +502,12 @@ void WorkerdApi::compileModules(jsg::Lock& lockParam,
                                  : jsg::ModuleRegistry::Type::BUILTIN);
       }
     }
+
+    KJ_IF_SOME(bundled, impl->bundledProcess) {
+      modules->addBuiltinModule("workerd:bundled",
+          lockParam.alloc<BundledProcess>(kj::str(bundled.processId), bundled.clockSkew.addRef()),
+          jsg::ModuleRegistry::Type::BUILTIN);
+    }
   });
 }
 
@@ -517,11 +523,15 @@ WD_STRONG_BOOL(IsInternalBinding);
 //   too), which no snapshotClone() copies.
 // * MEMORY_CACHE: a MemoryCache holds a binding into the factory-wide shared cache, acquired
 //   from the provider at construction.
-// * WRAPPED: the binding is whatever JS an internal module returns, and the Hyperdrive wrapper
-//   registers a connect override on the zygote's global scope, which the restored Worker's
-//   fresh global scope would lack.
 // * LOOPBACK_*: only ever `ctx.exports` entries, built for the real Worker after the zygote has
 //   run; their classes do not transfer.
+//
+// A WRAPPED binding is whatever an internal module returns for its inner bindings, so its kind
+// says nothing about the object: it qualifies when every inner binding does, and the zygote then
+// holds what the module returned to the same checks as anything else the top level leaves
+// behind (see docs/startup-snapshot.md). The Hyperdrive wrappers are refused up front: each maps
+// a virtual host when it is built, which always fails the zygote, so letting one in would only
+// run the Worker's top level twice.
 bool WorkerdApi::isBindingTransferableThroughSnapshot(Global::Reader global) {
   switch (global.which()) {
     case Global::TEXT:
@@ -540,9 +550,14 @@ bool WorkerdApi::isBindingTransferableThroughSnapshot(Global::Reader global) {
     case Global::WORKER_LOADER:
     case Global::WORKERD_DEBUG_PORT:
       return true;
+    case Global::WRAPPED:
+      if (api::isHyperdriveWrapperModule(global.getWrapped().getModuleName())) return false;
+      for (auto inner: global.getWrapped().getInnerBindings()) {
+        if (!isBindingTransferableThroughSnapshot(inner)) return false;
+      }
+      return true;
     case Global::CRYPTO_KEY:
     case Global::MEMORY_CACHE:
-    case Global::WRAPPED:
     case Global::LOOPBACK_SERVICE_STUB:
     case Global::LOOPBACK_EPHEMERAL_ACTOR_NAMESPACE:
     case Global::LOOPBACK_DURABLE_ACTOR_NAMESPACE:
@@ -803,7 +818,8 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
     capnp::List<config::Extension>::Reader extensions,
     kj::Maybe<kj::String> maybeFallbackService,
     kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts,
-    jsg::modules::ModuleRegistry::Builder::Options options) {
+    jsg::modules::ModuleRegistry::Builder::Options options,
+    kj::Maybe<BundledProcessConfig> bundledProcess) {
 
   return newWorkerModuleRegistry<JsgWorkerdIsolate_TypeWrapper>(maybeSource, featureFlags,
       bundleBase,
@@ -929,6 +945,20 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
 
     builder.add(publicExtensionsBuilder.finish());
     builder.add(privateExtensionsBuilder.finish());
+
+    KJ_IF_SOME(bundled, bundledProcess) {
+      jsg::modules::ModuleBundle::BuiltinBuilder bundledBuilder(
+          jsg::modules::ModuleBundle::BuiltinBuilder::Type::BUILTIN);
+      static const auto kBundledSpecifier = "workerd:bundled"_url;
+      bundledBuilder.addSynthetic(kBundledSpecifier,
+          jsg::modules::Module::newJsgObjectModuleHandler<BundledProcess,
+              JsgWorkerdIsolate_TypeWrapper>(
+              [processId = kj::str(bundled.processId), clockSkew = bundled.clockSkew.addRef()](
+                  jsg::Lock& js) mutable {
+        return js.alloc<BundledProcess>(kj::str(processId), clockSkew.addRef());
+      }));
+      builder.add(bundledBuilder.finish());
+    }
 
     // If we have a fallback service configured, add the fallback bundle.
     // The fallback bundle is used only in workerd local development mode.

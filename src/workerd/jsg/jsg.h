@@ -13,7 +13,6 @@
 #include <workerd/jsg/exception.h>
 #include <workerd/jsg/macro-meta.h>
 #include <workerd/jsg/memory.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/sentry.h>
 #include <workerd/util/strong-bool.h>
 #include <workerd/util/thread-scopes.h>
@@ -88,7 +87,9 @@ namespace workerd::jsg {
     jsgSuper::jsgVisitForGc(visitor);                                                              \
     ::workerd::jsg::visitSubclassForGc<Type>(this, visitor);                                       \
   }                                                                                                \
-  static void jsgConfiguration(__VA_ARGS__);                                                       \
+  /* Declared only so that JSG can read its parameter type in unevaluated contexts; it is never */ \
+  /* defined or called. */                                                                         \
+  [[maybe_unused]] static void jsgConfiguration(__VA_ARGS__);                                      \
   /* This declaration is part of JSG's registration protocol but is not instantiated for every */  \
   /* resource type, so retaining it and allowing it to be unused is intentional. */                \
   template <typename Registry, typename Self>                                                      \
@@ -673,7 +674,8 @@ using HasGetTemplateOverload = decltype(kj::instance<T&>().getTemplate(
 // Like JSG_STRUCT_TS_OVERRIDE, however it enables dynamic selection of TS_OVERRIDE.
 // Should be placed adjacent to the JSG_STRUCT declaration, inside the same struct definition.
 #define JSG_STRUCT_TS_OVERRIDE_DYNAMIC(...)                                                        \
-  static void jsgConfiguration(__VA_ARGS__);                                                       \
+  /* Declared only for its parameter type; see JSG_RESOURCE_TYPE. */                               \
+  [[maybe_unused]] static void jsgConfiguration(__VA_ARGS__);                                      \
   template <typename Registry>                                                                     \
   static void registerTypeScriptDynamicOverride(Registry& registry, ##__VA_ARGS__)
 
@@ -2518,9 +2520,6 @@ bool isInGcDestructor();
 // example a `RingBuffer` element relocated as the buffer grows, is traced again by the
 // container's next visit.
 //
-// Making handles strong is behind the gc-complete-tracing autogate; with the gate disabled, a
-// `TracedOwn<T>` behaves like a `kj::Own<T>`.
-//
 // `T` must not be refcounted. Another `kj::Own` from `kj::addRef()` could keep the object alive
 // after the `TracedOwn` is destroyed, with traced handles that nothing visits any more.
 template <typename T>
@@ -2569,20 +2568,17 @@ class TracedOwn {
   // Makes the object's handles strong now, for an owner that is about to stop visiting it while
   // still holding it.
   void makeStrong() {
-    if (visitedIn != nullptr) {
-      if (inner.get() != nullptr &&
-          util::Autogate::isEnabled(util::AutogateKey::GC_COMPLETE_TRACING)) {
-        KJ_ASSERT(v8::Locker::IsLocked(visitedIn), "TracedOwn moved without the isolate lock");
-        // The handles' targets may have died in the GC that is finalizing the owner, so the moved
-        // object would fail later, far from this move. Release builds log it rather than abort,
-        // since a move whose targets are still alive works.
-        if (isInGcDestructor()) {
-          DEBUG_FATAL_RELEASE_LOG(ERROR, "TracedOwn moved during GC finalization");
-        }
-        GcVisitor::makeStrong(visitedIn, *inner);
+    if (visitedIn != nullptr && inner.get() != nullptr) {
+      KJ_ASSERT(v8::Locker::IsLocked(visitedIn), "TracedOwn moved without the isolate lock");
+      // The handles' targets may have died in the GC that is finalizing the owner, so the moved
+      // object would fail later, far from this move. Release builds log it rather than abort,
+      // since a move whose targets are still alive works.
+      if (isInGcDestructor()) {
+        DEBUG_FATAL_RELEASE_LOG(ERROR, "TracedOwn moved during GC finalization");
       }
-      visitedIn = nullptr;
+      GcVisitor::makeStrong(visitedIn, *inner);
     }
+    visitedIn = nullptr;
   }
 
   // Hands out the object with its handles strong, so it can outlive the owner that visited it.
@@ -3075,6 +3071,10 @@ class Lock {
     // are to be replaced by js.alloc<T>(...). For now, these are functionally equivalent.
     return Ref<T>(kj::refcounted<T>(kj::fwd<Params>(params)...));
   }
+
+  // Like alloc, except it returns the wrapped JS object.
+  template <typename T, typename... Params>
+  JsObject allocWrapped(Params&&... params);
 
   // Like alloc() but attaches an external memory adjustment of size indicated by `accountedSize`.
   template <typename T, typename... Params>

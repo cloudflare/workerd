@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use ::worker::Interface;
 use futures::FutureExt;
+use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use futures::future::RemoteHandle;
 use futures::future::Shared;
@@ -52,6 +53,7 @@ use crate::channels::ActorIdHandle;
 use crate::channels::Channel;
 use crate::channels::ChannelFactory;
 use crate::channels::ChannelTable;
+use crate::channels::CompiledPin;
 use crate::channels::DynamicSource;
 use crate::channels::Frankenvalue;
 use crate::channels::NewActor;
@@ -73,6 +75,8 @@ use crate::config::Server;
 use crate::config::capnp_error;
 use crate::config::invalid_config_error;
 use crate::config::text;
+use crate::isolate_cache::EvictableIsolate;
+use crate::isolate_cache::InFlightCompileGuard;
 use crate::loader::WorkerLoaderNamespace;
 use crate::loader::dynamic_transfer_error;
 
@@ -181,7 +185,7 @@ pub enum WorkerStartup {
     },
 }
 
-type Startup = Shared<LocalBoxFuture<'static, Result<()>>>;
+type Startup = Shared<LocalBoxFuture<'static, Result<Rc<KjOwn<ffi::CompiledWorker>>>>>;
 
 /// Lifecycle state of a worker's isolate on this loop.
 enum IsolateState {
@@ -191,6 +195,27 @@ enum IsolateState {
     Compiled(Rc<KjOwn<ffi::CompiledWorker>>),
     /// Condemned isolate taken out for recycling or dynamic-worker unload.
     Condemned,
+}
+
+/// Which compilation path is publishing a freshly built isolate into [`IsolateState`].
+#[derive(Clone, Copy)]
+enum PublishKind {
+    /// Lazy first compile (or recompile after eviction): requires [`IsolateState::Uncompiled`]
+    /// and clears `self.startup`.
+    Lazy,
+    /// Memory-limit recycle: replaces [`IsolateState::Condemned`].
+    Recycle,
+}
+
+/// How [`WorkerService::take_for_retire`] transitions [`IsolateState`] when retiring an isolate.
+#[derive(Clone, Copy)]
+enum RetireMode {
+    /// Unlink background work and remove from the LRU while leaving [`IsolateState`] untouched.
+    UnlinkOnly,
+    /// Transition `Compiled` -> `Uncompiled` (leaving `Condemned` untouched), unlink, and drop.
+    ResetToUncompiled,
+    /// Transition any state -> `Condemned`, unlink any prior `Compiled` isolate, and drop.
+    Condemn,
 }
 
 /// A linked service can receive calls before its isolate exists.
@@ -1024,11 +1049,7 @@ impl WorkerService {
         if self.channels.borrow().is_some() {
             return Err(kj::failed!("already called link_channels()"));
         }
-        let worker = match &*self.worker.borrow() {
-            IsolateState::Compiled(worker) => Some(Rc::clone(worker)),
-            IsolateState::Uncompiled | IsolateState::Condemned => None,
-        };
-        if let Some(worker) = worker {
+        if let Some(worker) = self.current_compiled() {
             self.install_exporter(&worker, &channels);
         }
         *self.channels.borrow_mut() = Some(Rc::new(channels));
@@ -1082,16 +1103,166 @@ impl WorkerService {
             .is_some_and(|spec| spec.spec.memory_limit_mb != 0)
     }
 
-    fn has_compiled(&self) -> bool {
-        matches!(&*self.worker.borrow(), IsolateState::Compiled(_))
+    fn is_evictable(&self) -> bool {
+        !self.broken.get()
+            && self
+                .metadata
+                .config
+                .as_ref()
+                .is_some_and(|config| config.lazy)
+    }
+
+    /// Returns the live compiled isolate without mutating LRU order.
+    fn current_compiled(&self) -> Option<Rc<KjOwn<ffi::CompiledWorker>>> {
+        match &*self.worker.borrow() {
+            IsolateState::Compiled(worker) => Some(Rc::clone(worker)),
+            IsolateState::Uncompiled | IsolateState::Condemned => None,
+        }
+    }
+
+    /// Returns the live compiled isolate and marks it most recently used in the per-loop LRU.
+    fn pin_compiled(&self) -> Option<Rc<KjOwn<ffi::CompiledWorker>>> {
+        let worker = self.current_compiled()?;
+        self.factory.touch_isolate(self);
+        Some(worker)
+    }
+
+    /// Refreshes LRU order and returns `true` when `worker` is still the live isolate.
+    fn pin_if_current(&self, worker: &Rc<KjOwn<ffi::CompiledWorker>>) -> bool {
+        let is_current = self
+            .current_compiled()
+            .is_some_and(|cur| Rc::ptr_eq(&cur, worker));
+        if is_current {
+            self.factory.touch_isolate(self);
+        }
+        is_current
     }
 
     fn compiled(&self) -> Result<Rc<KjOwn<ffi::CompiledWorker>>> {
+        if let Some(worker) = self.pin_compiled() {
+            return Ok(worker);
+        }
         match &*self.worker.borrow() {
-            IsolateState::Compiled(worker) => Ok(Rc::clone(worker)),
             IsolateState::Uncompiled => Err(kj::failed!("Worker has not started")),
             IsolateState::Condemned => Err(kj::overloaded!("Worker is restarting.")),
+            IsolateState::Compiled(_) => unreachable!(),
         }
+    }
+
+    fn is_uncompiled(&self) -> bool {
+        matches!(&*self.worker.borrow(), IsolateState::Uncompiled)
+    }
+
+    fn is_compiled(&self) -> bool {
+        matches!(
+            &*self.worker.borrow(),
+            IsolateState::Compiled(worker) if !ffi::worker_is_condemned(worker)
+        )
+    }
+
+    fn begin_compile(&self) -> Option<InFlightCompileGuard> {
+        self.is_evictable().then(|| self.factory.begin_compile())
+    }
+
+    /// Publishes a freshly compiled isolate into [`IsolateState::Compiled`], installs its OTLP
+    /// exporter and termination watcher, registers it in the per-loop LRU if lazy-evictable, and
+    /// runs post-publish eviction while the returned `Rc` pins the new isolate
+    /// (`strong_count >= 2`). Releases the `RefCell` borrow before dropping any prior state or
+    /// calling into `ffi::worker_unlink()` / `Factory::evict_over_cap()`.
+    fn publish_compiled(
+        self: &Rc<Self>,
+        compiled: KjOwn<ffi::CompiledWorker>,
+        channels: &LinkedChannels,
+        in_flight: Option<InFlightCompileGuard>,
+        kind: PublishKind,
+    ) -> Result<Rc<KjOwn<ffi::CompiledWorker>>> {
+        if self.broken.get() {
+            ffi::worker_unlink(&compiled);
+            return Err(invalid_config_error());
+        }
+        self.install_exporter(&compiled, channels);
+        let compiled = Rc::new(compiled);
+        let replaced = {
+            let mut state = self.worker.borrow_mut();
+            if matches!(kind, PublishKind::Lazy) && !matches!(*state, IsolateState::Uncompiled) {
+                drop(state);
+                ffi::worker_unlink(&compiled);
+                return Err(kj::failed!("Worker already started"));
+            }
+            std::mem::replace(&mut *state, IsolateState::Compiled(Rc::clone(&compiled)))
+        };
+        drop(replaced);
+        self.watch_termination(&compiled);
+        if matches!(kind, PublishKind::Lazy) {
+            drop(self.startup.take());
+        }
+        drop(in_flight);
+        if self.is_evictable() {
+            self.factory.register_isolate(self);
+            // `compiled` stays live on this stack (`Rc::strong_count >= 2`), protecting the
+            // freshly published isolate from being evicted by `evict_over_cap()`.
+            self.factory.evict_over_cap();
+        }
+        Ok(compiled)
+    }
+
+    /// Extracts any compiled isolate according to `mode`, releasing the `RefCell` borrow before
+    /// the caller unlinks or drops it.
+    fn take_for_retire(&self, mode: RetireMode) -> Option<Rc<KjOwn<ffi::CompiledWorker>>> {
+        let mut state = self.worker.borrow_mut();
+        match mode {
+            RetireMode::UnlinkOnly => match &*state {
+                IsolateState::Compiled(worker) => Some(Rc::clone(worker)),
+                IsolateState::Uncompiled | IsolateState::Condemned => None,
+            },
+            RetireMode::ResetToUncompiled => match &*state {
+                IsolateState::Compiled(_) => {
+                    let IsolateState::Compiled(worker) =
+                        std::mem::replace(&mut *state, IsolateState::Uncompiled)
+                    else {
+                        unreachable!();
+                    };
+                    Some(worker)
+                }
+                IsolateState::Uncompiled | IsolateState::Condemned => None,
+            },
+            RetireMode::Condemn => match std::mem::replace(&mut *state, IsolateState::Condemned) {
+                IsolateState::Compiled(worker) => Some(worker),
+                IsolateState::Uncompiled | IsolateState::Condemned => None,
+            },
+        }
+    }
+
+    /// Removes the worker from the per-loop LRU and retires any live isolate according to `mode`,
+    /// calling `ffi::worker_unlink()` and dropping the isolate outside the `RefCell` borrow.
+    fn retire_isolate(&self, mode: RetireMode) {
+        self.factory.remove_isolate(self);
+        if let Some(worker) = self.take_for_retire(mode) {
+            ffi::worker_unlink(&worker);
+        }
+    }
+
+    /// Removes the worker from the per-loop LRU, drops in-flight compile/recycle futures, and
+    /// unlinks any retired isolate outside every `RefCell` borrow. Returns the retired handle so
+    /// callers can control when it drops relative to `namespaces` / `channels`.
+    fn teardown_isolate(&self, mode: RetireMode) -> Option<Rc<KjOwn<ffi::CompiledWorker>>> {
+        self.factory.remove_isolate(self);
+        let startup = self.startup.borrow_mut().take();
+        let recompiling = self.recompiling.borrow_mut().take();
+        let retired = self.take_for_retire(mode);
+        if let Some(worker) = &retired {
+            ffi::worker_unlink(worker);
+        }
+        drop((startup, recompiling));
+        retired
+    }
+
+    fn unlink_with_mode(&self, mode: RetireMode) {
+        self.isolate_facets.abort_all(None);
+        let retired = self.teardown_isolate(mode);
+        let namespaces = std::mem::take(&mut *self.namespaces.borrow_mut());
+        let channels = self.channels.borrow_mut().take();
+        drop((namespaces, channels, retired));
     }
 
     /// Whether this worker's current isolate has exceeded its V8 heap limit.
@@ -1147,8 +1318,10 @@ impl WorkerService {
                 result
             })
             .shared();
-        // An abort can reenter ensure_recycle(). Publish the task before detaching actors.
+        // An abort can reenter ensure_recycle(). Publish the task and drop LRU membership before
+        // detaching actors.
         *self.recompiling.borrow_mut() = Some(future.clone());
+        self.factory.remove_isolate(self);
 
         let reason = kj::overloaded!("Worker has exceeded memory limit.");
         for namespace in self
@@ -1167,11 +1340,9 @@ impl WorkerService {
         let Some(spec) = self.recompile_spec() else {
             return Ok(());
         };
-        let old = std::mem::replace(&mut *self.worker.borrow_mut(), IsolateState::Condemned);
-        if let IsolateState::Compiled(old) = old {
-            ffi::worker_unlink(&old);
-        }
+        self.retire_isolate(RetireMode::Condemn);
 
+        let in_flight = self.begin_compile();
         let mut table = ChannelTable::default();
         let compiled = ffi::factory_new_worker(
             self.factory.raw(),
@@ -1181,10 +1352,10 @@ impl WorkerService {
             &mut table,
         )
         .await?;
-        if self.channels.borrow().is_none() {
+        let Some(channels) = self.channels.borrow().clone() else {
             ffi::worker_unlink(&compiled);
             return Ok(());
-        }
+        };
         check_startup(&compiled)?;
         let errors = ffi::worker_info(&compiled).errors;
         if !errors.is_empty() {
@@ -1195,120 +1366,132 @@ impl WorkerService {
             ));
         }
         set_exports(&compiled, spec.loopback_globals)?;
-        if let Some(channels) = self.channels.borrow().clone() {
-            self.install_exporter(&compiled, &channels);
-        }
-        let compiled = Rc::new(compiled);
-        *self.worker.borrow_mut() = IsolateState::Compiled(Rc::clone(&compiled));
-        self.watch_termination(&compiled);
+        self.publish_compiled(compiled, &channels, in_flight, PublishKind::Recycle)?;
         Ok(())
     }
 
-    /// Waits for either lazy compilation or isolate recycling to finish before dispatch.
-    /// Keeps one compile future per loop, including its deterministic error; cancellation of a
-    /// caller leaves the next caller able to resume it.
-    async fn when_ready(self: &Rc<Self>) -> Result<()> {
-        if self.broken.get() {
-            return Err(invalid_config_error());
+    /// Waits for either lazy compilation or isolate recycling to finish before dispatch, returning
+    /// a pinned handle to the compiled isolate so idle LRU eviction cannot collect it before the
+    /// caller dispatches. Keeps one compile future per loop, including its deterministic error;
+    /// cancellation of a caller leaves the next caller able to resume it.
+    async fn when_ready(self: &Rc<Self>) -> Result<Rc<KjOwn<ffi::CompiledWorker>>> {
+        loop {
+            if self.broken.get() {
+                return Err(invalid_config_error());
+            }
+            if !self.can_recycle() && self.is_condemned() {
+                return Err(kj::overloaded!("Worker has exceeded memory limit."));
+            }
+            if self.channels.borrow().is_none() {
+                return Err(kj::disconnected!("Worker unlinked"));
+            }
+            if let Some(recycle) = self.ensure_recycle() {
+                recycle.await?;
+                continue;
+            }
+            if let Some(compiled) = self.pin_compiled() {
+                return Ok(compiled);
+            }
+            let startup = if let Some(startup) = self.startup.borrow().clone() {
+                startup
+            } else {
+                let startup = self.compile();
+                *self.startup.borrow_mut() = Some(startup.clone());
+                startup
+            };
+            let worker = startup.await?;
+            // Re-check after waking: the isolate may have been broken, unlinked, condemned,
+            // recycled, or evicted between compilation completing and this task resuming.
+            if self.broken.get()
+                || self.channels.borrow().is_none()
+                || self.is_condemned()
+                || self.recompiling.borrow().is_some()
+            {
+                continue;
+            }
+            if self.pin_if_current(&worker) {
+                return Ok(worker);
+            }
         }
-        if !self.can_recycle() && self.is_condemned() {
-            return Err(kj::overloaded!("Worker has exceeded memory limit."));
-        }
-        if let Some(recycle) = self.ensure_recycle() {
-            return recycle.await;
-        }
-        if self.has_compiled() {
-            return Ok(());
-        }
-        if self.channels.borrow().is_none() {
-            return Err(kj::disconnected!("Worker unlinked"));
-        }
-        let startup = self
-            .startup
-            .borrow_mut()
-            .get_or_insert_with(|| self.compile())
-            .clone();
-        startup.await?;
-        // The isolate may have been condemned between waking up and resuming here.
-        if let Some(recycle) = self.ensure_recycle() {
-            return recycle.await;
-        }
-        Ok(())
     }
 
     fn compile(self: &Rc<Self>) -> Startup {
         let service = Rc::downgrade(self);
         let factory = Rc::clone(&self.factory);
         let metadata = self.metadata();
-        async move {
-            let config = metadata.config.as_ref().ok_or_else(invalid_config_error)?;
-            let result = ffi::factory_compile_lazy_worker(
-                factory.raw(),
-                &config.spec,
-                config.index,
-                &config.link.loopback.globals,
-            )
-            .await;
-            // Unlink can run while the job is queued or compiling. Never reinstall the
-            // exporter or publish an isolate on a service whose links have been cleared.
-            let service = service
-                .upgrade()
-                .ok_or_else(|| kj::disconnected!("Worker unlinked"))?;
-            let channels = service
-                .channels
-                .borrow()
-                .clone()
-                .ok_or_else(|| kj::disconnected!("Worker unlinked"))?;
-            let worker = match result {
-                Ok(worker) => worker,
-                Err(error) => match error.r#type() {
-                    cxx::KjExceptionType::Disconnected => {
-                        *service.startup.borrow_mut() = None;
-                        return Err(crate::Error::from(error));
-                    }
-                    cxx::KjExceptionType::Overloaded => {
-                        *service.startup.borrow_mut() = None;
-                        let name = &config.spec.name;
-                        let server = channels.server.upgrade();
-                        let deployment = server
-                            .as_ref()
-                            .and_then(|s| s.report().deployments().services.get(name));
-                        let prefix = deployment
-                            .map_or_else(String::new, |d| format!(r#"deployment "{d}": "#));
-                        tracing::error!(
-                            "{prefix}service {name}: lazy compilation failed transiently: {error}"
-                        );
-                        return Err(kj::overloaded!("jsg.Error: Worker failed to start."));
-                    }
-                    _ => {
-                        let name = &config.spec.name;
-                        let server = channels.server.upgrade();
-                        let deployment = server
-                            .as_ref()
-                            .and_then(|s| s.report().deployments().services.get(name));
-                        let prefix = deployment
-                            .map_or_else(String::new, |d| format!(r#"deployment "{d}": "#));
-                        tracing::error!("{prefix}service {name}: lazy compilation failed: {error}");
-                        // Keep startup diagnostics in the server log. All callers get the same
-                        // error, and deterministic startup failures stay cached on this loop.
-                        return Err(kj::failed!("jsg.Error: Worker failed to start."));
-                    }
-                },
-            };
-            check_startup(&worker)?;
-            service.install_exporter(&worker, &channels);
-            let worker = Rc::new(worker);
-            {
-                let mut state = service.worker.borrow_mut();
-                if !matches!(*state, IsolateState::Uncompiled) {
-                    ffi::worker_unlink(&worker);
-                    return Err(kj::failed!("Worker already started"));
-                }
-                *state = IsolateState::Compiled(Rc::clone(&worker));
+        let in_flight = self.begin_compile();
+        let (tx, rx) = oneshot::channel();
+        // Drive compilation as a factory-owned background task so that if all request waiters
+        // cancel or disconnect, compilation still completes (releasing `in_flight` and publishing
+        // the isolate into the LRU cache instead of stranding the reservation). Delivering the
+        // result over a oneshot avoids `RemoteHandle` panicking waiters if `Server::drop` clears
+        // tasks while a waiter holds a `Shared` clone, and keeps the published `CompiledWorker`
+        // pinned (`Rc::strong_count >= 2`) while queued waiters await wakeup.
+        self.factory.spawn_detached(async move {
+            let result = async {
+                let config = metadata.config.as_ref().ok_or_else(invalid_config_error)?;
+                let result = ffi::factory_compile_lazy_worker(
+                    factory.raw(),
+                    &config.spec,
+                    config.index,
+                    &config.link.loopback.globals,
+                )
+                .await;
+                // Unlink can run while the job is queued or compiling. Never reinstall the
+                // exporter or publish an isolate on a service whose links have been cleared.
+                let service = service
+                    .upgrade()
+                    .ok_or_else(|| kj::disconnected!("Worker unlinked"))?;
+                let channels = service
+                    .channels
+                    .borrow()
+                    .clone()
+                    .ok_or_else(|| kj::disconnected!("Worker unlinked"))?;
+                let worker = match result {
+                    Ok(worker) => worker,
+                    Err(error) => match error.r#type() {
+                        cxx::KjExceptionType::Disconnected => {
+                            drop(service.startup.take());
+                            return Err(crate::Error::from(error));
+                        }
+                        cxx::KjExceptionType::Overloaded => {
+                            drop(service.startup.take());
+                            let name = &config.spec.name;
+                            let server = channels.server.upgrade();
+                            let deployment = server
+                                .as_ref()
+                                .and_then(|s| s.report().deployments().services.get(name));
+                            let prefix = deployment
+                                .map_or_else(String::new, |d| format!(r#"deployment "{d}": "#));
+                            tracing::error!(
+                                "{prefix}service {name}: lazy compilation failed transiently: {error}"
+                            );
+                            return Err(kj::overloaded!("jsg.Error: Worker failed to start."));
+                        }
+                        _ => {
+                            let name = &config.spec.name;
+                            let server = channels.server.upgrade();
+                            let deployment = server
+                                .as_ref()
+                                .and_then(|s| s.report().deployments().services.get(name));
+                            let prefix = deployment
+                                .map_or_else(String::new, |d| format!(r#"deployment "{d}": "#));
+                            tracing::error!("{prefix}service {name}: lazy compilation failed: {error}");
+                            // Keep startup diagnostics in the server log. All callers get the same
+                            // error, and deterministic startup failures stay cached on this loop.
+                            return Err(kj::failed!("jsg.Error: Worker failed to start."));
+                        }
+                    },
+                };
+                check_startup(&worker)?;
+                service.publish_compiled(worker, &channels, in_flight, PublishKind::Lazy)
             }
-            service.watch_termination(&worker);
-            *service.startup.borrow_mut() = None;
-            Ok(())
+            .await;
+            let _ = tx.send(result);
+        });
+        async move {
+            rx.await
+                .unwrap_or_else(|_| Err(kj::disconnected!("server stopped")))
         }
         .boxed_local()
         .shared()
@@ -1320,25 +1503,13 @@ impl WorkerService {
     /// Each is taken out of its cell before it is dropped, so that nothing a destructor reaches
     /// finds the cell borrowed.
     pub fn unlink(&self) {
-        self.isolate_facets.abort_all(None);
-        let startup = self.startup.borrow_mut().take();
-        let recompiling = self.recompiling.borrow_mut().take();
-        let worker = match &*self.worker.borrow() {
-            IsolateState::Compiled(worker) => Some(Rc::clone(worker)),
-            IsolateState::Uncompiled | IsolateState::Condemned => None,
-        };
-        if let Some(worker) = worker {
-            ffi::worker_unlink(&worker);
-        }
-        drop((startup, recompiling));
-        let namespaces = std::mem::take(&mut *self.namespaces.borrow_mut());
-        let channels = self.channels.borrow_mut().take();
-        drop((namespaces, channels));
+        self.unlink_with_mode(RetireMode::UnlinkOnly);
     }
 
     /// Makes every request and actor construction fail because the config is invalid.
     pub fn set_broken(&self) {
         self.broken.set(true);
+        drop(self.teardown_isolate(RetireMode::ResetToUncompiled));
         for namespace in self.namespaces.borrow().values() {
             namespace.set_broken();
         }
@@ -1368,18 +1539,38 @@ impl WorkerService {
         if !self.can_recycle() && self.is_condemned() {
             return Err(kj::overloaded!("Worker has exceeded memory limit."));
         }
-        if let Some(recycle) = self.ensure_recycle() {
+        if self.ensure_recycle().is_some() {
             if actor.is_some() {
                 return Err(kj::overloaded!("Worker has exceeded memory limit."));
             }
             let worker = Rc::clone(self);
             let entrypoint = entrypoint.map(str::to_owned);
             return Ok(::worker::PromisedInterface::new(async move {
-                recycle.await?;
-                worker.start_request(entrypoint.as_deref(), props, None, metadata, is_tracer)
+                let compiled = worker.when_ready().await?;
+                worker.start_request_compiled(
+                    &compiled,
+                    entrypoint.as_deref(),
+                    props,
+                    None,
+                    metadata,
+                    is_tracer,
+                )
             })
             .into_kj());
         }
+        let compiled = self.compiled()?;
+        self.start_request_compiled(&compiled, entrypoint, props, actor, metadata, is_tracer)
+    }
+
+    fn start_request_compiled(
+        self: &Rc<Self>,
+        compiled: &Rc<KjOwn<ffi::CompiledWorker>>,
+        entrypoint: Option<&str>,
+        props: Option<KjOwn<Frankenvalue>>,
+        actor: Option<&ffi::ActorHandle>,
+        metadata: KjOwn<RequestMetadata>,
+        is_tracer: bool,
+    ) -> Result<KjOwn<WorkerInterface>> {
         let channels = self.channels()?;
 
         // The test event is not traced; a test of span tracing can still tail a request the
@@ -1390,9 +1581,8 @@ impl WorkerService {
             self.start_tails(&channels, is_tracer)?
         };
 
-        let compiled = self.compiled()?;
         ffi::worker_start_request(
-            &compiled,
+            compiled,
             entrypoint.into(),
             props.into(),
             actor.into(),
@@ -1493,7 +1683,7 @@ impl Channel for EntrypointChannel {
         ffi::request_metadata_set_from_persistent_stub(metadata.as_mut(), self.persistent);
         // A template called without props runs with empty props.
         let props = self.props.as_deref().map(ffi::frankenvalue_clone);
-        if !matches!(&*self.worker.worker.borrow(), IsolateState::Uncompiled) {
+        if !self.worker.is_uncompiled() {
             return self.worker.start_request(
                 self.entrypoint.as_deref(),
                 props,
@@ -1505,8 +1695,15 @@ impl Channel for EntrypointChannel {
         let worker = Rc::clone(&self.worker);
         let entrypoint = self.entrypoint.clone();
         Ok(::worker::PromisedInterface::new(async move {
-            worker.when_ready().await?;
-            worker.start_request(entrypoint.as_deref(), props, None, metadata, false)
+            let compiled = worker.when_ready().await?;
+            worker.start_request_compiled(
+                &compiled,
+                entrypoint.as_deref(),
+                props,
+                None,
+                metadata,
+                false,
+            )
         })
         .into_kj())
     }
@@ -1568,8 +1765,12 @@ impl ActorClass for ActorClassImpl {
         drop(self.worker.ensure_recycle());
     }
 
-    fn when_ready(&self) -> LocalBoxFuture<'_, Result<()>> {
-        Box::pin(self.worker.when_ready())
+    fn when_ready(&self) -> LocalBoxFuture<'_, Result<Option<CompiledPin>>> {
+        Box::pin(async move { Ok(Some(CompiledPin::new(self.worker.when_ready().await?))) })
+    }
+
+    fn is_ready(&self) -> bool {
+        self.worker.is_compiled()
     }
 
     fn new_actor(&self, request: NewActor<'_>) -> Result<KjOwn<ffi::ActorHandle>> {
@@ -1711,7 +1912,46 @@ impl LinkedChannels {
     }
 }
 
+impl Drop for WorkerService {
+    fn drop(&mut self) {
+        self.factory.remove_isolate_ptr(ptr::from_ref(self));
+    }
+}
+
+impl EvictableIsolate for WorkerService {
+    fn try_evict_idle(&self) -> bool {
+        if !self.is_evictable() || self.channels.borrow().is_none() {
+            return false;
+        }
+        if self.startup.borrow().is_some() || self.recompiling.borrow().is_some() {
+            return false;
+        }
+        let evicted = {
+            let mut state = self.worker.borrow_mut();
+            let IsolateState::Compiled(compiled) = &*state else {
+                return false;
+            };
+            if Rc::strong_count(compiled) != 1 || !ffi::worker_is_idle(compiled) {
+                return false;
+            }
+            std::mem::replace(&mut *state, IsolateState::Uncompiled)
+        };
+        // Drop the isolate outside the `RefCell` borrow. Calling `worker_unlink()` is unnecessary:
+        // `worker_is_idle()` confirmed `waitUntilTasks` is empty and no external references remain,
+        // so `~CompiledWorker::Impl()` releases `terminationWatcher` and the OTLP exporter directly.
+        drop(evicted);
+        self.factory
+            .log_eviction_for_test(self.service_name.as_deref());
+        true
+    }
+}
+
 pub struct WorkerHandle(Weak<WorkerService>);
+
+#[must_use]
+pub fn empty_worker_handle_for_test() -> Box<WorkerHandle> {
+    Box::new(WorkerHandle(Weak::new()))
+}
 
 impl WorkerHandle {
     pub(crate) fn condemn_isolate(&self) {
@@ -1720,17 +1960,16 @@ impl WorkerHandle {
         };
         if worker.can_recycle() {
             drop(worker.ensure_recycle());
-        } else if let Ok(channels) = worker.channels() {
+        } else if worker.is_condemned()
+            && let Ok(channels) = worker.channels()
+        {
             worker.abort_facets();
             if let Some(abort) = &channels.abort_isolate {
                 abort();
             }
             let factory = Rc::clone(worker.factory());
             factory.spawn_detached(async move {
-                worker.unlink();
-                let compiled =
-                    std::mem::replace(&mut *worker.worker.borrow_mut(), IsolateState::Condemned);
-                drop(compiled);
+                worker.unlink_with_mode(RetireMode::Condemn);
             });
         }
     }

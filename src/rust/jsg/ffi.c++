@@ -838,6 +838,18 @@ bool local_object_set_property(Isolate* isolate, Local& object, ::rust::Str key,
   return v8_obj->Set(context, v8_key, local_from_ffi<v8::Value>(kj::mv(value))).IsJust();
 }
 
+bool local_object_set_read_only_property(
+    Isolate* isolate, Local& object, ::rust::Str key, Local value) {
+  if (exceptionPending(isolate)) return false;
+  auto v8_obj = local_as_ref_from_ffi<v8::Object>(object);
+  auto context = isolate->GetCurrentContext();
+  auto v8_key = makeInternedStr(isolate, key);
+  return v8_obj
+      ->DefineOwnProperty(context, v8_key, local_from_ffi<v8::Value>(kj::mv(value)),
+          static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontDelete))
+      .IsJust();
+}
+
 bool local_object_set_property_by_global_name(
     Isolate* isolate, const Local& object, const Global& name, Local value) {
   if (exceptionPending(isolate)) return false;
@@ -1061,7 +1073,9 @@ MaybeLocal local_array_get(Isolate* isolate, const Local& array, uint32_t index)
 
 // Local<ArrayBuffer>
 Local local_new_array_buffer(Isolate* isolate, const uint8_t* data, size_t length) {
-  auto backingStore = v8::ArrayBuffer::NewBackingStore(isolate, length);
+  // The copy below fills the store, so V8 needn't zero it first.
+  auto backingStore = v8::ArrayBuffer::NewBackingStore(
+      isolate, length, v8::BackingStoreInitializationMode::kUninitialized);
   if (length > 0) {
     memcpy(backingStore->Data(), data, length);
   }
@@ -1379,8 +1393,7 @@ void wrappable_attach_wrapper(kj::Rc<Wrappable> wrappable, FunctionCallbackInfo&
   // that wraps one keeps it alive through its one CppHeap pointer, and the callbacks running on
   // the object borrow from it, so it is never replaced.
   KJ_REQUIRE(args.IsConstructCall(), "a resource is attached to `this` only in a construct call");
-  KJ_REQUIRE(object->InternalFieldCount() == ::workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT,
-      "`this` was not made from a resource's instance template");
+  KJ_REQUIRE(object->IsApiWrapper(), "`this` was not made from a resource's instance template");
   KJ_REQUIRE(::workerd::jsg::Wrappable::unwrapFromShimAnyType(isolate, object) == nullptr,
       "`this` already wraps a resource");
 
@@ -1473,7 +1486,9 @@ bool unwrap_number(Isolate* isolate, Local value, double& result) {
 }
 
 namespace {
-// Creates no handles, so fast callbacks can use it without a HandleScope.
+// The Rust Wrappable that `v8_val` is the wrapper of, or kj::none for any other value: the
+// wrappers of Rust resources, and nothing else, have kRustResourceWrappableTag. Creates no
+// handles, so fast callbacks can use it without a HandleScope.
 kj::Maybe<Wrappable&> tryUnwrapRustWrappable(Isolate* isolate, v8::Local<v8::Value> v8_val) {
   // Non-object values (numbers, strings, booleans, etc.) are never wrapped resources.
   if (!v8_val->IsObject()) return kj::none;
@@ -1493,16 +1508,43 @@ kj::Maybe<kj::Rc<Wrappable>> unwrap_resource(Isolate* isolate, Local value) {
   return kj::none;
 }
 
-const TraitObjectPtr* unwrap_resource_trait_object(Isolate* isolate, Local value) {
-  KJ_IF_SOME(wrappable, tryUnwrapRustWrappable(isolate, local_from_ffi<v8::Value>(kj::mv(value)))) {
-    return &wrappable.trait_object;
-  }
-  return nullptr;
+v8::MaybeLocal<v8::Object> prototypeForInstanceSearch(v8::Local<v8::Value> value) {
+  if (!value->IsObject() || value->IsProxy()) return {};
+  auto prototype = value.As<v8::Object>()->GetPrototype();
+  if (!prototype->IsObject() || prototype->IsProxy()) return {};
+  return prototype.As<v8::Object>();
 }
 
-const TraitObjectPtr* unwrap_method_receiver(Isolate* isolate, Local value) {
-  // A method callback registered without the type's Signature gets any value, which is not found
-  // rather than aborting.
+kj::Maybe<kj::Rc<Wrappable>> unwrap_resource_in_prototype_chain(
+    Isolate* isolate, Local value, size_t type_id_lo, size_t type_id_hi) {
+  auto resourceOfType = [&](v8::Local<v8::Value> object) -> kj::Maybe<Wrappable&> {
+    KJ_IF_SOME(wrappable, tryUnwrapRustWrappable(isolate, object)) {
+      const auto& trait = wrappable.trait_object;
+      // A cleared trait object no longer holds its resource, as `TraitObjectPtr::resolve()` in
+      // v8.rs treats it.
+      if (trait.data_ptr != 0 && trait.type_id_lo == type_id_lo && trait.type_id_hi == type_id_hi) {
+        return wrappable;
+      }
+    }
+    return kj::none;
+  };
+  auto current = local_from_ffi<v8::Value>(kj::mv(value));
+  // Checking `value` itself creates no handles.
+  KJ_IF_SOME(wrappable, resourceOfType(current)) {
+    return wrappable.toRc();
+  }
+  v8::HandleScope scope(isolate);
+  v8::Local<v8::Object> prototype;
+  while (prototypeForInstanceSearch(current).ToLocal(&prototype)) {
+    KJ_IF_SOME(wrappable, resourceOfType(prototype)) {
+      return wrappable.toRc();
+    }
+    current = prototype;
+  }
+  return kj::none;
+}
+
+const TraitObjectPtr* unwrap_resource_trait_object(Isolate* isolate, Local value) {
   KJ_IF_SOME(wrappable, tryUnwrapRustWrappable(isolate, local_from_ffi<v8::Value>(kj::mv(value)))) {
     return &wrappable.trait_object;
   }
@@ -2007,8 +2049,6 @@ Global create_resource_template(Isolate* isolate, const ResourceDescriptor& desc
 
   auto instance = constructor->InstanceTemplate();
 
-  instance->SetInternalFieldCount(workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT);
-
   // A resource's name comes from Rust source, so it is far shorter than V8's limit.
   auto classname = newUtf8String(isolate,
       kj::arrayPtr(descriptor.name.data(), descriptor.name.size()), v8::NewStringType::kNormal)
@@ -2493,6 +2533,10 @@ size_t js_exception_metadata_max_field_size() {
 bool starts_with_tunneled_error_type(::rust::Str description) {
   return ::workerd::jsg::startsWithTunneledErrorType(
       kj::arrayPtr(description.data(), description.size()));
+}
+
+uint64_t durable_object_exception_metadata_detail_id() {
+  return ::workerd::jsg::DURABLE_OBJECT_EXCEPTION_METADATA_DETAIL_ID;
 }
 
 // TryCatch

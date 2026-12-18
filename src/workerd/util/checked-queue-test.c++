@@ -17,6 +17,8 @@ struct Regular {
   int value = 0;
 };
 
+namespace {
+
 KJ_TEST("CheckedQueue works - Regular") {
   Queue<Regular> queue;
   KJ_ASSERT(queue.empty());
@@ -104,5 +106,7 @@ KJ_TEST("CheckedQueue works - MovableNotCopyable") {
   KJ_ASSERT(removed.value == 5);
   KJ_ASSERT(queue.size() == 2);
 }
+
+}  // namespace
 
 }  // namespace workerd::util

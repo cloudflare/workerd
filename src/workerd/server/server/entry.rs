@@ -66,7 +66,14 @@ static HAD_ERRORS: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServeMode {
     SingleThreaded,
-    Multithreaded { loops: usize },
+    /// `--multithreaded` was requested without `--loops`, and cgroup CPU/memory sizing resolved to
+    /// one loop. Runs on a single event loop (skipping worker pool startup) while still enforcing
+    /// multithreading compatibility checks and keeping lazy isolate compilation and memory-scaled
+    /// LRU eviction.
+    SingleThreadedAuto,
+    Multithreaded {
+        loops: usize,
+    },
 }
 
 enum CommandMode {
@@ -84,8 +91,10 @@ pub fn serve(
     mode: ServeMode,
     watch: Option<Watch>,
 ) -> Result<i32> {
+    let lazy_single_thread = matches!(mode, ServeMode::SingleThreadedAuto);
     let command = move |factory, structured, host| {
         run_options.multithread_host = host;
+        run_options.lazy_single_thread = lazy_single_thread;
         server_serve(factory, run_options, watch, structured)
     };
     run(verbose, config, options, CommandMode::Serve(mode), command)
@@ -182,16 +191,28 @@ fn run<Fut: Future<Output = Result<()>> + 'static>(
     let command = move || {
         crate::log::set_structured(structured);
         let mut runtime = kj_rs_tokio::Runtime::new()?;
-        let (test, bench, multithread) = match mode {
-            CommandMode::Serve(ServeMode::SingleThreaded) => (None, None, None),
-            CommandMode::Serve(ServeMode::Multithreaded { loops }) => {
-                (None, None, Some((options.clone(), loops)))
+        let multithreaded = matches!(
+            mode,
+            CommandMode::Serve(ServeMode::SingleThreadedAuto | ServeMode::Multithreaded { .. })
+        );
+        let (test, bench, multithread, v8_threads_override) = match mode {
+            CommandMode::Serve(ServeMode::SingleThreaded | ServeMode::SingleThreadedAuto) => {
+                (None, None, None, None)
             }
-            CommandMode::Test(test) => (Some(test), None, None),
-            CommandMode::Bench(bench) => (None, Some(bench), None),
+            CommandMode::Serve(ServeMode::Multithreaded { loops }) => (
+                None,
+                None,
+                Some((options.clone(), loops)),
+                Some(crate::multithread::v8_background_threads_for(loops)),
+            ),
+            CommandMode::Test(test) => (Some(test), None, None, None),
+            CommandMode::Bench(bench) => (None, Some(bench), None, None),
         };
-        let (process_options, mut factory_options) =
+        let (mut process_options, mut factory_options) =
             command_options(settings, options, test, bench)?;
+        if let Some(threads) = v8_threads_override {
+            process_options.v8_background_threads = threads;
+        }
         let process = ffi::process_start(&process_options)?;
         let io = ffi::loop_io_new(runtime.context())?;
         let config = ffi::encoded_config_new(config);
@@ -202,7 +223,7 @@ fn run<Fut: Future<Output = Result<()>> + 'static>(
             worker_count,
         });
         factory_options.share_process_state = host.is_some();
-        factory_options.multithreaded = host.is_some();
+        factory_options.multithreaded = multithreaded;
         let factory = ffi::factory_new(&process, io.clone(), config, &factory_options)?;
         // The command owns the factory and drops it when it completes (`shutdown`), then the
         // loop's I/O and the process's handle go after it: the factory holds both too, so each is
@@ -342,6 +363,22 @@ async fn server_serve(
     structured: bool,
 ) -> Result<()> {
     crate::log::install();
+    if options.lazy_single_thread && options.multithread_host.is_none() {
+        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let mem_mib = crate::cgroup_memory_limit_bytes().map(|b| b / (1024 * 1024));
+        if let Some(mib) = mem_mib {
+            tracing::warn!(
+                "--multithreaded resolved to single-threaded mode \
+                 (cpus={cpus}, cgroup_memory_limit={mib} MiB); \
+                 lazy isolate eviction remains enabled"
+            );
+        } else {
+            tracing::warn!(
+                "--multithreaded resolved to single-threaded mode (cpus={cpus}); \
+                 lazy isolate eviction remains enabled"
+            );
+        }
+    }
     let deployments = std::mem::take(&mut options.deployments);
     options.announce = Some(Box::new(move |line| {
         report(structured, Severity::Info, line);

@@ -106,6 +106,27 @@ export const intervalVarargs = {
   },
 };
 
+// The per-isolate bootstrap installs these as lazy data properties of the
+// global, which reading the descriptor instantiates.
+export const globalInstanceDescriptors = {
+  test() {
+    for (const name of ['crypto', 'caches', 'scheduler', 'performance']) {
+      const { value, ...attributes } = Object.getOwnPropertyDescriptor(
+        globalThis,
+        name
+      );
+      strictEqual(typeof value, 'object', name);
+      deepStrictEqual(
+        attributes,
+        { writable: true, enumerable: true, configurable: true },
+        name
+      );
+    }
+    ok(caches instanceof CacheStorage);
+    ok(crypto instanceof Crypto);
+  },
+};
+
 export const mutableGlobals = {
   async test() {
     {

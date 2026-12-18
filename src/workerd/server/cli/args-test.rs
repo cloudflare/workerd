@@ -534,11 +534,22 @@ fn multithreaded_options() {
     assert!(serve.multithreaded);
     assert_eq!(serve.loops, None);
     assert_eq!(
-        serve.serve_mode(),
-        entry::ServeMode::Multithreaded {
-            loops: multithread::default_thread_cap(),
-        }
+        serve.serve_mode_for(1),
+        entry::ServeMode::SingleThreadedAuto
     );
+    assert_eq!(
+        serve.serve_mode_for(4),
+        entry::ServeMode::Multithreaded { loops: 4 }
+    );
+    let default_loops = multithread::default_thread_cap();
+    let expected_mode = if default_loops <= 1 {
+        entry::ServeMode::SingleThreadedAuto
+    } else {
+        entry::ServeMode::Multithreaded {
+            loops: default_loops,
+        }
+    };
+    assert_eq!(serve.serve_mode(), expected_mode);
 
     let main = parse(&["serve", "--multithreaded", "--loops=1", "config.capnp"]);
     let Command::Serve { serve, .. } = main.command else {

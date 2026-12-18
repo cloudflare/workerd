@@ -783,6 +783,13 @@ pub mod ffi {
             key: &str,
             value: Local,
         ) -> Result<bool>;
+        // Fallible as `local_object_set_property` is.
+        pub unsafe fn local_object_set_read_only_property(
+            isolate: *mut Isolate,
+            object: &mut Local,
+            key: &str,
+            value: Local,
+        ) -> Result<bool>;
         // Leaves what a setter or Proxy trap throws pending.
         pub unsafe fn local_object_set_property_by_global_name(
             isolate: *mut Isolate,
@@ -1235,6 +1242,7 @@ pub mod ffi {
         pub fn tunneled_exception_serialization_version() -> u32;
         pub fn js_exception_metadata_max_field_size() -> usize;
         pub fn starts_with_tunneled_error_type(description: &str) -> bool;
+        pub fn durable_object_exception_metadata_detail_id() -> u64;
 
         // TryCatch
         pub unsafe fn isolate_try_catch(
@@ -1486,17 +1494,20 @@ pub mod ffi {
             isolate: *mut Isolate,
             value: Local, /* v8::LocalValue */
         ) -> KjMaybe<KjRc<Wrappable>>;
+        // Like `unwrap_resource`, but for the first wrapper in `value`'s prototype chain of a
+        // resource whose `TypeId` `type_id_lo` and `type_id_hi` split; see
+        // `WrappableRc::from_js_in_prototype_chain`.
+        #[nothrow]
+        pub unsafe fn unwrap_resource_in_prototype_chain(
+            isolate: *mut Isolate,
+            value: Local, /* v8::LocalValue */
+            type_id_lo: usize,
+            type_id_hi: usize,
+        ) -> KjMaybe<KjRc<Wrappable>>;
         // Like `unwrap_resource`, but borrows: the pointer is into the Wrappable of `value`'s
         // wrapper, or null when `value` is not a Rust resource.
         #[nothrow]
         pub unsafe fn unwrap_resource_trait_object(
-            isolate: *mut Isolate,
-            value: Local, /* v8::LocalValue */
-        ) -> *const TraitObjectPtr;
-        // Like `unwrap_resource_trait_object`, without the marker check, for the receiver of a
-        // method registered with a `v8::Signature`.
-        #[nothrow]
-        pub unsafe fn unwrap_method_receiver(
             isolate: *mut Isolate,
             value: Local, /* v8::LocalValue */
         ) -> *const TraitObjectPtr;
@@ -2047,6 +2058,24 @@ impl BackingStore {
         length: usize,
     ) -> Vec<u8> {
         copy_to_vec(|out| {
+            // SAFETY: ptr is valid and owned by self, and `out` is empty.
+            unsafe { ffi::backing_store_copy_to(self.ptr.get(), offset, length, out) }
+        })
+    }
+
+    /// Like [`copy_range`](Self::copy_range), but fails rather than aborting when the copy
+    /// cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    pub(crate) fn try_copy_range(
+        &self,
+        _lock: &crate::Lock<'_>,
+        offset: usize,
+        length: usize,
+    ) -> crate::Result<Vec<u8>> {
+        try_copy_to_vec(length, |out| {
             // SAFETY: ptr is valid and owned by self, and `out` is empty.
             unsafe { ffi::backing_store_copy_to(self.ptr.get(), offset, length, out) }
         })
@@ -3222,6 +3251,36 @@ impl ArrayBuffer {
         }
     }
 
+    /// Creates a new `ArrayBuffer` by copying `data`, or fails with C++ JSG's `RangeError` if V8
+    /// cannot allocate its memory, as `jsg::Lock::allocBackingStore()` does where
+    /// [`new`](Self::new) would abort the process.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate ArrayBuffer backing store`.
+    #[expect(unsafe_code, reason = "copies the bytes into the new buffer")]
+    pub fn try_new<'s>(lock: &mut crate::Lock<'s>, data: &[u8]) -> crate::Result<Local<'s, Self>> {
+        let buffer = Self::new_with_mode(
+            lock,
+            data.len(),
+            ffi::BackingStoreInitializationMode::Uninitialized,
+        )
+        .ok_or_else(|| {
+            crate::Error::new_range_error("Failed to allocate ArrayBuffer backing store")
+        })?;
+        let bytes = buffer.as_raw_slice();
+        if !data.is_empty() {
+            // SAFETY: the buffer is new, so nothing else refers to it, and holds `data.len()`
+            // bytes.
+            unsafe {
+                bytes
+                    .cast::<u8>()
+                    .copy_from_nonoverlapping(data.as_ptr(), data.len());
+            }
+        }
+        Ok(buffer)
+    }
+
     /// Attempts to create a new `ArrayBuffer` with `byte_length` bytes using
     /// the given initialization mode (zeroed or uninitialized).
     ///
@@ -3320,7 +3379,23 @@ impl ArrayBuffer {
 /// be shared memory that another agent writes at any time. C++ reads the source's length once, so
 /// a `SharedArrayBuffer` that another agent grows meanwhile can't make the copy overrun.
 fn copy_to_vec(copy: impl FnOnce(&mut Vec<u8>) -> usize) -> Vec<u8> {
+    copy_into_vec(Vec::new(), copy)
+}
+
+/// Like `copy_to_vec()`, but reserves `length` bytes first, so that the copy into them does not
+/// allocate. When the allocator refuses them it returns an error rather than aborting.
+fn try_copy_to_vec(
+    length: usize,
+    copy: impl FnOnce(&mut Vec<u8>) -> usize,
+) -> crate::Result<Vec<u8>> {
     let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| crate::Error::new_range_error("Failed to allocate memory"))?;
+    Ok(copy_into_vec(bytes, copy))
+}
+
+fn copy_into_vec(mut bytes: Vec<u8>, copy: impl FnOnce(&mut Vec<u8>) -> usize) -> Vec<u8> {
     let copied = copy(&mut bytes);
     assert!(copied <= bytes.capacity());
     // SAFETY: `copy` reserved room for `copied` bytes and initialized them.
@@ -3348,6 +3423,18 @@ impl Local<'_, SharedArrayBuffer> {
     /// copies the bytes, as C++ JSG reads them.
     pub fn to_vec(&self) -> Vec<u8> {
         copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_shared_array_buffer_copy_to(self.raw(), out) }
+        })
+    }
+
+    /// Like [`Self::to_vec`], but fails rather than aborting when the copy cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    pub fn try_to_vec(&self) -> crate::Result<Vec<u8>> {
+        try_copy_to_vec(self.byte_length(), |out| {
             // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
             unsafe { ffi::local_shared_array_buffer_copy_to(self.raw(), out) }
         })
@@ -3443,6 +3530,18 @@ impl<'s> Local<'s, ArrayBuffer> {
     /// agent may write to at any time, so C++ copies the bytes and Rust never borrows them.
     pub fn to_vec(&self) -> Vec<u8> {
         copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_array_buffer_copy_to(self.raw(), out) }
+        })
+    }
+
+    /// Like [`Self::to_vec`], but fails rather than aborting when the copy cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    pub fn try_to_vec(&self) -> crate::Result<Vec<u8>> {
+        try_copy_to_vec(self.byte_length(), |out| {
             // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
             unsafe { ffi::local_array_buffer_copy_to(self.raw(), out) }
         })
@@ -3821,6 +3920,18 @@ impl<'s> Local<'s, ArrayBufferView> {
     /// time, so C++ copies the bytes and Rust never borrows them.
     pub fn to_vec(&self) -> Vec<u8> {
         copy_to_vec(|out| {
+            // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
+            unsafe { ffi::local_array_buffer_view_copy_to(self.raw(), out) }
+        })
+    }
+
+    /// Like [`Self::to_vec`], but fails rather than aborting when the copy cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// `RangeError: Failed to allocate memory`.
+    pub fn try_to_vec(&self) -> crate::Result<Vec<u8>> {
+        try_copy_to_vec(self.byte_length(), |out| {
             // SAFETY: handle is valid within the current HandleScope, and `out` is empty.
             unsafe { ffi::local_array_buffer_view_copy_to(self.raw(), out) }
         })
@@ -5205,6 +5316,37 @@ impl<'s> Local<'s, Object> {
         })
     }
 
+    /// Defines `key` as a read-only data property that can't be deleted, holding `value`, as C++
+    /// `JsObject::setReadOnly()` does. It defines the property on the object itself, so no
+    /// setter on the prototype chain runs.
+    ///
+    /// # Errors
+    ///
+    /// If a Proxy trap throws, or an exception or a termination is already pending, as for
+    /// [`set`](Self::set).
+    pub fn set_read_only(
+        self,
+        lock: &mut Lock<'s>,
+        key: &str,
+        value: Local<'s, Value>,
+    ) -> crate::Result<()> {
+        self.debug_assert_isolate(lock);
+        value.debug_assert_isolate(lock);
+        call_into_js(lock, |lock| {
+            let mut handle = *self.raw();
+            // SAFETY: isolate is valid and locked (guaranteed by Lock); handles are valid in 's.
+            let ok = unsafe {
+                ffi::local_object_set_read_only_property(
+                    lock.isolate().as_ffi(),
+                    &mut handle,
+                    key,
+                    value.into_ffi(),
+                )
+            }?;
+            Ok(ok.then_some(()))
+        })
+    }
+
     /// Whether `key` is in the object or its prototype chain.
     ///
     /// # Errors
@@ -6523,11 +6665,12 @@ pub(crate) struct WrappableRc {
     handle: kj_rs::KjRc<ffi::Wrappable>,
 }
 
-/// Resolves the receiver `value` of a callback registered without a `v8::Signature`
-/// (an accessor, inspect property or wildcard interceptor) to the resource `R` without taking
-/// a reference.
+/// Resolves the receiver `value` of a callback to the resource `R` without taking a reference.
 ///
-/// Returns `None` when `value` is not a wrapper of an `R`. The pointer is only valid while
+/// Returns `None` when `value` is not a wrapper of an `R`. A callback registered without a
+/// `v8::Signature` (an accessor, inspect property, wildcard interceptor or call handler) gets
+/// any value as its receiver, and so does a method callback that safe code registers without
+/// one, which then throws rather than aborting the process. The pointer is only valid while
 /// `value` is reachable, which a callback's `this` is for the duration of the call.
 #[doc(hidden)]
 pub fn resolve_receiver<R: 'static>(
@@ -6542,25 +6685,8 @@ pub fn resolve_receiver<R: 'static>(
     ptr?.resolve::<R>()
 }
 
-/// Like [`resolve_receiver`], for the receiver of a method registered with a
-/// `v8::Signature`, which makes it a Rust resource wrapper, so it skips the marker check.
-///
-/// Any other value gives `None`, so a method callback that safe code registers without a
-/// signature throws rather than aborting the process.
-#[doc(hidden)]
-pub fn resolve_method_receiver<R: 'static>(
-    lock: &mut Lock<'_>,
-    value: Local<'_, Value>,
-) -> Option<NonNull<R>> {
-    // SAFETY: the isolate is locked and `value` is a valid handle. The returned pointer, when
-    // not null, points into the Wrappable of `value`'s wrapper, which `value` keeps alive.
-    let ptr =
-        unsafe { ffi::unwrap_method_receiver(lock.isolate().as_ffi(), value.into_ffi()).as_ref() };
-    ptr?.resolve::<R>()
-}
-
-/// Borrows the resource that [`resolve_receiver`] or [`resolve_method_receiver`] resolved from
-/// `this`, for no longer than `this` is borrowed.
+/// Borrows the resource that [`resolve_receiver`] resolved from `this`, for no longer than
+/// `this` is borrowed.
 ///
 /// A callback passes a borrow of its own `this` handle, a local, so the borrow of the resource
 /// ends with the call, whatever lifetime the method names for its receiver.
@@ -6629,6 +6755,30 @@ impl WrappableRc {
         // SAFETY: isolate is valid and locked (guaranteed by Lock); value handle is valid.
         let handle: Option<kj_rs::KjRc<ffi::Wrappable>> =
             unsafe { ffi::unwrap_resource(lock.isolate().as_ffi(), value.into_ffi()) }.into();
+        handle.map(|handle| Self { handle })
+    }
+
+    /// Like [`from_js`](Self::from_js), but for the first object in `value`'s prototype chain,
+    /// starting at `value` itself, that is the wrapper of a resource of type `R`, as C++ JSG's
+    /// unwrapping finds a wrapper with V8's `FindInstanceInPrototypeChain()`: an object that
+    /// inherits from one, such as `Object.create(wrapper)`, counts, and the search stops at a
+    /// non-object and at a `Proxy`, reading `[[Prototype]]` directly, so no `getPrototypeOf` trap
+    /// runs. The walk is one call into C++, whose handles don't outlive it.
+    pub(crate) fn from_js_in_prototype_chain<R: 'static>(
+        lock: &mut Lock<'_>,
+        value: Local<'_, Value>,
+    ) -> Option<Self> {
+        let [type_id_lo, type_id_hi] = split_type_id(std::any::TypeId::of::<R>());
+        // SAFETY: isolate is valid and locked (guaranteed by Lock); value handle is valid.
+        let handle: Option<kj_rs::KjRc<ffi::Wrappable>> = unsafe {
+            ffi::unwrap_resource_in_prototype_chain(
+                lock.isolate().as_ffi(),
+                value.into_ffi(),
+                type_id_lo,
+                type_id_hi,
+            )
+        }
+        .into();
         handle.map(|handle| Self { handle })
     }
 

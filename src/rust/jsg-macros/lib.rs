@@ -20,6 +20,7 @@
 //! | `#[jsg_struct]`          | struct           | Expose a Rust struct as a plain JavaScript object              |
 //! | `#[jsg_oneof]`           | enum             | Accept one of several JavaScript types (`kj::OneOf`)           |
 //! | `#[jsg_traced]`          | struct           | Implement a no-op `Traced` for a struct of GC-free fields      |
+//! | `#[jsg_no_gc_references]`| struct, enum     | Mark a type GC-free without `Traced`, for an `IoOwned`         |
 //!
 //! See [`jsg/README.md`](../jsg/README.md) for full usage documentation.
 
@@ -299,8 +300,8 @@ fn empty_struct_body(
 }
 
 /// Generates the `Traced` impl of a `#[jsg_struct]`, which visits every field, and, unless
-/// `custom_holds_no_gc_references` leaves it to the author, its `HoldsNoGcReferences` impl, which
-/// applies when every field's type implements it.
+/// `custom_holds_no_gc_references` leaves it to the author, its `NoGcReferences` impl, which
+/// applies when every field's type implements it and makes the struct `HoldsNoGcReferences`.
 fn struct_traced_impl(
     name: &syn::Ident,
     fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
@@ -313,9 +314,9 @@ fn struct_traced_impl(
             // Higher-ranked, so that a field that holds a GC reference leaves the struct without the
             // impl instead of failing to compile as a trivially false bound.
             #[automatically_derived]
-            impl jsg::HoldsNoGcReferences for #name
+            impl jsg::NoGcReferences for #name
             where
-                #(for<'__jsgl> #field_types: jsg::HoldsNoGcReferences,)*
+                #(for<'__jsgl> #field_types: jsg::NoGcReferences,)*
             {
             }
         }
@@ -438,12 +439,7 @@ fn describe_struct(
 pub fn jsg_method(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input_fn = parse_macro_input!(item as ItemFn);
     let fast = fast_callback(&input_fn.sig);
-    let mut output = callback(
-        quote! { #input_fn }.into(),
-        Callback::Function,
-        Some(attr),
-        ReceiverCheck::Signature,
-    );
+    let mut output = callback(quote! { #input_fn }.into(), Callback::Function, Some(attr));
     output.extend(TokenStream::from(fast));
     output
 }
@@ -458,25 +454,10 @@ enum Callback {
     Setter,
 }
 
-/// How a `&self` callback finds its receiver's resource.
-#[derive(Clone, Copy)]
-enum ReceiverCheck {
-    /// The callback is registered with the type's `v8::Signature`, which V8 checks before
-    /// calling it, so it skips the marker check.
-    Signature,
-    /// The callback has no signature, so the receiver can be any value.
-    Marker,
-}
-
 /// `method_attr` is a method's `#[jsg_method]` arguments; argument errors for
 /// methods match C++ JSG's.
-fn callback(
-    item: TokenStream,
-    kind: Callback,
-    method_attr: Option<TokenStream>,
-    receiver_check: ReceiverCheck,
-) -> TokenStream {
-    callback_with_instance(item, kind, None, method_attr, receiver_check)
+fn callback(item: TokenStream, kind: Callback, method_attr: Option<TokenStream>) -> TokenStream {
+    callback_with_instance(item, kind, None, method_attr)
 }
 
 fn callback_with_instance(
@@ -484,7 +465,6 @@ fn callback_with_instance(
     kind: Callback,
     instance_kind: Option<Callback>,
     method_attr: Option<TokenStream>,
-    receiver_check: ReceiverCheck,
 ) -> TokenStream {
     let mut input_fn = parse_macro_input!(item as ItemFn);
     // A disposer's callback has the name this callback has. It is this one for a method that is
@@ -500,7 +480,6 @@ fn callback_with_instance(
         &input_fn,
         callback_names(fn_name, kind, instance_kind),
         method_name.as_deref(),
-        receiver_check,
     ) {
         Ok(callbacks) => callbacks,
         Err(error) => return error.into(),
@@ -535,7 +514,6 @@ fn generate_callbacks(
     input_fn: &ItemFn,
     callback_kinds: impl Iterator<Item = (Callback, syn::Ident)> + Clone,
     method_name: Option<&str>,
-    receiver_check: ReceiverCheck,
 ) -> Result<proc_macro2::TokenStream, proc_macro2::TokenStream> {
     let fn_name = &input_fn.sig.ident;
     let fn_sig = &input_fn.sig;
@@ -613,7 +591,7 @@ fn generate_callbacks(
 
     let result_handling = result_handling(fn_sig, receiver);
 
-    let invocation = invocation(fn_name, receiver, receiver_check, &arg_exprs);
+    let invocation = invocation(fn_name, receiver, &arg_exprs);
 
     // Comments do not survive into the expansion, so the SAFETY comment on the `unsafe` block
     // that borrows the resource cannot satisfy the lint.
@@ -718,17 +696,9 @@ fn result_handling(fn_sig: &syn::Signature, receiver: Receiver) -> proc_macro2::
 fn invocation(
     fn_name: &syn::Ident,
     receiver: Receiver,
-    receiver_check: ReceiverCheck,
     arg_exprs: &[proc_macro2::TokenStream],
 ) -> proc_macro2::TokenStream {
-    let resolve = match receiver_check {
-        ReceiverCheck::Signature => {
-            quote! { jsg::v8::resolve_method_receiver::<Self>(lock, this) }
-        }
-        ReceiverCheck::Marker => {
-            quote! { jsg::v8::resolve_receiver::<Self>(lock, this) }
-        }
-    };
+    let resolve = quote! { jsg::v8::resolve_receiver::<Self>(lock, this) };
     match receiver {
         Receiver::SelfRef => quote! {
             let this = args.this();
@@ -748,19 +718,12 @@ fn invocation(
             let result = self_.#fn_name(#(#arg_exprs),*);
         },
         Receiver::This => quote! {
-            // Converts the JS `this` with `FromJS`, which only succeeds for a wrapper of this
-            // resource type, so the `jsg::Rc` always points into jsg's own allocation. Any
-            // other `this` throws the same `TypeError` as for `&self` methods.
-            let this = match <jsg::Rc<Self> as jsg::FromJS<'_>>::try_from_js(lock, args.this()) {
-                Ok(Some(this)) => this,
-                Ok(None) => {
-                    lock.throw_exception(&jsg::Error::new_illegal_invocation());
-                    return;
-                }
-                Err(err) => {
-                    lock.throw_exception(&err);
-                    return;
-                }
+            // Only succeeds for a wrapper of this resource type, not an object inheriting from
+            // one, so the `jsg::Rc` always points into jsg's own allocation. Any other `this`
+            // throws the same `TypeError` as for `&self` methods.
+            let Some(this) = jsg::Rc::<Self>::try_from_wrapper(lock, args.this()) else {
+                lock.throw_exception(&jsg::Error::new_illegal_invocation());
+                return;
             };
             let result = Self::#fn_name(#(#arg_exprs),*);
         },
@@ -1140,13 +1103,7 @@ pub fn jsg_property(_attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     // Member factories select placement at template construction, so both V8 callback
     // signatures are available regardless of the automatic-registration placement.
-    callback_with_instance(
-        item,
-        Callback::Function,
-        Some(instance_kind),
-        None,
-        ReceiverCheck::Marker,
-    )
+    callback_with_instance(item, Callback::Function, Some(instance_kind), None)
 }
 
 /// Registers a method as `prototype[Symbol.dispose]` of a `#[jsg_resource]` type, which
@@ -1213,7 +1170,6 @@ fn disposer(attr_name: &str, attr: TokenStream, item: TokenStream) -> TokenStrea
         quote! { #input_fn }.into(),
         Callback::Function,
         Some(TokenStream::new()),
-        ReceiverCheck::Signature,
     )
 }
 
@@ -1229,12 +1185,7 @@ fn disposer(attr_name: &str, attr: TokenStream, item: TokenStream) -> TokenStrea
 pub fn jsg_inspect_property(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Reuse jsg_method callback generation, without a signature: registration as
     // Member::Property is handled by #[jsg_resource] on the enclosing impl block.
-    callback(
-        item,
-        Callback::Function,
-        Some(TokenStream::new()),
-        ReceiverCheck::Marker,
-    )
+    callback(item, Callback::Function, Some(TokenStream::new()))
 }
 
 /// Registers a method as the wildcard property of a `#[jsg_resource]` type.
@@ -1284,15 +1235,13 @@ pub fn jsg_callable(attr: TokenStream, item: TokenStream) -> TokenStream {
         "it runs on the instance that is called",
         callable_callback_name,
         |_| CALLED_AS_FUNCTION.to_owned(),
-        ReceiverCheck::Marker,
     )
 }
 
 /// Expands `#[attr_name]`, an attribute without arguments on a method that takes `&self` or
 /// `this: jsg::Rc<Self>` (`why` says why it needs one), into the method and a function callback
-/// named by `callback_name`, which checks its receiver as `receiver_check` says. Argument errors
-/// name the method `method_name`. The method keeps its other attributes, so that a
-/// `#[jsg_method]` after this one expands.
+/// named by `callback_name`. Argument errors name the method `method_name`. The method keeps its
+/// other attributes, so that a `#[jsg_method]` after this one expands.
 fn instance_function_attribute(
     attr: TokenStream,
     item: TokenStream,
@@ -1300,7 +1249,6 @@ fn instance_function_attribute(
     why: &str,
     callback_name: fn(&syn::Ident) -> syn::Ident,
     method_name: fn(&syn::Ident) -> String,
-    receiver_check: ReceiverCheck,
 ) -> TokenStream {
     let input_fn = parse_macro_input!(item as ItemFn);
     let fn_name = &input_fn.sig.ident;
@@ -1326,12 +1274,7 @@ fn instance_function_attribute(
     if let Some(error) = error {
         return reject(&input_fn, callback_names, &error).into();
     }
-    let callbacks = generate_callbacks(
-        &input_fn,
-        callback_names,
-        Some(&method_name(fn_name)),
-        receiver_check,
-    );
+    let callbacks = generate_callbacks(&input_fn, callback_names, Some(&method_name(fn_name)));
     match callbacks {
         Ok(callbacks) => {
             let method = reemit_method(&input_fn);
@@ -1378,7 +1321,6 @@ pub fn jsg_iterable(attr: TokenStream, item: TokenStream) -> TokenStream {
         "it runs on the instance that is iterated",
         iterable_callback_name,
         |fn_name| snake_to_camel(&fn_name.to_string()),
-        ReceiverCheck::Signature,
     )
 }
 
@@ -1423,8 +1365,8 @@ pub fn jsg_oneof(attr: TokenStream, item: TokenStream) -> TokenStream {
 // #[jsg_traced]
 // =============================================================================
 
-/// Implements a no-op `Traced` and `jsg::HoldsNoGcReferences` for a struct or enum of GC-free
-/// fields.
+/// Implements a no-op `Traced` and `jsg::NoGcReferences`, which make it
+/// `jsg::HoldsNoGcReferences`, for a struct or enum of GC-free fields.
 ///
 /// Each field's type, in every variant of an enum, must implement `HoldsNoGcReferences`, so a
 /// field that can hold a GC reference, such as a `jsg::Rc` or a `TracedGlobal`, fails to compile.
@@ -1441,4 +1383,30 @@ pub fn jsg_oneof(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn jsg_traced(_attr: TokenStream, item: TokenStream) -> TokenStream {
     traced::generate_traced_impl(item)
+}
+
+// =============================================================================
+// #[jsg_no_gc_references]
+// =============================================================================
+
+/// Implements `jsg::NoGcReferences`, and not `Traced`, for a struct or enum of fields that hold
+/// no GC references.
+///
+/// Each field's type, in every variant of an enum, must implement `NoGcReferences`, so a field
+/// that can hold a GC reference, such as a `jsg::Rc` or a `TracedGlobal`, fails to compile. It is
+/// for a value GC never reaches, such as one an `IoContext` owns, that holds something GC must not
+/// drop, such as a `kj_rs::LoopChecked`. Not being `Traced`, the type can go into an `IoOwned` but
+/// not directly into a resource or a reaction's data. A type that may go there uses
+/// `#[jsg_traced]`.
+///
+/// ```ignore
+/// #[jsg_no_gc_references]
+/// struct CallState {
+///     id: u64,
+///     waker: kj_rs::LoopChecked<Waker>,
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn jsg_no_gc_references(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    traced::generate_no_gc_references_impl(item)
 }

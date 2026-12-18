@@ -143,9 +143,9 @@ int64_t external_memory(Isolate* isolate);
 // sizeof(::workerd::rust::jsg::Wrappable).
 size_t rust_wrappable_size();
 
-// Creates a V8 object with C++ JSG's internal field count that was never wrapped.
-// Used to test that Rust unwrap correctly rejects objects that are not Rust wrappables.
-::workerd::rust::jsg::Local create_unwrapped_jsg_shaped_object(Isolate* isolate);
+// Creates the wrapper of a C++ Wrappable: an opaque wrapper (jsg::wrapOpaque()), whose CppHeap
+// pointer has a C++ tag. Used to test that Rust unwrap rejects the wrappers of C++ objects.
+::workerd::rust::jsg::Local create_cpp_wrapped_object(Isolate* isolate);
 
 // Calls a function that C++ JSG wrapped (Lock::wrapReturningFunction()), whose data is also an
 // opaque wrapper, and returns whether rust::jsg::fci_get_data_wrappable() finds a Rust Wrappable
@@ -240,6 +240,19 @@ void run_in_async_context(Isolate* isolate,
 
 // Returns whether C++ jsg::AsyncContextFrame::current() finds no frame, i.e. sees the root frame.
 bool cpp_sees_root_frame(Isolate* isolate);
+
+// C++ JSG's functions for the description of a failure (jsg/exception.h and jsg/util.h), which
+// Rust JSG reimplements: jsg-test checks that both agree.
+bool cpp_is_tunneled_exception(::rust::Slice<const uint8_t> description);
+::rust::Vec<uint8_t> cpp_strip_remote_exception_prefix(::rust::Slice<const uint8_t> description);
+bool cpp_is_exception_from_input_gate_broken(::rust::Slice<const uint8_t> description);
+kj::Exception cpp_add_remote_exception_prefix_if_tunneled(kj::Exception exception);
+// jsg::maybeAddDurableObjectId() of `exception`, with `durableObjectId` if `hasId`, else none.
+kj::Exception cpp_maybe_add_durable_object_id(
+    kj::Exception exception, bool hasId, ::rust::Str durableObjectId);
+// jsg::getDurableObjectId() of `exception`, or an empty string if it has none. Throws if the id
+// isn't UTF-8.
+::rust::String cpp_durable_object_id(kj::Exception exception);
 
 // Sets `buffer`'s V8 detach key to `key`, so detaching it without a matching key fails.
 void set_array_buffer_detach_key(

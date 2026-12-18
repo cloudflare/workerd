@@ -21,6 +21,11 @@ kj::Maybe<uint64_t> awaitContextId;
 kj::Maybe<kj::Maybe<uint64_t>> reactionDataDropContextId;
 kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> onAwaitCallback;
 kj::Maybe<kj::Rc<IoChannelFactory::SubrequestChannel>> keptChannel;
+uint topUpCount = 0;
+
+uint32_t top_up_count() {
+  return topUpCount;
+}
 
 void keep_channel(kj::Rc<IoChannelFactory::SubrequestChannel> channel) {
   keptChannel = kj::mv(channel);

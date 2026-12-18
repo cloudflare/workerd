@@ -1063,6 +1063,11 @@ class AbortController final: public jsg::Object {
 // a subset of the API that is being defined.
 class Scheduler final: public jsg::Object {
  public:
+  // Stateless object, safe to recreate for a worker started from a snapshot.
+  static constexpr bool jsgSnapshotStateless = true;
+
+  Scheduler(jsg::Lock&) {}
+
   struct WaitOptions {
     jsg::Optional<jsg::Ref<AbortSignal>> signal;
     JSG_STRUCT(signal);
@@ -1080,9 +1085,12 @@ class Scheduler final: public jsg::Object {
 
   JSG_RESOURCE_TYPE(Scheduler) {
     JSG_METHOD(wait);
-  }
 
- private:
+    // The per-isolate bootstrap installs the `scheduler` global (src/per_isolate/main.ts), which
+    // the global scope's TypeScript override declares. Nothing in RTTI refers to Scheduler, so
+    // this keeps its declaration in the generated types.
+    JSG_TS_ROOT();
+  }
 };
 
 #define EW_BASICS_ISOLATE_TYPES                                                                    \

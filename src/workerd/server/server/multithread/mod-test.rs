@@ -87,9 +87,56 @@ fn multithread_role_predicates() {
 }
 
 #[test]
+fn thread_cap_respects_cpu_and_cgroup_memory_limits() {
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+
+    // Without a memory limit, CPU parallelism governs (clamped to 1..=MAX_THREAD_CAP).
+    assert_eq!(thread_cap_for(0, None), 1);
+    assert_eq!(thread_cap_for(1, None), 1);
+    assert_eq!(thread_cap_for(2, None), 2);
+    assert_eq!(thread_cap_for(7, None), 7);
+    assert_eq!(thread_cap_for(16, None), 16);
+    assert_eq!(thread_cap_for(128, None), MAX_THREAD_CAP);
+
+    // Tight memory limits cap the worker count to 1 per 256 MiB even on high-core hosts.
+    assert_eq!(thread_cap_for(16, Some(0)), 1);
+    assert_eq!(thread_cap_for(16, Some(128 * MIB)), 1);
+    assert_eq!(thread_cap_for(16, Some(256 * MIB)), 1);
+    assert_eq!(thread_cap_for(16, Some(511 * MIB)), 1);
+    assert_eq!(thread_cap_for(16, Some(512 * MIB)), 2);
+    assert_eq!(thread_cap_for(16, Some(GIB)), 4);
+    assert_eq!(thread_cap_for(16, Some(2 * GIB)), 8);
+
+    // Large pods (>= 16 GiB) are governed by CPU quota.
+    assert_eq!(thread_cap_for(7, Some(26 * GIB)), 7);
+    assert_eq!(thread_cap_for(14, Some(52 * GIB)), 14);
+    assert_eq!(thread_cap_for(128, Some(u64::MAX)), MAX_THREAD_CAP);
+
+    // CPU limit still wins when tighter than the memory budget.
+    assert_eq!(thread_cap_for(1, Some(4 * GIB)), 1);
+    assert_eq!(thread_cap_for(2, Some(4 * GIB)), 2);
+}
+
+#[test]
+fn v8_background_threads_matches_cgroup_parallelism() {
+    assert_eq!(v8_background_threads_for(0), 1);
+    assert_eq!(v8_background_threads_for(1), 1);
+    assert_eq!(v8_background_threads_for(2), 1);
+    assert_eq!(v8_background_threads_for(4), 3);
+    assert_eq!(v8_background_threads_for(7), 6);
+    assert_eq!(v8_background_threads_for(14), 13);
+    assert_eq!(v8_background_threads_for(17), MAX_V8_BACKGROUND_THREADS);
+    assert_eq!(v8_background_threads_for(64), MAX_V8_BACKGROUND_THREADS);
+
+    let default_threads = default_v8_background_threads();
+    assert!((1..=MAX_V8_BACKGROUND_THREADS).contains(&default_threads));
+}
+
+#[test]
 fn worker_for_actor_is_deterministic_and_bounded() {
     let cap = default_thread_cap();
-    assert!((MIN_THREAD_CAP..=MAX_THREAD_CAP).contains(&cap));
+    assert!((1..=MAX_THREAD_CAP).contains(&cap));
 
     assert_eq!(worker_for_actor("svc", "Cls", "actor-0", 0), 0);
 

@@ -17,6 +17,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import assert from 'node:assert';
 
+const MULTITHREADED =
+  env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
+const MULTITHREADED_ARGS = MULTITHREADED
+  ? ['--multithreaded', '--loops=3']
+  : [];
+
 // Fails the first attempt at each occurrence.
 const WORKER = `const attempts = new Map();
 export default {
@@ -105,6 +111,7 @@ function serve(dir, args) {
       join(dir, 'config.capnp'),
       '--control-fd=3',
       '--socket-addr=http=127.0.0.1:0',
+      ...MULTITHREADED_ARGS,
       ...args,
     ],
     { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] }

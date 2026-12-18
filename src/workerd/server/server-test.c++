@@ -172,12 +172,6 @@ class TestStream {
     KJ_EXPECT_AT(actual == expected, loc);
   }
 
-  void recvWebSocketRegex(kj::StringPtr matcher, kj::SourceLocation loc = {}) {
-    auto actual = readWebSocketMessage();
-    std::regex target(matcher.cStr());
-    KJ_EXPECT(std::regex_match(actual.cStr(), target), actual, matcher, loc);
-  }
-
   void recvWebSocketClose(int expectedCode) {
     auto actual = readWebSocketMessage();
     KJ_EXPECT(actual.size() >= 2);
@@ -438,9 +432,6 @@ class Server: public kj::PtrTarget {
   }
   void disableTailWorkers() {
     options->tailWorkers = false;
-  }
-  void setDefaultCompatibilityDate(kj::String date) {
-    options->defaultCompatibilityDate = kj::mv(date);
   }
   void setTestCompatibilityDateOverride(kj::String date) {
     options->testCompatibilityDateOverride = kj::mv(date);
@@ -6359,6 +6350,40 @@ KJ_TEST("Server: a drain signal sent before the server serves drains it at once"
   // With no connections to finish, the run ends without the timer advancing.
   KJ_EXPECT(run.poll(test.ws));
   run.wait(test.ws);
+}
+
+KJ_TEST("Server: mocked internet refuses outbound UDP") {
+  TestServer test(R"((
+    services = [
+      (name = "worker", worker = (
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["udp_egress"],
+        globalOutbound = "network",
+        modules = [(name = "worker.js", esModule =
+          `import { connect } from 'cloudflare:sockets';
+          `export default {
+          `  async fetch() {
+          `    const socket = connect({ hostname: '127.0.0.1', port: 9 }, { protocol: 'udp' });
+          `    const closed = socket.closed.then(() => 'closed', error => error.message);
+          `    const opened = await socket.opened.then(() => 'opened', error => error.message);
+          `    // Release a mistakenly opened socket too, so a failing regression does not leak it.
+          `    await socket.close().catch(() => {});
+          `    return new Response(JSON.stringify([opened, await closed]));
+          `  }
+          `};
+        )]
+      )),
+      (name = "network", network = (allow = ["local"]))
+    ],
+    sockets = [(name = "main", address = "test-addr", service = "worker")]
+  ))"_kj);
+
+  test.server.allowExperimental();
+  test.start();
+  auto conn = test.connect("test-addr");
+  conn.sendHttpGet("/");
+  conn.recvHttp200(
+      "[\"UDP is unavailable on the mocked network.\",\"UDP is unavailable on the mocked network.\"]");
 }
 
 // =======================================================================================

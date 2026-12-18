@@ -73,4 +73,3 @@ on both sides with a `usingTsImpl` branch.
 | # | Area | C++ | TypeScript | Test |
 | --- | --- | --- | --- | --- |
 | 1 | `Function.prototype.toString()` of `Cloudflare.constructor`, and the error messages that quote it, such as that of assigning its `prototype` under `immutable_api_prototypes` | `function Cloudflare() { [native code] }` | the function's source, which V8 abbreviates in a message | `shape.js` |
-| 2 | Position of `Cloudflare` among the global's own properties, which `for...in` over the global follows | where `global-scope.h` registers it, next to `performance` | after the properties JSG registers | `shape.js` |

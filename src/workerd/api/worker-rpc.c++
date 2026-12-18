@@ -32,15 +32,8 @@ kj::Maybe<kj::String> getCurrentDurableObjectId() {
   return kj::none;
 }
 
-void maybeAddDurableObjectId(kj::Exception& exception, kj::Maybe<kj::StringPtr> durableObjectId) {
-  if (jsg::isExceptionFromInputGateBroken(exception.getDescription())) return;
-  KJ_IF_SOME(id, durableObjectId) {
-    jsg::addDurableObjectId(exception, id);
-  }
-}
-
-// callPipeline rejects from the JS error path before js.exceptionToKj() creates a KJ exception,
-// so this overload annotates the live Error object directly.
+// jsg::maybeAddDurableObjectId(), for the JS error that callPipeline rejects with before
+// js.exceptionToKj() creates a KJ exception: this annotates the live Error object directly.
 void maybeAddDurableObjectId(
     jsg::Lock& js, jsg::Value& error, kj::Maybe<kj::StringPtr> durableObjectId) {
   if (!error.getHandle(js)->IsObject()) return;
@@ -2217,16 +2210,9 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
 
     // Try to execute the requested method.
     co_return co_await enterIsolateAndCall(callContext).catch_([this](kj::Exception&& e) {
-      maybeAddDurableObjectId(e, durableObjectId);
-      if (jsg::isTunneledException(e.getDescription())) {
-        // Annotate exceptions in RPC worker calls as remote exceptions.
-        auto description = jsg::stripRemoteExceptionPrefix(e.getDescription());
-        if (!description.startsWith("remote.")) {
-          // If we already were annotated as remote from some other worker entrypoint, no point
-          // adding an additional prefix.
-          e.setDescription(kj::str("remote.", description));
-        }
-      }
+      jsg::maybeAddDurableObjectId(e, durableObjectId);
+      // Annotate exceptions in RPC worker calls as remote exceptions.
+      jsg::addRemoteExceptionPrefixIfTunneled(e);
       kj::throwException(kj::mv(e));
     });
   }

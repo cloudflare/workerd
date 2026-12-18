@@ -586,6 +586,7 @@ pub static PROCESS: LazyLock<KjArc<ffi::ProcessState>> = LazyLock::new(|| {
         predictable: false,
         gc_stress: false,
         bench_mode: false,
+        v8_background_threads: 0,
     };
     ffi::process_start(&options).expect("starting the process")
 });

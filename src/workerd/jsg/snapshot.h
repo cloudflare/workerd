@@ -108,11 +108,6 @@ struct SnapshotArtifact: public kj::AtomicRefcounted {
 
   kj::Maybe<size_t> bootstrapStateIndex;
 
-  // The context-level AddData index of the state the context global's C++ object holds for its
-  // JavaScript (the process and Buffer values), when the zygote's top level left any. The
-  // restored Worker's fresh global object takes it over.
-  kj::Maybe<size_t> globalScopeStateIndex;
-
   struct ModuleRecord {
     kj::String specifier;
     uint8_t moduleType;
@@ -154,8 +149,9 @@ struct SnapshotArtifact: public kj::AtomicRefcounted {
 // SerializeInternalFieldsCallback registered with the snapshot's default context
 // (IsolateBase::setSnapshotDefaultContext). V8 runs it inside CreateBlob() for every embedder
 // field that does not hold a heap object (aligned pointers and empty slots alike) the context
-// reaches. A wrapper's internal field holds undefined, so this serializes nothing; `data` is a
-// uint32_t counter of non-null aligned pointers, which the snapshot would not carry. V8 reports
+// reaches. A wrapper has no internal fields and workerd stores nothing in other objects', so this
+// serializes nothing; `data` is a uint32_t counter of non-null aligned pointers, which the
+// snapshot would not carry. V8 reports
 // only pointers stored with the default tag, so others are not counted. V8 is built without
 // exceptions, so the callback only increments the counter and
 // IsolateBase::createSnapshotBlob() raises it after CreateBlob() returns.

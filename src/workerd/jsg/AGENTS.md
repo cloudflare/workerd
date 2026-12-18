@@ -210,12 +210,11 @@ These rules MUST be followed when writing or modifying JSG code:
     `jsg-thread-bound-member` clang-tidy check flags violations; a field known to be safe
     carries `// NOLINT(jsg-thread-bound-member)` with the reason.
 
-20. **MUST NOT store a pointer in a wrapper's internal field.** A wrapper has one internal
-    field, which stays undefined; serializers use the field count to tell API objects from
-    plain ones. Recognize a JSG wrapper by its CppHeap pointer tag
-    (`Wrappable::tryUnwrapWorkerdApiObject()`). Every non-null aligned pointer V8 stores allocates on
-    the CppHeap, which can start a GC, and V8 runs the snapshot deserializer callbacks under
-    `DisallowGarbageCollection`.
+20. **MUST NOT give a wrapper internal fields to store pointers in.** A wrapper has none.
+    Recognize a JSG wrapper by its CppHeap pointer tag (`Wrappable::tryGetWrapperTag()`,
+    `Wrappable::tryUnwrapWorkerdApiObject()`). Every non-null aligned pointer V8 stores in an
+    internal field allocates on the CppHeap, which can start a GC, and V8 runs the snapshot
+    deserializer callbacks under `DisallowGarbageCollection`.
 
 The `jsg-visit-for-gc` clang-tidy check (`//tools/clang-tidy:workerd-lint`)
 automatically detects missing `visitForGc` implementations and unvisited fields

@@ -29,6 +29,8 @@ pub use crate::channels::SubrequestChannel;
 pub use crate::channels::WorkerInterfaceList;
 pub use crate::channels::WorkerStub;
 pub use crate::channels::actor_class_channel_from_cxx;
+pub use crate::channels::empty_actor_hooks_for_test;
+pub use crate::channels::empty_actor_namespace_handle_for_test;
 pub use crate::channels::subrequest_channel_from_cxx;
 pub use crate::cluster::Committer;
 pub use crate::cluster::PeerSession;
@@ -51,10 +53,12 @@ pub use crate::log::thread_body_run;
 pub use crate::otlp_export::OtlpExportHandle;
 pub use crate::otlp_export::otlp_export;
 pub use crate::pyodide::pyodide_bundle_fetch;
+pub use crate::services::udp::UdpEgress;
 pub use crate::tasks::SpawnedTask;
 pub use crate::tasks::task_run;
 pub use crate::worker::WorkerHandle;
 pub use crate::worker::bench_clock_now;
+pub use crate::worker::empty_worker_handle_for_test;
 
 #[cxx::bridge(namespace = "workerd::server")]
 #[expect(
@@ -404,6 +408,8 @@ pub mod ffi {
         gc_stress: bool,
         /// Bench mode, on before any worker compiles.
         bench_mode: bool,
+        /// V8 background platform thread count (`0` lets V8 choose from host online CPUs).
+        v8_background_threads: u32,
     }
 
     /// Where workers' `console` output goes (`Worker::ConsoleMode`): to an attached inspector
@@ -442,8 +448,9 @@ pub mod ffi {
         startup_snapshots: bool,
         /// Whether compiling a Python worker first loads the Pyodide bundle its flags select.
         python_preload: bool,
-        /// Whether this factory shares the process's channel token key and named
-        /// `MemoryCacheProvider` across replicated worker threads (`--multithreaded`).
+        /// Whether this factory shares process-wide state (channel token key, named
+        /// `MemoryCacheProvider`, and bundled process ID / test clock) across replicated worker
+        /// threads (`--multithreaded`).
         share_process_state: bool,
         /// Whether this factory runs under `--multithreaded`.
         multithreaded: bool,
@@ -701,6 +708,9 @@ pub mod ffi {
         fn worker_unlink(worker: &CompiledWorker);
         /// Whether this worker's isolate has exceeded its V8 heap limit and been terminated.
         fn worker_is_condemned(worker: &CompiledWorker) -> bool;
+        /// Whether this worker has no requests, actors, waitUntil tasks, or other runtime handles
+        /// keeping its isolate alive.
+        fn worker_is_idle(worker: &CompiledWorker) -> bool;
         fn worker_watch_termination(worker: &CompiledWorker, handle: Box<WorkerHandle>);
         /// Starts a request on the worker. `channels` is the worker's I/O channel table for this
         /// request; `tails` receive the request's trace once it completes (the server passes none
@@ -1156,6 +1166,12 @@ pub mod ffi {
         fn new_jsgify_websocket_errors() -> KjOwn<WebSocketErrorHandler>;
         /// A `connect()` event delivering one UDP flow, addressed as `address`.
         fn new_udp_connect_event(address: &str, flow: Box<UdpFlow>) -> KjOwn<CustomEvent>;
+        fn is_udp_egress(event: Pin<&mut CustomEvent>) -> bool;
+        fn udp_egress_host(event: Pin<&mut CustomEvent>) -> Result<String>;
+        async fn complete_udp_egress(
+            event: KjOwn<CustomEvent>,
+            socket: Box<UdpEgress>,
+        ) -> Result<CustomEventResult>;
 
         type TokenUsage;
         /// Channel tokens (channel-token.h): what restores a channel later, over RPC or from
@@ -1498,6 +1514,10 @@ pub mod ffi {
         /// Called once when the worker's isolate exceeds its V8 heap limit: unloads a dynamic
         /// worker or recycles a config worker's isolate.
         fn condemn_isolate(self: &WorkerHandle);
+        /// Empty handles for C++ factory unit tests.
+        fn empty_worker_handle_for_test() -> Box<WorkerHandle>;
+        fn empty_actor_namespace_handle_for_test() -> Box<ActorNamespaceHandle>;
+        fn empty_actor_hooks_for_test() -> Box<ActorHooks>;
         /// Loads a dynamic worker, reachable as the returned stub's entrypoints and classes.
         fn load_isolate(
             self: &ChannelFactory,
@@ -1671,6 +1691,10 @@ pub mod ffi {
         /// The next datagram, or `ended`. One call at a time.
         async unsafe fn receive<'a>(self: &'a UdpFlow) -> Result<UdpDatagram>;
         async unsafe fn send<'a>(self: &'a UdpFlow, datagram: &'a [u8]) -> Result<()>;
+
+        type UdpEgress;
+        async unsafe fn udp_receive<'a>(self: &'a UdpEgress) -> Result<UdpDatagram>;
+        async unsafe fn udp_send<'a>(self: &'a UdpEgress, datagram: &'a [u8]) -> Result<()>;
 
         /// The `WorkerInterface`s of a request's tail workers.
         type WorkerInterfaceList;

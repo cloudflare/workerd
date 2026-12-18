@@ -30,18 +30,13 @@ export const globalPlacement = {
     // An own, writable, enumerable, configurable data property of the
     // global.
     strictEqual(attributesOf(globalThis, 'scheduler'), 'datawec');
-    // Ledger: the C++ one is where global-scope.h registers it, next to
-    // `performance`; the TypeScript one comes after the properties JSG
-    // registers on the global.
+    // Either implementation's, main.ts defines it right before
+    // `performance`.
     const ownKeys = Reflect.ownKeys(globalThis);
-    const distance =
-      ownKeys.indexOf('scheduler') - ownKeys.indexOf('performance');
-    if (usingTsImpl) {
-      ok(distance > 1);
-      ok(ownKeys.indexOf('scheduler') > ownKeys.indexOf('console'));
-    } else {
-      strictEqual(Math.abs(distance), 1);
-    }
+    strictEqual(
+      ownKeys.indexOf('performance') - ownKeys.indexOf('scheduler'),
+      1
+    );
     const scope = Object.getPrototypeOf(globalThis);
     strictEqual(attributesOf(scope, 'scheduler'), 'none');
     strictEqual('scheduler' in scope, false);

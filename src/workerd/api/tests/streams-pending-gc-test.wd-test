@@ -9,8 +9,6 @@ const unitTests :Workerd.Config = (
         (name = "worker", esModule = embed "streams-pending-gc-test.js"),
       ],
       compatibilityFlags = ["nodejs_compat", "streams_enable_constructors", "enable_weak_ref"],
-      bindings = [(name = "gcCompleteTracing", json = "true")],
     ),
   )],
-  autogates = ["workerd-autogate-gc-complete-tracing"],
 );

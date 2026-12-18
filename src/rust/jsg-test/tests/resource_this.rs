@@ -338,7 +338,9 @@ fn wrong_this_throws_a_type_error() {
             ",
         )
         .expect("should evaluate");
-        for receiver in ["{}", "queue", "undefined", "1"] {
+        // An object inheriting from a task is not one as `this`, though it is as an argument
+        // (`resource_prototype_chain.rs`), as in C++ JSG.
+        for receiver in ["{}", "queue", "undefined", "1", "Object.create(task)"] {
             assert_illegal_invocation(lock, ctx, &format!("proto.name.call({receiver})"));
             assert_illegal_invocation(lock, ctx, &format!("label.get.call({receiver})"));
             assert_illegal_invocation(lock, ctx, &format!("label.set.call({receiver}, 'x')"));

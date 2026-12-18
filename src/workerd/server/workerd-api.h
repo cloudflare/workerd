@@ -8,6 +8,7 @@
 #include <workerd/io/worker.h>
 #include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/snapshot.h>
+#include <workerd/server/bundled-process.h>
 #include <workerd/server/compiled-bindings.capnp.h>
 #include <workerd/server/workerd.capnp.h>
 
@@ -48,7 +49,8 @@ class WorkerdApi final: public Worker::Api {
       const PythonConfig& pythonConfig,
       kj::Array<Worker::Api::InboundListener> inboundListeners = nullptr,
       kj::Maybe<jsg::SnapshotConfig> snapshotConfig = kj::none,
-      kj::Maybe<const EmbedderBootstrap&> embedderBootstrap = kj::none);
+      kj::Maybe<const EmbedderBootstrap&> embedderBootstrap = kj::none,
+      kj::Maybe<BundledProcessConfig> bundledProcess = kj::none);
   ~WorkerdApi() noexcept(false);
 
   static const WorkerdApi& from(const Worker::Api&);
@@ -101,9 +103,10 @@ class WorkerdApi final: public Worker::Api {
   void compileGlobals(
       jsg::Lock& lock, capnp::List<Global>::Reader globals, v8::Local<v8::Object> target) const;
 
-  // Whether a binding of this kind can be created in the startup-snapshot zygote and transferred
-  // to the Worker started from the snapshot. A Worker with a binding of any other kind starts
-  // without a snapshot. See the definition for the kinds and why.
+  // Whether a binding of this kind (for a wrapped binding: of the kinds of its inner bindings) can
+  // be created in the startup-snapshot zygote and transferred to the Worker started from the
+  // snapshot. A Worker with a binding of any other kind starts without a snapshot. See the
+  // definition for the kinds and why.
   static bool isBindingTransferableThroughSnapshot(Global::Reader global);
 
   // Part of the original module registry API.
@@ -130,7 +133,8 @@ class WorkerdApi final: public Worker::Api {
       kj::Maybe<kj::String> fallbackService = kj::none,
       kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts = kj::none,
       jsg::modules::ModuleRegistry::Builder::Options options =
-          jsg::modules::ModuleRegistry::Builder::Options::NONE);
+          jsg::modules::ModuleRegistry::Builder::Options::NONE,
+      kj::Maybe<BundledProcessConfig> bundledProcess = kj::none);
 
  private:
   struct Impl;

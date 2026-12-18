@@ -10,6 +10,9 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = ["nodejs_compat"],
         bindings = [
           (name = "target", service = "response-status-text-target"),
+          # The same target, reached through a real HTTP/1.1 connection, so the status line is
+          # serialized and parsed.
+          (name = "targetOverHttp", service = "response-status-text-target-http"),
         ],
       )
     ),
@@ -20,6 +23,16 @@ const unitTests :Workerd.Config = (
         ],
         compatibilityFlags = ["nodejs_compat"],
       )
+    ),
+    ( name = "response-status-text-target-http",
+      external = (address = "loopback:response-status-text-target", http = ()),
+    ),
+  ],
+  sockets = [
+    ( name = "response-status-text-target",
+      address = "loopback:response-status-text-target",
+      service = "response-status-text-target",
+      http = (),
     ),
   ],
 );

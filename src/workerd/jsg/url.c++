@@ -115,7 +115,6 @@ class StringTreeHolder final {
   StringTreeHolder(): tree(kj::strTree()) {}
   StringTreeHolder(kj::StringTree&& tree): tree(kj::mv(tree)) {}
   StringTreeHolder(kj::StringPtr ptr): tree(kj::strTree(ptr)) {}
-  StringTreeHolder(kj::String str): tree(kj::strTree(kj::mv(str))) {}
 
   template <typename... Params>
   StringTreeHolder& append(Params&&... params) {
@@ -131,10 +130,6 @@ class StringTreeHolder final {
 
   operator kj::String() && {
     return kj::mv(tree).flatten();
-  }
-
-  operator kj::StringTree() && {
-    return kj::mv(tree);
   }
 
  private:
@@ -728,18 +723,6 @@ struct Token {
       }
       KJ_CASE_ONEOF(ptr, kj::ArrayPtr<const char>) {
         return kj::str(ptr);
-      }
-    }
-    KJ_UNREACHABLE;
-  }
-
-  bool operator==(const kj::String& other) const {
-    KJ_SWITCH_ONEOF(value) {
-      KJ_CASE_ONEOF(codepoint, char) {
-        return false;
-      }
-      KJ_CASE_ONEOF(string, kj::ArrayPtr<const char>) {
-        return other == string;
       }
     }
     KJ_UNREACHABLE;

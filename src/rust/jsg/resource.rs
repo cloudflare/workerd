@@ -172,6 +172,18 @@ impl<R: Resource> Rc<R> {
         Self::from_wrappable(lock, wrappable)
     }
 
+    /// A strong reference to the resource that `value` is the wrapper of, if it is an `R`. Unlike
+    /// [`FromJS`], this does not look in `value`'s prototype chain, as a method's `this` must be
+    /// the wrapper itself.
+    #[doc(hidden)]
+    pub fn try_from_wrapper<'s>(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+    ) -> Option<Self> {
+        let wrappable = v8::WrappableRc::from_js(lock, value)?;
+        Self::from_wrappable(lock, wrappable)
+    }
+
     /// A strong reference to the resource that `wrappable` owns, if it is an `R`.
     fn from_wrappable(lock: &mut Lock<'_>, wrappable: v8::WrappableRc) -> Option<Self> {
         let object = wrappable.resolve_resource::<R>()?;
@@ -339,11 +351,14 @@ impl<'s, R: Resource + 'static> FromJS<'s> for Rc<R> {
         })
     }
 
+    /// Like C++ JSG's unwrapping of a resource, which uses V8's `FindInstanceInPrototypeChain()`,
+    /// this also accepts an object that inherits from a wrapper of an `R`, such as
+    /// `Object.create(wrapper)`, and stops at a `Proxy`.
     fn try_from_js(
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self>, Error> {
-        let Some(wrappable) = v8::WrappableRc::from_js(lock, value) else {
+        let Some(wrappable) = v8::WrappableRc::from_js_in_prototype_chain::<R>(lock, value) else {
             return Ok(None);
         };
         Ok(Self::from_wrappable(lock, wrappable))
@@ -524,7 +539,7 @@ impl<R: Resource + Send> Traced for Weak<R> {
     }
 }
 
-impl<R: Resource + Send> crate::HoldsNoGcReferences for Weak<R> {}
+impl<R: Resource + Send> crate::NoGcReferences for Weak<R> {}
 
 /// The resource's node, as C++ reports a `jsg::Ref`; nothing for a resource of another isolate,
 /// whose wrapper the snapshot cannot read.
@@ -624,7 +639,9 @@ pub fn function_template_of<'s, R: Resource + 'static>(
 ///
 /// Unlike converting `value` with [`FromJS`], this creates no [`Rc<R>`](Rc), so it is the check
 /// to use when only the type matters: for example, in a function that C++ calls to check a value
-/// it holds (`README.md` §Creating resources from C++).
+/// it holds (`README.md` §Creating resources from C++). Also unlike [`FromJS`], it is false for an
+/// object that inherits from a wrapper; C++ that accepts one looks in the prototype chain itself,
+/// with `jsg_cpp::findRustInstance()` (`jsg-cpp.h`).
 pub fn is<R: Resource + 'static>(lock: &mut Lock<'_>, value: v8::Local<'_, v8::Value>) -> bool {
     v8::WrappableRc::from_js(lock, value)
         .is_some_and(|wrappable| wrappable.resolve_resource::<R>().is_some())

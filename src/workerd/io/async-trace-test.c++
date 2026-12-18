@@ -113,11 +113,6 @@ struct Fixture {
     return KJ_ASSERT_NONNULL(owned->get());
   }
 
-  // As when the IoContext is destroyed.
-  void closeTracker() {
-    owned = kj::heap<OwnedAsyncTracker>();
-  }
-
   kj::Array<kj::String> takeEvents() {
     auto result = events.releaseAsArray();
     events = kj::Vector<kj::String>();

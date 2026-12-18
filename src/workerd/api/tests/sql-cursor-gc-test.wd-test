@@ -6,7 +6,6 @@ const config :Workerd.Config = (
     (name = "TEST_TMPDIR", disk = (writable = true)),
   ],
   v8Flags = ["--expose-gc"],
-  autogates = ["workerd-autogate-gc-complete-tracing"],
 );
 
 const mainWorker :Workerd.Worker = (
@@ -26,6 +25,5 @@ const mainWorker :Workerd.Worker = (
 
   bindings = [
     (name = "ns", durableObjectNamespace = "DurableObjectExample"),
-    (name = "gcCompleteTracing", json = "true"),
   ],
 );

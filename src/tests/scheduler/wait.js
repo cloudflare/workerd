@@ -544,7 +544,7 @@ export const outsideOfARequest = {
     strictEqual(Object.getPrototypeOf(noTimer.value), Error.prototype);
     strictEqual(noTimer.value.message, OUTSIDE_OF_A_REQUEST);
     // So does the rejection of a signal that has aborted, unless the
-    // TypeScript implementation rejects it (ledger row 4).
+    // TypeScript implementation rejects it (ledger row 3).
     const aborted = await topLevelAborted;
     if (rejectsAbortedInTs) {
       strictEqual(aborted.how, 'rejected');

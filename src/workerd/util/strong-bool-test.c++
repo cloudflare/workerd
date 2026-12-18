@@ -44,6 +44,8 @@ constexpr void takeBurninator(Burninator burninatorValue) {}
     KJ_ASSERT(!can_not_declare.template operator()<TYPE>(), "Can not declare");                    \
   }
 
+namespace {
+
 KJ_TEST("WD_STRONG_BOOL compile failures") {
   [[maybe_unused]] Strongbad strongbadValue{Strongbad::NO};
   [[maybe_unused]] Burninator burninatorValue{Burninator::YES};
@@ -230,5 +232,7 @@ KJ_TEST("WD_STRONG_BOOL can be stringified") {
   static_assert(kj::_::STR * Burninator::NO == "Burninator::NO"_kjc);
   static_assert(kj::_::STR * Burninator::YES == "Burninator::YES"_kjc);
 }
+
+}  // namespace
 
 }  // namespace workerd

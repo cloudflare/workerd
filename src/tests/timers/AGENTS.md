@@ -77,4 +77,4 @@ on both sides with a `usingTsImpl` branch.
 | --- | --- | --- | --- | --- |
 | 1 | `Function.prototype.toString()` | `function setTimeout() { [native code] }` | the function's source | `api-surface.js` |
 | 2 | Code run by the conversion of an argument (`valueOf()`, `Symbol.toPrimitive`) | called from the caller's frame | frames of `workerd:per-isolate/timers` in between, which the stack of an error thrown there shows | `errors.js` |
-| 3 | Position among the properties of the global scope's prototype, which `for...in` over the global follows | where `global-scope.h` registers them, before `reportError` | after the properties JSG registers | `api-surface.js` |
+| 3 | Position among the properties of the global scope's prototype, which `for...in` over the global follows | where `global-scope.h` registers them, before `fetch` | after the properties JSG registers | `api-surface.js` |

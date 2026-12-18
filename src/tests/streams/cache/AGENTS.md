@@ -2,9 +2,10 @@
 
 The Cache API consuming and producing stream bodies under both stream
 implementations. **The tests are the normative artifact.** The general
-Cache API surface (headers, vary, purge, instrumentation) is owned by
-`src/workerd/api/tests/cache-*`; this suite owns the STREAMS
-interaction only.
+Cache API surface (the requests it sends, headers, vary, purge, errors,
+class shapes, spans) is owned by `src/tests/cache/`, which pins it
+across cells, and by `src/workerd/api/tests/cache-*`; this suite owns the
+STREAMS interaction only.
 
 ## Infrastructure
 

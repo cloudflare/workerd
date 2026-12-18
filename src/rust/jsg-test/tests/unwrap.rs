@@ -118,21 +118,25 @@ fn v8_unwrap_string_returns_correct_values() {
     });
 }
 
-/// Tests that `unwrap_resource` rejects an object with C++ JSG's internal field count that was
-/// never wrapped, so has no `CppHeap` pointer to unwrap.
+/// Tests that `unwrap_resource` rejects the wrapper of a C++ JSG object.
+///
+/// The `CppHeap` pointer of a Rust resource's wrapper has the tag `kRustResourceWrappableTag`,
+/// and that of a C++ object's wrapper has another. Unwrapping a C++ object through the Rust
+/// path must return None rather than take the C++ object for a Rust one.
 #[test]
-fn unwrap_resource_rejects_unwrapped_jsg_shaped_object() {
+fn unwrap_resource_rejects_cpp_wrapper() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, _ctx| {
-        let cpp_obj = crate::Harness::create_unwrapped_jsg_shaped_object(lock);
+        let cpp_obj = crate::Harness::create_cpp_wrapped_object(lock);
 
+        // unwrap_resource returns None because the wrapper has a C++ tag, not the Rust tag.
         let result: Option<kj_rs::KjRc<jsg::v8::ffi::Wrappable>> =
             // SAFETY: isolate is valid and locked, value is a valid Local.
             unsafe { jsg::v8::ffi::unwrap_resource(lock.isolate().as_ffi(), cpp_obj.into_ffi()) }
                 .into();
         assert!(
             result.is_none(),
-            "unwrap_resource should return None for an unwrapped JSG-shaped object"
+            "unwrap_resource should return None for the wrapper of a C++ object"
         );
 
         Ok(())

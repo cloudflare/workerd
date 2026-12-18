@@ -30,55 +30,91 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn deregister_deadline_extends_past_connections_with_flush_reserve() {
+fn deregister_deadline_keeps_connections_or_grants_min_wait() {
     let start = tokio::time::Instant::now();
-    // Default budget: connections at 7200 ms, stop at 8000 ms (800 ms slack).
+    // Default budget: connections at 7200 ms, stop at 8000 ms.
     let default = deadlines_from(start, 0, 7_200, 8_000);
     // On time: keeps connections when it is still further out than DEREGISTER_MIN_WAIT.
     let early = start + Duration::from_millis(6_000);
     assert_eq!(deregister_deadline(early, default), default.connections);
-    // Late drain with enough slack before stop - PEER_SESSION_FLUSH: gets DEREGISTER_MIN_WAIT.
-    let late = start + Duration::from_millis(7_200);
-    assert_eq!(
-        deregister_deadline(late, default),
-        late + DEREGISTER_MIN_WAIT
-    );
-    // Very late drain: capped at stop - PEER_SESSION_FLUSH so peer flush keeps its reserve.
-    let very_late = start + Duration::from_millis(7_500);
-    assert_eq!(
-        deregister_deadline(very_late, default),
-        default.stop - PEER_SESSION_FLUSH
-    );
+    // Approaching, at, or past connections/stop: always grants DEREGISTER_MIN_WAIT.
+    for offset_ms in [7_000, 7_200, 7_800, 8_100] {
+        let now = start + Duration::from_millis(offset_ms);
+        assert_eq!(deregister_deadline(now, default), now + DEREGISTER_MIN_WAIT);
+    }
 
-    // shortStop budget: connections at 3600 ms, stop at 4000 ms (400 ms slack).
-    let short = deadlines_from(start, 0, 3_600, 4_000);
-    let at_connections = start + Duration::from_millis(3_600);
-    assert_eq!(
-        deregister_deadline(at_connections, short),
-        short.stop - PEER_SESSION_FLUSH
-    );
-
-    // Tight slack (< PEER_SESSION_FLUSH): never shortens the pre-connections deadline.
-    let tight = deadlines_from(start, 0, 1_800, 2_000);
-    let before = start + Duration::from_millis(1_500);
-    assert_eq!(deregister_deadline(before, tight), tight.connections);
-    let at_tight = start + Duration::from_millis(1_800);
-    assert_eq!(deregister_deadline(at_tight, tight), tight.connections);
+    // Tight budget (stop - connections < DEREGISTER_MIN_WAIT): keeps connections when on time,
+    // and still grants DEREGISTER_MIN_WAIT when near or past connections/stop.
+    let tight = deadlines_from(start, 0, 3_600, 4_000);
+    let early_tight = start + Duration::from_millis(2_000);
+    assert_eq!(deregister_deadline(early_tight, tight), tight.connections);
+    for offset_ms in [3_400, 3_600, 4_100] {
+        let now = start + Duration::from_millis(offset_ms);
+        assert_eq!(deregister_deadline(now, tight), now + DEREGISTER_MIN_WAIT);
+    }
 }
 
 #[test]
-fn peer_session_flush_deadline_caps_at_stop() {
-    let start = tokio::time::Instant::now();
-    let short = deadlines_from(start, 0, 3_600, 4_000);
-    let at_connections = start + Duration::from_millis(3_600);
-    assert_eq!(
-        peer_session_flush_deadline(at_connections, short),
-        at_connections + PEER_SESSION_FLUSH
-    );
-    let near_stop = start + Duration::from_millis(3_900);
-    assert_eq!(peer_session_flush_deadline(near_stop, short), short.stop);
-    let past_stop = start + Duration::from_millis(4_100);
-    assert_eq!(peer_session_flush_deadline(past_stop, short), short.stop);
+fn finish_cluster_connections_skips_flush_when_connections_finish_in_time() {
+    use std::cell::Cell;
+
+    let rt = runtime();
+    rt.block_on(async {
+        let now = tokio::time::Instant::now();
+        let deadlines = deadlines_from(now, 0, 5_000, 6_000);
+        let flushed = Cell::new(false);
+        finish_cluster_connections_with(deadlines, async { Ok(()) }, || async {
+            flushed.set(true);
+        })
+        .await
+        .unwrap();
+        assert!(!flushed.get());
+    });
+}
+
+#[test]
+fn finish_cluster_connections_grants_full_peer_flush_window_past_stop() {
+    use std::cell::Cell;
+
+    let rt = runtime();
+    rt.block_on(async {
+        let start = tokio::time::Instant::now();
+        let past_stop = deadlines_from(start, 0, 0, 1);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(tokio::time::Instant::now() > past_stop.stop);
+
+        // Even past `deadlines.stop`, a peer-session flush that takes async turns still completes
+        // within `PEER_SESSION_FLUSH` instead of timing out immediately.
+        let flushed = Cell::new(false);
+        finish_cluster_connections_with(past_stop, std::future::pending(), || async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            flushed.set(true);
+        })
+        .await
+        .unwrap();
+        assert!(flushed.get());
+
+        // A flush that stalls past `PEER_SESSION_FLUSH` is still bounded and returns cleanly.
+        let before = tokio::time::Instant::now();
+        let called = Cell::new(false);
+        tokio::time::timeout(
+            PEER_SESSION_FLUSH + Duration::from_secs(5),
+            finish_cluster_connections_with(past_stop, std::future::pending(), || {
+                called.set(true);
+                std::future::pending::<()>()
+            }),
+        )
+        .await
+        .expect("peer session flush should time out instead of hanging")
+        .unwrap();
+        assert!(called.get());
+        // Allow small timer-wheel rounding slack while ensuring the full flush window was granted.
+        assert!(
+            before.elapsed() >= PEER_SESSION_FLUSH.saturating_sub(Duration::from_millis(50)),
+            "flush timed out too early: {:?}",
+            before.elapsed()
+        );
+    });
 }
 
 #[test]
@@ -119,4 +155,198 @@ fn pre_reload_runs_registered_hook_once() {
     hook.run();
     hook.run();
     assert_eq!(count.get(), 1);
+}
+
+#[test]
+fn check_multithread_enforces_obstacles_on_lazy_single_thread() {
+    use std::cell::RefCell;
+
+    use kj_rs::KjMaybe;
+
+    let run_check = |in_memory: bool, lazy_single_thread: bool, inspector: Option<&str>| {
+        let mut msg = capnp::message::Builder::new_default();
+        {
+            let mut services = msg.init_root::<config::Builder>().init_services(1);
+            let mut svc = services.reborrow().get(0);
+            svc.set_name("app");
+            let mut worker = svc.init_worker();
+            worker.set_compatibility_date("2025-01-01");
+            if in_memory {
+                worker
+                    .reborrow()
+                    .init_durable_object_storage()
+                    .set_in_memory(());
+            }
+            let mut mods = worker.init_modules(1);
+            let mut m = mods.reborrow().get(0);
+            m.set_name("index.js");
+            m.set_es_module("export default { fetch() { return new Response('ok'); } };");
+        }
+        let words: Vec<u64> = capnp::serialize::write_message_to_words(&msg)
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .copied()
+            .map(u64::from_ne_bytes)
+            .collect();
+
+        let mut rt = kj_rs_tokio::Runtime::new().unwrap();
+        let io = ffi::loop_io_new(rt.context()).unwrap();
+        let raw = ffi::factory_new(
+            &crate::config::tests::PROCESS,
+            io.clone(),
+            ffi::encoded_config_new(words),
+            &ffi::FactoryOptions {
+                console_mode: ffi::ConsoleMode::STDOUT,
+                async_trace_stacks: KjMaybe::None,
+                async_trace_promises: false,
+                experimental: false,
+                pyodide_bundle_disk_cache_dir: KjMaybe::None,
+                python_save_snapshot: false,
+                python_save_baseline_snapshot: false,
+                python_load_snapshot: KjMaybe::None,
+                python_snapshot_dir: KjMaybe::None,
+                compat_date_override: KjMaybe::None,
+                default_compat_date: KjMaybe::None,
+                sync_storage: false,
+                tail_workers: false,
+                force_new_module_registry: false,
+                startup_snapshots: false,
+                python_preload: false,
+                share_process_state: false,
+                multithreaded: false,
+            },
+        )
+        .unwrap();
+        let factory = Rc::new(Factory::new(raw));
+        let errors = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&errors);
+        let report = Reporter::new(
+            Box::new(move |e| sink.borrow_mut().push(e)),
+            Box::new(|_| {}),
+            false,
+        );
+        let options = RunOptions {
+            lazy_single_thread,
+            inspector: inspector.map(str::to_owned),
+            ..RunOptions::default()
+        };
+        let refused = rt
+            .block_on(async move {
+                let message = factory.config().unwrap();
+                let config = message.get_root::<config::Reader>().unwrap();
+                let refused = check_multithread(&factory, config, &options, &report).unwrap();
+                crate::entry::shutdown(factory).await.unwrap();
+                drop(io);
+                refused
+            })
+            .unwrap();
+        let collected = errors.borrow().clone();
+        (refused, collected)
+    };
+
+    // Plain single-threaded skips multithreading compatibility checks.
+    let (refused, errs) = run_check(true, false, Some("127.0.0.1:0"));
+    assert!(!refused, "unexpected errors: {errs:?}");
+
+    // Auto single-threaded fallback (`--multithreaded` on a small container) still enforces them.
+    let (refused, errs) = run_check(false, true, Some("127.0.0.1:0"));
+    assert!(refused);
+    assert!(
+        errs.iter().any(|e| e.contains("--inspector-addr")),
+        "{errs:?}"
+    );
+
+    let (refused, errs) = run_check(true, true, None);
+    assert!(refused);
+    assert!(errs.iter().any(|e| e.contains("inMemory")), "{errs:?}");
+
+    // Compatible configs still pass under auto single-threaded fallback.
+    let (refused, errs) = run_check(false, true, None);
+    assert!(!refused, "unexpected errors: {errs:?}");
+}
+
+#[test]
+fn single_thread_auto_server_enforces_multithreaded_runtime_restrictions() {
+    use kj_rs::KjMaybe;
+
+    let run_server = |lazy_single_thread: bool| {
+        let mut msg = capnp::message::Builder::new_default();
+        {
+            let mut services = msg.init_root::<config::Builder>().init_services(1);
+            let mut svc = services.reborrow().get(0);
+            svc.set_name("app");
+            let mut worker = svc.init_worker();
+            worker.set_compatibility_date("2025-01-01");
+            let mut mods = worker.init_modules(1);
+            let mut m = mods.reborrow().get(0);
+            m.set_name("index.js");
+            m.set_es_module("export default { fetch() { return new Response('ok'); } };");
+        }
+        let words: Vec<u64> = capnp::serialize::write_message_to_words(&msg)
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .copied()
+            .map(u64::from_ne_bytes)
+            .collect();
+
+        let mut rt = kj_rs_tokio::Runtime::new().unwrap();
+        let io = ffi::loop_io_new(rt.context()).unwrap();
+        let raw = ffi::factory_new(
+            &crate::config::tests::PROCESS,
+            io.clone(),
+            ffi::encoded_config_new(words),
+            &ffi::FactoryOptions {
+                console_mode: ffi::ConsoleMode::STDOUT,
+                async_trace_stacks: KjMaybe::None,
+                async_trace_promises: false,
+                experimental: false,
+                pyodide_bundle_disk_cache_dir: KjMaybe::None,
+                python_save_snapshot: false,
+                python_save_baseline_snapshot: false,
+                python_load_snapshot: KjMaybe::None,
+                python_snapshot_dir: KjMaybe::None,
+                compat_date_override: KjMaybe::None,
+                default_compat_date: KjMaybe::None,
+                sync_storage: false,
+                tail_workers: false,
+                force_new_module_registry: false,
+                startup_snapshots: false,
+                python_preload: false,
+                share_process_state: false,
+                multithreaded: lazy_single_thread,
+            },
+        )
+        .unwrap();
+        let factory = Rc::new(Factory::new(raw));
+        let options = RunOptions {
+            lazy_single_thread,
+            ..RunOptions::default()
+        };
+        rt.block_on(async move {
+            let workers = single_thread_worker_configs(&factory, &options, false, HashMap::new());
+            let report = Reporter::new(Box::new(|_| {}), Box::new(|_| {}), false);
+            let server = Server::start(
+                Rc::clone(&factory),
+                &Overrides::default(),
+                report,
+                workers,
+                None,
+                None,
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+            let is_mt = server.is_multithreaded();
+            drop(server);
+            crate::entry::shutdown(factory).await.unwrap();
+            drop(io);
+            is_mt
+        })
+        .unwrap()
+    };
+
+    assert!(!run_server(false));
+    assert!(run_server(true));
 }

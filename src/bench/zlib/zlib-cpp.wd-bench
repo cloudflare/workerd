@@ -1,0 +1,15 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs the node:zlib benchmarks against the C++ node-internal:zlib, with
+# byte-for-byte the same module as zlib-rust.wd-bench.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "zlib-cpp",
+      worker = (
+        modules = [(name = "worker", esModule = embed "zlib.js")],
+        compatibilityFlags = ["nodejs_compat"],
+      ),
+    ),
+  ],
+);

@@ -86,14 +86,15 @@ class JsWritableStream final {
   // `write` function: each chunk passed to writer.write() is handed to `write` as-is, with
   // no byte-level coalescing or splitting. This is for sinks that consume whole JS values
   // per write() call rather than bytes (e.g. UDP datagram chunks, where each write() call
-  // must map to exactly one outbound packet).
+  // must map to exactly one outbound packet). `close` drains any pipelined writes.
   //
   // This is a compatibility-flag dispatch point: under
   // typescript_implemented_streams, `write` is wrapped as a real JS function and the
   // TypeScript stream is constructed over a plain (non-native-marked) underlying sink;
   // otherwise this builds the legacy C++ WritableStream directly.
-  static JsWritableStream fromWrite(
-      jsg::Lock& js, kj::Function<jsg::Promise<void>(jsg::Lock&, jsg::JsValue)> write);
+  static JsWritableStream fromWrite(jsg::Lock& js,
+      kj::Function<jsg::Promise<void>(jsg::Lock&, jsg::JsValue)> write,
+      kj::Function<jsg::Promise<void>(jsg::Lock&)> close);
 
   // Returns a new JsWritableStream sharing this one's underlying stream. Both instances observe
   // the same underlying stream state (e.g. the stream closing through one is visible through the
@@ -135,6 +136,7 @@ class JsWritableStream final {
   // Closes the stream once all pending writes complete, bypassing the writer-lock check by going
   // through the controller. Used when the stream must be closed regardless of what JavaScript is
   // doing with it (e.g. closing a Socket's write side when its readable side reaches EOF).
+  // For value streams, joins a close already queued by JavaScript and waits for it to drain.
   // Precondition: !isNull().
   jsg::Promise<void> forceClose(jsg::Lock& js);
 

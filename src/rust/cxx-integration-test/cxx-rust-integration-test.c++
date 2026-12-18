@@ -44,7 +44,6 @@ void checkAsValueCategory(T& value) {
   KJ_EXPECT(kj::mv(value).template as<ValueCategory>() == 3);
   KJ_EXPECT(kj::mv(constValue).template as<ValueCategory>() == 4);
 }
-}  // namespace
 
 KJ_TEST("bridged structs and boxes support ADL conversions") {
   auto shared = rust::test::return_shared_struct();
@@ -264,5 +263,7 @@ KJ_TEST("array/slice convertions") {
     KJ_EXPECT(s.length() == a.size());
   }
 }
+
+}  // namespace
 
 }  // namespace workerd::rust

@@ -38,3 +38,17 @@ wd_js_test(
     env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
     tags = ["js-test"],
 )
+
+wd_js_test(
+    name = "isolate-eviction-test",
+    size = "large",
+    data = [
+        "//src/workerd/server:workerd",
+    ],
+    entry_point = "isolate-eviction-test.mjs",
+    env = {
+        "KJ_CLEAN_SHUTDOWN": "1",
+        "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
+    },
+    tags = ["js-test"],
+)

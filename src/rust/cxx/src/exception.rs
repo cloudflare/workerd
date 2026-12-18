@@ -96,6 +96,9 @@ pub mod repr {
             len: usize,
         );
 
+        #[link_name = "cxxbridge1$kjException$setDescription"]
+        pub fn kj_exception_set_description(err: *mut KjException, ptr: *const u8, len: usize);
+
         #[link_name = "cxxbridge1$kjException$clone"]
         pub fn kj_exception_clone(err: *const KjException) -> *mut KjException;
 
@@ -226,7 +229,8 @@ impl KjException {
             return &[];
         }
         // Safety: the bytes belong to the description, which lives as long as the exception does
-        // and is never changed.
+        // and changes only through `set_description()`, which takes `&mut self` and so can't run
+        // while the returned slice borrows `self`.
         unsafe { core::slice::from_raw_parts(ptr, len) }
     }
 
@@ -313,6 +317,24 @@ impl KjException {
         // `value` before returning.
         unsafe {
             repr::kj_exception_set_detail(self.err.as_ptr(), type_id, value.as_ptr(), value.len());
+        }
+    }
+
+    /// Replaces the description with `description`, with `kj::Exception::setDescription()`, as
+    /// C++ does to annotate an exception it passes on. Everything else the exception holds is
+    /// kept: its type, location, details, context, remote trace and stack trace. The description
+    /// may hold any bytes, as a `kj::Exception`'s may.
+    pub fn set_description(&mut self, description: impl AsRef<[u8]>) {
+        let description = description.as_ref();
+        // Safety: `self.err` is a live `kj::Exception*` that `self` owns, and the shim copies
+        // `description` before returning. No borrow of the old description can be alive, as
+        // `what()` and `description_bytes()` borrow `self`.
+        unsafe {
+            repr::kj_exception_set_description(
+                self.err.as_ptr(),
+                description.as_ptr(),
+                description.len(),
+            );
         }
     }
 

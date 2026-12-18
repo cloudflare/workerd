@@ -2430,18 +2430,22 @@ connection between a C++ object and its JavaScript "wrapper" object.
 3. **Identity Preservation** — The same C++ object always returns the same JS wrapper,
    preserving object identity and monkey-patches.
 
-#### Internal Fields
+#### Wrapper Tags
 
-JavaScript wrapper objects have one internal field (`Wrappable::INTERNAL_FIELD_COUNT`), which is
-never written. It is there because V8's `ValueSerializer` and JSG's serializers treat objects with
-internal fields as API objects. Storing a pointer in an internal field would cost a CppHeap
-allocation per wrapper.
+The native `Wrappable` of a JavaScript wrapper object is owned by a cppgc shim reached through V8's
+tagged CppHeap pointer table (`v8::Object::Wrap()`), and the tag says what the wrapper wraps
+(`wrappable-tag.h`): a resource type's own tag, `kNonResourceWrappableTag` for functions and opaque
+wrappers, `kContextGlobalWrappableTag` for a context's global, or `kRustResourceWrappableTag` for a
+Rust JSG resource.
 
-Get the C++ object behind a workerd API object, or nullptr for any other object:
-`jsg::Wrappable::tryUnwrapWorkerdApiObject(isolate, object)`, which looks for a JSG tag on the
-object's CppHeap pointer.
+A wrapper has no internal fields. `v8::ValueSerializer` by default takes only an object that has
+some for a host object, so a delegate that writes wrappers says which objects are host objects
+itself (`HasCustomHostObject()`, `IsHostObject()`), as `jsg::Serializer` does.
 
-The native `Wrappable` is owned by a cppgc shim reached through V8's tagged CppHeap pointer table.
+`jsg::Wrappable::tryGetWrapperTag(isolate, object)` returns the tag of any object, or `kj::none`
+for one that is not a wrapper. Get the C++ object behind a workerd API object, or nullptr for any
+other object: `jsg::Wrappable::tryUnwrapWorkerdApiObject(isolate, object)`.
+
 Unwrapping validates the resource tag range, exact JavaScript wrapper identity, and native RTTI
 before dispatch.
 

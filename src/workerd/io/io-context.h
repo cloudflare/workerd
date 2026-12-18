@@ -993,6 +993,14 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   template <TopUpFlag topUp = NO_TOP_UP, typename Func>
   auto makeReentryCallbackWeak(Func func);
 
+  // Wraps `promise` so that it is canceled, and what it owns destroyed, with this IoContext's
+  // pending work, as the promises of makeReentryCallback() callbacks are: once an aborted request
+  // is destroyed (abort() alone cancels nothing), or when this IoContext is destroyed.
+  template <typename T>
+  kj::Promise<T> wrapCanceledWithContext(kj::Promise<T> promise) {
+    return canceler.wrap(kj::mv(promise));
+  }
+
   // Returns the number of times addTask() has been called (even if the tasks have completed).
   uint taskCount() {
     return addTaskCounter;
@@ -2463,13 +2471,7 @@ jsg::PromiseForResult<Func, void, true> IoContext::blockConcurrencyWhileImpl(
   },
               [cs = kj::mv(cs2)](kj::Exception&& e) mutable {
     // Annotate as broken for periodic metrics.
-    auto msg = e.getDescription();
-    if (!msg.startsWith("broken."_kj) && !msg.startsWith("remote.broken."_kj)) {
-      // If we already set up a brokenness reason, we shouldn't override it.
-
-      auto description = jsg::annotateBroken(msg, "broken.inputGateBroken");
-      e.setDescription(kj::mv(description));
-    }
+    jsg::annotateBroken(e, "broken.inputGateBroken");
 
     // Note that on failure, no further InputLocks will be obtainable and the actor will
     // shut down, so don't worry about holding a lock until we get back to application code --

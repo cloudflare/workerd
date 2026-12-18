@@ -38,13 +38,6 @@ wd_test(
 )
 
 wd_test(
-    src = "streams-pending-gc-gate-off-test.wd-test",
-    data = ["streams-pending-gc-test.js"],
-    # Every gate is on in that variant.
-    generate_all_autogates_variant = False,
-)
-
-wd_test(
     src = "streams-byob-progress-test.wd-test",
     # Runs the C++ streams, which the ts-web-streams autogate would replace.
     all_autogates_variant_excludes = ["ts-web-streams"],
@@ -871,14 +864,6 @@ wd_test(
 )
 
 wd_test(
-    src = "sql-cursor-gc-gate-off-test.wd-test",
-    args = ["--experimental"],
-    data = ["sql-cursor-gc-test.js"],
-    # Every gate is on in that variant.
-    generate_all_autogates_variant = False,
-)
-
-wd_test(
     src = "kv-resizable-arraybuffer-test.wd-test",
     args = [
         "--experimental",
@@ -1068,6 +1053,7 @@ wd_test(
     data = [
         "encoding-test.js",
         "text-decoder-compat-test.js",
+        "text-decoder-utf16-stream-test.js",
     ],
 )
 
@@ -1077,6 +1063,7 @@ wd_test(
     data = [
         "encoding-test.js",
         "text-decoder-compat-test.js",
+        "text-decoder-utf16-stream-test.js",
     ],
 )
 
@@ -1675,7 +1662,11 @@ wd_test(
 wd_test(
     src = "startup-snapshot-bindings-test.wd-test",
     args = ["--experimental"],
-    data = ["startup-snapshot-bindings-test.js"],
+    data = [
+        "startup-snapshot-bindings-extension.capnp",
+        "startup-snapshot-bindings-test.js",
+        "startup-snapshot-bindings-wrapper.js",
+    ],
 )
 
 # The `Cloudflare` global across a startup snapshot, kept by the top level or first read by a

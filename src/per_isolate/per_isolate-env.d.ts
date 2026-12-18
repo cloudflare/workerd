@@ -198,6 +198,14 @@ interface NativeOpsByName {
     };
   };
 
+  // entrypoints-bootstrap.h: the checks entrypoints.ts makes of a `ctx`.
+  entrypoints: {
+    // Whether `value` is a DurableObjectState.
+    isDurableObjectState(value: unknown): boolean;
+    // Whether `value` is an ExecutionContext, the C++ one or the Rust one.
+    isExecutionContext(value: unknown): boolean;
+  };
+
   // The EventTarget seam (event-target-bootstrap.h). Bootstrap code reaches
   // these only through events/event-target-internals, which documents them.
   events: {
@@ -420,6 +428,10 @@ interface NativeOpsByName {
     // Promise::Then(), so scheduling runs no user code (no species lookup). A
     // throw rejects the reaction's promise, reported as unhandled.
     queueReaction(fn: () => void): void;
+    // ServiceWorkerGlobalScope::reportError(): dispatches an ErrorEvent for
+    // `error` at the global, and logs `error` unless a listener cancels the
+    // event. A missing argument is undefined; the bootstrap rejects one first.
+    reportError(error: unknown): void;
   };
 
   // Warnings about the Worker's code.
@@ -428,6 +440,21 @@ interface NativeOpsByName {
     // request it logs nothing, as the C++ streams implementation's warnings
     // do. Throws a TypeError for a non-string.
     logWarningOnce(message: string): void;
+  };
+
+  globals: {
+    getCrypto(): object;
+    getCaches(): object;
+    getScheduler(): object;
+    getPerformance(): object;
+    getCloudflare(): object;
+    getNavigator(): object;
+    // The values of the `Buffer` and `process` globals under
+    // nodejs_compat_v2 (node-globals.ts): node:buffer's Buffer and the process
+    // object, or undefined without a module registry. Each call resolves the
+    // module.
+    getBuffer(): unknown;
+    getProcess(): unknown;
   };
 }
 

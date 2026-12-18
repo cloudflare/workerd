@@ -166,6 +166,10 @@ impl DecoderFlags {
         (self.0 & FLAG_REPLACE_SURROGATES) != 0
     }
 
+    fn with_replace_surrogates(self) -> Self {
+        Self(self.0 | FLAG_REPLACE_SURROGATES)
+    }
+
     fn legacy_cjk(self) -> bool {
         (self.0 & FLAG_LEGACY_CJK) != 0
     }
@@ -542,6 +546,17 @@ fn is_lead_surrogate(unit: u16) -> bool {
     (0xD800..=0xDBFF).contains(&unit)
 }
 
+/// The check C++ `IcuDecoder` applies to the last code unit of a non-flush UTF-16LE chunk
+/// before taking its fast path. ICU's `U_IS_SURROGATE_LEAD(c)` is `(c & 0x400) == 0` and assumes
+/// `c` is already a surrogate, so it is also true for any non-surrogate unit with bit 10 clear
+/// (all of ASCII, for example). C++ then decodes the chunk with ICU's converter, which replaces
+/// lone surrogates with U+FFFD (or fails in fatal mode) even without
+/// `text_decoder_replace_surrogates`.
+#[inline]
+fn icu_is_surrogate_lead(unit: u16) -> bool {
+    (unit & 0x400) == 0
+}
+
 const _: () = assert!(
     cfg!(target_endian = "little"),
     "UTF-16LE fast path assumes little-endian"
@@ -663,11 +678,19 @@ fn try_decode_utf16le_fast<'s>(
         return Ok(None);
     }
     let last = u16::from_le_bytes([bytes[bytes.len() - 2], bytes[bytes.len() - 1]]);
+    // A trailing lead surrogate must carry into the next chunk, so it goes through `encoding_rs`.
     if !opts.flush && is_lead_surrogate(last) {
         return Ok(None);
     }
+    // The other chunks C++ sends to ICU (see `icu_is_surrogate_lead`) stay on this path but replace
+    // lone surrogates as ICU does.
+    let flags = if !opts.flush && icu_is_surrogate_lead(last) {
+        opts.flags.with_replace_surrogates()
+    } else {
+        opts.flags
+    };
 
-    let omit_bom = !opts.flags.ignore_bom()
+    let omit_bom = !flags.ignore_bom()
         && !opts.bom_seen
         && u16::from_le_bytes([bytes[0], bytes[1]]) == UTF16_BOM;
 
@@ -683,7 +706,7 @@ fn try_decode_utf16le_fast<'s>(
         return Ok(Some(finish_utf16le_units(
             lock,
             Utf16Buf::Borrowed(aligned_units),
-            opts.flags,
+            flags,
         )?));
     }
 
@@ -692,10 +715,7 @@ fn try_decode_utf16le_fast<'s>(
     // Odd byte offset: reject oversized inputs before allocating scratch, still detecting fatal
     // lone surrogates without allocating.
     if unit_len > MAX_V8_STRING_LEN {
-        if opts.flags.fatal()
-            && opts.flags.replace_surrogates()
-            && has_lone_surrogate_le(slice_bytes)
-        {
+        if flags.fatal() && flags.replace_surrogates() && has_lone_surrogate_le(slice_bytes) {
             return Err(DecodeError::Malformed(failed_to_decode()));
         }
         return Err(DecodeError::StringTooLong {
@@ -713,7 +733,7 @@ fn try_decode_utf16le_fast<'s>(
         Ok(Some(finish_utf16le_units(
             lock,
             Utf16Buf::Owned(aligned),
-            opts.flags,
+            flags,
         )?))
     })
     .map_err(|_| DecodeError::ScratchAllocFailed(jsg::Error::invalid_string_length()))?

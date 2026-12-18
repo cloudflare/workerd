@@ -442,6 +442,44 @@ therefore work with the previous version in the following ways:
   can move from a new pod back to an old pod during the rollout, for example when a new pod fails,
   and a rollback moves every object back.
 
+## Resource sizing
+
+The sample manifest sets `requests.cpu: 250m`, `requests.memory: 256Mi`, and
+`limits.memory: 512Mi` so three pods fit on a small cluster. For production workloads, size pods to
+your traffic and node shape:
+
+- **How workerd sizes itself on Linux.** In all modes, workerd derives effective parallelism from
+  `min(cgroup CPU limit, cgroup memory limit / 256 MiB)` (clamped to `1..=64`) and sets V8's
+  background thread pool to `(effective - 1).clamp(1, 16)` rather than sizing from host CPUs. With
+  `--multithreaded`, workerd uses that same effective count for its worker thread pool and scales
+  its per-loop isolate cache to the cgroup memory limit (up to 1,024 isolates per process). On pods
+  with less than 2 CPUs or less than `512Mi` of memory limit, `--multithreaded` runs
+  single-threaded so small pods do not thrash CFS CPU quotas or exhaust memory.
+- **CPU limits.** Container CPU parallelism uses the integer floor of `limits.cpu` (for example,
+  `1500m` resolves to 1 and `2500m` to 2). Use whole CPU counts (`2`, `4`, `7`, ...) when setting
+  `limits.cpu`.
+- **Small pods** (`<= 1` CPU, `256Mi`–`512Mi` memory): run single-threaded; suitable for
+  low-traffic apps or fine-grained isolation. Set `limits.memory` to at least `256Mi` (`512Mi`
+  recommended for headroom).
+- **Medium pods** (`2`–`4` CPUs, `1Gi`–`4Gi` memory, `requests == limits` for Guaranteed QoS):
+  good default for dense multi-pod packing with predictable tail latency.
+- **Large pods (~45% or ~90% of a node):**
+  - **~45% of a node** (2 pods per node, for example `7` CPUs / `26Gi` on a 16-core / 64 GiB node):
+    preferred on large nodes because blast radius is half a node and each node gets two independent
+    V8 pointer-compression cages. Rolling updates with `maxSurge: 1` need unallocated capacity for
+    one full replacement pod somewhere in the cluster (or use `maxUnavailable: 1` where acceptable).
+  - **~90% of a node** (1 pod per node, for example `14` CPUs / `52Gi` on a 16-core / 64 GiB node):
+    maximizes single-pod capacity and leaves ~10% of the node for system daemons, but requires
+    spare node capacity (or `maxUnavailable: 1`) for rolling updates.
+  - **V8 shared heap cage:** V8's pointer-compression cage is capped at 4 GiB of JavaScript heap
+    per process regardless of `limits.memory`. Memory beyond a few gigabytes serves native buffers,
+    SQLite caches, and connections; to use more total JS heap per node, run multiple pods per node.
+- **Horizontal Pod Autoscaler (HPA):** Set `requests.cpu` close to the pod's steady-state CPU
+  budget so CPU utilization targets (such as 60–70%) trigger scale-out. A single-threaded pod can
+  saturate at most ~1 core even if `requests.cpu` is higher; with `--multithreaded` and at least
+  2 CPUs and `512Mi` memory limit, pods saturate their requested cores and hand off Durable Objects
+  on scale-down.
+
 ## Limitations
 
 The sample and cluster mode have the following limitations:

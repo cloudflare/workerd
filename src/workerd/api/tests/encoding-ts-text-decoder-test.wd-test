@@ -11,6 +11,17 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = ["nodejs_compat", "text_decoder_cjk_decoder"]
       )
     ),
+    # Streaming UTF-16LE lone surrogates, with the TypeScript TextDecoderStream.
+    # The default variant's compatibility date predates
+    # text_decoder_replace_surrogates; @all-compat-flags runs with it on.
+    ( name = "text-decoder-utf16-stream",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "text-decoder-utf16-stream-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "typescript_implemented_streams"]
+      )
+    ),
     # Exercise legacy compat behavior under TS_TEXT_DECODER: instance properties
     # (no workers_api_getters_setters_on_prototype), unreplaced UTF-16LE lone
     # surrogates (no text_decoder_replace_surrogates), and ICU CJK fallback

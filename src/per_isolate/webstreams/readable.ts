@@ -5564,11 +5564,32 @@ ObjectDefineProperties(ReadableByteStreamController.prototype.enqueue, {
   length: { __proto__: kNullProtoObject, value: 1 },
 });
 
+// Runtime-owned value streams do not depend on public constructor exposure.
+function createInternalReadableStream(
+  pull: UnderlyingDefaultSource<unknown>['pull'],
+  cancel: UnderlyingDefaultSource<unknown>['cancel']
+): ReadableStream<unknown> {
+  // Records store absent callbacks as undefined; the public dictionary instead
+  // uses exact optional properties. The record constructor checks callback types.
+  return new ReadableStream(
+    new UnderlyingSourceRecord<unknown, UnderlyingDefaultSource<unknown>>(
+      undefined, // autoAllocateChunkSize
+      cancel,
+      undefined, // expectedLength
+      pull,
+      undefined, // start
+      undefined // type
+    ) as UnderlyingDefaultSource<unknown>,
+    kFromStrategy
+  );
+}
+
 // The cppExports are not part of the public API. They are exported to the
 // C++ side of the implementation to allow for certain internal operations
 // to be performed on ReadableStream instances.
 const cppExports = ObjectFreeze({
   ReadableStream,
+  createInternalReadableStream,
   acquireReadableStreamDrainingReader,
   // Internal controller operations for the C++ iterable-body arm
   // (JsReadableStream::from): production must not dispatch through the

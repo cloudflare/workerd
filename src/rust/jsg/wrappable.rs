@@ -159,11 +159,11 @@ pub trait Traced: Send {
     /// Whether a value of the type may hold a GC reference: false only if no value does, as for
     /// a [`HoldsNoGcReferences`] type, which generic code can't ask for as a bound.
     ///
-    /// The macros that implement [`HoldsNoGcReferences`] answer it, and the containers forward
-    /// it. A hand-written [`HoldsNoGcReferences`] impl should override it to return false too,
-    /// or an opaque wrapper of the type takes a strong reference it doesn't need; the default,
-    /// true, is always correct. (A method, since an associated const would keep `dyn GarbageCollected` from being
-    /// a type.)
+    /// The macros that implement [`NoGcReferences`] for a `Traced` type answer it, and the
+    /// containers forward it. A hand-written `Traced` type that implements [`NoGcReferences`]
+    /// should override it to return false too, or an opaque wrapper of the type takes a strong
+    /// reference it doesn't need; the default, true, is always correct. (A method, since an
+    /// associated const would keep `dyn GarbageCollected` from being a type.)
     #[doc(hidden)]
     fn holds_gc_references() -> bool
     where
@@ -185,15 +185,46 @@ pub trait Traced: Send {
 /// strong, unless a hand-written `impl Traced` reaches it through a std cell. A field that holds one and changes
 /// after construction is a [`crate::Cell`] or [`crate::RefCell`], which take any `Traced` type.
 ///
+/// It is implemented, for every type, as exactly `Traced` + [`NoGcReferences`], and can't be
+/// implemented by hand: a type gets it by implementing [`NoGcReferences`], which says the same of
+/// a type whether or not GC traces it.
+///
 /// Every built-in `Traced` type implements it, except those that can hold GC references:
 /// `jsg::Rc`, `TracedGlobal`, `TracedPromise`, `TracedPromiseResolver` and
 /// `TracedAsyncContextFrame`. Wrappers and collections implement it when their contents do.
 /// `jsg_traced_unchecked!` implements it for the types it covers, and `#[jsg_traced]`,
 /// `#[jsg_struct]` and `#[jsg_oneof]` implement it when every field or variant does, so for those
-/// types it is derived rather than claimed, and an impl by hand conflicts with it. Implement it
-/// for a hand-written `Traced` type only if its `trace` visits nothing, and then also override
-/// [`Traced::holds_gc_references`] to return false, as the macros do.
-pub trait HoldsNoGcReferences: Traced {}
+/// types it is derived rather than claimed, and an impl of [`NoGcReferences`] by hand conflicts
+/// with it. Implement [`NoGcReferences`] for a hand-written `Traced` type only if its `trace`
+/// visits nothing, and then also override [`Traced::holds_gc_references`] to return false, as the
+/// macros do.
+pub trait HoldsNoGcReferences: Traced + NoGcReferences {}
+
+impl<T: ?Sized + Traced + NoGcReferences> HoldsNoGcReferences for T {}
+
+/// Marks a type that holds no GC references, `Traced` or not: no `jsg::Rc` and no `TracedGlobal`,
+/// directly or inside another type. [`HoldsNoGcReferences`] is this for a `Traced` type.
+///
+/// A value GC never reaches, such as one an `IoContext` owns, needs this and not `Traced`: a type
+/// can hold no GC references and still be unfit for a place GC drops, as a
+/// [`kj_rs::LoopChecked`] is, which aborts if dropped where asynchronous destructors are
+/// forbidden. Such a type implements this and not `Traced`, so that it can go into an
+/// `IoContext`'s `IoOwned`, which is `Traced`, but not directly into a resource or a reaction's
+/// data.
+///
+/// The containers and wrappers that implement [`HoldsNoGcReferences`] implement this when their
+/// contents do. `#[jsg_no_gc_references]` derives it for a struct or enum from its fields, as
+/// `#[jsg_traced]` derives [`HoldsNoGcReferences`], without implementing `Traced`. Implement it
+/// by hand only for a type that holds no GC references; nothing checks the claim.
+pub trait NoGcReferences {}
+
+// Not `Traced`: GC must not drop a `LoopChecked`. Holds no GC references when its value holds none.
+impl<T: NoGcReferences> NoGcReferences for kj_rs::LoopChecked<T> {}
+
+// Neither is `Traced`: a `WeakOwner` owns its value and a `WeakRef` can reach it, so each holds no
+// GC references when the value holds none.
+impl<T: NoGcReferences> NoGcReferences for kj_rs::WeakOwner<T> {}
+impl<T: NoGcReferences> NoGcReferences for kj_rs::WeakRef<T> {}
 
 /// What `#[jsg_resource]`'s compile-time check that a resource holding GC references has no
 /// `Drop` impl asks about a type `T`. An inherent associated const whose impl's bound holds is
@@ -229,7 +260,7 @@ macro_rules! impl_traced_noop {
             fn holds_gc_references() -> bool { false }
         }
 
-        impl HoldsNoGcReferences for $t {})*
+        impl NoGcReferences for $t {})*
     };
 }
 
@@ -272,7 +303,7 @@ impl Traced for str {
     fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
 }
 
-impl HoldsNoGcReferences for str {}
+impl NoGcReferences for str {}
 
 impl<T: Traced> Traced for Option<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -286,7 +317,7 @@ impl<T: Traced> Traced for Option<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Option<T> {}
+impl<T: NoGcReferences> NoGcReferences for Option<T> {}
 
 impl<T: Traced> Traced for LenientOption<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -298,7 +329,7 @@ impl<T: Traced> Traced for LenientOption<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for LenientOption<T> {}
+impl<T: NoGcReferences> NoGcReferences for LenientOption<T> {}
 
 impl<T: Traced> Traced for Nullable<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -312,7 +343,7 @@ impl<T: Traced> Traced for Nullable<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Nullable<T> {}
+impl<T: NoGcReferences> NoGcReferences for Nullable<T> {}
 
 impl<T: Traced> Traced for NullOrUndefined<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -326,7 +357,7 @@ impl<T: Traced> Traced for NullOrUndefined<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for NullOrUndefined<T> {}
+impl<T: NoGcReferences> NoGcReferences for NullOrUndefined<T> {}
 
 impl<T: Traced> Traced for NonCoercible<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -338,7 +369,7 @@ impl<T: Traced> Traced for NonCoercible<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for NonCoercible<T> {}
+impl<T: NoGcReferences> NoGcReferences for NonCoercible<T> {}
 
 impl<T: Traced> Traced for Vec<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -352,7 +383,7 @@ impl<T: Traced> Traced for Vec<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Vec<T> {}
+impl<T: NoGcReferences> NoGcReferences for Vec<T> {}
 
 impl<V: Traced, K: DictKey> Traced for Dict<V, K> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -366,7 +397,7 @@ impl<V: Traced, K: DictKey> Traced for Dict<V, K> {
     }
 }
 
-impl<V: HoldsNoGcReferences, K: DictKey> HoldsNoGcReferences for Dict<V, K> {}
+impl<V: NoGcReferences, K: DictKey> NoGcReferences for Dict<V, K> {}
 
 impl<K: HoldsNoGcReferences, V: Traced, S: std::hash::BuildHasher + Send> Traced
     for std::collections::HashMap<K, V, S>
@@ -382,8 +413,8 @@ impl<K: HoldsNoGcReferences, V: Traced, S: std::hash::BuildHasher + Send> Traced
     }
 }
 
-impl<K: HoldsNoGcReferences, V: HoldsNoGcReferences, S: std::hash::BuildHasher + Send>
-    HoldsNoGcReferences for std::collections::HashMap<K, V, S>
+impl<K: NoGcReferences, V: NoGcReferences, S> NoGcReferences
+    for std::collections::HashMap<K, V, S>
 {
 }
 
@@ -399,10 +430,7 @@ impl<K: HoldsNoGcReferences, V: Traced> Traced for std::collections::BTreeMap<K,
     }
 }
 
-impl<K: HoldsNoGcReferences, V: HoldsNoGcReferences> HoldsNoGcReferences
-    for std::collections::BTreeMap<K, V>
-{
-}
+impl<K: NoGcReferences, V: NoGcReferences> NoGcReferences for std::collections::BTreeMap<K, V> {}
 
 impl<T: Traced, S: std::hash::BuildHasher + Send> Traced for std::collections::HashSet<T, S> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -416,10 +444,7 @@ impl<T: Traced, S: std::hash::BuildHasher + Send> Traced for std::collections::H
     }
 }
 
-impl<T: HoldsNoGcReferences, S: std::hash::BuildHasher + Send> HoldsNoGcReferences
-    for std::collections::HashSet<T, S>
-{
-}
+impl<T: NoGcReferences, S> NoGcReferences for std::collections::HashSet<T, S> {}
 
 impl<T: Traced> Traced for std::collections::BTreeSet<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -433,7 +458,7 @@ impl<T: Traced> Traced for std::collections::BTreeSet<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::collections::BTreeSet<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::collections::BTreeSet<T> {}
 
 /// Only for `T: HoldsNoGcReferences`: a `jsg::Rc` or `TracedGlobal` taken out of a std `Cell`
 /// would be neither strong nor traced. A cell that holds one is a [`crate::Cell`]. So there is
@@ -446,7 +471,7 @@ impl<T: HoldsNoGcReferences> Traced for std::cell::Cell<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::cell::Cell<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::cell::Cell<T> {}
 
 /// Only for `T: HoldsNoGcReferences`: a `jsg::Rc` or `TracedGlobal` moved out through a std
 /// `RefCell`'s mutable borrow would be neither strong nor traced. A cell that holds one is a
@@ -459,7 +484,7 @@ impl<T: HoldsNoGcReferences> Traced for std::cell::RefCell<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::cell::RefCell<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::cell::RefCell<T> {}
 
 /// Only for `T: HoldsNoGcReferences`: every owner of a shared `Arc` would trace what it holds,
 /// though a GC reference has a single parent. Share a resource through a `jsg::Rc` or
@@ -472,7 +497,7 @@ impl<T: HoldsNoGcReferences + Sync> Traced for std::sync::Arc<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences + Sync> HoldsNoGcReferences for std::sync::Arc<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::sync::Arc<T> {}
 
 /// Only for `T: HoldsNoGcReferences`, as for `std::cell::RefCell`.
 impl<T: HoldsNoGcReferences> Traced for std::sync::Mutex<T> {
@@ -483,7 +508,7 @@ impl<T: HoldsNoGcReferences> Traced for std::sync::Mutex<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::sync::Mutex<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::sync::Mutex<T> {}
 
 /// Only for `T: HoldsNoGcReferences`, so there is nothing behind the reference to visit. `Sync`
 /// makes the reference `Send`.
@@ -495,7 +520,7 @@ impl<T: ?Sized + HoldsNoGcReferences + Sync> Traced for &'static T {
     }
 }
 
-impl<T: ?Sized + HoldsNoGcReferences + Sync> HoldsNoGcReferences for &'static T {}
+impl<T: ?Sized + NoGcReferences> NoGcReferences for &'static T {}
 
 // =============================================================================
 // ToJS trait (Rust → JavaScript)

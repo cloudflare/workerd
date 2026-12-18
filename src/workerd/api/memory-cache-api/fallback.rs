@@ -176,7 +176,8 @@ struct SharedFill(Arc<Fill>);
 /// A fallback's permit, which holds no JavaScript values, for the request to own.
 struct Permit(FallbackPermit);
 
-jsg::jsg_traced_unchecked!(Permit);
+// Not `Traced`: the reactions hold it through `IoContextRef::add_object`.
+impl jsg::NoGcReferences for Permit {}
 
 impl Fill {
     /// Gives the request `permit`, so that it is dropped with the request: a fallback that never

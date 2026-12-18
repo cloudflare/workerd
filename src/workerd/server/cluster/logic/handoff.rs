@@ -9,23 +9,25 @@
 //! On SIGTERM an instance hands its objects to its peers, busiest first,
 //! while it keeps serving the rest. It then leaves the cluster, lets its
 //! open connections finish, and stops its containers. One stop deadline,
-//! measured from the signal, bounds all of it:
+//! measured from the signal, budgets the drain (apart from brief bounded
+//! windows to deregister and flush peer sessions on a late stop):
 //!
 //! - until `in_flight_ms`, work in flight on an object being handed off
 //!   may finish; past it, that work is cancelled;
 //! - at `handoff_ms` the handoff ends, and the instance stops the objects
 //!   it did not release;
-//! - by `release_ms` it has stopped them all, and leaves the cluster: an
-//!   object it did not release recovers on a peer then, as after a crash.
-//!   While objects it could not stop in time still run, it stays a member:
-//!   peers take over every object it did not release once its lease
-//!   expires, after it exited;
+//! - by `release_ms` it has stopped them all, and leaves the cluster (with
+//!   a brief bounded window to deregister once all objects are stopped and
+//!   the leave deadline is due, even past `stop_ms`): an object it did not
+//!   release recovers on a peer then, as after a crash. While objects it
+//!   could not stop in time still run, it stays a member: peers take over
+//!   every object it did not release once its lease expires, after it exited;
 //! - until `grace_ms` at least, the instance accepts requests, as load
 //!   balancers take a while to stop sending them;
 //! - at `connections_ms` the instance stops waiting for its connections
-//!   (still allowing a brief bounded flush of peer sessions and, on a late
-//!   stop, cluster deregistration within `stop_ms`), and the containers'
-//!   cleanup gets what is left of the deadline.
+//!   (still allowing a brief bounded flush of peer sessions, even past
+//!   `stop_ms`), and the containers' cleanup gets what is left of the
+//!   deadline.
 
 /// The stop deadline when the config sets none: within the 10 s that
 /// `docker stop` and Docker Compose give a stopping container by default,
@@ -59,8 +61,9 @@ impl Budget {
     }
 
     /// The instance stops no more objects, and leaves the cluster, which
-    /// may take until `connections_ms` (or a brief bounded window past it,
-    /// capped at `stop_ms`, if stopping ran late).
+    /// may take until `connections_ms` (or a brief bounded window once all
+    /// objects are stopped and the leave deadline is due, if stopping ran
+    /// late).
     #[must_use]
     pub const fn release_ms(&self) -> u64 {
         self.stop_ms * 33 / 40
@@ -78,8 +81,8 @@ impl Budget {
     }
 
     /// The instance stops waiting for its open connections (apart from a
-    /// brief peer-session flush capped at `stop_ms`); the containers'
-    /// cleanup takes the rest.
+    /// brief bounded peer-session flush); the containers' cleanup takes what
+    /// is left of `stop_ms`.
     #[must_use]
     pub const fn connections_ms(&self) -> u64 {
         self.stop_ms * 9 / 10

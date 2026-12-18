@@ -38,7 +38,6 @@ void checkAsValueCategory(T& value) {
   KJ_EXPECT(kj::mv(value).template as<ValueCategory>() == 3);
   KJ_EXPECT(kj::mv(constValue).template as<ValueCategory>() == 4);
 }
-}  // namespace
 
 KJ_TEST("Rust as methods preserve constness and value category") {
   ::rust::String string("value");
@@ -444,5 +443,7 @@ KJ_TEST("RustUncheckedUtf8 - ConstString conversion") {
   auto convertedBack = kj::str(rustStr);
   KJ_EXPECT(convertedBack == kjConstStr);
 }
+
+}  // namespace
 
 }  // namespace kj_rs

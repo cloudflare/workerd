@@ -123,6 +123,15 @@ export const hrefSetterThrows = {
       }
     );
     strictEqual(url.href, kBase);
+    if (urlStandard) {
+      // nodejs_compat, as in every cell, adds Node.js's code and input.
+      throws(
+        () => {
+          url.href = 'nope';
+        },
+        { code: 'ERR_INVALID_URL', input: 'nope' }
+      );
+    }
   },
 };
 

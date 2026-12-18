@@ -42,15 +42,12 @@ export const globalPlacement = {
     // The instance: an own, writable, enumerable, configurable data
     // property of the global, once read.
     strictEqual(attributesOf(globalThis, 'navigator'), 'datawec');
-    // Ledger: the C++ one is where global-scope.h registers it; the
-    // TypeScript one comes after the properties JSG registers on the global.
+    // The per-isolate bootstrap's main-post.ts defines it, so it comes after
+    // the properties JSG registers on the global, such as `console`, and
+    // after `caches`, which main.ts defines.
     const ownKeys = Reflect.ownKeys(globalThis);
-    if (usingTsImpl) {
-      ok(ownKeys.indexOf('navigator') > ownKeys.indexOf('console') + 1);
-      ok(ownKeys.indexOf('navigator') > ownKeys.indexOf('caches'));
-    } else {
-      strictEqual(ownKeys.indexOf('navigator'), ownKeys.indexOf('console') + 1);
-    }
+    ok(ownKeys.indexOf('navigator') > ownKeys.indexOf('console') + 1);
+    ok(ownKeys.indexOf('navigator') > ownKeys.indexOf('caches'));
     const scope = Object.getPrototypeOf(globalThis);
     strictEqual(attributesOf(scope, 'navigator'), 'none');
 

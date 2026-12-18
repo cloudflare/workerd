@@ -102,15 +102,36 @@ pub struct WorkerEntrypoint<'a> {
     pub props: Option<&'a Frankenvalue>,
 }
 
+/// Opaque pin keeping a worker's compiled isolate from being evicted while an async caller
+/// prepares to dispatch to it (for example across actor storage preparation).
+#[derive(Clone)]
+pub struct CompiledPin {
+    _worker: Rc<KjOwn<ffi::CompiledWorker>>,
+}
+
+impl CompiledPin {
+    pub(crate) fn new(worker: Rc<KjOwn<ffi::CompiledWorker>>) -> Self {
+        Self { _worker: worker }
+    }
+}
+
 /// A Durable Object class, from which actors are made. The runtime's
 /// `IoChannelFactory::ActorClassChannel`.
 pub trait ActorClass {
     fn start_recycle(&self) {}
 
     /// Resolves once the class can make actors (a dynamic worker's class waits for its worker to
-    /// start).
-    fn when_ready(&self) -> LocalBoxFuture<'_, Result<()>> {
-        Box::pin(async { Ok(()) })
+    /// start). Returns a pin that keeps the compiled isolate alive until the caller constructs the
+    /// actor, preventing idle eviction across intermediate awaits.
+    fn when_ready(&self) -> LocalBoxFuture<'_, Result<Option<CompiledPin>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Whether this class currently has a ready, non-condemned compiled isolate. Checked by
+    /// `ActorContainer::get_actor` after intermediate awaits in case the worker was condemned,
+    /// recycled, and evicted while the caller only held a pin to the previous isolate.
+    fn is_ready(&self) -> bool {
+        true
     }
 
     /// Whether the worker implementing this class cannot handle requests.
@@ -228,6 +249,11 @@ pub struct ServerHandle(pub Weak<Server>);
 /// A Durable Object namespace, as its storage sees it. Weak: the namespace owns its storage.
 pub struct ActorNamespaceHandle(pub Weak<ActorNamespace>);
 
+#[must_use]
+pub fn empty_actor_namespace_handle_for_test() -> Box<ActorNamespaceHandle> {
+    Box::new(ActorNamespaceHandle(Weak::new()))
+}
+
 /// Where a root actor's alarm schedule updates go: locally into this thread's `AlarmStore`, or
 /// forwarded to the coordinator's `AlarmHub` in multithreaded mode.
 pub enum AlarmTarget {
@@ -278,6 +304,11 @@ impl ActorAlarms {
 /// as much as the actor's pending `waitUntil()` work, and no longer: the interface the request
 /// was started through may live on with an open WebSocket.
 pub struct ActorHooks(pub Weak<ActorContainer>);
+
+#[must_use]
+pub fn empty_actor_hooks_for_test() -> Box<ActorHooks> {
+    Box::new(ActorHooks(Weak::new()))
+}
 
 /// What a request keeps alive until its interface is dropped.
 pub struct KeepAlive {

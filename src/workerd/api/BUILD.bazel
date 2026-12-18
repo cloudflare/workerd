@@ -18,6 +18,7 @@ filegroup(
         "bootstrap-utils.c++",
         "cache.c++",
         "container.c++",
+        "entrypoints-bootstrap.c++",
         "event-target-bootstrap.c++",
         "events.c++",
         "export-loopback.c++",
@@ -82,6 +83,7 @@ filegroup(
         "cache.h",
         "cache-context-ref.h",
         "container.h",
+        "entrypoints-bootstrap.h",
         "event-target-bootstrap.h",
         "events.h",
         "export-loopback.h",
@@ -351,8 +353,10 @@ wd_cc_library(
     hdrs = ["compression.h"],
     visibility = ["//visibility:public"],
     deps = [
+        "//src/rust/compression-codec",
         "//src/workerd/io:features",
         "//src/workerd/jsg",
+        "//src/workerd/util:autogate",
         "//src/workerd/util:ring-buffer",
         "@capnp-cpp//src/kj/compat:kj-brotli",
         "@capnp-cpp//src/kj/compat:kj-gzip",
@@ -1079,10 +1083,12 @@ kj_test(
 
 kj_test(
     src = "sockets-test.c++",
+    shard_count = 2,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
-        "//src/workerd/tests:test-fixture",
+        "//src/workerd/tests:test-fixture-expose-gc",
+        "@capnp-cpp//src/capnp:capnp-rpc",
     ],
 )
 
@@ -1221,6 +1227,15 @@ kj_test(
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
         "//src/workerd/util:stream-utils",
+    ],
+)
+
+kj_test(
+    src = "jsrpc-transient-target-reentry-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
+        "//src/workerd/tests:test-fixture",
     ],
 )
 

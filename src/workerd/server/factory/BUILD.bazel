@@ -64,6 +64,7 @@ wd_cc_library(
         "//src/workerd/io:worker-entrypoint",
         "//src/workerd/jsg",
         "//src/workerd/server:actor-id-impl",
+        "//src/workerd/server:bundled-process",
         "//src/workerd/server:channel-token",
         "//src/workerd/server:compiled-bindings_capnp",
         "//src/workerd/server:facet-tree-index",
@@ -147,6 +148,7 @@ wd_cc_library(
         "//src/workerd/io",
         "//src/workerd/io:async-trace",
         "//src/workerd/jsg",
+        "//src/workerd/server:bundled-process",
         "//src/workerd/server:v8-platform-impl",
         "//src/workerd/util:autogate",
         "//src/workerd/util:entropy",
@@ -206,12 +208,14 @@ kj_test(
 
 # Links the Rust server, whose bridge the factory calls, as server-test does.
 kj_test(
+    size = "large",
     src = "worker-factory-rpc-test.c++",
     deps = [
         ":worker-factory",
         "//src/rust/cxx/kj-rs",
         "//src/rust/cxx/kj-rs-io:kj-rs-io-lib",
         "//src/workerd/jsg",
+        "//src/workerd/server:bundled-process",
         "//src/workerd/server:compiled-bindings_capnp",
         "//src/workerd/server:workerd_capnp",
         "//src/workerd/server/server:workerd-server",

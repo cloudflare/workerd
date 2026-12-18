@@ -45,6 +45,10 @@ export const badSequences = {
   test() {
     for (const init of [[['a']], [['a', 'b', 'c']], [[]]]) {
       throws(() => str(init), TypeError);
+      if (urlStandard) {
+        // nodejs_compat, as in every cell, adds Node.js's code.
+        throws(() => str(init), { code: 'ERR_INVALID_TUPLE' });
+      }
     }
     // A string element is not a sequence.
     throws(() => str(['ab']), TypeError);

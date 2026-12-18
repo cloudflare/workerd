@@ -300,6 +300,7 @@ const FinalizationRegistryPrototypeUnregister = uncurryThis(
 const ReflectConstruct = Reflect.construct;
 const ReflectDeleteProperty = Reflect.deleteProperty;
 const ReflectOwnKeys = Reflect.ownKeys;
+const ReflectSet = Reflect.set;
 
 // Error
 const ErrorCaptureStackTrace = (
@@ -860,6 +861,7 @@ module.exports = ObjectFreeze({
   ReflectConstruct,
   ReflectDeleteProperty,
   ReflectOwnKeys,
+  ReflectSet,
 
   // Error
   ErrorCaptureStackTrace,
