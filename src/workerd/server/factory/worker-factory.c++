@@ -1810,7 +1810,7 @@ PreparedWorker prepareConfigWorker(
     auto& state = factory.getBundledProcessState();
     prepared.bundledProcess = BundledProcessConfig{
       .processId = kj::str(state.getProcessId()),
-      .clockSkew = state.getClockSkew(impl.name),
+      .clockSkew = state.getClockSkew(),
       .blobCacheBytes = state.getBlobCacheBytesHandle(),
     };
   }

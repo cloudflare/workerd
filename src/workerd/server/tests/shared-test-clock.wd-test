@@ -1,0 +1,123 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const flow :Workerd.ServiceDesignator = (
+  name = "workflows",
+  entrypoint = "WorkflowBinding",
+  props = ( json = "{\"workflow\": \"flow\"}" ),
+);
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "TEST_TMPDIR", disk = (writable = true) ),
+    ( name = "shared-test-clock",
+      worker = (
+        modules = [ ( name = "worker", esModule = embed "shared-test-clock.js" ) ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "rpc",
+          "service_binding_extra_handlers",
+          "streams_enable_constructors",
+        ],
+        bindings = [
+          ( name = "KV",
+            kvNamespace = ( name = "kv", props = ( json = "{\"namespace\": \"shared\"}" ) ) ),
+          ( name = "KV_WORKER",
+            service = ( name = "kv", props = ( json = "{\"namespace\": \"shared\"}" ) ) ),
+          ( name = "LIMITER",
+            service = (
+              name = "ratelimit",
+              entrypoint = "RateLimit",
+              props = ( json = "{\"namespace\": \"shared\", \"limit\": 1, \"period\": 60}" ),
+            ) ),
+          ( name = "RATELIMIT", service = "ratelimit" ),
+          ( name = "JOBS",
+            queue = ( name = "queues", props = ( json = "{\"queue\": \"jobs\"}" ) ) ),
+          ( name = "QUEUES", service = "queues" ),
+          ( name = "FLOW",
+            wrapped = (
+              moduleName = "cloudflare-internal:workflows-api",
+              innerBindings = [ ( name = "fetcher", service = .flow ) ],
+            ) ),
+          ( name = "WORKFLOWS", service = "workflows" ),
+          ( name = "CRON", service = "cron" ),
+        ],
+        workflowsEngine = (
+          actorClass = ( name = "workflows", entrypoint = "Engine" ),
+          workflows = [
+            ( className = "Flow", name = "flow", bindingService = .flow ),
+          ],
+        ),
+      )
+    ),
+    # Only `kv` and `cron` opt into `TEST_CLOCK`; `ratelimit`, `queues`, and
+    # `workflows` omit it so the test verifies both that advancing once moves
+    # every built-in Worker's clock and that `/clock` stays gated by TEST_CLOCK.
+    ( name = "kv",
+      worker = (
+        modules = [ ( name = "kv.js", bundled = "/workerd/kv.js" ) ],
+        compatibilityFlags = ["rpc"],
+        bindings = [
+          ( name = "SHARD", durableObjectNamespace = "KVNamespace" ),
+          ( name = "BLOBS", service = "TEST_TMPDIR" ),
+          ( name = "TEST_CLOCK", json = "true" ),
+        ],
+        durableObjectNamespaces = [
+          ( className = "KVNamespace", uniqueKey = "shared-clock-kv", enableSql = true ),
+        ],
+        durableObjectStorage = ( localDisk = "TEST_TMPDIR" ),
+      )
+    ),
+    ( name = "ratelimit",
+      worker = (
+        modules = [ ( name = "ratelimit.js", bundled = "/workerd/ratelimit.js" ) ],
+        compatibilityFlags = ["rpc"],
+      )
+    ),
+    ( name = "queues",
+      worker = (
+        modules = [ ( name = "queues.js", bundled = "/workerd/queues.js" ) ],
+        compatibilityFlags = ["rpc", "service_binding_extra_handlers"],
+        bindings = [
+          ( name = "SHARD", durableObjectNamespace = "QueueShard" ),
+          ( name = "CONSUMERS", json = "{\"jobs\": {\"consumer\": \"app\", \"maxBatchTimeout\": 0}}" ),
+          ( name = "app", service = "shared-test-clock" ),
+        ],
+        durableObjectNamespaces = [
+          ( className = "QueueShard", uniqueKey = "shared-clock-queues", enableSql = true ),
+        ],
+        durableObjectStorage = ( localDisk = "TEST_TMPDIR" ),
+      )
+    ),
+    ( name = "workflows",
+      worker = (
+        modules = [ ( name = "workflows.js", bundled = "/workerd/workflows.js" ) ],
+        compatibilityFlags = ["rpc", "streams_enable_constructors"],
+        bindings = [
+          ( name = "workflow:flow",
+            durableObjectNamespace = (
+              className = "miniflare-workflows-flow",
+              serviceName = "shared-test-clock",
+            ) ),
+          ( name = "WORKFLOWS", json = "{\"flow\": {}}" ),
+        ],
+        durableObjectStorage = ( localDisk = "TEST_TMPDIR" ),
+      )
+    ),
+    ( name = "cron",
+      worker = (
+        modules = [ ( name = "cron.js", bundled = "/workerd/cron.js" ) ],
+        compatibilityFlags = ["rpc", "service_binding_extra_handlers"],
+        bindings = [
+          ( name = "SCHEDULE", durableObjectNamespace = "Schedule" ),
+          ( name = "CRONS", json = "{\"app\": [\"0 * * * *\"]}" ),
+          ( name = "app", service = "shared-test-clock" ),
+          ( name = "TEST_CLOCK", json = "true" ),
+        ],
+        durableObjectNamespaces = [
+          ( className = "Schedule", uniqueKey = "shared-clock-cron", enableSql = true ),
+        ],
+        durableObjectStorage = ( localDisk = "TEST_TMPDIR" ),
+      )
+    ),
+  ],
+);

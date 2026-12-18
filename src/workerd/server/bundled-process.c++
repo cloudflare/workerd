@@ -75,18 +75,8 @@ uint64_t SharedBlobCacheBytes::getTotal() const {
 
 BundledProcessState::BundledProcessState()
     : processId(randomUUID(kj::none)),
+      clockSkew(kj::arc<SharedClockSkew>()),
       blobCacheBytes(kj::arc<SharedBlobCacheBytes>()) {}
-
-kj::Arc<SharedClockSkew> BundledProcessState::getClockSkew(kj::StringPtr serviceName) const {
-  auto lock = clockSkews.lockExclusive();
-  KJ_IF_SOME(existing, lock->find(serviceName)) {
-    return existing.addRef();
-  }
-  auto skew = kj::arc<SharedClockSkew>();
-  auto copy = skew.addRef();
-  lock->insert(kj::str(serviceName), kj::mv(skew));
-  return copy;
-}
 
 void BundledProcess::advanceClock(double deltaMs) {
   JSG_REQUIRE(

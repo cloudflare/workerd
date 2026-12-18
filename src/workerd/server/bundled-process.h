@@ -6,7 +6,6 @@
 
 #include <workerd/jsg/jsg.h>
 
-#include <kj/map.h>
 #include <kj/mutex.h>
 #include <kj/refcount.h>
 #include <kj/string.h>
@@ -16,7 +15,12 @@
 
 namespace workerd::server {
 
-// Atomic test-clock offset in milliseconds, shared across all threads for one service name.
+// Atomic test-clock offset in milliseconds, shared across all bundled server Workers in the
+// process (or factory when process state is not shared). Each Worker's `TEST_CLOCK` binding gates
+// whether its `/clock` endpoint may advance this offset, while all bundled services read the same
+// skew. Advancing the offset updates `bundled.clockSkew` immediately across all bundled Workers,
+// but does not wake already-armed Durable Object alarms (`cron`, `queues`, `workflows`) until the
+// service is called again or the real-time alarm fires.
 struct SharedClockSkew {
   mutable std::atomic<double> ms{0.0};
 };
@@ -79,9 +83,9 @@ class BlobCacheReservation final: public jsg::Object {
   bool active = true;
 };
 
-// Process-wide state shared by bundled server Workers across worker threads in --multithreaded
-// mode: one process UUID, a per-service atomic test-clock skew in milliseconds, and shared byte
-// accounting for KV `BLOB_CACHE` admission.
+// Process-wide state shared by bundled server Workers (across worker threads in --multithreaded
+// mode, and across all bundled services on a factory otherwise): one process UUID, one atomic
+// test-clock skew in milliseconds, and shared byte accounting for KV `BLOB_CACHE` admission.
 class BundledProcessState final {
  public:
   BundledProcessState();
@@ -91,7 +95,9 @@ class BundledProcessState final {
     return processId;
   }
 
-  kj::Arc<SharedClockSkew> getClockSkew(kj::StringPtr serviceName) const;
+  kj::Arc<SharedClockSkew> getClockSkew() const {
+    return clockSkew.addRef();
+  }
 
   kj::Arc<SharedBlobCacheBytes> getBlobCacheBytesHandle() const {
     return blobCacheBytes.addRef();
@@ -127,13 +133,12 @@ class BundledProcessState final {
 
  private:
   kj::String processId;
-  kj::MutexGuarded<kj::HashMap<kj::String, kj::Arc<SharedClockSkew>>> clockSkews;
+  kj::Arc<SharedClockSkew> clockSkew;
   kj::Arc<SharedBlobCacheBytes> blobCacheBytes;
 };
 
-// Resolved per-service handle into `BundledProcessState`, passed to `WorkerdApi` and
-// `WorkerdApi::newWorkerdModuleRegistry` when a Worker loads at least one bundled module (or uses a
-// module fallback service that may load bundled modules dynamically).
+// Resolved handle into `BundledProcessState`, passed to `WorkerdApi` and
+// `WorkerdApi::newWorkerdModuleRegistry` when a Worker loads at least one bundled module.
 struct BundledProcessConfig {
   kj::String processId;
   kj::Arc<SharedClockSkew> clockSkew;

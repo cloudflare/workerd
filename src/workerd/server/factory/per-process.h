@@ -93,7 +93,7 @@ class ProcessState final: public kj::AtomicRefcounted {
     return memoryCacheProvider;
   }
   // Process-wide `BundledProcessState` for factories that opt into sharing state across threads of
-  // one serving config, so bundled server Workers share a process UUID and per-service test clock.
+  // one serving config, so bundled server Workers share a process UUID and shared test clock.
   const BundledProcessState& getBundledProcessState() const {
     return bundledProcessState;
   }

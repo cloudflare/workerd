@@ -197,7 +197,7 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
     // private provider.
     kj::Maybe<api::MemoryCacheProvider&> memoryCacheProvider;
     // Process-wide `BundledProcessState`, shared across factories built on the same `ProcessState`
-    // so bundled server Workers share a process UUID and per-service test clock across threads.
+    // so bundled server Workers share a process UUID and shared test clock across threads.
     // When unset, the factory owns a private state.
     kj::Maybe<const BundledProcessState&> bundledProcessState;
   };

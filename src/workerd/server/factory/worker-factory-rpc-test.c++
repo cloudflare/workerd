@@ -749,7 +749,7 @@ kj::Own<CompiledWorker> compileServiceLazy(
       .wait(waitScope);
 }
 
-KJ_TEST("workerd:bundled shares processId and per-service clockSkew across factories") {
+KJ_TEST("workerd:bundled shares processId and clockSkew across services and factories") {
   auto io = kj::setupAsyncIo();
   NullEntropySource entropy;
   auto fs = kj::newDiskFilesystem();
@@ -768,6 +768,7 @@ KJ_TEST("workerd:bundled shares processId and per-service clockSkew across facto
   auto svcA2 = compileServiceLazy(io.waitScope, *factory2, "svc-a", 0);
   auto svcB2 = compileService(io.waitScope, *factory2, "svc-b", 1);
   auto svcAIsolated = compileService(io.waitScope, *isolatedFactory, "svc-a", 0);
+  auto svcBIsolated = compileService(io.waitScope, *isolatedFactory, "svc-b", 1);
   auto plain = compileService(io.waitScope, *factory1, "plain", 2);
   auto svcANewReg = compileService(io.waitScope, *factoryNewReg, "svc-a", 0);
   auto plainNewReg = compileService(io.waitScope, *factoryNewReg, "plain", 2);
@@ -776,6 +777,7 @@ KJ_TEST("workerd:bundled shares processId and per-service clockSkew across facto
   KJ_EXPECT(worker_info(*svcA2).errors.empty());
   KJ_EXPECT(worker_info(*svcB2).errors.empty());
   KJ_EXPECT(worker_info(*svcAIsolated).errors.empty());
+  KJ_EXPECT(worker_info(*svcBIsolated).errors.empty());
   KJ_EXPECT(worker_info(*svcANewReg).errors.empty());
   // Non-bundled workers must not be able to import workerd:bundled under either module registry.
   for (const auto* rejected: {plain.get(), plainNewReg.get()}) {
@@ -836,31 +838,44 @@ KJ_TEST("workerd:bundled shares processId and per-service clockSkew across facto
   KJ_EXPECT(idA1 == idB2);
   KJ_EXPECT(idA1 == idANewReg);
   KJ_EXPECT(idA1 != idIsolated);
+  KJ_EXPECT(idIsolated == readId(*svcBIsolated));
 
   KJ_EXPECT(readSkew(*svcA1) == 0.0);
   KJ_EXPECT(readSkew(*svcA2) == 0.0);
   KJ_EXPECT(readSkew(*svcB2) == 0.0);
   KJ_EXPECT(readSkew(*svcANewReg) == 0.0);
   KJ_EXPECT(readSkew(*svcAIsolated) == 0.0);
+  KJ_EXPECT(readSkew(*svcBIsolated) == 0.0);
 
+  // Advancing on one service is visible to all services on factories sharing `BundledProcessState`.
   KJ_EXPECT(advance(*svcA1, 5000.0) == kj::none);
   KJ_EXPECT(readSkew(*svcA1) == 5000.0);
   KJ_EXPECT(readSkew(*svcA2) == 5000.0);
+  KJ_EXPECT(readSkew(*svcB2) == 5000.0);
   KJ_EXPECT(readSkew(*svcANewReg) == 5000.0);
-  KJ_EXPECT(readSkew(*svcB2) == 0.0);
   KJ_EXPECT(readSkew(*svcAIsolated) == 0.0);
+  KJ_EXPECT(readSkew(*svcBIsolated) == 0.0);
 
-  KJ_EXPECT(advance(*svcA2, -1500.0) == kj::none);
+  KJ_EXPECT(advance(*svcB2, -1500.0) == kj::none);
   KJ_EXPECT(readSkew(*svcA1) == 3500.0);
   KJ_EXPECT(readSkew(*svcA2) == 3500.0);
+  KJ_EXPECT(readSkew(*svcB2) == 3500.0);
   KJ_EXPECT(readSkew(*svcANewReg) == 3500.0);
 
-  // Fractional advances accumulate without truncation across both module registries.
+  // Fractional advances accumulate without truncation across services and module registries.
   KJ_EXPECT(advance(*svcA1, 0.5) == kj::none);
   KJ_EXPECT(advance(*svcANewReg, 0.5) == kj::none);
   KJ_EXPECT(readSkew(*svcA1) == 3501.0);
   KJ_EXPECT(readSkew(*svcA2) == 3501.0);
+  KJ_EXPECT(readSkew(*svcB2) == 3501.0);
   KJ_EXPECT(readSkew(*svcANewReg) == 3501.0);
+
+  // A factory without shared process state shares clockSkew across its own services while staying
+  // isolated from other factories.
+  KJ_EXPECT(advance(*svcAIsolated, 2500.0) == kj::none);
+  KJ_EXPECT(readSkew(*svcAIsolated) == 2500.0);
+  KJ_EXPECT(readSkew(*svcBIsolated) == 2500.0);
+  KJ_EXPECT(readSkew(*svcA1) == 3501.0);
 
   for (double bad: {std::numeric_limits<double>::quiet_NaN(),
          std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()}) {
@@ -871,10 +886,11 @@ KJ_TEST("workerd:bundled shares processId and per-service clockSkew across facto
   KJ_EXPECT(readSkew(*svcA1) == 3501.0);
 
   // Overflowing the accumulated double throws RangeError without mutating skew.
-  KJ_EXPECT(advance(*svcB2, std::numeric_limits<double>::max()) == kj::none);
-  auto overflowErr = KJ_ASSERT_NONNULL(advance(*svcB2, std::numeric_limits<double>::max()));
+  KJ_EXPECT(advance(*svcAIsolated, std::numeric_limits<double>::max()) == kj::none);
+  auto overflowErr = KJ_ASSERT_NONNULL(advance(*svcBIsolated, std::numeric_limits<double>::max()));
   KJ_EXPECT(overflowErr.startsWith("RangeError: clock skew overflow"), overflowErr);
-  KJ_EXPECT(readSkew(*svcB2) == std::numeric_limits<double>::max());
+  KJ_EXPECT(readSkew(*svcBIsolated) == std::numeric_limits<double>::max());
+  KJ_EXPECT(readSkew(*svcA1) == 3501.0);
 }
 
 KJ_TEST("workerd:bundled shares blob cache byte admission across factories") {

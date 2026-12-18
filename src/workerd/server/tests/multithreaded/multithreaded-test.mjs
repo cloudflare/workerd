@@ -1785,8 +1785,8 @@ const config :Workerd.Config = (
 
     // 5. cron.js shares TEST_CLOCK across threads and fires its hourly scheduled handler.
     //    If we are within 30 s of the top of the hour, let that imminent occurrence fire first so
-    //    the next armed occurrence is a full hour away (jumping past an already-armed alarm would
-    //    be kept by cron.js's `alarm + offset <= p.armAt` guard). Then split the advance across
+    //    the next armed occurrence is a full hour away (jumping past an already-armed occurrence
+    //    keeps it and pulls its alarm forward to fire immediately). Then split the advance across
     //    pinnedAgent and siblingAgent so at least half (> 14 s) runs on a sibling thread of the
     //    Schedule DO.
     let cronState = await getJsonWithAgent(
@@ -1902,6 +1902,27 @@ const config :Workerd.Config = (
     assert.equal(kvAfter.isolateId, pinnedIsolateId);
     assert.equal(kvAfter.value, null);
     assert.deepEqual(kvAfter.keys, []);
+
+    // 7. Advancing TEST_CLOCK via one built-in Worker is visible to another across threads.
+    const crossBefore = await getJsonWithAgent(
+      port,
+      '/cron/clock?advance=0',
+      pinnedAgent
+    );
+    assert.equal(crossBefore.isolateId, pinnedIsolateId);
+    const crossAdv = await getJsonWithAgent(
+      port,
+      '/queues/clock?advance=5000',
+      siblingAgent
+    );
+    assert.equal(crossAdv.isolateId, siblingIsolateId);
+    const crossAfter = await getJsonWithAgent(
+      port,
+      '/cron/clock?advance=0',
+      pinnedAgent
+    );
+    assert.equal(crossAfter.isolateId, pinnedIsolateId);
+    assert.ok(crossAfter.now - crossBefore.now >= 4_500);
 
     for (const agent of agents) agent.destroy();
     const [code, signal] = await harness.stop();

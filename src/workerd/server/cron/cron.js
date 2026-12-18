@@ -28,11 +28,15 @@
 // The schedule is the config's, not the object's, so a changed expression
 // takes effect at the next arm and migrates nothing.
 //
-// With `TEST_CLOCK`, POST /clock?advance=<ms> moves this process's clock for
-// planning and re-arms every schedule by it, returning once each has, and
-// once any run in progress has finished; alarms keep the real clock. It
-// answers `{now, at}`: this process's time, and the time each schedule's
-// alarm is planned for, by name, on the clock of the node that planned it.
+// With `TEST_CLOCK`, POST /clock?advance=<ms> moves the shared process clock
+// for planning and re-arms every schedule by it, returning once each has, and
+// once any run in progress has finished; alarms keep the real clock. Advancing
+// the shared clock via another built-in Worker updates `bundled.clockSkew`
+// immediately, while an already-armed cron alarm keeps its wall-clock timer
+// until `arm()` runs (e.g., `POST /clock?advance=0` on this Worker) or the
+// alarm fires. It answers `{now, at}`: this process's time, and the time each
+// schedule's alarm is planned for, by name, on the clock of the node that
+// planned it.
 //
 // Expressions are Cloudflare's dialect, in UTC, as its parser (saffron)
 // reads them: weekdays 1 to 7 from Sunday, so `1-5` is Sunday to Thursday,
@@ -347,11 +351,15 @@ export class Schedule extends DurableObject {
     const entries = { name, at: p.armAt, owed: p.armIsRetry ? owed : null };
     if (fired !== undefined) entries.fired = fired;
     await storage.put(entries);
-    await storage.setAlarm(p.armAt - offset);
+    await storage.setAlarm(Math.max(Date.now(), p.armAt - offset));
   }
 
   // Resolves to the time the alarm is planned for, `at`, or null once the
-  // schedule retires.
+  // schedule retires. Advancing the shared clock via another built-in Worker
+  // does not wake an already-armed alarm until `arm()` runs again (e.g., via
+  // `POST /clock?advance=0` on this Worker) or the real-time alarm fires; when
+  // `arm()` runs, a stale real-time alarm for a kept occurrence is pulled
+  // forward to `Math.max(wallNow, storedAt - offset)`.
   arm(name) {
     return this.#serialize(async () => {
       // Planned from the last occurrence that ran at the earliest: a clock
@@ -364,10 +372,27 @@ export class Schedule extends DurableObject {
       const now = Math.max(Date.now() + offset, fired);
       const p = plan(crons(name), undefined, now, 0, false);
       // An alarm no later than the plan's, a retry or a missed occurrence, is
-      // kept.
+      // kept. If the shared test clock advanced since the alarm was set, pull
+      // the alarm forward to the new real-time deadline so a due occurrence
+      // fires without waiting for the old wall clock.
+      const storedAt = stored.get('at');
       const alarm = await this.ctx.storage.getAlarm();
-      if (alarm !== null && p.armAt !== null && alarm + offset <= p.armAt) {
-        return stored.get('at');
+      if (
+        alarm !== null &&
+        p.armAt !== null &&
+        (storedAt !== undefined
+          ? storedAt <= p.armAt
+          : alarm + offset <= p.armAt)
+      ) {
+        const wallNow = Date.now();
+        if (
+          storedAt !== undefined &&
+          alarm > wallNow &&
+          alarm > storedAt - offset
+        ) {
+          await this.ctx.storage.setAlarm(Math.max(wallNow, storedAt - offset));
+        }
+        return storedAt;
       }
       // No alarm, but a stored one no later than the plan: either its run
       // was armed and has yet to enter alarm(), as storage reports no alarm
@@ -375,7 +400,6 @@ export class Schedule extends DurableObject {
       // describe the occurrence owed, so keep them, and arm an alarm due now:
       // a run in progress replaces it when it arms the next, and an abandoned
       // occurrence runs at once rather than in place of the next.
-      const storedAt = stored.get('at');
       if (
         alarm === null &&
         p.armAt !== null &&
