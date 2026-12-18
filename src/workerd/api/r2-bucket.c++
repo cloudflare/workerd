@@ -25,24 +25,6 @@
 #include <regex>
 
 namespace workerd::api::public_beta {
-kj::Own<kj::HttpClient> r2GetClient(
-    IoContext& context, uint subrequestChannel, R2UserTracing user) {
-  TraceContext traceContext = context.makeUserTraceSpan(user.op);
-  traceContext.setTag("rpc.service"_kjc, "r2"_kjc);
-  traceContext.setTag(user.method.key, user.method.value);
-  KJ_IF_SOME(b, user.bucket) {
-    traceContext.setTag("cloudflare.r2.bucket"_kjc, b);
-  }
-  KJ_IF_SOME(tag, user.extraTag) {
-    traceContext.setTag(tag.key, tag.value);
-  }
-
-  // TODO(o11y): Attach trace context to awaitIo call to match operation lifetime better?
-  // Until then it lives as long as the client, so no awaitIo() may adopt it.
-  traceContext.detachAsync();
-  return context.getHttpClient(subrequestChannel, true, kj::none, traceContext)
-      .attach(kj::mv(traceContext));
-}
 
 kj::Own<kj::HttpClient> R2Bucket::getHttpClient(IoContext& context, TraceContext& traceContext) {
   return clientChannel.getHttpClient(context, traceContext);
@@ -1103,8 +1085,8 @@ jsg::Promise<kj::Maybe<jsg::Ref<R2Bucket::HeadResult>>> R2Bucket::put(jsg::Lock&
     kj::StringPtr components[1];
     auto path = fillR2Path(components, adminBucket);
     auto client = getHttpClient(context, traceContext);
-    auto promise = doR2HTTPPutRequest(
-        js, kj::mv(client), kj::mv(value), kj::none, kj::mv(requestJson), path, jwt);
+    auto promise =
+        doR2HTTPPutRequest(js, kj::mv(client), kj::mv(value), kj::mv(requestJson), path, jwt);
 
     return context.awaitIo(js, kj::mv(promise),
         [sentHttpMetadata = kj::mv(sentHttpMetadata),
@@ -1215,8 +1197,7 @@ jsg::Promise<jsg::Ref<R2MultipartUpload>> R2Bucket::createMultipartUpload(jsg::L
     kj::StringPtr components[1];
     auto path = fillR2Path(components, adminBucket);
     auto client = getHttpClient(context, traceContext);
-    auto promise =
-        doR2HTTPPutRequest(js, kj::mv(client), kj::none, kj::none, kj::mv(requestJson), path, jwt);
+    auto promise = doR2HTTPPutRequest(js, kj::mv(client), kj::none, kj::mv(requestJson), path, jwt);
 
     return context.awaitIo(js, kj::mv(promise),
         [&errorType, key = kj::mv(key), weakThis = JSG_THIS_WEAK(js),
@@ -1278,8 +1259,7 @@ jsg::Promise<void> R2Bucket::delete_(jsg::Lock& js,
     kj::StringPtr components[1];
     auto path = fillR2Path(components, adminBucket);
     auto client = getHttpClient(context, traceContext);
-    auto promise =
-        doR2HTTPPutRequest(js, kj::mv(client), kj::none, kj::none, kj::mv(requestJson), path, jwt);
+    auto promise = doR2HTTPPutRequest(js, kj::mv(client), kj::none, kj::mv(requestJson), path, jwt);
 
     return context.awaitIo(js, kj::mv(promise),
         [&errorType, traceContext = kj::mv(traceContext)](

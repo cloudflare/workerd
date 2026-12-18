@@ -307,7 +307,6 @@ kj::Promise<R2Result> doR2HTTPPutRequestImpl(kj::Own<kj::HttpClient> client,
 kj::Promise<R2Result> doR2HTTPPutRequest(jsg::Lock& js,
     kj::Own<kj::HttpClient> client,
     kj::Maybe<R2PutValue> supportedBody,
-    kj::Maybe<uint64_t> streamSize,
     kj::String metadataPayload,
     kj::ArrayPtr<kj::StringPtr> path,
     kj::Maybe<kj::StringPtr> jwt) {
@@ -320,27 +319,17 @@ kj::Promise<R2Result> doR2HTTPPutRequest(jsg::Lock& js,
     KJ_SWITCH_ONEOF(b) {
       KJ_CASE_ONEOF(stream, JsReadableStream) {
         expectedBodySize = stream.tryGetLength(js, StreamEncoding::IDENTITY);
-        if (expectedBodySize == kj::none) {
-          expectedBodySize = streamSize;
-        }
         JSG_REQUIRE(expectedBodySize != kj::none, TypeError,
             "Provided readable stream must have a known length (request/response body or readable "
             "half of FixedLengthStream)");
-        JSG_REQUIRE(streamSize.orDefault(KJ_ASSERT_NONNULL(expectedBodySize)) == expectedBodySize,
-            RangeError, "Provided stream length (", streamSize.orDefault(-1),
-            ") doesn't match what "
-            "the stream reports (",
-            KJ_ASSERT_NONNULL(expectedBodySize), ")");
         body = kj::mv(stream);
       }
       KJ_CASE_ONEOF(text, jsg::NonCoercible<kj::String>) {
         expectedBodySize = text.value.size();
-        KJ_REQUIRE(streamSize == kj::none);
         body = kj::mv(text);
       }
       KJ_CASE_ONEOF(data, kj::Array<kj::byte>) {
         expectedBodySize = data.size();
-        KJ_REQUIRE(streamSize == kj::none);
         // `data` aliases the caller's V8 BackingStore (see jsg::asBytes()). The coroutine writes
         // it after releasing the isolate lock, and with it the sandbox's MPK key, so copy the
         // bytes while we still hold the key.
@@ -349,14 +338,12 @@ kj::Promise<R2Result> doR2HTTPPutRequest(jsg::Lock& js,
       KJ_CASE_ONEOF(blob, jsg::Ref<Blob>) {
         auto bytes = blob->getData(js);
         expectedBodySize = bytes.size();
-        KJ_REQUIRE(streamSize == kj::none);
         // Blob data is likewise a V8 ArrayBuffer; see above.
         body = kj::heapArray(bytes);
       }
     }
   } else {
     expectedBodySize = static_cast<uint64_t>(0);
-    KJ_REQUIRE(streamSize == kj::none);
   }
 
   return doR2HTTPPutRequestImpl(kj::mv(client), kj::mv(body), KJ_ASSERT_NONNULL(expectedBodySize),

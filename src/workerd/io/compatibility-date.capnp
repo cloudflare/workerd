@@ -183,8 +183,7 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
       $compatEnableFlag("r2_public_beta_bindings")
       $compatDisableFlag("r2_internal_beta_bindings")
       $compatEnableAllDates;
-  # R2 public beta bindings are the default.
-  # R2 internal beta bindings is back-compat.
+  # Obsolete. Both flag names still validate, but all buckets use the public API.
 
   obsolete14 @14 :Bool
       $compatEnableFlag("durable_object_alarms");
