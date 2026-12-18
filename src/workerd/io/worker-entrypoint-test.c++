@@ -1314,8 +1314,12 @@ KJ_TEST("an alarm for the time of a running alarm waits for its result") {
   KJ_EXPECT(!second.result.poll(waitScope));
 
   { auto released = kj::mv(inputLock); }
-  expectRan(first.result.wait(waitScope));
-  expectRan(second.result.wait(waitScope));
+  auto ran = first.result.wait(waitScope);
+  auto waited = second.result.wait(waitScope);
+  KJ_EXPECT(!ran.deduplicated);
+  KJ_EXPECT(waited.deduplicated);
+  expectRan(kj::mv(ran));
+  expectRan(kj::mv(waited));
   KJ_EXPECT(getJsEvents(test.fixture) == "alarm;", getJsEvents(test.fixture));
 }
 
@@ -1329,7 +1333,9 @@ KJ_TEST("rescheduling an alarm cancels the scheduled alarm and its waiters") {
   KJ_EXPECT(!waiter.result.poll(waitScope));
 
   auto second = test.runAlarm(ALARM_TIME_2);
-  expectCanceled(first.result.wait(waitScope));
+  auto displaced = first.result.wait(waitScope);
+  KJ_EXPECT(!displaced.deduplicated);
+  expectCanceled(kj::mv(displaced));
   expectCanceled(waiter.result.wait(waitScope));
   KJ_EXPECT(!second.result.poll(waitScope));
 

@@ -434,8 +434,10 @@ class StubWorker final: public WorkerInterface {
         .outcome = workerd::EventOutcome::EXCEPTION,
         .errorDescription = kj::str(description)};
     }
-    return AlarmResult{
-      .retry = true, .retryCountsAgainstLimit = false, .outcome = workerd::EventOutcome::OK};
+    return AlarmResult{.retry = true,
+      .retryCountsAgainstLimit = false,
+      .outcome = workerd::EventOutcome::OK,
+      .deduplicated = true};
   }
 
   // The error description of a failed alarm run, if `runAlarm()` is to fail.
@@ -556,6 +558,7 @@ KJ_TEST("cxx_worker delegates non-HTTP events to the wrapped C++ worker") {
   KJ_ASSERT(alarm.retry == true);
   KJ_ASSERT(alarm.retryCountsAgainstLimit == false);
   KJ_ASSERT(alarm.outcome == workerd::EventOutcome::OK);
+  KJ_ASSERT(alarm.deduplicated);
 
   auto stored = worker->abandonAlarm(kj::UNIX_EPOCH + 3000 * kj::SECONDS).wait(waitScope);
   KJ_ASSERT(stubRef.abandonAlarmCalled);

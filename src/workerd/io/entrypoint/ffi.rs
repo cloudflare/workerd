@@ -81,6 +81,8 @@ pub mod bridge {
         fn alarm_result_outcome(result: &AlarmResult) -> AlarmOutcome;
         /// The result of an alarm that got `outcome` from another alarm.
         fn alarm_result_from_outcome(outcome: AlarmOutcome) -> KjOwn<AlarmResult>;
+        /// The result of an alarm that waited for another alarm for the same time.
+        fn alarm_result_deduplicated(outcome: AlarmOutcome) -> KjOwn<AlarmResult>;
 
         fn invocation_take_test_handler_lookup(
             invocation: Pin<&mut Invocation>,

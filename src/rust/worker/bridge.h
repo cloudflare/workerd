@@ -105,6 +105,7 @@ inline workerd::WorkerInterface::AlarmResult asImpl(
     .outcome = toKjOutcome(result.outcome),
     .errorDescription =
         result.error_description.map([](const ::rust::String& desc) { return kj::str(desc); }),
+    .deduplicated = result.deduplicated,
   };
 }
 

@@ -126,6 +126,12 @@ kj::Own<AlarmResult> alarm_result_from_outcome(::workerd::rust::worker::AlarmOut
   });
 }
 
+kj::Own<AlarmResult> alarm_result_deduplicated(::workerd::rust::worker::AlarmOutcome outcome) {
+  auto result = alarm_result_from_outcome(outcome);
+  result->deduplicated = true;
+  return result;
+}
+
 kj::Promise<WorkerInterface::ScheduledResult> runScheduled(
     kj::Own<Invocation> invocation, kj::Date scheduledTime, kj::StringPtr cron) {
   auto scheduled =

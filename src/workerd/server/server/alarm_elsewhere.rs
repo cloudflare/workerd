@@ -102,6 +102,7 @@ impl Interface for AlarmLedElsewhere {
                 EventOutcome::Ok
             },
             error_description: None,
+            deduplicated: false,
         })
     }
 

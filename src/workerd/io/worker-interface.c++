@@ -439,7 +439,8 @@ kj::Promise<WorkerInterface::AlarmResult> RpcWorkerInterface::runAlarm(
     return WorkerInterface::AlarmResult{.retry = respResult.getRetry(),
       .retryCountsAgainstLimit = respResult.getRetryCountsAgainstLimit(),
       .outcome = respResult.getOutcome(),
-      .errorDescription = kj::mv(errorDescription)};
+      .errorDescription = kj::mv(errorDescription),
+      .deduplicated = respResult.getDeduplicated()};
   });
 }
 

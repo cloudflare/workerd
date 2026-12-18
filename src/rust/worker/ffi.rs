@@ -68,6 +68,7 @@ pub mod bridge {
         pub retry_counts_against_limit: bool,
         pub outcome: EventOutcome,
         pub error_description: KjMaybe<String>,
+        pub deduplicated: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,6 +401,7 @@ impl From<crate::AlarmResult> for bridge::AlarmResult {
             retry_counts_against_limit: value.retry_counts_against_limit,
             outcome: value.outcome.into(),
             error_description: value.error_description.into(),
+            deduplicated: value.deduplicated,
         }
     }
 }

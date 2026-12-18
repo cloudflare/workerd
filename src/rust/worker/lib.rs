@@ -168,6 +168,9 @@ pub struct AlarmResult {
     pub retry_counts_against_limit: bool,
     pub outcome: EventOutcome,
     pub error_description: Option<String>,
+    /// Whether this delivery waited for another delivery of the alarm for the same scheduled
+    /// time, rather than running the handler itself.
+    pub deduplicated: bool,
 }
 
 impl AlarmResult {
@@ -191,6 +194,7 @@ impl From<AlarmOutcome> for AlarmResult {
             retry_counts_against_limit: outcome.retry_counts_against_limit,
             outcome: outcome.outcome,
             error_description: None,
+            deduplicated: false,
         }
     }
 }

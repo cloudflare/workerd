@@ -1004,7 +1004,8 @@ kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarmImpl(
     auto outcome = co_await promise;
     co_return AlarmResult{.retry = outcome.retry,
       .retryCountsAgainstLimit = outcome.retryCountsAgainstLimit,
-      .outcome = outcome.outcome};
+      .outcome = outcome.outcome,
+      .deduplicated = true};
   }
 
   // There isn't a pre-existing alarm, we can set event info and call `delivered()` (which emits

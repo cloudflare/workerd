@@ -85,6 +85,9 @@ class WorkerInterface: public kj::HttpService {
     bool retryCountsAgainstLimit = true;
     EventOutcome outcome = EventOutcome::UNKNOWN;
     kj::Maybe<kj::String> errorDescription;
+    // True if this delivery waited for another delivery of the alarm for the same scheduled time,
+    // rather than running the handler itself.
+    bool deduplicated = false;
 
     AlarmOutcome asOutcome() const {
       return {

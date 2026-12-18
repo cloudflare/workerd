@@ -443,6 +443,10 @@ struct AlarmRun @0xfa8ea4e97e23b03d {
   retry @1 :Bool;
   retryCountsAgainstLimit @2 :Bool = true;
   errorDescription @3 :Text;
+
+  deduplicated @4 :Bool;
+  # True if this delivery waited for another delivery of the alarm for the same scheduled time,
+  # rather than running the handler itself.
 }
 
 struct QueueMessage @0x944adb18c0352295 {

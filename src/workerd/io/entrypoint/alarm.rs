@@ -133,7 +133,7 @@ where
         // Moved out field by field, so that the wait is still dropped first.
         let _invocation = self.invocation;
         let outcome = self.outcome;
-        Ok(bridge::alarm_result_from_outcome(outcome.await?.into()))
+        Ok(bridge::alarm_result_deduplicated(outcome.await?.into()))
     }
 }
 

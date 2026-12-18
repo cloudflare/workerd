@@ -52,6 +52,7 @@ fn succeeded() -> AlarmResult {
         retry_counts_against_limit: true,
         outcome: EventOutcome::Ok,
         error_description: None,
+        deduplicated: false,
     }
 }
 
@@ -61,6 +62,7 @@ fn failed_counted() -> AlarmResult {
         retry_counts_against_limit: true,
         outcome: EventOutcome::Exception,
         error_description: None,
+        deduplicated: false,
     }
 }
 
@@ -70,6 +72,7 @@ fn failed_uncounted() -> AlarmResult {
         retry_counts_against_limit: false,
         outcome: EventOutcome::Exception,
         error_description: None,
+        deduplicated: false,
     }
 }
 
@@ -79,6 +82,7 @@ fn not_retried(outcome: EventOutcome) -> AlarmResult {
         retry_counts_against_limit: true,
         outcome,
         error_description: None,
+        deduplicated: false,
     }
 }
 
@@ -878,6 +882,7 @@ fn does_not_retry_a_run_that_asks_for_a_retry_but_succeeded() {
         retry_counts_against_limit: true,
         outcome: EventOutcome::Ok,
         error_description: None,
+        deduplicated: false,
     });
     let t0 = f.t0;
     f.set_alarm(t0);

@@ -44,6 +44,7 @@ kj::Promise<AlarmResult> worker_run_alarm(
     .retry_counts_against_limit = result.retryCountsAgainstLimit,
     .outcome = toRustOutcome(result.outcome),
     .error_description = kj::mv(errorDescription),
+    .deduplicated = result.deduplicated,
   };
 }
 

@@ -66,6 +66,10 @@ kj::Promise<kj::Own<AlarmResult>> invocation_run_alarm_handler(
 // WorkerEntrypoint::runAlarmImpl() makes it.
 kj::Own<AlarmResult> alarm_result_from_outcome(::workerd::rust::worker::AlarmOutcome outcome);
 
+// alarm_result_from_outcome(), with `deduplicated` set: the result of an alarm that waited for
+// another alarm for the same time.
+kj::Own<AlarmResult> alarm_result_deduplicated(::workerd::rust::worker::AlarmOutcome outcome);
+
 // startScheduledInWaitUntil() (`io/entrypoint-invocation.h`), for the event's request, for
 // `scheduledTime` and the cron pattern `cron`. Takes the event's entrypoint name, version info
 // and props.
