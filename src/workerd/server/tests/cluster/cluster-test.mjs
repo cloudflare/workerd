@@ -4861,7 +4861,18 @@ test('cluster: a cron occurrence does not run again on a leader whose clock lags
       (await fetchJson(n.httpPort, `/cron-clock?advance=${ms}`)).body;
     const { now } = await clock(nodes[0], 0);
     let at = now - (now % 60_000) + 60_000;
-    if (at - now < 2000) at += 60_000;
+    // Within 2 s of a real minute, its alarm is about to fire: let that
+    // occurrence run, then use the next minute. Moving the clocks to the next
+    // minute first would race it: a leader whose clock moves within a second
+    // before the real minute keeps that alarm, and when it fires it plans
+    // from the moved clock. If that is more than a second after the move,
+    // the moved clock is past `at`, and `at` never runs.
+    if (at - now < 2000) {
+      await Promise.any(
+        nodes.map((n) => n.waitForStderr(new RegExp(`TICK ${at}`), 10_000))
+      );
+      at += 60_000;
+    }
     for (const n of nodes) {
       await clock(n, at - 1000 - (await clock(n, 0)).now);
     }
