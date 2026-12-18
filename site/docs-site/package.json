@@ -22,7 +22,7 @@
     "@resvg/resvg-js": "^2.6.2",
     "astro": "7.4.2",
     "clsx": "^2.1.1",
-    "satori": "^0.63.2",
+    "satori": "^0.65.0",
     "sharp": "^0.35.5",
     "tailwind-merge": "^3.7.0"
   },
