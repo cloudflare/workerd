@@ -3,6 +3,14 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::executor::block_on;
+use rustls::Error;
+use rustls::NamedGroup;
+use rustls::PeerMisbehaved;
+use rustls::crypto::ActiveKeyExchange;
+use rustls::crypto::CompletedKeyExchange;
+use rustls::crypto::SharedSecret;
+use rustls::crypto::SupportedKxGroup;
+use rustls::crypto::ring::kx_group::X25519;
 use rustls::internal::msgs::codec::Codec;
 use rustls::version::TLS12;
 use rustls::version::TLS13;
@@ -11,8 +19,14 @@ use tokio::io::duplex;
 use tokio_rustls::client;
 use tokio_rustls::server;
 
+use super::hybrid::KEM_CIPHERTEXT_LEN;
+use super::hybrid::KEM_PUBLIC_KEY_LEN;
+use super::hybrid::KEM_SECRET_LEN;
+use super::hybrid::X25519_LEN;
+use super::hybrid::split_share;
 use super::*;
 use crate::Result;
+use crate::ffi::mlkem768_encapsulate;
 use crate::io::RustIo;
 use crate::io::io_kj_error;
 
@@ -243,6 +257,89 @@ fn trusting(certificate: &str) -> TlsOptions {
     TlsOptions {
         trusted_certificates: vec![certificate.to_owned()],
         ..TlsOptions::default()
+    }
+}
+
+#[derive(Debug)]
+struct HybridTestServer;
+
+impl SupportedKxGroup for HybridTestServer {
+    fn start(&self) -> std::result::Result<Box<dyn ActiveKeyExchange>, Error> {
+        hybrid::X25519MLKEM768.start()
+    }
+
+    fn start_and_complete(
+        &self,
+        peer_share: &[u8],
+    ) -> std::result::Result<CompletedKeyExchange, Error> {
+        let (kem_share, x25519_share) = split_share(peer_share, KEM_PUBLIC_KEY_LEN)?;
+        let x25519 = X25519.start_and_complete(x25519_share)?;
+        let mut share = vec![0; KEM_CIPHERTEXT_LEN + X25519_LEN];
+        let (ciphertext, public_key) = share.split_at_mut(KEM_CIPHERTEXT_LEN);
+        let mut secret = vec![0; KEM_SECRET_LEN + X25519_LEN];
+        let (kem_secret, x25519_secret) = secret.split_at_mut(KEM_SECRET_LEN);
+        if !mlkem768_encapsulate(kem_share, ciphertext, kem_secret) {
+            return Err(PeerMisbehaved::InvalidKeyShare.into());
+        }
+        public_key.copy_from_slice(&x25519.pub_key);
+        x25519_secret.copy_from_slice(x25519.secret.secret_bytes());
+        Ok(CompletedKeyExchange {
+            group: self.name(),
+            pub_key: share,
+            secret: SharedSecret::from(secret),
+        })
+    }
+
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
+}
+
+#[test]
+fn outbound_tls_offers_hybrid_and_x25519_key_shares_without_retry() {
+    let groups: [&dyn SupportedKxGroup; 2] = [&HybridTestServer, X25519];
+    for group in groups {
+        let mut provider = provider();
+        Arc::make_mut(&mut provider).kx_groups = vec![group];
+        let (chain, key) = keypair(&serving(HOST_CERT)).unwrap().unwrap();
+        let server = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(chain, key)
+                .unwrap(),
+        );
+        block_on(async {
+            let (a, b) = duplex(1 << 16);
+            let client = client_config(&trusting(CA_CERT)).unwrap();
+            let (accepted, connected) =
+                futures::join!(accept(a, server), connect(b, client, "example.com"));
+            accepted.unwrap();
+            let connected = connected.unwrap();
+            let (_, connection) = connected.get_ref();
+            assert_eq!(
+                connection.negotiated_key_exchange_group().unwrap().name(),
+                group.name()
+            );
+            assert_eq!(
+                connection.handshake_kind(),
+                Some(rustls::HandshakeKind::Full)
+            );
+        });
+    }
+}
+
+#[test]
+fn outbound_hybrid_tls_rejects_invalid_server_share_lengths() {
+    let len = KEM_CIPHERTEXT_LEN + X25519_LEN;
+    let bytes = [0; KEM_CIPHERTEXT_LEN + X25519_LEN + 1];
+    for size in [len - 1, len + 1] {
+        let exchange = hybrid::X25519MLKEM768.start().unwrap();
+        assert!(matches!(
+            exchange.complete(&bytes[..size]),
+            Err(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))
+        ));
     }
 }
 
