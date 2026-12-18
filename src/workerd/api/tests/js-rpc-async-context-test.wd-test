@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "js-rpc-async-context-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-async-context-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "rpc",
+          "allow_importable_env",
+          "rpc_stubs_capture_async_context",
+        ],
+        bindings = [
+          (name = "Service", service = (name = "js-rpc-async-context-test", entrypoint = "Service")),
+          (name = "NAME", text = "original"),
+          (name = "STUBS_CAPTURE_ASYNC_CONTEXT", json = "true"),
+        ],
+      )
+    ),
+  ],
+);

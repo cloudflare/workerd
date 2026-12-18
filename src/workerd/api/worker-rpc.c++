@@ -11,6 +11,7 @@
 #include <workerd/io/stored-value.h>
 #include <workerd/io/tracer.h>
 #include <workerd/io/worker-interface.h>
+#include <workerd/jsg/async-context.h>
 #include <workerd/jsg/ser.h>
 #include <workerd/util/completion-membrane.h>
 #include <workerd/util/strong-bool.h>
@@ -2258,6 +2259,10 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
   virtual kj::LiteralStringConst getTargetKind() = 0;
   virtual kj::Maybe<TraceContextParent&> tryGetOriginatingCall() = 0;
 
+  // The async context frame that application code run for a call on this target must see.
+  // kj::none means the root frame, which is the frame every call is delivered in.
+  virtual kj::Maybe<jsg::AsyncContextFrame&> tryGetAsyncContext() = 0;
+
   kj::Promise<void> callImpl(Worker::Lock& lock, IoContext& ctx, CallContext callContext) {
     jsg::Lock& js = lock;
     auto params = callContext.getParams();
@@ -2510,6 +2515,23 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
         jsRpcCallSpanIsObserved ? jsRpcCallSpan.getInternalSpanParent() : ctx.getCurrentTraceSpan();
     SpanParent userTraceParent =
         jsRpcCallSpanIsObserved ? jsRpcCallSpan.getUserSpanParent() : ctx.getCurrentUserTraceSpan();
+
+    // The target's frame carries the trace scopes of the code that created the target. This call
+    // is traced under its own spans, so the parents above are read before the frame is entered,
+    // and this call's trace scopes are layered on top of it.
+    kj::Maybe<jsg::AsyncContextFrame::Scope> targetAsyncContextScope;
+    kj::Maybe<jsg::AsyncContextFrame::StorageScope> activeSpanMask;
+    KJ_IF_SOME(frame, tryGetAsyncContext()) {
+      targetAsyncContextScope.emplace(js, frame);
+
+      // The frame also carries the span that tracing.startActiveSpan() and the like had made
+      // active where the target was created, which tracing.getActiveSpan() prefers over the
+      // trace scopes pushed below. Hide it, so that the active span is this call's span.
+      auto activeSpanKey = jsg::IsolateBase::from(js.v8Isolate).getActiveSpanAsyncContextKey();
+      if (frame.get(*activeSpanKey) != kj::none) {
+        activeSpanMask.emplace(js, kj::mv(activeSpanKey), js.v8Ref(js.v8Undefined()));
+      }
+    }
 
     jsg::AsyncContextFrame::StorageScope traceScope =
         ctx.makeAsyncTraceScope(lock, kj::mv(traceParent));
@@ -2847,7 +2869,24 @@ class TransientJsRpcTarget final: public JsRpcTargetBase {
   struct Handles {
     jsg::JsRef<jsg::JsObject> object;
 
-    Handles(jsg::Lock& js, jsg::JsObject object): object(js, object) {}
+    // The async context frame that was current when this target was constructed, which calls on
+    // the target run in. kj::none if that was the root frame, or if the Worker does not have the
+    // rpc_stubs_capture_async_context compat flag.
+    //
+    // The target's disposer needs no such reference: addDisposeTask() schedules it through
+    // IoContext::awaitIo(), which runs it in the frame that was current at construction.
+    kj::Maybe<jsg::Ref<jsg::AsyncContextFrame>> asyncContext;
+
+    Handles(jsg::Lock& js, jsg::JsObject object)
+        : object(js, object),
+          asyncContext(captureAsyncContext(js)) {}
+
+    static kj::Maybe<jsg::Ref<jsg::AsyncContextFrame>> captureAsyncContext(jsg::Lock& js) {
+      if (FeatureFlags::get(js).getRpcStubsCaptureAsyncContext()) {
+        return jsg::AsyncContextFrame::currentRef(js);
+      }
+      return kj::none;
+    }
   };
 
   // This object could outlive the IoContext (that's why `JsRpcTargetBase` holds a `WeakRef` to the
@@ -2905,6 +2944,13 @@ class TransientJsRpcTarget final: public JsRpcTargetBase {
   kj::Maybe<TraceContextParent&> tryGetOriginatingCall() override {
     KJ_IF_SOME(parent, originatingCall) {
       return *parent;
+    }
+    return kj::none;
+  }
+
+  kj::Maybe<jsg::AsyncContextFrame&> tryGetAsyncContext() override {
+    KJ_IF_SOME(frame, handles->asyncContext) {
+      return *frame;
     }
     return kj::none;
   }
@@ -3554,6 +3600,11 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
   }
 
   kj::Maybe<TraceContextParent&> tryGetOriginatingCall() override {
+    return kj::none;
+  }
+
+  // A top-level call has no stub that was made in some async context.
+  kj::Maybe<jsg::AsyncContextFrame&> tryGetAsyncContext() override {
     return kj::none;
   }
 

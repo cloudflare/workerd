@@ -1222,6 +1222,29 @@ wd_test(
 )
 
 wd_test(
+    src = "js-rpc-async-context-test.wd-test",
+    args = ["--experimental"],
+    data = ["js-rpc-async-context-test.js"],
+)
+
+wd_test(
+    src = "js-rpc-async-context-disabled-test.wd-test",
+    args = ["--experimental"],
+    data = ["js-rpc-async-context-test.js"],
+)
+
+# Test: a call arriving on a stub is traced under its own span, not under the span that was
+# current where the stub was made.
+wd_test(
+    src = "js-rpc-async-context-trace-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "js-rpc-async-context-trace-test.js",
+        "js-rpc-async-context-trace-test-tail.js",
+    ],
+)
+
+wd_test(
     src = "js-rpc-test.wd-test",
     args = [
         "--experimental",

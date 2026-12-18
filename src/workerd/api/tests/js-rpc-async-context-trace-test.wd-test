@@ -1,0 +1,31 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    (name = "js-rpc-async-context-trace-test", worker = .mainWorker),
+    (name = "tail", worker = .tailWorker),
+  ],
+);
+
+const mainWorker :Workerd.Worker = (
+  modules = [
+    (name = "worker", esModule = embed "js-rpc-async-context-trace-test.js")
+  ],
+  compatibilityFlags = [
+    "nodejs_compat",
+    "experimental",
+    "rpc",
+    "rpc_stubs_capture_async_context",
+  ],
+  bindings = [
+    (name = "Service", service = (name = "js-rpc-async-context-trace-test", entrypoint = "Service")),
+  ],
+  streamingTails = ["tail"],
+);
+
+const tailWorker :Workerd.Worker = (
+  modules = [
+    (name = "worker", esModule = embed "js-rpc-async-context-trace-test-tail.js")
+  ],
+  compatibilityFlags = ["experimental", "nodejs_compat"],
+);
