@@ -113,15 +113,28 @@ kj::Array<kj::StringPtr> PyodideMetadataReader::getNames(
 }
 
 void PyodideMetadataReader::setCpuLimitNearlyExceededCallback(
-    jsg::Lock& js, kj::Array<kj::byte> wasm_memory, int sig_clock, int sig_flag) {
+    jsg::Lock& js, kj::Array<kj::byte> wasm_memory, uint32_t sig_clock, uint32_t sig_flag) {
+  JSG_REQUIRE(
+      sig_clock < wasm_memory.size(), RangeError, "sig_clock offset out of bounds for wasm_memory");
+  JSG_REQUIRE(
+      sig_flag < wasm_memory.size(), RangeError, "sig_flag offset out of bounds for wasm_memory");
+  auto clockIdx = static_cast<size_t>(sig_clock);
+  auto flagIdx = static_cast<size_t>(sig_flag);
   // This callback has to be implemented in C++ because we don't hold the isolate lock when we call
-  // it. It also has to be signal safe since we call it from the cpu time limiter.
+  // it. It also has to be signal safe since we call it from the cpu time limiter, so index through
+  // the raw pointer with a non-throwing bounds check instead of kj::Array::operator[].
   Worker::Isolate::from(js).setCpuLimitNearlyExceededCallback(
-      [wasm_memory = kj::mv(wasm_memory), sig_clock, sig_flag]() mutable {
+      [wasm_memory = kj::mv(wasm_memory), clockIdx, flagIdx]() mutable {
+    auto* data = wasm_memory.begin();
+    auto size = wasm_memory.size();
     // Set signal handling clock to fire on the next check.
-    wasm_memory[sig_clock] = 0;
-    // Set signal handling to on
-    wasm_memory[sig_flag] = 1;
+    if (clockIdx < size) {
+      data[clockIdx] = 0;
+    }
+    // Set signal handling to on.
+    if (flagIdx < size) {
+      data[flagIdx] = 1;
+    }
   });
 }
 

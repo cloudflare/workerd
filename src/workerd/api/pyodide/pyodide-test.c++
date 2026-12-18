@@ -4,8 +4,13 @@
 
 #include "pyodide.h"
 
+#include <workerd/io/worker.h>
+#include <workerd/tests/test-fixture.h>
+
 #include <capnp/serialize.h>
 #include <kj/test.h>
+
+#include <limits>
 
 namespace workerd::api {
 namespace {
@@ -126,6 +131,51 @@ KJ_TEST("PythonConfig::bundleManager prefers shared manager when set") {
     .sharedPyodideBundleManager = shared,
   };
   KJ_EXPECT(&sharedConfig.bundleManager() == &shared);
+}
+
+KJ_TEST("PyodideMetadataReader::setCpuLimitNearlyExceededCallback validates signal offsets") {
+  // Declared before `fixture` so it outlives the isolate-owned callback registered below.
+  auto backing = kj::heapArray<kj::byte>({0x42, 0x11, 0x22, 0x00});
+  TestFixture fixture;
+
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    auto state = kj::heap<pyodide::PyodideMetadataReader::State>(kj::str("main.py"),
+        kj::Array<kj::String>(), kj::Array<kj::Array<kj::byte>>(), kj::str("dev"),
+        pyodide::IsWorkerd::YES, pyodide::IsTracing::NO, pyodide::SnapshotToDisk::NO,
+        pyodide::CreateBaselineSnapshot::NO, kj::none);
+    auto reader = env.js.alloc<pyodide::PyodideMetadataReader>(kj::mv(state));
+
+    auto makeView = [&]() {
+      return kj::Array<kj::byte>(backing.begin(), backing.size(), kj::NullArrayDisposer::instance);
+    };
+
+    // Reject out-of-bounds sig_clock offsets without registering a callback.
+    for (uint32_t badClock: {4u, 100u, std::numeric_limits<uint32_t>::max()}) {
+      KJ_EXPECT_THROW_MESSAGE("jsg.RangeError: sig_clock offset out of bounds for wasm_memory",
+          reader->setCpuLimitNearlyExceededCallback(env.js, makeView(), badClock, 0));
+    }
+
+    // Reject out-of-bounds sig_flag offsets without registering a callback.
+    for (uint32_t badFlag: {4u, 100u, std::numeric_limits<uint32_t>::max()}) {
+      KJ_EXPECT_THROW_MESSAGE("jsg.RangeError: sig_flag offset out of bounds for wasm_memory",
+          reader->setCpuLimitNearlyExceededCallback(env.js, makeView(), 0, badFlag));
+    }
+
+    // Reject any index against an empty wasm_memory buffer.
+    KJ_EXPECT_THROW_MESSAGE("jsg.RangeError: sig_clock offset out of bounds for wasm_memory",
+        reader->setCpuLimitNearlyExceededCallback(env.js, kj::Array<kj::byte>(), 0, 0));
+
+    KJ_EXPECT(Worker::Isolate::from(env.js).getCpuLimitNearlyExceededCallback() == kj::none);
+
+    // Valid offsets succeed and update only the designated bytes when the callback runs.
+    reader->setCpuLimitNearlyExceededCallback(env.js, makeView(), 0, 3);
+    auto cb = Worker::Isolate::from(env.js).getCpuLimitNearlyExceededCallback();
+    KJ_ASSERT_NONNULL(cb)();
+    KJ_EXPECT(backing[0] == 0);
+    KJ_EXPECT(backing[1] == 0x11);
+    KJ_EXPECT(backing[2] == 0x22);
+    KJ_EXPECT(backing[3] == 1);
+  });
 }
 
 }  // namespace

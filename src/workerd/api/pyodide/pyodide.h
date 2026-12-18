@@ -284,7 +284,7 @@ class PyodideMetadataReader: public jsg::Object {
   // the flag to indicate whether signal handling is on or off. It sets up the isolate
   // CpuLimitNearlyExceeded callback to trigger a signal in Python.
   void setCpuLimitNearlyExceededCallback(
-      jsg::Lock& js, kj::Array<kj::byte> wasm_memory, int sig_clock, int sig_flag);
+      jsg::Lock& js, kj::Array<kj::byte> wasm_memory, uint32_t sig_clock, uint32_t sig_flag);
 
   // Similar to Cloudflare::::getCompatibilityFlags in global-scope.c++, but the key difference is
   // that it returns experimental flags even if `experimental` is not enabled. This avoids a gotcha

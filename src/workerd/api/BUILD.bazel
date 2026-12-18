@@ -593,7 +593,11 @@ wd_cc_library(
 
 kj_test(
     src = "pyodide/pyodide-test.c++",
-    deps = [":pyodide"],
+    deps = [
+        ":pyodide",
+        "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+    ],
 )
 
 kj_test(
