@@ -12,6 +12,7 @@
 #include <workerd/api/system-streams.h>
 #include <workerd/jsg/jsg-test.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/jsg/script.h>
 #include <workerd/tests/test-fixture.h>
 #include <workerd/util/autogate.h>
 
@@ -1558,6 +1559,113 @@ KJ_TEST("pipeTo() between system streams ends the destination stream once") {
     });
     KJ_EXPECT(endCount == (preventClose ? 0 : 1), preventClose, endCount);
   }
+}
+
+class SyncThrowingAbortCountingSink final: public WritableStreamSink {
+ public:
+  explicit SyncThrowingAbortCountingSink(uint& abortCount): abortCount(abortCount) {}
+
+  kj::Promise<void> write(kj::ArrayPtr<const byte>) override {
+    return KJ_EXCEPTION(FAILED, "jsg.Error: async write failed");
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const byte>>) override {
+    return KJ_EXCEPTION(FAILED, "jsg.Error: async write failed");
+  }
+  bool tryWriteSync(kj::ArrayPtr<const byte>) override {
+    kj::throwException(KJ_EXCEPTION(FAILED, "jsg.Error: sync write failed"));
+  }
+  kj::Promise<void> end() override {
+    return kj::READY_NOW;
+  }
+  void abort(kj::Exception) override {
+    ++abortCount;
+  }
+
+ private:
+  uint& abortCount;
+};
+
+KJ_TEST("WritableStreamInternalController handles reentrant abort during error conversion") {
+  TestFixture testFixture({.excludedFromAllAutogates = kj::arr(util::AutogateKey::TS_WEB_STREAMS)});
+  for (bool queuedPath: {false, true}) {
+    uint abortCount = 0;
+    testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      auto& js = env.js;
+      kj::Maybe<uint64_t> hwm;
+      if (queuedPath) hwm = 16;
+      auto stream = js.alloc<WritableStream>(
+          env.context, kj::heap<SyncThrowingAbortCountingSink>(abortCount), kj::none, hwm);
+      auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<WritableStream>>());
+      auto streamVal = jsg::JsValue(handler.wrap(js, stream.addRef()));
+      auto script = jsg::NonModuleScript::compile(js, R"js(
+        (async (stream) => {
+          const writer = stream.getWriter();
+          let reentered = false;
+          Object.defineProperty(Error.prototype, 'overloaded', {
+            configurable: true,
+            get() {
+              if (!reentered) {
+                reentered = true;
+                writer.abort('inner abort');
+              }
+              return false;
+            },
+          });
+          try {
+            let rejected = false;
+            try {
+              await writer.write(new Uint8Array([1, 2]));
+            } catch {
+              rejected = true;
+            }
+            if (!rejected || !reentered) {
+              throw new Error('expected write rejection after reentrant abort');
+            }
+          } finally {
+            delete Error.prototype.overloaded;
+          }
+        })
+      )js"_kj,
+          "writable-sync-error-reentry.js"_kj);
+      auto fn = KJ_ASSERT_NONNULL(script.runAndReturn(js).tryCast<jsg::JsFunction>());
+      return env.context.awaitJs(js, js.toPromise(fn.call(js, js.undefined(), streamVal)))
+          .ignoreResult();
+    });
+    KJ_EXPECT(abortCount == 1, queuedPath, abortCount);
+  }
+}
+
+KJ_TEST("WritableStreamInternalController doAbort handles reentrant abort") {
+  TestFixture testFixture({.excludedFromAllAutogates = kj::arr(util::AutogateKey::TS_WEB_STREAMS)});
+  uint abortCount = 0;
+  testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+    auto stream = js.alloc<WritableStream>(
+        env.context, kj::heap<SyncThrowingAbortCountingSink>(abortCount), kj::none);
+    auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<WritableStream>>());
+    auto streamVal = jsg::JsValue(handler.wrap(js, stream.addRef()));
+    auto script = jsg::NonModuleScript::compile(js, R"js(
+      (async (stream) => {
+        const writer = stream.getWriter();
+        let reentered = false;
+        await writer.abort({
+          get overloaded() {
+            if (!reentered) {
+              reentered = true;
+              writer.abort('nested');
+            }
+            return false;
+          },
+        });
+        if (!reentered) throw new Error('expected getter reentry');
+      })
+    )js"_kj,
+        "writable-abort-reentry.js"_kj);
+    auto fn = KJ_ASSERT_NONNULL(script.runAndReturn(js).tryCast<jsg::JsFunction>());
+    return env.context.awaitJs(js, js.toPromise(fn.call(js, js.undefined(), streamVal)))
+        .ignoreResult();
+  });
+  KJ_EXPECT(abortCount == 1, abortCount);
 }
 
 }  // namespace

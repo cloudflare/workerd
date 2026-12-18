@@ -799,7 +799,9 @@ kj::Promise<DeferredProxy<void>> pumpQueuedTsStream(jsg::Lock& js,
     }
     // The pump failed: abort the sink, cancel the reader, then propagate the failure.
     auto reason = jsg::JsValue(exception.getHandle(js));
-    state->sink->abort(js.exceptionToKj(reason));
+    auto kjException = js.exceptionToKj(reason);
+    if (state->dropped) return;
+    state->sink->abort(kj::mv(kjException));
 
     auto cancelReason =
         state->sinkDisconnected ? exceptionToCancelReason(js, destinationDisconnected()) : reason;
@@ -2101,9 +2103,9 @@ bool ReadableStreamNativeSource::handOffToTee(kj::ArrayPtr<const kj::byte> data,
 }
 
 void ReadableStreamNativeSource::failTeeHandoff(jsg::Lock& js, jsg::Value& exception) {
-  KJ_IF_SOME(pending, teeHandoff) {
-    pending->fulfiller->reject(js.exceptionToKj(jsg::JsValue(exception.getHandle(js))));
-    teeHandoff = kj::none;
+  KJ_IF_SOME(pending, kj::mv(teeHandoff)) {
+    auto kjException = js.exceptionToKj(jsg::JsValue(exception.getHandle(js)));
+    pending->fulfiller->reject(kj::mv(kjException));
   }
 }
 

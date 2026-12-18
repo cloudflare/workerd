@@ -856,13 +856,18 @@ jsg::Optional<jsg::Promise<void>> WritableStreamNativeSink::flush(jsg::Lock& js)
 
 jsg::Promise<void> WritableStreamNativeSink::abort(
     jsg::Lock& js, jsg::Optional<jsg::JsValue> reason) {
+  if (state == kj::none || pendingAbort) return js.resolvedPromise();
+
+  // Exception conversion reads user properties and may reenter abort(), detach(), or pipeFrom().
+  kj::Exception exception = [&]() {
+    KJ_IF_SOME(r, reason) {
+      return js.exceptionToKj(r);
+    }
+    return JSG_KJ_EXCEPTION(DISCONNECTED, Error, "This WritableStream was aborted.");
+  }();
+  if (pendingAbort) return js.resolvedPromise();
+
   KJ_IF_SOME(active, state) {
-    kj::Exception exception = [&]() {
-      KJ_IF_SOME(r, reason) {
-        return js.exceptionToKj(r);
-      }
-      return JSG_KJ_EXCEPTION(DISCONNECTED, Error, "This WritableStream was aborted.");
-    }();
     active.sink->abort(kj::mv(exception));
     if (writeInFlight) {
       // A write's I/O is in flight; releasing the sink now would destroy it out from

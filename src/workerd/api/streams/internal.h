@@ -334,6 +334,8 @@ class WritableStreamInternalController: public WritableStreamController {
   jsg::Promise<void> writeLoop(jsg::Lock& js, IoContext& ioContext, size_t syncDepth = 0);
   jsg::Promise<void> writeLoopAfterFrontOutputLock(jsg::Lock& js, size_t syncDepth = 0);
 
+  void abortActiveWritable(jsg::Lock& js, const jsg::JsValue& reason);
+  void abortAndDrain(jsg::Lock& js, jsg::JsValue reason);
   void drain(jsg::Lock& js, jsg::JsValue reason);
   void finishTransition(jsg::Lock& js,
       kj::Maybe<jsg::JsValue> error,

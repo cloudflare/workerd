@@ -88,6 +88,40 @@ export const queuedEmptyWrites = {
   },
 };
 
+// Keep a second write queued when the first finishes so a nested abort would also defer.
+export const deferredAbortReentry = {
+  async test() {
+    const { readable, writable } = new IdentityTransformStream();
+    const writer = writable.getWriter();
+    const reader = readable.getReader();
+    const first = writer.write(new Uint8Array([1]));
+    const queued = writer.write(new Uint8Array([2]));
+    let armed = false;
+    let nested;
+    const reason = {
+      get overloaded() {
+        if (armed) {
+          armed = false;
+          nested = writer.abort('nested');
+        }
+        return false;
+      },
+    };
+    const abort = writer.abort(reason);
+    armed = true;
+    const rejected = Promise.allSettled([queued, writer.closed]);
+    deepStrictEqual((await reader.read()).value, new Uint8Array([1]));
+    await first;
+    await abort;
+    strictEqual(armed, false);
+    await nested;
+    for (const result of await rejected) {
+      strictEqual(result.status, 'rejected');
+      strictEqual(result.reason, reason);
+    }
+  },
+};
+
 // The main worker uses deferred aborts, so abort() waits for the in-flight close.
 async function checkCloseOrder(expected) {
   // With a zero high water mark, an empty write leaves ready pending until close.

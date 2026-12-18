@@ -6,6 +6,7 @@
 #include <workerd/api/js-writable-stream.h>
 #include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/api/streams/identity-transform-stream.h>
+#include <workerd/jsg/script.h>
 #include <workerd/jsg/type-wrapper.h>
 #include <workerd/tests/test-fixture.h>
 #include <workerd/util/autogate.h>
@@ -2322,6 +2323,45 @@ KJ_TEST("JsReadableStream pipeTo drives a queued TypeScript source into a native
   });
   KJ_EXPECT(state.written.asPtr() == kData.asBytes());
   KJ_EXPECT(state.ended);
+}
+
+KJ_TEST("WritableStreamNativeSink abort handles reentrant abort and detach") {
+  TestFixture testFixture;
+  for (bool detachInGetter: {false, true}) {
+    SinkState state;
+    testFixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      auto& js = env.js;
+      auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<WritableStreamNativeSink>>());
+      auto sinkVal = jsg::JsValue(handler.wrap(js,
+          js.alloc<WritableStreamNativeSink>(env.context, state.makeSink(), kj::none, kj::none)));
+      auto script = jsg::NonModuleScript::compile(js, R"js(
+        (async (sink, detachInGetter) => {
+          let reentered = false;
+          await sink.abort({
+            get overloaded() {
+              if (!reentered) {
+                reentered = true;
+                if (detachInGetter) {
+                  sink.detach();
+                } else {
+                  sink.abort('nested');
+                }
+              }
+              return false;
+            },
+          });
+          if (!reentered) throw new Error('expected getter reentry');
+        })
+      )js"_kj,
+          "native-sink-abort-reentry.js"_kj);
+      auto fn = KJ_ASSERT_NONNULL(script.runAndReturn(js).tryCast<jsg::JsFunction>());
+      return env.context
+          .awaitJs(
+              js, js.toPromise(fn.call(js, js.undefined(), sinkVal, js.boolean(detachInGetter))))
+          .ignoreResult();
+    });
+    KJ_EXPECT(state.aborted == !detachInGetter, detachInGetter, state.aborted);
+  }
 }
 
 }  // namespace

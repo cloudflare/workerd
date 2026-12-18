@@ -1392,14 +1392,11 @@ jsg::Promise<void> WritableStreamInternalController::write(
             syncSuccess = writable->sink->tryWriteSync(data);
           }
           KJ_CATCH(exception) {
-            // tryWriteSync() may throw when a synchronous write is possible but fails. Handle
-            // this exactly like a failed asynchronous write: abort the sink and error the
-            // stream. drain() delivers the error to any queued promises (there are none here,
-            // since we checked queue.empty()), so we return a rejected promise directly.
+            // The failed write was never queued, so reject it directly. Exception conversion
+            // can reenter JS and enqueue other writes that we still need to drain.
             auto jsErr = js.exceptionToJs(kj::mv(exception));
             auto handle = jsg::JsValue(jsErr.getHandle(js));
-            writable->abort(js.exceptionToKj(kj::mv(jsErr)));
-            drain(js, handle);
+            abortAndDrain(js, handle);
             return js.rejectedPromise<void>(handle);
           }
           if (syncSuccess) {
@@ -1590,23 +1587,39 @@ jsg::Promise<void> WritableStreamInternalController::doAbort(
     return kj::mv(promise);
   }
 
-  KJ_IF_SOME(writable, state.tryGetUnsafe<IoOwn<Writable>>()) {
-    auto exception = js.exceptionToKj(reason);
+  if (!state.is<IoOwn<Writable>>()) {
+    return options.reject ? rejectedMaybeHandledPromise<void>(js, reason, options.handled)
+                          : js.resolvedPromise();
+  }
 
+  // Converting `reason` reads properties on the value and may reenter the controller,
+  // transitioning `state`, setting `maybePendingAbort`, or enqueueing writes.
+  auto exception = js.exceptionToKj(reason);
+
+  KJ_IF_SOME(pendingAbort, maybePendingAbort) {
+    pendingAbort.reject = options.reject;
+    auto promise = pendingAbort.whenResolved(js);
+    if (options.handled) {
+      promise.markAsHandled(js);
+    }
+    return kj::mv(promise);
+  }
+
+  KJ_IF_SOME(writable, state.tryGetUnsafe<IoOwn<Writable>>()) {
     if (FeatureFlags::get(js).getInternalWritableStreamAbortClearsQueue()) {
       // If this flag is set, we will clear the queue proactively and immediately
       // error the stream rather than handling the abort lazily. In this case, the
       // stream will be put into an errored state immediately after draining the
       // queue. All pending writes and other operations in the queue will be rejected
       // immediately and an immediately resolved or rejected promise will be returned.
-      writable->abort(exception.clone());
+      writable->abort(kj::mv(exception));
       drain(js, reason);
       return options.reject ? rejectedMaybeHandledPromise<void>(js, reason, options.handled)
                             : js.resolvedPromise();
     }
 
     if (queue.empty()) {
-      writable->abort(exception.clone());
+      writable->abort(kj::mv(exception));
       doError(js, reason);
       return options.reject ? rejectedMaybeHandledPromise<void>(js, reason, options.handled)
                             : js.resolvedPromise();
@@ -1884,6 +1897,28 @@ bool WritableStreamInternalController::isErrored() {
   return state.is<StreamStates::Errored>();
 }
 
+void WritableStreamInternalController::abortActiveWritable(
+    jsg::Lock& js, const jsg::JsValue& reason) {
+  if (!state.isActive()) return;
+  // Converting `reason` reads properties on the value and may reenter the controller,
+  // transitioning `state` before the sink can be aborted.
+  auto ex = js.exceptionToKj(reason);
+  state.whenActive([&](IoOwn<Writable>& writable) { writable->abort(kj::mv(ex)); });
+}
+
+void WritableStreamInternalController::abortAndDrain(jsg::Lock& js, jsg::JsValue reason) {
+  // Leave the pending abort installed during conversion so reentrant aborts join its promise.
+  abortActiveWritable(js, reason);
+
+  // Conversion may also have started a new abort. Take it before drain clears the state.
+  KJ_IF_SOME(pending, kj::mv(maybePendingAbort)) {
+    drain(js, pending.reason.getHandle(js));
+    pending.complete(js);
+  } else {
+    drain(js, reason);
+  }
+}
+
 WritableStreamInternalController::WriterPromises WritableStreamInternalController::
     transitionToTerminal(jsg::Lock& js, kj::Maybe<jsg::JsValue> error) {
   if (state.isTerminal()) return {};
@@ -2026,12 +2061,9 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
   };
 
   const auto maybeAbort = [](jsg::Lock& js, auto& controller) -> bool {
-    KJ_IF_SOME(pendingAbort, kj::mv(controller.maybePendingAbort)) {
-      controller.state.whenActive([&](IoOwn<Writable>& writable) {
-        writable->abort(js.exceptionToKj(pendingAbort.reason.addRef(js)));
-      });
-      controller.drain(js, pendingAbort.reason.getHandle(js));
-      pendingAbort.complete(js);
+    KJ_IF_SOME(pending, controller.maybePendingAbort) {
+      auto reason = pending.reason.getHandle(js);
+      controller.abortAndDrain(js, reason);
       return true;
     }
     return false;
@@ -2095,12 +2127,7 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
           auto handle = jsg::JsValue(jsErr.getHandle(js));
           adjustWriteBufferSize(js, -amountToWrite);
           maybeRejectPromise<void>(js, fulfiller, handle);
-          if (!maybeAbort(js, *this)) {
-            state.whenActive([&](IoOwn<Writable>& writable) {
-              writable->abort(js.exceptionToKj(kj::mv(jsErr)));
-            });
-            drain(js, handle);
-          }
+          if (!maybeAbort(js, *this)) abortAndDrain(js, handle);
           return js.resolvedPromise();
         }
 
@@ -2176,13 +2203,7 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
         }
         controller.adjustWriteBufferSize(js, -amountToWrite);
         maybeRejectPromise<void>(js, fulfiller, handle);
-        if (!maybeAbort(js, controller)) {
-          auto ex = js.exceptionToKj(reason.addRef(js));
-          controller.state.whenActive(
-              [&](IoOwn<Writable>& writable) { writable->abort(kj::mv(ex)); });
-
-          controller.drain(js, handle);
-        }
+        if (!maybeAbort(js, controller)) controller.abortAndDrain(js, handle);
         return js.resolvedPromise();
       }));
     }
@@ -2227,8 +2248,7 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
         // If the source is errored, the spec requires us to error the destination unless the
         // preventAbort option is true.
         if (!preventAbort) {
-          auto ex = js.exceptionToKj(errored);
-          state.whenActive([&](IoOwn<Writable>& writable) mutable { writable->abort(kj::mv(ex)); });
+          abortActiveWritable(js, errored);
           drain(js, errored);
         } else {
           writeState.transitionTo<Unlocked>();
@@ -2479,8 +2499,13 @@ bool WritableStreamInternalController::Pipe::checkSignal(jsg::Lock& js) {
       }
 
       if (!preventAbort && parentRef.state.isActive()) {
-        parentRef.state.whenActive(
-            [&](IoOwn<Writable>& writable) { writable->abort(js.exceptionToKj(reason)); });
+        parentRef.abortActiveWritable(js, reason);
+        if (weakSelf == nullptr) {
+          maybeRejectPromise<void>(js, promiseCopy, reason);
+          return true;
+        }
+      }
+      if (!preventAbort && parentRef.state.isActive()) {
         parentRef.drain(js, reason);
       } else {
         parentRef.writeState.transitionTo<Unlocked>();
@@ -2599,10 +2624,10 @@ void WritableStreamInternalController::Pipe::State::tryNoBytesError(jsg::Lock& j
 }
 
 void WritableStreamInternalController::Pipe::noBytesError(jsg::Lock& js) {
-  parent.state.whenActive([&js](IoOwn<Writable>& writable) {
-    auto error = js.typeError("This WritableStream only supports writing byte types."_kj);
-    writable->abort(js.exceptionToKj(error));
-  });
+  auto& parentRef = parent;
+  if (!parentRef.state.isActive()) return;
+  auto error = js.typeError("This WritableStream only supports writing byte types."_kj);
+  parentRef.abortActiveWritable(js, error);
 }
 
 jsg::Promise<void> WritableStreamInternalController::Pipe::State::pipeLoop(jsg::Lock& js) {
@@ -2669,8 +2694,7 @@ jsg::Promise<void> WritableStreamInternalController::Pipe::pipeLoop(jsg::Lock& j
     capturedSourceError = errored.addRef(js);
     releaseSource(js);
     if (!preventAbort && parentRef.state.isActive()) {
-      parentRef.state.whenActive(
-          [&](IoOwn<Writable>& writable) { writable->abort(js.exceptionToKj(errored)); });
+      parentRef.abortActiveWritable(js, errored);
       return js.rejectedPromise<void>(errored);
     }
 
