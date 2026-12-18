@@ -1033,10 +1033,11 @@ kj_test(
 )
 
 kj_test(
+    # Most cases start a fresh TestFixture isolate (some compiling Durable Object modules). Under
+    # @all-autogates in arm64 debug builds, compiling the per-isolate bootstrap from source can
+    # push a shard past the 15s medium-test timeout on loaded executors.
+    size = "large",
     src = "incoming-request-test.c++",
-    # Most cases start a fresh TestFixture isolate (some compiling Durable Object modules); running
-    # them all in one process can exceed the 15s medium-test timeout in debug builds with all
-    # autogates enabled.
     shard_count = 4,
     deps = [
         ":io",
