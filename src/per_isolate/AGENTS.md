@@ -46,8 +46,8 @@ at context creation, before any user code. C++ entry point:
 - TypeScript `import type` / `export type` are used freely for type
   plumbing (fully erased; the loader only sees `module.exports`).
 - `main-post.ts` installs the real stream globals (ReadableStream et al.)
-  when the `typescript_implemented_streams` compat flag is enabled (`main.ts`
-  does under the `TS_WEB_STREAMS` autogate), plus the
+  when the `typescript_implemented_streams` compat flag is enabled or under
+  the `TS_WEB_STREAMS` autogate, and the C++ ones otherwise, plus the
   internal-testing `ReadableStreamDrainingReader` under
   `expose_draining_reader`, and the internal-testing cloneable
   `CloneableTestBox` (`testing/cloneable-test-box.ts`, tested over RPC in
@@ -138,10 +138,24 @@ at context creation, before any user code. C++ entry point:
   C++ instance `native-globals.ts` makes on the first read.
   `src/tests/navigator/AGENTS.md` describes the behavior and keeps the
   ledger of differences.
-- Under `spec_compliant_property_attributes`, `main-post.ts` defines the
-  (still C++) `EventTarget` on the global scope's prototype and as an own
-  property of the global, which JSG cannot do for a nested type of the
-  parent `WorkerGlobalScope`.
+- The classes of the global scope that are still C++ are the nested types
+  of `GlobalNestedTypes` (`api/global-scope.h`), whatever the flags, and
+  `nativeOps('globals').getGlobalNestedTypes()` returns an instance.
+  `main-post.ts` installs them, as the flags say, where `JSG_NESTED_TYPE` on
+  the global scope did: `EventTarget` on `WorkerGlobalScope.prototype`, both
+  the global's and the exposed class's, which JSG builds from different
+  templates, the rest on the global scope's prototype, and under
+  `spec_compliant_property_attributes` each also as an own, non-enumerable
+  property of the global, `EventTarget` on the global scope's prototype as
+  well. How JSG builds these classes depends on the compatibility flags, so
+  nothing in the main phase may touch them: not `main.ts`, nor a module it
+  loads, nor `primordials.ts`. `getGlobalNestedTypes()` throws there, as
+  `getCompatFlags()` does. That is why `main-post.ts` installs the
+  TypeScript Web Streams too, which extend and capture them. To move a
+  class to TypeScript, drop it from `GlobalNestedTypes` and from
+  `main-post.ts`. `api/per-isolate-bootstrap-test.c++` fails if no flags
+  install a class of `GlobalNestedTypes`, and lists the flags that install
+  them all.
 - Under the `TS_RPC_ENTRYPOINTS` autogate, `main-post.ts` loads
   `entrypoints.ts`, whose `WorkerEntrypoint`, `DurableObject` and
   `WorkflowEntrypoint` replace the C++ classes in `api/workers-module.h`.
@@ -234,14 +248,16 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   (`workers_api_getters_setters_on_prototype`, default-on 2022-01-31).
   Under older dates JSG uses `SetNativeDataProperty` on the INSTANCE
   template — an own native DATA property per instance; **no getter
-  function exists anywhere to capture**. Use `captureJsgGetter` in
-  the `primordials.ts` : prototype-accessor capture with a plain-read fallback
+  function exists anywhere to capture**. Use `captureJsgGetter` from
+  `primordials.ts`: prototype-accessor capture with a plain-read fallback
   (an own data property read never consults the patchable prototype chain).
   Capture an inherited accessor from the prototype that defines it
   (Response's `body` from Body.prototype), and export the capture for the
   modules that need it rather than calling `captureJsgGetter` in them.
   The bootstrap runs for every worker regardless of compat date — both layouts
-  must work. JSG *methods* are always on the prototype.
+  must work. JSG *methods* are always on the prototype. Captures of the
+  runtime's C++ classes are in `runtime-primordials.ts` (below), not
+  `primordials.ts`.
 - **Attributes that are instance properties**: an attribute that C++
   registers with `JSG_READONLY_INSTANCE_PROPERTY` (or the lazy variants) is
   an own data property of each instance whatever the flags, so a bootstrap
@@ -330,8 +346,15 @@ Bootstrap code shares an isolate with user code. After bootstrap runs,
 user code can replace or patch any global constructor, prototype method,
 or well-known symbol accessor. Primordials are pre-user-code captures of
 built-in functions and constructors that remain trustworthy regardless of
-subsequent mutation. The captures are in `primordials.ts`; the `primordials`
-pseudo-global is injected into every bootstrap script's scope.
+subsequent mutation. The captures of the language's and V8's built-ins are
+in `primordials.ts`; the `primordials` pseudo-global is injected into every
+bootstrap script's scope. The captures of the runtime's own classes that are
+still C++ (`AbortController`, `EventTarget`, `TextDecoder`, `Response`, ...)
+are in `runtime-primordials.ts`, which a script `require()`s. They come from
+`GlobalNestedTypes`, not the global, and `main-post.ts` loads the module
+first, before it installs a class or user code runs; it must not load in the
+main phase, since how JSG builds those classes depends on the compatibility
+flags.
 
 **What primordials guarantee — and what they do not.** Primordials are
 an **internal correctness** mechanism, not a security sandbox. The hard

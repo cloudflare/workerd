@@ -159,11 +159,10 @@ The declaration must also hold across:
   flag enables would appear at every date, so it stays unpublished.
 
 `self.Name` is declared by `ServiceWorkerGlobalScope`'s `Name: typeof Name`,
-which RTTI generates from the C++ class's nested type in the global scope.
-An API without one, because it has no C++ class or the port deletes it, has
-no `self.Name` until the port declares it some other way, as the global
-scope's `JSG_TS_OVERRIDE` does for `URL`, `URLPattern` and `EventSource`;
-the type test's `self.Name` check fails until it does.
+which the global scope's `JSG_TS_OVERRIDE` declares, for a C++ class as
+for `URL`, `URLPattern` and `EventSource`. RTTI declares the C++ classes
+themselves as nested types of `GlobalNestedTypes`, a TypeScript root. A port
+keeps the override's member, or the type test's `self.Name` check fails.
 
 ### Naming conventions
 

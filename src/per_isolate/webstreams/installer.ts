@@ -79,9 +79,7 @@ function installWebStreams() {
   // wrong class once the TypeScript streams are installed. The replacement has
   // the attributes JSG_NESTED_TYPE installs (all three true), so the swap is
   // invisible to property introspection, and loads on first use.
-  const { Crypto } = globalThis as unknown as {
-    Crypto: { prototype: object };
-  };
+  const { Crypto } = nativeOps('globals').getGlobalNestedTypes();
   nativeOps('bootstrap').defineLazyDataProperty(
     Crypto.prototype,
     'DigestStream',

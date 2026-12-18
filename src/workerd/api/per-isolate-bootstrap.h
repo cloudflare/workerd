@@ -102,6 +102,11 @@ void runPerIsolateBootstrap(jsg::Lock& js,
 // Throws kj::Exception on failure, as runPerIsolateBootstrap() does.
 void runPostSnapshotBootstrap(jsg::Lock& js, CompatibilityFlags::Reader flags);
 
+// Throws a JavaScript Error unless runPostSnapshotBootstrap() has started on the current context.
+// A native op whose result depends on compatibility flags calls this first, so that nothing in
+// the main phase can call it. `op` names the op in the error message.
+void requirePostSnapshotPhase(jsg::Lock& js, kj::StringPtr op);
+
 // Cleans up the per-isolate bootstrap state stored in the context's embedder data.
 // Must be called before the context is destroyed (e.g., from disposeContext()).
 void cleanupPerIsolateBootstrap(jsg::Lock& js, v8::Local<v8::Context> context);

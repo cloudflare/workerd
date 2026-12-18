@@ -22,8 +22,12 @@
 import type { NavigatorExports } from './navigator';
 import type { TimersExports } from './timers';
 
-const { EventTarget, ObjectDefineProperties, ObjectGetPrototypeOf } =
-  primordials;
+const {
+  ObjectDefineProperties,
+  ObjectDefineProperty,
+  ObjectGetPrototypeOf,
+  TypeError,
+} = primordials;
 
 const { defineLazyDataProperty } = nativeOps('bootstrap');
 
@@ -35,39 +39,156 @@ const { removeToStringTagUnlessFlagged } = require('runtime-class');
 
 const globalPrototype = ObjectGetPrototypeOf(globalThis) as object;
 
+// Captures the runtime's classes and their methods, which the scripts loaded
+// below and later use, before anything here installs a class on the global or
+// any user code runs.
+require('runtime-primordials');
+
 // main.ts installed performance.now() and performance.timeOrigin.
 require('performance/now').nameGetterIfFlagged();
 
-// EventTarget, a nested type of WorkerGlobalScope, is on that prototype
-// whatever the flags. Under spec_compliant_property_attributes it is also
-// defined as JSG_NESTED_TYPE would define it on the leaf global scope: on the
-// global scope's prototype, with all three attributes true, and as an own
-// property of the global, non-enumerable per Web IDL. JSG cannot do this
-// itself, since V8's FunctionTemplate::Inherit() does not propagate the parent
-// type's instance-template properties.
-if (compatFlags['spec_compliant_property_attributes']) {
-  ObjectDefineProperties(globalPrototype, {
-    __proto__: null,
-    EventTarget: {
+// The classes of the global scope that are still C++: the nested types of
+// GlobalNestedTypes (api/global-scope.h), whatever the flags. Each is
+// installed below, as the flags say, where JSG_NESTED_TYPE on the global
+// scope installed it. per-isolate-bootstrap-test.c++ fails if no flags
+// install one.
+// TODO(soon): Remove each class from here, and from GlobalNestedTypes, as it
+// moves to TypeScript.
+const globalNestedTypes = nativeOps('globals').getGlobalNestedTypes();
+
+// Defines each class of GlobalNestedTypes that `names` names as a data
+// property of `target`, writable and configurable, and enumerable if
+// `enumerable` is true.
+function defineGlobalNestedTypes(
+  target: object,
+  names: readonly string[],
+  enumerable: boolean
+): void {
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i] as string;
+    const value = globalNestedTypes[name];
+    if (typeof value !== 'function') {
+      throw new TypeError(`GlobalNestedTypes has no class named ${name}`);
+    }
+    ObjectDefineProperty(target, name, {
       __proto__: null,
       configurable: true,
-      enumerable: true,
+      enumerable,
       writable: true,
-      value: EventTarget,
-    },
-  });
-  ObjectDefineProperties(globalThis, {
-    __proto__: null,
-    EventTarget: {
-      __proto__: null,
-      configurable: true,
-      enumerable: false,
-      writable: true,
-      value: EventTarget,
-    },
-  });
+      value,
+    } as PropertyDescriptor);
+  }
 }
 
+// Installs the classes of GlobalNestedTypes that `names` names as
+// JSG_NESTED_TYPE installed them: on the global scope's prototype, with all
+// three attributes true, and under spec_compliant_property_attributes also as
+// own properties of the global, non-enumerable per Web IDL.
+function installGlobalNestedTypes(names: readonly string[]): void {
+  defineGlobalNestedTypes(globalPrototype, names, true);
+  if (compatFlags['spec_compliant_property_attributes']) {
+    defineGlobalNestedTypes(globalThis, names, false);
+  }
+}
+
+// ====
+// TODO(soon): Note that this is not the final state of main.ts and main-post.ts.
+// Because the JSG_RESOURCE_TYPE macros for each of the classes below can be
+// dependent on compat flags, we have to initialize the classes here in
+// main-post since the constructed FunctionTemplate is compat flag dependent.
+// Ultimately, however, we want to front load the snapshot with as much as
+// possible in main.ts and mutate as necessary in main-post.ts once the compat
+// flags are known. That will require additional refactoring that will happen
+// in follow up changes.
+// ====
+
+// The C++ classes the global scope has whatever the flags, in the order
+// GlobalNestedTypes lists them. EventTarget is on WorkerGlobalScope.prototype,
+// with all three attributes true, and under
+// spec_compliant_property_attributes also installed as the others are, as
+// JSG_NESTED_TYPE installed the classes of the leaf global scope. The
+// TypeScript classes installed below replace some of them.
+//
+// JSG builds the global's prototype chain from separate templates, so the
+// global's WorkerGlobalScope prototype is not the prototype of the
+// WorkerGlobalScope class installed below. JSG_NESTED_TYPE put EventTarget on
+// both, and so does this.
+defineGlobalNestedTypes(
+  ObjectGetPrototypeOf(globalPrototype) as object,
+  ['EventTarget'],
+  true
+);
+defineGlobalNestedTypes(
+  globalNestedTypes.WorkerGlobalScope.prototype,
+  ['EventTarget'],
+  true
+);
+installGlobalNestedTypes([
+  'WorkerGlobalScope',
+  'Event',
+  'ExtendableEvent',
+  'CustomEvent',
+  'PromiseRejectionEvent',
+  'FetchEvent',
+  'TailEvent',
+  'TraceEvent',
+  'ScheduledEvent',
+  'MessageEvent',
+  'CloseEvent',
+  'ErrorEvent',
+  'Headers',
+  'Body',
+  'Request',
+  'Response',
+  'WebSocket',
+  'WebSocketPair',
+  'WebSocketRequestResponsePair',
+  'AbortController',
+  'AbortSignal',
+  'TextDecoder',
+  'Blob',
+  'File',
+  'FormData',
+  'Crypto',
+  'SubtleCrypto',
+  'CryptoKey',
+  'CacheStorage',
+  'Cache',
+  'HTMLRewriter',
+]);
+if (compatFlags['spec_compliant_property_attributes']) {
+  installGlobalNestedTypes(['EventTarget']);
+}
+
+// The web file system is opt-in. Installed before the streams, since
+// maybeInstallWebFileSystemStreams() below looks for these classes.
+if (compatFlags['enable_web_file_system']) {
+  installGlobalNestedTypes([
+    'FileSystemHandle',
+    'FileSystemFileHandle',
+    'FileSystemDirectoryHandle',
+    'FileSystemWritableFileStream',
+    'StorageManager',
+  ]);
+}
+
+if (
+  compatFlags['enable_global_performance_classes'] ||
+  compatFlags['enable_nodejs_perf_hooks_module']
+) {
+  installGlobalNestedTypes([
+    'Performance',
+    'PerformanceEntry',
+    'PerformanceMark',
+    'PerformanceMeasure',
+    'PerformanceResourceTiming',
+    'PerformanceObserver',
+    'PerformanceObserverEntryList',
+  ]);
+}
+
+// The Web Streams are the TypeScript ones under the ts-web-streams autogate
+// or typescript_implemented_streams, and otherwise the C++ ones.
 if (
   autogates['ts-web-streams'] ||
   compatFlags['typescript_implemented_streams']
@@ -77,12 +198,37 @@ if (
     maybeInstallWebFileSystemStreams,
     maybeInstallDrainingReader,
   } = require('webstreams/installer');
-  // Under the ts-web-streams autogate, main.ts has already installed the
-  // streams; installWebStreams() does nothing the second time.
   installWebStreams();
   require('webstreams/streams').removeToStringTagsUnlessFlagged();
   maybeInstallWebFileSystemStreams();
   maybeInstallDrainingReader();
+} else {
+  installGlobalNestedTypes([
+    'ReadableStreamDefaultReader',
+    'ReadableStreamBYOBReader',
+    'ReadableStream',
+    'WritableStream',
+    'WritableStreamDefaultWriter',
+    'TransformStream',
+    'ByteLengthQueuingStrategy',
+    'CountQueuingStrategy',
+    'CompressionStream',
+    'DecompressionStream',
+    'TextEncoderStream',
+    'TextDecoderStream',
+    'FixedLengthStream',
+    'IdentityTransformStream',
+  ]);
+  // The TypeScript streams have their controllers whatever this flag says.
+  if (compatFlags['streams_enable_constructors']) {
+    installGlobalNestedTypes([
+      'ReadableStreamBYOBRequest',
+      'ReadableStreamDefaultController',
+      'ReadableByteStreamController',
+      'WritableStreamDefaultController',
+      'TransformStreamDefaultController',
+    ]);
+  }
 }
 
 // MessageChannel and MessagePort are loaded on first use, since few Workers
@@ -105,11 +251,11 @@ if (compatFlags['expose_global_message_channel']) {
   }
 }
 
-// The TypeScript TextDecoder replaces the C++ one on the global, keeping the
-// property's place. Installed before EventSource and URL below so they capture
-// whichever TextDecoder is active directly from globalThis. The C++ class stays
-// registered for primordials.ts, which captures it before main.ts runs. The
-// module reads the flags as it loads.
+// The TypeScript TextDecoder replaces the C++ one installed above on the
+// global, keeping the property's place. Installed before EventSource and URL
+// below so they capture whichever TextDecoder is active directly from
+// globalThis. runtime-primordials.ts captures the C++ class. The module reads
+// the flags as it loads.
 if (autogates['ts-text-decoder']) {
   const { TextDecoder } = require('text-decoder');
   removeToStringTagUnlessFlagged(TextDecoder.prototype);
@@ -312,9 +458,9 @@ if (autogates['ts-timers']) {
 
 // The `navigator` global, a writable, enumerable, configurable own data
 // property of the global. Under the ts-navigator autogate, it and the
-// TypeScript Navigator replace the C++ ones, which global-scope.h then leaves
-// out, and the navigator is made here, as the context is created: `Navigator`
-// is where JSG_NESTED_TYPE puts a class, and under
+// TypeScript Navigator replace the C++ ones, which are installed otherwise,
+// and the navigator is made here, as the context is created: `Navigator` is
+// where JSG_NESTED_TYPE put a class, and under
 // spec_compliant_property_attributes also a non-enumerable own property of
 // the global. The module reads the flags as it loads.
 if (compatFlags['global_navigator']) {
@@ -357,11 +503,11 @@ if (compatFlags['global_navigator']) {
       });
     }
   } else {
-    // The C++ Navigator, whose class global-scope.h registers as a nested
-    // type under the same flag. A lazy data property, as
-    // JSG_LAZY_INSTANCE_PROPERTY defined it: native-globals.ts makes the
+    // The C++ Navigator's class, and the navigator as a lazy data property,
+    // as JSG_LAZY_INSTANCE_PROPERTY defined it: native-globals.ts makes the
     // instance on the first read, so a Worker that never reads it does not
     // pay for it.
+    installGlobalNestedTypes(['Navigator']);
     defineLazyDataProperty(globalThis, 'navigator', 'native-globals', true);
   }
 }

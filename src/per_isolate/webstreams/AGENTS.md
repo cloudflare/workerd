@@ -332,6 +332,6 @@ raises `ERR_WEB_STREAM_INTEROP_UNSUPPORTED` there. Suite:
 
 - **NEVER** expose internals on user-visible exports. `streams.ts` exports
   exactly the user-visible classes plus `ReadableStreamDrainingReader`,
-  which `main.ts` installs only under the internal-testing
+  which `main-post.ts` installs only under the internal-testing
   `expose_draining_reader` flag. (The Node.js interop hooks above are the
   one deliberate, symbol-keyed exception.)

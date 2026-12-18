@@ -635,7 +635,10 @@ class SafeArrayIterator<T> {
   }
 }
 
-// Runtime built-ins that we also need to capture
+// Uncurries the getter of a JSG readonly property `name` of `proto`, typed as
+// T. Under compat dates without workers_api_getters_setters_on_prototype the
+// property is an own data property of each instance instead, which the result
+// then reads. runtime-primordials.ts captures the runtime's classes with it.
 function captureJsgGetter<T>(proto: object, name: string): T {
   const get = ObjectGetOwnPropertyDescriptor(proto, name)?.get;
   if (get !== undefined) {
@@ -644,89 +647,6 @@ function captureJsgGetter<T>(proto: object, name: string): T {
   return ((instance: Record<string, unknown>) =>
     instance[name]) as unknown as T;
 }
-
-const AbortControllerCtor = globalThis.AbortController;
-const AbortControllerAbort = uncurryThis(
-  AbortControllerCtor.prototype.abort
-) as (controller: AbortController, reason?: unknown) => void;
-const AbortControllerSignalGet = captureJsgGetter<
-  (controller: AbortController) => AbortSignal
->(AbortControllerCtor.prototype, 'signal');
-
-const AbortSignalCtor = globalThis.AbortSignal;
-const AbortSignalAbortedGet = captureJsgGetter<
-  (signal: AbortSignal) => boolean
->(AbortSignalCtor.prototype, 'aborted');
-const AbortSignalReasonGet = captureJsgGetter<(signal: AbortSignal) => unknown>(
-  AbortSignalCtor.prototype,
-  'reason'
-);
-
-const EventTargetCtor = globalThis.EventTarget;
-const EventTargetPrototype = EventTargetCtor.prototype;
-const EventTargetAddEventListener = uncurryThis(
-  EventTargetCtor.prototype.addEventListener
-) as (target: object, type: string, listener: () => void) => void;
-const EventTargetRemoveEventListener = uncurryThis(
-  EventTargetCtor.prototype.removeEventListener
-) as (target: object, type: string, listener: () => void) => void;
-
-// Throws for any receiver but a Blob (a File included): a brand check.
-const BlobPrototypeSlice = uncurryThis(globalThis.Blob.prototype.slice) as (
-  blob: Blob,
-  start?: number,
-  end?: number
-) => Blob;
-
-const TextDecoderCtor = globalThis.TextDecoder;
-
-const TextDecoderDecode = uncurryThis(TextDecoderCtor.prototype.decode) as (
-  decoder: TextDecoder,
-  input?: BufferSource,
-  options?: { stream?: boolean }
-) => string;
-
-// TextDecoder readonly properties use the JSG layout trap: prototype
-// accessors under modern compat, own data properties under old dates.
-const TextDecoderEncodingGet = captureJsgGetter<
-  (decoder: TextDecoder) => string
->(TextDecoderCtor.prototype, 'encoding');
-const TextDecoderFatalGet = captureJsgGetter<(decoder: TextDecoder) => boolean>(
-  TextDecoderCtor.prototype,
-  'fatal'
-);
-const TextDecoderIgnoreBOMGet = captureJsgGetter<
-  (decoder: TextDecoder) => boolean
->(TextDecoderCtor.prototype, 'ignoreBOM');
-
-// Response's readonly properties use the same JSG layout. Each is captured
-// from the prototype that defines it: `body` is Body's, which
-// Response.prototype inherits.
-const ResponsePrototype = globalThis.Response.prototype;
-const BodyPrototype = ObjectGetPrototypeOf(ResponsePrototype) as object;
-const ResponseOkGet = captureJsgGetter<(response: Response) => boolean>(
-  ResponsePrototype,
-  'ok'
-);
-const ResponseStatusGet = captureJsgGetter<(response: Response) => number>(
-  ResponsePrototype,
-  'status'
-);
-const ResponseHeadersGet = captureJsgGetter<(response: Response) => Headers>(
-  ResponsePrototype,
-  'headers'
-);
-const ResponseRedirectedGet = captureJsgGetter<(response: Response) => boolean>(
-  ResponsePrototype,
-  'redirected'
-);
-const ResponseUrlGet = captureJsgGetter<(response: Response) => string>(
-  ResponsePrototype,
-  'url'
-);
-const ResponseBodyGet = captureJsgGetter<
-  (response: Response) => ReadableStream | null
->(BodyPrototype, 'body');
 
 // Freeze the exports object to prevent accidental mutation by bootstrap scripts.
 // Uses the captured ObjectFreeze, not the potentially-polluted global.
@@ -738,8 +658,6 @@ module.exports = ObjectFreeze({
   captureJsgGetter,
 
   // Global types
-  AbortController: AbortControllerCtor,
-  AbortSignal: AbortSignalCtor,
   AggregateError: AggregateErrorCtor,
   Array: ArrayCtor,
   ArrayBuffer: ArrayBufferCtor,
@@ -749,7 +667,6 @@ module.exports = ObjectFreeze({
   DataView: DataViewCtor,
   Date: DateCtor,
   Error: ErrorCtor,
-  EventTarget: EventTargetCtor,
   FinalizationRegistry: FinalizationRegistryCtor,
   Function: FunctionCtor,
   Map: MapCtor,
@@ -761,7 +678,6 @@ module.exports = ObjectFreeze({
   Set: SetCtor,
   String: StringCtor,
   Symbol: SymbolCtor,
-  TextDecoder: TextDecoderCtor,
   TypeError: TypeErrorCtor,
   Uint8Array: Uint8ArrayCtor,
   WeakMap: WeakMapCtor,
@@ -814,9 +730,6 @@ module.exports = ObjectFreeze({
   ArrayPrototypeSlice,
   ArrayPrototypeSplice,
   ArrayPrototypeSort,
-
-  // Blob
-  BlobPrototypeSlice,
 
   // Map
   MapPrototypeGet,
@@ -917,32 +830,6 @@ module.exports = ObjectFreeze({
   // JSON
   JSONParse,
   JSONStringify,
-
-  // EventTarget
-  EventTargetPrototype,
-  EventTargetAddEventListener,
-  EventTargetRemoveEventListener,
-
-  // AbortController
-  AbortControllerCtor,
-  AbortControllerAbort,
-  AbortControllerSignalGet,
-  AbortSignalAbortedGet,
-  AbortSignalReasonGet,
-
-  // TextDecoder
-  TextDecoderEncodingGet,
-  TextDecoderFatalGet,
-  TextDecoderIgnoreBOMGet,
-  TextDecoderDecode,
-
-  // Response
-  ResponseOkGet,
-  ResponseStatusGet,
-  ResponseHeadersGet,
-  ResponseRedirectedGet,
-  ResponseUrlGet,
-  ResponseBodyGet,
 
   // Safe types - use normal method syntax, resistant to prototype pollution
   SafeMap,

@@ -128,7 +128,8 @@ struct BootstrapState final: public jsg::BootstrapModules {
   kj::HashSet<kj::String> loading;
   // What nativeOps('bootstrap').getCompatFlags() returns: each compatibility enable-flag mapped to
   // whether it is set. runPostSnapshotBootstrap() sets it before main-post runs. Until then the
-  // main phase is running, which must not depend on the flags, so getCompatFlags() throws.
+  // main phase is running, which must not depend on the flags, so requirePostSnapshotPhase()
+  // throws, and with it getCompatFlags().
   kj::Maybe<jsg::JsRef<jsg::JsObject>> compatFlagsObj;
   jsg::JsRef<jsg::JsObject> autogatesObj;
   // The nativeOps() injected into every script.
@@ -213,11 +214,8 @@ static void DefineLazyDataProperty(const v8::FunctionCallbackInfo<v8::Value>& ar
 static void GetCompatFlags(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
-    auto& flags = JSG_REQUIRE_NONNULL(getBootstrapState(js).compatFlagsObj, Error,
-        "nativeOps('bootstrap').getCompatFlags() cannot be called in the main phase of the "
-        "per-isolate bootstrap, which must not depend on compatibility flags. Read them from "
-        "main-post onwards.");
-    return flags.getHandle(js);
+    requirePostSnapshotPhase(js, "nativeOps('bootstrap').getCompatFlags()"_kj);
+    return KJ_ASSERT_NONNULL(getBootstrapState(js).compatFlagsObj).getHandle(js);
   });
 }
 
@@ -739,6 +737,12 @@ void runPostSnapshotBootstrap(jsg::Lock& js, CompatibilityFlags::Reader flags) {
   JSG_CATCH(exception) {
     kj::throwException(js.exceptionToKj(kj::mv(exception)));
   }
+}
+
+void requirePostSnapshotPhase(jsg::Lock& js, kj::StringPtr op) {
+  JSG_REQUIRE(getBootstrapState(js).compatFlagsObj != kj::none, Error, op,
+      " cannot be called in the main phase of the per-isolate bootstrap, which must not depend on "
+      "compatibility flags. Call it from main-post onwards.");
 }
 
 void cleanupPerIsolateBootstrap(jsg::Lock& js, v8::Local<v8::Context> context) {

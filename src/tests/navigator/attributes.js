@@ -43,7 +43,7 @@ export const values = {
 export const readOnly = {
   test() {
     for (const name of kNames) {
-      // Ledger row 5: the TypeScript `languages` is an accessor.
+      // Ledger row 4: the TypeScript `languages` is an accessor.
       const isAccessor = usingTsImpl && name === 'languages';
       const before = Object.getOwnPropertyDescriptor(navigator, name).value;
       throwsTypeError(
@@ -84,7 +84,7 @@ export const languagesIsANewArrayEachTime = {
     deepStrictEqual(navigator.languages, ['en']);
     const descriptor = Object.getOwnPropertyDescriptor(navigator, 'languages');
     if (usingTsImpl) {
-      // Ledger row 5: an accessor without a setter, whose getter takes any
+      // Ledger row 4: an accessor without a setter, whose getter takes any
       // receiver.
       strictEqual(descriptor.set, undefined);
       strictEqual(descriptor.get.name, 'get languages');

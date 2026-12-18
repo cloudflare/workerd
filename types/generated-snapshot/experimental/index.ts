@@ -232,11 +232,11 @@ export declare namespace WebAssembly {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ServiceWorkerGlobalScope)
  */
 export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
-  WorkerGlobalScope: typeof WorkerGlobalScope;
   fetch(
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
+  WorkerGlobalScope: typeof WorkerGlobalScope;
   Event: typeof Event;
   ExtendableEvent: typeof ExtendableEvent;
   CustomEvent: typeof CustomEvent;
@@ -247,29 +247,7 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   ScheduledEvent: typeof ScheduledEvent;
   MessageEvent: typeof MessageEvent;
   CloseEvent: typeof CloseEvent;
-  ReadableStreamDefaultReader: typeof ReadableStreamDefaultReader;
-  ReadableStreamBYOBReader: typeof ReadableStreamBYOBReader;
-  ReadableStream: typeof ReadableStream;
-  WritableStream: typeof WritableStream;
-  WritableStreamDefaultWriter: typeof WritableStreamDefaultWriter;
-  TransformStream: typeof TransformStream;
-  ByteLengthQueuingStrategy: typeof ByteLengthQueuingStrategy;
-  CountQueuingStrategy: typeof CountQueuingStrategy;
   ErrorEvent: typeof ErrorEvent;
-  FileSystemHandle: typeof FileSystemHandle;
-  FileSystemFileHandle: typeof FileSystemFileHandle;
-  FileSystemDirectoryHandle: typeof FileSystemDirectoryHandle;
-  FileSystemWritableFileStream: typeof FileSystemWritableFileStream;
-  StorageManager: typeof StorageManager;
-  ReadableStreamBYOBRequest: typeof ReadableStreamBYOBRequest;
-  ReadableStreamDefaultController: typeof ReadableStreamDefaultController;
-  ReadableByteStreamController: typeof ReadableByteStreamController;
-  WritableStreamDefaultController: typeof WritableStreamDefaultController;
-  TransformStreamDefaultController: typeof TransformStreamDefaultController;
-  CompressionStream: typeof CompressionStream;
-  DecompressionStream: typeof DecompressionStream;
-  TextEncoderStream: typeof TextEncoderStream;
-  TextDecoderStream: typeof TextDecoderStream;
   Headers: typeof Headers;
   Body: typeof Body;
   Request: typeof Request;
@@ -280,7 +258,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   AbortController: typeof AbortController;
   AbortSignal: typeof AbortSignal;
   TextDecoder: typeof TextDecoder;
-  Navigator: typeof Navigator;
   Blob: typeof Blob;
   File: typeof File;
   FormData: typeof FormData;
@@ -289,9 +266,31 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   CryptoKey: typeof CryptoKey;
   CacheStorage: typeof CacheStorage;
   Cache: typeof Cache;
+  HTMLRewriter: typeof HTMLRewriter;
+  ReadableStreamDefaultReader: typeof ReadableStreamDefaultReader;
+  ReadableStreamBYOBReader: typeof ReadableStreamBYOBReader;
+  ReadableStream: typeof ReadableStream;
+  WritableStream: typeof WritableStream;
+  WritableStreamDefaultWriter: typeof WritableStreamDefaultWriter;
+  TransformStream: typeof TransformStream;
+  ByteLengthQueuingStrategy: typeof ByteLengthQueuingStrategy;
+  CountQueuingStrategy: typeof CountQueuingStrategy;
+  CompressionStream: typeof CompressionStream;
+  DecompressionStream: typeof DecompressionStream;
+  TextEncoderStream: typeof TextEncoderStream;
+  TextDecoderStream: typeof TextDecoderStream;
   FixedLengthStream: typeof FixedLengthStream;
   IdentityTransformStream: typeof IdentityTransformStream;
-  HTMLRewriter: typeof HTMLRewriter;
+  ReadableStreamBYOBRequest: typeof ReadableStreamBYOBRequest;
+  ReadableStreamDefaultController: typeof ReadableStreamDefaultController;
+  ReadableByteStreamController: typeof ReadableByteStreamController;
+  WritableStreamDefaultController: typeof WritableStreamDefaultController;
+  TransformStreamDefaultController: typeof TransformStreamDefaultController;
+  FileSystemHandle: typeof FileSystemHandle;
+  FileSystemFileHandle: typeof FileSystemFileHandle;
+  FileSystemDirectoryHandle: typeof FileSystemDirectoryHandle;
+  FileSystemWritableFileStream: typeof FileSystemWritableFileStream;
+  StorageManager: typeof StorageManager;
   Performance: typeof Performance;
   PerformanceEntry: typeof PerformanceEntry;
   PerformanceMark: typeof PerformanceMark;
@@ -305,6 +304,7 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   performance: Performance;
   Cloudflare: Cloudflare;
   navigator: Navigator;
+  Navigator: typeof Navigator;
   DOMException: typeof DOMException;
   QuotaExceededError: typeof QuotaExceededError;
   TextEncoder: typeof TextEncoder;

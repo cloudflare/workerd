@@ -1,5 +1,6 @@
 'use strict';
 
+import type { RuntimePrimordials } from '../runtime-primordials';
 import type {
   PromiseWithResolvers as PromiseWithResolversType,
   QueuingStrategy,
@@ -43,8 +44,6 @@ type AnyReadableController =
 type ReadableStreamState = 'readable' | 'closed' | 'errored';
 
 const {
-  AbortSignalAbortedGet,
-  AbortSignalReasonGet,
   AggregateError,
   ArrayBuffer,
   ArrayBufferPrototypeByteLengthGet,
@@ -90,6 +89,11 @@ const {
   uncurryThis,
   FunctionPrototypeCall,
 } = primordials;
+
+const {
+  AbortSignalAbortedGet,
+  AbortSignalReasonGet,
+}: RuntimePrimordials = require('runtime-primordials');
 
 const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
   nativeOps('types');

@@ -17,6 +17,7 @@
 #include <workerd/api/filesystem-bootstrap.h>
 #include <workerd/api/global-scope.h>
 #include <workerd/api/navigator-bootstrap.h>
+#include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/api/performance-bootstrap.h>
 #include <workerd/api/request-io.h>
 #include <workerd/api/scheduler-bootstrap.h>
@@ -725,6 +726,17 @@ static void GlobalGetInstance(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// nativeOps('globals').getGlobalNestedTypes(). JSG builds the classes of GlobalNestedTypes
+// according to the compatibility flags, so this throws in the main phase of the bootstrap, as
+// getCompatFlags() does.
+static void GlobalGetGlobalNestedTypes(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    requirePostSnapshotPhase(js, "nativeOps('globals').getGlobalNestedTypes()"_kj);
+    return js.allocWrapped<api::GlobalNestedTypes>();
+  });
+}
+
 static void GlobalGetPerformance(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
@@ -1038,6 +1050,7 @@ void initializeGlobals(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "getPerformance"_kj, GlobalGetPerformance);
   setNativeOp(js, ops, "getBuffer"_kj, GlobalGetBuffer);
   setNativeOp(js, ops, "getProcess"_kj, GlobalGetProcess);
+  setNativeOp(js, ops, "getGlobalNestedTypes"_kj, GlobalGetGlobalNestedTypes);
 }
 
 constexpr NativeOps NATIVE_OPS[] = {

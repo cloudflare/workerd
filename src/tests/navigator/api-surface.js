@@ -60,16 +60,15 @@ export const globalPlacement = {
     );
     strictEqual(scope.Navigator, Navigator);
 
-    // Ledger: the TypeScript constructor comes after the properties JSG
-    // registers on the global scope's prototype.
+    // main-post.ts installs either constructor after the properties JSG
+    // registers on the global scope's prototype, such as fetch(), and after
+    // the classes it installs there from GlobalNestedTypes, such as
+    // TextDecoder: not right after TextDecoder, where global-scope.h
+    // registered the C++ one.
     const scopeKeys = Reflect.ownKeys(scope);
     const index = scopeKeys.indexOf('Navigator');
-    if (usingTsImpl) {
-      ok(index > scopeKeys.indexOf('URL'));
-      ok(index > scopeKeys.indexOf('TextDecoder') + 1);
-    } else {
-      strictEqual(index, scopeKeys.indexOf('TextDecoder') + 1);
-    }
+    ok(index > scopeKeys.indexOf('fetch'));
+    ok(index > scopeKeys.indexOf('TextDecoder') + 1);
   },
 };
 
@@ -205,7 +204,7 @@ export const instanceShape = {
     strictEqual(Object.getPrototypeOf(navigator), Navigator.prototype);
     strictEqual(navigator instanceof Navigator, true);
     // Every attribute is an own read-only data property, in the reverse of
-    // the order in which global-scope.h registers them. Ledger row 5: the
+    // the order in which global-scope.h registers them. Ledger row 4: the
     // TypeScript `languages` is an accessor.
     deepStrictEqual(kInstanceKeys, kExpectedInstanceKeys);
     deepStrictEqual(
@@ -301,7 +300,7 @@ export const prototypeSwap = {
       );
       // The serializer looks for the TypeScript instance's mark only on an
       // object whose prototype is neither null nor Object.prototype, so
-      // without one it copies the attributes (ledger row 6), unless the
+      // without one it copies the attributes (ledger row 5), unless the
       // StorageManager among them refuses to be cloned.
       if (usingTsImpl && !hasStorage) {
         const clone = structuredClone(navigator);

@@ -42,15 +42,13 @@
 import type { EventTargetInternals } from '../events/event-target-internals';
 import type { MimeTypeModule } from '../mime/mime-type';
 import type { RuntimeClassHelpers } from '../runtime-class';
+import type { RuntimePrimordials } from '../runtime-primordials';
 import type {
   EventSource as PublishedEventSource,
   EventSourceEventSourceInit,
 } from './eventsource.public';
 
 const {
-  AbortController,
-  AbortControllerAbort,
-  AbortControllerSignalGet,
   ArrayPrototypePush,
   DOMException,
   DataViewPrototypeGetBuffer,
@@ -65,12 +63,6 @@ const {
   ObjectFreeze,
   ObjectGetOwnPropertyDescriptor,
   PromisePrototypeThen,
-  ResponseBodyGet,
-  ResponseHeadersGet,
-  ResponseOkGet,
-  ResponseRedirectedGet,
-  ResponseStatusGet,
-  ResponseUrlGet,
   StringPrototypeCharCodeAt,
   StringPrototypeIndexOf,
   StringPrototypeSlice,
@@ -85,6 +77,19 @@ const {
 } = primordials;
 
 const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
+
+const {
+  AbortController,
+  AbortControllerAbort,
+  AbortControllerSignalGet,
+  ResponseBodyGet,
+  ResponseHeadersGet,
+  ResponseOkGet,
+  ResponseRedirectedGet,
+  ResponseStatusGet,
+  ResponseUrlGet,
+}: RuntimePrimordials = require('runtime-primordials');
+
 const { createRequestIo, isFetcher } = nativeOps('io');
 const { isAnyArrayBuffer, isArrayBufferView, isDataView } = nativeOps('types');
 const { markPromiseHandled } = nativeOps('util');

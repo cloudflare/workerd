@@ -11,7 +11,6 @@
 #include "performance.h"
 
 #include <workerd/api/hibernation-event-params.h>
-#include <workerd/api/streams/common.h>
 #ifdef WORKERD_FUZZILLI
 #include "unsafe.h"
 
@@ -197,7 +196,9 @@ class WorkerGlobalScope: public EventTarget, public jsg::ContextGlobal {
     // that should be exported on globalThis should be standardized web APIs or
     // Node.js compat mode globals.
 
-    JSG_NESTED_TYPE(EventTarget);
+    // The per-isolate bootstrap (src/per_isolate/main-post.ts) installs EventTarget, from
+    // GlobalNestedTypes, on both prototypes JSG builds for this class: the global's and that of
+    // the exposed WorkerGlobalScope class. The override below declares it.
 
     if (!flags.getNoImportScripts()) {
       JSG_METHOD(importScripts);
@@ -210,7 +211,9 @@ class WorkerGlobalScope: public EventTarget, public jsg::ContextGlobal {
       unhandledrejection: PromiseRejectionEvent;
       rejectionhandled: PromiseRejectionEvent;
     });
-    JSG_TS_OVERRIDE(extends EventTarget<WorkerGlobalScopeEventMap>);
+    JSG_TS_OVERRIDE(extends EventTarget<WorkerGlobalScopeEventMap> {
+      EventTarget: typeof EventTarget;
+    });
   }
 
   // Because EventTarget has a constructor(), we have to explicitly delete
@@ -906,10 +909,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // that should be exported on globalThis should be standardized web APIs or
     // Node.js compat mode globals.
 
-    JSG_NESTED_TYPE(WorkerGlobalScope);
-    // Under spec_compliant_property_attributes, the per-isolate bootstrap
-    // (src/per_isolate/main-post.ts) also defines EventTarget, a nested type of WorkerGlobalScope,
-    // on this prototype and as an own property of globalThis.
+    // The per-isolate bootstrap (src/per_isolate/main-post.ts) installs the classes of the global
+    // scope that are still C++, from GlobalNestedTypes below, as the flags say. The warning above
+    // applies to them too.
 
     // atob() and btoa() are the per-isolate bootstrap's (src/per_isolate/atob-btoa.ts), which
     // main-post.ts installs here, on the prototype. types/defines/atob-btoa.d.ts declares them.
@@ -938,125 +940,12 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     }
 #endif
 
-    JSG_NESTED_TYPE(Event);
-    JSG_NESTED_TYPE(ExtendableEvent);
-    JSG_NESTED_TYPE(CustomEvent);
-    JSG_NESTED_TYPE(PromiseRejectionEvent);
-    JSG_NESTED_TYPE(FetchEvent);
-    JSG_NESTED_TYPE(TailEvent);
-    JSG_NESTED_TYPE_NAMED(TailEvent, TraceEvent);
-    JSG_NESTED_TYPE(ScheduledEvent);
-    JSG_NESTED_TYPE(MessageEvent);
-    JSG_NESTED_TYPE(CloseEvent);
-    // When isTypeScriptStreamsEnabled(), the per-isolate bootstrap
-    // (src/per_isolate/webstreams/installer.ts) installs the TypeScript implementations of every
-    // Web Streams global, so the C++ classes are not exposed here. Type generation forces the
-    // flag off (see clearImplementationOnlyFlags() in api/rtti.c++), so the generated declarations
-    // still come from these C++ classes.
-    // TODO(soon): Since the goal is to remove the C++ implementation, we will eventually need
-    // to replace the type generation with a fixed type definition.
-    if (!isTypeScriptStreamsEnabled(flags)) {
-      JSG_NESTED_TYPE(ReadableStreamDefaultReader);
-      JSG_NESTED_TYPE(ReadableStreamBYOBReader);
-      JSG_NESTED_TYPE(ReadableStream);
-      JSG_NESTED_TYPE(WritableStream);
-      JSG_NESTED_TYPE(WritableStreamDefaultWriter);
-      JSG_NESTED_TYPE(TransformStream);
-      JSG_NESTED_TYPE(ByteLengthQueuingStrategy);
-      JSG_NESTED_TYPE(CountQueuingStrategy);
-    }
-    JSG_NESTED_TYPE(ErrorEvent);
-
-    // Under expose_global_message_channel, the per-isolate bootstrap
-    // (src/per_isolate/main-post.ts) defines MessageChannel and MessagePort, loaded on first use;
-    // the TypeScript override below declares them.
-
-    if (flags.getWebFileSystem()) {
-      JSG_NESTED_TYPE(FileSystemHandle);
-      JSG_NESTED_TYPE(FileSystemFileHandle);
-      JSG_NESTED_TYPE(FileSystemDirectoryHandle);
-      JSG_NESTED_TYPE(FileSystemWritableFileStream);
-      JSG_NESTED_TYPE(StorageManager);
-    }
-
-    // The per-isolate bootstrap (src/per_isolate/main-post.ts) defines EventSource; the TypeScript
-    // override below declares it.
-
-    // The bootstrap installs the TypeScript controllers regardless of streams_enable_constructors.
-    if (flags.getStreamsJavaScriptControllers() && !isTypeScriptStreamsEnabled(flags)) {
-      JSG_NESTED_TYPE(ReadableStreamBYOBRequest);
-      JSG_NESTED_TYPE(ReadableStreamDefaultController);
-      JSG_NESTED_TYPE(ReadableByteStreamController);
-      JSG_NESTED_TYPE(WritableStreamDefaultController);
-      JSG_NESTED_TYPE(TransformStreamDefaultController);
-    }
-
     if (flags.getNodeJsCompatV2()) {
       // Under the TS_TIMERS autogate, src/per_isolate/main-post.ts installs the TypeScript ones.
       if (!util::Autogate::isEnabled(util::AutogateKey::TS_TIMERS)) {
         JSG_METHOD(setImmediate);
         JSG_METHOD(clearImmediate);
       }
-    }
-
-    if (!isTypeScriptStreamsEnabled(flags)) {
-      JSG_NESTED_TYPE(CompressionStream);
-      JSG_NESTED_TYPE(DecompressionStream);
-      JSG_NESTED_TYPE(TextEncoderStream);
-      JSG_NESTED_TYPE(TextDecoderStream);
-    }
-
-    JSG_NESTED_TYPE(Headers);
-    JSG_NESTED_TYPE(Body);
-    JSG_NESTED_TYPE(Request);
-    JSG_NESTED_TYPE(Response);
-    JSG_NESTED_TYPE(WebSocket);
-    JSG_NESTED_TYPE(WebSocketPair);
-    JSG_NESTED_TYPE(WebSocketRequestResponsePair);
-
-    JSG_NESTED_TYPE(AbortController);
-    JSG_NESTED_TYPE(AbortSignal);
-
-    JSG_NESTED_TYPE(TextDecoder);
-    // The per-isolate bootstrap (src/per_isolate/main-post.ts) defines TextEncoder; the
-    // TypeScript override below declares it.
-
-    // The per-isolate bootstrap (src/per_isolate/main-post.ts) installs the `navigator` global,
-    // and under the TS_NAVIGATOR autogate also the TypeScript Navigator instead of this class.
-    if (flags.getGlobalNavigator() && !util::Autogate::isEnabled(util::AutogateKey::TS_NAVIGATOR)) {
-      JSG_NESTED_TYPE(Navigator);
-    }
-
-    // The per-isolate bootstrap (src/per_isolate/main-post.ts) defines URL, URLSearchParams and
-    // URLPattern; the TypeScript override below declares them.
-
-    JSG_NESTED_TYPE(Blob);
-    JSG_NESTED_TYPE(File);
-    JSG_NESTED_TYPE(FormData);
-
-    JSG_NESTED_TYPE(Crypto);
-    JSG_NESTED_TYPE(SubtleCrypto);
-    JSG_NESTED_TYPE(CryptoKey);
-
-    JSG_NESTED_TYPE(CacheStorage);
-    JSG_NESTED_TYPE(Cache);
-
-    // Off-spec extensions.
-    if (!isTypeScriptStreamsEnabled(flags)) {
-      JSG_NESTED_TYPE(FixedLengthStream);
-      JSG_NESTED_TYPE(IdentityTransformStream);
-    }
-    JSG_NESTED_TYPE(HTMLRewriter);
-
-    // Performance API
-    if (flags.getEnableGlobalPerformanceClasses() || flags.getEnableNodeJsPerfHooksModule()) {
-      JSG_NESTED_TYPE(Performance);
-      JSG_NESTED_TYPE(PerformanceEntry);
-      JSG_NESTED_TYPE(PerformanceMark);
-      JSG_NESTED_TYPE(PerformanceMeasure);
-      JSG_NESTED_TYPE(PerformanceResourceTiming);
-      JSG_NESTED_TYPE(PerformanceObserver);
-      JSG_NESTED_TYPE(PerformanceObserverEntryList);
     }
 
     JSG_TS_ROOT();
@@ -1185,8 +1074,17 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // nodejs_compat_v2 installs, are declared by its override, which a define cannot be. These hold
     // whether or not the methods are registered, which they are not under the TS_TIMERS autogate.
     //
-    // V8 installs DOMException and QuotaExceededError, so no nested type declares them here; the
+    // V8 installs DOMException and QuotaExceededError, so no class of this type declares them; the
     // override declares them.
+    //
+    // The per-isolate bootstrap installs the C++ classes of the global scope, from
+    // GlobalNestedTypes, which the override declares as members of `typeof` each class, in the
+    // order GlobalNestedTypes lists them. GlobalNestedTypes is a TypeScript root, so each class is
+    // declared whatever the flags. The override declares them all whatever the flags too, but for
+    // `Navigator`.
+    // The bootstrap also defines MessageChannel and MessagePort, under
+    // expose_global_message_channel, and EventSource, URL, URLSearchParams and URLPattern
+    // (src/per_isolate/main-post.ts), which the override declares.
     //
     // The per-isolate bootstrap installs `self` and `origin` (src/per_isolate/main.ts) and, under
     // nodejs_compat_v2, `global`, `Buffer` and `process` (src/per_isolate/main-post.ts), so the
@@ -1194,13 +1092,13 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // It also installs `crypto`, `caches`, `scheduler`, `performance` and `Cloudflare`
     // (src/per_isolate/main.ts) and `navigator` (src/per_isolate/main-post.ts), which the override
     // declares too. RTTI does not follow the override's references, so their classes are emitted
-    // as nested types above (`Crypto`, `CacheStorage`, `Navigator`) or as TypeScript roots
-    // (`Scheduler`, `Performance`, `Cloudflare`).
+    // as nested types of GlobalNestedTypes (`Crypto`, `CacheStorage`, `Navigator`, `Performance`)
+    // or as TypeScript roots (`Scheduler`, `Performance`, `Cloudflare`).
     //
-    // The override's members that depend on flags are the macro's parameters: `navigator`, which
-    // main-post.ts installs under global_navigator, and setImmediate(), clearImmediate(), `global`,
-    // `Buffer` and `process`, which only nodejs_compat_v2 installs. Each call makes a separate
-    // override string.
+    // The override's members that depend on flags are the macro's parameters: `navigator` and
+    // `Navigator`, which main-post.ts installs under global_navigator, and setImmediate(),
+    // clearImmediate(), `global`, `Buffer` and `process`, which only nodejs_compat_v2 installs.
+    // Each call makes a separate override string.
 #define WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(NAVIGATOR, NODEJS_COMPAT_V2)                              \
   JSG_TS_OVERRIDE({                                                                                \
     setTimeout: never;                                                                             \
@@ -1210,6 +1108,69 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     queueMicrotask: never;                                                                         \
                                                                                                    \
     fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>; \
+                                                                                                   \
+    WorkerGlobalScope: typeof WorkerGlobalScope;                                                   \
+    Event: typeof Event;                                                                           \
+    ExtendableEvent: typeof ExtendableEvent;                                                       \
+    CustomEvent: typeof CustomEvent;                                                               \
+    PromiseRejectionEvent: typeof PromiseRejectionEvent;                                           \
+    FetchEvent: typeof FetchEvent;                                                                 \
+    TailEvent: typeof TailEvent;                                                                   \
+    TraceEvent: typeof TailEvent;                                                                  \
+    ScheduledEvent: typeof ScheduledEvent;                                                         \
+    MessageEvent: typeof MessageEvent;                                                             \
+    CloseEvent: typeof CloseEvent;                                                                 \
+    ErrorEvent: typeof ErrorEvent;                                                                 \
+    Headers: typeof Headers;                                                                       \
+    Body: typeof Body;                                                                             \
+    Request: typeof Request;                                                                       \
+    Response: typeof Response;                                                                     \
+    WebSocket: typeof WebSocket;                                                                   \
+    WebSocketPair: typeof WebSocketPair;                                                           \
+    WebSocketRequestResponsePair: typeof WebSocketRequestResponsePair;                             \
+    AbortController: typeof AbortController;                                                       \
+    AbortSignal: typeof AbortSignal;                                                               \
+    TextDecoder: typeof TextDecoder;                                                               \
+    Blob: typeof Blob;                                                                             \
+    File: typeof File;                                                                             \
+    FormData: typeof FormData;                                                                     \
+    Crypto: typeof Crypto;                                                                         \
+    SubtleCrypto: typeof SubtleCrypto;                                                             \
+    CryptoKey: typeof CryptoKey;                                                                   \
+    CacheStorage: typeof CacheStorage;                                                             \
+    Cache: typeof Cache;                                                                           \
+    HTMLRewriter: typeof HTMLRewriter;                                                             \
+    ReadableStreamDefaultReader: typeof ReadableStreamDefaultReader;                               \
+    ReadableStreamBYOBReader: typeof ReadableStreamBYOBReader;                                     \
+    ReadableStream: typeof ReadableStream;                                                         \
+    WritableStream: typeof WritableStream;                                                         \
+    WritableStreamDefaultWriter: typeof WritableStreamDefaultWriter;                               \
+    TransformStream: typeof TransformStream;                                                       \
+    ByteLengthQueuingStrategy: typeof ByteLengthQueuingStrategy;                                   \
+    CountQueuingStrategy: typeof CountQueuingStrategy;                                             \
+    CompressionStream: typeof CompressionStream;                                                   \
+    DecompressionStream: typeof DecompressionStream;                                               \
+    TextEncoderStream: typeof TextEncoderStream;                                                   \
+    TextDecoderStream: typeof TextDecoderStream;                                                   \
+    FixedLengthStream: typeof FixedLengthStream;                                                   \
+    IdentityTransformStream: typeof IdentityTransformStream;                                       \
+    ReadableStreamBYOBRequest: typeof ReadableStreamBYOBRequest;                                   \
+    ReadableStreamDefaultController: typeof ReadableStreamDefaultController;                       \
+    ReadableByteStreamController: typeof ReadableByteStreamController;                             \
+    WritableStreamDefaultController: typeof WritableStreamDefaultController;                       \
+    TransformStreamDefaultController: typeof TransformStreamDefaultController;                     \
+    FileSystemHandle: typeof FileSystemHandle;                                                     \
+    FileSystemFileHandle: typeof FileSystemFileHandle;                                             \
+    FileSystemDirectoryHandle: typeof FileSystemDirectoryHandle;                                   \
+    FileSystemWritableFileStream: typeof FileSystemWritableFileStream;                             \
+    StorageManager: typeof StorageManager;                                                         \
+    Performance: typeof Performance;                                                               \
+    PerformanceEntry: typeof PerformanceEntry;                                                     \
+    PerformanceMark: typeof PerformanceMark;                                                       \
+    PerformanceMeasure: typeof PerformanceMeasure;                                                 \
+    PerformanceResourceTiming: typeof PerformanceResourceTiming;                                   \
+    PerformanceObserver: typeof PerformanceObserver;                                               \
+    PerformanceObserverEntryList: typeof PerformanceObserverEntryList;                             \
                                                                                                    \
     crypto: Crypto;                                                                                \
     caches: CacheStorage;                                                                          \
@@ -1237,7 +1198,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // clang-format off
     if (flags.getNodeJsCompatV2()) {
       if (hasNavigator) {
-        WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(navigator: Navigator;,
+        WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(navigator: Navigator; Navigator: typeof Navigator;,
             setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
             clearImmediate(immediate: Immediate | null): void;
             global: ServiceWorkerGlobalScope;
@@ -1253,7 +1214,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       }
     } else {
       if (hasNavigator) {
-        WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(navigator: Navigator;, );
+        WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(navigator: Navigator; Navigator: typeof Navigator;, );
       } else {
         WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(, );
       }
@@ -1288,10 +1249,132 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   // be monkeypatchable / mutable at the global scope.
 };
 
+// The classes of the global scope that are still C++. Each is a nested type of this type, and so a
+// property of its prototype, whatever the flags. The per-isolate bootstrap gets an instance from
+// nativeOps('globals').getGlobalNestedTypes(): src/per_isolate/main-post.ts installs each class,
+// as the flags say, where JSG_NESTED_TYPE on the global scope installed it, and
+// runtime-primordials.ts captures some of them. Neither runs in the main phase of the bootstrap,
+// since how JSG builds these classes depends on the compatibility flags, and getGlobalNestedTypes()
+// throws there. per-isolate-bootstrap-test.c++ checks that main-post.ts installs every class.
+//
+// A class listed here is not a global until the bootstrap installs it. The warning in
+// ServiceWorkerGlobalScope's JSG_RESOURCE_TYPE applies to installing one.
+//
+// This type is a TypeScript root, so type generation declares every class here whatever the flags.
+// The overrides of WorkerGlobalScope and ServiceWorkerGlobalScope declare the properties that hold
+// them, and this type is left out.
+//
+// TODO(soon): Remove each class from here as it moves to TypeScript.
+class GlobalNestedTypes final: public jsg::Object {
+ public:
+  explicit GlobalNestedTypes(jsg::Lock&) {}
+
+  // An instance holds no state, so a startup snapshot may hold one.
+  static constexpr bool jsgSnapshotStateless = true;
+
+  JSG_RESOURCE_TYPE(GlobalNestedTypes) {
+    // main-post.ts installs EventTarget on WorkerGlobalScope.prototype, and the rest of those
+    // below up to HTMLRewriter on ServiceWorkerGlobalScope.prototype, whatever the flags.
+    JSG_NESTED_TYPE(EventTarget);
+
+    JSG_NESTED_TYPE(WorkerGlobalScope);
+    JSG_NESTED_TYPE(Event);
+    JSG_NESTED_TYPE(ExtendableEvent);
+    JSG_NESTED_TYPE(CustomEvent);
+    JSG_NESTED_TYPE(PromiseRejectionEvent);
+    JSG_NESTED_TYPE(FetchEvent);
+    JSG_NESTED_TYPE(TailEvent);
+    JSG_NESTED_TYPE_NAMED(TailEvent, TraceEvent);
+    JSG_NESTED_TYPE(ScheduledEvent);
+    JSG_NESTED_TYPE(MessageEvent);
+    JSG_NESTED_TYPE(CloseEvent);
+    JSG_NESTED_TYPE(ErrorEvent);
+
+    JSG_NESTED_TYPE(Headers);
+    JSG_NESTED_TYPE(Body);
+    JSG_NESTED_TYPE(Request);
+    JSG_NESTED_TYPE(Response);
+    JSG_NESTED_TYPE(WebSocket);
+    JSG_NESTED_TYPE(WebSocketPair);
+    JSG_NESTED_TYPE(WebSocketRequestResponsePair);
+
+    JSG_NESTED_TYPE(AbortController);
+    JSG_NESTED_TYPE(AbortSignal);
+
+    JSG_NESTED_TYPE(TextDecoder);
+
+    JSG_NESTED_TYPE(Blob);
+    JSG_NESTED_TYPE(File);
+    JSG_NESTED_TYPE(FormData);
+
+    JSG_NESTED_TYPE(Crypto);
+    JSG_NESTED_TYPE(SubtleCrypto);
+    JSG_NESTED_TYPE(CryptoKey);
+
+    JSG_NESTED_TYPE(CacheStorage);
+    JSG_NESTED_TYPE(Cache);
+
+    // Off-spec extension.
+    JSG_NESTED_TYPE(HTMLRewriter);
+
+    // It installs the rest on ServiceWorkerGlobalScope.prototype, as the flags say.
+
+    // Web Streams, unless the TypeScript implementation (src/per_isolate/webstreams/) replaces
+    // them. Type generation declares these classes rather than the TypeScript ones.
+    // TODO(soon): Since the goal is to remove the C++ implementation, we will eventually need
+    // to replace the type generation with a fixed type definition.
+    JSG_NESTED_TYPE(ReadableStreamDefaultReader);
+    JSG_NESTED_TYPE(ReadableStreamBYOBReader);
+    JSG_NESTED_TYPE(ReadableStream);
+    JSG_NESTED_TYPE(WritableStream);
+    JSG_NESTED_TYPE(WritableStreamDefaultWriter);
+    JSG_NESTED_TYPE(TransformStream);
+    JSG_NESTED_TYPE(ByteLengthQueuingStrategy);
+    JSG_NESTED_TYPE(CountQueuingStrategy);
+    JSG_NESTED_TYPE(CompressionStream);
+    JSG_NESTED_TYPE(DecompressionStream);
+    JSG_NESTED_TYPE(TextEncoderStream);
+    JSG_NESTED_TYPE(TextDecoderStream);
+    // Off-spec extensions.
+    JSG_NESTED_TYPE(FixedLengthStream);
+    JSG_NESTED_TYPE(IdentityTransformStream);
+
+    // Also under streams_enable_constructors.
+    JSG_NESTED_TYPE(ReadableStreamBYOBRequest);
+    JSG_NESTED_TYPE(ReadableStreamDefaultController);
+    JSG_NESTED_TYPE(ReadableByteStreamController);
+    JSG_NESTED_TYPE(WritableStreamDefaultController);
+    JSG_NESTED_TYPE(TransformStreamDefaultController);
+
+    // Under enable_web_file_system.
+    JSG_NESTED_TYPE(FileSystemHandle);
+    JSG_NESTED_TYPE(FileSystemFileHandle);
+    JSG_NESTED_TYPE(FileSystemDirectoryHandle);
+    JSG_NESTED_TYPE(FileSystemWritableFileStream);
+    JSG_NESTED_TYPE(StorageManager);
+
+    // Under global_navigator, unless the TypeScript Navigator (src/per_isolate/navigator.ts)
+    // replaces it.
+    JSG_NESTED_TYPE(Navigator);
+
+    // Under enable_global_performance_classes or enable_nodejs_perf_hooks_module.
+    JSG_NESTED_TYPE(Performance);
+    JSG_NESTED_TYPE(PerformanceEntry);
+    JSG_NESTED_TYPE(PerformanceMark);
+    JSG_NESTED_TYPE(PerformanceMeasure);
+    JSG_NESTED_TYPE(PerformanceResourceTiming);
+    JSG_NESTED_TYPE(PerformanceObserver);
+    JSG_NESTED_TYPE(PerformanceObserverEntryList);
+
+    JSG_TS_ROOT();
+    JSG_TS_OVERRIDE(type GlobalNestedTypes = never);
+  }
+};
+
 #define EW_GLOBAL_SCOPE_ISOLATE_TYPES                                                              \
   api::WorkerGlobalScope, api::ServiceWorkerGlobalScope, api::ExecutionContext,                    \
       api::ExportedHandler, api::Navigator, api::NavigatorNative, api::AlarmInvocationInfo,        \
       api::Immediate, api::Cloudflare, api::CachePurgeError, api::CachePurgeResult,                \
-      api::CachePurgeOptions, api::CacheContext, api::AccessContext
+      api::CachePurgeOptions, api::CacheContext, api::AccessContext, api::GlobalNestedTypes
 // The list of global-scope.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 }  // namespace workerd::api

@@ -11,6 +11,7 @@
 // Instances are marked uncloneable, so serializing one throws
 // DataCloneError.
 
+import type { RuntimePrimordials } from '../runtime-primordials';
 import type {
   SearchParamsEntry,
   SearchParamsStore,
@@ -28,7 +29,6 @@ import type {
 } from '../webidl-iterable';
 
 const {
-  BlobPrototypeSlice,
   Error,
   FunctionPrototypeCall,
   IteratorPrototype,
@@ -43,6 +43,10 @@ const {
   SymbolToStringTag,
   TypeError,
 } = primordials;
+
+const {
+  BlobPrototypeSlice,
+}: RuntimePrimordials = require('runtime-primordials');
 
 const {
   HREF,

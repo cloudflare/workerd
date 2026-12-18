@@ -64,7 +64,15 @@ constexpr kj::StringPtr AUDIT_SCRIPT = R"js((function () {
     'atob', 'btoa', 'self', 'global', 'origin', 'navigator', 'Navigator', 'Cloudflare',
     'scheduler', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask',
     'setImmediate', 'clearImmediate', 'EventTarget', 'reportError', 'crypto', 'caches',
-    'performance', 'Buffer', 'process',
+    'performance', 'Buffer', 'process', 'WorkerGlobalScope', 'Event', 'ExtendableEvent',
+    'CustomEvent', 'PromiseRejectionEvent', 'FetchEvent', 'TailEvent', 'TraceEvent',
+    'ScheduledEvent', 'MessageEvent', 'CloseEvent', 'ErrorEvent', 'Headers', 'Body', 'Request',
+    'Response', 'WebSocket', 'WebSocketPair', 'WebSocketRequestResponsePair', 'AbortController',
+    'AbortSignal', 'TextDecoder', 'Blob', 'File', 'FormData', 'Crypto', 'SubtleCrypto', 'CryptoKey',
+    'CacheStorage', 'Cache', 'HTMLRewriter', 'FileSystemHandle', 'FileSystemFileHandle',
+    'FileSystemDirectoryHandle', 'StorageManager', 'Performance', 'PerformanceEntry',
+    'PerformanceMark', 'PerformanceMeasure', 'PerformanceResourceTiming', 'PerformanceObserver',
+    'PerformanceObserverEntryList',
   ]) {
     INSTALLED_GLOBALS[name] = true;
   }

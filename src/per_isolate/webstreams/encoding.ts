@@ -17,6 +17,7 @@ import type {
   WritableStream as WritableStreamType,
 } from './types';
 import type { CommonHelpers } from './common';
+import type { RuntimePrimordials } from '../runtime-primordials';
 import type { SerializationHelpers } from '../serialization';
 import type { TextDecoderHelpers } from '../text-decoder';
 
@@ -31,18 +32,17 @@ const {
   uncurryThis,
 } = primordials;
 
+const runtimePrimordials: RuntimePrimordials = require('runtime-primordials');
 const kCppTextDecoder: TextDecoderHelpers = {
-  TextDecoder: primordials.TextDecoder,
-  TextDecoderDecode: primordials.TextDecoderDecode,
-  TextDecoderEncodingGet: primordials.TextDecoderEncodingGet,
-  TextDecoderFatalGet: primordials.TextDecoderFatalGet,
-  TextDecoderIgnoreBOMGet: primordials.TextDecoderIgnoreBOMGet,
+  TextDecoder: runtimePrimordials.TextDecoder,
+  TextDecoderDecode: runtimePrimordials.TextDecoderDecode,
+  TextDecoderEncodingGet: runtimePrimordials.TextDecoderEncodingGet,
+  TextDecoderFatalGet: runtimePrimordials.TextDecoderFatalGet,
+  TextDecoderIgnoreBOMGet: runtimePrimordials.TextDecoderIgnoreBOMGet,
 };
 
-// webstreams/encoding.ts may load in main.ts (during zygote snapshot
-// creation, before nativeOps('bootstrap').getCompatFlags() is available),
-// whereas text-decoder.ts reads compat flags at load time. Resolve
-// text-decoder lazily on first use.
+// text-decoder.ts is resolved on first use, so that it loads only once a
+// TextDecoderStream is made.
 let tsTextDecoder: TextDecoderHelpers | undefined;
 function getTextDecoderHelpers(): TextDecoderHelpers {
   if (autogates['ts-text-decoder']) {

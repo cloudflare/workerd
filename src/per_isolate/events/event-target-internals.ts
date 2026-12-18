@@ -71,7 +71,11 @@
 //   isTrusted, neither bubbling nor cancelable, an empty message and
 //   filename, and line and column 0.
 
-const { EventTarget, FunctionPrototypeCall, SafeWeakMap } = primordials;
+import type { RuntimePrimordials } from '../runtime-primordials';
+
+const { FunctionPrototypeCall, SafeWeakMap } = primordials;
+
+const { EventTarget }: RuntimePrimordials = require('runtime-primordials');
 
 const {
   setListenerCountHook,

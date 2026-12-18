@@ -128,6 +128,7 @@
 //
 // Nothing in this module is ever exposed to user code.
 
+import type { RuntimePrimordials } from '../runtime-primordials';
 import type {
   ByteStreamConsumer as ByteStreamConsumerType,
   PendingRead,
@@ -149,11 +150,6 @@ import type { CommonHelpers } from './common';
 import type { ViewExtentHelpers } from './view-extent';
 
 const {
-  AbortController,
-  AbortControllerAbort,
-  AbortControllerSignalGet,
-  AbortSignalAbortedGet,
-  AbortSignalReasonGet,
   ArrayPrototypePush,
   BigInt,
   NumberIsNaN,
@@ -170,6 +166,14 @@ const {
   Uint8Array,
   FunctionPrototypeCall,
 } = primordials;
+
+const {
+  AbortController,
+  AbortControllerAbort,
+  AbortControllerSignalGet,
+  AbortSignalAbortedGet,
+  AbortSignalReasonGet,
+}: RuntimePrimordials = require('runtime-primordials');
 
 const { isArrayBufferView, isUint8Array } = nativeOps('types');
 const { getPrivateSymbol, markPromiseHandled } = nativeOps('util');

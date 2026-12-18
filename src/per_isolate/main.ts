@@ -49,6 +49,10 @@ const {
 
 const globalPrototype = ObjectGetPrototypeOf(globalThis) as object;
 
+// The C++ classes of the global scope (GlobalNestedTypes), and the scripts
+// that capture or extend them, such as the TypeScript Web Streams, load in
+// main-post.ts: how JSG builds a class depends on the compatibility flags.
+
 require('serialization');
 
 // performance.now() and performance.timeOrigin, on Performance.prototype.
@@ -56,10 +60,6 @@ require('serialization');
 require('performance/now').install(
   nativeOps('performance').getPerformancePrototype()
 );
-
-if (autogates['ts-web-streams']) {
-  require('webstreams/installer').installWebStreams();
-}
 
 // structuredClone() and reportError(), installed where JSG_METHOD installed
 // the C++ methods they replaced, on ServiceWorkerGlobalScope.prototype, with

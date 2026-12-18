@@ -232,11 +232,13 @@ declare namespace WebAssembly {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ServiceWorkerGlobalScope)
  */
 interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
-  WorkerGlobalScope: typeof WorkerGlobalScope;
   fetch(
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
+  setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
+  clearImmediate(immediate: Immediate | null): void;
+  WorkerGlobalScope: typeof WorkerGlobalScope;
   Event: typeof Event;
   ExtendableEvent: typeof ExtendableEvent;
   CustomEvent: typeof CustomEvent;
@@ -247,26 +249,7 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   ScheduledEvent: typeof ScheduledEvent;
   MessageEvent: typeof MessageEvent;
   CloseEvent: typeof CloseEvent;
-  ReadableStreamDefaultReader: typeof ReadableStreamDefaultReader;
-  ReadableStreamBYOBReader: typeof ReadableStreamBYOBReader;
-  ReadableStream: typeof ReadableStream;
-  WritableStream: typeof WritableStream;
-  WritableStreamDefaultWriter: typeof WritableStreamDefaultWriter;
-  TransformStream: typeof TransformStream;
-  ByteLengthQueuingStrategy: typeof ByteLengthQueuingStrategy;
-  CountQueuingStrategy: typeof CountQueuingStrategy;
   ErrorEvent: typeof ErrorEvent;
-  ReadableStreamBYOBRequest: typeof ReadableStreamBYOBRequest;
-  ReadableStreamDefaultController: typeof ReadableStreamDefaultController;
-  ReadableByteStreamController: typeof ReadableByteStreamController;
-  WritableStreamDefaultController: typeof WritableStreamDefaultController;
-  TransformStreamDefaultController: typeof TransformStreamDefaultController;
-  setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
-  clearImmediate(immediate: Immediate | null): void;
-  CompressionStream: typeof CompressionStream;
-  DecompressionStream: typeof DecompressionStream;
-  TextEncoderStream: typeof TextEncoderStream;
-  TextDecoderStream: typeof TextDecoderStream;
   Headers: typeof Headers;
   Body: typeof Body;
   Request: typeof Request;
@@ -277,7 +260,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   AbortController: typeof AbortController;
   AbortSignal: typeof AbortSignal;
   TextDecoder: typeof TextDecoder;
-  Navigator: typeof Navigator;
   Blob: typeof Blob;
   File: typeof File;
   FormData: typeof FormData;
@@ -286,9 +268,31 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   CryptoKey: typeof CryptoKey;
   CacheStorage: typeof CacheStorage;
   Cache: typeof Cache;
+  HTMLRewriter: typeof HTMLRewriter;
+  ReadableStreamDefaultReader: typeof ReadableStreamDefaultReader;
+  ReadableStreamBYOBReader: typeof ReadableStreamBYOBReader;
+  ReadableStream: typeof ReadableStream;
+  WritableStream: typeof WritableStream;
+  WritableStreamDefaultWriter: typeof WritableStreamDefaultWriter;
+  TransformStream: typeof TransformStream;
+  ByteLengthQueuingStrategy: typeof ByteLengthQueuingStrategy;
+  CountQueuingStrategy: typeof CountQueuingStrategy;
+  CompressionStream: typeof CompressionStream;
+  DecompressionStream: typeof DecompressionStream;
+  TextEncoderStream: typeof TextEncoderStream;
+  TextDecoderStream: typeof TextDecoderStream;
   FixedLengthStream: typeof FixedLengthStream;
   IdentityTransformStream: typeof IdentityTransformStream;
-  HTMLRewriter: typeof HTMLRewriter;
+  ReadableStreamBYOBRequest: typeof ReadableStreamBYOBRequest;
+  ReadableStreamDefaultController: typeof ReadableStreamDefaultController;
+  ReadableByteStreamController: typeof ReadableByteStreamController;
+  WritableStreamDefaultController: typeof WritableStreamDefaultController;
+  TransformStreamDefaultController: typeof TransformStreamDefaultController;
+  FileSystemHandle: typeof FileSystemHandle;
+  FileSystemFileHandle: typeof FileSystemFileHandle;
+  FileSystemDirectoryHandle: typeof FileSystemDirectoryHandle;
+  FileSystemWritableFileStream: typeof FileSystemWritableFileStream;
+  StorageManager: typeof StorageManager;
   Performance: typeof Performance;
   PerformanceEntry: typeof PerformanceEntry;
   PerformanceMark: typeof PerformanceMark;
@@ -302,6 +306,7 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   performance: Performance;
   Cloudflare: Cloudflare;
   navigator: Navigator;
+  Navigator: typeof Navigator;
   DOMException: typeof DOMException;
   QuotaExceededError: typeof QuotaExceededError;
   TextEncoder: typeof TextEncoder;
@@ -3514,6 +3519,176 @@ interface ContainerStartResources {
   vcpu: number;
   memoryMib: number;
   diskMb: number;
+}
+/**
+ * The **`FileSystemHandle`** interface of the File System API is an object which represents a file or directory entry. Multiple handles can represent the same entry. For the most part you do not work with FileSystemHandle directly but rather its child interfaces FileSystemFileHandle and FileSystemDirectoryHandle.
+ * Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemHandle)
+ */
+declare abstract class FileSystemHandle {
+  /**
+   * The **`kind`** read-only property of the FileSystemHandle interface returns the type of entry. This is 'file' if the associated entry is a file or 'directory'. It is used to distinguish files from directories when iterating over the contents of a directory.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemHandle/kind)
+   */
+  get kind(): string;
+  /**
+   * The **`name`** read-only property of the FileSystemHandle interface returns the name of the entry represented by handle.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemHandle/name)
+   */
+  get name(): string;
+  /**
+   * The **`isSameEntry()`** method of the FileSystemHandle interface compares two handles to see if the associated entries (either a file or directory) match.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemHandle/isSameEntry)
+   */
+  isSameEntry(other: FileSystemHandle): Promise<boolean>;
+  getUniqueId(): Promise<string>;
+  remove(options?: FileSystemHandleRemoveOptions): Promise<void>;
+}
+/**
+ * The **`FileSystemFileHandle`** interface of the File System API represents a handle to a file system entry. The interface is accessed through the window.showOpenFilePicker() method.
+ * Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemFileHandle)
+ */
+declare abstract class FileSystemFileHandle extends FileSystemHandle {
+  /**
+   * The **`getFile()`** method of the FileSystemFileHandle interface returns a Promise which resolves to a File object representing the state on disk of the entry represented by the handle.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemFileHandle/getFile)
+   */
+  getFile(): Promise<File>;
+  /**
+   * The **`createWritable()`** method of the FileSystemFileHandle interface creates a FileSystemWritableFileStream that can be used to write to a file. The method returns a Promise which resolves to this created stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemFileHandle/createWritable)
+   */
+  createWritable(
+    options?: FileSystemFileHandleFileSystemCreateWritableOptions,
+  ): Promise<FileSystemWritableFileStream>;
+}
+/**
+ * The **`FileSystemDirectoryHandle`** interface of the File System API provides a handle to a file system directory.
+ * Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemDirectoryHandle)
+ */
+declare abstract class FileSystemDirectoryHandle extends FileSystemHandle {
+  /**
+   * The **`getFileHandle()`** method of the FileSystemDirectoryHandle interface returns a FileSystemFileHandle for a file with the specified name, within the directory the method is called.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemDirectoryHandle/getFileHandle)
+   */
+  getFileHandle(
+    name: string,
+    options?: FileSystemDirectoryHandleFileSystemGetFileOptions,
+  ): Promise<FileSystemFileHandle>;
+  /**
+   * The **`getDirectoryHandle()`** method of the FileSystemDirectoryHandle interface returns a FileSystemDirectoryHandle for a subdirectory with the specified name within the directory handle on which the method is called.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemDirectoryHandle/getDirectoryHandle)
+   */
+  getDirectoryHandle(
+    name: string,
+    options?: FileSystemDirectoryHandleFileSystemGetDirectoryOptions,
+  ): Promise<FileSystemDirectoryHandle>;
+  /**
+   * The **`removeEntry()`** method of the FileSystemDirectoryHandle interface attempts to remove an entry if the directory handle contains a file or directory called the name specified.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemDirectoryHandle/removeEntry)
+   */
+  removeEntry(
+    name: string,
+    options?: FileSystemDirectoryHandleFileSystemRemoveOptions,
+  ): Promise<void>;
+  /**
+   * The **`resolve()`** method of the FileSystemDirectoryHandle interface returns an Array of directory names from the parent handle to the specified child entry, with the name of the child entry as the last array item.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemDirectoryHandle/resolve)
+   */
+  resolve(possibleDescendant: FileSystemHandle): Promise<string[]>;
+  entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
+  keys(): AsyncIterableIterator<string>;
+  values(): AsyncIterableIterator<FileSystemHandle>;
+  forEach(
+    callback: (
+      param0: string,
+      param1: FileSystemHandle,
+      param2: FileSystemDirectoryHandle,
+    ) => void,
+    thisArg?: any,
+  ): void;
+  [Symbol.asyncIterator](): AsyncIterableIterator<[string, FileSystemHandle]>;
+}
+/**
+ * The **`FileSystemWritableFileStream`** interface of the File System API is a WritableStream object with additional convenience methods, which operates on a single file on disk. The interface is accessed through the FileSystemFileHandle.createWritable() method.
+ * Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemWritableFileStream)
+ */
+declare abstract class FileSystemWritableFileStream extends WritableStream {
+  /**
+   * The **`write()`** method of the FileSystemWritableFileStream interface writes content into the file the method is called on, at the current file cursor offset.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemWritableFileStream/write)
+   */
+  write(
+    data:
+      | Blob
+      | (ArrayBuffer | ArrayBufferView)
+      | string
+      | FileSystemFileWriteParams,
+  ): Promise<void>;
+  /**
+   * The **`seek()`** method of the FileSystemWritableFileStream interface updates the current file cursor offset to the position (in bytes) specified when calling the method.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemWritableFileStream/seek)
+   */
+  seek(position: number): Promise<void>;
+  /**
+   * The **`truncate()`** method of the FileSystemWritableFileStream interface resizes the file associated with the stream to the specified size in bytes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileSystemWritableFileStream/truncate)
+   */
+  truncate(size: number): Promise<void>;
+}
+/**
+ * The **`StorageManager`** interface of the Storage API provides an interface for managing persistence permissions and estimating available storage. You can get a reference to this interface using either navigator.storage or WorkerNavigator.storage.
+ * Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/StorageManager)
+ */
+declare abstract class StorageManager {
+  /**
+   * The **`getDirectory()`** method of the StorageManager interface is used to obtain a reference to a FileSystemDirectoryHandle object allowing access to a directory and its contents, stored in the origin private file system (OPFS).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/StorageManager/getDirectory)
+   */
+  getDirectory(): Promise<FileSystemDirectoryHandle>;
+}
+interface FileSystemFileHandleFileSystemCreateWritableOptions {
+  keepExistingData?: boolean;
+}
+interface FileSystemDirectoryHandleFileSystemGetFileOptions {
+  create: boolean;
+}
+interface FileSystemDirectoryHandleFileSystemGetDirectoryOptions {
+  create: boolean;
+}
+interface FileSystemDirectoryHandleFileSystemRemoveOptions {
+  recursive: boolean;
+}
+interface FileSystemFileWriteParams {
+  type: string;
+  size?: number;
+  position?: number;
+  data?: (Blob | (ArrayBuffer | ArrayBufferView) | string) | null;
+}
+interface FileSystemHandleRemoveOptions {
+  recursive?: boolean;
 }
 type LoopbackForExport<
   T extends

@@ -11,6 +11,7 @@
 // are promise pairs; at most one sink operation (write or close) is in
 // flight at a time.
 
+import type { RuntimePrimordials } from '../runtime-primordials';
 import type {
   PromiseWithResolvers as PromiseWithResolversType,
   QueuingStrategy,
@@ -24,9 +25,6 @@ import type {
 } from './ring-buffer';
 
 const {
-  AbortController,
-  AbortControllerAbort,
-  AbortControllerSignalGet,
   ArrayBufferPrototypeByteLengthGet,
   NumberIsNaN,
   ObjectDefineProperties,
@@ -42,6 +40,12 @@ const {
   TypeError,
   FunctionPrototypeCall,
 } = primordials;
+
+const {
+  AbortController,
+  AbortControllerAbort,
+  AbortControllerSignalGet,
+}: RuntimePrimordials = require('runtime-primordials');
 
 const { isArrayBuffer, isArrayBufferView } = nativeOps('types');
 const { utf8Length } = nativeOps('encoding');

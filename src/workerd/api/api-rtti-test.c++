@@ -41,6 +41,13 @@ KJ_TEST("WorkerGlobalScope") {
 KJ_TEST("ServiceWorkerGlobalScope") {
   jsg::rtti::Builder builder((CompatibilityFlags::Reader()));
   builder.structure<ServiceWorkerGlobalScope>();
+  // fetch() returns a Response.
+  KJ_EXPECT(builder.structure("workerd::api::Response"_kj) != kj::none);
+}
+
+KJ_TEST("GlobalNestedTypes") {
+  jsg::rtti::Builder builder((CompatibilityFlags::Reader()));
+  builder.structure<GlobalNestedTypes>();
   KJ_EXPECT(builder.structure("workerd::api::DurableObjectId"_kj) != kj::none);
 }
 

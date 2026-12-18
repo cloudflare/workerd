@@ -13,6 +13,10 @@ const specCompliantPropertyAttributes =
 // spec_compliant_property_attributes it is also on
 // ServiceWorkerGlobalScope.prototype, and a non-enumerable own property of the
 // global, as Web IDL installs an interface.
+//
+// The global's prototype chain and the exposed WorkerGlobalScope class come
+// from different JSG templates, so the global's WorkerGlobalScope prototype is
+// a different object from WorkerGlobalScope.prototype. EventTarget is on both.
 export const eventTargetGlobal = {
   test() {
     const serviceWorkerGlobalScopePrototype = Object.getPrototypeOf(globalThis);
@@ -37,6 +41,13 @@ export const eventTargetGlobal = {
     deepStrictEqual(
       Object.getOwnPropertyDescriptor(
         workerGlobalScopePrototype,
+        'EventTarget'
+      ),
+      inherited
+    );
+    deepStrictEqual(
+      Object.getOwnPropertyDescriptor(
+        globalThis.WorkerGlobalScope.prototype,
         'EventTarget'
       ),
       inherited

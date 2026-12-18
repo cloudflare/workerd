@@ -23,11 +23,10 @@
 
 import type { IsObjectHelpers } from './is-object';
 import type { RuntimeClassHelpers } from './runtime-class';
+import type { RuntimePrimordials } from './runtime-primordials';
 import type { SerializationHelpers } from './serialization';
 
 const {
-  AbortSignalAbortedGet,
-  AbortSignalReasonGet,
   ErrorCaptureStackTrace,
   ObjectCreate,
   ObjectDefineProperties,
@@ -36,6 +35,11 @@ const {
   PromiseReject,
   TypeError: TypeErrorCtor,
 } = primordials;
+
+const {
+  AbortSignalAbortedGet,
+  AbortSignalReasonGet,
+}: RuntimePrimordials = require('runtime-primordials');
 
 const { isObject } = require('is-object') as IsObjectHelpers;
 const {

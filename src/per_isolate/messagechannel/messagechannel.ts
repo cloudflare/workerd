@@ -71,6 +71,7 @@ import type {
 } from '../events/event-target-internals';
 import type { IsObjectHelpers } from '../is-object';
 import type { RuntimeClassHelpers } from '../runtime-class';
+import type { RuntimePrimordials } from '../runtime-primordials';
 import type { WebIdlIterableHelpers } from '../webidl-iterable';
 import type {
   MessageChannel as PublishedMessageChannel,
@@ -81,7 +82,6 @@ const {
   ArrayIsArray,
   ArrayPrototypePush,
   Error,
-  EventTargetPrototype,
   ObjectDefineProperties,
   ObjectGetOwnPropertyDescriptor,
   ObjectSetPrototypeOf,
@@ -91,6 +91,10 @@ const {
   WeakRef,
   WeakRefPrototypeDeref,
 } = primordials;
+
+const {
+  EventTargetPrototype,
+}: RuntimePrimordials = require('runtime-primordials');
 
 const { cloneMessageData } = nativeOps('serialization');
 const { getPrivateSymbol, queueReaction } = nativeOps('util');
