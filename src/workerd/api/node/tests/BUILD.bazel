@@ -717,19 +717,14 @@ wd_test(
     data = ["http-client-path-ssrf-test.js"],
 )
 
-js_binary(
-    name = "http-server-nodejs-server",
-    entry_point = "http-server-nodejs-server.js",
-)
-
 wd_test(
+    # Runs 26 sequential HTTP server test cases; under arm64 debug @all-autogates
+    # (where --predictable compiles the TypeScript bootstrap from source), total
+    # runtime can exceed the 15s medium timeout.
+    size = "large",
     src = "http-server-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["http-server-nodejs-test.js"],
-    sidecar = "http-server-nodejs-server",
-    sidecar_port_bindings = [
-        "PONG_SERVER_PORT",
-    ],
 )
 
 js_binary(

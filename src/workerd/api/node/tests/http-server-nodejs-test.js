@@ -23,16 +23,6 @@ import qs from 'node:querystring';
 // Tests run sequentially, so a single shared variable is safe.
 let currentTestPort;
 
-export const checkPortsSetCorrectly = {
-  test(_ctrl, env) {
-    const keys = ['PONG_SERVER_PORT'];
-    for (const key of keys) {
-      strictEqual(typeof env[key], 'string');
-      ok(env[key].length > 0);
-    }
-  },
-};
-
 export class GlobalService extends WorkerEntrypoint {
   async fetch(request) {
     await rejects(handleAsNodeRequest({}, request), {
