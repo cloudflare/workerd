@@ -4,6 +4,7 @@
 #include "util.h"
 
 #include <workerd/api/mimetype-js.h>
+#include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/tracer.h>
@@ -109,6 +110,14 @@ bool UtilModule::isMimeParamValue(kj::String s) {
 
 void UtilModule::markUncloneable(jsg::Lock& js, jsg::JsObject value) {
   value.setPrivate(js, jsg::JS_SERIALIZE_MODE_KEY, js.num(jsg::JS_SERIALIZE_MODE_UNCLONEABLE));
+}
+
+jsg::JsValue UtilModule::getRuntimeClassHelpers(jsg::Lock& js) {
+  return requireBootstrapExport(js, "runtime-class"_kj);
+}
+
+jsg::JsValue UtilModule::getSerializationHelpers(jsg::Lock& js) {
+  return requireBootstrapExport(js, "serialization"_kj);
 }
 
 #define V(Type)                                                                                    \

@@ -1,0 +1,17 @@
+load("//:build/wd_bench.bzl", "wd_bench")
+
+# The AsyncLocalStorage and AsyncResource benchmarks, against the C++
+# classes and the TypeScript ones (TS_ASYNC_LOCAL_STORAGE). Enabling every
+# autogate enables TS_ASYNC_LOCAL_STORAGE, so the C++ config has no
+# @all-autogates variant; the TypeScript config enables it itself.
+
+wd_bench(
+    src = "async-local-storage-cpp.wd-bench",
+    data = ["async-local-storage.js"],
+    generate_all_autogates_variant = False,
+)
+
+wd_bench(
+    src = "async-local-storage-ts.wd-bench",
+    data = ["async-local-storage.js"],
+)

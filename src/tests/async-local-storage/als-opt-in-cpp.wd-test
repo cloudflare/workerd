@@ -1,0 +1,29 @@
+using Workerd = import "/workerd/workerd.capnp";
+using AlsModules = import "als-modules.capnp";
+
+# The C++ cell with the dateless opt-ins that change how JSG lays out a class.
+#
+# No compatibilityDate: the wd_test variants supply the date axis, and the
+# tests must hold at both extremes (bind_asynclocalstorage_snapshot_to_request
+# and set_tostring_tag are on only at the newer one).
+
+const unitTests :Workerd.Config = (
+  v8Flags = ["--expose-gc"],
+  services = [
+    ( name = "als-opt-in-cpp",
+      worker = (
+        modules = AlsModules.modules,
+        compatibilityFlags = ["nodejs_compat", "enable_weak_ref", "rpc", "spec_compliant_property_attributes", "immutable_api_prototypes"],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "SELF", service = "als-opt-in-cpp"),
+          (name = "TERMINATOR", durableObjectNamespace = "Terminator"),
+        ],
+        durableObjectNamespaces = [
+          (className = "Terminator", uniqueKey = "als-suite-terminator"),
+        ],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+  ],
+);

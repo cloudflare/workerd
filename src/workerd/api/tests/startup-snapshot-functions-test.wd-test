@@ -23,6 +23,7 @@ const unitTests :Workerd.Config = (
         bindings = [
           (name = "create-require", service = "create-require"),
           (name = "bind", service = "bind"),
+          (name = "bind-root", service = "bind-root"),
           (name = "atob-btoa", service = "atob-btoa"),
         ],
       )
@@ -48,6 +49,19 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = .compatibilityFlags,
         bindings = [
           (name = "MODE", json = "\"bind\""),
+        ],
+      )
+    ),
+    # The same, bound outside any store: the zygote rejects the C++ function, but the TypeScript
+    # closure (TS_ASYNC_LOCAL_STORAGE) captures only the root frame, which can be copied.
+    ( name = "bind-root",
+      worker = (
+        modules = [
+          (name = "worker.js", esModule = embed "startup-snapshot-functions-case-test.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"bind-root\""),
         ],
       )
     ),

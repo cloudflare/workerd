@@ -198,7 +198,12 @@ namespace workerd::util {
   /* KV namespace bindings are the TypeScript KvNamespace (src/per_isolate/kv/) over the Rust      \
      KvHandle (src/workerd/api/kv-handle/) rather than the C++ class in api/kv.h. The gate is read \
      when a binding is made. */                                                                    \
-  V(TS_KV_NAMESPACE)
+  V(TS_KV_NAMESPACE)                                                                               \
+  /* node:async_hooks' AsyncLocalStorage and AsyncResource are the TypeScript classes in           \
+     src/node/internal/async_local_storage.ts rather than the C++ ones in                          \
+     api/node/async-hooks.h. Both use the same jsg::AsyncContextFrame, so stores propagate         \
+     through promises and I/O the same way. */                                                     \
+  V(TS_ASYNC_LOCAL_STORAGE)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

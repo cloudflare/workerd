@@ -5,6 +5,7 @@
 
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
+#include <workerd/util/autogate.h>
 
 namespace workerd::api::node {
 
@@ -180,6 +181,54 @@ v8::Local<v8::Value> AsyncResource::runInAsyncScope(jsg::Lock& js,
 
 kj::Arc<jsg::AsyncContextFrame::StorageKey> AsyncLocalStorage::getKey() {
   return key.addRef();
+}
+
+bool AsyncContextOps::isEnabled() {
+  return util::Autogate::isEnabled(util::AutogateKey::TS_ASYNC_LOCAL_STORAGE);
+}
+
+jsg::Ref<AsyncContextKey> AsyncContextOps::createKey(jsg::Lock& js) {
+  return js.alloc<AsyncContextKey>();
+}
+
+jsg::JsValue AsyncContextKey::get(jsg::Lock& js, jsg::JsValue missing) {
+  KJ_IF_SOME(frame, jsg::AsyncContextFrame::current(js)) {
+    KJ_IF_SOME(value, frame.get(*key)) {
+      return jsg::JsValue(value.getHandle(js));
+    }
+  }
+  return missing;
+}
+
+jsg::JsValue AsyncContextKey::enter(jsg::Lock& js, jsg::JsValue store) {
+  auto prior = jsg::AsyncContextFrame::currentWrapper(js);
+  auto frame = jsg::AsyncContextFrame::create(
+      js, jsg::AsyncContextFrame::StorageEntry(key.addRef(), js.v8Ref<v8::Value>(store)));
+  jsg::AsyncContextFrame::enter(js, *frame);
+  return prior;
+}
+
+void AsyncContextOps::restore(jsg::Lock& js, jsg::JsValue prior) {
+  jsg::AsyncContextFrame::enterWrapper(js, prior);
+}
+
+jsg::Ref<CapturedAsyncContext> AsyncContextOps::capture(jsg::Lock& js) {
+  auto frame = jsg::AsyncContextFrame::currentRef(js);
+  kj::Maybe<IoContext::Id> id;
+  if (frame != kj::none) id = getIoContextId(js);
+  return js.alloc<CapturedAsyncContext>(kj::mv(frame), id);
+}
+
+jsg::Ref<CapturedAsyncContext> AsyncContextOps::captureWithRequest(jsg::Lock& js) {
+  return js.alloc<CapturedAsyncContext>(jsg::AsyncContextFrame::currentRef(js), getIoContextId(js));
+}
+
+jsg::JsValue CapturedAsyncContext::enter(jsg::Lock& js) {
+  validateIoContext(js, ioContextId);
+  auto prior = jsg::AsyncContextFrame::currentWrapper(js);
+  jsg::AsyncContextFrame::enter(js,
+      frame.map([](jsg::Ref<jsg::AsyncContextFrame>& f) -> jsg::AsyncContextFrame& { return *f; }));
+  return prior;
 }
 
 }  // namespace workerd::api::node

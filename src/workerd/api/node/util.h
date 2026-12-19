@@ -120,6 +120,12 @@ class UtilModule final: public jsg::Object {
   // structuredClone() copies such an instance as a plain object of its own properties.
   void markUncloneable(jsg::Lock& js, jsg::JsObject value);
 
+  // The exports of the per-isolate bootstrap's runtime-class and serialization modules, for
+  // classes implemented in src/node that stand in for a JSG resource type the way the bootstrap's
+  // own classes do.
+  jsg::JsValue getRuntimeClassHelpers(jsg::Lock& js);
+  jsg::JsValue getSerializationHelpers(jsg::Lock& js);
+
   struct CallSiteEntry {
     kj::String functionName;
     kj::String scriptName;
@@ -156,6 +162,8 @@ class UtilModule final: public jsg::Object {
 
   JSG_RESOURCE_TYPE(UtilModule) {
     JSG_READONLY_INSTANCE_PROPERTY(kResourceTypeInspect, getResourceTypeInspect);
+    JSG_READONLY_INSTANCE_PROPERTY(runtimeClass, getRuntimeClassHelpers);
+    JSG_READONLY_INSTANCE_PROPERTY(serialization, getSerializationHelpers);
 
     JSG_STATIC_CONSTANT(ALL_PROPERTIES);
     JSG_STATIC_CONSTANT(ONLY_ENUMERABLE);

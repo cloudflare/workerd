@@ -2961,10 +2961,13 @@ kj::Maybe<RequestObserver&> Worker::Lock::TakeSynchronously::getRequest() {
 struct Worker::Lock::Impl {
   Isolate::Impl::Lock recordedLock;
   jsg::Lock& inner;
+  // Declared after the lock, so it is destroyed while the lock is still held.
+  jsg::AsyncContextFrame::RestoreScope frameRestore;
 
   Impl(const Worker& worker, LockType lockType, jsg::V8StackScope& stackScope)
       : recordedLock(worker.getIsolate(), lockType, stackScope),
-        inner(*recordedLock.lock) {}
+        inner(*recordedLock.lock),
+        frameRestore(inner) {}
 };
 
 Worker::Lock::Lock(const Worker& constWorker, LockType lockType, jsg::V8StackScope& stackScope)

@@ -2254,6 +2254,22 @@ To install several storage cells in one frame, pass a mutable array of
 and inherited storage is copied once. All of the cells remain available to asynchronous work
 that captures the frame, and leaving the scope restores the previous frame.
 
+### Switching frames from JavaScript
+
+`Scope` and `StorageScope` restore the prior frame when a C++ scope ends. JavaScript that
+switches frames around a call of its own, as the TypeScript `AsyncLocalStorage`
+(`src/node/internal/async_local_storage.ts`) does, uses three statics instead:
+`currentWrapper()` returns the current frame's JavaScript wrapper, or `undefined` in the root
+frame; `enter()` makes a frame current without restoring the prior one; and `enterWrapper()`
+makes a value `currentWrapper()` returned current again, throwing a `TypeError` for any other
+value. The caller restores the prior frame in a `finally`. C++ code uses `Scope` or
+`StorageScope`.
+
+A `finally` doesn't run when V8 terminates execution, so `Worker::Lock` holds a
+`RestoreScope`, which makes the frame that was current when the lock was taken current again
+when the lock is released. A terminated request therefore can't leave its frame current for
+the next one.
+
 ---
 
 ## 15. Memory Tracking (`jsg::MemoryTracker`)

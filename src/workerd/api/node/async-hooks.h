@@ -268,6 +268,90 @@ class AsyncResource final: public jsg::Object {
   }
 };
 
+// A key that one TypeScript AsyncLocalStorage (src/node/internal/async_local_storage.ts) stores
+// its value under in the async context frames. Like the C++ AsyncLocalStorage's, the key dies
+// with its instance, and frames then drop the value.
+class AsyncContextKey final: public jsg::Object {
+ public:
+  AsyncContextKey(): key(kj::arc<jsg::AsyncContextFrame::StorageKey>()) {}
+  ~AsyncContextKey() noexcept(false) {
+    key->reset();
+  }
+
+  // The value under this key in the current frame, or `missing` if it holds none.
+  jsg::JsValue get(jsg::Lock& js, jsg::JsValue missing);
+  // Enters a new frame: the current one with `store` under this key. Returns the prior frame.
+  jsg::JsValue enter(jsg::Lock& js, jsg::JsValue store);
+
+  JSG_RESOURCE_TYPE(AsyncContextKey) {
+    JSG_METHOD(get);
+    JSG_METHOD(enter);
+  }
+
+  // A key only identifies its instance, so the clone gets a key of its own.
+  kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
+    return ownAsWrappable(kj::refcounted<AsyncContextKey>());
+  }
+
+  kj::Arc<jsg::AsyncContextFrame::StorageKey> key;
+};
+
+// The frame current when AsyncLocalStorage.bind(), snapshot() or new AsyncResource() ran, and the
+// request it is tied to, for the TypeScript implementation.
+class CapturedAsyncContext final: public jsg::Object {
+ public:
+  CapturedAsyncContext() = default;
+  CapturedAsyncContext(
+      kj::Maybe<jsg::Ref<jsg::AsyncContextFrame>> frame, kj::Maybe<IoContext::Id> ioContextId)
+      : frame(kj::mv(frame)),
+        ioContextId(ioContextId) {}
+
+  // Checks the request, then enters the captured frame. Returns the prior frame.
+  jsg::JsValue enter(jsg::Lock& js);
+
+  JSG_RESOURCE_TYPE(CapturedAsyncContext) {
+    JSG_METHOD(enter);
+  }
+
+  // As AsyncResource: only a capture of the root frame is clonable.
+  kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
+    if (frame != kj::none) return kj::none;
+    return ownAsWrappable(kj::refcounted<CapturedAsyncContext>());
+  }
+
+  kj::Maybe<jsg::Ref<jsg::AsyncContextFrame>> frame;
+  kj::Maybe<IoContext::Id> ioContextId;
+
+ private:
+  void visitForGc(jsg::GcVisitor& visitor) {
+    visitor.visit(frame);
+  }
+};
+
+// The native side of the TypeScript AsyncLocalStorage and AsyncResource. Each op checks its
+// arguments, since nothing guarantees that only that module calls it.
+class AsyncContextOps final: public jsg::Object {
+ public:
+  static bool isEnabled();
+  static jsg::Ref<AsyncContextKey> createKey(jsg::Lock& js);
+  // Makes current a frame that an enter() returned.
+  static void restore(jsg::Lock& js, jsg::JsValue prior);
+  // Captures the current frame and, if it isn't the root frame, the current request, as
+  // new AsyncResource() does.
+  static jsg::Ref<CapturedAsyncContext> capture(jsg::Lock& js);
+  // Captures the current frame and the current request, even in the root frame, as
+  // AsyncLocalStorage.bind() and snapshot() do.
+  static jsg::Ref<CapturedAsyncContext> captureWithRequest(jsg::Lock& js);
+
+  JSG_RESOURCE_TYPE(AsyncContextOps) {
+    JSG_STATIC_METHOD(isEnabled);
+    JSG_STATIC_METHOD(createKey);
+    JSG_STATIC_METHOD(restore);
+    JSG_STATIC_METHOD(capture);
+    JSG_STATIC_METHOD(captureWithRequest);
+  }
+};
+
 // We have no intention of fully-implementing the Node.js async_hooks module.
 // We provide this because AsyncLocalStorage is exposed via async_hooks in
 // Node.js.
@@ -282,11 +366,13 @@ class AsyncHooksModule final: public jsg::Object {
   JSG_RESOURCE_TYPE(AsyncHooksModule) {
     JSG_NESTED_TYPE(AsyncLocalStorage);
     JSG_NESTED_TYPE(AsyncResource);
+    JSG_NESTED_TYPE(AsyncContextOps);
   }
 };
 
 #define EW_NODE_ASYNCHOOKS_ISOLATE_TYPES                                                           \
   api::node::AsyncHooksModule, api::node::AsyncResource, api::node::AsyncResource::Options,        \
-      api::node::AsyncLocalStorage, api::node::AsyncLocalStorage::AsyncLocalStorageOptions
+      api::node::AsyncLocalStorage, api::node::AsyncLocalStorage::AsyncLocalStorageOptions,        \
+      api::node::AsyncContextKey, api::node::CapturedAsyncContext, api::node::AsyncContextOps
 
 }  // namespace workerd::api::node

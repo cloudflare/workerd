@@ -47,8 +47,7 @@ import {
 } from 'node-internal:validators';
 import { spliceOne } from 'node-internal:internal_utils';
 import { nextTick, emitWarning } from 'node-internal:internal_process';
-import { default as async_hooks } from 'node-internal:async_hooks';
-const { AsyncResource } = async_hooks;
+import { SelectedAsyncResource as AsyncResource } from 'node-internal:async_local_storage';
 
 import { inspect } from 'node-internal:internal_inspect';
 

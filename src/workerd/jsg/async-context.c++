@@ -87,6 +87,27 @@ kj::Maybe<AsyncContextFrame&> AsyncContextFrame::current(v8::Isolate* isolate) {
   return kj::none;
 }
 
+JsValue AsyncContextFrame::currentWrapper(Lock& js) {
+  return JsValue(js.v8Isolate->GetContinuationPreservedEmbedderData().As<v8::Value>());
+}
+
+void AsyncContextFrame::enterWrapper(Lock& js, JsValue frame) {
+  v8::Local<v8::Value> handle = frame;
+  if (handle->IsUndefined()) {
+    maybeSetV8ContinuationContext(js.v8Isolate, kj::none);
+    return;
+  }
+  auto& wrappable = JSG_REQUIRE_NONNULL(Wrappable::tryUnwrapOpaque(js.v8Isolate, handle), TypeError,
+      "Expected an async context frame.");
+  auto* asyncFrame = dynamic_cast<AsyncContextFrame*>(&wrappable);
+  JSG_REQUIRE(asyncFrame != nullptr, TypeError, "Expected an async context frame.");
+  maybeSetV8ContinuationContext(js.v8Isolate, *asyncFrame);
+}
+
+void AsyncContextFrame::enter(Lock& js, kj::Maybe<AsyncContextFrame&> frame) {
+  maybeSetV8ContinuationContext(js.v8Isolate, frame);
+}
+
 Ref<AsyncContextFrame> AsyncContextFrame::create(Lock& js, StorageEntry storageEntry) {
   return js.alloc<AsyncContextFrame>(js, kj::mv(storageEntry));
 }
@@ -256,6 +277,18 @@ AsyncContextFrame::Scope::Scope(Lock& js, kj::Maybe<Ref<AsyncContextFrame>>& res
       })) {}
 
 AsyncContextFrame::Scope::~Scope() noexcept(false) {
+  maybeSetV8ContinuationContext(isolate,
+      prior.map([](Ref<AsyncContextFrame>& frame) -> AsyncContextFrame& { return *frame; }));
+}
+
+AsyncContextFrame::RestoreScope::RestoreScope(Lock& js): isolate(js.v8Isolate) {
+  // The lock that holds this may not have a HandleScope yet.
+  v8::HandleScope handleScope(isolate);
+  prior = currentRef(isolate);
+}
+
+AsyncContextFrame::RestoreScope::~RestoreScope() noexcept(false) {
+  v8::HandleScope handleScope(isolate);
   maybeSetV8ContinuationContext(isolate,
       prior.map([](Ref<AsyncContextFrame>& frame) -> AsyncContextFrame& { return *frame; }));
 }

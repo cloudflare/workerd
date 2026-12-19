@@ -65,6 +65,16 @@ export function isStringOneByteRepresentation(content: string): boolean;
 
 // Makes serializing `value` throw DataCloneError.
 export function markUncloneable(value: object): void;
+// The per-isolate bootstrap's runtime-class and serialization helpers
+// (src/per_isolate/runtime-class.ts and serialization.ts).
+export const runtimeClass: {
+  readonly kIllegalInvocation: string;
+  markAsRuntimeClass: (proto: object, name: string) => void;
+  removeToStringTagUnlessFlagged: (proto: object) => void;
+};
+export const serialization: {
+  markUncloneable: (instance: object) => void;
+};
 
 export function isArrayBufferView(value: unknown): value is ArrayBufferView;
 export function isArgumentsObject(value: unknown): value is IArguments;

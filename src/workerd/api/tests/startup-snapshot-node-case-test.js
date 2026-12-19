@@ -36,8 +36,9 @@ switch (MODE) {
     };
     break;
   case 'als-default':
-    // A default value is a JavaScript value, which the clone of an AsyncLocalStorage cannot
-    // hold, so the zygote rejects the snapshot.
+    // A default value is a JavaScript value, which the clone of the C++ AsyncLocalStorage
+    // cannot hold, so the zygote rejects the snapshot. The TypeScript class (the
+    // TS_ASYNC_LOCAL_STORAGE autogate) keeps it on the heap, which the snapshot carries.
     state = new AsyncLocalStorage({ defaultValue: 'default' });
     break;
   case 'async-resource':
@@ -140,6 +141,8 @@ export default {
     return Response.json({
       mode: MODE,
       snapshotUsed: unsafe.startedFromStartupSnapshot(),
+      // Whether node:async_hooks gives the C++ classes, whose source is native code.
+      nativeAsyncLocalStorage: `${AsyncLocalStorage}`.includes('[native code]'),
       checks: checks(),
     });
   },

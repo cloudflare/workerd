@@ -31,3 +31,23 @@ export class AsyncLocalStorage<T> {
   exit<R>(fn: (...args: unknown[]) => R, ...args: unknown[]): R;
   getStore(): T;
 }
+
+export class AsyncContextKey {
+  get(missing: unknown): unknown;
+  enter(store: unknown): AsyncContextFrameHandle;
+}
+
+export class CapturedAsyncContext {
+  enter(): AsyncContextFrameHandle;
+}
+
+// The opaque wrapper of a jsg::AsyncContextFrame, or undefined for the root frame.
+export type AsyncContextFrameHandle = object | undefined;
+
+export const AsyncContextOps: {
+  isEnabled: () => boolean;
+  createKey: () => AsyncContextKey;
+  restore: (prior: AsyncContextFrameHandle) => void;
+  capture: () => CapturedAsyncContext;
+  captureWithRequest: () => CapturedAsyncContext;
+};
