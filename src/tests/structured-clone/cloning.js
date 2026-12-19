@@ -78,7 +78,7 @@ export const valueGetterThrows = {
 };
 
 export const transferSemantics = {
-  test() {
+  async test() {
     {
       // A view transfers its buffer.
       const view = new Uint8Array([1, 2, 3]);
@@ -92,6 +92,19 @@ export const transferSemantics = {
       structuredClone(buffer, { transfer: [buffer, buffer] });
       strictEqual(buffer.byteLength, 0);
       structuredClone(buffer, { transfer: [buffer] });
+    }
+    {
+      // Duplicate views must not shift the transfer IDs of later buffers.
+      const first = new Uint8Array([42]);
+      const second = new Uint8Array([7, 8]);
+      const clone = structuredClone([second, first, first.buffer], {
+        transfer: [first, new Int8Array(first.buffer), first.buffer, second],
+      });
+      strictEqual(first.buffer.byteLength, 0);
+      strictEqual(second.buffer.byteLength, 0);
+      deepStrictEqual([...clone[0]], [7, 8]);
+      deepStrictEqual([...clone[1]], [42]);
+      strictEqual(clone[1].buffer, clone[2]);
     }
     {
       // A transferred buffer is detached only after the value is written.
@@ -120,6 +133,55 @@ export const transferSemantics = {
           e.name === 'DataCloneError' &&
           e.message === 'Object is not transferable.'
       );
+    }
+    {
+      // A getter that transfers a ResizableArrayBuffer during serialization
+      // moves its BackingStore to the new buffer; the clone must not alias it.
+      const rab = new ArrayBuffer(4096, { maxByteLength: 1048576 });
+      new Uint8Array(rab)[0] = 99;
+      let stolen;
+      const clone = structuredClone(
+        {
+          ab: rab,
+          get steal() {
+            stolen = rab.transfer();
+            return 1;
+          },
+        },
+        { transfer: [rab] }
+      );
+      strictEqual(clone.ab.byteLength, 0);
+      stolen.resize(0);
+      throws(() => new Uint8Array(clone.ab, 0, 1)[0], RangeError);
+      throws(() => {
+        new Int8Array(clone.ab, 0, 1)[0] = 1;
+      }, RangeError);
+      throws(() => new Uint8ClampedArray(clone.ab, 0, 1)[0], RangeError);
+    }
+    if (typeof MessageChannel === 'function') {
+      // Same re-entrant transfer path through MessagePort.postMessage().
+      const { port1, port2 } = new MessageChannel();
+      const rab = new ArrayBuffer(4096, { maxByteLength: 1048576 });
+      let stolen;
+      const receivedPromise = new Promise((resolve) => {
+        port2.onmessage = (ev) => resolve(ev.data);
+      });
+      port1.postMessage(
+        {
+          ab: rab,
+          get steal() {
+            stolen = rab.transfer();
+            return 1;
+          },
+        },
+        [rab]
+      );
+      stolen.resize(0);
+      const received = await receivedPromise;
+      port1.close();
+      port2.close();
+      strictEqual(received.ab.byteLength, 0);
+      throws(() => new Uint8Array(received.ab, 0, 1)[0], RangeError);
     }
   },
 };

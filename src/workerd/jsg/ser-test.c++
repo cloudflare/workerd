@@ -1174,5 +1174,65 @@ KJ_TEST("recursive structuredClone with transfer") {
                "`${buf.byteLength},${outer.nested[0]}`",
       "string", "0,42");
 }
+
+KJ_TEST("getter transferring buffer during structuredClone does not alias BackingStore") {
+  Evaluator<SerTestContext, SerTestIsolate> e(v8System);
+
+  // If a getter invoked during serialization transfers a buffer from the transfer list via
+  // ArrayBuffer.prototype.transfer(), ownership of its BackingStore moves to the new buffer. The
+  // outer clone must observe the post-detach empty BackingStore rather than wrapping the stolen
+  // BackingStore in a second ArrayBuffer with a stale cached byteLength.
+  e.expectEval("const rab = new ArrayBuffer(65536, { maxByteLength: 65536 });\n"
+               "new Uint8Array(rab)[0] = 99;\n"
+               "let stolen;\n"
+               "const cloned = structuredCloneWithTransfer(\n"
+               "  { ab: rab, get steal() { stolen = rab.transfer(); return 1; } },\n"
+               "  [rab]);\n"
+               "if (cloned.ab.byteLength !== 0) throw new Error('Expected an empty clone');\n"
+               "stolen.resize(0);\n"
+               "new Int8Array(cloned.ab)[0] = 1;\n"
+               "const readU8 = new Uint8Array(cloned.ab)[0];\n"
+               "const readClamped = new Uint8ClampedArray(cloned.ab)[0];\n"
+               "`${cloned.ab.byteLength},${stolen.byteLength},${readU8},${readClamped}`",
+      "string", "0,0,undefined,undefined");
+
+  // Fixed-length ArrayBuffers likewise must not share mutable backing memory between the stolen
+  // buffer and the deserialized clone.
+  e.expectEval("const ab = new ArrayBuffer(16);\n"
+               "new Uint8Array(ab)[0] = 7;\n"
+               "let stolen;\n"
+               "const cloned = structuredCloneWithTransfer(\n"
+               "  { ab, get steal() { stolen = ab.transfer(); return 1; } },\n"
+               "  [ab]);\n"
+               "new Uint8Array(stolen)[0] = 88;\n"
+               "`${cloned.ab.byteLength},${new Uint8Array(stolen)[0]}`",
+      "string", "0,88");
+
+  // Views serialized over a buffer that a later getter steals fail deserialization cleanly
+  // rather than producing a view over decommitted memory.
+  e.expectEval(
+      "const rab = new ArrayBuffer(65536, { maxByteLength: 65536 });\n"
+      "let stolen;\n"
+      "try {\n"
+      "  structuredCloneWithTransfer(\n"
+      "    { view: new Uint8Array(rab), get steal() { stolen = rab.transfer(); return 1; } },\n"
+      "    [rab]);\n"
+      "  'unexpected';\n"
+      "} catch (err) {\n"
+      "  stolen.resize(0);\n"
+      "  err.message;\n"
+      "}",
+      "string", "Unable to deserialize cloned data.");
+
+  // Passing multiple views of the same buffer (or a view and its buffer) in the transfer list
+  // deduplicates on the underlying ArrayBuffer.
+  e.expectEval("const rab = new ArrayBuffer(65536, { maxByteLength: 65536 });\n"
+               "new Uint8Array(rab)[0] = 55;\n"
+               "const cloned = structuredCloneWithTransfer(\n"
+               "  rab,\n"
+               "  [new Uint8Array(rab), new Int8Array(rab), rab]);\n"
+               "`${rab.byteLength},${cloned.byteLength},${new Uint8Array(cloned)[0]}`",
+      "string", "0,65536,55");
+}
 }  // namespace
 }  // namespace workerd::jsg::test

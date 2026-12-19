@@ -605,32 +605,38 @@ Serializer::Released Serializer::release() {
   KJ_ASSERT(pendingJsSerializableData.empty());
   released = true;
 
-  // Now that serialization is complete, detach the ArrayBuffers that were transferred. We
-  // intentionally defer this until after write() -- see transfer() for details.
-  if (!arrayBuffersToDetach.empty()) {
+  // Now that serialization is complete and no more user JS can run during write(), capture each
+  // transferred ArrayBuffer's BackingStore and detach the buffer. Deferring both GetBackingStore()
+  // and Detach() until after write() ensures that if a getter ran ArrayBuffer.prototype.transfer()
+  // (or a nested structuredClone transfer) during write(), we observe the post-detach empty
+  // BackingStore rather than aliasing the BackingStore now owned by the new ArrayBuffer.
+  kj::Array<std::shared_ptr<v8::BackingStore>> backingStores;
+  if (!transferredArrayBuffers.empty()) {
+    auto builder =
+        kj::heapArrayBuilder<std::shared_ptr<v8::BackingStore>>(transferredArrayBuffers.size());
     auto& js = jsg::Lock::current();
-    for (auto& arrayBuffer: arrayBuffersToDetach) {
+    for (auto& arrayBuffer: transferredArrayBuffers) {
       auto handle = arrayBuffer.getHandle(js);
-      // JS run during write() (e.g. an accessor getter performing a nested structuredClone that
-      // transfers the same buffer, or calling ArrayBuffer.prototype.transfer()) may have already
-      // detached this buffer. Skip those: v8::ArrayBuffer::Detach() fatally checks IsDetachable(),
-      // and while a plain double-detach happens to be a no-op today, we don't want to depend on
-      // that V8 internal.
-      if (handle->IsDetachable() && !handle->WasDetached()) {
+      if (handle->WasDetached()) {
+        builder.add(handle->GetBackingStore());
+      } else {
+        JSG_REQUIRE(handle->IsDetachable(), DOMDataCloneError, "Object is not transferable.");
+        auto backingStore = handle->GetBackingStore();
         check(handle->Detach(v8::Local<v8::Value>()));
+        builder.add(kj::mv(backingStore));
       }
     }
+    backingStores = builder.finish();
   }
 
   sharedArrayBuffers.clear();
-  arrayBuffers.clear();
-  arrayBuffersToDetach.clear();
+  transferredArrayBuffers.clear();
   auto pair = ser.Release();
   return Released{
     .data = kj::Array(pair.first, pair.second, jsg::SERIALIZED_BUFFER_DISPOSER),
     .dataCapacity = dataCapacity,
     .sharedArrayBuffers = sharedBackingStores.releaseAsArray(),
-    .transferredArrayBuffers = backingStores.releaseAsArray(),
+    .transferredArrayBuffers = kj::mv(backingStores),
   };
 }
 
@@ -660,24 +666,24 @@ void Serializer::transfer(Lock& js, const JsValue& value) {
   JSG_REQUIRE(arrayBuffer->IsDetachable(), DOMDataCloneError, "Object is not transferable.");
 
   uint32_t n;
-  for (n = 0; n < arrayBuffers.size(); n++) {
-    // If the ArrayBuffer has already been added, we do not want to try adding it again.
-    if (arrayBuffers[n].getHandle(js) == value) {
+  for (n = 0; n < transferredArrayBuffers.size(); n++) {
+    // Deduplicate on the underlying ArrayBuffer rather than the input value: two views over the
+    // same buffer (or a view and its buffer) transfer one ArrayBuffer, and V8's
+    // ValueSerializer::TransferArrayBuffer() asserts each ArrayBuffer is registered at most once.
+    if (transferredArrayBuffers[n].getHandle(js) == arrayBuffer) {
       return;
     }
   }
-  arrayBuffers.add(jsg::JsRef(js, value));
 
-  backingStores.add(arrayBuffer->GetBackingStore());
   ser.TransferArrayBuffer(n, arrayBuffer);
 
-  // Defer detaching the ArrayBuffer until release(), after write() has run. We only register the
-  // transfer with V8 here; TransferArrayBuffer() records the buffer in the serializer's transfer
-  // map, and WriteValue() emits a transfer marker for it from that map regardless of whether the
-  // buffer is currently detached. So detaching is not required for serialization to be correct,
-  // and deferring it has two benefits:
+  // Defer both GetBackingStore() and Detach() until release(), after write() has run. We only
+  // register the transfer with V8 here; TransferArrayBuffer() records the buffer in the
+  // serializer's transfer map, and WriteValue() emits a transfer marker for it from that map
+  // regardless of whether the buffer is currently detached. We defer both operations for three
+  // reasons:
   //
-  // 1. It avoids a crash under V8's array buffer view tracking (--track-array-buffer-views, on by
+  // 1. It avoids breaking V8's array buffer view tracking (--track-array-buffer-views, on by
   //    default in V8 >= 15.0): detaching a buffer updates any TypedArray/DataView over it in place,
   //    redirecting the view to a different (empty) backing buffer. If we detached here, a view
   //    serialized later by WriteValue() would no longer reference the buffer we registered for
@@ -685,15 +691,14 @@ void Serializer::transfer(Lock& js, const JsValue& value) {
   //    detached and could not be cloned."
   //
   // 2. It matches the HTML structured-clone-with-transfer algorithm, which serializes the value
-  //    first and only detaches the transfer list afterwards. This matters because serialization is
-  //    NOT free of JS execution -- WriteValue() invokes user accessor getters (see
-  //    ValueSerializer::WriteJSObject -> Object::GetProperty), so a getter can observe a buffer
-  //    that is in the transfer list while serialization is still running. Detaching up front (as we
-  //    used to) would show such a getter a prematurely-detached buffer; deferring matches the spec
-  //    (the buffer is still detached by the time structuredClone() returns, in release()).
+  //    first and only detaches the transfer list afterwards. WriteValue() invokes user accessor
+  //    getters (ValueSerializer::WriteJSObject -> Object::GetProperty), which can still observe
+  //    buffers in the transfer list while serialization is running.
   //
-  // A vector is required because the transfer list may contain multiple ArrayBuffers.
-  arrayBuffersToDetach.add(js.v8Ref(arrayBuffer));
+  // 3. Because those getters can call ArrayBuffer.prototype.transfer() (moving the live
+  //    BackingStore to a new ArrayBuffer and detaching the original), capturing GetBackingStore()
+  //    here would hand the deserializer a second JSArrayBuffer aliasing the stolen BackingStore.
+  transferredArrayBuffers.add(js.v8Ref(arrayBuffer));
 }
 
 void Serializer::write(Lock& js, const JsValue& value) {

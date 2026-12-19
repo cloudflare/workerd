@@ -379,12 +379,10 @@ class Serializer final: v8::ValueSerializer::Delegate {
   kj::Maybe<ExternalHandler&> externalHandler;
 
   kj::Vector<jsg::JsRef<JsValue>> sharedArrayBuffers;
-  kj::Vector<jsg::JsRef<JsValue>> arrayBuffers;
-  // ArrayBuffers passed to transfer() that still need to be detached. We defer detaching until
-  // release() (i.e. after write()) -- see transfer() for why.
-  kj::Vector<jsg::V8Ref<v8::ArrayBuffer>> arrayBuffersToDetach;
+  // Unique ArrayBuffers passed to transfer(). Both BackingStore capture and Detach() are deferred
+  // until release() (after write() finishes running any user getters) -- see transfer() for why.
+  kj::Vector<jsg::V8Ref<v8::ArrayBuffer>> transferredArrayBuffers;
   kj::Vector<std::shared_ptr<v8::BackingStore>> sharedBackingStores;
-  kj::Vector<std::shared_ptr<v8::BackingStore>> backingStores;
   // The data of the instances of classes implemented in JavaScript written by the current
   // top-level write(), which it writes after the value.
   kj::Vector<V8Ref<v8::Value>> pendingJsSerializableData;
