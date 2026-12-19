@@ -2020,4 +2020,19 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # Makes `WebSocket.send()` convert a string message to a USVString, as the WHATWG WebSockets spec
   # requires, so each unpaired surrogate is sent as U+FFFD. Without the flag an unpaired surrogate
   # is sent as its WTF-8 bytes, which makes the text frame invalid UTF-8.
+
+  nodeCipherOutputEncoding @222 :Bool
+      $compatEnableFlag("node_cipher_output_encoding_standard")
+      $compatDisableFlag("node_cipher_output_encoding_legacy")
+      $compatEnableDate("2027-02-02");
+  # `update()` and `final()` on a `node:crypto` Cipheriv or Decipheriv share one string decoder, as in
+  # Node.js, so bytes that don't complete a base64 group or a character come out with the next call.
+  # This makes `update(text, 'utf8', 'base64') + final('base64')` valid base64. Without the flag, each
+  # call encodes only its own bytes, which can put `=` padding in the middle of the base64, or turn a
+  # character split between two calls into U+FFFD.
+  #
+  # With the flag, the string from `update()` can leave out up to 3 bytes until the next call, so
+  # `final()` must be given the same encoding and its result must be used, even for modes such as GCM
+  # where `final()` adds no bytes of its own. Changing the output encoding between calls throws, and a
+  # null, empty or 'buffer' output encoding returns a Buffer.
 }

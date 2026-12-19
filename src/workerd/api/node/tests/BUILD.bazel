@@ -604,6 +604,12 @@ wd_test(
     ],
 )
 
+wd_test(
+    src = "crypto_cipher-output-encoding-legacy-test.wd-test",
+    args = ["--experimental"],
+    data = ["crypto_cipher-output-encoding-legacy-test.js"],
+)
+
 js_binary(
     name = "tls-nodejs-tcp-server",
     entry_point = "tls-nodejs-tcp-server.js",
