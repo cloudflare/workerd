@@ -2361,6 +2361,33 @@ KJ_TEST("SQLite prepared EXPLAIN survives its table being dropped and recreated"
   }
 }
 
+KJ_TEST("SQLite fts5vocab join scan while modifying underlying FTS5 table") {
+  // Regression test for upstream SQLite commit e11b67574319: re-filtering an fts5vocab cursor in a
+  // join while inserting into the underlying FTS5 table must flush pending in-memory terms first,
+  // avoiding a use-after-free when pending hash entries are flushed mid-scan.
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  auto& regulator = DEFAULT_REGULATOR_FOR_TEST;
+
+  db.run({.regulator = regulator}, "CREATE VIRTUAL TABLE ft USING fts5(a)");
+  db.run({.regulator = regulator}, "CREATE VIRTUAL TABLE v USING fts5vocab(ft, 'row')");
+  db.run({.regulator = regulator}, "CREATE TABLE s(x)");
+  db.run({.regulator = regulator}, "INSERT INTO s VALUES (1), (2)");
+  db.run({.regulator = regulator}, "INSERT INTO ft VALUES ('aaa bbb')");
+
+  db.run({.regulator = regulator},
+      "INSERT INTO ft "
+      "SELECT replace(hex(zeroblob(200)), '00', 'aaa bbb ') FROM s CROSS JOIN v");
+
+  auto query = db.run({.regulator = regulator}, "SELECT count(*) FROM ft");
+  KJ_ASSERT(!query.isDone());
+  KJ_EXPECT(query.getInt(0) == 5);
+
+  db.run({.regulator = regulator}, "INSERT INTO ft(ft) VALUES ('integrity-check')");
+}
+
 // NOTE: This test sets a process-global SQLite hard_heap_limit that is never reset.
 // It must remain the LAST test in this file.
 KJ_TEST("SQLite critical error handling for SQLITE_NOMEM") {

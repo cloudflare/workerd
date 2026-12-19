@@ -403,7 +403,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "3ucDwpjJpO7XFtu30c7TNXDZqCm+Ydp8TtUWhl6yupE=",
+        "usagesDigest": "w+5X6sC0CGGKAFna9rPJxvkvxDjwjNF6Kr96p5We6xc=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -897,10 +897,10 @@
               "remote_module_file_urls": [],
               "remote_patch_strip": 0,
               "remote_patches": {},
-              "sha256": "5cdff58db1e24f4e2842dbba2ddfaa6d73389ee41efb57ffa48c7a4aca8ea597",
-              "strip_prefix": "sqlite-sqlite-d829805",
+              "sha256": "bf2f5f85e40d2b83c33a621438790733669388e4e4e3e3362114764a208b8b1a",
+              "strip_prefix": "sqlite-sqlite-02256fd",
               "type": "tgz",
-              "url": "https://github.com/sqlite/sqlite/tarball/d829805113f6ce458ec8fe77b8e8cda2e17d0875",
+              "url": "https://github.com/sqlite/sqlite/tarball/02256fd631f3d8f823ba171a495ff4cf472153b5",
               "urls": [],
               "workspace_file_content": ""
             }

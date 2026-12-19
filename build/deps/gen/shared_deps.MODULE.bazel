@@ -125,10 +125,10 @@ http.archive(
         "@workerd//:patches/sqlite/0009-legacy-new-row-subtypes.patch",
         "@workerd//:patches/sqlite/0010-legacy-virtual-column-subtypes.patch",
     ],
-    sha256 = "5cdff58db1e24f4e2842dbba2ddfaa6d73389ee41efb57ffa48c7a4aca8ea597",
-    strip_prefix = "sqlite-sqlite-d829805",
+    sha256 = "bf2f5f85e40d2b83c33a621438790733669388e4e4e3e3362114764a208b8b1a",
+    strip_prefix = "sqlite-sqlite-02256fd",
     type = "tgz",
-    url = "https://github.com/sqlite/sqlite/tarball/d829805113f6ce458ec8fe77b8e8cda2e17d0875",
+    url = "https://github.com/sqlite/sqlite/tarball/02256fd631f3d8f823ba171a495ff4cf472153b5",
 )
 use_repo(http, "sqlite3")
 

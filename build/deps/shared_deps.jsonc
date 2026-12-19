@@ -128,7 +128,7 @@
       "owner": "sqlite",
       "repo": "sqlite",
       "build_file": "@workerd//:build/BUILD.sqlite3",
-      "freeze_commit": "d829805113f6ce458ec8fe77b8e8cda2e17d0875",
+      "freeze_commit": "02256fd631f3d8f823ba171a495ff4cf472153b5",
       "patches": [
         "@workerd//:patches/sqlite/0001-row-counts-plain.patch",
         "@workerd//:patches/sqlite/0002-macOS-missing-PATH-fix.patch",
