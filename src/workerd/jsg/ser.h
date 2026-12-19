@@ -288,6 +288,12 @@ class Serializer final: v8::ValueSerializer::Delegate {
 
   Released release();
 
+  // Whether write() has met a SharedArrayBuffer. A caller that refuses them can check this
+  // before release(), which detaches the transferred ArrayBuffers.
+  bool hasSharedArrayBuffers() const {
+    return !sharedBackingStores.empty();
+  }
+
   void writeRawUint32(uint32_t i) {
     ser.WriteUint32(i);
   }

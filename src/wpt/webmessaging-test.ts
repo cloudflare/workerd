@@ -12,28 +12,21 @@ export default {
   'Channel_postMessage_DataCloneErr.any.js': {},
   'Channel_postMessage_clone_port.any.js': {
     comment:
-      'MessagePort.postMessage() rejects any transfer list, so the top-level postMessage() ' +
+      'MessagePort.postMessage() cannot transfer ports, so the top-level postMessage() ' +
       'that transfers a port throws and the file never registers a result',
     disabledTests: true,
   },
-  'Channel_postMessage_clone_port_error.any.js': {
-    comment:
-      'MessagePort.postMessage() rejects any transfer list with a plain Error before it ' +
-      'checks for the source port, so no DataCloneError is thrown',
-    expectedFailures: [
-      'Test Description: Throw a DataCloneError if transfer array in postMessage contains source port.',
-    ],
-  },
+  'Channel_postMessage_clone_port_error.any.js': {},
   'Channel_postMessage_event_properties.any.js': {},
   'Channel_postMessage_ports_readonly_array.any.js': {
     comment:
-      'MessagePort.postMessage() rejects any transfer list, so the top-level postMessage() ' +
+      'MessagePort.postMessage() cannot transfer ports, so the top-level postMessage() ' +
       'that transfers a port throws and the file never registers a result',
     disabledTests: true,
   },
   'Channel_postMessage_target_source.any.js': {},
   'Channel_postMessage_transfer_target_port.any.js': {
-    comment: 'MessagePort.postMessage() rejects any transfer list',
+    comment: 'MessagePort.postMessage() cannot transfer ports',
     expectedFailures: [
       'Transferring the entangled target port does not throw',
       'Transferring the entangled target port detaches it',
@@ -96,8 +89,8 @@ export default {
   'message-channels/basics.any.js': {},
   'message-channels/close.any.js': {
     comment:
-      'MessagePort.postMessage() rejects any transfer list, so ports cannot be transferred ' +
-      'and closed ports are not detected as detached (no DataCloneError)',
+      'MessagePort.postMessage() cannot transfer ports, so a port cannot be sent ' +
+      'and a closed port is not detected as detached (no DataCloneError)',
     expectedFailures: [
       'Message sent to closed port from transferred port should not arrive.',
       'close() detaches a MessagePort (but not the one its entangled with)',
@@ -107,12 +100,7 @@ export default {
     comment: 'Requires iframes and service worker helpers',
     omittedTests: true,
   },
-  'message-channels/dictionary-transferrable.any.js': {
-    comment:
-      'MessagePort.postMessage() rejects any transfer list, even a plain ArrayBuffer ' +
-      '(src/per_isolate/messagechannel/messagechannel.ts, "Transfer list is not supported")',
-    expectedFailures: [''],
-  },
+  'message-channels/dictionary-transferrable.any.js': {},
   'message-channels/historical.any.js': {
     comment:
       'Like Node.js, workerd dispatches a close event on both ports when one is closed ' +

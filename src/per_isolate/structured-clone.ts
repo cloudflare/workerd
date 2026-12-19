@@ -42,7 +42,7 @@ const BAD_TRANSFER =
 const BAD_TRANSFER_ITEM =
   "Incorrect type for an element of the 'transfer' field on " +
   "'StructuredCloneOptions': the provided value is not of type 'object'.";
-const { forEachOfIterable, kForOfMessages } =
+const { appendElement, forEachOfIterable, kForOfMessages } =
   require('webidl-iterable') as WebIdlIterableHelpers;
 
 // WebIDL's conversion to sequence<object>: any iterable, consumed through its
@@ -65,16 +65,7 @@ function toObjectSequence(value: unknown): object[] {
       if (!isObject(item)) {
         throw new TypeErrorCtor(BAD_TRANSFER_ITEM);
       }
-      // Defined, not pushed: push() stores by assignment, which an accessor
-      // that user code defines at the index on Array.prototype would take
-      // over, leaving a hole.
-      ObjectDefineProperty(list, list.length, {
-        __proto__: null,
-        value: item,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      appendElement(list, item);
     }
   );
   return list;

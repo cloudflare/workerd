@@ -26,10 +26,7 @@ export default {
   'api-replacement-encodings.any.js': {},
   'api-surrogates-utf8.any.js': {},
   'encodeInto-tail-unmodified.any.js': {},
-  'encodeInto.any.js': {
-    comment: 'Requires MessageChannel.postMessage transfer list support',
-    expectedFailures: ['encodeInto() and a detached output buffer'],
-  },
+  'encodeInto.any.js': {},
   'idlharness.any.js': {},
   'iso-2022-jp-decoder.any.js': {},
   'legacy-mb-japanese/euc-jp/eucjp-decoder.js': {},
@@ -103,13 +100,7 @@ export default {
   'streams/decode-incomplete-input.any.js': {},
   'streams/decode-non-utf8.any.js': {},
   'streams/decode-split-character.any.js': {},
-  'streams/decode-utf8.any.js': {
-    comment: 'MessageChannel transfer list is not supported',
-    disabledTests: [
-      'decoding a transferred Uint8Array chunk should give no output',
-      'decoding a transferred ArrayBuffer chunk should give no output',
-    ],
-  },
+  'streams/decode-utf8.any.js': {},
   'streams/encode-bad-chunks.any.js': {},
   'streams/encode-utf8.any.js': {},
   'streams/invalid-realm.window.js': {

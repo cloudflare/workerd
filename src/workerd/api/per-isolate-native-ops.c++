@@ -413,17 +413,26 @@ static void ReadableStreamState(const v8::FunctionCallbackInfo<v8::Value>& args)
   });
 }
 
-// Structured-clones a MessagePort message as postMessage() does: serializes it (which can throw
-// a DataCloneError, and runs any getters on it), rejects a SharedArrayBuffer anywhere in it, and
-// returns the deserialized copy.
+// Structured-clones a MessagePort message as postMessage() does: transfers the elements of the
+// second argument, an array without holes (the serializer's rules: an ArrayBuffer or a view's
+// buffer transfers, any other object is a DataCloneError, a primitive a TypeError), serializes the
+// message (which can throw a DataCloneError, and runs any getters on it), rejects a
+// SharedArrayBuffer anywhere in it, and returns the deserialized copy.
 static void CloneMessageData(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
+    auto list = JSG_REQUIRE_NONNULL(jsg::JsValue(args[1]).tryCast<jsg::JsArray>(), TypeError,
+        "cloneMessageData() expects an array to transfer.");
+    auto elements = requireElements(js, list, "cloneMessageData"_kj);
     jsg::Serializer ser(js);
+    for (auto element: elements) {
+      ser.transfer(js, jsg::JsValue(element));
+    }
     ser.write(js, jsg::JsValue(args[0]));
-    auto released = ser.release();
-    JSG_REQUIRE(released.sharedArrayBuffers.size() == 0, TypeError,
+    // Checked before release(), so a refused message leaves the transferred buffers attached.
+    JSG_REQUIRE(!ser.hasSharedArrayBuffers(), TypeError,
         "SharedArrayBuffer is unsupported with MessagePort");
+    auto released = ser.release();
     jsg::Deserializer deserializer(js, released);
     return v8::Local<v8::Value>(deserializer.readValue(js));
   });

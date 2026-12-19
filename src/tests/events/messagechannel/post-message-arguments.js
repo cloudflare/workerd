@@ -3,14 +3,15 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // postMessage()'s second argument converts as JSG converts
-// `optional (sequence<any> or PostMessageOptions)`, and a non-empty transfer
-// list is refused, since transferring is unsupported. Unlike JSG, which
-// converts a proxy for an array as a PostMessageOptions dictionary, the
-// conversion recognizes it as an array (Array.isArray()), and the options'
-// `transfer` may be any iterable, as WebIDL allows, where JSG took only an
-// array.
+// `optional (sequence<any> or PostMessageOptions)`. The list's ArrayBuffers
+// are transferred, as structuredClone() transfers them, but a port is
+// refused, since transferring one is unsupported: the source port with the
+// spec's DataCloneError, any other with an Error. Unlike JSG, which converts
+// a proxy for an array as a PostMessageOptions dictionary, the conversion
+// recognizes it as an array (Array.isArray()), and the options' `transfer`
+// may be any iterable, as WebIDL allows, where JSG took only an array.
 
-import { deepStrictEqual, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 
 const kBadOptions =
   "Failed to execute 'postMessage' on 'MessagePort': parameter 2 is not " +
@@ -22,6 +23,13 @@ const kTransferUnsupported = {
   name: 'Error',
   message: 'Transfer list is not supported',
 };
+const kDataCloneError = { name: 'DataCloneError', code: 25 };
+// The ways postMessage() takes a list holding one object to transfer.
+const kTransferForms = [
+  (object) => [object],
+  (object) => ({ transfer: [object] }),
+  (object) => ({ transfer: new Set([object]) }),
+];
 
 export const primitiveOptionsAreRejected = {
   test() {
@@ -138,15 +146,86 @@ export const transferIterableErrorsPropagate = {
   },
 };
 
-export const nonEmptyTransferListsAreUnsupported = {
+export const transferringPortsIsUnsupported = {
+  test() {
+    const { port1, port2 } = new MessageChannel();
+    const other = new MessageChannel().port1;
+    for (const port of [port2, other]) {
+      for (const form of kTransferForms) {
+        throws(() => port1.postMessage(1, form(port)), kTransferUnsupported);
+      }
+    }
+    // A port is refused even beside a buffer, which is left attached.
+    const buffer = new ArrayBuffer(1);
+    throws(() => port1.postMessage(1, [buffer, other]), kTransferUnsupported);
+    strictEqual(buffer.byteLength, 1);
+  },
+};
+
+export const transferringTheSourcePortIsADataCloneError = {
   test() {
     const { port1 } = new MessageChannel();
-    throws(() => port1.postMessage(1, [1]), kTransferUnsupported);
-    throws(() => port1.postMessage(1, { transfer: [1] }), kTransferUnsupported);
+    const other = new MessageChannel().port1;
+    for (const form of kTransferForms) {
+      throws(() => port1.postMessage(1, form(port1)), kDataCloneError);
+    }
+    // Checked before any other port is refused.
+    throws(() => port1.postMessage(1, [other, port1]), kDataCloneError);
+    // Even on a closed port.
+    port1.close();
+    throws(() => port1.postMessage(1, [port1]), kDataCloneError);
+  },
+};
+
+export const arrayBuffersAreTransferred = {
+  async test() {
+    const { port1, port2 } = new MessageChannel();
+    const received = [];
+    const { promise, resolve } = Promise.withResolvers();
+    port2.onmessage = ({ data }) => {
+      received.push(data);
+      if (received.length === 4) resolve();
+    };
+
+    for (const [i, form] of kTransferForms.entries()) {
+      const buffer = new Uint8Array([i, 7]).buffer;
+      port1.postMessage({ buffer }, form(buffer));
+      strictEqual(buffer.byteLength, 0);
+      strictEqual(buffer.detached, true);
+    }
+    // A view's buffer is transferred, and the view sent along with it.
+    const view = new Uint8Array([3, 7]);
+    port1.postMessage(view, [view.buffer]);
+    strictEqual(view.byteLength, 0);
+
+    await promise;
+    for (const [i, data] of received.slice(0, 3).entries()) {
+      deepStrictEqual([...new Uint8Array(data.buffer)], [i, 7]);
+    }
+    deepStrictEqual([...received[3]], [3, 7]);
+    port1.close();
+  },
+};
+
+export const failedTransfersLeaveBuffersAttached = {
+  test() {
+    const { port1 } = new MessageChannel();
+    const buffer = new ArrayBuffer(1);
+    // Anything else in the list is refused as structuredClone() refuses it.
+    throws(() => port1.postMessage(1, [buffer, {}]), kDataCloneError);
+    throws(() => port1.postMessage(1, [buffer, 1]), { name: 'TypeError' });
     throws(
-      () => port1.postMessage(1, { transfer: new Set([1]) }),
-      kTransferUnsupported
+      () => port1.postMessage(1, [new SharedArrayBuffer(1)]),
+      kDataCloneError
     );
+    // So is a message that cannot be cloned, or one holding a
+    // SharedArrayBuffer.
+    throws(() => port1.postMessage(() => {}, [buffer]), kDataCloneError);
+    throws(
+      () => port1.postMessage({ shared: new SharedArrayBuffer(1) }, [buffer]),
+      { name: 'TypeError' }
+    );
+    strictEqual(buffer.byteLength, 1);
   },
 };
 
@@ -155,13 +234,14 @@ export const nonEmptyTransferListsAreUnsupported = {
 export const conversionReadsBeforeRefusing = {
   test() {
     const { port1 } = new MessageChannel();
+    const other = new MessageChannel().port1;
     const reads = [];
     const list = [];
     for (const index of [0, 1]) {
       Object.defineProperty(list, index, {
         get() {
           reads.push(`element${index}`);
-          return index;
+          return other;
         },
       });
     }
@@ -188,7 +268,7 @@ export const conversionReadsBeforeRefusing = {
     function* transfer() {
       for (const value of [0, 1]) {
         reads.push(`yield${value}`);
-        yield value;
+        yield other;
       }
       reads.push('done');
     }
@@ -213,7 +293,7 @@ export const conversionReadsBeforeRefusing = {
 export const proxiedArrayOptions = {
   test() {
     const { port1 } = new MessageChannel();
-    const options = new Proxy([1], {});
+    const options = new Proxy([new MessageChannel().port1], {});
     throws(() => port1.postMessage(1, options), kTransferUnsupported);
   },
 };

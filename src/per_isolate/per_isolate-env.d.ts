@@ -291,9 +291,11 @@ interface NativeOpsByName {
   // Structured cloning (jsg/ser.h).
   serialization: {
     // Structured-clones a MessagePort message (CloneMessageData in
-    // per-isolate-native-ops.c++): serializes it, throwing on a
+    // per-isolate-native-ops.c++): transfers the elements of `transfer`, a
+    // dense array the caller built, by the native serializer's rules (as
+    // structuredClone() below), serializes the message, throwing on a
     // SharedArrayBuffer, and returns the deserialized copy.
-    cloneMessageData(data: unknown): unknown;
+    cloneMessageData(data: unknown, transfer: unknown[]): unknown;
     // The structured clone of `value` (jsg::structuredClone), transferring
     // the objects in `transfer`, a dense array the caller built. The native
     // serializer's rules apply: an ArrayBuffer or a view's buffer is

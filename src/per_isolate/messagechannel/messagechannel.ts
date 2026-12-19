@@ -3,8 +3,9 @@
 // MessageChannel and MessagePort, an approximation of the HTML standard's
 // that departs from it as follows:
 //
-// - Transfer lists are not supported. postMessage() converts and reads its
-//   options but throws for a non-empty list, and a port cannot be
+// - Ports cannot be transferred. postMessage() transfers ArrayBuffers, but
+//   throws when its transfer list holds a port (a DataCloneError, as the
+//   spec requires, when it is the port itself), and a port cannot be
 //   serialized, so it cannot be sent anywhere.
 // - A message that cannot be serialized makes postMessage() throw, rather
 //   than making the receiving port dispatch 'messageerror'. Instead, a
@@ -81,6 +82,7 @@ import type {
 const {
   ArrayIsArray,
   ArrayPrototypePush,
+  DOMException,
   Error,
   ObjectDefineProperties,
   ObjectGetOwnPropertyDescriptor,
@@ -116,7 +118,7 @@ const {
   setNameAndLength,
 } = require('runtime-class') as RuntimeClassHelpers;
 const { isObject } = require('is-object') as IsObjectHelpers;
-const { forEachOfIterable, kForOfMessages } =
+const { appendElement, forEachOfIterable, kForOfMessages } =
   require('webidl-iterable') as WebIdlIterableHelpers;
 
 // JSG's messages, so that misuse reads as it does with the runtime's C++
@@ -134,62 +136,58 @@ const kMessagePortBrand = getPrivateSymbol('workerd:MessagePort');
 // Lets MessageChannel construct the ports that `new MessagePort()` refuses.
 const kConstructPort: symbol = Symbol('kConstructPort');
 
-// Called with each element a transfer list is read for; see below.
-function ignoreElement(_element: unknown): void {}
-
-// The number of elements in a transfer list, converted as JSG converts a
-// sequence<any>: every element is read, so a getter on one runs.
-function transferListLength(list: unknown[]): number {
-  const length = list.length;
+// The elements of a transfer list that is an array, converted as JSG
+// converts a sequence<any>: every element is read, so a getter on one runs.
+function arrayTransferList(array: unknown[]): unknown[] {
+  const list: unknown[] = [];
+  const length = array.length;
   for (let i = 0; i < length; i++) {
-    ignoreElement(list[i]);
+    appendElement(list, array[i]);
   }
-  return length;
+  return list;
 }
 
-// The number of elements in a transfer list that is not an array, converted
-// as WebIDL converts any object to a sequence<any>: its @@iterator is called
-// and stepped to the end, reading each value.
-function transferIterableLength(list: unknown): number {
-  if (!isObject(list)) throw new TypeError(kBadTransfer);
-  const method = (list as Record<symbol, unknown>)[SymbolIterator];
+// The elements of a transfer list that is not an array, converted as WebIDL
+// converts any object to a sequence<any>: its @@iterator is called and
+// stepped to the end, reading each value.
+function iterableTransferList(iterable: unknown): unknown[] {
+  if (!isObject(iterable)) throw new TypeError(kBadTransfer);
+  const method = (iterable as Record<symbol, unknown>)[SymbolIterator];
   if (typeof method !== 'function') throw new TypeError(kBadTransfer);
-  let length = 0;
+  const list: unknown[] = [];
   forEachOfIterable(
-    list,
+    iterable,
     method as (this: object) => unknown,
     kForOfMessages,
     (value) => {
-      ignoreElement(value);
-      length++;
+      appendElement(list, value);
     }
   );
-  return length;
+  return list;
 }
 
 // Converts postMessage()'s second argument, an optional
 // `(sequence<any> or PostMessageOptions)`, as JSG converts such a union, and
-// reports whether it names anything to transfer.
-function hasTransfer(options: unknown): boolean {
-  if (options === undefined || options === null) return false;
-  if (ArrayIsArray(options)) {
-    return transferListLength(options as unknown[]) > 0;
-  }
+// returns the objects it names to transfer, in an array of our own.
+function transferList(options: unknown): unknown[] {
+  if (options === undefined || options === null) return [];
+  if (ArrayIsArray(options)) return arrayTransferList(options as unknown[]);
   if (typeof options !== 'object' && typeof options !== 'function') {
     throw new TypeError(kBadOptions);
   }
   const transfer = (options as { transfer?: unknown }).transfer;
-  if (transfer === undefined) return false;
-  if (ArrayIsArray(transfer)) {
-    return transferListLength(transfer as unknown[]) > 0;
-  }
-  return transferIterableLength(transfer) > 0;
+  if (transfer === undefined) return [];
+  if (ArrayIsArray(transfer)) return arrayTransferList(transfer as unknown[]);
+  return iterableTransferList(transfer);
 }
 
 type PortState = 'pending' | 'started' | 'closed';
 
 // Binds two new ports so that each delivers what is posted to the other.
 let entangle: (port1: MessagePort, port2: MessagePort) => void;
+
+// Whether a value is a MessagePort.
+let isPort: (value: unknown) => boolean;
 
 // The brand check of every MessagePort method: any receiver that is not a
 // port, primitives and undefined included, is an illegal invocation.
@@ -213,14 +211,10 @@ class MessagePort extends (EventTargetHeritage as unknown as typeof EventTarget)
       port1.#peer = new WeakRef(port2);
       port2.#peer = new WeakRef(port1);
     };
+    isPort = (value): boolean =>
+      typeof value === 'object' && value !== null && #state in value;
     requirePort = (receiver): void => {
-      if (
-        typeof receiver !== 'object' ||
-        receiver === null ||
-        !(#state in receiver)
-      ) {
-        throw new TypeError(kIllegalInvocation);
-      }
+      if (!isPort(receiver)) throw new TypeError(kIllegalInvocation);
     };
   }
 
@@ -235,10 +229,25 @@ class MessagePort extends (EventTargetHeritage as unknown as typeof EventTarget)
 
   postMessage(data?: unknown, options?: unknown): void {
     requirePort(this);
-    if (hasTransfer(options)) throw new Error('Transfer list is not supported');
-    // Serialized first, even with no live peer: a value that cannot be
-    // cloned throws whether or not anything would receive it.
-    const clone = cloneMessageData(data);
+    // Ports cannot be transferred, though the serializer would call one
+    // merely uncloneable. The port itself is the spec's DataCloneError,
+    // whatever else the list holds.
+    const transfer = transferList(options);
+    let holdsPort = false;
+    for (let i = 0; i < transfer.length; i++) {
+      if (transfer[i] === this) {
+        throw new DOMException(
+          'Transfer list contains the source port.',
+          'DataCloneError'
+        );
+      }
+      if (isPort(transfer[i])) holdsPort = true;
+    }
+    if (holdsPort) throw new Error('Transfer list is not supported');
+    // Serialized first, even with no live peer: whether or not anything
+    // would receive it, a value that cannot be cloned throws, and a
+    // successful post detaches the transferred buffers.
+    const clone = cloneMessageData(data, transfer);
     const peer = this.#livePeer();
     if (peer !== undefined) peer.#deliver(clone);
   }
