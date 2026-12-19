@@ -25,6 +25,8 @@
 #include <workerd/util/uncaught-exception-source.h>
 #include <workerd/util/weak-refs.h>
 
+// Users of IoContext rely on this for capnp::toDynamic() and DynamicCapability.
+// NOLINTNEXTLINE(misc-include-cleaner)
 #include <capnp/dynamic.h>
 #include <kj/async-io.h>
 #include <kj/compat/http.h>
@@ -1453,7 +1455,7 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // actor context. This allows us to implement the CapnpCapability::unwrap() method on
   // capabilities which allows the application to get at the underlying server object, when the
   // capability points to a local object.
-  capnp::CapabilityServerSet<capnp::DynamicCapability>& getLocalCapSet() {
+  capnp::CapabilityServerSet<capnp::Capability>& getLocalCapSet() {
     return localCapSet;
   }
 
@@ -1498,7 +1500,7 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
 
   kj::Maybe<kj::SourceLocation> lastDeliveredLocation;
 
-  capnp::CapabilityServerSet<capnp::DynamicCapability> localCapSet;
+  capnp::CapabilityServerSet<capnp::Capability> localCapSet;
 
   bool failOpen = false;
 
