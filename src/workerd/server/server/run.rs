@@ -819,6 +819,12 @@ fn build_socket(
             }));
         }
         Ok(socket::Which::Udp(udp)) => {
+            // Use the bound port for the connect() localAddress even when configured with port 0.
+            let local_address = format!(
+                "{}:{}",
+                listen::host_of_address(address),
+                listen::bound_port(&bound)?
+            );
             let BoundSocket::Datagram(socket) = bound else {
                 return Err(wrong_kind());
             };
@@ -826,7 +832,7 @@ fn build_socket(
                 Rc::clone(context),
                 socket,
                 channel,
-                address.to_owned(),
+                local_address,
                 Duration::from_millis(udp.get_idle_timeout_ms().into()),
                 udp.get_max_pending_bytes() as usize,
             );

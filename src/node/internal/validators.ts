@@ -364,7 +364,7 @@ export function validatePort(
     (typeof port === 'string' && port.trim().length === 0) ||
     +port !== +port >>> 0 ||
     +port > 0xffff ||
-    (port === 0 && !allowZero)
+    (+port === 0 && !allowZero)
   ) {
     throw new ERR_SOCKET_BAD_PORT(name, port, allowZero);
   }

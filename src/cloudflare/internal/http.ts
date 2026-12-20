@@ -12,10 +12,14 @@ export interface FetchHandler {
 
 // The platform socket delivered to a worker's connect() handler.
 export interface InboundSocket {
+  readonly protocol?: 'tcp' | 'udp';
   opened: Promise<{
     remoteAddress?: string | null;
     localAddress?: string | null;
   }>;
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<Uint8Array>;
+  close(): Promise<void>;
 }
 
 export interface ConnectHandler {
@@ -59,6 +63,7 @@ export const GATEWAY_ADDRESS = '240.1.255.254';
 // carry the handlers that inbound sockets on that port are routed to.
 export class PortTable {
   #entries = new Map<number, PortEntry>();
+  #declaredAddresses = new Set<string>();
   #nextEphemeral = EPHEMERAL_PORT_MIN;
   // Backstop for socket owners that are never closed: a request's IoContext
   // teardown runs no JS, so a socket it strands would otherwise hold its entry
@@ -83,7 +88,7 @@ export class PortTable {
   }
 
   // Marks port as one the platform delivers inbound connections on.
-  declare(port: number): void {
+  declare(port: number, address?: string): void {
     if (!this.#entries.has(port)) {
       this.#entries.set(port, {
         refs: 0,
@@ -92,6 +97,17 @@ export class PortTable {
         handlers: [],
       });
     }
+    if (address !== undefined && address !== '') {
+      const bare =
+        address.startsWith('[') && address.endsWith(']')
+          ? address.slice(1, -1)
+          : address;
+      this.#declaredAddresses.add(bare.toLowerCase());
+    }
+  }
+
+  declaredAddresses(): ReadonlySet<string> {
+    return this.#declaredAddresses;
   }
 
   hasDeclared(): boolean {
@@ -189,6 +205,11 @@ export class PortTable {
 // processes on one host do. It is seeded with the ports the platform delivers
 // inbound connections on.
 export const tcpPorts = new PortTable();
+export const udpPorts = new PortTable();
 for (const listener of sockets.getInboundListeners()) {
-  if (listener.protocol === 'tcp') tcpPorts.declare(listener.port);
+  if (listener.protocol === 'tcp') {
+    tcpPorts.declare(listener.port, listener.address);
+  } else {
+    udpPorts.declare(listener.port, listener.address);
+  }
 }

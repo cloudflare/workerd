@@ -1985,8 +1985,9 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   udpEgress @219 :Bool
       $compatEnableFlag("udp_egress")
       $experimental;
-  # Enables connect(address, { protocol: "udp" }). UDP sockets use value-mode streams of
-  # Uint8Array reads and BufferSource writes, with one chunk per packet.
+  # Enables connect(address, { protocol: "udp" }) and the functional `node:dgram` implementation.
+  # UDP sockets use value-mode streams of Uint8Array reads and BufferSource writes, with one chunk
+  # per packet.
   # Temporary rollout flag for this additive API. At general availability, remove its checks
   # and rename the field obsolete instead of assigning a compatibility enable date.
 

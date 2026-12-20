@@ -976,6 +976,32 @@ wd_test(
     data = ["dgram-nodejs-test.js"],
 )
 
+js_binary(
+    name = "dgram-nodejs-udp-server",
+    entry_point = "dgram-nodejs-udp-server.js",
+)
+
+wd_test(
+    src = "dgram-egress-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["dgram-egress-nodejs-test.js"],
+    sidecar = "dgram-nodejs-udp-server",
+    sidecar_port_bindings = [
+        "ECHO_IPV4_PORT",
+        "ECHO_IPV4_2_PORT",
+        "REPLY_TAG_PORT",
+        "MULTI_REPLY_PORT",
+        "BLACKHOLE_PORT",
+        "ECHO_IPV6_PORT",
+    ],
+)
+
+wd_test(
+    src = "dgram-server-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["dgram-server-nodejs-test.js"],
+)
+
 wd_test(
     src = "trace-events-nodejs-test.wd-test",
     args = ["--experimental"],

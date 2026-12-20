@@ -196,8 +196,30 @@ fn wrap_inherited(socket: socket2::Socket) -> Result<Box<kj_rs_io::TokioListener
 /// error was reported.
 pub struct BoundSockets {
     pub sockets: Vec<Option<(BoundSocket, String)>>,
-    /// The TCP sockets by the service they serve, for `Worker::Api::getInboundListeners()`.
+    /// The TCP and UDP sockets by the service they serve, for `Worker::Api::getInboundListeners()`.
     pub inbound: HashMap<String, Vec<ffi::InboundListener>>,
+}
+
+fn record_inbound_listener(
+    inbound: &mut HashMap<String, Vec<ffi::InboundListener>>,
+    sock: socket::Reader<'_>,
+    protocol: &str,
+    address: &str,
+    listener: &BoundSocket,
+) -> Result<()> {
+    let designator = sock.get_service().map_err(capnp_error)?;
+    if designator.has_name() {
+        let service = text(designator.get_name())?;
+        inbound
+            .entry(service)
+            .or_default()
+            .push(ffi::InboundListener {
+                protocol: protocol.to_owned(),
+                address: host_of_address(address),
+                port: bound_port(listener)?,
+            });
+    }
+    Ok(())
 }
 
 /// Binds every socket of the config, consuming matching overrides from `addresses` and `inherited`.
@@ -256,9 +278,9 @@ pub async fn bind_sockets(
                     continue;
                 }
             };
-            bound
-                .sockets
-                .push(Some((BoundSocket::Datagram(socket), address)));
+            let listener = BoundSocket::Datagram(socket);
+            record_inbound_listener(&mut bound.inbound, sock, "udp", &address, &listener)?;
+            bound.sockets.push(Some((listener, address)));
             continue;
         }
 
@@ -291,21 +313,8 @@ pub async fn bind_sockets(
         };
 
         // A loopback socket is not a listener another process could reach.
-        let designator = sock.get_service().map_err(capnp_error)?;
-        if matches!(sock.which(), Ok(socket::Which::Tcp(_)))
-            && !is_loopback
-            && designator.has_name()
-        {
-            let service = text(designator.get_name())?;
-            bound
-                .inbound
-                .entry(service)
-                .or_default()
-                .push(ffi::InboundListener {
-                    protocol: "tcp".to_owned(),
-                    address: host_of_address(&address),
-                    port: bound_port(&listener)?,
-                });
+        if matches!(sock.which(), Ok(socket::Which::Tcp(_))) && !is_loopback {
+            record_inbound_listener(&mut bound.inbound, sock, "tcp", &address, &listener)?;
         }
         bound.sockets.push(Some((listener, address)));
     }

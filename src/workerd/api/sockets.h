@@ -391,6 +391,9 @@ class Socket: public jsg::Object {
   // connecting.
   void trackOpenedState(jsg::Lock& js);
 
+  // True if this socket's underlying connection is still open and owned by the current IoContext.
+  bool isOwnedByCurrentIoContext();
+
   // RPC serialization support
   void serialize(jsg::Lock& js, jsg::Serializer& serializer);
 
@@ -758,6 +761,10 @@ class SocketsModule final: public jsg::Object {
   jsg::Optional<kj::StringPtr> getReadFailureCode(jsg::Lock& js, jsg::JsValue socket);
   jsg::Optional<kj::StringPtr> getWriteFailureCode(jsg::Lock& js, jsg::JsValue socket);
 
+  // Returns true if `socket` is a Socket whose connection is still open and owned by the current
+  // IoContext. Used by node:dgram to avoid touching another request's WritableStream.
+  bool isOwnedByCurrentIoContext(jsg::Lock& js, jsg::JsValue socket);
+
   struct InboundListener {
     kj::String protocol;
     kj::String address;
@@ -773,6 +780,7 @@ class SocketsModule final: public jsg::Object {
     JSG_METHOD(getConnectFailureCode);
     JSG_METHOD(getReadFailureCode);
     JSG_METHOD(getWriteFailureCode);
+    JSG_METHOD(isOwnedByCurrentIoContext);
     JSG_METHOD(getInboundListeners);
 
     if (flags.getInternalNewHttpClient() || flags.getWorkerdExperimental()) {

@@ -23,6 +23,7 @@
 
 #include <capnp/compat/byte-stream.h>
 #include <kj/async-queue.h>
+#include <kj/sticky-flag.h>
 
 #include <cerrno>
 
@@ -437,7 +438,7 @@ struct DatagramReadState {
   explicit DatagramReadState(kj::Rc<DatagramChannel> channel): channel(kj::mv(channel)) {}
 
   kj::Rc<DatagramChannel> channel;
-  kj::Canceler canceler;
+  kj::StickyFlag cancelSignal;
   bool canceled = false;
 };
 
@@ -453,10 +454,21 @@ JsReadableStream newDatagramReadableStream(
           (readState = ioContext.addObject(kj::heap(kj::mv(readState))), closed = kj::mv(closed)),
           (closed),
           (jsg::Lock & js) mutable->jsg::Promise<kj::Maybe<jsg::Value>> {
+            if ((*readState)->canceled) {
+            return js.resolvedPromise(kj::Maybe<jsg::Value>(kj::none));
+            }
             auto& ioContext = IoContext::current();
             IoContext::AwaitIoOperation traceOperation(ioContext, "datagram_receive"_kj);
-            return ioContext
-                .awaitIo(js, (*readState)->canceler.wrap((*readState)->channel->receive()))
+            // Resolve to EOF via exclusiveJoin rather than rejecting with a kj::Canceler
+            // exception, so normal close/cancel does not log or symbolize an internal exception.
+            auto receive =
+                (*readState)
+                    ->channel->receive()
+                    .exclusiveJoin(
+                        (*readState)
+                            ->cancelSignal.whenSignaled()
+                            .then([]() -> kj::Maybe<kj::Array<kj::byte>> { return kj::none; }));
+            return ioContext.awaitIo(js, kj::mv(receive))
                 .then(js,
                     [](jsg::Lock& js, kj::Maybe<kj::Array<kj::byte>> datagram)
                         -> jsg::Promise<kj::Maybe<jsg::Value>> {
@@ -479,7 +491,7 @@ JsReadableStream newDatagramReadableStream(
       [readState = kj::mv(cancelState)](jsg::Lock& js) mutable {
     // Cancel only receive I/O: the writable side remains usable after reader.cancel().
     (*readState)->canceled = true;
-    (*readState)->canceler.cancel("UDP read canceled");
+    (*readState)->cancelSignal.signal();
     return js.resolvedPromise();
   });
 }
@@ -2471,6 +2483,20 @@ jsg::Optional<kj::StringPtr> SocketsModule::getWriteFailureCode(
     return s->getWriteErrno();
   }
   return kj::none;
+}
+
+bool Socket::isOwnedByCurrentIoContext() {
+  KJ_IF_SOME(data, connectionData) {
+    return data.tryGet() != kj::none;
+  }
+  return false;
+}
+
+bool SocketsModule::isOwnedByCurrentIoContext(jsg::Lock& js, jsg::JsValue socket) {
+  KJ_IF_SOME(s, tryUnwrapSocket(js, socket)) {
+    return s->isOwnedByCurrentIoContext();
+  }
+  return false;
 }
 
 kj::Array<SocketsModule::InboundListener> SocketsModule::getInboundListeners(jsg::Lock& js) {

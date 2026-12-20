@@ -136,7 +136,7 @@ pub mod ffi {
     // =====================================================================================
     // Plain data
 
-    /// A TCP socket bound before the services start, so a worker can learn its own address
+    /// A TCP or UDP socket bound before the services start, so a worker can learn its own address
     /// (`Worker::Api::getInboundListeners()`).
     #[derive(Clone)]
     struct InboundListener {
@@ -173,7 +173,7 @@ pub mod ffi {
 
     struct WorkerSpec {
         name: String,
-        /// The worker's inbound TCP listeners, for `Worker::Api::getInboundListeners()`.
+        /// The worker's inbound TCP and UDP listeners, for `Worker::Api::getInboundListeners()`.
         inbound_listeners: Vec<InboundListener>,
         /// The `env` object: an encoded `Globals` message (compiled-bindings.capnp), in words.
         /// Unused for dynamic workers, whose env is a `Frankenvalue`.

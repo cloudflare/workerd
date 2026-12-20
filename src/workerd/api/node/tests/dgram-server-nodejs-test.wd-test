@@ -1,0 +1,71 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "dgram-server-nodejs-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "dgram-server-nodejs-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "nodejs_compat_v2",
+          "enable_nodejs_dgram_module",
+          "udp_egress",
+          "udp_ingress",
+          "experimental",
+        ],
+        durableObjectNamespaces = [
+          (className = "UdpPeer", uniqueKey = "d8f2a1c4b9e74a3091f6e5d4c3b2a109"),
+        ],
+        durableObjectStorage = (inMemory = void),
+        bindings = [
+          (name = "SELF", service = "dgram-server-nodejs-test"),
+          (name = "STATELESS_REUSE", service = (name = "dgram-server-nodejs-test", entrypoint = "StatelessReuse")),
+          (name = "NO_V2", service = "dgram-no-v2-worker"),
+          (name = "SELF_CONNECT", service = "dgram-self-connect-worker"),
+          (name = "PEERS", durableObjectNamespace = "UdpPeer"),
+        ],
+      )
+    ),
+    ( name = "dgram-self-connect-worker",
+      worker = (
+        modules = [
+          (name = "worker", esModule = "import { strictEqual } from 'node:assert'; import { Buffer } from 'node:buffer'; import dgram from 'node:dgram'; import { once } from 'node:events'; import { connectHandler } from 'cloudflare:node'; const h = connectHandler(); function sendAsync(s, ...a) { return new Promise((res, rej) => s.send(...a, (e, n) => (e ? rej(e) : res(n)))); } export default { connect: h.connect, async fetch() { const client = dgram.createSocket('udp4'); try { await new Promise((r) => client.bind(0, r)); const port = client.address().port; await new Promise((res, rej) => client.connect(port, (e) => (e ? rej(e) : res()))); const r1 = once(client, 'message'); await sendAsync(client, [Buffer.from('foo'), Buffer.from('bar')]); const [m1, info1] = await r1; strictEqual(m1.toString(), 'foobar'); strictEqual(info1.port, port); const r2 = once(client, 'message'); await sendAsync(client, ['a', 'b', 'c']); const [m2, info2] = await r2; strictEqual(m2.toString(), 'abc'); strictEqual(info2.port, port); const r3 = once(client, 'message'); await sendAsync(client, Buffer.alloc(0), 0, 0); const [m3] = await r3; strictEqual(m3.length, 0); const r4 = once(client, 'message'); await sendAsync(client, []); const [m4] = await r4; strictEqual(m4.length, 0); return new Response('ok'); } finally { await new Promise((r) => client.close(r)); } } };")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "nodejs_compat_v2",
+          "enable_nodejs_dgram_module",
+          "handle_cross_request_promise_resolution",
+          "udp_egress",
+          "udp_ingress",
+          "experimental",
+        ],
+      )
+    ),
+    ( name = "dgram-no-v2-worker",
+      worker = (
+        modules = [
+          (name = "worker", esModule = "import dgram from 'node:dgram'; export default { async fetch(req) { const port = Number(new URL(req.url).searchParams.get('port')); if (typeof globalThis.process !== 'undefined') return new Response('process-present', { status: 500 }); const s = dgram.createSocket('udp4'); try { await new Promise((r) => s.bind(0, '127.0.0.1', r)); const reply = await new Promise((res, rej) => { s.once('message', (m) => res(m.toString())); s.send('no-v2-ping', port, '127.0.0.1', (e) => { if (e) rej(e); }); }); return new Response(reply); } finally { await new Promise((r) => s.close(r)); } } };")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "no_nodejs_compat_v2",
+          "enable_nodejs_dgram_module",
+          "udp_egress",
+          "experimental",
+        ],
+      )
+    ),
+    ( name = "internet", network = ( allow = ["private"] ) ),
+  ],
+  # Port 0 so concurrent test variants never collide; the worker learns the
+  # bound ports as its declared inbound UDP listeners. Include both an explicit
+  # loopback listener and a wildcard (*:0) dual-stack listener.
+  sockets = [
+    (name = "udp-a", address = "127.0.0.1:0", udp = (), service = "dgram-server-nodejs-test"),
+    (name = "udp-b", address = "*:0", udp = (), service = "dgram-server-nodejs-test"),
+    (name = "udp-self", address = "127.0.0.1:0", udp = (), service = "dgram-self-connect-worker"),
+  ],
+);

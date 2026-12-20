@@ -1,0 +1,30 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "dgram-egress-nodejs-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "dgram-egress-nodejs-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "nodejs_compat_v2",
+          "enable_nodejs_dgram_module",
+          "udp_egress",
+          "experimental",
+        ],
+        bindings = [
+          (name = "SIDECAR_HOSTNAME", fromEnvironment = "SIDECAR_HOSTNAME"),
+          (name = "ECHO_IPV4_PORT", fromEnvironment = "ECHO_IPV4_PORT"),
+          (name = "ECHO_IPV4_2_PORT", fromEnvironment = "ECHO_IPV4_2_PORT"),
+          (name = "REPLY_TAG_PORT", fromEnvironment = "REPLY_TAG_PORT"),
+          (name = "MULTI_REPLY_PORT", fromEnvironment = "MULTI_REPLY_PORT"),
+          (name = "BLACKHOLE_PORT", fromEnvironment = "BLACKHOLE_PORT"),
+          (name = "ECHO_IPV6_PORT", fromEnvironment = "ECHO_IPV6_PORT"),
+        ]
+      )
+    ),
+    ( name = "internet", network = ( allow = ["private"] ) ),
+  ],
+);

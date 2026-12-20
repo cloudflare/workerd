@@ -35,6 +35,7 @@ export const lookup = dns.lookup.bind(dns);
 export const lookupService = callbackify(dns.lookupService.bind(this));
 setCustomPromisifyArgs(lookup, ['address', 'family']);
 setCustomPromisifyArgs(lookupService, ['hostname', 'service']);
+dns.setDefaultLookup(lookup);
 export const resolve = callbackify(dns.resolve.bind(this));
 export const resolveAny = callbackify(dns.resolveAny.bind(this));
 
@@ -129,7 +130,12 @@ export class Resolver implements nodejsDns.Resolver {
 
 export default {
   getServers,
-  lookup,
+  get lookup(): typeof lookup {
+    return dns.getDefaultLookup();
+  },
+  set lookup(fn: typeof lookup) {
+    dns.setDefaultLookup(fn);
+  },
   lookupService,
   resolve,
   resolve4,
