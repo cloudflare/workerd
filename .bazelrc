@@ -305,6 +305,12 @@ build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Zexternal-clangrt
 # debug assertions and overflow checks by default only at opt-level 0, so keep them on.
 build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Copt-level=1
 build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Cdebug-assertions=on
+# A Rust test or binary is linked by the C++ toolchain, for which rules_rust has rustc write the
+# crate as one object file: a single codegen unit, generated on one thread. Optimized and
+# instrumented, the largest unit-test crates then take minutes to compile. With this setting
+# (patches/rules_rust/0005) rustc compiles such a crate as 16 units, its default for a library
+# crate, and writes an object file per unit, all of which are linked.
+build:sanitizer-common --@rules_rust//rust/settings:experimental_cc_common_link_codegen_units=16
 
 # address sanitizer (https://github.com/google/sanitizers/wiki/AddressSanitizer)
 #

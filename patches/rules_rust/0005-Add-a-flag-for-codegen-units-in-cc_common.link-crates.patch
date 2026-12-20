@@ -1,0 +1,194 @@
+Subject: [PATCH] Add a flag for codegen units in cc_common.link crates
+
+A crate that cc_common.link links (experimental_use_cc_common_link)
+is compiled to an object file, which rustc doesn't link. rules_rust
+declares one object file as the action's output, so it passes
+-Ccodegen-units=1 and drops any other -Ccodegen-units: rustc
+generates the whole crate's code on one thread, where a library
+crate gets rustc's default of 16 units.
+
+With experimental_cc_common_link_codegen_units above 1 the output is
+a directory instead, which is rustc's --out-dir, and rustc is passed
+that number as -Ccodegen-units: it writes an object file per unit
+there, named after the unit, and cc_common.link links all of them.
+The count is explicit because rustc defaults to one unit when it is
+to write object files. Crates in the exec configuration, and every
+crate at the default of 1, are compiled as before.
+
+The setting is separate from codegen_units, which passes its value
+to every Rustc action and reserves that many local CPUs for each
+one. This one changes only the crates that were held to one unit.
+---
+
+diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -937,7 +937,24 @@ def collect_inputs(
+     compile_inputs = depset(build_env_files + lint_files, transitive = [build_script_compile_inputs, compile_inputs])
+     return compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs, ambiguous_libs
+ 
++def _objects_directory(emit):
++    """The directory that rustc is to write a crate's object files to, if it writes them to one.
++
++    Args:
++        emit (list): Values for the --emit flag to rustc.
++
++    Returns:
++        File: The directory, or None if rustc writes no object file, or one at a path of its own.
++    """
++    for e in emit:
++        if type(e) in ["tuple", "list"] and len(e) == 2 and e[0] == "obj" and e[1].is_directory:
++            return e[1]
++    return None
++
+ def _will_emit_object_file(emit):
++    # In a directory rustc writes an object file per codegen unit, however many there are.
++    if _objects_directory(emit):
++        return False
+     for e in emit:
+         if type(e) in ["tuple", "list"] and len(e) == 2:
+             if e[0] == "obj":
+@@ -1331,8 +1348,12 @@ def construct_arguments(
+         # path mapping (`--experimental_output_paths=strip`) rewrite the value
+         # at execution time. `expand_directories = False` so directory-typed
+         # outputs pass through as a single argv entry.
++        #
++        # A crate whose object files go to a directory has no other output, and
++        # rustc names an object file after its codegen unit, so that directory
++        # is the `--out-dir`.
+         rustc_flags.add_all(
+-            [crate_info.output],
++            [_objects_directory(emit) or crate_info.output],
+             map_each = _get_out_dir_path,
+             format_each = "--out-dir=%s",
+             expand_directories = False,
+@@ -1357,6 +1378,9 @@ def construct_arguments(
+     for kind in emit:
+         if kind == "link" and crate_info.type == "bin":
+             rustc_flags.add(crate_info.output, format = "--emit=link=%s")
++        elif type(kind) in ["tuple", "list"] and len(kind) == 2 and kind[1].is_directory:
++            # The directory is the `--out-dir`, where rustc names the files itself.
++            emit_without_paths.append(kind[0])
+         elif type(kind) in ["tuple", "list"] and len(kind) == 2:
+             # 'kind' is a (string, File) tuple/list. Passing the File object directly to
+             # Args.add allows Bazel to perform path mapping on the path.
+@@ -1916,11 +1940,18 @@ def rustc_compile_action(
+     # The `.o` output file, only used for linking via cc_common.link.
+     # When output_hash is set (e.g. for rust_test targets), include it in the
+     # filename to avoid collisions with other targets sharing the same crate name.
++    #
++    # With `experimental_cc_common_link_codegen_units` above 1 it is a
++    # directory of `.o` files instead, one per codegen unit, which rustc names
++    # itself.
+     output_o = None
+     if "obj" in emit:
+         obj_ext = ".o"
+         obj_basename = crate_info.name + ("-%s" % output_hash if output_hash else "")
+-        output_o = ctx.actions.declare_file(obj_basename + obj_ext, sibling = crate_info.output)
++        if toolchain._experimental_cc_common_link_codegen_units > 1 and not is_exec_configuration(ctx):
++            output_o = ctx.actions.declare_directory(obj_basename + ".objs", sibling = crate_info.output)
++        else:
++            output_o = ctx.actions.declare_file(obj_basename + obj_ext, sibling = crate_info.output)
+         outputs = [output_o]
+         emit.remove("obj")
+         emit.append(("obj", output_o))
+@@ -2133,9 +2164,9 @@ def rustc_compile_action(
+ 
+     cco_args = {}
+     if experimental_use_cc_common_link:
+-        # Wrap the main `.o` file into a compilation output suitable for
+-        # cc_common.link. The main `.o` file is useful in both PIC and non-PIC
+-        # modes.
++        # Wrap the main `.o` file, or the directory of them, into a compilation
++        # output suitable for cc_common.link. The main `.o` file is useful in
++        # both PIC and non-PIC modes.
+         cco_args["objects"] = depset([output_o])
+         cco_args["pic_objects"] = depset([output_o])
+     if use_split_debuginfo:
+@@ -2495,6 +2526,12 @@ def _add_codegen_units_flags(toolchain, emit, args):
+         args.add("-Ccodegen-units=1")
+         return
+ 
++    # In a directory rustc writes an object file per codegen unit, but asked
++    # for object files it defaults to one unit, so it is told how many.
++    if _objects_directory(emit):
++        args.add("-Ccodegen-units={}".format(toolchain._experimental_cc_common_link_codegen_units))
++        return
++
+     if not is_codegen_units_enabled(toolchain):
+         return
+ 
+diff --git a/rust/private/toolchain.bzl b/rust/private/toolchain.bzl
+--- a/rust/private/toolchain.bzl
++++ b/rust/private/toolchain.bzl
+@@ -679,6 +679,7 @@ def _rust_toolchain_impl(ctx):
+         _incompatible_do_not_include_transitive_data_in_compile_inputs = ctx.attr._incompatible_do_not_include_transitive_data_in_compile_inputs[IncompatibleFlagInfo].enabled,
+         _no_std = no_std,
+         _codegen_units = ctx.attr._codegen_units[BuildSettingInfo].value,
++        _experimental_cc_common_link_codegen_units = ctx.attr._experimental_cc_common_link_codegen_units[BuildSettingInfo].value,
+         _experimental_use_allocator_libraries_with_mangled_symbols = ctx.attr.experimental_use_allocator_libraries_with_mangled_symbols,
+         _experimental_use_allocator_libraries_with_mangled_symbols_setting = ctx.attr._experimental_use_allocator_libraries_with_mangled_symbols_setting[BuildSettingInfo].value,
+     )
+@@ -934,6 +935,9 @@ rust_toolchain = rule(
+         "_codegen_units": attr.label(
+             default = Label("//rust/settings:codegen_units"),
+         ),
++        "_experimental_cc_common_link_codegen_units": attr.label(
++            default = Label("//rust/settings:experimental_cc_common_link_codegen_units"),
++        ),
+         "_experimental_compile_rustdoc_tests": attr.label(
+             default = Label("//rust/settings:experimental_compile_rustdoc_tests"),
+         ),
+diff --git a/rust/settings/BUILD.bazel b/rust/settings/BUILD.bazel
+--- a/rust/settings/BUILD.bazel
++++ b/rust/settings/BUILD.bazel
+@@ -12,6 +12,7 @@ load(
+     "collect_cfgs",
+     "default_allocator_library",
+     "error_format",
++    "experimental_cc_common_link_codegen_units",
+     "experimental_compile_rustdoc_tests",
+     "experimental_link_std_dylib",
+     "experimental_use_allocator_libraries_with_mangled_symbols",
+@@ -85,6 +86,8 @@ error_format()
+ 
+ clippy_error_format()
+ 
++experimental_cc_common_link_codegen_units()
++
+ experimental_compile_rustdoc_tests()
+ 
+ experimental_link_std_dylib()
+diff --git a/rust/settings/settings.bzl b/rust/settings/settings.bzl
+--- a/rust/settings/settings.bzl
++++ b/rust/settings/settings.bzl
+@@ -147,6 +147,29 @@ def default_allocator_library():
+         build_setting_default = Label("//ffi/cc/allocator_library"),
+     )
+ 
++# buildifier: disable=unnamed-macro
++def experimental_cc_common_link_codegen_units():
++    """The number of codegen units of a crate that `cc_common.link` links.
++
++    For such a crate rustc writes object files instead of linking. By default it writes one, as a
++    single codegen unit whatever `-Ccodegen-units` the build passes, so rustc generates the
++    crate's code on one thread.
++
++    With a value above 1, rustc compiles the crate as that many units (its default for a library
++    crate is 16) and writes their object files to a directory, all of which are linked. A
++    `-Ccodegen-units` flag of the target or the command line then applies as well. Crates built
++    for the exec configuration keep their one object file.
++
++    Everything rustc writes to that directory is linked, so the setting doesn't combine with a
++    flag that makes rustc leave other files in its output directory, such as `-Csave-temps`, or
++    `-Csplit-debuginfo=unpacked` without the `-Zsplit-dwarf-out-dir` that rules_rust passes
++    when it splits debug info itself.
++    """
++    int_flag(
++        name = "experimental_cc_common_link_codegen_units",
++        build_setting_default = 1,
++    )
++
+ # buildifier: disable=unnamed-macro
+ def experimental_use_global_allocator():
+     """A flag to indicate that a global allocator is in use when using `--@rules_rust//rust/settings:experimental_use_cc_common_link`
