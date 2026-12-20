@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import assert from 'node:assert';
-import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
+import { WorkerEntrypoint, RpcTarget, RpcStub } from 'cloudflare:workers';
 import { scheduler } from 'node:timers/promises';
 
 // Read from the runtime rather than a binding, so the all-compat-flags variant stays correct.
@@ -36,12 +36,14 @@ async function hang(id) {
 class Probe extends RpcTarget {
   started = Promise.withResolvers();
   disposed = Promise.withResolvers();
+  isDisposed = false;
 
   start() {
     this.started.resolve();
   }
 
   [Symbol.dispose]() {
+    this.isDisposed = true;
     this.disposed.resolve();
   }
 }
@@ -194,5 +196,213 @@ export const disposeAfterCompletionDisposesResult = {
     await assert.rejects(awaitCall(hanger.hang('after')), {
       message: 'RPC stub used after being disposed.',
     });
+  },
+};
+
+// A loopback RpcTarget in the same IoContext that disposes its own caller's JsRpcPromise while
+// the method is executing on the stack must not synchronously destroy the active LocalClient::call
+// coroutine and its firing reentry event ("Promise callback destroyed itself.").
+export const loopbackCalleeDisposesOwnCallPromise = {
+  async test() {
+    let syncPromise;
+    const syncResultDisposed = Promise.withResolvers();
+    let pipelinedAfterDispose;
+    class SyncSelfDisposer extends RpcTarget {
+      disposeSelf() {
+        syncPromise[Symbol.dispose]();
+        // A second dispose and any immediate pipelined access must already see the disposed state.
+        syncPromise[Symbol.dispose]();
+        pipelinedAfterDispose = assert.rejects(
+          awaitCall(syncPromise.pipelined()),
+          {
+            message: 'RPC promise used after being disposed.',
+          }
+        );
+        return {
+          value: 'sync-done',
+          [Symbol.dispose]() {
+            syncResultDisposed.resolve();
+          },
+        };
+      }
+    }
+    using syncStub = new RpcStub(new SyncSelfDisposer());
+    syncPromise = syncStub.disposeSelf();
+    if (CANCELS) {
+      await assert.rejects(awaitCall(syncPromise), isAbortError);
+    } else {
+      assert.strictEqual((await syncPromise).value, 'sync-done');
+    }
+    await syncResultDisposed.promise;
+    await pipelinedAfterDispose;
+  },
+};
+
+export const disposeDuringErrorConversion = {
+  async test() {
+    const original = new Error('conversion failure');
+    class FailingTarget extends RpcTarget {
+      fail() {
+        throw original;
+      }
+    }
+    using stub = new RpcStub(new FailingTarget());
+    const call = stub.fail();
+    let disposed = false;
+    Object.defineProperty(Error.prototype, 'overloaded', {
+      configurable: true,
+      get() {
+        // Ignore conversion on the callee. Dispose only when the caller converts its copy.
+        if (this !== original && this.message === original.message) {
+          disposed = true;
+          call[Symbol.dispose]();
+        }
+        return false;
+      },
+    });
+    try {
+      await assert.rejects(
+        awaitCall(call),
+        CANCELS ? isAbortError : /conversion failure/
+      );
+      assert.strictEqual(disposed, true);
+    } finally {
+      delete Error.prototype.overloaded;
+    }
+  },
+};
+
+export const loopbackDisposalBeforeFailure = {
+  async test() {
+    let call;
+    class FailingTarget extends RpcTarget {
+      fail() {
+        call[Symbol.dispose]();
+        throw new Error('loopback failure');
+      }
+      async reject() {
+        call[Symbol.dispose]();
+        throw new Error('loopback rejection');
+      }
+    }
+    using stub = new RpcStub(new FailingTarget());
+    call = stub.fail();
+    await assert.rejects(
+      awaitCall(call),
+      CANCELS ? isAbortError : /loopback failure/
+    );
+    call = stub.reject();
+    await assert.rejects(
+      awaitCall(call),
+      CANCELS ? isAbortError : /loopback rejection/
+    );
+  },
+};
+
+export const loopbackDisposalReleasesArguments = {
+  async test() {
+    const release = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const probe = new Probe();
+    let call;
+    let weakStub;
+    class AsyncSelfDisposer extends RpcTarget {
+      disposeSelf(...args) {
+        weakStub = new WeakRef(args[0]);
+        args.length = 0;
+        return this.#runSuspended();
+      }
+      async #runSuspended() {
+        await scheduler.wait(0);
+        gc();
+        assert.strictEqual(weakStub.deref(), undefined);
+        await scheduler.wait(0);
+        assert.strictEqual(probe.isDisposed, false);
+        call[Symbol.dispose]();
+        started.resolve();
+        await release.promise;
+        return 'async-done';
+      }
+    }
+    using stub = new RpcStub(new AsyncSelfDisposer());
+    call = stub.disposeSelf(probe);
+    await started.promise;
+    if (CANCELS) {
+      // The call must release its collected argument without waiting for the method to return.
+      await assert.rejects(awaitCall(call), isAbortError);
+      await probe.disposed.promise;
+      release.resolve();
+    } else {
+      release.resolve();
+      assert.strictEqual(await call, 'async-done');
+      await probe.disposed.promise;
+    }
+  },
+};
+
+export const streamPullDisposesOwnCall = {
+  async test() {
+    if (
+      globalThis.Cloudflare.compatibilityFlags['streams_enable_constructors']
+    ) {
+      let streamPromise;
+      class StreamReceiver extends RpcTarget {
+        async consume(stream) {
+          const reader = stream.getReader();
+          await reader.read();
+          return 'stream-done';
+        }
+      }
+      using streamStub = new RpcStub(new StreamReceiver());
+      const stream = new ReadableStream(
+        {
+          pull(controller) {
+            streamPromise[Symbol.dispose]();
+            controller.enqueue(new Uint8Array([1]));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      streamPromise = streamStub.consume(stream);
+      if (CANCELS) {
+        await assert.rejects(awaitCall(streamPromise), isAbortError);
+      } else {
+        assert.strictEqual(await streamPromise, 'stream-done');
+      }
+    }
+  },
+};
+
+// Disposing the caller's JsRpcPromise from a property getter during result serialization
+// rejects the call with AbortError and disposes the returned object. Synchronous incoming-call
+// cancellation during serialization is covered in jsrpc-transient-target-reentry-test.c++.
+export const disposeDuringResultSerialization = {
+  async test(_controller, env) {
+    let callPromise;
+    const resultDisposed = Promise.withResolvers();
+    class ResultGetterDisposer extends RpcTarget {
+      async compute() {
+        using _ = await env.SELF.getHanger();
+        return {
+          a: 1,
+          get x() {
+            callPromise[Symbol.dispose]();
+            return 2;
+          },
+          [Symbol.dispose]() {
+            resultDisposed.resolve();
+          },
+        };
+      }
+    }
+    using stub = new RpcStub(new ResultGetterDisposer());
+    callPromise = stub.compute();
+    if (CANCELS) {
+      await assert.rejects(awaitCall(callPromise), isAbortError);
+    } else {
+      assert.strictEqual((await callPromise).x, 2);
+    }
+    await resultDisposed.promise;
   },
 };

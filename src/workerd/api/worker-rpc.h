@@ -406,11 +406,21 @@ class JsRpcPromise: public JsRpcClientProvider {
     // refcount is not protected by any lock, hence why it is AtomicRefcounted. This also implies
     // that it can be destroyed without a lock.
 
-    kj::Maybe<JsRpcPromise&> ref;
+    enum class Disposal : uint8_t {
+      NONE,
+      // Explicitly disposed without rpc_dispose_cancels_call (or after completion): dispose any
+      // returned value, but let the call settle normally.
+      DISPOSE_RESULT,
+      // Explicitly disposed while pending with rpc_dispose_cancels_call: dispose any returned
+      // value and reject with AbortError, even if the call returns or throws before deferred
+      // cancellation runs.
+      CANCEL_CALL,
+    };
 
-    // This is set true if the JsRpcPromise's dispose() method was explicitly called, in which
-    // case the final result should be considered pre-disposed.
-    bool disposed = false;
+    kj::Maybe<JsRpcPromise&> ref;
+    Disposal disposal = Disposal::NONE;
+
+    void throwIfCanceled() const;
   };
 
   JsRpcPromise(jsg::JsRef<jsg::JsPromise> inner,
@@ -750,7 +760,7 @@ class RpcStubDisposalGroup {
   void disposeAll();
 
   bool empty() {
-    return list.empty();
+    return list.empty() && collectedClients.empty();
   }
 
   // When creating a disposal group representing an RPC response, we may also attach the
@@ -762,6 +772,8 @@ class RpcStubDisposalGroup {
 
  private:
   kj::List<JsRpcStub, &JsRpcStub::disposalGroupLink> list;
+  // Keep the capabilities of collected stubs until the group is explicitly disposed.
+  kj::Vector<IoOwn<rpc::JsRpcTarget::Client>> collectedClients;
   kj::Maybe<IoOwn<rpc::JsRpcTarget::Client>> callPipeline;
   friend class JsRpcStub;
 };

@@ -389,6 +389,11 @@ class AttachmentMembrane final: public RedirectingMembranePolicy {
   kj::Own<void> attachment;
 };
 
+kj::Exception disposedCallException() {
+  return JSG_KJ_EXCEPTION(
+      DISCONNECTED, DOMAbortError, "The RPC call was canceled because its promise was disposed.");
+}
+
 // Given a value, check if it has a dispose method and, if so, invoke it.
 void tryCallDisposeMethod(jsg::Lock& js, jsg::JsValue value) {
   js.withinHandleScope([&]() {
@@ -597,6 +602,9 @@ class JsRpcCallRetryState final: public kj::Refcounted {
   // the canceler wraps nothing.
   void cancelCall(kj::Exception exception) {
     canceledWith = kj::mv(exception);
+    KJ_IF_SOME(state, retryState) {
+      state->recordCanceled();
+    }
   }
 
   // The exception the call was canceled with, if its JsRpcPromise was disposed.
@@ -698,21 +706,41 @@ void JsRpcPromise::setOriginatingCall(kj::Maybe<TraceContextParent> value) {
   originatingCall = ownOriginatingCall(kj::mv(value));
 }
 
+// A loopback method or a stream callback can dispose its own call. Canceling the response
+// and releasing the pipeline inline could destroy the callback on the stack. Take ownership
+// while the IoContext is current, since dropping IoOwn handles in the task would only queue
+// deletion until the next time we enter the context.
+template <typename T>
+static void deferCallCancellation(kj::Own<kj::Canceler> canceler, IoOwn<T>&& pipeline) {
+  kj::Own<T> ownedPipeline = kj::mv(pipeline);
+  IoContext::current().addTask(kj::evalLater([canceler = kj::mv(canceler)]() mutable {
+    canceler->cancel(disposedCallException());
+  }).attach(kj::mv(ownedPipeline)));
+}
+
+void JsRpcPromise::WeakRef::throwIfCanceled() const {
+  if (disposal == Disposal::CANCEL_CALL) {
+    kj::throwException(disposedCallException());
+  }
+}
+
 void JsRpcPromise::dispose(jsg::Lock& js) {
   KJ_SWITCH_ONEOF(state) {
     KJ_CASE_ONEOF(pending, Pending) {
       KJ_IF_SOME(canceler, pending.callCanceler) {
-        // The caller doesn't want the result, so cancel the call. Dropping the pipeline below
-        // releases the call's answer, which lets the callee cancel its side. If the response
-        // has already arrived, the canceler wraps nothing and the result is disposed on delivery.
-        auto exception = JSG_KJ_EXCEPTION(DISCONNECTED, DOMAbortError,
-            "The RPC call was canceled because its promise was disposed.");
-        KJ_IF_SOME(retryState, pending.pipeline.tryGet<IoOwn<JsRpcCallRetryState>>()) {
-          retryState->cancelCall(exception.clone());
+        KJ_SWITCH_ONEOF(pending.pipeline) {
+          KJ_CASE_ONEOF(client, IoOwn<rpc::JsRpcTarget::CallResults::Pipeline>) {
+            deferCallCancellation(kj::mv(canceler), kj::mv(client));
+          }
+          KJ_CASE_ONEOF(retryState, IoOwn<JsRpcCallRetryState>) {
+            // Stop retries immediately, even between attempts when the canceler wraps nothing.
+            retryState->cancelCall(disposedCallException());
+            deferCallCancellation(kj::mv(canceler), kj::mv(retryState));
+          }
         }
         // Whoever awaits the promise sees the rejection. Nobody else asked to be told.
         inner.getHandle(js).markAsHandled(js);
-        canceler->cancel(exception);
+        weakRef->disposal = WeakRef::Disposal::CANCEL_CALL;
       }
     }
     KJ_CASE_ONEOF(resolved, Resolved) {
@@ -724,7 +752,9 @@ void JsRpcPromise::dispose(jsg::Lock& js) {
   }
 
   state = Disposed();
-  weakRef->disposed = true;
+  if (weakRef->disposal == WeakRef::Disposal::NONE) {
+    weakRef->disposal = WeakRef::Disposal::DISPOSE_RESULT;
+  }
   originatingCall = kj::none;
   actorTargetRetryability = kj::none;
 }
@@ -1109,6 +1139,9 @@ JsRpcCallAttemptPromise handleFailedJsRpcCallAttempt(
     auto exception = state->handleCommittedFailure(kj::mv(failure.exception));
     return finishFailedJsRpcCall(js, *state, kj::mv(exception));
   }
+  KJ_IF_SOME(exception, state->getCancellation()) {
+    return finishFailedJsRpcCall(js, *state, kj::mv(exception));
+  }
 
   auto delayOrException = state->getRetryState().handleAttemptFailure(kj::mv(failure.exception));
   KJ_IF_SOME(exception, delayOrException.tryGet<kj::Exception>()) {
@@ -1416,10 +1449,11 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
         auto jsResult = deserializeRpcReturnValue(js, response,
             originatingCall.map([](TraceContextParent& value) { return value.addRef(); }));
 
-        if (weakRef->disposed) {
+        if (weakRef->disposal != JsRpcPromise::WeakRef::Disposal::NONE) {
           // The promise was explicitly disposed before it even resolved. This means we must dispose
           // the returned object as well.
           tryCallDisposeMethod(js, jsResult);
+          weakRef->throwIfCanceled();
         } else {
           KJ_IF_SOME(r, weakRef->ref) {
             r.setOriginatingCall(kj::mv(originatingCall));
@@ -1432,6 +1466,8 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
 
       auto rejectResult = [weakRef = kj::atomicAddRef(*weakRef)](
                               jsg::Lock& js, jsg::Value error) -> jsg::Value {
+        // A callee can throw before deferred cancellation runs, just as it can return a value.
+        weakRef->throwIfCanceled();
         if (weakRef->ref != kj::none) {
           // exceptionToKj() can run application code, such as getters on Error.prototype. That
           // code can throw, or let GC destroy the promise, so look the promise up again after.
@@ -1446,6 +1482,8 @@ JsRpcPromiseAndPipeline callImpl(jsg::Lock& js,
                   FAILED, Error, "The RPC call failed with an error that could not be serialized.");
             }
           }();
+          // An error getter can also dispose the still-pending call during conversion.
+          weakRef->throwIfCanceled();
           KJ_IF_SOME(r, weakRef->ref) {
             r.reject(kj::mv(exception));
           }
@@ -1669,6 +1707,12 @@ JsRpcStub::JsRpcStub(IoOwn<rpc::JsRpcTarget::Client> capnpClient,
 JsRpcStub::~JsRpcStub() noexcept(false) {
   KJ_IF_SOME(d, disposalGroup) {
     d.list.remove(*this);
+    KJ_IF_SOME(c, capnpClient) {
+      // GC must not release the capability, but cancellation still needs to release it even
+      // if the method no longer references this argument.
+      d.collectedClients.add(kj::mv(c));
+      return;
+    }
   }
 
   KJ_IF_SOME(c, capnpClient) {
@@ -1827,6 +1871,10 @@ void JsRpcStub::dispose() {
 }
 
 void RpcStubDisposalGroup::disownAll() {
+  for (auto& client: collectedClients) {
+    kj::mv(client).deferGcToContext();
+  }
+  collectedClients.clear();
   for (auto& stub: list) {
     stub.disposalGroup = kj::none;
     list.remove(stub);
@@ -1837,6 +1885,7 @@ void RpcStubDisposalGroup::disposeAll() {
   for (auto& stub: list) {
     stub.dispose();
   }
+  collectedClients.clear();
   callPipeline = kj::none;
 
   // Each stub should have removed itself.
@@ -2070,8 +2119,10 @@ struct JsRpcCallResultTarget {
   rpc::JsValue::ExternalPusher::Client externalPusher;
 };
 
-// Serializes `value` into the results of `target`'s call, setting the call's pipeline.
-void writeJsRpcCallResult(jsg::Lock& js, jsg::JsValue value, JsRpcCallResultTarget& target) {
+// Serializes `value` into the results of `target`'s call, setting the call's pipeline. Takes
+// `target` by value so `ownCallContext` stays alive on the stack even if user JavaScript run
+// during serialization cancels the incoming call and frees the WeakOwner that held `target`.
+void writeJsRpcCallResult(jsg::Lock& js, jsg::JsValue value, JsRpcCallResultTarget target) {
   rpc::JsRpcTarget::CallResults::Builder results = nullptr;
   auto maybePipeline = serializeJsValueWithPipeline(js, value, [&](capnp::MessageSize hint) {
     hint.wordCount += capnp::sizeInWords<rpc::JsRpcTarget::CallResults>();
@@ -2380,7 +2431,7 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
         jsg::JsValue resultValue(value.getHandle(js));
 
         KJ_IF_SOME(target, weakResultTarget.tryGet()) {
-          writeJsRpcCallResult(js, resultValue, target.get());
+          writeJsRpcCallResult(js, resultValue, kj::mv(target.get()));
         } else {
           // The call was canceled, so nobody will receive the result. Dispose it as the
           // caller would have.

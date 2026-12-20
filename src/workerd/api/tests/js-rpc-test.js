@@ -617,7 +617,9 @@ class PostAbortCallTester extends RpcTarget {
   }
 
   hang() {
-    return new Promise((resolve) => {});
+    // Keep the pending call reachable so GC can't reject it before the actor aborts.
+    this.pending = Promise.withResolvers();
+    return this.pending.promise;
   }
 
   abort() {
