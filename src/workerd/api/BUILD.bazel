@@ -572,7 +572,6 @@ wd_cc_library(
     hdrs = [
         "pyodide/pyodide.h",
         "//src/pyodide:generated/pyodide_extra.capnp.h",
-        "//src/pyodide:pyodide_static.capnp.h",
     ],
     implementation_deps = [
         "//src/workerd/io",
