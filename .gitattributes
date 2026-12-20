@@ -7,3 +7,6 @@
 MODULE.bazel.lock text eol=lf
 # cf build's output, served byte for byte: a CRLF checkout changes its assets.
 src/workerd/server/tests/build-output/fixtures/** -text
+# The parity suite's corpus describes functions by their source text, and its golden files record
+# that text: a CRLF checkout puts \r in it.
+src/rust/jsg-test/parity/** text eol=lf

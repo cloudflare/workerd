@@ -49,8 +49,8 @@ through trait dispatch. Custom conversion types implement `TypeInfo` explicitly.
   `Promise<void>` and `jsg::Promise<T>` describes `Promise<T>`; as in C++, a
   promise parameter also accepts a value that is not a promise.
 - A `jsg_cpp::Ref<T>` refers to the C++ class's own description by the name
-  `CppResource::fully_qualified_name()` gives, so the class must be in a C++
-  type group of the export.
+  `CppResource::FULLY_QUALIFIED_NAME`, so the class must be in a C++ type
+  group of the export.
 - Fallible returns describe their success type. Injected `this` and `Lock`
   parameters and inspect-only properties are omitted.
 - A nested type is described with its whole structure, as in C++, so it is

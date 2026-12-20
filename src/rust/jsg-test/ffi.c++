@@ -50,6 +50,10 @@ JSG_DECLARE_ISOLATE_TYPE(TestIsolate,
     cpp_interop_test::TestCppHolder,
     cpp_interop_test::TestCppFinisher,
     cpp_interop_test::TestCppGetter,
+    cpp_interop_test::ParityCppProbe,
+    cpp_interop_test::ParityName,
+    cpp_interop_test::ParityFields,
+    cpp_interop_test::ParityCallbackHolder,
     jsg::TypeWrapperExtension<rust::jsg_cpp::RustResourceWrapper>);
 
 namespace rust::jsg_test {

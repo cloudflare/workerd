@@ -1,0 +1,186 @@
+# What C++ JSG does when it converts a function (jsg::Function) and calls it with no arguments, for
+# each value in corpus.js. Every subject in functions.js must do the same, except as [divergences]
+# lists. Placeholders: <method> and <probe> are the method and class of a subject.
+
+
+[function argument]
+instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+undefined	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+null	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+true	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+number	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+number 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+number -0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+number 1.5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+NaN	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Infinity	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+number 2 ** 53	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+empty string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+numeric string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+string "true"	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+symbol	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+bigint	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+lone high surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+lone low surrogate inside text	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+surrogate pair	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+string with NUL	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+non-ASCII string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+String object with a lone surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+plain object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object with logging valueOf and toString	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object whose toString throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object with Symbol.toPrimitive	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Number object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+String object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Boolean object false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Date 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+function	returns undefined
+object with name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object with logging name getter	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object whose name getter throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object inheriting name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object with name undefined	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object with name 5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object with a lone surrogate name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object with type, class and two_words	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object with lone surrogates in type, class and two_words	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object logging reads of every spelling of the fields	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+strict function returning this	returns globalThis
+arrow function returning 1	returns 1
+function that throws	throws Error: callback threw
+class	throws TypeError: Class constructors cannot be invoked without 'new'
+bound strict function returning this	returns "bound"
+Proxy of a strict function returning this	returns globalThis
+async function	returns an object
+array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array of strings	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array of numbers	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array with a lone surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array with a hole	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array with a symbol	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array with a logging element getter	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array with a logging Symbol.iterator	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array subclass instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+frozen array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Proxy of an array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+array-like object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Set	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+generator object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+ArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Uint8Array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Uint8Array over part of a buffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Int16Array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+DataView	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+SharedArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+detached ArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+other resource	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Object.create(instance)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Object.create(Object.create(instance))	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+object whose prototype is set to the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+new F() where F.prototype is the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Object.create(other resource)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+the prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Object.create(the prototype)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+instance with a plain object as prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+instance with a null prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+frozen instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Proxy of the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Object.create(Proxy of the instance)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+Proxy whose getPrototypeOf trap returns the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+revoked Proxy of the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'function'.
+
+[function field]
+instance	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+missing	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+undefined	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+null	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+true	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+false	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+number	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+number 0	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+number -0	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+number 1.5	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+NaN	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Infinity	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+number 2 ** 53	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+string	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+empty string	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+numeric string	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+string "true"	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+symbol	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+bigint	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+lone high surrogate	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+lone low surrogate inside text	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+surrogate pair	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+string with NUL	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+non-ASCII string	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+String object with a lone surrogate	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+plain object	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object with logging valueOf and toString	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object whose toString throws	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object with Symbol.toPrimitive	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Number object	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+String object	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Boolean object false	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Date 0	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+function	returns undefined
+object with name	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object with logging name getter	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object whose name getter throws	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object inheriting name	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object with name undefined	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object with name 5	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object with a lone surrogate name	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object with type, class and two_words	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object with lone surrogates in type, class and two_words	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object logging reads of every spelling of the fields	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+strict function returning this	returns the struct object
+arrow function returning 1	returns 1
+function that throws	throws Error: callback threw
+class	throws TypeError: Class constructors cannot be invoked without 'new'
+bound strict function returning this	returns "bound"
+Proxy of a strict function returning this	returns the struct object
+async function	returns an object
+array	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array of strings	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array of numbers	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array with a lone surrogate	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array with a hole	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array with a symbol	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array with a logging element getter	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array with a logging Symbol.iterator	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array subclass instance	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+frozen array	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Proxy of an array	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+array-like object	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Set	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+generator object	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+ArrayBuffer	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Uint8Array	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Uint8Array over part of a buffer	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Int16Array	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+DataView	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+SharedArrayBuffer	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+detached ArrayBuffer	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+other resource	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Object.create(instance)	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Object.create(Object.create(instance))	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+object whose prototype is set to the instance	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+new F() where F.prototype is the instance	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Object.create(other resource)	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+the prototype	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Object.create(the prototype)	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+instance with a plain object as prototype	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+instance with a null prototype	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+frozen instance	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Proxy of the instance	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Object.create(Proxy of the instance)	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+Proxy whose getPrototypeOf trap returns the instance	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+revoked Proxy of the instance	throws TypeError: Incorrect type for the 'callback' field on 'ParityCallbackHolder': the provided value is not of type 'function'.
+
+# A Rust subject that differs from C++ JSG: <subject>\t<value id>\t<outcome>, after a comment
+# saying why. The suite fails once the difference is gone, so the line must then be removed.
+[divergences]

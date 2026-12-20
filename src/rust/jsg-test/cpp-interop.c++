@@ -99,6 +99,134 @@ void TestCppFinisher::serialize(::workerd::jsg::Lock& js, ::workerd::jsg::Serial
   return ::workerd::jsg::JsObject(object);
 }
 
+::workerd::jsg::Ref<TestCppGreeter> ParityCppProbe::newGreeter(
+    ::workerd::jsg::Lock& js, kj::String greeting) {
+  return js.alloc<TestCppGreeter>(kj::mv(greeting));
+}
+
+::workerd::jsg::JsValue ParityCppProbe::callFunction(::workerd::jsg::Lock& js,
+    ::workerd::jsg::Function<::workerd::jsg::JsRef<::workerd::jsg::JsValue>()> function) {
+  return function(js).getHandle(js);
+}
+
+::workerd::jsg::JsValue ParityCppProbe::callField(
+    ::workerd::jsg::Lock& js, ParityCallbackHolder holder) {
+  return holder.callback(js).getHandle(js);
+}
+
+namespace {
+using ::workerd::jsg::JsArray;
+using ::workerd::jsg::JsValue;
+
+JsArray pick(::workerd::jsg::Lock& js, kj::StringPtr variant, JsValue payload) {
+  return js.arr(js.str(variant), payload);
+}
+
+JsValue stringsToJs(::workerd::jsg::Lock& js, kj::ArrayPtr<kj::String> strings) {
+  return js.arr(strings, [](::workerd::jsg::Lock& js, const kj::String& s) { return js.str(s); });
+}
+}  // namespace
+
+JsArray ParityCppProbe::pickStringNumberBoolean(
+    ::workerd::jsg::Lock& js, kj::OneOf<kj::String, double, bool> value) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(s, kj::String) {
+      return pick(js, "string"_kj, js.str(s));
+    }
+    KJ_CASE_ONEOF(n, double) {
+      return pick(js, "number"_kj, js.num(n));
+    }
+    KJ_CASE_ONEOF(b, bool) {
+      return pick(js, "boolean"_kj, js.boolean(b));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+JsArray ParityCppProbe::pickNumberBoolean(::workerd::jsg::Lock& js, kj::OneOf<double, bool> value) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(n, double) {
+      return pick(js, "number"_kj, js.num(n));
+    }
+    KJ_CASE_ONEOF(b, bool) {
+      return pick(js, "boolean"_kj, js.boolean(b));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+JsArray ParityCppProbe::pickGreeterOrString(
+    ::workerd::jsg::Lock& js, kj::OneOf<::workerd::jsg::Ref<TestCppGreeter>, kj::String> value) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(greeter, ::workerd::jsg::Ref<TestCppGreeter>) {
+      auto& handler =
+          KJ_ASSERT_NONNULL(js.tryGetTypeHandler<::workerd::jsg::Ref<TestCppGreeter>>());
+      return pick(js, "resource"_kj, JsValue(handler.wrap(js, kj::mv(greeter))));
+    }
+    KJ_CASE_ONEOF(s, kj::String) {
+      return pick(js, "string"_kj, js.str(s));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+JsArray ParityCppProbe::pickHostOrString(
+    ::workerd::jsg::Lock& js, kj::OneOf<HostRef, kj::String> value) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(host, HostRef) {
+      return pick(js, "resource"_kj,
+          JsValue(::workerd::rust::jsg::local_from_ffi<v8::Value>(host.toFfi(js))));
+    }
+    KJ_CASE_ONEOF(s, kj::String) {
+      return pick(js, "string"_kj, js.str(s));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+JsArray ParityCppProbe::pickStructOrString(
+    ::workerd::jsg::Lock& js, kj::OneOf<ParityName, kj::String> value) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(name, ParityName) {
+      KJ_IF_SOME(n, name.name) {
+        return pick(js, "struct"_kj, js.str(n));
+      }
+      return pick(js, "struct"_kj, js.undefined());
+    }
+    KJ_CASE_ONEOF(s, kj::String) {
+      return pick(js, "string"_kj, js.str(s));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+JsArray ParityCppProbe::pickArrayOrString(
+    ::workerd::jsg::Lock& js, kj::OneOf<kj::Array<kj::String>, kj::String> value) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(strings, kj::Array<kj::String>) {
+      return pick(js, "array"_kj, stringsToJs(js, strings));
+    }
+    KJ_CASE_ONEOF(s, kj::String) {
+      return pick(js, "string"_kj, js.str(s));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
+JsArray ParityCppProbe::pickBytesOrString(
+    ::workerd::jsg::Lock& js, kj::OneOf<kj::Array<kj::byte>, kj::String> value) {
+  KJ_SWITCH_ONEOF(value) {
+    KJ_CASE_ONEOF(bytes, kj::Array<kj::byte>) {
+      return pick(js, "bytes"_kj,
+          js.arr(bytes.asPtr(), [](::workerd::jsg::Lock& js, kj::byte b) { return js.num(b); }));
+    }
+    KJ_CASE_ONEOF(s, kj::String) {
+      return pick(js, "string"_kj, js.str(s));
+    }
+  }
+  KJ_UNREACHABLE;
+}
+
 uint32_t holdersDestroyedForTest() {
   return holdersDestroyed;
 }
@@ -247,6 +375,11 @@ jsg_cpp::MaybeLocal test_cpp_finisher_new(v8::Isolate* isolate, jsg_cpp::Local v
       ::workerd::jsg::JsValue(::workerd::rust::jsg::local_from_ffi<v8::Value>(kj::mv(value)));
   return wrapNew(isolate,
       js.alloc<TestCppFinisher>(::workerd::jsg::JsRef<::workerd::jsg::JsValue>(js, handle)));
+}
+
+jsg_cpp::MaybeLocal test_cpp_parity_probe_new(v8::Isolate* isolate) {
+  auto& js = ::workerd::jsg::Lock::from(isolate);
+  return wrapNew(isolate, js.alloc<ParityCppProbe>());
 }
 
 jsg_cpp::MaybeLocal test_cpp_holder_new_holding_host(v8::Isolate* isolate, ::rust::Str label) {

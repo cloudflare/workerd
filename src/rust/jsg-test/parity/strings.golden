@@ -1,0 +1,193 @@
+# What C++ JSG does when it converts a string argument and returns it, for each value in corpus.js.
+# Every subject in strings.js must do the same, except as [divergences] lists. Placeholders:
+# <method> and <probe> are the method and class of a subject.
+#
+# Rust's String is the counterpart of jsg::USVString, and jsg::Wtf8String that of kj::String and
+# jsg::DOMString. String replaces each lone surrogate with one U+FFFD, as USVString does, where
+# kj::String keeps it as WTF-8, which converts back as three; so String is held only to
+# [USVString].
+
+
+[string]
+instance	returns "[object Object]"
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'string'.
+undefined	returns "undefined"
+null	returns "null"
+true	returns "true"
+false	returns "false"
+number	returns "1"
+number 0	returns "0"
+number -0	returns "0"
+number 1.5	returns "1.5"
+NaN	returns "NaN"
+Infinity	returns "Infinity"
+number 2 ** 53	returns "9007199254740992"
+string	returns "x"
+empty string	returns ""
+numeric string	returns "12"
+string "true"	returns "true"
+symbol	throws TypeError: Cannot convert a Symbol value to a string
+bigint	returns "1"
+lone high surrogate	returns "\ufffd\ufffd\ufffd"
+lone low surrogate inside text	returns "a\ufffd\ufffd\ufffdb"
+surrogate pair	returns "\ud83d\ude00"
+string with NUL	returns "a\u0000b"
+non-ASCII string	returns "za\u017c\u00f3\u0142\u0107"
+String object with a lone surrogate	returns "\ufffd\ufffd\ufffd"
+plain object	returns "[object Object]"
+object with logging valueOf and toString	returns "from toString" [toString]
+object whose toString throws	throws Error: toString threw [toString]
+object with Symbol.toPrimitive	returns "primitive" [toPrimitive string]
+Number object	returns "3"
+String object	returns "boxed"
+Boolean object false	returns "false"
+Date 0	returns "1970-01-01T00:00:00.000Z"
+function	returns "function () {}"
+object with name	returns "[object Object]"
+object with logging name getter	returns "[object Object]"
+object whose name getter throws	returns "[object Object]"
+object inheriting name	returns "[object Object]"
+object with name undefined	returns "[object Object]"
+object with name 5	returns "[object Object]"
+object with a lone surrogate name	returns "[object Object]"
+object with type, class and two_words	returns "[object Object]"
+object with lone surrogates in type, class and two_words	returns "[object Object]"
+object logging reads of every spelling of the fields	returns "[object Object]"
+strict function returning this	returns "function () {\n          'use strict';\n          return this;\n        }"
+arrow function returning 1	returns "() => 1"
+function that throws	returns "() => {\n        throw new Error('callback threw');\n      }"
+class	returns "class {}"
+bound strict function returning this	returns "function () { [native code] }"
+Proxy of a strict function returning this	returns "function () { [native code] }"
+async function	returns "async () => 1"
+array	returns ""
+array of strings	returns "a,b"
+array of numbers	returns "1,2"
+array with a lone surrogate	returns "\ufffd\ufffd\ufffd,a\ufffd\ufffd\ufffdb"
+array with a hole	returns ",a"
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a string
+array with a logging element getter	returns "a,b" [get 0]
+array with a logging Symbol.iterator	returns "a"
+array subclass instance	returns "a"
+frozen array	returns "a"
+Proxy of an array	returns "a"
+array-like object	returns "[object Object]"
+Set	returns "[object Set]"
+generator object	returns "[object Generator]"
+ArrayBuffer	returns "[object ArrayBuffer]"
+Uint8Array	returns "1,2"
+Uint8Array over part of a buffer	returns "2,3"
+Int16Array	returns "1,2"
+DataView	returns "[object DataView]"
+SharedArrayBuffer	returns "[object SharedArrayBuffer]"
+detached ArrayBuffer	returns "[object ArrayBuffer]"
+other resource	returns "[object Object]"
+Object.create(instance)	returns "[object Object]"
+Object.create(Object.create(instance))	returns "[object Object]"
+object whose prototype is set to the instance	returns "[object Object]"
+new F() where F.prototype is the instance	returns "[object Object]"
+Object.create(other resource)	returns "[object Object]"
+the prototype	returns "[object Object]"
+Object.create(the prototype)	returns "[object Object]"
+instance with a plain object as prototype	returns "[object Object]"
+instance with a null prototype	throws TypeError: Cannot convert object to primitive value
+frozen instance	returns "[object Object]"
+Proxy of the instance	returns "[object Object]"
+Object.create(Proxy of the instance)	returns "[object Object]"
+Proxy whose getPrototypeOf trap returns the instance	returns "[object Object]"
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+[USVString]
+instance	returns "[object Object]"
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'USVString'.
+undefined	returns "undefined"
+null	returns "null"
+true	returns "true"
+false	returns "false"
+number	returns "1"
+number 0	returns "0"
+number -0	returns "0"
+number 1.5	returns "1.5"
+NaN	returns "NaN"
+Infinity	returns "Infinity"
+number 2 ** 53	returns "9007199254740992"
+string	returns "x"
+empty string	returns ""
+numeric string	returns "12"
+string "true"	returns "true"
+symbol	throws TypeError: Cannot convert a Symbol value to a string
+bigint	returns "1"
+lone high surrogate	returns "\ufffd"
+lone low surrogate inside text	returns "a\ufffdb"
+surrogate pair	returns "\ud83d\ude00"
+string with NUL	returns "a\u0000b"
+non-ASCII string	returns "za\u017c\u00f3\u0142\u0107"
+String object with a lone surrogate	returns "\ufffd"
+plain object	returns "[object Object]"
+object with logging valueOf and toString	returns "from toString" [toString]
+object whose toString throws	throws Error: toString threw [toString]
+object with Symbol.toPrimitive	returns "primitive" [toPrimitive string]
+Number object	returns "3"
+String object	returns "boxed"
+Boolean object false	returns "false"
+Date 0	returns "1970-01-01T00:00:00.000Z"
+function	returns "function () {}"
+object with name	returns "[object Object]"
+object with logging name getter	returns "[object Object]"
+object whose name getter throws	returns "[object Object]"
+object inheriting name	returns "[object Object]"
+object with name undefined	returns "[object Object]"
+object with name 5	returns "[object Object]"
+object with a lone surrogate name	returns "[object Object]"
+object with type, class and two_words	returns "[object Object]"
+object with lone surrogates in type, class and two_words	returns "[object Object]"
+object logging reads of every spelling of the fields	returns "[object Object]"
+strict function returning this	returns "function () {\n          'use strict';\n          return this;\n        }"
+arrow function returning 1	returns "() => 1"
+function that throws	returns "() => {\n        throw new Error('callback threw');\n      }"
+class	returns "class {}"
+bound strict function returning this	returns "function () { [native code] }"
+Proxy of a strict function returning this	returns "function () { [native code] }"
+async function	returns "async () => 1"
+array	returns ""
+array of strings	returns "a,b"
+array of numbers	returns "1,2"
+array with a lone surrogate	returns "\ufffd,a\ufffdb"
+array with a hole	returns ",a"
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a string
+array with a logging element getter	returns "a,b" [get 0]
+array with a logging Symbol.iterator	returns "a"
+array subclass instance	returns "a"
+frozen array	returns "a"
+Proxy of an array	returns "a"
+array-like object	returns "[object Object]"
+Set	returns "[object Set]"
+generator object	returns "[object Generator]"
+ArrayBuffer	returns "[object ArrayBuffer]"
+Uint8Array	returns "1,2"
+Uint8Array over part of a buffer	returns "2,3"
+Int16Array	returns "1,2"
+DataView	returns "[object DataView]"
+SharedArrayBuffer	returns "[object SharedArrayBuffer]"
+detached ArrayBuffer	returns "[object ArrayBuffer]"
+other resource	returns "[object Object]"
+Object.create(instance)	returns "[object Object]"
+Object.create(Object.create(instance))	returns "[object Object]"
+object whose prototype is set to the instance	returns "[object Object]"
+new F() where F.prototype is the instance	returns "[object Object]"
+Object.create(other resource)	returns "[object Object]"
+the prototype	returns "[object Object]"
+Object.create(the prototype)	returns "[object Object]"
+instance with a plain object as prototype	returns "[object Object]"
+instance with a null prototype	throws TypeError: Cannot convert object to primitive value
+frozen instance	returns "[object Object]"
+Proxy of the instance	returns "[object Object]"
+Object.create(Proxy of the instance)	returns "[object Object]"
+Proxy whose getPrototypeOf trap returns the instance	returns "[object Object]"
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+# A Rust subject that differs from C++ JSG: <subject>\t<value id>\t<outcome>, after a comment
+# saying why. The suite fails once the difference is gone, so the line must then be removed.
+[divergences]
+# A missing argument's error names the type String converts to, not USVString.
+Rust String	missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'string'.

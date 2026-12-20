@@ -107,12 +107,13 @@ pub use bridge::CppRef;
 /// `try_unwrap` only returns references made for the C++ class `Self` stands for, and `wrap`
 /// instantiates `cppRefWrap` with that class: [`Ref::get`] lends the object as `Self`.
 pub unsafe trait CppResource: Sized + 'static {
+    /// The C++ class's name as `jsg::fullyQualifiedTypeName()` gives it, such as
+    /// `workerd::api::Fetcher`. The RTTI export refers to the C++ class's description by it, and
+    /// a `#[jsg_oneof]` union identifies the class by it, as by a resource's name.
+    const FULLY_QUALIFIED_NAME: &'static str;
+
     /// The JavaScript class name, for error messages.
     fn class_name() -> &'static str;
-
-    /// The C++ class's name as `jsg::fullyQualifiedTypeName()` gives it, such as
-    /// `workerd::api::Fetcher`. The RTTI export refers to the C++ class's description by it.
-    fn fully_qualified_name() -> &'static str;
 
     /// A reference to the object that `value` wraps, if it wraps an instance of the class or of
     /// a subclass. Fails only if the class is not registered with the isolate.
@@ -318,6 +319,10 @@ impl<T: CppResource> jsg::MemoryInfo for Ref<T> {
 }
 
 impl<T: CppResource> jsg::Type for Ref<T> {
+    // A Web IDL non-callback interface type, as a `jsg::Rc` is and C++ JSG's `jsg::Ref<T>`.
+    const UNION_TYPES: jsg::UnionTypes = jsg::UnionTypes::INTERFACE_LIKE;
+    const UNION_NAMES: &'static [&'static str] = &[T::FULLY_QUALIFIED_NAME];
+
     fn class_name() -> &'static str {
         T::class_name()
     }
@@ -327,7 +332,7 @@ impl<T: CppResource> jsg::TypeInfo for Ref<T> {
     fn describe(_cx: &mut jsg::rtti::Context) -> jsg::rtti::Type {
         jsg::rtti::Type::CppStructure {
             name: T::class_name(),
-            fully_qualified_name: T::fully_qualified_name(),
+            fully_qualified_name: T::FULLY_QUALIFIED_NAME,
         }
     }
 }
@@ -349,6 +354,9 @@ impl<'s, T: CppResource> jsg::ToJS<'s> for Ref<T> {
 
 impl<'s, T: CppResource> jsg::FromJS<'s> for Ref<T> {
     type ResultType = Self;
+
+    // A C++ resource is tried before a struct in a union, as C++ JSG tries a `jsg::Ref<T>`.
+    const UNION_MEMBER: jsg::UnionMember = jsg::UnionMember::Resource;
 
     fn type_name() -> String {
         T::class_name().to_owned()

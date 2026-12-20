@@ -15,8 +15,10 @@ use std::cell::Cell;
 use jsg::ToJS;
 use jsg::v8;
 use jsg_macros::jsg_method;
+use jsg_macros::jsg_oneof;
 use jsg_macros::jsg_property;
 use jsg_macros::jsg_resource;
+use jsg_macros::jsg_struct;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
 
@@ -116,6 +118,7 @@ pub mod ffi {
         unsafe fn test_cpp_derived_new(isolate: *mut Isolate) -> MaybeLocal;
         unsafe fn test_cpp_holder_new(isolate: *mut Isolate) -> MaybeLocal;
         unsafe fn test_cpp_finisher_new(isolate: *mut Isolate, value: Local) -> MaybeLocal;
+        unsafe fn test_cpp_parity_probe_new(isolate: *mut Isolate) -> MaybeLocal;
         unsafe fn test_cpp_holder_new_holding_host(
             isolate: *mut Isolate,
             label: &str,
@@ -134,11 +137,9 @@ pub mod ffi {
 
 // SAFETY: the shims instantiate cppRefTryUnwrap and cppRefWrap with TestCppGreeter.
 unsafe impl jsg_cpp::CppResource for ffi::TestCppGreeter {
+    const FULLY_QUALIFIED_NAME: &'static str = "workerd::cpp_interop_test::TestCppGreeter";
     fn class_name() -> &'static str {
         "TestCppGreeter"
-    }
-    fn fully_qualified_name() -> &'static str {
-        "workerd::cpp_interop_test::TestCppGreeter"
     }
     unsafe fn try_unwrap(
         isolate: *mut v8::ffi::Isolate,
@@ -158,11 +159,9 @@ unsafe impl jsg_cpp::CppResource for ffi::TestCppGreeter {
 
 // SAFETY: the shims instantiate cppRefTryUnwrap and cppRefWrap with TestCppBase.
 unsafe impl jsg_cpp::CppResource for ffi::TestCppBase {
+    const FULLY_QUALIFIED_NAME: &'static str = "workerd::cpp_interop_test::TestCppBase";
     fn class_name() -> &'static str {
         "TestCppBase"
-    }
-    fn fully_qualified_name() -> &'static str {
-        "workerd::cpp_interop_test::TestCppBase"
     }
     unsafe fn try_unwrap(
         isolate: *mut v8::ffi::Isolate,
@@ -182,11 +181,9 @@ unsafe impl jsg_cpp::CppResource for ffi::TestCppBase {
 
 // SAFETY: the shims instantiate cppRefTryUnwrap and cppRefWrap with TestCppHolder.
 unsafe impl jsg_cpp::CppResource for ffi::TestCppHolder {
+    const FULLY_QUALIFIED_NAME: &'static str = "workerd::cpp_interop_test::TestCppHolder";
     fn class_name() -> &'static str {
         "TestCppHolder"
-    }
-    fn fully_qualified_name() -> &'static str {
-        "workerd::cpp_interop_test::TestCppHolder"
     }
     unsafe fn try_unwrap(
         isolate: *mut v8::ffi::Isolate,
@@ -298,6 +295,19 @@ impl Drop for HostDropCounter {
     }
 }
 
+/// Options that take any object, as a `JSG_STRUCT` whose fields are all optional does.
+#[jsg_struct]
+pub struct GreetOptions {
+    pub name: Option<String>,
+}
+
+/// `kj::OneOf<GreetOptions, jsg::Ref<TestCppGreeter>>`, with the struct first.
+#[jsg_oneof]
+pub enum OptionsOrGreeter {
+    Options(GreetOptions),
+    Greeter(jsg_cpp::Ref<ffi::TestCppGreeter>),
+}
+
 /// A Rust resource that uses C++ resources, as a ported `ExecutionContext` would.
 #[jsg_resource(memory_info)]
 pub struct Host {
@@ -376,16 +386,289 @@ impl Host {
         greeter.get(lock).fail_with_js_error(lock)
     }
 
+    /// Greets with a C++ resource or describes options, as the union takes the value.
+    #[jsg_method]
+    pub fn greet_or_describe<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        value: OptionsOrGreeter,
+    ) -> Result<String, jsg::Error> {
+        match value {
+            OptionsOrGreeter::Options(options) => {
+                Ok(format!("options:{}", options.name.unwrap_or_default()))
+            }
+            OptionsOrGreeter::Greeter(greeter) => greeter.get(lock).greet(lock, "union"),
+        }
+    }
+
     /// Keeps a C++ resource in a traced field.
     #[jsg_method]
     pub fn hold(&self, lock: &mut jsg::Lock<'_>, holder: jsg_cpp::Ref<ffi::TestCppHolder>) {
         *self.held.borrow_mut(lock) = Some(holder);
     }
 
+    /// The label, as a method and as a prototype property, for the parity suite's receivers.
+    #[jsg_method]
+    pub fn describe(&self) -> String {
+        self.label.clone()
+    }
+
+    #[jsg_property(prototype, readonly)]
+    pub fn get_label(&self) -> String {
+        self.label.clone()
+    }
+
     /// The held C++ resource, the same JavaScript object `hold()` was given.
     #[jsg_method]
     pub fn held(&self, lock: &mut jsg::Lock<'_>) -> Option<jsg_cpp::Ref<ffi::TestCppHolder>> {
         self.held.borrow().as_ref().map(|holder| holder.clone(lock))
+    }
+}
+
+/// The Rust JSG side of the parity suite (`tests/parity.rs`), mirroring C++'s `ParityCppProbe`.
+///
+/// The `take` methods return what they unwrapped, so JavaScript can tell which object or value
+/// that was. The `pick` methods take a union and return `[variant, payload]`: the name of the
+/// variant that took the value, and what it holds as a JavaScript value.
+#[jsg_resource]
+pub struct ParityRustProbe;
+
+/// The unions of `ParityRustProbe`'s `pick` methods, each with the variants of its C++
+/// counterpart, in the same order.
+///
+/// A string variant is a `jsg::Wtf8String`, the counterpart of
+/// C++'s `kj::String`, so that the union suite compares only which variant takes a value; the
+/// strings suite compares `String` with `kj::String`.
+#[jsg_oneof]
+pub enum StringNumberBoolean {
+    String(jsg::Wtf8String),
+    Number(f64),
+    Boolean(bool),
+}
+
+#[jsg_oneof]
+pub enum NumberBoolean {
+    Number(f64),
+    Boolean(bool),
+}
+
+#[jsg_oneof]
+pub enum GreeterOrString {
+    Greeter(jsg_cpp::Ref<ffi::TestCppGreeter>),
+    String(jsg::Wtf8String),
+}
+
+#[jsg_oneof]
+pub enum HostOrString {
+    Host(jsg::Rc<Host>),
+    String(jsg::Wtf8String),
+}
+
+/// C++'s `ParityName`. Its field is a `jsg::Wtf8String`, `kj::String`'s counterpart, as are the
+/// other string types the parity probes convert, but for the strings suite's `String` subjects.
+#[jsg_struct]
+pub struct ParityName {
+    pub name: Option<jsg::Wtf8String>,
+}
+
+/// C++'s `ParityFields`: `type` is a Rust keyword, and `class` a C++ one.
+#[jsg_struct]
+pub struct ParityFields {
+    pub r#type: Option<jsg::Wtf8String>,
+    pub class: Option<jsg::Wtf8String>,
+    pub two_words: Option<jsg::Wtf8String>,
+}
+
+/// C++'s `ParityCallbackHolder`.
+#[jsg_struct]
+pub struct ParityCallbackHolder {
+    pub callback: jsg::Function<fn() -> v8::Value>,
+}
+
+#[jsg_oneof]
+pub enum StructOrString {
+    Struct(ParityName),
+    String(jsg::Wtf8String),
+}
+
+#[jsg_oneof]
+pub enum ArrayOrString {
+    Array(Vec<jsg::Wtf8String>),
+    String(jsg::Wtf8String),
+}
+
+#[jsg_oneof]
+pub enum BytesOrString {
+    Bytes(jsg::Bytes),
+    String(jsg::Wtf8String),
+}
+
+/// What a `pick` method returns: `[variant, payload]`.
+fn pick<'s>(
+    lock: &mut jsg::Lock<'s>,
+    variant: &str,
+    payload: impl ToJS<'s>,
+) -> Result<Vec<v8::Local<'s, v8::Value>>, jsg::Error> {
+    Ok(vec![variant.to_js(lock)?, payload.to_js(lock)?])
+}
+
+#[jsg_resource]
+impl ParityRustProbe {
+    #[jsg_method]
+    pub fn new_host(&self, lock: &mut jsg::Lock<'_>, label: String) -> jsg::Rc<Host> {
+        jsg::Rc::new(
+            lock,
+            Host {
+                label,
+                held: jsg::RefCell::new(None),
+                drops: HostDropCounter,
+            },
+        )
+    }
+
+    #[jsg_method]
+    pub fn take_host(&self, host: jsg::Rc<Host>) -> jsg::Rc<Host> {
+        host
+    }
+
+    #[jsg_method]
+    pub fn take_greeter(
+        &self,
+        greeter: jsg_cpp::Ref<ffi::TestCppGreeter>,
+    ) -> jsg_cpp::Ref<ffi::TestCppGreeter> {
+        greeter
+    }
+
+    #[jsg_method]
+    pub fn take_strings(&self, values: Vec<jsg::Wtf8String>) -> Vec<jsg::Wtf8String> {
+        values
+    }
+
+    #[jsg_method]
+    pub fn take_numbers(&self, values: Vec<f64>) -> Vec<f64> {
+        values
+    }
+
+    #[jsg_method]
+    pub fn take_string(&self, value: String) -> String {
+        value
+    }
+
+    #[jsg_method]
+    pub fn take_wtf8_string(&self, value: jsg::Wtf8String) -> jsg::Wtf8String {
+        value
+    }
+
+    #[jsg_method]
+    pub fn take_fields(&self, fields: ParityFields) -> ParityFields {
+        fields
+    }
+
+    /// Calls the function with no arguments and returns what it returned.
+    #[jsg_method]
+    pub fn call_function<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        function: jsg::Function<fn() -> v8::Value>,
+    ) -> Result<v8::Local<'s, v8::Value>, jsg::Error> {
+        function.call(lock, ())
+    }
+
+    #[jsg_method]
+    pub fn call_field<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        holder: ParityCallbackHolder,
+    ) -> Result<v8::Local<'s, v8::Value>, jsg::Error> {
+        holder.callback.call(lock, ())
+    }
+
+    #[jsg_method]
+    pub fn pick_string_number_boolean<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        value: StringNumberBoolean,
+    ) -> Result<Vec<v8::Local<'s, v8::Value>>, jsg::Error> {
+        match value {
+            StringNumberBoolean::String(s) => pick(lock, "string", s),
+            StringNumberBoolean::Number(n) => pick(lock, "number", n),
+            StringNumberBoolean::Boolean(b) => pick(lock, "boolean", b),
+        }
+    }
+
+    #[jsg_method]
+    pub fn pick_number_boolean<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        value: NumberBoolean,
+    ) -> Result<Vec<v8::Local<'s, v8::Value>>, jsg::Error> {
+        match value {
+            NumberBoolean::Number(n) => pick(lock, "number", n),
+            NumberBoolean::Boolean(b) => pick(lock, "boolean", b),
+        }
+    }
+
+    #[jsg_method]
+    pub fn pick_greeter_or_string<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        value: GreeterOrString,
+    ) -> Result<Vec<v8::Local<'s, v8::Value>>, jsg::Error> {
+        match value {
+            GreeterOrString::Greeter(greeter) => pick(lock, "resource", greeter),
+            GreeterOrString::String(s) => pick(lock, "string", s),
+        }
+    }
+
+    #[jsg_method]
+    pub fn pick_host_or_string<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        value: HostOrString,
+    ) -> Result<Vec<v8::Local<'s, v8::Value>>, jsg::Error> {
+        match value {
+            HostOrString::Host(host) => pick(lock, "resource", host),
+            HostOrString::String(s) => pick(lock, "string", s),
+        }
+    }
+
+    #[jsg_method]
+    pub fn pick_struct_or_string<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        value: StructOrString,
+    ) -> Result<Vec<v8::Local<'s, v8::Value>>, jsg::Error> {
+        match value {
+            StructOrString::Struct(name) => pick(lock, "struct", name.name),
+            StructOrString::String(s) => pick(lock, "string", s),
+        }
+    }
+
+    #[jsg_method]
+    pub fn pick_array_or_string<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        value: ArrayOrString,
+    ) -> Result<Vec<v8::Local<'s, v8::Value>>, jsg::Error> {
+        match value {
+            ArrayOrString::Array(strings) => pick(lock, "array", strings),
+            ArrayOrString::String(s) => pick(lock, "string", s),
+        }
+    }
+
+    #[jsg_method]
+    pub fn pick_bytes_or_string<'s>(
+        &self,
+        lock: &mut jsg::Lock<'s>,
+        value: BytesOrString,
+    ) -> Result<Vec<v8::Local<'s, v8::Value>>, jsg::Error> {
+        match value {
+            BytesOrString::Bytes(bytes) => {
+                let values: Vec<f64> = bytes.to_vec(lock).into_iter().map(f64::from).collect();
+                pick(lock, "bytes", values)
+            }
+            BytesOrString::String(s) => pick(lock, "string", s),
+        }
     }
 }
 
