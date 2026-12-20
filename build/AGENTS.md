@@ -145,6 +145,27 @@ To run a filtered check everywhere during development:
 bazel build --config=clang-tidy-unsafe-continuation-capture //src/...
 ```
 
+### Slow files
+
+clang-tidy runs all of a file's checks in one process. Where a few checks each take longer on a
+file than parsing it does, `CHECK_SPLITS` in `build/tools/clang_tidy/check_splits.bzl` gives
+groups of the file's checks an action each, and one more to the checks in no group, which Bazel
+runs in parallel:
+
+```python
+CHECK_SPLITS = {
+    "src/workerd/server/workerd-api.c++": [
+        ["readability-redundant-typename"],
+        ["bugprone-use-after-move", "workerd-use-after-move", "clang-analyzer-*"],
+    ],
+}
+```
+
+Every check that the file's configuration enables still runs exactly once. Each action parses
+the file again, so a split only pays for a file on which a group takes longer than the parse;
+the comment in `check_splits.bzl` says how to measure that. Test:
+`//tools/clang-tidy:split-checks-test`.
+
 ## DEPENDENCY MANAGEMENT
 
 Lives in `deps/`. Uses jsonc manifests + codegen:

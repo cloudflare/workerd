@@ -8,6 +8,7 @@ load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("//build/tools/clang_tidy:check_path_filters.bzl", "CHECK_PATH_FILTERS", "HEADER_ONLY_CHECKS")
+load("//build/tools/clang_tidy:check_splits.bzl", "clang_tidy_runs")
 
 # Canonical name of the capnp-cpp repository (e.g. "+http+capnp-cpp"), as it appears in include
 # paths: `external/<repo>/...` and `bazel-out/<config>/bin/external/<repo>/...`.
@@ -126,10 +127,12 @@ def _clang_tidy_aspect_impl(target, ctx):
     plugin_path = ctx.file._clang_tidy_plugin.path
 
     outs = []
-    for src in srcs:
+    for run in [run for src in srcs for run in clang_tidy_runs(src)]:
+        src = run.src
+
         # run actions need to produce something, declare a dummy file
         # multiple labels can use the same path, so disambiguate.
-        out = ctx.actions.declare_file(src.path + "." + ctx.label.name + ".clang_tidy")
+        out = ctx.actions.declare_file(src.path + "." + ctx.label.name + run.suffix + ".clang_tidy")
         outs.append(out)
 
         args = ctx.actions.args()
@@ -225,10 +228,11 @@ def _clang_tidy_aspect_impl(target, ctx):
             outputs = [out],
             arguments = [args],
             executable = ctx.attr._clang_tidy_wrapper.files_to_run.executable,
-            progress_message = "Run clang-tidy on {}".format(src.short_path),
+            progress_message = "Run clang-tidy on {}{}".format(src.short_path, run.checks),
             tools = tools,
             mnemonic = "ClangTidy",
             inputs = inputs,
+            env = run.env,
         )
 
     return [

@@ -46,6 +46,7 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//:build/wd_sh_test.bzl", "wd_sh_test")
 load(":test-headers.bzl", "cc_test_headers", "cc_test_toolchain_flags")
 
 filegroup(
@@ -221,6 +222,23 @@ sh_test(
         ":shared-visit-negative-test.c++",
         ":shared-visit-positive-test.c++",
         ":workerd-lint",
+        "//tools:clang-tidy",
+    ],
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+wd_sh_test(
+    name = "split-checks-test",
+    size = "small",
+    srcs = ["split-checks-test.sh"],
+    data = [
+        ":split-checks-test.c++",
+        ":workerd-lint",
+        "//build/tools/clang_tidy:clang_tidy_wrapper.sh",
         "//tools:clang-tidy",
     ],
     tags = ["no-asan"],
