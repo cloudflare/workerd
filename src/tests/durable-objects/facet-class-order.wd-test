@@ -1,0 +1,22 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Pins the order in which a facet's `class` option tries the kinds of
+# loopback namespace (see facet-class-order.js).
+
+const unitTests :Workerd.Config = (
+  services = [
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+    ( name = "facet-class-order",
+      worker = (
+        modules = [(name = "worker", esModule = embed "facet-class-order.js")],
+        compatibilityFlags = ["experimental", "nodejs_compat", "rpc", "enable_ctx_exports"],
+        durableObjectNamespaces = [
+          (className = "Counter", uniqueKey = "counter", enableSql = true),
+          (className = "Eph", ephemeralLocal = void),
+        ],
+        durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+        bindings = [(name = "NS", durableObjectNamespace = "Counter")],
+      )
+    ),
+  ],
+);

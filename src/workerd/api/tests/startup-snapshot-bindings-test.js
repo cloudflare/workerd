@@ -158,6 +158,12 @@ async function checks() {
         sameId: captured.id.equals(env.NS.idFromName('a')),
         sameIdString:
           captured.id.toString() === env.NS.idFromName('a').toString(),
+        // An ID minted from a name keeps it across the snapshot.
+        sameIdName: captured.id.name === 'a',
+        sameIdOwnKeys:
+          JSON.stringify(Reflect.ownKeys(captured.id)) ===
+          '["jurisdiction","name"]',
+        sameIdClass: captured.id.constructor.name === 'DurableObjectId',
         works: (await captured.ns.get(captured.id).ping()) === 'pong',
       };
     case 'rpc-property':

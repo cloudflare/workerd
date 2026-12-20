@@ -1,0 +1,41 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Do = import "do-modules.capnp";
+
+# Runs the Durable Object namespace suite against the C++ classes, as
+# do-cpp.wd-test does, with set_tostring_tag and
+# spec_compliant_property_attributes turned off.
+#
+# No compatibilityDate: the wd_test variants supply the date axis, and the
+# flags that matter are pinned (see do-modules.capnp).
+
+const unitTests :Workerd.Config = (
+  services = [
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+    ( name = "do-cpp-legacy",
+      worker = (
+        modules = Do.modules,
+        compatibilityFlags = Do.legacyFlags,
+        durableObjectNamespaces = Do.durableObjectNamespaces,
+        durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+        bindings = [
+          (name = "NS", durableObjectNamespace = "Counter"),
+          (name = "OTHER", durableObjectNamespace = "Other"),
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "LEGACY_FLAGS", json = "true"),
+        ],
+      )
+    ),
+    ( name = "do-cpp-legacy-no-experimental",
+      worker = (
+        modules = Do.noExperimentalModules,
+        compatibilityFlags = Do.noExperimentalLegacyFlags,
+        bindings = [
+          ( name = "NS",
+            durableObjectNamespace = (serviceName = "do-cpp-legacy", className = "Counter") ),
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "LEGACY_FLAGS", json = "true"),
+        ],
+      )
+    ),
+  ],
+);
