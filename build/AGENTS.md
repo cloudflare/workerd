@@ -155,7 +155,6 @@ runs in parallel:
 ```python
 CHECK_SPLITS = {
     "src/workerd/server/workerd-api.c++": [
-        ["readability-redundant-typename"],
         ["bugprone-use-after-move", "workerd-use-after-move", "clang-analyzer-*"],
     ],
 }

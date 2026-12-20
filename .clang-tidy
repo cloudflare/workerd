@@ -78,6 +78,7 @@ Checks: >
   -readability-redundant-nested-if,
   -readability-redundant-parentheses,
   -readability-redundant-smartptr-get,
+  -readability-redundant-typename,
   readability-reference-to-constructed-temporary,
   readability-static-accessed-through-instance,
   readability-trailing-comma,
@@ -108,6 +109,10 @@ Checks: >
 # readability-convert-member-functions-to-static
 # readability-redundant-smartptr-get
 # readability-use-anyofallof
+
+# Left out for its cost: readability-redundant-typename takes longer than all the other checks
+# together on workerd-api.c++, which instantiates the JSG glue of every API type, and it has nothing
+# to report in this codebase.
 
 WarningsAsErrors: '*'
 HeaderFilterRegex: '.*src/workerd/.*'

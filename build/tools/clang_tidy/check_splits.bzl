@@ -25,10 +25,9 @@ both names, only if one process runs both checks.
 """
 
 CHECK_SPLITS = {
-    # Instantiates the JSG glue of every API type, so each of these groups takes longer on it than
-    # parsing it does.
+    # Instantiates the JSG glue of every API type, so this group takes longer on it than parsing
+    # it does.
     "src/workerd/server/workerd-api.c++": [
-        ["readability-redundant-typename"],
         ["bugprone-use-after-move", "workerd-use-after-move", "clang-analyzer-*"],
     ],
 }
